@@ -639,10 +639,10 @@ in
         description = "Brain HTTP(S) origin for the browser's Tasks view. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
       };
       tokenFile = mkOption {
-        type = types.nullOr types.path;
+        type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-token";
-        description = "Root-readable file holding the Brain bearer token, loaded into wb-web with LoadCredential. Use a token that can write tasks and read the change feed (a Brain tasks-only token cannot read the feed).";
+        description = "Absolute path as a string (not a Nix path literal) to the root-readable Brain bearer token file, loaded into wb-web with LoadCredential. Use a token that can write tasks and read the change feed (a Brain tasks-only token cannot read the feed).";
       };
     };
 
@@ -797,6 +797,10 @@ in
       {
         assertion = (cfg.brain.url == null) == (cfg.brain.tokenFile == null);
         message = "services.workbench.brain.url and brain.tokenFile must be set together.";
+      }
+      {
+        assertion = cfg.brain.tokenFile == null || lib.hasPrefix "/" cfg.brain.tokenFile;
+        message = "services.workbench.brain.tokenFile must be an absolute path string.";
       }
       {
         assertion =

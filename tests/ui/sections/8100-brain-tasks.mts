@@ -13,6 +13,7 @@ const rows = (p: Page, col?: string) => brain(p).locator((col ? `[data-col="${co
 const row = (p: Page, title: string, col?: string) => rows(p, col).filter({ hasText: title });
 const card = (p: Page, title: string) => brain(p).locator('.tk-card').filter({ has: p.getByText(title, { exact: true }) });
 const editor = (p: Page) => p.locator('#tk-brain-editor');
+const formMessage = (p: Page) => editor(p).locator('.tk-form-message');
 const detail = (p: Page) => p.locator('#tk-brain-detail');
 const field = (p: Page, name: string | RegExp) => editor(p).getByLabel(name, { exact: true });
 const key = (p: Page, k: string) => p.keyboard.press(k);
@@ -172,10 +173,28 @@ await section('Brain Tasks', async () => {
       await key(p, 'Escape'); await editor(p).waitFor({ state: 'hidden' }); await key(p, 'Escape');
     });
 
+    await section('Brain Tasks preserves a stored priority outside A/B/C', async () => {
+      const task = f.upcoming, priority = task.props.priority;
+      await edit(p, task.title);
+      check('Brain Tasks: the editor shows the exact stored priority', await field(p, 'Priority').inputValue() === priority);
+      await field(p, 'Body').fill('An unrelated edit.');
+      const saveBody = await mutate(p, 'PATCH', 'tasks/' + task.id, () => save(p));
+      await editor(p).waitFor({ state: 'hidden' });
+      check('Brain Tasks: saving another field does not rewrite the stored priority', saveBody.ok()
+        && !('priority' in f.writes.at(-1)!.body) && task.props.priority === priority && task.body === 'An unrelated edit.');
+      await edit(p, task.title);
+      await field(p, 'Priority').selectOption('');
+      const clearPriority = await mutate(p, 'PATCH', 'tasks/' + task.id, () => save(p));
+      await editor(p).waitFor({ state: 'hidden' });
+      check('Brain Tasks: choosing None explicitly clears an unknown stored priority', clearPriority.ok()
+        && f.writes.at(-1)?.body.priority === null && task.props.priority === undefined);
+    });
+
     await section('Brain Tasks errors return to the authoritative task', async () => {
       await edit(p, f.old.title);
       const staleRevision = f.old.revision;
       await field(p, 'Title').fill('This stale title must not appear');
+      await field(p, 'Body').fill('Keep this draft body too.');
       f.external(f.old.id, 'Latest truth from another editor');
       await row(q, f.old.title).waitFor();
       check('Brain Tasks: outside updates do not overwrite an open editor', await field(p, 'Title').inputValue() === 'This stale title must not appear');
@@ -186,19 +205,31 @@ await section('Brain Tasks', async () => {
         && f.writes.at(-1)?.body.expect_revision === staleRevision
         && (await stale.json()).error === conflict && await until(() => card(p, f.old.title).getByText(conflict, { exact: true }).isVisible())
         && await row(p, 'This stale title must not appear').count() === 0);
+      await formMessage(p).waitFor();
+      check('Brain Tasks: a stale save keeps the draft and shows the exact conflict in the form',
+        await formMessage(p).textContent() === conflict && await field(p, 'Title').inputValue() === 'This stale title must not appear'
+        && await field(p, 'Body').inputValue() === 'Keep this draft body too.');
+      await key(p, 'Escape'); await editor(p).waitFor({ state: 'hidden' });
       await edit(p, f.old.title); await field(p, 'Remove tags').fill('restricted'); await field(p, 'Title').fill('Refused update');
       const refused = await mutate(p, 'PATCH', 'tasks/' + f.old.id, () => save(p));
       check('Brain Tasks: the hiding-tag refusal stays on the unchanged card in brain’s own words', refused.status() === 403
         && (await refused.json()).error === HIDING_REFUSAL && await until(() => card(p, f.old.title).getByText(HIDING_REFUSAL, { exact: true }).isVisible())
         && f.old.tags.includes('restricted') && await row(p, 'Refused update').count() === 0);
+      await formMessage(p).waitFor();
+      check('Brain Tasks: a refusal keeps the proposed title and tags in the form',
+        await formMessage(p).textContent() === HIDING_REFUSAL && await field(p, 'Title').inputValue() === 'Refused update'
+        && await field(p, 'Remove tags').inputValue() === 'restricted');
+      await key(p, 'Escape'); await editor(p).waitFor({ state: 'hidden' });
     });
 
     await section('Brain Tasks repeat write quirks', async () => {
       await edit(p, f.ended.title); await field(p, 'State').selectOption('done'); await save(p);
       await row(p, f.ended.title, 'DONE').waitFor();
+      await editor(p).waitFor({ state: 'hidden' });
       check('Brain Tasks: final published date stays Done and reports date list ended',
         f.ended.props.scheduled === f.today && f.ended.body === '- [x] last step' && await until(() => marker(p, 'date list ended').isVisible()));
       await edit(p, f.repeated.title); await field(p, 'State').selectOption('done'); await save(p);
+      await editor(p).waitFor({ state: 'hidden' });
       check('Brain Tasks: repeat completion reopens from brain truth and shows the checklist source warning',
         await until(() => marker(p, WARNING).isVisible()) && await row(p, f.repeated.title, 'TODO').isVisible()
         && !await row(p, f.repeated.title, 'DONE').isVisible() && f.repeated.props.state === 'todo' && f.repeated.props.scheduled === f.tomorrow);
@@ -239,6 +270,13 @@ await section('Brain Tasks', async () => {
     await section('Brain Tasks outage and recovery', async () => {
       const docs = await documentStarts(), starts = () => f.log.filter(r => r.path === '/v1/changes' && r.query.get('after') === 'now').length;
       if (!await until(() => f.activePolls() === 1)) throw new Error('no upstream long poll to interrupt');
+      const task = f.upcoming, draft = 'Keep a draft across network failure';
+      await edit(p, task.title); await field(p, 'Title').fill(draft);
+      await p.route(ORIGIN + PREFIX + 'tasks/' + task.id, route => route.abort(), { times: 1 });
+      await save(p); await formMessage(p).waitFor();
+      check('Brain Tasks: a network failure keeps the typed edit and explains it in the editor',
+        (await formMessage(p).textContent())?.includes('Could not reach brain') && await field(p, 'Title').inputValue() === draft
+        && task.title !== draft);
       const startsBefore = starts();
       f.setAvailable(false);
       const status = () => Promise.all([p, q].map(tab => tab.locator('#tk-status').textContent()));
@@ -247,13 +285,36 @@ await section('Brain Tasks', async () => {
       check('Brain Tasks: losing brain says so and keeps the original Pages task board and add field',
         outage && messages.every(m => m?.includes('brain is unavailable')) && !await brain(p).isVisible()
         && await p.locator('#tk-in').isVisible() && await p.locator('#tk-board .tk-col').count() === 4, messages);
+      const attempts = requests.filter(r => r.method() === 'PATCH').length;
+      await save(p);
+      check('Brain Tasks: submitting offline explains that no request was sent and keeps the draft',
+        await until(async () => (await formMessage(p).textContent())?.includes('Nothing was sent.'))
+        && await field(p, 'Title').inputValue() === draft && requests.filter(r => r.method() === 'PATCH').length === attempts);
       f.external(f.now.id, 'Recovered release notes'); f.setAvailable(true);
       const restored = await until(async () => await row(p, f.now.title, 'WAITING').isVisible() && await row(q, f.now.title, 'WAITING').isVisible(), 35000);
       const sameDocuments = (await documentStarts()).every((start, i) => start === docs[i]), feedStarts = starts();
       check('Brain Tasks: the original tabs recover without reloading and refetch a saved change from the outage',
         restored && sameDocuments && feedStarts === startsBefore, { restored: !!restored, sameDocuments, feedStarts, startsBefore, status: await status() });
+      const retry = await mutate(p, 'PATCH', 'tasks/' + task.id, () => save(p));
+      await editor(p).waitFor({ state: 'hidden' });
+      check('Brain Tasks: the unchanged draft saves and closes after recovery', retry.ok() && task.title === draft);
       const [refresh] = await Promise.all([p.waitForResponse(r => new URL(r.url()).pathname === PREFIX + 'tasks' && r.request().method() === 'GET'), key(p, 'r')]);
       check('Brain Tasks: r explicitly reloads Brain tasks', refresh.ok());
+    });
+    await section('Brain Tasks stops paging when brain repeats the first page', async () => {
+      const before = f.log.length, status = p.locator('#tk-status');
+      const offsets = () => f.log.slice(before).filter(r => r.path === '/v1/tasks').map(r => r.query.get('offset'));
+      f.repeatTaskPage(true);
+      try {
+        await key(p, 'r');
+        const truncated = await until(async () => (await status.textContent())?.includes('Task list cut short'));
+        check('Brain Tasks: a duplicate page stops pagination, keeps the unique rows and reports a partial list',
+          truncated && offsets().includes('100') && !offsets().includes('200') && await rows(p).count() === 100
+          && await row(p, f.old.title, 'TODO').isVisible(), offsets());
+      } finally { f.repeatTaskPage(false); }
+      await key(p, 'r');
+      check('Brain Tasks: a complete refresh clears the partial-list notice',
+        await until(async () => !(await status.textContent())?.includes('Task list cut short') && await rows(p).count() === f.tasks.size));
     });
     check('Brain Tasks: fixture received only the documented workbench subset', !f.misses.length, f.misses);
   } finally {

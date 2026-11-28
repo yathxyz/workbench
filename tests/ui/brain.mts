@@ -37,6 +37,7 @@ export async function startBrain(token: string) {
   const startCursor = 9007199254740993n;
   const cursor = () => String(startCursor + BigInt(changes.length));
   let available = true, biggestPollCount = 0;
+  let repeatTaskPage = false;
   const today = new Date().toISOString().slice(0, 10), yesterday = shift(today, -1), tomorrow = shift(today, 1);
   function create(title: string, props: Props, ts: string[] = [], body = '', owner?: string) {
     const number = tasks.size + 1;
@@ -46,7 +47,7 @@ export async function startBrain(token: string) {
   }
   const old = create('Overdue release notes', { state: 'todo', priority: 'A', due: yesterday }, ['release', 'restricted'], 'Review the release notes.', 'Fixture Owner');
   const now = create('Review release notes', { state: 'waiting', due: today, scheduled: today }, ['release']);
-  const upcoming = create('Upcoming review', { state: 'todo', scheduled: tomorrow + 'T10:00' }, ['release']);
+  const upcoming = create('Upcoming review', { state: 'todo', priority: ' legacy ', scheduled: tomorrow + 'T10:00' }, ['release']);
   const next = create('An undated next action', { state: 'next' });
   const closed = create('Completed release notes', { state: 'done', closed: today }, ['release']);
   create(UNSAFE_TITLE, { state: 'hold' }, ['literal'], UNSAFE_BODY);
@@ -87,6 +88,15 @@ export async function startBrain(token: string) {
         || anyDate(a).localeCompare(anyDate(b)) || a.title.localeCompare(b.title));
       const offset = Number(query.get('offset') ?? 0), limit = Number(query.get('limit') ?? rows.length);
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0) return error(r, 400, 'invalid task pagination');
+      if (repeatTaskPage && !label && !q && state.includes('all')) {
+        // Simulate a server ignoring offset, but let a broken client exit at the third request.
+        if (offset >= 2 * limit) return json(r, 200, { tasks: [] });
+        for (let number = 1000; rows.length < limit; number++) {
+          const id = '0194a000-0000-7000-8000-' + number.toString(16).padStart(12, '0');
+          rows.push({ ...next, id, number, title: `Pagination probe ${number}` });
+        }
+        return json(r, 200, { tasks: rows.slice(0, limit) });
+      }
       return json(r, 200, { tasks: rows.slice(offset, offset + limit) });
     }
     if (method === 'GET' && path === '/v1/agenda') {
@@ -189,5 +199,6 @@ export async function startBrain(token: string) {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   return { url, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
+    repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
     old, now, upcoming, next, closed, ended, repeated, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
 }

@@ -300,6 +300,7 @@ in
         brain = [ ];
         brainMissingToken = [ "services.workbench.brain.url and brain.tokenFile must be set together" ];
         brainBadOrigin = [ "services.workbench.brain.url must be an HTTP(S) origin" ];
+        brainRelativeToken = [ "services.workbench.brain.tokenFile must be an absolute path string" ];
       };
       systems = lib.mapAttrs (_: evaluate) {
         valid = { };
@@ -385,6 +386,10 @@ in
         brainBadOrigin.services.workbench.brain = {
           url = "https://brain.example.org/v1?query=x";
           tokenFile = "/run/secrets/workbench-brain";
+        };
+        brainRelativeToken.services.workbench.brain = {
+          url = "https://brain.example.org";
+          tokenFile = "secrets/workbench-brain";
         };
       };
       got = lib.mapAttrs (
