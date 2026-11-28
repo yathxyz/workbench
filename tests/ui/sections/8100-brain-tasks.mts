@@ -112,8 +112,8 @@ await section('Brain Tasks', async () => {
     });
 
     const q = await openTasks();
-    let navigations = 0;
-    for (const tab of [p, q]) tab.on('framenavigated', frame => { if (frame === tab.mainFrame()) navigations++; });
+    // A board hash update can navigate the same document; only a new document is a reload.
+    const documentStarts = () => Promise.all([p, q].map(tab => tab.evaluate(() => performance.timeOrigin)));
     await section('Brain Tasks two browser streams share one long poll', async () => {
       const attached = await until(() => f.activePolls() === 1 && streams.has(p) && streams.has(q));
       const feed = f.log.filter(r => r.path === '/v1/changes');
@@ -121,11 +121,11 @@ await section('Brain Tasks', async () => {
         attached && f.maxPolls() === 1 && feed[0]?.query.get('after') === 'now'
         && feed[1]?.query.get('after') === '9007199254740993' && Number(feed[1]?.query.get('wait')) > 0,
         feed.map(r => r.query.toString()));
-      const navs = navigations;
+      const docs = await documentStarts();
       f.external(f.next.id, 'Changed externally in both tabs');
       check('Brain Tasks: one external change refreshes both tabs without reload',
         await until(async () => await row(p, f.next.title, 'NEXT').isVisible() && await row(q, f.next.title, 'NEXT').isVisible())
-        && f.maxPolls() === 1 && navigations === navs);
+        && f.maxPolls() === 1 && (await documentStarts()).every((start, i) => start === docs[i]));
     });
 
     await section('Brain Tasks keyboard capture and field editing', async () => {
@@ -237,17 +237,21 @@ await section('Brain Tasks', async () => {
     });
 
     await section('Brain Tasks outage and recovery', async () => {
-      const navs = navigations, starts = () => f.log.filter(r => r.path === '/v1/changes' && r.query.get('after') === 'now').length;
+      const docs = await documentStarts(), starts = () => f.log.filter(r => r.path === '/v1/changes' && r.query.get('after') === 'now').length;
+      if (!await until(() => f.activePolls() === 1)) throw new Error('no upstream long poll to interrupt');
       const startsBefore = starts();
       f.setAvailable(false);
-      const outage = await until(async () => /brain.*(?:unavailable|unreachable|offline|could not|not reachable)/is.test((await p.locator('#tk-status').textContent() || '').toLowerCase()), 12000);
-      await p.locator('#tk-board').waitFor();
+      const status = () => Promise.all([p, q].map(tab => tab.locator('#tk-status').textContent()));
+      const outage = await until(async () => await p.locator('#tk-board').isVisible() && await q.locator('#tk-board').isVisible(), 12000);
+      const messages = await status();
       check('Brain Tasks: losing brain says so and keeps the original Pages task board and add field',
-        outage && !await brain(p).isVisible() && await p.locator('#tk-in').isVisible() && await p.locator('#tk-board .tk-col').count() === 4);
+        outage && messages.every(m => m?.includes('brain is unavailable')) && !await brain(p).isVisible()
+        && await p.locator('#tk-in').isVisible() && await p.locator('#tk-board .tk-col').count() === 4, messages);
       f.external(f.now.id, 'Recovered release notes'); f.setAvailable(true);
+      const restored = await until(async () => await row(p, f.now.title, 'WAITING').isVisible() && await row(q, f.now.title, 'WAITING').isVisible(), 35000);
+      const sameDocuments = (await documentStarts()).every((start, i) => start === docs[i]), feedStarts = starts();
       check('Brain Tasks: the original tabs recover without reloading and refetch a saved change from the outage',
-        await until(async () => await row(p, f.now.title, 'WAITING').isVisible() && await row(q, f.now.title, 'WAITING').isVisible(), 20000)
-        && navigations === navs && starts() === startsBefore);
+        restored && sameDocuments && feedStarts === startsBefore, { restored: !!restored, sameDocuments, feedStarts, startsBefore, status: await status() });
       const [refresh] = await Promise.all([p.waitForResponse(r => new URL(r.url()).pathname === PREFIX + 'tasks' && r.request().method() === 'GET'), key(p, 'r')]);
       check('Brain Tasks: r explicitly reloads Brain tasks', refresh.ok());
     });
