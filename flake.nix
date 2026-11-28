@@ -67,7 +67,7 @@
       # wb-cli's tests. Against a local edwin checkout: nix develop --override-input edwin git+file:///path/to/edwin.
       devShells.${system}.default = pkgs.mkShell {
         inputsFrom = [ workbench ];
-        WB_EDWIND_MAIN = "${edwind}/share/edwin/server/main.mts";
+        WB_EDWIND_MAIN = "${edwind}/share/edwin/server/launch.mts";
         WB_EDWIN_WEB_ROOT = "${edwin-web}";
         packages = with pkgs; [
           edwind

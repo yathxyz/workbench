@@ -48,7 +48,7 @@ rustPlatform.buildRustPackage {
   preCheck = ''
     export BASH
     # wb-cli's integration tests start a real edwind (crates/wb-cli/tests/common/mod.rs).
-    export WB_EDWIND_MAIN=${edwind}/share/edwin/server/main.mts WB_NODE=${nodejs}/bin/node
+    export WB_EDWIND_MAIN=${edwind}/share/edwin/server/launch.mts WB_NODE=${nodejs}/bin/node
   '';
 
   # wb-fake-acp, the scripted test agent, goes to its own output and never to $out/bin.

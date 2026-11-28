@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 /// How long a test waits for the server, a message or a condition.
 pub const WAIT: Duration = Duration::from_secs(10);
 
-/// `WB_EDWIND_MAIN`: edwind's `server/main.mts` (the package's check and `nix develop` set it).
+/// `WB_EDWIND_MAIN`: edwind's `server/launch.mts` (the package's check and `nix develop` set it).
 pub fn main_mjs() -> PathBuf {
     PathBuf::from(std::env::var_os("WB_EDWIND_MAIN").unwrap_or_default())
 }
@@ -49,7 +49,7 @@ impl Edwind {
         let main = main_mjs();
         assert!(
             main.is_file(),
-            "edwind server not found at {}; set WB_EDWIND_MAIN to edwind's server/main.mts (nix develop sets it)",
+            "edwind server not found at {}; set WB_EDWIND_MAIN to edwind's server/launch.mts (nix develop sets it)",
             main.display()
         );
         let node = node();
