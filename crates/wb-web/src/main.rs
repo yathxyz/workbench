@@ -8,6 +8,7 @@ mod artifacts;
 mod auth;
 mod blobs;
 mod board;
+mod brain;
 mod config;
 mod edit_client;
 mod fsapi;
@@ -78,6 +79,7 @@ pub struct App {
     pub hub: HubHandle,
     /// The edwind connection; `None` when `editSocket` is not configured (R15.5).
     pub edit: Option<EditHandle>,
+    pub brain: Option<brain::Brain>,
     pub feed: broadcast::Sender<FeedMsg>,
     /// The observed sessions (design §3.8.3); `None` without `api`.
     pub observed: Option<Observed>,
@@ -241,12 +243,14 @@ async fn run(config: &Path) -> Result<()> {
         .then(|| Observed::load(&cfg.state_dir, &cfg.host))
         .transpose()?;
     let (stop, shutdown) = watch::channel(false);
+    let brain = cfg.brain.as_ref().map(brain::Brain::new);
     let app = Arc::new(App {
         cfg,
         floor,
         assets,
         hub,
         edit,
+        brain,
         feed,
         observed,
         git_metadata: git_metadata::Cache::default(),
@@ -256,6 +260,9 @@ async fn run(config: &Path) -> Result<()> {
         sockets: watch::channel(0).0,
     });
     tokio::spawn(git_metadata::refresh(app.clone()));
+    if app.brain.is_some() {
+        tokio::spawn(brain::follow(app.clone()));
+    }
     tokio::spawn(async move {
         tokio::select! {
             _ = term.recv() => {}

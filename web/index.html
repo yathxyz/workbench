@@ -151,6 +151,25 @@
 </section>
 
 <section id="v-tasks" class="view" hidden aria-label="Tasks">
+  <div id="tk-tools">
+    <div id="tk-arrangements" role="group" aria-label="Task arrangement">
+      <button type="button" data-task-view="columns" title="Switch brain arrangement (a)">Columns</button>
+      <button type="button" data-task-view="agenda" title="Switch brain arrangement (a)">Agenda</button>
+      <button type="button" data-task-view="pages" title="Toggle page tasks (v)">Pages</button>
+    </div>
+    <div id="tk-status" role="status"></div>
+    <div id="tk-brain-tools" hidden>
+      <form id="tk-brain-capture">
+        <input id="tk-brain-quick" aria-label="Quick capture" placeholder="Quick capture (n)" autocomplete="off" title="Title -- #tag due:YYYY-MM-DD scheduled:YYYY-MM-DD">
+        <button type="submit">Add</button>
+      </form>
+      <button type="button" id="tk-brain-new" title="Add with fields (N)">New…</button>
+      <button type="button" id="tk-brain-search" title="Filter brain tasks (/)">Filter…</button>
+      <span id="tk-brain-filters"></span>
+    </div>
+    <div id="tk-brain-keys" class="muted small" hidden>↑/↓ or j/k: select · Enter: open · e: edit · t/T: move state · a: agenda/columns · v: Pages · /: filter</div>
+    <p id="tk-brain-message" role="status" hidden></p>
+  </div>
   <div id="tk-board">
     <div class="tk-col" data-col="TODO"><h3>To do <span class="tk-n"></span></h3><div class="tk-cards"></div>
       <form id="tk-add"><input id="tk-in" placeholder="Add a task to today’s journal" autocomplete="off"></form></div>
@@ -158,6 +177,49 @@
     <div class="tk-col" data-col="WAITING"><h3>Waiting <span class="tk-n"></span></h3><div class="tk-cards"></div></div>
     <div class="tk-col" data-col="DONE"><h3>Done <span class="tk-n"></span></h3><div class="tk-cards"></div></div>
   </div>
+  <div id="tk-brain" hidden></div>
+  <dialog id="tk-brain-detail" class="tk-dialog" aria-labelledby="tk-brain-detail-title">
+    <h3 id="tk-brain-detail-title"></h3>
+    <p class="tk-detail-meta"></p>
+    <pre class="tk-body"></pre>
+    <div class="tk-actions">
+      <button id="tk-brain-edit" type="button">Edit…</button>
+      <form method="dialog"><button>Close</button></form>
+    </div>
+  </dialog>
+  <dialog id="tk-brain-editor" class="tk-dialog" aria-labelledby="tk-brain-editor-title">
+    <form>
+      <h3 id="tk-brain-editor-title"></h3>
+      <p class="tk-form-message" role="status" hidden></p>
+      <label>Title <input name="title" required autocomplete="off"></label>
+      <label>Body <textarea name="body" rows="6"></textarea></label>
+      <div class="tk-fields">
+        <label><span id="tk-edit-state-label">State</span><select name="state" aria-labelledby="tk-edit-state-label"></select></label>
+        <label><span id="tk-edit-priority-label">Priority</span><select name="priority" aria-labelledby="tk-edit-priority-label"><option value="">None</option><option>A</option><option>B</option><option>C</option></select></label>
+        <label>Scheduled <input name="scheduled" placeholder="YYYY-MM-DD or date and time" autocomplete="off"></label>
+        <label>Deadline <input name="due" placeholder="YYYY-MM-DD or date and time" autocomplete="off"></label>
+        <label><span id="tk-edit-tags-label">Add tags</span><input name="add_tags" aria-labelledby="tk-edit-tags-label" placeholder="Space- or comma-separated" autocomplete="off"></label>
+        <label id="tk-brain-remove-tags">Remove tags <input name="remove_tags" placeholder="Space- or comma-separated" autocomplete="off"></label>
+      </div>
+      <div class="tk-actions">
+        <button type="submit">Save</button>
+        <button formmethod="dialog" formnovalidate>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="tk-brain-filter" class="tk-dialog" aria-labelledby="tk-brain-filter-title">
+    <form>
+      <h3 id="tk-brain-filter-title">Filter brain tasks</h3>
+      <label>Search <input name="q" placeholder='tag:home and ("growth cone" or axon) -dish' autocomplete="off"></label>
+      <label>Tag <input name="tag" autocomplete="off"></label>
+      <label><span id="tk-filter-state-label">State</span><select name="state" aria-labelledby="tk-filter-state-label"><option value="">All</option><option value="open">Open</option><option value="closed">Closed</option></select></label>
+      <div class="tk-actions">
+        <button type="submit">Apply</button>
+        <button id="tk-brain-clear-filter" type="button">Clear filters</button>
+        <button formmethod="dialog" formnovalidate>Cancel</button>
+      </div>
+    </form>
+  </dialog>
 </section>
 
 <section id="v-agents" class="view" hidden aria-label="Agents">

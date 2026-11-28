@@ -177,6 +177,12 @@ let
         }
       ) cfg.media.providers;
     }
+    // lib.optionalAttrs brainEnabled {
+      brain = {
+        inherit (cfg.brain) url;
+        tokenFile = "/run/credentials/workbench-web.service/brain-token";
+      };
+    }
     # The mesh API (design §3.8.1): web.json names only each token's credential path.
     // lib.optionalAttrs (cfg.api.clients != { }) {
       api = {
@@ -197,6 +203,8 @@ let
   mediaCredentials = lib.mapAttrsToList (name: p: "media-${name}:${p.apiKeyFile}") (
     lib.filterAttrs (_: p: p.apiKeyFile != null) cfg.media.providers
   );
+  brainEnabled = cfg.brain.url != null && cfg.brain.tokenFile != null;
+  brainCredentials = lib.optional brainEnabled "brain-token:${cfg.brain.tokenFile}";
 
   edit = cfg.edit;
 
@@ -623,6 +631,21 @@ in
       );
     };
 
+    brain = {
+      url = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "https://brain.example.org";
+        description = "Brain HTTP(S) origin for the browser's Tasks view. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
+      };
+      tokenFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/run/secrets/workbench-brain-token";
+        description = "Absolute path as a string (not a Nix path literal) to the root-readable Brain bearer token file, loaded into wb-web with LoadCredential. Use a token that can write tasks and read the change feed (a Brain tasks-only token cannot read the feed).";
+      };
+    };
+
     # edwind, Edwin's text daemon, which the host runs (edwin's services.edwind). Spec: the edwind artifact, §15.
     edit = {
       socket = mkOption {
@@ -770,6 +793,23 @@ in
       {
         assertion = lib.all (p: isLoopbackHttp p.baseUrl) (lib.attrValues cfg.media.providers);
         message = "services.workbench.media.providers.*.baseUrl must be https, or http to loopback.";
+      }
+      {
+        assertion = (cfg.brain.url == null) == (cfg.brain.tokenFile == null);
+        message = "services.workbench.brain.url and brain.tokenFile must be set together.";
+      }
+      {
+        assertion = cfg.brain.tokenFile == null || lib.hasPrefix "/" cfg.brain.tokenFile;
+        message = "services.workbench.brain.tokenFile must be an absolute path string.";
+      }
+      {
+        assertion =
+          cfg.brain.url == null
+          || (
+            builtins.match "https?://[^/@?#[:space:]]+/?" cfg.brain.url != null
+            && !(lib.hasInfix "\\" cfg.brain.url)
+          );
+        message = "services.workbench.brain.url must be an HTTP(S) origin without credentials, query, or fragment.";
       }
       {
         assertion = lib.all isName (lib.attrNames cfg.api.clients);
@@ -1031,7 +1071,7 @@ in
         UMask = "0077";
         RuntimeDirectory = "workbench-web";
         RuntimeDirectoryMode = "0700";
-        LoadCredential = [ "proxy-secret:${cfg.proxySecretFile}" ] ++ mediaCredentials ++ apiCredentials;
+        LoadCredential = [ "proxy-secret:${cfg.proxySecretFile}" ] ++ mediaCredentials ++ apiCredentials ++ brainCredentials;
         Restart = "always";
         RestartSec = 2;
         OOMScoreAdjust = 100;

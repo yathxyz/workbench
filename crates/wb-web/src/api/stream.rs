@@ -159,6 +159,7 @@ mod tests {
             },
             cfg,
             edit: None,
+            brain: None,
             feed: tx.clone(),
             observed: None,
             git_metadata: Default::default(),

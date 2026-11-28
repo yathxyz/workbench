@@ -503,9 +503,9 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
    Every grid inside a column has a minmax(0, 1fr) track: an implicit auto track grows to its content's min-content
    width, and a long unbroken source path then stretched a card out of its column (F-A30). */
 #v-tasks { container-type: inline-size; }
-#tk-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding: 18px 20px 40px; max-width: 1400px; margin: 0 auto; align-items: start; }
-@container (max-width: 960px) { #tk-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (max-width: 560px) { #tk-board { grid-template-columns: minmax(0, 1fr); padding: 12px 16px 40px; } }
+:is(#tk-board, #tk-brain) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding: 18px 20px 40px; max-width: 1400px; margin: 0 auto; align-items: start; }
+@container (max-width: 960px) { :is(#tk-board, #tk-brain) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 560px) { :is(#tk-board, #tk-brain) { grid-template-columns: minmax(0, 1fr); padding: 12px 16px 40px; } }
 .tk-col { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; transition: border-color var(--t-fast) var(--ease); }
 .tk-col.over { border-color: var(--accent); background: var(--accent-soft); }
 .tk-col h3 { margin: 2px 4px; font: 600 14px var(--mono); display: flex; justify-content: space-between; }
@@ -523,6 +523,26 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .tk-page:hover { text-decoration: underline; }
 .tk-mv { display: flex; gap: 4px; flex: none; }
 #tk-in { width: 100%; box-sizing: border-box; font: 13px var(--mono); border: 1px dashed var(--line); border-radius: var(--radius); padding: 7px 9px; background: var(--panel); color: var(--fg); }
+#tk-tools { display: grid; gap: 8px; max-width: 1400px; margin: 0 auto; padding: 14px 20px 0; }
+#tk-status, #tk-brain-filters { color: var(--muted); overflow-wrap: anywhere; }
+#tk-arrangements, #tk-brain-tools, #tk-brain-capture, .tk-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
+#tk-arrangements [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#tk-brain-capture { flex-wrap: nowrap; }
+#tk-brain-quick { min-width: 0; width: 21em; max-width: 55vw; }
+#tk-brain .tk-card { cursor: pointer; }
+.tk-agenda-day { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.tk-feedback, .tk-form-message, #tk-brain-message { margin: 0; color: var(--err); overflow-wrap: anywhere; }
+.tk-dialog { width: min(36rem, calc(100vw - 32px)); box-sizing: border-box; background: var(--panel); color: var(--fg); border: 1px solid var(--line); padding: 16px; overflow-wrap: anywhere; }
+.tk-dialog::backdrop { background: #0006; }
+.tk-dialog h3 { margin: 0; }
+.tk-dialog form, .tk-dialog label { display: grid; gap: 6px; }
+.tk-dialog form { gap: 12px; }
+.tk-dialog label > :is(input, textarea, select), #tk-brain-quick { box-sizing: border-box; font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); padding: 5px 7px; }
+.tk-dialog label > :is(input, textarea, select) { min-width: 0; width: 100%; }
+.tk-dialog .tk-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tk-dialog .tk-body { white-space: pre-wrap; max-height: 55vh; overflow: auto; }
+.tk-detail-meta { color: var(--muted); }
+.tk-actions { justify-content: end; }
 
 /* ------------------------------------------------------------ folders as containers */
 .frame { border: 1.5px solid var(--line); }
