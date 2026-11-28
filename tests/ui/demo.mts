@@ -1014,11 +1014,13 @@ check('N16 demo: the inlined page asks fonts.googleapis.com for nothing', !demoH
   });
   check('N68: a new card enters (class entering, gone when its animation ends); a removed card leaves a fading ghost that goes', enter.entering && !enter.after && enter.ghost === 1 && enter.gone === 0, JSON.stringify(enter));
   const hit = await T.evaluate((id: string) => {
+    const C = window.__canvas, z = 0.8;
+    C.zoomAt(0, 0, z / C.S.cam.z);
     const coarse = matchMedia('(pointer: coarse)').matches, q = (s: string) => document.querySelector<HTMLElement>(`.node[data-id="${id}"] ${s}`);
-    const h = (e: HTMLElement | null) => { if (!e) return null; const b = getComputedStyle(e, '::before'); return b.content === 'none' ? 0 : parseFloat(b.height); };
+    const h = (e: HTMLElement | null) => { if (!e) return null; const b = getComputedStyle(e, '::before'); return b.content === 'none' ? 0 : Math.round(parseFloat(b.height) * z); };
     return { coarse, rs: h(q('.rs')), hb: h(q('.hdr .hb')) };
   }, ids.c);
-  check('N68: on a touch screen (pointer: coarse) a card\'s resize handle and header buttons have hit areas of at least 44 px', hit.coarse ? (hit.rs ?? 0) >= 44 && (hit.hb === null || hit.hb >= 44) : true, JSON.stringify(hit));
+  check('N68: on a touch screen (pointer: coarse) a card’s resize handle and header buttons still hit at 44 screen px at 0.8 zoom', hit.coarse && (hit.rs ?? 0) >= 44 && (hit.hb === null || hit.hb >= 44), JSON.stringify(hit));
   await tc.close();
 }
 

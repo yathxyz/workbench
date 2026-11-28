@@ -56,6 +56,11 @@ const frameList = () => Object.values(S.nodes).filter(n => n.kind === 'frame');
 
 // ------------------------------------------------------------------ camera
 const cam = (): Cam => S.cam;
+const touchChrome = matchMedia('(pointer: coarse)');
+touchChrome.addEventListener('change', () => {
+  if (!touchChrome.matches) nodesEl.style.removeProperty('--iz');
+  else if (S) nodesEl.style.setProperty('--iz', String(1 / cam().z));
+});
 function s2w(sx: number, sy: number): BoardPoint { return { x: sx / cam().z + cam().x, y: sy / cam().z + cam().y }; }
 function w2s(wx: number, wy: number): BoardPoint { return { x: (wx - cam().x) * cam().z, y: (wy - cam().y) * cam().z }; }
 let lastLod: boolean | null = null, lodTimer: number | null = null;
@@ -63,7 +68,10 @@ function applyCam() {
   hashCancelRestore();
   const c = cam();
   world.style.transform = `translate(${-c.x * c.z}px, ${-c.y * c.z}px) scale(${c.z})`;
-  world.style.setProperty('--iz', String(1 / c.z)); // folder tabs keep their screen size at every zoom
+  // Folder tabs and touch hit areas consume inverse zoom. Keep it out of the card subtree on fine pointers.
+  const iz = String(1 / c.z);
+  framesEl.style.setProperty('--iz', iz);
+  if (touchChrome.matches) nodesEl.style.setProperty('--iz', iz);
   let g = 24 * c.z; while (g < 10) g *= 4;
   viewport.style.backgroundSize = `${g}px ${g}px`;
   viewport.style.backgroundPosition = `${-c.x * c.z}px ${-c.y * c.z}px`;
