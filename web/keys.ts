@@ -203,7 +203,7 @@
   const VIEW_FN: Record<string, WBKeyViewFn> = {
     ranger: { fn: 'ranger', claims: ['SPC', '+', '/', '1', '2', '3', '4', '5', '?', '<down>', '<left>', '<right>', '<up>', 'DEL', '<end>', 'RET', 'ESC', 'G', '<home>',
       '<next>', '<prior>', 'S', 'e', 'f', 'h', 'j', 'k', 'l', 'n', 'o', 'r', 'v', 'd', 'D', 'g', 'p', 'y', '[', ']', 'm', "'"] },
-    tasks: { fn: 'tasks', claims: ['<down>', '<up>', 'RET', 'T', 'd', 'j', 'k', 'r', 't'] },
+    tasks: { fn: 'tasks', claims: ['/', '<down>', '<up>', 'RET', 'N', 'T', 'a', 'd', 'e', 'j', 'k', 'n', 'r', 't', 'v'] },
     review: { fn: 'review', claims: ['SPC', 'RET', '1', '2', '3', '4', 'u', 's', 'b', '?', 'o', 'r'] },
   };
 

@@ -4265,6 +4265,7 @@ function keyContext(): WBKeyContext {
 const VIEW_KEYFN: Record<string, (e: KeyboardEvent) => unknown> = { ranger: e => !e.ctrlKey && !e.metaKey && !e.altKey && rgKey(e), tasks: e => tasksKey(e), review: e => reviewKey(e) };
 window.addEventListener('keydown', (e: KeyboardEvent) => {
   if (LEADER.pass) return;
+  if (VIEW === 'tasks' && $('#v-tasks dialog[open]')) return;   // native modal owns focus, Escape and form keys
   const k = WBKeys.keyName(e); if (!k) return;
   if (e.repeat && (LEADER.on || k === leaderKeyName())) { e.preventDefault(); e.stopPropagation(); return; }   // a held leader is one press: its auto-repeat would pass the key through
   if (LEADER.on) { e.preventDefault(); e.stopPropagation(); leaderKey(k, e); return; }
@@ -5484,11 +5485,12 @@ function setView(v: string) {
   $$('.view').forEach(p => { p.hidden = p.id !== 'v-' + v; });
   if (prev === 'graph' && v !== 'graph') graphStop();
   if (prev === 'agents' && v !== 'agents') meshClose();
+  if (prev === 'tasks' && v !== 'tasks') brainTasksStop();
   if (v === 'agents') meshRender();
   if (v === 'graph') graphStart();
   if (v === 'editor') edEnsure();
   if (v === 'outline') renderOutline();
-  if (v === 'tasks') renderTasks();
+  if (v === 'tasks') { renderTasks(); if (prev !== 'tasks') brainTasksStart(); }
   if (v === 'ranger') renderRanger();
   if (v === 'review') renderReview();
   $('#view-name')!.textContent = VIEW_NAMES[v as ViewName];
@@ -5888,7 +5890,7 @@ function renderOutline() {
   }
 }
 
-// ------------------------------------------------------------------ tasks view: TODO / DOING / DONE bullets from every page
+// ------------------------------------------------------------------ page tasks: TODO keywords in board pages and the notes index
 // Tasks are blocks whose first word is a keyword (the user's Org set; DOING/NOW/LATER read as aliases). Planning lines and
 // key:: value fields sit right under the task line, Logseq-style: SCHEDULED: <2026-10-11 Sat>, session:: board:/agents/x.
 const TASK_KWS = ['TODO', 'NEXT', 'WAITING', 'HOLD', 'SOMEDAY', 'DONE', 'CANCELLED'];
@@ -5988,9 +5990,10 @@ function setTask(t: PageTask, kw: string): boolean {
 }
 function plainTask(s: string): string { return s.replace(/\[\[([^\]]+)\]\]/g, '$1').replace(/\(\(([^)]+)\)\)/g, (_, a) => resolveRef(a)?.text || a).replace(/\s*\[#[A-C]\]/, '').replace(/\s*\^[\w-]+$/, ''); }
 const TK: { sel: string | null; order: string[] } = { sel: null, order: [] };
-// renderTasks keeps the card being dragged on itself (renderTasks.drag).
-type TasksRenderFn = typeof renderTasks & { drag?: TaskRow | null };
-function renderTasks() {
+// renderPageTasks keeps the card being dragged on itself.
+type TasksRenderFn = typeof renderPageTasks & { drag?: TaskRow | null };
+function renderTasks() { if (!brainTasksShowing()) renderPageTasks(); }
+function renderPageTasks() {
   if (DAEMON && Date.now() - TASKS.at > 20000) tasksLoad();
   const tasks = allTasks(), board = $('#tk-board')!, today = TODAY;
   const cols: Record<string, TaskRow[]> = { TODO: [], NEXT: [], WAITING: [], DONE: [] };
@@ -6023,7 +6026,7 @@ function renderTasks() {
       if (i < 3) { const b = el('button', 'mini'); b.textContent = i === 0 ? 'Next' : i === 1 ? 'Wait' : 'Done'; b.title = 'Move to ' + order[i + 1]; b.onclick = () => taskSetKw(t, order[i + 1]); mv.append(b); }
       if (k !== 'DONE') { const b = el('button', 'mini'); b.textContent = '⇢'; b.title = 'Dispatch: paste this task into a shell running an agent (d)'; b.onclick = () => dispatchTask(t).then(r => toast('Dispatched to ' + r.shell + '.')).catch(e => toast(e.message)); mv.append(b); }
       c.addEventListener('click', () => { TK.sel = key; $$('.tk-card.on', board).forEach(x => x.classList.remove('on')); c.classList.add('on'); });
-      c.addEventListener('dragstart', e => { e.dataTransfer!.setData('text/plain', ''); (renderTasks as TasksRenderFn).drag = t; c.classList.add('dragging'); });
+      c.addEventListener('dragstart', e => { e.dataTransfer!.setData('text/plain', ''); (renderPageTasks as TasksRenderFn).drag = t; c.classList.add('dragging'); });
       c.addEventListener('dragend', () => c.classList.remove('dragging'));
       box.append(c);
     }
@@ -6033,19 +6036,26 @@ function renderTasks() {
 }
 function tasksKey(e: KeyboardEvent): boolean {
   const k = e.key; if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (k === 'v') { brainTasksArrange(BT.pages ? BT.arrangement : 'pages'); return true; }
+  if (k === 'a' && BT.availability === 'online') { brainTasksArrange(BT.arrangement === 'columns' ? 'agenda' : 'columns'); return true; }
+  if (brainTasksShowing()) return brainTasksKey(k);
+  if (k === 'r') {
+    if (!BT.pages && SERVED) void brainTasksRefresh();
+    tasksLoad(true).then(() => toast('Tasks reloaded from the index.'));
+    return true;
+  }
   const cur = () => allTasks().find(t => taskKey(t) === TK.sel) || null;
   if (k === 'j' || k === 'k' || k === 'ArrowDown' || k === 'ArrowUp') { const i = TK.order.indexOf(TK.sel!), d = k === 'j' || k === 'ArrowDown' ? 1 : -1; TK.sel = TK.order[clamp(i < 0 ? 0 : i + d, 0, Math.max(0, TK.order.length - 1))] || null; renderTasks(); $('.tk-card.on')?.scrollIntoView({ block: 'nearest' }); return true; }
   const t = cur(); if (!t) { if (k === 't' || k === 'T' || k === 'Enter' || k === 'd') { toast('Pick a task first (j / k or click).'); return true; } return false; }
   if (k === 't' || k === 'T') { taskCycle(t, k === 'T').then(() => renderTasks()); return true; }
   if (k === 'Enter') { taskOpen(t); return true; }
   if (k === 'd') { dispatchTask(t).then(r => toast('Dispatched to ' + r.shell + '.')).catch(e => toast(e.message)); return true; }
-  if (k === 'r') { tasksLoad(true).then(() => toast('Tasks reloaded from the index.')); return true; }
   return false;
 }
 $$('.tk-col').forEach(col => {
   col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('over'); });
   col.addEventListener('dragleave', () => col.classList.remove('over'));
-  col.addEventListener('drop', e => { e.preventDefault(); col.classList.remove('over'); const t = (renderTasks as TasksRenderFn).drag; (renderTasks as TasksRenderFn).drag = null; if (t && COL[t.kw] !== col.dataset.col) taskSetKw(t, col.dataset.col!); });
+  col.addEventListener('drop', e => { e.preventDefault(); col.classList.remove('over'); const t = (renderPageTasks as TasksRenderFn).drag; (renderPageTasks as TasksRenderFn).drag = null; if (t && COL[t.kw] !== col.dataset.col) taskSetKw(t, col.dataset.col!); });
 });
 $('#tk-add')!.addEventListener('submit', async e => {
   e.preventDefault(); const i = $('#tk-in') as HTMLInputElement, text = i.value.trim(); if (!text) return;
@@ -6055,6 +6065,371 @@ $('#tk-add')!.addEventListener('submit', async e => {
   if (!pageEdit(n, ins.from, ins.to, ins.insert)) return toast(`${TODAY} takes no edit yet: the task was not added`);
   i.value = ''; renderTasks(); toast(`Added to ${TODAY}`);
 });
+
+// ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
+type BrainTask = {
+  id: string; number: number; revision: number; title: string; body?: string; tags: string[];
+  props: { state: string; priority?: string | null; due?: string | null; scheduled?: string | null };
+  owner?: string; owner_title?: string; created_by?: string; created_by_title?: string; why?: string; warning?: string; date_list_ended?: boolean;
+};
+type BrainAgenda = { overdue: BrainTask[]; dated: Record<string, BrainTask[]>; next: BrainTask[] };
+type BrainFields = { title?: string; body?: string; state?: string; priority?: string | null; due?: string | null; scheduled?: string | null; tags?: string[]; add_tags?: string[]; remove_tags?: string[]; expect_revision?: number };
+type BrainArrangement = 'columns' | 'agenda' | 'pages';
+type BrainFilter = { q: string; tag: string; state: string };
+type BrainGroup = { id: string; title: string; days: { date?: string; tasks: BrainTask[] }[] };
+type BrainRow = { key: string; task: BrainTask };
+const BRAIN_GROUPS = { TODO: 'To do', NEXT: 'Next', WAITING: 'Waiting', DONE: 'Done' };
+const BRAIN_STEP = Object.keys(BRAIN_GROUPS).map(k => k.toLowerCase());
+const brainEmptyFilter = (): BrainFilter => ({ q: '', tag: '', state: '' });
+const brainToday = () => new Date().toISOString().slice(0, 10);
+const BT = {
+  arrangement: 'columns' as Exclude<BrainArrangement, 'pages'>, pages: false,
+  availability: (SERVED ? 'checking' : 'unconfigured') as 'checking' | 'online' | 'offline' | 'unconfigured',
+  error: '', filter: brainEmptyFilter(), today: brainToday(), groups: [] as BrainGroup[],
+  selected: null as BrainRow | null, rows: [] as BrainRow[], detail: null as string | null,
+  editing: null as BrainTask | null, feedback: new Map<string, string>(), message: '', writing: false,
+  feed: null as EventSource | null, feedDown: false, timer: 0,
+  refreshing: null as Promise<void> | null, queued: null as Promise<void> | null,
+};
+const brainPane = $('#tk-brain')!, brainQuick = $<HTMLInputElement>('#tk-brain-quick')!;
+const brainDetail = $<HTMLDialogElement>('#tk-brain-detail')!, brainEditor = $<HTMLDialogElement>('#tk-brain-editor')!, brainFilter = $<HTMLDialogElement>('#tk-brain-filter')!;
+const brainEditorForm = $<HTMLFormElement>('form', brainEditor)!, brainFilterForm = $<HTMLFormElement>('form', brainFilter)!;
+const brainField = (f: HTMLFormElement, name: string) => f.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+for (const kw of TASK_KWS) {
+  for (const f of [brainEditorForm, brainFilterForm]) {
+    const opt = el('option', '', kw); opt.value = kw.toLowerCase(); brainField(f, 'state').append(opt);
+  }
+}
+class BrainHttpError extends Error {
+  code: string; status: number;
+  constructor(message: string, code: string, status: number) { super(message); this.code = code; this.status = status; }
+}
+async function brainRequest<T>(path: string, method = 'GET', body?: BrainFields): Promise<T> {
+  const r = await hFetch(null, '/api/brain/' + path, { method, ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
+  const value = await r.json().catch(() => null);
+  if (!r.ok || !value) throw new BrainHttpError(value?.error || 'brain is unavailable', value?.code || '', r.status);
+  return value;
+}
+async function brainList({ q, tag, state }: BrainFilter): Promise<BrainTask[]> {
+  const limit = 100, params = new URLSearchParams({ state: state || 'all', limit: String(limit) });
+  if (q) params.set('q', q);
+  if (tag) params.set('tag', tag);
+  const tasks = new Map<string, BrainTask>();   // Offset pages can overlap if an external write changes the order mid-read.
+  for (let offset = 0; ; offset += limit) {
+    params.set('offset', String(offset));
+    const page = (await brainRequest<{ tasks: BrainTask[] }>('tasks?' + params)).tasks;
+    for (const task of page) tasks.set(task.id, task);
+    if (page.length < limit) return [...tasks.values()];
+  }
+}
+async function brainGroups(arrangement: typeof BT.arrangement, filter: BrainFilter, today: string): Promise<BrainGroup[]> {
+  if (arrangement === 'columns') {
+    const tasks = await brainList(filter);
+    const groups = Object.entries(BRAIN_GROUPS).map(([id, title]) => ({ id, title, days: [{ tasks: [] as BrainTask[] }] }));
+    for (const task of tasks) {
+      const col = COL[task.props.state.toUpperCase()] || 'TODO';
+      groups[BRAIN_STEP.indexOf(col.toLowerCase())].days[0].tasks.push(task);
+    }
+    return groups;
+  }
+  const params = new URLSearchParams({ from: today, days: '7' });
+  if (filter.tag) params.set('tag', filter.tag);
+  // Agenda has a tag filter but no q or state parameter: intersect by id, keeping brain's agenda order and reasons.
+  const [agenda, matches] = await Promise.all([
+    brainRequest<BrainAgenda>('agenda?' + params),
+    filter.q || filter.state ? brainList(filter) : null,
+  ]);
+  const ids = matches && new Set(matches.map(t => t.id));
+  const keep = (tasks: BrainTask[] = []) => ids ? tasks.filter(t => ids.has(t.id)) : tasks;
+  const coming = Object.keys(agenda.dated).sort().filter(date => date > today).map(date => ({ date, tasks: keep(agenda.dated[date]) })).filter(day => day.tasks.length);
+  return [
+    { id: 'overdue', title: 'Overdue', days: [{ tasks: keep(agenda.overdue) }] },
+    { id: 'today', title: 'Today', days: [{ tasks: keep(agenda.dated[today]) }] },
+    { id: 'coming', title: 'Coming days', days: coming },
+    { id: 'next', title: 'Next actions', days: [{ tasks: keep(agenda.next) }] },
+  ];
+}
+function brainTasksShowing() { return BT.availability === 'online' && !BT.pages; }
+function brainTasksChrome() {
+  const show = brainTasksShowing();
+  $('#tk-board')!.hidden = show; brainPane.hidden = !show; $('#tk-brain-tools')!.hidden = !show;
+  $('#tk-brain-keys')!.hidden = !show;
+  for (const b of $$<HTMLButtonElement>('[data-task-view]')) {
+    const isPages = b.dataset.taskView === 'pages';
+    b.disabled = !isPages && BT.availability !== 'online';
+    b.setAttribute('aria-pressed', String(b.dataset.taskView === (show ? BT.arrangement : 'pages')));
+  }
+  $('#tk-status')!.textContent = BT.availability === 'checking' ? 'Checking brain…'
+    : BT.availability === 'unconfigured' ? 'brain is not configured. Showing page tasks.'
+    : BT.availability === 'offline' ? `brain is unavailable. Showing page tasks. ${BT.error}`.trim()
+    : BT.error || (show && !BT.groups.length ? 'Loading brain tasks…' : BT.feedDown ? 'brain change feed unavailable. Refreshing periodically.' : '');
+  $('#tk-brain-filters')!.textContent = [BT.filter.q, BT.filter.tag && `tag: ${BT.filter.tag}`, BT.filter.state && `state: ${BT.filter.state}`].filter(Boolean).join(' · ');
+  const message = $('#tk-brain-message')!;
+  message.textContent = BT.message; message.hidden = !BT.message;
+}
+function brainTasksArrange(arrangement: BrainArrangement) {
+  if (arrangement === 'pages') BT.pages = true;
+  else {
+    BT.pages = false;
+    if (BT.arrangement !== arrangement) { BT.arrangement = arrangement; BT.groups = []; }
+    void brainTasksRefresh();
+  }
+  brainTasksChrome();
+  if (brainTasksShowing()) brainTasksRender(); else renderPageTasks();
+}
+function brainTasksStart() {
+  brainTasksChrome();
+  if (!SERVED) return;
+  void brainTasksRefresh();
+  // A task newly hidden from this token disappears without a feed event; also recheck the UTC agenda date.
+  BT.timer = window.setInterval(() => void brainTasksRefresh(), 60000);
+}
+function brainTasksStop() {
+  BT.feed?.close(); BT.feed = null; clearInterval(BT.timer); BT.feedDown = false;
+  BT.groups = []; BT.rows = []; BT.selected = null; brainPane.replaceChildren();
+  for (const d of [brainDetail, brainEditor, brainFilter]) if (d.open) d.close();
+}
+document.addEventListener('visibilitychange', () => {
+  if (VIEW === 'tasks' && document.visibilityState === 'visible') void brainTasksRefresh();
+});
+function brainTasksFeed() {
+  if (BT.availability === 'unconfigured') { BT.feed?.close(); BT.feed = null; return; }
+  if (BT.feed && BT.feed.readyState !== EventSource.CLOSED) return;
+  const feed = BT.feed = new EventSource('/api/brain/changes');
+  const update = (up: boolean) => {
+    if (BT.feed !== feed) return;
+    const refresh = up || !BT.feedDown;
+    BT.feedDown = !up; brainTasksChrome();
+    if (refresh) void brainTasksRefresh();
+  };
+  feed.addEventListener('tasks', (e: MessageEvent<string>) => update(e.data === 'ready' || e.data === 'changed'));
+  feed.onerror = () => update(false);
+}
+function brainTasksRefresh(): Promise<void> | null {
+  if (!SERVED || VIEW !== 'tasks') return null;
+  if (!BT.refreshing) return BT.refreshing = brainTasksRead().finally(() => { BT.refreshing = null; });
+  // One trailing snapshot if changes arrived during the current read.
+  return BT.queued ??= BT.refreshing.then(async () => { BT.queued = null; await brainTasksRefresh(); });
+}
+async function brainTasksRead() {
+  const { arrangement, filter } = BT, today = brainToday();
+  let groups: BrainGroup[] = [], error = '', availability: typeof BT.availability = 'online';
+  try { groups = await brainGroups(arrangement, filter, today); }
+  catch (e) {
+    if (e instanceof BrainHttpError && e.code === 'brain_not_configured') availability = 'unconfigured';
+    else if (e instanceof BrainHttpError && e.status === 400) error = e.message;
+    else { availability = 'offline'; if (e instanceof BrainHttpError && e.code !== 'brain_unavailable') error = e.message; }
+  }
+  if (VIEW !== 'tasks' || arrangement !== BT.arrangement || filter !== BT.filter) return;
+  const wasShowing = brainTasksShowing();
+  Object.assign(BT, { groups, today, error, availability });
+  brainTasksChrome();
+  if (brainTasksShowing()) brainTasksRender();
+  else {
+    brainPane.replaceChildren(); BT.rows = []; BT.selected = null;
+    if (brainDetail.open) brainDetail.close();
+    if (wasShowing) renderPageTasks();
+  }
+  brainTasksFeed();
+}
+function brainTaskMeta(t: BrainTask): [string, string?][] {
+  const { state, priority, scheduled, due } = t.props;
+  const open = state !== 'done' && state !== 'cancelled';
+  const overdue = (date: string) => open && date.slice(0, 10) < BT.today;
+  const date = (label: string, value: string, over: boolean): [string, string?] => [label + ' ' + value + (over ? ' · overdue' : ''), over ? 'over' : ''];
+  const parts: [string, string?][] = [[state.toUpperCase()]];
+  if (priority) parts.push(['#' + priority, 'prio']);
+  if (scheduled) parts.push(date('Scheduled', scheduled, !due && overdue(scheduled)));
+  if (due) parts.push(date('Deadline', due, overdue(due)));
+  if (t.why) parts.push([t.why === 'due+scheduled' ? 'Due and scheduled' : t.why === 'due' ? 'Due' : t.why === 'scheduled' ? 'Scheduled' : t.why]);
+  if (t.tags.length) parts.push([t.tags.map(tag => '#' + tag).join(' ')]);
+  parts.push(['For: ' + (t.owner_title || t.owner || 'not reported')], ['By: ' + (t.created_by_title || t.created_by || 'not reported')]);
+  return parts;
+}
+function brainTasksRender() {
+  const focus = document.activeElement?.closest<HTMLElement>('#tk-brain .tk-card')?.dataset.key;
+  const rows: BrainRow[] = [];
+  const cols = BT.groups.map(({ id, title, days }) => {
+    const column = el('section', 'tk-col'); column.dataset.col = id;
+    const h = el('h3', '', title), cards = el('div', 'tk-cards');
+    h.append(el('span', 'tk-n', days.reduce((n, day) => n + day.tasks.length, 0)));
+    column.append(h, cards);
+    for (const { date, tasks } of days) {
+      if (date) cards.append(el('h4', 'tk-agenda-day', date));
+      for (const task of tasks) {
+        const key = `${id}:${date || ''}:${task.id}:${task.why || ''}`, row = { key, task }; rows.push(row);
+        const card = el('div', 'tk-card' + (COL[task.props.state.toUpperCase()] === 'DONE' ? ' done' : ''));
+        card.dataset.key = key; card.dataset.taskId = task.id; card.tabIndex = -1;
+        const meta = el('div', 'tk-meta');
+        meta.append(...brainTaskMeta(task).map(([text, cls]) => el('span', cls, text)));
+        const open = el('button', 'tk-page', `task:${task.number}`); open.type = 'button'; open.title = 'Open task (Enter)';
+        open.onclick = () => brainTaskOpen(task);
+        card.append(el('div', 'tk-t', task.title), meta, open);
+        const feedback = BT.feedback.get(task.id);
+        if (feedback) card.append(el('p', 'tk-feedback', feedback));
+        card.onclick = () => brainTaskSelect(row);
+        card.ondblclick = () => brainTaskOpen(task);
+        cards.append(card);
+      }
+    }
+    if (!cards.childElementCount) cards.append(el('p', 'muted small', 'Nothing here.'));
+    return column;
+  });
+  BT.rows = rows;
+  const selected = rows.find(r => r.key === BT.selected?.key) || rows.find(r => r.task.id === BT.selected?.task.id) || null;
+  brainPane.replaceChildren(...cols);
+  brainTaskSelect(selected);
+  if (focus) ($$('.tk-card', brainPane).find(c => c.dataset.key === focus) || $('.tk-card.on', brainPane))?.focus({ preventScroll: true });
+  if (brainDetail.open) {
+    const task = rows.find(r => r.task.id === BT.detail)?.task;
+    if (task) brainTaskDetail(task); else brainDetail.close();
+  }
+}
+function brainTaskSelect(row: BrainRow | null) {
+  BT.selected = row;
+  for (const card of $$('.tk-card', brainPane)) card.classList.toggle('on', card.dataset.key === row?.key);
+}
+function brainTaskDetail(t: BrainTask) {
+  $('#tk-brain-detail-title')!.textContent = t.title;
+  $('.tk-detail-meta', brainDetail)!.textContent = [`task:${t.number}`, ...brainTaskMeta(t).map(([text]) => text)].join(' · ');
+  $('.tk-body', brainDetail)!.textContent = t.body || '(No body)';
+  $('#tk-brain-edit')!.hidden = BT.writing;
+}
+function brainTaskOpen(t: BrainTask) {
+  BT.detail = t.id; brainTaskDetail(t); if (!brainDetail.open) brainDetail.showModal();
+}
+function brainFormMessage(message: string) {
+  const p = $('.tk-form-message', brainEditor)!; p.textContent = message; p.hidden = !message;
+}
+function brainTaskEdit(t: BrainTask | null, title = '', hint = '') {
+  if (BT.writing || !brainTasksShowing()) return;
+  if (brainDetail.open) brainDetail.close();
+  BT.editing = t;
+  $('#tk-brain-editor-title')!.textContent = t ? `Edit task:${t.number}` : 'New brain task';
+  const values = { title: t?.title ?? title, body: t?.body || '', state: t?.props.state || 'todo', priority: t?.props.priority || '', scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: '', remove_tags: '' };
+  for (const [key, value] of Object.entries(values)) brainField(brainEditorForm, key).value = value;
+  $('#tk-brain-add-tags')!.firstChild!.textContent = t ? 'Add tags ' : 'Tags ';
+  $('#tk-brain-remove-tags')!.hidden = !t;
+  brainFormMessage(hint);
+  brainEditor.showModal();
+}
+async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise<boolean> {
+  if (BT.writing || !brainTasksShowing()) return false;
+  BT.writing = true; BT.message = '';
+  if (t) BT.feedback.delete(t.id);
+  let ok = false;
+  try {
+    const saved = t
+      ? await brainRequest<BrainTask>(`tasks/${encodeURIComponent(t.id)}`, 'PATCH', { ...fields, expect_revision: t.revision })
+      : await brainRequest<BrainTask>('tasks', 'POST', fields);
+    const message = saved.warning || (saved.date_list_ended ? 'Date list ended.' : '');
+    if (message) { BT.feedback.set(saved.id, message); BT.message = message; }
+    if (!t) toast(`Added task:${saved.number}.`);
+    ok = true;
+  } catch (e) {
+    const message = e instanceof BrainHttpError ? e.message : 'Could not reach brain. Check the current task before trying again.';
+    BT.message = message;
+    if (t) BT.feedback.set(t.id, message);
+  } finally {
+    // Never move or rewrite a card from a draft. A repeat, refusal or ambiguous network failure can all differ from it.
+    await brainTasksRefresh();
+    BT.writing = false;
+    if (VIEW === 'tasks') brainTasksChrome();
+  }
+  return ok;
+}
+function brainTaskCycle(t: BrainTask, back: boolean) {
+  const i = BRAIN_STEP.indexOf((COL[t.props.state.toUpperCase()] || 'TODO').toLowerCase());
+  void brainTaskWrite(t, { state: BRAIN_STEP[(i + (back ? 3 : 1)) % 4] });
+}
+function brainOpenFilter() {
+  for (const [key, value] of Object.entries(BT.filter)) brainField(brainFilterForm, key).value = value;
+  brainFilter.showModal();
+}
+function brainApplyFilter(filter: BrainFilter) {
+  BT.filter = filter; BT.groups = []; brainFilter.close(); brainTasksChrome(); brainTasksRender(); void brainTasksRefresh();
+}
+function brainTasksKey(k: string): boolean {
+  if (k === 'j' || k === 'k' || k === 'ArrowDown' || k === 'ArrowUp') {
+    const i = BT.rows.indexOf(BT.selected!), d = k === 'j' || k === 'ArrowDown' ? 1 : -1;
+    brainTaskSelect(BT.rows[clamp(i < 0 ? 0 : i + d, 0, BT.rows.length - 1)] || null);
+    const card = $('.tk-card.on', brainPane);
+    card?.focus({ preventScroll: true }); card?.scrollIntoView({ block: 'nearest' }); return true;
+  }
+  if (k === 'r') { void brainTasksRefresh(); return true; }
+  if (k === '/') { brainOpenFilter(); return true; }
+  if (k === 'n') { brainQuick.focus(); return true; }
+  if (k === 'N') { brainTaskEdit(null); return true; }
+  if (!['Enter', 'e', 't', 'T'].includes(k)) return false;
+  const t = BT.selected?.task;
+  if (!t) toast('Pick a task first (j / k or click).');
+  else if (k === 'Enter') brainTaskOpen(t);
+  else if (k === 'e') brainTaskEdit(t);
+  else brainTaskCycle(t, k === 'T');
+  return true;
+}
+function brainQuickFields(text: string): BrainFields | null {
+  // The separator opts in to parsing, so prose containing # or a date is always a literal title.
+  const i = text.lastIndexOf(' -- ');
+  if (i < 0) return { title: text };
+  const title = text.slice(0, i).trim(), tags: string[] = [], fields: BrainFields = { title };
+  if (!title) return null;
+  for (const token of text.slice(i + 4).trim().split(/\s+/)) {
+    const tag = token.slice(1);
+    if (token[0] === '#' && [...tag].length <= 64 && /^(?![+.-])[^\s"(),:\p{C}]+$/u.test(tag)) { tags.push(tag); continue; }
+    const m = /^(due|scheduled):(\d{4}-\d{2}-\d{2})$/.exec(token);
+    if (!m) return null;
+    const field = m[1] as 'due' | 'scheduled', day = m[2], date = new Date(day);
+    if (field in fields || day.startsWith('0000') || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== day) return null;
+    fields[field] = day;
+  }
+  if (tags.length) fields.tags = tags;
+  return fields;
+}
+for (const b of $$<HTMLButtonElement>('[data-task-view]')) b.onclick = () => brainTasksArrange(b.dataset.taskView as BrainArrangement);
+$('#tk-brain-new')!.onclick = () => brainTaskEdit(null);
+$('#tk-brain-search')!.onclick = brainOpenFilter;
+$('#tk-brain-edit')!.onclick = () => brainTaskEdit(BT.rows.find(r => r.task.id === BT.detail)?.task ?? null);
+$('#tk-brain-clear-filter')!.onclick = () => brainApplyFilter(brainEmptyFilter());
+brainQuick.addEventListener('keydown', e => { if (e.key === 'Escape') brainQuick.blur(); });
+$('#tk-brain-capture')!.onsubmit = async e => {
+  e.preventDefault();
+  const value = brainQuick.value, text = value.trim();
+  if (!text || BT.writing) return;
+  const fields = brainQuickFields(text);
+  if (!fields) { brainTaskEdit(null, text, 'Could not read the capture suffix. Use the date and tag fields.'); return; }
+  if (await brainTaskWrite(null, fields) && brainQuick.value === value) brainQuick.value = '';
+};
+brainFilterForm.onsubmit = e => {
+  if ((e.submitter as HTMLButtonElement | null)?.formMethod === 'dialog') return;
+  e.preventDefault();
+  brainApplyFilter({ q: brainField(brainFilterForm, 'q').value.trim(), tag: brainField(brainFilterForm, 'tag').value.trim(), state: brainField(brainFilterForm, 'state').value });
+};
+brainEditorForm.onsubmit = async e => {
+  if ((e.submitter as HTMLButtonElement | null)?.formMethod === 'dialog') return;
+  e.preventDefault();
+  if (BT.writing) return;
+  const t = BT.editing, value = (key: string) => brainField(brainEditorForm, key).value;
+  const fields: BrainFields = {}, title = value('title'), body = value('body'), state = value('state');
+  if (!title.trim()) { brainFormMessage('Title is required.'); return; }
+  if (!t || title !== t.title) fields.title = title.trim();
+  if (t ? body !== (t.body || '').replace(/\r\n?/g, '\n') : body) fields.body = body;
+  if (!t || state !== t.props.state) fields.state = state;
+  for (const key of ['priority', 'due', 'scheduled'] as const) {
+    const v = value(key).trim() || null;
+    if (t ? v !== (t.props[key] || null) : v) fields[key] = v;
+  }
+  const tags = (key: string) => value(key).split(/[\s,]+/).filter(Boolean);
+  const add = tags('add_tags'), remove = tags('remove_tags');
+  if (add.length) fields[t ? 'add_tags' : 'tags'] = add;
+  if (t && remove.length) fields.remove_tags = remove;
+  if (t) {
+    brainEditor.close();
+    if (Object.keys(fields).length) await brainTaskWrite(t, fields);
+  } else if (await brainTaskWrite(null, fields)) {
+    brainEditor.close(); brainQuick.value = '';
+  } else if (brainEditor.open) brainFormMessage(BT.message || 'brain is unavailable.');
+};
 
 function toggleSide(open?: boolean | null) {
   open = open ?? !document.body.classList.contains('side-open');
@@ -9739,7 +10114,7 @@ function deskAttnTick() {   // new cards that need a look join the attention des
 // match; a leading - negates a word, and commas give alternatives inside one (kind:term,acp). tag:T kind:K host:H
 // board:/PATH state:S name:TEXT, or a bare word for name:. Like desk 9 the members are found again each time the desk
 // is entered, cards that start to match join it while it is shown, and a card that stops matching stays until the desk
-// is left. It reads the board only: tasks and notes are brain's (brain docs/API.md), and Workbench has no brain client yet.
+// is left. It reads the board only; brain tasks are shown in the Tasks view.
 const QKIND: Record<string, string[]> = { page: ['buffer'], note: ['buffer'], buffer: ['buffer'], shell: ['term'], terminal: ['term'], term: ['term'], agent: ['acp', 'agent'], acp: ['acp', 'agent'], folder: ['frame'], frame: ['frame'], ref: ['ref'], artifact: ['artifact'], web: ['web'], sketch: ['sketch'], image: ['image'] };
 const QFIELDS = ['tag', 'kind', 'host', 'board', 'state', 'name'];
 function deskQueryParse(q: string): { neg: boolean; field: string; vals: string[] }[] | string {

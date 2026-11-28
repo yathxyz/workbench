@@ -1,0 +1,193 @@
+import http from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+const STATES = ['todo', 'next', 'waiting', 'hold', 'someday', 'done', 'cancelled'];
+const OPTIONAL_PROPS = ['priority', 'due', 'scheduled'] as const;
+type DateProp = 'due' | 'scheduled';
+type Props = { state: string; priority?: string; due?: string; scheduled?: string; recur?: string; closed?: string; last_done?: string; date_list_exhausted_through?: string };
+type Task = { id: string; kind: 'task'; title: string; body: string; props: Props; tags: string[]; trust: 'agent'; revision: number; number: number; created_by: string; created_by_title: string; owner?: string; owner_title?: string; deleted_at: null; updated_at: string };
+type Change = { cursor: string; op: 'created' | 'changed'; at: string; id: string };
+const OPEN = (task: Task) => !['done', 'cancelled'].includes(task.props.state);
+const Q = '"release notes" -tag:hidden';
+export const UNSAFE_TITLE = '<img data-brain-probe src=x> literal title';
+export const UNSAFE_BODY = '<svg data-brain-probe onload="window.__xss=1"></svg>\nLiteral task body.';
+export const HIDING_REFUSAL = 'removing a hiding tag takes owner trust: restricted';
+export const WARNING = 'checklist source unavailable';
+const CONFLICT = 'stale revision: task is now at revision';
+const DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?$/;
+const datePart = (d?: string) => d?.slice(0, 10);
+const shift = (d: string, days: number) => new Date(Date.parse(d + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+const json = (r: ServerResponse, status: number, body: unknown) => r.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+const error = (r: ServerResponse, status: number, message: string) => json(r, status, { error: message });
+const tag = (t: string) => t.normalize('NFKC').toLowerCase();
+const tags = (ts: string[]) => [...new Set(ts.map(tag))].sort();
+
+// Only the Brain 0.14 calls this UI makes. The appendix leaves the list envelope and the
+// dated row layout implicit: this fixture uses {tasks} and a date-keyed map of full rows with why.
+// Search models just the fixture's quoted phrase and negative tag. Two seeded completions
+// model documented write results, not a general recurrence or checklist engine.
+export async function startBrain(token: string) {
+  const tasks = new Map<string, Task>();
+  const changes: Change[] = [];
+  const misses: string[] = [];
+  const log: { method: string; path: string; query: URLSearchParams }[] = [];
+  const writes: { body: Record<string, unknown>; bytes: number }[] = [];
+  const pending = new Map<ServerResponse, () => void>();
+  const startCursor = 9007199254740993n;
+  const cursor = () => String(startCursor + BigInt(changes.length));
+  let available = true, biggestPollCount = 0;
+  const today = new Date().toISOString().slice(0, 10), yesterday = shift(today, -1), tomorrow = shift(today, 1);
+  function create(title: string, props: Props, ts: string[] = [], body = '', owner?: string) {
+    const number = tasks.size + 1;
+    const id = '0194a000-0000-7000-8000-' + number.toString(16).padStart(12, '0');
+    const t: Task = { id, kind: 'task', title, body, props, tags: tags(ts), trust: 'agent', revision: 1, number, created_by: 'fixture-agent', created_by_title: 'Fixture Agent', owner: owner && 'fixture-owner', owner_title: owner, deleted_at: null, updated_at: new Date().toISOString() };
+    tasks.set(id, t); return t;
+  }
+  const old = create('Overdue release notes', { state: 'todo', priority: 'A', due: yesterday }, ['release', 'restricted'], 'Review the release notes.', 'Fixture Owner');
+  const now = create('Review release notes', { state: 'waiting', due: today, scheduled: today }, ['release']);
+  const upcoming = create('Upcoming review', { state: 'todo', scheduled: tomorrow + 'T10:00' }, ['release']);
+  const next = create('An undated next action', { state: 'next' });
+  const closed = create('Completed release notes', { state: 'done', closed: today }, ['release']);
+  create(UNSAFE_TITLE, { state: 'hold' }, ['literal'], UNSAFE_BODY);
+  create('Hidden release notes', { state: 'todo' }, ['release', 'hidden']);
+  const ended = create('Published date list', { state: 'someday', scheduled: today, recur: 'dates:' + today }, [], '- [x] last step');
+  const repeated = create('Repeat with unavailable checklist', { state: 'someday', scheduled: today, recur: '+1d' }, [], '- [x] same step');
+  create('Release notes without release tag', { state: 'todo' });
+  function broadcast(op: Change['op'], t: Task) {
+    changes.push({ cursor: String(startCursor + BigInt(changes.length + 1)), op, id: t.id, at: t.updated_at });
+    for (const send of pending.values()) send();
+  }
+  function external(id: string, title: string) {
+    const t = tasks.get(id)!; t.title = title; t.revision++; t.updated_at = new Date().toISOString(); broadcast('changed', t);
+  }
+  function setAvailable(on: boolean) {
+    available = on;
+    if (!on) for (const r of pending.keys()) r.destroy();
+  }
+  function unsupported(r: ServerResponse, what: string, status = 400) {
+    misses.push(what); error(r, status, 'brain fixture does not implement ' + what);
+  }
+  const sameDay = (t: Task, key: DateProp, day: string) => datePart(t.props[key]) === day;
+  async function route(req: IncomingMessage, r: ServerResponse) {
+    if (!available) { r.destroy(); return; }
+    if (req.headers.authorization !== 'Bearer ' + token) return error(r, 401, 'unknown brain token');
+    const url = new URL(req.url!, 'http://127.0.0.1'), path = url.pathname, query = url.searchParams, method = req.method!;
+    log.push({ method, path, query });
+    const patch = /^\/v1\/tasks\/([0-9a-f-]{36})$/.exec(path), id = patch?.[1];
+    if (method === 'GET' && path === '/v1/tasks') {
+      if ([...query.keys()].some(k => !['state', 'tag', 'q', 'limit', 'offset'].includes(k))) return unsupported(r, 'task list parameters');
+      const state = (query.get('state') ?? 'open').split(','), label = query.get('tag'), q = query.get('q');
+      if (q !== null && q !== Q) return unsupported(r, 'search expression');
+      if (state.some(k => !['open', 'closed', 'all', ...STATES].includes(k))) return error(r, 400, 'invalid task state');
+      const anyDate = (t: Task) => [t.props.due, t.props.scheduled].filter(Boolean).sort()[0] || '9999';
+      const rows = [...tasks.values()].filter(t => (state.includes('all') || state.includes(t.props.state) || state.includes(OPEN(t) ? 'open' : 'closed'))
+        && (!label || t.tags.includes(tag(label))) && (!q || (/\brelease notes\b/i.test(t.title + '\n' + t.body) && !t.tags.includes('hidden'))));
+      rows.sort((a, b) => Number(OPEN(b)) - Number(OPEN(a)) || (a.props.priority ?? 'B').localeCompare(b.props.priority ?? 'B')
+        || anyDate(a).localeCompare(anyDate(b)) || a.title.localeCompare(b.title));
+      const offset = Number(query.get('offset') ?? 0), limit = Number(query.get('limit') ?? rows.length);
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0) return error(r, 400, 'invalid task pagination');
+      return json(r, 200, { tasks: rows.slice(offset, offset + limit) });
+    }
+    if (method === 'GET' && path === '/v1/agenda') {
+      if ([...query.keys()].some(k => !['from', 'days', 'tag'].includes(k))) return unsupported(r, 'agenda parameters (only stored dates are implemented)');
+      const from = query.get('from') ?? today, days = Number(query.get('days') ?? 7), label = query.get('tag');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !Number.isFinite(Date.parse(from)) || !Number.isInteger(days) || days < 1 || days > 366) return error(r, 400, 'invalid agenda window');
+      const rows = [...tasks.values()].filter(t => OPEN(t) && (!label || t.tags.includes(tag(label))));
+      const overdue = rows.filter(t => (datePart(t.props.due ?? t.props.scheduled) ?? '9999') < from);
+      const dated: Record<string, (Task & { why: string })[]> = {};
+      for (let i = 0; i < days; i++) {
+        const day = shift(from, i);
+        const forDay = rows.filter(t => sameDay(t, 'due', day) || sameDay(t, 'scheduled', day));
+        if (forDay.length) dated[day] = forDay.map(t => ({ ...t, why: (['due', 'scheduled'] as const).filter(k => sameDay(t, k, day)).join('+') }));
+      }
+      return json(r, 200, { overdue, dated, next: rows.filter(t => t.props.state === 'next' && !t.props.due && !t.props.scheduled) });
+    }
+    if (method === 'GET' && path === '/v1/changes') {
+      if ([...query.keys()].some(k => !['after', 'kind', 'wait', 'limit'].includes(k))) return unsupported(r, 'change feed parameters');
+      const after = query.get('after');
+      if (after === 'now') return json(r, 200, { cursor: cursor(), changes: [] });
+      const wait = Number(query.get('wait')), limit = Number(query.get('limit') ?? Number.MAX_SAFE_INTEGER);
+      if (!after || !/^\d+$/.test(after) || BigInt(after) < startCursor || BigInt(after) > BigInt(cursor()) || query.get('kind') !== 'task'
+        || !Number.isInteger(wait) || wait <= 0 || wait > 50 || !Number.isSafeInteger(limit) || limit <= 0)
+        return unsupported(r, 'change poll (requires original cursor, kind=task and a positive wait)');
+      const start = Number(BigInt(after) - startCursor);
+      const send = () => {
+        pending.delete(r); clearTimeout(timer);
+        const page = changes.slice(start, start + limit);
+        const distinct = new Map<string, Change>();
+        for (const change of page) { distinct.delete(change.id); distinct.set(change.id, change); }
+        json(r, 200, { cursor: page.at(-1)?.cursor ?? after, changes: [...distinct.values()].map(({ id, ...change }) => ({ ...change, node: tasks.get(id)! })) });
+      };
+      const timer = setTimeout(send, wait * 1000);
+      if (start < changes.length) return send();
+      pending.set(r, send); biggestPollCount = Math.max(biggestPollCount, pending.size);
+      r.once('close', () => { pending.delete(r); clearTimeout(timer); });
+      return;
+    }
+    if ((method === 'POST' && path === '/v1/tasks') || (method === 'PATCH' && id)) {
+      const len = req.headers['content-length'];
+      if (!len || !/^\d+$/.test(len) || req.headers['transfer-encoding']) { r.setHeader('Connection', 'close'); return error(r, 411, 'Content-Length required'); }
+      if (Number(len) > 2 * 1024 * 1024) { r.setHeader('Connection', 'close'); return error(r, 413, 'body too large'); }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks);
+      if (raw.length !== Number(len)) return error(r, 400, 'wrong Content-Length');
+      let body: Record<string, unknown>;
+      try { body = JSON.parse(raw.toString('utf8')); } catch { return error(r, 400, 'invalid JSON'); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return error(r, 400, 'expected an object');
+      writes.push({ body, bytes: raw.length });
+      const fields = ['title', 'body', 'state', ...OPTIONAL_PROPS, ...(id ? ['add_tags', 'remove_tags', 'expect_revision'] : ['tags'])];
+      if (Object.keys(body).some(k => !fields.includes(k))) return unsupported(r, 'task mutation field');
+      if ((!id || 'title' in body) && (typeof body.title !== 'string' || !body.title.trim())) return error(r, 400, 'title must not be empty');
+      if ('body' in body && typeof body.body !== 'string') return error(r, 400, 'body must be text');
+      if ('state' in body && (typeof body.state !== 'string' || !STATES.includes(body.state))) return error(r, 400, 'invalid task state');
+      if (body.priority != null && (typeof body.priority !== 'string' || !['A', 'B', 'C'].includes(body.priority))) return error(r, 400, 'invalid priority');
+      for (const key of ['due', 'scheduled']) {
+        const value = body[key];
+        if (value != null && (typeof value !== 'string' || !DATE.test(value))) return error(r, 400, 'invalid task date');
+      }
+      for (const key of ['tags', 'add_tags', 'remove_tags']) {
+        const value = body[key];
+        if (key in body && (!Array.isArray(value) || value.some(t => typeof t !== 'string'))) return error(r, 400, 'expected tag array');
+      }
+      if (body.title === 'Credential refusal probe') return error(r, 400, 'fixture refused credential ' + token);
+      const current = id ? tasks.get(id) : undefined;
+      if (id && !current) return error(r, 404, 'task not found');
+      if (current && !Number.isInteger(body.expect_revision)) return unsupported(r, 'PATCH without strict expect_revision');
+      if (current && body.expect_revision !== current.revision) return error(r, 409, `${CONFLICT} ${current.revision}`);
+      const removed = tags((body.remove_tags as string[]) ?? []);
+      if (current?.tags.includes('restricted') && removed.includes('restricted')) return error(r, 403, HIDING_REFUSAL);
+      const t = current ?? create(body.title as string, { state: 'todo' }, body.tags as string[] | undefined, body.body as string | undefined);
+      if (typeof body.title === 'string') t.title = body.title;
+      if (typeof body.body === 'string') t.body = body.body;
+      if (typeof body.state === 'string') t.props.state = body.state;
+      for (const key of OPTIONAL_PROPS) {
+        const value = body[key];
+        if (value === null) delete t.props[key]; else if (typeof value === 'string') t.props[key] = value;
+      }
+      t.tags = tags([...t.tags, ...((body.add_tags as string[]) ?? [])]).filter(k => !removed.includes(k));
+      const completed = !OPEN(t);
+      if (completed) t.props.closed = today; else delete t.props.closed;
+      let outcome: { date_list_ended?: true; warning?: string } = {};
+      if (completed && t === ended) {
+        t.props.last_done = today; t.props.date_list_exhausted_through = today; outcome = { date_list_ended: true };
+      } else if (completed && t === repeated) {
+        delete t.props.closed; t.props.state = 'todo'; t.props.last_done = today;
+        t.props.scheduled = tomorrow; t.body = '- [ ] same step'; outcome = { warning: WARNING };
+      }
+      if (current) t.revision++;
+      t.updated_at = new Date().toISOString(); broadcast(current ? 'changed' : 'created', t);
+      return json(r, current ? 200 : 201, { ...t, ...outcome });
+    }
+    unsupported(r, method + ' ' + path, 404);
+  }
+  const server = http.createServer((req, r) => {
+    route(req, r).catch(e => { misses.push(String(e.message)); if (!r.headersSent && !r.destroyed) error(r, 500, 'fixture failed'); });
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+  return { url, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
+    old, now, upcoming, next, closed, ended, repeated, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
+}

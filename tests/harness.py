@@ -49,6 +49,9 @@ stdout once done, {"event": ..., "what": ...}:
                                     <boardsDir>/<host>.pre-edwind.json (event "board", what the
                                     board file's path): a board prepared outside the browser, as a
                                     deploy would find it (R8.17 migration checks)
+  "brain {\"url\": \"…\", \"tokenFile\": \"…\"}" / "brain off"
+                                    enable or remove brain in web.json, then restart only wb-web
+                                    (event "restarted", what "brain")
 An unknown line is answered with {"event": "error", "what": <the line>}. --dogfood uses the real
 HOME, no canaries, ignores stdin, and still uses a temporary state directory and a fresh, empty
 boards directory. --board FILE seeds <boardsDir>/<host>.json from FILE before anything starts.
@@ -436,6 +439,22 @@ class Harness:
         self.stop_proc(self.web)
         self.start_web()
 
+    def set_brain(self, config):
+        """Change only wb-web's test config, leaving the shared board and hub intact."""
+        before = self.web_config.pop("brain", None)
+        if config is not None:
+            self.web_config["brain"] = config
+        try:
+            self.write_json("web.json", self.web_config)
+            self.restart_web()
+        except (OSError, RuntimeError):
+            self.web_config.pop("brain", None)
+            if before is not None:
+                self.web_config["brain"] = before
+            self.write_json("web.json", self.web_config)
+            self.restart_web()
+            raise
+
     def stop(self):
         if self.tcp_server is not None:
             try:
@@ -566,6 +585,18 @@ def main():
                 event("board", h.seed_board(rest))
             except (OSError, ValueError) as e:
                 event("error", f"board {rest}: {e}")
+            return True
+        if verb == "brain" and rest:
+            try:
+                config = None if rest == "off" else json.loads(rest)
+                if rest != "off" and (not isinstance(config, dict) or config.keys() != {"url", "tokenFile"}
+                                      or not all(isinstance(v, str) and v for v in config.values())):
+                    raise ValueError('brain expects {"url": "...", "tokenFile": "..."} or off')
+                h.set_brain(config)
+                event("restarted", "brain")
+            except (OSError, RuntimeError, ValueError) as e:
+                print(f"harness: could not configure brain: {e}\n{h.log_tail('web')}", file=sys.stderr, flush=True)
+                event("error", "brain")
             return True
         event("error", line)
         return True
