@@ -194,11 +194,11 @@
       <label>Title <input name="title" required autocomplete="off"></label>
       <label>Body <textarea name="body" rows="6"></textarea></label>
       <div class="tk-fields">
-        <label>State <select name="state"></select></label>
-        <label>Priority <select name="priority"><option value="">None</option><option>A</option><option>B</option><option>C</option></select></label>
+        <label><span id="tk-edit-state-label">State</span><select name="state" aria-labelledby="tk-edit-state-label"></select></label>
+        <label><span id="tk-edit-priority-label">Priority</span><select name="priority" aria-labelledby="tk-edit-priority-label"><option value="">None</option><option>A</option><option>B</option><option>C</option></select></label>
         <label>Scheduled <input name="scheduled" placeholder="YYYY-MM-DD or date and time" autocomplete="off"></label>
         <label>Deadline <input name="due" placeholder="YYYY-MM-DD or date and time" autocomplete="off"></label>
-        <label id="tk-brain-add-tags">Add tags <input name="add_tags" placeholder="Space- or comma-separated" autocomplete="off"></label>
+        <label><span id="tk-edit-tags-label">Add tags</span><input name="add_tags" aria-labelledby="tk-edit-tags-label" placeholder="Space- or comma-separated" autocomplete="off"></label>
         <label id="tk-brain-remove-tags">Remove tags <input name="remove_tags" placeholder="Space- or comma-separated" autocomplete="off"></label>
       </div>
       <div class="tk-actions">
@@ -212,7 +212,7 @@
       <h3 id="tk-brain-filter-title">Filter brain tasks</h3>
       <label>Search <input name="q" placeholder='tag:home and ("growth cone" or axon) -dish' autocomplete="off"></label>
       <label>Tag <input name="tag" autocomplete="off"></label>
-      <label>State <select name="state"><option value="">All</option><option value="open">Open</option><option value="closed">Closed</option></select></label>
+      <label><span id="tk-filter-state-label">State</span><select name="state" aria-labelledby="tk-filter-state-label"><option value="">All</option><option value="open">Open</option><option value="closed">Closed</option></select></label>
       <div class="tk-actions">
         <button type="submit">Apply</button>
         <button id="tk-brain-clear-filter" type="button">Clear filters</button>

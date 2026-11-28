@@ -6308,7 +6308,7 @@ function brainTaskEdit(t: BrainTask | null, title = '', hint = '') {
   $('#tk-brain-editor-title')!.textContent = t ? `Edit task:${t.number}` : 'New brain task';
   const values = { title: t?.title ?? title, body: t?.body || '', state: t?.props.state || 'todo', priority: t?.props.priority || '', scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: '', remove_tags: '' };
   for (const [key, value] of Object.entries(values)) brainField(brainEditorForm, key).value = value;
-  $('#tk-brain-add-tags')!.firstChild!.textContent = t ? 'Add tags ' : 'Tags ';
+  $('#tk-edit-tags-label')!.textContent = t ? 'Add tags' : 'Tags';
   $('#tk-brain-remove-tags')!.hidden = !t;
   brainFormMessage(hint);
   brainEditor.showModal();

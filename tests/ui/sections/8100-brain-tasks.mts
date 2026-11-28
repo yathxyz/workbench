@@ -156,7 +156,7 @@ await section('Brain Tasks', async () => {
       await card(p, 'Edited café').click(); await key(p, 'Shift+N'); await editor(p).waitFor();
       const ambiguous = 'Literal #review due:tomorrow';
       await field(p, 'Title').fill(ambiguous); await field(p, 'Body').fill('Capture with explicit fields.');
-      await field(p, /^(?:Add )?tags$/i).fill('field-added');
+      await field(p, 'Tags').fill('field-added');
       const fieldsResult = await mutate(p, 'POST', 'tasks', () => save(p));
       await row(p, ambiguous).waitFor();
       const fromFields = f.writes.at(-1)?.body;
@@ -221,8 +221,11 @@ await section('Brain Tasks', async () => {
         && (await Promise.all(replies.map(async r => !((await r.text()) + JSON.stringify(await r.allHeaders())).includes(token)))).every(Boolean));
       const before = f.log.filter(r => r.method !== 'GET').length;
       const post = (body: object) => api(PREFIX + 'tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      // Cross the limit on the last byte so Caddy can finish writing the upstream request before the 413.
+      const oversized = { title: 'Oversize body', body: '' };
+      oversized.body = 'x'.repeat((1 << 20) + 1 - JSON.stringify(oversized).length);
       const [unknown, large, outside] = await Promise.all([post({ title: 'Unknown field', props: { private: 'not a named field' } }),
-        post({ title: 'Oversize body', body: 'x'.repeat(2 * 1024 * 1024) }), api(PREFIX + 'whoami')]);
+        post(oversized), api(PREFIX + 'whoami')]);
       check('Brain Tasks: unlisted route, unknown mutation field and oversized body stop at Workbench',
         outside.status === 404 && unknown.status === 400 && large.status === 413 && f.log.filter(r => r.method !== 'GET').length === before
         && !f.log.some(r => r.path === '/v1/whoami'), [outside.status, unknown.status, large.status]);
