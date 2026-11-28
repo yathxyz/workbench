@@ -47,6 +47,8 @@ pub struct Config {
     /// Image providers for the canvas's media cards (F-A41). Absent means none: the
     /// cards that make images say so, and describe and expand still use `sample`.
     pub media: Option<MediaConfig>,
+    /// The optional upstream for the browser's Tasks view.
+    pub brain: Option<BrainConfig>,
     /// The mesh API (design §3.8.1). Absent means no listener and no registry of
     /// observed sessions.
     pub api: Option<ApiConfig>,
@@ -80,6 +82,34 @@ pub struct ApiClient {
 pub struct MediaConfig {
     /// By name, as the card's provider menu shows it.
     pub providers: BTreeMap<String, MediaProvider>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BrainConfig {
+    #[serde(deserialize_with = "brain_url")]
+    pub url: reqwest::Url,
+    pub token_file: PathBuf,
+}
+
+fn brain_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<reqwest::Url, D::Error> {
+    const MESSAGE: &str =
+        "brain.url must be an HTTP(S) origin without credentials, query, or fragment";
+    let value = String::deserialize(deserializer)?;
+    // Check the spelling as well as the parsed URL: WHATWG URL parsing normalizes
+    // away some inputs, including empty userinfo and dot segments.
+    let authority = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .map(|rest| rest.strip_suffix('/').unwrap_or(rest));
+    if authority.is_none_or(|value| {
+        value.is_empty()
+            || value.contains(['/', '\\', '@', '?', '#'])
+            || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    }) {
+        return Err(serde::de::Error::custom(MESSAGE));
+    }
+    reqwest::Url::parse(&value).map_err(|_| serde::de::Error::custom(MESSAGE))
 }
 
 #[derive(Deserialize)]
@@ -238,6 +268,12 @@ impl Config {
                     "media provider {name}: keyFile must be an absolute path"
                 );
             }
+        }
+        if let Some(brain) = &self.brain {
+            ensure!(
+                brain.token_file.is_absolute(),
+                "brain.tokenFile must be an absolute path"
+            );
         }
         if let Some(api) = &self.api {
             ensure!(

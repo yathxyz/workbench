@@ -297,6 +297,9 @@ in
         api = [ ];
         apiEventsHost = [ "services.workbench.api.clients.*: the events scope" ];
         apiListen = [ "services.workbench.api must not listen" ];
+        brain = [ ];
+        brainMissingToken = [ "services.workbench.brain.url and brain.tokenFile must be set together" ];
+        brainBadOrigin = [ "services.workbench.brain.url must be an HTTP(S) origin" ];
       };
       systems = lib.mapAttrs (_: evaluate) {
         valid = { };
@@ -374,6 +377,15 @@ in
             scopes = [ "read" ];
           };
         };
+        brain.services.workbench.brain = {
+          url = "https://brain.example.org";
+          tokenFile = "/run/secrets/workbench-brain";
+        };
+        brainMissingToken.services.workbench.brain.url = "https://brain.example.org";
+        brainBadOrigin.services.workbench.brain = {
+          url = "https://brain.example.org/v1?query=x";
+          tokenFile = "/run/secrets/workbench-brain";
+        };
       };
       got = lib.mapAttrs (
         _: sys:
@@ -382,6 +394,7 @@ in
         )
       ) systems;
       hubJson = sys: sys.config.environment.etc."workbench/hub.json".source;
+      webJson = sys: sys.config.environment.etc."workbench/web.json".source;
       off = systems.valid.config;
       on = systems.worker.config;
       account = on.users.users.wb-agent;
@@ -405,12 +418,18 @@ in
     assert service.ProtectHome && service.ProtectSystem == "strict" && service.PrivateTmp && service.PrivatePIDs;
     assert service.ReadWritePaths == [ account.home ];
     assert service.KillMode == "control-group" && service.TimeoutStopSec == 2;
+    assert !(lib.any (lib.hasPrefix "brain-token:") off.systemd.services.workbench-web.serviceConfig.LoadCredential);
+    assert
+      lib.elem "brain-token:/run/secrets/workbench-brain"
+        systems.brain.config.systemd.services.workbench-web.serviceConfig.LoadCredential;
     pkgs.runCommand "workbench-module" { nativeBuildInputs = [ pkgs.jq ]; } (
       if lib.all lib.id (lib.attrValues matches) then
         ''
           jq -e 'has("worktreeRoot") or has("agentWorker") | not' ${hubJson systems.valid}
           jq -e '.worktreeRoot == "/srv/.worktrees/"' ${hubJson systems.configuredRoot}
           jq -e '.agentWorker == {root: "/var/lib/wb-agent/work", socket: "/run/workbench-worker/agent.sock"}' ${hubJson systems.worker}
+          jq -e 'has("brain") | not' ${webJson systems.valid}
+          jq -e '.brain == {url:"https://brain.example.org", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
           jq -e '
             .root == "/var/lib/wb-agent/work" and .git == "/etc/workbench/bin/git"
             and .shell == "/run/current-system/sw/bin/bash"
