@@ -6,6 +6,8 @@
 // --cards N adds N cards to the board (default 120); --pages M makes M of them pages and the rest cheap cards (scripted
 // terminals and sketches), so `--cards 133 --pages 33` with the seed's 6 pages and perf-page is the 140-card, 40-page
 // board of the budgets (spec §16.5). Without --pages every added card is a page, as before.
+// --canvas-size N runs only the canvas study, with N total cards (a persisted mix of pages, simulated shells and
+// sketches), separate wheel pan/zoom phases, frame intervals and renderer DOM/heap measurements.
 //
 // It starts the harness (wb-hub, edwind, wb-web, Caddy), joins the browser to Caddy's unix socket through a forwarder on
 // 127.0.0.1:18443 that only this uid may use (as ui.mts does), and walks the scenarios a working day has: load the
@@ -30,6 +32,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { metrics } from './front-browser.mts';
 
 // What the init script below collects in the page (window.__perf), and app.ts's frame counters beside it.
 interface PerfEventRec { t: number; name: string; dur: number; proc: number; delay: number; target: string }
@@ -38,6 +41,7 @@ interface PerfLoafRec { t: number; dur: number; block: number; scripts: PerfLoaf
 interface PerfProbe {
   events: PerfEventRec[]; loafs: PerfLoafRec[]; toasts: { t: number; text: string }[]; frames: number[];
   frame?: { samples: number[]; count: number; median: number | null; live: number; cap: number; ready: boolean; online: boolean };
+  lodChanges?: number[];
 }
 /* Chromium's Long Animation Frames API, which lib.dom does not declare. */
 interface PerfLoafScriptTiming { duration: number; sourceFunctionName: string; sourceURL: string; sourceCharPosition: number; invoker: string }
@@ -50,6 +54,12 @@ interface PerfScenarioResult {
   slowEvents: number; eventP95: number; eventMax: number; handlerP95: number; handlerMax: number; slowestEvents: string[];
   longFrames: number; blocking: number; loafScripts: [string, number][]; cpu: PerfCpuHot;
 }
+interface CanvasPhase {
+  start: CanvasState; end: CanvasState; wall: number; samples: number; p50: number; p95: number; max: number;
+  lodGap: number | null; longFrames: number; blocking: number; thread: { task: number; style: number; layout: number };
+  cpu: PerfCpuHot | null;
+}
+interface CanvasState { zoom: number; far: boolean; frames: number; visible: number; elements: number; domNodes: number; heapBytes: number }
 interface PerfLatencyStats { samples: number; median: number; p95: number; max: number; lat: (number | null)[] }
 interface PerfFramesReport {
   boot: { booted: number; ready: number; frBoot: number | null } | null; live: number | null; cap: number | null;
@@ -63,8 +73,10 @@ const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as 
 const args = process.argv.slice(2);
 const opt = <D,>(k: string, d: D): string | D => { const i = args.indexOf(k); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
 const JSON_OUT = opt('--json', null), PROFILES = opt('--profiles', null), CARDS = +opt('--cards', 120), PAGES = Math.min(CARDS, +opt('--pages', CARDS));
+const CANVAS_SIZE = opt('--canvas-size', null);
 const ROOT = args[0] || process.env.WB_WEB_ROOT, HARNESS = process.env.WB_HARNESS;
-if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=tests/harness.py node tests/perf.mts <web-root> [--json FILE] [--profiles DIR] [--cards N] [--pages M]'); process.exit(2); }
+if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=tests/harness.py node tests/perf.mts <web-root> [--json FILE] [--profiles DIR] [--cards N] [--pages M] [--canvas-size N]'); process.exit(2); }
+if (CANVAS_SIZE !== null && (!Number.isSafeInteger(+CANVAS_SIZE) || +CANVAS_SIZE < 5)) throw Error('--canvas-size needs an integer of at least 5');
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const until = async <T,>(f: () => T | Promise<T>, ms = 10000, step = 100): Promise<T | undefined> => { const end = Date.now() + ms; for (;;) { let v: T | undefined; try { v = await f(); } catch {} if (v || Date.now() > end) return v; await sleep(step); } };
 const fails: string[] = [];
@@ -75,7 +87,7 @@ const PORT = 18443, ORIGIN = `http://127.0.0.1:${PORT}`;
 const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
 const harness = spawn('python3', ['-I', HARNESS, '--web-root', ROOT], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
 let hlog = ''; harness.stderr.on('data', d => { hlog += d; });
-const H = await new Promise<{ caddySocket: string }>((res, rej) => {
+const H = await new Promise<{ caddySocket: string; notesDir: string }>((res, rej) => {
   let out = ''; harness.stdout.on('data', d => { out += d; const i = out.indexOf('\n'); if (i >= 0) try { res(JSON.parse(out.slice(0, i))); } catch (e) { rej(e); } });
   harness.on('exit', c => rej(new Error(`harness exited with ${c}\n${hlog}`)));
 });
@@ -131,6 +143,11 @@ function hot(profile: PerfCpuProfile, n = 8): PerfCpuHot {
 }
 const pct = (xs: number[], q: number) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); return +s[Math.min(s.length - 1, Math.floor(q * s.length))].toFixed(1); };
 const results: PerfScenarioResult[] = [];
+function saveProfile(n: number, name: string, profile: PerfCpuProfile) {
+  if (!PROFILES) return;
+  fs.mkdirSync(PROFILES, { recursive: true });
+  fs.writeFileSync(path.join(PROFILES, `${String(n).padStart(2, '0')}-${name.replace(/[^\w]+/g, '-')}.cpuprofile`), JSON.stringify(profile));
+}
 async function scenario(name: string, run: () => Promise<string | undefined>) {
   const t0 = await p.evaluate(() => window.__perf ? performance.now() : 0);   // 0: before the first load
   await cdp.send('Profiler.start');
@@ -138,8 +155,8 @@ async function scenario(name: string, run: () => Promise<string | undefined>) {
   try { note = await run(); } catch (e) { note = 'error: ' + e.message; check(`${name}: runs`, false, e.stack); }
   const wall = Date.now() - w0;
   await sleep(300);   // let late frames and observers report
-  const { profile } = await cdp.send('Profiler.stop');
-  if (PROFILES) { fs.mkdirSync(PROFILES, { recursive: true }); fs.writeFileSync(path.join(PROFILES, `${String(results.length + 1).padStart(2, '0')}-${name.replace(/[^\w]+/g, '-')}.cpuprofile`), JSON.stringify(profile)); }
+  const profile = (await cdp.send('Profiler.stop')).profile as PerfCpuProfile;
+  saveProfile(results.length + 1, name, profile);
   const P = await p.evaluate(t0 => { const P = window.__perf as PerfProbe; const f = P.frames.filter(t => t >= t0); return { events: P.events.filter(e => e.t >= t0), loafs: P.loafs.filter(e => e.t >= t0), frames: f.length, gap: f.reduce((m, t, i) => i ? Math.max(m, t - f[i - 1]) : m, 0) }; }, t0);
   const scripts = new Map();
   for (const l of P.loafs) for (const s of l.scripts) { const k = `${s.fn || '(anonymous)'} ${s.url}${s.char >= 0 ? '@' + s.char : ''} [${s.invoker}]`; scripts.set(k, (scripts.get(k) || 0) + s.dur); }
@@ -152,7 +169,7 @@ async function scenario(name: string, run: () => Promise<string | undefined>) {
     slowestEvents: [...P.events].sort((a, b) => b.proc - a.proc || b.dur - a.dur).slice(0, 3).map(e => `${e.name} handlers ${e.proc.toFixed(0)}ms of ${e.dur.toFixed(0)}ms on ${e.target}`),
     longFrames: P.loafs.length, blocking: +P.loafs.reduce((s, l) => s + l.block, 0).toFixed(0),
     loafScripts: [...scripts].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => [k, +v.toFixed(0)]),
-    cpu: hot(profile as PerfCpuProfile),
+    cpu: hot(profile),
   };
   results.push(r);
   console.log(`\n== ${name}: ${wall} ms wall · JS ${r.cpu.js} ms, GC ${r.cpu.gc} ms, browser ${r.cpu.browser} ms · ${r.frames} frames, longest gap ${r.maxFrameGap} ms · ${r.slowEvents} events ≥16 ms, handlers p95 ${r.handlerP95} max ${r.handlerMax} ms · ${r.longFrames} long frames blocking ${r.blocking} ms${note ? ' · ' + note : ''}`);
@@ -173,7 +190,127 @@ const frames: PerfFramesReport = { boot: null, live: null, cap: null, keystroke:
 const termText = (id: string) => C(id => { const b = window.__canvas.live[id]?.term?.buffer.active; if (!b) return ''; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\n'); }, id);
 const addTerm = (name: string, x = 200, y = 200): Promise<string> => C(([name, x, y]) => window.__canvas.addNode({ kind: 'term', backend: 'pty', name, x, y, w: 640, h: 320, env: {} }).id, [name, x, y]);
 
-try {
+async function canvasStudy(size: number) {
+  const nodes: Record<string, BoardNode> = {}, mix = { buffer: 0, term: 0, sketch: 0 };
+  const cam = { x: 850, y: 360, z: 0.65 };
+  fs.mkdirSync(path.join(H.notesDir, 'notes'), { recursive: true });
+  for (let i = 0; i < size; i++) {
+    const id = `canvas-${i}`, rect = { id, name: id, x: i % 10 * 440, y: Math.floor(i / 10) * 340, w: 400, h: 300 };
+    if (i % 5 === 0) {
+      const snap = `# ${id}\n\n` + Array.from({ length: 10 }, (_, k) => `- Line ${k}: sizing a mixed Workbench board`).join('\n');
+      const buf = `notes/${id}.md`;
+      fs.writeFileSync(path.join(H.notesDir, buf), snap + '\n');
+      nodes[id] = { kind: 'buffer', ...rect, buf, snap };
+    } else if (i % 5 < 3) nodes[id] = { kind: 'term', ...rect, backend: 'fake', env: {} };
+    else nodes[id] = { kind: 'sketch', ...rect };
+    mix[nodes[id].kind as keyof typeof mix]++;
+  }
+  const board = await ctx.request.get(`${ORIGIN}/api/board`);
+  const put = await ctx.request.put(`${ORIGIN}/api/board`, {
+    headers: { 'If-Match': board.headers().etag, Origin: ORIGIN },
+    data: { v: 5, nodes, cam, edges: [], strokes: [], shapes: [], views: {}, side: false, tree: false },
+  });
+  if (put.status() !== 204) throw Error(`seed canvas: ${put.status()} ${await put.text()}`);
+  const warnings: string[] = [];
+  p.on('console', m => { if (m.type() === 'warning' && warnings.length < 10) warnings.push(m.text()); });
+  await p.goto(ORIGIN, { waitUntil: 'commit' });
+  try {
+    await p.waitForFunction(n => window.__canvas?.BOOTED && Object.keys(window.__canvas.S.nodes).length === n &&
+      window.__perf?.frame?.online, size, { timeout: 90000 });
+    await C(() => window.__canvas.frSchedule());
+    await p.waitForFunction(() => [...document.querySelectorAll('.fr-host .ln')].some(line => line.textContent?.includes('sizing a mixed Workbench board')));
+  } catch (cause) {
+    const state = await C(() => ({ booted: !!window.__canvas?.BOOTED, count: Object.keys(window.__canvas?.S?.nodes ?? {}).length,
+      cam: window.__canvas?.S?.cam, ready: window.__perf?.frame?.ready, online: window.__perf?.frame?.online, live: window.__perf?.frame?.live }));
+    throw Error(`canvas did not boot: ${JSON.stringify({ state, errors, http, warnings })}`, { cause });
+  }
+  await sleep(1000);
+  await p.evaluate(() => {
+    const world = document.querySelector('#world')!, probe = window.__perf as PerfProbe;
+    let far = world.classList.contains('far');
+    probe.lodChanges = [];
+    new MutationObserver(() => {
+      const next = world.classList.contains('far');
+      if (next !== far) { far = next; probe.lodChanges!.push(performance.now()); }
+    }).observe(world, { attributes: true, attributeFilter: ['class'] });
+  });
+  await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+  const viewport = p.viewportSize()!;
+  await p.mouse.move(viewport.width / 2, viewport.height / 2);
+  const snapshot = async (): Promise<CanvasState> => {
+    const state = await C(({ width, height }) => {
+      const { S, lastLod } = window.__canvas, { x, y, z } = S.cam as Cam;
+      const visible = (Object.values(S.nodes) as BoardNode[]).filter(n =>
+        n.x + n.w > x && n.y + n.h > y && n.x < x + width / z && n.y < y + height / z).length;
+      return { zoom: z, far: !!lastLod, frames: window.__perf!.frame.live as number, visible,
+        elements: document.querySelectorAll('#world *').length };
+    }, viewport);
+    const { nodes: domNodes } = await cdp.send('Memory.getDOMCounters');
+    const { usedSize: heapBytes } = await cdp.send('Runtime.getHeapUsage');
+    return { ...state, domNodes, heapBytes };
+  };
+  const phases: Record<string, CanvasPhase> = {};
+  const measure = async (name: string, run: () => Promise<void>) => {
+    const start = await snapshot();
+    if (PROFILES) await cdp.send('Profiler.start');
+    const a = await metrics(cdp);
+    const t0 = await C(() => performance.now());
+    await run();
+    const t1 = await C(() => new Promise<number>(resolve => requestAnimationFrame(() => resolve(performance.now()))));
+    const b = await metrics(cdp);
+    const profile = PROFILES ? (await cdp.send('Profiler.stop')).profile as PerfCpuProfile : null;
+    if (profile) saveProfile(Object.keys(phases).length + 1, name, profile);
+    await sleep(100); // allow completed LoAF observer entries to arrive, outside the timed window
+    const sample = await C(([t0, t1]) => {
+      const P = window.__perf as PerfProbe;
+      const frames = P.frames.filter((t, i) => t <= t1 && (t >= t0 || P.frames[i + 1] >= t0));
+      const gaps = frames.slice(1).map((t, i) => t - frames[i]);
+      const lod = P.lodChanges!.find(t => t >= t0 && t <= t1);
+      const index = lod === undefined ? -1 : frames.findIndex(t => t >= lod);
+      const loafs = P.loafs.filter(e => e.t >= t0 && e.t < t1);
+      return { gaps, lodGap: index > 0 ? gaps[index - 1] : null, longFrames: loafs.length,
+        blocking: loafs.reduce((sum, e) => sum + e.block, 0) };
+    }, [t0, t1]);
+    if (!sample.gaps.length) throw Error(`no frame intervals in ${name}`);
+    phases[name] = {
+      start, end: await snapshot(), wall: +(t1 - t0).toFixed(1), samples: sample.gaps.length,
+      p50: pct(sample.gaps, 0.5), p95: pct(sample.gaps, 0.95), max: pct(sample.gaps, 1),
+      lodGap: sample.lodGap === null ? null : +sample.lodGap.toFixed(1),
+      longFrames: sample.longFrames, blocking: +sample.blocking.toFixed(1),
+      thread: { task: (b.TaskDuration - a.TaskDuration) * 1000, style: (b.RecalcStyleDuration - a.RecalcStyleDuration) * 1000,
+        layout: (b.LayoutDuration - a.LayoutDuration) * 1000 },
+      cpu: profile ? hot(profile) : null,
+    };
+  };
+  const pan = async () => {
+    const { x, z } = await C(() => window.__canvas.S.cam as Cam);
+    for (const direction of [1, -1]) {
+      for (let i = 0; i < 24; i++) { await p.mouse.wheel(direction * 32, 0); await sleep(16); }
+      await p.waitForFunction(x => Math.abs(window.__canvas.S.cam.x - x) < 0.1, x + (direction > 0 ? 24 * 32 / z : 0));
+    }
+  };
+  const zoom = async (out: boolean) => {
+    await p.keyboard.down('Control');
+    try { for (let i = 0; i < 4; i++) { await p.mouse.wheel(0, out ? 77 : -77); await sleep(60); } }
+    finally { await p.keyboard.up('Control'); }
+    await p.waitForFunction(far => window.__canvas.lastLod === far && !window.__canvas.LOD.busy() &&
+      !document.querySelector('#world.lod-in, #world.lod-out'), out);
+  };
+  await measure('pan-near', pan);
+  await measure('zoom-out', () => zoom(true));
+  await measure('pan-far', pan);
+  await measure('zoom-in', () => zoom(false));
+  check('canvas: both LOD transitions observed', phases['zoom-out'].lodGap !== null && phases['zoom-in'].lodGap !== null);
+  check('canvas: no page error or failed request', !errors.length && !http.length, JSON.stringify({ errors, http }));
+  const output = JSON.stringify({ chromium: browser.version(), size, mix, viewport, phases, errors, http }, null, 1);
+  if (JSON_OUT) fs.writeFileSync(JSON_OUT, output + '\n');
+  else console.log(output);
+}
+
+if (CANVAS_SIZE !== null) {
+  try { await canvasStudy(+CANVAS_SIZE); }
+  finally { await browser.close(); harness.stdin.end(); fwd.close(); }
+} else try {
   // ---- load
   await scenario('load the board', async () => {
     const t = Date.now(); await p.goto(ORIGIN + '/'); await until(() => C(() => window.__canvas?.BOOTED), 20000);
