@@ -67,7 +67,7 @@ sockets, the home as its writable path and the module's refusal list (so POST /a
 forwards to edwind, has the authority it has in production), and the same host as web.json, whose
 editSocket points at it. `edwind` comes from --bin-dir
 or PATH when present (`nix develop` puts it there); otherwise the harness runs $EDWIND_MAIN (edwind's
-server/main.mts) with node and the flags of the package wrapper. With editSocket set, the
+server/launch.mts) with node and the flags of the package wrapper. With editSocket set, the
 board's pages are Edwin frames (edwind spec R9.21).
 """
 
