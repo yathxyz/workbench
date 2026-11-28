@@ -7571,7 +7571,15 @@ function frTranscriptKeymap(canFold: boolean) {
 function deviceId() { let d = store.get('wb-device'); if (!d) { d = uid('d'); store.set('wb-device', d); } return d; }
 const frSession = { get(k: string): string | null { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k: string, v: string) { try { sessionStorage.setItem(k, v); } catch {} }, del(k: string) { try { sessionStorage.removeItem(k); } catch {} } };
 function frLoadScript(src: string): Promise<unknown> { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('could not load ' + src)); document.head.append(s); }); }
-const frTransport = (): WebSocket => new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/edit');
+class FrameSocket extends WebSocket {
+  override send(data: Parameters<WebSocket['send']>[0]): void {
+    // Edwin's open flag is cleared by onclose, after the native socket may have begun closing.
+    // Its sync client catches send failures and replays unacknowledged edits after reconnect.
+    if (this.readyState !== WebSocket.OPEN) throw new DOMException('Edwin socket is not open', 'InvalidStateError');
+    super.send(data);
+  }
+}
+const frTransport = (): WebSocket => new FrameSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/edit');
 // Boot (R9.1, R9.17, R4.11): the runtime files and the shipped Scheme sources /edwin/manifest.json lists, then Ed.bootServed
 // with this device's id and this tab's cid; the user's init.scm and the image come from edwind, never from localStorage.
 // The runtime is usable (FR.ready) as soon as bootServed has booted the core and started the client; replicas open when

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { TMP, check, section, sleep, until, watchErrors } from '../shared.mts';
+import { TMP, check, errors, section, sleep, until, watchErrors } from '../shared.mts';
 import { H, ORIGIN, api, barOf, ctx, dpage, harnessCtl, pageText, palLabels, puts, record, settled } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
 
@@ -261,6 +261,24 @@ await section('frames', async () => {
   const burstDisk = await until(() => onDisk(twoBuf, burstText) ? true : null, 15000);
   check('frames: edwind restarted in the middle of typing loses nothing: the page ends with every character typed, the other tab and the file on disk have the same text', restarted?.event === 'restarted' && !!backA && burstText.endsWith(burst) && !!burstB && !!burstDisk, JSON.stringify({ restarted, backA: !!backA, tail: burstText.slice(-40), burstB: !!burstB, disk: (readNote(twoBuf) || '').slice(-40) }));
   await leave(A2);
+
+  // Close and edit in the same browser turn, before Edwin's close handler can mark it offline.
+  const errorsBefore = errors.length, closingText = ' edit during close';
+  const closing = await A2.evaluate(({ id, text }) => {
+    const Ed = window.Ed, b = window.__canvas.live[id].buf!;
+    const { sock, sockOpen } = Ed.sync as typeof Ed.sync & { sock: WebSocket; sockOpen: boolean };
+    sock.close();
+    const inClosing = sock.readyState === WebSocket.CLOSING && sockOpen && Ed.sync.state === 'online';
+    Ed.applyOps(b, [[b.text.length, '', text]], 'local');
+    return { inClosing, displayed: b.text.endsWith(text) };
+  }, { id: two, text: closingText });
+  const replayed = await until(async () => {
+    const text = await pageText(B2, two);
+    return text === burstText + closingText && onDisk(twoBuf, text) && await frSync(A2, two) === '';
+  }, 20000);
+  const closedSends = errors.slice(errorsBefore).filter(e => e.includes('WebSocket is already in CLOSING or CLOSED state'));
+  check('frames: an edit during the socket close handshake replays in the other tab and on disk without sending on a closing socket',
+    closing.inClosing && closing.displayed && replayed && !closedSends.length, { closing, replayed, closedSends });
 
   // (R16.11) click-to-point under the canvas zoom: a click on a character puts the point there at z = 0.5, 1 and 2;
   // a drag selects from the pressed character to the released one
