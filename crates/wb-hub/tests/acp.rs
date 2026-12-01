@@ -871,8 +871,8 @@ fn hub_prompt_receipts_deduplicate_concurrent_sends_and_outlive_forget() {
         other.ok(body.clone());
     };
     std::thread::scope(|s| {
-        let a = s.spawn(&submit);
-        let b = s.spawn(&submit);
+        let a = s.spawn(submit);
+        let b = s.spawn(submit);
         a.join().unwrap();
         b.join().unwrap();
     });
