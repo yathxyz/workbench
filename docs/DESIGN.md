@@ -1307,7 +1307,7 @@ Three parts follow from that, and each stands alone: the API listener (§3.8.1, 
 
 - **The listener** is a second TCP listener of wb-web, apart from the browser's: the auth floor of §3.6 does not apply to it, and it serves nothing but `/v1`. It speaks plain HTTP/1.1 and is meant for an address on the mesh interface, whose transport encrypts and authenticates the peer's address. It holds at most `API_CONNS_MAX` connections, an event stream being one; a further connection waits to be accepted. So a peer that leaves connections idle can hold up the API, and not the browser's listener or the hub connections.
 - **A client** has a name, a token, a set of scopes, and optionally a `host` and an `address`.
-  - `scopes` is a non-empty subset of `events` (send session events), `read` (every `GET`) and `control` (start, prompt, configure, answer and end sessions).
+  - `scopes` is a non-empty subset of `events` (send session events), `read` (read endpoints) and `control` (start, prompt, read prompt receipts, configure, answer and end sessions).
   - `host` is the host name this client's events are filed under. It is required with the `events` scope and comes from nowhere else: a host named inside a request is ignored.
   - `address`, when present, is the only peer address the token is accepted from.
   - The token file holds 64 lowercase hex characters; trailing whitespace is ignored. It is read at startup.
@@ -1332,7 +1332,7 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 
 | Endpoint | Scope | Contract |
 |---|---|---|
-| `GET /v1/info` | read | `{host, version, hub:{status, version, build, proto, startedAt, stale}, agents:[{name,label}], hosts:[{name, agents:[{name,label}]}]}`. `hub` as in `/api/info`; `agents` and `hosts` are `[]` while the hub is not up. |
+| `GET /v1/info` | read | `{host, version, hub:{status, version, build, proto, startedAt, stale}, agents:[{name,label}], hosts:[{name, agents:[{name,label}]}]}`. `hub` as in `/api/info`; `agents` and `hosts` are `[]` while the hub is not up. Adds top-level `promptDelivery:"idempotency-key-v1"` when the connected hub supports keyed prompt receipts. |
 | `GET /v1/sessions` | read | `{host, sessions:[Summary+state]}`, the hub's sessions as in `/api/sessions`; 503 when the hub is down or incompatible. |
 | `GET /v1/sessions/{sid}` | read | One `Summary+state`; 404 for a sid the hub does not know. |
 | `GET /v1/sessions/{sid}/events?since=N` | read | An ACP session's journal after seq `N` (default 0): `{sid, epoch, head, from, reset, truncated, events:[JournalEvent]}`. It is `acp.open` without `spawn`, read up to `acp.replayed`, then the connection is closed; nothing runs. An event of a kind this version does not know is left out, as `/acp` leaves it out. `since` that is not an integer is 400 "bad query". |
@@ -1341,7 +1341,8 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
 | `GET /v1/stream` | read | Server-sent events (§3.8.4). |
 | `POST /v1/sessions` | control | Starts an ACP agent. Body `{agent, cwd, host?, sid?, config?: {optionId: string\|boolean}, task?: string, policy?: Policy, worktree?: {branch, base?}}`. `sid` defaults to `api_` and 16 random hex digits. `host` absent, or the hub's own, starts it on the hub's host; another name must be one of the hub's `hosts` as its hello lists them, else 400 "no host H" (so a hub that predates §3.8.5 is never asked). 201 `{sid, session: Summary+state, configErrors:[{id, value, code, error}]}`; configuration and worktree rules below. A sid that an agent session has is 409 "session exists", and one that a shell has is 409 with the hub's `kind_mismatch`; that session is left as it is. Policy validation, including all regex compilation and limits, precedes spawn; invalid policy is 400 "bad body". |
-| `POST /v1/sessions/{sid}/prompt` | control | Body `{text, epoch?}` or `{blocks:[ContentBlock], epoch?}`, exactly one of `text` and `blocks`; `text` becomes one text block. `acp.prompt`. 200 `{}`. |
+| `POST /v1/sessions/{sid}/prompt` | control | Body `{text, epoch?, submissionId?}` or `{blocks:[ContentBlock], epoch?, submissionId?}`, exactly one of `text` and `blocks`; `text` becomes one text block. Without `submissionId` this is `acp.prompt`. With it, this is `acp.submit_prompt`, `epoch` is required, and `text` must not be empty. 200 `{}`. |
+| `GET /v1/sessions/{sid}/epochs/{epoch}/prompt_receipts/{submissionId}` | control | `{accepted:true}` for accepted submissions, `{accepted:false}` for authoritative absence, or non-2xx when the history or dispatch outcome is unavailable. Uses the same token scope as submitting a prompt, even for a retired incarnation. |
 | `POST /v1/sessions/{sid}/cancel` | control | `acp.cancel` without an incarnation precondition. 200 `{}`. |
 | `POST /v1/sessions/{sid}/epochs/{epoch}/cancel` | control | `acp.cancel` only for the named incarnation. 200 `{}`. |
 | `POST /v1/sessions/{sid}/permission` | control | Body `{req, epoch, outcome}`: `acp.permission`. 200 `{}`. |
@@ -1369,6 +1370,16 @@ For guarded cancel and DELETE, use the `/epochs/{epoch}` paths: a previous web r
 Never pass `?epoch=` on the unguarded paths: this web rejects it, but older web versions can ignore it and perform the action.
 For permission and elicitation answers, the already-required `epoch` and `req` identify the published question.
 A later answer for a resolved or withdrawn question in that incarnation and journal history is HTTP 409 `already_resolved`, even if there is a new pending question of the same kind.
+
+**Keyed prompt delivery.**
+Use the session's `createdAt` (a nonnegative JavaScript safe integer) as the epoch and a client-generated `submissionId` matching `[A-Za-z0-9_-]{1,64}`.
+The session actor serializes the epoch-guarded submissions and commits the ID and prompt together before acknowledging with 200 `{}`.
+An identical repeat does not dispatch again; a different body under the same ID is 409 `id_conflict`.
+`stateDir/acp/<sid>.<epoch>.prompt-receipts.jsonl` and its committed byte watermark `.head` are retained after forget, independently of the visible transcript.
+Missing or truncated anchored history does not authorize another send.
+After a restart the hub attempts to revive a session with an undispatched accepted prompt and sends it when that ACP session is ready.
+The hub persists a dispatch marker before sending to ACP and records delivery on the agent's JSON-RPC response.
+ACP does not supply a durable agent-side idempotency key: if dispatch is interrupted after the marker and before confirmed delivery, the hub returns 503 `receipt_unavailable` rather than risking a second send.
 
 **Configuration on create.** `config`, when present, is a JSON object with at most **16 distinct option ids**, each value a string or boolean. A non-object, another value type, duplicate id or a seventeenth option is 400 "bad body", before any spawn. The web retains the input object's member order and passes it as the hub's ordered `SpawnAcp.config` array `[{id, value}]`; it does not wait for setup events and issue its own configuration RPCs. With no config or `{}`, create keeps its immediate post-open behaviour and does not wait for ACP setup. With non-empty config, the hub delays the initiating `acp.open` reply until setup and the ordered batch end or terminate (§3.4.5), blocking prompts and the other listed live actions from every client in the meantime. The API waits up to `40 s × (1 + number of options)` for that reply, then returns its resulting session and opener `configErrors` verbatim. This outer HTTP wait is not a total setup timeout: the hub still uses `SETUP_IDLE_TIMEOUT`, which can be extended by agent messages or paused for pending requests. Individual configuration failures and setup failure do not turn accepted creation into a failed start: the response remains 201, with every unapplied option accounted for and `configErrors:[]` when all succeeded. Later option validation uses the latest authoritative full list. Create never sends a prompt, with or without configuration.
 

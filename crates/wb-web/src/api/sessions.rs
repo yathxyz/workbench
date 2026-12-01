@@ -12,11 +12,12 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::time::timeout;
 use wb_proto::hub::{
-    AcpOpenReply, ConfigOption, ConfigValue, ErrorCode, HubMessage, HubRequest, Kind, SpawnAcp,
-    Summary, WorktreeRequest, normalize_task,
+    AcpOpenReply, ConfigOption, ConfigValue, ErrorCode, HubMessage, HubRequest, Kind,
+    PROMPT_DELIVERY, PROMPT_EPOCH_MAX, PromptContent, SpawnAcp, Summary, WorktreeRequest,
+    normalize_task,
 };
 use wb_proto::journal::{EventBody, JournalEvent};
 use wb_proto::limits::{ACP_CONFIG_MAX, CAPTURE_MAX, GIT_TIMEOUT, GIT_WORKTREE_TIMEOUT};
@@ -47,6 +48,10 @@ pub fn routes() -> Router<ApiState> {
         .route("/sessions/{sid}/events", get(events))
         .route("/sessions/{sid}/capture", get(capture))
         .route("/sessions/{sid}/prompt", post(prompt))
+        .route(
+            "/sessions/{sid}/epochs/{epoch}/prompt_receipts/{submissionId}",
+            get(prompt_receipt),
+        )
         .route("/sessions/{sid}/cancel", post(cancel))
         .route("/sessions/{sid}/epochs/{epoch}/cancel", post(cancel))
         .route("/sessions/{sid}/permission", post(permission))
@@ -62,14 +67,15 @@ pub fn routes() -> Router<ApiState> {
 /// The status a hub error becomes (§3.8.1).
 fn status_of(code: ErrorCode) -> StatusCode {
     use ErrorCode::{
-        AlreadyResolved, BadOption, BadRequest, Busy, Conflict, Faulted, KindMismatch, NotAlive,
-        NotFound, NotRevivable, Stale, Timeout, UnknownAgent,
+        AlreadyResolved, BadOption, BadRequest, Busy, Conflict, Faulted, IdConflict, KindMismatch,
+        NotAlive, NotFound, NotRevivable, ReceiptUnavailable, Stale, Timeout, UnknownAgent,
     };
     match code {
         BadRequest | BadOption | UnknownAgent => StatusCode::BAD_REQUEST,
         NotFound => StatusCode::NOT_FOUND,
         Conflict | KindMismatch | Busy | NotAlive | AlreadyResolved | Stale | NotRevivable
-        | Faulted => StatusCode::CONFLICT,
+        | Faulted | IdConflict => StatusCode::CONFLICT,
+        ReceiptUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         Timeout => StatusCode::GATEWAY_TIMEOUT,
         _ => StatusCode::BAD_GATEWAY,
     }
@@ -115,14 +121,25 @@ fn require_worktree(info: &HubInfo) -> Result<(), ApiError> {
     }
 }
 
-/// Sends `req` (its rid is [`RID`]) on a connection of its own and answers `{}` for
-/// the hub's `ok`.
-async fn act(app: &AppState, req: HubRequest, wait: Duration) -> Result<Json<Value>, ApiError> {
+/// Sends one request using its own hub connection and that connection's capabilities.
+async fn request(
+    app: &AppState,
+    req: HubRequest,
+    wait: Duration,
+) -> Result<Map<String, Value>, ApiError> {
     let call = async {
         let (mut conn, info) = connect(app).await?;
         match req {
             HubRequest::AcpRemoveWorktree { .. } => require_worktree(&info)?,
             HubRequest::AcpSetTask { .. } => require_task(&info)?,
+            HubRequest::AcpSubmitPrompt { .. } | HubRequest::AcpPromptReceipt { .. }
+                if !info.prompt_receipts =>
+            {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "hub does not support prompt receipts",
+                ));
+            }
             HubRequest::AcpPrompt { epoch: Some(_), .. }
             | HubRequest::AcpCancel { epoch: Some(_), .. }
             | HubRequest::AcpSetMode { epoch: Some(_), .. }
@@ -142,9 +159,12 @@ async fn act(app: &AppState, req: HubRequest, wait: Duration) -> Result<Json<Val
         }
         conn.request(&req, RID).await.map_err(call_error)
     };
-    timeout(wait, call)
-        .await
-        .unwrap_or_else(|_| Err(silent()))?;
+    timeout(wait, call).await.unwrap_or_else(|_| Err(silent()))
+}
+
+/// Answers `{}` for a hub action's `ok`.
+async fn act(app: &AppState, req: HubRequest, wait: Duration) -> Result<Json<Value>, ApiError> {
+    request(app, req, wait).await?;
     Ok(Json(json!({})))
 }
 
@@ -198,13 +218,17 @@ async fn info(_: Read, State(api): State<ApiState>) -> Json<Value> {
             )
         }
     };
-    Json(json!({
+    let mut body = json!({
         "host": app.cfg.host,
         "version": env!("CARGO_PKG_VERSION"),
         "hub": hub,
         "agents": agents,
         "hosts": hosts,
-    }))
+    });
+    if matches!(status, HubStatus::Up(h) if h.prompt_receipts) {
+        body["promptDelivery"] = json!(PROMPT_DELIVERY);
+    }
+    Json(body)
 }
 
 async fn list(_: Read, State(api): State<ApiState>) -> Result<Json<Value>, ApiError> {
@@ -518,25 +542,62 @@ async fn create(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Prompt {
-    text: Option<String>,
-    blocks: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "prompt_field")]
+    text: Option<Option<String>>,
+    #[serde(default, deserialize_with = "prompt_field")]
+    blocks: Option<Option<Vec<Value>>>,
     #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
     epoch: Option<u64>,
+    #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
+    submission_id: Option<String>,
+}
+
+// Keep explicit null distinct from omission for keyed requests only.
+fn prompt_field<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(de).map(Some)
+}
+
+fn validate_prompt_key(epoch: u64, submission_id: &str) -> Result<(), ApiError> {
+    if epoch > PROMPT_EPOCH_MAX {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad epoch"));
+    }
+    if !valid_sid(submission_id) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad submission id"));
+    }
+    Ok(())
 }
 
 async fn prompt(
     _: Control,
     State(api): State<ApiState>,
     Param(id): Param<String>,
-    Body(body): Body,
+    Body(bytes): Body,
 ) -> Result<Json<Value>, ApiError> {
     let sid = sid_of(id)?;
-    let body: Prompt = parse(&body)?;
-    let prompt = match (body.text, body.blocks) {
-        (Some(text), None) => vec![json!({"type": "text", "text": text})],
-        (None, Some(blocks)) => blocks,
+    let body: Prompt = parse(&bytes)?;
+    let named = bytes.trim_ascii_start().starts_with(b"{");
+    // The positional legacy form required both field slots, even for null.
+    if !named && (body.text.is_none() || body.blocks.is_none()) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad body"));
+    }
+    let fields = if body.submission_id.is_some() {
+        match (body.text, body.blocks) {
+            (Some(Some(text)), None) => (Some(text), None),
+            (None, Some(Some(blocks))) => (None, Some(blocks)),
+            _ => (None, None),
+        }
+    } else {
+        (body.text.flatten(), body.blocks.flatten())
+    };
+    let content = match fields {
+        (Some(text), None) => PromptContent::Text { text },
+        (None, Some(blocks)) => PromptContent::Blocks { blocks },
         _ => {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
@@ -544,13 +605,72 @@ async fn prompt(
             ));
         }
     };
-    let req = HubRequest::AcpPrompt {
-        rid: RID,
-        sid,
-        epoch: body.epoch,
-        prompt,
+    let req = if let Some(submission_id) = body.submission_id {
+        // Keyed submissions require named fields without changing the legacy decoder.
+        if !named {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad body"));
+        }
+        let epoch = body
+            .epoch
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "submissionId requires epoch"))?;
+        validate_prompt_key(epoch, &submission_id)?;
+        if matches!(&content, PromptContent::Text { text } if text.is_empty()) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "text must not be empty",
+            ));
+        }
+        HubRequest::AcpSubmitPrompt {
+            rid: RID,
+            sid,
+            epoch,
+            submission_id,
+            content,
+        }
+    } else {
+        let prompt = match content {
+            PromptContent::Text { text } => vec![json!({"type": "text", "text": text})],
+            PromptContent::Blocks { blocks } => blocks,
+        };
+        HubRequest::AcpPrompt {
+            rid: RID,
+            sid,
+            epoch: body.epoch,
+            prompt,
+        }
     };
     act(&api.app, req, REPLY_TIMEOUT).await
+}
+
+async fn prompt_receipt(
+    _: Control,
+    State(api): State<ApiState>,
+    Param((id, epoch, submission_id)): Param<(String, String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let sid = sid_of(id)?;
+    let epoch = epoch
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| epoch.parse().ok())
+        .flatten()
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "bad epoch"))?;
+    validate_prompt_key(epoch, &submission_id)?;
+    let reply = request(
+        &api.app,
+        HubRequest::AcpPromptReceipt {
+            rid: RID,
+            sid,
+            epoch,
+            submission_id,
+        },
+        REPLY_TIMEOUT,
+    )
+    .await?;
+    let accepted = reply
+        .get("accepted")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad_reply)?;
+    Ok(Json(json!({"accepted": accepted})))
 }
 
 /// The legacy route has only `sid`. On the guarded route axum requires the epoch
@@ -869,6 +989,8 @@ mod tests {
             (Stale, 409),
             (NotRevivable, 409),
             (Faulted, 409),
+            (IdConflict, 409),
+            (ReceiptUnavailable, 503),
             (Timeout, 504),
             (SpawnFailed, 502),
             (AgentError, 502),
@@ -896,6 +1018,7 @@ mod tests {
             acp_worktree: true,
             acp_task: true,
             session_action_epoch: true,
+            prompt_receipts: true,
             hosts: hosts
                 .iter()
                 .map(|name| Host {

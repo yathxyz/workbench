@@ -845,6 +845,165 @@ fn answers(hub: &Hub, agent: &str) -> Vec<Value> {
         .collect()
 }
 
+fn submission(epoch: u64, id: &str, text: &str) -> Value {
+    json!({"t":"acp.submit_prompt", "sid":"a1", "epoch":epoch, "submissionId":id,
+           "content":{"text":text}})
+}
+
+fn receipt(c: &mut Client, epoch: u64, id: &str) -> Value {
+    c.request(json!({"t":"acp.prompt_receipt", "sid":"a1", "epoch":epoch, "submissionId":id}))
+}
+
+#[test]
+fn hub_prompt_receipts_deduplicate_concurrent_sends_and_outlive_forget() {
+    let hub = Hub::with_scenarios(&["basic"]);
+    let mut c = hub.connect();
+    assert_eq!(c.hello["promptReceipts"], true);
+    let old = epoch(&ready(&mut c, &hub, "a1", "basic"));
+    let body = submission(old, "key-1", "go");
+    assert_eq!(receipt(&mut c, old, "key-1")["accepted"], false);
+    assert_eq!(receipt(&mut c, 0, "key-1")["code"], "receipt_unavailable");
+
+    let gate = std::sync::Barrier::new(2);
+    let submit = || {
+        let mut other = hub.connect();
+        gate.wait();
+        other.ok(body.clone());
+    };
+    std::thread::scope(|s| {
+        let a = s.spawn(&submit);
+        let b = s.spawn(&submit);
+        a.join().unwrap();
+        b.join().unwrap();
+    });
+    c.event("a1", "turn_end");
+    c.ok(body.clone());
+    assert_eq!(receipt(&mut c, old, "key-1")["accepted"], true);
+    assert_eq!(
+        c.request(submission(old, "key-1", "different"))["code"],
+        "id_conflict"
+    );
+    assert_eq!(hub.received_calls("basic", "session/prompt").len(), 1);
+    assert_eq!(c.acp_prompt("a1", "legacy")["t"], "ok");
+    c.event("a1", "turn_end");
+    assert_eq!(hub.received_calls("basic", "session/prompt").len(), 2);
+
+    c.ok(json!({"t":"acp.kill", "sid":"a1", "forget":true, "epoch":old}));
+    assert_eq!(receipt(&mut c, old, "key-1")["accepted"], true);
+    let current = epoch(&ready(&mut c, &hub, "a1", "basic"));
+    assert!(current > old);
+    assert_eq!(c.request(body)["code"], "stale");
+    assert_eq!(receipt(&mut c, old, "key-1")["accepted"], true);
+    assert_eq!(receipt(&mut c, current, "key-1")["accepted"], false);
+    c.ok(submission(current, "key-1", "replacement"));
+    c.event("a1", "turn_end");
+    assert_eq!(hub.received_calls("basic", "session/prompt").len(), 3);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn hub_prompt_receipts_recover_undispatched_work_and_do_not_replay_delivery() {
+    let agent = "revive-resume";
+    let mut hub = Hub::start_with_env(
+        |config| stub(config, agent, &["--scenario", agent]),
+        &[("WB_HUB_TEST_FAIL_WRITE_AT", "3")],
+    );
+    let mut c = hub.connect();
+    let epoch = epoch(&ready(&mut c, &hub, "a1", agent));
+    let body = submission(epoch, "key-1", "survives");
+    // The regular journal faults before the dispatch marker or stdin write,
+    // after the receipt and its payload have committed.
+    c.ok(body.clone());
+    c.summary_until("a1", "faulted before dispatch", |s| {
+        s["fault"]["code"] == "journal_write" && s["alive"] == false
+    });
+    assert_eq!(receipt(&mut c, epoch, "key-1")["accepted"], true);
+    assert!(hub.received_calls(agent, "session/prompt").is_empty());
+    c.ok(json!({"t":"acp.kill", "sid":"a1", "forget":false, "epoch":epoch}));
+    c.summary_until("a1", "journal repaired", |s| s["fault"].is_null());
+    drop(c);
+    assert!(hub.terminate().success());
+
+    hub.restart();
+    let mut c = hub.connect();
+    assert_eq!(c.acp_open("a1", 0)["t"], "ok");
+    c.event("a1", "turn_end");
+    c.ok(body.clone());
+    let calls = hub.received_calls(agent, "session/prompt");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["params"]["prompt"][0]["text"], "survives");
+    drop(c);
+    hub.kill9();
+
+    hub.restart();
+    let mut c = hub.connect();
+    let restored = c.acp_open("a1", 0);
+    assert_eq!(restored["summary"]["createdAt"], epoch);
+    assert_eq!(restored["summary"]["alive"], false);
+    c.replay("a1");
+    assert_eq!(receipt(&mut c, epoch, "key-1")["accepted"], true);
+    c.ok(body);
+    revive(&mut c, "a1");
+    assert_eq!(c.acp_prompt("a1", "new turn")["t"], "ok");
+    c.event("a1", "turn_end");
+    let calls = hub.received_calls(agent, "session/prompt");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["params"]["prompt"][0]["text"], "new turn");
+}
+
+#[test]
+fn hub_prompt_receipts_do_not_retry_an_unconfirmed_handoff() {
+    let mut hub = Hub::with_scenarios(&["cancel"]);
+    let mut c = hub.connect();
+    let current = epoch(&ready(&mut c, &hub, "a1", "cancel"));
+    let body = submission(current, "waiting", "go");
+    c.ok(body.clone());
+    // The agent consumed the request but is waiting for permission and has not
+    // answered the prompt RPC. Restart cannot resolve this handoff.
+    c.event("a1", "permission");
+    assert_eq!(receipt(&mut c, current, "waiting")["accepted"], true);
+    drop(c);
+    hub.kill9();
+    hub.restart();
+    let mut c = hub.connect();
+    assert_eq!(
+        receipt(&mut c, current, "waiting")["code"],
+        "receipt_unavailable"
+    );
+    assert_eq!(c.request(body)["code"], "receipt_unavailable");
+    assert_eq!(hub.received_calls("cancel", "session/prompt").len(), 1);
+}
+
+#[test]
+fn hub_prompt_receipts_reject_new_submissions_when_anchored_history_is_lost() {
+    let mut hub = Hub::with_scenarios(&["revive-resume"]);
+    let mut c = hub.connect();
+    let current = epoch(&ready(&mut c, &hub, "a1", "revive-resume"));
+    c.ok(submission(current, "used", "go"));
+    c.event("a1", "turn_end");
+    drop(c);
+    assert!(hub.terminate().success());
+    fs::remove_file(hub.acp_file(&format!("a1.{current}.prompt-receipts.head"))).unwrap();
+    hub.restart();
+    let mut c = hub.connect();
+    assert_eq!(c.acp_open("a1", 0)["t"], "ok");
+    c.replay("a1");
+    revive(&mut c, "a1");
+    for id in ["used", "unused"] {
+        assert_eq!(receipt(&mut c, current, id)["code"], "receipt_unavailable");
+        assert_eq!(
+            c.request(submission(current, id, "go"))["code"],
+            "receipt_unavailable"
+        );
+    }
+    assert_eq!(c.acp_prompt("a1", "legacy")["t"], "ok");
+    c.event("a1", "turn_end");
+    assert_eq!(
+        hub.received_calls("revive-resume", "session/prompt").len(),
+        2
+    );
+}
+
 #[test]
 fn hub_action_epoch_keeps_late_acp_actions_out_of_the_replacement() {
     let hub = Hub::with_scenarios(&["basic", "cancel"]);

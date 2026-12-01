@@ -92,6 +92,8 @@ pub struct HubInfo {
     pub acp_task: bool,
     /// Whether the hub enforces caller-supplied session action preconditions.
     pub session_action_epoch: bool,
+    /// Whether this connection's hub supports keyed prompts and receipt lookup.
+    pub prompt_receipts: bool,
     /// The shells a spawn may name; DELTA-1 §B.
     pub shells: Vec<String>,
     /// Empty from a hub that predates shell choice.
@@ -180,6 +182,7 @@ impl HubConn {
             acp_worktree,
             acp_task,
             session_action_epoch,
+            prompt_receipts,
             ..
         }) = hello
         else {
@@ -208,6 +211,7 @@ impl HubConn {
             acp_worktree,
             acp_task,
             session_action_epoch,
+            prompt_receipts,
             shells,
             default_shell,
         };
