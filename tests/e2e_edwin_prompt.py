@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Exercise released Edwin and Workbench over the real loopback /v1 API.
 
-Usage: python3 tests/e2e_edwin_prompt.py EDWIN_STORE WORKBENCH_STORE [--fake-acp EXE]
+Usage: python3 tests/e2e_edwin_prompt.py EDWIN_STORE WORKBENCH_STORE [--fake-acp EXE | --real-acp 'ARGV...']
 The fake agent defaults to wb-fake-acp on PATH (the flake's fake-acp output).
+Real mode uses the caller's login and may contact the agent's provider. It runs cases 1–5.
 """
 
 import argparse
@@ -18,6 +19,7 @@ import pty
 import re
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -34,6 +36,10 @@ LOOPBACK = "127.0.0.1"
 HOST = "edwin-e2e"
 TIMEOUT = 15
 PROMPTS = ("edwin-normal", "edwin-lost-reply", "edwin-restart")
+REAL_WORDS = ("PONG", "PING2")
+REAL_PROMPTS = tuple(f"Reply with exactly the word {word} and nothing else. Do not use any tools."
+                     for word in REAL_WORDS)
+REAL_TIMEOUT = 180
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 OSC = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
@@ -43,11 +49,12 @@ def require(condition, error):
         raise RuntimeError(error)
 
 
-def wait_for(check, description, pump=time.sleep):
-    deadline = time.monotonic() + TIMEOUT
+def wait_for(check, description, pump=time.sleep, timeout=TIMEOUT):
+    deadline = time.monotonic() + timeout
     while True:
         result = check()
         if result:
+            require(time.monotonic() <= deadline, f"timed out waiting for {description}")
             return result
         require(time.monotonic() < deadline, f"timed out waiting for {description}")
         pump(0.05)
@@ -83,9 +90,10 @@ def request(port, method, path, headers=None, body=None):
 class Proxy(ThreadingHTTPServer):
     """Forward to the release API, including its registry SSE stream."""
 
-    def __init__(self, api):
+    def __init__(self, api, drop_prompts):
         super().__init__((LOOPBACK, 0), Relay)
         self.api = api
+        self.drop_prompts = tuple(p.encode() for p in drop_prompts)
         self.trace = []
         self.lock = threading.Lock()
 
@@ -123,7 +131,7 @@ class Relay(BaseHTTPRequestHandler):
                         return
                     reply = resp.read()
                     drop = (self.command == "POST" and self.path.endswith("/prompt")
-                            and resp.status == 200 and any(p.encode() in body for p in PROMPTS[1:]))
+                            and resp.status == 200 and any(p in body for p in self.server.drop_prompts))
                     if self.server.record(self.command, self.path, body, resp.status, reply, drop):
                         # Send no status line or headers after the completed upstream request.
                         self.connection.shutdown(socket.SHUT_RDWR)
@@ -143,6 +151,8 @@ class Edwin:
     def __init__(self, stack, binary, root, env):
         self.fd, slave = pty.openpty()
         stack.callback(os.close, self.fd)
+        self.columns = 180
+        self.on_pump = None
         self.output = bytearray()
         self.replies = {
             b"\x1b]11;?\x1b\\": b"\x1b]11;rgb:0000/0000/0000\x1b\\",
@@ -151,7 +161,7 @@ class Edwin:
             b"\x1b[c": b"\x1b[?1;2c",
         }
         try:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 180, 0, 0))
+            self.resize(slave)
             # Edwin opens /dev/tty. Acquire it after setsid, without a preexec_fn in the proxy's threaded process.
             ctty = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
             self.proc = subprocess.Popen([sys.executable, "-c", ctty, binary, "-nw"], cwd=root, env=env,
@@ -160,7 +170,17 @@ class Edwin:
         finally:
             os.close(slave)
 
+    def resize(self, fd):
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, self.columns, 0, 0))
+
+    def redraw(self):
+        # A real size change invalidates Edwin's terminal diff and redraws all visible rows.
+        self.columns += 1
+        self.resize(self.fd)
+
     def pump(self, delay):
+        if self.on_pump is not None:
+            self.on_pump()
         if not select.select([self.fd], [], [], delay)[0]:
             return
         try:
@@ -198,8 +218,15 @@ class Edwin:
 
 
 class Run:
-    def __init__(self, stack, args, root, fake):
-        self.stack, self.args, self.root, self.fake = stack, args, root, fake
+    def __init__(self, stack, args, root, agent_argv):
+        self.stack, self.args, self.root, self.agent_argv = stack, args, root, agent_argv
+        self.real = args.real_acp is not None
+        self.agent_name = "real" if self.real else "stub"
+        self.prompts = REAL_PROMPTS if self.real else PROMPTS
+        self.permissions = []
+        self.permission_seen = set()
+        self.next_event_poll = 0
+        self.latest_events = []
         self.edwin = None
         self.proxy = None
         self.trace_start = 0
@@ -225,13 +252,34 @@ class Run:
         self.stack.callback(stop, proc)
         return proc
 
-    def api_request(self, path):
-        return request(self.api, "GET", path, {"Authorization": f"Bearer {self.token}"})
+    def api_request(self, path, method="GET", body=None):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body)
+        return request(self.api, method, path, headers, body)
 
     def api_json(self, path):
         status, body = self.api_request(path)
         require(status == 200, f"Workbench GET {path} returned {status} {body!r}")
         return json.loads(body)
+
+    def agent_command(self, web_sock):
+        if not self.real:
+            return [*self.agent_argv, "--record", str(self.acp)]
+        # wb-hub rebuilds the ACP child's environment. Restore the caller's login
+        # only in that child, not in Edwin, wb-web or wb-hub.
+        env = dict(os.environ)
+        env.setdefault("HOME", str(Path.home()))
+        env["WB_SOCKET"] = str(web_sock)
+        env_file = private_file(self.root / "agent-env.json", json.dumps(env))
+        exec_agent = (
+            "import json, os, sys\n"
+            "with open(sys.argv[1]) as f: env = json.load(f)\n"
+            "env.update(WB_SESSION=os.environ['WB_SESSION'], PWD=os.getcwd())\n"
+            "os.execve(sys.argv[2], sys.argv[2:], env)\n"
+        )
+        return [sys.executable, "-I", "-c", exec_agent, env_file, *self.agent_argv]
 
     def start_services(self):
         hub_sock, web_sock = (self.root / "run" / name for name in ("hub.sock", "web.sock"))
@@ -241,7 +289,8 @@ class Run:
             "socket": str(hub_sock), "stateDir": str(self.hub_state), "host": HOST,
             "shells": [{"name": "bash", "paths": [bash], "args": ["-i"]}], "defaultShell": "bash",
             "child": {},
-            "agents": {"stub": {"label": "Stub", "argv": [self.fake, "--record", str(self.acp)], "env": {}}},
+            "agents": {self.agent_name: {"label": "Real ACP" if self.real else "Stub",
+                                         "argv": self.agent_command(web_sock), "env": {}}},
         })
         wait_for(lambda: hub_sock.exists() or hub.poll() is not None, "wb-hub socket")
         require(hub.poll() is None, f"wb-hub exited with {hub.returncode}")
@@ -282,7 +331,7 @@ class Run:
         return self.edwin
 
     def configure(self):
-        self.proxy = Proxy(self.api)
+        self.proxy = Proxy(self.api, self.prompts[1:])
         self.stack.callback(self.proxy.server_close)
         thread = threading.Thread(target=self.proxy.serve_forever, daemon=True)
         thread.start()
@@ -309,19 +358,25 @@ class Run:
         e.see("Host:", mark)
         e.keys("\r")
         e.see("Agent:", mark)
-        e.keys("stub\r")
+        e.keys(self.agent_name + "\r")
         e.see(f"Agent directory (on {HOST}):", mark)
-        e.keys(str(self.root) + "\r")
+        cwd = self.root
+        if self.real:
+            cwd = self.root / "agent-cwd"
+            cwd.mkdir(mode=0o700)
+        e.keys(str(cwd) + "\r")
         created = self.wait_record(lambda r: r[:2] == ("POST", "/v1/sessions"), "Edwin session creation")
         require(created[3] == 201, f"Edwin POST /v1/sessions: {created!r}")
         result = json.loads(created[4])
         self.sid = result["sid"]
         self.session = f"/v1/sessions/{self.sid}"
         self.epoch = result["session"]["createdAt"]
-        wait_for(lambda: any(ev["e"] == "session" for ev in self.events()), "fake ACP setup", e.pump)
+        if self.real:
+            e.on_pump = self.poll_real_events
+        wait_for(self.session_ready, "ACP setup", e.pump, REAL_TIMEOUT if self.real else TIMEOUT)
         e.see(f"*Agent: {self.sid}*", mark)
         self.trace_start = len(self.proxy.records())
-        mark = self.send(PROMPTS[0])
+        mark = self.send(self.prompts[0])
         self.wait_post()
         e.see(f"Prompt sent to {self.sid}", mark)
         return (f"Edwin screen 'Agent Sessions', 'Prompt sent to {self.sid}'; "
@@ -330,10 +385,44 @@ class Run:
     def events(self):
         return self.api_json(self.session + "/events")["events"]
 
+    def session_ready(self):
+        events = self.poll_real_events() if self.real else self.events()
+        for ev in events:
+            require(ev["e"] not in ("setup_error", "exit"), f"ACP setup failed: {ev!r}")
+        return any(ev["e"] == "session" for ev in events)
+
+    def poll_real_events(self):
+        # Poll while driving the PTY, including while the agent is setting up or
+        # waiting for a permission answer. Never select any allow option.
+        if time.monotonic() < self.next_event_poll:
+            return self.latest_events
+        self.latest_events = self.events()
+        self.next_event_poll = time.monotonic() + 0.25
+        resolved = {ev["req"]: ev for ev in self.latest_events if ev["e"] == "permission_resolved"}
+        for ev in self.latest_events:
+            req = ev["seq"]
+            if ev["e"] != "permission" or req in self.permission_seen:
+                continue
+            self.permission_seen.add(req)
+            if req in resolved:
+                self.permissions.append(f"permission {req} already resolved: {resolved[req]!r}")
+                continue
+            reject = next((o["optionId"] for o in ev["options"] if o.get("kind") == "reject_once"), None)
+            outcome = {"outcome": "selected", "optionId": reject} if reject else {"outcome": "cancelled"}
+            status, body = self.api_request(self.session + "/permission", "POST",
+                                            {"epoch": self.epoch, "req": req, "outcome": outcome})
+            if status == 409 and json.loads(body).get("code") == "already_resolved":
+                self.permissions.append(f"permission {req} resolved before denial: HTTP {status} {body!r}")
+            else:
+                require(status == 200, f"failed to deny ACP permission {ev!r}: HTTP {status} {body!r}")
+                self.permissions.append(f"denied ACP permission {ev!r} with {outcome!r}")
+        return self.latest_events
+
     def send(self, text):
         e = self.edwin
         mark = e.command("agent-session-quick-prompt")
         e.see(f"Prompt {self.sid}:", mark)
+        self.reply_deadline = time.monotonic() + REAL_TIMEOUT
         e.keys(text + "\r")
         return mark
 
@@ -351,6 +440,69 @@ class Run:
                 return file, raw
         return None
 
+    def real_reply(self, blocks, word):
+        word_pattern = re.compile(rf"\b{word}\b")
+
+        def completed_turn():
+            events = self.poll_real_events()
+            prompts = [e for e in events if e["e"] == "prompt" and e["prompt"] == blocks]
+            require(len(prompts) <= 1, f"duplicate ACP prompt entries: {prompts!r}")
+            if not prompts:
+                return None
+            turn = [e for e in events if e["seq"] > prompts[0]["seq"]]
+            failed = [e for e in turn if e["e"] in ("turn_error", "exit")]
+            require(not failed, f"ACP turn failed: {failed!r}")
+            ends = [e for e in turn if e["e"] == "turn_end"]
+            require(len(ends) <= 1, f"duplicate ACP turn ends: {ends!r}")
+            if not ends:
+                return None
+            # ACP can stream a single word across several text chunks. Match
+            # consecutive chunks by message identity, as Edwin's transcript does.
+            messages = []
+            previous = None
+            for e in turn:
+                update = e.get("update", {})
+                content = update.get("content", {})
+                if update.get("sessionUpdate") == "agent_message_chunk" and content.get("type") == "text":
+                    identity = (e.get("sessionId"), update.get("messageId"))
+                    if previous != identity:
+                        messages.append([])
+                    messages[-1].append(content["text"])
+                    previous = identity
+                else:
+                    previous = None
+            replies = ["".join(parts) for parts in messages]
+            require(len(replies) == 1 and word_pattern.search(replies[0]),
+                    f"expected one ACP reply containing {word}: {replies!r}; {ends!r}")
+            return replies[0], ends[0]["seq"]
+
+        def remaining():
+            return self.reply_deadline - time.monotonic()
+
+        reply, seq = wait_for(completed_turn, f"completed ACP reply containing {word}",
+                              self.edwin.pump, remaining())
+        e = self.edwin
+        e.command("end-of-buffer")
+        # Match the reply under an Assistant heading, not the word in the
+        # entered prompt, draft, or Prompt section of the transcript.
+        assistant = re.compile(rf"## Assistant(?:(?!## |Turn ended:).)*?{word_pattern.pattern}", re.S)
+        redraw_at = 0
+        mark = len(e.output)
+
+        def rendered_reply():
+            nonlocal redraw_at, mark
+            require(e.proc.poll() is None, f"Edwin exited with {e.proc.returncode}")
+            if assistant.search(e.text(mark)):
+                return True
+            if time.monotonic() >= redraw_at:
+                mark = len(e.output)
+                e.redraw()
+                redraw_at = time.monotonic() + 1
+            return False
+
+        wait_for(rendered_reply, f"{word} in Edwin's Assistant transcript", e.pump, remaining())
+        return f"ACP reply {reply!r} (turn_end seq {seq}); Edwin Assistant transcript contains {word!r}"
+
     def proof(self, text, dropped, post):
         method, path, body, status, reply, drop = post
         payload = json.loads(body)
@@ -366,25 +518,34 @@ class Run:
         receipt_status, receipt_body = self.api_request(receipt)
         require(receipt_status == 200 and json.loads(receipt_body) == {"accepted": True},
                 f"Workbench GET {receipt}: {receipt_status} {receipt_body!r}")
+        if self.real:
+            agent_evidence = self.real_reply(blocks, REAL_WORDS[self.prompts.index(text)])
         ledger = self.hub_state / "acp" / f"{self.sid}.{self.epoch}.prompt-receipts.jsonl"
         wait_for(lambda: any(r == {"state": "delivered", "id": submission} for r in map(json.loads, lines(ledger))),
                  f"hub delivery for {submission}", self.edwin.pump)
         records = [raw for raw in lines(ledger) if json.loads(raw).get("id") == submission]
-        states = [json.loads(raw)["state"] for raw in records]
+        accepted = {"state": "accepted", "id": submission,
+                    "content": {"blocks": blocks} if "blocks" in payload else {"text": text}}
+        expected = [accepted, *({"state": state, "id": submission} for state in ("dispatching", "delivered"))]
         journal = [ev for ev in self.events() if ev["e"] == "prompt" and ev.get("prompt") == blocks]
-        agent = [raw for raw in lines(self.acp) if (msg := json.loads(raw).get("recv", {})).get("method") == "session/prompt"
-                 and msg["params"]["prompt"] == blocks]
+        agent_ok = True
+        if not self.real:
+            agent = [raw for raw in lines(self.acp)
+                     if (msg := json.loads(raw).get("recv", {})).get("method") == "session/prompt"
+                     and msg["params"]["prompt"] == blocks]
+            agent_ok = len(agent) == 1
+            agent_evidence = f"fake ACP {agent!r}"
         posts = [r for r in self.proxy.records()[self.trace_start:] if r[:2] == (method, path)]
         gets = [r for r in self.proxy.records()[self.trace_start:] if r[:2] == ("GET", receipt)]
         evidence = (f"proxy POST={len(posts)} ({'dropped upstream 200' if drop else 'HTTP 200'}) "
                     f"receipt GET={len(gets)}; direct receipt HTTP {receipt_status} {receipt_body!r}; "
-                    f"POST {body!r}; ledger {records!r}; journal {journal!r}; fake ACP {agent!r}")
-        require(posts == [post] and len(gets) == int(dropped) and states == ["accepted", "dispatching", "delivered"]
-                and len(journal) == len(agent) == 1, evidence)
+                    f"POST {body!r}; ledger {records!r}; journal {journal!r}; {agent_evidence}")
+        require(posts == [post] and len(gets) == int(dropped) and list(map(json.loads, records)) == expected
+                and len(journal) == 1 and agent_ok, evidence)
         return evidence
 
     def normal(self):
-        return self.proof(PROMPTS[0], False, self.wait_post())
+        return self.proof(self.prompts[0], False, self.wait_post())
 
     def drop_reply(self, text):
         self.trace_start = len(self.proxy.records())
@@ -402,9 +563,9 @@ class Run:
         self.edwin.see(f"Prompt sent to {self.sid}; draft retained.", mark)
 
     def lost_reply(self):
-        post, (file, pending) = self.drop_reply(PROMPTS[1])
+        post, (file, pending) = self.drop_reply(self.prompts[1])
         self.reconcile()
-        return self.recovered(PROMPTS[1], post, file, pending)
+        return self.recovered(self.prompts[1], post, file, pending)
 
     def restart(self):
         post, (file, pending) = self.drop_reply(PROMPTS[2])
@@ -445,24 +606,45 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("edwin", type=lambda p: Path(p).resolve())
     parser.add_argument("workbench", type=lambda p: Path(p).resolve())
-    parser.add_argument("--fake-acp", help="path to wb-fake-acp from the Workbench flake")
+    agent = parser.add_mutually_exclusive_group()
+    agent.add_argument("--fake-acp", help="path to wb-fake-acp from the Workbench flake")
+    agent.add_argument("--real-acp", metavar="ARGV", help="shell-quoted command line for a real ACP agent (no shell)")
     args = parser.parse_args()
-    fake = args.fake_acp or shutil.which("wb-fake-acp")
-    if not fake:
-        parser.error("set --fake-acp or put wb-fake-acp on PATH")
+    if args.real_acp is None:
+        fake = args.fake_acp or shutil.which("wb-fake-acp")
+        if not fake:
+            parser.error("set --fake-acp or put wb-fake-acp on PATH")
+        agent_argv = [str(Path(fake).resolve())]
+    else:
+        try:
+            agent_argv = shlex.split(args.real_acp)
+        except ValueError as exc:
+            parser.error(f"--real-acp: {exc}")
+        executable = shutil.which(agent_argv[0]) if agent_argv else None
+        if not executable:
+            parser.error("--real-acp must name an executable ACP command")
+        agent_argv[0] = os.path.abspath(executable)
     with tempfile.TemporaryDirectory(prefix="wb-edwin-", dir="/tmp") as temp, ExitStack() as stack:
-        run = Run(stack, args, Path(temp), str(Path(fake).resolve()))
+        run = Run(stack, args, Path(temp), agent_argv)
+        cases = [run.start_services, run.configure, run.start_session, run.normal, run.lost_reply]
+        if not run.real:
+            cases.append(run.restart)
+        prefix = "REAL " if run.real else ""
         failed = None
-        for number, case in enumerate((run.start_services, run.configure, run.start_session,
-                                        run.normal, run.lost_reply, run.restart), 1):
+        for number, case in enumerate(cases, 1):
             if failed is not None:
-                print(f"FAIL {number}: not run (blocked by case {failed})", flush=True)
+                print(f"{prefix}FAIL {number}: not run (blocked by case {failed})", flush=True)
                 continue
+            before = len(run.permissions)
             try:
-                print(f"PASS {number}: {case()}", flush=True)
+                evidence = case()
+                result = "PASS"
             except (Exception, KeyboardInterrupt) as exc:
                 failed = number
-                print(f"FAIL {number}: {exc}; {run.diagnostics()}", flush=True)
+                result = "FAIL"
+                evidence = f"{exc}; {run.diagnostics()}"
+            notes = "".join(f"; {note}" for note in run.permissions[before:])
+            print(f"{prefix}{result} {number}: {evidence}{notes}", flush=True)
         return int(failed is not None)
 
 
