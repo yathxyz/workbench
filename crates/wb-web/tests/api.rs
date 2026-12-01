@@ -136,6 +136,8 @@ fn rid_of(r: &HubRequest) -> u64 {
     match r {
         HubRequest::AcpOpen { rid, .. }
         | HubRequest::AcpPrompt { rid, .. }
+        | HubRequest::AcpSubmitPrompt { rid, .. }
+        | HubRequest::AcpPromptReceipt { rid, .. }
         | HubRequest::AcpCancel { rid, .. }
         | HubRequest::AcpPermission { rid, .. }
         | HubRequest::AcpElicitation { rid, .. }
@@ -379,6 +381,7 @@ async fn info_and_sessions_are_the_hubs() {
     let info = api.get("/v1/info").await.json();
     assert_eq!(info["host"], "testhost");
     assert_eq!(info["hub"]["status"], "up");
+    assert_eq!(info["promptDelivery"], "idempotency-key-v1");
     assert_eq!(
         info["agents"],
         json!([{"name": "claude", "label": "Claude"}])
@@ -538,11 +541,13 @@ async fn without_a_hub_the_hubs_endpoints_are_503() {
     assert_eq!(info.json()["hub"]["status"], "down");
     assert_eq!(info.json()["agents"], json!([]));
     assert_eq!(info.json()["hosts"], json!([]));
+    assert!(info.json().get("promptDelivery").is_none());
     for (method, path) in [
         ("GET", "/v1/sessions"),
         ("GET", "/v1/sessions/a1"),
         ("GET", "/v1/sessions/a1/events"),
         ("GET", "/v1/sessions/a1/capture"),
+        ("GET", "/v1/sessions/a1/epochs/7/prompt_receipts/key-1"),
         ("POST", "/v1/sessions/a1/cancel"),
         ("POST", "/v1/sessions/a1/epochs/7/cancel"),
         ("DELETE", "/v1/sessions/a1"),
@@ -1107,6 +1112,7 @@ async fn a_hub_that_lists_no_hosts_is_never_asked_for_one() {
 async fn actions_are_the_hubs_requests() {
     let hub = FakeHub::start_with(Hello {
         session_action_epoch: None,
+        prompt_receipts: None,
         ..Hello::default()
     });
     hub.set_sessions(vec![
@@ -1115,6 +1121,13 @@ async fn actions_are_the_hubs_requests() {
     ]);
     let api = Api::without_hub(hub).await;
     api.web.wait_hub("up").await;
+    assert!(
+        api.get("/v1/info")
+            .await
+            .json()
+            .get("promptDelivery")
+            .is_none()
+    );
 
     let sid = || "a1".to_owned();
     let outcome = json!({"outcome": "selected", "optionId": "allow"});
@@ -1349,6 +1362,216 @@ async fn actions_are_the_hubs_requests() {
             .skip(asked)
             .all(|(_, r)| matches!(r, HubRequest::Hello { .. })),
         "a refused request reached the hub"
+    );
+}
+
+const PROMPT_PATH: &str = "/v1/sessions/a1/prompt";
+const RECEIPT_PATH: &str = "/v1/sessions/a1/epochs/7/prompt_receipts/key-1";
+const KEYED_PROMPT_BODY: &str = r#"{"text":"go","epoch":7,"submissionId":"key-1"}"#;
+const MAX_PROMPT_EPOCH: u64 = 9_007_199_254_740_991;
+
+#[tokio::test]
+async fn keyed_prompts_preserve_content_and_hub_errors() {
+    let api = action_epoch_api().await;
+    let longest_id = format!("{}_-", "x".repeat(62));
+    for (submission_id, epoch, content) in [
+        (
+            longest_id.as_str(),
+            MAX_PROMPT_EPOCH,
+            json!({"text": " run\n"}),
+        ),
+        (
+            "0",
+            0,
+            json!({"blocks": [
+                {"type": "text", "text": "first"},
+                {"type": "resource_link", "uri": "file:///x", "name": "x"},
+                {"type": "text", "text": "last"}
+            ]}),
+        ),
+    ] {
+        let mut body = content.clone();
+        body["epoch"] = json!(epoch);
+        body["submissionId"] = json!(submission_id);
+        let req = api.req("POST", PROMPT_PATH, OWNER).body(body.to_string());
+        let (hub_req, res) = api.answered(req, ok).await;
+        assert_eq!((res.status, res.json()), (200, json!({})));
+        assert_eq!(
+            serde_json::to_value(hub_req).unwrap(),
+            json!({
+                "t": "acp.submit_prompt",
+                "rid": 1,
+                "sid": "a1",
+                "epoch": epoch,
+                "submissionId": submission_id,
+                "content": content,
+            })
+        );
+    }
+
+    for (code, status, wire_code) in [
+        (ErrorCode::IdConflict, 409, "id_conflict"),
+        (ErrorCode::Stale, 409, "stale"),
+        (ErrorCode::ReceiptUnavailable, 503, "receipt_unavailable"),
+    ] {
+        let req = api.req("POST", PROMPT_PATH, OWNER).body(KEYED_PROMPT_BODY);
+        let (_, res) = api.answered(req, refusal(code, "refused")).await;
+        assert_eq!(
+            (res.status, res.json()),
+            (status, json!({"error": "refused", "code": wire_code}))
+        );
+    }
+}
+
+#[tokio::test]
+async fn prompt_receipts_distinguish_acceptance_absence_and_unavailability() {
+    let api = Api::start().await;
+    for (submission_id, epoch, accepted) in
+        [("key-1", 7, true), ("unknown", MAX_PROMPT_EPOCH, false)]
+    {
+        let path = format!("/v1/sessions/a1/epochs/{epoch}/prompt_receipts/{submission_id}");
+        let (hub_req, res) = api
+            .answered(api.req("GET", &path, OWNER), |rid| {
+                HubMessage::ok(rid, &json!({"accepted": accepted}))
+            })
+            .await;
+        assert_eq!(
+            (res.status, res.json()),
+            (200, json!({"accepted": accepted}))
+        );
+        assert_eq!(
+            serde_json::to_value(hub_req).unwrap(),
+            json!({
+                "t": "acp.prompt_receipt",
+                "rid": 1,
+                "sid": "a1",
+                "epoch": epoch,
+                "submissionId": submission_id,
+            })
+        );
+    }
+
+    let (_, res) = api
+        .answered(
+            api.req("GET", RECEIPT_PATH, OWNER),
+            refusal(ErrorCode::ReceiptUnavailable, "receipt is unavailable"),
+        )
+        .await;
+    assert_eq!(
+        (res.status, res.json()),
+        (
+            503,
+            json!({"error": "receipt is unavailable", "code": "receipt_unavailable"})
+        )
+    );
+}
+
+#[tokio::test]
+async fn keyed_prompt_routes_authorize_and_validate_before_connecting() {
+    let api = action_epoch_api().await;
+    let before = api.hub.requests().len();
+    for (method, path, body) in [
+        ("POST", PROMPT_PATH, KEYED_PROMPT_BODY),
+        ("GET", RECEIPT_PATH, ""),
+    ] {
+        let res = api.req(method, path, READER).body(body).send().await;
+        assert_eq!(
+            (res.status, res.json()),
+            (403, json!({"error": "forbidden"}))
+        );
+    }
+
+    for body in [
+        json!({"text": "go", "submissionId": "key-1"}),
+        json!({"text": "go", "epoch": null, "submissionId": "key-1"}),
+        json!({"text": "go", "epoch": -1, "submissionId": "key-1"}),
+        json!({"text": "go", "epoch": 1.5, "submissionId": "key-1"}),
+        json!({"text": "go", "epoch": MAX_PROMPT_EPOCH + 1, "submissionId": "key-1"}),
+        json!({"text": "", "epoch": 7, "submissionId": "key-1"}),
+        json!({"epoch": 7, "submissionId": "key-1"}),
+        json!({"text": "go", "blocks": [], "epoch": 7, "submissionId": "key-1"}),
+        json!({"text": "go", "blocks": null, "epoch": 7, "submissionId": "key-1"}),
+        json!({"text": null, "blocks": [{"type":"text", "text":"go"}], "epoch": 7, "submissionId": "key-1"}),
+        json!({"text": "go", "epoch": 7, "submissionId": null}),
+        json!({"text": "go", "epoch": 7, "submissionId": ""}),
+        json!({"text": "go", "epoch": 7, "submissionId": "key/1"}),
+        json!({"text": "go", "epoch": 7, "submissionId": "x".repeat(65)}),
+    ] {
+        let res = api
+            .req("POST", PROMPT_PATH, OWNER)
+            .body(body.to_string())
+            .send()
+            .await;
+        assert_eq!(res.status, 400, "{body}");
+    }
+    let longest_invalid_id = "x".repeat(65);
+    for (sid, epoch, submission_id) in [
+        ("a1", "-1", "key-1"),
+        ("a1", "%2B7", "key-1"),
+        ("a1", "1.5", "key-1"),
+        ("a1", "9007199254740992", "key-1"),
+        ("a1", "7", "key%2F1"),
+        ("a1", "7", longest_invalid_id.as_str()),
+        ("a%2Fb", "7", "key-1"),
+    ] {
+        let path = format!("/v1/sessions/{sid}/epochs/{epoch}/prompt_receipts/{submission_id}");
+        assert_eq!(api.get(&path).await.status, 400, "{path}");
+    }
+    assert_eq!(api.hub.requests().len(), before);
+}
+
+#[tokio::test]
+async fn prompt_receipts_require_support_on_the_request_connection() {
+    let api = action_epoch_api().await;
+    for prompt_receipts in [None, Some(false)] {
+        // The watch connection advertises support, but each action connects anew.
+        api.hub.set_hello(Hello {
+            prompt_receipts,
+            ..Hello::default()
+        });
+        let before = api.hub.requests().len();
+        for (method, path, body) in [
+            ("POST", PROMPT_PATH, KEYED_PROMPT_BODY),
+            ("GET", RECEIPT_PATH, ""),
+        ] {
+            let res = api.req(method, path, OWNER).body(body).send().await;
+            assert_eq!(
+                (res.status, res.json()),
+                (
+                    400,
+                    json!({"error": "hub does not support prompt receipts"})
+                ),
+                "{method} {path}"
+            );
+        }
+        assert!(
+            api.hub
+                .requests()
+                .into_iter()
+                .skip(before)
+                .all(|(_, req)| matches!(req, HubRequest::Hello { .. })),
+            "keyed request reached an incompatible hub"
+        );
+    }
+
+    // An epoch without a submission id still accepts the full u64 range and
+    // passes even empty text through as a legacy ACP prompt.
+    let (hub_req, res) = api
+        .answered(
+            api.req("POST", PROMPT_PATH, OWNER)
+                .body(json!({"text": "", "epoch": u64::MAX}).to_string()),
+            ok,
+        )
+        .await;
+    assert_eq!((res.status, res.json()), (200, json!({})));
+    assert_eq!(
+        hub_req,
+        HubRequest::AcpPrompt {
+            rid: 1,
+            sid: "a1".into(),
+            epoch: Some(u64::MAX),
+            prompt: vec![json!({"type": "text", "text": ""})],
+        }
     );
 }
 

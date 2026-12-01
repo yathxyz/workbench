@@ -14,7 +14,8 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, warn};
 use wb_proto::hub::{
-    Agent, ErrorCode, Host, HubMessage, HubRequest, Kind, PROTO, Resume, SpawnAcp, SpawnPty,
+    Agent, ErrorCode, Host, HubMessage, HubRequest, Kind, PROMPT_EPOCH_MAX, PROTO, Resume,
+    SpawnAcp, SpawnPty,
 };
 use wb_proto::limits::{CAPTURE_MAX, HELLO_TIMEOUT, MAX_LINE, PTY_INPUT_FRAME, REQS_IN_FLIGHT};
 use wb_proto::line::encode;
@@ -187,6 +188,7 @@ fn hello(ctx: &Ctx) -> HubMessage {
         acp_worktree: ctx.cfg.git.is_some(),
         acp_task: true,
         session_action_epoch: true,
+        prompt_receipts: true,
         hosts: ctx
             .cfg
             .hosts
@@ -410,6 +412,49 @@ impl Conn {
                 prompt,
                 epoch,
             } => self.act(rid, sid, epoch, Act::Prompt(prompt)).await,
+            HubRequest::AcpSubmitPrompt {
+                rid,
+                sid,
+                epoch,
+                submission_id,
+                content,
+            } => {
+                if epoch > PROMPT_EPOCH_MAX || !valid_sid(&submission_id) {
+                    return self.error(
+                        Some(rid),
+                        None,
+                        ErrorCode::BadRequest,
+                        "invalid prompt key".into(),
+                    );
+                }
+                self.act(
+                    rid,
+                    sid,
+                    Some(epoch),
+                    Act::SubmitPrompt {
+                        submission_id,
+                        content,
+                    },
+                )
+                .await;
+            }
+            HubRequest::AcpPromptReceipt {
+                rid,
+                sid,
+                epoch,
+                submission_id,
+            } => {
+                if epoch > PROMPT_EPOCH_MAX || !valid_sid(&sid) || !valid_sid(&submission_id) {
+                    return self.error(
+                        Some(rid),
+                        None,
+                        ErrorCode::BadRequest,
+                        "invalid prompt key".into(),
+                    );
+                }
+                acp::prompt_receipt(&self.ctx, sid, epoch, submission_id, self.reply(rid).await)
+                    .await;
+            }
             HubRequest::AcpCancel { rid, sid, epoch } => {
                 self.act(rid, sid, epoch, Act::Cancel).await
             }

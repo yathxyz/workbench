@@ -18,6 +18,11 @@ use crate::policy::Policy;
 /// Protocol version carried by both hellos.
 pub const PROTO: u32 = 1;
 
+/// HTTP capability name for durable, keyed ACP prompt submissions.
+pub const PROMPT_DELIVERY: &str = "idempotency-key-v1";
+/// The largest epoch a JavaScript client can represent exactly.
+pub const PROMPT_EPOCH_MAX: u64 = (1 << 53) - 1;
+
 /// A line from a client to the hub.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all_fields = "camelCase")]
@@ -121,6 +126,23 @@ pub enum HubRequest {
             skip_serializing_if = "Option::is_none"
         )]
         epoch: Option<u64>,
+    },
+    /// Accept a prompt once in this incarnation. Reply: `{}` after durable acceptance.
+    #[serde(rename = "acp.submit_prompt")]
+    AcpSubmitPrompt {
+        rid: u64,
+        sid: String,
+        epoch: u64,
+        submission_id: String,
+        content: PromptContent,
+    },
+    /// Look up a keyed submission, including for a forgotten incarnation.
+    #[serde(rename = "acp.prompt_receipt")]
+    AcpPromptReceipt {
+        rid: u64,
+        sid: String,
+        epoch: u64,
+        submission_id: String,
     },
     /// Cancel the turn and every pending request. Reply: `{}`.
     #[serde(rename = "acp.cancel")]
@@ -233,6 +255,14 @@ pub enum HubRequest {
     Unknown,
 }
 
+/// Both HTTP prompt forms, kept distinct when comparing submissions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PromptContent {
+    Text { text: String },
+    Blocks { blocks: Vec<Value> },
+}
+
 /// A line from the hub to a client: a hello, a reply or an event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all_fields = "camelCase")]
@@ -274,6 +304,9 @@ pub enum HubMessage {
         /// Guarded session actions check the caller's epoch before acting.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         session_action_epoch: bool,
+        /// Durable keyed ACP prompt submissions and receipt lookup.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        prompt_receipts: bool,
     },
     /// Success reply to the request with this `rid`; `result` holds the reply fields.
     #[serde(rename = "ok")]
@@ -391,6 +424,10 @@ pub enum ErrorCode {
     InputOverflow,
     /// `epoch` does not match the session's current incarnation.
     Stale,
+    /// The prompt submission ID already has different content.
+    IdConflict,
+    /// The hub cannot establish the receipt or safely retry the submission.
+    ReceiptUnavailable,
     /// The session has a fault and refuses this action.
     Faulted,
     /// Protocol version mismatch.

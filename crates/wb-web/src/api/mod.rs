@@ -44,9 +44,9 @@ pub const API_BODY_MAX: usize = 1 << 20;
 pub enum Scope {
     /// Send session events.
     Events,
-    /// Every `GET`.
+    /// Read sessions, events, and hub info.
     Read,
-    /// Start, prompt, answer and end sessions.
+    /// Start, prompt, read prompt receipts, answer and end sessions.
     Control,
 }
 

@@ -9,6 +9,7 @@ mod config;
 mod facts;
 mod journal;
 mod lines;
+mod receipts;
 mod replay;
 mod rpc;
 mod worker_unit;
@@ -34,8 +35,8 @@ use tokio::time::Instant;
 use tracing::{Instrument, error, info, info_span, warn};
 use wb_proto::hub::{
     AcpFacts, AcpOpenReply, AcpSessionInfo, Activity, ConfigError, ConfigOption, ErrorCode,
-    ExitReason, Fault, FaultCode, HubMessage, Kind, ManagedWorktree, PendingKind, SpawnAcp,
-    Summary, WorktreeRequest,
+    ExitReason, Fault, FaultCode, HubMessage, Kind, ManagedWorktree, PendingKind, PromptContent,
+    SpawnAcp, Summary, WorktreeRequest,
 };
 use wb_proto::journal::{
     EventBody, JournalEvent, NoticeLevel, ResolvedBy, SessionVia, SetupErrorCode, SpawnVia,
@@ -50,6 +51,9 @@ pub(crate) use self::agent::Group;
 use self::agent::{Agent, Out};
 use self::facts::Facts;
 use self::journal::{Journal, SyncGate, WriteFault};
+use self::receipts::{
+    Delivery, Ledger, Record as ReceiptRecord, UNAVAILABLE as RECEIPT_UNAVAILABLE,
+};
 use self::replay::Replay;
 use self::rpc::Incoming;
 use self::worktree::CreateFailure::{self, Clean, PossibleLeftover};
@@ -142,6 +146,11 @@ pub struct Open {
 /// An `acp.*` request to an existing session.
 pub enum Act {
     Prompt(Vec<Value>),
+    SubmitPrompt {
+        submission_id: String,
+        content: PromptContent,
+    },
+    PromptReceipt(String),
     Cancel,
     Permission {
         req: u64,
@@ -275,6 +284,33 @@ pub fn open(
     })
 }
 
+/// Pin a live incarnation for the in-memory lookup. A past incarnation's ledger
+/// never changes and can be read even when the sid now belongs to another kind.
+pub async fn prompt_receipt(ctx: &Ctx, sid: String, epoch: u64, id: String, reply: Reply) {
+    if let Ok(tx) = ctx.registry.action_sender::<Cmd>(&sid, Some(epoch)) {
+        let cmd = Cmd::Act {
+            epoch: Some(epoch),
+            act: Act::PromptReceipt(id),
+            reply,
+        };
+        if let Err(e) = tx.send(cmd).await {
+            e.0.refuse(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+        }
+        return;
+    }
+    let dir = ctx.acp_dir.clone();
+    let found =
+        tokio::task::spawn_blocking(move || Ledger::past_receipt(&dir, &sid, epoch, &id)).await;
+    answer_receipt(reply, found.ok().and_then(Result::ok).flatten());
+}
+
+fn answer_receipt(reply: Reply, accepted: Option<bool>) {
+    match accepted {
+        Some(accepted) => reply.ok(&serde_json::json!({ "accepted": accepted })),
+        None => reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE),
+    }
+}
+
 /// Retains the request string when it is already canonical.
 fn checked_task(task: Option<String>) -> Result<Option<String>, &'static str> {
     let Some(raw) = &task else { return Ok(None) };
@@ -385,6 +421,9 @@ struct Meta {
     /// Never revive a worker checkout under the owner's uid, even after a switch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     worker_clone: bool,
+    /// Once set, a missing retained receipt ledger is not an empty history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prompt_receipts: bool,
 }
 
 async fn read_blocking<T: Send + 'static>(
@@ -766,7 +805,7 @@ impl Proc {
 enum Purpose {
     Init,
     Session(SessionVia),
-    Prompt,
+    Prompt(Option<String>),
     SetMode {
         mode_id: String,
         reply: Reply,
@@ -843,6 +882,7 @@ enum Event {
     Info,
     Meta,
     Probe,
+    DispatchPrompt,
 }
 
 struct Acp {
@@ -855,6 +895,8 @@ struct Acp {
     meta: Meta,
     /// `None` until creation succeeds, or for a session whose files failed to load.
     journal: Option<Journal>,
+    receipts: Option<Ledger>,
+    dispatch_at: Option<Instant>,
     facts: Facts,
     /// The kind of every permission and elicitation request ever announced, by `req`.
     announced: BTreeMap<u64, PendingKind>,
@@ -912,6 +954,8 @@ impl Acp {
             shared,
             meta: Meta::default(),
             journal: None,
+            receipts: None,
+            dispatch_at: None,
             facts: Facts::default(),
             announced: BTreeMap::new(),
             fault: None,
@@ -974,6 +1018,12 @@ impl Acp {
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>, first: Option<Open>) {
         if let Some(o) = first {
             self.create(o).await;
+        } else if self.meta.prompt_receipts
+            && self.open_receipts(false).await
+            && self.pending_prompt()
+            && let Err((_, message)) = self.try_revive().await
+        {
+            warn!("resuming an accepted prompt: {message}");
         }
         loop {
             if self.phase == Phase::Forget
@@ -1006,6 +1056,13 @@ impl Acp {
             if self.meta_at.is_some_and(|at| at <= Instant::now()) {
                 self.save_meta().await;
             }
+            if self.pending_prompt()
+                && self.dispatch_at.is_none_or(|at| at <= Instant::now())
+                && self.stopping.is_none()
+                && self.prompt_ready().is_ok()
+            {
+                self.dispatch_pending_prompt().await;
+            }
             let setup_at = self.setup_at.filter(|_| self.setup_waiting());
             let rpc_at = self.rpc_deadline();
             let stage_at = self.stage.and_then(|(_, at)| at);
@@ -1033,6 +1090,7 @@ impl Acp {
                 () = sleep_until(info_at) => Event::Info,
                 () = sleep_until(meta_at) => Event::Meta,
                 () = sleep_until(probe_at) => Event::Probe,
+                () = sleep_until(self.dispatch_at) => Event::DispatchPrompt,
             };
             match event {
                 Event::Cmd(Some(cmd)) => self.command(cmd).await,
@@ -1049,6 +1107,7 @@ impl Acp {
                 Event::Info => self.flush_info(),
                 Event::Meta => self.save_meta().await,
                 Event::Probe => self.probe(),
+                Event::DispatchPrompt => self.dispatch_at = None,
             }
         }
         match self.phase {
@@ -1916,6 +1975,20 @@ impl Acp {
             #[cfg(test)]
             Act::Panic => panic!("test actor panic"),
             Act::Prompt(blocks) => self.prompt(blocks, reply),
+            Act::SubmitPrompt {
+                submission_id,
+                content,
+            } => {
+                self.submit_prompt(submission_id, content, reply).await;
+            }
+            Act::PromptReceipt(id) => {
+                let accepted = if self.verify_receipts().await {
+                    self.receipt(&id)
+                } else {
+                    None
+                };
+                answer_receipt(reply, accepted);
+            }
             Act::Cancel => self.cancel(reply),
             Act::Permission {
                 req,
@@ -1981,19 +2054,34 @@ impl Acp {
         }
     }
 
-    fn prompt(&mut self, blocks: Vec<Value>, reply: Reply) {
-        if let Err((code, msg)) = self.check_live() {
-            return reply.err(code, msg);
-        }
+    fn prompt_ready(&self) -> Result<(), (ErrorCode, &'static str)> {
+        self.check_live()?;
         if self.facts.activity != Activity::None {
-            return reply.err(ErrorCode::Busy, "a turn is running");
+            return Err((ErrorCode::Busy, "a turn is running"));
         }
+        if self.startup_config.is_some() {
+            return Err((ErrorCode::Busy, "startup configuration is being applied"));
+        }
+        Ok(())
+    }
+
+    fn check_prompt_blocks(&self, blocks: &[Value]) -> Result<(), String> {
         let caps = self
             .meta
             .init
             .as_ref()
             .and_then(|i| i.pointer("/agentCapabilities/promptCapabilities"));
-        if let Err(msg) = check_prompt(&blocks, caps) {
+        check_prompt(blocks, caps)
+    }
+
+    fn prompt(&mut self, blocks: Vec<Value>, reply: Reply) {
+        if let Err((code, msg)) = self.prompt_ready() {
+            return reply.err(code, msg);
+        }
+        if self.pending_prompt() {
+            return reply.err(ErrorCode::Busy, "a durably accepted prompt awaits dispatch");
+        }
+        if let Err(msg) = self.check_prompt_blocks(&blocks) {
             return reply.err(ErrorCode::BadRequest, msg);
         }
         let session = self.facts.agent_session_id.clone().unwrap_or_default();
@@ -2004,7 +2092,9 @@ impl Acp {
         }
         self.turn_cancelled = false;
         self.set_seen(self.facts.head_seq);
-        match self.request(Purpose::Prompt, |id| rpc::prompt(id, &session, blocks)) {
+        match self.request(Purpose::Prompt(None), |id| {
+            rpc::prompt(id, &session, blocks)
+        }) {
             Ok(()) => reply.done(),
             Err(_) => {
                 if self.record(EventBody::TurnError {
@@ -2017,6 +2107,193 @@ impl Acp {
                     reply.err(ErrorCode::Faulted, JOURNAL_FAILED);
                 }
             }
+        }
+    }
+
+    async fn open_receipts(&mut self, initialise: bool) -> bool {
+        let (dir, sid, epoch) = (self.ctx.acp_dir.clone(), self.sid.clone(), self.created_at);
+        let loaded =
+            tokio::task::spawn_blocking(move || Ledger::load(dir, &sid, epoch, initialise))
+                .await
+                .map_err(io::Error::other)
+                .and_then(|r| r);
+        match loaded {
+            Ok(ledger) => {
+                self.receipts = Some(ledger);
+                true
+            }
+            Err(error) => {
+                warn!(%error, "opening prompt receipts");
+                false
+            }
+        }
+    }
+
+    fn pending_prompt(&self) -> bool {
+        self.receipts
+            .as_ref()
+            .is_some_and(|r| !r.failed && r.pending().is_some())
+    }
+
+    fn dispatch_in_flight(&self, id: &str) -> bool {
+        self.proc.as_ref().is_some_and(|p| {
+            p.outstanding
+                .values()
+                .any(|purpose| matches!(purpose, Purpose::Prompt(Some(key)) if key == id))
+        })
+    }
+
+    fn receipt(&self, id: &str) -> Option<bool> {
+        match &self.receipts {
+            Some(r) if !r.failed => match r.delivery(id) {
+                Some(Delivery::Dispatching) if !self.dispatch_in_flight(id) => None,
+                Some(_) => Some(true),
+                None => Some(false),
+            },
+            None if !self.meta.prompt_receipts
+                && self.journal.is_some()
+                && self.fault.is_none() =>
+            {
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    async fn verify_receipts(&mut self) -> bool {
+        let Some(ledger) = &mut self.receipts else {
+            return !self.meta.prompt_receipts;
+        };
+        match ledger.verify().await {
+            Ok(()) => true,
+            Err(error) => {
+                warn!(%error, "verifying prompt receipts");
+                false
+            }
+        }
+    }
+
+    async fn commit_receipt(&mut self, record: ReceiptRecord) -> bool {
+        let ledger = self.receipts.as_mut().expect("opened receipt ledger");
+        match ledger.commit(record).await {
+            Ok(()) => true,
+            Err(error) => {
+                warn!(%error, "committing prompt receipt");
+                false
+            }
+        }
+    }
+
+    async fn submit_prompt(&mut self, id: String, mut content: PromptContent, reply: Reply) {
+        // JSON object member order is not content; ACP block array order is.
+        if let PromptContent::Blocks { blocks } = &mut content {
+            for block in blocks {
+                block.sort_all_objects();
+            }
+        }
+        if self.meta.prompt_receipts {
+            let Some(ledger) = self.receipts.as_ref().filter(|r| !r.failed) else {
+                return reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+            };
+            if let Some(same) = ledger.known(&id, &content) {
+                if !self.verify_receipts().await {
+                    return reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+                }
+                if !same {
+                    return reply.err(
+                        ErrorCode::IdConflict,
+                        "submission ID already used with different content",
+                    );
+                }
+                return if self.receipt(&id).is_some() {
+                    reply.done();
+                } else {
+                    reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+                };
+            }
+        }
+        if let Err((code, msg)) = self.prompt_ready() {
+            return reply.err(code, msg);
+        }
+        if self.pending_prompt() {
+            return reply.err(ErrorCode::Busy, "a durably accepted prompt awaits dispatch");
+        }
+        if matches!(&content, PromptContent::Text { text } if text.is_empty()) {
+            return reply.err(ErrorCode::BadRequest, "the prompt is empty");
+        }
+        let checked = match &content {
+            PromptContent::Text { text } => self.check_prompt_blocks(&[text_block(text)]),
+            PromptContent::Blocks { blocks } => self.check_prompt_blocks(blocks),
+        };
+        if let Err(msg) = checked {
+            return reply.err(ErrorCode::BadRequest, msg);
+        }
+        if !self.meta.prompt_receipts {
+            // Commit the anchor before any submission can be accepted. A crash
+            // before this write can leave an empty, unanchored ledger.
+            if !self.open_receipts(true).await {
+                return reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+            }
+            self.meta.prompt_receipts = true;
+            if let Err(error) = self.write_meta().await {
+                warn!(%error, "anchoring prompt receipts");
+                self.receipts = None;
+                return reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+            }
+        }
+        if self
+            .commit_receipt(ReceiptRecord::Accepted { id, content })
+            .await
+        {
+            reply.done();
+        } else {
+            reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+        }
+    }
+
+    async fn dispatch_pending_prompt(&mut self) {
+        let Some((id, content)) = self.receipts.as_ref().and_then(Ledger::pending) else {
+            return;
+        };
+        let id = id.to_owned();
+        let blocks = match content {
+            PromptContent::Text { text } => vec![text_block(text)],
+            PromptContent::Blocks { blocks } => blocks.clone(),
+        };
+        if !self.record(EventBody::Prompt {
+            prompt: blocks.clone(),
+        }) {
+            return;
+        }
+        // Never replay across a crash after this point: ACP has no durable
+        // idempotency key and the agent may already have consumed the request.
+        if !self
+            .commit_receipt(ReceiptRecord::Dispatching { id: id.clone() })
+            .await
+        {
+            self.record(EventBody::TurnError {
+                code: TurnErrorCode::AgentError,
+                message: RECEIPT_UNAVAILABLE.into(),
+                rpc: None,
+            });
+            return;
+        }
+        self.turn_cancelled = false;
+        self.set_seen(self.facts.head_seq);
+        let session = self.facts.agent_session_id.clone().unwrap_or_default();
+        if let Err(Purpose::Prompt(Some(id))) = self.request(Purpose::Prompt(Some(id)), |rpc_id| {
+            rpc::prompt(rpc_id, &session, blocks)
+        }) {
+            // The input queue synchronously refused the line: this is not an
+            // ambiguous handoff and can safely be retried.
+            if self.commit_receipt(ReceiptRecord::Deferred { id }).await {
+                self.dispatch_at = Some(Instant::now() + Duration::from_secs(1));
+            }
+            self.record(EventBody::TurnError {
+                code: TurnErrorCode::AgentError,
+                message: ENQUEUE_FAILED.into(),
+                rpc: None,
+            });
         }
     }
 
@@ -2400,15 +2677,22 @@ impl Acp {
     }
 
     async fn revive(&mut self, reply: Reply) {
+        match self.try_revive().await {
+            Ok(()) => reply.done(),
+            Err((code, message)) => reply.err(code, message),
+        }
+    }
+
+    async fn try_revive(&mut self) -> Result<(), (ErrorCode, String)> {
         self.probe();
         if self.fault.is_some() {
-            return reply.err(ErrorCode::Faulted, "the session has a fault");
+            return Err((ErrorCode::Faulted, "the session has a fault".into()));
         }
         if !self.same_agent_identity() {
-            return reply.err(
+            return Err((
                 ErrorCode::NotRevivable,
-                "the session was created under a different local agent identity",
-            );
+                "the session was created under a different local agent identity".into(),
+            ));
         }
         if self.proc.is_none()
             && self.meta.host.is_none()
@@ -2418,22 +2702,22 @@ impl Acp {
                 !Path::new(&self.meta.cwd).is_dir()
             }
         {
-            return reply.err(
+            return Err((
                 ErrorCode::NotRevivable,
                 format!(
                     "session working directory no longer exists: {}",
                     self.meta.cwd
                 ),
-            );
+            ));
         }
         if self.proc.is_some() || !self.facts.revivable(self.meta.init.as_ref()) {
-            return reply.err(ErrorCode::NotRevivable, "the session cannot be revived");
+            return Err((
+                ErrorCode::NotRevivable,
+                "the session cannot be revived".into(),
+            ));
         }
         self.set_seen(self.facts.head_seq);
-        match self.spawn(SpawnVia::Revive).await {
-            Ok(()) => reply.done(),
-            Err((code, message)) => reply.err(code, message),
-        }
+        self.spawn(SpawnVia::Revive).await
     }
 
     fn authenticate(&mut self, method_id: &str, reply: Reply) {
@@ -2487,6 +2771,14 @@ impl Acp {
     }
 
     fn kill(&mut self, forget: bool, reply: Reply) {
+        if forget
+            && self
+                .receipts
+                .as_ref()
+                .is_some_and(|r| r.pending().is_some())
+        {
+            return reply.err(ErrorCode::Busy, "a durably accepted prompt awaits dispatch");
+        }
         self.probe();
         if self.proc.is_some() {
             self.stop_agent(Cause::User);
@@ -2818,6 +3110,11 @@ impl Acp {
         match rpc::classify(msg) {
             Incoming::Response { id, outcome } => {
                 match self.proc.as_mut().and_then(|p| p.outstanding.remove(&id)) {
+                    Some(Purpose::Prompt(Some(id))) => {
+                        // Either JSON-RPC response proves receipt, not turn success.
+                        self.commit_receipt(ReceiptRecord::Delivered { id }).await;
+                        self.response(Purpose::Prompt(None), outcome);
+                    }
                     Some(purpose) => self.response(purpose, outcome),
                     None => self.log(&format!("dropped a response to unknown id {id}")),
                 }
@@ -2846,7 +3143,7 @@ impl Acp {
                 Err(e) => self.setup_failed(e),
             },
             Purpose::Session(via) => self.session_result(via, outcome),
-            Purpose::Prompt => {
+            Purpose::Prompt(_) => {
                 let body = match outcome {
                     Ok(r) => match r.get("stopReason").and_then(Value::as_str) {
                         Some(stop) => EventBody::TurnEnd {
@@ -3463,6 +3760,10 @@ fn rpc_message(e: &Value) -> String {
         Some(m) => m.to_owned(),
         None => e.to_string(),
     }
+}
+
+fn text_block(text: &str) -> Value {
+    serde_json::json!({ "type": "text", "text": text })
 }
 
 /// The `acp.prompt` rules for `blocks` against the agent's `promptCapabilities`.
@@ -4900,6 +5201,7 @@ mod tests {
             seen_seq: 3,
             managed_worktree: None,
             worker_clone: false,
+            prompt_receipts: false,
         };
         let v = serde_json::to_value(&meta).unwrap();
         assert_eq!(

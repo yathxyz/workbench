@@ -298,7 +298,7 @@ impl Registry {
     }
 
     /// Compare the epoch and pin the actor's sender under the same lock.
-    fn action_sender<C: SessionCmd>(
+    pub(crate) fn action_sender<C: SessionCmd>(
         &self,
         sid: &str,
         epoch: Option<u64>,
