@@ -2397,7 +2397,7 @@ dependencies = [
 
 [[package]]
 name = "wb-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rustix",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "wb-hub"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
@@ -2427,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "wb-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex",
  "serde",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "wb-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",

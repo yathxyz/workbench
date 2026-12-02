@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 const ID: &str = "0194a000-0000-7000-8000-000000000001";
+const NUMBER: &str = "20261201-151207";
 const FIRST: &str = "brain-token-before-rotation";
 const SECOND: &str = "brain-token-after-rotation";
 
@@ -36,7 +37,7 @@ fn task() -> Value {
     json!({
         "id": ID, "title": "Cover", "body": null, "tags": ["work"],
         "props": {"state": null, "due": "2026-12-01", "private": {"extra": 42}},
-        "number": 17, "revision": 4, "created_by_title": "Agent", "owner_title": "Teammate",
+        "number": NUMBER, "revision": 4, "created_by_title": "Agent", "owner_title": "Teammate",
         "trust": "agent", "identifiers": ["not returned"], "warning": "checklist source unavailable"
     })
 }
@@ -52,7 +53,10 @@ async fn upstream(req: Request) -> Response {
         }
         ("GET", "/v1/tasks") => match req.uri().query() {
             Some("state=all&tag=work&q=a+%26+b&limit=20&offset=2") => {
-                return Json(json!([task()])).into_response();
+                let mut legacy = task();
+                legacy["id"] = json!("0194a000-0000-7000-8000-000000000002");
+                legacy["number"] = json!(9_007_199_254_740_993u64);
+                return Json(json!([task(), legacy])).into_response();
             }
             Some("q=redirect") => {
                 return (
@@ -110,7 +114,10 @@ async fn brain_proxies_only_the_task_route_contract() {
         .await;
     assert_eq!(response.status, 200);
     assert_eq!(response.header("cache-control"), Some("no-store"));
-    let row = &response.json()["tasks"][0];
+    let list = response.json();
+    let row = &list["tasks"][0];
+    assert_eq!(row["number"], NUMBER);
+    assert_eq!(list["tasks"][1]["number"], "9007199254740993");
     assert_eq!(row["owner_title"], "Teammate");
     assert_eq!(row["created_by_title"], "Agent");
     assert_eq!(row["body"], "");
@@ -122,6 +129,7 @@ async fn brain_proxies_only_the_task_route_contract() {
         .await;
     let row = &response.json()["dated"]["2026-12-01"][0];
     assert_eq!(row["id"], ID);
+    assert_eq!(row["number"], NUMBER);
     assert_eq!(row["why"], "due");
 
     let patch = format!("/api/brain/tasks/{ID}");
@@ -141,7 +149,9 @@ async fn brain_proxies_only_the_task_route_contract() {
         .send()
         .await;
     assert_eq!(response.status, 201);
-    assert_eq!(response.json()["warning"], "checklist source unavailable");
+    let created = response.json();
+    assert_eq!(created["number"], NUMBER);
+    assert_eq!(created["warning"], "checklist source unavailable");
 
     for (method, path, body) in [
         ("GET", "/api/brain/tasks?scope=private", ""),

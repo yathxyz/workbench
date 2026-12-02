@@ -1,4 +1,4 @@
-//! The browser's task-only interface to Brain 0.14. The upstream origin and
+//! The browser's task-only interface to Brain. The upstream origin and
 //! credential are server-side; only the fields needed by the view cross it.
 
 use std::collections::BTreeMap;
@@ -168,7 +168,8 @@ fn write_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
 struct Task {
     #[serde(deserialize_with = "task_id")]
     id: String,
-    number: u64,
+    #[serde(deserialize_with = "task_number")]
+    number: String,
     title: String,
     #[serde(default, deserialize_with = "empty_if_null")]
     body: String,
@@ -197,6 +198,20 @@ fn task_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Erro
     let id = String::deserialize(deserializer)?;
     Uuid::parse_str(&id).map_err(serde::de::Error::custom)?;
     Ok(id)
+}
+
+fn task_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Number {
+        Text(String),
+        Legacy(u64),
+    }
+
+    Ok(match Number::deserialize(deserializer)? {
+        Number::Text(text) => text,
+        Number::Legacy(number) => number.to_string(),
+    })
 }
 
 fn empty_if_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {

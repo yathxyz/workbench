@@ -20,7 +20,7 @@ use super::schema::{Checker, Side};
 pub fn initialize_params() -> Value {
     json!({
         "protocolVersion": 1,
-        "clientInfo": {"name": "workbench", "version": "0.1.0"},
+        "clientInfo": {"name": "workbench", "version": env!("CARGO_PKG_VERSION")},
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false},
                                "terminal": false, "elicitation": {"form": {}, "url": {}},
                                "session": {"configOptions": {"boolean": {}}}},

@@ -6,7 +6,7 @@ const STATES = ['todo', 'next', 'waiting', 'hold', 'someday', 'done', 'cancelled
 const OPTIONAL_PROPS = ['priority', 'due', 'scheduled'] as const;
 type DateProp = 'due' | 'scheduled';
 type Props = { state: string; priority?: string; due?: string; scheduled?: string; recur?: string; closed?: string; last_done?: string; date_list_exhausted_through?: string };
-type Task = { id: string; kind: 'task'; title: string; body: string; props: Props; tags: string[]; trust: 'agent'; revision: number; number: number; created_by: string; created_by_title: string; owner?: string; owner_title?: string; deleted_at: null; updated_at: string };
+type Task = { id: string; kind: 'task'; title: string; body: string; props: Props; tags: string[]; trust: 'agent'; revision: number; number: string; created_by: string; created_by_title: string; owner?: string; owner_title?: string; deleted_at: null; updated_at: string };
 type Change = { cursor: string; op: 'created' | 'changed'; at: string; id: string };
 const OPEN = (task: Task) => !['done', 'cancelled'].includes(task.props.state);
 const Q = '"release notes" -tag:hidden';
@@ -22,8 +22,13 @@ const json = (r: ServerResponse, status: number, body: unknown) => r.writeHead(s
 const error = (r: ServerResponse, status: number, message: string) => json(r, status, { error: message });
 const tag = (t: string) => t.normalize('NFKC').toLowerCase();
 const tags = (ts: string[]) => [...new Set(ts.map(tag))].sort();
+function taskRef(seq: number) {
+  const id = '0194a000-0000-7000-8000-' + seq.toString(16).padStart(12, '0');
+  const number = new Date(Date.UTC(2026, 11, 1, 15, 12, 6 + seq)).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+  return { id, number };
+}
 
-// Only the Brain 0.14 calls this UI makes. The appendix leaves the list envelope and the
+// Only the Brain calls this UI makes, with 0.15 task numbers. The appendix leaves the list envelope and the
 // dated row layout implicit: this fixture uses {tasks} and a date-keyed map of full rows with why.
 // Search models just the fixture's quoted phrase and negative tag. Two seeded completions
 // model documented write results, not a general recurrence or checklist engine.
@@ -40,8 +45,7 @@ export async function startBrain(token: string) {
   let repeatTaskPage = false;
   const today = new Date().toISOString().slice(0, 10), yesterday = shift(today, -1), tomorrow = shift(today, 1);
   function create(title: string, props: Props, ts: string[] = [], body = '', owner?: string) {
-    const number = tasks.size + 1;
-    const id = '0194a000-0000-7000-8000-' + number.toString(16).padStart(12, '0');
+    const { id, number } = taskRef(tasks.size + 1);
     const t: Task = { id, kind: 'task', title, body, props, tags: tags(ts), trust: 'agent', revision: 1, number, created_by: 'fixture-agent', created_by_title: 'Fixture Agent', owner: owner && 'fixture-owner', owner_title: owner, deleted_at: null, updated_at: new Date().toISOString() };
     tasks.set(id, t); return t;
   }
@@ -91,9 +95,8 @@ export async function startBrain(token: string) {
       if (repeatTaskPage && !label && !q && state.includes('all')) {
         // Simulate a server ignoring offset, but let a broken client exit at the third request.
         if (offset >= 2 * limit) return json(r, 200, { tasks: [] });
-        for (let number = 1000; rows.length < limit; number++) {
-          const id = '0194a000-0000-7000-8000-' + number.toString(16).padStart(12, '0');
-          rows.push({ ...next, id, number, title: `Pagination probe ${number}` });
+        for (let seq = 1000; rows.length < limit; seq++) {
+          rows.push({ ...next, ...taskRef(seq), title: `Pagination probe ${seq}` });
         }
         return json(r, 200, { tasks: rows.slice(0, limit) });
       }
