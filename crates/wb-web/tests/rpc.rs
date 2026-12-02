@@ -90,8 +90,8 @@ async fn hub_status_and_sessions_follow_the_hub() {
     let hub = FakeHub::start_at(dir, path);
     assert_eq!(
         next_json(&mut rpc).await,
-        json!({"t": "hub", "status": "up", "version": "0.1.0", "startedAt": STARTED_AT,
-               "stale": WEB_VERSION != "0.1.0"})
+        json!({"t": "hub", "status": "up", "version": WEB_VERSION, "startedAt": STARTED_AT,
+               "stale": false})
     );
     assert_eq!(
         next_json(&mut rpc).await,
@@ -329,8 +329,8 @@ async fn info_reports_what_the_hub_hello_says() {
     );
     assert_eq!(
         info["hub"],
-        json!({"status": "up", "version": "0.1.0", "build": null, "proto": 1,
-               "startedAt": STARTED_AT, "stale": WEB_VERSION != "0.1.0"})
+        json!({"status": "up", "version": WEB_VERSION, "build": null, "proto": 1,
+               "startedAt": STARTED_AT, "stale": false})
     );
     for (key, want) in [
         ("models", json!({})),

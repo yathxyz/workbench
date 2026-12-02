@@ -64,6 +64,11 @@ await section('Brain Tasks', async () => {
         && await card(p, f.old.title).getByText('#A', { exact: true }).isVisible()
         && await card(p, f.old.title).getByText(/Fixture Owner/).first().isVisible()
         && await card(p, f.old.title).getByText(/Fixture Agent/).first().isVisible());
+      const ref = `task:${f.old.number}`;
+      await card(p, f.old.title).getByRole('button', { name: ref, exact: true }).click();
+      check('Brain Tasks: the card and detail show the exact timestamp reference',
+        (await detail(p).locator('.tk-detail-meta').textContent())?.startsWith(ref + ' · '));
+      await key(p, 'Escape'); await detail(p).waitFor({ state: 'hidden' });
       await card(p, f.old.title).click();
       await key(p, 'j'); const down = await selected(p);
       await key(p, 'ArrowUp'); const back = await selected(p);
@@ -143,6 +148,8 @@ await section('Brain Tasks', async () => {
         && Array.isArray(first.tags) && first.tags.join().toLowerCase() === 'release' && await until(() => row(q, title).isVisible()));
       const made = [...f.tasks.values()].find(t => t.title === title)!;
       await edit(p, title);
+      check('Brain Tasks: the editor shows the created task’s timestamp reference',
+        await editor(p).getByRole('heading', { name: `Edit task:${made.number}`, exact: true }).isVisible());
       await field(p, 'Title').fill('Edited café'); await field(p, 'Body').fill('Edited body\nSecond line.');
       await field(p, 'State').selectOption('waiting'); await field(p, 'Priority').selectOption('C');
       await field(p, 'Scheduled').fill(''); await field(p, 'Deadline').fill(f.today + 'T13:00');

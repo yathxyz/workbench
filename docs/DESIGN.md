@@ -1087,6 +1087,8 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 
 **Without edwind:** the notes, task and review endpoints answer 503 `{error}` when `web.json` has no `editSocket`, as they do while edwind is down, and `/api/info` reports `notesExists:false, sample:false`. (Until 2026-11-11 they answered the shapes of an empty `notesDir` then; every deploy runs edwind.)
 
+**Brain task numbers:** all task responses expose `number` as text, either the UTC creation timestamp (`YYYYMMDD-HHMMSS`) sent by brain 0.15 or the decimal spelling of an integer from older brain versions.
+
 **Without brain:** the brain routes answer 503 with `code:"brain_not_configured"`; the Tasks view still shows the board and notes index in its Pages arrangement.
 
 **Images:** `GET /blob/{hash}` (outside `/api`) serves `<stateDir>/blobs/{hash}` when `hash` is 64 lowercase hex digits and the file's first bytes are one of the five image types or a PDF (then with `Content-Disposition: attachment`), with that type, `Cache-Control: private, max-age=31536000, immutable`, `ETag: "<hash>"` and `Content-Security-Policy: default-src 'none'; sandbox`; anything else is 404. Nothing deletes a blob: an image card removed, cut or undone may still be named by another board, a copy on the clipboard or a backup, so the files stay (a sweep against every board is future work).

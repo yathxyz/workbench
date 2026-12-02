@@ -6076,7 +6076,7 @@ $('#tk-add')!.addEventListener('submit', async e => {
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
 type BrainTask = {
-  id: string; number: number; revision: number; title: string; body?: string; tags: string[];
+  id: string; number: string; revision: number; title: string; body?: string; tags: string[];
   props: { state: string; priority?: string | null; due?: string | null; scheduled?: string | null };
   owner?: string; owner_title?: string; created_by?: string; created_by_title?: string; why?: string; warning?: string; date_list_ended?: boolean;
 };

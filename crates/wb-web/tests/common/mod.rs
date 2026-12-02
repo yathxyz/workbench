@@ -521,7 +521,7 @@ impl Default for Hello {
     fn default() -> Hello {
         Hello {
             proto: PROTO,
-            version: "0.1.0".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
             build: None,
             agents: Vec::new(),
             shells: vec![DEFAULT_SHELL.into(), "zsh".into()],
