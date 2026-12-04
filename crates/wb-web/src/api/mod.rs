@@ -1,11 +1,12 @@
-//! The mesh API (design §3.8.1, §3.8.2): a listener of its own that serves `/v1` to
-//! clients on the mesh. A client is its token; the token's scopes say what it may do.
+//! The agents API (design §3.8.1, §3.8.2): a separate `/v1` listener for static
+//! mesh clients and, optionally, callers with a provider-issued access token.
 //!
 //! The gate wraps every route and fallback, so a request without a valid token gets
 //! 401 before it can learn whether a path exists.
 
 mod listener;
 mod observed;
+mod oidc;
 mod sessions;
 mod stream;
 
@@ -34,6 +35,7 @@ use crate::observed::{Change, OBS_PUSH_EVERY, OBS_SAVE_EVERY, OBS_SWEEP, Observe
 use crate::routes::method_not_allowed;
 use crate::util::now_ms;
 use listener::{Capped, Peer};
+pub(crate) use oidc::Oidc;
 
 /// The largest request body, an event included.
 pub const API_BODY_MAX: usize = 1 << 20;
@@ -61,6 +63,48 @@ pub struct Client {
     pub address: Option<IpAddr>,
 }
 
+/// Shared across tokens issued to the same configured OAuth client.
+struct OidcIdentity {
+    name: String,
+    scopes: BTreeSet<Scope>,
+}
+
+#[derive(Clone)]
+enum Caller {
+    Static(Arc<Client>),
+    Oidc(Arc<OidcIdentity>),
+}
+
+enum AuthError {
+    Refused(&'static str),
+    Unavailable(&'static str),
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&[u8]> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    value.as_bytes().strip_prefix(b"Bearer ")
+}
+
+/// Compact signed JWT syntax only. Claims and signature are the provider's job.
+fn jwt(token: &[u8]) -> Option<&str> {
+    let token = str::from_utf8(token).ok()?;
+    let mut segments = token.split('.');
+    for _ in 0..3 {
+        let segment = segments.next()?;
+        if segment.is_empty()
+            || !segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return None;
+        }
+    }
+    segments.next().is_none().then_some(token)
+}
+
 /// The clients a request is checked against.
 pub struct Gate {
     pub clients: Vec<Arc<Client>>,
@@ -70,11 +114,7 @@ impl Gate {
     /// The client whose token the request carries, if it comes from an address that
     /// client may use. `X-Forwarded-For` is never read.
     pub fn client(&self, peer: IpAddr, headers: &HeaderMap) -> Option<&Arc<Client>> {
-        let mut values = headers.get_all(header::AUTHORIZATION).iter();
-        let (Some(value), None) = (values.next(), values.next()) else {
-            return None;
-        };
-        let token = value.as_bytes().strip_prefix(b"Bearer ")?;
+        let token = bearer(headers)?;
         // Every client is compared, in constant time for equal lengths; the length is
         // not secret.
         let mut found = None;
@@ -91,6 +131,7 @@ impl Gate {
 pub struct Api {
     pub app: AppState,
     gate: Gate,
+    oidc: Option<Oidc>,
     /// The observed sessions (§3.8.3).
     pub registry: Registry,
     /// Every change of the registry, for the event streams.
@@ -102,7 +143,12 @@ pub type ApiState = Arc<Api>;
 /// Serves the API on `listener` until `app` stops. The registry (`app.observed`) is
 /// saved when the stop begins, and again once the last request has ended, which is
 /// where the task ends.
-pub fn start(app: AppState, gate: Gate, listener: TcpListener) -> Result<JoinHandle<()>> {
+pub(crate) fn start(
+    app: AppState,
+    gate: Gate,
+    oidc: Option<Oidc>,
+    listener: TcpListener,
+) -> Result<JoinHandle<()>> {
     let Observed { registry, changes } = app
         .observed
         .clone()
@@ -110,6 +156,7 @@ pub fn start(app: AppState, gate: Gate, listener: TcpListener) -> Result<JoinHan
     let api = Arc::new(Api {
         app,
         gate,
+        oidc,
         registry,
         changes,
     });
@@ -185,25 +232,57 @@ fn router(state: ApiState) -> Router {
         .with_state(state)
 }
 
-/// The gate middleware: 401 unless the request carries a client's token.
+impl Api {
+    async fn authenticate(&self, peer: IpAddr, headers: &HeaderMap) -> Result<Caller, AuthError> {
+        if let Some(client) = self.gate.client(peer, headers) {
+            if self
+                .oidc
+                .as_ref()
+                .and_then(|o| o.edge_header.as_ref())
+                .is_some_and(|h| headers.contains_key(h))
+            {
+                return Err(AuthError::Refused("static token at public edge"));
+            }
+            return Ok(Caller::Static(client.clone()));
+        }
+        let oidc = self
+            .oidc
+            .as_ref()
+            .ok_or(AuthError::Refused("unknown token"))?;
+        let token = bearer(headers)
+            .and_then(jwt)
+            .ok_or(AuthError::Refused("unknown token"))?;
+        oidc.authenticate(token).await.map(Caller::Oidc)
+    }
+}
+
+/// No route runs unless the caller has authenticated.
 async fn gate(
     State(api): State<ApiState>,
     ConnectInfo(Peer(peer)): ConnectInfo<Peer>,
     mut req: Request,
     next: Next,
 ) -> Response {
-    let client = api.gate.client(peer.ip(), req.headers()).cloned();
+    let client = api.authenticate(peer.ip(), req.headers()).await;
     let mut res = match client {
-        Some(client) => {
+        Ok(client) => {
             req.extensions_mut().insert(client);
             next.run(req).await
         }
-        None => {
-            refused(peer.ip(), req.method(), req.uri().path(), None);
+        Err(AuthError::Refused(reason)) => {
+            refused(peer.ip(), req.method(), req.uri().path(), None, reason);
             let mut res = ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
             res.headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
             res
+        }
+        Err(AuthError::Unavailable(reason)) => {
+            refused(peer.ip(), req.method(), req.uri().path(), None, reason);
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "authentication unavailable",
+            )
+            .into_response()
         }
     };
     let h = res.headers_mut();
@@ -237,33 +316,42 @@ fn count_refusal(seen: &mut (u64, u32), minute: u64) -> u32 {
 
 /// Logs a refusal: the path without its query, and no header value. `client` is the
 /// name of the client whose token the request carried, when it carried one.
-fn refused(peer: IpAddr, method: &Method, path: &str, client: Option<&str>) {
+fn refused(peer: IpAddr, method: &Method, path: &str, client: Option<&str>, reason: &'static str) {
     let n = {
         let mut seen = REFUSALS.lock().unwrap_or_else(PoisonError::into_inner);
         count_refusal(&mut seen, now_ms() / 60_000)
     };
     if n <= REFUSALS_LOGGED {
         let client = client.unwrap_or("-");
-        tracing::warn!(%peer, %method, path, client, "api request refused");
+        tracing::warn!(%peer, %method, path, client, reason, "api request refused");
     } else if n == REFUSALS_LOGGED + 1 {
         tracing::warn!("more api requests refused; not logged for the rest of this minute");
     }
 }
 
-/// The client the gate let in, if its token has `scope`; else 403.
-fn need(parts: &Parts, scope: Scope) -> Result<Arc<Client>, ApiError> {
-    let client = parts.extensions.get::<Arc<Client>>();
-    match client {
-        Some(client) if client.scopes.contains(&scope) => Ok(client.clone()),
-        _ => {
-            let peer = parts.extensions.get::<ConnectInfo<Peer>>();
-            if let Some(ConnectInfo(Peer(peer))) = peer {
-                let name = client.map(|c| c.name.as_str());
-                refused(peer.ip(), &parts.method, parts.uri.path(), name);
-            }
-            Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden"))
-        }
+/// Both credential types go through the same route-scope check and refusal log.
+fn need(parts: &Parts, scope: Scope) -> Result<&Caller, ApiError> {
+    let caller = parts
+        .extensions
+        .get::<Caller>()
+        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "forbidden"))?;
+    let (name, scopes) = match caller {
+        Caller::Static(c) => (&c.name, &c.scopes),
+        Caller::Oidc(c) => (&c.name, &c.scopes),
+    };
+    if scopes.contains(&scope) {
+        return Ok(caller);
     }
+    if let Some(ConnectInfo(Peer(peer))) = parts.extensions.get::<ConnectInfo<Peer>>() {
+        refused(
+            peer.ip(),
+            &parts.method,
+            parts.uri.path(),
+            Some(name),
+            "missing API scope",
+        );
+    }
+    Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden"))
 }
 
 /// Lets a handler run for a client with the `read` scope. Every handler takes one of
@@ -296,7 +384,10 @@ impl<S: Send + Sync> FromRequestParts<S> for Events {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
-        need(parts, Scope::Events).map(Events)
+        match need(parts, Scope::Events)? {
+            Caller::Static(client) => Ok(Events(client.clone())),
+            Caller::Oidc(_) => Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden")),
+        }
     }
 }
 

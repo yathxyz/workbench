@@ -214,7 +214,13 @@ async fn main() -> ExitCode {
 
 /// Nothing listens until every startup step has passed.
 async fn run(config: &Path) -> Result<()> {
-    let (cfg, floor, gate) = config::load(config)?;
+    let (mut cfg, floor, gate) = config::load(config)?;
+    let oidc = cfg
+        .api
+        .as_mut()
+        .and_then(|api| api.oidc.take())
+        .map(api::Oidc::new)
+        .transpose()?;
     let assets = Assets::load(&cfg.web_root, cfg.edwin_web_root.as_deref())?;
     let listener = TcpListener::bind(cfg.listen)
         .await
@@ -274,7 +280,7 @@ async fn run(config: &Path) -> Result<()> {
     tracing::info!("listening on {}", listener.local_addr()?);
     // `gate` and `api_listener` are both present or both absent: each is `cfg.api`.
     let api = match gate.zip(api_listener) {
-        Some((gate, listener)) => Some(api::start(app.clone(), gate, listener)?),
+        Some((gate, listener)) => Some(api::start(app.clone(), gate, oidc, listener)?),
         None => None,
     };
     let wb = tokio::spawn(websock::serve(app.clone(), web_sock));

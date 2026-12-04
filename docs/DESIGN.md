@@ -1155,7 +1155,8 @@ Only after the floor passes can a request get 404 (unknown upgrade path; only `/
 - `edwinWebRoot` (optional; Nix writes `services.workbench.edit.webRoot`) is edwin-web, loaded like `webRoot` and served under `/edwin/`: the console page, the frame runtime and its Scheme. It is the edwin-web of the Edwin whose edwind is on `editSocket`, so frames and daemon come from one build; `workbench-web` carries no Edwin of its own.
 - There is no `frames` key (gone with F-A39, edwind spec R9.21), and an old `web.json` that has one is refused as an unknown key: `/api/info` reports `edit: true` whenever `editSocket` is set, and `/edit` relays whenever it is set.
 - `media` (optional; Nix writes `services.workbench.media.providers`, the key files as `LoadCredential`) names the image providers of media cards (F-A41). Each provider has `api` (`openai`: the OpenAI image API, `/images/generations` and `/images/edits`, which xAI, LocalAI and other compatible servers speak; `huggingface`: Inference API, `POST /models/<model>`), `baseUrl` (https, or http to a loopback address), optional absolute `keyFile` and a non-empty `models` list; names match `[A-Za-z0-9_-]+`. Keys never leave the server; `/api/info` lists names, protocols and models only.
-- `api` (optional; Nix writes `services.workbench.api`, the token files as `LoadCredential`) is the mesh API's listener and clients: §3.8.1. A wb-web that predates it refuses the key as unknown, so a host gets the new binary before the new config.
+- `api` (optional; Nix writes `services.workbench.api`) configures the mesh API's listener, static clients (token files via `LoadCredential`) and optional `oidc` introspection policy (§3.8.1).
+  Deploy a wb-web that understands the key before enabling it.
 - `brain` (optional) is `{url, tokenFile}`: an HTTP(S) base URL and an absolute path to a file holding the bearer token, both set together. Nix writes it from `services.workbench.brain.url` and `services.workbench.brain.tokenFile`, loading the file as a systemd credential. The web reads it per request and does not follow upstream redirects. Use HTTPS or a trusted private transport such as WireGuard. The token needs task read/write access and access to `/v1/changes`; brain 0.14's `tasks = true` token cannot read the feed. Give the credential only the clearance that every signed-in Workbench user should have.
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
@@ -1308,21 +1309,56 @@ Three parts follow from that, and each stands alone: the API listener (§3.8.1, 
 ```
 
 - **The listener** is a second TCP listener of wb-web, apart from the browser's: the auth floor of §3.6 does not apply to it, and it serves nothing but `/v1`. It speaks plain HTTP/1.1 and is meant for an address on the mesh interface, whose transport encrypts and authenticates the peer's address. It holds at most `API_CONNS_MAX` connections, an event stream being one; a further connection waits to be accepted. So a peer that leaves connections idle can hold up the API, and not the browser's listener or the hub connections.
-- **A client** has a name, a token, a set of scopes, and optionally a `host` and an `address`.
+- **A static client** has a name, a token, a set of scopes, and optionally a `host` and an `address`.
   - `scopes` is a non-empty subset of `events` (send session events), `read` (read endpoints) and `control` (start, prompt, read prompt receipts, configure, answer and end sessions).
   - `host` is the host name this client's events are filed under. It is required with the `events` scope and comes from nowhere else: a host named inside a request is ignored.
   - `address`, when present, is the only peer address the token is accepted from.
   - The token file holds 64 lowercase hex characters; trailing whitespace is ignored. It is read at startup.
-- **Validation** refuses to start the web when `api.listen` is a wildcard address or equals `listen`; a client name does not match `^[a-z0-9-]{1,32}$`; `clients` is empty; a `tokenFile` is not absolute, unreadable or malformed; two clients hold the same token; `scopes` is empty or names an unknown scope; `events` is listed without `host`; or `host` does not match the rule of the top-level `host`. Errors never include a token.
-- **Every request** is checked in this order, before the path is looked at:
-  1. Exactly one `Authorization` header, of the form `Bearer <token>`. The token is compared with every client's in constant time, without stopping at a match.
-  2. When the matched client has an `address`, the peer's address (an IPv4-mapped one as IPv4) must equal it.
-
-  A request that fails either gets 401 `{"error":"unauthorized"}` with `WWW-Authenticate: Bearer`; the two are not told apart. `X-Forwarded-For` is never read.
-  3. The route's scope must be among the client's, else 403 `{"error":"forbidden"}`. An unknown path is 404 and a wrong method 405, both only after steps 1 and 2.
+- **Validation** refuses to start the web when `api.listen` is a wildcard address or equals `listen`, or when there are neither static clients nor an `oidc` policy.
+  For static clients it also refuses names outside `^[a-z0-9-]{1,32}$`, non-absolute, unreadable or malformed token files, shared tokens, empty or unknown scopes, `events` without `host`, or a `host` that fails the top-level `host` rule.
+  Errors never include a token.
+- **Every request** must present exactly one `Authorization: Bearer <token>` header before routing.
+  On a direct private request, wb-web compares the token with every static client's in constant time without stopping at a match.
+  A matched client's pinned `address`, if set, must equal the peer's address (an IPv4-mapped one as IPv4); `X-Forwarded-For` is never read.
+  If no static client matches and `api.oidc` is configured, only a bearer shaped like a three-segment base64url JWT is considered for introspection.
+  If the configured `edgeHeader` is present, regardless of value, only the provider-token method is available.
+- **Authentication failures** are 401 `{"error":"unauthorized"}` with `WWW-Authenticate: Bearer`, whether the static token, peer address or provider-token policy failed.
+  An unavailable provider is distinct: see below.
+  Once authenticated, a client lacking the route's API scope gets 403 `{"error":"forbidden"}`; an unknown path is 404 and a wrong method 405.
 - A refusal is logged with the peer's address, the method and the path without its query; no header value is logged. After `REFUSALS_LOGGED` in one minute, one line says that the rest of that minute's are not logged.
 - Every response is JSON with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, except the event stream (`text/event-stream`). There are no CORS headers. A request body is at most `API_BODY_MAX`; a larger one is 413.
 - Errors are `{"error": message}`. An error the hub gave also carries the hub's `code`: `{"error": message, "code": "busy"}`.
+
+**Provider access tokens (Kanidm 1.12).**
+A person signs in to an OAuth client and presents its access token, not an ID token or a browser cookie.
+Workbench does not decode the JWT to authorize it or verify its signature: the provider verifies the signature and reports whether the session is active.
+The [Nix deployment example](../README.md#let-a-phone-app-or-cli-use-the-agents-api) configures this equivalent `web.json` field under `api`:
+
+```json
+"oidc": {
+  "introspectionUrl": "https://idm.example.org/oauth2/token/introspect",
+  "edgeHeader": "X-Workbench-Edge",
+  "clients": {
+    "workbench-cli": {"scope": "workbench_access", "users": ["alice@example.org"], "scopes": ["read"]}
+  }
+}
+```
+
+wb-web POSTs the form field `token` to `introspectionUrl` without client credentials, redirects or environment proxies.
+Use HTTPS, except that HTTP to `localhost` or `127.0.0.1` is allowed for tests; userinfo and fragments are not allowed.
+The response must report `active: true`, a configured `client_id`, a future `exp` and, if present, a `token_type` of `access_token` or `bearer` (case-insensitive).
+The configured provider `scope` must be a whole token in the response's space-separated scope list **and** the response's `username` must be in `users` for that same client.
+Map that scope to the authorized group in Kanidm: group membership alone and a listed username alone are both insufficient.
+The API attributes actions to `oidc:<client_id>`, not to the username, with that client's configured `read` and/or `control` grants, no pinned address and no `events` grant.
+
+The provider's 15-minute token lifetime is not the revocation window: wb-web caches an acceptance for at most 60 seconds from the start of introspection and never past `exp`.
+A revoked session can therefore still authorize new requests until that cached acceptance expires.
+Refusals are cached for 60 seconds; the cache holds at most 1024 entries keyed by token SHA-256, not raw tokens.
+An unreachable or slow provider (5-second timeout), a malformed answer, or a response larger than 64 KiB gives 503, not 401, and is not cached.
+
+**Public ingress:** keep the listener on a private address and make it publicly reachable **only** through a TLS proxy that sets the configured `edgeHeader` on every forwarded request, overwriting all client-supplied values.
+The marker is a restriction, not proof of identity: if the proxy can be bypassed, someone can omit it and use a static token directly.
+With no marker on a private request, both configured methods remain available; a deployment may also omit static clients entirely.
 
 **Hub errors as statuses:** `bad_request`, `bad_option`, `unknown_agent` → 400; `not_found` → 404; `kind_mismatch`, `busy`, `conflict`, `not_alive`, `already_resolved`, `stale`, `not_revivable`, `faulted` → 409; `timeout` → 504; anything else → 502.
 The hub down or incompatible is 503; no reply within 10 s (40 s for `mode` and `config`, which wait for the agent) is 504.
@@ -1835,7 +1871,8 @@ The optional local agent identity adds a socket and a service template (§3.7.2)
   - `LoadCredential=proxy-secret:…`, plus `media-NAME:…` for each media provider key file; `sample` needs none of wb-web's: the model backend and its key are edwind's (`services.edwind.models`);
   - `RuntimeDirectory=workbench-web` (0700);
   - `ReadWritePaths = [ home ]` (boards, notes, state, `/api/mv`), with the deeper N-2 `ReadOnlyPaths` taking precedence inside it, and the same `BindPaths` as the hub.
-- **Firewall:** the module admits only the trusted proxy's address to the listen port (iptables-nft `extraCommands`).
+- **Firewall:** only the trusted proxy's address is admitted to the browser port (iptables-nft `extraCommands`).
+  Separately, `api.openFirewall` admits the `/v1` port on `firewall.interface` when static clients or OIDC enable that listener; this must remain a private interface (§3.8.1).
 
 **Reverse proxy.** The reference proxy is Caddy, with an authenticating `forward_auth` in front of the upstream:
 - `header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_WORKBENCH}` sets the shared secret on every upstream request (§3.6);
@@ -1864,8 +1901,9 @@ The optional local agent identity adds a socket and a service template (§3.7.2)
 
 | Threat | Control |
 |---|---|
-| Internet → wb-web | An authenticating reverse proxy (OIDC) sits in front and sets a shared secret header, which wb-web compares in constant time (`subtle`). The source IP must be the proxy's address. Host and Origin checks. The host firewall admits only the proxy's address to the listen port (§3.6). |
-| Other local users → wb-web | The source-IP check (loopback is rejected) plus the secret. hub.sock and web.sock are 0600 with SO_PEERCRED. |
+| Internet → browser listener | An authenticating reverse proxy (OIDC) sits in front and sets a shared secret header, which wb-web compares in constant time (`subtle`). The source IP must be the proxy's address. Host and Origin checks. The host firewall admits only the proxy's address to the browser port (§3.6). |
+| Internet → `/v1` | No public route to the private API listener except through a TLS proxy that always overwrites the edge header; marked requests require a provider access token (§3.8.1). |
+| Other local users → browser listener and sockets | The source-IP check (loopback is rejected) plus the secret. hub.sock and web.sock are 0600 with SO_PEERCRED. |
 | Cross-site → public origin | `SameSite=Lax` cookie; Origin required on upgrades and mutations; no CORS |
 | Stored XSS from board, notes or agents | F-A8 sinks fixed; `web` nodes restricted to http(s) and lose `allow-same-origin`; artifacts are opaque-origin `srcdoc` frames with a restrictive CSP. The main page keeps no `script-src` (inline handlers), so F-A8 and N31-N33 are the regression guard. |
 | Synced board → command execution | Nothing auto-runs (§3.4.1): `cmd`/`env` are honoured only on explicit spawn actions in this page (T-S17, N30) |

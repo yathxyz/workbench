@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use axum::http::HeaderName;
 use serde::Deserialize;
 
 use crate::api::{Client, Gate, Scope};
@@ -62,7 +63,9 @@ pub struct ApiConfig {
     /// An address on the mesh interface, never a wildcard.
     pub listen: SocketAddr,
     /// By name, as refusals are logged.
+    #[serde(default)]
     pub clients: BTreeMap<String, ApiClient>,
+    pub oidc: Option<OidcConfig>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +78,58 @@ pub struct ApiClient {
     pub host: Option<String>,
     /// The only peer address the token is accepted from.
     pub address: Option<IpAddr>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OidcConfig {
+    #[serde(deserialize_with = "introspection_url")]
+    pub introspection_url: reqwest::Url,
+    #[serde(default, deserialize_with = "edge_header")]
+    pub edge_header: Option<HeaderName>,
+    pub clients: BTreeMap<String, OidcClient>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcClient {
+    pub scope: String,
+    pub users: BTreeSet<String>,
+    pub scopes: BTreeSet<Scope>,
+}
+
+fn introspection_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<reqwest::Url, D::Error> {
+    const BAD: &str = "introspectionUrl must be HTTPS (or HTTP to localhost or 127.0.0.1), without credentials or fragment";
+    let value = String::deserialize(deserializer)?;
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return Err(serde::de::Error::custom(BAD));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Check the authority before URL normalization (e.g. empty userinfo or IPv4 shorthand).
+    let test_http = scheme.eq_ignore_ascii_case("http")
+        && authority
+            .split(':')
+            .next()
+            .is_some_and(|host| host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"));
+    if authority.is_empty()
+        || authority.contains('@')
+        || value.contains(['\\', '#'])
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !(scheme.eq_ignore_ascii_case("https") || test_http)
+    {
+        return Err(serde::de::Error::custom(BAD));
+    }
+    reqwest::Url::parse(&value).map_err(|_| serde::de::Error::custom(BAD))
+}
+
+fn edge_header<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<HeaderName>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|s| s.parse().map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 #[derive(Deserialize)]
@@ -284,7 +339,35 @@ impl Config {
                 api.listen != self.listen,
                 "api.listen must differ from listen"
             );
-            ensure!(!api.clients.is_empty(), "api.clients must name a client");
+            ensure!(
+                !api.clients.is_empty() || api.oidc.is_some(),
+                "api needs static clients or oidc"
+            );
+            if let Some(oidc) = &api.oidc {
+                ensure!(
+                    !oidc.clients.is_empty(),
+                    "api.oidc.clients must name a client"
+                );
+                for (id, c) in &oidc.clients {
+                    ensure!(!id.is_empty(), "api.oidc client id must not be empty");
+                    // scope-token, RFC 6749 §3.3.
+                    ensure!(
+                        !c.scope.is_empty()
+                            && c.scope
+                                .bytes()
+                                .all(|b| matches!(b, b'!' | b'#'..=b'[' | b']'..=b'~')),
+                        "api.oidc client {id}: scope must be a single OAuth scope"
+                    );
+                    ensure!(
+                        !c.users.is_empty() && c.users.iter().all(|u| !u.is_empty()),
+                        "api.oidc client {id}: users must list non-empty usernames"
+                    );
+                    ensure!(
+                        !c.scopes.is_empty() && !c.scopes.contains(&Scope::Events),
+                        "api.oidc client {id}: scopes must grant read or control, never events"
+                    );
+                }
+            }
             for (name, c) in &api.clients {
                 ensure!(
                     (1..=32).contains(&name.len())
@@ -843,6 +926,49 @@ mod tests {
             let client = f.cfg["api"]["clients"]["devbox-agents"].clone();
             f.cfg["api"]["clients"] = json!({name: client});
             assert!(f.load().is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn oidc_only_needs_a_safe_endpoint_and_a_caller_policy() {
+        let mut f = Fixture::new();
+        let oidc = json!({
+            "introspectionUrl": "https://id.example.org/oauth2/token/introspect",
+            "clients": {"mobile": {"scope": "workbench", "users": ["alice"], "scopes": ["read"]}}
+        });
+        f.cfg["api"] = json!({"listen": "127.0.0.1:8091", "oidc": oidc});
+        assert!(f.load().is_ok());
+        for (field, bad) in [
+            ("introspectionUrl", json!("http://127.0.0.1.example.org/")),
+            (
+                "introspectionUrl",
+                json!("http://127.0.0.1@id.example.org/"),
+            ),
+            (
+                "introspectionUrl",
+                json!("https://user:pass@id.example.org/"),
+            ),
+            (
+                "introspectionUrl",
+                json!("https://id.example.org/#fragment"),
+            ),
+            ("edgeHeader", json!("not a header")),
+            ("clients", json!({})),
+        ] {
+            f.cfg["api"]["oidc"] = oidc.clone();
+            f.cfg["api"]["oidc"][field] = bad;
+            assert!(f.load().is_err(), "{field}");
+        }
+        for (field, bad) in [
+            ("scope", json!("workbench read")),
+            ("users", json!([])),
+            ("users", json!([""])),
+            ("scopes", json!(["events"])),
+            ("scopes", json!([])),
+        ] {
+            f.cfg["api"]["oidc"] = oidc.clone();
+            f.cfg["api"]["oidc"]["clients"]["mobile"][field] = bad;
+            assert!(f.load().is_err(), "{field}");
         }
     }
 
