@@ -640,17 +640,27 @@ def worktrees(t, h):
             repr(recovered))
     api("POST", session + "/revive", 200)
     check_agent("revive")
-    api("DELETE", session, 200)
+    api("DELETE", session + "?forget=false", 200)
     wait_summary(session, lambda s: not s["alive"], "ACP kill")
 
     # A second session in exactly the same cwd does not own this worktree.
     other = "sessions/wt_unmanaged"
-    api("POST", "sessions", 201, {"agent": "stub", "sid": "wt_unmanaged", "cwd": str(wt)})
+    other_epoch = api("POST", "sessions", 201, {"agent": "stub", "sid": "wt_unmanaged",
+                                                "cwd": str(wt)})["session"]["createdAt"]
     wait_summary(other, lambda s: s["alive"], "unmanaged ACP session")
-    api("DELETE", other, 200)
+    api("DELETE", other + f"/epochs/{other_epoch}?forget=false", 200)
     wait_summary(other, lambda s: not s["alive"], "unmanaged ACP kill")
     api("DELETE", other + "/worktree", 404)
     t.check("worktree: a session in a linked checkout cannot remove one it did not make", registered(wt))
+    acp_dir = Path(h.hub_config["stateDir"]) / "acp"
+    t.check("stop-only DELETE retains the ended session and its transcript",
+            (acp_dir / "wt_unmanaged.jsonl").is_file() and api("GET", other, 200)["alive"] is False)
+    api("DELETE", other + f"/epochs/{other_epoch}", 200)
+    harness.wait_until(lambda: all(s["sid"] != "wt_unmanaged" for s in api("GET", "sessions", 200)["sessions"]),
+                       "forgotten ACP removed from the API list", h.web)
+    api("GET", other, 404)
+    t.check("default DELETE of a detached, ended session removes its files before replying",
+            not list(acp_dir.glob("wt_unmanaged.*")))
 
     untracked = wt / "untracked.txt"
     untracked.write_text("keep this\n")
@@ -745,7 +755,7 @@ def worktrees(t, h):
     api("POST", "sessions", 201, {"agent": "stub", "sid": forgotten, "cwd": str(repo),
                                   "worktree": {"branch": forgotten}})
     wait_summary("sessions/" + forgotten, lambda s: s["alive"], "session to forget")
-    api("DELETE", "sessions/" + forgotten + "?forget=true", 200)
+    api("DELETE", "sessions/" + forgotten, 200)
     t.check("worktree: forgetting a live session leaves its checkout and branch",
             (path / ".git").is_file() and registered(path) and git("rev-parse", "refs/heads/" + forgotten) == head
             and not any(s["sid"] == forgotten for s in wbctl.hub_sessions(h.hub_sock)))

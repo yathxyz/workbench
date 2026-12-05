@@ -1,18 +1,19 @@
-//! The per-session ACP journal `acp/<sid>.jsonl`: one `JournalEvent` per line,
-//! appended fail-closed (DESIGN §3.4.4, H-9). A question's seq is durable before
-//! it can reach a client as an answerable request id.
+//! The per-session ACP journal `acp/<sid>.jsonl`: an optional disk-only checkpoint,
+//! then contiguous `JournalEvent` lines, appended fail-closed (DESIGN §3.4.4, H-9).
+//! A question's seq is durable before it can reach a client as an answerable request id.
 //!
 //! Each line is written with one `pwrite(2)` at the tracked end of the last complete
 //! line, never with `O_APPEND`. A failed append must roll back to this boundary.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 use tracing::{error, warn};
 use wb_proto::hub::ExitReason;
@@ -38,6 +39,222 @@ fn checkpoint(offsets: &mut Vec<u64>, seq: u64, end: u64) {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+enum Marker {
+    #[serde(rename = "checkpoint")]
+    Checkpoint,
+}
+
+/// State immediately after the last dropped event. Only unresolved requests have
+/// bodies here; this is not a second archive of historical request IDs.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Prefix {
+    e: Marker,
+    seq: u64,
+    pub(super) facts: Facts,
+    pub(super) pending: Vec<JournalEvent>,
+    pub(super) policy_notice: bool,
+}
+
+impl Default for Prefix {
+    fn default() -> Self {
+        Self {
+            e: Marker::Checkpoint,
+            seq: 0,
+            facts: Facts::default(),
+            pending: Vec::new(),
+            policy_notice: false,
+        }
+    }
+}
+
+impl Prefix {
+    fn apply(&mut self, ev: JournalEvent) {
+        self.seq = ev.seq;
+        self.facts.apply_stored(&ev, &mut self.policy_notice);
+        match ev.body {
+            EventBody::Permission { .. } | EventBody::Elicitation { .. } => self.pending.push(ev),
+            EventBody::PermissionResolved { req, .. }
+            | EventBody::ElicitationResolved { req, .. } => {
+                if let Ok(i) = self.pending.binary_search_by_key(&req, |q| q.seq) {
+                    self.pending.remove(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn validate(&mut self) -> Result<()> {
+        if self.seq == 0
+            || self.seq != self.facts.head_seq
+            || self.pending.len() != self.facts.pending.len()
+            || !self
+                .pending
+                .windows(2)
+                .all(|pair| pair[0].seq < pair[1].seq)
+            || !self.pending.iter().zip(&self.facts.pending).all(|(q, p)| {
+                use wb_proto::hub::PendingKind;
+                q.seq != 0
+                    && q.seq <= self.seq
+                    && q.seq == p.req
+                    && q.ts == p.ts
+                    && matches!(
+                        (&q.body, p.kind),
+                        (EventBody::Permission { .. }, PendingKind::Permission)
+                            | (EventBody::Elicitation { .. }, PendingKind::Elicitation)
+                    )
+            })
+        {
+            bail!("inconsistent journal checkpoint");
+        }
+        if let Some(policy) = &self.facts.policy
+            && policy.validate().is_err()
+        {
+            self.facts.policy = None;
+            self.policy_notice = true;
+        }
+        Ok(())
+    }
+
+    /// Validate only a candidate that fits: embedding an otherwise legal event
+    /// in `pending` can put its payload beyond the checkpoint decoder's depth.
+    fn check_header(bytes: &[u8], room: u64) -> Result<()> {
+        if bytes.len() as u64 > room {
+            bail!("checkpoint and event exceed the journal byte budget");
+        }
+        let mut saved: Self = serde_json::from_slice(bytes).context(
+            "checkpoint cannot be decoded; increase acpJournalBytes to retain the original events",
+        )?;
+        saved.validate()
+    }
+}
+
+pub(super) enum Stored {
+    Checkpoint(Box<Prefix>),
+    Event(JournalEvent),
+}
+
+/// A bounded validation pass. No whole-file buffer or index of a multi-GB legacy
+/// journal: only the current line, folded state and the retained suffix are needed.
+struct Scan<'a> {
+    reader: io::Take<BufReader<&'a File>>,
+    line: Vec<u8>,
+    max_line: u64,
+    head: u64,
+    at: u64,
+}
+
+impl<'a> Scan<'a> {
+    fn new(file: &'a File, end: u64, budget: u64) -> io::Result<Self> {
+        let mut reader = BufReader::new(file);
+        reader.rewind()?;
+        Ok(Self {
+            reader: reader.take(end),
+            line: Vec::new(),
+            // Legacy event envelopes add framing to the bounded agent input.
+            max_line: budget.max(2 * line::MAX_LINE as u64),
+            head: 0,
+            at: 0,
+        })
+    }
+
+    /// A header produced with a higher write budget can exceed the normal line
+    /// ceiling. Locate its LF without buffering the rest, then give serde just
+    /// that record, not the following events (even if the header is malformed).
+    fn large_checkpoint(&mut self) -> Result<Prefix> {
+        let end = self.at + self.reader.limit();
+        if self.line.last() != Some(&b'\n') {
+            self.at += self.reader.skip_until(b'\n')? as u64;
+        }
+        self.line = Vec::new();
+        self.reader.get_mut().rewind()?;
+        self.reader.set_limit(end);
+        let prefix = serde_json::from_reader((&mut self.reader).take(self.at - 1))
+            .context("invalid journal checkpoint")?;
+        let mut lf = [0];
+        self.reader.read_exact(&mut lf)?;
+        if lf[0] != b'\n' {
+            bail!("incomplete journal checkpoint");
+        }
+        Ok(prefix)
+    }
+
+    fn next(&mut self) -> Result<Option<Stored>> {
+        self.line.clear();
+        let n = (&mut self.reader)
+            .take(self.max_line.saturating_add(1))
+            .read_until(b'\n', &mut self.line)? as u64;
+        if n == 0 {
+            return Ok(None);
+        }
+        let start = self.at;
+        self.at += n;
+        // Avoid decoding a possibly large checkpoint into JournalEvent's flattened
+        // payload just to discover that it has no timestamp.
+        #[derive(Deserialize)]
+        struct FirstLine {
+            ts: Option<u64>,
+        }
+        // Only the canonical disk header emitted by Prefix gets a larger
+        // allowance. An ordinary (or corrupt) first event stays bounded.
+        let prefix =
+            if start == 0 && n > self.max_line && self.line.starts_with(br#"{"e":"checkpoint","#) {
+                Some(self.large_checkpoint()?)
+            } else if n > self.max_line || self.line.last() != Some(&b'\n') {
+                return Err(io::Error::other(
+                    "journal line exceeds recovery budget or is incomplete",
+                )
+                .into());
+            } else if start == 0
+                && serde_json::from_slice::<FirstLine>(&self.line)?
+                    .ts
+                    .is_none()
+            {
+                Some(serde_json::from_slice(&self.line).context("invalid journal checkpoint")?)
+            } else {
+                None
+            };
+        if let Some(mut prefix) = prefix {
+            prefix.validate()?;
+            self.head = prefix.seq;
+            return Ok(Some(Stored::Checkpoint(Box::new(prefix))));
+        }
+        let ev: JournalEvent = serde_json::from_slice(&self.line)
+            .with_context(|| format!("the line at byte {start} is not a journal event"))?;
+        if Some(ev.seq) != self.head.checked_add(1) {
+            bail!(
+                "the line at byte {start} has seq {} after {}",
+                ev.seq,
+                self.head
+            );
+        }
+        self.head = ev.seq;
+        Ok(Some(Stored::Event(ev)))
+    }
+}
+
+/// Find the complete prefix before validating it. Even a very long torn last
+/// line takes constant memory; a corrupt *complete* line must never be discarded.
+fn complete_end(file: &File, len: u64) -> io::Result<u64> {
+    let mut at = len;
+    let mut buf = [0; 8192];
+    while at > 0 {
+        let n = at.min(buf.len() as u64) as usize;
+        at -= n as u64;
+        file.read_exact_at(&mut buf[..n], at)?;
+        if let Some(i) = buf[..n].iter().rposition(|b| *b == b'\n') {
+            return Ok(at + i as u64 + 1);
+        }
+    }
+    Ok(0)
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 #[cfg(test)]
 type Pause = (
     tokio::sync::oneshot::Sender<()>,
@@ -58,6 +275,21 @@ pub(super) struct SyncGate {
     failed: OnceLock<Errno>,
 }
 
+impl SyncGate {
+    fn healthy(&self) -> io::Result<()> {
+        self.failed.get().map_or(Ok(()), |e| Err((*e).into()))
+    }
+
+    fn latch_sync_error(&self, error: &io::Error) {
+        let _ = self.failed.set(
+            error
+                .raw_os_error()
+                .map(Errno::from_raw_os_error)
+                .unwrap_or(Errno::IO),
+        );
+    }
+}
+
 struct SyncFile {
     file: File,
     gate: Arc<SyncGate>,
@@ -65,7 +297,7 @@ struct SyncFile {
 
 impl SyncFile {
     fn healthy(&self) -> io::Result<()> {
-        self.gate.failed.get().map_or(Ok(()), |e| Err((*e).into()))
+        self.gate.healthy()
     }
 
     fn latch_write_eio(&self, error: &io::Error) {
@@ -102,7 +334,14 @@ impl SyncFile {
 
 /// The append handle of one session's journal.
 pub struct Journal {
-    disk: Arc<SyncFile>,
+    disk: Option<Arc<SyncFile>>,
+    path: PathBuf,
+    gate: Arc<SyncGate>,
+    identity: (u64, u64),
+    dirty: bool,
+    budget: u64,
+    /// Seq represented by the prefix checkpoint (zero in an uncompacted file).
+    floor: u64,
     /// Byte length of the journal up to its last complete line.
     end: u64,
     /// Seq of the last line written; 0 for an empty journal.
@@ -133,89 +372,54 @@ pub struct WriteFault {
 
 impl Journal {
     pub(super) fn healthy(&self) -> io::Result<()> {
-        self.disk.healthy()
+        self.gate.healthy()?;
+        if self.over_budget() {
+            return Err(io::Error::other(
+                "stored journal state exceeds acpJournalBytes; increase the limit or forget the session",
+            ));
+        }
+        Ok(())
     }
 
-    /// Opens the journal at `path`, creating it with mode 0600 if missing, visiting
-    /// validated events in file order. Bytes after the last `\n` are a torn tail: they are
-    /// truncated away and logged. Any complete line that is not a journal event, or
-    /// whose seq is not the previous one plus 1 (starting at 1), is an error, so the
-    /// caller quarantines the session (DESIGN §3.4.4).
+    /// Opens a journal, trimming oversized older files before visiting the folded
+    /// prefix and retained events. Complete corrupt lines fail validation; only an
+    /// incomplete final line is truncated.
     pub(super) fn open(
         path: &Path,
         gate: Arc<SyncGate>,
-        mut visit: impl FnMut(JournalEvent),
+        budget: u64,
+        create: bool,
+        mut visit: impl FnMut(Stored),
     ) -> Result<Journal> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
             .mode(0o600)
             .open(path)
             .with_context(|| format!("cannot open {}", path.display()))?;
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let len = file.metadata()?.len();
-        let mut reader = BufReader::new(&file);
-        let mut head = 0;
-        let mut end = 0u64;
-        let mut offsets = Vec::new();
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let n = reader
-                .read_until(b'\n', &mut line)
-                .with_context(|| format!("cannot read {}", path.display()))?;
-            if n == 0 {
-                break;
-            }
-            if line.last() != Some(&b'\n') {
-                warn!(path = %path.display(), bytes = n, "truncating a torn journal tail");
-                break;
-            }
-            let ev: JournalEvent = serde_json::from_slice(&line[..n - 1]).with_context(|| {
-                format!(
-                    "{}: the line at byte {end} is not a journal event",
-                    path.display()
-                )
-            })?;
-            let due = head + 1;
-            if ev.seq != due {
-                bail!(
-                    "{}: the line at byte {end} has seq {} where {due} is due",
-                    path.display(),
-                    ev.seq
-                );
-            }
-            end += n as u64;
-            head = ev.seq;
-            checkpoint(&mut offsets, head, end);
-            visit(ev);
-        }
-        let disk = Arc::new(SyncFile { file, gate });
+        let metadata = file.metadata()?;
+        let len = metadata.len();
+        let end = complete_end(&file, len)?;
         if end != len {
-            disk.file
-                .set_len(end)
-                .inspect_err(|e| disk.latch_write_eio(e))
-                .context("truncating torn journal tail")?;
+            warn!(path = %path.display(), bytes = len - end, "truncating a torn journal tail");
         }
-        disk.sync(
-            SyncOp::Prefix,
-            #[cfg(test)]
-            false,
-        )
-        .context("syncing recovered journal")?;
-        File::open(dir)?
-            .sync_all()
-            .context("syncing journal directory")?;
-        Ok(Journal {
-            disk,
+        let disk = Arc::new(SyncFile {
+            file,
+            gate: gate.clone(),
+        });
+        let mut journal = Journal {
+            disk: Some(disk.clone()),
+            path: path.into(),
+            gate,
+            identity: (metadata.dev(), metadata.ino()),
+            dirty: false,
+            budget,
+            floor: 0,
             end,
-            head,
-            offsets,
+            head: 0,
+            offsets: Vec::new(),
             truncate_before_write: false,
             #[cfg(any(test, debug_assertions))]
             fail_at: fail_at_from_env(),
@@ -229,25 +433,264 @@ impl Journal {
             fail_truncate: false,
             #[cfg(test)]
             fail_shrink_sync: false,
-        })
+        };
+        let legacy = if end > budget {
+            journal.compact(0)?
+        } else {
+            None
+        };
+        if let Some(prefix) = legacy {
+            // No recoverable checkpoint fits. Preserve the original events
+            // for replay/forget, but never append to an oversized file.
+            warn!(path = %path.display(), budget, "cannot compact journal within budget; leaving original read-only");
+            journal.head = prefix.seq;
+            journal.floor = prefix.seq;
+            visit(Stored::Checkpoint(prefix));
+        } else {
+            let current = journal.disk.as_ref().unwrap();
+            let mut scan = Scan::new(&current.file, journal.end, budget)?;
+            journal.offsets.clear();
+            while let Some(record) = scan.next().with_context(|| path.display().to_string())? {
+                match &record {
+                    Stored::Checkpoint(prefix) => journal.floor = prefix.seq,
+                    Stored::Event(ev) => checkpoint(&mut journal.offsets, ev.seq, scan.at),
+                }
+                visit(record);
+            }
+            journal.head = scan.head;
+        }
+        if end <= budget || journal.over_budget() {
+            if end != len {
+                disk.file
+                    .set_len(end)
+                    .inspect_err(|e| disk.latch_write_eio(e))?;
+            }
+            disk.sync(
+                SyncOp::Prefix,
+                #[cfg(test)]
+                false,
+            )
+            .context("syncing recovered journal")?;
+            File::open(parent(path))?
+                .sync_all()
+                .context("syncing journal directory")?;
+        }
+        Ok(journal)
+    }
+
+    pub(super) fn over_budget(&self) -> bool {
+        self.end > self.budget
+    }
+
+    pub(super) fn can_park(&self) -> bool {
+        self.disk.is_some() && !self.truncate_before_write
+    }
+
+    /// Release a dead session's writer without losing the index or allowing a
+    /// failed writeback to disappear with the file description.
+    pub(super) fn park(&mut self) -> io::Result<()> {
+        if self.truncate_before_write {
+            self.shrink()?;
+        }
+        if let Some(disk) = self.disk.take()
+            && self.dirty
+        {
+            disk.sync(
+                SyncOp::Prefix,
+                #[cfg(test)]
+                self.fail_background_sync,
+            )?;
+        }
+        self.dirty = false;
+        self.gate.healthy()
+    }
+
+    pub(super) fn resume(&mut self) -> io::Result<()> {
+        if self.disk.is_none() {
+            let file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+            let meta = file.metadata()?;
+            if (meta.dev(), meta.ino()) != self.identity || meta.len() != self.end {
+                return Err(io::Error::other("parked journal was replaced or resized"));
+            }
+            self.disk = Some(Arc::new(SyncFile {
+                file,
+                gate: self.gate.clone(),
+            }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    /// Copy the recent contiguous suffix verbatim (including unknown event bodies)
+    /// behind a snapshot of the discarded prefix. Aim for half the budget, leaving
+    /// at least `reserve` bytes for the append that triggered compaction.
+    /// Only during migration (`reserve == 0`), a valid but unrepresentable
+    /// state is returned in memory and the old file is left intact.
+    fn compact(&mut self, reserve: u64) -> Result<Option<Box<Prefix>>> {
+        let available = self
+            .budget
+            .checked_sub(reserve)
+            .context("event exceeds the journal byte budget")?;
+        let old = self.disk.as_ref().unwrap().clone();
+        let _guard = crate::lock(&old.gate.serial);
+        old.healthy()?;
+        old.file
+            .sync_data()
+            .inspect_err(|e| old.gate.latch_sync_error(e))?;
+        let mut scan = Scan::new(&old.file, self.end, self.budget)?;
+        let mut prefix = Prefix::default();
+        let mut drop_before = self.end.saturating_sub((self.budget / 2).min(available));
+        let mut offsets = Vec::new();
+        let tmp = self.path.with_extension("jsonl.tmp");
+        let result = (|| -> Result<Option<Box<Prefix>>> {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            let mut writer = BufWriter::new(&file);
+            let mut written = 0;
+            let mut new_question_bytes: u64 = 0;
+            let mut missing_bodies_through = 0;
+            while let Some(record) = scan.next()? {
+                let event = match record {
+                    Stored::Checkpoint(saved) => {
+                        prefix = *saved;
+                        continue;
+                    }
+                    Stored::Event(ev) => ev,
+                };
+                let n = scan.line.len() as u64;
+                let start = scan.at - n;
+                // Try to retain the last line even if it alone exceeds half the budget.
+                let bodies_complete = prefix
+                    .facts
+                    .pending
+                    .first()
+                    .is_none_or(|p| p.req > missing_bodies_through);
+                if written == 0 && bodies_complete && (start >= drop_before || scan.at == self.end)
+                {
+                    let header = line::encode(&prefix);
+                    let remaining = self.end - start;
+                    if remaining <= available
+                        && Prefix::check_header(&header, available - remaining).is_ok()
+                    {
+                        writer.write_all(&header)?;
+                        written = header.len() as u64;
+                    } else {
+                        // Header size depends on what we drop. Halve the remaining
+                        // suffix before measuring it again; avoid quadratic re-encoding.
+                        drop_before = self.end
+                            - (remaining / 2).min(available.saturating_sub(header.len() as u64));
+                    }
+                }
+                if written == 0 {
+                    if is_question(&event.body) {
+                        new_question_bytes = new_question_bytes.saturating_add(n);
+                    }
+                    prefix.apply(event);
+                    // Bound outstanding announcement bodies even when migrating
+                    // legacy history. Measure at most once per budget of new requests.
+                    if new_question_bytes > self.budget {
+                        if line::encode(&prefix.pending).len() as u64 > self.budget {
+                            if reserve != 0 {
+                                return Err(io::Error::other(
+                                    "pending requests exceed journal recovery budget",
+                                )
+                                .into());
+                            }
+                            // Their original bodies remain on disk. Keep folding
+                            // summaries until all these large requests resolve.
+                            prefix.pending.clear();
+                            missing_bodies_through = prefix.seq;
+                        }
+                        new_question_bytes = 0;
+                    }
+                } else {
+                    writer.write_all(&scan.line)?;
+                    written += n;
+                    checkpoint(&mut offsets, event.seq, written);
+                }
+            }
+            if written == 0 {
+                if prefix
+                    .facts
+                    .pending
+                    .first()
+                    .is_some_and(|p| p.req <= missing_bodies_through)
+                {
+                    debug_assert_eq!(reserve, 0);
+                    return Ok(Some(Box::new(prefix)));
+                }
+                let header = line::encode(&prefix);
+                if let Err(error) = Prefix::check_header(&header, available) {
+                    if reserve == 0 {
+                        return Ok(Some(Box::new(prefix)));
+                    }
+                    return Err(error);
+                }
+                writer.write_all(&header)?;
+                written = header.len() as u64;
+            }
+            writer.flush()?;
+            drop(writer);
+            file.sync_all()
+                .inspect_err(|e| self.gate.latch_sync_error(e))?;
+            let meta = file.metadata()?;
+            fs::rename(&tmp, &self.path)?;
+            self.disk = Some(Arc::new(SyncFile {
+                file,
+                gate: self.gate.clone(),
+            }));
+            self.identity = (meta.dev(), meta.ino());
+            self.dirty = false;
+            self.end = written;
+            self.head = scan.head;
+            self.floor = prefix.seq;
+            self.offsets = offsets;
+            File::open(parent(&self.path))
+                .and_then(|dir| dir.sync_all())
+                .inspect_err(|e| self.gate.latch_sync_error(e))?;
+            Ok(None)
+        })();
+        if !matches!(result, Ok(None)) {
+            let _ = fs::remove_file(tmp);
+        }
+        result
     }
 
     /// One pwrite per event. A human-answerable question also requires a successful
     /// fdatasync before its seq can advance the head or reach a viewer.
     pub fn append(&mut self, body: EventBody, ts: u64) -> Result<JournalEvent, WriteFault> {
         let ev = JournalEvent {
-            seq: self.head + 1,
+            seq: self.head.checked_add(1).ok_or_else(|| WriteFault {
+                error: io::Error::other("journal sequence exhausted"),
+            })?,
             ts,
             body,
         };
+        self.resume().map_err(|error| WriteFault { error })?;
         if self.truncate_before_write {
             self.shrink().map_err(|error| WriteFault { error })?;
         }
         // Never make ordinary updates wait for a background fdatasync.
-        self.disk.healthy().map_err(|error| WriteFault { error })?;
+        self.healthy().map_err(|error| WriteFault { error })?;
         let bytes = line::encode(&ev);
+        if bytes.len() as u64 > self.budget.saturating_sub(self.end) {
+            let legacy = self
+                .compact(bytes.len() as u64)
+                .map_err(|error| WriteFault {
+                    error: io::Error::other(error),
+                })?;
+            debug_assert!(legacy.is_none(), "read-only fallback is for migration only");
+        }
         if let Err(error) = self.write(&bytes) {
-            self.disk.latch_write_eio(&error);
+            self.disk.as_ref().unwrap().latch_write_eio(&error);
             return Err(self.rollback(error));
         }
         if is_question(&ev.body)
@@ -256,6 +699,7 @@ impl Journal {
             return Err(self.rollback(error));
         }
         self.end += bytes.len() as u64;
+        self.dirty = !is_question(&ev.body);
         self.head = ev.seq;
         checkpoint(&mut self.offsets, self.head, self.end);
         Ok(ev)
@@ -274,13 +718,13 @@ impl Journal {
         if self.fail_truncate {
             return Err(io::Error::other("injected truncate failure"));
         }
-        self.disk
-            .file
+        let disk = self.disk.as_ref().unwrap();
+        disk.file
             .set_len(self.end)
-            .inspect_err(|e| self.disk.latch_write_eio(e))?;
+            .inspect_err(|e| disk.latch_write_eio(e))?;
         // Even on a poisoned fd we must commit removal of a never-offered
         // question. This sync cannot certify the preceding data.
-        self.disk.sync(
+        disk.sync(
             SyncOp::Shrink,
             #[cfg(test)]
             self.fail_shrink_sync,
@@ -290,7 +734,7 @@ impl Journal {
     }
 
     fn sync_question(&mut self) -> io::Result<()> {
-        self.disk.sync(
+        self.disk.as_ref().unwrap().sync(
             SyncOp::Question(
                 #[cfg(test)]
                 self.pause_question.take(),
@@ -338,9 +782,13 @@ impl Journal {
     /// Off-thread sync, sharing the question barrier's writeback-error state.
     pub fn sync(&self) -> JoinHandle<io::Result<()>> {
         let disk = self.disk.clone();
+        let gate = self.gate.clone();
         #[cfg(test)]
         let fail = self.fail_background_sync;
         tokio::task::spawn_blocking(move || {
+            let Some(disk) = disk else {
+                return gate.healthy();
+            };
             disk.sync(
                 SyncOp::Prefix,
                 #[cfg(test)]
@@ -355,7 +803,10 @@ impl Journal {
             if self.truncate_before_write {
                 self.shrink()?;
             }
-            self.disk.sync(
+            let Some(disk) = self.disk else {
+                return self.gate.healthy();
+            };
+            disk.sync(
                 SyncOp::Prefix,
                 #[cfg(test)]
                 self.fail_background_sync,
@@ -372,7 +823,7 @@ impl Journal {
     pub fn replay_offset(&self, since: u64) -> u64 {
         let block = checkpoint_seq(since) / CHECKPOINT_STRIDE;
         block
-            .checked_sub(1)
+            .checked_sub(self.floor / CHECKPOINT_STRIDE + 1)
             .and_then(|i| usize::try_from(i).ok())
             .and_then(|i| self.offsets.get(i).copied())
             .unwrap_or(0)
@@ -385,11 +836,13 @@ impl Journal {
         if self.fail_at == Some(self.head + 1) {
             self.fail_at = None;
             self.disk
+                .as_ref()
+                .unwrap()
                 .file
                 .write_at(&bytes[..bytes.len() / 2], self.end)?;
             return Err(io::Error::other("injected journal write fault"));
         }
-        let n = self.disk.file.write_at(bytes, self.end)?;
+        let n = self.disk.as_ref().unwrap().file.write_at(bytes, self.end)?;
         if n == bytes.len() {
             Ok(())
         } else {
@@ -482,9 +935,28 @@ mod tests {
         facts
     }
 
+    fn open(path: &Path) -> Result<Journal> {
+        Journal::open(
+            path,
+            Arc::default(),
+            crate::config::DEFAULT_ACP_JOURNAL_BYTES,
+            true,
+            drop,
+        )
+    }
+
     fn open_events(path: &Path) -> Result<(Journal, Vec<JournalEvent>)> {
         let mut events = Vec::new();
-        let journal = Journal::open(path, Arc::default(), |ev| events.push(ev))?;
+        let journal = Journal::open(
+            path,
+            Arc::default(),
+            crate::config::DEFAULT_ACP_JOURNAL_BYTES,
+            true,
+            |record| match record {
+                Stored::Event(ev) => events.push(ev),
+                Stored::Checkpoint(_) => panic!("unexpected compaction"),
+            },
+        )?;
         Ok((journal, events))
     }
 
@@ -549,7 +1021,7 @@ mod tests {
     fn a_torn_final_line_is_truncated_and_logged() {
         let _torn = crate::lock(&TORN_WARN);
         let path = fresh_dir("torn").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         write_all(&mut j, &[spawn(), session()]);
         drop(j);
         let good = fs::read(&path).unwrap();
@@ -597,10 +1069,7 @@ mod tests {
         for (name, content) in cases {
             let path = dir.join(format!("{name}.jsonl"));
             fs::write(&path, &content).unwrap();
-            assert!(
-                Journal::open(&path, Arc::default(), drop).is_err(),
-                "{name} loaded"
-            );
+            assert!(open(&path).is_err(), "{name} loaded");
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
                 content,
@@ -612,7 +1081,7 @@ mod tests {
     #[test]
     fn a_write_fault_truncates_and_reuses_no_seq() {
         let path = fresh_dir("fault").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         let mut live = write_all(&mut j, &[spawn(), session()]);
         let before = fs::read(&path).unwrap();
 
@@ -647,7 +1116,7 @@ mod tests {
     #[test]
     fn replay_crosses_checkpoints_after_a_write_fault_and_reload() {
         let path = fresh_dir("seek").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         for seq in 1..=2 * CHECKPOINT_STRIDE + 2 {
             if seq == CHECKPOINT_STRIDE {
                 j.fail_at = Some(seq);
@@ -671,7 +1140,7 @@ mod tests {
         };
         check(&j);
         drop(j);
-        check(&Journal::open(&path, Arc::default(), drop).unwrap());
+        check(&open(&path).unwrap());
     }
 
     #[test]
@@ -681,7 +1150,7 @@ mod tests {
         let path = fresh_dir("seek-shift").join("s.jsonl");
         let since = CHECKPOINT_STRIDE;
         let head = since + 2;
-        let mut journal = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut journal = open(&path).unwrap();
         for seq in 1..=head {
             journal.append(prompt(), seq).unwrap();
         }
@@ -699,7 +1168,7 @@ mod tests {
             let mut padded = vec![b' '; shift];
             padded.extend_from_slice(&compact);
             fs::write(&path, padded).unwrap();
-            let journal = Journal::open(&path, Arc::default(), drop).unwrap();
+            let journal = open(&path).unwrap();
             let offset = journal.replay_offset(since);
             assert_eq!(offset as usize, boundary + shift);
             fs::write(&path, &compact).unwrap();
@@ -713,7 +1182,7 @@ mod tests {
     #[test]
     fn missing_replay_checkpoint_scans_from_zero() {
         let path = fresh_dir("seek-missing").join("s.jsonl");
-        let mut journal = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut journal = open(&path).unwrap();
         let since = CHECKPOINT_STRIDE;
         for seq in 1..=since + 1 {
             journal.append(prompt(), seq).unwrap();
@@ -730,7 +1199,7 @@ mod tests {
     /// A checkpoint followed by one requested, complete record.
     fn journal_with_indexed_tail(name: &str) -> (PathBuf, u64) {
         let path = fresh_dir(name).join("s.jsonl");
-        let mut journal = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut journal = open(&path).unwrap();
         for seq in 1..=CHECKPOINT_STRIDE + 1 {
             journal.append(prompt(), seq).unwrap();
         }
@@ -767,7 +1236,7 @@ mod tests {
     fn bytes_left_by_a_failed_truncation_heal() {
         let _torn = crate::lock(&TORN_WARN);
         let path = fresh_dir("heal").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         write_all(&mut j, &[spawn()]);
         let end = fs::metadata(&path).unwrap().len();
         let junk = br#"{"seq":2,"ts":2,"e":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"#;
@@ -807,6 +1276,306 @@ mod tests {
         ]
     }
 
+    fn retained(path: &Path, budget: u64) -> (Journal, Prefix, Vec<JournalEvent>) {
+        let mut prefix = Prefix::default();
+        let mut tail = Vec::new();
+        let journal = Journal::open(path, Arc::default(), budget, false, |record| match record {
+            Stored::Checkpoint(p) => prefix = *p,
+            Stored::Event(ev) => tail.push(ev),
+        })
+        .unwrap();
+        assert_eq!(prefix.seq, journal.floor());
+        assert!(
+            tail.iter()
+                .map(|ev| ev.seq)
+                .eq(prefix.seq + 1..=journal.len())
+        );
+        (journal, prefix, tail)
+    }
+
+    #[test]
+    fn repeated_trim_preserves_facts_pending_bodies_and_sparse_index() {
+        let path = fresh_dir("bounded").join("s.jsonl");
+        let budget = 8192;
+        let mut j = Journal::open(&path, Arc::default(), budget, true, drop).unwrap();
+        let bodies = mid_turn();
+        let mut live = write_all(&mut j, &bodies);
+        let mut trims = 0;
+        let mut indexed_after_trim = false;
+        let mut snapshot = File::open(&path).unwrap();
+        let old_identity = snapshot.metadata().unwrap().ino();
+        let mut floor = 0;
+        for seq in 6..=400 {
+            let ev = j
+                .append(chunk("a streamed notification body"), seq)
+                .unwrap();
+            live.apply(&ev);
+            assert_eq!(ev.seq, seq);
+            assert!(fs::metadata(&path).unwrap().len() <= budget);
+            if j.floor() != floor {
+                assert!(j.floor() > floor);
+                floor = j.floor();
+                trims += 1;
+            }
+            if floor > 0 && seq.is_multiple_of(CHECKPOINT_STRIDE) {
+                let offset = j.replay_offset(seq);
+                assert_eq!(offset, fs::metadata(&path).unwrap().len());
+                indexed_after_trim = true;
+            }
+        }
+        assert!(trims > 2 && indexed_after_trim);
+        assert_ne!(old_identity, fs::metadata(&path).unwrap().ino());
+        // A replay holding the previous inode can finish its captured prefix.
+        let mut old = String::new();
+        snapshot.read_to_string(&mut old).unwrap();
+        assert!(old.starts_with("{\"seq\":1,"));
+        drop(j);
+        let (mut j, prefix, tail) = retained(&path, budget);
+        assert!(!tail.is_empty());
+        assert_eq!(prefix.pending.len(), 2);
+        assert_eq!(prefix.pending[0].body, bodies[3]);
+        assert_eq!(prefix.pending[1].body, bodies[4]);
+        let mut recovered = prefix.facts;
+        for ev in tail {
+            recovered.apply(&ev);
+        }
+        assert_eq!(recovered, live);
+        let death = j.normalise(&mut recovered, 401).unwrap();
+        assert_eq!(death.len(), 4);
+        assert_eq!(death[0].seq, 401);
+        assert!(recovered.pending.is_empty() && !recovered.running);
+        for seq in 405..=560 {
+            j.append(prompt(), seq).unwrap();
+        }
+        drop(j);
+        let (_, prefix, _) = retained(&path, budget);
+        assert!(prefix.seq >= 404 && prefix.pending.is_empty());
+    }
+
+    #[test]
+    fn oversized_legacy_migration_validates_before_replacement_and_keeps_raw_tail() {
+        let path = fresh_dir("migration").join("s.jsonl");
+        let mut j = open(&path).unwrap();
+        write_all(&mut j, &mid_turn());
+        let policy = serde_json::from_value(
+            json!({"rules":[{"action":"allow", "command":{"matches":["["]}}]}),
+        )
+        .unwrap();
+        j.append(EventBody::Policy { policy }, 6).unwrap();
+        for seq in 7..100 {
+            j.append(chunk("legacy notification"), seq).unwrap();
+        }
+        drop(j);
+        let unknown = b"{\"seq\":100,\"ts\":100,\"e\":\"newer_event\",\"futureField\":123}\n";
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(unknown)
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+        let budget = 3072;
+        assert!(original.len() as u64 > budget);
+        let mut bad = original.clone();
+        bad.extend_from_slice(b"broken\n");
+        fs::write(&path, &bad).unwrap();
+        assert!(Journal::open(&path, Arc::default(), budget, false, drop).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bad);
+        fs::write(&path, original).unwrap();
+        let (mut j, prefix, tail) = retained(&path, budget);
+        let on_disk = fs::read(&path).unwrap();
+        assert!(on_disk.len() as u64 <= budget && on_disk.ends_with(unknown));
+        assert!(prefix.seq >= 6 && prefix.policy_notice && prefix.facts.policy.is_none());
+        assert_eq!(prefix.pending.len(), 2);
+        assert_eq!(tail.last().unwrap().seq, 100);
+        let notice = EventBody::Notice {
+            level: wb_proto::journal::NoticeLevel::Warn,
+            text: super::super::INVALID_POLICY_NOTICE.into(),
+        };
+        assert_eq!(j.append(notice, 101).unwrap().seq, 101);
+        for seq in 102..=160 {
+            j.append(prompt(), seq).unwrap();
+        }
+        drop(j);
+        let (j, prefix, _) = retained(&path, budget);
+        assert_eq!(j.len(), 160);
+        assert!(prefix.seq >= 101 && !prefix.policy_notice);
+    }
+
+    #[test]
+    fn oversized_legacy_state_is_readable_without_bypassing_write_budget() {
+        let path = fresh_dir("read-only").join("s.jsonl");
+        let mut j = open(&path).unwrap();
+        let task = "a".repeat(1500);
+        j.append(
+            EventBody::Task {
+                task: Some(task.clone()),
+            },
+            1,
+        )
+        .unwrap();
+        drop(j);
+        let before = fs::read(&path).unwrap();
+        let (mut j, prefix, _) = retained(&path, 1024);
+        assert!(j.over_budget());
+        assert_eq!(prefix.facts.task, Some(task));
+        assert_eq!(j.len(), 1);
+        assert!(j.append(prompt(), 2).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        drop(j);
+        assert_eq!(open(&path).unwrap().append(prompt(), 2).unwrap().seq, 2);
+    }
+
+    #[test]
+    fn lowered_cap_reads_old_checkpoint_before_its_resolution() {
+        let path = fresh_dir("lowered-checkpoint").join("s.jsonl");
+        let cap = 1024;
+        let mut saved = Prefix::default();
+        saved.apply(JournalEvent {
+            seq: 1,
+            ts: 1,
+            body: EventBody::Elicitation {
+                request: json!({"message":"choose", "data":"x".repeat(4096)}),
+            },
+        });
+        let resolution = JournalEvent {
+            seq: 2,
+            ts: 2,
+            body: saved.facts.death_lines(true, "").remove(0),
+        };
+        let mut bytes = line::encode(&saved);
+        assert!(bytes.len() as u64 > cap);
+        bytes.extend(line::encode(&resolution));
+        fs::write(&path, &bytes).unwrap();
+
+        // Scale down the legacy event-line ceiling instead of writing 32 MiB.
+        let file = File::open(&path).unwrap();
+        let mut scan = Scan::new(&file, bytes.len() as u64, cap).unwrap();
+        scan.max_line = cap;
+        let Some(Stored::Checkpoint(prefix)) = scan.next().unwrap() else {
+            panic!("missing old checkpoint");
+        };
+        assert_eq!(prefix.pending, saved.pending);
+        assert!(matches!(scan.next().unwrap(), Some(Stored::Event(ev)) if ev == resolution));
+        assert!(scan.next().unwrap().is_none());
+
+        let (mut j, prefix, tail) = retained(&path, cap);
+        let mut facts = prefix.facts;
+        for ev in tail {
+            facts.apply(&ev);
+        }
+        assert!(facts.pending.is_empty());
+        assert_eq!(j.append(prompt(), 3).unwrap().seq, 3);
+    }
+
+    #[test]
+    fn oversized_checkpoint_allowance_is_limited_to_one_framed_header() {
+        let path = fresh_dir("checkpoint-framing").join("s.jsonl");
+        let mut saved = Prefix::default();
+        saved.apply(JournalEvent {
+            seq: 1,
+            ts: 1,
+            body: chunk("x"),
+        });
+        let mut split = line::encode(&saved);
+        // Legal JSON whitespace inside the header, but not a single record.
+        let close = split.len() - 2;
+        split.insert(close, b'\n');
+        let ordinary = line::encode(&JournalEvent {
+            seq: 1,
+            ts: 1,
+            body: chunk(&"x".repeat(512)),
+        });
+        for bytes in [split, ordinary] {
+            fs::write(&path, &bytes).unwrap();
+            let file = File::open(&path).unwrap();
+            let mut scan = Scan::new(&file, bytes.len() as u64, 128).unwrap();
+            scan.max_line = 128;
+            assert!(scan.next().is_err());
+        }
+    }
+
+    #[test]
+    fn compaction_never_installs_a_checkpoint_too_deep_to_reopen() {
+        let path = fresh_dir("checkpoint-depth").join("s.jsonl");
+        let cap = 2048;
+        let mut j = Journal::open(&path, Arc::default(), cap, true, drop).unwrap();
+        let request = (0..126).fold(json!(0), |inner, _| serde_json::Value::Array(vec![inner]));
+        let question = j.append(EventBody::Elicitation { request }, 1).unwrap();
+        let event: JournalEvent = serde_json::from_slice(&line::encode(&question)).unwrap();
+        assert_eq!(event, question);
+        j.append(chunk(&"a".repeat(1200)), 2).unwrap();
+        let original = fs::read(&path).unwrap();
+        let result = j.append(chunk(&"b".repeat(800)), 3);
+        if result.is_err() {
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+        let head = j.len();
+        drop(j);
+        let (j, _, _) = retained(&path, cap);
+        assert_eq!(j.len(), head);
+        drop(j);
+
+        // A lower cap on restart must not turn a readable legacy file into
+        // an unreadable checkpoint either, even when no suffix can be kept.
+        fs::write(&path, &original).unwrap();
+        let (j, _, _) = retained(&path, 1024);
+        assert_eq!(j.len(), 2);
+        if j.over_budget() {
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn migration_keeps_large_newest_line_that_fits_with_the_header() {
+        let path = fresh_dir("large-newest").join("s.jsonl");
+        let mut j = open(&path).unwrap();
+        for seq in 1..=16 {
+            j.append(prompt(), seq).unwrap();
+        }
+        let latest = j.append(chunk(&"a".repeat(1150)), 17).unwrap();
+        drop(j);
+        let (_, prefix, tail) = retained(&path, 2048);
+        assert_eq!(prefix.seq, 16);
+        assert_eq!(tail, [latest]);
+    }
+
+    #[test]
+    fn checkpoint_only_restart_and_unrepresentable_append_fail_closed() {
+        let path = fresh_dir("floor-only").join("s.jsonl");
+        let mut j = open(&path).unwrap();
+        j.append(chunk(&"legacy chunk".repeat(1000)), 1).unwrap();
+        drop(j);
+        let budget = 1024;
+        let (j, prefix, tail) = retained(&path, budget);
+        assert_eq!((prefix.seq, j.len()), (1, 1));
+        assert!(tail.is_empty());
+        drop(j);
+        let (mut j, _, _) = retained(&path, budget);
+        let before = fs::read(&path).unwrap();
+        assert!(j.append(chunk(&"x".repeat(2000)), 2).is_err());
+        assert_eq!(j.len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(j.append(prompt(), 2).unwrap().seq, 2);
+
+        // Individually legal events may need more room than is available for
+        // their required checkpoint plus the new event. Preserve the old file.
+        let path = fresh_dir("unrepresentable-state").join("s.jsonl");
+        let mut j = Journal::open(&path, Arc::default(), budget, true, drop).unwrap();
+        j.append(
+            EventBody::Task {
+                task: Some("t".repeat(750)),
+            },
+            1,
+        )
+        .unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(j.append(chunk(&"x".repeat(400)), 2).is_err());
+        assert_eq!(j.len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!path.with_extension("jsonl.tmp").exists());
+    }
+
     const NORMALISED: &str = concat!(
         r#"{"seq":6,"ts":99,"e":"permission_resolved","req":4,"outcome":{"outcome":"cancelled"},"by":"hub"}"#,
         "\n",
@@ -829,7 +1598,7 @@ mod tests {
     #[test]
     fn normalisation_appends_exactly_the_death_invariant() {
         let path = fresh_dir("norm").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         write_all(&mut j, &mid_turn());
         drop(j);
         let before = fs::read(&path).unwrap();
@@ -869,7 +1638,7 @@ mod tests {
     #[test]
     fn normalisation_ends_a_setup() {
         let path = fresh_dir("norm-setup").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         write_all(&mut j, &[spawn()]);
         drop(j);
         let (_, facts, res) = load(&path);
@@ -904,7 +1673,7 @@ mod tests {
             ("auth", vec![spawn(), auth_wait]),
         ] {
             let path = fresh_dir(&format!("norm-{name}")).join("s.jsonl");
-            let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+            let mut j = open(&path).unwrap();
             write_all(&mut j, &bodies);
             drop(j);
             let (_, _, res) = load(&path);
@@ -938,7 +1707,7 @@ mod tests {
             ("ended", vec![spawn(), session(), exited]),
         ] {
             let path = fresh_dir(&format!("alone-{name}")).join("s.jsonl");
-            let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+            let mut j = open(&path).unwrap();
             write_all(&mut j, &bodies);
             drop(j);
             let before = fs::read(&path).unwrap();
@@ -951,7 +1720,7 @@ mod tests {
     #[test]
     fn a_fault_during_normalisation_folds_what_was_written_and_a_retry_completes() {
         let path = fresh_dir("norm-fault").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         write_all(&mut j, &mid_turn());
         drop(j);
         let before = fs::read(&path).unwrap();
@@ -985,7 +1754,7 @@ mod tests {
     fn failed_question_shrink_stays_pending_until_synced() {
         for fail_truncate in [false, true] {
             let path = fresh_dir(&format!("rollback-{fail_truncate}")).join("s.jsonl");
-            let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+            let mut j = open(&path).unwrap();
             j.append(spawn(), 1).unwrap();
             let prefix = fs::read(&path).unwrap();
             j.fail_sync = true;
@@ -1013,7 +1782,7 @@ mod tests {
     #[tokio::test]
     async fn sync_reaches_the_disk_off_the_caller() {
         let path = fresh_dir("sync").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), drop).unwrap();
+        let mut j = open(&path).unwrap();
         write_all(&mut j, &[spawn()]);
         j.sync().await.unwrap().unwrap();
     }

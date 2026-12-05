@@ -10,7 +10,7 @@ use super::config::{valid_options, within_limits};
 use crate::snapshot::PENDING_TITLE_CHARS;
 
 /// What the journal says about a session (DESIGN §3.4.5 "Facts", 10 §7.8 "Fold").
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Facts {
     /// Seq of the last event applied, unknown kinds included.
     pub head_seq: u64,
@@ -147,6 +147,21 @@ impl Facts {
             | EventBody::Unknown => return false,
         }
         true
+    }
+
+    /// Also track whether startup still owes the warning for a rejected stored policy.
+    pub(super) fn apply_stored(&mut self, ev: &JournalEvent, policy_notice: &mut bool) {
+        self.apply(ev);
+        match &ev.body {
+            EventBody::Policy { policy } => {
+                *policy_notice = !policy.rules.is_empty() && self.policy.is_none();
+            }
+            EventBody::Notice {
+                level: wb_proto::journal::NoticeLevel::Warn,
+                text,
+            } if text == super::INVALID_POLICY_NOTICE => *policy_notice = false,
+            _ => {}
+        }
     }
 
     /// Whether `acp.revive` may run (DESIGN §3.4.6, H-12): the session has an agent

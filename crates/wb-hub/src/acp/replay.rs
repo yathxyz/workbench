@@ -29,21 +29,31 @@ pub struct Replay {
     /// The first seq covered by the first kept event, or `since + 1` if nothing was
     /// trimmed.
     pub from: u64,
-    /// Events were trimmed to fit `cap`.
+    /// Old history was dropped on disk or to fit the replay budget.
     pub truncated: bool,
 }
 
-/// Reads the journal at `path` up to seq `head` and builds the replay of the events
-/// after `since`. `pending` holds the seqs of the currently pending requests' announcing
-/// events; `cap` is the byte budget (`ACP_REPLAY_MAX`). Blocking: run it in
-/// `spawn_blocking`.
-///
-/// A `since` above `head` counts as 0; the caller reports that as `reset`. Lines after
-/// `head` are never used, so a line being appended meanwhile does not matter.
-/// A nonzero `offset` is only a hint: verify the boundary and sequence in the
-/// opened file or restart at zero. A valid seek won't detect in-place corruption
-/// in the skipped prefix that leaves byte positions intact; startup validates it all.
-pub fn scan(
+/// Capture the inode together with its head in the actor. A later compaction or
+/// forget/recreate may replace the pathname before the replay worker runs.
+pub(super) struct Source {
+    file: Option<File>,
+    since: u64,
+    head: u64,
+}
+
+impl Source {
+    pub(super) fn open(path: &Path, since: u64, head: u64) -> Result<Self> {
+        let since = if since > head { 0 } else { since };
+        let file = (since < head)
+            .then(|| File::open(path))
+            .transpose()
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        Ok(Self { file, since, head })
+    }
+}
+
+#[cfg(test)]
+pub(super) fn scan(
     path: &Path,
     offset: u64,
     since: u64,
@@ -51,43 +61,65 @@ pub fn scan(
     pending: &[u64],
     cap: usize,
 ) -> Result<Replay> {
-    let (since, mut at) = if since > head {
-        (0, 0)
-    } else {
-        (since, offset)
-    };
+    scan_source(Source::open(path, since, head)?, offset, pending, cap)
+}
+
+/// Read committed events through the captured head, not later appends.
+/// A nonzero offset is only a hint: validate it or restart at byte zero.
+pub(super) fn scan_source(
+    source: Source,
+    mut at: u64,
+    pending: &[u64],
+    cap: usize,
+) -> Result<Replay> {
+    let Source { file, since, head } = source;
     let mut replay = Builder::new(since, cap);
-    if since < head {
-        let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    if let Some(file) = file {
         let mut reader = BufReader::new(file);
         let mut line = Vec::new();
         let mut first = None;
         if at != 0 {
-            first = seek_checkpoint(&mut reader, at, checkpoint_seq(since) + 1, &mut line)
-                .with_context(|| format!("cannot read {}", path.display()))?;
+            first = seek_checkpoint(&mut reader, at, checkpoint_seq(since) + 1, &mut line)?;
             if first.is_none() {
                 reader.rewind()?;
                 at = 0;
             }
         }
         loop {
-            let bad = || {
-                format!(
-                    "{}: the line at byte {at} is not a journal event",
-                    path.display()
-                )
-            };
+            let bad = || format!("invalid journal line at byte {at}");
             let seq = if let Some(seq) = first.take() {
                 seq
             } else {
                 line.clear();
-                reader
-                    .read_until(b'\n', &mut line)
-                    .with_context(|| format!("cannot read {}", path.display()))?;
+                reader.read_until(b'\n', &mut line)?;
                 let Some(text) = line.strip_suffix(b"\n") else {
                     break;
                 };
-                serde_json::from_slice::<Seq>(text).with_context(bad)?.seq
+                if at == 0 {
+                    let start: Start = serde_json::from_slice(text).with_context(bad)?;
+                    if start.ts.is_none() && matches!(start.e, FirstKind::Checkpoint) {
+                        if since < start.seq {
+                            replay.disk_truncated = true;
+                            replay.since = start.seq;
+                            if pending.iter().any(|&seq| seq > since && seq <= start.seq) {
+                                let pins: Pins = serde_json::from_slice(text).with_context(bad)?;
+                                for ev in pins.pending {
+                                    if ev.seq > since && pending.contains(&ev.seq) {
+                                        replay.pin(ev);
+                                    }
+                                }
+                            }
+                        }
+                        if start.seq >= head {
+                            break;
+                        }
+                        at += line.len() as u64;
+                        continue;
+                    }
+                    start.seq
+                } else {
+                    serde_json::from_slice::<Seq>(text).with_context(bad)?.seq
+                }
             };
             if seq > head {
                 break;
@@ -107,6 +139,28 @@ pub fn scan(
         }
     }
     Ok(replay.finish())
+}
+
+/// Project only the fields needed for replay. The disk checkpoint contains
+/// recovery facts as well; neither it nor its sequence is a client event.
+#[derive(Deserialize)]
+struct Start {
+    seq: u64,
+    ts: Option<u64>,
+    e: FirstKind,
+}
+
+#[derive(Deserialize)]
+enum FirstKind {
+    #[serde(rename = "checkpoint")]
+    Checkpoint,
+    #[serde(other)]
+    Event,
+}
+
+#[derive(Deserialize)]
+struct Pins {
+    pending: Vec<JournalEvent>,
 }
 
 /// On success `line` holds the first complete record for the scan to consume.
@@ -227,7 +281,8 @@ struct Builder {
     kept_bytes: usize,
     pinned: Vec<JournalEvent>,
     pinned_bytes: usize,
-    truncated: bool,
+    disk_truncated: bool,
+    budget_truncated: bool,
 }
 
 impl Builder {
@@ -240,7 +295,8 @@ impl Builder {
             kept_bytes: 0,
             pinned: Vec::new(),
             pinned_bytes: 0,
-            truncated: false,
+            disk_truncated: false,
+            budget_truncated: false,
         }
     }
 
@@ -282,7 +338,7 @@ impl Builder {
         while self.kept.len() > 1 && self.kept_bytes > budget {
             if let Some((_, bytes)) = self.kept.pop_front() {
                 self.kept_bytes -= bytes;
-                self.truncated = true;
+                self.budget_truncated = true;
             }
         }
     }
@@ -290,7 +346,7 @@ impl Builder {
     fn finish(mut self) -> Replay {
         self.close_run();
         let from = match self.kept.front() {
-            Some((item, _)) if self.truncated => item.first,
+            Some((item, _)) if self.budget_truncated => item.first,
             _ => self.since + 1,
         };
         let mut events = Vec::with_capacity(self.kept.len() + self.pinned.len());
@@ -305,7 +361,7 @@ impl Builder {
         Replay {
             events,
             from,
-            truncated: self.truncated,
+            truncated: self.disk_truncated || self.budget_truncated,
         }
     }
 }
@@ -626,5 +682,56 @@ mod tests {
         assert_eq!(seqs(&r), [6]);
         assert_eq!(text(&r.events[0]).len(), 2000);
         assert_eq!((r.from, r.truncated), (5, true));
+    }
+
+    #[test]
+    fn disk_only_truncation_starts_at_a_retained_pending_question() {
+        let path = journal("disk-floor-pin", &[]);
+        let lines = [
+            json!({"e":"checkpoint", "seq":100, "pending":[]}),
+            json!({"seq":101, "ts":1, "e":"elicitation", "request":{"message":"Which?"}}),
+            json!({"seq":102, "ts":2, "e":"notice", "level":"info", "text":"waiting"}),
+        ];
+        fs::write(
+            &path,
+            lines.iter().flat_map(line::encode).collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        let replay = scan(&path, 0, 99, 102, &[101], BIG).unwrap();
+        assert_eq!(seqs(&replay), [101, 102]);
+        assert_eq!((replay.from, replay.truncated), (101, true));
+    }
+
+    #[test]
+    fn replay_uses_the_captured_generation_and_only_pins_still_pending_questions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let question =
+            |seq| json!({"seq":seq,"ts":0,"e":"elicitation","request":{"message":"Which?"}});
+        let header = json!({"e":"checkpoint","seq":10,"pending":[question(2),question(7)]});
+        let chunk = |seq, text| {
+            json!({"seq":seq,"ts":0,"e":"update","update":{
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})
+        };
+        let data = [header, chunk(11, "a"), chunk(12, "b")];
+        let bytes: Vec<_> = data.iter().flat_map(line::encode).collect();
+        fs::write(&path, bytes).unwrap();
+        let full = Source::open(&path, 0, 12).unwrap();
+        let suffix = Source::open(&path, 11, 12).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"new incarnation").unwrap();
+
+        let replay = scan_source(full, 0, &[7], usize::MAX).unwrap();
+        assert!(replay.truncated);
+        assert_eq!(replay.from, 11);
+        assert_eq!(seqs(&replay), [7, 12]);
+        assert_eq!(chunk_text(&replay.events[1].body), Some("ab"));
+
+        let replay = scan_source(suffix, 0, &[7], usize::MAX).unwrap();
+        assert!(!replay.truncated);
+        assert_eq!(replay.from, 12);
+        assert_eq!(replay.events.len(), 1);
+        assert_eq!(chunk_text(&replay.events[0].body), Some("b"));
     }
 }

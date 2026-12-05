@@ -12,6 +12,12 @@ use crate::env::valid_env_name;
 /// `sun_path` holds 108 bytes including the trailing NUL.
 const SUN_PATH: usize = 108;
 
+pub(crate) const DEFAULT_ACP_JOURNAL_BYTES: u64 = 32 * 1024 * 1024;
+
+const fn default_acp_journal_bytes() -> u64 {
+    DEFAULT_ACP_JOURNAL_BYTES
+}
+
 /// What the hub sets in every PTY child (DESIGN §3.7.3 step 1); the module's assertion
 /// lists the same names.
 const FIXED_CHILD_ENV: [&str; 7] = [
@@ -30,6 +36,8 @@ pub struct Config {
     #[serde(default = "default_socket")]
     pub socket: PathBuf,
     pub state_dir: PathBuf,
+    #[serde(default = "default_acp_journal_bytes")]
+    pub acp_journal_bytes: u64,
     pub host: String,
     /// The shells a PTY can run, in the order `hello` lists them; never `$SHELL`.
     pub shells: Vec<ShellConfig>,
@@ -146,6 +154,9 @@ impl Config {
         }
         if !self.state_dir.is_absolute() {
             bail!("stateDir must be an absolute path");
+        }
+        if self.acp_journal_bytes == 0 {
+            bail!("acpJournalBytes must be positive");
         }
         if self
             .git
