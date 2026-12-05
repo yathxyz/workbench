@@ -4,9 +4,9 @@ A browser canvas of terminal and agent cards for one user on one host.
 
 - **wb-hub** owns the PTYs and the ACP agent processes. It runs as the user, holds no secrets
   and is never restarted by a deploy, so sessions outlive the web front.
-- **wb-web** serves the single-page app and relays browser WebSockets to the hub. It accepts
-  requests only from one trusted reverse proxy that adds a shared secret header, and it checks
-  Host and Origin on every request. Restarting it never ends a session.
+- **wb-web** serves the single-page app and relays browser WebSockets to the hub. Its browser
+  listener accepts requests only from one trusted reverse proxy, verifies the proxy's secret header
+  and checks Host and Origin. The optional `/v1` API has its own listener. Restarting wb-web never ends a session.
 - **wb** is the CLI that agents inside cards use to drive the board.
 
 The proxy in front (for example Caddy with an OIDC gate) authenticates the human; wb-web
@@ -102,6 +102,46 @@ reverse_proxy 192.0.2.2:8090 {
 Terminal cards are interactive non-login shells of the configured user. They run with
 `NoNewPrivileges`, without access to `/run/user`, and with `~/.ssh` and the user's systemd unit
 directories read-only. These are guard-rails, not a sandbox: a card can do what the user can.
+
+### Let a phone app or CLI use the agents API
+
+The optional `/v1` listener accepts static tokens for mesh clients and can also accept [Kanidm](https://kanidm.github.io/kanidm/stable/integrations/oauth2.html) access tokens.
+Add this to the configuration above, replacing the provider, OAuth client ID and username:
+
+```nix
+services.workbench.api = {
+  listenAddress = "192.0.2.2";
+  openFirewall = true; # only on firewall.interface (wg0 above)
+  oidc = {
+    introspectionUrl = "https://idm.example.org/oauth2/token/introspect";
+    edgeHeader = "X-Workbench-Edge";
+    clients.workbench-cli = {
+      scope = "workbench_access";
+      users = [ "alice@example.org" ];
+      scopes = [ "read" ];
+    };
+  };
+};
+```
+
+In Kanidm, map `workbench_access` to the authorized group for `workbench-cli` and have the app request that scope.
+Send the resulting **access token** as `Authorization: Bearer <token>`; both the token's group-granted scope and an exact `username` match are required.
+`read` lets this app inspect sessions but not steer them; grant `control` separately if needed.
+
+Keep port 8091 private: **the only public path to it must be through a TLS reverse proxy that sets the marker on every upstream request, overwriting any value supplied by the caller**.
+For example, route a separate public API hostname with Caddy:
+
+```
+api.example.org {
+    reverse_proxy 192.0.2.2:8091 {
+        header_up X-Workbench-Edge 1
+    }
+}
+```
+
+The marker is not a secret: its presence disables static tokens, even if a caller knows one.
+Direct requests on the private network without the marker can use either configured method; leave existing `api.clients` in place for mesh reporters.
+See [API authentication](docs/DESIGN.md#381-the-api-listener-wb-web) for caller identity, caching, revocation and failure responses.
 
 ### Agent session history
 

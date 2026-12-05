@@ -187,8 +187,8 @@ let
         tokenFile = "/run/credentials/workbench-web.service/brain-token";
       };
     }
-    # The mesh API (design §3.8.1): web.json names only each token's credential path.
-    // lib.optionalAttrs (cfg.api.clients != { }) {
+    # The mesh API (design §3.8.1): static token values never enter the store.
+    // lib.optionalAttrs apiEnabled {
       api = {
         listen = "${cfg.api.listenAddress}:${toString cfg.api.port}";
         clients = lib.mapAttrs (
@@ -200,9 +200,15 @@ let
           // lib.optionalAttrs (c.host != null) { inherit (c) host; }
           // lib.optionalAttrs (c.address != null) { inherit (c) address; }
         ) cfg.api.clients;
+      }
+      // lib.optionalAttrs (oidc != null) {
+        oidc = { inherit (oidc) introspectionUrl clients; }
+        // lib.optionalAttrs (oidc.edgeHeader != null) { inherit (oidc) edgeHeader; };
       };
     }
   );
+  inherit (cfg.api) oidc;
+  apiEnabled = cfg.api.clients != { } || oidc != null;
   apiCredentials = lib.mapAttrsToList (name: c: "api-${name}:${c.tokenFile}") cfg.api.clients;
   mediaCredentials = lib.mapAttrsToList (name: p: "media-${name}:${p.apiKeyFile}") (
     lib.filterAttrs (_: p: p.apiKeyFile != null) cfg.media.providers
@@ -220,6 +226,38 @@ let
       "http://127.0.0.1"
       "http://[::1]"
     ];
+  # Match the entire authority before deciding whether cleartext is safe.
+  isIntrospectionUrl =
+    url:
+    let
+      parts = builtins.match
+        "(https?)://([a-z0-9._-]+|[[][0-9a-f:.]+[]])(:([0-9]{1,5}))?([/?][^#[:space:][:cntrl:]]*)?"
+        (lib.toLower url);
+      scheme = builtins.elemAt parts 0;
+      host = builtins.elemAt parts 1;
+      port = builtins.elemAt parts 3;
+      ipv4 = s: isIPv4 s && lib.all (part: lib.toIntBase10 part <= 255) (lib.splitString "." s);
+      validHost =
+        if lib.hasPrefix "[" host then
+          let
+            address = lib.removeSuffix "]" (lib.removePrefix "[" host);
+            # The nixpkgs IPv6 parser accepts hex groups only. A dotted IPv4 tail fills two groups.
+            tail = lib.last (lib.splitString ":" address);
+            dotted = lib.hasInfix "." tail;
+            hex = if dotted then lib.removeSuffix tail address + "0:0" else address;
+          in
+          (!dotted || ipv4 tail) && (builtins.tryEval (lib.network.ipv6.fromString hex).address).success
+        else
+          builtins.match "([0-9]+[.]){3}[0-9]+" host == null || ipv4 host;
+    in
+    parts != null
+    && !(lib.hasInfix "\\" url)
+    && (port == null || lib.toIntBase10 port <= 65535)
+    && validHost
+    && (scheme == "https" || lib.elem host [ "localhost" "127.0.0.1" ]);
+  # RFC 6749 scope-token: visible ASCII except double quote and backslash.
+  isScopeToken = s: builtins.match "[!-~]+" s != null && !(lib.hasInfix "\"" s || lib.hasInfix "\\" s);
+
   # R13.6: what an agent needs to know to work with pages that may be open in Workbench.
   agentsMd = pkgs.writeText "workbench-agents.md" ''
     # Working with Workbench pages
@@ -564,7 +602,7 @@ in
       };
       clients = mkOption {
         default = { };
-        description = "The API's clients, by name. A token file is loaded with LoadCredential as api-NAME. No client means no API.";
+        description = "Static API clients, by name. Each token file is loaded with LoadCredential as api-NAME. Without static clients or oidc, no API listener is started.";
         example = lib.literalExpression ''
           {
             devbox-agents = { tokenFile = "/run/secrets/workbench-api-devbox"; scopes = [ "events" ]; host = "devbox"; address = "192.0.2.2"; };
@@ -602,6 +640,44 @@ in
             };
           }
         );
+      };
+      oidc = mkOption {
+        default = null;
+        description = "Accept provider access tokens on the API in addition to any static clients.";
+        type = types.nullOr (types.submodule {
+          options = {
+            introspectionUrl = mkOption {
+              type = types.str;
+              example = "https://idm.example.org/oauth2/token/introspect";
+              description = "RFC 7662 endpoint receiving the bearer token. Use HTTPS, or HTTP to localhost or 127.0.0.1 for tests.";
+            };
+            edgeHeader = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "X-Workbench-Edge";
+              description = "HTTP field name whose presence disables static tokens. All public API traffic must go through a proxy that sets this header, overwriting any incoming value.";
+            };
+            clients = mkOption {
+              description = "Accepted OAuth client IDs, with the required provider scope, allowed users and granted API scopes.";
+              type = types.attrsOf (types.submodule {
+                options = {
+                  scope = mkOption {
+                    type = types.str;
+                    description = "One provider scope granted to an authorized group.";
+                  };
+                  users = mkOption {
+                    type = types.nonEmptyListOf (types.addCheck types.str (s: s != ""));
+                    description = "Allowed username values from introspection, matched exactly in addition to the provider scope.";
+                  };
+                  scopes = mkOption {
+                    type = types.nonEmptyListOf (types.enum [ "read" "control" ]);
+                    description = "Workbench API scopes granted to this client. Only static reporters may send events.";
+                  };
+                };
+              });
+            };
+          };
+        });
       };
     };
 
@@ -829,13 +905,11 @@ in
         message = "services.workbench.api.clients: names must match ^[a-z0-9-]{1,32}$.";
       }
       {
-        assertion =
-          cfg.api.clients == { } || (isIPv4 cfg.api.listenAddress && cfg.api.listenAddress != "0.0.0.0");
+        assertion = !apiEnabled || (isIPv4 cfg.api.listenAddress && cfg.api.listenAddress != "0.0.0.0");
         message = "services.workbench.api.listenAddress must be a non-wildcard IPv4 literal.";
       }
       {
-        assertion =
-          cfg.api.clients == { } || cfg.api.listenAddress != cfg.listenAddress || cfg.api.port != cfg.port;
+        assertion = !apiEnabled || cfg.api.listenAddress != cfg.listenAddress || cfg.api.port != cfg.port;
         message = "services.workbench.api must not listen where the browser's listener does.";
       }
       {
@@ -847,6 +921,25 @@ in
       {
         assertion = !cfg.api.openFirewall || (cfg.firewall.enable && cfg.firewall.interface != null);
         message = "services.workbench.api.openFirewall needs firewall.enable and firewall.interface.";
+      }
+      {
+        assertion = oidc == null || isIntrospectionUrl oidc.introspectionUrl;
+        message = "services.workbench.api.oidc.introspectionUrl must be HTTPS (or HTTP to localhost or 127.0.0.1), without userinfo or a fragment.";
+      }
+      {
+        assertion =
+          oidc == null
+          || oidc.edgeHeader == null
+          || builtins.match "[!#$%&'*+.^_`|~A-Za-z0-9-]+" oidc.edgeHeader != null;
+        message = "services.workbench.api.oidc.edgeHeader must be an HTTP field name.";
+      }
+      {
+        assertion = oidc == null || (oidc.clients != { } && !(builtins.hasAttr "" oidc.clients));
+        message = "services.workbench.api.oidc.clients must contain at least one client and no empty client ID.";
+      }
+      {
+        assertion = oidc == null || lib.all (c: isScopeToken c.scope) (lib.attrValues oidc.clients);
+        message = "services.workbench.api.oidc.clients.*.scope must be one OAuth scope-token.";
       }
       {
         assertion = lib.all isName (lib.attrNames cfg.media.providers);
@@ -1129,7 +1222,7 @@ in
       ''
         iptables -A nixos-fw -i ${lib.escapeShellArg cfg.firewall.interface} -s ${lib.escapeShellArg cfg.trustedProxy} -d ${lib.escapeShellArg cfg.listenAddress} -p tcp --dport ${toString cfg.port} -j nixos-fw-accept
       ''
-      + lib.optionalString (cfg.api.openFirewall && cfg.api.clients != { }) ''
+      + lib.optionalString (cfg.api.openFirewall && apiEnabled) ''
         iptables -A nixos-fw -i ${lib.escapeShellArg cfg.firewall.interface} -d ${lib.escapeShellArg cfg.api.listenAddress} -p tcp --dport ${toString cfg.api.port} -j nixos-fw-accept
       ''
     );

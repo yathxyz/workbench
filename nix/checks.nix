@@ -271,6 +271,17 @@ in
         };
       badRoot = [ "services.workbench.worktreeRoot must be an absolute path" ];
       badWorker = [ "services.workbench.agentUser must differ" ];
+      oauthClient = {
+        scope = "workbench.access";
+        users = [ "Alice Smith@id.example" ];
+        scopes = [ "read" ];
+      };
+      oidc = {
+        introspectionUrl = "https://id.example/oauth2/token/introspect";
+        edgeHeader = "X-Workbench-Edge";
+        clients."Workbench.CLI" = oauthClient;
+      };
+      badOidcUrl = [ "services.workbench.api.oidc.introspectionUrl" ];
       expect = {
         valid = [ ];
         configuredRoot = [ ];
@@ -297,6 +308,20 @@ in
         api = [ ];
         apiEventsHost = [ "services.workbench.api.clients.*: the events scope" ];
         apiListen = [ "services.workbench.api must not listen" ];
+        oidcOnly = [ ];
+        oidcMixed = [ ];
+        oidcSameBind = [ "services.workbench.api must not listen" ];
+        oidcWildcard = [ "services.workbench.api.listenAddress" ];
+        oidcNoClients = [ "services.workbench.api.oidc.clients must contain" ];
+        oidcInvalid = [
+          "services.workbench.api.oidc.introspectionUrl"
+          "services.workbench.api.oidc.clients must contain"
+          "services.workbench.api.oidc.clients.*.scope"
+          "services.workbench.api.oidc.edgeHeader"
+        ];
+        oidcHttpPrefix = badOidcUrl;
+        oidcUserinfo = badOidcUrl;
+        oidcFragment = badOidcUrl;
         brain = [ ];
         brainMissingToken = [ "services.workbench.brain.url and brain.tokenFile must be set together" ];
         brainBadOrigin = [ "services.workbench.brain.url must be an HTTP(S) origin" ];
@@ -379,6 +404,37 @@ in
             scopes = [ "read" ];
           };
         };
+        oidcOnly.services.workbench.api = {
+          inherit oidc;
+          openFirewall = true;
+        };
+        oidcMixed.services.workbench.api = {
+          oidc = (removeAttrs oidc [ "edgeHeader" ]) // {
+            introspectionUrl = "http://localhost:9000/introspect";
+          };
+          clients.reporter = {
+            tokenFile = "/run/secrets/workbench-api-reporter";
+            scopes = [ "events" ];
+            host = "laptop";
+          };
+        };
+        oidcSameBind.services.workbench.api = {
+          oidc = oidc // { introspectionUrl = "http://127.0.0.1:8000/introspect"; };
+          port = 8090;
+        };
+        oidcWildcard.services.workbench.api = {
+          oidc = oidc // { introspectionUrl = "https://[2001:db8::1]:8443/introspect"; };
+          listenAddress = "0.0.0.0";
+        };
+        oidcNoClients.services.workbench.api.oidc = oidc // { clients = { }; };
+        oidcInvalid.services.workbench.api.oidc = oidc // {
+          introspectionUrl = "https://[12345::1]/introspect";
+          edgeHeader = "Not:A:Header";
+          clients."" = oauthClient // { scope = "two words"; };
+        };
+        oidcHttpPrefix.services.workbench.api.oidc = oidc // { introspectionUrl = "http://localhost.example/introspect"; };
+        oidcUserinfo.services.workbench.api.oidc = oidc // { introspectionUrl = "https://user@id.example/introspect"; };
+        oidcFragment.services.workbench.api.oidc = oidc // { introspectionUrl = "https://id.example/introspect#fragment"; };
         brain.services.workbench.brain = {
           url = "https://brain.example.org";
           tokenFile = "/run/secrets/workbench-brain";
@@ -406,6 +462,15 @@ in
       account = on.users.users.wb-agent;
       socket = on.systemd.sockets.workbench-worker.socketConfig;
       service = on.systemd.services."workbench-worker@".serviceConfig;
+      # Invalid option types raise evaluation errors rather than NixOS assertion messages.
+      rejectsClient =
+        overrides:
+        let
+          sys = evaluate {
+            services.workbench.api.oidc = oidc // { clients.test = oauthClient // overrides; };
+          };
+        in
+        !(builtins.tryEval (builtins.deepSeq sys.config.services.workbench.api.oidc.clients.test true)).success;
       matches = lib.mapAttrs (
         case: prefixes:
         lib.length got.${case} == lib.length prefixes
@@ -428,6 +493,16 @@ in
     assert
       lib.elem "brain-token:/run/secrets/workbench-brain"
         systems.brain.config.systemd.services.workbench-web.serviceConfig.LoadCredential;
+    assert lib.all rejectsClient [
+      { users = [ ]; }
+      { users = [ "" ]; }
+      { scopes = [ ]; }
+      { scopes = [ "events" ]; }
+    ];
+    assert systems.oidcOnly.config.systemd.services.workbench-web.serviceConfig.LoadCredential
+      == off.systemd.services.workbench-web.serviceConfig.LoadCredential;
+    assert lib.hasInfix "--dport 8091 -j nixos-fw-accept" systems.oidcOnly.config.networking.firewall.extraCommands;
+    assert !(lib.hasInfix "--dport 8091 " systems.oidcMixed.config.networking.firewall.extraCommands);
     pkgs.runCommand "workbench-module" { nativeBuildInputs = [ pkgs.jq ]; } (
       if lib.all lib.id (lib.attrValues matches) then
         ''
@@ -437,6 +512,10 @@ in
           jq -e '.acpJournalBytes == 67108864' ${hubJson systems.worker}
           jq -e 'has("brain") | not' ${webJson systems.valid}
           jq -e '.brain == {url:"https://brain.example.org", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
+          jq -e 'has("api") | not' ${webJson systems.valid}
+          jq -e '(.api | has("oidc") | not) and (.api.clients.owner.tokenFile == "/run/credentials/workbench-web.service/api-owner")' ${webJson systems.api}
+          jq -e --argjson oidc ${lib.escapeShellArg (builtins.toJSON oidc)} '.api == {listen:"192.0.2.2:8091", clients:{}, oidc:$oidc}' ${webJson systems.oidcOnly}
+          jq -e '(.api.oidc | has("edgeHeader") | not) and .api.clients.reporter.host == "laptop"' ${webJson systems.oidcMixed}
           jq -e '
             .root == "/var/lib/wb-agent/work" and .git == "/etc/workbench/bin/git"
             and .shell == "/run/current-system/sw/bin/bash"
