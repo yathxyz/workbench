@@ -731,6 +731,7 @@ mod tests {
                 )
                 .unwrap();
             }
+            fs::write(ctx.acp_dir.join("good-acp.jsonl"), b"").unwrap();
             fs::write(ctx.acp_dir.join("bad-acp.jsonl"), b"!\n").unwrap();
 
             crate::load_sessions(&ctx).await.unwrap();

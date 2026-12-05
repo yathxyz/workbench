@@ -7,6 +7,7 @@ self:
 }:
 let
   cfg = config.services.workbench;
+  defaultJournalBytes = 32 * 1024 * 1024;
   inherit (lib)
     mkDefault
     mkEnableOption
@@ -118,6 +119,9 @@ let
         setEnv = childSetEnv;
       };
       agents = lib.mapAttrs (name: a: agentCommands.${name} // { inherit (a) label; }) cfg.agents;
+    }
+    // lib.optionalAttrs (cfg.acpJournalBytes != defaultJournalBytes) {
+      inherit (cfg) acpJournalBytes;
     }
     // lib.optionalAttrs workerEnabled {
       agentWorker = {
@@ -304,6 +308,15 @@ in
       default = pkgs.git;
       defaultText = lib.literalExpression "pkgs.git";
       description = "Git for local ACP worktrees and isolated clones. Null disables managed worktrees and is incompatible with agentUser.";
+    };
+
+    acpJournalBytes = mkOption {
+      type = types.ints.positive;
+      default = defaultJournalBytes;
+      description = ''
+        Maximum size in bytes of each ACP session journal. The hub compacts older events
+        into a checkpoint and keeps recent history for replay. Read at hub startup.
+      '';
     };
 
     worktreeRoot = mkOption {

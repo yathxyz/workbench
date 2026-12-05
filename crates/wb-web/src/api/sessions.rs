@@ -921,7 +921,7 @@ async fn kill(
 ) -> Result<Json<Value>, ApiError> {
     reject_query_epoch(query.epoch)?;
     let sid = sid_of(path.sid)?;
-    let forget = query.forget.unwrap_or(false);
+    let forget = query.forget.unwrap_or(true);
     // A kill during worktree preparation can wait for cleanup of the checkout.
     let worktree_wait = GIT_TIMEOUT * 2 + GIT_WORKTREE_TIMEOUT + REPLY_TIMEOUT;
     if let Some(epoch) = path.epoch {

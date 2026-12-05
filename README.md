@@ -143,6 +143,19 @@ The marker is not a secret: its presence disables static tokens, even if a calle
 Direct requests on the private network without the marker can use either configured method; leave existing `api.clients` in place for mesh reporters.
 See [API authentication](docs/DESIGN.md#381-the-api-listener-wb-web) for caller identity, caching, revocation and failure responses.
 
+### Agent session history
+
+The hub limits each `acp/<sid>.jsonl` journal to 32 MiB by default.
+Set `services.workbench.acpJournalBytes` to change it; restart the hub at a session boundary to apply the limit, including to existing oversized journals.
+If an oversized journal cannot be compacted safely, the hub preserves it for reading rather than dropping a pending question; raise the limit and restart, or forget the session.
+Compaction keeps session state, pending questions and recent history, not a complete transcript.
+`GET /v1/sessions/{sid}/events?since=N` resumes by sequence number; if history before the retained tail was dropped, the response reports `truncated: true` and `from`.
+Leave room for the temporary copy during compaction. The limit is per session, not a fleet quota.
+
+On the agents API, `DELETE /v1/sessions/{sid}` forgets the session and removes its journal.
+Use `?forget=false` to stop the agent but keep it listed with its history, or use `/v1/sessions/{sid}/epochs/{createdAt}` to guard against deleting a replacement session.
+Forget does not remove a managed checkout or invalidate a keyed prompt receipt; forgetting a stopped agent can discard an accepted prompt it never dispatched.
+
 ### Run local agents as a separate user
 
 Set `services.workbench.agentUser = "wb-agent";` and restart `workbench-hub` at a session boundary: a deploy intentionally does not restart it.

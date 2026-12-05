@@ -332,6 +332,7 @@ in
         configuredRoot.services.workbench.worktreeRoot = "/srv/.worktrees/";
         worker.services.workbench = {
           agentUser = "wb-agent";
+          acpJournalBytes = 64 * 1024 * 1024;
           environment.EDITOR = "vi";
           agents.stub = {
             label = "Stub";
@@ -508,6 +509,7 @@ in
           jq -e 'has("worktreeRoot") or has("agentWorker") | not' ${hubJson systems.valid}
           jq -e '.worktreeRoot == "/srv/.worktrees/"' ${hubJson systems.configuredRoot}
           jq -e '.agentWorker == {root: "/var/lib/wb-agent/work", socket: "/run/workbench-worker/agent.sock"}' ${hubJson systems.worker}
+          jq -e '.acpJournalBytes == 67108864' ${hubJson systems.worker}
           jq -e 'has("brain") | not' ${webJson systems.valid}
           jq -e '.brain == {url:"https://brain.example.org", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
           jq -e 'has("api") | not' ${webJson systems.valid}

@@ -334,7 +334,7 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `acp.seen` | `sid, seq` | `{}` | `seenSeq = max(seenSeq, min(seq, headSeq))`, persisted |
 | `acp.revive` | `sid` | `{}` once started | only when `!alive && revivable && fault == null`, else `not_revivable`/`faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
 | `acp.authenticate` | `sid, methodId` | `{}` after the agent answers | only during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
-| `acp.kill` | `sid, forget, epoch?` | `{}` | teardown stages in §3.4.5. **`forget:false`:** ok when the kill starts; the session stays revivable. **`forget:true`:** ok only after exit, deletion of `acp/<sid>.*` and registry removal. `gone` goes to attached connections and watchers. |
+| `acp.kill` | `sid, forget, epoch?` | `{}` | Teardown stages in §3.4.5. **`forget:false`:** ok when the kill starts; the record stays, even if the agent was already dead. **`forget:true`:** ok only after exit, transcript and session-file deletion, and registry removal. `gone` goes to attachments and watchers. Keyed prompt receipts (§3.8) and managed checkouts are not transcripts. |
 | `acp.remove_worktree` | `sid` | `{}` | Verify `workbench-session` in the recorded checkout's private git directory, remove without force, then persist and publish the cleared record; an absent record is `not_found`, a running agent or dirty worktree is `conflict`. A missing checkout, missing marker or different sid clears the record without deletion and returns `not_found`: “session worktree already gone; record cleared; nothing deleted”. |
 
 **`list` and `watch` snapshots.**
@@ -590,11 +590,12 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
   This validation happens under `hub.lock`, before creating session directories or removing their temporary files.
   An unreadable or malformed mark is an error, not a reset.
   An orderly stop waits for outstanding mark writes before releasing `hub.lock`. Each writer also retains the same flocked open file description through its write, so unwinding without an orderly stop cannot hand the lock to a successor too early.
-- The journal is appended with one `pwrite(2)` per event at the tracked end, never with `O_APPEND`.
-- On open, the hub validates the journal in place, truncates any torn tail, syncs the file with `fdatasync`, then syncs its directory.
+- On the ordinary append path the hub issues one `pwrite(2)` per event at the tracked end, never with `O_APPEND`.
+- On load, the hub validates the journal, truncates any torn tail, syncs the file with `fdatasync`, then syncs its directory.
 - A human-answerable `permission` or `elicitation` waits for `fdatasync` before publication, without a deadline; a stalled disk delays that session's shutdown as well as the question.
 - A policy decision (`permission_auto`) never offers a question to clients and adds no sync barrier.
 - Lifecycle events retain their background syncs; SIGTERM also syncs the journal.
+- A dead session needs no open journal descriptor between operations unless an unpublished append still needs durable rollback; a replay holds its own file only while scanning, not while sending events to a slow client.
 
 **Web `stateDir`** (`…/workbench/web`): `web.lock`, `artifacts/<node>/…`, artifact `db.json`. **There is no `index.db`**: the notes index lives in memory.
 
@@ -650,10 +651,23 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
 
 #### 3.4.4 ACP journal (`acp/<sid>.jsonl`), replay, fail-closed
 
-Each line is `{"seq":N,"ts":…,"e":KIND,…}`.
-- `seq` starts at 1, increases by exactly 1, and has no gaps on disk.
+Each event line is `{"seq":N,"ts":…,"e":KIND,…}`.
+- Event sequence numbers start at 1 and increase by exactly 1; dropping a prefix neither renumbers events nor resets the epoch.
 - Readers skip unknown `e` values.
 - ACP payloads are verbatim.
+
+**Disk retention.** `acpJournalBytes` limits the bytes in one session's `.jsonl` (default 32 MiB).
+Before an append would cross the limit, the hub folds an old prefix and keeps a contiguous tail of complete event lines, aiming to free half the budget.
+The first line of the replacement file is a disk-only `checkpoint`: its `seq` is the last folded sequence, and it stores the prefix's facts and outstanding question announcements.
+On restart the hub applies the tail to those facts, without replaying checkpoint state as new client events.
+On load, the new byte limit applies to the replacement, not to the size of an existing checkpoint the hub must read first.
+If migration cannot safely fit a checkpoint, the original stays available for replay and forget, read-only with a `journal_write` fault.
+A legacy journal can need a larger migration budget even when its final state is small: compaction bounds the question bodies it keeps while folding.
+Replacement needs temporary space for the new file: the hub syncs it before renaming it over the original and syncs the directory.
+A replay already in progress reads its original inode up to the head it captured.
+If an append and its necessary recovery state cannot fit, the write fails closed rather than exceeding the budget.
+Question publication does not reserve space for a later cancellation or shutdown; if either write fails for lack of room, raise the limit and restart, or forget the session.
+This is not a quota on the number of sessions or their total storage.
 
 | e | Payload | Written when |
 |---|---|---|
@@ -724,9 +738,10 @@ That phantom event is not reuse of a published request number.
 - Every session (both kinds) loads in its own task under `catch_unwind` plus error handling.
 - A torn journal tail is the bytes after the last `\n`. They are truncated away and logged. A failed truncation is a load failure.
 - On any ACP recovery I/O failure (including lack of space), keep the session's filenames intact and register the dead `load_failed` Summary below without opening it for appends.
+- Restore never creates a missing journal: metadata left behind by an interrupted forget cannot restart at sequence 1 in the old epoch.
 - A later start retries recovery unless the caller explicitly requests `kill{forget:true}`.
 - Forget deletes the session's files and releases its id only after deletion succeeds; on a deletion error the caller gets `internal` and can retry on the same registration.
-- For invalid contents, including a complete line that does not parse or a `seq` that is not the previous one plus 1 (starting at 1), quarantine the session's files as `<sid>.quarantine-<ms>.<ext>` and register a dead Summary with:
+- For invalid contents, including a complete line that does not parse or nonconsecutive event sequences after the checkpoint (or from 1 without one), quarantine the session's files as `<sid>.quarantine-<ms>.<ext>` and register a dead Summary with:
   - `fault={code:"load_failed", message}`;
   - `createdAt=now`;
   - `revivable:false`;
@@ -734,13 +749,13 @@ That phantom event is not reuse of a published request number.
 
   Startup continues.
 - A panicking session actor is reloaded by its supervisor through this same path, never on the main task. Its attachments get `err{internal,"session reloaded"}` and are dropped.
-- `kill{forget:true}` removes a quarantined registration and leaves its files on disk.
+- An explicit ACP `kill{forget:true}` also removes this sid's quarantined session files.
 
 **Replay (`acp.open` with `since`).**
-1. Take every event with `seq > since` (a `since` above `headSeq` counts as 0), skipping events of unknown kind.
-2. The announcing events of **currently pending** requests are pinned: they are always sent, at their own seq position.
+1. Take retained events with `seq > since` (a `since` above `headSeq` counts as 0), skipping unknown kinds.
+2. The announcing events of **currently pending** requests above `since` are pinned, even when their original lines were folded into a checkpoint.
 3. Coalesce runs of text `agent_message_chunk`, `agent_thought_chunk` or `user_message_chunk` updates with the same variant, `messageId` (null counts as absent) and session. The merged event takes the run's last seq and ts. A pinned event ends a run, and so does a merged text that would exceed `ACP_REPLAY_MAX`. Live events are never merged.
-4. The other events get the budget `ACP_REPLAY_MAX` minus the bytes of the pinned events. If they exceed it, drop the oldest until they fit; the newest is always kept. `from` is the first kept event's first seq when events were dropped, else `since + 1`.
+4. The other events get the budget `ACP_REPLAY_MAX` minus the bytes of the pinned events. If they exceed it, drop the oldest until they fit; the newest is always kept. Disk or replay truncation sets `truncated:true`. With replay-budget trimming, `from` is the first kept non-pinned event's first seq. With only disk truncation it is the checkpoint seq plus one; otherwise it is `since + 1`. An older pinned question can precede `from`.
 5. Send everything as **one stream in ascending seq order**, then `acp.replayed{head, truncated}`.
 
 A pinned event appears at its own seq position, never ahead of a lower seq. Clients use `seq` as a strictly increasing cursor; gaps are allowed.
@@ -1216,6 +1231,7 @@ Only after the floor passes can a request get 404 (unknown upgrade path; only `/
   - an agent name does not match `^[a-z0-9-]{1,32}$`, or an agent's `argv[0]` is not absolute.
 
   The hub also refuses to start without `HOME`, `USER` and `LOGNAME` in its environment.
+- **`acpJournalBytes`** (positive integer, default `33554432`) is the per-session ACP journal limit (§3.4.4); set it with `services.workbench.acpJournalBytes`.
 - **`hosts`** (optional; Nix writes `services.workbench.hosts`) names the other hosts the hub starts agents on: §3.8.5. Absent, `hub.json` is byte for byte what it was, so adding the option restarts no hub.
 - **`git`** (optional) is the absolute path to the executable used for local ACP worktrees and worker clone transfers.
   `services.workbench.gitPackage` defaults to `pkgs.git`; the module links its executable at `/etc/workbench/bin/git` and writes that stable path in `hub.json`.
@@ -1390,8 +1406,8 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `POST /v1/sessions/{sid}/task` | control | Body `{"task": string\|null}`, with the member required. Sends `acp.set_task`; 200 `{}` after the replacement or clear is journaled. |
 | `POST /v1/sessions/{sid}/policy` | control | Body `{policy: Policy}`: `acp.set_policy{sid, epoch: current Summary.createdAt, policy}`. No request-body epoch is accepted. 200 `{}` after journaling; `{policy:{rules:[]}}` removes it. Strict unknown-field/shape/limit/regex validation gives 400 "bad body". Read via session details' `acp.policy`; pending requests remain unchanged. |
 | `POST /v1/sessions/{sid}/revive` | control | `acp.revive`. 200 `{}`. |
-| `DELETE /v1/sessions/{sid}?forget=true\|false` | control | `acp.kill` or `pty.kill` by the session's kind, without an incarnation precondition; `forget` defaults to `false`. 200 `{}`; 404 for an unknown sid. |
-| `DELETE /v1/sessions/{sid}/epochs/{epoch}?forget=true\|false` | control | `session.kill` only for the named incarnation, independent of the web's watch cache; `forget` defaults to `false`. 200 `{}`; 404 for an unknown sid. |
+| `DELETE /v1/sessions/{sid}?forget=true\|false` | control | `acp.kill` or `pty.kill` by kind, without an incarnation precondition. Default `forget=true`: 200 `{}` after forget, 404 for an unknown sid. Explicit `?forget=false` only stops the process; 200 on an already dead session intentionally retains the record and history. |
+| `DELETE /v1/sessions/{sid}/epochs/{epoch}?forget=true\|false` | control | Same forget default and stop-only opt-out, via `session.kill` only for the named incarnation, independent of the web's watch cache. |
 | `DELETE /v1/sessions/{sid}/worktree` | control | `acp.remove_worktree`; 200 `{}` after deletion, 409 while the agent runs, a worktree operation is in progress or git refuses non-forced removal, 404 for an unknown sid or absent record. A missing or replaced checkout gives a distinct 404 after clearing the record (§3.2.7). |
 | `POST /v1/events` | events | One session event (§3.8.3). 204. |
 
@@ -1407,15 +1423,18 @@ Omission retains the old behavior and does not require a hub upgrade.
 For guarded cancel and DELETE, use the `/epochs/{epoch}` paths: a previous web router returns 404 rather than matching the unguarded route.
 Never pass `?epoch=` on the unguarded paths: this web rejects it, but older web versions can ignore it and perform the action.
 For permission and elicitation answers, the already-required `epoch` and `req` identify the published question.
-A later answer for a resolved or withdrawn question in that incarnation and journal history is HTTP 409 `already_resolved`, even if there is a new pending question of the same kind.
+A later answer for a resolved or withdrawn question whose announcement is still in that incarnation's retained history is HTTP 409 `already_resolved`, even if there is a new pending question of the same kind.
+An unrecognized question older than the retained history is not answerable (`bad_request`).
 
 **Keyed prompt delivery.**
 Use the session's `createdAt` (a nonnegative JavaScript safe integer) as the epoch and a client-generated `submissionId` matching `[A-Za-z0-9_-]{1,64}`.
 The session actor serializes the epoch-guarded submissions and commits the ID and prompt together before acknowledging with 200 `{}`.
 An identical repeat does not dispatch again; a different body under the same ID is 409 `id_conflict`.
-`stateDir/acp/<sid>.<epoch>.prompt-receipts.jsonl` and its committed byte watermark `.head` are retained after forget, independently of the visible transcript.
+The active ledger `stateDir/acp/<sid>.<epoch>.prompt-receipts.jsonl` has a committed byte watermark `.head`.
+On forget, a valid current ledger is reduced to receipt IDs and outcomes in `.head` and the payload log is unlinked; an unverifiable ledger is preserved rather than guessing an outcome.
 Missing or truncated anchored history does not authorize another send.
 After a restart the hub attempts to revive a session with an undispatched accepted prompt and sends it when that ACP session is ready.
+An explicit forget can discard an undispatched prompt once the agent has stopped; its receipt still records acceptance, not delivery.
 The hub persists a dispatch marker before sending to ACP and records delivery on the agent's JSON-RPC response.
 ACP does not supply a durable agent-side idempotency key: if dispatch is interrupted after the marker and before confirmed delivery, the hub returns 503 `receipt_unavailable` rather than risking a second send.
 

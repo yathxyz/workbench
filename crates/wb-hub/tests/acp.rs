@@ -860,7 +860,8 @@ fn hub_prompt_receipts_deduplicate_concurrent_sends_and_outlive_forget() {
     let mut c = hub.connect();
     assert_eq!(c.hello["promptReceipts"], true);
     let old = epoch(&ready(&mut c, &hub, "a1", "basic"));
-    let body = submission(old, "key-1", "go");
+    let text = "this prompt body must not survive forgetting";
+    let body = submission(old, "key-1", text);
     assert_eq!(receipt(&mut c, old, "key-1")["accepted"], false);
     assert_eq!(receipt(&mut c, 0, "key-1")["code"], "receipt_unavailable");
 
@@ -888,7 +889,38 @@ fn hub_prompt_receipts_deduplicate_concurrent_sends_and_outlive_forget() {
     c.event("a1", "turn_end");
     assert_eq!(hub.received_calls("basic", "session/prompt").len(), 2);
 
+    c.ok(json!({"t":"acp.kill", "sid":"a1", "forget":false, "epoch":old}));
+    c.summary_until("a1", "stopped but still listed", |s| s["alive"] == false);
+    assert!(hub.acp_file("a1.jsonl").is_file());
+    let stem = format!("a1.{old}.prompt-receipts");
+    let log = hub.acp_file(&format!("{stem}.jsonl"));
+    assert!(fs::read_to_string(&log).unwrap().contains(text));
+    for ext in [
+        "jsonl.tmp",
+        "stderr.log.1",
+        "worker-unit",
+        "quarantine-42.jsonl",
+    ] {
+        fs::write(hub.acp_file(&format!("a1.{ext}")), "side file").unwrap();
+    }
+    let neighbor = hub.acp_file("a10.quarantine-42.jsonl");
+    fs::write(&neighbor, "another sid").unwrap();
     c.ok(json!({"t":"acp.kill", "sid":"a1", "forget":true, "epoch":old}));
+    assert_eq!(c.ok(json!({"t":"list"}))["sessions"], json!([]));
+    let head = format!("{stem}.head");
+    let remaining: Vec<_> = fs::read_dir(hub.acp_file(""))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("a1."))
+        .collect();
+    assert_eq!(remaining.as_slice(), std::slice::from_ref(&head));
+    assert!(
+        !fs::read_to_string(hub.acp_file(&head))
+            .unwrap()
+            .contains(text)
+    );
+    assert_eq!(fs::read_to_string(neighbor).unwrap(), "another sid");
+    assert_eq!(receipt(&mut c, old, "never-used")["accepted"], false);
     assert_eq!(receipt(&mut c, old, "key-1")["accepted"], true);
     let current = epoch(&ready(&mut c, &hub, "a1", "basic"));
     assert!(current > old);
@@ -972,6 +1004,12 @@ fn hub_prompt_receipts_do_not_retry_an_unconfirmed_handoff() {
     );
     assert_eq!(c.request(body)["code"], "receipt_unavailable");
     assert_eq!(hub.received_calls("cancel", "session/prompt").len(), 1);
+    c.ok(json!({"t":"acp.kill", "sid":"a1", "forget":true, "epoch":current}));
+    assert_eq!(
+        receipt(&mut c, current, "waiting")["code"],
+        "receipt_unavailable"
+    );
+    assert_eq!(receipt(&mut c, current, "unused")["accepted"], false);
 }
 
 #[test]
@@ -1001,6 +1039,16 @@ fn hub_prompt_receipts_reject_new_submissions_when_anchored_history_is_lost() {
     assert_eq!(
         hub.received_calls("revive-resume", "session/prompt").len(),
         2
+    );
+    c.ok(json!({"t":"acp.kill", "sid":"a1", "forget":true, "epoch":current}));
+    assert_eq!(
+        receipt(&mut c, current, "used")["code"],
+        "receipt_unavailable"
+    );
+    assert!(!hub.acp_file("a1.jsonl").exists());
+    assert!(
+        hub.acp_file(&format!("a1.{current}.prompt-receipts.jsonl"))
+            .is_file()
     );
 }
 
@@ -3647,7 +3695,12 @@ fn large_message(m: usize) -> String {
 
 #[test]
 fn hub_large_replay_is_capped_coalesced_and_ascending() {
-    let mut hub = Hub::with_scenarios(&["replay-large"]);
+    // The 20 MiB stream must evict the permission's original line from disk,
+    // while leaving enough tail to exercise the separate 4 MiB replay budget.
+    let disk_cap = 12_u64 << 20;
+    let mut hub = Hub::with_scenarios_and(&["replay-large"], |cfg| {
+        cfg["acpJournalBytes"] = disk_cap.into();
+    });
     let mut a = hub.connect();
     let open = ready(&mut a, &hub, "a1", "replay-large");
     assert_eq!(a.acp_prompt("a1", "go")["t"], "ok");
@@ -3659,6 +3712,7 @@ fn hub_large_replay_is_capped_coalesced_and_ascending() {
         s["acp"]["headSeq"].as_u64().unwrap() > 4004
     });
     assert_eq!(s["acp"]["pending"][0]["req"], 204);
+    assert!(hub.acp_file("a1.jsonl").metadata().unwrap().len() <= disk_cap);
 
     let mut b = hub.connect();
     let reply = b.ok(json!({"t": "acp.open", "sid": "a1", "since": 0, "epoch": epoch(&open)}));
@@ -3907,14 +3961,7 @@ fn hub_quarantines_a_garbage_journal() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(
-        after
-            .iter()
-            .filter(|n| n.starts_with("x.quarantine-"))
-            .count(),
-        2,
-        "{after:?}"
-    );
+    assert!(!after.iter().any(|n| n.starts_with("x.")), "{after:?}");
     drop(c);
     fold_equals_live(&mut hub);
 }
