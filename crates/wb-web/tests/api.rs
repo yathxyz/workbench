@@ -1222,18 +1222,18 @@ async fn actions_are_the_hubs_requests() {
                 rid: 1,
                 sid: sid(),
                 epoch: None,
-                forget: false,
+                forget: true,
             },
         ),
         (
             "DELETE",
-            "/v1/sessions/a1?forget=true",
+            "/v1/sessions/a1?forget=false",
             Value::Null,
             HubRequest::AcpKill {
                 rid: 1,
                 sid: sid(),
                 epoch: None,
-                forget: true,
+                forget: false,
             },
         ),
     ];
@@ -1253,10 +1253,7 @@ async fn actions_are_the_hubs_requests() {
     }
 
     // A PTY session is ended as one. The fake hub answers `pty.kill` itself.
-    let res = api
-        .req("DELETE", "/v1/sessions/p1?forget=true", OWNER)
-        .send()
-        .await;
+    let res = api.req("DELETE", "/v1/sessions/p1", OWNER).send().await;
     assert_eq!((res.status, res.json()), (200, json!({})));
     let (_, kill) = api
         .hub
@@ -1720,7 +1717,7 @@ const GUARDED_ACTIONS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "DELETE",
-        "/v1/sessions/a1/epochs/7?forget=true",
+        "/v1/sessions/a1/epochs/7?forget=false",
         "",
         "session.kill",
     ),
@@ -1796,7 +1793,7 @@ async fn guarded_delete_ignores_a_stale_or_absent_watch_entry() {
             rid: 1,
             sid: "p1".into(),
             epoch: u64::MAX,
-            forget: false,
+            forget: true,
         }
     );
 
@@ -1828,7 +1825,7 @@ async fn session_action_epoch_reaches_the_hub_and_preserves_stale() {
             assert_eq!(wire["checkEpochFirst"], true);
         }
         if tag.ends_with(".kill") {
-            assert_eq!(wire["forget"], true);
+            assert_eq!(wire["forget"], !path.ends_with("?forget=false"));
         }
     }
 

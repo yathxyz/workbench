@@ -25,7 +25,7 @@ await section('N78 config revive', async () => {
     const edwin = await P.evaluate(() => window.__canvas.FR.on), reader = edwin ? await P.locator('#mesh-detail .ag-reader').elementHandle() : null;
     await P.locator('#mesh-detail .mesh-disclose').click();
     const before = await until(async () => { const i = await info(); return i.model === 'stub-model' && i.reasoning === 'high' ? i : null; });
-    const stopped = await api('/' + sid, 'DELETE');
+    const stopped = await api('/' + sid + '?forget=false', 'DELETE');
     if (!stopped.ok) throw new Error('N78 config kill: ' + stopped.status);
     const dead = await until(async () => { const v = await acpView(P, '$agents'); return v && !v.alive; });
     if (!dead) throw new Error('N78 config session did not stop');

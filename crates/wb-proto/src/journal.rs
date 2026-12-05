@@ -1,8 +1,9 @@
-//! The ACP journal (`acp/<sid>.jsonl`): one [`JournalEvent`] per line.
+//! ACP events from the per-session journal (`acp/<sid>.jsonl`).
 //!
-//! A line is `{"seq":N,"ts":…,"e":KIND,…payload}`. `seq` starts at 1 and increases by
-//! exactly 1 per line. Readers skip an unknown `e`, which decodes as
-//! [`EventBody::Unknown`] with `seq` and `ts` intact; it still counts for the head seq.
+//! An event is `{"seq":N,"ts":…,"e":KIND,…payload}`. `seq` starts at 1 and increases
+//! by exactly 1; a disk-only checkpoint may replace the oldest events. Readers skip
+//! an unknown `e`, which decodes as [`EventBody::Unknown`] with `seq` and `ts`
+//! intact; it still counts for the head seq.
 //! An `Unknown` body carries no payload, so it must never be written or relayed.
 //!
 //! ACP payloads are verbatim [`Value`]s. `Vec<Value>` is used only where the hub counts

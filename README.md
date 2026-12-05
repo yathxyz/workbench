@@ -103,6 +103,19 @@ Terminal cards are interactive non-login shells of the configured user. They run
 `NoNewPrivileges`, without access to `/run/user`, and with `~/.ssh` and the user's systemd unit
 directories read-only. These are guard-rails, not a sandbox: a card can do what the user can.
 
+### Agent session history
+
+The hub limits each `acp/<sid>.jsonl` journal to 32 MiB by default.
+Set `services.workbench.acpJournalBytes` to change it; restart the hub at a session boundary to apply the limit, including to existing oversized journals.
+If required recovery state from an old journal cannot fit, that session stays readable but cannot grow; raise the limit and restart, or forget it.
+Compaction keeps session state, pending questions and recent history, not a complete transcript.
+`GET /v1/sessions/{sid}/events?since=N` resumes by sequence number; if history before the retained tail was dropped, the response reports `truncated: true` and `from`.
+Leave room for the temporary copy during compaction. The limit is per session, not a fleet quota.
+
+On the agents API, `DELETE /v1/sessions/{sid}` forgets the session and removes its journal.
+Use `?forget=false` to stop the agent but keep it listed with its history, or use `/v1/sessions/{sid}/epochs/{createdAt}` to guard against deleting a replacement session.
+Forget does not remove a managed checkout or invalidate a keyed prompt receipt.
+
 ### Run local agents as a separate user
 
 Set `services.workbench.agentUser = "wb-agent";` and restart `workbench-hub` at a session boundary: a deploy intentionally does not restart it.

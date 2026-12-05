@@ -6,13 +6,17 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use wb_proto::hub::PromptContent;
 
 use crate::store::write_atomic;
 
 pub(super) const UNAVAILABLE: &str = "receipt history or dispatch outcome unavailable";
+
+// An active head is exactly eight bytes. A retired head certifies the outcomes
+// itself; publish and sync it before unlinking the log containing prompt bodies.
+const RETIRED: &[u8] = b"retired-v1\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Delivery {
@@ -44,7 +48,7 @@ struct Files {
 
 /// A committed Accepted line is both the receipt and the queue entry. The separate
 /// fsynced byte watermark detects a missing or truncated committed tail and lets us
-/// ignore anything written by an interrupted commit. Neither file is ever pruned.
+/// ignore anything written by an interrupted commit.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(super) enum Record {
@@ -66,7 +70,7 @@ impl Files {
 
     fn end(&self) -> io::Result<u64> {
         let bytes = std::fs::read(self.dir.join(&self.head))?;
-        Ok(u64::from_le_bytes(bytes.try_into().map_err(|_| invalid())?))
+        watermark(&bytes)
     }
 
     fn initialise(&self) -> io::Result<()> {
@@ -135,6 +139,10 @@ impl Ledger {
         if !initialise {
             crate::store::sync_dir(&files.dir)?;
         }
+        Self::read(files, end)
+    }
+
+    fn read(files: Files, end: u64) -> io::Result<Self> {
         let mut file = File::open(files.dir.join(&files.log))?;
         if file.metadata()?.len() < end {
             return Err(invalid());
@@ -162,12 +170,56 @@ impl Ledger {
     }
 
     pub fn past_receipt(dir: &Path, sid: &str, epoch: u64, id: &str) -> io::Result<Option<bool>> {
-        let ledger = Self::load(dir.to_owned(), sid, epoch, false)?;
+        let files = Files::new(dir.to_owned(), sid, epoch);
+        let head = std::fs::read(dir.join(&files.head))?;
+        crate::store::sync_dir(dir)?;
+        if let Some(data) = head.strip_prefix(RETIRED) {
+            return Ok(match retired_outcomes(data)?.get(id) {
+                Some(true) => Some(true),
+                Some(false) => None, // dispatch began but was never confirmed
+                None => Some(false),
+            });
+        }
+        let ledger = Self::read(files, watermark(&head)?)?;
         Ok(match ledger.delivery(id) {
             Some(Delivery::Dispatching) => None,
             Some(_) => Some(true),
             None => Some(false),
         })
+    }
+
+    /// Once the session is forgotten there is nothing to dispatch or deduplicate.
+    /// Keep the ID and whether its dispatch outcome was knowable, not the prompt.
+    pub fn retire(dir: &Path, sid: &str, epoch: u64, live: Option<Self>) -> io::Result<()> {
+        let files = Files::new(dir.to_owned(), sid, epoch);
+        let head = std::fs::read(dir.join(&files.head))?;
+        if let Some(data) = head.strip_prefix(RETIRED) {
+            // Retry after a crash or failed unlink. Only discard the log when the
+            // replacement evidence is valid and durable.
+            retired_outcomes(data)?;
+            crate::store::sync_dir(dir)?;
+        } else {
+            let end = watermark(&head)?;
+            let ledger = match live {
+                Some(ledger) if !ledger.failed && ledger.end == end => {
+                    files.verify(end)?;
+                    ledger
+                }
+                _ => Self::read(files.clone(), end)?,
+            };
+            let mut snapshot = RETIRED.to_vec();
+            serde_json::Serializer::new(&mut snapshot).collect_map(
+                ledger
+                    .entries
+                    .iter()
+                    .map(|(id, entry)| (id, entry.delivery != Delivery::Dispatching)),
+            )?;
+            write_atomic(dir, &files.head, &snapshot)?;
+        }
+        match std::fs::remove_file(dir.join(files.log)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     pub fn known(&self, id: &str, content: &PromptContent) -> Option<bool> {
@@ -261,6 +313,14 @@ impl Ledger {
     }
 }
 
+fn watermark(head: &[u8]) -> io::Result<u64> {
+    Ok(u64::from_le_bytes(head.try_into().map_err(|_| invalid())?))
+}
+
+fn retired_outcomes(data: &[u8]) -> io::Result<HashMap<&str, bool>> {
+    Ok(serde_json::from_slice(data)?)
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, UNAVAILABLE)
 }
@@ -284,6 +344,47 @@ fn fingerprint(content: &PromptContent) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retiring_pending_work_keeps_its_receipt_and_is_retryable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut ledger = Ledger::load(dir.to_owned(), "s", 7, true).unwrap();
+        ledger
+            .commit(Record::Accepted {
+                id: "submitted".into(),
+                content: PromptContent::Text {
+                    text: "private".into(),
+                },
+            })
+            .await
+            .unwrap();
+        let log = dir.join(&ledger.files.log);
+        let head = dir.join(&ledger.files.head);
+        let payload = std::fs::read(&log).unwrap();
+        Ledger::retire(dir, "s", 7, Some(ledger)).unwrap();
+        let snapshot = std::fs::read(&head).unwrap();
+        assert_eq!(
+            Ledger::past_receipt(dir, "s", 7, "submitted").unwrap(),
+            Some(true)
+        );
+        assert!(!log.exists());
+
+        // Crash after installing the snapshot but before removing the old log.
+        // A torn snapshot can't be used as evidence or justify the unlink.
+        std::fs::write(&log, payload).unwrap();
+        std::fs::write(&head, &snapshot[..snapshot.len() - 1]).unwrap();
+        assert!(Ledger::retire(dir, "s", 7, None).is_err());
+        assert!(Ledger::past_receipt(dir, "s", 7, "absent").is_err());
+        assert!(log.is_file());
+        std::fs::write(&head, snapshot).unwrap();
+        Ledger::retire(dir, "s", 7, None).unwrap();
+        assert!(!log.exists());
+        assert_eq!(
+            Ledger::past_receipt(dir, "s", 7, "absent").unwrap(),
+            Some(false)
+        );
+    }
 
     #[tokio::test]
     async fn an_uncommitted_suffix_cannot_hide_or_revive_a_submission() {

@@ -351,7 +351,7 @@ pub enum HubMessage {
     AcpReplayed {
         sid: String,
         head: u64,
-        /// The oldest events were dropped to fit `ACP_REPLAY_MAX`.
+        /// Older history was dropped from disk or omitted to fit the replay budget.
         truncated: bool,
     },
     /// A page of the initial snapshot, before the matching `ok` or `err`.

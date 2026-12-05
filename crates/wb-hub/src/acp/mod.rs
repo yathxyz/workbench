@@ -109,8 +109,17 @@ const HISTORY: [&str; 6] = [
     "tool_call_update",
     "plan",
 ];
-/// The files of a session, by extension.
-const FILES: [&str; 5] = ["json", "jsonl", "stderr.log", "stderr.log.1", "worker-unit"];
+/// Mutable files of one session, including interrupted atomic replacements.
+const FILES: [&str; 8] = [
+    "json",
+    "json.tmp",
+    "jsonl",
+    "jsonl.tmp",
+    "stderr.log",
+    "stderr.log.1",
+    "worker-unit",
+    "worker-unit.tmp",
+];
 const JOURNAL_FAILED: &str = "the journal could not be written";
 const NOT_RUNNING: &str = "the agent is not running";
 const ENQUEUE_FAILED: &str = "could not queue input for the agent";
@@ -497,7 +506,8 @@ async fn read(ctx: &Ctx, sid: &str, sync: Arc<SyncGate>) -> anyhow::Result<Optio
 
 async fn read_journal(ctx: &Ctx, meta: Meta, sync: Arc<SyncGate>) -> anyhow::Result<Loaded> {
     let dir = ctx.acp_dir.clone();
-    let (loaded, appended) = read_blocking(move || load_journal(&dir, meta, sync)).await?;
+    let budget = ctx.cfg.acp_journal_bytes;
+    let (loaded, appended) = read_blocking(move || load_journal(&dir, meta, sync, budget)).await?;
     if appended {
         loaded
             .journal
@@ -531,24 +541,24 @@ async fn load_failure(ctx: &Ctx, sid: &str, error: anyhow::Error) -> String {
 }
 
 /// The record, the journal and its fold, normalised; whether normalisation appended.
-fn load_journal(dir: &Path, meta: Meta, sync: Arc<SyncGate>) -> anyhow::Result<(Loaded, bool)> {
+fn load_journal(
+    dir: &Path,
+    meta: Meta,
+    sync: Arc<SyncGate>,
+    budget: u64,
+) -> anyhow::Result<(Loaded, bool)> {
     let mut facts = Facts::default();
     let mut announced = BTreeMap::new();
     let mut policy_notice = false;
     let path = dir.join(format!("{}.jsonl", meta.sid));
-    let mut journal = Journal::open(&path, sync, |ev| {
-        facts.apply(&ev);
-        announce(&mut announced, &ev);
-        match &ev.body {
-            // The fold already validated it; nonempty rules folding to none were invalid.
-            EventBody::Policy { policy } => {
-                policy_notice = !policy.rules.is_empty() && facts.policy.is_none();
-            }
-            EventBody::Notice {
-                level: NoticeLevel::Warn,
-                text,
-            } if text == INVALID_POLICY_NOTICE => policy_notice = false,
-            _ => {}
+    let mut journal = Journal::open(&path, sync, budget, |record| match record {
+        journal::Stored::Checkpoint(prefix) => {
+            facts = prefix.facts;
+            policy_notice = prefix.policy_notice;
+        }
+        journal::Stored::Event(ev) => {
+            facts.apply_stored(&ev, &mut policy_notice);
+            announce(&mut announced, &ev);
         }
     })?;
     let policy = facts
@@ -557,12 +567,15 @@ fn load_journal(dir: &Path, meta: Meta, sync: Arc<SyncGate>) -> anyhow::Result<(
         .map(|policy| CompiledPolicy::new(policy, &meta.cwd, meta.agent == "omp"))
         .transpose()
         .map_err(anyhow::Error::msg)?;
-    let mut appended = !journal
-        .normalise(&mut facts, now_ms())
-        .map_err(|fault| fault.error)
-        .context("completing the journal")?
-        .is_empty();
-    if policy_notice {
+    // When even the folded state exceeds a lowered limit, expose the validated
+    // original history read-only. Recovery resumes after the limit is raised.
+    let mut appended = !journal.over_budget()
+        && !journal
+            .normalise(&mut facts, now_ms())
+            .map_err(|fault| fault.error)
+            .context("completing the journal")?
+            .is_empty();
+    if !journal.over_budget() && policy_notice {
         let notice = EventBody::Notice {
             level: NoticeLevel::Warn,
             text: INVALID_POLICY_NOTICE.into(),
@@ -574,6 +587,8 @@ fn load_journal(dir: &Path, meta: Meta, sync: Arc<SyncGate>) -> anyhow::Result<(
         facts.apply(&ev);
         appended = true;
     }
+    // Normalisation can itself trim the tail we just visited.
+    announced.retain(|seq, _| *seq > journal.floor());
     let loaded = Loaded {
         meta,
         journal,
@@ -612,15 +627,55 @@ fn quarantine(dir: &Path, sid: &str) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-/// Deletes the files of `sid`; quarantined ones stay.
-fn delete(dir: &Path, sid: &str) -> io::Result<()> {
-    // Remove the metadata last: startup can still find the sid after a failed unlink.
-    for ext in FILES.into_iter().rev() {
-        match fs::remove_file(dir.join(format!("{sid}.{ext}"))) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+struct Forget {
+    epoch: u64,
+    anchored_receipts: bool,
+    ledger: Option<Ledger>,
+}
+
+fn unlink(path: PathBuf) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn delete(dir: &Path, sid: &str, forget: Option<Forget>) -> io::Result<()> {
+    for ext in &FILES[1..] {
+        unlink(dir.join(format!("{sid}.{ext}")))?;
+    }
+    if let Some(f) = forget {
+        // A sid cannot contain a dot. Do not glob a prefix of some other sid,
+        // remove an old incarnation's receipt evidence, or touch a checkout.
+        let prefix = format!("{sid}.");
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if let Some(ext) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                && (ext.starts_with("quarantine-") || ext.ends_with(".tmp"))
+            {
+                unlink(entry.path())?;
+            }
+        }
+        if f.anchored_receipts
+            && let Err(error) = Ledger::retire(dir, sid, f.epoch, f.ledger)
+        {
+            match error.kind() {
+                // Damaged evidence can't certify even absence. Keep the original
+                // ledger for recovery; don't let it strand the visible session.
+                io::ErrorKind::NotFound
+                | io::ErrorKind::InvalidData
+                | io::ErrorKind::UnexpectedEof => {
+                    warn!(%sid, %error, "leaving unverifiable prompt receipt evidence in place");
+                }
+                _ => return Err(error),
+            }
         }
     }
+    // Startup can still find the sid after a failed side-file unlink.
+    unlink(dir.join(format!("{sid}.json")))?;
     File::open(dir)?.sync_all()
 }
 
@@ -898,7 +953,7 @@ struct Acp {
     receipts: Option<Ledger>,
     dispatch_at: Option<Instant>,
     facts: Facts,
-    /// The kind of every permission and elicitation request ever announced, by `req`.
+    /// Kinds of question announcements in retained history, by `req`.
     announced: BTreeMap<u64, PendingKind>,
     fault: Option<Fault>,
     /// How the agent ended while the journal was faulted, for the probe's `exit`.
@@ -999,6 +1054,12 @@ impl Acp {
                     announced,
                 } = *loaded;
                 self.meta = meta;
+                if journal.over_budget() {
+                    self.fault = Some(Fault {
+                        code: FaultCode::JournalWrite,
+                        message: "journal recovery state exceeds acpJournalBytes; increase the limit and restart, or forget the session".into(),
+                    });
+                }
                 self.journal = Some(journal);
                 self.facts = facts;
                 self.policy = policy;
@@ -1032,7 +1093,6 @@ impl Acp {
                 // A partial unlink may have removed the journal. Never append to it.
                 let message = format!("deleting the session's files: {e}");
                 warn!("{message}");
-                self.journal = None;
                 self.probe_at = None;
                 self.fault = Some(Fault {
                     code: FaultCode::LoadFailed,
@@ -1051,6 +1111,7 @@ impl Acp {
             if self.phase != Phase::Running {
                 break;
             }
+            self.park_dead_journal().await;
             // A due record goes to disk before the next event: revive depends on `init`,
             // and a hub killed after the `session` line must still find it (10 §7.4).
             if self.meta_at.is_some_and(|at| at <= Instant::now()) {
@@ -1208,9 +1269,37 @@ impl Acp {
         self.ctx.acp_dir.join(format!("{}.{ext}", self.sid))
     }
 
-    async fn delete_files(&self) -> io::Result<()> {
+    /// Replay pumps own their read descriptors. A dead agent needs no append
+    /// descriptor, even if a viewer stays attached. A pending rollback is the
+    /// exception: keep its inode until the probe has durably shrunk it.
+    async fn park_dead_journal(&mut self) {
+        if self.proc.is_some() || !self.journal.as_ref().is_some_and(Journal::can_park) {
+            return;
+        }
+        let mut journal = self.journal.take().expect("checked above");
+        let (journal, result) = tokio::task::spawn_blocking(move || {
+            let result = journal.park();
+            (journal, result)
+        })
+        .await
+        .expect("journal worker panicked");
+        self.journal = Some(journal);
+        if let Err(error) = result
+            && self.fault.is_none()
+        {
+            self.journal_fault(&WriteFault { error });
+        }
+    }
+
+    async fn delete_files(&mut self) -> io::Result<()> {
+        self.journal = None;
+        let forget = (self.phase == Phase::Forget).then(|| Forget {
+            epoch: self.created_at,
+            anchored_receipts: self.meta.prompt_receipts,
+            ledger: self.receipts.take(),
+        });
         let (dir, sid) = (self.ctx.acp_dir.clone(), self.sid.clone());
-        tokio::task::spawn_blocking(move || delete(&dir, &sid))
+        tokio::task::spawn_blocking(move || delete(&dir, &sid, forget))
             .await
             .map_err(io::Error::other)?
     }
@@ -1318,16 +1407,17 @@ impl Acp {
         };
         let (dir, sid) = (self.ctx.acp_dir.clone(), self.sid.clone());
         let sync = self.shared.sync.clone();
+        let budget = self.ctx.cfg.acp_journal_bytes;
         let json = serde_json::to_vec(&self.meta);
         let made = tokio::task::spawn_blocking(move || {
             // Files an earlier incarnation failed to delete must not leak into this one.
-            delete(&dir, &sid)?;
+            delete(&dir, &sid, None)?;
             let opened = write_atomic(&dir, &format!("{sid}.json"), &json?).and_then(|()| {
-                Journal::open(&dir.join(format!("{sid}.jsonl")), sync, drop)
+                Journal::open(&dir.join(format!("{sid}.jsonl")), sync, budget, drop)
                     .map_err(|e| io::Error::other(format!("{e:#}")))
             });
             if opened.is_err() {
-                let _ = delete(&dir, &sid);
+                let _ = delete(&dir, &sid, None);
             }
             opened
         })
@@ -1354,7 +1444,6 @@ impl Acp {
             if has_task {
                 // Nothing has been published. Keep the sid reserved until its files
                 // are gone, so cleanup cannot delete a racing retry's journal.
-                self.journal = None;
                 if let Err(e) = self.delete_files().await {
                     let msg = format!("deleting the session's files: {e}");
                     warn!("{msg}");
@@ -1444,8 +1533,8 @@ impl Acp {
     /// a journal failure in either path is `faulted` (DESIGN §3.4.4).
     async fn spawn(&mut self, via: SpawnVia) -> Result<(), (ErrorCode, String)> {
         // A previous background sync can have latched EIO without the actor noticing.
-        let journal = self.journal.as_ref().expect("spawn requires a journal");
-        if let Err(error) = journal.healthy() {
+        let journal = self.journal.as_mut().expect("spawn requires a journal");
+        if let Err(error) = journal.resume().and_then(|()| journal.healthy()) {
             self.journal_fault(&WriteFault { error });
             return Err((ErrorCode::Faulted, JOURNAL_FAILED.into()));
         }
@@ -1610,6 +1699,12 @@ impl Acp {
         if durable && let Some(journal) = &self.journal {
             drop(journal.sync());
         }
+        if let Some((&oldest, _)) = self.announced.first_key_value()
+            && let Some(journal) = &self.journal
+            && oldest <= journal.floor()
+        {
+            self.announced = self.announced.split_off(&(journal.floor() + 1));
+        }
         announce(&mut self.announced, &ev);
         let materialized = self.facts.apply(&ev);
         // A session/update has no actor-side Summary changes outside the fold. Other
@@ -1657,6 +1752,10 @@ impl Acp {
         let Some((FaultCode::JournalWrite, message)) = faulted else {
             return;
         };
+        if self.journal.as_ref().is_some_and(Journal::over_budget) {
+            // Read-only legacy history: the configured budget is fixed until restart.
+            return;
+        }
         if self.proc.is_some() || self.journal.is_none() {
             // An agent that outlives its SIGKILL holds the fault: the probe waits
             // another period rather than firing again at once.
@@ -1871,6 +1970,13 @@ impl Acp {
         let head = self.journal.as_ref().map_or(0, Journal::len);
         let reset = since > head || epoch.is_some_and(|e| e != self.created_at);
         let since = if reset { 0 } else { since };
+        let source = match replay::Source::open(&self.path("jsonl"), since, head) {
+            Ok(source) => source,
+            Err(e) => {
+                warn!(sid = %self.sid, "opening the journal for a replay: {e:#}");
+                return reply.err(ErrorCode::Internal, "reading the journal failed");
+            }
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let (conn, outq) = (viewer.id, viewer.outq.clone());
         {
@@ -1900,9 +2006,8 @@ impl Acp {
         };
         let pump = Pump {
             sid: self.sid.clone(),
-            path: self.path("jsonl"),
+            source,
             offset: self.journal.as_ref().map_or(0, |j| j.replay_offset(since)),
-            since,
             pinned: self.facts.pending.iter().map(|p| p.req).collect(),
             ok,
             reply,
@@ -3646,9 +3751,8 @@ impl Acp {
 /// paced by its queue, then tells the actor.
 struct Pump {
     sid: String,
-    path: PathBuf,
+    source: replay::Source,
     offset: u64,
-    since: u64,
     pinned: Vec<u64>,
     ok: AcpOpenReply,
     reply: Reply,
@@ -3662,9 +3766,8 @@ impl Pump {
     async fn run(self) {
         let Pump {
             sid,
-            path,
+            source,
             offset,
-            since,
             pinned,
             mut ok,
             reply,
@@ -3674,15 +3777,15 @@ impl Pump {
             done,
         } = self;
         let head = ok.head;
-        let scanned = if head == 0 {
+        let scanned = if ok.from > head {
             Ok(Replay {
                 events: Vec::new(),
-                from: since + 1,
+                from: ok.from,
                 truncated: false,
             })
         } else {
             tokio::task::spawn_blocking(move || {
-                replay::scan(&path, offset, since, head, &pinned, ACP_REPLAY_MAX)
+                replay::scan_source(source, offset, &pinned, ACP_REPLAY_MAX)
             })
             .await
             .unwrap_or_else(|e| Err(anyhow!("the replay panicked: {e}")))
@@ -3875,13 +3978,49 @@ mod tests {
             cwd: dir.to_str().unwrap().into(),
             ..Meta::default()
         };
-        acp.journal =
-            Some(Journal::open(&acp.path("jsonl"), acp.shared.sync.clone(), drop).unwrap());
+        acp.journal = Some(
+            Journal::open(
+                &acp.path("jsonl"),
+                acp.shared.sync.clone(),
+                acp.ctx.cfg.acp_journal_bytes,
+                drop,
+            )
+            .unwrap(),
+        );
         assert!(acp.record(EventBody::Task {
             task: Some("original".into()),
         }));
         acp.write_meta().await.unwrap();
         (acp, rx)
+    }
+
+    #[tokio::test]
+    async fn journal_keeps_agent_payloads_once_and_skips_load_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut actor, _rx) = dormant(dir.path()).await;
+        let before = actor.facts.head_seq;
+        let text = |s: &str| json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":s}});
+        let tool =
+            |s: String| json!({"sessionUpdate":"tool_call_update","toolCallId":"t","rawOutput":s});
+        let updates = [
+            text("a"),
+            text("b"),
+            tool("x".repeat(1024)),
+            tool("x".repeat(2048)),
+        ];
+        for loading in [false, true] {
+            actor.load_filter = loading;
+            for update in &updates {
+                actor.notification("session/update", json!({"update": update}));
+            }
+        }
+        let disk = fs::read_to_string(actor.path("jsonl")).unwrap();
+        let saved: Vec<Value> = disk
+            .lines()
+            .skip(before as usize)
+            .map(|s| serde_json::from_str::<Value>(s).unwrap()["update"].take())
+            .collect();
+        assert_eq!(saved, updates);
     }
 
     mod barrier {
@@ -3973,11 +4112,17 @@ mod tests {
             );
             assert!(actor.announced.is_empty() && actor.held.is_empty());
             assert!(actor.facts.pending.is_empty());
+            let retry_at = actor.probe_at;
+            actor.park_dead_journal().await;
+            expect_closed(&path).await;
+            assert_eq!(actor.probe_at, retry_at, "parking postponed the probe");
             actor.probe();
             assert!(
                 actor.fault.is_some(),
                 "an ordinary append cleared the writeback error"
             );
+            actor.park_dead_journal().await;
+            expect_closed(&path).await;
             assert_eq!(fs::read(&path).unwrap(), prefix);
             q.finish();
             while let Some(line) = q.pop().await {
@@ -3999,6 +4144,7 @@ mod tests {
             ask(&mut actor).await;
             assert!(actor.fault.is_some() && actor.held.is_empty());
             assert!(fs::metadata(&path).unwrap().len() > prefix.len() as u64);
+            actor.park_dead_journal().await;
             let journal = actor.journal.as_mut().unwrap();
             journal.fail_sync = false;
             journal.fail_truncate = false;
@@ -4007,6 +4153,8 @@ mod tests {
                 actor.fault.is_some(),
                 "a successful shrink certified failed data"
             );
+            actor.park_dead_journal().await;
+            expect_closed(&path).await;
             assert_eq!(fs::read(&path).unwrap(), prefix);
             let ctx = actor.ctx.clone();
             let epoch = actor.created_at;
@@ -4089,6 +4237,22 @@ mod tests {
 
     async fn next_reply(outq: &OutQ) -> Value {
         watchdog(read_reply(outq)).await
+    }
+
+    // Check the kernel's descriptors, not just a flag in the actor. A
+    // background fdatasync may briefly hold the last reference.
+    async fn expect_closed(path: &Path) {
+        let journal = fs::metadata(path).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fs::read_dir("/proc/self/fd").unwrap().any(|entry| {
+                fs::metadata(entry.unwrap().path())
+                    .is_ok_and(|fd| fd.dev() == journal.dev() && fd.ino() == journal.ino())
+            }) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("dead session still holds its journal open");
     }
 
     async fn wait_success(agent: &mut Agent) -> WaitNotice {
@@ -4354,6 +4518,107 @@ mod tests {
             let out = Arc::new(OutQ::default());
             acp.act(Act::Revive, Reply::for_test(1, out.clone())).await;
             next_reply(&out).await
+        }
+
+        async fn action(ctx: &Ctx, act: Act) -> Value {
+            let out = Arc::new(OutQ::default());
+            ctx.registry
+                .deliver(
+                    "a",
+                    Cmd::Act {
+                        epoch: None,
+                        act,
+                        reply: Reply::for_test(1, out.clone()),
+                    },
+                )
+                .await;
+            next_reply(&out).await
+        }
+
+        #[tokio::test]
+        async fn restored_writer_closes_but_dead_mutation_and_resume_replay_work() {
+            let dir = tempfile::tempdir().unwrap();
+            let (old, rx) = dormant(dir.path()).await;
+            let ctx = old.ctx.clone();
+            let path = old.path("jsonl");
+            let epoch = old.created_at;
+            drop(old);
+            let shared = Arc::<Shared>::default();
+            let loaded = read(&ctx, "a", shared.sync.clone()).await.unwrap().unwrap();
+            let mut actor = Acp::new(ctx.clone(), "a".into(), epoch, shared);
+            actor.begin(Start::Loaded(Box::new(loaded)));
+            let task = tokio::spawn(actor.run(rx, None));
+            expect_closed(&path).await;
+
+            assert_eq!(
+                action(&ctx, Act::SetTask(Some("edited".into()))).await["t"],
+                "ok"
+            );
+            expect_closed(&path).await;
+            let q = Arc::new(OutQ::default());
+            ctx.registry
+                .deliver(
+                    "a",
+                    Cmd::Open(Open {
+                        viewer: Viewer {
+                            id: 1,
+                            outq: q.clone(),
+                        },
+                        since: 1,
+                        epoch: Some(epoch),
+                        spawn: None,
+                        reply: Reply::for_test(2, q.clone()),
+                    }),
+                )
+                .await;
+            let opened = next_reply(&q).await;
+            assert_eq!(opened["head"], 2, "{opened}");
+            assert_eq!(opened["from"], 2);
+            let ev = next_reply(&q).await;
+            assert_eq!(ev["ev"]["seq"], 2);
+            assert_eq!(ev["ev"]["task"], "edited");
+            assert_eq!(next_reply(&q).await["t"], "acp.replayed");
+            expect_closed(&path).await;
+
+            // Same length, different inode. Neither a mutation nor the probe
+            // may append here, or recreate a missing file afterwards.
+            let saved = path.with_extension("saved");
+            fs::rename(&path, &saved).unwrap();
+            fs::copy(&saved, &path).unwrap();
+            let reply = action(&ctx, Act::SetTask(None)).await;
+            assert_eq!(reply["code"], "faulted", "{reply}");
+            assert_eq!(fs::read(&path).unwrap(), fs::read(saved).unwrap());
+            fs::remove_file(&path).unwrap();
+            assert_eq!(action(&ctx, Act::Revive).await["code"], "faulted");
+            assert!(!path.exists());
+            task.abort();
+        }
+
+        #[tokio::test]
+        async fn parked_revive_opens_for_spawn_then_closes_on_failure_or_exit() {
+            for starts in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut actor, rx) = dormant_revivable(dir.path()).await;
+                if starts {
+                    configure_test_agent(&mut actor, "exit 0");
+                }
+                let path = actor.path("jsonl");
+                let ctx = actor.ctx.clone();
+                let task = tokio::spawn(actor.run(rx, None));
+                expect_closed(&path).await;
+                let reply = action(&ctx, Act::Revive).await;
+                if starts {
+                    assert_eq!(reply["t"], "ok", "{reply}");
+                } else {
+                    assert_eq!(reply["code"], "spawn_failed", "{reply}");
+                }
+                expect_closed(&path).await;
+                let lines = fs::read_to_string(&path).unwrap();
+                let last: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+                assert_eq!(last["e"], if starts { "exit" } else { "setup_error" });
+                assert!(last["seq"].as_u64().unwrap() > 1);
+                task.abort();
+            }
         }
 
         #[tokio::test]
