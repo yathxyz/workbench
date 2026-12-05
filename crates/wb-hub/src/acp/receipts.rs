@@ -171,16 +171,23 @@ impl Ledger {
 
     pub fn past_receipt(dir: &Path, sid: &str, epoch: u64, id: &str) -> io::Result<Option<bool>> {
         let files = Files::new(dir.to_owned(), sid, epoch);
-        let head = std::fs::read(dir.join(&files.head))?;
+        let path = dir.join(&files.head);
+        let head = std::fs::read(&path)?;
         crate::store::sync_dir(dir)?;
         if let Some(data) = head.strip_prefix(RETIRED) {
-            return Ok(match retired_outcomes(data)?.get(id) {
-                Some(true) => Some(true),
-                Some(false) => None, // dispatch began but was never confirmed
-                None => Some(false),
-            });
+            return retired_receipt(data, id);
         }
-        let ledger = Self::read(files, watermark(&head)?)?;
+        let ledger = match Self::read(files, watermark(&head)?) {
+            // A faulted registration may retire this older epoch between our
+            // head read and log open. Only a durable retired head can replace it.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let head = std::fs::read(path)?;
+                let data = head.strip_prefix(RETIRED).ok_or(error)?;
+                crate::store::sync_dir(dir)?;
+                return retired_receipt(data, id);
+            }
+            ledger => ledger?,
+        };
         Ok(match ledger.delivery(id) {
             Some(Delivery::Dispatching) => None,
             Some(_) => Some(true),
@@ -319,6 +326,14 @@ fn watermark(head: &[u8]) -> io::Result<u64> {
 
 fn retired_outcomes(data: &[u8]) -> io::Result<HashMap<&str, bool>> {
     Ok(serde_json::from_slice(data)?)
+}
+
+fn retired_receipt(data: &[u8], id: &str) -> io::Result<Option<bool>> {
+    Ok(match retired_outcomes(data)?.get(id) {
+        Some(true) => Some(true),
+        Some(false) => None, // dispatch began but was never confirmed
+        None => Some(false),
+    })
 }
 
 fn invalid() -> io::Error {

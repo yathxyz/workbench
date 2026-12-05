@@ -115,6 +115,18 @@ impl Prefix {
         }
         Ok(())
     }
+
+    /// Validate only a candidate that fits: embedding an otherwise legal event
+    /// in `pending` can put its payload beyond the checkpoint decoder's depth.
+    fn check_header(bytes: &[u8], room: u64) -> Result<()> {
+        if bytes.len() as u64 > room {
+            bail!("checkpoint and event exceed the journal byte budget");
+        }
+        let mut saved: Self = serde_json::from_slice(bytes).context(
+            "checkpoint cannot be decoded; increase acpJournalBytes to retain the original events",
+        )?;
+        saved.validate()
+    }
 }
 
 pub(super) enum Stored {
@@ -146,6 +158,27 @@ impl<'a> Scan<'a> {
         })
     }
 
+    /// A header produced with a higher write budget can exceed the normal line
+    /// ceiling. Locate its LF without buffering the rest, then give serde just
+    /// that record, not the following events (even if the header is malformed).
+    fn large_checkpoint(&mut self) -> Result<Prefix> {
+        let end = self.at + self.reader.limit();
+        if self.line.last() != Some(&b'\n') {
+            self.at += self.reader.skip_until(b'\n')? as u64;
+        }
+        self.line = Vec::new();
+        self.reader.get_mut().rewind()?;
+        self.reader.set_limit(end);
+        let prefix = serde_json::from_reader((&mut self.reader).take(self.at - 1))
+            .context("invalid journal checkpoint")?;
+        let mut lf = [0];
+        self.reader.read_exact(&mut lf)?;
+        if lf[0] != b'\n' {
+            bail!("incomplete journal checkpoint");
+        }
+        Ok(prefix)
+    }
+
     fn next(&mut self) -> Result<Option<Stored>> {
         self.line.clear();
         let n = (&mut self.reader)
@@ -153,11 +186,6 @@ impl<'a> Scan<'a> {
             .read_until(b'\n', &mut self.line)? as u64;
         if n == 0 {
             return Ok(None);
-        }
-        if n > self.max_line || self.line.last() != Some(&b'\n') {
-            return Err(
-                io::Error::other("journal line exceeds recovery budget or is incomplete").into(),
-            );
         }
         let start = self.at;
         self.at += n;
@@ -167,13 +195,26 @@ impl<'a> Scan<'a> {
         struct FirstLine {
             ts: Option<u64>,
         }
-        if start == 0
-            && serde_json::from_slice::<FirstLine>(&self.line)?
-                .ts
-                .is_none()
-        {
-            let mut prefix: Prefix =
-                serde_json::from_slice(&self.line).context("invalid journal checkpoint")?;
+        // Only the canonical disk header emitted by Prefix gets a larger
+        // allowance. An ordinary (or corrupt) first event stays bounded.
+        let prefix =
+            if start == 0 && n > self.max_line && self.line.starts_with(br#"{"e":"checkpoint","#) {
+                Some(self.large_checkpoint()?)
+            } else if n > self.max_line || self.line.last() != Some(&b'\n') {
+                return Err(io::Error::other(
+                    "journal line exceeds recovery budget or is incomplete",
+                )
+                .into());
+            } else if start == 0
+                && serde_json::from_slice::<FirstLine>(&self.line)?
+                    .ts
+                    .is_none()
+            {
+                Some(serde_json::from_slice(&self.line).context("invalid journal checkpoint")?)
+            } else {
+                None
+            };
+        if let Some(mut prefix) = prefix {
             prefix.validate()?;
             self.head = prefix.seq;
             return Ok(Some(Stored::Checkpoint(Box::new(prefix))));
@@ -347,12 +388,13 @@ impl Journal {
         path: &Path,
         gate: Arc<SyncGate>,
         budget: u64,
+        create: bool,
         mut visit: impl FnMut(Stored),
     ) -> Result<Journal> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
             .mode(0o600)
             .open(path)
@@ -398,9 +440,9 @@ impl Journal {
             None
         };
         if let Some(prefix) = legacy {
-            // This valid file cannot fit even without a single history line.
-            // Keep it for replay/forget, but never append to an oversized file.
-            warn!(path = %path.display(), budget, "stored journal state exceeds budget; leaving journal read-only");
+            // No recoverable checkpoint fits. Preserve the original events
+            // for replay/forget, but never append to an oversized file.
+            warn!(path = %path.display(), budget, "cannot compact journal within budget; leaving original read-only");
             journal.head = prefix.seq;
             journal.floor = prefix.seq;
             visit(Stored::Checkpoint(prefix));
@@ -535,7 +577,9 @@ impl Journal {
                 {
                     let header = line::encode(&prefix);
                     let remaining = self.end - start;
-                    if remaining <= available && header.len() as u64 <= available - remaining {
+                    if remaining <= available
+                        && Prefix::check_header(&header, available - remaining).is_ok()
+                    {
                         writer.write_all(&header)?;
                         written = header.len() as u64;
                     } else {
@@ -584,14 +628,11 @@ impl Journal {
                     return Ok(Some(Box::new(prefix)));
                 }
                 let header = line::encode(&prefix);
-                if header.len() as u64 > available {
+                if let Err(error) = Prefix::check_header(&header, available) {
                     if reserve == 0 {
                         return Ok(Some(Box::new(prefix)));
                     }
-                    return Err(io::Error::other(
-                        "checkpoint and event exceed the journal byte budget",
-                    )
-                    .into());
+                    return Err(error);
                 }
                 writer.write_all(&header)?;
                 written = header.len() as u64;
@@ -899,6 +940,7 @@ mod tests {
             path,
             Arc::default(),
             crate::config::DEFAULT_ACP_JOURNAL_BYTES,
+            true,
             drop,
         )
     }
@@ -909,6 +951,7 @@ mod tests {
             path,
             Arc::default(),
             crate::config::DEFAULT_ACP_JOURNAL_BYTES,
+            true,
             |record| match record {
                 Stored::Event(ev) => events.push(ev),
                 Stored::Checkpoint(_) => panic!("unexpected compaction"),
@@ -1236,7 +1279,7 @@ mod tests {
     fn retained(path: &Path, budget: u64) -> (Journal, Prefix, Vec<JournalEvent>) {
         let mut prefix = Prefix::default();
         let mut tail = Vec::new();
-        let journal = Journal::open(path, Arc::default(), budget, |record| match record {
+        let journal = Journal::open(path, Arc::default(), budget, false, |record| match record {
             Stored::Checkpoint(p) => prefix = *p,
             Stored::Event(ev) => tail.push(ev),
         })
@@ -1254,7 +1297,7 @@ mod tests {
     fn repeated_trim_preserves_facts_pending_bodies_and_sparse_index() {
         let path = fresh_dir("bounded").join("s.jsonl");
         let budget = 8192;
-        let mut j = Journal::open(&path, Arc::default(), budget, drop).unwrap();
+        let mut j = Journal::open(&path, Arc::default(), budget, true, drop).unwrap();
         let bodies = mid_turn();
         let mut live = write_all(&mut j, &bodies);
         let mut trims = 0;
@@ -1336,7 +1379,7 @@ mod tests {
         let mut bad = original.clone();
         bad.extend_from_slice(b"broken\n");
         fs::write(&path, &bad).unwrap();
-        assert!(Journal::open(&path, Arc::default(), budget, drop).is_err());
+        assert!(Journal::open(&path, Arc::default(), budget, false, drop).is_err());
         assert_eq!(fs::read(&path).unwrap(), bad);
         fs::write(&path, original).unwrap();
         let (mut j, prefix, tail) = retained(&path, budget);
@@ -1384,6 +1427,106 @@ mod tests {
     }
 
     #[test]
+    fn lowered_cap_reads_old_checkpoint_before_its_resolution() {
+        let path = fresh_dir("lowered-checkpoint").join("s.jsonl");
+        let cap = 1024;
+        let mut saved = Prefix::default();
+        saved.apply(JournalEvent {
+            seq: 1,
+            ts: 1,
+            body: EventBody::Elicitation {
+                request: json!({"message":"choose", "data":"x".repeat(4096)}),
+            },
+        });
+        let resolution = JournalEvent {
+            seq: 2,
+            ts: 2,
+            body: saved.facts.death_lines(true, "").remove(0),
+        };
+        let mut bytes = line::encode(&saved);
+        assert!(bytes.len() as u64 > cap);
+        bytes.extend(line::encode(&resolution));
+        fs::write(&path, &bytes).unwrap();
+
+        // Scale down the legacy event-line ceiling instead of writing 32 MiB.
+        let file = File::open(&path).unwrap();
+        let mut scan = Scan::new(&file, bytes.len() as u64, cap).unwrap();
+        scan.max_line = cap;
+        let Some(Stored::Checkpoint(prefix)) = scan.next().unwrap() else {
+            panic!("missing old checkpoint");
+        };
+        assert_eq!(prefix.pending, saved.pending);
+        assert!(matches!(scan.next().unwrap(), Some(Stored::Event(ev)) if ev == resolution));
+        assert!(scan.next().unwrap().is_none());
+
+        let (mut j, prefix, tail) = retained(&path, cap);
+        let mut facts = prefix.facts;
+        for ev in tail {
+            facts.apply(&ev);
+        }
+        assert!(facts.pending.is_empty());
+        assert_eq!(j.append(prompt(), 3).unwrap().seq, 3);
+    }
+
+    #[test]
+    fn oversized_checkpoint_allowance_is_limited_to_one_framed_header() {
+        let path = fresh_dir("checkpoint-framing").join("s.jsonl");
+        let mut saved = Prefix::default();
+        saved.apply(JournalEvent {
+            seq: 1,
+            ts: 1,
+            body: chunk("x"),
+        });
+        let mut split = line::encode(&saved);
+        // Legal JSON whitespace inside the header, but not a single record.
+        let close = split.len() - 2;
+        split.insert(close, b'\n');
+        let ordinary = line::encode(&JournalEvent {
+            seq: 1,
+            ts: 1,
+            body: chunk(&"x".repeat(512)),
+        });
+        for bytes in [split, ordinary] {
+            fs::write(&path, &bytes).unwrap();
+            let file = File::open(&path).unwrap();
+            let mut scan = Scan::new(&file, bytes.len() as u64, 128).unwrap();
+            scan.max_line = 128;
+            assert!(scan.next().is_err());
+        }
+    }
+
+    #[test]
+    fn compaction_never_installs_a_checkpoint_too_deep_to_reopen() {
+        let path = fresh_dir("checkpoint-depth").join("s.jsonl");
+        let cap = 2048;
+        let mut j = Journal::open(&path, Arc::default(), cap, true, drop).unwrap();
+        let request = (0..126).fold(json!(0), |inner, _| serde_json::Value::Array(vec![inner]));
+        let question = j.append(EventBody::Elicitation { request }, 1).unwrap();
+        let event: JournalEvent = serde_json::from_slice(&line::encode(&question)).unwrap();
+        assert_eq!(event, question);
+        j.append(chunk(&"a".repeat(1200)), 2).unwrap();
+        let original = fs::read(&path).unwrap();
+        let result = j.append(chunk(&"b".repeat(800)), 3);
+        if result.is_err() {
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+        let head = j.len();
+        drop(j);
+        let (j, _, _) = retained(&path, cap);
+        assert_eq!(j.len(), head);
+        drop(j);
+
+        // A lower cap on restart must not turn a readable legacy file into
+        // an unreadable checkpoint either, even when no suffix can be kept.
+        fs::write(&path, &original).unwrap();
+        let (j, _, _) = retained(&path, 1024);
+        assert_eq!(j.len(), 2);
+        if j.over_budget() {
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn migration_keeps_large_newest_line_that_fits_with_the_header() {
         let path = fresh_dir("large-newest").join("s.jsonl");
         let mut j = open(&path).unwrap();
@@ -1418,7 +1561,7 @@ mod tests {
         // Individually legal events may need more room than is available for
         // their required checkpoint plus the new event. Preserve the old file.
         let path = fresh_dir("unrepresentable-state").join("s.jsonl");
-        let mut j = Journal::open(&path, Arc::default(), budget, drop).unwrap();
+        let mut j = Journal::open(&path, Arc::default(), budget, true, drop).unwrap();
         j.append(
             EventBody::Task {
                 task: Some("t".repeat(750)),

@@ -660,11 +660,13 @@ Each event line is `{"seq":N,"ts":…,"e":KIND,…}`.
 Before an append would cross the limit, the hub folds an old prefix and keeps a contiguous tail of complete event lines, aiming to free half the budget.
 The first line of the replacement file is a disk-only `checkpoint`: its `seq` is the last folded sequence, and it stores the prefix's facts and outstanding question announcements.
 On restart the hub applies the tail to those facts, without replaying checkpoint state as new client events.
-It also compacts oversized pre-limit journals when loading them.
-If an old journal's required recovery state alone will not fit, the hub leaves the original available for replay and forget, read-only with a `journal_write` fault until restarted with a larger limit.
+On load, the new byte limit applies to the replacement, not to the size of an existing checkpoint the hub must read first.
+If migration cannot safely fit a checkpoint, the original stays available for replay and forget, read-only with a `journal_write` fault.
+A legacy journal can need a larger migration budget even when its final state is small: compaction bounds the question bodies it keeps while folding.
 Replacement needs temporary space for the new file: the hub syncs it before renaming it over the original and syncs the directory.
 A replay already in progress reads its original inode up to the head it captured.
-If an append and its necessary recovery state cannot fit, the write fails closed rather than exceeding the budget or publishing an unrecoverable question.
+If an append and its necessary recovery state cannot fit, the write fails closed rather than exceeding the budget.
+Question publication does not reserve space for a later cancellation or shutdown; if either write fails for lack of room, raise the limit and restart, or forget the session.
 This is not a quota on the number of sessions or their total storage.
 
 | e | Payload | Written when |
@@ -736,6 +738,7 @@ That phantom event is not reuse of a published request number.
 - Every session (both kinds) loads in its own task under `catch_unwind` plus error handling.
 - A torn journal tail is the bytes after the last `\n`. They are truncated away and logged. A failed truncation is a load failure.
 - On any ACP recovery I/O failure (including lack of space), keep the session's filenames intact and register the dead `load_failed` Summary below without opening it for appends.
+- Restore never creates a missing journal: metadata left behind by an interrupted forget cannot restart at sequence 1 in the old epoch.
 - A later start retries recovery unless the caller explicitly requests `kill{forget:true}`.
 - Forget deletes the session's files and releases its id only after deletion succeeds; on a deletion error the caller gets `internal` and can retry on the same registration.
 - For invalid contents, including a complete line that does not parse or nonconsecutive event sequences after the checkpoint (or from 1 without one), quarantine the session's files as `<sid>.quarantine-<ms>.<ext>` and register a dead Summary with:
@@ -752,7 +755,7 @@ That phantom event is not reuse of a published request number.
 1. Take retained events with `seq > since` (a `since` above `headSeq` counts as 0), skipping unknown kinds.
 2. The announcing events of **currently pending** requests above `since` are pinned, even when their original lines were folded into a checkpoint.
 3. Coalesce runs of text `agent_message_chunk`, `agent_thought_chunk` or `user_message_chunk` updates with the same variant, `messageId` (null counts as absent) and session. The merged event takes the run's last seq and ts. A pinned event ends a run, and so does a merged text that would exceed `ACP_REPLAY_MAX`. Live events are never merged.
-4. The other events get the budget `ACP_REPLAY_MAX` minus the bytes of the pinned events. If they exceed it, drop the oldest until they fit; the newest is always kept. Disk or replay truncation sets `truncated:true`; `from` identifies the start of the retained suffix, normally the first kept non-pinned event's first seq. Without truncation `from` is `since + 1`. An older pinned question can precede `from`.
+4. The other events get the budget `ACP_REPLAY_MAX` minus the bytes of the pinned events. If they exceed it, drop the oldest until they fit; the newest is always kept. Disk or replay truncation sets `truncated:true`. With replay-budget trimming, `from` is the first kept non-pinned event's first seq. With only disk truncation it is the checkpoint seq plus one; otherwise it is `since + 1`. An older pinned question can precede `from`.
 5. Send everything as **one stream in ascending seq order**, then `acp.replayed{head, truncated}`.
 
 A pinned event appears at its own seq position, never ahead of a lower seq. Clients use `seq` as a strictly increasing cursor; gaps are allowed.
@@ -1395,6 +1398,7 @@ The active ledger `stateDir/acp/<sid>.<epoch>.prompt-receipts.jsonl` has a commi
 On forget, a valid current ledger is reduced to receipt IDs and outcomes in `.head` and the payload log is unlinked; an unverifiable ledger is preserved rather than guessing an outcome.
 Missing or truncated anchored history does not authorize another send.
 After a restart the hub attempts to revive a session with an undispatched accepted prompt and sends it when that ACP session is ready.
+An explicit forget can discard an undispatched prompt once the agent has stopped; its receipt still records acceptance, not delivery.
 The hub persists a dispatch marker before sending to ACP and records delivery on the agent's JSON-RPC response.
 ACP does not supply a durable agent-side idempotency key: if dispatch is interrupted after the marker and before confirmed delivery, the hub returns 503 `receipt_unavailable` rather than risking a second send.
 

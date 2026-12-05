@@ -99,7 +99,7 @@ pub(super) fn scan_source(
                     let start: Start = serde_json::from_slice(text).with_context(bad)?;
                     if start.ts.is_none() && matches!(start.e, FirstKind::Checkpoint) {
                         if since < start.seq {
-                            replay.truncated = true;
+                            replay.disk_truncated = true;
                             replay.since = start.seq;
                             if pending.iter().any(|&seq| seq > since && seq <= start.seq) {
                                 let pins: Pins = serde_json::from_slice(text).with_context(bad)?;
@@ -281,7 +281,8 @@ struct Builder {
     kept_bytes: usize,
     pinned: Vec<JournalEvent>,
     pinned_bytes: usize,
-    truncated: bool,
+    disk_truncated: bool,
+    budget_truncated: bool,
 }
 
 impl Builder {
@@ -294,7 +295,8 @@ impl Builder {
             kept_bytes: 0,
             pinned: Vec::new(),
             pinned_bytes: 0,
-            truncated: false,
+            disk_truncated: false,
+            budget_truncated: false,
         }
     }
 
@@ -336,7 +338,7 @@ impl Builder {
         while self.kept.len() > 1 && self.kept_bytes > budget {
             if let Some((_, bytes)) = self.kept.pop_front() {
                 self.kept_bytes -= bytes;
-                self.truncated = true;
+                self.budget_truncated = true;
             }
         }
     }
@@ -344,7 +346,7 @@ impl Builder {
     fn finish(mut self) -> Replay {
         self.close_run();
         let from = match self.kept.front() {
-            Some((item, _)) if self.truncated => item.first,
+            Some((item, _)) if self.budget_truncated => item.first,
             _ => self.since + 1,
         };
         let mut events = Vec::with_capacity(self.kept.len() + self.pinned.len());
@@ -359,7 +361,7 @@ impl Builder {
         Replay {
             events,
             from,
-            truncated: self.truncated,
+            truncated: self.disk_truncated || self.budget_truncated,
         }
     }
 }
@@ -680,6 +682,25 @@ mod tests {
         assert_eq!(seqs(&r), [6]);
         assert_eq!(text(&r.events[0]).len(), 2000);
         assert_eq!((r.from, r.truncated), (5, true));
+    }
+
+    #[test]
+    fn disk_only_truncation_starts_at_a_retained_pending_question() {
+        let path = journal("disk-floor-pin", &[]);
+        let lines = [
+            json!({"e":"checkpoint", "seq":100, "pending":[]}),
+            json!({"seq":101, "ts":1, "e":"elicitation", "request":{"message":"Which?"}}),
+            json!({"seq":102, "ts":2, "e":"notice", "level":"info", "text":"waiting"}),
+        ];
+        fs::write(
+            &path,
+            lines.iter().flat_map(line::encode).collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        let replay = scan(&path, 0, 99, 102, &[101], BIG).unwrap();
+        assert_eq!(seqs(&replay), [101, 102]);
+        assert_eq!((replay.from, replay.truncated), (101, true));
     }
 
     #[test]

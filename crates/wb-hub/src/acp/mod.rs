@@ -293,19 +293,21 @@ pub fn open(
     })
 }
 
-/// Pin a live incarnation for the in-memory lookup. A past incarnation's ledger
-/// never changes and can be read even when the sid now belongs to another kind.
+/// Consult a matching live actor, otherwise the evidence retained for this epoch.
 pub async fn prompt_receipt(ctx: &Ctx, sid: String, epoch: u64, id: String, reply: Reply) {
     if let Ok(tx) = ctx.registry.action_sender::<Cmd>(&sid, Some(epoch)) {
-        let cmd = Cmd::Act {
-            epoch: Some(epoch),
-            act: Act::PromptReceipt(id),
-            reply,
-        };
-        if let Err(e) = tx.send(cmd).await {
-            e.0.refuse(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
+        if let Ok(permit) = tx.reserve().await {
+            return permit.send(Cmd::Act {
+                epoch: Some(epoch),
+                act: Act::PromptReceipt(id),
+                reply,
+            });
         }
-        return;
+        // Forget unregisters before closing the channel. A panic closes it too,
+        // but the supervisor may already be reloading a writer for this same epoch.
+        if ctx.registry.action_sender::<Cmd>(&sid, Some(epoch)).is_ok() {
+            return answer_receipt(reply, None);
+        }
     }
     let dir = ctx.acp_dir.clone();
     let found =
@@ -362,7 +364,7 @@ pub async fn restore(
         return Ok(());
     }
     let shared = Arc::<Shared>::default();
-    let loaded = match read_journal(ctx, meta, shared.sync.clone()).await {
+    let loaded = match read_journal(ctx, meta, &shared).await {
         Ok(loaded) => loaded,
         Err(error) => return Err(RestoreFault { sid, error, shared }),
     };
@@ -493,7 +495,7 @@ pub(crate) async fn fetch_worker(config: &Path, sid: &str) -> anyhow::Result<()>
         .map_err(|(_, message)| anyhow!(message))
 }
 
-async fn read(ctx: &Ctx, sid: &str, sync: Arc<SyncGate>) -> anyhow::Result<Option<Loaded>> {
+async fn read(ctx: &Ctx, sid: &str, shared: &Shared) -> anyhow::Result<Option<Loaded>> {
     let Some(meta) = read_meta(ctx, sid).await? else {
         return Ok(None);
     };
@@ -501,10 +503,12 @@ async fn read(ctx: &Ctx, sid: &str, sync: Arc<SyncGate>) -> anyhow::Result<Optio
         .seed_recovered(meta.created_at)
         .await
         .context("seeding the recovered session's creation time")?;
-    read_journal(ctx, meta, sync).await.map(Some)
+    read_journal(ctx, meta, shared).await.map(Some)
 }
 
-async fn read_journal(ctx: &Ctx, meta: Meta, sync: Arc<SyncGate>) -> anyhow::Result<Loaded> {
+async fn read_journal(ctx: &Ctx, meta: Meta, shared: &Shared) -> anyhow::Result<Loaded> {
+    *lock(&shared.receipt_anchor) = meta.prompt_receipts.then_some(meta.created_at);
+    let sync = shared.sync.clone();
     let dir = ctx.acp_dir.clone();
     let budget = ctx.cfg.acp_journal_bytes;
     let (loaded, appended) = read_blocking(move || load_journal(&dir, meta, sync, budget)).await?;
@@ -551,7 +555,8 @@ fn load_journal(
     let mut announced = BTreeMap::new();
     let mut policy_notice = false;
     let path = dir.join(format!("{}.jsonl", meta.sid));
-    let mut journal = Journal::open(&path, sync, budget, |record| match record {
+    // Missing after a partial forget is not empty history for this epoch.
+    let mut journal = Journal::open(&path, sync, budget, false, |record| match record {
         journal::Stored::Checkpoint(prefix) => {
             facts = prefix.facts;
             policy_notice = prefix.policy_notice;
@@ -628,9 +633,7 @@ fn quarantine(dir: &Path, sid: &str) -> io::Result<()> {
 }
 
 struct Forget {
-    epoch: u64,
-    anchored_receipts: bool,
-    ledger: Option<Ledger>,
+    receipts: Option<(u64, Option<Ledger>)>,
 }
 
 fn unlink(path: PathBuf) -> io::Result<()> {
@@ -659,8 +662,8 @@ fn delete(dir: &Path, sid: &str, forget: Option<Forget>) -> io::Result<()> {
                 unlink(entry.path())?;
             }
         }
-        if f.anchored_receipts
-            && let Err(error) = Ledger::retire(dir, sid, f.epoch, f.ledger)
+        if let Some((epoch, ledger)) = f.receipts
+            && let Err(error) = Ledger::retire(dir, sid, epoch, ledger)
         {
             match error.kind() {
                 // Damaged evidence can't certify even absence. Keep the original
@@ -715,7 +718,7 @@ async fn supervise(mut acp: Acp, mut rx: mpsc::Receiver<Cmd>, mut first: Option<
         let Some(next) = next else {
             return tell_reloaded(&sid, dropped);
         };
-        let from = match read(&ctx, &sid, shared.sync.clone()).await {
+        let from = match read(&ctx, &sid, &shared).await {
             Ok(Some(loaded)) => Start::Loaded(Box::new(loaded)),
             Ok(None) => {
                 // The files are gone: so is the session.
@@ -755,6 +758,11 @@ fn tell_reloaded(sid: &str, viewers: Vec<Viewer>) {
 async fn redeliver(ctx: &Arc<Ctx>, sid: &str, cmd: Cmd) {
     match cmd {
         Cmd::Open(o) => open(ctx.clone(), sid.to_owned(), o).await,
+        Cmd::Act {
+            epoch: Some(epoch),
+            act: Act::PromptReceipt(id),
+            reply,
+        } => prompt_receipt(ctx, sid.to_owned(), epoch, id, reply).await,
         cmd => ctx.registry.redeliver(sid, cmd).await,
     }
 }
@@ -763,6 +771,9 @@ async fn redeliver(ctx: &Arc<Ctx>, sid: &str, cmd: Cmd) {
 #[derive(Default)]
 struct Shared {
     sync: Arc<SyncGate>,
+    /// Validated metadata's original receipt epoch, for deletion even if its
+    /// journal fails to load and the registry assigns a fresh faulted epoch.
+    receipt_anchor: Mutex<Option<u64>>,
     viewers: Mutex<Vec<Attached>>,
 }
 
@@ -1294,9 +1305,13 @@ impl Acp {
     async fn delete_files(&mut self) -> io::Result<()> {
         self.journal = None;
         let forget = (self.phase == Phase::Forget).then(|| Forget {
-            epoch: self.created_at,
-            anchored_receipts: self.meta.prompt_receipts,
-            ledger: self.receipts.take(),
+            receipts: if self.meta.prompt_receipts {
+                Some((self.created_at, self.receipts.take()))
+            } else {
+                // A faulted registration must never use its live identity or
+                // in-memory ledger as evidence for the original epoch.
+                lock(&self.shared.receipt_anchor).map(|epoch| (epoch, None))
+            },
         });
         let (dir, sid) = (self.ctx.acp_dir.clone(), self.sid.clone());
         tokio::task::spawn_blocking(move || delete(&dir, &sid, forget))
@@ -1413,7 +1428,7 @@ impl Acp {
             // Files an earlier incarnation failed to delete must not leak into this one.
             delete(&dir, &sid, None)?;
             let opened = write_atomic(&dir, &format!("{sid}.json"), &json?).and_then(|()| {
-                Journal::open(&dir.join(format!("{sid}.jsonl")), sync, budget, drop)
+                Journal::open(&dir.join(format!("{sid}.jsonl")), sync, budget, true, drop)
                     .map_err(|e| io::Error::other(format!("{e:#}")))
             });
             if opened.is_err() {
@@ -2345,6 +2360,7 @@ impl Acp {
                 self.receipts = None;
                 return reply.err(ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE);
             }
+            *lock(&self.shared.receipt_anchor) = Some(self.created_at);
         }
         if self
             .commit_receipt(ReceiptRecord::Accepted { id, content })
@@ -2877,6 +2893,7 @@ impl Acp {
 
     fn kill(&mut self, forget: bool, reply: Reply) {
         if forget
+            && self.proc.is_some()
             && self
                 .receipts
                 .as_ref()
@@ -3983,6 +4000,7 @@ mod tests {
                 &acp.path("jsonl"),
                 acp.shared.sync.clone(),
                 acp.ctx.cfg.acp_journal_bytes,
+                true,
                 drop,
             )
             .unwrap(),
@@ -3992,6 +4010,210 @@ mod tests {
         }));
         acp.write_meta().await.unwrap();
         (acp, rx)
+    }
+
+    mod receipt_edges {
+        use super::*;
+
+        async fn lookup(ctx: &Ctx, epoch: u64) -> Value {
+            let q = Arc::new(OutQ::default());
+            prompt_receipt(
+                ctx,
+                "a".into(),
+                epoch,
+                "key".into(),
+                Reply::for_test(1, q.clone()),
+            )
+            .await;
+            next_reply(&q).await
+        }
+
+        async fn delivered(actor: &mut Acp) {
+            assert!(actor.open_receipts(true).await);
+            actor.meta.prompt_receipts = true;
+            actor.write_meta().await.unwrap();
+            for record in [
+                ReceiptRecord::Accepted {
+                    id: "key".into(),
+                    content: PromptContent::Text {
+                        text: "private".into(),
+                    },
+                },
+                ReceiptRecord::Dispatching { id: "key".into() },
+                ReceiptRecord::Delivered { id: "key".into() },
+            ] {
+                assert!(actor.commit_receipt(record).await);
+            }
+        }
+
+        #[tokio::test]
+        async fn forget_stopped_with_oversized_accepted_prompt() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut actor, rx) = dormant(dir.path()).await;
+            configure_test_agent(&mut actor, READ_INPUT);
+            actor.journal = None;
+            Arc::get_mut(&mut actor.ctx).unwrap().cfg.acp_journal_bytes = 1024;
+            let loaded = read_journal(&actor.ctx, actor.meta.clone(), &actor.shared)
+                .await
+                .unwrap();
+            actor.begin(Start::Loaded(Box::new(loaded)));
+            actor.spawn(SpawnVia::New).await.unwrap();
+            assert!(actor.record(EventBody::Session {
+                via: SessionVia::New,
+                session_id: "s".into(),
+                modes: None,
+                config_options: None,
+            }));
+            let q = Arc::new(OutQ::default());
+            actor
+                .submit_prompt(
+                    "key".into(),
+                    PromptContent::Text {
+                        text: "x".repeat(4096),
+                    },
+                    Reply::for_test(1, q.clone()),
+                )
+                .await;
+            assert_eq!(next_reply(&q).await["t"], "ok");
+            actor.kill(true, Reply::for_test(2, q.clone()));
+            assert_eq!(next_reply(&q).await["code"], "busy");
+            actor.dispatch_pending_prompt().await;
+            assert_eq!(
+                actor.fault.as_ref().map(|f| f.code),
+                Some(FaultCode::JournalWrite)
+            );
+            assert!(actor.pending_prompt());
+            let exit = watchdog(wait_success(&mut actor.proc.as_mut().unwrap().agent)).await;
+            actor.child_exited(Ok(exit));
+            actor.stdout_closed();
+            assert!(actor.proc.is_none());
+
+            let (ctx, epoch) = (actor.ctx.clone(), actor.created_at);
+            let (cmd, forgotten) = guarded_forget(epoch);
+            ctx.registry.deliver("a", cmd).await;
+            tokio::spawn(actor.run(rx, None));
+            let reply = next_reply(&forgotten).await;
+            assert_eq!(reply["t"], "ok", "{reply}");
+            assert!(ctx.registry.kind("a").is_none());
+            assert!(!ctx.acp_dir.join("a.jsonl").exists());
+            assert_eq!(lookup(&ctx, epoch).await["accepted"], true);
+        }
+
+        #[tokio::test]
+        async fn receipt_queued_behind_forget_uses_retained_evidence() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut actor, rx) = dormant(dir.path()).await;
+            delivered(&mut actor).await;
+            let (ctx, epoch) = (actor.ctx.clone(), actor.created_at);
+            let (cmd, forgotten) = guarded_forget(epoch);
+            ctx.registry.deliver("a", cmd).await;
+            let q = Arc::new(OutQ::default());
+            prompt_receipt(
+                &ctx,
+                "a".into(),
+                epoch,
+                "key".into(),
+                Reply::for_test(2, q.clone()),
+            )
+            .await;
+            actor.run(rx, None).await;
+            assert_eq!(next_reply(&forgotten).await["t"], "ok");
+            let reply = next_reply(&q).await;
+            assert_eq!(reply["accepted"], true, "{reply}");
+        }
+
+        #[tokio::test]
+        async fn forget_closing_a_pinned_sender_uses_retained_evidence() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut actor, rx) = dormant(dir.path()).await;
+            delivered(&mut actor).await;
+            let (ctx, epoch) = (actor.ctx.clone(), actor.created_at);
+            let tx = ctx.registry.action_sender::<Cmd>("a", Some(epoch)).unwrap();
+            let permits = tx.reserve_many(tx.max_capacity()).await.unwrap();
+            let reply = lookup(&ctx, epoch);
+            tokio::pin!(reply);
+            tokio::select! {
+                biased;
+                _ = &mut reply => panic!("sent to a full channel"),
+                () = async {} => {}
+            }
+            let (cmd, forgotten) = guarded_forget(epoch);
+            actor.command(cmd).await;
+            let task = tokio::spawn(actor.run(rx, None));
+            assert_eq!(next_reply(&forgotten).await["t"], "ok");
+            tx.closed().await;
+            drop(permits);
+            let reply = reply.await;
+            assert_eq!(reply["accepted"], true, "{reply}");
+            task.await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn closed_sender_with_registered_epoch_does_not_consult_disk() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut actor, rx) = dormant(dir.path()).await;
+            delivered(&mut actor).await;
+            drop(rx); // A panic dropped the receiver, but the supervisor hasn't reopened it.
+            let reply = lookup(&actor.ctx, actor.created_at).await;
+            assert_eq!(reply["code"], "receipt_unavailable", "{reply}");
+        }
+
+        #[tokio::test]
+        async fn forget_retires_only_the_validated_load_fault_anchor() {
+            for panic_reload in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut actor, rx) = dormant(dir.path()).await;
+                delivered(&mut actor).await;
+                let (ctx, original) = (actor.ctx.clone(), actor.created_at);
+                let log = actor.path(&format!("{original}.prompt-receipts.jsonl"));
+                assert!(fs::read_to_string(&log).unwrap().contains("private"));
+                fs::write(actor.path("jsonl"), b"!\n").unwrap();
+                // A different epoch's active-format evidence is not an anchor.
+                let other = Ledger::load(ctx.acp_dir.clone(), "a", original - 1, true).unwrap();
+                drop(other);
+                let other_log = actor.path(&format!("{}.prompt-receipts.jsonl", original - 1));
+                if panic_reload {
+                    let viewer = barrier::attach(&actor);
+                    ctx.registry
+                        .deliver(
+                            "a",
+                            Cmd::Act {
+                                epoch: Some(original),
+                                act: Act::Panic,
+                                reply: Reply::for_test(1, Arc::default()),
+                            },
+                        )
+                        .await;
+                    tokio::spawn(supervise(actor, rx, None));
+                    watchdog(async {
+                        while read_reply(&viewer).await["message"] != "session reloaded" {}
+                    })
+                    .await;
+                } else {
+                    drop((actor, rx));
+                    restart(&ctx, original).await;
+                }
+                let (opened, _) = attach_session(&ctx).await;
+                assert_eq!(opened["summary"]["fault"]["code"], "load_failed");
+                let registered = opened["summary"]["createdAt"].as_u64().unwrap();
+                if !panic_reload {
+                    assert_ne!(registered, original);
+                    assert_eq!(
+                        lookup(&ctx, registered).await["code"],
+                        "receipt_unavailable"
+                    );
+                }
+                let (cmd, forgotten) = guarded_forget(registered);
+                ctx.registry.deliver("a", cmd).await;
+                assert_eq!(next_reply(&forgotten).await["t"], "ok");
+                assert!(
+                    !log.exists(),
+                    "forgotten prompt body survived (panic={panic_reload})"
+                );
+                assert!(other_log.exists());
+                assert_eq!(lookup(&ctx, original).await["accepted"], true);
+            }
+        }
     }
 
     #[tokio::test]
@@ -4158,12 +4380,12 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), prefix);
             let ctx = actor.ctx.clone();
             let epoch = actor.created_at;
-            let sync = actor.shared.sync.clone();
+            let shared = actor.shared.clone();
             drop(actor);
             // A supervisor reload shares the fault; only a new process starts fresh.
-            assert!(read(&ctx, "a", sync).await.is_err());
+            assert!(read(&ctx, "a", &shared).await.is_err());
             let shared = Arc::<Shared>::default();
-            let loaded = read(&ctx, "a", shared.sync.clone()).await.unwrap().unwrap();
+            let loaded = read(&ctx, "a", &shared).await.unwrap().unwrap();
             assert!(
                 loaded.announced.is_empty(),
                 "replayed a never-offered question"
@@ -4544,7 +4766,7 @@ mod tests {
             let epoch = old.created_at;
             drop(old);
             let shared = Arc::<Shared>::default();
-            let loaded = read(&ctx, "a", shared.sync.clone()).await.unwrap().unwrap();
+            let loaded = read(&ctx, "a", &shared).await.unwrap().unwrap();
             let mut actor = Acp::new(ctx.clone(), "a".into(), epoch, shared);
             actor.begin(Start::Loaded(Box::new(loaded)));
             let task = tokio::spawn(actor.run(rx, None));
@@ -4909,7 +5131,7 @@ mod tests {
             .set_len(stable_end)
             .unwrap();
         let shared = Arc::<Shared>::default();
-        let loaded = read(&ctx, "a", shared.sync.clone()).await.unwrap().unwrap();
+        let loaded = read(&ctx, "a", &shared).await.unwrap().unwrap();
         assert_eq!(loaded.meta.created_at, epoch);
         let mut new = Acp::new(ctx, "a".into(), epoch, shared);
         new.begin(Start::Loaded(Box::new(loaded)));
@@ -5277,6 +5499,20 @@ mod tests {
         // The supervisor notifies attached viewers after publishing the new actor.
         watchdog(async { while read_reply(&viewer).await["message"] != "session reloaded" {} })
             .await;
+    }
+
+    #[tokio::test]
+    async fn restore_cannot_restart_a_missing_journal_at_sequence_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (actor, _rx) = dormant(dir.path()).await;
+        let (ctx, epoch, journal) = (actor.ctx.clone(), actor.created_at, actor.path("jsonl"));
+        drop(actor);
+        // The metadata survived an interrupted forget, but its journal did not.
+        fs::remove_file(&journal).unwrap();
+        restart(&ctx, epoch).await;
+        let (opened, _) = attach_session(&ctx).await;
+        assert_eq!(opened["summary"]["fault"]["code"], "load_failed");
+        assert!(!journal.exists());
     }
 
     #[tokio::test]
