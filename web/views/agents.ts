@@ -7,6 +7,7 @@ import { webUrlOk } from '../cards/create';
 import { PtyBackend } from '../cards/terminal';
 import { $, clamp, el } from '../core/dom';
 import { live, S } from '../core/state';
+import { KC } from '../shell/keymap';
 import { cmd } from '../shell/palette';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
@@ -459,5 +460,5 @@ export function mountAgents(ctx: ViewContext): void {
   $('#mesh-ended')!.onchange = e => { MESH.ended = (e.target as HTMLInputElement).checked; meshRender(); };
   meshByTask.onchange = () => { MESH_GROUPS.clear(); meshRender(); };
   setInterval(() => meshRender(), 30000);   // the ages
-  cmd('Agents: every session', () => ctx.commands.run('wb-view-agents'), '@view.agents');
+  cmd('Agents: every session', () => KC['view.agents'](), '@view.agents');
 }

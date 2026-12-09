@@ -147,9 +147,11 @@ export function renderPalette() {
   });
   if (!palItems.length) list.append(Object.assign(el('div', 'pal-hint'), { innerHTML: 'No match. Type <code>&gt;</code> for commands, or a path, <code>Folder/B3</code>, <code>page › heading ¶2</code>, <code>page#anchor</code>, <code>@x,y</code>.' }));
 }
-function runItem(it: PaletteItem) {
+async function runItem(it: PaletteItem) {
   if (it.cmd) { const r = S.recentCmds = (S.recentCmds || []).filter(t => t !== it.l); r.unshift(it.l); r.length = Math.min(r.length, 5); dirty(); }
-  const keep = it.keepOpen; if (!keep) closeOverlays(); it.run();
+  if (!it.keepOpen) closeOverlays();
+  try { await it.run(); }
+  catch (e) { toast(e instanceof Error ? e.message : String(e), 6000); }
 }
 export let palItems: PaletteItem[] = [], palSel = 0;
 export function setPaletteSelection(value: typeof palSel): void { palSel = value; }
