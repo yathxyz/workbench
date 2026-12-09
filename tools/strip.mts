@@ -1,12 +1,12 @@
-// Strips TypeScript's types from the page's sources, for the browser (the nix web root) and for a repo checkout.
+// Build the same classic scripts for a checkout and nix/web.nix.
+//   node tools/strip.mts --web WEB OUT
+// esbuild (on PATH) bundles app.ts to app.js. The other entry points stay independent:
+// keys.js also runs under Node, bridge.js is injected as text, and sw.js is a worker.
 //
-//   node tools/strip.mts --web WEB OUT     OUT becomes a web root: WEB (the web/ directory) with every .ts as .js,
-//                                           without the .ts, .d.ts and tsconfig files (nix/web.nix uses it; vendor/
-//                                           and fonts/ come from nix, so serving a checkout means copying them in)
-//
-// Node's stripper replaces each type with whitespace, so a stripped file keeps every line and column of its .ts
-// and a stack trace from the browser points at the source. It accepts erasable syntax only (the configs set
+// For the unbundled scripts Node's stripper preserves every source line and column.
+// It accepts erasable syntax only (the configs set
 // erasableSyntaxOnly), so a construct that would need code generation fails here instead of changing the program.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
@@ -26,7 +26,9 @@ export function stripWeb(webDir: string, out: string): string[] {
     if (SKIP(f) || !fs.statSync(src).isFile()) continue;
     if (f.endsWith('.ts')) {
       const dst = path.join(out, f.slice(0, -3) + '.js');
-      fs.writeFileSync(dst, strip(fs.readFileSync(src, 'utf8'), src)); written.push(dst);
+      if (f === 'app.ts') execFileSync('esbuild', [src, '--bundle', '--format=iife', '--platform=browser', '--target=esnext', `--outfile=${dst}`], { stdio: 'inherit' });
+      else fs.writeFileSync(dst, strip(fs.readFileSync(src, 'utf8'), src));
+      written.push(dst);
     } else fs.copyFileSync(src, path.join(out, f));
   }
   return written;

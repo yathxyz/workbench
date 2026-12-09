@@ -1,4 +1,4 @@
-# The web root: web/ with its TypeScript stripped to JavaScript (tools/strip.mts), the vendored xterm bundle,
+# The web root: the bundled classic app.js, the other entry points stripped by tools/strip.mts, the vendored xterm bundle,
 # pdf.js under vendor/pdfjs/, and the fonts, converted to woff2 from nixpkgs at build time with a generated
 # fonts/fonts.css. No font file lives in the repo. Text files get a gzip sibling (see the end). Edwin's console
 # and frame runtime are not here: wb-web serves the host's edwin-web at /edwin/ (web.json edwinWebRoot), from
@@ -8,6 +8,7 @@
   runCommand,
   fetchurl,
   nodejs,
+  esbuild,
   vendor,
   nerd-fonts,
   noto-fonts,
@@ -29,7 +30,7 @@ let
   mono = "${nerd-fonts.jetbrains-mono}/share/fonts/truetype/NerdFonts/JetBrainsMono";
   noto = "${noto-fonts}/share/fonts/noto";
 in
-runCommand "workbench-web" { nativeBuildInputs = [ nodejs woff2 ]; } ''
+runCommand "workbench-web" { nativeBuildInputs = [ nodejs esbuild woff2 ]; } ''
   node ${../tools/strip.mts} --web ${web} $out
   chmod -R u+w $out
   install -Dm444 -t $out/vendor ${vendor}/vendor.js ${vendor}/xterm.css

@@ -39,13 +39,13 @@ nix flake check -L          # package, debug-tests (hub), clippy, fmt, security 
 ```
 
 The JavaScript is TypeScript (erasable syntax only, `tsc --strict`, the flake check `typecheck`). Node 24 runs the
-`.mts` suites as they are. The page's `web/*.ts` are classic scripts that the browser cannot
-strip, so the nix web root carries them as `.js` (`tools/strip.mts`, positions kept). Without nix:
+`.mts` suites as they are. Both builds bundle `web/app.ts` into the classic `app.js` with esbuild.
+`keys.js`, `bridge.js` and `sw.js` stay separate, with types stripped and source positions preserved. Without Nix, put esbuild on `PATH`:
 
 ```sh
 (cd tools && npm ci)
 for p in web web/tsconfig.sw.json tests; do tools/node_modules/.bin/tsc -p $p; done
-node tools/strip.mts --web web /tmp/web-root   # web/ with each .ts as .js
+node tools/strip.mts --web web /tmp/web-root
 ```
 
 `tests/harness.py` starts wb-hub, edwind, wb-web and a test Caddy with temporary configuration and
