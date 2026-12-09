@@ -1,6 +1,5 @@
 import { SESS } from '../board/connection';
-import { ADOPTING, DESK, dirty, dirtyCam, OVL, RING, viewSave, WIN, winLoad } from '../board/persistence';
-import { INFO } from '../board/rpc';
+import { ADOPTING, boardScope, DESK, dirty, dirtyCam, OVL, RING, viewSave, WIN, winLoad } from '../board/persistence';
 import { attnCount, attnItems } from '../board/shell-tools';
 import { n0 } from '../board/tools';
 import { animateTo, applyCam, cam, camArea, camStop, fitAll } from '../canvas/camera';
@@ -317,10 +316,10 @@ export function deskRestore(view: Partial<BoardViewState> | null | undefined) {
   const d = perspCur() === 'manual' && deskAt(+view?.desk! || 0); if (d) deskApply(d);
   deskRefresh(true);
 }
-// boot: join the other windows of this host, and give way if one of them already shows this window's desk
+// Join the other windows of this board, and yield a desk another window already shows.
 export function winInit() {
   if (typeof BroadcastChannel !== 'function') return;
-  try { WIN.ch = new BroadcastChannel('wb-desks-' + (INFO?.host || location.host)); } catch { return; }
+  try { WIN.ch = new BroadcastChannel('wb-desks-' + boardScope); } catch { return; }
   WIN.ch.onmessage = e => { try { winHear(e.data || {}); } catch (err) { console.warn('desk window message', err); } };
   addEventListener('pagehide', () => WIN.post({ t: 'bye' }));
   WIN.told = String(DESK.cur); WIN.toldScratch = JSON.stringify(DESK.scratch);

@@ -29,15 +29,22 @@ export let saveT: number | null = null, camT: number | null = null;
 export function clearSaveTimer(): void { saveT = null; }
 export let ADOPTING = false;   // applying another tab's board: nothing in it is this tab's edit
 export function dirty() { if (!S || ADOPTING) return; clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; save(); }, 500); }
-// The camera is per device (localStorage wb-cam-<host>), never saved in a served board, so a pan dirties nothing.
-const camKey = () => 'wb-cam-' + (INFO?.host || location.host);
+// Resolve once at boot, not during a reconnect to a potentially different server.
+export let boardScope = '';
+export function bindBoardScope(b: Board, etag: string | null) {
+  // Two tabs migrating the same legacy revision agree without a migration PUT.
+  // Each new seed gets its own identity, including a reset at the same path.
+  b.boardId ||= etag && etag !== '"empty"' ? 'legacy:' + etag : crypto.getRandomValues(new Uint32Array(4)).join('-');
+  boardScope = JSON.stringify([INFO!.board || INFO!.host, b.boardId]);
+}
+const camKey = () => 'wb-cam-' + boardScope;
 export function camLoad(): Cam | null { try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
 export function dirtyCam() { clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
-// The view is per device too (localStorage wb-view-<host>, F-A22): the entered workspace, the focus tabs and the
+// The view is per device too (F-A22): the entered workspace, the focus tabs and the
 // perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
 // opens the board as it was made.
 const VIEW_KEYS = ['view', 'ws', 'focusTabs', 'persp', 'manual', 'edPage'];
-export const viewKey = () => 'wb-view-' + (INFO?.host || location.host);
+export const viewKey = () => 'wb-view-' + boardScope;
 export function viewLoad(): Partial<BoardViewState> | null { try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
 let viewSaveDeferred = false;
 export function viewSave() {
@@ -50,8 +57,8 @@ export function viewSave() {
 // Board's geometry while another desk is shown; mem is that desk's members. smart is the attention desk while it is shown;
 // promoted and relay are what a promote changed on the Board, settled when the desk is left (D2).
 export const DESK: { cur: number; prev: number | string; snap: PerspSnapshot | null; mem: Set<string>; scratch: Desk[]; cams: Record<string, Cam>; shapeIn: Map<string, string>; shapeOld: Set<string>; smart: Desk | null; tiled: string; promoted: Set<string>; relay: Set<string>; resizeT?: number } = { cur: 0, prev: 0 as number | string, snap: null as PerspSnapshot | null, mem: new Set<string>(), scratch: [] as Desk[], cams: {} as Record<string, Cam>, shapeIn: new Map<string, string>(), shapeOld: new Set<string>(), smart: null as Desk | null, tiled: '', promoted: new Set<string>(), relay: new Set<string>() };
-// D3: one desk per window. A window keeps its own desk in sessionStorage (wb-desk-<host>), over the device's. The windows
-// of this browser on one host tell each other which desk they show on a BroadcastChannel: going to a desk another window
+// D3: one desk per window. A window keeps its own desk in sessionStorage, over the device's. The windows
+// of this browser on one board tell each other which desk they show on a BroadcastChannel: going to a desk another window
 // shows swaps the two (xmonad's greedyView), and when two windows come up on one desk the one opened later gives way. A
 // send to a desk another window shows goes to that window, and the scratch desks follow the window that changed them.
 // The Board (0) and the perspectives may be in any number of windows.
@@ -60,7 +67,7 @@ export const WIN = { id: Math.random().toString(36).slice(2, 10), since: Date.no
   others(slot: number): boolean { return !!this.who(slot); },
   who(slot: number): string | null { if (!slot) return null; for (const [id, w] of this.seen) if (w.desk === slot) return id; return null; },
   post(m: DeskWinPost): void { try { this.ch?.postMessage({ ...m, win: this.id, since: this.since }); } catch {} } };
-const winKey = () => 'wb-desk-' + (INFO?.host || location.host);
+const winKey = () => 'wb-desk-' + boardScope;
 export function winLoad(): Partial<BoardWinState> | null { try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
 function winSave() {
   try { sessionStorage.setItem(winKey(), JSON.stringify({ desk: DESK.cur, prevDesk: DESK.prev })); } catch {}
@@ -151,6 +158,11 @@ export async function boardChanged(etag: string | null): Promise<void> {
   let b: BootFetched<Board>; try { b = await bootFetch<Board>('/api/board'); } catch { return netKick(); }
   if (b.etag === BOARD_ETAG || b.body?.v !== 5) return;
   if (unsaved() && !snapOnly()) { SAVE.theirs = b.etag; SAVE.paused = 'conflict'; return conflictBar(); }
+  if (b.body.boardId && b.body.boardId !== S.boardId) {
+    SAVE.paused = 'conflict';
+    bar('conflict', 'A different board is now served here. Reload to switch boards.', [['Reload', () => location.reload()]]);
+    return;
+  }
   boardAdopt(b.body); setBoardEtag(b.etag);
   // snapOnly() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
   // fewer (only the pages it had open) is made to follow them here, and saved.

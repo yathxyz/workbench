@@ -41,7 +41,7 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-fn board_path(app: &AppState) -> PathBuf {
+pub(crate) fn board_path(app: &AppState) -> PathBuf {
     app.cfg.boards_dir.join(format!("{}.json", app.cfg.host))
 }
 

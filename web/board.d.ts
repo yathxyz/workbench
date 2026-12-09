@@ -26,6 +26,7 @@ type NodeKind = 'term' | 'buffer' | 'ref' | 'acp' | 'frame' | 'artifact' | 'web'
 /* The persisted board from /api/board (v 5; a reset writes {"v":0}). Keys starting with _ are never saved. */
 interface Board {
   v: number;
+  boardId?: string;                    // stable across saves; legacy boards acquire one on their next write
   nodes: Record<string, BoardNode>;
   edges: Edge[];
   strokes: Stroke[];
@@ -242,14 +243,14 @@ interface PerspSnapshot {
 }
 /* A place the ring and overlay remember: 'view:X', 'tab:ID', 'persp:X' or 'desk:N'. */
 type PlaceKey = string;
-/* The view keys one window keeps in localStorage wb-view-<host>. */
+/* Device view settings for one board. */
 interface BoardViewState {
   view?: ViewName;
   ws: string | null; focusTabs: string[]; persp: PerspName;
   desk: number | string | null; prevDesk: number | string | null;
   scratch: Desk[]; deskCams: Record<string, Cam>; ring: PlaceKey[]; overlay: PlaceKey[];
 }
-/* A window's own desk, in sessionStorage wb-desk-<host>. */
+/* A window's own desk on this board. */
 interface BoardWinState { desk: number | string | null; prevDesk: number | string | null }
 /* Messages between windows of one board on the desk BroadcastChannel. */
 type DeskWinMsg = { win: string; since: number } & (
@@ -438,6 +439,7 @@ interface BootError { kind: 'net' | 'signed_out' | 'forbidden' | 'http' | 'not_j
 /* What /api/info says about the serving daemon (INFO, line 4956). */
 interface DaemonInfo {
   host: string; home: string;
+  board?: string;                      // the configured board file, not its mutable ETag
   edit?: boolean; mesh?: boolean; attach?: boolean; editUp?: boolean; sample?: boolean; models?: unknown; notes?: string; notesExists?: boolean;
   state?: string; artifactOrigin?: string;
   agents?: { name: string; label: string }[];

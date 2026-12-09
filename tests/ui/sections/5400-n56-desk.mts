@@ -90,7 +90,7 @@ await section('N56', async () => {
     const b2 = await B.evaluate((m: DeskMarks) => { const C = window.__canvas, a = C.S.nodes[m.a]; return { cur: C.DESK.cur, a: [a.x, a.y], hidden: C.stashed(C.S.nodes[m.ain!]) }; }, m), bar = await barOf(B);
     check('N56: a pinned desk is in the board file and on the other device; a device on a desk takes another device\'s move and stays on its desk',
       (disk.desks || []).some((d: Desk) => d.slot === 2 && m.a in d.members) && b1.pinned && b1.has && b1.cur === 0 && !!took && b2.cur === 2 && b2.a[0] === on.a[0] && b2.hidden && bar.hidden, JSON.stringify({ b1, b2, took, bar, desks: disk.desks?.length }));
-    const stored = await B.evaluate(() => { const C = window.__canvas; return { device: JSON.parse(localStorage.getItem(C.viewKey())!), win: JSON.parse(sessionStorage.getItem('wb-desk-' + C.INFO.host)!) }; });
+    const stored = await B.evaluate(() => { const C = window.__canvas; return { device: JSON.parse(localStorage.getItem(C.viewKey())!), win: C.winLoad() }; });
     const desks = await deskMessages.jsonValue();
     check('N56: removing the focused desk card remotely persists the pruned tabs and only advertises the named desk',
       took && stored.device.desk === 2 && stored.win.desk === 2 && !stored.device.focusTabs.includes(made.n) && desks.join() === '2',
