@@ -11,6 +11,7 @@ Prints one line per check and exits 1 if any check failed.
 
 import argparse
 import base64
+import ipaddress
 import json
 import os
 import socket
@@ -25,11 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness  # noqa: E402
 import wbctl  # noqa: E402
 
-WEB = harness.WEB_ADDR
-ORIGIN = harness.PUBLIC_ORIGIN
-HOST = ORIGIN.split("://", 1)[1]
 SECRET = wbctl.SECRET_HEADER
-FOREIGN = "https://evil.example.org"
 FORBIDDEN = {"error": "forbidden"}
 MIB = 1024 * 1024
 
@@ -48,28 +45,11 @@ class Suite:
         print(f"SKIP {name}: {why}", flush=True)
 
 
-def request(method, target, headers, body=None, addr=WEB, source=None):
-    return wbctl.http_request(addr, method, target, headers, body=body, source=source)
-
-
-def upgrade(target, headers, addr=WEB, source=None):
-    """An upgrade attempt; any 101 socket is closed at once. Returns (status, body)."""
-    status, _, rest = wbctl.ws_connect(addr, target, headers, source=source)
-    if status == 101:
-        rest.close()
-        return status, b""
-    return status, rest
-
-
 def body_json(body):
     try:
         return json.loads(body)
     except ValueError:
         return None
-
-
-def free_port_listening(port):
-    return harness.can_connect_tcp(("127.0.0.1", port))
 
 
 def tcp_listeners(pid):
@@ -197,6 +177,22 @@ def main():
     with harness.Harness(a.web_root, a.bin_dir) as h:
         good = h.secret
         caddy = h.caddy_sock
+        WEB = h.web_addr
+        ORIGIN = h.public_origin
+        HOST = wbctl.Endpoint(ORIGIN).host
+        foreign_host = f"foreign-{h.host}.invalid"
+        FOREIGN = f"https://{foreign_host}"
+
+        def request(method, target, headers, body=None, addr=WEB, source=None):
+            return wbctl.http_request(addr, method, target, headers, body=body, source=source)
+
+        def upgrade(target, headers, addr=WEB, source=None):
+            """An upgrade attempt; any 101 socket is closed at once. Returns (status, body)."""
+            status, _, rest = wbctl.ws_connect(addr, target, headers, source=source)
+            if status == 101:
+                rest.close()
+                return status, b""
+            return status, rest
 
         def mode(path):
             return os.stat(path).st_mode & 0o777
@@ -246,14 +242,14 @@ def main():
 
         # S3: right secret, wrong Host or an absolute-form target.
         cases = [(f"Host {v}", request("GET", "/api/info", auth(host=v))[::2])
-                 for v in ("127.0.0.1:18090", "127.0.0.1", "evil.example.org")]
+                 for v in (h.web_config["listen"], WEB[0], foreign_host)]
         cases.append(("two Host", request("GET", "/api/info", auth() + [("Host", HOST)])[::2]))
         cases.append(("absolute-form", request("GET", f"{ORIGIN}/api/info", auth())[::2]))
         all_403("T-S3 Host mismatch or absolute-form target: 403", cases)
 
         # S4: right secret and Host; upgrades with a missing or wrong Origin.
         bad_origins = [None, FOREIGN, "null", ORIGIN.replace("http://", "https://"),
-                       "http://127.0.0.1", "http://127.0.0.1:18444", ORIGIN + "/"]
+                       f"http://{WEB[0]}", h.info()["web"], ORIGIN + "/"]
         cases = [(f"/pty Origin {o}", upgrade("/pty", auth(o))) for o in bad_origins]
         cases += [(f"{path} no Origin", upgrade(path, auth())) for path in ("/acp", "/rpc")]
         cases.append(("/pty two Origin", upgrade("/pty", auth(ORIGIN) + [("Origin", ORIGIN)])))
@@ -269,13 +265,14 @@ def main():
         all_403("T-S5 mutation without a matching Origin: 403", cases)
 
         # S6: everything right, but the TCP source is not the trusted proxy.
-        src = ("127.0.0.2", 0)
+        proxy = int(ipaddress.IPv4Address(h.web_config["trustedProxy"]))
+        src = (str(ipaddress.IPv4Address(proxy ^ (1 << 8))), 0)
         cases = [
             ("GET /api/info", request("GET", "/api/info", auth(), source=src)[::2]),
             ("PUT /api/board", request("PUT", "/api/board", auth(ORIGIN), b"{}", source=src)[::2]),
             ("upgrade /pty", upgrade("/pty", auth(ORIGIN), source=src)),
         ]
-        all_403("T-S6 non-proxy source 127.0.0.2: 403", cases)
+        all_403(f"T-S6 non-proxy source {src[0]}: 403", cases)
 
         # S7: the prototype RCE, byte for byte: the prototype's handshake (no Origin, no secret),
         # then its open frame whatever the answer was.
@@ -606,11 +603,9 @@ def main():
         t.check("harness Caddy: a /pty socket opened before a reload keeps working", survived is True, repr(survived))
 
         # S15: wb-web fails closed on a bad secret or config and never listens.
-        port = 18091
-
         def run_web(mutate=None, secret_text=None, argv_extra=()):
             d = Path(tempfile.mkdtemp(prefix="s15-", dir=h.root))
-            cfg = dict(h.web_config, listen=f"127.0.0.1:{port}", stateDir=str(d / "state"),
+            cfg = dict(h.web_config, listen=f"{WEB[0]}:0", stateDir=str(d / "state"),
                        socket=str(d / "web.sock"), proxySecretFile=str(d / "secret"))
             if secret_text is not None:
                 (d / "secret").write_text(secret_text)
@@ -623,7 +618,10 @@ def main():
             listened = False
             deadline = time.monotonic() + 5
             while proc.poll() is None and time.monotonic() < deadline:
-                listened = listened or free_port_listening(port)
+                # Observe this child's actual production bind, never some other run's port.
+                if tcp_listeners(proc.pid):
+                    listened = True
+                    break
                 time.sleep(0.05)
             harness.Harness.stop_proc(proc)
             return proc.returncode, listened

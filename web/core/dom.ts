@@ -1,0 +1,24 @@
+export const V = window.V;
+export const HDR = 30, GRID = 200, LOD_Z = 0.45;
+export const MONO = '"JetBrainsMono Nerd Font Mono", "JetBrains Mono", ui-monospace, monospace';
+
+// ------------------------------------------------------------------ utilities
+export const $ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E | null => r.querySelector<E>(s);
+export const $$ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E[] => [...r.querySelectorAll<E>(s)];
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, text?: string | number | null): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text as string; return e; }   // text only: markup goes through innerHTML at the few static sites
+export function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string | number>): SVGElementTagNameMap[K] { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs || {}) e.setAttribute(k, attrs![k] as string); return e; }
+export const uid: (p: string) => string = p => p + Math.random().toString(36).slice(2, 9);
+export const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
+export const cssVar: (n: string) => string = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+export const store = {
+  get(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k: string, v: string): void { try { localStorage.setItem(k, v); } catch {} },
+};
+const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+export let reduceMotion = motionQuery.matches;
+// Motion tokens (R5), the same three as style.css: fades and hovers, panels and small moves, the camera and layout.
+export const MOTION = { fast: 120, mid: 200, slow: 320 };
+
+export function registerDom(): void {
+  motionQuery.addEventListener?.('change', e => { reduceMotion = e.matches; });
+}

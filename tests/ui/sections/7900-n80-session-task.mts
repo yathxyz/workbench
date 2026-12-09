@@ -3,7 +3,8 @@ import { TMP, check, section, shot, skip, state, until } from '../shared.mts';
 import { H, dpage, settled } from '../daemon.mts';
 
 await section('N80', async () => {
-  const P = await dpage(), sid = 'n80_task_acp', url = 'https://example.test/issues/' + 'a'.repeat(210);
+  const P = await dpage(), sid = 'n80_task_acp', https = `https://${new URL(P.url()).host}`;
+  const url = https + '/issues/' + 'a'.repeat(210);
   const headers = { Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim(), 'Content-Type': 'application/json' };
   const api = async (path: string, method: string, body?: Record<string, unknown>) => {
     const res = await fetch(H.api + '/v1' + path, { method, headers, body: body && JSON.stringify(body) });
@@ -65,7 +66,7 @@ await section('N80', async () => {
       && !await repoLabel('link') && !await repoLabel('other') && !await repoLabel('same-child')
       && await group('cross-child') === 'n80/one' && (await repoLabel('cross-child')).includes('n80/two'));
 
-    for (const text of ['javascript:alert(1)', '<b>not markup</b>', 'https://example.test/ followed by words']) {
+    for (const text of ['javascript:alert(1)', '<b>not markup</b>', https + '/ followed by words']) {
       await report('link', { task: text }, 'note');
       const literal = await until(async () => await taskValue.evaluate(e => !e.childElementCount && e.textContent) === text
         && await row('link').locator('.mesh-task').evaluate(e => !e.childElementCount && e.textContent) === text);
@@ -73,7 +74,7 @@ await section('N80', async () => {
     }
 
     if (state.STUB) {
-      const hub = 'http://example.test/issues/44', observed = 'observed fallback';
+      const hub = new URL('/issues/44', P.url()).href, observed = 'observed fallback';
       await api('/sessions', 'POST', { sid, agent: 'stub', cwd: TMP, task: hub }); created = true;
       const hubRow = P.locator(`#mesh-list .mesh-row[data-id="${sid}"]`);
       await hubRow.waitFor();

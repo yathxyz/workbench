@@ -1,0 +1,148 @@
+import { SESS } from './connection';
+import { INFO } from './rpc';
+import { AGENT_TOOLS, findNode, n0, pulse, str } from './tools';
+import { termLines } from '../canvas/camera';
+import { addNode, confirmSessionKill } from '../canvas/nodes';
+import { tagFilter, tagsOf } from '../canvas/tags';
+import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
+import { $, el, uid } from '../core/dom';
+import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { attnBad, attnNext, deskAttnTick, deskPager, deskQueryTick } from '../places/desks';
+import { allHosts, fsHostId, hFetch, hostByName, HOSTCONN, hostRetry, processHost } from '../places/filesystem';
+import { focusOpen } from '../places/focus';
+import { MODE, toast } from '../shell/chrome';
+import { cmd } from '../shell/palette';
+import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits } from '../views/agents';
+import { addrOf, backlinksOfTitle, FS_PREFIX, journalOpen, journalStep, linkEntity, linksLoad, linkTargets, notesLoad,
+  rgGo } from '../views/navigator';
+import { RV, rvQueue } from '../views/review';
+import { setView } from '../views/switch';
+
+// ---- shells by address: the shell_* tools and commands act on a board shell (a path) or the active one.
+/* The shell a shell_* tool acts on: its card, its host and its address. */
+interface ShellTarget { n: TermNode; h: Host | null; addr: string }
+export function shellRef(p: string | undefined): ShellTarget {
+  const n = p ? findNode(p) : activeId && S.nodes[activeId];
+  if (!n || n.kind !== 'term') throw new Error('no shell at ' + (p || '(active)'));
+  const h = processHost(n);
+  if (h?.url === null) throw new Error('Unknown host @' + h.name);
+  return { n, h, addr: addrOf(n) };
+}
+export async function shellLogs(r: ShellTarget, lines: number): Promise<string> {
+  if (r.n.backend === 'pty') { try { const j = await (await hFetch(r.h, '/api/pty/' + r.n.id + '/capture?lines=' + lines)).json(); if (j.text != null) return j.text; } catch {} }
+  const L = live[r.n.id]; return L?.term ? termLines(L, lines).join('\n') : '(not a running shell)';
+}
+/* What /api/status answers: a host's health. */
+interface HostStatusReply {
+  host: string; load?: number[]; mem?: { available: number; total: number }; disk?: { free: number; total: number }; uptime?: number | null;
+  sessions?: { alive?: number };
+  units: { error?: string; active: number; total: number; failed: number; failedNames?: string[] };
+}
+// the status line: counts that are each a click to the matching place; the Attention query lists the same items
+export function attnItems(): RgEntry[] {
+  const items: RgEntry[] = [];
+  for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => { hostRetry(h.url, true); } });
+  for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.dead && live[n.id].backend!.exitReason !== 'hub_restart') items.push({ key: n.id, name: n.name + ' ended', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'shell exited' });
+  for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.parked) items.push({ key: n.id, name: n.name + ' parked', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'host unreachable' });
+  for (const n of nodeList()) {   // agent cards, from the session feed (§3.4.6)
+    const s = n.kind === 'acp' && SESS[n.id], a = (s as SessionSummary | undefined)?.acp, it = { key: n.id, kind: 'iattn', n, dir: false };
+    if (!s) continue;
+    if (s.state === 'waiting_permission') items.push({ ...it, name: n.name + ' needs permission', attn: 'bad', meta: a?.pending?.find(p => p.kind === 'permission')?.title || '' });
+    else if (s.state === 'waiting_input') items.push({ ...it, name: n.name + ' asks a question', attn: 'bad', meta: a?.pending?.[0]?.title || '' });
+    else if (s.state === 'error') items.push({ ...it, name: n.name + ' failed', attn: 'bad', meta: s.fault?.message || a?.last?.error?.message || a?.last?.outcome || '' });
+    else if (s.state === 'done') items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
+  }
+  const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: reviveAll });   // F-A14
+  if (S) for (const s of Object.values(SESS)) if (s.alive && !S.nodes[s.sid] && s.sid !== 'dock' && !String(s.sid).startsWith('ed-') && !(s.kind === 'pty' && s.sid.startsWith('attach_')))   // dock, attach terminals and edwind's PTYs are not cards
+    items.push({ key: 'orphan:' + s.sid, name: (s.kind === 'acp' ? agentLabel(s.acp?.agent) : s.pty?.fg?.comm || 'shell') + ' running without a card', kind: 'iattn', attn: 'bad', dir: false, meta: s.cwd || '', go: () => adoptOrphan(s) });
+  for (const r of meshFlat().filter(obsWaits))   // F-A47: a session some harness reports; an agent card that waits is listed above. In a card, the card is the place
+    items.push({ key: 'obs:' + r.id, name: meshName(r) + ' ' + meshWants(r.state), kind: 'iattn', attn: 'bad', dir: false, meta: '@' + r.host + ' · ' + meshDoing(r), ...(r.card ? { n: r.card } : { go: () => meshOpen(r.id) }) });
+  const due = RV.loaded ? rvQueue().dueNow.length : 0; if (due) items.push({ key: 'attn:review', name: due + ' card' + (due === 1 ? '' : 's') + ' due', kind: 'iattn', dir: false, meta: 'review', go: () => setView('review') });
+  return items;
+}
+export function attnList(): RgEntry[] { return attnItems(); }
+// F-A14: agent cards whose session ended but can be revived (after a hub restart), and ↻ on every one of them.
+export function agentsDetached(): BoardNode[] { return S ? nodeList().filter(n => { const s = n.kind === 'acp' && SESS[n.id]; return !!s && !s.alive && !!s.acp?.revivable; }) : []; }
+export function reviveAll(): void {
+  const ns = agentsDetached(); if (!ns.length) return toast('No detached agent to revive.');
+  let k = 0; for (const n of ns) { const b = live[n.id]?.backend; if (b?.revive) { b.revive(); k++; } }
+  toast(`Reviving ${k} agent${k === 1 ? '' : 's'}` + (k < ns.length ? ` (${ns.length - k} not open in this tab)` : '') + '.');
+}
+// F-A12: the out-of-page signal. An agent card whose session turns bad while this page is hidden counts in the title
+// ("(N) "), in the app badge where there is one, and in a notification tagged with its sid, whose click focuses this
+// page (or opens one) at the card full screen. Seen again when the page is visible. Desktop only for v1.
+export const ATTN_SIG = { unseen: new Set<string>(), base: document.title };
+export function attnSignal(sid: string, was: SessionState | undefined, now: SessionState, name = S?.nodes[sid]?.kind === 'acp' ? S.nodes[sid].name : ''): void {
+  if (!name || was === undefined || ACP_BAD.has(was) || !ACP_BAD.has(now) || !document.hidden || MODE.v === 'phone' || ATTN_SIG.unseen.has(sid)) return;   // once per card until the page is seen
+  ATTN_SIG.unseen.add(sid); attnTitle();
+  try { (navigator as Navigator & { setAppBadge?: (n: number) => Promise<void> }).setAppBadge?.(ATTN_SIG.unseen.size)?.catch(() => {}); } catch {}
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
+  navigator.serviceWorker.ready.then(r => r.showNotification(`${name} ${meshWants(now)}`, { tag: sid, body: 'Workbench · ' + (INFO?.host || location.host), data: { sid } })).catch(() => {});
+}
+function attnTitle(): void { const k = ATTN_SIG.unseen.size; document.title = (k ? `(${k}) ` : '') + ATTN_SIG.base; }
+export function attnSeen(): void {
+  if (!ATTN_SIG.unseen.size) return;
+  ATTN_SIG.unseen.clear(); attnTitle();
+  try { (navigator as Navigator & { clearAppBadge?: () => Promise<void> }).clearAppBadge?.()?.catch(() => {}); } catch {}
+}
+// A notification's click (sw.ts posts {t:'focus', sid}, or opens /?focus=SID): the card full screen.
+export function attnFocus(sid: string | null): void { attnSeen(); const n = sid && S?.nodes[sid]; if (n) focusOpen(n); else if (sid && OBS[sid]) meshOpen(sid); }
+// Asked from a user gesture only (a new agent card, the chips, the palette); never on desktop-less phones.
+export function notifyAsk(): void { try { if (MODE.v !== 'phone' && typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); } catch {} }
+export function attnCount(): number { try { return attnItems().length; } catch { return 0; } }
+export function statusCounts(): StatusCounts {
+  const hosts = allHosts(), down = hosts.filter(h => HOSTCONN[h.url]?.down).length;
+  const acps = nodeList().filter(n => n.kind === 'acp'), st = (n: BoardNode) => SESS[n.id]?.state;
+  const agents = nodeList().filter(n => n.kind === 'term' && n.backend === 'pty' && tagsOf(n).includes('agent') && !live[n.id]?.backend?.dead).length + acps.filter(n => st(n) && st(n) !== 'exited' && st(n) !== 'detached').length;
+  const waiting = acps.filter(n => ACP_BAD.has(st(n))).length;
+  const due = RV.loaded ? rvQueue().dueNow.length : null;
+  const mesh = INFO?.mesh ? meshFlat().filter(r => r.live) : [];
+  return { hosts: hosts.length, down, agents, waiting, mesh: mesh.length, meshWaiting: mesh.filter(meshBad).length, due };
+}
+export function statusRender(): void {
+  const box = $('#st-host'); if (!box) return;
+  const c = statusCounts(); box.replaceChildren();
+  const add = (text: string, title: string, cls: string, fn: () => unknown) => { const b = el('button', 'stc' + (cls ? ' ' + cls : ''), text); b.title = title; b.onclick = fn; box.append(b); };
+  if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => { setView('ranger'); rgGo('root'); });
+  add('✦ ' + c.agents + (c.waiting ? ' · ' + c.waiting + ' waiting' : ''), c.agents + ' agent card(s) and shell(s) running an agent' + (c.waiting ? ', ' + c.waiting + ' waiting for you. Click: the next waiting card (F-A15).' : '. Click: filter the canvas by #agent.'), c.waiting ? 'bad' : '', () => {
+    if (c.waiting) { notifyAsk(); attnNext(n => n.kind === 'acp' && ACP_BAD.has(SESS[n.id]?.state)); } else { setView('canvas'); tagFilter('agent'); }
+  });
+  if (INFO?.mesh) add('mesh ' + c.mesh + (c.meshWaiting ? ' · ' + c.meshWaiting + ' waiting' : ''), c.mesh + ' agent session(s) on the hosts of the mesh' + (c.meshWaiting ? ', ' + c.meshWaiting + ' waiting for you' : '') + '. Click: the Agents view (F-A48).', c.meshWaiting ? 'bad' : '', () => meshOpen(meshFlat().find(meshBad)?.id));
+  if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => setView('review'));
+  deskAttnTick(); deskQueryTick(); deskPager();
+  const a = attnCount(), cards = attnBad().size;   // F-A15: with cards that need a look the chip steps through them; else it opens the list
+  add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', ((e: MouseEvent) => { if (cards && !e.shiftKey) { notifyAsk(); attnNext(); } else { setView('ranger'); rgGo('attn:'); } }) as () => unknown);
+}
+function statusTick(): void { if (S) statusRender(); }
+
+export function registerShellTools(): void {
+  AGENT_TOOLS.push(
+    { name: 'shell_send', description: 'Type text into a shell and (by default) press Enter. path: a board path, or empty for the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, text: { type: 'string' }, enter: { type: 'boolean' } }, required: ['text'] },
+      run: async ({ path, text, enter = true }: { path?: string; text: string; enter?: boolean }) => { const r = shellRef(path); const L = live[r.n.id]; if (!L?.backend) throw new Error(r.addr + ' is not running'); L.backend.input(str(text).replace(/\n/g, '\r') + (enter ? '\r' : '')); pulse(r.n.id); return 'sent to ' + r.addr; } },
+    { name: 'shell_interrupt', description: 'Send Ctrl-C to a shell (board path, or the active shell).', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+      run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (!L?.backend) throw new Error(r.addr + ' is not running'); L.backend.input('\x03'); return 'interrupted ' + r.addr; } },
+    { name: 'shell_logs', description: 'The last lines of a shell: the server\'s scrollback for a PTY, else the terminal buffer. path: board path, or empty for the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, lines: { type: 'number' } } },
+      run: async ({ path, lines = 200 }: { path?: string; lines?: number } = {}) => shellLogs(shellRef(path), Math.max(1, Math.min(+lines || 200, 5000))) },
+    { name: 'shell_kill', description: 'End a shell\'s process. The card stays and shows the exit. path: board path, or the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+      run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (L?.backend?.end) L.backend.end(true); else throw new Error(r.addr + ' is not running'); return 'killed ' + r.addr; } }
+  );
+  cmd('Shell: interrupt the active shell (Ctrl-C)', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
+  cmd('Shell: kill the active shell\'s process', () => { try { const r = shellRef(''); const L = live[r.n.id]; if (L?.backend?.end) confirmSessionKill(r.n, L); else toast('This shell is not running.'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
+  cmd('Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); let target: ShellTarget; try { target = shellRef(''); } catch (e) { return toast(e.message); } const text = await shellLogs(target, 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, '', () => n0()?.kind === 'term');
+  navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.t === 'focus') attnFocus(String(e.data.sid)); });
+  cmd('Attention: notify me when a card needs a look while this tab is hidden', () => { if (typeof Notification === 'undefined') return toast('This browser has no notifications.'); Notification.requestPermission().then(p => toast('Notifications: ' + p)); });
+  cmd('Agents: revive all detached agents', () => reviveAll(), '', () => agentsDetached().length > 0);
+  setInterval(statusTick, 20000);
+  setTimeout(statusTick, 1500);
+  cmd('Attention: what needs a look (addresses)', () => { setView('ranger'); rgGo('attn:'); }, '', () => true);
+  AGENT_TOOLS.push(
+    { name: 'backlinks', description: 'Pages and notes that link to a title ([[Title]]): one line each with page:line and the linking text. Also the count of links out.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
+      run: async ({ title }: { title: string }) => { await notesLoad(); await linksLoad(true); const e = linkEntity(title); const bl = backlinksOfTitle(e ? e.title : title); return [(e ? e.title : title) + ': ← ' + bl.length + ' in' + (e ? ', → ' + linkTargets(e).length + ' out' : ' (no page or note with this title)'), ...bl.map(b => `${b.title}:${b.line} · ${b.text.slice(0, 120)}`)].join('\n'); } },
+    { name: 'journal', description: 'Open or create the journal entry for a day (YYYY-MM-DD or "today"); or step: "next" / "previous" from the open day.', inputSchema: { type: 'object', properties: { day: { type: 'string' } } },
+      run: async ({ day }: { day?: string } = {}) => { const d = (day || 'today').trim(); const r: { name?: string; title?: string; path?: string } | null = d === 'next' ? await journalStep(1) : d === 'previous' || d === 'prev' ? await journalStep(-1) : await journalOpen(d === 'today' ? TODAY : d); return r ? 'journal ' + (r.name || r.title || r.path) : 'no entry'; } },
+  );
+  AGENT_TOOLS.push(
+    { name: 'host_status', description: 'Health of a host: load, memory, disk, uptime, shells, unit counts (failed names). host: a name from hosts.json (empty = the serving daemon).', inputSchema: { type: 'object', properties: { host: { type: 'string' } } },
+      run: async ({ host }: { host?: string } = {}) => { const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host); const j: HostStatusReply = await (await hFetch(h, '/api/status')).json(); const gb = (b: number) => (b / 2 ** 30).toFixed(1) + ' G'; return [`@${j.host}`, j.load ? 'load ' + j.load.map(x => x.toFixed(2)).join(' ') : '', j.mem ? 'mem ' + gb(j.mem.available) + ' free of ' + gb(j.mem.total) : '', j.disk ? 'disk / ' + gb(j.disk.free) + ' free of ' + gb(j.disk.total) : '', j.uptime != null ? 'up ' + Math.floor(j.uptime / 3600) + ' h' : '', `shells ${j.sessions?.alive ?? '?'}`, j.units?.error ? 'units: ' + j.units.error : `units ${j.units.active}/${j.units.total} active, ${j.units.failed} failed` + (j.units.failedNames?.length ? ' (' + j.units.failedNames.join(', ') + ')' : '')].filter(Boolean).join(' · '); } }
+  );
+}

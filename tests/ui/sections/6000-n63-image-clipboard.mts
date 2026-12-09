@@ -1,4 +1,4 @@
-import { check, section, until } from '../shared.mts';
+import { check, section, serveWebFixture, until, webFixtureHost } from '../shared.mts';
 import { api, dpage, pageText, settled } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
 
@@ -10,7 +10,9 @@ await section('N63', async () => {
   let D: TailPage | undefined;
   try {
     D = await dpage(); await settled(D);
-    const st = await D.evaluate(async () => {
+    const webUrl = `https://${webFixtureHost}/paste`;
+    await serveWebFixture(D, webUrl);
+    const st = await D.evaluate(async webUrl => {
       const C = window.__canvas, S = C.S, out: Record<string, any> = {}; // any: each step's findings, read by the checks below
       if (C.WS.cur) C.wsLeave(); if (C.DESK.cur) C.deskGo(0, true); C.pickClear(); (document.activeElement as HTMLElement | null)?.blur?.();
       const png = (w: number, h: number) => new Promise<File>(r => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g!.fillStyle = '#c03'; g!.fillRect(0, 0, w, h); c.toBlob(b => r(new File([b!], 'red.png', { type: 'image/png' })), 'image/png'); });
@@ -61,8 +63,8 @@ await section('N63', async () => {
       dt = new DataTransfer(); dt.setData('text/plain', 'n62 label'); paste(dt);
       out.label = S.shapes.length === shapes0 + 1 && S.shapes[S.shapes.length - 1].type === 'text' && S.shapes[S.shapes.length - 1].text === 'n62 label';
       const label = S.shapes[S.shapes.length - 1];
-      dt = new DataTransfer(); dt.setData('text/plain', 'https://example.org/n62'); paste(dt);
-      const web = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'web' && n.url === 'https://example.org/n62');
+      dt = new DataTransfer(); dt.setData('text/plain', webUrl); paste(dt);
+      const web = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'web' && n.url === webUrl);
       dt = new DataTransfer(); dt.setData('text/plain', '# n62 notes\n\nfirst line\nsecond line'); paste(dt);
       const pg = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'buffer' && n.name === 'n62 notes');
       out.text = { web: !!web, page: pg && pg.id, nodes: Object.keys(S.nodes).length - nodes0 };
@@ -86,7 +88,7 @@ await section('N63', async () => {
       out.bound = bound;
       out.made = [...fresh().map(n => n.id), web?.id, pg?.id, ...(out.extra || [])].filter(Boolean);
       return out;
-    });
+    }, webUrl);
     const pageOk = st.text.page && /second line/.test(await pageText(D, st.text.page));
     await settled(D);
     // the save is debounced: wait for the board file to name the image

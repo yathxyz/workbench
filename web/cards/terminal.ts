@@ -1,0 +1,178 @@
+import { backoff, NET, netKick, WAKE } from '../board/connection';
+import { dirty } from '../board/persistence';
+import { INFO } from '../board/rpc';
+import { activity } from '../canvas/camera';
+import { updateTitle } from '../canvas/cards';
+import { retag } from '../canvas/tags';
+import { Reap } from './agent';
+import { activeId, live, pathOf, S } from '../core/state';
+import { cwdMoved, hostAuto, hostDown, hostUp, hWs, processHost, rpcFor } from '../places/filesystem';
+import { meshRender } from '../views/agents';
+import { VIEW } from '../views/switch';
+
+// ------------------------------------------------------------------ backends
+// Real PTY through wb-hub. The hub keeps the session alive across reloads and replays recent output.
+// A real shell on the server (/pty, §3.5.1). `spawn` is true only on the first open of a card or temporary viewer
+// made in this page, or on Enter on an ended or not-found shell card. Reconnects attach with `resume` (SEC-2, F-A6).
+const IN_CHUNK = 262144;   // characters per `in` message: worst-case JSON escaping stays under the web's message cap
+const EXIT_TEXT: Partial<Record<PtyExitReason, string>> = {
+  hub_restart: 'the Workbench hub restarted: press Enter to start a new shell',
+  killed: 'process killed: press Enter to start a new one',
+  spawn_failed: 'could not start: press Enter to try again',
+};
+// Board, server or host text written into a terminal: control characters show escaped, so the text cannot rewrite the
+// prompt it sits in (SEC-2), and a long value is cut with a visible mark.
+function plain(s: unknown): string {
+  const t = String(s).replace(/[\x00-\x1f\x7f-\x9f]/g, c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+  return t.length > 200 ? t.slice(0, 200) + '…' : t;
+}
+// A card's shell is a name in the hub's syntax for one (DELTA-1 §B.5); anything else on a board is never shown or sent.
+export const shellName: (n: { shell?: string }) => string = n => /^[a-z0-9-]{1,32}$/.test(n.shell || '') ? n.shell! : '';
+export class PtyBackend implements CardBackend, Wakeable {
+  declare n: TermNode; declare t: XtermTerminal; declare L: LiveEntry; declare spawn: boolean; declare tries: number;
+  declare resume?: { stream: number; out: number }; declare disposed?: boolean; declare timer?: number; declare waitHub: boolean;
+  declare host: HostBinding; declare parked: boolean; declare final: boolean; declare helloSeen: boolean; declare ws?: WebSocket;
+  declare dead?: boolean; declare exitReason?: PtyExitReason | null; declare epoch?: number; declare lost?: boolean; declare helloed?: boolean;
+  declare respawning?: boolean; declare shellOffer?: boolean;
+  declare attachError?: string;
+  constructor(n: TermNode, term: XtermTerminal, L: LiveEntry) { this.n = n; this.t = term; this.L = L; this.spawn = !!n._spawn; delete n._spawn; this.tries = 0; this.connect(); }
+  openMsg(): string {
+    const n = this.n, m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: n.id, cmd: n.cmd || '', parent: n.spawnFrom || '', cwd: n.cwd || '', cols: this.t.cols, rows: this.t.rows, env: { CANVAS_NODE: pathOf(n.id), ...(n.env || {}) }, spawn: this.spawn };
+    if (this.spawn && n._attach) { delete m.cmd; m.attach = n._attach; }
+    if (this.spawn && shellName(n)) m.shell = n.shell;
+    if (!this.spawn && this.resume) m.resume = this.resume;
+    return JSON.stringify(m);
+  }
+  connect(): void {
+    if (this.disposed) return;
+    clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
+    const h = this.host = processHost(this.n);
+    if (h?.url === null) {
+      this.final = true; this.dead = true;
+      this.t.write(`\r\n\x1b[33m[Unknown host @${plain(h.name)}: check the folder binding, then press Enter to retry.]\x1b[0m\r\n`);
+      return;
+    }
+    if (h) { this.n.hostUrl = h.url; rpcFor(h); } else delete this.n.hostUrl;
+    this.parked = false; this.final = false; this.helloSeen = false;
+    const ws = this.ws = new WebSocket(hWs(h, '/pty'));
+    ws.onopen = () => {
+      if (this.disposed || ws !== this.ws || ws.readyState !== 1) return;
+      ws.send(this.openMsg()); this.spawn = false; if (h) { this.tries = 0; hostUp(h); }   // a reconnect never spawns
+    };
+    ws.onmessage = ev => {
+      if (this.disposed || ws !== this.ws) return;
+      let m: PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.t === 'hello') {
+        this.dead = false; this.exitReason = null; this.helloSeen = true; this.tries = 0; this.epoch = m.epoch;
+        this.final = false;   // a respawn on the socket a failed open left open is live again
+        this.L?.el.classList.remove('net-wait');
+        if (m.stream != null) this.resume = { stream: m.stream, out: m.out! };
+        if (m.new) {
+          if (this.n.adopted) { delete this.n.adopted; dirty(); }
+          if (this.lost || (this.helloed && !this.respawning)) this.t.write('\r\n\x1b[33m[new shell: the server had no session for this card]\x1b[0m\r\n');
+        } else if (m.resumed) this.t.write(m.replay || '');   // the ring tail after our offset: the scrollback stays
+        else { this.t.reset(); this.t.write(m.replay || ''); }
+        this.helloed = true; this.respawning = false; this.lost = false;
+      } else if (m.t === 'out') { this.t.write(m.d); if (m.out != null && this.resume) this.resume.out = m.out; activity(this.n.id); }
+      else if (m.t === 'fg') { if (this.n.fg !== m.comm) { this.n.fg = m.comm; if (S.nodes[this.n.id] === this.n) retag(this.n); } if (m.cwd && this.n.cwdLive !== m.cwd) { this.n.cwdLive = m.cwd; if (S.nodes[this.n.id] === this.n) cwdMoved(this.n); } }
+      else if (m.t === 'exit') {
+        this.dead = true; this.exitReason = m.reason || null;
+        const how = m.code != null ? ` with code ${m.code}` : m.signal ? ` (signal ${m.signal})` : '';
+        if (this.n._attach) {
+          const reason = m.reason === 'hub_restart' ? 'the Workbench hub restarted' : m.reason === 'spawn_failed' ? 'could not start the attachment' : m.reason === 'killed' ? 'the viewer was killed' : `the process exited${how}`;
+          return this.attachFailed(reason);
+        }
+        this.t.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
+      } else if (m.t === 'gone') this.goneElsewhere(m.epoch);
+      else if (m.t === 'error') {
+        if (!this.helloSeen) this.final = true;   // a failed open: the server closes 1000, nothing to reconnect to (F-A4)
+        this.dead = true;
+        if (this.n._attach) return this.attachFailed(m.error || 'could not open the terminal');
+        if (m.code === 'not_found') {
+          const env = Object.keys(this.n.env || {});   // a board's env changes what starts too (PROMPT_COMMAND, BASH_ENV)
+          this.lost = true; this.t.write(`\r\n\x1b[33m[No session: press Enter to start ${plain(this.n.cmd || shellName(this.n) || 'a shell')}${env.length ? ' with env ' + plain(env.join(' ')) : ''}]\x1b[0m\r\n`);
+        }
+        else if (m.code === 'bad_request' && shellName(this.n) && INFO?.defaultShell && /^shell .* not available/.test(m.error || '')) this.offerDefault();
+        else this.t.write('\r\n\x1b[31m' + plain(m.error) + '\x1b[0m\r\n');
+      }
+    };
+    ws.onclose = ev => {
+      if (this.disposed || ws !== this.ws) return;
+      if (h) {
+        hostDown(h);
+        if (hostAuto(this.n)) { this.tries = (this.tries || 0) + 1; setTimeout(() => this.connect(), Math.min(15000, 1200 * 2 ** Math.min(this.tries, 4))); }
+        else { this.parked = true; this.t.write(`\r\n\x1b[2m[@${plain(h.name)} is unreachable. ↻ on the folder tab, or entering the workspace, reconnects.]\x1b[0m\r\n`); }
+        return;
+      }
+      // §3.5.4: 1000/1008/1009 are final and keep the card's state; 1013 waits for the hub; the rest back off.
+      if (this.final || [1000, 1008, 1009].includes(ev.code)) {
+        this.final = true;
+        const reason = ev.code === 1009 ? 'message too big' : ev.code === 1008 ? 'protocol error' : 'connection closed';
+        if (this.n._attach) { if (!this.attachError) this.attachFailed(reason); }
+        else if (ev.code === 1008 || ev.code === 1009) this.t.write(`\r\n\x1b[31m[connection closed: ${reason} (${ev.code}): press Enter to reopen]\x1b[0m\r\n`);
+        else if (!this.dead) this.t.write('\r\n\x1b[2m[connection closed: press Enter to start a new shell]\x1b[0m\r\n');
+        this.dead = true; this.L?.el.classList.remove('net-wait');
+        return;
+      }
+      this.L?.el.classList.add('net-wait'); WAKE.add(this);
+      if (ev.code === 1013) { this.waitHub = true; this.timer = setTimeout(() => this.wake(), 30000); return; }
+      netKick();
+      if (NET.state !== 'signed_out' && NET.state !== 'forbidden') this.timer = setTimeout(() => this.connect(), backoff(this.tries++));
+    };
+  }
+  attachFailed(reason: string): void {
+    this.final = true; this.dead = true; this.attachError = reason;
+    if (live.$agentsAttach === this.L) meshRender();
+  }
+  wake(): void { if (!this.disposed && !this.final && !this.host && this.ws && this.ws.readyState > 1) { this.tries = 0; this.connect(); } }
+  reconnect(): void { if (this.parked && !this.disposed) { this.tries = 0; this.connect(); } }
+  // /rpc or /pty `gone`: the session was ended in another tab or by wb; never reconnect or respawn on our own (ROB-19)
+  goneElsewhere(epoch?: number | null): void {
+    if (epoch != null && this.epoch != null && epoch !== this.epoch) return;
+    if (this.final) return;
+    this.final = true; this.dead = true; clearTimeout(this.timer); WAKE.delete(this); this.L?.el.classList.remove('net-wait');
+    if (this.n._attach) this.attachFailed('the viewer was ended elsewhere');
+    else this.t.write('\r\n\x1b[2m[this session was ended elsewhere: press Enter to start a new one]\x1b[0m\r\n');
+    try { this.ws?.close(); } catch {}
+  }
+  offerDefault(): void { this.shellOffer = true; this.t.write(`\r\n\x1b[33m[the shell ${shellName(this.n)} is not available here: press Enter to start ${plain(INFO!.defaultShell)}]\x1b[0m\r\n`); }
+  // Enter on an ended or not-found card: an explicit spawn with the card's shell, or the default one the card offered
+  respawn(): void {
+    if (!this.shellOffer && shellName(this.n) && INFO?.shells && INFO.defaultShell && !INFO.shells.includes(this.n.shell!)) return this.offerDefault();
+    if (this.shellOffer) { this.shellOffer = false; this.n.shell = INFO!.defaultShell; updateTitle(this.n); dirty(); }
+    this.dead = false; this.respawning = true; this.spawn = true;
+    // after a failed open the server is closing this socket (1000), so the spawn needs a new one
+    if (this.ws?.readyState === 1 && !this.final) { this.ws.send(this.openMsg()); this.spawn = false; } else this.connect();
+  }
+  send(d: string): void {
+    if (this.ws?.readyState !== 1) return;
+    for (let i = 0; i < d.length;) {
+      let j = Math.min(d.length, i + IN_CHUNK);
+      if (j < d.length && /[\ud800-\udbff]/.test(d[j - 1])) j--;   // never split a surrogate pair
+      this.ws.send(JSON.stringify({ t: 'in', d: d.slice(i, j) })); i = j;
+    }
+  }
+  input(d: string): void {
+    if (this.host?.url === null) { if (d === '\r') this.connect(); return; }
+    if (this.dead) { if (!this.n._attach && d === '\r') this.respawn(); return; }
+    this.send(d);
+  }
+  // only the tab the user is looking at sizes the PTY (ROB-8): the active card, or a terminal holding the keyboard (the dock is never a card)
+  resize(cols: number, rows: number): void { if (this.ws?.readyState === 1 && document.visibilityState === 'visible' && document.hasFocus() && (VIEW === 'canvas' && activeId === this.n.id || this.L?.body?.contains(document.activeElement))) this.ws.send(JSON.stringify({ t: 'resize', cols, rows })); }
+  // the card goes, and its session with it (a kill without `session` forgets it).
+  // Without an open socket the kill waits for the server; a connecting socket is dropped before it can send its open.
+  kill(): void {
+    this.disposed = true; clearTimeout(this.timer); WAKE.delete(this);
+    if (this.host?.url === null) return;   // never attach to or reap a session on a substitute host
+    if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify({ t: 'kill' })); setTimeout(() => this.ws?.close(), 50); }
+    else {
+      try { this.ws?.close(); } catch {}
+      // A temporary viewer cancelled before its first open was sent cannot exist on the hub.
+      if (!this.n._attach || !this.spawn) new Reap('/pty', { t: 'open', id: this.n.id, spawn: false }, { t: 'kill' }, undefined, this.host);
+    }
+  }
+  // the card went in another tab: close here, the session is not ours to end
+  dispose(): void { this.disposed = true; clearTimeout(this.timer); WAKE.delete(this); try { this.ws?.close(); } catch {} }
+  // end the process but keep the card (session: true keeps the session record): it shows the exit and Enter starts anew
+  end(session?: boolean): void { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ t: 'kill', session })); }
+}

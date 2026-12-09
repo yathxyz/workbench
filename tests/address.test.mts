@@ -1,10 +1,10 @@
 // Golden test for Edwin's scm/address.scm (edwind spec §16.1 row `edit-address`, §10.1 "Addresses"):
 // block-address, format-address and resolve-address in Scheme give the same results as
-// bufferAddress, fmtAddr and resolveBufferAddress in web/app.ts over generated cases.
+// bufferAddress, fmtAddr and resolveBufferAddress in web/pages/address.ts over generated cases.
 //
-// The three JavaScript functions are cut out of app.ts (types stripped) by their source text and run in a vm
-// context with small stand-ins for the page: nodeList() over generated buffers, pageState(n).doc as app.ts's own
-// TextDoc (cut out the same way), and clamp. Cases come from a seeded generator, so a
+// The address functions and TextDoc are lifted by name from the page modules and run in a vm
+// with nodeList() over generated buffers, pageState(n).doc over TextDoc, and clamp.
+// Cases come from a seeded generator, so a
 // failing case is one integer; those go to address-seeds.json and are replayed first (R16.1).
 // Run: WB_EDWIN=<an edwin checkout> NODE_PATH=tools/node_modules node --test tests/address.test.mts
 // (ADDRESS_RUNS, ADDRESS_SEED tune fast-check).
@@ -25,11 +25,11 @@ type SchemeValue = any; // any: a value of Edwin's Scheme (scheme-load.mts there
 interface Page { name: string; text: string; kind?: string }
 /* A page as the page's nodeList() gives it. */
 interface PageNode { id: string; kind: string; name: string }
-/* A TextDoc from web/app.ts, opaque here: only app.js reads it. */
+/* A TextDoc from web/pages/text-doc.ts, opaque here: only the address functions read it. */
 type Doc = unknown;
 /* An address as bufferAddress gives it. */
 interface JsAddress { name: string; path: string[]; para: number; quote: string }
-/* The three functions cut out of web/app.ts, run in the vm context. */
+/* The page's three address functions, run in the vm context. */
 interface AppAddresses {
   bufferAddress(n: { name: string }, state: { doc: Doc }, pos: number): JsAddress;
   fmtAddr(a: JsAddress): string;
@@ -56,15 +56,15 @@ const schemeResolve = (q: string, pages: Page[]) => {
 };
 
 // ---------------------------------------------------------------- the JavaScript side
-// The page's source with its types stripped, as the browser gets it (tools/strip.mts).
-const appSource = stripTypeScriptTypes(readFileSync(new URL('../web/app.ts', import.meta.url), 'utf8'), { mode: 'strip' });
-const cut = appSource.match(/function bufferAddress\([^)]*\)[^{]*\{[\s\S]*?\n(?=\/\/ -{10,} )/);
-assert.ok(cut, 'bufferAddress is in web/app.ts');
-const jsSource = cut[0];
-for (const fn of ['function fmtAddr(', 'function resolveBufferAddress(']) assert.ok(jsSource.includes(fn), `${fn} follows bufferAddress`);
-// The page's text as the address code reads it (pageState(n).doc): app.ts's TextDoc.
-const docCut = appSource.match(/\nclass TextDoc [^{]*\{[\s\S]*?\n\}\n/);
-assert.ok(docCut, 'class TextDoc is in web/app.ts');
+const source = (module: string) => stripTypeScriptTypes(readFileSync(new URL(`../web/pages/${module}.ts`, import.meta.url), 'utf8'), { mode: 'strip' });
+const addresses = source('address'), textDoc = source('text-doc');
+function declaration(src: string, header: string) {
+  // Match a named top-level declaration, including one-line functions. Do not execute module startup in the VM.
+  const m = src.match(new RegExp(`^(?:export )?(${header}\\b[^\\n]*?\\{(?:[^\\n]*\\}$|[\\s\\S]*?\\n\\}))`, 'm'));
+  assert.ok(m, `missing page declaration: ${header}`);
+  return m[1];
+}
+const jsSource = ['bufferAddress', 'fmtAddr', 'resolveBufferAddress'].map(name => declaration(addresses, `function ${name}`)).join('\n');
 
 const page: { pages: PageNode[]; docs: Record<string, Doc> } = { pages: [], docs: {} };
 const ctx = vm.createContext({
@@ -73,7 +73,7 @@ const ctx = vm.createContext({
   // the page's state (app.js pageState): {doc} over its text
   pageState: (n: PageNode) => (n.id in page.docs ? { doc: page.docs[n.id] } : null),
 });
-vm.runInContext(docCut[0] + '\nglobalThis.TextDoc = TextDoc;\n' + jsSource, ctx, { filename: 'app.js (addresses)' });
+vm.runInContext(declaration(textDoc, 'class TextDoc') + '\nglobalThis.TextDoc = TextDoc;\n' + jsSource, ctx, { filename: 'page addresses' });
 const { bufferAddress, fmtAddr, resolveBufferAddress } = ctx as AppAddresses;
 const TextDoc = (ctx as { TextDoc: new (text: string) => Doc }).TextDoc;
 const makeDoc = (text: string): Doc => new TextDoc(text);

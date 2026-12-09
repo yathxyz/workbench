@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, shot, sleep, state, until, watchErrors } from './shared.mts';
+import { check, serveWebFixture, shot, sleep, state, until, watchErrors, webFixtureHost } from './shared.mts';
 import { H, api, dpage, newTerm, settled } from './daemon.mts';
 import { boardFiles } from './board-files.mts';
 
@@ -109,8 +109,19 @@ const adopted = await p.evaluate(async pid => {   // another tab removed the pag
 check('block card: a page removed in another tab leaves a notice in its cards', !adopted.page && adopted.hidden === false && adopted.text === 'The page this card came from is gone.', JSON.stringify(adopted));
 await p.evaluate(pid => { const c = window.__canvas; for (const n of Object.values<ArtifactNode>(c.S.nodes)) if (n.block?.page === pid) c.removeNode(n.id); if (c.S.nodes[pid]) c.removeNode(pid); }, st.page);
 // Original card kinds around the terminal.
-st = await p.evaluate(() => { const w = window.__canvas.newWeb('example.org/a'); const s = window.__canvas.newSketch(); const L = window.__canvas.live[w.id]; return { url: w.url, name: w.name, frame: !!L.frame, bar: !!L.urlInput, sketch: s.kind, agentHidden: !document.querySelector('#add-agent'), emacsGone: !document.querySelector('#add-emacs') }; });
-check('web and sketch nodes, agent button hidden', st.url === 'https://example.org/a' && st.name === 'example.org' && st.frame && st.bar && st.sketch === 'sketch' && st.agentHidden && st.emacsGone, JSON.stringify(st));
+const webUrl = `https://${webFixtureHost}/a`;
+await serveWebFixture(p, webUrl);
+st = await p.evaluate(host => { const w = window.__canvas.newWeb(host + '/a'); const s = window.__canvas.newSketch(); const L = window.__canvas.live[w.id]; return { id: w.id, url: w.url, name: w.name, frame: !!L.frame, bar: !!L.urlInput, sketch: s.kind, agentHidden: !document.querySelector('#add-agent'), emacsGone: !document.querySelector('#add-emacs') }; }, webFixtureHost);
+check('web and sketch nodes, agent button hidden', st.url === webUrl && st.name === webFixtureHost && st.frame && st.bar && st.sketch === 'sketch' && st.agentHidden && st.emacsGone, JSON.stringify(st));
+const webCard = p.locator(`.node[data-id="${st.id}"]`), addressInput = webCard.locator('.web-bar input');
+const hostPortPath = `${webFixtureHost}:${new URL(p.url()).port}/address?q=1`, portUrl = 'https://' + hostPortPath;
+await serveWebFixture(p, portUrl);
+await addressInput.fill(hostPortPath);
+await addressInput.press('Enter');
+check('A bare host and numeric port in the address bar opens the HTTPS destination, preserving port and path',
+  await addressInput.inputValue() === portUrl && await webCard.locator('iframe').getAttribute('src') === portUrl && await p.evaluate(id => window.__canvas.S.nodes[id].url === window.__canvas.live[id].urlInput.value, st.id));
+await addressInput.fill('javascript:123'); await addressInput.press('Enter');
+check('A script scheme with numeric content is still refused', await addressInput.inputValue() === '' && await webCard.locator('iframe').getAttribute('src') === null);
 await p.evaluate(() => { for (const n of Object.values<BoardNode>(window.__canvas.S.nodes)) if (n.kind === 'web' || n.kind === 'sketch') window.__canvas.removeNode(n.id); });
 // review view
 const appendNote = async (path: string, text: string) => {
@@ -735,7 +746,8 @@ const st3 = await p.evaluate(prev => { const C = window.__canvas; const d = C.RG
 check('[d / ]d in the navigator step to the previous / next day that has an entry', /earlier/.test(st.toast) && st.dir === 'journal:' + DAYP && st2 === 'journal:' + PREV.replaceAll('-', '/') && st3 === 'journal:' + DAYP, JSON.stringify({ st, st2, st3 }));
 
 // Rendering diffs, elicitation forms, URL requests and agent text.
-st = await p.evaluate(() => {
+const destination = new URL(p.url()); destination.hostname = webFixtureHost;
+st = await p.evaluate(host => {
   const C = window.__canvas, A = C.AcpBackend.prototype, rows = (d: Element) => [...d.querySelectorAll('pre > div')].map(r => r.className + ':' + r.textContent);
   const lines = (k: number, f: (i: number) => string) => Array.from({ length: k }, (_, i) => f(i)).join('\n');
   const fresh = C.lineDiff({ path: '/w/new.txt', oldText: null, newText: 'x\ny' });
@@ -752,18 +764,18 @@ st = await p.evaluate(() => {
     options: [{ optionId: 'y', name: 'Allow', kind: 'allow_once' }, { optionId: 'a', name: 'Always', kind: 'allow_always' }, { optionId: 'n', name: 'Reject', kind: 'reject_once' }] });
   document.body.append(perm);
   const out = { diff: rows(C.lineDiff({ path: '/w/a.txt', oldText: 'a\nb\nc', newText: 'a\nB\nc' })), fresh: rows(fresh), freshPath: fresh.querySelector('.dp').textContent, many,
-    empty, short, big, full, js: url('javascript:alert(1)'), data: url('data:text/html,<b>x</b>'), http: url('http://example.org/'), https: url('https://example.org/login?x=1'),
+    empty, short, big, full, js: url('javascript:alert(1)'), data: url('data:text/html,<b>x</b>'), http: url(`http://${host}/`), https: url(`https://${host}/login?x=1`),
     markup: perm.querySelectorAll('img, script').length, title: perm.querySelector('.ph .tt').textContent, btns: [...perm.querySelectorAll('.acts button')].map(b => (b.className || '-') + '|' + b.dataset.kind + '|' + b.textContent),
     button: document.querySelector<HTMLInputElement>('#add-acp')?.disabled };
   perm.remove(); return out;
-});
+}, destination.host);
 await sleep(300);
 check('lineDiff marks the changed lines, keeps 3 lines of context, folds the rest, and shows a missing oldText as a new file',
   st.diff.join() === 'ctx:  a,del:- b,add:+ B,ctx:  c' && st.fresh.join() === 'add:+ x,add:+ y' && st.freshPath === '/w/new.txt (new file)' && st.many.length === 10 && st.many[0] === 'gap:… 12 unchanged lines' && st.many[4] === 'del:- l15' && st.many[5] === 'add:+ L15' && st.many[9] === 'gap:… 11 unchanged lines', JSON.stringify({ diff: st.diff, fresh: st.fresh, many: st.many }));
 check('an elicitation form checks required, minLength and maximum, and returns the exact content',
   !st.empty.ok && st.empty.err === 'name is required' && st.short.err === 'name: at least 2 characters' && st.big.err === 'n: at most 5' && st.full.ok && JSON.stringify(st.full.content) === JSON.stringify({ color: 'green', n: 3, ok: true, tags: ['b'], name: 'xy' }), JSON.stringify({ empty: st.empty, short: st.short, big: st.big, full: st.full }));
 check('F-A19: a URL request can be opened only when it is https:, shows its host in bold, and renders no link',
-  st.js.off && st.data.off && st.http.off && !st.https.off && st.https.host === 'example.org' && st.js.host === null && [st.js, st.data, st.http, st.https].every(u => u.links === 0), JSON.stringify({ js: st.js, data: st.data, http: st.http, https: st.https }));
+  st.js.off && st.data.off && st.http.off && !st.https.off && st.https.host === destination.host && st.js.host === null && [st.js, st.data, st.http, st.https].every(u => u.links === 0), JSON.stringify({ js: st.js, data: st.data, http: st.http, https: st.https }));
 check('agent text in a permission request stays text; allow_always says remembered; reject is not the primary button; configured agents are available',
   st.markup === 0 && st.title.startsWith('<img') && await p.evaluate(() => window.__xss === undefined) && st.btns[0] === 'go|allow_once|Allow' && st.btns[1] === 'go|allow_always|Always · remembered by Stub' && st.btns[2] === '-|reject_once|Reject' && st.button === false, JSON.stringify({ markup: st.markup, btns: st.btns, button: st.button }));
 st = await p.evaluate(() => {

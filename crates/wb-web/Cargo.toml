@@ -11,7 +11,7 @@ axum = { workspace = true, features = ["ws", "http1", "json", "query", "tokio"] 
 futures-util.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, features = ["rustls", "json", "stream"] }
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs", "net", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

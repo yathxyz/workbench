@@ -39,13 +39,14 @@ nix flake check -L          # package, debug-tests (hub), clippy, fmt, security 
 ```
 
 The JavaScript is TypeScript (erasable syntax only, `tsc --strict`, the flake check `typecheck`). Node 24 runs the
-`.mts` suites as they are. The page's `web/*.ts` are classic scripts that the browser cannot
-strip, so the nix web root carries them as `.js` (`tools/strip.mts`, positions kept). Without nix:
+`.mts` suites as they are. Both builds bundle `web/app.ts` into the classic `app.js` with the esbuild pinned in `tools/package-lock.json`.
+The adjacent `app.js.map` links browser stack locations back to the original TypeScript, including its source text.
+`keys.js`, `bridge.js` and `sw.js` stay separate, with types stripped and source positions preserved. To build directly from a checkout:
 
 ```sh
-(cd tools && npm ci)
+(cd tools && npm ci --ignore-scripts)
 for p in web web/tsconfig.sw.json tests; do tools/node_modules/.bin/tsc -p $p; done
-node tools/strip.mts --web web /tmp/web-root   # web/ with each .ts as .js
+node tools/strip.mts --web web /tmp/web-root
 ```
 
 `tests/harness.py` starts wb-hub, edwind, wb-web and a test Caddy with temporary configuration and
@@ -67,9 +68,9 @@ WB_PLAYWRIGHT=<playwright>/index.mjs WB_HARNESS=tests/harness.py node tests/perf
 
 The test Caddy adds the proxy secret to every request it forwards, so it listens only on a unix
 socket in the harness's private temporary directory (`caddySocket` in the JSON line), never on
-TCP. Add `--dogfood` to use your real home directory for shells, forward the socket from the
-machine your browser runs on with `ssh -L 18443:<caddySocket> <host>`, then open
-`http://127.0.0.1:18443`. `kill -HUP <harness pid>` restarts wb-web while the shells keep running.
+TCP. For shells in your real home directory, add `--dogfood`. On a trusted single-user browser
+machine, run the SSH forwarding command printed by the harness, then open the printed `caddy` URL.
+`kill -HUP <harness pid>` restarts wb-web while the shells keep running.
 
 ## Deploy
 

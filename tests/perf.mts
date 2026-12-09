@@ -10,7 +10,7 @@
 // sketches), separate wheel pan/zoom phases, frame intervals and renderer DOM/heap measurements.
 //
 // It starts the harness (wb-hub, edwind, wb-web, Caddy), joins the browser to Caddy's unix socket through a forwarder on
-// 127.0.0.1:18443 that only this uid may use (as ui.mts does), and walks the scenarios a working day has: load the
+// its reported loopback origin that only this uid may use (as ui.mts does), and walks the scenarios a working day has: load the
 // board, pan and zoom, drag a card, type into a shell, flood a shell with output, type into a page, search the
 // palette, switch views, and the same pan and zoom again on a board with many cards. Each scenario records:
 //   - wall time;
@@ -30,9 +30,9 @@
 // spec (boot against the pre-E4 CodeMirror baseline) are recorded, not asserted: compare two JSON files.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { metrics } from './front-browser.mts';
+import { forwardCaddy } from './ui/forwarder.mts';
 
 // What the init script below collects in the page (window.__perf), and app.ts's frame counters beside it.
 interface PerfEventRec { t: number; name: string; dur: number; proc: number; delay: number; target: string }
@@ -83,28 +83,11 @@ const fails: string[] = [];
 const check = (name: string, ok: boolean, info = '') => { console.log((ok ? 'ok   ' : 'FAIL ') + name, ok ? '' : info); if (!ok) fails.push(name); };
 
 // ---------------- the harness and the forwarder (ui.mts's daemon phase)
-const PORT = 18443, ORIGIN = `http://127.0.0.1:${PORT}`;
 const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
-const harness = spawn('python3', ['-I', HARNESS, '--web-root', ROOT], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
+const harness = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
 let hlog = ''; harness.stderr.on('data', d => { hlog += d; });
-const H = await new Promise<{ caddySocket: string; notesDir: string }>((res, rej) => {
-  let out = ''; harness.stdout.on('data', d => { out += d; const i = out.indexOf('\n'); if (i >= 0) try { res(JSON.parse(out.slice(0, i))); } catch (e) { rej(e); } });
-  harness.on('exit', c => rej(new Error(`harness exited with ${c}\n${hlog}`)));
-});
-const hexPort = (n: number) => n.toString(16).toUpperCase().padStart(4, '0');
-function peerUid(c: net.Socket) {
-  const local = '0100007F:' + hexPort(c.remotePort!), remote = '0100007F:' + hexPort(PORT);
-  for (const l of fs.readFileSync('/proc/net/tcp', 'utf8').split('\n')) { const f = l.trim().split(/\s+/); if (f[1] === local && f[2] === remote) return Number(f[7]); }
-  return -1;
-}
-const fwd = net.createServer(c => {
-  if (c.remoteAddress !== '127.0.0.1' || peerUid(c) !== process.getuid!()) return c.destroy();
-  const u = net.connect(H.caddySocket);
-  const end = () => { c.destroy(); u.destroy(); };
-  for (const s of [c, u]) { s.on('error', end); s.on('close', end); }
-  c.pipe(u); u.pipe(c);
-});
-await new Promise<void>((res, rej) => { fwd.once('error', rej); fwd.listen(PORT, '127.0.0.1', res); });
+const { fwd, info: H } = await forwardCaddy<{ caddy: string; caddySocket: string; notesDir: string }>(harness, () => hlog);
+const ORIGIN = H.caddy;
 
 // ---------------- the page, its probes and the profiler
 const browser = await chromium.launch();

@@ -28,7 +28,7 @@ const mutate = async (p: Page, method: string, tail: string, action: () => Promi
 
 await section('Brain Tasks', async () => {
   const token = randomBytes(32).toString('hex'), tokenFile = path.join(TMP, 'brain-token');
-  const f = await startBrain(token);
+  const f = await startBrain(token, new URL(ORIGIN).hostname);
   const requests: Request[] = [], replies: Response[] = [], streams = new Set<Page>();
   const pages: Page[] = [];
   let enableAttempted = false, previousView: string | undefined;

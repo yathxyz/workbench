@@ -20,10 +20,7 @@ stdenv.mkDerivation {
     ];
   };
 
-  npmDeps = importNpmLock {
-    package = lib.importJSON ../tools/package.json;
-    packageLock = lib.importJSON ../tools/package-lock.json;
-  };
+  npmDeps = import ./npm-deps.nix { inherit lib importNpmLock; };
   npmFlags = [ "--ignore-scripts" ];
 
   nativeBuildInputs = [
@@ -34,6 +31,11 @@ stdenv.mkDerivation {
 
   buildPhase = ''
     runHook preBuild
+    # xterm 5.5 schedules a scroll sync at open (timer) and at reset (RAF). Neither is
+    # cancelled on disposal. The viewport is a Disposable; don't consult its former
+    # renderer once the terminal is gone. Patch the JS entry that esbuild actually reads.
+    substituteInPlace node_modules/@xterm/xterm/lib/xterm.js \
+      --replace-fail 'syncScrollArea(e=!1){' 'syncScrollArea(e=!1){if(this._isDisposed)return;'
     esbuild vendor-entry.js --bundle --minify --format=iife --global-name=V --outfile=vendor.js
     runHook postBuild
   '';

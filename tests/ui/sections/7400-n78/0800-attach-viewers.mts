@@ -128,7 +128,7 @@ export default async function run({
   await row(ids['n78-tmux']).click();
   const manual = await attachButton().isEnabled() && !await hasTerminal() && !attachOpens().some(w => w.open?.attach === ids['n78-tmux']);
   await attachButton().click();
-  const tmux = await attach('farbox:tmux:12:/tmp/n78-tmux/default', 'n78-cat-tmux');
+  const tmux = await attach(H.apiHosts.far + ':tmux:12:/tmp/n78-tmux/default', 'n78-cat-tmux');
   await D.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); await D.keyboard.press('Alt+Digit1');
   const left = await until(async () => !(await sessions()).some(s => s.sid === tmux.sid) && !await D.locator('#mesh-detail .xterm').count(), 15000);
   check('N78: non-Claude tmux needs Open terminal; leaving Agents terminates its temporary PTY and the previous viewer is forgotten',

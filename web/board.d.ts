@@ -63,7 +63,7 @@ interface Board {
 
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
-/* The main views (VIEWS, line 4256). */
+/* The registered top-level views, in the same vocabulary as the standalone key table. */
 type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents';
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
@@ -146,7 +146,7 @@ type FrameMode = 'free' | 'pack' | 'tile' | 'stack';
 /* Which perspective made a derived folder. */
 type FrameDerived = Exclude<PerspName, 'manual'>;
 /* The host a host folder stands for (a copy of a Host). */
-interface FolderHost { name: string; url?: string; token?: string }
+interface FolderHost { name?: string; url?: string; token?: string }
 /* An artifact card: a sandboxed HTML page with capabilities and a small database. */
 interface ArtifactNode extends BoardNodeBase {
   kind: 'artifact';
@@ -393,7 +393,7 @@ interface CardBackend {
   exitReason?: PtyExitReason | null;
   ws?: WebSocket | null;
   waitHub?: boolean;
-  host?: Host | null;
+  host?: HostBinding;
   epoch?: number | null;
   // AcpBackend
   sum?: SessionSummary | null;
@@ -414,6 +414,8 @@ interface ReconnectState { ws: WebSocket | null; tries: number; timer: number | 
 
 /* A host from hosts.json: another canvasd the board reaches (HOSTS line 5063). */
 interface Host { name: string; url: string; token?: string; sample?: boolean }
+/* null is the serving daemon; a named binding without a URL is not the serving daemon. */
+type HostBinding = Host | { name: string; url: null } | null;
 /* A host's connection state (HOSTCONN, line 8107). */
 interface HostConn { rpc?: unknown; down?: boolean; since?: number; home?: string }
 /* The network state (NET, line 313). */

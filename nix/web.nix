@@ -1,4 +1,4 @@
-# The web root: web/ with its TypeScript stripped to JavaScript (tools/strip.mts), the vendored xterm bundle,
+# The web root: the bundled classic app.js, the other entry points stripped by tools/strip.mts, the vendored xterm bundle,
 # pdf.js under vendor/pdfjs/, and the fonts, converted to woff2 from nixpkgs at build time with a generated
 # fonts/fonts.css. No font file lives in the repo. Text files get a gzip sibling (see the end). Edwin's console
 # and frame runtime are not here: wb-web serves the host's edwin-web at /edwin/ (web.json edwinWebRoot), from
@@ -18,6 +18,13 @@ let
     root = ../web;
     fileset = lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/vendor);
   };
+  # npm installs this native program at esbuild/bin/esbuild on the flake's x86_64-linux.
+  # Fetch only that platform, using exactly the artifact and integrity hash from the checkout lock.
+  esbuildBin = (lib.importJSON ../tools/package-lock.json).packages."node_modules/@esbuild/linux-x64";
+  esbuildTarball = fetchurl {
+    url = esbuildBin.resolved;
+    hash = esbuildBin.integrity;
+  };
   # pdf.js for the pdf card (F-A40), which loads it only when a card mounts. Pinned here rather than in tools/'s
   # npm lock, where the package's optional @napi-rs/canvas binaries would come along for nothing. Keep it current:
   # it parses untrusted files in the page's origin (CVE-2024-4367 was a font that ran script).
@@ -30,7 +37,10 @@ let
   noto = "${noto-fonts}/share/fonts/noto";
 in
 runCommand "workbench-web" { nativeBuildInputs = [ nodejs woff2 ]; } ''
-  node ${../tools/strip.mts} --web ${web} $out
+  mkdir -p node_modules/esbuild
+  tar xzf ${esbuildTarball} -C node_modules/esbuild --strip-components=1 package/bin/esbuild
+  cp ${../tools/strip.mts} strip.mts
+  node strip.mts --web ${web} $out
   chmod -R u+w $out
   install -Dm444 -t $out/vendor ${vendor}/vendor.js ${vendor}/xterm.css
   mkdir pdfjs && tar xzf ${pdfjs} -C pdfjs

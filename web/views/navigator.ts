@@ -1,0 +1,554 @@
+import { copyText } from '../board/connection';
+import { ADOPTING, dirty } from '../board/persistence';
+import { attnCount, attnList } from '../board/shell-tools';
+import { AGENT_TOOLS, findNode, n0 } from '../board/tools';
+import { fitAll, termLines } from '../canvas/camera';
+import { badgeOf, deactivate, mount, placeFrame, renderTree, updateAllTitles } from '../canvas/cards';
+import { renderLinks } from '../canvas/edges';
+import { shellDefault } from '../canvas/input';
+import { FICON, folderPath, fullPath, kidsOf, PAD, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
+import { addNode, jumpNode, removeNode, viewCenterWorld } from '../canvas/nodes';
+import { adopt, findFolder, jumpFolder } from '../canvas/selection';
+import { setTags, tagsOf } from '../canvas/tags';
+import { $, clamp, el, uid } from '../core/dom';
+import { activeId, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { frFileOpen } from '../pages/edwin';
+import { findPage, freeSpot, openPage } from '../pages/links';
+import { pageState } from '../pages/text-doc';
+import { allHosts, fsHostId, fsHostKey, fsSplit, hFetch, hostByName, hostByUrl, hostKey } from '../places/filesystem';
+import { focusOpen } from '../places/focus';
+import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
+import { WS, wsApply, wsEnter } from '../places/workspace';
+import { MODE, toast } from '../shell/chrome';
+import { askName, cmd, fuzzy } from '../shell/palette';
+import { ED, edOpen } from './editor';
+import { isJournal, pages, pageText, setView, VIEW } from './switch';
+
+// ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
+// Workspace folders and items, plus the files on each host.
+// Keys follow ranger: h j k l, gg G, / filter, space mark, dd cut, pp paste, yp copy path, r rename, S shell here.
+/* The navigator's state: the directory shown, the selection in each, the filter, marks, the cut list, a pending key
+   sequence, a cache of listings and previews (null while loading), the home directory and the bookmarks. */
+interface RgState {
+  dir: string; sel: Record<string, number>; filter: string; filtering?: boolean; marks: Set<string>; clip: { keys: string[] } | null;
+  seq: string; fs: Record<string, RgEntry[] | string | null>; home?: string | null; bm: Record<string, string>;
+}
+export const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', fs: {}, home: null, bm: {} };
+export const FS_PREFIX = 'fs:';
+const rgHome = () => RG.home || '~';
+const isFs = (k: string) => k.startsWith(FS_PREFIX);
+function rgEntryOf(n: BoardNode): RgEntry { return { key: n.id, name: n.name, kind: n.kind, dir: n.kind === 'frame', n }; }
+function rgSort(list: RgEntry[]): RgEntry[] {
+  if (list.length < 2) return list;
+  const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+  return list.sort((a, b) => Number(b.dir) - Number(a.dir) || byName(a.name, b.name));
+}
+export function rgEntries(key: string): RgEntry[] {
+  if (key === 'root') {
+    const roots = Object.values(S.nodes).filter(n => !n.in || !S.nodes[n.in]).map(rgEntryOf);
+    return [...rgSort(roots), { key: FS_PREFIX + rgHome(), name: '~ files', kind: 'fsdir', dir: true, fsroot: true },
+      ...allHosts().map(h => ({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' files', kind: 'fsdir', dir: true, fsroot: true, host: h })),
+      ...rgPerspRoots()];
+  }
+  if (isFs(key)) return rgFsList(key.slice(FS_PREFIX.length));
+  if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelList(key);
+  return S.nodes[key] ? rgSort(kidsOf(key).map(rgEntryOf)) : [];
+}
+export function rgFsList(path: string): RgEntry[] {
+  const { h, p: rel } = fsSplit(path);
+  if (h?.url === null) return [];   // a stale bookmark must never list the serving host
+  const c = RG.fs[path];
+  if (c === undefined) {
+    RG.fs[path] = null;
+    const pre = h ? '@' + fsHostId(h) + ':' : '';
+    hFetch(h, '/api/ls?path=' + encodeURIComponent(rel)).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(j => {
+      if (rel === '~' && !h && !RG.home) RG.home = j.path;
+      RG.fs[path] = j.entries.map((e: LsEntry) => ({ key: FS_PREFIX + pre + j.path.replace(/\/$/, '') + '/' + e.name, name: e.name, kind: e.dir ? 'fsdir' : 'file', dir: e.dir, size: e.size, mtime: e.mtime, link: e.link, host: h, meta: e.mount ? 'mount' : e.nlink! > 1 ? 'hardlink ×' + e.nlink : e.link ? '→ ' + e.link : undefined, ino: e.ino, dev: e.dev, nlink: e.nlink, mount: e.mount }));
+      if (rel === '~') { RG.fs[pre + j.path] = RG.fs[path]; if (RG.dir === FS_PREFIX + pre + '~') RG.dir = FS_PREFIX + pre + j.path; }
+      renderRanger();
+    }).catch(() => { RG.fs[path] = []; renderRanger(); });
+  }
+  return RG.fs[path] as RgEntry[] | null || [];
+}
+export function rgParent(key: string): string | null {
+  if (key === 'root') return null;
+  if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelParent(key);
+  if (isFs(key)) { const raw = key.slice(FS_PREFIX.length), m = raw.match(/^(@[^:]+:)?([\s\S]*)$/)!, pre = m[1] || '', p = m[2]; if (p === '/' || p === '~') return 'root'; const up = p.replace(/\/[^/]+\/?$/, '') || '/'; return FS_PREFIX + pre + up; }
+  const n = S.nodes[key]; return n?.in && S.nodes[n.in] ? n.in : 'root';
+}
+function rgLabel(key: string): string {
+  if (key === 'root') return 'workspace';
+  if (/^(tag|note|journal|link|attn):/.test(key)) return keyToAddr(key);
+  if (isFs(key)) return keyToAddr(key);
+  return S.nodes[key] ? fullPath(S.nodes[key]) : '?';
+}
+const rgList = () => { const all = rgEntries(RG.dir), f = RG.filter.toLowerCase(); return f ? all.filter(e => fuzzy(f, e.name)) : all; };
+function rgCur() { const l = rgList(); const i = clamp(RG.sel[RG.dir] ?? 0, 0, Math.max(0, l.length - 1)); RG.sel[RG.dir] = i; return { list: l, i, e: l[i] }; }
+const RG_GLYPH: Record<string, string> = { frame: '▸', fsdir: '▸', file: '·', buffer: '¶', term: '$', acp: '✦', ref: '❝', artifact: '◧', persp: '⊳', itag: '#', inote: '¶', iblock: '§', ijournal: '▸', ghost: '◌', iattn: '!' };
+function rgRow(e: RgEntry, on: boolean, cur?: boolean): HTMLElement {
+  const r = el('div', 'rg-row' + (on ? ' on' : '') + (e.dir ? ' dir' : '') + (RG.marks.has(e.key) ? ' marked' : '') + (RG.clip?.keys.includes(e.key) ? ' cut' : '') + (e.n && stashed(e.n) ? ' dim' : ''));
+  r.innerHTML = '<span class="g"></span><span class="nm"></span><span class="mt"></span>';
+  $('.g', r)!.textContent = e.n?.kind === 'frame' ? FICON[e.n.mode || 'free'] : RG_GLYPH[e.kind] || '·';
+  $('.nm', r)!.textContent = e.name;
+  $('.mt', r)!.textContent = e.n?.kind === 'frame' ? String(kidsOf(e.key).length) : e.n ? badgeOf(e.n) : e.meta != null ? e.meta : e.dir ? '' : e.size != null ? fmtSize(e.size) : '';
+  if (e.attn === 'bad') r.classList.add('bad');
+  r.dataset.key = e.key;
+  return r;
+}
+const fmtSize = (b: number) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(1) + ' K' : (b / 1048576).toFixed(1) + ' M';
+function rgBacklinks(box: HTMLElement, title: string) {
+  const bl = backlinksOfTitle(title); if (!bl.length) return;
+  const h = el('div', 'rg-meta', '← ' + bl.length + ' backlink' + (bl.length === 1 ? '' : 's')); box.append(h);
+  for (const b of bl.slice(0, 40)) { const r = el('div', 'rg-row rg-bl'); r.innerHTML = '<span class="rg-nm"></span><span class="rg-meta2"></span>'; $('.rg-nm', r)!.textContent = b.title + ':' + b.line; $('.rg-meta2', r)!.textContent = b.text.slice(0, 80); r.onclick = () => b.page ? edOpen(b.page, lineFrom(b.page, b.line)) : b.note ? noteOpen({ ...b.note, line: b.line }) : null; box.append(r); }
+}
+export const lineFrom = (n: BoardNode, line: number) => { const st = pageState(n); if (!st) return undefined; const doc = st.doc; return doc.line(clamp(line, 1, doc.lines)).from; };
+export function rgPreview(e: RgEntry | undefined) {
+  const box = $('#rg-prev')!; box.replaceChildren();
+  if (!e) return;
+  if (e.dir) { const l = rgEntries(e.key); box.append(...l.slice(0, 200).map(x => rgRow(x, false))); if (!l.length) box.append(el('div', 'rg-empty', isFs(e.key) && RG.fs[e.key.slice(3)] === null ? 'loading…' : 'empty')); return; }
+  const pre = el('pre', 'rg-text');
+  if (e.note) { const meta = el('div', 'rg-meta'); meta.textContent = [keyToAddr(e.key), e.note.path + (e.note.line > 1 ? ':' + e.note.line : ''), (e.note.tags || []).map(t => '#' + t).join(' ')].filter(Boolean).join(' · '); pre.textContent = e.note.body || '(empty)'; box.append(meta, pre); if (e.note.kind === 'file') rgBacklinks(box, e.note.title); return; }
+  const ln = typeof e.link === 'object' ? e.link : null;   // a link view's entry; a symlink's link is its target, a string, and it previews as a file
+  if (ln) { const meta = el('div', 'rg-meta'); meta.textContent = keyToAddr(e.key) + (ln.page ? ' · board page' : ln.note ? ' · ' + ln.note.path : ' · no page yet'); pre.textContent = ln.page ? pageText(ln.page).slice(0, 1200) : ln.note ? (ln.note.body || '(empty)') : 'Enter creates the page.'; box.append(meta, pre); rgBacklinks(box, ln.title); return; }
+  if (e.n) {
+    const n = e.n, L = live[n.id];
+    if (n.kind === 'buffer') pre.textContent = pageText(n);
+    else if (L?.term) pre.textContent = termLines(L, 60).join('\n');
+    else if (n.kind === 'acp') pre.textContent = L?.backend?.text!(60) || '';
+    else pre.textContent = (n as RefNode).text || '';
+    const meta = el('div', 'rg-meta'); meta.textContent = [badgeOf(n), folderPath(n) ? 'in ' + folderPath(n) + '/' : 'loose on the canvas', (n as TermNode).cwd && n.kind === 'term' ? 'cwd ' + n.cwd : ''].filter(Boolean).join(' · ');
+    box.append(meta, pre); return;
+  }
+  const path = e.key.slice(FS_PREFIX.length);
+  const k = 'cat:' + path;
+  const fp = fsSplit(path);
+  if (fp.h?.url === null) { pre.textContent = 'Unknown host @' + fp.h.name; box.append(pre); return; }
+  if (RG.fs[k] === undefined) { RG.fs[k] = null; hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { RG.fs[k] = j.text; if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { RG.fs[k] = '(cannot read)'; }); }
+  pre.textContent = RG.fs[k] as string | null ?? 'loading…'; box.append(pre);
+}
+export function renderRanger() {
+  if (VIEW !== 'ranger' || !S) return;
+  const { list, i, e } = rgCur(), par = rgParent(RG.dir);
+  const pc = $('#rg-parent')!; pc.replaceChildren();
+  if (par) { const pl = rgEntries(par); pc.append(...pl.map(x => rgRow(x, x.key === RG.dir))); }
+  const cc = $('#rg-cur')!; cc.replaceChildren(...list.map((x, j) => rgRow(x, j === i, true)));
+  if (!list.length) {
+    const h = isFs(RG.dir) ? fsSplit(RG.dir.slice(FS_PREFIX.length)).h : null;
+    cc.append(el('div', 'rg-empty', h?.url === null ? 'Unknown host @' + h.name : RG.filter ? 'no match for “' + RG.filter + '”' : 'empty'));
+  }
+  cc.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); pc.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  rgPreview(e);
+  $('#rg-path')!.textContent = rgLabel(RG.dir) + (e ? (RG.dir === 'root' ? ' › ' : '/') + e.name : '');
+  const info = [];
+  if (e?.n?.kind === 'frame') info.push(`folder · ${e.n.mode || 'free'} · ${e.n.shape || 'folder'}`); else if (e?.n) info.push(badgeOf(e.n)); else if (e) info.push(e.dir ? 'directory' : 'file' + (e.size != null ? ' · ' + fmtSize(e.size) : ''));
+  if (e?.n && tagsOf(e.n).length) info.push(tagsOf(e.n).map(t => '#' + t).join(' '));
+  info.push(`${list.length ? i + 1 : 0}/${list.length}`);
+  if (RG.marks.size) info.push(`${RG.marks.size} marked`);
+  if (RG.clip) info.push(`${RG.clip.keys.length} cut — pp pastes`);
+  if (RG.filtering || RG.filter) info.push(`filter: ${RG.filter}${RG.filtering ? '▏' : ''}`);
+  if (RG.seq) info.push(RG.seq + '…');
+  $('#rg-info')!.textContent = info.join('   ');
+}
+export function rgGo(key: string, selKey?: string) {
+  hashCancelRestore();
+  RG.dir = key; RG.filter = ''; RG.filtering = false;
+  if (selKey) { const j = rgEntries(key).findIndex(x => x.key === selKey); if (j >= 0) RG.sel[key] = j; }
+  renderRanger();
+}
+function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
+  if (!e) return;
+  if (e.dir && !canvas) return rgGo(e.key);
+  if (e.n?.kind === 'frame') return jumpFolder(e.n);
+  if (e.n && e.kind === 'iattn' && MODE.v === 'phone') return focusOpen(e.n);   // F-A13: a full-screen card, not a pan of the canvas viewer
+  if (e.n) return e.n.kind === 'buffer' && !canvas ? edOpen(e.n) : jumpNode(e.n);
+  if (e.note) return noteOpen(e.note);
+  if (e.go) return e.go();
+  toast('Files show in the preview. S opens a shell in this directory.');
+}
+const rgTargets = () => { const { e } = rgCur(); return RG.marks.size ? [...RG.marks] : e ? [e.key] : []; };
+function rgShellHere() {
+  const fsh = isFs(RG.dir) ? fsSplit(RG.dir.slice(FS_PREFIX.length)) : null, folder = !fsh && RG.dir !== 'root' ? S.nodes[RG.dir] : null;
+  if (fsh?.h?.url === null) return toast('Unknown host @' + fsh.h.name);
+  setView('canvas');
+  const c = viewCenterWorld(), w = 560, h = 320;
+  const n = addNode({ kind: 'term', backend: 'pty', shell: shellDefault(), name: 'sh' + (nodeList().filter(m => m.kind === 'term').length + 1), env: {}, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h,
+    cwd: fsh?.p || undefined, hostUrl: fsh?.h?.url || undefined, in: folder ? folder.id : undefined });
+  jumpNode(n, 1, () => live[n.id]?.term?.focus());
+}
+function rgSelect(j: number): void {
+  if (j !== RG.sel[RG.dir]) hashCancelRestore();
+  RG.sel[RG.dir] = j; renderRanger();
+}
+export function rgKey(e: KeyboardEvent): boolean {
+  const k = e.key, { list, i, e: cur } = rgCur();
+  if (RG.filtering) {
+    if (k === 'Escape') { RG.filter = ''; RG.filtering = false; }
+    else if (k === 'Enter') RG.filtering = false;
+    else if (k === 'Backspace') RG.filter = RG.filter.slice(0, -1);
+    else if (k.length === 1) { RG.filter += k; RG.sel[RG.dir] = 0; }
+    else return false;
+    renderRanger(); return true;
+  }
+  const seq = RG.seq + k; RG.seq = '';
+  const sel = (j: number) => rgSelect(clamp(j, 0, Math.max(0, list.length - 1)));
+  const half = Math.max(1, Math.floor(($('#rg-cur')!.clientHeight / 30) / 2));
+  if (seq === 'gg') return sel(0), true;
+  if (seq === 'gh') return rgGo(FS_PREFIX + rgHome()), true;
+  if (seq === 'gw' || seq === 'gr') return rgGo('root'), true;
+  if (seq === 'ga') return askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', keyToAddr(RG.dir), v => goAddr(v)), true;
+  if (seq === 'dd') { const keys = rgTargets().filter(x => !isFs(x) && S.nodes[x]); if (keys.length) { RG.clip = { keys }; RG.marks.clear(); toast(`${keys.length} item(s) cut. Go to a folder and press pp.`); } return renderRanger(), true; }
+  if (seq === 'pp') {
+    if (!RG.clip) return toast('Nothing cut. Mark with space, then dd.'), true;
+    if (isFs(RG.dir)) return toast('Workspace items go into folders, not file directories.'), true;
+    const t = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode;
+    for (const key of RG.clip.keys) { const n = S.nodes[key]; if (n && n !== t) adopt(n, t, null, true); }
+    toast(`Moved ${RG.clip.keys.length} item(s) to ${t ? fullPath(t) + '/' : 'the canvas'}`); RG.clip = null; return renderRanger(), true;
+  }
+  if (seq === 'yp') { if (cur) copyText(cur.n ? (cur.n.kind === 'frame' ? fullPath(cur.n) + '/' : pathOf(cur.n.id)) : cur.key.slice(3)); return true; }
+  if (seq === 'DD') { const keys = rgTargets().filter(x => S.nodes[x]); keys.forEach(removeNode); RG.marks.clear(); toast(`Deleted ${keys.length} item(s)`); return renderRanger(), true; }
+  if (seq[0] === 'm' && seq.length === 2) { RG.bm[seq[1]] = RG.dir; S.rgBookmarks = RG.bm; dirty(); toast(`Bookmark ${seq[1]} → ${rgLabel(RG.dir)}`); return true; }
+  if (seq[0] === "'" && seq.length === 2) { const d = RG.bm[seq[1]]; if (d) rgGo(d); else toast('No bookmark ' + seq[1]); return true; }
+  if (seq === ']d') return journalStep(1), true;
+  if (seq === '[d') return journalStep(-1), true;
+  if (['g', 'd', 'p', 'y', 'D', 'm', "'", ']', '['].includes(k) && seq.length === 1) { RG.seq = k; renderRanger(); return true; }
+  switch (k) {
+    case 'j': case 'ArrowDown': return sel(i + 1), true;
+    case 'k': case 'ArrowUp': return sel(i - 1), true;
+    case 'G': case 'End': return sel(list.length - 1), true;
+    case 'Home': return sel(0), true;
+    case 'PageDown': return sel(i + half * 2), true;
+    case 'PageUp': return sel(i - half * 2), true;
+    case 'h': case 'ArrowLeft': case 'Backspace': { const p = rgParent(RG.dir); if (p) rgGo(p, RG.dir); return true; }
+    case 'l': case 'ArrowRight': case 'Enter': rgOpen(cur); return true;
+    case 'o': rgOpen(cur, true); return true;
+    case 'e': if (cur?.n?.kind === 'buffer') edOpen(cur.n); return true;
+    case '/': RG.filtering = true; RG.filter = ''; renderRanger(); return true;
+    case ' ': if (cur) { RG.marks.has(cur.key) ? RG.marks.delete(cur.key) : RG.marks.add(cur.key); } return sel(i + 1), true;
+    case 'v': list.forEach(x => (RG.marks.has(x.key) ? RG.marks.delete(x.key) : RG.marks.add(x.key))); return renderRanger(), true;
+    case 'Escape': RG.marks.clear(); RG.clip = null; RG.filter = ''; return renderRanger(), true;
+    case 'r': if (cur?.n) askName('Rename ' + cur.n.name, cur.n.name, v => { cur.n!.name = clean(v); cur.n!.kind === 'frame' ? placeFrame(cur.n) : updateAllTitles(); renderTree(); renderRanger(); dirty(); }); return true;
+    case '+': if (!isFs(RG.dir)) askName('New folder name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const c = viewCenterWorld(); const f = addNode({ kind: 'frame', name: clean(v), ...freeSpot(c.x - 300, c.y - 160, 600, 320), w: 600, h: 320, mode: 'free', shape: 'folder', in: undefined }); if (par) adopt(f, par, null, true); setView('ranger'); rgGo(RG.dir, f.id); }); return true;
+    case 'n': if (!isFs(RG.dir)) askName('New page name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const p = openPage(v, null, true); if (par && p.in !== par.id) adopt(p, par, null, true); setView('ranger'); rgGo(RG.dir, p.id); }); return true;
+    case 'S': rgShellHere(); return true;
+    case '1': case '2': case '3': case '4': case '5': if (cur?.n?.kind === 'frame') { setMode(cur.n, ['free', 'pack', 'tile', 'stack'][+k - 1] as FrameMode || 'tile'); renderRanger(); } return true;
+    case 'f': if (cur?.n) { cur.n.kind === 'frame' ? wsEnter(cur.n) : focusOpen(cur.n); } return true;
+    case '?': $('#help')!.hidden = false; return true;
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------ the path grammar and one navigator over every relation
+// Every node has an address `relation:path`: board:/Research/canvas · fs:@build1/srv (host omitted for the serving daemon) ·
+// note:Title#Heading#^anchor · tag:grc/vocab · journal:2026/10/10 · link:Page. The navigator walks these relations
+// with the same columns; the canvas shows the active perspective;
+// the URL hash carries the current address so that every place is a link.
+const ADDR_KINDS = ['board', 'fs', 'note', 'tag', 'journal', 'link', 'attn'];
+/* What resolveAddr finds at an address: the navigator key with its node, entries and canonical address; or only an error. */
+interface AddrResolution { error?: string; key: string; n: BoardNode | null; entries: RgEntry[]; addr: string }
+export function parseAddr(a: string | null | undefined): BoardAddr | null {
+  const m = String(a || '').trim().match(/^([a-z]+):([\s\S]*)$/); if (!m || !ADDR_KINDS.includes(m[1])) return null;
+  let rest = m[2], host = null;
+  if (m[1] === 'fs' && rest.startsWith('@')) { const hm = rest.match(/^@([^/~]+)([\s\S]*)$/); if (!hm) return null; host = hm[1]; rest = hm[2]; }
+  return { kind: m[1], host, path: rest };
+}
+function fsAddr(hostUrl: string | undefined, path: string | undefined): string { const h = hostUrl ? hostByUrl(hostUrl) : null; return 'fs:' + (h ? '@' + fsHostId(h) : '') + (path || '~'); }
+export function addrOf(n: BoardNode | null | undefined): string {
+  if (!n) return '';
+  if (n.kind === 'frame' && n.derived === 'fs') return fsAddr(n.fsHost, n.fsPath);
+  if (n.kind === 'frame' && n.derived === 'tag') return 'tag:' + n.tag;
+  if (n.kind === 'ghost' && n.alias) return addrOf(S.nodes[n.alias]);
+  if (n.kind === 'ghost') return fsAddr(n.host, n.path);
+  if (n.kind === 'frame' && n.derived === 'process') return S.nodes[n.owner!] ? addrOf(S.nodes[n.owner!]) : 'board:/' + n.name;
+  if (S.manual && perspCur() !== 'manual') {   // inside a derived perspective the board address is still the manual one
+    const parts: string[] = []; let cur = S.manual.in[n.id], g = 0;
+    while (cur && g++ < 40) { const f = S.manual.frames![cur] || S.nodes[cur]; if (!f) break; parts.unshift(f.name); cur = S.manual.in[cur]; }
+    return 'board:/' + [...parts, n.name].join('/');
+  }
+  return 'board:/' + (n.kind === 'frame' ? fullPath(n) : (folderPath(n) ? folderPath(n) + '/' : '') + n.name);
+}
+// navigator keys <-> addresses. Keys: node id · 'root' · 'fs:[@host:]path' · 'tag:x' · 'note:<id>' · 'journal:Y/M/D' · 'link:Title'
+export function keyToAddr(key: string): string {
+  if (key === 'root') return 'board:/';
+  if (isFs(key)) return key.replace(/^fs:(@[^:]+):/, 'fs:$1');
+  if (key.startsWith('note:')) { const r = noteById(key.slice(5)); return r ? 'note:' + noteAddrPath(r) : key; }
+  if (/^(tag|journal|link|attn):/.test(key)) return key;
+  return S.nodes[key] ? addrOf(S.nodes[key]) : key;
+}
+export function addrToKey(addr: string): string | null {
+  const a = parseAddr(addr); if (!a) return null;
+  if (a.kind === 'board') { const p = a.path.replace(/^\/+|\/+$/g, ''); if (!p) return 'root'; const f = findFolder(p); if (f) return f.id; const n = boardAt(p); return n ? n.id : null; }
+  if (a.kind === 'fs') { const h = a.host ? hostByName(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
+  if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
+  if (a.kind === 'journal') { let p = a.path.replace(/^\/+|\/+$/g, ''); if (p === 'today') p = TODAY.replace(/-/g, '/'); else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) p = p.replace(/-/g, '/'); return 'journal:' + p; }
+  if (a.kind === 'link') return 'link:' + a.path.replace(/^\/+|\/+$/g, '');
+  if (a.kind === 'attn') return 'attn:' + a.path.replace(/^\/+|\/+$/g, '');
+  return a.kind + ':' + a.path;
+}
+export function boardAt(p: string): BoardNode | null { const parts = p.split('/'), name = parts.pop()!.toLowerCase(), dir = parts.join('/').toLowerCase(); return nodeList().find(n => n.name.toLowerCase() === name && folderPath(n).toLowerCase() === dir) || nodeList().find(n => n.name.toLowerCase() === name) || null; }
+export function resolveAddr(addr: string): AddrResolution {
+  const a = parseAddr(addr); if (!a) return { error: 'not an address: ' + addr + ' (relation:path; relations ' + ADDR_KINDS.join(', ') + ')' } as AddrResolution;
+  const key = addrToKey(addr); if (key == null) return { error: 'nothing at ' + addr } as AddrResolution;
+  const n = S.nodes[key] || null;
+  return { key, n, entries: rgEntries(key), addr: keyToAddr(key) };
+}
+// The navigator reads files and headings from the notes index.
+/* The heading tree of one notes file (noteTree): each row's parent id, each id's children, and the file's own row. */
+interface NoteTreeIndex { parent: Record<string, string | null>; kids: Record<string, NoteRow[]>; file: NoteRow | undefined }
+/* One link of the notes index (/api/links). */
+interface NotesLink { src: string; srcFile: string; dst: string; dstFile: string | null; kind: string; path: string; line: number }
+/* The notes index's link graph (/api/links): its links, its files by id, and backlink counts by file id. */
+interface NotesLinkGraph { links: NotesLink[]; files: Record<string, { title: string }>; backlinks: Record<string, number> }
+/* What a link points at: a board page, or a file of the notes index. */
+type NavLinkEntity = { title: string; page: PageNode; note?: undefined } | { title: string; note: NoteRow; page?: undefined };
+/* A line that links to a title (backlinksOfTitle). */
+interface NavBacklink { title: string; page?: PageNode; note?: NoteRow | null; line: number; text: string }
+/* A journal file of the notes index, with its date parts. */
+interface NoteJournalRow { r: NoteRow; y: string; mo: string; d: string }
+/* A day of the journal tree: a board page, an index file, or today with no entry yet. */
+interface JournalDayEntry { day: string; page?: PageNode; note?: NoteRow; empty?: boolean }
+export const NOTES: { rows: NoteRow[]; at: number; byPath: Record<string, NoteRow[]>; tree?: Record<string, NoteTreeIndex> } = { rows: [], at: 0, byPath: {} };
+let coldNotes: Promise<NoteRow[]> | null = null;
+function notesReady(): Promise<NoteRow[]> { return coldNotes ??= notesLoad().finally(() => { coldNotes = null; }); }
+export async function notesLoad(force?: boolean): Promise<NoteRow[]> {
+  if (!force && Date.now() - NOTES.at < 30000) return NOTES.rows;
+  try { const j = await (await hFetch(null, '/api/nodes?limit=20000')).json(); NOTES.rows = j.nodes || []; } catch { NOTES.rows = []; }
+  NOTES.at = Date.now(); NOTES.byPath = {}; NOTES.tree = {}; for (const r of NOTES.rows) (NOTES.byPath[r.path] ||= []).push(r);
+  linksLoad(force);
+  if (VIEW === 'ranger') renderRanger();
+  return NOTES.rows;
+}
+const noteFiles = () => NOTES.rows.filter(r => r.kind === 'file');
+export const noteById = (id: string): NoteRow | null => NOTES.rows.find(r => r.id === id) || null;
+function noteAddrPath(r: NoteRow): string { const f = r.kind === 'file' ? r : (NOTES.byPath[r.path] || []).find(x => x.kind === 'file'); const t = (f || r).title.replace(/[#]/g, ''); if (r.kind === 'file') return t; const an = String(r.id).match(/#\^([\w-]+)$/); return t + '#' + r.title.replace(/[#]/g, '') + (an ? '#^' + an[1] : ''); }
+function noteByAddrPath(p: string): NoteRow | null {
+  const am = p.match(/^#?\^([\w-]+)$/); if (am) return NOTES.rows.find(x => String(x.id).endsWith('#^' + am[1])) || null;   // an anchor alone finds its block anywhere
+  const segs = p.split('#'), title = segs[0], anchor = segs.length > 1 && /^\^/.test(segs[segs.length - 1]) ? segs.pop() : undefined, heading = segs.length > 1 ? segs[segs.length - 1] : undefined;
+  const f = noteFiles().find(r => r.title.toLowerCase() === title.toLowerCase()) || noteFiles().find(r => r.path.replace(/\.(md|org)$/, '').toLowerCase() === title.toLowerCase());
+  if (!f) return null; if (!heading) return f;
+  const rows = NOTES.byPath[f.path] || [];
+  if (anchor) { const an = anchor.replace(/^\^/, ''); const r = rows.find(x => String(x.id).endsWith('#^' + an)); if (r) return r; }
+  return rows.find(x => x.kind !== 'file' && x.title.toLowerCase() === heading.toLowerCase()) || null;
+}
+export const LINKS: { g: NotesLinkGraph | null; at: number; p: Promise<NotesLinkGraph | null> | null } = { g: null, at: 0, p: null };
+// A 503 (edwind down or not configured) leaves no index graph; board pages still link among themselves.
+export function linksLoad(force?: boolean): Promise<NotesLinkGraph | null> {
+  if (LINKS.p) return LINKS.p;   // one fetch in flight: every caller awaits the same one
+  if (!force && Date.now() - LINKS.at < 30000) return Promise.resolve(LINKS.g);
+  return LINKS.p = (async () => { try { const r = await hFetch(null, '/api/links'), j = await r.json(); LINKS.g = r.ok && Array.isArray(j?.links) && j.files ? j : null; } catch { LINKS.g = null; } LINKS.at = Date.now(); LINKS.p = null; if (VIEW === 'ranger') renderRanger(); return LINKS.g; })();
+}
+const WIKI_RE = /\[\[([^\[\]\n]+)\]\]/g;
+const linkTitle = (t: string) => t.replace(/^id:/, '').split('#')[0].trim();
+// a "page-like" thing: a board page or an index file. Board pages win when a title is both.
+export function linkEntity(title: string): NavLinkEntity | null { const p = findPage(title); if (p) return { title: p.name, page: p }; const r = noteFiles().find(f => f.title.toLowerCase() === String(title).toLowerCase() || f.path.replace(/\.(md|org)$/, '').toLowerCase() === String(title).toLowerCase()); return r ? { title: r.title, note: r } : null; }
+export function linkEntities(): NavLinkEntity[] { const out: NavLinkEntity[] = pages().map(p => ({ title: p.name, page: p })), seen = new Set(out.map(e => e.title.toLowerCase())); for (const r of noteFiles()) if (!seen.has(r.title.toLowerCase())) { out.push({ title: r.title, note: r }); seen.add(r.title.toLowerCase()); } return out; }
+// titles an entity links to, with how many times (the pick rule for multi-parent nodes = the parent that links most)
+export function linkTargets(e: NavLinkEntity): { title: string; n: number }[] {
+  const c: Record<string, number> = {};
+  if (e.page) for (const m of pageText(e.page).matchAll(WIKI_RE)) { const t = linkTitle(m[1]); if (t && t.toLowerCase() !== e.title.toLowerCase()) c[t] = (c[t] || 0) + 1; }
+  else if (LINKS.g) for (const l of LINKS.g.links) if (l.srcFile === e.note.id) { const t = l.dstFile ? (LINKS.g.files[l.dstFile]?.title || linkTitle(l.dst)) : l.kind === 'title' || l.kind === 'file' ? linkTitle(l.dst) : null; if (t && l.dstFile !== e.note.id) c[t] = (c[t] || 0) + 1; }
+  return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([t, n]) => ({ title: t, n }));
+}
+export function backlinkCount(x: string | PageNode | NoteRow): number {   // x: a board page, an index file row, or a title
+  const title = typeof x === 'string' ? x : x.kind === 'buffer' ? (x as PageNode).name : (x as NoteRow).title, low = title.toLowerCase();
+  let n = 0;
+  for (const p of pages()) if (p.name.toLowerCase() !== low) for (const m of pageText(p).matchAll(WIKI_RE)) if (linkTitle(m[1]).toLowerCase() === low) n++;
+  if (LINKS.g) { const f = Object.entries(LINKS.g.files).find(([, v]) => v.title.toLowerCase() === low); if (f) n += LINKS.g.backlinks[f[0]] || 0; }
+  return n;
+}
+export function backlinksOfTitle(title: string): NavBacklink[] {
+  const low = title.toLowerCase(), out: NavBacklink[] = [];
+  for (const p of pages()) if (p.name.toLowerCase() !== low) { const lines = pageText(p).split('\n'); lines.forEach((ln, i) => { for (const m of ln.matchAll(WIKI_RE)) if (linkTitle(m[1]).toLowerCase() === low) out.push({ title: p.name, page: p, line: i + 1, text: ln.trim() }); }); }
+  if (LINKS.g) { const f = Object.entries(LINKS.g.files).find(([, v]) => v.title.toLowerCase() === low); if (f) for (const l of LINKS.g.links) if (l.dstFile === f[0] && l.srcFile !== f[0]) { const row = noteById(l.src) || noteById(l.srcFile); out.push({ title: LINKS.g.files[l.srcFile]?.title || l.path, note: row, line: l.line, text: '[[' + l.dst + ']]' }); } }
+  return out;
+}
+const JOURNAL_RE = /^(?:journal|daily|dailies)\/(\d{4})-(\d{2})-(\d{2})\.(?:md|org)$/;
+const journalRows = (): NoteJournalRow[] => noteFiles().map(r => { const m = r.path.match(JOURNAL_RE) || r.title.match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? { r, y: m[1], mo: m[2], d: m[3] } : null; }).filter(Boolean) as NoteJournalRow[];
+// the heading tree of a file. A heading's parent is the nearest heading above it with a smaller level; a list item hangs under
+// the nearest heading above it; everything else hangs from the file. Computed once per index load, per file.
+export function noteTree(path: string): NoteTreeIndex {
+  const t = (NOTES.tree ||= {}); if (t[path]) return t[path];
+  const rows = (NOTES.byPath[path] || []).filter(x => x.kind !== 'file').slice().sort((a, b) => a.line - b.line), file = (NOTES.byPath[path] || []).find(x => x.kind === 'file');
+  const parent: Record<string, string | null> = {}, kids: Record<string, NoteRow[]> = {}, stack: NoteRow[] = [];   // stack of open headings [row]
+  for (const r of rows) {
+    if (r.kind === 'heading') { while (stack.length && stack[stack.length - 1].level! >= (r.level || 1)) stack.pop(); parent[r.id] = stack.length ? stack[stack.length - 1].id : (file ? file.id : null); stack.push(r); }
+    else parent[r.id] = stack.length ? stack[stack.length - 1].id : (file ? file.id : null);
+    (kids[parent[r.id] as string] ||= []).push(r);
+  }
+  return t[path] = { parent, kids, file };
+}
+export const noteKids = (r: NoteRow): NoteRow[] => (noteTree(r.path).kids[r.id] || []);
+const noteParent = (r: NoteRow): NoteRow | null => { const p = noteTree(r.path).parent[r.id]; return p ? noteById(p) : null; };
+function noteEntry(r: NoteRow): RgEntry { const kids = noteKids(r), bl = r.kind === 'file' ? backlinkCount(r) : 0; return { key: 'note:' + r.id, name: r.title, kind: r.kind === 'file' ? 'inote' : 'iblock', dir: kids.length > 0, note: r, meta: [r.kind === 'file' ? (kids.length ? String(kids.length) : '') : (r.kind === 'item' ? 'item' : 'h' + r.level), bl ? '← ' + bl : ''].filter(Boolean).join(' · ') }; }
+function rgPerspRoots(): RgEntry[] {
+  if (!NOTES.at) notesReady();
+  const out: RgEntry[] = [{ key: 'tag:', name: '# tags', kind: 'persp', dir: true, meta: 'tag:' }, { key: 'note:', name: '¶ notes', kind: 'persp', dir: true, meta: 'note:' }, { key: 'journal:', name: '▦ journal', kind: 'persp', dir: true, meta: 'journal:' }, { key: 'link:', name: '⇄ links', kind: 'persp', dir: true, meta: 'link:' }];
+  out.push({ key: 'attn:', name: '! attention', kind: 'persp', dir: true, meta: attnCount() ? String(attnCount()) : '' });
+  return out;
+}
+function allTags(): string[] { const t = new Set<string>(); for (const n of nodeList()) for (const x of tagsOf(n)) if (x !== 'aggregator') t.add(x); for (const r of NOTES.rows) for (const x of r.tags || []) t.add(String(x).toLowerCase()); return [...t].sort(); }
+function rgRelList(key: string): RgEntry[] {
+  const [kind, rest] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+  if (kind === 'attn') return attnList();
+  if (kind === 'tag') {
+    const tags = allTags(), pre = rest ? rest + '/' : '';
+    const subs = [...new Set(tags.filter(t => t.startsWith(pre) && t !== rest).map(t => pre + t.slice(pre.length).split('/')[0]))];
+    const out: RgEntry[] = subs.map(t => ({ key: 'tag:' + t, name: '#' + t.slice(pre.length), kind: 'itag', dir: true, meta: String(nodeList().filter(n => tagsOf(n).includes(t)).length + NOTES.rows.filter(r => (r.tags || []).map(x => String(x).toLowerCase()).includes(t)).length) }));
+    if (rest) { for (const n of nodeList()) if (tagsOf(n).includes(rest)) out.push(rgEntryOf(n)); for (const r of NOTES.rows) if ((r.tags || []).map(x => String(x).toLowerCase()).includes(rest)) out.push(noteEntry(r)); }
+    return out;
+  }
+  if (kind === 'note') { if (!rest) return noteFiles().sort((a, b) => a.path.localeCompare(b.path)).map(noteEntry); const r = noteById(rest); return r ? noteKids(r).map(noteEntry) : []; }
+  if (kind === 'journal') {
+    const rows = journalRows(), parts = rest.split('/').filter(Boolean);
+    if (parts.length === 0) return [...new Set(rows.map(x => x.y))].sort().reverse().map(y => ({ key: 'journal:' + y, name: y, kind: 'ijournal', dir: true, meta: String(rows.filter(x => x.y === y).length) }));
+    if (parts.length === 1) return [...new Set(rows.filter(x => x.y === parts[0]).map(x => x.mo))].sort().reverse().map(mo => ({ key: 'journal:' + parts[0] + '/' + mo, name: parts[0] + '-' + mo, kind: 'ijournal', dir: true, meta: String(rows.filter(x => x.y === parts[0] && x.mo === mo).length) }));
+    if (parts.length === 2) return rows.filter(x => x.y === parts[0] && x.mo === parts[1]).sort((a, b) => b.d.localeCompare(a.d)).map(x => ({ ...noteEntry(x.r), key: 'journal:' + x.y + '/' + x.mo + '/' + x.d, name: x.y + '-' + x.mo + '-' + x.d + (x.r.title !== x.y + '-' + x.mo + '-' + x.d ? '  ' + x.r.title : '') }));
+    const x = rows.find(x => x.y === parts[0] && x.mo === parts[1] && x.d === parts[2]); return x ? (NOTES.byPath[x.r.path] || []).filter(r => r.kind !== 'file').map(noteEntry) : [];
+  }
+  if (kind === 'link') {
+    const entry = (e: NavLinkEntity, n?: number): RgEntry => { const out = linkTargets(e).length, bl = backlinkCount(e.title); return { key: 'link:' + e.title, name: e.title, kind: e.page ? 'buffer' : 'inote', dir: out > 0, n: e.page, note: e.note, link: e, meta: [n ? '×' + n : '', out ? '→ ' + out : '', bl ? '← ' + bl : ''].filter(Boolean).join(' ') }; };
+    if (!rest) return linkEntities().map((e): [NavLinkEntity, number, number] => [e, linkTargets(e).length, backlinkCount(e.title)]).filter(([, o, i]) => o || i).sort((a, b) => (b[2] - a[2]) || (b[1] - a[1]) || a[0].title.localeCompare(b[0].title)).map(([e]) => entry(e));
+    const e = linkEntity(rest); if (!e) return [];
+    return linkTargets(e).map(({ title, n }) => { const q = linkEntity(title); return q ? entry(q, n > 1 ? n : 0) : { key: 'link:' + title, name: title, kind: 'ghost', dir: false, link: { title }, meta: 'no page yet', go: () => openPage(title) }; });
+  }
+  return [];
+}
+function rgRelParent(key: string): string {
+  const [kind, rest] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+  if (!rest) return 'root';
+  if (kind === 'attn') return 'attn:';
+  if (kind === 'tag') return rest.includes('/') ? 'tag:' + rest.slice(0, rest.lastIndexOf('/')) : 'tag:';
+  if (kind === 'journal') { const parts = rest.split('/').filter(Boolean); parts.pop(); return 'journal:' + parts.join('/'); }
+  if (kind === 'note') { const r = noteById(rest); const p = r && r.kind !== 'file' && noteParent(r); return p ? 'note:' + p.id : 'note:'; }
+  return kind + ':';
+}
+// the journal as a tree (year > month > day) over journal/YYYY-MM-DD.md and board pages named by date
+export const journalDays = (): JournalDayEntry[] => { const days: Record<string, JournalDayEntry> = {}; for (const p of pages()) if (isJournal(p)) days[p.name] = { day: p.name, page: p }; for (const x of journalRows()) { const d = x.y + '-' + x.mo + '-' + x.d; if (!days[d]) days[d] = { day: d, note: x.r }; } return Object.values(days).sort((a, b) => a.day.localeCompare(b.day)); };
+const journalKey = (day: string) => 'journal:' + day.replace(/-/g, '/');
+export function journalCurrentDay(): string {
+  if (VIEW === 'ranger') { const m = String(RG.dir).match(/^journal:(\d{4})\/(\d{2})\/(\d{2})$/); if (m) return m[1] + '-' + m[2] + '-' + m[3]; const e = rgCur().e; const k = e && String(e.key).match(/^journal:(\d{4})\/(\d{2})\/(\d{2})$/); if (k) return k[1] + '-' + k[2] + '-' + k[3]; if (e?.note) { const r = journalRows().find(x => x.r === e.note); if (r) return r.y + '-' + r.mo + '-' + r.d; } if (e?.n && isJournal(e.n)) return e.n.name; }
+  if (VIEW === 'editor' && ED.node && isJournal(ED.node)) return ED.node.name;
+  const n = n0(); if (n && isJournal(n)) return n.name;
+  return TODAY;
+}
+export async function journalOpen(day: string, quiet?: boolean) {
+  if (day === 'today') day = TODAY;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { toast('A day is YYYY-MM-DD.'); return null; }
+  const p = findPage(day); if (p) { if (VIEW === 'ranger') rgGo(journalKey(day)); else edOpen(p); return p; }
+  await notesLoad(); const x = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day);
+  if (x) { if (VIEW === 'ranger') rgGo(journalKey(day)); else noteOpen(x.r); return x.r; }
+  try { const r = await hFetch(null, '/api/journal', { method: 'POST', body: JSON.stringify({ day }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); await notesLoad(true); const y = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day); if (!quiet) toast((j.created ? 'Created ' : 'Opened ') + j.path); if (VIEW === 'ranger') rgGo(journalKey(day)); else if (y) noteOpen(y.r); return y ? y.r : null; } catch (e) { toast('Journal: ' + e.message); return null; }
+}
+export function journalStep(delta: number) {
+  const cur = journalCurrentDay(), days = journalDays().map(d => d.day);
+  const next = delta > 0 ? days.find(d => d > cur) : days.slice().reverse().find(d => d < cur);
+  if (!next) { if (delta > 0 && cur < TODAY) return journalOpen(TODAY); toast(delta > 0 ? 'No later journal entry (today is ' + TODAY + ').' : 'No earlier journal entry.'); return null; }
+  return journalOpen(next, true);
+}
+export function journalPerspBuild(related: Set<string>): void {
+  const frames: Record<string, FrameNode> = {}, c = viewCenterWorld(); let gx = c.x - 600;
+  const frameFor = (key: string, name: string, parent?: FrameNode) => { if (frames[key]) return frames[key]; const f = addNode({ kind: 'frame', name, mode: 'pack', shape: 'folder', derived: 'journal', journal: key, in: null, x: gx, y: c.y - 200, w: 560, h: 320 }); if (parent) adopt(f, parent, null, true); else gx += 620; return frames[key] = f; };
+  const days = journalDays(); if (!days.some(d => d.day === TODAY)) days.push({ day: TODAY, empty: true });
+  for (const d of days.sort((a, b) => a.day.localeCompare(b.day))) {
+    const [y, mo] = d.day.split('-'), yf = frameFor(y, y), mf = frameFor(y + '-' + mo, y + '-' + mo, yf);
+    if (d.page) { related.add(d.page.id); adopt(d.page, mf, null, true); continue; }
+    const g: GhostNode = { id: uid('n'), kind: 'ghost', ghost: true, journalDay: d.day, noteId: d.note ? d.note.id : undefined, name: d.day + (d.empty ? '  (today, no entry yet)' : d.note && d.note.title !== d.day ? '  ' + d.note.title : ''), in: mf.id, order: 1e9, x: mf.x + PAD, y: mf.y + PAD, w: 300, h: 54 };
+    S.nodes[g.id] = g; mount(g); renumber(mf); relayout(mf);
+  }
+}
+// the link perspective, rooted at one page (the MOC view). A page sits under the parent that links to it most; other parents hold a copy.
+export function linkPerspBuild(related: Set<string>): void {
+  const rootT = PERSP.linkRoot, root = rootT && linkEntity(rootT); if (!root) { PERSP.linkWait = 'no page named ' + rootT; return; }
+  const best: Record<string, { parent: string; parentTitle: string; n: number; title: string }> = {}, order = [root.title.toLowerCase()], q = [root], seen = new Set(order), edges: [string, string, number][] = [];
+  while (q.length) { const e = q.shift()!; for (const { title, n } of linkTargets(e)) { const low = title.toLowerCase(); if (low === root.title.toLowerCase()) continue; edges.push([e.title, title, n]); if (!best[low] || best[low].n < n) best[low] = { parent: e.title.toLowerCase(), parentTitle: e.title, n, title }; if (!seen.has(low)) { seen.add(low); order.push(low); const q2 = linkEntity(title); if (q2 && order.length < 200) q.push(q2); } } }
+  const childrenOf = (low: string) => order.filter(x => best[x] && best[x].parent === low).sort((a, b) => best[b].n - best[a].n);
+  const c = viewCenterWorld(), frames: Record<string, FrameNode> = {};
+  const build = (e: NavLinkEntity, parentF: FrameNode | null, depth: number) => {
+    const low = e.title.toLowerCase(), kids = childrenOf(low);
+    const f = addNode({ kind: 'frame', name: '⇄ ' + e.title, mode: 'pack', shape: 'folder', derived: 'link', linkTitle: e.title, in: null, x: c.x - 300, y: c.y - 200, w: 600, h: 340 }); frames[low] = f; if (parentF) adopt(f, parentF, null, true);
+    if (e.page) { related.add(e.page.id); adopt(e.page, f, null, true); } else ghostIn(f, { noteId: e.note.id, name: e.title, meta: '← ' + backlinkCount(e.title) });
+    for (const low2 of kids) { const t = best[low2].title, q2 = linkEntity(t); if (q2 && childrenOf(low2).length && depth < 4) build(q2, f, depth + 1); else if (q2?.page) { related.add(q2.page.id); adopt(q2.page, f, null, true); } else if (q2) ghostIn(f, { noteId: q2.note.id, name: t, meta: '← ' + backlinkCount(t) }); else ghostIn(f, { linkTitle: t, name: t, meta: 'no page yet' }); }
+    for (const [from, to, n] of edges) if (from.toLowerCase() === low && best[to.toLowerCase()]?.parent !== low) { const q2 = linkEntity(to); ghostIn(f, { alias: q2?.page?.id, noteId: q2?.note?.id, linkTitle: !q2 ? to : undefined, name: to, meta: (n > 1 ? '×' + n + ' ' : '') + (q2 ? 'also under ' + best[to.toLowerCase()].parentTitle : 'no page yet') }); }
+    return f;
+  };
+  build(root, null, 0);
+}
+function ghostIn(f: FrameNode, props: Partial<GhostNode> & { name: string }): GhostNode { const g: GhostNode = { id: uid('n'), kind: 'ghost', ghost: true, in: f.id, order: 1e9, x: f.x + PAD, y: f.y + PAD, w: 300, h: 54, ...props }; S.nodes[g.id] = g; mount(g); renumber(f); relayout(f); return g; }
+export function linkPerspFrom(title: string): void { const e = title && linkEntity(title); if (!e) { toast('No page or note named ' + title); return; } PERSP.linkRoot = e.title; if (perspCur() === 'link') { perspClear(); perspBuild('link'); restack(); renderTree(); renderLinks(); dirty(); toast('Links from ' + e.title); } else perspSet('link'); }
+export function noteOpen(r: { path: string; line: number }) {
+  if (!FR.on) { toast('Notes open as pages, which need edwind.'); return null; }
+  const c = viewCenterWorld(); return frFileOpen(r.path, freeSpot(c.x - 210, c.y - 150, 420, 300), r.line > 1 ? r.line : 0);   // a page when edwind edits it
+}
+// go to an address: board nodes on the canvas, everything else in the navigator
+export function goAddr(addr: string, push = true): boolean {
+  hashCancelRestore();
+  const r = resolveAddr(addr); if (r.error) { toast(r.error); return false; }
+  if (r.n && !isFs(r.key)) { r.n.kind === 'frame' ? (VIEW === 'ranger' ? rgGo(r.key) : jumpFolder(r.n)) : (VIEW === 'ranger' ? rgGo(rgParent(r.key) || 'root', r.key) : jumpNode(r.n)); }
+  else if (r.key === 'root') {
+    if (VIEW === 'ranger') rgGo('root');
+    else {
+      fitAll();
+      const focused = document.activeElement;
+      if (activeId && focused instanceof HTMLElement && live[activeId]?.el?.contains(focused)) focused.blur();
+      deactivate();
+      if (WS.cur) { WS.last = WS.cur; WS.cur = null; wsApply(); }
+    }
+  }
+  else { if (VIEW !== 'ranger') setView('ranger'); const e = r.entries; if (!r.entries.length && !isFs(r.key) && !/^(tag|note|journal|link):$/.test(r.key)) { const par = rgParent(r.key); rgGo(par || 'root', r.key); } else rgGo(r.key); void e; }
+  if (push) hashSync(r.addr, true);
+  return true;
+}
+const HASH = { busy: false, last: '', pending: '' };
+export function hashCancelRestore(): void { if (!ADOPTING) HASH.pending = ''; }
+export function hashRestore(kind: 'note' | 'board'): void {
+  const addr = HASH.pending; if (!addr.startsWith(kind + ':')) return;
+  HASH.pending = '';
+  if (decodeURIComponent(location.hash.slice(1)) === addr && (kind !== 'board' || addrToKey(addr))) goAddr(addr, false);
+}
+export function currentAddr(): string { if (VIEW === 'ranger') return keyToAddr(RG.dir); const n = activeId && S.nodes[activeId]; return n ? addrOf(n) : (WS.cur && S.nodes[WS.cur] ? addrOf(S.nodes[WS.cur]) : 'board:/'); }
+export function hashSync(addr?: string | null, push?: boolean): void {
+  addr = addr || currentAddr(); if (!addr || addr === HASH.last) return;
+  HASH.last = addr; HASH.busy = true;
+  try { if (push) history.pushState(null, '', '#' + addr); else history.replaceState(null, '', '#' + addr); } catch {}
+  setTimeout(() => { HASH.busy = false; }, 0);
+}
+export function hashInit(): void {
+  const start = decodeURIComponent(location.hash.slice(1)), a = parseAddr(start);
+  if (a?.kind === 'note' && a.path && !NOTES.at) {
+    HASH.pending = start; notesReady().then(() => hashRestore('note'), hashCancelRestore);
+  } else if (a && !goAddr(start, false) && a.kind === 'board') HASH.pending = start;
+  if (HASH.pending) setTimeout(hashCancelRestore, 5000);   // only boot can arm a restore
+  addEventListener('hashchange', e => { hashCancelRestore(); if (HASH.busy) return; const a = decodeURIComponent(new URL(e.newURL).hash.slice(1)); if (a && parseAddr(a) && a !== HASH.last) { HASH.last = a; goAddr(a, false); } });
+  setInterval(() => { if (!HASH.pending && !HASH.busy && !document.hidden) hashSync(); }, 1500);
+}
+// ---- dropping into a tag folder tags the node; dragging between tag folders retags it; out of a tag folder removes the tag
+export function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: FrameNode | null | undefined): void {
+  const real = n.kind === 'ghost' && n.alias ? S.nodes[n.alias] : n; if (!real || real.kind === 'frame') { toast('Tag folders take nodes, not folders.'); return; }
+  const add = t?.derived === 'tag' ? t.tag : null, rm = from?.derived === 'tag' ? from.tag : null;
+  if (add && !t) return;
+  if (rm) setTags(real, [rm], { remove: true });
+  if (add) setTags(real, [add]);
+  toast(`${real.name}: ${tagsOf(real).filter(x => x !== 'aggregator').map(x => '#' + x).join(' ') || 'no tags'}`);
+  perspRebuild();
+}
+
+export function registerNavigator(): void {
+  $('#rg-cur')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const l = rgList(), j = l.findIndex(x => x.key === r.dataset.key); if (j >= 0) { rgSelect(j); if (MODE.v === 'phone' && l[j].kind === 'iattn' && l[j].n) rgOpen(l[j]); } });   // F-A13: on a phone one tap opens an Attention card
+  $('#rg-cur')!.addEventListener('dblclick', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row'); if (r) rgOpen(rgCur().e); });
+  $('#rg-parent')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const p = rgParent(RG.dir); if (p) rgGo(p, r.dataset.key); });
+  $('#rg-prev')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; const cur = rgCur().e; if (r && cur?.dir) rgGo(cur.key, r.dataset.key); });
+}
+
+export function registerNavigator2(): void {
+  cmd('Go to address…', () => askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', currentAddr(), v => goAddr(v)), 'Ctrl-Space a · ga in the navigator');
+  cmd('Copy the address of the active node', () => { const n = activeId && S.nodes[activeId]; if (n) { copyText(addrOf(n)); toast(addrOf(n)); } else toast('Pick a node first.'); });
+  AGENT_TOOLS.push(
+    { name: 'list_addr', description: 'List what an address holds: board:/folder, fs:@host/dir, note:Title (its headings), tag:x, journal:2026/10, link:Page, attn:. Returns one entry per line with its own address.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
+      run: async ({ addr }: { addr: string }) => { if (/^(note|tag|journal):/.test(addr)) await notesLoad(); const r = resolveAddr(addr); if (r.error) throw new Error(r.error); if (isFs(r.key)) { rgEntries(r.key); await new Promise(res => setTimeout(res, 700)); } const es = rgEntries(r.key); return es.map(e => `${keyToAddr(e.key)}${e.dir ? '/' : ''}${e.n ? ' · ' + (e.n.kind === 'frame' ? 'folder' : e.n.kind) : e.note ? ' · ' + e.note.kind : e.kind === 'file' ? ' · file' : ''}${e.meta ? ' · ' + e.meta : ''}`).join('\n') || '(empty)'; } },
+    { name: 'open_addr', description: 'Go to an address: a board node is shown on the canvas, anything else opens in the navigator.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
+      run: async ({ addr }: { addr: string }) => { if (/^(note|tag|journal):/.test(addr)) await notesLoad(); const r = resolveAddr(addr); if (r.error) throw new Error(r.error); goAddr(addr); return 'at ' + r.addr; } },
+    { name: 'node_addr', description: 'The address of a node (by board path), or of the active node when path is empty.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+      run: ({ path }: { path?: string } = {}) => { const n = path ? (findNode(path) || findFolder(path)) : activeId && S.nodes[activeId]; if (!n) throw new Error('no node at ' + (path || '(active)')); return addrOf(n); } },
+    { name: 'cd_shell', description: 'Send cd to a shell so that it moves to a directory given as an fs: address (fs:/srv or fs:@host/srv). shell: the shell\'s board path; empty = the active shell.', inputSchema: { type: 'object', properties: { addr: { type: 'string' }, shell: { type: 'string' } }, required: ['addr'] },
+      run: ({ addr, shell }: { addr: string; shell?: string }) => { const a = parseAddr(addr); if (!a || a.kind !== 'fs') throw new Error('addr must be fs:[@host]/dir'); const n = shell ? findNode(shell) : activeId && S.nodes[activeId]; if (!n || n.kind !== 'term') throw new Error('no shell at ' + (shell || '(active)')); const h = a.host ? hostByName(a.host) : null; if (a.host && !h) throw new Error('unknown host @' + a.host); if (hostKey(h) !== fsHostKey(n)) throw new Error('that directory is on another host than the shell'); const d = a.path || '~'; const b = live[n.id]?.backend; if (!b) throw new Error('shell not live'); b.input(` cd '${d.replace(/'/g, "'\\''")}'\r`); return `${pathOf(n.id)}: cd ${d}`; } },
+  );
+}

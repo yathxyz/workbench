@@ -10,9 +10,11 @@ Prints one line per check and exits 1 if any failed.
 """
 
 import argparse
+import errno
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -26,9 +28,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness  # noqa: E402
 import wbctl  # noqa: E402
 
-WEB = harness.WEB_ADDR
-ORIGIN = harness.PUBLIC_ORIGIN
-HOST = ORIGIN.split("://", 1)[1]
 EMPTY = '"empty"'
 REFUSED = "refused: the destination is in or above ~/.ssh or a systemd user-unit directory"
 
@@ -59,19 +58,19 @@ def quote(value):
 
 
 def board(t, h):
-    caddy = h.caddy_sock
+    ep = wbctl.Endpoint(h.public_origin, unix=h.caddy_sock)
     board_file = h.boards_dir / f"{h.web_config['host']}.json"
 
     def get():
-        st, hd, body = wbctl.http_request(caddy, "GET", "/api/board", [("Host", HOST)])
+        st, hd, body = wbctl.http_request(ep.addr, "GET", "/api/board", ep.headers(origin=False))
         return st, hd, body
 
     def put(body, *if_match):
-        headers = [("Host", HOST), ("Origin", ORIGIN)] + [("If-Match", v) for v in if_match]
-        st, hd, raw = wbctl.http_request(caddy, "PUT", "/api/board", headers, body=body)
+        headers = ep.headers() + [("If-Match", v) for v in if_match]
+        st, hd, raw = wbctl.http_request(ep.addr, "PUT", "/api/board", headers, body=body)
         return st, hd, body_json(raw)
 
-    status, _, rpc = wbctl.ws_connect(caddy, "/rpc", [("Host", HOST), ("Origin", ORIGIN)])
+    status, _, rpc = wbctl.ws_connect(ep.addr, "/rpc", ep.headers())
     t.check("board: /rpc opens through Caddy", status == 101, repr(status))
 
     def next_board():
@@ -164,12 +163,10 @@ def board(t, h):
 def fs(t, h):
     home = h.home.resolve()
     root = h.root.resolve()
+    ep = wbctl.Endpoint(h.public_origin, secret=h.secret)
 
     def call(method, target, body=None):
-        headers = [("Host", HOST), (wbctl.SECRET_HEADER, h.secret)]
-        if method != "GET":
-            headers.append(("Origin", ORIGIN))
-        st, hd, raw = wbctl.http_request(WEB, method, target, headers, body=body)
+        st, hd, raw = wbctl.http_request(h.web_addr, method, target, ep.headers(origin=method != "GET"), body=body)
         return st, body_json(raw), hd
 
     def get(endpoint, path, extra=""):
@@ -281,7 +278,7 @@ def fs(t, h):
 
 
 def session_config(t, h):
-    ep = wbctl.Endpoint(ORIGIN, unix=h.caddy_sock)
+    ep = wbctl.Endpoint(h.public_origin, unix=h.caddy_sock)
     sid = "conformance_config"
     card = wbctl.AcpCard(ep, sid)
 
@@ -350,7 +347,7 @@ def session_config(t, h):
 
 
 def configured_open(t, h):
-    ep = wbctl.Endpoint(ORIGIN, unix=h.caddy_sock)
+    ep = wbctl.Endpoint(h.public_origin, unix=h.caddy_sock)
 
     def values(options):
         return {o["id"]: o["currentValue"] for o in options or []}
@@ -468,11 +465,11 @@ def worktrees(t, h):
         return f"worktree {path}" in git("worktree", "list", "--porcelain", "-z").split("\0")
 
     auth = Path(h.api_tokens["near"]).read_text().strip()
-    headers = [("Host", f"{harness.API_ADDR[0]}:{harness.API_ADDR[1]}"),
+    headers = [("Host", h.web_config["api"]["listen"]),
                ("Authorization", "Bearer " + auth), ("Content-Type", "application/json")]
 
     def api(method, path, want, body=None, *, timeout=10.0):
-        status, _, data = wbctl.http_request(harness.API_ADDR, method, "/v1/" + path, headers,
+        status, _, data = wbctl.http_request(h.api_addr, method, "/v1/" + path, headers,
                                              json.dumps(body).encode() if body is not None else None,
                                              timeout=timeout)
         if status != want:
@@ -606,7 +603,7 @@ def worktrees(t, h):
     def wait_summary(path, condition, why):
         def ready():
             # A create reply may precede the session notification on the web's watch connection.
-            status, _, data = wbctl.http_request(harness.API_ADDR, "GET", "/v1/" + path, headers)
+            status, _, data = wbctl.http_request(h.api_addr, "GET", "/v1/" + path, headers)
             return status == 200 and condition(json.loads(data))
 
         harness.wait_until(ready, why, h.web)
@@ -798,7 +795,7 @@ def worktrees(t, h):
 def session_task(t, h):
     sid = "conformance_task"
     hub = wbctl.HubClient(h.hub_sock)
-    card = wbctl.AcpCard(wbctl.Endpoint(ORIGIN, unix=h.caddy_sock), sid)
+    card = wbctl.AcpCard(wbctl.Endpoint(h.public_origin, unix=h.caddy_sock), sid)
     try:
         reply, _ = hub.request({"t": "acp.open", "rid": 1, "sid": sid, "since": 0,
                                 "spawn": {"agent": "stub", "cwd": str(h.home.resolve()), "task": "issue 44"}})
@@ -823,7 +820,7 @@ def session_task(t, h):
 
 
 def session_policy(t, h):
-    ep = wbctl.Endpoint(ORIGIN, unix=h.caddy_sock)
+    ep = wbctl.Endpoint(h.public_origin, unix=h.caddy_sock)
     cwd = str(h.home.resolve())
     empty = {"rules": []}
     allow = {"rules": [{"action": "allow", "kinds": ["execute"], "roots": ["$cwd"],
@@ -1196,13 +1193,12 @@ def session_snapshots(t, web_root, bin_dir, wide=False):
                     t.check(name, False, str(e))
 
         h.start_web()
-        ep = wbctl.Endpoint(ORIGIN, secret=h.secret)
-        ep.addr = WEB
+        ep = wbctl.Endpoint(h.public_origin, secret=h.secret)
         # On the broken build prove repeat failure in the real web decoder, not
         # merely an early HTTP request before the first watch has been processed.
         deadline = time.monotonic() + 10
         while True:
-            status, _, raw = wbctl.http_request(ep.addr, "GET", "/api/sessions", ep.headers())
+            status, _, raw = wbctl.http_request(h.web_addr, "GET", "/api/sessions", ep.headers())
             refused = h.log_tail("web").count("hub connection failed")
             if status == 200 or refused >= 2 or time.monotonic() >= deadline:
                 break
@@ -1214,7 +1210,30 @@ def session_snapshots(t, web_root, bin_dir, wide=False):
         h.stop()
 
 
-SECTIONS = [board, fs, session_config, configured_open, session_task, session_policy, worktrees]
+def listener_restart(t, h):
+    """Try to claim the published addresses in the gap between two real web processes."""
+    origin = wbctl.Endpoint(h.public_origin, unix=h.caddy_sock)
+    web, api = h.web_addr, h.api_addr
+    h.stop_proc(h.web)
+    for label, addr in (("web", web), ("API", api)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            try:
+                other.bind(addr)
+            except OSError as e:
+                if e.errno != errno.EADDRINUSE:
+                    raise
+            else:
+                t.check(f"restart: another process claimed the {label} listener", False, repr(addr))
+    h.start_web()
+    status, _, info = wbctl.http_request(origin.addr, "GET", "/api/info", origin.headers())
+    token = Path(h.api_tokens["near"]).read_text().strip()
+    api_status, _, api_info = wbctl.http_request(api, "GET", "/v1/info", [
+        ("Host", "%s:%d" % api), ("Authorization", "Bearer " + token)])
+    t.check("restart: the original Caddy origin and API token still reach this host",
+            (status, api_status) == (200, 200) and json.loads(info)["host"] == json.loads(api_info)["host"] == h.host)
+
+
+SECTIONS = [listener_restart, board, fs, session_config, configured_open, session_task, session_policy, worktrees]
 
 
 def main():

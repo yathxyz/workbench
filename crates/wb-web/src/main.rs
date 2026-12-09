@@ -17,6 +17,7 @@ mod host;
 mod http;
 mod hub;
 mod info;
+mod listeners;
 mod notes;
 mod observed;
 mod relay_acp;
@@ -179,13 +180,16 @@ impl Drop for Socket {
 const FEED_CAPACITY: usize = 1024;
 /// Time from SIGTERM until the process exits whatever is left.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-const USAGE: &str = "usage: wb-web --config PATH";
+const USAGE: &str = "usage: wb-web --config PATH [--listen-stdin]";
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let config = match args.as_slice() {
-        [flag, path] if flag == "--config" => PathBuf::from(path),
+    let (config, inherited) = match args.as_slice() {
+        [flag, path] if flag == "--config" => (PathBuf::from(path), false),
+        [flag, path, listen] if flag == "--config" && listen == "--listen-stdin" => {
+            (PathBuf::from(path), true)
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -202,7 +206,7 @@ async fn main() -> ExitCode {
         .with_target(false)
         .with_max_level(level)
         .init();
-    match run(&config).await {
+    match run(&config, inherited).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("wb-web: {e:#}");
@@ -211,8 +215,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Nothing listens until every startup step has passed.
-async fn run(config: &Path) -> Result<()> {
+/// No requests are served until startup checks pass.
+async fn run(config: &Path, inherited: bool) -> Result<()> {
     let (mut cfg, floor, gate) = config::load(config)?;
     let oidc = cfg
         .api
@@ -221,17 +225,21 @@ async fn run(config: &Path) -> Result<()> {
         .map(api::Oidc::new)
         .transpose()?;
     let assets = Assets::load(&cfg.web_root, cfg.edwin_web_root.as_deref())?;
-    let listener = TcpListener::bind(cfg.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", cfg.listen))?;
-    let api_listener = match &cfg.api {
-        Some(api) => {
-            let listener = TcpListener::bind(api.listen)
-                .await
-                .with_context(|| format!("cannot listen on {} for the api", api.listen))?;
-            Some(listener)
-        }
-        None => None,
+    let (listener, api_listener) = if inherited {
+        listeners::from_stdin(cfg.listen, cfg.api.as_ref().map(|api| api.listen))?
+    } else {
+        let listener = TcpListener::bind(cfg.listen)
+            .await
+            .with_context(|| format!("cannot listen on {}", cfg.listen))?;
+        let api_listener = match &cfg.api {
+            Some(api) => Some(
+                TcpListener::bind(api.listen)
+                    .await
+                    .with_context(|| format!("cannot listen on {} for the api", api.listen))?,
+            ),
+            None => None,
+        };
+        (listener, api_listener)
     };
     let web_sock = websock::bind(&cfg.socket)?;
     let mut term = signal(SignalKind::terminate())?;

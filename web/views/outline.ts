@@ -1,0 +1,50 @@
+import { SESS } from '../board/connection';
+import { badgeOf } from '../canvas/cards';
+import { fullPath } from '../canvas/layout';
+import { jumpNode } from '../canvas/nodes';
+import { agentLabel } from '../cards/agent';
+import { $, $$, el } from '../core/dom';
+import { childrenOf, frameList, nodeList, parentOf, pathOf, S } from '../core/state';
+import { backlinksOf, edOpen, headingsOf } from './editor';
+import { pageText, setView } from './switch';
+
+// ------------------------------------------------------------------ outline view: the whole workspace as a tree
+export function renderOutline() {
+  const list = $('#ol-list')!, open = new Set($$('#ol-list details:not([open])').map(d => d.dataset.k));
+  list.replaceChildren();
+  const groups = new Map<string, { f: FrameNode | null; items: BoardNode[] }>(frameList().sort((a, b) => fullPath(a).localeCompare(fullPath(b))).map(f => [f.id, { f, items: [] }])); groups.set('', { f: null, items: [] });
+  const groupOf = (n: BoardNode): string => (n.in && S.nodes[n.in] ? n.in : '');
+  for (const n of nodeList()) groups.get(groupOf(n))!.items.push(n);
+  const row = (n: BoardNode, depth: number, box: HTMLElement): void => {
+    const r = el('div', 'ol-row'); r.style.setProperty('--d', depth as unknown as string);
+    r.innerHTML = '<span class="ol-k"></span><button class="ol-name"></button><span class="ol-meta"></span><span class="ol-acts"></span>';
+    $('.ol-k', r)!.textContent = n.kind === 'buffer' ? 'page' : badgeOf(n);
+    $('.ol-name', r)!.textContent = depth && parentOf(n.id) ? n.name : pathOf(n.id);
+    $('.ol-name', r)!.onclick = () => (n.kind === 'buffer' ? edOpen(n) : (setView('canvas'), jumpNode(n)));
+    let meta: string | undefined = '';
+    if (n.kind === 'buffer') { const t = pageText(n), links = (t.match(/\[\[[^\]]+\]\]/g) || []).length, bl = backlinksOf(n).length; meta = [`${t.split('\n').length} lines`, links && `${links} links out`, bl && `${bl} in`].filter(Boolean).join(' · '); }
+    else if (n.kind === 'term') meta = n.backend === 'pty' ? 'real shell' : 'inactive shell';
+    else if (n.kind === 'acp') meta = agentLabel(n.agent) + ' · ' + (SESS[n.id]?.state || '…').replace(/_/g, ' ');
+    else if (n.kind === 'ref') meta = 'from ' + (n.srcLabel || '?');
+    const pipes = S.edges.filter(e => e.from === n.id && e.type !== 'spawn').map(e => `${e.type} → ${S.nodes[e.to]?.name}`);
+    $('.ol-meta', r)!.textContent = [meta, ...pipes].filter(Boolean).join(' · ');
+    const acts = $('.ol-acts', r)!, B = (t: string, title: string, fn: () => unknown) => { const b = el('button', 'mini'); b.textContent = t; b.title = title; b.onclick = fn; acts.append(b); };
+    B('canvas', 'Show on the canvas', () => { setView('canvas'); jumpNode(n); });
+    if (n.kind === 'buffer') B('edit', 'Open in the editor', () => edOpen(n));
+    box.append(r);
+    if (n.kind === 'buffer') for (const h of headingsOf(pageText(n)).filter(h => h.level > 1 || headingsOf(pageText(n)).length > 1)) {
+      const hr = el('button', 'ol-h'); hr.style.setProperty('--d', depth + h.level - 1 as unknown as string); hr.textContent = h.text; hr.onclick = () => edOpen(n, h.pos); box.append(hr);
+    }
+    for (const c of childrenOf(n.id, 'spawn')) row(c, depth + 1, box);
+  };
+  for (const [k, g] of groups) {
+    if (!g.items.length) continue;
+    const d = el('details', 'ol-group'); d.dataset.k = k || 'loose'; d.open = !open.has(d.dataset.k);
+    const sm = el('summary'); sm.innerHTML = '<b></b> <span class="muted"></span>';
+    $('b', sm)!.textContent = g.f ? fullPath(g.f) + '/' : 'Loose on the canvas'; $('span', sm)!.textContent = `${g.items.length} node${g.items.length > 1 ? 's' : ''}`;
+    d.append(sm);
+    const roots = g.items.filter(n => { const p = parentOf(n.id); return !p || !S.nodes[p] || groupOf(S.nodes[p]) !== k; });
+    for (const n of roots.sort((a, b) => a.y - b.y || a.x - b.x)) row(n, 0, d);
+    list.append(d);
+  }
+}

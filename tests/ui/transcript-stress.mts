@@ -194,7 +194,7 @@ if (import.meta.main) {
   const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as typeof import('playwright-core');
   state.browser = await chromium.launch();
   const { WB_HARNESS_TCP, ...env } = process.env;
-  const child = spawn('python3', ['-I', HARNESS, '--web-root', ROOT, '--api'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT, '--api'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let fwd;
   try {
     fwd = await startDaemon(child);

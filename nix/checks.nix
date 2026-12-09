@@ -16,13 +16,14 @@ let
     root = ../tests;
     fileset = ../tests;
   };
-  # The address suite cuts bufferAddress and friends out of web/app.ts, so it sees that one file too.
+  # The address suite lifts the page's address functions and TextDoc into its generated-board VM.
   addressTree = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ../tests/address.test.mts
       ../tests/address-seeds.json
-      ../web/app.ts
+      ../web/pages/address.ts
+      ../web/pages/text-doc.ts
     ];
   };
   # Everything tsc reads (the typecheck check).
@@ -49,10 +50,7 @@ let
         ../tools/package-lock.json
       ];
     };
-    npmDeps = pkgs.importNpmLock {
-      package = lib.importJSON ../tools/package.json;
-      packageLock = lib.importJSON ../tools/package-lock.json;
-    };
+    npmDeps = pkgs.callPackage ./npm-deps.nix { };
     npmFlags = [ "--ignore-scripts" ];
     nativeBuildInputs = [
       pkgs.nodejs
@@ -159,8 +157,7 @@ in
     touch $out
   '';
 
-  # The block addresses (edwind spec §16.1 row edit-address): web/app.ts's bufferAddress, fmtAddr and
-  # resolveBufferAddress against Edwin's scm/address.scm over generated cases, with Edwin's source tree as WB_EDWIN.
+  # The page's address module against Edwin's scm/address.scm over generated cases.
   edit-address = pkgs.runCommand "workbench-edit-address" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
     export NODE_PATH=${devDeps}/node_modules WB_EDWIN=${edwin}
     node --test ${addressTree}/tests/address.test.mts
