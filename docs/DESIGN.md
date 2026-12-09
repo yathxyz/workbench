@@ -1759,6 +1759,7 @@ Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a bro
 Targets are data descriptors, not Scheme forms to evaluate: an editor file uses `path`, a page or buffer uses `id`, and a hub session uses `sid` with optional source and incarnation (`epoch`).
 Opening the active view delivers the new target to its existing mount; an unknown destination or unsupported target reports an error.
 A full-size artifact uses the same opaque sandbox and grants as its card.
+See [Artifact security](ARTIFACT-SECURITY.md) for the bridge's authority, consent, navigation and storage rules and their known limits.
 A permission decision covers one artifact id, content revision and capability; replacing the content requires a new decision.
 An artifact request enables **Permissions** in the host toolbar without moving focus; the owner opens that control to allow or deny it, and dismissing the dialog denies the request.
 The host card's permission control can later revoke a grant; denial covers calls and subscriptions in both presentations.
