@@ -29,7 +29,7 @@ const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as 
 if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=tests/harness.py node tests/ui.mts <web-root>'); process.exit(2); }
 const browser = state.browser = await chromium.launch();
 process.on('uncaughtException', e => { console.log('UNCAUGHT', e); process.exit(2); });   // the harness stops when our end of its stdin closes
-await import('./ui/demo.mts');
+await import('./ui/board.mts');
 
 // ---------------- daemon phase: wb-hub, wb-web and Caddy from the harness
 // Without WB_HARNESS_TCP: the browser goes through the forwarder below, which N6 cuts, and the harness's own TCP
