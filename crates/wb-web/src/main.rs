@@ -17,7 +17,6 @@ mod host;
 mod http;
 mod hub;
 mod info;
-mod media;
 mod notes;
 mod observed;
 mod relay_acp;

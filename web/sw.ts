@@ -1,7 +1,7 @@
 // Shell-only service worker: caches the app shell so the PWA opens offline; API calls, boards and pages are never cached.
 // Only a plain same-origin 200 is cached: after a sign-in expiry a subresource fetch follows the redirect to the IdP's
 // login page, and caching that as /app.js would break the PWA until the cache name changes.
-const CACHE = 'workbench-shell-v8';   // v8: the Edwin runtime is what its manifest.json lists; v7: pdf, op cards (F-A40, F-A41); v6: the frame runtime loads babel.scm (hypernotes H1); v5: the Edwin runtime gains display.js (DT0); v4: app.js knows buf (edwind spec R8.20), the Edwin runtime joins the shell
+const CACHE = 'workbench-shell-v9';
 // The Edwin frame runtime and console live under /edwin/ and are part of the shell (edwind spec R9.19): the page editor
 // works offline-first like the rest of the app; pages themselves (buffers over /edit) are never cached. Install caches
 // the console and what the runtime's manifest.json lists; every file under /edwin/ is cached as it is fetched.

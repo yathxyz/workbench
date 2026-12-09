@@ -59,6 +59,7 @@ export async function startBrain(token: string) {
   const ended = create('Published date list', { state: 'someday', scheduled: today, recur: 'dates:' + today }, [], '- [x] last step');
   const repeated = create('Repeat with unavailable checklist', { state: 'someday', scheduled: today, recur: '+1d' }, [], '- [x] same step');
   create('Release notes without release tag', { state: 'todo' });
+  const long = create('X'.repeat(160), { state: 'todo' });
   function broadcast(op: Change['op'], t: Task) {
     changes.push({ cursor: String(startCursor + BigInt(changes.length + 1)), op, id: t.id, at: t.updated_at });
     for (const send of pending.values()) send();
@@ -203,5 +204,5 @@ export async function startBrain(token: string) {
   const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   return { url, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
     repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
-    old, now, upcoming, next, closed, ended, repeated, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
+    old, now, upcoming, next, closed, ended, repeated, long, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
 }

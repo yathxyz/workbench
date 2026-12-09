@@ -29,7 +29,7 @@ interface AcpView {
 declare global {
   interface Window {
     __m3: string[]; __oldAllow: HTMLButtonElement; __n17: string[]; __n17b: Record<string, string[]>; __n17o: MutationObserver;
-    __opened: Parameters<Window['open']>[]; __n39: string[]; __toasts: string[]; __speech?: string; __n52: string[];
+    __opened: Parameters<Window['open']>[]; __n39: string[]; __toasts: string[]; __n52: string[];
     __edwin?: { state: string; frame: EdwinFrame | null }; __kt: Record<string, number>; __mt: Record<string, number>; __two: string;
     __n58: { tool: string; input: AgentToolInput }[];
   }

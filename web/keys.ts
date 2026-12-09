@@ -74,7 +74,7 @@
       ['C-S-p', 'palette.commands', 'commands'], ['s-S-p', 'palette.commands', 'commands'], [':', 'palette.commands', 'commands'],
       ['C-`', 'dock.toggle', 'docked terminal'], ['C-j', 'dock.toggle', 'docked terminal'], ['s-j', 'dock.toggle', 'docked terminal'],
       ['C-M-[', 'pane.wider', 'side pane wider'], ['C-M-]', 'pane.narrower', 'side pane narrower'],
-      ['M-b', 'tree.toggle', 'folder tree'], ['M-v', 'dictate', 'dictate into the page'],
+      ['M-b', 'tree.toggle', 'folder tree'],
       ...VIEWS.map<WBKeyRow>((v, i) => ['M-' + (i + 1), 'view.' + v, 'view: ' + v, 'Alt-1…8']),
       ...range(0, 9).map<WBKeyRow>(i => ['M-' + SHIFT_DIGIT[i], 'desk.' + i, 'desk n (0 is the Board)', 'Alt-Shift-0…9']),
       ['ESC', 'esc', 'step out: tool, selection, tab, workspace, tag filter'], ['?', 'help', 'keys and gestures'],
@@ -128,7 +128,7 @@
       ['e', 'folder.free', 'folder: free'], ['b', 'folder.pack', 'folder: pack'], ['t', 'folder.tile', 'folder: tile'], ['s', 'folder.stack', 'folder: stack'],
       ['E', 'folder.free*', 'same, nested folders too', 'E B T S'], ['B', 'folder.pack*', 'same, nested folders too', 'E B T S'],
       ['T', 'folder.tile*', 'same, nested folders too', 'E B T S'], ['S', 'folder.stack*', 'same, nested folders too', 'E B T S'],
-      ['v', '>leader-v', 'perspective: m p f t x c u j l'], ['a', 'address', 'go to address'], ['o', 'optimise.board', 'optimise board'],
+      ['v', '>leader-v', 'perspective: m p f t j l'], ['a', 'address', 'go to address'], ['o', 'optimise.board', 'optimise board'],
       ['O', 'optimise.folder', 'optimise folder'], ['c', 'compact', 'compact'], ['F', 'fullscreen', 'fullscreen'], ['z', 'fit', 'fit all'],
       ['#', 'tag', 'tag node'], [';', 'hints', 'hints: pick a card from anywhere'], ['/', 'palette.open', 'palette'], ['?', 'help', 'help'],
       ['ESC', 'leave', 'leave the card (on the board: cancel)'], ['C-g', 'cancel', 'cancel'],
@@ -143,7 +143,7 @@
       ['s', 'desk.sticky', 'sticky: the selected cards on every desk'], ['t', 'desk.layout', 'layout: free, tile, columns'], ['o', 'desk.open', 'open the folder as a desk'],
       ['u', 'desk.revert', 'revert to its saved state (pinned)'], ['w', 'desk.keep', 'make this its saved state (pinned)']],
     'leader-v': [['m', 'persp.manual', 'manual'], ['p', 'persp.process', 'process'], ['f', 'persp.fs', 'filesystem'], ['t', 'persp.tag', 'tags'],
-      ['c', 'persp.proc', 'processes'], ['u', 'persp.unit', 'units'], ['j', 'persp.journal', 'journal'], ['l', 'persp.link', 'links']],
+      ['j', 'persp.journal', 'journal'], ['l', 'persp.link', 'links']],
     // transients: the palette and the dialogs keep every key for their own inputs, except Esc
     palette: [['ESC', 'overlay.close', 'close']],
     dialog: [['ESC', 'overlay.close', 'close']],
@@ -174,8 +174,8 @@
 
   // ---- interiors: the card (or field) that has the keyboard, and the keys it needs
   const ALL = () => true;
-  // what a text field leaves to the board: the palette, the dock, the tree, dictation, the views, the desks
-  const TEXT_LEAVES = new Set(['C-k', 's-k', 'C-S-p', 's-S-p', 'C-j', 's-j', 'C-`', 'C-M-[', 'C-M-]', 'M-b', 'M-v',
+  // what a text field leaves to the board: the palette, the dock, the tree, the views, the desks
+  const TEXT_LEAVES = new Set(['C-k', 's-k', 'C-S-p', 's-S-p', 'C-j', 's-j', 'C-`', 'C-M-[', 'C-M-]', 'M-b',
     ...range(1, 8).map(i => 'M-' + i), ...range(0, 9).map(i => 'M-' + SHIFT_DIGIT[i])]);
   const INTERIORS: Record<WBKeyInteriorName, WBKeyInterior> = {
     // a terminal needs every key (readline, Emacs, vim, tmux, agents' TUIs); Ctrl-` still closes the dock from inside it
@@ -203,7 +203,7 @@
   const VIEW_FN: Record<string, WBKeyViewFn> = {
     ranger: { fn: 'ranger', claims: ['SPC', '+', '/', '1', '2', '3', '4', '5', '?', '<down>', '<left>', '<right>', '<up>', 'DEL', '<end>', 'RET', 'ESC', 'G', '<home>',
       '<next>', '<prior>', 'S', 'e', 'f', 'h', 'j', 'k', 'l', 'n', 'o', 'r', 'v', 'd', 'D', 'g', 'p', 'y', '[', ']', 'm', "'"] },
-    tasks: { fn: 'tasks', claims: ['/', '<down>', '<up>', 'RET', 'N', 'T', 'a', 'd', 'e', 'j', 'k', 'n', 'r', 't', 'v'] },
+    tasks: { fn: 'tasks', claims: ['/', '<down>', '<up>', 'RET', 'N', 'T', 'a', 'e', 'j', 'k', 'n', 'r', 't'] },
     review: { fn: 'review', claims: ['SPC', 'RET', '1', '2', '3', '4', 'u', 's', 'b', '?', 'o', 'r'] },
   };
 

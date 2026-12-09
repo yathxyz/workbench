@@ -201,7 +201,7 @@ async function canvasStudy(size: number) {
       const buf = `notes/${id}.md`;
       fs.writeFileSync(path.join(H.notesDir, buf), snap + '\n');
       nodes[id] = { kind: 'buffer', ...rect, buf, snap };
-    } else if (i % 5 < 3) nodes[id] = { kind: 'term', ...rect, backend: 'fake', env: {} };
+    } else if (i % 5 < 3) nodes[id] = { kind: 'term', ...rect, backend: 'pty', env: {} };
     else nodes[id] = { kind: 'sketch', ...rect };
     mix[nodes[id].kind as keyof typeof mix]++;
   }
@@ -399,7 +399,7 @@ if (CANVAS_SIZE !== null) {
         const at = { name: 'bulk' + i, x: 2000 + (i % 12) * 440, y: 200 + Math.floor(i / 12) * 340, w: 400, h: 300 };
         if (i < M) C_.addNode({ kind: 'buffer', ...at, text: `# bulk ${i}\n- see [[bulk${(i + 1) % M}]]\n` + 'filler text '.repeat(40) });
         else if (i % 2) C_.addNode({ kind: 'sketch', ...at });
-        else C_.addNode({ kind: 'term', backend: 'fake', env: {}, ...at });
+        else C_.addNode({ kind: 'term', backend: 'pty', env: {}, ...at, _spawn: false });
       }
     }, [CARDS, PAGES]);
   });

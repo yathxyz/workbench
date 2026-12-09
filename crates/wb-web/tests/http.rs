@@ -380,41 +380,25 @@ async fn the_api_surface_of_m0() {
     assert_eq!(sessions.json(), json!({"host": "testhost", "sessions": []}));
 
     // Without editSocket the notes routes are 503, as while edwind is down.
-    for (path, status) in [
-        ("/api/nodes", 503),
-        ("/api/links", 503),
-        ("/api/cards", 503),
-        ("/api/tasks", 503),
-        ("/api/proc", 200),
-    ] {
+    for path in ["/api/nodes", "/api/links", "/api/cards"] {
         let res = web.req("GET", path).send().await;
-        assert_eq!(res.status, status, "{path}");
+        assert_eq!(res.status, 503, "{path}");
         assert_eq!(res.header("cache-control"), Some("no-store"), "{path}");
     }
-    assert_eq!(
-        web.req("GET", "/api/units").send().await.json()["units"],
-        json!([])
-    );
-
-    for verb in ["start", "stop", "restart"] {
-        let res = web
-            .req("POST", &format!("/api/unit/example.service/{verb}"))
-            .send()
-            .await;
-        assert_eq!(res.status, 403, "{verb}");
-        assert_eq!(
-            res.json(),
-            json!({"error": "unit control is disabled in Workbench; use ssh"})
-        );
-    }
-
     let gone = [
+        ("GET", "/api/proc"),
+        ("GET", "/api/units"),
+        ("GET", "/api/unit/example.service"),
+        ("POST", "/api/unit/example.service/restart"),
         ("GET", "/api/tmux"),
         ("GET", "/api/tmux/sessions"),
         ("GET", "/api/hosts"),
         ("POST", "/api/cmd"),
         ("GET", "/api/backlinks"),
         ("POST", "/api/index/rescan"),
+        ("GET", "/api/tasks"),
+        ("GET", "/api/task/t1"),
+        ("POST", "/api/task/t1"),
         ("POST", "/api/tasks"),
         ("POST", "/api/task/t1/dispatch"),
         ("DELETE", "/api/artifact/n1"),

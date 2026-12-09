@@ -130,38 +130,6 @@ async fn notes_routes_forward_as_calls_and_answer_with_the_value() {
             json!({"dir": "/n/.reviews", "appended": 1}),
         ),
         (
-            "GET",
-            "/api/tasks",
-            Value::Null,
-            "notes-tasks",
-            json!([]),
-            json!({"tasks": [{"id": "t1", "kw": "TODO"}]}),
-        ),
-        (
-            "GET",
-            "/api/task/t1",
-            Value::Null,
-            "notes-task",
-            json!([{"id": "t1"}]),
-            json!({"id": "t1", "kw": "TODO", "title": "x"}),
-        ),
-        (
-            "POST",
-            "/api/task/t1",
-            json!({"kw": "DONE", "set": {"session": "s9"}}),
-            "notes-task-set",
-            json!([{"id": "t1", "kw": "DONE", "set": {"session": "s9"}, "by": {"kind": "frame"}}]),
-            json!({"id": "t1", "kw": "DONE", "title": "x"}),
-        ),
-        (
-            "POST",
-            "/api/task/t2",
-            json!({"kw": "TODO"}),
-            "notes-task-set",
-            json!([{"id": "t2", "kw": "TODO", "set": null, "by": {"kind": "frame"}}]),
-            json!({"id": "t2", "kw": "TODO"}),
-        ),
-        (
             "POST",
             "/api/journal",
             json!({"day": "2026-10-14"}),
@@ -211,9 +179,6 @@ async fn notes_routes_forward_as_calls_and_answer_with_the_value() {
         assert!(call["rid"].is_string(), "{method} {path}: {call}");
         assert!(call.get("buf").is_none(), "{method} {path}: {call}");
     }
-    // Creating tasks is gone, with or without edwind.
-    let (status, body) = post(&web, "/api/tasks", json!({"title": "x"})).await;
-    assert_eq!((status, body), (404, json!({"error": "not found"})));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -236,9 +201,9 @@ async fn edwind_refusals_and_conditions_map_to_http_statuses() {
             "day is required",
         ),
         (
-            json!({"t": "error", "code": "no_buffer", "msg": "no task t9"}),
+            json!({"t": "error", "code": "no_buffer", "msg": "no such page"}),
             404,
-            "no task t9",
+            "no such page",
         ),
         (
             json!({"error": {"condition": "no_buffer", "report": "missing.md: ENOENT", "restarts": []}}),
@@ -280,7 +245,6 @@ async fn edwind_refusals_and_conditions_map_to_http_statuses() {
         ("/api/journal", json!({"day": 3})),
         ("/api/journal", json!([])),
         ("/api/notes/append", json!({"path": "a.md"})),
-        ("/api/task/t1", json!({"set": {}})),
         ("/api/reviews", json!({})),
     ];
     for (path, body) in bad {
@@ -315,10 +279,7 @@ async fn everything_is_503_until_edwind_listens_and_again_after_it_stops() {
         ("GET", "/api/links", Value::Null),
         ("GET", "/api/cards", Value::Null),
         ("GET", "/api/reviews", Value::Null),
-        ("GET", "/api/tasks", Value::Null),
-        ("GET", "/api/task/t1", Value::Null),
         ("POST", "/api/reviews", json!({"reviews": []})),
-        ("POST", "/api/task/t1", json!({"kw": "DONE"})),
         ("POST", "/api/journal", json!({"day": "2026-10-14"})),
         (
             "POST",
@@ -382,13 +343,13 @@ async fn everything_is_503_until_edwind_listens_and_again_after_it_stops() {
         info["models"],
         json!({"default": "tier-default", "quick": "tier-quick"})
     );
-    edit.answer("notes-tasks", json!({"value": {"tasks": []}}));
-    assert_eq!(web.req("GET", "/api/tasks").send().await.status, 200);
+    edit.answer("notes-cards", json!({"value": {"cards": []}}));
+    assert_eq!(web.req("GET", "/api/cards").send().await.status, 200);
 
     // edwind goes away: down at once, no stale cache.
     edit.stop();
     wait_edit(&web, false).await;
-    let res = web.req("GET", "/api/tasks").send().await;
+    let res = web.req("GET", "/api/cards").send().await;
     assert_eq!(
         (res.status, res.json()),
         (503, json!({"error": NOT_RUNNING}))
@@ -404,14 +365,7 @@ async fn without_edit_socket_every_notes_route_is_503() {
     let hub = FakeHub::start();
     let web = Web::start(&hub.path);
     web.wait_hub("up").await;
-    for path in [
-        "/api/nodes",
-        "/api/links",
-        "/api/cards",
-        "/api/reviews",
-        "/api/tasks",
-        "/api/task/t1",
-    ] {
+    for path in ["/api/nodes", "/api/links", "/api/cards", "/api/reviews"] {
         let res = web.req("GET", path).send().await;
         assert_eq!(
             (res.status, res.json()),
@@ -423,7 +377,6 @@ async fn without_edit_socket_every_notes_route_is_503() {
         ("/api/journal", json!({"day": "2026-10-14"})),
         ("/api/notes/append", json!({"path": "a.md", "text": "x"})),
         ("/api/reviews", json!({"reviews": []})),
-        ("/api/task/t1", json!({"kw": "DONE"})),
     ] {
         let (status, got) = post(&web, path, body).await;
         assert_eq!(

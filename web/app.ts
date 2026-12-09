@@ -1,12 +1,11 @@
 /* Workbench: the board page. One pannable world of cards (shells, pages, refs, ACP agents, folders, artifacts, web,
-   sketch, image, PDF and media cards; a folder holds items through `in`).
+   sketch, image and PDF cards; a folder holds items through `in`).
    Edges: spawn (tree lineage), pipe (dataflow), ref (pinned excerpt).
-   Served by wb-web, cards run in wb-hub and pages are Edwin frames; opened from a file, it is the
-   demo (simulated shell, the board in localStorage). */
+   Served by wb-web, cards run in wb-hub and pages are Edwin frames when edwind is configured. */
 (() => {
 'use strict';
 const V = window.V;
-const HDR = 30, GRID = 200, LOD_Z = 0.45, LS_KEY = 'canvas-proto-board-v5';
+const HDR = 30, GRID = 200, LOD_Z = 0.45;
 const MONO = '"JetBrainsMono Nerd Font Mono", "JetBrains Mono", ui-monospace, monospace';
 
 // ------------------------------------------------------------------ utilities
@@ -20,7 +19,6 @@ const cssVar: (n: string) => string = n => getComputedStyle(document.documentEle
 const store = {
   get(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } },
   set(k: string, v: string): void { try { localStorage.setItem(k, v); } catch {} },
-  del(k: string): void { try { localStorage.removeItem(k); } catch {} },
 };
 const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 let reduceMotion = motionQuery.matches;
@@ -31,8 +29,7 @@ const MOTION = { fast: 120, mid: 200, slow: 320 };
 // ------------------------------------------------------------------ state
 let S: Board = null!;         // persisted board
 const live: Record<string, LiveEntry> = {};   // id -> runtime objects (DOM, xterm, Edwin frame, backend)
-let DAEMON = false, BOOTED = false, BOARD_ETAG: string | null = null, HUB_STARTED: number | null | undefined = null, BOARD_CAM: Cam | undefined;   // BOARD_CAM: the board's stored camera, written back untouched (F-A7)
-const SERVED = /^https?:$/.test(location.protocol);   // served by wb-web: never the demo, never localStorage
+let BOOTED = false, BOARD_ETAG: string | null = null, HUB_STARTED: number | null | undefined = null, BOARD_CAM: Cam | undefined;   // BOARD_CAM: the board's stored camera, written back untouched (F-A7)
 let tool = 'select', inkColor = 'ink', penSeen = false, activeId: string | null = null, topZ = 10, focusedBuf: string | null = null;
 const camBack: Cam[] = [], camFwd: Cam[] = [];
 
@@ -78,7 +75,6 @@ function applyCam() {
   $('#st-zoom')!.textContent = Math.round(c.z * 100) + '%';
   if (Math.abs(c.z - chromeZ) > chromeZ * 0.04) fitChromeAll(c.z);
   lodCheck();
-  if (INK.ids.length) placeInkChip();
   if (FR.on) frSchedule();
   for (const id in live) if (live[id].pdf) { pdfSoon(200); break; }   // the pages in view, drawn again at the new zoom
   dirtyCam();
@@ -197,7 +193,7 @@ function dirty() { if (!S || ADOPTING) return; clearTimeout(saveT); saveT = setT
 // The camera is per device (localStorage wb-cam-<host>), never saved in a served board, so a pan dirties nothing.
 const camKey = () => 'wb-cam-' + (INFO?.host || location.host);
 function camLoad(): Cam | null { try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
-function dirtyCam() { clearTimeout(camT); camT = setTimeout(() => DAEMON ? store.set(camKey(), JSON.stringify(S.cam)) : dirty(), 400); }
+function dirtyCam() { clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
 // The view is per device too (localStorage wb-view-<host>, F-A22): the entered workspace, the focus tabs and the
 // perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
 // opens the board as it was made.
@@ -253,7 +249,7 @@ function serialize(): string {
   syncBuffers(); if (DESK.cur) deskRecord();
   const nodes = manualNodes(), shapes = DESK.snap ? S.shapes.map(sh => { const d = deskShapeDelta(sh); return d ? { ...sh, x: sh.x! + d[0], y: sh.y! + d[1] } : sh; }) : S.shapes;
   return JSON.stringify(S, function (this: unknown, k: string, v: unknown) {
-    if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'shapes') return shapes; if (DAEMON && k === 'cam') return BOARD_CAM; }
+    if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'shapes') return shapes; if (k === 'cam') return BOARD_CAM; }
     return k.startsWith('_') ? undefined : v;
   });
 }
@@ -262,7 +258,6 @@ const SAVE: SaveState = { busy: false, again: false, paused: null, pending: fals
 function save(): void {
   if (!S || !BOOTED) return;
   if (DESK.cur) { deskRecord(); viewSave(); }   // a scratch desk's rectangles live in the view
-  if (!DAEMON) return store.set(LS_KEY, serialize());
   if (SAVE.paused) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
   if (SAVE.busy) { SAVE.again = true; return; }
   const json = serialize();
@@ -311,7 +306,7 @@ const snapOnly = (json = serialize()): boolean => FR.on && !SAVE.paused && SAVE.
 // /rpc board{etag}: another tab or device saved (F-A7). Each (re)connect brings one with the board's tag then, which
 // catches a save made before this tab's /rpc was subscribed: after its boot GET, or while it was disconnected.
 async function boardChanged(etag: string | null): Promise<void> {
-  if (!DAEMON || !BOOTED || etag === BOARD_ETAG) return;   // our own save
+  if (!BOOTED || etag === BOARD_ETAG) return;   // our own save
   if (SAVE.busy) { SAVE.recheck = etag; return; }          // our PUT's 204 may carry this very ETag
   if (unsaved() && !snapOnly()) { if (SAVE.paused !== 'auth') { SAVE.theirs = etag; SAVE.paused = 'conflict'; conflictBar(); } return; }
   let b: BootFetched<Board>; try { b = await bootFetch<Board>('/api/board'); } catch { return netKick(); }
@@ -322,30 +317,106 @@ async function boardChanged(etag: string | null): Promise<void> {
   // fewer (only the pages it had open) is made to follow them here, and saved.
   if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }
 }
+function prunePlaces(b: Board, gone: Set<string>) {
+  if (b.treeClosed) for (const id of gone) delete b.treeClosed[id];
+  if (b.edPage && gone.has(b.edPage)) delete b.edPage;
+  if (b.rgBookmarks) for (const [k, dir] of Object.entries(b.rgBookmarks)) {
+    if (gone.has(dir) || dir.startsWith('proc:') || dir.startsWith('unit:')) delete b.rgBookmarks[k];
+  }
+}
+// Clean the incoming board before mounting or reconciling live objects. Removing
+// a retired card here must never run a command or kill a session.
+function cleanBoard(b: Board, scratch?: Desk[]) {
+  const legacy = b as Board & { chat?: unknown; fs?: unknown };
+  const original = b.nodes;
+  const gone = new Set<string>();
+  if (legacy.chat && !b.nodes.chat) gone.add('chat');
+  delete legacy.chat; delete legacy.fs;
+  for (const id in b.nodes) {
+    const n = b.nodes[id], kind: string = n.kind;
+    if (kind === 'op' || kind === 'agent' || kind === 'repl' || (n.kind === 'frame' && ['proc', 'unit'].includes(n.derived || ''))
+      || (n.kind === 'ghost' && ('procPid' in n || 'unitName' in n))) gone.add(id);
+  }
+  // Restore folders stashed by older perspective saves, after recording any retired
+  // generated folders but before examining the restored cards for references.
+  if (b.manual && b.persp && b.persp !== 'manual') b.nodes = manualNodesOf(original, b.manual);
+  if (gone.size) {
+    // References can themselves be referenced. Walk reverse links once, including chains.
+    const refs = new Map<string, string[]>();
+    for (const id in b.nodes) {
+      const n = b.nodes[id]; if (n.kind !== 'ref' || !n.src?.node) continue;
+      const ids = refs.get(n.src.node);
+      if (ids) ids.push(id); else refs.set(n.src.node, [id]);
+    }
+    for (const id of gone) for (const ref of refs.get(id) || []) gone.add(ref);
+  }
+  prunePlaces(b, gone); // retired navigator addresses need no matching card
+  if (!gone.size) return gone;
+  for (const s of b.strokes || []) if (s.owner && gone.has(s.owner)) {
+    const owner = b.nodes[s.owner] || original[s.owner];
+    if (owner) for (const p of s.pts) { p[0] += owner.x; p[1] += owner.y; }
+    s.owner = null; delete s.aid;
+  }
+  for (const s of b.shapes || []) {
+    if (s.in && gone.has(s.in)) delete s.in;
+    for (const end of ['a', 'b'] as const) {
+      const bind = s[end]; if (!bind || !gone.has(bind.id)) continue;
+      const owner = b.nodes[bind.id] || original[bind.id];
+      if (owner) { s[end === 'a' ? 'x1' : 'x2'] = owner.x + bind.dx; s[end === 'a' ? 'y1' : 'y2'] = owner.y + bind.dy; }
+      delete s[end];
+    }
+  }
+  for (const id of gone) delete b.nodes[id];
+  for (const desks of [b.desks, scratch]) if (Array.isArray(desks)) for (const d of desks) {
+    if (d?.members) for (const id of gone) delete d.members[id];
+    if (d?.saved?.members) for (const id of gone) delete d.saved.members[id];
+  }
+  for (const id in b.nodes) {
+    const n = b.nodes[id];
+    for (const key of ['in', 'spawnFrom', 'agg'] as const) if (n[key] && gone.has(n[key])) delete n[key];
+    if (n.kind === 'frame' && n.owner && gone.has(n.owner)) delete n.owner;
+    if (n.kind === 'buffer' && n.artifactOf && gone.has(n.artifactOf)) delete n.artifactOf;
+    if (n.kind === 'artifact' && n.block && gone.has(n.block.page)) delete n.block;
+    if (n.kind === 'ghost' && n.alias && gone.has(n.alias)) delete n.alias;
+    if (n.kind === 'ghost' && n.hardlink && gone.has(n.hardlink)) delete n.hardlink;
+    if (n.kind === 'image' && n.at && gone.has(n.at.node)) delete n.at;
+  }
+  if (b.edges) b.edges = b.edges.filter(e => !gone.has(e.from) && !gone.has(e.to));
+  if (b.sticky) b.sticky = b.sticky.filter(id => !gone.has(id));
+  return gone;
+}
 // A clean tab takes another tab's board in place: nodes, links and ink. The camera and the view stay this device's: a tab
 // inside a perspective goes back to the manual layout, takes the board, and builds its perspective again over it.
 function boardAdopt(b: Board): void {
   ADOPTING = true;
   try {
-    if (b.manual && b.persp && b.persp !== 'manual') b = { ...b, nodes: manualNodesOf(b.nodes || {}, b.manual) };   // saved inside a perspective by a page from before F-A22
     const p = perspCur(); if (p !== 'manual') { perspClear(); S.persp = 'manual'; }
     ovlHide();
     const dk = deskAt(DESK.cur); if (dk) deskUnapply();   // the same for a desk: take the Board, then stand the desk up again
+    const gone = cleanBoard(b, DESK.scratch);
+    if (gone.size) {
+      prunePlaces(S, gone);
+      OVL.ids = OVL.ids.filter(id => !gone.has(id));
+      RING.list = RING.list.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
+      viewSaveDeferred = true;
+    }
     const cur = S.nodes; let roChanged = false, edStale: PageNode | null = null;
-    for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind) { unmountQuiet(id); delete cur[id]; }
+    for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind || b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend) { unmountQuiet(id); delete cur[id]; }
     for (const [id, nn] of Object.entries(b.nodes || {})) {
       const o = cur[id];
       if (!o) { cur[id] = nn; continue; }
       for (const k of Object.keys(o)) if (!k.startsWith('_') && !(k in nn)) delete (o as Partial<BoardNode>)[k as keyof BoardNode];
       const was = o.kind === 'buffer' ? o.text : undefined, wasSnap = o.kind === 'buffer' ? o.snap : undefined, wasBuf = o.kind === 'buffer' ? o.buf : undefined;
       Object.assign(o, nn);   // in place: the mounted card's closures hold this object
-      if (o.kind === 'op' && live[id]?.op) { live[id].op!.prompt.value = o.prompt || ''; opRender(o); }
       if (o.kind === 'buffer' && !FR.on) { roChanged ||= was !== o.text; if (live[id]) roRender(o); }   // a read-only page shows the text the other tab saved
       else if (o.kind === 'buffer' && (was !== o.text || wasSnap !== o.snap || wasBuf !== o.buf)) {   // frames: a closed replica's snapshot, a read-only Editor
         roChanged = true; if (live[id]) frSnapRefresh(o);
         if (ED.node === o && ED.pre) edStale = o;
       }
     }
+    S.views = b.views || {}; S.rgBookmarks = b.rgBookmarks; RG.bm = b.rgBookmarks || {};
+    const inkOwners = new Set<string | null>();
+    for (const s of S.strokes) inkOwners.add(s.owner); // repaint even if the owner's last stroke was erased
     S.edges = b.edges || []; S.strokes = b.strokes || []; S.shapes = b.shapes || []; if (Array.isArray(b.desks)) S.desks = b.desks; else delete S.desks; if (Array.isArray(b.sticky)) S.sticky = b.sticky; else delete S.sticky; BOARD_CAM = b.cam;
     deskSlotsFix();
     frameList().filter(f => !live[f.id]).sort((x, y) => depthOf(x) - depthOf(y)).forEach(mount);
@@ -353,13 +424,16 @@ function boardAdopt(b: Board): void {
     frameList().forEach(placeFrame); nodeList().forEach(place);
     frameList().sort((x, y) => depthOf(y) - depthOf(x)).forEach(f => relayout(f));
     if (p !== 'manual') { perspBuild(p); S.persp = p; perspChip(); wsApply(false); }
+    else if (WS.cur && gone.has(WS.cur)) wsApply(false);
     if (dk) { const d = dk.smart ? dk : deskList().find(x => x === dk || (deskPinned(x) && x.slot === dk.slot)); if (d) { if (d.smart) DESK.smart = d; deskApply(d); } }   // a pinned desk comes back as the other device saved it
     deskRefresh(true);
     const focused = FOCUS.cur && S.nodes[FOCUS.cur];
     if (focused) { focusRememberRect(focused); focusGeometry(focused); }
     refreshBlockCards();   // a page the other tab removed, restored or rewrote
-    if (roChanged) { scheduleCrossRefresh(); if (VIEW === 'tasks') renderTasks(); }   // backlinks and the views over the pages, as a local edit does
-    restack(); updateAllTitles(); renderTree(); renderLinks(); renderInk(null);
+    if (roChanged) scheduleCrossRefresh();   // backlinks and the views over the pages, as a local edit does
+    restack(); updateAllTitles(); renderTree(); renderLinks();
+    for (const s of S.strokes) inkOwners.add(s.owner);
+    inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();
     if (edStale) { const e = edStale; setTimeout(() => { if (ED.node === e && ED.pre && VIEW === 'editor') frEdLoad(e); }); }   // the read-only Editor shows the newer text
   } finally { ADOPTING = false; }
@@ -389,7 +463,7 @@ const NET: NetState = { state: 'up', hub: null, tries: 0, probing: null, since: 
 const WAKE = new Set<Wakeable>();   // parked until the network or the hub is back: PTY backends and the RPC socket, each with .wake()
 const SIGN_IN = '/oauth2/sign_in?rd=%2Ficon.svg';   // signs in in a new tab and lands on a harmless static file
 const hhmm: (t: number) => string = t => new Date(t).toTimeString().slice(0, 5);
-function netKick(): Promise<void> | undefined { if (!DAEMON) return; return NET.probing || (NET.probing = netProbe().finally(() => { NET.probing = null; })); }
+function netKick(): Promise<void> | undefined { if (!INFO) return; return NET.probing || (NET.probing = netProbe().finally(() => { NET.probing = null; })); }
 async function netProbe(): Promise<void> {
   let r: Response;
   try { r = await fetch('/api/info', { redirect: 'manual', cache: 'no-store' }); } catch { return netSet(navigator.onLine === false ? 'offline' : 'down'); }
@@ -425,7 +499,7 @@ function wakeAll() { for (const w of [...WAKE]) w.wake(); }
 addEventListener('online', () => { wakeAll(); netKick(); });
 addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
-addEventListener('beforeunload', e => { if (DAEMON && !SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('beforeunload', e => { if (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
 // One persistent strip; only the highest-priority key shows. A string action starting with / is a link.
 const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'hub'];
 function bar(key: string, text: string, actions: BoardBar['actions'] = []): void { BARS[key] = { text, actions }; barRender(); }
@@ -663,131 +737,6 @@ function resolveBufferAddress(q: string): { node: PageNode; pos: number } | null
 }
 
 // ------------------------------------------------------------------ backends
-class LineEditor {
-  declare t: XtermTerminal; declare p: () => string; declare on: (line: string) => void; declare buf: string; declare hist: string[]; declare hi: number;
-  constructor(term: XtermTerminal, promptFn: () => string, onLine: (line: string) => void) { this.t = term; this.p = promptFn; this.on = onLine; this.buf = ''; this.hist = []; this.hi = 0; }
-  prompt(): void { this.buf = ''; this.t.write(this.p()); }
-  redraw(): void { this.t.write('\r\x1b[2K' + this.p() + this.buf); }
-  feed(data: string): void {
-    for (let i = 0; i < data.length; i++) {
-      const c = data[i];
-      if (c === '\x1b') {
-        const seq = data.slice(i, i + 3);
-        if (seq === '\x1b[A' && this.hist.length) { this.hi = Math.max(0, this.hi - 1); this.buf = this.hist[this.hi] || ''; this.redraw(); }
-        else if (seq === '\x1b[B') { this.hi = Math.min(this.hist.length, this.hi + 1); this.buf = this.hist[this.hi] || ''; this.redraw(); }
-        i += 2; continue;
-      }
-      if (c === '\r') { this.t.write('\r\n'); const line = this.buf; this.buf = ''; if (line.trim()) this.hist.push(line); this.hi = this.hist.length; this.on(line); continue; }
-      if (c === '\x7f' || c === '\b') { if (this.buf) { this.buf = this.buf.slice(0, -1); this.t.write('\b \b'); } continue; }
-      if (c === '\x03') { this.t.write('^C\r\n'); this.prompt(); continue; }
-      if (c === '\x0c') { this.t.clear(); this.redraw(); continue; }
-      if (c === '\n' || c < ' ') continue;
-      this.buf += c; this.t.write(c);
-    }
-  }
-}
-
-// Simulated shell over an in-memory file system shared by all demo shells.
-function seedFs(): FakeFsDir {
-  const d: (c: Record<string, FakeFsEntry>) => FakeFsDir = c => ({ t: 'd', c }), f: (s: string) => FakeFsFile = s => ({ t: 'f', d: s });
-  return d({
-    home: d({ me: d({
-      projects: d({ canvas: d({ 'README.md': { t: 'f', d: '# canvas\nA spatial workbench.\n', ino: 77 }, daemon: d({ 'canvasd.py': f('# pty + board store\n') }), web: d({ 'app.js': f('// the canvas\n') }) }) }),
-      'todo.txt': f('buy pens\nwire Jupyter kernels\n'),
-      'canvas-readme.md': { t: 'f', d: '# canvas\nA spatial workbench.\n', ino: 77 },   // a hard link to projects/canvas/README.md: one inode, two names
-      notes: { t: 'l', d: '/home/me/projects/canvas' },
-    }) }),
-    mnt: d({ data: { t: 'd', c: { 'models': d({}) }, mount: true } }),
-    tmp: d({}),
-  });
-}
-function fsNlink(ino: number): number { let k = 0; const walk: (d: FakeFsDir) => void = d => { for (const v of Object.values(d.c || {})) { if (v.ino === ino) k++; if (v.t === 'd') walk(v); } }; walk(S.fs); return k; }
-function fsResolve(cwd: string, p?: string): string {
-  if (!p) return cwd;
-  let parts = p.startsWith('/') ? [] : cwd.split('/').filter(Boolean);
-  if (p === '~' || p.startsWith('~/')) { parts = ['home', 'me']; p = p.slice(1); }
-  for (const seg of p.split('/')) { if (!seg || seg === '.') continue; if (seg === '..') parts.pop(); else parts.push(seg); }
-  return '/' + parts.join('/');
-}
-function fsGet(path: string): FakeFsEntry | null { let cur: FakeFsEntry | undefined = S.fs; for (const seg of path.split('/').filter(Boolean)) { if (!cur || cur.t !== 'd') return null; cur = cur.c[seg]; } return cur || null; }
-function fsParent(path: string): [FakeFsEntry | null, string] { const parts = path.split('/').filter(Boolean); const name = parts.pop()!; return [fsGet('/' + parts.join('/')), name]; }
-
-type FakeShellNode = TermNode & { cwd: string; env: Record<string, string> };
-class FakeShell implements CardBackend {
-  declare n: FakeShellNode; declare t: XtermTerminal; declare le: LineEditor;
-  constructor(n: TermNode, term: XtermTerminal) {
-    this.n = n as FakeShellNode; this.t = term; n.cwd = n.cwd || '/home/me'; n.env = n.env || {};
-    this.le = new LineEditor(term, () => this.promptStr(), line => this.run(line));
-    term.write('\x1b[2m' + (DAEMON ? 'Simulated shell (made in demo mode). ' : 'Simulated shell in your browser. Serve the page from wb-web for real ones. ') + 'Type help.\x1b[0m\r\n');
-    if (n.spawnNote) term.write('\x1b[38;5;179m⑂ ' + n.spawnNote + '\x1b[0m\r\n');
-    this.le.prompt();
-  }
-  promptStr(): string {
-    const h = '/home/me', c = this.n.cwd.startsWith(h) ? '~' + this.n.cwd.slice(h.length) : this.n.cwd;
-    return `\x1b[38;5;179m${pathOf(this.n.id)}\x1b[0m \x1b[38;5;110m${c}\x1b[0m $ `;
-  }
-  input(d: string): void { this.le.feed(d); }
-  w(s: string): void { if (s) this.t.write(s.replace(/\n/g, '\r\n') + (s.endsWith('\n') ? '' : '\r\n')); }
-  run(line: string): void {
-    activity(this.n.id);
-    let out: string;
-    try { out = this.exec(line.trim()); } catch (e) { out = String(e.message || e); }
-    this.w(out); this.le.prompt(); dirty();
-  }
-  exec(line: string): string {
-    if (!line) return '';
-    let redir: string | null = null, append = false;
-    const m = line.match(/^(.*?)\s*(>>?)\s*(\S+)$/);
-    if (m && !/^["']/.test(m[3])) { line = m[1]; append = m[2] === '>>'; redir = m[3]; }
-    const env = this.n.env;
-    const args = (line.match(/"[^"]*"|'[^']*'|\S+/g) || []).map(a => a.replace(/^["']|["']$/g, '').replace(/\$(\w+)/g, (_, k) => env[k] ?? (k === 'HOME' ? '/home/me' : k === 'PWD' ? this.n.cwd : '')));
-    const cmd = args.shift();
-    let out = this.command(cmd, args);
-    if (redir) {
-      const p = fsResolve(this.n.cwd, redir), [dir, name] = fsParent(p);
-      if (!dir || dir.t !== 'd') return `${redir}: no such directory`;
-      const prev = dir.c[name]?.t === 'f' ? dir.c[name].d : '';
-      dir.c[name] = { t: 'f', d: (append ? prev : '') + (out.endsWith('\n') || !out ? out : out + '\n') };
-      out = '';
-    }
-    return out;
-  }
-  command(cmd: string | undefined, a: string[]): string {
-    const cwd = this.n.cwd;
-    switch (cmd) {
-      case 'help': return 'Simulated commands: ls cd pwd cat echo mkdir touch rm tree export env whoami where history clear date\nBranch this node with ⑂: the child starts in the same folder with the same env.';
-      case 'pwd': return cwd;
-      case 'cd': { const p = fsResolve(cwd, a[0] || '~'); const d = fsGet(p); if (!d || d.t !== 'd') return `cd: ${a[0]}: no such directory`; this.n.cwd = p; cwdMoved(this.n); return ''; }
-      case 'ls': {
-        const l = fsGet(fsResolve(cwd, a.find(x => !x.startsWith('-')))), d = l?.t === 'l' ? fsGet(l.d) || l : l; if (!d) return `ls: ${a[0]}: not found`;   // a symlink lists its target
-        if (d.t !== 'd') return a[0];
-        return Object.keys(d.c).sort().map(k => d.c[k].t === 'd' ? `\x1b[38;5;110m${k}/\x1b[0m` : k).join('  ');
-      }
-      case 'cat': return a.map(p => { const f = fsGet(fsResolve(cwd, p)); return f?.t === 'f' ? f.d.replace(/\n$/, '') : `cat: ${p}: no such file`; }).join('\n');
-      case 'echo': return a.join(' ');
-      case 'mkdir': for (const p of a.filter(x => !x.startsWith('-'))) { const [d, n] = fsParent(fsResolve(cwd, p)); if (d?.t === 'd' && !d.c[n]) d.c[n] = { t: 'd', c: {} }; } return '';
-      case 'touch': for (const p of a) { const [d, n] = fsParent(fsResolve(cwd, p)); if (d?.t === 'd' && !d.c[n]) d.c[n] = { t: 'f', d: '' }; } return '';
-      case 'rm': for (const p of a.filter(x => !x.startsWith('-'))) { const [d, n] = fsParent(fsResolve(cwd, p)); if (d?.t === 'd' && d.c[n]) delete d.c[n]; } return '';
-      case 'tree': {
-        const lines: string[] = [], walk: (d: FakeFsDir, pre: string) => void = (d, pre) => Object.keys(d.c).sort().forEach((k, i, arr) => {
-          const last = i === arr.length - 1; lines.push(pre + (last ? '└─ ' : '├─ ') + k + (d.c[k].t === 'd' ? '/' : ''));
-          if (d.c[k].t === 'd') walk(d.c[k], pre + (last ? '   ' : '│  '));
-        });
-        const d = fsGet(fsResolve(cwd, a[0])); if (!d || d.t !== 'd') return 'tree: not a directory';
-        lines.push('.'); walk(d, ''); return lines.join('\n');
-      }
-      case 'export': for (const kv of a) { const i = kv.indexOf('='); if (i > 0) this.n.env[kv.slice(0, i)] = kv.slice(i + 1); } return '';
-      case 'env': return Object.entries({ CANVAS_NODE: pathOf(this.n.id), PWD: cwd, ...this.n.env }).map(([k, v]) => `${k}=${v}`).join('\n');
-      case 'whoami': return `${pathOf(this.n.id)}  (node ${this.n.id})`;
-      case 'where': return `${canvasAddr(this.n.x + 10, this.n.y + 10)}  ·  ${pathOf(this.n.id)}`;
-      case 'history': return this.le.hist.map((h, i) => `${String(i + 1).padStart(4)}  ${h}`).join('\n');
-      case 'clear': this.t.clear(); return '';
-      case 'date': return new Date().toString();
-      default: return `${cmd}: not available in the simulated shell (wb-web serves real ones)`;
-    }
-  }
-}
-
 // Real PTY through wb-hub. The hub keeps the session alive across reloads and replays recent output.
 // A real shell on the server (/pty, §3.5.1). `spawn` is true only on the first open of a card or temporary viewer
 // made in this page, or on Enter on an ended or not-found shell card. Reconnects attach with `resume` (SEC-2, F-A6).
@@ -1666,7 +1615,7 @@ class AcpBackend implements CardBackend {
     if (ctx) { m.rid = ++this.rid; this.rids.set(m.rid, ctx); if (this.rids.size > 100) this.rids.delete(this.rids.keys().next().value!); }
     this.ws!.send(JSON.stringify(m)); return true;
   }
-  prompt(text: string, composer?: boolean) {   // throws when it cannot be sent, so dispatchTask reports it before it writes session::
+  prompt(text: string, composer?: boolean) {
     const blocks: JsonObject[] = [{ type: 'text', text }];
     if (new TextEncoder().encode(JSON.stringify(blocks)).length > PROMPT_MAX) throw new Error(this.n.name + ': the prompt is over 8 MiB');
     if (!this.promptable()) {
@@ -2382,8 +2331,8 @@ function elicitForm(schema: any): { el: HTMLElement; check: () => AcpFormCheck }
   return { el: box, check };
 }
 function newAgentCard() {
-  const ag = DAEMON ? INFO?.agents || [] : [];
-  if (!ag.length) return toast(DAEMON ? 'No agents are configured on this server.' : 'Agent cards run on the Workbench server.');
+  const ag = INFO?.agents || [];
+  if (!ag.length) return toast('No agents are configured on this server.');
   const go = (a: { name: string; label: string }) => askName('Folder for the agent', defaultCwd(), (cwd: string) => {
     if (!cwd.startsWith('/')) return toast('The folder must be an absolute path.');
     newAt('acp', { agent: a.name, cwd, w: 560, h: 520 }); notifyAsk();   // F-A12: the first card is the gesture that asks
@@ -2391,7 +2340,7 @@ function newAgentCard() {
   if (ag.length === 1) return go(ag[0]);
   openPicker('Agent', ag.map(a => ({ k: 'agent', l: a.label || a.name, s: a.name, run: () => go(a) })));
 }
-function acpButton() { const b = $('#add-acp') as HTMLButtonElement | null; if (b) b.disabled = !DAEMON || !(INFO?.agents || []).length; }
+function acpButton() { const b = $('#add-acp') as HTMLButtonElement | null; if (b) b.disabled = !(INFO?.agents || []).length; }
 function defaultCwd(): string {
   const a = (activeId && S.nodes[activeId]) as BoardNode | null | undefined;
   if (a && a.kind === 'term') { const c = a.cwdLive || SESS[a.id]?.cwd; if (c) return c; }
@@ -2409,7 +2358,6 @@ function adoptOrphan(s: SessionSummary) {
   jumpNode(n);
 }
 function mountAcp(n: AcpNode, L: LiveEntry, agents = false) {
-  if (!DAEMON) { L.body!.append(el('div', 'ag-note', 'Agent cards run on the Workbench server.')); return; }
   L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
     + '<form class="ag-in"><textarea rows="2"></textarea><div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
     + '<button type="button" class="ag-edit" title="Edit prompt in Edwin (C-c C-e)" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
@@ -2421,11 +2369,6 @@ function mountAcp(n: AcpNode, L: LiveEntry, agents = false) {
   $('.ag-row .stop', L.body)!.onclick = () => b.cancel();
   ($('.ag-mode', L.body) as HTMLSelectElement).onchange = e => b.setMode((e.target as HTMLSelectElement).value);
 }
-class Offline implements CardBackend {
-  constructor(n: TermNode, term: XtermTerminal) { term.write('\x1b[33mThis node is a real shell: it runs when wb-web serves this page.\x1b[0m\r\n'); }
-  input() {}
-}
-
 // ------------------------------------------------------------------ mounting
 function termTheme() {   // Modus tinted terminal colours, from the --ansi-* tokens in style.css
   const names = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
@@ -2478,7 +2421,7 @@ function placeFrame(n: FrameNode) {
   const mode = n.mode || 'free', shape = n.shape || 'folder';
   for (const m of ['free', 'pack', 'tile', 'stack']) L.el.classList.toggle('m-' + m, m === mode);
   L.el.classList.toggle('packed', mode === 'stack' && !!n.packed);
-  L.el.classList.toggle('d-fs', n.derived === 'fs'); L.el.classList.toggle('d-mount', !!n.mount); L.el.classList.toggle('d-unit', n.derived === 'unit'); L.el.classList.toggle('d-proc', n.derived === 'proc'); L.el.classList.toggle('u-failed', n.unitState === 'failed');
+  L.el.classList.toggle('d-fs', n.derived === 'fs'); L.el.classList.toggle('d-mount', !!n.mount);
   for (const s of FSHAPES) L.el.classList.toggle('shape-' + s, s === shape);
   $('.fname', L.el)!.textContent = n.name;
   $('.fico', L.el)!.textContent = FICON[mode];
@@ -2506,8 +2449,8 @@ type SepDir = 'l' | 'r' | 'u' | 'd';
 /* A tiled folder's aspect ratio: a fixed ratio r, or the screen's (counting lh, the tab row). */
 interface FolderAspect { name: string; r?: number; lh?: number }
 const PAD = 28, GAP = 24, LABEL_H = 32, DECK = { w: 300, h: 230 };
-const FSHAPES: FrameNode['shape'][] = ['folder', 'box', 'round'], FICON: Record<FrameMode, string> = { free: '◻', pack: '▦', tile: '⊞', stack: '❐' };   // ribbon (PaperWM row) removed; old boards' ribbon folders load as tile
-const KIND_GLYPH: Record<NodeKind, string> = { term: '$', buffer: '¶', acp: '✦', ref: '❝', frame: '▭', artifact: '◧', web: '⌾', sketch: '✎', image: '▣', ghost: '◌', pdf: '▤', op: '✺' };
+const FSHAPES: FrameNode['shape'][] = ['folder', 'box', 'round'], FICON: Record<FrameMode, string> = { free: '◻', pack: '▦', tile: '⊞', stack: '❐' };
+const KIND_GLYPH: Record<NodeKind, string> = { term: '$', buffer: '¶', acp: '✦', ref: '❝', frame: '▭', artifact: '◧', web: '⌾', sketch: '✎', image: '▣', ghost: '◌', pdf: '▤' };
 const kidsOf = (fid: string): BoardNode[] => Object.values(S.nodes).filter(m => m.in === fid);
 const byOrder = (a: BoardNode, b: BoardNode): number => (a.order ?? 0) - (b.order ?? 0) || a.y - b.y || a.x - b.x;
 function descendants(fid: string, out: BoardNode[] = []): BoardNode[] { for (const k of kidsOf(fid)) { out.push(k); if (k.kind === 'frame') descendants(k.id, out); } return out; }
@@ -2774,7 +2717,7 @@ function pickChip() {
   const parts = []; if (ids.length) parts.push(ids.length + (ids.length === 1 ? ' card' : ' cards')); if (ns) parts.push(ns + (ns === 1 ? ' stroke' : ' strokes')); if (nh) parts.push(nh + (nh === 1 ? ' shape' : ' shapes'));
   $('#pick-n', c)!.textContent = parts.join(' · ') + ' selected';
   const show = (act: string, on: boolean) => { const b = $(`[data-act=${act}]`, c); if (b) b.hidden = !on; };
-  show('compact', ids.length > 0); show('sketch', ns > 0); show('read', ns > 0); show('png', ns > 0); show('svg', ns > 0);
+  show('compact', ids.length > 0); show('sketch', ns > 0); show('png', ns > 0); show('svg', ns > 0);
 }
 // Hidden ink is not picked or erased: the Board's loose ink on a desk, a hidden card's ink.
 const inkHidden = (st: Stroke) => st.owner ? !!S.nodes[st.owner] && stashed(S.nodes[st.owner]) : !!DESK.cur;
@@ -2807,7 +2750,7 @@ function removeSelection() {
   S.strokes = S.strokes.filter(x => !SEL.strokes.has(x.id)); owners.forEach(o => renderInk(o));
   for (const sh of shapes) removeShape(sh.id);
   for (const n of nodes.map(id => S.nodes[id]).sort((p, q) => depthOf(q) - depthOf(p))) if (S.nodes[n.id]) removeNode(n.id);   // deepest first: items before their folder
-  pickClear(); INK.ids = INK.ids.filter(id => S.strokes.some(x => x.id === id)); placeInkChip(); dirty();
+  pickClear(); dirty();
   const parts = []; if (nodes.length) parts.push(nodes.length + (nodes.length === 1 ? ' card' : ' cards')); if (strokes.length) parts.push(strokes.length + ' strokes'); if (shapes.length) parts.push(shapes.length + (shapes.length === 1 ? ' shape' : ' shapes'));
   toast(`Removed ${parts.join(', ')}.${strokes.length || shapes.length ? ' Ctrl-Z brings the ink and shapes back.' : ''}`);
 }
@@ -2818,10 +2761,10 @@ function removeUndo() {
   for (const sh of u.shapes) if (!S.shapes.some(x => x.id === sh.id)) S.shapes.push(sh);
   renderShapes(); dirty(); toast(`Restored ${back.length} strokes and ${u.shapes.length} shapes.`); return true;
 }
-// the selected handwriting becomes a sketch card: it then has an address, tags, arrows and Aa → text, and moves as one
+// the selected ink becomes a sketch card: it then has an address, tags and arrows, and moves as one
 function sketchFromSelection() {
   const strokes = S.strokes.filter(x => SEL.strokes.has(x.id) && !x.aid && (!x.owner || S.nodes[x.owner]?.kind === 'frame'));
-  if (!strokes.length) { toast('Select some handwriting first: the ⬚ tool (S), or Shift-drag.'); return null; }
+  if (!strokes.length) { toast('Select some ink first: the ⬚ tool (S), or Shift-drag.'); return null; }
   const b = inkBox(strokes.map(x => x.id))!, pad = 20, owners = strokes.map(x => x.owner).filter(Boolean);
   const inId = owners.length && owners.every(o => o === owners[0]) ? owners[0] : null;
   const count = Object.values(S.nodes).filter(m => m.kind === 'sketch').length + 1;
@@ -2830,8 +2773,8 @@ function sketchFromSelection() {
   for (const x of strokes) { const pts = strokeWorldPts(x); x.pts = pts.map(([px, py], i) => [px - n.x, py - n.y, x.pts[i]?.[2] ?? 0.5]); x.owner = n.id; delete x._d; }
   olds.forEach(o => renderInk(o)); renderInk(n.id);
   const L = live[n.id]; if (L) $('.sk-hint', L.body)?.remove();
-  pickClear(); pickToggle(n.id, true); activate(n.id); INK.ids = []; placeInkChip(); renderTree(); dirty();
-  toast(`${n.name}: a sketch card from ${strokes.length} strokes. It has an address, tags and arrows now; Aa reads it.`);
+  pickClear(); pickToggle(n.id, true); activate(n.id); renderTree(); dirty();
+  toast(`${n.name}: a sketch card from ${strokes.length} strokes. It has an address, tags and arrows.`);
   return n;
 }
 function marquee(ev: PointerEvent) {
@@ -2915,7 +2858,6 @@ function adopt(n: BoardNode, t: FrameNode | null, w?: BoardPoint | null, quiet?:
   if (t && (t === n || (n.kind === 'frame' && descendants(n.id).includes(t)))) return;
   if (!PERSP.building && t?.derived === 'process' && !(t.owner && S.edges.some(e => e.type === 'spawn' && e.from === t.owner && e.to === n.id))) { toast('In the process perspective a folder is a shell and what it spawned. Spawn from the shell (⑂), or switch to the manual perspective.'); return; }
   if (!PERSP.building && t?.derived === 'fs') { fsDrop(n, t); return; }
-  if (!PERSP.building && (t?.derived === 'proc' || t?.derived === 'unit')) { toast('This folder is the host\'s own tree (' + t.derived + '); it is read from the host, not arranged by hand.'); return; }
   if (!PERSP.building && (t?.derived === 'tag' || (perspCur() === 'tag' && from?.derived === 'tag'))) { tagDrop(n, t, from); return; }
   if (!PERSP.building && perspCur() === 'fs' && from?.derived === 'fs' && !(t?.derived === 'fs')) { toast('In the filesystem perspective everything lives in a directory: drop it into another directory to move it.'); return; }
   if (!PERSP.building && hostKey(hostOf(n)) !== hostKey(t ? hostOf(t) : null) && [n, ...(n.kind === 'frame' ? descendants(n.id) : [])].some(m => m.kind === 'term' && m.backend === 'pty' && live[m.id]?.backend?.ws && !live[m.id].backend!.dead && !live[m.id].backend!.parked)) { toast(`${n.name} has a running shell: a process cannot change host. Kill it, or open a new shell in the other folder.`); return; }
@@ -3092,12 +3034,11 @@ type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLEl
   const L: MountedLive = live[n.id] = { el: e, hdr, body, lod, ink };
   const btns = $('.btns', hdr)!;
   const B = (label: string, title: string, fn: (b: HTMLButtonElement) => unknown) => { const b = el('button', 'hb'); b.textContent = label; b.title = title; b.onclick = ev => { ev.stopPropagation(); fn(b); }; btns.append(b); return b; };
-  if (n.kind === 'term') {
+  if (n.kind === 'term' && n.backend === 'pty') {
     B('⑂', 'Branch: spawn a child that inherits this node’s context', () => spawnChild(n));
     B('⇢', 'Send the selected output along pipe edges', () => pipeFrom(n));
     B('❝', 'Pin the selected output as a reference card', () => refFrom(n));
   } else if (n.kind === 'buffer') {
-    B('🎙', 'Dictate at the cursor (Alt-V). Say "new line" or "new bullet". Click again to stop.', () => dictateInto(n));
     B('⚓', 'Drop a named anchor at the cursor', () => anchorAtCursor(n));
     B('⧉', 'Copy a ((block ref)) to the cursor position', () => { const st = pageState(n); if (st) copyText('((' + fmtAddr(bufferAddress(n, st, pagePoint(n))) + '))'); });
     B('⇢', 'Send the selection (or current line) along pipe edges', () => pipeFrom(n));
@@ -3119,7 +3060,6 @@ type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLEl
     B('↻', 'Reload', () => webGo(n, live[n.id]));
     B('↗', 'Open in a browser tab', () => { if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); else toast('Only http and https URLs open in a tab.'); });
   } else if (n.kind === 'sketch') {
-    B('Aa', 'Turn the ink on this card into a page (needs a model that reads images)', () => sketchToPage(n));
     B('PNG', 'Copy as PNG: the ink on the clipboard (transparent, 2×), for Krita or another program', () => sketchCopy('png', n));
     B('SVG', 'Copy as SVG: the ink on the clipboard as vector paths, for Krita, Inkscape or another program', () => sketchCopy('svg', n));
     B('⌫', 'Clear the ink on this card', () => sketchClear(n));
@@ -3127,18 +3067,14 @@ type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLEl
     B('↗', 'Open the image in a browser tab', () => imageOpen(n));
     B('⧉', 'Copy the image to the clipboard, for another program (PNG)', () => imageCopy(n));
     B('1:1', 'Natural size: the card shows the image at its own size', () => imageNatural(n));
-    B('✦', 'Media card: edit or describe this image (a new card it pipes into)', () => opNew(opProviders().length ? 'edit' : 'describe', n));
     if (n.at) B('⤴', 'Go to the place in the PDF this peek shows', () => peekGo(n));
   } else if (n.kind === 'pdf') {
     B('❝', 'Quote the selected text as a card that finds it again (q)', () => pdfQuote(n));
     B('⇢', 'Send the selected text along pipe edges', () => pipeFrom(n));
     B('⌕', 'Find in the PDF (/)', () => pdfFindAsk(n));
-    B('↗', 'Open the PDF in a browser tab (downloads it)', () => { const u = pdfUrl(n); if (u && !u.startsWith('data:')) window.open(u, '_blank', 'noopener'); else toast('This PDF lives only in the board (demo mode).'); });
-  } else if (n.kind === 'op') {
-    B('→', 'Take the picked result out as its own card (an image, or a page for text)', () => opExtract(n));
-    B('✦', 'New media card fed by this one', () => opNew(opPicked(n) ? 'edit' : 'imagine', n));
+    B('↗', 'Open the PDF in a browser tab (downloads it)', () => { const u = pdfUrl(n); if (u && !u.startsWith('data:')) window.open(u, '_blank', 'noopener'); else toast('This PDF is embedded in the board.'); });
   } else if (n.kind === 'ghost') {
-    B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open: make it real (a page on the file when edwind edits it; a page in demo mode)', () => ghostOpen(n));
+    B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open: make it real (a page on the file when edwind edits it)', () => ghostOpen(n));
   }
   if (n.kind === 'acp' || n.kind === 'term' && n.backend === 'pty') B('■', 'Kill session', () => confirmSessionKill(n, L)).classList.add('session-kill');
   B('✕', 'Delete (click twice)', b => confirmDel(b, () => removeNode(n.id))).classList.add('hdel');
@@ -3152,7 +3088,6 @@ type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLEl
   else if (n.kind === 'sketch') mountSketch(n, L);
   else if (n.kind === 'image') mountImage(n, L);
   else if (n.kind === 'pdf') mountPdf(n, L);
-  else if (n.kind === 'op') mountOp(n, L);
   else if (n.kind === 'ghost') mountGhost(n, L);
   wireNode(n, L, port, rs);
   renderInk(n.id);
@@ -3173,12 +3108,11 @@ function fitChromeAll(z = cam().z) { chromeZ = z; for (const id in live) if (S.n
 function badgeOf(n: BoardNode): string {
   if (n.kind === 'frame' && n.owner && S.nodes[n.owner]) return '✦ ' + S.nodes[n.owner].name;
   if (n.kind === 'artifact') return n.head ? 'v ' + String(n.head).slice(0, 6) : '';
-  if (n.kind === 'ghost') return n.alias ? 'copy' : n.journalDay && !n.noteId ? 'journal' : n.noteId ? 'note' : n.linkTitle ? 'link' : n.procPid ? 'process' : n.unitName ? (n.unitState || 'unit') : n.hardlink ? 'hardlink' : n.link ? 'symlink' : n.mount ? 'mount' : n.dir ? 'directory' : 'file';
-  if (n.kind === 'term') return n.backend === 'pty' ? shellName(n) || 'shell' : 'sim shell';
+  if (n.kind === 'ghost') return n.alias ? 'copy' : n.journalDay && !n.noteId ? 'journal' : n.noteId ? 'note' : n.linkTitle ? 'link' : n.hardlink ? 'hardlink' : n.link ? 'symlink' : n.mount ? 'mount' : n.dir ? 'directory' : 'file';
+  if (n.kind === 'term') return n.backend === 'pty' ? shellName(n) || 'shell' : 'inactive shell';
   if (n.kind === 'acp') return agentLabel(n.agent) + ' · ' + (live[n.id]?.backend?.stateText!() || (SESS[n.id]?.state || '…').replace(/_/g, ' '));
   if (n.kind === 'pdf') return n.pages ? `p. ${n.pos?.page || 1} / ${n.pages}` : 'pdf';
-  if (n.kind === 'op') return (OP_KINDS[n.op]?.label || 'media') + (live[n.id]?.op?.busy ? ' · running' : n.out?.err ? ' · failed' : opStale(n) ? ' · stale' : '');
-  return ({ buffer: 'page', ref: 'ref', agent: 'agent' } as Record<string, string>)[n.kind] || n.kind;
+  return ({ buffer: 'page', ref: 'ref' } as Record<string, string>)[n.kind] || n.kind;
 }
 function updateTitle(n: BoardNode) {
   const L = live[n.id]; if (!L?.hdr) return;
@@ -3206,6 +3140,7 @@ function rename(n: BoardNode, nameEl: HTMLElement) {
 }
 
 function mountTerm(n: TermNode, L: LiveEntry) {
+  if (n.backend !== 'pty') { L.body!.textContent = 'This card has no PTY. Create a shell to run commands.'; return; }
   const term = new V.Terminal({ fontFamily: MONO, fontSize: 13, lineHeight: 1.12, cursorBlink: true, scrollback: 5000, theme: termTheme(), allowProposedApi: true });
   const fit = new V.FitAddon(); term.loadAddon(fit);
   term.open(L.body!); L.term = term;
@@ -3218,8 +3153,7 @@ function mountTerm(n: TermNode, L: LiveEntry) {
   L.ro.observe(L.body!);
   term.textarea?.addEventListener('focus', () => L.backend?.resize?.(term.cols, term.rows));   // focus makes this tab the one that sizes the PTY
   L.fitNow();
-  if (n.backend === 'pty') L.backend = DAEMON ? new PtyBackend(n, term, L) : new Offline(n, term);
-  else L.backend = new FakeShell(n, term);
+  L.backend = new PtyBackend(n, term, L);
   term.onData(d => L.backend!.input(d));
 }
 
@@ -3369,7 +3303,7 @@ function newAt<K extends NodeKind>(kind: K, extra: Partial<NodeOfKind<K>> = {}):
   const c = viewCenterWorld(), w = extra.w || (kind === 'frame' ? 760 : kind === 'buffer' ? 460 : 560), h = extra.h || (kind === 'frame' ? 460 : 320);
   const jitter = () => Math.round((Math.random() - .5) * 60);
   const count = Object.values(S.nodes).filter(m => m.kind === kind).length + 1;
-  const names: Record<string, string> = { term: 'shell', buffer: 'page', frame: 'folder', agent: 'agent', acp: 'agent', artifact: 'artifact', web: 'web', sketch: 'sketch', image: 'image', pdf: 'paper', op: 'media' };
+  const names: Record<string, string> = { term: 'shell', buffer: 'page', frame: 'folder', acp: 'agent', artifact: 'artifact', web: 'web', sketch: 'sketch', image: 'image', pdf: 'paper' };
   const x = at ? Math.round(at.x) : Math.round(c.x - w / 2) + jitter(), y = at ? Math.round(at.y) : Math.round(c.y - h / 2) + jitter();
   return addNode({ kind, name: names[kind] + count, x, y, w, h, ...extra }) as NodeOfKind<K>;
 }
@@ -3406,15 +3340,14 @@ function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
     { k: 'session', l: 'Kill session', s: n.name + ' · this ends the running process', run: () => { if (L.backend === backend && (live[n.id] === L || live.$agents === L)) backend.end!(true); } },
   ]);
 }
-type SpawnChildInit = Pick<BoardNodeBase, 'id' | 'name' | 'x' | 'y' | 'w' | 'h' | 'in' | 'spawnFrom'> & { kind: NodeKind } & Partial<Pick<TermNode, 'backend' | 'cmd' | 'cwd' | 'env' | 'spawnNote' | 'shell'> & Pick<AcpNode, 'agent'>>; function spawnChild(n: BoardNode, name?: string): SpawnChildInit {
+type SpawnChildInit = Pick<BoardNodeBase, 'id' | 'name' | 'x' | 'y' | 'w' | 'h' | 'in' | 'spawnFrom'> & { kind: NodeKind } & Partial<Pick<TermNode, 'backend' | 'cmd' | 'cwd' | 'env' | 'shell'> & Pick<AcpNode, 'agent'>>; function spawnChild(n: BoardNode, name?: string): SpawnChildInit {
   const kids = childrenOf(n.id, 'spawn'), k = kids.length, w = Math.min(n.w, 440), h = Math.min(n.h, 300);
-  const child: SpawnChildInit = { id: uid('n'), kind: n.kind, backend: (n as TermNode).backend, cmd: (n as TermNode).cmd, name: name ? clean(name) : 'b' + (k + 1),
+  const child: SpawnChildInit = { id: uid('n'), kind: n.kind, name: name ? clean(name) : 'b' + (k + 1),
     x: n.x + k * (w + 40), y: n.y + n.h + 90, w, h, spawnFrom: n.id, in: n.agg && S.nodes[n.agg] ? n.agg : n.in };
-  if (n.kind === 'term' && n.backend !== 'pty') {
-    child.cwd = n.cwd; child.env = { ...(n.env || {}) };
-    child.spawnNote = `branched from ${pathOf(n.id)}: started in ${n.cwd}, inherited ${Object.keys(child.env).length} env var(s)`;
+  if (n.kind === 'term') {
+    child.backend = 'pty';
+    if (n.backend === 'pty') { child.cmd = n.cmd; child.env = { ...(n.env || {}) }; if (shellName(n)) child.shell = n.shell; }
   }
-  if (n.kind === 'term' && n.backend === 'pty') { child.env = { ...(n.env || {}) }; if (shellName(n)) child.shell = n.shell; }
   if (n.kind === 'acp') { child.agent = n.agent; child.cwd = n.cwd; }   // a new session in the same folder, not a fork
   S.edges.push({ id: uid('e'), from: n.id, to: child.id, type: 'spawn' });
   addNode(child as AddNodeArg);
@@ -3446,8 +3379,6 @@ async function pipeFrom(n: BoardNode) {
       if (!(FR.on ? b && frEdit(b, [[b.text.length, '', ins]]) : pageEdit(t, pageText(t).length, pageText(t).length, ins))) { refused.push(t); continue; }
     } else if (t.kind === 'acp' && L.ta) {   // drafts into the composer, never sends
       L.ta.value = (L.ta.value ? L.ta.value + '\n' : '') + text; L.ta.focus();
-    } else if (t.kind === 'op' && L.op) {   // into the media card's prompt; it runs when asked
-      t.prompt = (t.prompt ? t.prompt + '\n' : '') + text.trim(); L.op.prompt.value = t.prompt; dirty(); opRender(t);
     } else if (L.backend) {
       L.backend.input(text.replace(/\r?\n/g, '\r').replace(/\r$/, '') + (n.kind === 'buffer' ? '\r' : ''));
     }
@@ -3637,7 +3568,7 @@ function strokeWorldPts(s: Stroke): [number, number, number?][] {
   if (s.aid) { const t = lineTopBody(o.id, s.aid); if (t == null) return []; dy += HDR + t; }
   return s.pts.map(([x, y]) => [x + o.x, y + dy]);
 }
-function commitStroke(pts: [number, number, number][], sim: boolean, size: number): Stroke {
+function commitStroke(pts: [number, number, number][], sim: boolean, size: number): void {
   if (pts.length < 2) pts.push([pts[0][0] + 0.5, pts[0][1] + 0.5, pts[0][2]]);
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
@@ -3660,7 +3591,6 @@ function commitStroke(pts: [number, number, number][], sim: boolean, size: numbe
     else s.pts = pts;
   }
   S.strokes.push(s); renderInk(s.owner); dirty();
-  return s;
 }
 function eraseAt(clientX: number, clientY: number) {
   const r = vpRect(), w = s2w(clientX - r.left, clientY - r.top), thr = 9 / cam().z;
@@ -3675,7 +3605,6 @@ function eraseAt(clientX: number, clientY: number) {
   if (!hit.length) return;
   S.strokes = S.strokes.filter(s => !hit.includes(s));
   new Set(hit.map(s => s.owner)).forEach(o => renderInk(o || null));
-  placeInkChip();
   dirty();
 }
 function startInk(ev: PointerEvent, erasing: boolean | number) {
@@ -3703,7 +3632,7 @@ function startInk(ev: PointerEvent, erasing: boolean | number) {
   const off = () => { viewport.removeEventListener('pointermove', mv); viewport.removeEventListener('pointerup', up); viewport.removeEventListener('pointercancel', up); };
   const up = (e: PointerEvent) => {
     if (e.pointerId !== pid) return;
-    off(); path.remove(); inkTrack(commitStroke(pts, sim, size));
+    off(); path.remove(); commitStroke(pts, sim, size);
   };
   viewport.addEventListener('pointermove', mv); viewport.addEventListener('pointerup', up); viewport.addEventListener('pointercancel', up);
 }
@@ -3728,7 +3657,6 @@ function snapshotText(n: BoardNode, max = 12): string {
   if (n.kind === 'sketch') return `${S.strokes.filter(x => x.owner === n.id).length} strokes`;
   if (n.kind === 'image') return `image · ${n.iw || '?'} × ${n.ih || '?'}`;
   if (n.kind === 'pdf') return `PDF · ${n.pages ? `p. ${n.pos?.page || 1} of ${n.pages}` : 'not opened yet'}\n${n.path || ''}`;
-  if (n.kind === 'op') return `${n.op} · ${n.prompt || ''}\n${n.out?.text || (n.out?.images ? n.out.images.length + ' image(s)' : '')}`;
   if (n.kind === 'artifact') return `artifact · ${Object.keys(n.capabilities || {}).join(', ') || 'no capabilities'}\nversion ${String(n.head || '').slice(0, 8) || '(none)'}`;
   return (n as RefNode).text || '';
 }
@@ -3996,12 +3924,12 @@ $('#add-web')!.onclick = () => askName('Address', 'https://', u => newWeb(u));
 $('#add-acp')!.onclick = () => newAgentCard();
 $('#add-sketch')!.onclick = () => newSketch();
 $('#open-today')!.onclick = () => openToday();
-$('#add-shell')!.onclick = () => pickShell(shell => newAt('term', { backend: DAEMON ? 'pty' : 'fake', cwd: DAEMON ? undefined : '/home/me', env: {}, ...(shell ? { shell } : {}) }));
+$('#add-shell')!.onclick = () => pickShell(shell => newAt('term', { backend: 'pty', env: {}, ...(shell ? { shell } : {}) }));
 // The server's shells (/api/info.shells); the default is the last one picked on this device, else the server's default.
 const SHELL_KEY = 'wb-shell';
 function shellDefault(): string | undefined { const sh = INFO?.shells || [], last = store.get(SHELL_KEY); return sh.includes(last!) ? last! : INFO?.defaultShell; }
 function pickShell(then: (shell?: string) => unknown) {
-  const sh = DAEMON && INFO?.shells || [];
+  const sh = INFO?.shells || [];
   if (sh.length < 2) return then(sh[0]);
   const d = shellDefault(), order = sh.includes(d!) ? [d!, ...sh.filter(x => x !== d)] : sh;
   openPicker('Shell', order.map(x => ({ k: 'shell', l: x, s: x === INFO!.defaultShell ? 'default' : '', run: () => { store.set(SHELL_KEY, x); then(x); } })));
@@ -4020,8 +3948,7 @@ $('#reset-board')!.onclick = ev => confirmDel(ev.currentTarget as HTMLElement, (
   for (const id in live) { if (id !== 'dock' && S.nodes[id]?.adopted) live[id].backend?.dispose?.(); else live[id].backend?.kill?.(); }
   S = null!; clearTimeout(saveT);
   SAVE.leaving = true;   // a deliberate wipe: a 412 reloads too
-  if (DAEMON) fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: '{"v":0}' }).finally(() => location.reload());
-  else { store.del(LS_KEY); location.reload(); }
+  fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: '{"v":0}' }).finally(() => location.reload());
 });
 
 // ------------------------------------------------------------------ export (JSON Canvas 1.0)
@@ -4197,18 +4124,15 @@ cmd('Toggle the docked terminal', () => toggleDockTerm(), '@dock.toggle');
 cmd('Side pane: wider', () => { toggleSide(true); setPaneW((S.paneW || PANE_W) + 80, true); }, '@pane.wider');
 cmd('Side pane: narrower', () => { toggleSide(true); setPaneW((S.paneW || PANE_W) - 80, true); }, '@pane.narrower');
 cmd('Side pane: reset width', () => setPaneW(PANE_W, true));
-cmd('Dictate into the page', () => { if (VIEW === 'editor' && ED.node) dictateInto('editor'); else if (focusedBuf && S.nodes[focusedBuf]) dictateInto(S.nodes[focusedBuf] as PageNode); else toast('Click into a page first.'); }, '@dictate');
 for (const [t, name, key] of [['select', 'select and move', 'V'], ['area', 'select an area (ink, shapes, cards)', 'S'], ['rect', 'rectangle', 'R'], ['diamond', 'diamond', 'D'], ['ellipse', 'ellipse', 'O'], ['arrow', 'arrow', 'A'], ['pen', 'pen', 'P'], ['text', 'text', 'T'], ['erase', 'eraser', 'E']])
   cmd(`Tool: ${name}`, onCanvas(() => setTool(t)), '@tool.' + t);
 cmd('Selection: remove it (ink, shapes, cards)', onCanvas(() => removeSelection()), '@selection.remove', () => PICKED.size > 0 || SEL.strokes.size > 0 || SEL.shapes.size > 0);
 cmd('Selection → sketch card', onCanvas(() => sketchFromSelection()), '', () => SEL.strokes.size > 0);
-cmd('Selection → text (read the handwriting)', () => { INK.ids = [...SEL.strokes]; INK.t = Date.now(); inkToText(); }, '', () => SEL.strokes.size > 0);
 cmd('Undo the last removal', () => removeUndo(), '', () => !!REMOVE_UNDO);
 for (const c of ['ink', 'red', 'blue']) cmd(`Ink colour: ${c}`, onCanvas(() => { $(`.sw[data-color="${c}"]`)!.click(); }));
-cmd('Handwriting → text', () => inkToText(), '', () => INK.ids.length > 0);
 cmd('Show or hide drawing tools', () => toggleDock('draw'));
 cmd('Show or hide the add bar', () => toggleDock('new'));
-cmd('New agent card…', onCanvas(() => newAgentCard()), '', () => DAEMON && (INFO?.agents || []).length);
+cmd('New agent card…', onCanvas(() => newAgentCard()), '', () => (INFO?.agents || []).length);
 {
   const acpActive = () => S.nodes[activeId!]?.kind === 'acp' ? live[activeId!]?.backend : null;
   cmd('Agent: start a new session in the active card (ends the current one)', () => acpActive()?.restart!(), '', () => !!acpActive());
@@ -4219,9 +4143,7 @@ cmd('New sketch (write on it with the pen)', onCanvas(() => newSketch()));
 cmd('Paste onto the canvas: an image, text or copied cards', onCanvas(() => pasteFromClipboard()), '@clip.paste');
 cmd('New image from a file…', onCanvas(() => imageFromFile()));
 cmd('Open a PDF from this device…', onCanvas(() => pdfFromDevice()));
-cmd('Open a PDF on the host…', () => askName('Path of the PDF on the host', '', p => pdfFromPath(p.trim())), '', () => DAEMON);
-for (const op of ['imagine', 'edit', 'describe', 'expand'] as OpKind[]) cmd(`New media card: ${op}`, onCanvas(() => opNew(op, op === 'edit' || op === 'describe' ? (S.nodes[activeId!]?.kind === 'image' || S.nodes[activeId!]?.kind === 'op' ? S.nodes[activeId!] : null) : null)));
-cmd('Run the stale media cards', () => opRunStale(), '', () => Object.values(S.nodes).some(n => n.kind === 'op'));
+cmd('Open a PDF on the host…', () => askName('Path of the PDF on the host', '', p => pdfFromPath(p.trim())));
 cmd('Ink: copy as PNG (the selected strokes, or the active sketch card)', () => sketchCopy('png', SEL.strokes.size ? null : S.nodes[activeId!]), '', () => SEL.strokes.size > 0 || S.nodes[activeId!]?.kind === 'sketch');
 cmd('Ink: copy as SVG (the selected strokes, or the active sketch card)', () => sketchCopy('svg', SEL.strokes.size ? null : S.nodes[activeId!]), '', () => SEL.strokes.size > 0 || S.nodes[activeId!]?.kind === 'sketch');
 cmd('PDF: find in the active PDF…', () => pdfFindAsk(S.nodes[activeId!] as PdfNode), '', () => S.nodes[activeId!]?.kind === 'pdf');
@@ -4270,7 +4192,7 @@ function keyContext(): WBKeyContext {
   const transient = HINTS.on ? 'hints' : ARR.on ? 'arrange' : OVW.on ? 'overview' : RING.on ? 'ring' : ov ? (ov.id === 'palette' ? 'palette' : 'dialog') : null;
   return { transient, interior: transient ? null : keyInterior(), view: VIEW, place: FOCUS.cur ? 'tab' : WS.cur ? 'workspace' : 'board' };
 }
-const VIEW_KEYFN: Record<string, (e: KeyboardEvent) => unknown> = { ranger: e => !e.ctrlKey && !e.metaKey && !e.altKey && rgKey(e), tasks: e => tasksKey(e), review: e => reviewKey(e) };
+const VIEW_KEYFN: Record<string, (e: KeyboardEvent) => unknown> = { ranger: e => !e.ctrlKey && !e.metaKey && !e.altKey && rgKey(e), tasks: e => !e.ctrlKey && !e.metaKey && !e.altKey && brainTasksKey(e.key), review: e => reviewKey(e) };
 window.addEventListener('keydown', (e: KeyboardEvent) => {
   if (LEADER.pass) return;
   if (VIEW === 'tasks' && $('#v-tasks dialog[open]')) return;   // native modal owns focus, Escape and form keys
@@ -4541,7 +4463,7 @@ interface PageSampleOpts {
 interface PageSampleTool extends AgentToolSpec { execute(input: AgentToolInput | undefined, ctx: { signal?: AbortSignal }): Promise<unknown> }
 let samplePromise: Promise<PageSampleFn | null> | null = null;
 function getSample(): Promise<PageSampleFn | null> {
-  if (!samplePromise) samplePromise = (DAEMON && INFO?.sample) ? Promise.resolve(daemonSample()) : Promise.resolve(null);
+  if (!samplePromise) samplePromise = INFO?.sample ? Promise.resolve(daemonSample()) : Promise.resolve(null);
   return samplePromise;
 }
 function findNode(p: string | null | undefined): BoardNode | null {
@@ -4564,7 +4486,6 @@ const AGENT_TOOLS: AgentTool[] = [
       if (live[n.id]?.term) return termLines(live[n.id], 80).join('\n') || '(empty)';
       if (n.kind === 'acp') return live[n.id]?.backend?.text!(40) ?? '(not mounted)';
       if (n.kind === 'pdf') return pdfText(n, n.pos?.page || 1, (n.pos?.page || 1) + 1, 8000);   // read_pdf reads any pages
-      if (n.kind === 'op') return `media card: ${n.op}\nprompt: ${n.prompt || ''}\n` + (n.out?.err ? 'failed: ' + n.out.err : n.out?.text || (n.out?.images ? `${n.out.images.length} image(s), picked ${(n.out.pick || 0) + 1}` : 'not run yet')) + (opStale(n) ? '\n(stale: the inputs changed since)' : '');
       return (n as RefNode).text || '';
     } },
   { name: 'run_in_shell', description: 'Type a command into a shell node and press Enter. Returns the new output, up to 60 lines.',
@@ -4603,7 +4524,7 @@ const AGENT_TOOLS: AgentTool[] = [
       const k = { page: 'buffer', shell: 'term' }[kind] as 'buffer' | 'term'; if (!k) throw new Error('unknown kind ' + kind);
       const par = parent && findNode(parent), nr = near && findNode(near);
       if (par && par.kind === k) return pathOf(spawnChild(par, name).id);
-      const extra = { term: { backend: DAEMON ? 'pty' : 'fake', shell: shellDefault(), cwd: DAEMON ? undefined : '/home/me', env: {} }, buffer: { text: str(text) || `# ${clean(name)}\n\n- ` } }[k];
+      const extra = { term: { backend: 'pty', shell: shellDefault(), env: {} }, buffer: { text: str(text) || `# ${clean(name)}\n\n- ` } }[k];
       const w = k === 'buffer' ? 420 : 520, h = k === 'buffer' ? 300 : 340, base = nr || par || n0();
       const pos = base ? freeSpot(base.x + base.w + 60, base.y, w, h) : (c => freeSpot(c.x - w / 2, c.y - h / 2, w, h))(viewCenterWorld());
       const m = addNode({ kind: k, name: clean(name), ...pos, w, h, ...extra } as AddNodeArg);
@@ -4663,145 +4584,14 @@ const AGENT_TOOLS: AgentTool[] = [
 const n0 = () => (activeId && S.nodes[activeId]) || null;
 function pulse(id: string) { const L = live[id]; if (!L) return; L.el!.classList.remove('pulse'); void L.el!.offsetWidth; L.el!.classList.add('pulse'); }
 
-// ------------------------------------------------------------------ pen: handwriting becomes text
-// Strokes written close together in time and space form one note. A chip beside it turns the note into text
-// (a model reads the ink as an image). Ink on a page turns into text at its line.
-const INK: { ids: string[]; t: number } = { ids: [], t: 0 };
 function inkBox(ids: string[]): { x0: number; y0: number; x1: number; y1: number } | null {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const s of S.strokes) if (ids.includes(s.id)) for (const [x, y] of strokeWorldPts(s)) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
   return x0 < Infinity ? { x0, y0, x1, y1 } : null;
 }
-function inkTrack(s: Stroke) {
-  const now = Date.now(), b = inkBox([s.id]), prev = INK.ids.length ? inkBox(INK.ids) : null;
-  const near = prev && b && b.x0 < prev.x1 + 260 && b.x1 > prev.x0 - 260 && b.y0 < prev.y1 + 200 && b.y1 > prev.y0 - 200;
-  if (!(near && now - INK.t < 8000)) INK.ids = [];
-  INK.ids.push(s.id); INK.t = now; placeInkChip();
-}
-function placeInkChip() {
-  const c = $('#ink-chip'); if (!c || !S) return;
-  if (INK.ids.length) INK.ids = INK.ids.filter(id => S.strokes.some(s => s.id === id));
-  const b = INK.ids.length && VIEW === 'canvas' ? inkBox(INK.ids) : null;
-  if (!b) { c.hidden = true; return; }
-  const r = viewport.getBoundingClientRect(), p = w2s(b.x1, b.y0);
-  c.hidden = false;
-  c.style.left = clamp(r.left + p.x + 10, 8, innerWidth - c.offsetWidth - 8) + 'px';
-  c.style.top = clamp(r.top + p.y - 44, 58, innerHeight - 90) + 'px';
-}
-async function inkImage(ids: string[]): Promise<Blob> {
-  const polys = S.strokes.filter(s => ids.includes(s.id)).map(s => V.getStroke(strokeWorldPts(s).map((p, i) => [p[0], p[1], s.pts[i]?.[2] ?? 0.5]), strokeOpts(s)));
-  const b = inkBox(ids)!, pad = 24, w = b.x1 - b.x0 + pad * 2, h = b.y1 - b.y0 + pad * 2, k = clamp(1400 / Math.max(w, h), 0.5, 3);
-  const cv = document.createElement('canvas'); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
-  const g = cv.getContext('2d')!; g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = '#111';
-  for (const poly of polys) { if (poly.length < 2) continue; g.beginPath(); poly.forEach(([x, y], i) => g[i ? 'lineTo' : 'moveTo']((x - b.x0 + pad) * k, (y - b.y0 + pad) * k)); g.closePath(); g.fill(); }
-  return new Promise<Blob>(res => cv.toBlob(res as BlobCallback, 'image/png'));
-}
-async function canSeeImages(): Promise<PageSampleFn | null> {
-  const sample = await getSample(); if (!sample) { toast(DAEMON ? SAMPLE_OFF : 'Reading handwriting needs a language model: run a Workbench server that serves one.', 6000); return null; }
-  const lim = await sample.limits?.().catch(() => null);
-  if (!lim?.images) { toast('The model here cannot read images, so it cannot read handwriting.', 6000); return null; }
-  return sample;
-}
-const INK_PROMPT = 'The image is a handwritten note from a personal workspace. Transcribe it to Markdown. Keep the writer\'s words and line breaks. Lines that look like list items become "- " bullets; a first line that looks like a title becomes "# Title". Write "- TODO " for items marked as to-do or with an empty checkbox. Use [[name]] only where the writer drew double brackets. If a word is unreadable, write [?]. Output only the Markdown, no commentary.';
-async function inkToText() {
-  const ids = [...INK.ids]; if (!ids.length) return;
-  const sample = await canSeeImages(); if (!sample) return;
-  const chip = $('#ink-chip')!; chip.classList.add('busy');
-  try {
-    const res = await sample(INK_PROMPT, { images: [await inkImage(ids)], modelTier: 'default', cache: false });
-    const md = res.text.trim().replace(/^```\w*\n?/, '').replace(/\n?```$/, '').trim();
-    if (!md) throw new Error('empty');
-    const strokes = S.strokes.filter(s => ids.includes(s.id));
-    const onPage = strokes.find(s => s.aid && S.nodes[s.owner!]?.kind === 'buffer' && pageState(S.nodes[s.owner!]));
-    let where: string;
-    if (onPage) {
-      const n = S.nodes[onPage.owner!], a = pageAnchors(n as PageNode).find(x => x.id === onPage.aid), st = pageState(n)!;
-      const line = st.doc.lineAt(a ? a.pos : st.doc.length), ins = '\n' + md.replace(/^# .*\n+/, '');
-      if (!pageEdit(n, line.to, line.to, ins)) throw Object.assign(new Error(n.name + ' takes no edit yet'), { code: n.name + ' takes no edit yet; the ink stays' });   // keep the strokes
-      where = n.name;
-    } else {
-      const b = inkBox(ids)!, first = md.split('\n')[0].replace(/^[#\-\s]+|TODO\s+/g, '').split(/\s+/).slice(0, 3).join('-').toLowerCase().replace(/[^\w-]/g, '') || 'note';
-      let name = first, i = 2; while (findPage(name)) name = `${first}-${i++}`;
-      const n = addNode({ kind: 'buffer', name, x: Math.round(b.x0), y: Math.round(b.y0), w: Math.max(360, Math.round(b.x1 - b.x0)), h: Math.max(220, Math.round(b.y1 - b.y0)),
-        text: md.startsWith('# ') ? md + '\n' : `# ${name}\n\n${md}\n` });
-      where = pathOf(n.id);
-    }
-    S.strokes = S.strokes.filter(s => !ids.includes(s.id));
-    new Set(strokes.map(s => s.owner)).forEach(o => renderInk(o || null));
-    INK.ids = []; placeInkChip(); dirty(); scheduleCrossRefresh();
-    toast(`Handwriting → text in ${where}`);
-  } catch (e) {
-    toast(`Could not read the handwriting (${e?.code || e?.message || 'error'}).`, 6000);
-  } finally { chip.classList.remove('busy'); }
-}
-$('#ink-text')!.onclick = inkToText;
-$('#ed-mic')!.onclick = () => dictateInto('editor');
-$('#ink-x')!.onclick = () => { INK.ids = []; placeInkChip(); };
-
-// ------------------------------------------------------------------ voice: the browser's speech recognition
-// Hold 🎙 in an agent or the assistant to talk, release to send; tap it to dictate into the box without sending.
-// 🎙 on a page (or Alt-V) dictates at the cursor. Saying "new line" or "new bullet" breaks the line.
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const VOICE_BLOCKED = 'The microphone is not available here. Use Workbench in Chrome, Edge or Safari, or your system dictation into any text box (macOS: press Fn twice; Windows: Win+H).';
-const VOICE: { rec: SpeechRecognitionLike | null; target: HTMLElement | string | null } = { rec: null, target: null };
-function spoken(t: string): string { return t.replace(/\s*\bnew bullet\b\s*/gi, '\n- ').replace(/\s*\bnew (line|paragraph)\b\s*/gi, '\n'); }
-/* What listen reports to: the text so far (final and interim), and the final text with why it stopped. */
-interface VoiceListenOpts { onUpdate?: (fin: string, interim: string) => void; onEnd?: (fin: string, failed: string | null) => void; label?: string }
-function listen({ onUpdate, onEnd, label }: VoiceListenOpts): boolean {
-  if (!SR) { toast('This browser has no speech recognition. ' + VOICE_BLOCKED, 9000); onEnd?.('', 'unsupported'); return false; }
-  stopListening();
-  const r = new SR(); r.lang = navigator.language || 'en-US'; r.interimResults = true; r.continuous = true;
-  let fin = '', failed: string | null = null;
-  r.onresult = e => {
-    let interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t; else interim += t; }
-    onUpdate?.(fin, interim);
-    const st = $('#st-buf-text')!; st.textContent = '🎙 ' + (fin + interim).slice(-90); st.classList.add('live');
-  };
-  r.onerror = e => { failed = e.error; };
-  r.onend = () => {
-    if (VOICE.rec === r) VOICE.rec = null;
-    document.body.classList.remove('listening'); $$('.mic.on').forEach(b => b.classList.remove('on'));
-    if (failed && !['no-speech', 'aborted'].includes(failed)) toast(['not-allowed', 'service-not-allowed', 'audio-capture'].includes(failed) ? VOICE_BLOCKED : `Speech recognition stopped (${failed}).`, 9000);
-    onEnd?.(fin.trim(), failed);
-  };
-  let heard = false; r.onaudiostart = () => { heard = true; };
-  // Some sandboxed frames never start audio and never report an error: give up after a few seconds and say why.
-  setTimeout(() => { if (!heard && VOICE.rec === r) { failed = 'audio-capture'; try { r.abort(); } catch {} } }, 4500);
-  try { r.start(); } catch { toast(VOICE_BLOCKED, 9000); onEnd?.('', 'start'); return false; }
-  VOICE.rec = r; document.body.classList.add('listening');
-  $('#st-buf-text')!.textContent = '🎙 listening' + (label ? ' for ' + label : '') + '…';
-  return true;
-}
-function stopListening() { const r = VOICE.rec; VOICE.rec = null; try { r?.stop(); } catch {} }
-// Dictation into a page (its card, or the Editor view's frame): the recognised text goes in at the frame's point as
-// this frame's own edit. A read-only page (no edwind) takes none, nor one whose replica is not writable yet; words that
-// do not go in are tried again with the next result.
-async function dictateInto(n: 'editor' | PageNode) {
-  const ed = n === 'editor', page = ed ? ED.node : n, L = page && live[page.id]; if (!page || !L) return;
-  if (!FR.on || !page.buf) { toast('Dictation into a page needs edwind'); return; }
-  const key = (ed ? 'editor:' : '') + page.id;
-  if (VOICE.rec && VOICE.target === key) { stopListening(); return; }
-  if (!(await frWhenWritable(page)) || (ed && ED.node !== page) || !live[page.id]) return;   // the view may have moved on meanwhile
-  let done = 0;
-  VOICE.target = key;
-  const btn = ed ? null : $$('.hb', L.hdr!).find(b => b.textContent === '🎙'); btn?.classList.add('mic', 'on');
-  if (ed) ED.frame?.focus(); else frFocus(page);
-  listen({ label: page.name,
-    onUpdate: fin => {
-      const add = fin.slice(done); if (!add.trim()) return;
-      const b = frBufOf(page), f = (ed ? (ED.node === page ? ED.frame : null) : L.frame) as EdwinFrame | null | undefined; if (!b) return;
-      const head = f ? f.point() : b.pt, prev = b.text.slice(Math.max(0, head - 1), head);
-      const text = spoken((prev && !/\s/.test(prev) ? ' ' : '') + add.trim());
-      if (!frEdit(b, [[head, '', text]])) return;
-      done = fin.length;
-      if (f) f.setPoint(head + text.length); else b.pt = head + text.length;
-    },
-    onEnd: () => { VOICE.target = null; } });
-}
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
-// Workspace folders and items, plus "~ files" (the real file system when served, the simulated one in the demo).
+// Workspace folders and items, plus the files on each host.
 // Keys follow ranger: h j k l, gg G, / filter, space mark, dd cut, pp paste, yp copy path, r rename, S shell here.
 /* The navigator's state: the directory shown, the selection in each, the filter, marks, the cut list, a pending key
    sequence, a cache of listings and previews (null while loading), the home directory and the bookmarks. */
@@ -4809,11 +4599,9 @@ interface RgState {
   dir: string; sel: Record<string, number>; filter: string; filtering?: boolean; marks: Set<string>; clip: { keys: string[] } | null;
   seq: string; fs: Record<string, RgEntry[] | string | null>; home?: string | null; bm: Record<string, string>;
 }
-/* A demo FS directory as rgFsList reads it: every entry's fields, whatever its type. */
-interface RgFakeFsView { t: string; c: Record<string, { t: string; d?: string; mount?: string; ino?: number }> }
 const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', fs: {}, home: null, bm: {} };
 const FS_PREFIX = 'fs:';
-const rgHome = () => RG.home || (DAEMON ? '~' : '/home/me');
+const rgHome = () => RG.home || '~';
 const isFs = (k: string) => k.startsWith(FS_PREFIX);
 function rgEntryOf(n: BoardNode): RgEntry { return { key: n.id, name: n.name, kind: n.kind, dir: n.kind === 'frame', n }; }
 function rgSort(list: RgEntry[]): RgEntry[] {
@@ -4825,19 +4613,14 @@ function rgEntries(key: string): RgEntry[] {
   if (key === 'root') {
     const roots = Object.values(S.nodes).filter(n => !n.in || !S.nodes[n.in]).map(rgEntryOf);
     return [...rgSort(roots), { key: FS_PREFIX + rgHome(), name: '~ files', kind: 'fsdir', dir: true, fsroot: true },
-      ...(DAEMON ? allHosts().map(h => ({ key: FS_PREFIX + '@' + h.name + ':~', name: '@' + h.name + ' files', kind: 'fsdir', dir: true, fsroot: true, host: h })) : []),
+      ...allHosts().map(h => ({ key: FS_PREFIX + '@' + h.name + ':~', name: '@' + h.name + ' files', kind: 'fsdir', dir: true, fsroot: true, host: h })),
       ...rgPerspRoots()];
   }
   if (isFs(key)) return rgFsList(key.slice(FS_PREFIX.length));
-  if (/^(tag|note|journal|link|proc|unit|attn):/.test(key)) return rgRelList(key);
+  if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelList(key);
   return S.nodes[key] ? rgSort(kidsOf(key).map(rgEntryOf)) : [];
 }
 function rgFsList(path: string): RgEntry[] {
-  if (!DAEMON) {
-    const d = fsGet(fsResolve('/', path.replace(/^~/, '/home/me'))) as RgFakeFsView | null; if (!d || d.t !== 'd') return [];
-    const p = path.replace(/^~/, '/home/me').replace(/\/$/, '');
-    return rgSort(Object.keys(d.c).map(k => ({ key: FS_PREFIX + (p || '') + '/' + k, name: k, kind: d.c[k].t === 'd' ? 'fsdir' : 'file', dir: d.c[k].t === 'd', size: d.c[k].t === 'f' ? d.c[k].d?.length : undefined, link: d.c[k].t === 'l' ? d.c[k].d : undefined, meta: d.c[k].mount ? 'mount' : d.c[k].ino && fsNlink(d.c[k].ino) > 1 ? 'hardlink ×' + fsNlink(d.c[k].ino) : undefined })));
-  }
   const c = RG.fs[path];
   if (c === undefined) {
     RG.fs[path] = null;
@@ -4853,26 +4636,26 @@ function rgFsList(path: string): RgEntry[] {
 }
 function rgParent(key: string): string | null {
   if (key === 'root') return null;
-  if (/^(tag|note|journal|link|proc|unit|attn):/.test(key)) return rgRelParent(key);
-  if (isFs(key)) { const raw = key.slice(FS_PREFIX.length), m = raw.match(/^(@[^:]+:)?([\s\S]*)$/)!, pre = m[1] || '', p = m[2]; if (p === '/' || p === '~' || p === rgHome() && !DAEMON) return 'root'; const up = p.replace(/\/[^/]+\/?$/, '') || '/'; return FS_PREFIX + pre + up; }
+  if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelParent(key);
+  if (isFs(key)) { const raw = key.slice(FS_PREFIX.length), m = raw.match(/^(@[^:]+:)?([\s\S]*)$/)!, pre = m[1] || '', p = m[2]; if (p === '/' || p === '~') return 'root'; const up = p.replace(/\/[^/]+\/?$/, '') || '/'; return FS_PREFIX + pre + up; }
   const n = S.nodes[key]; return n?.in && S.nodes[n.in] ? n.in : 'root';
 }
 function rgLabel(key: string): string {
   if (key === 'root') return 'workspace';
-  if (/^(tag|note|journal|link|proc|unit|attn):/.test(key)) return keyToAddr(key);
+  if (/^(tag|note|journal|link|attn):/.test(key)) return keyToAddr(key);
   if (isFs(key)) return keyToAddr(key);
   return S.nodes[key] ? fullPath(S.nodes[key]) : '?';
 }
 const rgList = () => { const all = rgEntries(RG.dir), f = RG.filter.toLowerCase(); return f ? all.filter(e => fuzzy(f, e.name)) : all; };
 function rgCur() { const l = rgList(); const i = clamp(RG.sel[RG.dir] ?? 0, 0, Math.max(0, l.length - 1)); RG.sel[RG.dir] = i; return { list: l, i, e: l[i] }; }
-const RG_GLYPH: Record<string, string> = { frame: '▸', fsdir: '▸', file: '·', buffer: '¶', term: '$', agent: '✦', acp: '✦', ref: '❝', artifact: '◧', persp: '⊳', itag: '#', inote: '¶', iblock: '§', ijournal: '▸', ghost: '◌', iproc: '⚙', iunit: '⊙', iattn: '!' };
+const RG_GLYPH: Record<string, string> = { frame: '▸', fsdir: '▸', file: '·', buffer: '¶', term: '$', acp: '✦', ref: '❝', artifact: '◧', persp: '⊳', itag: '#', inote: '¶', iblock: '§', ijournal: '▸', ghost: '◌', iattn: '!' };
 function rgRow(e: RgEntry, on: boolean, cur?: boolean): HTMLElement {
   const r = el('div', 'rg-row' + (on ? ' on' : '') + (e.dir ? ' dir' : '') + (RG.marks.has(e.key) ? ' marked' : '') + (RG.clip?.keys.includes(e.key) ? ' cut' : '') + (e.n && stashed(e.n) ? ' dim' : ''));
   r.innerHTML = '<span class="g"></span><span class="nm"></span><span class="mt"></span>';
   $('.g', r)!.textContent = e.n?.kind === 'frame' ? FICON[e.n.mode || 'free'] : RG_GLYPH[e.kind] || '·';
   $('.nm', r)!.textContent = e.name;
   $('.mt', r)!.textContent = e.n?.kind === 'frame' ? String(kidsOf(e.key).length) : e.n ? badgeOf(e.n) : e.meta != null ? e.meta : e.dir ? '' : e.size != null ? fmtSize(e.size) : '';
-  if (e.unit?.u.active === 'failed' || e.attn === 'bad') r.classList.add('bad');
+  if (e.attn === 'bad') r.classList.add('bad');
   r.dataset.key = e.key;
   return r;
 }
@@ -4886,15 +4669,11 @@ const lineFrom = (n: BoardNode, line: number) => { const st = pageState(n); if (
 function rgPreview(e: RgEntry | undefined) {
   const box = $('#rg-prev')!; box.replaceChildren();
   if (!e) return;
-  if (e.dir) { const l = rgEntries(e.key); box.append(...l.slice(0, 200).map(x => rgRow(x, false))); if (!l.length) box.append(el('div', 'rg-empty', isFs(e.key) && DAEMON && RG.fs[e.key.slice(3)] === null ? 'loading…' : e.reserved ? e.reserved : 'empty')); return; }
+  if (e.dir) { const l = rgEntries(e.key); box.append(...l.slice(0, 200).map(x => rgRow(x, false))); if (!l.length) box.append(el('div', 'rg-empty', isFs(e.key) && RG.fs[e.key.slice(3)] === null ? 'loading…' : 'empty')); return; }
   const pre = el('pre', 'rg-text');
   if (e.note) { const meta = el('div', 'rg-meta'); meta.textContent = [keyToAddr(e.key), e.note.path + (e.note.line > 1 ? ':' + e.note.line : ''), (e.note.tags || []).map(t => '#' + t).join(' ')].filter(Boolean).join(' · '); pre.textContent = e.note.body || '(empty)'; box.append(meta, pre); if (e.note.kind === 'file') rgBacklinks(box, e.note.title); return; }
   const ln = typeof e.link === 'object' ? e.link : null;   // a link view's entry; a symlink's link is its target, a string, and it previews as a file
   if (ln) { const meta = el('div', 'rg-meta'); meta.textContent = keyToAddr(e.key) + (ln.page ? ' · board page' : ln.note ? ' · ' + ln.note.path : ' · no page yet'); pre.textContent = ln.page ? pageText(ln.page).slice(0, 1200) : ln.note ? (ln.note.body || '(empty)') : 'Enter creates the page.'; box.append(meta, pre); rgBacklinks(box, ln.title); return; }
-  if (e.reserved) { pre.textContent = e.reserved; box.append(pre); return; }
-  if (e.proc) { const p = e.proc, meta = el('div', 'rg-meta'); meta.textContent = [keyToAddr(e.key), p.state, p.unit ? 'unit ' + p.unit : '', p.rss ? fmtSize(p.rss) : ''].filter(Boolean).join(' · '); pre.textContent = [p.cmd || p.comm, p.cwd ? 'cwd ' + p.cwd : '', p.start ? 'started ' + new Date(p.start * 1000).toLocaleString() : '', 'pid ' + p.pid + ' · parent ' + p.ppid, e.kids ? e.kids + ' child process' + (e.kids === 1 ? '' : 'es') : ''].filter(Boolean).join('\n'); box.append(meta, pre); return; }
-  if (e.unit) { const k = 'unitst:' + e.key; if (RG.fs[k] === undefined) { RG.fs[k] = null; unitShow(e.unit.h, e.unit.name).then(j => { RG.fs[k] = j.status || j.error || ''; setTimeout(() => { delete RG.fs[k]; }, 10000); if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { RG.fs[k] = '(cannot read)'; }); }
-    const meta = el('div', 'rg-meta'); meta.textContent = [keyToAddr(e.key), e.unit.u.active + '/' + e.unit.u.sub, e.unit.u.description].filter(Boolean).join(' · '); pre.textContent = RG.fs[k] as string | null ?? 'loading…'; box.append(meta, pre); return; }
   if (e.n) {
     const n = e.n, L = live[n.id];
     if (n.kind === 'buffer') pre.textContent = pageText(n);
@@ -4905,7 +4684,6 @@ function rgPreview(e: RgEntry | undefined) {
     box.append(meta, pre); return;
   }
   const path = e.key.slice(FS_PREFIX.length);
-  if (!DAEMON) { const l = fsGet(path), f = l?.t === 'l' ? fsGet(l.d) : l; pre.textContent = f?.t === 'f' ? f.d : ''; box.append(pre); return; }   // a symlink shows its target, as /api/cat does
   const k = 'cat:' + path;
   if (RG.fs[k] === undefined) { RG.fs[k] = null; const fp = fsSplit(path); hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { RG.fs[k] = j.text; if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { RG.fs[k] = '(cannot read)'; }); }
   pre.textContent = RG.fs[k] as string | null ?? 'loading…'; box.append(pre);
@@ -4944,8 +4722,6 @@ function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
   if (e.n) return e.n.kind === 'buffer' && !canvas ? edOpen(e.n) : jumpNode(e.n);
   if (e.note) return noteOpen(e.note);
   if (e.go) return e.go();
-  if (e.proc) return toast(e.proc.cmd || e.proc.comm);
-  if (e.reserved) return toast(e.reserved);
   toast('Files show in the preview. S opens a shell in this directory.');
 }
 const rgTargets = () => { const { e } = rgCur(); return RG.marks.size ? [...RG.marks] : e ? [e.key] : []; };
@@ -4953,8 +4729,8 @@ function rgShellHere() {
   const { e } = rgCur(), fsh = isFs(RG.dir) ? fsSplit(RG.dir.slice(3)) : null, fsDir = fsh ? fsh.p : null, folder = !isFs(RG.dir) && RG.dir !== 'root' ? S.nodes[RG.dir] : null;
   setView('canvas');
   const c = viewCenterWorld(), w = 560, h = 320;
-  const n = addNode({ kind: 'term', backend: DAEMON ? 'pty' : 'fake', shell: shellDefault(), name: 'sh' + (nodeList().filter(m => m.kind === 'term').length + 1), env: {}, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h,
-    cwd: fsDir ? fsDir.replace(/^~/, DAEMON ? '~' : '/home/me') : DAEMON ? undefined : '/home/me', in: folder ? folder.id : undefined });
+  const n = addNode({ kind: 'term', backend: 'pty', shell: shellDefault(), name: 'sh' + (nodeList().filter(m => m.kind === 'term').length + 1), env: {}, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h,
+    cwd: fsDir || undefined, in: folder ? folder.id : undefined });
   jumpNode(n, 1, () => live[n.id]?.term?.focus());
 }
 function rgSelect(j: number): void {
@@ -5026,7 +4802,7 @@ $('#rg-prev')!.addEventListener('click', (e: MouseEvent) => { const r = (e.targe
 // ------------------------------------------------------------------ docked terminal: a shell in the side pane
 function sideTab() {
   S.sideTab = 'term';
-  if (!S.dockTerm) { S.dockTerm = { id: 'dock', kind: 'term', name: 'dock', backend: DAEMON ? 'pty' : 'fake', cwd: DAEMON ? undefined : '/home/me', env: {}, _spawn: BOOTED } as TermNode; if (shellDefault()) S.dockTerm.shell = shellDefault(); dirty(); }
+  if (!S.dockTerm) { S.dockTerm = { id: 'dock', kind: 'term', name: 'dock', backend: 'pty', env: {}, _spawn: BOOTED } as TermNode; if (shellDefault()) S.dockTerm.shell = shellDefault(); dirty(); }
   if (!live.dock) { live.dock = { el: $('#side-term')!, body: $('#side-term-body')!, hdr: null }; mountTerm(S.dockTerm, live.dock); }
   setTimeout(() => { live.dock.term?.focus(); live.dock.fitNow?.(); }, 60);
 }
@@ -5498,11 +5274,10 @@ function setView(v: string) {
   if (v === 'graph') graphStart();
   if (v === 'editor') edEnsure();
   if (v === 'outline') renderOutline();
-  if (v === 'tasks') { renderTasks(); if (prev !== 'tasks') brainTasksStart(); }
+  if (v === 'tasks') { if (prev === 'tasks') void brainTasksRefresh(); else brainTasksStart(); }
   if (v === 'ranger') renderRanger();
   if (v === 'review') renderReview();
   $('#view-name')!.textContent = VIEW_NAMES[v as ViewName];
-  if (S) placeInkChip();
   if (v !== 'canvas') { if (tool !== 'select') setTool('select'); $('#st-addr')!.textContent = VIEW_NAMES[v as ViewName]; $('#st-zoom')!.textContent = ''; }
   else { $('#st-zoom')!.textContent = Math.round(cam().z * 100) + '%'; $('#st-addr')!.textContent = '–'; requestAnimationFrame(() => { for (const n of nodeList()) live[n.id]?.fitNow?.(); }); }
   ringNote();
@@ -5512,7 +5287,6 @@ $$('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view!));
 function refreshViews() {
   if (VIEW === 'editor') edInfo();
   else if (VIEW === 'outline') renderOutline();
-  else if (VIEW === 'tasks') renderTasks();
   else if (VIEW === 'graph') graphRebuild();
   else if (VIEW === 'ranger') renderRanger();
 }
@@ -5674,7 +5448,7 @@ function graphRebuild(move = true) {
 }
 function graphColors() {
   const c = (n: string) => cssVar(n);
-  G.colors = { page: c('--link'), term: c('--accent'), agent: c('--ref'), ref: c('--muted'), ghost: c('--muted'), buffer: c('--link'),
+  G.colors = { page: c('--link'), term: c('--accent'), ref: c('--muted'), ghost: c('--muted'), buffer: c('--link'),
     host: c('--fg'), project: c('--folder-node'), mesh: c('--line-strong'), 'st-running': c('--info'), 'st-waiting_permission': c('--warn'), 'st-waiting_input': c('--warn'), 'st-error': c('--err'), 'st-done': c('--ok'),
     link: c('--muted'), blockref: c('--ref'), folder: c('--folder-node'), contains: c('--line-strong'), spawn: c('--accent'), pipe: c('--pipe'), sketch: c('--ink-red'), fg: c('--fg'), muted: c('--muted'), bg: c('--bg'), panel: c('--panel'), accent: c('--accent') };
 }
@@ -5871,8 +5645,8 @@ function renderOutline() {
     $('.ol-name', r)!.textContent = depth && parentOf(n.id) ? n.name : pathOf(n.id);
     $('.ol-name', r)!.onclick = () => (n.kind === 'buffer' ? edOpen(n) : (setView('canvas'), jumpNode(n)));
     let meta: string | undefined = '';
-    if (n.kind === 'buffer') { const t = pageText(n), links = (t.match(/\[\[[^\]]+\]\]/g) || []).length, bl = backlinksOf(n).length, todo = (t.match(/^\s*[-*+]\s+(TODO|NEXT|WAITING|HOLD|SOMEDAY|DOING|NOW|LATER)\s/gm) || []).length; meta = [`${t.split('\n').length} lines`, links && `${links} links out`, bl && `${bl} in`, todo && `${todo} open tasks`].filter(Boolean).join(' · '); }
-    else if (n.kind === 'term') meta = n.backend === 'pty' ? 'real shell' : (live[n.id]?.backend?.cwd || n.cwd || '');
+    if (n.kind === 'buffer') { const t = pageText(n), links = (t.match(/\[\[[^\]]+\]\]/g) || []).length, bl = backlinksOf(n).length; meta = [`${t.split('\n').length} lines`, links && `${links} links out`, bl && `${bl} in`].filter(Boolean).join(' · '); }
+    else if (n.kind === 'term') meta = n.backend === 'pty' ? 'real shell' : 'inactive shell';
     else if (n.kind === 'acp') meta = agentLabel(n.agent) + ' · ' + (SESS[n.id]?.state || '…').replace(/_/g, ' ');
     else if (n.kind === 'ref') meta = 'from ' + (n.srcLabel || '?');
     const pipes = S.edges.filter(e => e.from === n.id && e.type !== 'spawn').map(e => `${e.type} → ${S.nodes[e.to]?.name}`);
@@ -5898,182 +5672,6 @@ function renderOutline() {
   }
 }
 
-// ------------------------------------------------------------------ page tasks: TODO keywords in board pages and the notes index
-// Tasks are blocks whose first word is a keyword (the user's Org set; DOING/NOW/LATER read as aliases). Planning lines and
-// key:: value fields sit right under the task line, Logseq-style: SCHEDULED: <2026-10-11 Sat>, session:: board:/agents/x.
-const TASK_KWS = ['TODO', 'NEXT', 'WAITING', 'HOLD', 'SOMEDAY', 'DONE', 'CANCELLED'];
-const TASK_RE = /^(\s*[-*+]\s+)(TODO|NEXT|WAITING|HOLD|SOMEDAY|DONE|CANCELLED|DOING|NOW|LATER)(\s+)(.*)$/;
-const COL: Record<string, string> = { TODO: 'TODO', SOMEDAY: 'TODO', LATER: 'TODO', NEXT: 'NEXT', DOING: 'NEXT', NOW: 'NEXT', WAITING: 'WAITING', HOLD: 'WAITING', DONE: 'DONE', CANCELLED: 'DONE' };
-const COL_KW: Record<string, string> = { TODO: 'TODO', NEXT: 'NEXT', WAITING: 'WAITING', DONE: 'DONE' };
-const TASK_DATE_RE = /^\s*(SCHEDULED|DEADLINE|CLOSED):\s*[<[](\d{4}-\d{2}-\d{2})[^>\]]*[>\]]/, FIELD_LINE_RE = /^\s*([\w-]+)::\s*(.*)$/;
-function collectTasks() {
-  const out: PageTask[] = [];
-  for (const p of pages()) {
-    const pst = pageState(p); if (!pst) continue;
-    const doc = pst.doc;
-    for (let i = 1; i <= doc.lines; i++) {
-      const line = doc.line(i), m = line.text.match(TASK_RE);
-      if (!m) continue;
-      const t: PageTask = { node: p, line: i, kw: m[2], kwFrom: line.from + m[1].length, text: m[4], pos: line.from + m[1].length, st: pst, fields: {}, body: [] };
-      const pm = t.text.match(/\s*\[#([A-C])\]/); if (pm) t.priority = pm[1];
-      for (let j = i + 1; j <= doc.lines; j++) { const l = doc.line(j).text; if (!l.trim() || !/^\s/.test(l) || TASK_RE.test(l) || /^#{1,6} /.test(l)) break; const dm = l.match(TASK_DATE_RE), fm = l.match(FIELD_LINE_RE); if (dm) t[dm[1].toLowerCase() as 'scheduled' | 'deadline' | 'closed'] = dm[2]; else if (fm) t.fields[fm[1].toLowerCase()] = fm[2]; else t.body.push(l.trim()); t.lastLine = j; }
-      t.session = t.fields.session; t.dispatched = t.fields.dispatched;
-      out.push(t);
-    }
-  }
-  return out;
-}
-// tasks in the notes index (the daemon's /api/tasks); demo mode has none beyond the board's pages
-const TASKS: { rows: IndexTask[]; at: number } = { rows: [], at: 0 };
-async function tasksLoad(force?: boolean): Promise<IndexTask[]> {
-  if (!DAEMON) { TASKS.rows = []; return TASKS.rows; }
-  if (!force && Date.now() - TASKS.at < 20000) return TASKS.rows;
-  try { const j = await (await hFetch(null, '/api/tasks')).json(); TASKS.rows = (j.tasks || []).map((r: ApiTaskRow): IndexTask => ({ idx: true, id: r.id, nodeId: r.node, kw: r.kw, text: r.title, priority: r.priority, scheduled: r.scheduled, deadline: r.deadline, session: r.fields?.session, dispatched: r.fields?.dispatched, target: r.fields?.target, path: r.path, line: r.line, body: (r.prompt || '').split('\n').filter((l: string) => l.trim() && !FIELD_LINE_RE.test(l) && !TASK_DATE_RE.test(l)).map((l: string) => l.trim()), tags: r.tags || [] })); } catch { TASKS.rows = []; }
-  TASKS.at = Date.now(); if (VIEW === 'tasks') renderTasks(); statusRender(); return TASKS.rows;
-}
-// A page whose text is open here (its replica) is parsed locally; the index rows of its file are the same tasks, often older.
-const allTasks = (): TaskRow[] => { const here = new Set(pages().filter(p => p.buf && pageState(p)).map(p => p.buf)); return [...collectTasks(), ...TASKS.rows.filter(r => !here.has(r.path))]; };
-const taskKey = (t: TaskRow): string => t.idx ? 'idx:' + t.id : t.node.id + ':' + t.line;
-const taskWhere = (t: TaskRow): string => t.idx ? t.path + ':' + t.line : fmtAddr({ ...bufferAddress(t.node, t.st, t.pos), quote: '' });
-const taskAddr = (t: TaskRow): string => t.idx ? 'task:' + t.id : 'board:/' + t.node.name + ':' + t.line;
-const taskOpen = (t: TaskRow) => t.idx ? noteOpen({ path: t.path, line: t.line }) : edOpen(t.node, t.pos);
-const taskText = (t: TaskRow): string => [plainTask(t.text).replace(/\s*\^[\w-]+$/, ''), ...(t.body || [])].join(' ').replace(/\s+/g, ' ').trim();
-const taskDue = (t: TaskRow): string | null => t.deadline || t.scheduled || null;
-async function taskSetKw(t: TaskRow, kw: string): Promise<boolean> {
-  if (!TASK_KWS.includes(kw)) return false;
-  if (!t.idx) return setTask(t, kw);
-  let ok = true;
-  try { const r = await hFetch(null, '/api/task/' + encodeURIComponent(t.id), { method: 'POST', body: JSON.stringify({ kw }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); } catch (e) { toast('Could not change ' + t.text + ': ' + e.message); ok = false; }
-  await tasksLoad(true);
-  return ok;
-}
-function taskCycle(t: TaskRow, back?: boolean) { const i = TASK_KWS.indexOf(COL_KW[COL[t.kw]] || t.kw), order = ['TODO', 'NEXT', 'WAITING', 'DONE']; const j = order.indexOf(TASK_KWS[i] === 'DONE' ? 'DONE' : COL[t.kw]); return taskSetKw(t, order[(j + (back ? 3 : 1)) % 4]); }
-function findTask(ref: string | null | undefined): TaskRow | null {
-  const r = String(ref || '').trim(); if (!r) return null;
-  const pl = r.replace(/^board:\/?/, '').match(/^(.+?):(\d+)$/); if (pl && findPage(pl[1])) { const p = findPage(pl[1]); return collectTasks().find(t => t.node === p && t.line === +pl[2]) || null; }
-  const a = parseAddr(r);
-  if (a && a.kind === 'note') { const an = (a.path.match(/#\^([\w-]+)$/) || [])[1]; if (an) return TASKS.rows.find(t => t.id === an) || null; const row = noteByAddrPath(a.path); return row ? TASKS.rows.find(t => t.nodeId === row.id) || null : null; }
-  if (a && a.kind === 'board') { const m = a.path.match(/^\/?(.+?):(\d+)$/); if (m) { const p = findPage(m[1]); return p ? collectTasks().find(t => t.node === p && t.line === +m[2]) || null : null; } }
-  if (/^task:/.test(r)) return TASKS.rows.find(t => t.id === r.slice(5).replace(/^\^/, '')) || null;
-  const m = r.match(/^(.+?):(\d+)$/); if (m && findPage(m[1])) { const p = findPage(m[1]); return collectTasks().find(t => t.node === p && t.line === +m[2]) || null; }
-  const an = r.replace(/^\^/, ''); return TASKS.rows.find(t => t.id === an || t.nodeId === an) || collectTasks().find(t => plainTask(t.text).toLowerCase().startsWith(an.toLowerCase())) || null;
-}
-// dispatch: paste the task into a shell running an agent on that host (or say so), then record session:: and dispatched::
-async function dispatchTask(t: TaskRow, { host, shell }: { host?: string; shell?: string } = {}) {
-  const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host);
-  let n = shell ? findNode(shell) : null;
-  if (shell && !n) throw new Error('no shell at ' + shell);
-  if (!n) n = nodeList().find(m => m.kind === 'acp' && ['idle', 'done'].includes(SESS[m.id]?.state) && live[m.id]?.backend?.promptable!()) || null;   // an idle agent card first
-  if (!n) n = nodeList().find(m => m.kind === 'term' && tagsOf(m).includes('agent') && (!h || fsHostKey(m) === h.url) && live[m.id]?.backend && !live[m.id].backend!.dead && !live[m.id].backend!.parked) || null;
-  if (!n) {
-    const c = viewCenterWorld(), w = 640, hh = 400;
-    const sh = addNode({ kind: 'term', backend: DAEMON ? 'pty' : 'fake', shell: shellDefault(), name: 'agent' + (nodeList().filter(m => m.kind === 'term').length + 1), env: {}, ...freeSpot(c.x - w / 2, c.y - hh / 2, w, hh), w, h: hh });
-    throw new Error('no idle agent card or shell with #agent' + (h ? ' on @' + h.name : '') + ': opened ' + pathOf(sh.id) + '. Start your agent there and dispatch again.');
-  }
-  const L = live[n.id], text = taskText(t); if (!L?.backend) throw new Error(n.name + ' is not running');
-  // a page task is written after the paste: a page that takes no edit yet (its board save pending) sends nothing
-  if (!t.idx && FR.on && t.node.buf && !(await frWhenWritable(t.node))) throw new Error(t.node.name + ' takes no edit until the board is saved: nothing was sent');
-  L.backend.input(text + '\r'); pulse(n.id); if (VIEW === 'canvas') jumpNode(n);
-  const sess = addrOf(n);
-  const stamp = new Date().toISOString().slice(0, 16), kw = ['TODO', 'SOMEDAY', 'LATER'].includes(t.kw) ? 'NEXT' : null;
-  if (t.idx) {
-    const r = await hFetch(null, '/api/task/' + encodeURIComponent(t.id), { method: 'POST', body: JSON.stringify({ kw, set: { session: sess, dispatched: stamp } }), headers: { 'Content-Type': 'application/json' } });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'could not write session:: into the task'); await tasksLoad(true);
-  } else {
-    const st = pageState(t.node); if (st) { const doc = st.doc, head = doc.line(t.line), indent = (head.text.match(/^\s*/) || [''])[0] + '  ', lines: { from: number; to: number; text: string }[] = []; for (let j = t.line + 1; j <= (t.lastLine || t.line); j++) lines.push(doc.line(j));
-      const changes: { from: number; to?: number; insert: string }[] = [];
-      for (const [k, val] of [['session', sess], ['dispatched', stamp]]) { const ex = lines.find(l => (l.text.match(FIELD_LINE_RE) || [])[1] === k); if (ex) changes.push({ from: ex.from, to: ex.to, insert: indent + k + ':: ' + val }); else changes.push({ from: head.to, insert: '\n' + indent + k + ':: ' + val }); }
-      if (!pageEdits(t.node, changes)) throw new Error('sent to ' + pathOf(n.id) + ', but session:: and dispatched:: could not be written into ' + t.node.name);
-      if (kw) setTask(t, kw); }
-  }
-  if (VIEW === 'tasks') renderTasks();
-  return { shell: pathOf(n.id), session: sess, text };
-}
-function setTask(t: PageTask, kw: string): boolean {
-  const st = pageState(t.node); if (!st) return false;
-  const line = st.doc.line(Math.min(t.line, st.doc.lines)), m = line.text.match(TASK_RE);
-  if (!m) { toast('That task moved. Try again.'); return false; }
-  if (!pageEdit(t.node, line.from + m[1].length, line.from + m[1].length + m[2].length, kw)) { toast(`${t.node.name} takes no edit yet: the task stays ${m[2]}`); return false; }
-  renderTasks(); return true;
-}
-function plainTask(s: string): string { return s.replace(/\[\[([^\]]+)\]\]/g, '$1').replace(/\(\(([^)]+)\)\)/g, (_, a) => resolveRef(a)?.text || a).replace(/\s*\[#[A-C]\]/, '').replace(/\s*\^[\w-]+$/, ''); }
-const TK: { sel: string | null; order: string[] } = { sel: null, order: [] };
-// renderPageTasks keeps the card being dragged on itself.
-type TasksRenderFn = typeof renderPageTasks & { drag?: TaskRow | null };
-function renderTasks() { if (!brainTasksShowing()) renderPageTasks(); }
-function renderPageTasks() {
-  if (DAEMON && Date.now() - TASKS.at > 20000) tasksLoad();
-  const tasks = allTasks(), board = $('#tk-board')!, today = TODAY;
-  const cols: Record<string, TaskRow[]> = { TODO: [], NEXT: [], WAITING: [], DONE: [] };
-  for (const t of tasks) cols[COL[t.kw] || 'TODO'].push(t);
-  const byDue = (a: TaskRow, b: TaskRow) => (taskDue(a) || '9999').localeCompare(taskDue(b) || '9999') || (a.priority || 'Z').localeCompare(b.priority || 'Z');
-  TK.order = [];
-  for (const [k, list] of Object.entries(cols)) {
-    list.sort(byDue);
-    const col = $(`.tk-col[data-col="${k}"]`, board)!, box = $('.tk-cards', col)!;
-    $('.tk-n', col)!.textContent = list.length as unknown as string;
-    box.replaceChildren();
-    for (const t of list) {
-      const key = taskKey(t); TK.order.push(key);
-      const c = el('div', 'tk-card' + (k === 'DONE' ? ' done' : '') + (TK.sel === key ? ' on' : '')); c.draggable = true; c.dataset.key = key;
-      c.innerHTML = '<div class="tk-t"></div><div class="tk-meta"></div><div class="tk-src"><button class="tk-page"></button><span class="tk-mv"></span></div>';
-      $('.tk-t', c)!.textContent = (t.kw !== COL_KW[k] ? t.kw + ' ' : '') + (plainTask(t.text).replace(/\s*\[#[A-C]\]/, '').replace(/\s*\^[\w-]+$/, '') || '(empty)');
-      const meta = $('.tk-meta', c)!, due = taskDue(t), over = due && due < today && k !== 'DONE';
-      const bits = [];
-      if (t.priority) bits.push(['#' + t.priority, 'prio']);
-      if (t.deadline) bits.push(['⏰ ' + t.deadline, over ? 'over' : '']); else if (t.scheduled) bits.push(['▸ ' + t.scheduled, over ? 'over' : '']);
-      if (t.session) bits.push(['⇢ ' + t.session, 'sess']);
-      if (t.idx && t.tags?.length) bits.push([t.tags.map(x => '#' + x).join(' '), '']);
-      for (const [txt, cls] of bits) { const sp = el('span', cls, txt); meta.append(sp); }
-      if (!bits.length) meta.remove();
-      const where = taskWhere(t), cut = Math.max(0, where.length - 14), pgb = $('.tk-page', c)!;
-      pgb.append(el('span', 'hd', where.slice(0, cut)), el('span', 'tl', where.slice(cut))); pgb.dataset.addr = taskAddr(t); pgb.title = where + '\n' + taskAddr(t);
-      $('.tk-page', c)!.onclick = () => taskOpen(t);
-      const mv = $('.tk-mv', c)!, order = ['TODO', 'NEXT', 'WAITING', 'DONE'], i = order.indexOf(k);
-      if (i > 0) { const b = el('button', 'mini'); b.textContent = '←'; b.title = 'Move to ' + order[i - 1]; b.onclick = () => taskSetKw(t, order[i - 1]); mv.append(b); }
-      if (i < 3) { const b = el('button', 'mini'); b.textContent = i === 0 ? 'Next' : i === 1 ? 'Wait' : 'Done'; b.title = 'Move to ' + order[i + 1]; b.onclick = () => taskSetKw(t, order[i + 1]); mv.append(b); }
-      if (k !== 'DONE') { const b = el('button', 'mini'); b.textContent = '⇢'; b.title = 'Dispatch: paste this task into a shell running an agent (d)'; b.onclick = () => dispatchTask(t).then(r => toast('Dispatched to ' + r.shell + '.')).catch(e => toast(e.message)); mv.append(b); }
-      c.addEventListener('click', () => { TK.sel = key; $$('.tk-card.on', board).forEach(x => x.classList.remove('on')); c.classList.add('on'); });
-      c.addEventListener('dragstart', e => { e.dataTransfer!.setData('text/plain', ''); (renderPageTasks as TasksRenderFn).drag = t; c.classList.add('dragging'); });
-      c.addEventListener('dragend', () => c.classList.remove('dragging'));
-      box.append(c);
-    }
-    if (!list.length) box.append(el('p', 'muted small', k === 'TODO' ? 'Write “- TODO something” in any page or note, or add one below.' : 'Nothing here.'));
-  }
-  if (TK.sel && !TK.order.includes(TK.sel)) TK.sel = null;
-}
-function tasksKey(e: KeyboardEvent): boolean {
-  const k = e.key; if (e.ctrlKey || e.metaKey || e.altKey) return false;
-  if (k === 'v') { brainTasksArrange(BT.pages ? BT.arrangement : 'pages'); return true; }
-  if (k === 'a' && BT.availability === 'online') { brainTasksArrange(BT.arrangement === 'columns' ? 'agenda' : 'columns'); return true; }
-  if (brainTasksShowing()) return brainTasksKey(k);
-  if (k === 'r') {
-    if (!BT.pages && SERVED) void brainTasksRefresh();
-    tasksLoad(true).then(() => toast('Tasks reloaded from the index.'));
-    return true;
-  }
-  const cur = () => allTasks().find(t => taskKey(t) === TK.sel) || null;
-  if (k === 'j' || k === 'k' || k === 'ArrowDown' || k === 'ArrowUp') { const i = TK.order.indexOf(TK.sel!), d = k === 'j' || k === 'ArrowDown' ? 1 : -1; TK.sel = TK.order[clamp(i < 0 ? 0 : i + d, 0, Math.max(0, TK.order.length - 1))] || null; renderTasks(); $('.tk-card.on')?.scrollIntoView({ block: 'nearest' }); return true; }
-  const t = cur(); if (!t) { if (k === 't' || k === 'T' || k === 'Enter' || k === 'd') { toast('Pick a task first (j / k or click).'); return true; } return false; }
-  if (k === 't' || k === 'T') { taskCycle(t, k === 'T').then(() => renderTasks()); return true; }
-  if (k === 'Enter') { taskOpen(t); return true; }
-  if (k === 'd') { dispatchTask(t).then(r => toast('Dispatched to ' + r.shell + '.')).catch(e => toast(e.message)); return true; }
-  return false;
-}
-$$('.tk-col').forEach(col => {
-  col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('over'); });
-  col.addEventListener('dragleave', () => col.classList.remove('over'));
-  col.addEventListener('drop', e => { e.preventDefault(); col.classList.remove('over'); const t = (renderPageTasks as TasksRenderFn).drag; (renderPageTasks as TasksRenderFn).drag = null; if (t && COL[t.kw] !== col.dataset.col) taskSetKw(t, col.dataset.col!); });
-});
-$('#tk-add')!.addEventListener('submit', async e => {
-  e.preventDefault(); const i = $('#tk-in') as HTMLInputElement, text = i.value.trim(); if (!text) return;
-  const n = openPage(TODAY, null, true) as PageNode, st = await pageStateWritable(n); if (!st) return FR.on ? undefined : toast('Today\'s page is not open yet.');
-  const doc = st.doc, last = doc.line(doc.lines);
-  const ins = /^\s*[-*+]\s*$/.test(last.text) ? { from: last.from, to: last.to, insert: `- TODO ${text}` } : { from: doc.length, to: doc.length, insert: (doc.length && !doc.toString().endsWith('\n') ? '\n' : '') + `- TODO ${text}` };
-  if (!pageEdit(n, ins.from, ins.to, ins.insert)) return toast(`${TODAY} takes no edit yet: the task was not added`);
-  i.value = ''; renderTasks(); toast(`Added to ${TODAY}`);
-});
-
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
 type BrainTask = {
   id: string; number: string; revision: number; title: string; body?: string; tags: string[];
@@ -6082,17 +5680,19 @@ type BrainTask = {
 };
 type BrainAgenda = { overdue: BrainTask[]; dated: Record<string, BrainTask[]>; next: BrainTask[] };
 type BrainFields = { title?: string; body?: string; state?: string; priority?: string | null; due?: string | null; scheduled?: string | null; tags?: string[]; add_tags?: string[]; remove_tags?: string[]; expect_revision?: number };
-type BrainArrangement = 'columns' | 'agenda' | 'pages';
+type BrainArrangement = 'columns' | 'agenda';
 type BrainFilter = { q: string; tag: string; state: string };
 type BrainGroup = { id: string; title: string; days: { date?: string; tasks: BrainTask[] }[] };
 type BrainRow = { key: string; task: BrainTask };
+const BRAIN_KEYWORDS = ['TODO', 'NEXT', 'WAITING', 'HOLD', 'SOMEDAY', 'DONE', 'CANCELLED'];
+const BRAIN_COLUMN: Record<string, string> = { TODO: 'TODO', SOMEDAY: 'TODO', LATER: 'TODO', NEXT: 'NEXT', DOING: 'NEXT', NOW: 'NEXT', WAITING: 'WAITING', HOLD: 'WAITING', DONE: 'DONE', CANCELLED: 'DONE' };
 const BRAIN_GROUPS = { TODO: 'To do', NEXT: 'Next', WAITING: 'Waiting', DONE: 'Done' };
 const BRAIN_STEP = Object.keys(BRAIN_GROUPS).map(k => k.toLowerCase());
 const brainEmptyFilter = (): BrainFilter => ({ q: '', tag: '', state: '' });
 const brainToday = () => new Date().toISOString().slice(0, 10);
 const BT = {
-  arrangement: 'columns' as Exclude<BrainArrangement, 'pages'>, pages: false,
-  availability: (SERVED ? 'checking' : 'unconfigured') as 'checking' | 'online' | 'offline' | 'unconfigured',
+  arrangement: 'columns' as BrainArrangement,
+  availability: 'checking' as 'checking' | 'online' | 'offline' | 'unconfigured',
   error: '', truncated: false, filter: brainEmptyFilter(), today: brainToday(), groups: [] as BrainGroup[],
   selected: null as BrainRow | null, rows: [] as BrainRow[], detail: null as string | null,
   editing: null as BrainTask | null, feedback: new Map<string, string>(), message: '', writing: false,
@@ -6104,7 +5704,7 @@ const brainDetail = $<HTMLDialogElement>('#tk-brain-detail')!, brainEditor = $<H
 const brainEditorForm = $<HTMLFormElement>('form', brainEditor)!, brainFilterForm = $<HTMLFormElement>('form', brainFilter)!;
 const brainField = (f: HTMLFormElement, name: string) => f.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 const brainPriority = $<HTMLSelectElement>('[name="priority"]', brainEditorForm)!;
-for (const kw of TASK_KWS) {
+for (const kw of BRAIN_KEYWORDS) {
   for (const f of [brainEditorForm, brainFilterForm]) {
     const opt = el('option', '', kw); opt.value = kw.toLowerCase(); brainField(f, 'state').append(opt);
   }
@@ -6138,7 +5738,7 @@ async function brainGroups(arrangement: typeof BT.arrangement, filter: BrainFilt
     const { tasks, truncated } = await brainList(filter);
     const groups = Object.entries(BRAIN_GROUPS).map(([id, title]) => ({ id, title, days: [{ tasks: [] as BrainTask[] }] }));
     for (const task of tasks) {
-      const col = COL[task.props.state.toUpperCase()] || 'TODO';
+      const col = BRAIN_COLUMN[task.props.state.toUpperCase()] || 'TODO';
       groups[BRAIN_STEP.indexOf(col.toLowerCase())].days[0].tasks.push(task);
     }
     return { groups, truncated };
@@ -6160,19 +5760,18 @@ async function brainGroups(arrangement: typeof BT.arrangement, filter: BrainFilt
     { id: 'next', title: 'Next actions', days: [{ tasks: keep(agenda.next) }] },
   ], truncated: matches?.truncated ?? false };
 }
-function brainTasksShowing() { return BT.availability === 'online' && !BT.pages; }
+function brainTasksShowing() { return BT.availability === 'online'; }
 function brainTasksChrome() {
   const show = brainTasksShowing();
-  $('#tk-board')!.hidden = show; brainPane.hidden = !show; $('#tk-brain-tools')!.hidden = !show;
+  $('#tk-arrangements')!.hidden = !show; brainPane.hidden = !show; $('#tk-brain-tools')!.hidden = !show;
+  $('#tk-retry')!.hidden = show || BT.availability === 'checking';
   $('#tk-brain-keys')!.hidden = !show;
   for (const b of $$<HTMLButtonElement>('[data-task-view]')) {
-    const isPages = b.dataset.taskView === 'pages';
-    b.disabled = !isPages && BT.availability !== 'online';
-    b.setAttribute('aria-pressed', String(b.dataset.taskView === (show ? BT.arrangement : 'pages')));
+    b.setAttribute('aria-pressed', String(b.dataset.taskView === BT.arrangement));
   }
   $('#tk-status')!.textContent = BT.availability === 'checking' ? 'Checking brain…'
-    : BT.availability === 'unconfigured' ? 'brain is not configured. Showing page tasks.'
-    : BT.availability === 'offline' ? `brain is unavailable. Showing page tasks. ${BT.error}`.trim()
+    : BT.availability === 'unconfigured' ? 'brain is not configured.'
+    : BT.availability === 'offline' ? `brain is unavailable. ${BT.error}`.trim()
     : BT.error || (show && !BT.groups.length ? 'Loading brain tasks…' : [
       show && BT.truncated ? 'Task list cut short: brain returned a page with no new tasks.' : '',
       BT.feedDown ? 'brain change feed unavailable. Refreshing periodically.' : '',
@@ -6182,18 +5781,12 @@ function brainTasksChrome() {
   message.textContent = BT.message; message.hidden = !BT.message;
 }
 function brainTasksArrange(arrangement: BrainArrangement) {
-  if (arrangement === 'pages') BT.pages = true;
-  else {
-    BT.pages = false;
-    if (BT.arrangement !== arrangement) { BT.arrangement = arrangement; BT.groups = []; }
-    void brainTasksRefresh();
-  }
-  brainTasksChrome();
-  if (brainTasksShowing()) brainTasksRender(); else renderPageTasks();
+  if (BT.arrangement !== arrangement) { BT.arrangement = arrangement; BT.groups = []; }
+  brainTasksChrome(); brainTasksRender(); void brainTasksRefresh();
 }
 function brainTasksStart() {
+  BT.availability = 'checking';
   brainTasksChrome();
-  if (!SERVED) return;
   void brainTasksRefresh();
   // A task newly hidden from this token disappears without a feed event; also recheck the UTC agenda date.
   BT.timer = window.setInterval(() => void brainTasksRefresh(), 60000);
@@ -6220,7 +5813,7 @@ function brainTasksFeed() {
   feed.onerror = () => update(false);
 }
 function brainTasksRefresh(): Promise<void> | null {
-  if (!SERVED || VIEW !== 'tasks') return null;
+  if (VIEW !== 'tasks') return null;
   if (!BT.refreshing) return BT.refreshing = brainTasksRead().finally(() => { BT.refreshing = null; });
   // One trailing snapshot if changes arrived during the current read.
   return BT.queued ??= BT.refreshing.then(async () => { BT.queued = null; await brainTasksRefresh(); });
@@ -6235,14 +5828,12 @@ async function brainTasksRead() {
     else { availability = 'offline'; if (e instanceof BrainHttpError && e.code !== 'brain_unavailable') error = e.message; }
   }
   if (VIEW !== 'tasks' || arrangement !== BT.arrangement || filter !== BT.filter) return;
-  const wasShowing = brainTasksShowing();
   Object.assign(BT, { groups, truncated, today, error, availability });
   brainTasksChrome();
   if (brainTasksShowing()) brainTasksRender();
   else {
     brainPane.replaceChildren(); BT.rows = []; BT.selected = null;
     if (brainDetail.open) brainDetail.close();
-    if (wasShowing) renderPageTasks();
   }
   brainTasksFeed();
 }
@@ -6272,11 +5863,11 @@ function brainTasksRender() {
       if (date) cards.append(el('h4', 'tk-agenda-day', date));
       for (const task of tasks) {
         const key = `${id}:${date || ''}:${task.id}:${task.why || ''}`, row = { key, task }; rows.push(row);
-        const card = el('div', 'tk-card' + (COL[task.props.state.toUpperCase()] === 'DONE' ? ' done' : ''));
+        const card = el('div', 'tk-card' + (BRAIN_COLUMN[task.props.state.toUpperCase()] === 'DONE' ? ' done' : ''));
         card.dataset.key = key; card.dataset.taskId = task.id; card.tabIndex = -1;
         const meta = el('div', 'tk-meta');
         meta.append(...brainTaskMeta(task).map(([text, cls]) => el('span', cls, text)));
-        const open = el('button', 'tk-page', `task:${task.number}`); open.type = 'button'; open.title = 'Open task (Enter)';
+        const open = el('button', 'tk-ref', `task:${task.number}`); open.type = 'button'; open.title = 'Open task (Enter)';
         open.onclick = () => brainTaskOpen(task);
         card.append(el('div', 'tk-t', task.title), meta, open);
         const feedback = BT.feedback.get(task.id);
@@ -6336,7 +5927,7 @@ function brainTaskEdit(t: BrainTask | null, title = '', hint = '') {
 }
 async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise<string | null> {
   if (BT.writing) return 'A brain save is already in progress.';
-  if (!brainTasksShowing()) return BT.pages ? 'Switch to brain tasks before saving.' : 'brain is unavailable. Nothing was sent.';
+  if (!brainTasksShowing()) return 'brain is unavailable. Nothing was sent.';
   BT.writing = true; BT.message = '';
   if (t) BT.feedback.delete(t.id);
   let failure: string | null = null;
@@ -6360,7 +5951,7 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
   return failure;
 }
 function brainTaskCycle(t: BrainTask, back: boolean) {
-  const i = BRAIN_STEP.indexOf((COL[t.props.state.toUpperCase()] || 'TODO').toLowerCase());
+  const i = BRAIN_STEP.indexOf((BRAIN_COLUMN[t.props.state.toUpperCase()] || 'TODO').toLowerCase());
   void brainTaskWrite(t, { state: BRAIN_STEP[(i + (back ? 3 : 1)) % 4] });
 }
 function brainOpenFilter() {
@@ -6371,13 +5962,15 @@ function brainApplyFilter(filter: BrainFilter) {
   BT.filter = filter; BT.groups = []; brainFilter.close(); brainTasksChrome(); brainTasksRender(); void brainTasksRefresh();
 }
 function brainTasksKey(k: string): boolean {
+  if (k === 'r') { void brainTasksRefresh(); return true; }
+  if (!brainTasksShowing()) return false;
+  if (k === 'a') { brainTasksArrange(BT.arrangement === 'columns' ? 'agenda' : 'columns'); return true; }
   if (k === 'j' || k === 'k' || k === 'ArrowDown' || k === 'ArrowUp') {
     const i = BT.rows.indexOf(BT.selected!), d = k === 'j' || k === 'ArrowDown' ? 1 : -1;
     brainTaskSelect(BT.rows[clamp(i < 0 ? 0 : i + d, 0, BT.rows.length - 1)] || null);
     const card = $('.tk-card.on', brainPane);
     card?.focus({ preventScroll: true }); card?.scrollIntoView({ block: 'nearest' }); return true;
   }
-  if (k === 'r') { void brainTasksRefresh(); return true; }
   if (k === '/') { brainOpenFilter(); return true; }
   if (k === 'n') { brainQuick.focus(); return true; }
   if (k === 'N') { brainTaskEdit(null); return true; }
@@ -6407,6 +6000,7 @@ function brainQuickFields(text: string): BrainFields | null {
   if (tags.length) fields.tags = tags;
   return fields;
 }
+$('#tk-retry')!.onclick = () => { void brainTasksRefresh(); };
 for (const b of $$<HTMLButtonElement>('[data-task-view]')) b.onclick = () => brainTasksArrange(b.dataset.taskView as BrainArrangement);
 $('#tk-brain-new')!.onclick = () => brainTaskEdit(null);
 $('#tk-brain-search')!.onclick = brainOpenFilter;
@@ -6518,7 +6112,6 @@ function wirePaneGrip() {
   const wu = $('#ws-up'); if (wu) wu.onclick = () => wsLeave();
   $('#pick-chip [data-act=delete]')!.onclick = () => removeSelection();
   $('#pick-chip [data-act=sketch]')!.onclick = () => sketchFromSelection();
-  $('#pick-chip [data-act=read]')!.onclick = () => { INK.ids = [...SEL.strokes]; INK.t = Date.now(); inkToText(); };
   $('#pick-chip [data-act=png]')!.onclick = () => sketchCopy('png');
   $('#pick-chip [data-act=svg]')!.onclick = () => sketchCopy('svg');
 }
@@ -6535,7 +6128,6 @@ AGENT_TOOLS.push({
   name: 'open_pdf', description: 'Open a PDF file on this host as a PDF card on the canvas (a path; ~ is the home directory). Answers the card\'s path for read_pdf.',
   inputSchema: { type: 'object', properties: { file: { type: 'string' } }, required: ['file'] },
   run: ({ file }: { file: string }) => {
-    if (!DAEMON) throw new Error('PDFs on the host need a Workbench server');
     if (!/\.pdf$/i.test(str(file))) throw new Error('not a .pdf file: ' + file);
     return pathOf(pdfFromPath(str(file)).id);
   },
@@ -6570,7 +6162,7 @@ AGENT_TOOLS.push({
 });
 
 // ------------------------------------------------------------------ daemon info and RPC
-// In the local build every `sample` call (assistant, agent nodes, handwriting, artifacts) goes to the daemon over
+// Every `sample` call (Review assistant and artifacts) goes to the daemon over
 // one WebSocket; the key lives in the daemon's environment.
 let INFO: DaemonInfo | null = null;
 // F-A11: every /rpc tells its server how long ago this tab was last visible and focused, `active{ago}`, on each (re)open,
@@ -6673,16 +6265,15 @@ function daemonSample() {
 }
 // Said where a model feature is used, never at startup: a server without a model is a normal setup, not a fault.
 // Provider-neutral: the server's `sample` backend is configured on the server, with its key there, never in a page.
-const SAMPLE_OFF = 'No language model on this server: the assistant, handwriting and artifacts that ask a model stay off until edwind runs with a model backend (the model and its key are configured for edwind, on the server). Shells, agent cards and pages work without it.';
+const SAMPLE_OFF = 'No language model on this server: the Review assistant and artifacts that ask a model stay off until edwind runs with a model backend (the model and its key are configured for edwind, on the server). Shells, agent cards and pages work without it.';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
-// An artifact node is a versioned HTML page running in a sandboxed frame on its own origin (the daemon's second port;
-// an opaque srcdoc frame in demo mode). The page sees only window.wb.use(); this host answers each call, asks the
-// user once per capability, and routes `sample` to the daemon.
+// Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
+// routing model requests to the daemon.
 const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room'];
 const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself' };
 const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
-let BRIDGE_SRC = window.WB_BRIDGE_SRC || null;
+let BRIDGE_SRC: string | null = null;
 async function bridgeSrc(): Promise<string> {
   if (BRIDGE_SRC) return BRIDGE_SRC;
   try { BRIDGE_SRC = await (await fetch('bridge.js')).text(); } catch { BRIDGE_SRC = ''; }
@@ -6694,34 +6285,23 @@ function wrapFragment(fragment: string, bridge: string, theme?: string): string 
   if (/^\s*<!doctype/i.test(fragment)) return fragment.replace(/<head[^>]*>/i, m => m + b);
   return `<!doctype html><html${theme ? ` data-theme="${theme}"` : ''}><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1">${ART_SKELETON}${b}</head><body>\n${fragment}\n</body></html>`;
 }
-const shaShort = async (s: string) => { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(d)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join(''); };
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 const HOSTS = new Map<MessageEventSource | null, { n: ArtifactNode; L: LiveEntry }>();   // iframe contentWindow -> {n, port}
 
-// versions: in the local build the daemon keeps them; in demo mode the node keeps the last few in S
 // What a publish carries: a page, or files (index.html is the page; null or {delete} removes one).
 interface ArtPublishInput { html?: string; files?: Record<string, string | { text?: string; delete?: boolean } | null> }
 // What artPublish answers the page.
 interface ArtPublished { version: string; changed: boolean; shas: Record<string, string> }
 async function artPublish(n: ArtifactNode, { html, files }: ArtPublishInput = {}, capabilities?: Record<string, object>): Promise<ArtPublished> {
-  if (DAEMON) {
-    const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
-    const j = await r.json();
-    if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
-    n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
-    if (capabilities) n.capabilities = capabilities;
-    delete n.html; dirty(); return { version: j.version, changed: true, shas: {} };
-  }
-  const src = html ?? (files ? (typeof files['index.html'] === 'string' ? files['index.html'] : files['index.html']?.text) ?? n.html : n.html);
-  if (files) { n.files = { ...(n.files || {}) }; for (const [p, v] of Object.entries(files)) { if (v == null || (v as { delete?: boolean }).delete) delete n.files[p]; else n.files[p] = typeof v === 'string' ? v : v.text ?? ''; } }
-  const sha = await shaShort(src || '');
-  n.versions = [...(n.versions || []).filter(v => v.sha !== sha), { sha, at: new Date().toISOString().slice(0, 19), html: src! }].slice(-8);
-  n.html = src; n.head = sha; if (capabilities) n.capabilities = capabilities; dirty();
-  return { version: sha, changed: true, shas: {} };
+  const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
+  const j = await r.json();
+  if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
+  n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
+  if (capabilities) n.capabilities = capabilities;
+  delete n.html; dirty(); return { version: j.version, changed: true, shas: {} };
 }
 async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
   if (n.block) return blockOf(n)?.code || '';
-  if (!DAEMON) { const v = sha && (n.versions || []).find(v => v.sha === sha); return v ? v.html : (n.html || ''); }
   const r = await fetch(`/api/artifact/${n.id}${sha ? '?v=' + sha : ''}`); const j = await r.json();
   const c = j.content; if (!c) return n.html || '';
   return c.kind === 'page' ? c.html : (c.files['index.html']?.text || '');   // the source, as the page wrote it
@@ -6753,7 +6333,7 @@ async function artMount(n: ArtifactNode, L: LiveEntry) {
   const f = L.frame as HTMLIFrameElement | undefined; if (!f) return;
   f.removeAttribute('srcdoc'); f.removeAttribute('src');
   L.hello = false; L.notice!.hidden = true; L.notice!.textContent = '';
-  if (n.block) {   // a block card: the page's block is the source, in an opaque-origin frame in both modes
+  if (n.block) {   // a block card: the page's block is the source, in an opaque-origin frame
     let b = blockOf(n);
     let down = false;
     if (!b && FR.on) { const p = S.nodes[n.block.page] as PageNode | undefined; if (p?.buf && !frBufOf(p)) { const w = frWhenBuf(p); down = !(await frUnlessDown(w).catch(() => null)); if (L.frame !== f) return; b = blockOf(n);   // frames mode: the block is in the replica, not the snapshot
@@ -6762,7 +6342,7 @@ async function artMount(n: ArtifactNode, L: LiveEntry) {
     if (!b) { L.notice!.hidden = false; L.notice!.textContent = down ? `${S.nodes[n.block.page]?.name || 'The page'} shows its blocks once edwind is connected again` : blockMissing(n); return; }
     f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
     f.srcdoc = wrapFragment(b.code, await bridgeSrc(), artTheme());
-  } else if (DAEMON) {   // fix 6: wb-web keeps the versions and has no second origin, so the head runs in an opaque srcdoc frame too
+  } else {   // fix 6: wb-web keeps the versions and has no second origin, so the head runs in an opaque srcdoc frame too
     let src: string | null;
     try {
       src = await artHead(n);
@@ -6773,10 +6353,6 @@ async function artMount(n: ArtifactNode, L: LiveEntry) {
     if (src == null) { L.notice!.hidden = false; L.notice!.textContent = 'Empty artifact. Publish a page from the assistant or the palette.'; return; }
     f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
     f.srcdoc = wrapFragment(src, await bridgeSrc(), artTheme());
-  } else {
-    if (!n.html) { L.notice!.hidden = false; L.notice!.textContent = 'Empty artifact. Publish a page from the assistant or the palette.'; return; }
-    f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
-    f.srcdoc = wrapFragment(n.html, await bridgeSrc(), artTheme());
   }
   clearTimeout(L.helloT);
   L.helloT = setTimeout(() => { if (!L.hello && live[n.id] === L) { L.notice!.hidden = false; L.notice!.textContent = 'The page did not answer the bridge within 6 s. It still runs, but window.wb.use() resolves null for it.'; } }, 6000);
@@ -6787,7 +6363,7 @@ function mountArtifact(n: ArtifactNode, L: LiveEntry) {
   const notice = el('div', 'art-notice'); notice.hidden = true;
   L.frame = f; L.notice = notice; L.body!.append(f, notice);
   f.addEventListener('load', () => { f.contentWindow && HOSTS.set(f.contentWindow, { n, L }); });
-  if (DAEMON) dbLoad(n);
+  dbLoad(n);
   artMount(n, L);
   if (n.file) artWatch(n);
 }
@@ -6888,8 +6464,8 @@ function artifactPermissions(n: ArtifactNode) {
   const items = CAPS_ALL.filter(c => c !== 'permissions').map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}${c in (n.capabilities || {}) ? '' : ' (not declared)'}`, run: () => { n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
   openPicker(`Permissions for ${n.name}: pick one to toggle`, items);
 }
-// db: slash paths; even segments are documents. Query evaluation in the host; persistence with the board (demo) or
-// in the daemon's per-artifact store (local build). Snapshots are pushed to watchers after every write.
+// db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
+// after each write. wb-web persists the documents in its per-artifact store.
 // A query of the page's db: filters, an order and a limit.
 interface ArtDbQuery {
   where?: [string, string, any][];   // any: a value the page compares fields with (==, <, in ...)
@@ -6898,7 +6474,7 @@ interface ArtDbQuery {
 // A live watch of one document or one query.
 interface ArtDbWatch { kind: 'doc' | 'query'; path: string; q: ArtDbQuery | undefined; push: (event: string, data: unknown) => void }
 const DB_WATCH = new Map<string, Set<ArtDbWatch>>();  // node id -> Set of {kind, path, q, push}
-function dbSave(n: ArtifactNode) { dirty(); if (DAEMON) { clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), 400); } }
+function dbSave(n: ArtifactNode) { dirty(); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), 400); }
 function dbPut(n: ArtifactNode) {   // deferred while saving is paused (signed out, conflict); errors show and retry
   if (SAVE.paused) return void SAVE.dbQueue.add(n);
   fetch(`/api/db/${n.id}`, { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(n.db) })
@@ -7029,7 +6605,7 @@ AGENT_TOOLS.push(
     run: async ({ path }: { path: string }) => { const n = findNode(path); if (!n || n.kind !== 'artifact') throw new Error('no artifact at ' + path); return (await artSource(n)).slice(0, 60000); } },
 );
 cmd('New artifact (hello page)', () => newArtifact('artifact' + (nodeList().filter(n => n.kind === 'artifact').length + 1)));
-cmd('New artifact from a file… (any agent writes the HTML, the node reloads)', () => askName('HTML file path', INFO?.notes ? INFO.notes + '/' : '~/', f => newArtifactFromFile(f)), '', () => DAEMON);
+cmd('New artifact from a file… (any agent writes the HTML, the node reloads)', () => askName('HTML file path', INFO?.notes ? INFO.notes + '/' : '~/', f => newArtifactFromFile(f)));
 cmd('New artifact from HTML…', () => askName('Artifact name', '', name => { const n = newArtifact(name, '<title>' + name + '</title>\n<h1>' + name + '</h1>'); setTimeout(() => n.then?.(a => artifactSourcePage(a)), 300); }));
 cmd('Artifact: edit the source page', () => artifactSourcePage(S.nodes[activeId!] as ArtifactNode), '', () => S.nodes[activeId!]?.kind === 'artifact' && !(S.nodes[activeId!] as ArtifactNode).block);
 cmd('Artifact: publish from this page', () => publishFromPage(S.nodes[activeId!] as PageNode), '', () => S.nodes[activeId!]?.kind === 'buffer' && /\.html$/.test(S.nodes[activeId!].name));
@@ -7134,9 +6710,8 @@ cmd('Page: tear out the html block at the cursor as a card', () => { const n = S
 cmd('Artifact: jump to its html block', () => jumpBlock(S.nodes[activeId!] as ArtifactNode), '', () => !!(S.nodes[activeId!] as ArtifactNode | undefined)?.block);
 
 // ------------------------------------------------------------------ flashcards: a review view over cards from notes
-// Cards are blocks in notes (card:: basic|reverse|cloze|type|pen|voice; back::; deck::), read through the daemon's index.
-// Scheduling is FSRS-6 computed from an append-only review log (.reviews/<host>.jsonl via the daemon; the board in demo
-// mode). No scheduling data is ever written into a note. Pen and voice are grading modes: produce the answer first.
+// Cards are blocks in notes (card:: basic|reverse|cloze|type|pen; back::; deck::), read through the daemon's index.
+// Scheduling is FSRS-6 computed from the append-only review log (.reviews/<host>.jsonl). No scheduling data is written into a note.
 /* A flashcard: a block of a note (/api/cards), or one of the sample deck. Cloze cards carry text and cloze, the others front and back. */
 interface RvCard { id: string; file: string; line?: number; deck?: string; kind: string; front?: string; back?: string; text?: string; cloze?: number; extra?: string; src: string; status?: string; title?: string; props?: Record<string, string>; body?: string }
 /* A line of the review log as the review view writes it: a grade (1-4), an undo (0), a suspend (-1) or a bury (-2). */
@@ -7144,8 +6719,7 @@ type RvLogLine = ReviewLine;
 /* A card's FSRS memory state after its reviews. */
 interface FsrsState { d: number; s: number; last: number; n: number; lapses: number }
 /* How the answer is produced before grading. */
-type RvMode = 'basic' | 'type' | 'pen' | 'voice';
-/* A point of the pen answer, in canvas pixels, with its pressure. */
+type RvMode = 'basic' | 'type' | 'pen';
 interface RvInkPoint { x: number; y: number; p: number }
 /* The review view's state. */
 interface RvState { cards: RvCard[]; log: RvLogLine[]; mode: RvMode; cur: RvCard | null | undefined; revealed: boolean; ret: number; shownAt: number; undo: string[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; source: string }
@@ -7193,16 +6767,14 @@ function rvReviewsFor(id: string): RvLogLine[] { const out: RvLogLine[] = []; fo
 function rvFlags(id: string) { let f: { suspended?: boolean; buried?: string } = {}; for (const r of RV.log) { if (r.card !== id) continue; if (r.g === -1) f.suspended = true; if (r.g === -2) f.buried = r.t; if (r.g === 0) f = {}; } return f; }
 async function rvLoad(force?: boolean) {
   if (RV.loaded && !force) return;
-  RV.cards = SAMPLE_CARDS; RV.log = (S.reviews || []) as RvLogLine[]; RV.source = 'sample deck (demo)';
-  if (DAEMON) {
-    try {
-      const [c, r] = await Promise.all([fetch('/api/cards').then(x => x.json()), fetch('/api/reviews').then(x => x.json())]);
-      if (c.error) RV.source = `sample deck (${c.error})`;
-      else if (c.cards?.length) { RV.cards = c.cards.filter((x: RvCard) => x.status !== 'retired').map((x: RvCard) => ({ ...x, src: x.src || `${x.title}\n${Object.entries(x.props || {}).map(([k, v]) => `${k.toLowerCase()}:: ${v}`).join('\n')}\n${x.body || ''}`.trim() })); RV.source = c.root; }
-      else RV.source = `sample deck (no cards under ${c.root}${c.exists ? '' : ', which does not exist'})`;
-      RV.log = r.reviews || [];
-    } catch { RV.source = 'sample deck (daemon unreachable)'; }
-  }
+  RV.cards = SAMPLE_CARDS; RV.log = [];
+  try {
+    const [c, r] = await Promise.all([fetch('/api/cards').then(x => x.json()), fetch('/api/reviews').then(x => x.json())]);
+    if (c.error) RV.source = `sample deck (${c.error})`;
+    else if (c.cards?.length) { RV.cards = c.cards.filter((x: RvCard) => x.status !== 'retired').map((x: RvCard) => ({ ...x, src: x.src || `${x.title}\n${Object.entries(x.props || {}).map(([k, v]) => `${k.toLowerCase()}:: ${v}`).join('\n')}\n${x.body || ''}`.trim() })); RV.source = c.root; }
+    else RV.source = `sample deck (no cards under ${c.root}${c.exists ? '' : ', which does not exist'})`;
+    RV.log = r.reviews || [];
+  } catch { RV.source = 'sample deck (daemon unreachable)'; }
   RV.loaded = true;
   const sel = $('#rv-deck') as HTMLSelectElement; const decks = ['all', ...new Set(RV.cards.map(c => c.deck || 'none'))];
   sel.replaceChildren(...decks.map(d => { const o = el('option') as HTMLOptionElement; o.value = d; o.textContent = d; return o; })); sel.value = decks.includes(RV.deck) ? RV.deck : 'all';
@@ -7231,14 +6803,14 @@ async function renderReview() {
   if (!RV.cur || !q.dueNow.some(x => x.c.id === RV.cur!.id)) RV.cur = q.dueNow[0]?.c || null;
   RV.revealed = false; RV.shownAt = Date.now();
   ['#rv-answer', '#rv-diff', '#rv-ai', '#rv-done-box', '#rv-typebox', '#rv-inkwrap'].forEach(s => { $(s)!.hidden = true; });
-  $('#rv-grades')!.hidden = true; $('#rv-reveal')!.hidden = false; $('#rv-gradeink')!.hidden = true;
+  $('#rv-grades')!.hidden = true; $('#rv-reveal')!.hidden = false;
   const c = RV.cur;
   if (!c) { $('#rv-face')!.textContent = ''; $('#rv-cdeck')!.textContent = RV.deck; $('#rv-ckind')!.textContent = ''; $('#rv-done-box')!.hidden = false; $('#rv-reveal')!.hidden = true; rvSide(null); return; }
-  if (!RV.touched && ['type', 'pen', 'voice'].includes(c.kind)) rvSetMode(c.kind as RvMode, true);
+  if (!RV.touched && (c.kind === 'type' || c.kind === 'pen')) rvSetMode(c.kind, true);
   $('#rv-cdeck')!.textContent = `${c.file} · ${c.deck || 'no deck'}`; $('#rv-ckind')!.textContent = `${c.kind} · ${c.id}`;
   const face = $('#rv-face')!; face.replaceChildren(c.kind === 'cloze' ? rvCloze(c, false) : el('div', 'q', null));
   if (c.kind !== 'cloze') $('.q', face)!.textContent = c.front!;
-  if (RV.mode === 'type' || RV.mode === 'voice') { $('#rv-typebox')!.hidden = false; ($('#rv-typein') as HTMLInputElement).value = ''; ($('#rv-typein') as HTMLInputElement).placeholder = RV.mode === 'voice' ? 'hold 🎙 and say the answer, or type it' : 'type the answer, Enter to check'; if (RV.mode === 'type') setTimeout(() => $('#rv-typein')!.focus(), 0); }
+  if (RV.mode === 'type') { $('#rv-typebox')!.hidden = false; ($('#rv-typein') as HTMLInputElement).value = ''; setTimeout(() => $('#rv-typein')!.focus(), 0); }
   if (RV.mode === 'pen') { $('#rv-inkwrap')!.hidden = false; $('#rv-ghost')!.hidden = true; rvClearInk(); setTimeout(rvResizeInk, 0); }
   rvSide(c);
 }
@@ -7253,15 +6825,15 @@ function rvSide(c: RvCard | null | undefined) {
   }
   const lg = $('#rv-log')!; lg.replaceChildren(...RV.log.slice(-12).reverse().map(l => { const p = el('pre'); p.textContent = JSON.stringify(l); return p; }));
   if (!RV.log.length) lg.innerHTML = '<pre class="muted">(empty: grade a card)</pre>';
-  $('#rv-logfile')!.textContent = DAEMON ? '.reviews/<host>.jsonl via wb-web' : 'board (demo mode)';
+  $('#rv-logfile')!.textContent = '.reviews/<host>.jsonl via wb-web';
 }
 function rvReveal() {
   const c = RV.cur; if (!c || RV.revealed) return; RV.revealed = true;
   if (c.kind === 'cloze') $('#rv-face')!.replaceChildren(rvCloze(c, true));
   const a = $('#rv-answer')!; a.hidden = false; a.replaceChildren(); const b = el('div'); b.textContent = rvAnswer(c); a.append(b);
   if (c.extra) { const e = el('div', 'extra'); e.textContent = c.extra; a.append(e); }
-  if (RV.mode === 'type' || RV.mode === 'voice') rvDiff(($('#rv-typein') as HTMLInputElement).value, rvAnswer(c));
-  if (RV.mode === 'pen') { $('#rv-ghost')!.hidden = false; $('#rv-ghost')!.textContent = rvAnswer(c); $('#rv-gradeink')!.hidden = false; }
+  if (RV.mode === 'type') rvDiff(($('#rv-typein') as HTMLInputElement).value, rvAnswer(c));
+  if (RV.mode === 'pen') { $('#rv-ghost')!.hidden = false; $('#rv-ghost')!.textContent = rvAnswer(c); }
   const pv = FSRS.preview(FSRS.state(rvReviewsFor(c.id)), Date.now(), RV.ret);
   for (const g of [1, 2, 3, 4]) $('#rv-iv' + g)!.textContent = fmtIv(pv[g]);
   $('#rv-reveal')!.hidden = true; $('#rv-grades')!.hidden = false;
@@ -7277,17 +6849,15 @@ function rvDiff(typed: string, truth: string) {
   if (rvNorm(typed) === rvNorm(truth)) { const s = el('span', 'ok'); s.textContent = ' ✓ exact (accents ignored)'; d.append(s); }
 }
 async function rvAppend(lines: RvLogLine[]) {
-  if (DAEMON) { try { await fetch('/api/reviews', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: lines }) }); } catch { toast('Could not write the review log; the daemon is unreachable.'); } }
-  else { S.reviews = S.reviews || []; S.reviews.push(...(lines as ReviewLine[])); dirty(); }
+  try { await fetch('/api/reviews', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: lines }) }); } catch { toast('Could not write the review log; the daemon is unreachable.'); }
   RV.log.push(...lines);
 }
 async function rvGrade(g: number) {
   const c = RV.cur; if (!c || !RV.revealed) return;
   const st = FSRS.state(rvReviewsFor(c.id));
-  const line: RvLogLine = { t: new Date().toISOString(), card: c.id, g, ms: Date.now() - RV.shownAt, mode: RV.mode, dev: DAEMON ? undefined : 'browser' };
+  const line: RvLogLine = { t: new Date().toISOString(), card: c.id, g, ms: Date.now() - RV.shownAt, mode: RV.mode };
   if (st) line.pre = { d: +st.d.toFixed(2), s: +st.s.toFixed(2), r: +FSRS.R((Date.now() - st.last) / FSRS.DAY, st.s).toFixed(3) };
   if (RV.mode === 'pen' && RV.ink.length) line.ink = { strokes: RV.ink.length, points: RV.ink.reduce((n, s) => n + s.length, 0) };
-  if (DAEMON) delete line.dev;   // the daemon's log is per host; a log kept in the board names the browser
   await rvAppend([line]); RV.done++; RV.undo.push(c.id); RV.cur = null; renderReview();
 }
 async function rvUndo() { const id = RV.undo.pop(); if (!id) return; await rvAppend([{ t: new Date().toISOString(), card: id, g: 0, note: 'retract previous' }]); RV.done = Math.max(0, RV.done - 1); RV.cur = RV.cards.find(c => c.id === id); renderReview(); }
@@ -7295,10 +6865,8 @@ async function rvFlag(g: number) { if (!RV.cur) return; await rvAppend([{ t: new
 function rvSetMode(m: RvMode, auto?: boolean) {
   RV.mode = m; if (!auto) RV.touched = true;
   ($$('#rv-modes button') as HTMLButtonElement[]).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
-  $('#rv-modenote')!.textContent = { basic: 'Grade from memory.', type: 'Diff ignores accents and case.', pen: 'Write the answer; the back is overlaid after reveal. The model can grade the ink.', voice: 'Hold 🎙 and say it; the transcript is diffed against the back.' }[m];
-  $('#rv-mic')!.hidden = m !== 'voice';
+  $('#rv-modenote')!.textContent = { basic: 'Grade from memory.', type: 'Diff ignores accents and case.', pen: 'Write the answer, then reveal the back to compare.' }[m];
 }
-// ink on the card
 function rvResizeInk() { const cv = $('#rv-ink') as HTMLCanvasElement; const r = cv.getBoundingClientRect(); if (!r.width) return; const dpr = devicePixelRatio || 1; cv.width = r.width * dpr; cv.height = r.height * dpr; cv.getContext('2d')!.setTransform(dpr, 0, 0, dpr, 0, 0); rvRedraw(); }
 function rvRedraw() { const cv = $('#rv-ink') as HTMLCanvasElement, g = cv.getContext('2d')!; g.clearRect(0, 0, cv.width, cv.height); g.lineCap = g.lineJoin = 'round'; g.strokeStyle = cssVar('--accent') || '#0031a9'; for (const s of RV.ink) { g.beginPath(); s.forEach((p, i) => { g.lineWidth = 2 + p.p * 3; i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); }); g.stroke(); } }
 function rvClearInk() { RV.ink = []; rvRedraw(); }
@@ -7309,24 +6877,21 @@ function wireReview() {
   cv.addEventListener('pointermove', e => { if (!RV.drawing) return; RV.ink[RV.ink.length - 1].push(pt(e)); rvRedraw(); });
   ['pointerup', 'pointercancel'].forEach(t => cv.addEventListener(t, () => { RV.drawing = false; }));
   $('#rv-clearink')!.onclick = rvClearInk;
+  window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); });
   $('#rv-reveal')!.onclick = rvReveal;
   ($$('#rv-grades button') as HTMLButtonElement[]).forEach(b => b.onclick = () => rvGrade(+b.dataset.g!));
   ($$('#rv-modes button') as HTMLButtonElement[]).forEach(b => b.onclick = () => { rvSetMode(b.dataset.mode as RvMode); renderReview(); });
   $('#rv-undo')!.onclick = rvUndo; $('#rv-suspend')!.onclick = () => rvFlag(-1); $('#rv-bury')!.onclick = () => rvFlag(-2);
-  $('#rv-ask')!.onclick = rvAsk; $('#rv-gradeink')!.onclick = rvGradeInk;
+  $('#rv-ask')!.onclick = rvAsk;
   $('#rv-reload')!.onclick = () => { RV.cur = null; rvLoad(true).then(renderReview); };
   $('#rv-typein')!.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); rvReveal(); (e.target as HTMLElement).blur(); } });
   $('#rv-deck')!.onchange = (e: Event) => { RV.deck = (e.target as HTMLSelectElement).value; RV.cur = null; renderReview(); };
   $('#rv-ret')!.oninput = (e: Event) => { RV.ret = +(e.target as HTMLInputElement).value; $('#rv-retv')!.textContent = RV.ret.toFixed(2); if (RV.revealed) { const pv = FSRS.preview(FSRS.state(rvReviewsFor(RV.cur!.id)), Date.now(), RV.ret); for (const g of [1, 2, 3, 4]) $('#rv-iv' + g)!.textContent = fmtIv(pv[g]); } rvSide(RV.cur); };
   $('#rv-open')!.onclick = () => rvOpenSource();
-  const mic = $('#rv-mic')!;
-  mic.addEventListener('pointerdown', (e: PointerEvent) => { e.preventDefault(); mic.classList.add('on'); listen({ label: 'the answer', onUpdate: (f: string, i: string) => { ($('#rv-typein') as HTMLInputElement).value = (f + ' ' + i).trim(); }, onEnd: (f: string) => { mic.classList.remove('on'); if (f) { ($('#rv-typein') as HTMLInputElement).value = f; rvReveal(); } } }); });
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => mic.addEventListener(t, () => { if (VOICE.rec) stopListening(); }));
-  window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); });
 }
 async function rvOpenSource() {
   const c = RV.cur; if (!c) return;
-  if (DAEMON && !String(c.file).startsWith('roam/')) { const p = `${INFO!.notes}/${c.file}`; RG.home = INFO!.notes; setView('ranger'); rgGo(FS_PREFIX + p.replace(/\/[^/]*$/, ''), FS_PREFIX + p); return; }
+  if (!String(c.file).startsWith('roam/')) { const p = `${INFO!.notes}/${c.file}`; RG.home = INFO!.notes; setView('ranger'); rgGo(FS_PREFIX + p.replace(/\/[^/]*$/, ''), FS_PREFIX + p); return; }
   const name = (c.file || 'card').replace(/^roam\//, '').replace(/\.md$/, ''); const p = (findPage(name) || openPage(name, null, true)) as PageNode;
   let t: string; try { t = await pageTextFull(p); } catch (e) { t = '-'; toast(`${p.name}: ${(e as Error).message}`); }   // a closed replica's snapshot is not the page
   if (t === '' && !(await pageSetText(p, `# ${name}\n\n${c.src}\n`))) toast(`${p.name} takes no edit now, so the card's source was not written into it`);
@@ -7334,20 +6899,10 @@ async function rvOpenSource() {
 }
 async function rvAsk() {
   const c = RV.cur; if (!c) return; const box = $('#rv-ai')!; box.hidden = false;
-  const sample = await getSample(); if (!sample) { box.textContent = DAEMON ? SAMPLE_OFF : 'The assistant needs a language model: run a Workbench server that serves one.'; return; }
+  const sample = await getSample(); if (!sample) { box.textContent = SAMPLE_OFF; return; }
   box.textContent = 'Thinking…';
   try { await sample(`You are helping someone review a flashcard. Give context, one example and, if useful, a mnemonic, in at most 80 words. Plain text.\nFront: ${rvFront(c)}\nBack: ${rvAnswer(c)}\nExtra: ${c.extra || ''}\nSource: ${c.file}`, { modelTier: 'quick', onText: ({ text }: { text: string }) => { box.textContent = text; } }); }
   catch (e) { box.textContent = `Assistant unavailable (${e?.code || 'error'}).`; }
-}
-async function rvGradeInk() {
-  const c = RV.cur; if (!c) return; const box = $('#rv-ai')!; box.hidden = false;
-  const sample = await canSeeImages(); if (!sample) { box.textContent = 'The model here cannot read images.'; return; }
-  box.textContent = 'Looking at the ink…';
-  try {
-    const blob = await new Promise<Blob | null>(res => ($('#rv-ink') as HTMLCanvasElement).toBlob(res, 'image/png'));
-    const r = await sample(`The image shows a handwritten answer to a flashcard. Expected answer: "${rvAnswer(c)}". Say in one line whether the handwriting matches, then propose a grade: Again, Hard, Good or Easy, with a five-word reason. The reviewer decides.`, { images: [blob!], modelTier: 'quick' });
-    box.textContent = r.text;
-  } catch (e) { box.textContent = `Could not grade the ink (${e?.code || 'error'}).`; }
 }
 function reviewKey(e: KeyboardEvent): boolean {
   if (e.altKey || e.ctrlKey || e.metaKey) return false;
@@ -7361,15 +6916,12 @@ AGENT_TOOLS.push(
   { name: 'list_due', description: 'Flashcards due now (FSRS-6 over the review log), with their state. deck filters; limit defaults to 20.',
     inputSchema: { type: 'object', properties: { deck: { type: 'string' }, limit: { type: 'number' } } },
     run: async ({ deck, limit }: { deck?: string; limit?: number }) => { await rvLoad(); const q = rvQueue().dueNow.filter(x => !deck || x.c.deck === deck).slice(0, +limit! || 20); return q.map(x => `${x.c.id} [${x.c.deck}] ${rvFront(x.c).slice(0, 80)} → ${rvAnswer(x.c).slice(0, 60)}${x.st ? ` (D ${x.st.d.toFixed(1)}, S ${x.st.s.toFixed(1)}d)` : ' (new)'}`).join('\n') || 'nothing due'; } },
-  { name: 'create_flashcard', description: 'Write a flashcard as a block in a note: "## front ^anchor" with card::, deck::, back:: fields and the extra as body. In the local build it is appended to roam/inbox/cards.md (or path) and indexed; in demo mode to the page "cards". Use it after suggesting cards and getting agreement.',
-    inputSchema: { type: 'object', properties: { front: { type: 'string' }, back: { type: 'string' }, deck: { type: 'string' }, kind: { type: 'string', enum: ['basic', 'reverse', 'cloze', 'type', 'pen', 'voice'] }, extra: { type: 'string' }, source: { type: 'string', description: 'a [[link]] to the note it came from' }, path: { type: 'string' } }, required: ['front'] },
+  { name: 'create_flashcard', description: 'Write a flashcard as a block in a note: "## front ^anchor" with card::, deck::, back:: fields and the extra as body. It is appended to roam/inbox/cards.md (or path) and indexed. Use it after suggesting cards and getting agreement.',
+    inputSchema: { type: 'object', properties: { front: { type: 'string' }, back: { type: 'string' }, deck: { type: 'string' }, kind: { type: 'string', enum: ['basic', 'reverse', 'cloze', 'type', 'pen'] }, extra: { type: 'string' }, source: { type: 'string', description: 'a [[link]] to the note it came from' }, path: { type: 'string' } }, required: ['front'] },
     run: async ({ front, back, deck, kind, extra, source, path }: { front: string; back?: string; deck?: string; kind?: string; extra?: string; source?: string; path?: string }) => {
       const anchor = Math.random().toString(36).slice(2, 8);
       const block = `## ${str(front)} ^${anchor}\ncard:: ${kind || 'basic'}${deck ? `\ndeck:: ${deck}` : ''}${back ? `\nback:: ${str(back)}` : ''}${extra ? `\n${str(extra)}` : ''}${source ? `\nSource: ${source}` : ''}\n`;
-      if (DAEMON) { const r = await fetch('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: path || 'roam/inbox/cards.md', text: block, by: 'assistant' }) }); const j = await r.json(); RV.loaded = false; return `written to ${j.path} as ^${anchor}`; }
-      const p = findPage('cards') || openPage('cards', null, true) as PageNode, t = pageText(p); pageEdit(p, t.length, t.length, (t.length ? '\n' : '# cards\n\n') + block);
-      SAMPLE_CARDS.push({ id: `${p.id}#^${anchor}`, file: 'cards', deck: deck || 'inbox', kind: kind || 'basic', front: str(front), back: str(back), extra: str(extra), src: block.trim() }); RV.loaded = false;
-      return `added to page cards as ^${anchor}`;
+      const r = await fetch('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: path || 'roam/inbox/cards.md', text: block, by: 'assistant' }) }); const j = await r.json(); RV.loaded = false; return `written to ${j.path} as ^${anchor}`;
     } },
 );
 cmd('View: Review (flashcards)', () => setView('review'), '@view.review');
@@ -7390,7 +6942,7 @@ const PLANS = `# Canvas workspace
 
 ## Rollout
 
-- Ship terminals as trees first. Ink second, recognition last.
+- Ship terminals as trees first. Ink second.
 - Code freeze on Friday before the demo.
   - Runbook lives in [[log]]; the build runs in [[ops]].
 - DOING Wire the side-pane assistant into every view
@@ -7404,8 +6956,7 @@ const PLANS = `# Canvas workspace
 - Jump with Ctrl-K (⌘K on a Mac): try \`plans › Rollout ¶2\`.
 `;
 function seed(): Board {
-  const real = DAEMON, sh = real ? 'pty' : 'fake', home = real ? undefined : '/home/me/projects/canvas';
-  const B: Board = { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 0.5 }, fs: seedFs(), fresh: true };
+  const B: Board = { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 0.5 }, fresh: true };
   const add: (n: BoardNode) => void = n => { B.nodes[n.id] = n; };
   // canvas-workbench: a free folder (no gravity) with a nested box of machines
   add({ id: 'fCW', kind: 'frame', name: 'canvas-workbench', shape: 'folder', mode: 'free', x: 0, y: 0, w: 2130, h: 1100 });
@@ -7413,12 +6964,10 @@ function seed(): Board {
   add({ id: 'plans', kind: 'buffer', name: 'plans', in: 'fCW', x: 40, y: 50, w: 560, h: 470, text: PLANS,
     anchors: [{ id: 'a-freeze', label: 'freeze', pos: PLANS.indexOf('freeze on'), quote: 'freeze on Friday', prefix: 'Code ' }] });
   add({ id: 'log', kind: 'buffer', name: 'log', in: 'fCW', x: 640, y: 50, w: 370, h: 400, text: '# log\n\n- Select text in [[ops]], then press ⇢ on ops.\n' });
-  add({ id: 'agent', kind: 'term', backend: sh, cmd: real ? '' : 'claude', fg: real ? undefined : 'claude', name: 'claude', tags: ['agent'], env: {}, in: 'fCW', x: 40, y: 560, w: 560, h: 400 });
-  add({ id: 'ops', kind: 'term', backend: sh, name: 'ops', in: 'fMach', x: 1090, y: 110, w: 640, h: 360, cwd: home, env: { PROJECT: 'canvas' } });
-  add({ id: 'build', kind: 'term', backend: sh, name: 'build', in: 'fMach', x: 1090, y: 580, w: 440, h: 300, spawnFrom: 'ops', cwd: home, env: { PROJECT: 'canvas', STAGE: 'build' },
-    spawnNote: real ? undefined : 'branched from ops: started in ' + home + ', inherited 1 env var(s)' });
-  add({ id: 'logs', kind: 'term', backend: sh, name: 'logs', in: 'fMach', x: 1580, y: 580, w: 440, h: 300, spawnFrom: 'ops', cwd: real ? undefined : '/home/me', env: { PROJECT: 'canvas', STAGE: 'logs' },
-    spawnNote: real ? undefined : 'branched from ops, then cd ~' });
+  add({ id: 'agent', kind: 'term', backend: 'pty', cmd: '', name: 'claude', tags: ['agent'], env: {}, in: 'fCW', x: 40, y: 560, w: 560, h: 400 });
+  add({ id: 'ops', kind: 'term', backend: 'pty', name: 'ops', in: 'fMach', x: 1090, y: 110, w: 640, h: 360, env: { PROJECT: 'canvas' } });
+  add({ id: 'build', kind: 'term', backend: 'pty', name: 'build', in: 'fMach', x: 1090, y: 580, w: 440, h: 300, spawnFrom: 'ops', env: { PROJECT: 'canvas', STAGE: 'build' } });
+  add({ id: 'logs', kind: 'term', backend: 'pty', name: 'logs', in: 'fMach', x: 1580, y: 580, w: 440, h: 300, spawnFrom: 'ops', env: { PROJECT: 'canvas', STAGE: 'logs' } });
   // scratch: a round folder in pack mode; items flow into rows
   add({ id: 'fScratch', kind: 'frame', name: 'scratch', shape: 'round', mode: 'pack', x: 0, y: 1220, w: 1240, h: 700 });
   add({ id: 'reading', kind: 'buffer', name: 'reading', in: 'fScratch', order: 2, x: 0, y: 1220, w: 420, h: 260, text: '# reading\n\n- Logseq: pages are outlines; links make the graph.\n- Excalidraw: sketch over everything, arrows bind.\n- LATER Compare with [[plans]] and the journal.\n' });
@@ -7426,7 +6975,7 @@ function seed(): Board {
   // homelab: a folder stacked into a deck; its items keep their places for when it is spread
   add({ id: 'fLab', kind: 'frame', name: 'homelab', shape: 'folder', mode: 'stack', prevMode: 'free', x: 2250, y: 40, w: 300, h: 230, openW: 1000, openH: 560 });
   add({ id: 'hosts', kind: 'buffer', name: 'hosts', in: 'fLab', order: 0, x: 2280, y: 70, w: 420, h: 500, text: '# hosts\n\n- nas: 192.0.2.12, zfs pool `tank`\n- pi: 192.0.2.20, runs the backups\n- TODO Rotate the backup key on [[pi]]\n' });
-  add({ id: 'labsh', kind: 'term', backend: sh, name: 'sh', in: 'fLab', order: 1, x: 2740, y: 70, w: 480, h: 290, cwd: real ? undefined : '/home/me', env: { SITE: 'homelab' } });
+  add({ id: 'labsh', kind: 'term', backend: 'pty', name: 'sh', in: 'fLab', order: 1, x: 2740, y: 70, w: 480, h: 290, env: { SITE: 'homelab' } });
   add({ id: 'backup', kind: 'buffer', name: 'backup-rotation', in: 'fLab', order: 2, x: 2740, y: 390, w: 480, h: 180, text: '# backup-rotation\n\nNotes for the backup rotation: check the hosts page, run the steps in sh.\n' });
   add({ id: 'journal', kind: 'buffer', name: TODAY, x: 2250, y: 640, w: 380, h: 470,
     text: `# ${TODAY}\n\n- Folders are containers on the canvas. Drag anything by its header into a folder.\n- Each folder is ◻ free, ▦ packed or ❐ stacked: the buttons sit on its tab.\n- Freeze reminder: ((plans#freeze))\n- TODO Drag [[reading]] out of scratch and drop it in canvas-workbench\n- TODO Spread the homelab deck (double-click it), then stack it again\n- DONE Sketch the [[canvas]] layout\n- ` });
@@ -7442,7 +6991,7 @@ function seed(): Board {
 }
 // Hand-drawn ellipse around "freeze on Friday", anchored to its line, made after layout so it fits the real glyphs.
 function seedInk() {
-  const n = S.nodes.plans as PageNode | undefined, t = !FR.on && live.plans?.snap?.firstChild; if (!n || !t) return;   // the demo's read-only page; a served board's pages move to edwind
+  const n = S.nodes.plans as PageNode | undefined, t = !FR.on && live.plans?.snap?.firstChild; if (!n || !t) return;   // without edwind the text is laid out in a read-only page
   const i = (n.text || '').indexOf('freeze on Friday'); if (i < 0) return;
   const rg = document.createRange(); rg.setStart(t, i); rg.setEnd(t, i + 16);
   const a = rg.getBoundingClientRect(); if (!a.width) return;
@@ -7764,7 +7313,7 @@ function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
   L.open = frOpenCreate(n.buf).then(b => {
     L.open = null; L.buf = b; L.el!.classList.remove('fr-error');
     if (L.frame && L.frame.buffer !== b) frDrop(n);   // made on the early replica, which edwind's moved replaced with one this tab held
-    frSnapRefresh(n); scheduleCrossRefresh(); frSchedule(); if (VIEW === 'tasks') renderTasks();
+    frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
     return b;
   }, e => { L.open = null; L.buf = null; L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e); return null; });
   const early = FR.Ed!.sync.buffers.get(n.buf); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
@@ -7821,7 +7370,7 @@ function frDrop(n: PageNode) {
   L.chips!.replaceChildren(); L.inkLines?.replaceChildren();
   frSnapRefresh(n);
 }
-// A frame for N now (Enter on the card, a jump, dictation): the replica and the frame are made whatever the viewport says,
+// A frame for N now (Enter on the card, a jump): the replica and the frame are made whatever the viewport says,
 // then the frame takes the keyboard; frUpdate keeps a focused frame.
 function frFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => void) {
   const L = live[n.id]; if (!L?.host) return;
@@ -7842,7 +7391,7 @@ function frSnapText(n: PageNode): string { const b = frBufOf(n); const t = b ? b
 function frSnapRefresh(n: PageNode) { const L = live[n.id]; if (!L?.snap) return; const t = frSnapText(n); if (L.snap.textContent !== t) L.snap.textContent = t; if (L.lod) $('pre', L.lod)!.textContent = t; }
 function frSnapSoon(n: PageNode) {
   if (FR.snapT.has(n.id)) return;
-  FR.snapT.set(n.id, setTimeout(() => { FR.snapT.delete(n.id); if (!S.nodes[n.id]) return; const t = frSnapText(n), mine = FR.snapMine.delete(n.id); if (n.buf && n.snap !== t && mine) { n.snap = t; dirty(); } frSnapRefresh(n); if (VIEW === 'tasks') renderTasks(); }, 1500));
+  FR.snapT.set(n.id, setTimeout(() => { FR.snapT.delete(n.id); if (!S.nodes[n.id]) return; const t = frSnapText(n), mine = FR.snapMine.delete(n.id); if (n.buf && n.snap !== t && mine) { n.snap = t; dirty(); } frSnapRefresh(n); }, 1500));
 }
 // ---- anchors (R9.12): server markers from meta.anchors; a closed replica's last known set is kept per card
 function frAnchors(n: PageNode): PageAnchor[] {
@@ -8115,7 +7664,7 @@ class TextDoc implements BoardTextDoc {
   toString(): string { return this.text; }
 }
 // The page's state: {doc} over the replica, or over a read-only page's text (null while no text is at hand, and for a
-// file page with no edwind, whose snap is only its first lines: no task, backlink or address is read from it).
+// file page with no edwind, whose snap is only its first lines: no backlink or address is read from it).
 function pageState(n: BoardNode): PageViewState | null {
   const L = live[n.id]; if (!L || n.kind !== 'buffer') return null;
   if (!FR.on) {
@@ -8127,8 +7676,6 @@ function pageState(n: BoardNode): PageViewState | null {
   if (!L._doc || L._doc.ver !== b.ver) L._doc = { ver: b.ver, doc: new TextDoc(b.text) };
   return { doc: L._doc.doc };
 }
-// The page's state for an edit: frames wait for a writable replica (refused at once while edwind is down, toasting).
-async function pageStateWritable(n: PageNode): Promise<PageViewState | null> { if (FR.on && !(await frWhenWritable(n))) return null; return pageState(n); }
 // The anchors of a page as {id, pos, label}: the shared markers, or a read-only page's own.
 function pageAnchors(n: PageNode): PageAnchor[] {
   if (!FR.on) return n.buf ? [] : (n.anchors || []).map(a => ({ id: a.id, pos: a.pos, label: a.label }));
@@ -8147,21 +7694,10 @@ function pageEdit(n: BoardNode, from: number, to: number, insert: string): boole
   if (!FR.on) return roEdit(n, [op]);
   return frEdit(frBufOf(n), [op]);
 }
-// Several changes at once, all with positions in the text as it is now; the replica applies ops one after another, so
-// they go in from the end of the text backwards.
-function pageEdits(n: BoardNode, changes: { from: number; to?: number; insert?: string }[]): boolean {
-  if (!live[n.id] || n.kind !== 'buffer' || !changes.length) return false;
-  // From the end backwards; insertions at one position keep their given order in the text (as CodeMirror's did), so
-  // the later one is applied first.
-  const t = pageText(n), ops = changes.map((c, i) => ({ i, op: [c.from, t.slice(c.from, c.to ?? c.from), c.insert || ''] as FrOp }))
-    .sort((x, y) => y.op[0] - x.op[0] || y.i - x.i).map(x => x.op);
-  if (!FR.on) return roEdit(n, ops);
-  return frEdit(frBufOf(n), ops);
-}
 // Replace the whole text: a page still waiting for its file keeps the text on the node for the migration to write.
 async function pageSetText(n: PageNode, text: string): Promise<boolean> {
   if (!FR.on) return roEdit(n, [[0, roText(n), text]]);
-  if (!n.buf) { n.text = text; dirty(); frSnapRefresh(n); if (ED.node === n && ED.pre) ED.pre.textContent = text; scheduleCrossRefresh(); blockCardsChanged(n); if (VIEW === 'tasks') renderTasks(); return true; }
+  if (!n.buf) { n.text = text; dirty(); frSnapRefresh(n); if (ED.node === n && ED.pre) ED.pre.textContent = text; scheduleCrossRefresh(); blockCardsChanged(n); return true; }
   const b = await frWhenWritable(n); return b ? frReplaceAll(b, text) : false;
 }
 // Exposed for the UI suite and debugging: the page's text, and the live frames count and timing.
@@ -8188,15 +7724,12 @@ function pagePosAt(n: BoardNode, x: number, y: number): number | null {
 }
 
 // ------------------------------------------------------------------ read-only pages (no edwind)
-// Edwin frames are the only page editor (E4, edwind spec R9.21). Without edwind (the demo, or a server whose
-// edit.enable is off) a page card shows its whole text and takes no keys: "page editing needs edwind". The board's
-// own tools still change a page that keeps its text on the node (write_page, tasks, journals, pipes, ink notes,
-// tear-out), so the demo shows them working; the edit lands in n.text and the node's anchors move with it. A page whose
-// text lives in edwind (buf) shows its cached first lines (snap) and takes no edit at all.
-const RO_OFF = 'Page editing needs edwind', RO_DEMO = 'Read-only in the demo: page editing needs Workbench served with edwind';
+// Without edwind a page and the Editor view display text but take no typing. Board tools can still
+// change a page holding text on its node; a file-backed page shows only its cached snapshot.
+const RO_OFF = 'Page editing needs edwind';
 const RO_FILE = 'the full text of a file page needs edwind';
 const roText = (n: PageNode): string => (n.buf ? n.snap ?? '' : n.text || '');
-const roNotice = (n: PageNode): string => (DAEMON ? RO_OFF : RO_DEMO) + (n.buf ? ` · ${n.buf}` : '');
+const roNotice = (n: PageNode): string => RO_OFF + (n.buf ? ` · ${n.buf}` : '');
 function roMountPage(n: PageNode, L: MountedLive) {
   L.snap = el('pre', 'ro-text'); L.off = el('div', 'fr-off ro-off', roNotice(n)); L.chips = el('div', 'fr-anchors');
   L.body.append(L.snap, L.off, L.chips);
@@ -8221,8 +7754,7 @@ function roRender(n: PageNode) {
   if (ED.node === n && ED.pre && ED.pre.textContent !== t) ED.pre.textContent = t;
   requestAnimationFrame(() => roOverlays(n.id));
 }
-// Ops [pos, deleted, inserted] in the text as it is now, applied from the end backwards (pageEdits sorts them); an
-// anchor maps as edwind's after-markers do: past an insertion at its position, to the end of a deletion it was in.
+// The anchor maps as edwind's after-markers do: past an insertion at its position, to the end of a deletion it was in.
 function roEdit(n: PageNode, ops: FrOp[]): boolean {
   if (n.buf) return false;
   let t = n.text || '';
@@ -8233,7 +7765,6 @@ function roEdit(n: PageNode, ops: FrOp[]): boolean {
   }
   if (t === (n.text || '')) return true;
   n.text = t; dirty(); roRender(n); scheduleCrossRefresh(); blockCardsChanged(n); scheduleLineInk(n.id);
-  if (VIEW === 'tasks') renderTasks();
   return true;
 }
 function roAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string): string {
@@ -8293,35 +7824,28 @@ window.__perf = Object.assign(window.__perf || {}, {
 async function boot() {
   // @font-face fonts load lazily: wait for the faces xterm and the Edwin frames measure (at most 1.5 s)
   try { await Promise.race([Promise.all([document.fonts.load('13px "JetBrainsMono Nerd Font Mono"'), document.fonts.load('13px "Noto Sans"')]), new Promise(r => setTimeout(r, 1500))]); } catch {}
-  let board: Board | null = null;
-  if (SERVED) {   // served: the board comes from the server or not at all (30 §2.1)
-    let b: BootFetched<Board | null>, info: BootFetched<DaemonInfo>;
-    try { b = await bootFetch<Board | null>('/api/board'); info = await bootFetch<DaemonInfo>('/api/info'); } catch (e) { return bootScreen(e); }
-    const v = b.body?.v;
-    if (!(b.body === null && b.etag === '"empty"') && v !== 0 && v !== 5) return bootScreen({ kind: 'format', v: b.body === null ? 'null' : v });
-    if (v === 5) board = b.body;   // else a fresh install, or the reset's {"v":0}: seed
-    DAEMON = true; BOARD_ETAG = b.etag; INFO = info.body; HUB_STARTED = INFO!.hub?.startedAt; bootTries = 0;
-    if (INFO!.edit === true) { FR.on = true; frBoot(); }   // pages are Edwin frames over /edit (R9.20); the runtime loads while the board mounts
-    RPC = new Rpc();
-    if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
-  } else { const raw = store.get(LS_KEY); if (raw) try { board = JSON.parse(raw); } catch {} }
-  S = board && board.v === 5 ? board : seed();
-  if (DAEMON) { BOARD_CAM = S.cam; S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) }; }
+  let b: BootFetched<Board | null>, info: BootFetched<DaemonInfo>;
+  try { b = await bootFetch<Board | null>('/api/board'); info = await bootFetch<DaemonInfo>('/api/info'); } catch (e) { return bootScreen(e); }
+  const v = b.body?.v;
+  if (!(b.body === null && b.etag === '"empty"') && v !== 0 && v !== 5) return bootScreen({ kind: 'format', v: b.body === null ? 'null' : v });
+  BOARD_ETAG = b.etag; INFO = info.body; HUB_STARTED = INFO!.hub?.startedAt; bootTries = 0;
+  if (INFO!.edit === true) { FR.on = true; frBoot(); }
+  RPC = new Rpc();
+  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+  S = v === 5 ? b.body! : seed();   // the server's empty board and Reset Board both start from the seed
+  BOARD_CAM = S.cam; S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) };
   // F-A22: the view comes from this device; a board from before it lends its own view once, and one saved inside a
   // perspective is turned back into the manual layout here.
-  if (S.manual && S.persp && S.persp !== 'manual') S.nodes = manualNodesOf(S.nodes, S.manual);
-  const view = viewLoad() || { ws: S.ws, focusTabs: S.focusTabs, persp: S.persp };
+  const view: Partial<BoardViewState> = viewLoad() || { ws: S.ws, focusTabs: S.focusTabs, persp: S.persp };
+  const gone = cleanBoard(S, view.scratch);
+  if (gone.size && view.ring) view.ring = view.ring.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
   delete S.manual; S.persp = 'manual'; S.ws = view.ws || null; S.focusTabs = Array.isArray(view.focusTabs) ? view.focusTabs : [];
-  migrateV9();
   // No /api/hosts at boot: wb-web answers it 404 by design (multi-host is a v1 non-goal; DESIGN §3.5.5), so the call
   // only put an error in the console of every load.
   perspChip(); acpButton();
   { const f = new URLSearchParams(location.search).get('focus'); if (f) { history.replaceState(null, '', location.pathname + location.hash); setTimeout(() => attnFocus(f), 600); } }   // opened by a notification (F-A12)
   if (separateAll()) { restack(); renderLinks(); }
-  S.views = S.views || {}; S.strokes = S.strokes || []; S.fs = S.fs || seedFs(); S.shapes = S.shapes || [];
-  $('#help-mode')!.innerHTML = DAEMON
-    ? 'Connected to wb-web: shells and agents run in wb-hub on this machine and outlive page reloads and web restarts. The board is saved in wb-web’s boards directory.'
-    : 'Demo mode: shells are simulated in the browser and the board is saved in this browser only. Serve the page from wb-web (see the README) for real shells.';
+  S.views = S.views || {}; S.strokes = S.strokes || []; S.shapes = S.shapes || [];
   setTheme(S.theme || 'auto'); setPaneW(S.paneW || PANE_W, false); setTreeW(S.treeW || TREE_W, false); wirePaneGrip();
   RG.bm = S.rgBookmarks || {};
   $('.k-pal')!.textContent = keyLabel('Mod-K');
@@ -8340,7 +7864,6 @@ async function boot() {
   setView(S.view || (fresh && innerWidth < 760 ? 'ranger' : 'canvas'));
   ($$('.needs-mesh') as HTMLElement[]).forEach(e => { e.hidden = !INFO?.mesh; });
   sideTab();
-  placeInkChip();
   wireReview(); detectMode();
   if (view.persp && view.persp !== 'manual' && PERSP_NAMES[view.persp]) { perspSet(view.persp, true); if (perspCur() === 'fs') setTimeout(() => { perspEdgesRebuild(); renderLinks(); }, 300); }
   deskRestore(view); winInit();
@@ -8381,25 +7904,11 @@ function webGo(n: WebNode, L: LiveEntry) {
 // Sketch: a card the pen writes on. Ink attaches to the node (existing stroke model), so it moves and nests with it.
 function newSketch() {
   const n = newAt('sketch', { w: 480, h: 360 });
-  const L = live[n.id]; if (L) { const h = el('div', 'sk-hint'); h.textContent = 'Write or draw here with the pen tool. Aa turns it into a page.'; L.body!.append(h); }
   if (typeof setTool === 'function') setTool('pen');
   return n;
 }
-function mountSketch(n: SketchNode, L: LiveEntry) { if (!$('.sk-hint', L.body)) { const h = el('div', 'sk-hint'); h.textContent = 'Write or draw here with the pen tool. Aa turns it into a page.'; L.body!.append(h); } }
+function mountSketch(n: SketchNode, L: LiveEntry) { if (!$('.sk-hint', L.body)) { const h = el('div', 'sk-hint'); h.textContent = 'Write or draw here with the pen tool.'; L.body!.append(h); } }
 function sketchClear(n: SketchNode) { const ids = new Set(S.strokes.filter(x => x.owner === n.id).map(x => x.id)); if (!ids.size) return; S.strokes = S.strokes.filter(x => !ids.has(x.id)); renderInk(n.id); dirty(); toast('Ink cleared'); }
-async function sketchToPage(n: SketchNode) {
-  const ids = S.strokes.filter(x => x.owner === n.id).map(x => x.id);
-  if (!ids.length) { toast('Nothing written on this card yet.'); return; }
-  const sample = await canSeeImages(); if (!sample) return;
-  toast('Reading the handwriting…');
-  try {
-    const res = await sample(INK_PROMPT, { images: [await inkImage(ids)], modelTier: 'default', cache: false });
-    const md = (res.text || '').trim().replace(/^```\w*\n?/, '').replace(/\n?```$/, '').trim();
-    if (!md) throw new Error('empty');
-    const page = addNode({ kind: 'buffer', name: n.name + '-text', x: n.x + n.w + 24, y: n.y, w: 420, h: Math.max(220, n.h), text: md, in: n.in });
-    toast('Page ' + page.name + ' written from the ink.');
-  } catch (e) { toast('Could not read the ink: ' + (e?.message || e), 6000); }
-}
 // Copy as PNG / Copy as SVG (F-A42): a sketch card's ink, or the selected strokes, on the system clipboard for another
 // program (Krita takes either; Inkscape and the browser take the SVG). Both draw the ink as the board draws it (the
 // perfect-freehand outline of each stroke) in the light theme's ink colours, on a transparent ground, cut to the ink
@@ -8451,10 +7960,10 @@ async function sketchCopy(as: 'png' | 'svg', n?: BoardNode | null) {
 }
 // ================================================================ images and the clipboard on the canvas (F-A32)
 // An image pasted or dropped on the canvas is an `image` card. Served by wb-web, the bytes go to POST /api/blob and the
-// card keeps only their sha256 (`blob`), shown from /blob/<hash>; in demo mode the card keeps a data: URL (`src`). PNG,
+// card keeps only their sha256 (`blob`), shown from /blob/<hash>. PNG,
 // JPEG, GIF, WebP and AVIF go as they are; any other image the browser can draw (BMP, SVG, TIFF on Safari) is redrawn
 // as a PNG first, so the server only ever holds raster bytes.
-const IMG_RAW = /^image\/(png|jpeg|gif|webp|avif)$/, IMG_MAX = 32 << 20, IMG_DEMO_MAX = 2 << 20;
+const IMG_RAW = /^image\/(png|jpeg|gif|webp|avif)$/, IMG_MAX = 32 << 20;
 const imgUrl = (n: { blob?: unknown; src?: unknown }): string => typeof n.blob === 'string' && /^[0-9a-f]{64}$/.test(n.blob) ? '/blob/' + n.blob
   : typeof n.src === 'string' && /^data:image\/(png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/.test(n.src) ? n.src : '';
 function imgLoad(url: string): Promise<HTMLImageElement> { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('the browser cannot read this image')); i.src = url; }); }
@@ -8477,10 +7986,6 @@ async function imgPrepare(file: File): Promise<ImgPrepared> {
 }
 async function imgStore(p: ImgPrepared) {
   if (p.data.size > IMG_MAX) throw new Error(`too large (${Math.round(p.data.size / 1048576)} MB, the limit is 32 MB)`);
-  if (!DAEMON) {
-    if (p.data.size > IMG_DEMO_MAX) throw new Error('too large for demo mode (2 MB); wb-web takes up to 32 MB');
-    return { src: await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.onerror = () => rej(r.error); r.readAsDataURL(p.data); }) };
-  }
   const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': p.type }, body: p.data });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
@@ -8509,7 +8014,7 @@ async function imagesOnCanvas(files: Iterable<File>, at = pastePoint()): Promise
   const list = [...files].filter(f => f && /^image\//.test(f.type));
   if (!list.length) return [];
   if (VIEW !== 'canvas') setView('canvas');
-  if (DAEMON) toast(list.length === 1 ? 'Adding the image…' : `Adding ${list.length} images…`);
+  toast(list.length === 1 ? 'Adding the image…' : `Adding ${list.length} images…`);
   const made: BoardNode[] = [], failed: string[] = [];
   for (const [i, f] of list.entries()) {
     try {
@@ -8583,7 +8088,7 @@ viewport.addEventListener('drop', e => {
 const WB_MIME = 'application/x-workbench-items';
 // kinds a copy duplicates, and the fields each keeps; a live card (shell, agent, artifact) or a folder is not copied
 const COPY_FIELDS: { image: string[]; sketch: string[]; web: string[]; ref: string[]; buffer: string[] } & Partial<Record<NodeKind, string[]>> = { image: ['blob', 'src', 'mime', 'iw', 'ih', 'at'], sketch: [], web: ['url'], ref: ['text', 'src', 'srcLabel'], buffer: ['text'],
-  pdf: ['path', 'blob', 'src', 'pos', 'pages'], op: ['op', 'prompt', 'provider', 'model', 'size', 'n', 'out'] };
+  pdf: ['path', 'blob', 'src', 'pos', 'pages'] };
 // The last copy, by its text side, for the clipboards that carry no board items: the async clipboard (the palette's paste)
 // and the system clipboard after an image copy, which holds the PNG and the text only. Per device, so another tab of
 // this browser pastes it too; a text that matches nothing pastes as text.
@@ -8607,7 +8112,7 @@ function copyItems(): null | { items?: undefined; skipped: BoardNode[] } | { ite
     for (const k of keep) if (n[k as keyof typeof n] !== undefined) c[k] = JSON.parse(JSON.stringify(n[k as keyof typeof n]));
     if (n.kind === 'buffer') { const t = FR.on && n.buf ? frBufOf(n)?.text : n.buf ? null : n.text; if (t == null) { skipped.push(n); continue; } c.text = t; }
     cards.push(c); ok.add(id);
-    texts.push(n.kind === 'image' ? imgClipText(n) : n.kind === 'web' ? n.url || '' : n.kind === 'buffer' || n.kind === 'ref' ? c.text || '' : n.kind === 'pdf' ? n.path || n.name : n.kind === 'op' ? n.prompt || n.name : n.name);
+    texts.push(n.kind === 'image' ? imgClipText(n) : n.kind === 'web' ? n.url || '' : n.kind === 'buffer' || n.kind === 'ref' ? c.text || '' : n.kind === 'pdf' ? n.path || n.name : n.name);
   }
   // ink: the copied cards' own (not ink anchored to a page's lines), and the selected loose ink in board coordinates
   const ink: Stroke[] = [];
@@ -8758,7 +8263,7 @@ function imageFromFile() {
 // ================================================================ PDFs on the canvas (F-A40)
 // A `pdf` card draws a PDF with pdf.js inside the page itself: a web card on the browser's viewer would hide the
 // selection, the page and the links, and swallow pinches and keys. The bytes come from /api/raw (a file on this host,
-// read in ranges) or /blob/<hash> (a file dropped or opened from this device; a data: URL in the demo). pdf.js loads
+// read in ranges) or /blob/<hash> (a file dropped or opened from this device). pdf.js loads
 // with the first card, from vendor/pdfjs/; since v5 it has no eval path, and the build pins it (nix/web.nix).
 // Pages are boxes at the card's width, sized from the first page until each is read. Those in view (and half a card
 // around) get a bitmap at the camera's zoom, drawn again when the zoom settles; at most PDF_LIVE bitmaps stay per card
@@ -8767,7 +8272,7 @@ function imageFromFile() {
 // ❝ (q) makes the selection a quote card: a ref holding the page and the text around the quote (W3C TextQuoteSelector),
 // whose ↗ finds the text again, on another page too when the file changed. The reading position is in the card, so
 // every device opens it where it was left.
-const PDF_PAD = 10, PDF_LIVE = 6, PDF_LIVE_ALL = 18, PDF_MAXPX = 4096, PDF_DEMO_MAX = 2 << 20, PDF_CTX = 32;
+const PDF_PAD = 10, PDF_LIVE = 6, PDF_LIVE_ALL = 18, PDF_MAXPX = 4096, PDF_CTX = 32;
 const PDFJS: { p: Promise<PdfJsLib> | null; tick: number; t: number | null } = { p: null, tick: 0, t: null };
 function pdfLib(): Promise<PdfJsLib> {
   if (!PDFJS.p) {
@@ -9225,19 +8730,12 @@ async function pdfsOnCanvas(files: Iterable<File>, at = pastePoint()): Promise<P
   for (const [i, f] of [...files].filter(isPdfFile).entries()) {
     try {
       if (f.size > IMG_MAX) throw new Error(`too large (${Math.round(f.size / 1048576)} MB, the limit is 32 MB); a file on the host opens at any size`);
-      let stored: Partial<PdfNode>;
-      if (!DAEMON) {
-        if (f.size > PDF_DEMO_MAX) throw new Error('too large for demo mode (2 MB)');
-        stored = { src: await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).replace(/^data:[^;,]*/, 'data:application/pdf')); r.onerror = () => rej(r.error); r.readAsDataURL(f); }) };
-      } else {
-        const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/pdf' }, body: f });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
-        if (j.type !== 'application/pdf') throw new Error('not a PDF');
-        stored = { blob: j.hash };
-      }
+      const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/pdf' }, body: f });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
+      if (j.type !== 'application/pdf') throw new Error('not a PDF');
       if (VIEW !== 'canvas') setView('canvas');
-      made.push(addNode({ kind: 'pdf', name: uniqueName((f.name || 'paper').replace(/\.pdf$/i, ''), 'pdf'), ...stored, x: Math.round(at.x - 260 + i * 30), y: Math.round(at.y - 340 + i * 30), w: 520, h: 680 }));
+      made.push(addNode({ kind: 'pdf', name: uniqueName((f.name || 'paper').replace(/\.pdf$/i, ''), 'pdf'), blob: j.hash, x: Math.round(at.x - 260 + i * 30), y: Math.round(at.y - 340 + i * 30), w: 520, h: 680 }));
     } catch (e) { failed.push((f.name || 'PDF') + ': ' + (e?.message || e)); }
   }
   if (failed.length) toast('Not opened: ' + failed.join('; '), 6000);
@@ -9248,228 +8746,6 @@ function pdfFromDevice() {
   const inp = Object.assign(el('input'), { type: 'file', accept: 'application/pdf,.pdf', multiple: true });
   inp.onchange = () => { if (inp.files!.length) pdfsOnCanvas(inp.files!, viewCenterWorld()); };
   inp.click();
-}
-// ================================================================ media cards (F-A41)
-// An `op` card is one step of a pipeline that makes or reads images. Its inputs are the cards with a pipe edge into it:
-// a page or a quote gives text, an image card its picture, another op card the variation picked on it (or its text).
-// imagine and edit go to POST /api/media, which asks the image provider web.json names (OpenAI-compatible or Hugging
-// Face; the keys stay on the server); describe and expand go to `sample`, the model the assistant uses. So no step
-// is tied to one vendor. A run keeps the result in the card with a signature of what made it (the op, its settings,
-// the prompt and the inputs); a card whose inputs or settings moved since is stale (amber) until it runs again, and
-// "Run stale media cards" runs them in pipeline order. → takes the picked result out as an image card or a page.
-const OP_KINDS: Record<OpKind, { label: string; image: boolean; needs: string; hint: string }> = {
-  imagine: { label: 'imagine', image: true, needs: '', hint: 'What to draw. Text piped in comes before it.' },
-  edit: { label: 'edit', image: true, needs: 'image', hint: 'What to change in the image piped in.' },
-  describe: { label: 'describe', image: false, needs: 'image', hint: 'What to say about the image (blank: describe it).' },
-  expand: { label: 'expand', image: false, needs: '', hint: 'An idea to grow into a detailed image prompt.' },
-};
-const OP_SIZES = ['1024x1024', '1536x1024', '1024x1536', '512x512'];
-const OP_DESCRIBE = 'Describe this image for someone who cannot see it: the subject, the composition, the style, the colours and any text in it. Be concrete and brief.';
-const OP_EXPAND = 'Rewrite the idea below as one detailed prompt for an image-generation model: subject, setting, composition, lighting, style and medium, in one paragraph. Output only the prompt.';
-const fnv = (s: string): string => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
-const opProviders = (): MediaProviderInfo[] => DAEMON && Array.isArray(INFO?.media) ? INFO!.media! : [];
-/* What an op card reads from one card piped into it. */
-type OpInput = { from: BoardNode; text?: string; image?: OpImage };
-// the text a card holds now: a page's open replica, else FULL's text for it (opReadPages; a closed replica's snapshot
-// is only its first lines), a quote
-function cardText(n: BoardNode, full?: Map<string, string>): string {
-  if (n.kind === 'buffer') { const b = FR.on && n.buf ? frBufOf(n) : null; return b ? b.text : full?.get(n.id) ?? pageText(n as PageNode); }
-  if (n.kind === 'ref') return n.text || '';
-  return '';
-}
-// The full text of the pages piped into OPS, read now (nothing is kept: the page may change once its replica closes),
-// so a run and its signature use what it sends; FAILED has why a page could not be read.
-async function opReadPages(ops: OpNode[]): Promise<{ texts: Map<string, string>; failed: Map<string, string> }> {
-  const pages = new Set(ops.flatMap(n => S.edges.filter(e => e.type === 'pipe' && e.to === n.id).map(e => S.nodes[e.from]).filter(m => m?.kind === 'buffer')));
-  const texts = new Map<string, string>(), failed = new Map<string, string>();
-  await Promise.all([...pages].map(m => pageTextFull(m as PageNode).then(t => { texts.set(m.id, t); }, e => { failed.set(m.id, (e as Error)?.message || String(e)); })));
-  return { texts, failed };
-}
-const opPageIns = (n: OpNode): string[] => S.edges.filter(e => e.type === 'pipe' && e.to === n.id && S.nodes[e.from]?.kind === 'buffer').map(e => e.from);
-const opPicked = (n: OpNode): OpImage | null => n.out?.images?.[n.out.pick || 0] || null;
-function opInputs(n: OpNode, full?: Map<string, string>): OpInput[] {
-  return S.edges.filter(e => e.type === 'pipe' && e.to === n.id).map(e => S.nodes[e.from]).filter(Boolean).map((m): OpInput => {
-    if (m.kind === 'image') return { from: m, image: { blob: m.blob, src: m.src, mime: m.mime } };
-    if (m.kind === 'op') { const p = opPicked(m); return p ? { from: m, image: p } : { from: m, text: m.out?.text || '' }; }
-    return { from: m, text: cardText(m, full) };
-  });
-}
-function opSig(n: OpNode, ins = opInputs(n)): string {
-  const k = OP_KINDS[n.op] || OP_KINDS.imagine;
-  return fnv(JSON.stringify([n.op, n.prompt || '', k.image ? [n.provider || '', n.model || '', n.size || '', n.n || 1] : 0,
-    ins.map(i => i.image ? 'i' + (i.image.blob || fnv(i.image.src || '')) : 't' + fnv(i.text || ''))]));
-}
-// A piped file page with its replica closed shows only its first lines here, so its card's staleness is unknown and
-// the card is not shown stale; "Run stale media cards" reads such pages in full (FULL) and decides.
-const opPagesKnown = (n: OpNode): boolean => opPageIns(n).every(id => { const m = S.nodes[id] as PageNode; return !m.buf || (FR.on && !!frBufOf(m)); });
-const opStale = (n: OpNode, full?: Map<string, string>): boolean => !!n.out && !n.out.err && (!!full || opPagesKnown(n)) && n.out.sig !== opSig(n, opInputs(n, full));
-function opProvider(n: OpNode): MediaProviderInfo | null { const ps = opProviders(); return ps.find(p => p.name === n.provider) || ps[0] || null; }
-function mountOp(n: OpNode, L: LiveEntry) {
-  if (!OP_KINDS[n.op]) n.op = 'imagine';
-  const bar = el('div', 'op-bar'), kind = el('select'), prov = el('select'), size = el('select'), count = el('select'), run = el('button', 'go', 'Run');
-  kind.title = 'What this card does'; prov.title = 'Who makes the image: the providers this server names (services.workbench.media)'; size.title = 'Image size'; count.title = 'Variations';
-  for (const k of Object.keys(OP_KINDS)) kind.append(Object.assign(el('option', null, OP_KINDS[k as OpKind].label), { value: k }));
-  for (const s of OP_SIZES) size.append(Object.assign(el('option', null, s.replace('x', '×')), { value: s }));
-  for (const c of [1, 2, 3, 4]) count.append(Object.assign(el('option', null, '×' + c), { value: String(c) }));
-  bar.append(kind, prov, size, count, run);
-  const prompt = el('textarea', 'op-prompt'), ins = el('div', 'op-ins'), out = el('div', 'op-out');
-  prompt.rows = 3; prompt.spellcheck = true;
-  L.body!.append(bar, prompt, ins, out);
-  L.op = { prompt, out, ins, run, busy: false };
-  const fill = () => {
-    kind.value = n.op;
-    prov.replaceChildren();
-    const ps = opProviders();
-    for (const p of ps) for (const m of p.models) prov.append(Object.assign(el('option', null, `${p.name} · ${m}`), { value: p.name + '\n' + m }));
-    if (!ps.length) prov.append(Object.assign(el('option', null, DAEMON ? 'no image provider' : 'demo: no provider'), { value: '' }));
-    const p = opProvider(n); prov.value = p ? p.name + '\n' + (p.models.includes(n.model!) ? n.model : p.models[0]) : '';
-    size.value = OP_SIZES.includes(n.size!) ? n.size! : OP_SIZES[0]; count.value = String(clamp(n.n || 1, 1, 4));
-    const img = OP_KINDS[n.op].image; prov.hidden = size.hidden = count.hidden = !img;
-    prompt.placeholder = OP_KINDS[n.op].hint;
-  };
-  fill(); prompt.value = n.prompt || '';
-  const set = () => {
-    n.op = kind.value as OpKind; const [pn, pm] = prov.value.split('\n'); if (pn) { n.provider = pn; n.model = pm; }
-    n.size = size.value; n.n = +count.value; fill(); dirty(); opRender(n);
-  };
-  for (const s of [kind, prov, size, count]) { s.onchange = set; s.addEventListener('pointerdown', e => e.stopPropagation()); }
-  prompt.addEventListener('input', () => { n.prompt = prompt.value; dirty(); opRender(n); });
-  prompt.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); opRun(n); } });
-  prompt.addEventListener('pointerdown', e => e.stopPropagation());
-  run.onclick = e => { e.stopPropagation(); opRun(n); };
-  L.el!.addEventListener('pointerenter', () => opRender(n));
-  opRender(n);
-}
-function opRender(n: OpNode) {
-  const L = live[n.id], O = L?.op; if (!O) return;
-  const ins = opInputs(n), k = OP_KINDS[n.op] || OP_KINDS.imagine;
-  O.ins.replaceChildren();
-  if (!ins.length) O.ins.append(el('span', 'op-none', k.needs === 'image' ? 'No image yet: drag the ● of an image card (or another media card) onto this one.' : 'Pipe in a page, a quote or another media card for more context (optional).'));
-  for (const i of ins) {
-    const chip = el('button', 'op-in', (i.image ? '▣ ' : '¶ ') + i.from.name);
-    chip.title = i.image ? 'An image from ' + pathOf(i.from.id) : (i.text || '').slice(0, 300) || '(empty)';
-    chip.onclick = e => { e.stopPropagation(); jumpNode(i.from); };
-    O.ins.append(chip);
-  }
-  O.out.replaceChildren();
-  const o = n.out;
-  if (O.busy) O.out.append(el('div', 'op-note', 'Running…'));
-  else if (o?.err) O.out.append(el('div', 'op-note op-err', o.err));
-  else if (o?.images?.length) {
-    const grid = el('div', 'op-grid'); grid.dataset.n = String(o.images.length);
-    o.images.forEach((im, i) => {
-      const b = el('button', 'op-var' + (i === (o.pick || 0) ? ' on' : '')), img = el('img');
-      img.src = imgUrl(im); img.alt = `${n.name} ${i + 1}`; img.draggable = false; b.append(img);
-      b.title = o.images!.length > 1 ? 'Pick this one: the cards this one pipes into take it' : n.name;
-      b.onclick = e => { e.stopPropagation(); if ((o.pick || 0) !== i) { o.pick = i; dirty(); opRender(n); opDownstream(n); } };
-      b.ondblclick = e => { e.stopPropagation(); opExtract(n); };
-      grid.append(b);
-    });
-    O.out.append(grid);
-  } else if (o?.text) O.out.append(el('div', 'op-text', o.text));
-  else O.out.append(el('div', 'op-note', 'Ctrl-Enter or Run.'));
-  const stale = opStale(n);
-  L.el!.classList.toggle('op-stale', stale); O.run.textContent = O.busy ? '…' : stale ? 'Run again' : 'Run'; O.run.disabled = O.busy;
-  $('.badge', L.hdr!)!.textContent = badgeOf(n);
-}
-// the cards an op pipes into show what changed (stale) at once
-function opDownstream(n: BoardNode) { for (const t of childrenOf(n.id, 'pipe')) if (t.kind === 'op') opRender(t); }
-async function opImageBlob(i: OpImage): Promise<{ blob?: string; data?: Blob }> {
-  if (i.blob && /^[0-9a-f]{64}$/.test(i.blob)) return { blob: i.blob };
-  return { data: await imageBlobOf(i) };
-}
-async function opRun(n: OpNode, quiet?: boolean): Promise<boolean> {
-  const L = live[n.id], O = L?.op; if (!O || O.busy) return false;
-  O.busy = true; let read: Awaited<ReturnType<typeof opReadPages>>, unread: string[] = [];
-  try {   // a page piped in while the reads ran is read too
-    for (let i = 0; i < 3; i++) { read = await opReadPages([n]); unread = opPageIns(n).filter(id => !read.texts.has(id) && !read.failed.has(id)); if (!unread.length) break; }
-  } finally { O.busy = false; }
-  const k = OP_KINDS[n.op] || OP_KINDS.imagine, ins = opInputs(n, read!.texts), sig = opSig(n, ins);
-  const fail = (msg: string) => { n.out = { sig, at: Date.now(), err: msg }; dirty(); opRender(n); opDownstream(n); if (!quiet) toast(`${n.name}: ${msg}`, 6000); return false; };
-  if (unread.length) return fail('its piped pages kept changing while they were read: run it again.');
-  const bad = opPageIns(n).map(id => read!.failed.get(id)).find(Boolean);   // a pipe removed meanwhile does not count
-  if (bad) return fail(bad);
-  const texts = ins.filter(i => i.text?.trim()).map(i => i.text!.trim()), img = ins.find(i => i.image)?.image;
-  const prompt = [...texts, (n.prompt || '').trim()].filter(Boolean).join('\n\n');
-  if (k.needs === 'image' && !img) return fail('this card needs an image piped in.');
-  if (k.image) {
-    if (!DAEMON) return fail('making images needs a Workbench server with an image provider; demo mode has none.');
-    const p = opProvider(n); if (!p) return fail('this server names no image provider (services.workbench.media.providers).');
-    if (!prompt) return fail('write what to draw first.');
-    if (n.op === 'edit' && !img!.blob) return fail('the image to edit is not on this server.');
-  }
-  O.busy = true; opRender(n);
-  try {
-    if (k.image) {
-      const p = opProvider(n)!, model = p.models.includes(n.model!) ? n.model : p.models[0];
-      const body: Record<string, unknown> = { provider: p.name, model, op: n.op, prompt, n: clamp(n.n || 1, 1, 4), size: OP_SIZES.includes(n.size!) ? n.size : OP_SIZES[0] };
-      if (n.op === 'edit') body.image = img!.blob;
-      const r = await fetch('/api/media', { method: 'POST', cache: 'no-store', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
-      n.out = { sig, at: Date.now(), images: (j.images || []).map((x: { hash: string; type: string }) => ({ blob: x.hash, mime: x.type })), pick: 0 };
-    } else {
-      const sample = n.op === 'describe' ? await canSeeImages() : await getSample();
-      if (!sample) throw new Error(DAEMON ? 'no language model on this server' : 'no language model here');
-      const opts: PageSampleOpts = { modelTier: 'default', cache: false };
-      let ask: string;
-      if (n.op === 'describe') { const b = await opImageBlob(img!); opts.images = [b.data || await imageBlobOf({ blob: b.blob })]; ask = ((n.prompt || '').trim() || OP_DESCRIBE) + (texts.length ? '\n\nContext:\n' + texts.join('\n\n') : ''); }
-      else { if (!prompt) throw new Error('write an idea to expand first'); ask = OP_EXPAND + '\n\n' + prompt; }
-      const res = await sample(ask, opts);
-      const text = res.text.trim(); if (!text) throw new Error('the model answered nothing');
-      n.out = { sig, at: Date.now(), text };
-    }
-    dirty();
-    if (!quiet) toast(`${n.name}: done.${n.out.images && n.out.images.length > 1 ? ' Click a variation to pick it; → takes it out as a card.' : ''}`);
-    return true;
-  } catch (e) { return fail(String(e?.message || e)); }
-  finally { O.busy = false; opRender(n); opDownstream(n); }
-}
-// every stale (or never run) media card, upstream first, each once its inputs are fresh
-async function opRunStale() {
-  const ops = Object.values(S.nodes).filter((m): m is OpNode => m.kind === 'op' && !!live[m.id]?.op);
-  const read = await opReadPages(ops);   // a card whose page cannot be read is due: its run says why
-  const due = new Set(ops.filter(m => !m.out || opStale(m, read.texts) || opPageIns(m).some(id => read.failed.has(id))).map(m => m.id));
-  if (!due.size) return toast('No media card is stale.');
-  // anything downstream of a due card is due too
-  for (let grew = true; grew;) { grew = false; for (const m of ops) if (!due.has(m.id) && opInputs(m).some(i => due.has(i.from.id))) { due.add(m.id); grew = true; } }
-  toast(`Running ${due.size} media card${due.size === 1 ? '' : 's'}…`);
-  let ok = 0, failed = 0;
-  for (let left = due.size; left;) {
-    const ready = ops.filter(m => due.has(m.id) && !opInputs(m).some(i => due.has(i.from.id)));
-    if (!ready.length) { toast('A loop of pipes between media cards: nothing more runs.'); break; }
-    for (const m of ready) { due.delete(m.id); left--; if (await opRun(m, true)) ok++; else failed++; }
-  }
-  toast(`Media cards: ${ok} ran${failed ? `, ${failed} failed (the card says why)` : ''}.`, failed ? 6000 : 2600);
-}
-// the picked result as its own card: an image card (the same blob) or a page, with a spawn edge from the op
-async function opExtract(n: OpNode) {
-  const o = n.out, im = opPicked(n);
-  if (im) {
-    let iw = 0, ih = 0; try { const i = await imgLoad(imgUrl(im)); iw = i.naturalWidth; ih = i.naturalHeight; } catch {}
-    const sz = imgSize(iw, ih);
-    const c = addNode({ kind: 'image', name: uniqueName(n.name + '-' + ((o!.pick || 0) + 1), 'image'), blob: im.blob, src: im.src, mime: im.mime, iw, ih, in: n.in, x: n.x + n.w + 60, y: n.y, w: sz.w, h: sz.h });
-    S.edges.push({ id: uid('e'), from: n.id, to: c.id, type: 'spawn' }); renderEdges(); dirty();
-    return toast(`${c.name}: an image card from ${n.name}.`);
-  }
-  if (o?.text) {
-    const c = addNode({ kind: 'buffer', name: uniqueName(n.name + '-text', 'buffer'), text: o.text + '\n', in: n.in, x: n.x + n.w + 60, y: n.y, w: 420, h: 300 });
-    S.edges.push({ id: uid('e'), from: n.id, to: c.id, type: 'spawn' }); renderEdges(); dirty();
-    return toast(`${c.name}: a page from ${n.name}.`);
-  }
-  toast('Nothing to take out yet: run the card first.');
-}
-// a new media card; FROM (an image or another card) is piped into it
-function opNew(op: OpKind, from?: BoardNode | null): OpNode {
-  const p = opProviders()[0], base = { op, prompt: '', provider: p?.name, model: p?.models[0], size: OP_SIZES[0], n: 1, w: 380, h: 420 };
-  let n: OpNode;
-  if (from) {
-    n = addNode({ kind: 'op', name: uniqueName(from.name + '-' + op, 'op'), ...base, in: from.in, x: from.x + from.w + 70, y: from.y });
-    S.edges.push({ id: uid('e'), from: from.id, to: n.id, type: 'pipe' }); renderEdges(); dirty(); opRender(n);
-  } else n = newAt('op', { name: uniqueName(op, 'op'), ...base });
-  if (OP_KINDS[op].image && !p) toast(DAEMON ? 'This server names no image provider yet (services.workbench.media.providers); describe and expand still work.' : 'Demo mode has no image provider; describe and expand work where a model is.', 6000);
-  setTimeout(() => live[n.id]?.op?.prompt.focus({ preventScroll: true }), 50);
-  return n;
 }
 // File-backed artifact: the HTML file is the source of truth; any agent (claude code, oh-my-pi, a script) writes it and the node republishes and reloads.
 async function artFromFile(n: ArtifactNode, L: LiveEntry): Promise<boolean> {
@@ -9485,7 +8761,7 @@ async function artFromFile(n: ArtifactNode, L: LiveEntry): Promise<boolean> {
   return n.head !== before;
 }
 function artWatch(n: ArtifactNode) {
-  if (!DAEMON || !n.file) return;
+  if (!n.file) return;
   const tick = async () => {
     const L = live[n.id]; if (!L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
     try {
@@ -9496,7 +8772,6 @@ function artWatch(n: ArtifactNode) {
   if (!n._poll) n._poll = setInterval(tick, 2000);
 }
 async function newArtifactFromFile(file: string) {
-  if (!DAEMON) { toast('File-backed artifacts need the local build.'); return null; }
   file = String(file || '').trim(); if (!file) return null;
   const name = file.split('/').pop()!.replace(/\.html?$/i, '') || 'artifact';
   const n = newAt('artifact', { name, file, w: 640, h: 480, capabilities: { ...DEFAULT_CAPS }, grants: {}, db: { docs: {} } });
@@ -9506,7 +8781,7 @@ async function newArtifactFromFile(file: string) {
 // start watching file-backed artifacts that were on the board at load, and new ones as they mount
 AGENT_TOOLS.push(
   { name: 'open_web', description: 'Open a web page as a browser-window node on the canvas.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] }, run: ({ url }: { url: string }) => { if (!normUrl(url)) throw new Error('only http and https URLs open in a web node'); const n = newWeb(url); return `opened ${n.name}`; } },
-  { name: 'artifact_from_file', description: 'Show an HTML file as an artifact node that reloads whenever the file changes (local build only).', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }, run: async ({ path }: { path: string }) => { const n = await newArtifactFromFile(path); return n ? `showing ${path} as ${n.name}` : 'needs the local build'; } },
+  { name: 'artifact_from_file', description: 'Show an HTML file as an artifact node that reloads whenever the file changes.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }, run: async ({ path }: { path: string }) => { const n = await newArtifactFromFile(path); if (!n) throw new Error('an HTML file path is required'); return `showing ${path} as ${n.name}`; } },
 );
 // ------------------------------------------------------------------ tags on nodes; agents are terminals; no assistant pane
 // A node carries tags. Some are read off the node itself (auto), the rest are the user's. #agent: a terminal whose foreground
@@ -9515,7 +8790,7 @@ const AGENT_RE = /^(claude|claude-code|oh-my-pi|omp|aider|codex|gemini|goose|ope
 let TAG_FILTER = '';
 function autoTags(n: BoardNode): string[] {
   const t: string[] = [];
-  if (n.kind === 'frame') { t.push('aggregator'); if (n.host) t.push('host'); if (n.unitState) t.push(n.unitState); }
+  if (n.kind === 'frame') { t.push('aggregator'); if (n.host) t.push('host'); }
   if (n.kind === 'term') { const first = (n.cmd || '').trim().split(/\s+/)[0]?.split('/').pop() || ''; if ((n.fg && AGENT_RE.test(n.fg)) || AGENT_RE.test(first)) t.push('agent'); }
   if (n.kind === 'acp') t.push('agent');   // the state is never a tag: tags write the board
   return t;
@@ -9568,17 +8843,6 @@ function tagFilter(tag: string) {
   const n = nodeList().filter(x => tagsOf(x).includes(TAG_FILTER)).length;
   chip.innerHTML = ''; chip.append(`#${TAG_FILTER} · ${n} node${n === 1 ? '' : 's'}`); const x = el('button', 'mini', '✕'); x.title = 'Clear the filter (Esc)'; x.onclick = () => tagFilter(''); chip.append(x);
   renderTree();
-}
-function migrateV9() {
-  for (const n of Object.values(S.nodes || {}) as { mode?: string; preTile?: unknown }[]) if (n.mode === 'ribbon') { n.mode = 'tile'; delete n.preTile; }   // the ribbon mode is gone
-  // Agent nodes become pages holding their log; the demo's agent becomes a shell tagged #agent.
-  for (const n of Object.values(S.nodes) as unknown as Partial<LegacyAgentNode>[]) {
-    if (n.kind !== 'agent') continue;
-    if (n.id === 'agent' && !(n.turns || []).length) { Object.assign(n, { kind: 'term', backend: DAEMON ? 'pty' : 'fake', cmd: DAEMON ? '' : 'claude', fg: DAEMON ? undefined : 'claude', name: 'claude', tags: ['agent'], env: {} }); delete n.log; delete n.turns; delete n.tier; continue; }
-    const text = '# ' + n.name + ' (former agent node)\n\n' + (n.log || []).filter(m => m.text).map(m => (m.t === 'user' ? '> ' : '') + m.text).join('\n\n');
-    Object.assign(n, { kind: 'buffer', text }); delete n.log; delete n.turns; delete n.tier;
-  }
-  delete S.chat; if (S.sideTab === 'chat' || S.sideTab === 'agents') S.sideTab = 'term';
 }
 cmd('Tag the active node… (#)', () => tagPrompt(activeId && S.nodes[activeId]), '#');
 cmd('Filter nodes by tag…', () => askName('Tag to show (empty clears)', TAG_FILTER ? '#' + TAG_FILTER : '#', v => tagFilter(v)));
@@ -10152,7 +9416,7 @@ function deskAttnTick() {   // new cards that need a look join the attention des
 // board:/PATH state:S name:TEXT, or a bare word for name:. Like desk 9 the members are found again each time the desk
 // is entered, cards that start to match join it while it is shown, and a card that stops matching stays until the desk
 // is left. It reads the board only; brain tasks are shown in the Tasks view.
-const QKIND: Record<string, string[]> = { page: ['buffer'], note: ['buffer'], buffer: ['buffer'], shell: ['term'], terminal: ['term'], term: ['term'], agent: ['acp', 'agent'], acp: ['acp', 'agent'], folder: ['frame'], frame: ['frame'], ref: ['ref'], artifact: ['artifact'], web: ['web'], sketch: ['sketch'], image: ['image'] };
+const QKIND: Record<string, string[]> = { page: ['buffer'], note: ['buffer'], buffer: ['buffer'], shell: ['term'], terminal: ['term'], term: ['term'], agent: ['acp'], acp: ['acp'], folder: ['frame'], frame: ['frame'], ref: ['ref'], artifact: ['artifact'], web: ['web'], sketch: ['sketch'], image: ['image'] };
 const QFIELDS = ['tag', 'kind', 'host', 'board', 'state', 'name'];
 function deskQueryParse(q: string): { neg: boolean; field: string; vals: string[] }[] | string {
   const out: { neg: boolean; field: string; vals: string[] }[] = [];
@@ -10224,8 +9488,8 @@ function deskQuerySet(slot: number, q: string): string {   // returns what it sa
   return say(`Desk ${deskName(d)}${fresh ? ' (new, this device)' : ''}: ${k} item(s) match ${q}.${k ? '' : ' Cards that start to match join it while it is shown.'}`);
 }
 // F-A15 across desks (leader !): the next card that needs a look, after the active one, in Attention's order. A card that
-// is not on the shown desk is shown on the first desk that holds it, else on the Board. Items that are not cards (a host,
-// a unit, a task) stay in the Attention list: stepping must not open or adopt anything.
+// is not on the shown desk is shown on the first desk that holds it, else on the Board. Non-card items stay in the
+// Attention list: stepping must not open or adopt anything.
 function attnNext(only?: (n: BoardNode) => boolean) {
   const items = attnItems().filter(it => it.attn === 'bad' && it.n && S.nodes[it.n.id] && it.n.kind !== 'frame' && !ovlOff(S.nodes[it.n.id]) && (!only || only(S.nodes[it.n.id])));
   if (!items.length) return toast(attnCount() ? 'No card needs a look; the Attention list (palette: Attention) has the rest.' : 'Nothing needs a look.');
@@ -10899,12 +10163,6 @@ const KC: Record<string, KeyCmdFn> = {
   'pane.wider': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) + 80, true); },
   'pane.narrower': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) - 80, true); },
   'tree.toggle': () => toggleTree(),
-  dictate: () => {
-    if (VOICE.rec) return stopListening();
-    if (VIEW === 'editor' && ED.node) dictateInto('editor');
-    else if (focusedBuf && S.nodes[focusedBuf]) dictateInto(S.nodes[focusedBuf] as PageNode);
-    else toast('Dictation goes into a page: focus one first (Alt-V), or use the Review view.');
-  },
   ...Object.fromEntries(VIEWS.map(v => ['view.' + v, () => setView(v)])),
   'agents.next': () => meshMove(1), 'agents.prev': () => meshMove(-1), 'agents.enter': () => meshEnter(), 'agents.back': () => meshBack(),
   'agents.source': () => $('#mesh-detail .mesh-switch')?.click(),
@@ -10961,7 +10219,7 @@ const KC: Record<string, KeyCmdFn> = {
   fullscreen: () => toggleFullscreen(),
   leave: () => leaveCard(LEADER.target),
   cancel: () => {},
-  ...Object.fromEntries((['manual', 'process', 'fs', 'tag', 'proc', 'unit', 'journal', 'link'] as PerspName[]).map(p => ['persp.' + p, () => perspSet(p)])),
+  ...Object.fromEntries((['manual', 'process', 'fs', 'tag', 'journal', 'link'] as PerspName[]).map(p => ['persp.' + p, () => perspSet(p)])),
 };
 { const missing = [...WBKeys.commands()].filter(c => !KC[c]); if (missing.length) console.error('keys: bound but not defined: ' + missing.join(', ')); }
 
@@ -11172,9 +10430,9 @@ AGENT_TOOLS.push({ name: 'folder_mode', description: 'Set a folder\'s mode: free
 // perspective derives folders from a different relation and shows them with the same layout engine. While a derived
 // perspective is shown, the manual relation and every position are kept in S.manual and restored exactly on return.
 /* The perspectives' state: whether one is being built, the fs hook on a cd, its edges, the link root and pending loads. */
-interface PerspState { building: boolean; onCwd: ((n: TermNode) => void) | null; fsReady: boolean; edges: Edge[]; linkRoot?: string; linkWait?: string; unitWait?: boolean }
+interface PerspState { building: boolean; onCwd: ((n: TermNode) => void) | null; fsReady: boolean; edges: Edge[]; linkRoot?: string; linkWait?: string }
 const PERSP: PerspState = { building: false, onCwd: null, fsReady: true, edges: [] };
-const PERSP_NAMES: Record<string, string | undefined> & Record<PerspName, string> = { manual: 'manual: folders as you made them', process: 'process: a shell and what it spawned', fs: 'filesystem: directories on each host', tag: 'tags: one folder per tag, copies under the others', proc: 'processes: each shell with the OS processes under it', unit: 'units: systemd services on each host, shells under their unit', journal: 'journal: year › month › day over the dated pages and journal files', link: 'links: pages under the page that links to them (from one root)' };
+const PERSP_NAMES: Record<string, string | undefined> & Record<PerspName, string> = { manual: 'manual: folders as you made them', process: 'process: a shell and what it spawned', fs: 'filesystem: directories on each host', tag: 'tags: one folder per tag, copies under the others', journal: 'journal: year › month › day over the dated pages and journal files', link: 'links: pages under the page that links to them (from one root)' };
 const perspCur = (): PerspName => S.persp || 'manual';
 function perspSnapshot(): void {
   const snap: Required<PerspSnapshot> = { in: {}, pos: {}, order: {}, frames: {} };   // order: a derived folder renumbers what it takes in
@@ -11255,8 +10513,6 @@ function perspBuild(p: PerspName): void {
   }
   if (p === 'journal') journalPerspBuild(related);
   if (p === 'link') linkPerspBuild(related);
-  if (p === 'proc') procPerspBuild(related);
-  if (p === 'unit') unitPerspBuild(related);
   if (p === 'fs') {
     const idents = nodeList().map(n => [n, fsIdent(n)] as const).filter(([, i]) => i && i.dir) as [BoardNode, FsIdent][];
     const byHost: Record<string, [BoardNode, FsIdent][]> = {}; for (const [n, i] of idents) (byHost[i.host] ||= []).push([n, i]);
@@ -11309,8 +10565,6 @@ cmd('Perspective: manual (folders as you made them)', () => perspSet('manual'), 
 cmd('Perspective: process (a shell and what it spawned)', () => perspSet('process'), 'Ctrl-Space v p', () => perspCur() !== 'process');
 cmd('Perspective: filesystem (directories on each host)', () => perspSet('fs'), 'Ctrl-Space v f', () => perspCur() !== 'fs');
 cmd('Perspective: tags (one folder per tag, copies under the others)', () => perspSet('tag'), 'Ctrl-Space v t', () => perspCur() !== 'tag');
-cmd('Perspective: processes (each shell with the OS processes under it)', () => perspSet('proc'), 'Ctrl-Space v c', () => perspCur() !== 'proc');
-cmd('Perspective: units (systemd services on each host)', () => perspSet('unit'), 'Ctrl-Space v u', () => perspCur() !== 'unit');
 cmd('Perspective: journal (year › month › day)', () => perspSet('journal'), 'Ctrl-Space v j', () => perspCur() !== 'journal');
 cmd('Perspective: links from a page (the MOC view)…', () => askName('Root page or note', PERSP.linkRoot || (n0()?.kind === 'buffer' ? n0()!.name : ''), v => linkPerspFrom(v.trim())), 'Ctrl-Space v l');
 cmd('Journal: today', () => journalOpen(TODAY), '', () => true);
@@ -11318,8 +10572,8 @@ cmd('Journal: next day (]d in the navigator)', () => journalStep(1), '', () => t
 cmd('Journal: previous day ([d in the navigator)', () => journalStep(-1), '', () => true);
 cmd('Perspective: rebuild the derived folders', () => perspRebuild(), '', () => perspCur() !== 'manual');
 cmd('Filesystem: list the active directory as ghost entries', () => { const f = foldTarget(); if (f?.derived === 'fs') fsExpand(f); else toast('Pick a directory folder in the filesystem perspective (Ctrl-Space v f).'); }, '', () => perspCur() === 'fs');
-AGENT_TOOLS.push({ name: 'set_perspective', description: 'Switch the board perspective: manual (stored folders), process (spawn tree), fs (directories on each host), tag (one folder per tag), proc (processes), unit (systemd units), journal, link.', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
-  run: ({ name }: { name: PerspName }) => { if (!PERSP_NAMES[name]) throw new Error('perspective must be manual, process, fs, tag, proc, unit, journal or link'); perspSet(name, true); return 'perspective: ' + perspCur(); } });
+AGENT_TOOLS.push({ name: 'set_perspective', description: 'Switch the board perspective: manual (stored folders), process (spawn tree), fs (directories on each host), tag (one folder per tag), journal, link.', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+  run: ({ name }: { name: PerspName }) => { if (!PERSP_NAMES[name]) throw new Error('perspective must be manual, process, fs, tag, journal or link'); perspSet(name, true); return 'perspective: ' + perspCur(); } });
 
 // ---- filesystem perspective (user, 09:36): the host's directory tree is one more relation, tagged as its own edge kind.
 // A directory is a derived folder (`derived: 'fs'`, `fsHost`, `fsPath`); a node sits in the directory it lives in: a shell in
@@ -11371,11 +10625,9 @@ function fsFrameFor(host: string, dir: string, near?: BoardPoint | null): FrameN
 function mountGhost(n: GhostNode, L: LiveEntry): void {
   L.body!.classList.add('ghost-body');
   if (n.journalDay && !n.noteId) { L.body!.textContent = '▦ ' + n.name; L.body!.title = 'No entry for ' + n.journalDay + ' yet. Double-click or ↗ creates it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.noteId && !n.alias) { L.body!.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'A note in the index, not on the board. Double-click or ↗ opens it' + (DAEMON ? (FR.on ? ' as a page.' : ' once edwind runs.') : '.'); L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
+  if (n.noteId && !n.alias) { L.body!.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'A note in the index, not on the board. Double-click or ↗ opens it' + (FR.on ? ' as a page.' : ' once edwind runs.'); L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   if (n.linkTitle && !n.alias) { L.body!.textContent = '[[' + n.name + ']]  ' + (n.meta || 'no page yet'); L.body!.title = 'Linked, but no page or note has this title. Double-click or ↗ creates the page.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   if (n.alias) { const r = S.nodes[n.alias]; L.body!.textContent = '≡ ' + (r?.name || n.name) + '  (' + (n.meta || 'also here') + ')'; L.body!.title = 'A copy: the real node sits under its first tag. Double-click or ↗ jumps to it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.procPid) { L.body!.textContent = '⚙ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'Process ' + n.procPid + (n.cmd ? ': ' + n.cmd : '') + '. Double-click or ↗ shows it in the navigator.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.unitName) { L.body!.textContent = (n.unitState === 'failed' ? '✗ ' : n.unitState === 'active' ? '● ' : '○ ') + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = n.unitName + ': ' + (n.unitState || '') + '. Double-click or ↗ shows its status in the navigator.'; L.body!.classList.toggle('bad', n.unitState === 'failed'); L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   L.body!.textContent = (n.hardlink ? '⧉ ' : n.mount ? '⛁ ' : n.dir ? '▸ ' : '· ') + n.name + (n.link ? '  →  ' + n.link : n.hardlink ? '  (also ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || 'elsewhere') + ')' : n.nlink! > 1 ? '  ×' + n.nlink : n.mount ? '  mount' : '');
   L.body!.title = n.path + (n.link ? ' → ' + n.link : n.hardlink ? ' is the same file as ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || '?') + ' (one inode, two names)' : n.nlink! > 1 ? ' has ' + n.nlink + ' names (hard links)' : n.mount ? ' is a mount point' : '') + '. Double-click or ↗ to open.';
   L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); };
@@ -11384,8 +10636,7 @@ function removeGhost(n: BoardNode): void { const L = live[n.id]; if (L) { L.el!.
 async function fsExpand(f: FrameNode | null | undefined): Promise<number> {
   if (!f || f.derived !== 'fs') { toast('Pick a directory folder in the filesystem perspective.'); return 0; }
   const host = f.fsHost || '', h = host ? hostByUrl(host) : null; let entries: (Pick<LsEntry, 'name' | 'dir'> & Partial<LsEntry>)[];
-  if (!DAEMON) { const d = fsGet(f.fsPath!.replace(/^~/, '/home/me')); entries = d?.t === 'd' ? Object.entries(d.c).map(([k, v]: [string, FakeFsEntry]) => ({ name: k, dir: v.t === 'd' || (v.t === 'l' && fsGet(v.d)?.t === 'd'), link: v.t === 'l' ? v.d : undefined, ino: v.ino, dev: v.ino ? 1 : undefined, nlink: v.ino ? fsNlink(v.ino) : undefined, mount: v.mount })) : []; }
-  else { try { const r = await hFetch(h, '/api/ls?path=' + encodeURIComponent(f.fsPath!)); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); entries = j.entries; if (f.fsPath === '~' && j.path) { if (h) (HOSTCONN[host] ||= {}).home = j.path; else RG.home = RG.home || j.path; } } catch (e) { toast('Could not list ' + f.fsPath + (h ? ' on @' + h.name : '') + ': ' + (e.message || e)); return 0; } }
+  try { const r = await hFetch(h, '/api/ls?path=' + encodeURIComponent(f.fsPath!)); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); entries = j.entries; if (f.fsPath === '~' && j.path) { if (h) (HOSTCONN[host] ||= {}).home = j.path; else RG.home = RG.home || j.path; } } catch (e) { toast('Could not list ' + f.fsPath + (h ? ' on @' + h.name : '') + ': ' + (e.message || e)); return 0; }
   const have = new Set(kidsOf(f.id).map(k => k.kind === 'frame' ? k.fsPath : fsIdent(k)?.path).filter(Boolean));
   let k = 0, order = kidsOf(f.id).length;
   for (const e of entries.slice(0, 150)) {
@@ -11406,14 +10657,11 @@ function ghostOpen(n: BoardNode | null | undefined) {
   if (n.journalDay && !n.noteId) { journalOpen(n.journalDay); return null; }
   if (n.noteId) { const r = noteById(n.noteId); if (r) return noteOpen(r); toast('That note is no longer in the index.'); return null; }
   if (n.linkTitle) { const f = n.in && S.nodes[n.in] as FrameNode; const p = addNode({ kind: 'buffer', name: n.linkTitle, text: '# ' + n.linkTitle + '\n\n- ', in: f ? f.id : undefined, x: n.x, y: n.y, w: 420, h: 300 }); removeGhost(n); if (f) { renumber(f); relayout(f, true); } restack(); renderTree(); dirty(); return p; }
-  if (n.procPid) { goAddr('proc:' + (n.host && hostByUrl(n.host) ? '@' + hostByUrl(n.host)!.name : '') + '/' + n.procPid); return null; }
-  if (n.unitName) { goAddr('unit:' + (n.host && hostByUrl(n.host) ? '@' + hostByUrl(n.host)!.name : '') + '/' + n.unitName); return null; }
   const f = n.in && S.nodes[n.in] as FrameNode, host = n.host || '', target = n.link ? fsNorm(n.link, fsDirname(n.path!)) : n.path!;
   if (n.dir) { const d = fsFrameFor(host, n.link ? target : n.path!, n); if (n.mount) { d.mount = true; placeFrame(d); } removeGhost(n); if (f) relayout(f, true); restack(); renderTree(); renderLinks(); dirty(); fsExpand(d); activate(d.id); return d; }
   const place = { in: f ? f.id : undefined, x: n.x, y: n.y };
   const done = (real: BoardNode | null | undefined) => { if (!real) return null; removeGhost(n); if (f) { renumber(f); relayout(f, true); } restack(); renderTree(); perspEdgesRebuild(); renderLinks(); dirty(); return real; };
-  if (DAEMON && !host && /\.pdf$/i.test(target)) return done(addNode({ kind: 'pdf', name: uniqueName(n.name.replace(/\.pdf$/i, ''), 'pdf'), path: target, ...place, w: 520, h: 680 }));   // a PDF reads as a pdf card (F-A40)
-  if (!DAEMON) { const file = fsGet(target.replace(/^~/, '/home/me')); return done(addNode({ kind: 'buffer', name: n.name, text: file?.t === 'f' ? file.d : '# ' + n.name + '\n', ...place, w: 460, h: 320 })); }
+  if (!host && /\.pdf$/i.test(target)) return done(addNode({ kind: 'pdf', name: uniqueName(n.name.replace(/\.pdf$/i, ''), 'pdf'), path: target, ...place, w: 520, h: 680 }));   // a PDF reads as a pdf card (F-A40)
   // A file on this host opens as a page when edwind edits it (frFileOpen); the /edit socket reaches this host's edwind only.
   if (!FR.on || host) { toast(host ? 'Files on another host do not open here.' : 'Files open as pages, which need edwind.'); return null; }
   return frFileOpen(target, { ...place, w: 460, h: 320 }, 0).then(done);
@@ -11431,8 +10679,8 @@ function fsDrop(n: BoardNode, t: FrameNode) {
   if (n.kind === 'frame') return toast('Directories are moved from a shell (mv); these folders mirror the host.');
   if (n.kind === 'term') {   // a shell lives in its cwd: dropping it into a directory is cd
     if ((i?.host || '') !== host) return toast('That directory is on another host; open a shell there instead.');
-    if (n.backend === 'pty') { live[n.id]?.backend?.input?.(` cd '${dst.replace(/'/g, "'\\''")}'\r`); toast(`${n.name}: cd ${dst}. It moves when the shell reports its new directory.`); }
-    else { n.cwd = dst.replace(/^~/, '/home/me'); settle(); toast(`${n.name}: cd ${dst}`); }
+    const backend = live[n.id]?.backend; if (!backend) return toast('This shell is not running.');
+    backend.input(` cd '${dst.replace(/'/g, "'\\''")}'\r`); toast(`${n.name}: cd ${dst}. It moves when the shell reports its new directory.`);
     return;
   }
   if (!i?.path) return toast(`${n.name} has no file on a host; only files and shells move between directories.`);
@@ -11441,8 +10689,7 @@ function fsDrop(n: BoardNode, t: FrameNode) {
   const newPath = dst.replace(/\/$/, '') + '/' + fsBase(i.path);
   ask(`Move ${i.path} into ${where}? Enter = yes, Esc = no`, 'yes', async v => {
     if (!/^y/i.test(v)) return;
-    if (DAEMON) { try { await fsMv(hn, i.path!, newPath); } catch (e) { toast('mv failed: ' + (e.message || e)); return; } }
-    else { const src = fsGet(i.path!.replace(/^~/, '/home/me')), dd = fsGet(dst.replace(/^~/, '/home/me')), parent = fsGet(fsDirname(i.path!).replace(/^~/, '/home/me')); if (!src || !dd || dd.t !== 'd' || !parent) return toast('mv failed in the demo filesystem.'); delete (parent as FakeFsDir).c[fsBase(i.path!)]; dd.c[fsBase(i.path!)] = src; }
+    try { await fsMv(hn, i.path!, newPath); } catch (e) { toast('mv failed: ' + (e.message || e)); return; }
     if (n.kind === 'ghost') { n.path = newPath; const L = live[n.id]; if (L) mountGhost(n, L); } else if ((n as ArtifactNode).file) (n as ArtifactNode).file = newPath;
     settle();
     toast(`Moved to ${newPath}${hn ? ' on @' + hn.name : ''}.`);
@@ -11467,17 +10714,16 @@ PERSP.onCwd = n => {
 
 // ------------------------------------------------------------------ the path grammar and one navigator over every relation
 // Every node has an address `relation:path`: board:/Research/canvas · fs:@build1/srv (host omitted for the serving daemon) ·
-// note:Title#Heading#^anchor · tag:grc/vocab · journal:2026/10/10 · link:Page. proc: and unit: are reserved for the
-// host's own trees. The navigator walks any of them with the same columns; the canvas shows the active perspective;
+// note:Title#Heading#^anchor · tag:grc/vocab · journal:2026/10/10 · link:Page. The navigator walks these relations
+// with the same columns; the canvas shows the active perspective;
 // the URL hash carries the current address so that every place is a link.
-const ADDR_KINDS = ['board', 'fs', 'note', 'tag', 'journal', 'link', 'proc', 'unit', 'attn'];
-const ADDR_RESERVED: Record<string, string> = {};
+const ADDR_KINDS = ['board', 'fs', 'note', 'tag', 'journal', 'link', 'attn'];
 /* What resolveAddr finds at an address: the navigator key with its node, entries and canonical address; or only an error. */
 interface AddrResolution { error?: string; key: string; n: BoardNode | null; entries: RgEntry[]; addr: string }
 function parseAddr(a: string | null | undefined): BoardAddr | null {
   const m = String(a || '').trim().match(/^([a-z]+):([\s\S]*)$/); if (!m || !ADDR_KINDS.includes(m[1])) return null;
   let rest = m[2], host = null;
-  if (['fs', 'proc', 'unit'].includes(m[1])) { const hm = rest.match(/^@([\w.-]+)(.*)$/); if (hm) { host = hm[1]; rest = hm[2]; } }
+  if (m[1] === 'fs') { const hm = rest.match(/^@([\w.-]+)(.*)$/); if (hm) { host = hm[1]; rest = hm[2]; } }
   return { kind: m[1], host, path: rest };
 }
 function fsAddr(hostUrl: string | undefined, path: string | undefined): string { const h = hostUrl ? hostByUrl(hostUrl) : null; return 'fs:' + (h ? '@' + h.name : '') + (path || '~'); }
@@ -11486,10 +10732,6 @@ function addrOf(n: BoardNode | null | undefined): string {
   if (n.kind === 'frame' && n.derived === 'fs') return fsAddr(n.fsHost, n.fsPath);
   if (n.kind === 'frame' && n.derived === 'tag') return 'tag:' + n.tag;
   if (n.kind === 'ghost' && n.alias) return addrOf(S.nodes[n.alias]);
-  if (n.kind === 'ghost' && n.procPid) return 'proc:' + (n.host && hostByUrl(n.host) ? '@' + hostByUrl(n.host)!.name : '') + '/' + n.procPid;
-  if (n.kind === 'ghost' && n.unitName) return 'unit:' + (n.host && hostByUrl(n.host) ? '@' + hostByUrl(n.host)!.name : '') + '/' + n.unitName;
-  if (n.kind === 'frame' && n.derived === 'proc') return S.nodes[n.owner!] ? addrOf(S.nodes[n.owner!]) : 'proc:' + (n.procHost && hostByUrl(n.procHost) ? '@' + hostByUrl(n.procHost)!.name : '') + '/' + n.procPid;
-  if (n.kind === 'frame' && n.derived === 'unit') return 'unit:' + (n.unitHost && hostByUrl(n.unitHost) ? '@' + hostByUrl(n.unitHost)!.name : '') + '/' + (n.unitName || '');
   if (n.kind === 'ghost') return fsAddr(n.host, n.path);
   if (n.kind === 'frame' && n.derived === 'process') return S.nodes[n.owner!] ? addrOf(S.nodes[n.owner!]) : 'board:/' + n.name;
   if (S.manual && perspCur() !== 'manual') {   // inside a derived perspective the board address is still the manual one
@@ -11504,7 +10746,6 @@ function keyToAddr(key: string): string {
   if (key === 'root') return 'board:/';
   if (isFs(key)) { const { h, p } = fsSplit(key.slice(FS_PREFIX.length)); return 'fs:' + (h ? '@' + h.name : '') + p; }
   if (key.startsWith('note:')) { const r = noteById(key.slice(5)); return r ? 'note:' + noteAddrPath(r) : key; }
-  if (key.startsWith('proc:') || key.startsWith('unit:')) { const k = key.slice(0, 4), t = splitHostKey(key.slice(5)); return k + ':' + (t.host ? '@' + t.host + '/' : t.path ? '/' : '') + t.path; }
   if (/^(tag|journal|link|attn):/.test(key)) return key;
   return S.nodes[key] ? addrOf(S.nodes[key]) : key;
 }
@@ -11515,20 +10756,17 @@ function addrToKey(addr: string): string | null {
   if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
   if (a.kind === 'journal') { let p = a.path.replace(/^\/+|\/+$/g, ''); if (p === 'today') p = TODAY.replace(/-/g, '/'); else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) p = p.replace(/-/g, '/'); return 'journal:' + p; }
   if (a.kind === 'link') return 'link:' + a.path.replace(/^\/+|\/+$/g, '');
-  if (a.kind === 'proc') { if (a.host && !hostByName(a.host)) return null; const pid = a.path.replace(/^\/+|\/+$/g, '').split('/').pop(); if (pid && !/^\d+$/.test(pid)) return null; return 'proc:' + (a.host ? '@' + a.host + ':' : '') + pid; }
-  if (a.kind === 'unit') { if (a.host && !hostByName(a.host)) return null; return 'unit:' + (a.host ? '@' + a.host + ':' : '') + a.path.replace(/^\/+|\/+$/g, ''); }
   if (a.kind === 'attn') return 'attn:' + a.path.replace(/^\/+|\/+$/g, '');
   return a.kind + ':' + a.path;
 }
 function boardAt(p: string): BoardNode | null { const parts = p.split('/'), name = parts.pop()!.toLowerCase(), dir = parts.join('/').toLowerCase(); return nodeList().find(n => n.name.toLowerCase() === name && folderPath(n).toLowerCase() === dir) || nodeList().find(n => n.name.toLowerCase() === name) || null; }
 function resolveAddr(addr: string): AddrResolution {
   const a = parseAddr(addr); if (!a) return { error: 'not an address: ' + addr + ' (relation:path; relations ' + ADDR_KINDS.join(', ') + ')' } as AddrResolution;
-  if (ADDR_RESERVED[a.kind]) return { error: ADDR_RESERVED[a.kind] } as AddrResolution;
   const key = addrToKey(addr); if (key == null) return { error: 'nothing at ' + addr } as AddrResolution;
   const n = S.nodes[key] || null;
   return { key, n, entries: rgEntries(key), addr: keyToAddr(key) };
 }
-// the notes index as the navigator sees it (the daemon's SQLite index; in demo mode the board's pages stand in)
+// The navigator reads files and headings from the notes index.
 /* The heading tree of one notes file (noteTree): each row's parent id, each id's children, and the file's own row. */
 interface NoteTreeIndex { parent: Record<string, string | null>; kids: Record<string, NoteRow[]>; file: NoteRow | undefined }
 /* One link of the notes index (/api/links). */
@@ -11544,20 +10782,13 @@ interface NoteJournalRow { r: NoteRow; y: string; mo: string; d: string }
 /* A day of the journal tree: a board page, an index file, or today with no entry yet. */
 interface JournalDayEntry { day: string; page?: PageNode; note?: NoteRow; empty?: boolean }
 const NOTES: { rows: NoteRow[]; at: number; byPath: Record<string, NoteRow[]>; tree?: Record<string, NoteTreeIndex> } = { rows: [], at: 0, byPath: {} };
-function notesDemoRows(): NoteRow[] {
-  const rows: NoteRow[] = [];
-  for (const p of pages()) { const text = pageText(p), lines = text.split('\n'); rows.push({ id: p.id, path: p.name + '.md', title: p.name, kind: 'file', tags: tagsOf(p), body: lines.slice(0, 12).join('\n'), line: 1, board: p });
-    lines.forEach((ln, i) => { const m = ln.match(/^(#{1,6}) (.*)$/); if (m) rows.push({ id: p.id + '#' + (i + 1), path: p.name + '.md', title: m[2].replace(/\s*\^[\w-]+$/, ''), kind: 'heading', level: m[1].length, tags: [], body: lines.slice(i + 1, i + 6).join('\n'), line: i + 1, board: p }); }); }
-  return rows;
-}
 let coldNotes: Promise<NoteRow[]> | null = null;
 function notesReady(): Promise<NoteRow[]> { return coldNotes ??= notesLoad().finally(() => { coldNotes = null; }); }
 async function notesLoad(force?: boolean): Promise<NoteRow[]> {
   if (!force && Date.now() - NOTES.at < 30000) return NOTES.rows;
-  if (!DAEMON) NOTES.rows = notesDemoRows();
-  else { try { const j = await (await hFetch(null, '/api/nodes?limit=20000')).json(); NOTES.rows = j.nodes || []; } catch { NOTES.rows = []; } }
+  try { const j = await (await hFetch(null, '/api/nodes?limit=20000')).json(); NOTES.rows = j.nodes || []; } catch { NOTES.rows = []; }
   NOTES.at = Date.now(); NOTES.byPath = {}; NOTES.tree = {}; for (const r of NOTES.rows) (NOTES.byPath[r.path] ||= []).push(r);
-  if (DAEMON) linksLoad(force);
+  linksLoad(force);
   if (VIEW === 'ranger') renderRanger();
   return NOTES.rows;
 }
@@ -11576,7 +10807,6 @@ function noteByAddrPath(p: string): NoteRow | null {
 const LINKS: { g: NotesLinkGraph | null; at: number; p: Promise<NotesLinkGraph | null> | null } = { g: null, at: 0, p: null };
 // A 503 (edwind down or not configured) leaves no index graph; board pages still link among themselves.
 function linksLoad(force?: boolean): Promise<NotesLinkGraph | null> {
-  if (!DAEMON) return Promise.resolve(LINKS.g);
   if (LINKS.p) return LINKS.p;   // one fetch in flight: every caller awaits the same one
   if (!force && Date.now() - LINKS.at < 30000) return Promise.resolve(LINKS.g);
   return LINKS.p = (async () => { try { const r = await hFetch(null, '/api/links'), j = await r.json(); LINKS.g = r.ok && Array.isArray(j?.links) && j.files ? j : null; } catch { LINKS.g = null; } LINKS.at = Date.now(); LINKS.p = null; if (VIEW === 'ranger') renderRanger(); return LINKS.g; })();
@@ -11627,15 +10857,12 @@ function noteEntry(r: NoteRow): RgEntry { const kids = noteKids(r), bl = r.kind 
 function rgPerspRoots(): RgEntry[] {
   if (!NOTES.at) notesReady();
   const out: RgEntry[] = [{ key: 'tag:', name: '# tags', kind: 'persp', dir: true, meta: 'tag:' }, { key: 'note:', name: '¶ notes', kind: 'persp', dir: true, meta: 'note:' }, { key: 'journal:', name: '▦ journal', kind: 'persp', dir: true, meta: 'journal:' }, { key: 'link:', name: '⇄ links', kind: 'persp', dir: true, meta: 'link:' }];
-  out.push({ key: 'proc:', name: '⚙ processes', kind: 'persp', dir: true, meta: 'proc:' }, { key: 'unit:', name: '⊙ units', kind: 'persp', dir: true, meta: 'unit:' }, { key: 'attn:', name: '! attention', kind: 'persp', dir: true, meta: attnCount() ? String(attnCount()) : '' });
+  out.push({ key: 'attn:', name: '! attention', kind: 'persp', dir: true, meta: attnCount() ? String(attnCount()) : '' });
   return out;
 }
 function allTags(): string[] { const t = new Set<string>(); for (const n of nodeList()) for (const x of tagsOf(n)) if (x !== 'aggregator') t.add(x); for (const r of NOTES.rows) for (const x of r.tags || []) t.add(String(x).toLowerCase()); return [...t].sort(); }
 function rgRelList(key: string): RgEntry[] {
   const [kind, rest] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
-  if (ADDR_RESERVED[kind]) return [];
-  if (kind === 'proc') return procRelList(rest);
-  if (kind === 'unit') return unitRelList(rest);
   if (kind === 'attn') return attnList();
   if (kind === 'tag') {
     const tags = allTags(), pre = rest ? rest + '/' : '';
@@ -11663,8 +10890,6 @@ function rgRelList(key: string): RgEntry[] {
 function rgRelParent(key: string): string {
   const [kind, rest] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
   if (!rest) return 'root';
-  if (kind === 'proc') { const t = splitHostKey(rest), pre = t.host ? '@' + t.host + ':' : ''; if (!t.path) return 'proc:'; const p = procData(t.h).byPid[+t.path], up = p && procData(t.h).byPid[p.ppid]; return 'proc:' + (up ? pre + up.pid : t.host ? pre : ''); }
-  if (kind === 'unit') { const t = splitHostKey(rest), pre = t.host ? '@' + t.host + ':' : ''; return 'unit:' + (t.path && t.host ? pre : ''); }
   if (kind === 'attn') return 'attn:';
   if (kind === 'tag') return rest.includes('/') ? 'tag:' + rest.slice(0, rest.lastIndexOf('/')) : 'tag:';
   if (kind === 'journal') { const parts = rest.split('/').filter(Boolean); parts.pop(); return 'journal:' + parts.join('/'); }
@@ -11686,7 +10911,6 @@ async function journalOpen(day: string, quiet?: boolean) {
   const p = findPage(day); if (p) { if (VIEW === 'ranger') rgGo(journalKey(day)); else edOpen(p); return p; }
   await notesLoad(); const x = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day);
   if (x) { if (VIEW === 'ranger') rgGo(journalKey(day)); else noteOpen(x.r); return x.r; }
-  if (!DAEMON) { const n = openPage(day, null, true); if (!quiet) toast('New journal page ' + day); if (VIEW === 'ranger') { await notesLoad(true); rgGo(journalKey(day)); } else edOpen(n); return n; }
   try { const r = await hFetch(null, '/api/journal', { method: 'POST', body: JSON.stringify({ day }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); await notesLoad(true); const y = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day); if (!quiet) toast((j.created ? 'Created ' : 'Opened ') + j.path); if (VIEW === 'ranger') rgGo(journalKey(day)); else if (y) noteOpen(y.r); return y ? y.r : null; } catch (e) { toast('Journal: ' + e.message); return null; }
 }
 function journalStep(delta: number) {
@@ -11725,9 +10949,7 @@ function linkPerspBuild(related: Set<string>): void {
 }
 function ghostIn(f: FrameNode, props: Partial<GhostNode> & { name: string }): GhostNode { const g: GhostNode = { id: uid('n'), kind: 'ghost', ghost: true, in: f.id, order: 1e9, x: f.x + PAD, y: f.y + PAD, w: 300, h: 54, ...props }; S.nodes[g.id] = g; mount(g); renumber(f); relayout(f); return g; }
 function linkPerspFrom(title: string): void { const e = title && linkEntity(title); if (!e) { toast('No page or note named ' + title); return; } PERSP.linkRoot = e.title; if (perspCur() === 'link') { perspClear(); perspBuild('link'); restack(); renderTree(); renderLinks(); dirty(); toast('Links from ' + e.title); } else perspSet('link'); }
-function noteOpen(r: { path: string; line: number; board?: PageNode }) {
-  if (r.board) { edOpen(r.board, r.line > 1 ? r.line : undefined); return r.board; }
-  if (!DAEMON) { toast('That note is not on the board.'); return null; }
+function noteOpen(r: { path: string; line: number }) {
   if (!FR.on) { toast('Notes open as pages, which need edwind.'); return null; }
   const c = viewCenterWorld(); return frFileOpen(r.path, freeSpot(c.x - 210, c.y - 150, 420, 300), r.line > 1 ? r.line : 0);   // a page when edwind edits it
 }
@@ -11768,22 +10990,22 @@ function hashInit(): void {
   const start = decodeURIComponent(location.hash.slice(1)), a = parseAddr(start);
   if (a?.kind === 'note' && a.path && !NOTES.at) {
     HASH.pending = start; notesReady().then(() => hashRestore('note'), hashCancelRestore);
-  } else if (a && !goAddr(start, false) && a.kind === 'board' && DAEMON) HASH.pending = start;
+  } else if (a && !goAddr(start, false) && a.kind === 'board') HASH.pending = start;
   if (HASH.pending) setTimeout(hashCancelRestore, 5000);   // only boot can arm a restore
   addEventListener('hashchange', e => { hashCancelRestore(); if (HASH.busy) return; const a = decodeURIComponent(new URL(e.newURL).hash.slice(1)); if (a && parseAddr(a) && a !== HASH.last) { HASH.last = a; goAddr(a, false); } });
   setInterval(() => { if (!HASH.pending && !HASH.busy && !document.hidden) hashSync(); }, 1500);
 }
-cmd('Go to address…', () => askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page · proc:@host/PID · unit:@host/NAME)', currentAddr(), v => goAddr(v)), 'Ctrl-Space a · ga in the navigator');
+cmd('Go to address…', () => askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', currentAddr(), v => goAddr(v)), 'Ctrl-Space a · ga in the navigator');
 cmd('Copy the address of the active node', () => { const n = activeId && S.nodes[activeId]; if (n) { copyText(addrOf(n)); toast(addrOf(n)); } else toast('Pick a node first.'); });
 AGENT_TOOLS.push(
-  { name: 'list_addr', description: 'List what an address holds: board:/folder, fs:@host/dir, note:Title (its headings), tag:x, journal:2026/10, link:Page, proc:@host/, unit:@host/. Returns one entry per line with its own address.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
+  { name: 'list_addr', description: 'List what an address holds: board:/folder, fs:@host/dir, note:Title (its headings), tag:x, journal:2026/10, link:Page, attn:. Returns one entry per line with its own address.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
     run: async ({ addr }: { addr: string }) => { if (/^(note|tag|journal):/.test(addr)) await notesLoad(); const r = resolveAddr(addr); if (r.error) throw new Error(r.error); if (isFs(r.key)) { rgEntries(r.key); await new Promise(res => setTimeout(res, 700)); } const es = rgEntries(r.key); return es.map(e => `${keyToAddr(e.key)}${e.dir ? '/' : ''}${e.n ? ' · ' + (e.n.kind === 'frame' ? 'folder' : e.n.kind) : e.note ? ' · ' + e.note.kind : e.kind === 'file' ? ' · file' : ''}${e.meta ? ' · ' + e.meta : ''}`).join('\n') || '(empty)'; } },
   { name: 'open_addr', description: 'Go to an address: a board node is shown on the canvas, anything else opens in the navigator.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
     run: async ({ addr }: { addr: string }) => { if (/^(note|tag|journal):/.test(addr)) await notesLoad(); const r = resolveAddr(addr); if (r.error) throw new Error(r.error); goAddr(addr); return 'at ' + r.addr; } },
   { name: 'node_addr', description: 'The address of a node (by board path), or of the active node when path is empty.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
     run: ({ path }: { path?: string } = {}) => { const n = path ? (findNode(path) || findFolder(path)) : activeId && S.nodes[activeId]; if (!n) throw new Error('no node at ' + (path || '(active)')); return addrOf(n); } },
   { name: 'cd_shell', description: 'Send cd to a shell so that it moves to a directory given as an fs: address (fs:/srv or fs:@host/srv). shell: the shell\'s board path; empty = the active shell.', inputSchema: { type: 'object', properties: { addr: { type: 'string' }, shell: { type: 'string' } }, required: ['addr'] },
-    run: ({ addr, shell }: { addr: string; shell?: string }) => { const a = parseAddr(addr); if (!a || a.kind !== 'fs') throw new Error('addr must be fs:[@host]/dir'); const n = shell ? findNode(shell) : activeId && S.nodes[activeId]; if (!n || n.kind !== 'term') throw new Error('no shell at ' + (shell || '(active)')); const h = a.host ? hostByName(a.host) : null; if (a.host && !h) throw new Error('unknown host @' + a.host); if (hostKey(h) !== fsHostKey(n)) throw new Error('that directory is on another host than the shell'); const d = a.path || '~'; const b = live[n.id]?.backend; if (n.backend === 'pty') b?.input?.(` cd '${d.replace(/'/g, "'\\''")}'\r`); else if (b) { b.input(`cd ${d}\r`); } else throw new Error('shell not live'); return `${pathOf(n.id)}: cd ${d}`; } },
+    run: ({ addr, shell }: { addr: string; shell?: string }) => { const a = parseAddr(addr); if (!a || a.kind !== 'fs') throw new Error('addr must be fs:[@host]/dir'); const n = shell ? findNode(shell) : activeId && S.nodes[activeId]; if (!n || n.kind !== 'term') throw new Error('no shell at ' + (shell || '(active)')); const h = a.host ? hostByName(a.host) : null; if (a.host && !h) throw new Error('unknown host @' + a.host); if (hostKey(h) !== fsHostKey(n)) throw new Error('that directory is on another host than the shell'); const d = a.path || '~'; const b = live[n.id]?.backend; if (!b) throw new Error('shell not live'); b.input(` cd '${d.replace(/'/g, "'\\''")}'\r`); return `${pathOf(n.id)}: cd ${d}`; } },
 );
 // ---- dropping into a tag folder tags the node; dragging between tag folders retags it; out of a tag folder removes the tag
 function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: FrameNode | null | undefined): void {
@@ -11798,14 +11020,13 @@ function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: FrameNode 
 // ---- shells by address: the shell_* tools and commands act on a board shell (a path) or the active one.
 /* The shell a shell_* tool acts on: its card, its host and its address. */
 interface ShellTarget { n: TermNode; h: Host | null; addr: string }
-function splitHostKey(rest: string): { host: string | null; h: Host | null; path: string } { const m = rest.match(/^@([^:]+):([\s\S]*)$/); return m ? { host: m[1], h: hostByName(m[1]), path: m[2] } : { host: null, h: null, path: rest }; }
 function shellRef(p: string | undefined): ShellTarget {
   const n = p ? findNode(p) : activeId && S.nodes[activeId];
   if (!n || n.kind !== 'term') throw new Error('no shell at ' + (p || '(active)'));
   return { n, h: n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n), addr: addrOf(n) };
 }
 async function shellLogs(r: ShellTarget, lines: number): Promise<string> {
-  if (DAEMON && r.n.backend === 'pty') { try { const j = await (await hFetch(r.h, '/api/pty/' + r.n.id + '/capture?lines=' + lines)).json(); if (j.text != null) return j.text; } catch {} }
+  if (r.n.backend === 'pty') { try { const j = await (await hFetch(r.h, '/api/pty/' + r.n.id + '/capture?lines=' + lines)).json(); if (j.text != null) return j.text; } catch {} }
   const L = live[r.n.id]; return L?.term ? termLines(L, lines).join('\n') : '(not a running shell)';
 }
 AGENT_TOOLS.push(
@@ -11816,160 +11037,21 @@ AGENT_TOOLS.push(
   { name: 'shell_logs', description: 'The last lines of a shell: the server\'s scrollback for a PTY, else the terminal buffer. path: board path, or empty for the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, lines: { type: 'number' } } },
     run: async ({ path, lines = 200 }: { path?: string; lines?: number } = {}) => shellLogs(shellRef(path), Math.max(1, Math.min(+lines || 200, 5000))) },
   { name: 'shell_kill', description: 'End a shell\'s process. The card stays and shows the exit. path: board path, or the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
-    run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (L?.backend?.end) L.backend.end(true); else if (L?.backend) throw new Error(r.n.name + ' is a simulated shell'); else throw new Error(r.addr + ' is not running'); return 'killed ' + r.addr; } }
+    run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (L?.backend?.end) L.backend.end(true); else throw new Error(r.addr + ' is not running'); return 'killed ' + r.addr; } }
 );
 cmd('Shell: interrupt the active shell (Ctrl-C)', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
-cmd('Shell: kill the active shell\'s process', () => { try { const r = shellRef(''); const L = live[r.n.id]; if (L?.backend?.end) confirmSessionKill(r.n, L); else toast('Simulated shell.'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
+cmd('Shell: kill the active shell\'s process', () => { try { const r = shellRef(''); const L = live[r.n.id]; if (L?.backend?.end) confirmSessionKill(r.n, L); else toast('This shell is not running.'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
 cmd('Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); const text = await shellLogs(shellRef(''), 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, '', () => n0()?.kind === 'term');
-// ---- the host's own trees. proc: (from /proc), unit: (systemd), the status line and the Attention query. Board
-// terminals are the real nodes; every other process or unit is a ghost. Data comes from each host's daemon; in demo mode
-// a small seeded host stands in.
-/* What /api/units answers. */
-interface UnitsReply { units?: SystemdUnit[]; error?: string | null }
-/* What /api/unit/NAME answers: systemctl status text, or the unit's properties. */
-interface UnitShowReply { unit?: string; status?: string; error?: string | null; props?: unknown }
-/* What /api/unit/NAME/VERB answers. */
-const PROC: { data: Record<string, ProcData> } = { data: {} }, UNITS: { data: Record<string, UnitsData | undefined> } = { data: {} }, STATUS = { data: {}, at: 0 };
-function demoProcs(): ProcInfo[] {
-  const shells = nodeList().filter(n => n.kind === 'term' && n.backend !== 'pty') as TermNode[];
-  const ps: ProcInfo[] = [{ pid: 1, ppid: 0, comm: 'systemd', state: 'S', cwd: '/', cmd: '/sbin/init', start: 1791600000, rss: 12e6, unit: null }, { pid: 2, ppid: 0, comm: 'kthreadd', state: 'S', cwd: null, cmd: '', start: 1791600000, rss: 0 },
-    { pid: 611, ppid: 1, comm: 'caddy', state: 'S', cwd: '/', cmd: 'caddy run --config /etc/caddy/Caddyfile', start: 1791600100, rss: 48e6, unit: 'caddy.service' }, { pid: 640, ppid: 1, comm: 'sshd', state: 'S', cwd: '/', cmd: 'sshd: /usr/sbin/sshd -D', start: 1791600100, rss: 9e6, unit: 'sshd.service' },
-    { pid: 700, ppid: 1, comm: 'tmux: server', state: 'S', cwd: '/home/me', cmd: 'tmux -S /var/lib/control-panel/tmux.sock', start: 1791600200, rss: 6e6, unit: 'control-panel.service' },
-    { pid: 702, ppid: 700, comm: 'codex', state: 'S', cwd: '/home/me/computer', cmd: 'codex --full-auto', start: 1791600300, rss: 310e6, unit: 'control-panel.service' },
-    { pid: 800, ppid: 1, comm: 'python3', state: 'S', cwd: '/home/me', cmd: 'python3 control-panel.py --tmux-socket /var/lib/control-panel/tmux.sock', start: 1791600400, rss: 60e6, unit: 'workbench.service' }];
-  shells.forEach((n, i) => { const pid = 1000 + i * 10; ps.push({ pid, ppid: 800, comm: 'bash', state: 'S', cwd: n.cwd || '/home/me', cmd: 'bash', start: 1791600500 + i, rss: 4e6, unit: 'workbench.service', node: n.id });
-    if (n.fg && n.fg !== 'bash') ps.push({ pid: pid + 1, ppid: pid, comm: n.fg, state: 'S', cwd: n.cwd || '/home/me', cmd: n.fg, start: 1791600600 + i, rss: 120e6, unit: 'workbench.service' });
-    if (i === 0) { ps.push({ pid: pid + 2, ppid: pid, comm: 'node', state: 'S', cwd: '/home/me/projects/canvas', cmd: 'node tests/ui.mjs', start: 1791600700, rss: 90e6, unit: 'workbench.service' }, { pid: pid + 3, ppid: pid + 2, comm: 'chromium', state: 'S', cwd: '/home/me/projects/canvas', cmd: 'chromium --headless', start: 1791600701, rss: 400e6, unit: 'workbench.service' }); } });
-  return ps;
-}
-const demoUnits = (): SystemdUnit[] => [{ unit: 'caddy.service', load: 'loaded', active: 'active', sub: 'running', description: 'Caddy web server' }, { unit: 'workbench.service', load: 'loaded', active: 'active', sub: 'running', description: 'Workbench daemon (canvasd)' }, { unit: 'control-panel.service', load: 'loaded', active: 'active', sub: 'running', description: 'Agent sessions on a shared tmux socket' }, { unit: 'sshd.service', load: 'loaded', active: 'active', sub: 'running', description: 'OpenSSH server' }, { unit: 'postgresql.service', load: 'loaded', active: 'failed', sub: 'failed', description: 'PostgreSQL (retired: the daemon indexes in SQLite)' }, { unit: 'borgbackup-job-home.timer', load: 'loaded', active: 'active', sub: 'waiting', description: 'Nightly backup' }, { unit: 'example-idp.service', load: 'loaded', active: 'inactive', sub: 'dead', description: 'Identity provider (runs elsewhere)' }];
-function procIndex(list: ProcInfo[]) { const byPid: Record<number, ProcInfo> = {}, kids: Record<number, ProcInfo[]> = {}; for (const p of list) { byPid[p.pid] = p; (kids[p.ppid] ||= []).push(p); } for (const k of Object.values(kids)) k.sort((a, b) => a.pid - b.pid); return { byPid, kids }; }
-function procData(h: Host | null, force?: boolean): ProcData {
-  const k = hostKey(h), d = PROC.data[k];
-  if (!DAEMON) { if (!d || force) { const list = demoProcs(); PROC.data[k] = { at: Date.now(), list, ...procIndex(list) }; } return PROC.data[k]; }
-  if (d && (d.loading || (!force && Date.now() - d.at < 8000))) return d;
-  PROC.data[k] = { ...(d || { list: [], byPid: {}, kids: {} }), at: d?.at || 0, loading: true };
-  hFetch(h, '/api/proc').then(r => r.json()).then(j => procStore(h, j.procs || [])).catch(() => procStore(h, [], true));
-  return PROC.data[k];
-}
-function procStore(h: Host | null, list: ProcInfo[], err?: boolean): ProcData { const d = PROC.data[hostKey(h)] = { at: Date.now(), list, err: !!err, ...procIndex(list) }; if (VIEW === 'ranger') renderRanger(); if (perspCur() === 'proc' && !PERSP.building) procPerspRefresh(h); return d; }
-async function procLoad(h: Host | null): Promise<ProcData> { if (!DAEMON) return procData(h, true); const r = await hFetch(h, '/api/proc'); const j = await r.json(); return procStore(h, j.procs || []); }
-function procShellPid(n: BoardNode | null | undefined, d: ProcData | null | undefined): number | null { if (!n || n.kind !== 'term' || !d) return null; if (!DAEMON) return d.list.find(p => p.node === n.id)?.pid || null; return d.list.find(p => p.node === n.id)?.pid || null; }
-function procEntry(h: Host | null, p: ProcInfo, d: ProcData): RgEntry {
-  const pre = h ? '@' + h.name + ':' : '', kids = (d.kids[p.pid] || []).length, n = p.node && S.nodes[p.node];
-  return { key: 'proc:' + pre + p.pid, name: p.comm + ' ' + p.pid, kind: 'iproc', dir: kids > 0, kids, proc: p, n: n || undefined, meta: [n ? 'card ' + n.name : '', p.unit || '', p.cwd && !n ? p.cwd : ''].filter(Boolean).join(' · ') };
-}
-function procRelList(rest: string): RgEntry[] {
-  const { host, h, path } = splitHostKey(rest); if (host && !h) return [];
-  const d = procData(h), out: RgEntry[] = [];
-  if (!path) {
-    if (!host && DAEMON) for (const hh of allHosts()) out.push({ key: 'proc:@' + hh.name + ':', name: '@' + hh.name, kind: 'persp', dir: true, meta: 'proc:@' + hh.name + '/' });
-    if (d.loading && !d.list.length) return out;
-    const roots = d.list.filter(p => !d.byPid[p.ppid] || p.ppid === 0);
-    return [...out, ...roots.map(p => procEntry(h, p, d))];
-  }
-  return (d.kids[+path] || []).map(p => procEntry(h, p, d));
-}
-function unitsData(h: Host | null, force?: boolean): UnitsData {
-  const k = hostKey(h), d = UNITS.data[k];
-  if (!DAEMON) { if (!d) UNITS.data[k] = { at: Date.now(), units: demoUnits() }; return UNITS.data[k]!; }
-  if (d && (d.loading || (!force && Date.now() - d.at < 10000))) return d;
-  UNITS.data[k] = { ...(d || { units: [] }), at: d?.at || 0, loading: true };
-  hFetch(h, '/api/units').then(r => r.json()).then(j => unitsStore(h, j)).catch(() => unitsStore(h, { units: [], error: 'unreachable' }));
-  return UNITS.data[k]!;
-}
-function unitsStore(h: Host | null, j: UnitsReply): UnitsData { const d = UNITS.data[hostKey(h)] = { at: Date.now(), units: j.units || [], error: j.error || null }; if (VIEW === 'ranger') renderRanger(); if (perspCur() === 'unit' && !PERSP.building && PERSP.unitWait) { PERSP.unitWait = false; perspClear(); perspBuild('unit'); restack(); renderTree(); renderLinks(); dirty(); } statusRender(); return d; }
-async function unitsLoad(h: Host | null): Promise<UnitsData> { if (!DAEMON) return unitsData(h); const r = await hFetch(h, '/api/units'); return unitsStore(h, await r.json()); }
-async function unitShow(h: Host | null, name: string): Promise<UnitShowReply> { if (!DAEMON) { const u = demoUnits().find(u => u.unit === name); return { unit: name, status: u ? `● ${name} - ${u.description}\n   Loaded: ${u.load}\n   Active: ${u.active} (${u.sub})\n(demo host)` : '', error: u ? null : 'no such unit' }; } const r = await hFetch(h, '/api/unit/' + encodeURIComponent(name)); return r.json(); }
-const unitOrder = (u: SystemdUnit) => u.active === 'failed' ? 0 : u.active === 'active' ? 1 : u.active === 'activating' || u.active === 'deactivating' ? 2 : 3;
-const unitGlyph = (u: SystemdUnit) => u.active === 'failed' ? '✗ ' : u.active === 'active' ? '● ' : '○ ';
-function unitEntry(h: Host | null, u: SystemdUnit): RgEntry {
-  const pre = h ? '@' + h.name + ':' : '', d = PROC.data[hostKey(h)], procs = d ? d.list.filter(p => p.unit === u.unit) : [];
-  return { key: 'unit:' + pre + u.unit, name: unitGlyph(u) + u.unit, kind: 'iunit', dir: procs.length > 0, unit: { name: u.unit, u, h }, meta: [u.active + (u.sub && u.sub !== u.active ? '/' + u.sub : ''), procs.length ? procs.length + ' proc' : '', u.description].filter(Boolean).join(' · ') };
-}
-function unitRelList(rest: string): RgEntry[] {
-  const { host, h, path } = splitHostKey(rest); if (host && !h) return [];
-  const d = unitsData(h), out: RgEntry[] = []; procData(h);
-  if (!path) {
-    if (!host && DAEMON) for (const hh of allHosts()) out.push({ key: 'unit:@' + hh.name + ':', name: '@' + hh.name, kind: 'persp', dir: true, meta: 'unit:@' + hh.name + '/' });
-    if (d.error && !d.units.length) out.push({ key: 'unit:' + (host ? '@' + host + ':' : '') + '_', name: 'no units: ' + d.error, kind: 'ghost', dir: false, reserved: 'This host answered: ' + d.error + '. Units need systemd on the host (systemctl list-units --output=json).' });
-    return [...out, ...[...d.units].sort((a, b) => unitOrder(a) - unitOrder(b) || a.unit.localeCompare(b.unit)).map(u => unitEntry(h, u))];
-  }
-  const pd = procData(h); return pd.list.filter(p => p.unit === path).map(p => procEntry(h, p, pd));
-}
-// perspectives
-function procPerspBuild(related: Set<string>): void {
-  for (const h of [null, ...(DAEMON ? allHosts() : [])]) procData(h);
-  for (const n of nodeList()) {
-    if (n.kind !== 'term') continue;
-    const hostUrl = fsHostKey(n), h = hostUrl ? hostByUrl(hostUrl) : null, d = PROC.data[hostUrl]; if (!d) continue;
-    const pid = procShellPid(n, d); if (!pid) continue;
-    related.add(n.id);
-    const f = addNode({ kind: 'frame', name: n.name + (h ? ' @' + h.name : ''), mode: 'pack', shape: 'folder', derived: 'proc', owner: n.id, procPid: pid, procHost: hostUrl, host: h ? { name: h.name, url: h.url, token: h.token } : undefined, in: null, x: n.x - PAD, y: n.y - PAD - LABEL_H, w: Math.max(n.w + 2 * PAD, 520), h: n.h + 2 * PAD + LABEL_H });
-    adopt(n, f, null, true); procGhostsFill(f, d);
-  }
-}
-function procGhostsFill(f: FrameNode, d: ProcData): boolean {
-  const walk = (pid: number, depth: number, out: [ProcInfo, number][]) => { for (const c of d.kids[pid] || []) { if (out.length > 60) break; out.push([c, depth]); walk(c.pid, depth + 1, out); } return out; };
-  const have = new Map((kidsOf(f.id).filter(k => k.kind === 'ghost' && k.procPid) as GhostNode[]).map(k => [k.procPid!, k] as const)), want = walk(f.procPid!, 1, []), seen = new Set<number>();
-  let order = kidsOf(f.id).length, changed = false;
-  for (const [c, depth] of want) {
-    seen.add(c.pid); const g = have.get(c.pid);
-    const name = '· '.repeat(depth - 1) + c.comm + ' ' + c.pid, meta = c.cwd || '';
-    if (g) { if (g.name !== name || g.meta !== meta) { g.name = name; g.meta = meta; const L = live[g.id]; if (L) mountGhost(g, L); } continue; }
-    const n: GhostNode = { id: uid('n'), kind: 'ghost', ghost: true, procPid: c.pid, cmd: c.cmd, host: f.procHost || '', name, meta, in: f.id, order: order++, x: f.x + PAD, y: f.y + PAD, w: 260, h: 54 };
-    S.nodes[n.id] = n; mount(n); changed = true;
-  }
-  for (const [pid, g] of have) if (!seen.has(pid)) { removeGhost(g); changed = true; }
-  if (changed) { renumber(f); SEP.keep = f; relayout(f, true); SEP.keep = null; }
-  return changed;
-}
-function procPerspRefresh(h: Host | null): void {
-  const url = h ? h.url : '', d = PROC.data[url]; if (!d) return;
-  let changed = false;
-  for (const f of frameList()) if (f.derived === 'proc' && (f.procHost || '') === url) changed = procGhostsFill(f, d) || changed;
-  if (changed) { restack(); renderTree(); dirty(); }
-}
-setInterval(() => { if (perspCur() !== 'proc' || !S) return; const f = WS.cur && S.nodes[WS.cur] as FrameNode; if (!f || f.derived !== 'proc') return; if (DAEMON) procData(f.procHost ? hostByUrl(f.procHost) : null, true); else { procData(null, true); procPerspRefresh(null); } }, 2000);
-function unitPerspBuild(related: Set<string>): void {
-  const hosts = [null, ...(DAEMON ? allHosts() : [])];
-  let gx = 100, gy = 100;
-  for (const h of hosts) {
-    const url = h ? h.url : '', ud = unitsData(h), pd = procData(h);
-    if (ud.loading && !ud.at) { PERSP.unitWait = true; continue; }
-    const owned: Record<string, TermNode[]> = {};   // unit -> board terminals whose shell process sits in that unit's cgroup
-    for (const n of nodeList()) { if (n.kind !== 'term' || fsHostKey(n) !== url) continue; const pid = procShellPid(n, pd), p = (pid && pd.byPid[pid]) as ProcInfo | null; if (p?.unit) (owned[p.unit] ||= []).push(n); }
-    const hostTag = h ? { name: h.name, url: h.url, token: h.token } : undefined, hn = h ? ' @' + h.name : '';
-    for (const [uname, nodes] of Object.entries(owned)) {
-      const u = ud.units.find(x => x.unit === uname) || { unit: uname, active: 'active', sub: '', description: '' }, first = nodes[0];
-      const f = addNode({ kind: 'frame', name: uname + hn, mode: 'pack', shape: 'folder', derived: 'unit', unitName: uname, unitHost: url, unitState: u.active, host: hostTag, in: null, x: first.x - PAD, y: first.y - PAD - LABEL_H, w: 520, h: 300 });
-      for (const n of nodes) { related.add(n.id); adopt(n, f, null, true); }
-    }
-    if (!ud.units.length) continue;
-    const f = addNode({ kind: 'frame', name: 'units' + hn, mode: 'pack', shape: 'folder', derived: 'unit', unitHost: url, host: hostTag, in: null, x: gx, y: gy, w: 560, h: 320 }); gy += 400;
-    let order = 0;
-    for (const u of [...ud.units].sort((a, b) => unitOrder(a) - unitOrder(b) || a.unit.localeCompare(b.unit)).slice(0, 120)) {
-      if (owned[u.unit]) continue;
-      const g: GhostNode = { id: uid('n'), kind: 'ghost', ghost: true, unitName: u.unit, unitState: u.active, host: url, name: u.unit, meta: u.sub && u.sub !== u.active ? u.sub : '', in: f.id, order: order++, x: f.x + PAD, y: f.y + PAD, w: 280, h: 54 };
-      S.nodes[g.id] = g; mount(g);
-    }
-    renumber(f); relayout(f, true);
-  }
-}
 /* What /api/status answers: a host's health. */
 interface HostStatusReply {
   host: string; load?: number[]; mem?: { available: number; total: number }; disk?: { free: number; total: number }; uptime?: number | null;
   sessions?: { alive?: number };
   units: { error?: string; active: number; total: number; failed: number; failedNames?: string[] };
 }
-cmd('Units: list in the navigator', () => goAddr('unit:'));
-cmd('Processes: list in the navigator', () => goAddr('proc:'));
 // the status line: counts that are each a click to the matching place; the Attention query lists the same items
 function attnItems(): RgEntry[] {
   const items: RgEntry[] = [];
-  if (DAEMON) for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + h.name + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => { hostRetry(h.url, true); } });
-  for (const [url, d] of Object.entries(UNITS.data)) { const h = url ? hostByUrl(url) : null; for (const u of d?.units || []) if (u.active === 'failed') items.push({ ...unitEntry(h, u), kind: 'iattn', attn: 'bad', name: u.unit + ' failed' + (h ? ' @' + h.name : '') });
-  }
+  for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + h.name + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => { hostRetry(h.url, true); } });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.dead && live[n.id].backend!.exitReason !== 'hub_restart') items.push({ key: n.id, name: n.name + ' ended', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'shell exited' });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.parked) items.push({ key: n.id, name: n.name + ' parked', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'host unreachable' });
   for (const n of nodeList()) {   // agent cards, from the session feed (§3.4.6)
@@ -11981,12 +11063,11 @@ function attnItems(): RgEntry[] {
     else if (s.state === 'done') items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
   }
   const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: reviveAll });   // F-A14
-  if (DAEMON && S) for (const s of Object.values(SESS)) if (s.alive && !S.nodes[s.sid] && s.sid !== 'dock' && !String(s.sid).startsWith('ed-') && !(s.kind === 'pty' && s.sid.startsWith('attach_')))   // dock, attach terminals and edwind's PTYs are not cards
+  if (S) for (const s of Object.values(SESS)) if (s.alive && !S.nodes[s.sid] && s.sid !== 'dock' && !String(s.sid).startsWith('ed-') && !(s.kind === 'pty' && s.sid.startsWith('attach_')))   // dock, attach terminals and edwind's PTYs are not cards
     items.push({ key: 'orphan:' + s.sid, name: (s.kind === 'acp' ? agentLabel(s.acp?.agent) : s.pty?.fg?.comm || 'shell') + ' running without a card', kind: 'iattn', attn: 'bad', dir: false, meta: s.cwd || '', go: () => adoptOrphan(s) });
   for (const r of meshFlat().filter(obsWaits))   // F-A47: a session some harness reports; an agent card that waits is listed above. In a card, the card is the place
     items.push({ key: 'obs:' + r.id, name: meshName(r) + ' ' + meshWants(r.state), kind: 'iattn', attn: 'bad', dir: false, meta: '@' + r.host + ' · ' + meshDoing(r), ...(r.card ? { n: r.card } : { go: () => meshOpen(r.id) }) });
   const due = RV.loaded ? rvQueue().dueNow.length : 0; if (due) items.push({ key: 'attn:review', name: due + ' card' + (due === 1 ? '' : 's') + ' due', kind: 'iattn', dir: false, meta: 'review', go: () => setView('review') });
-  for (const t of allTasks()) { if (COL[t.kw] === 'DONE') continue; const due = taskDue(t); if (due && due <= TODAY) items.push({ key: 'attn:' + taskKey(t), name: (due < TODAY ? 'overdue ' : 'due today ') + plainTask(t.text).slice(0, 60), kind: 'iattn', attn: due < TODAY ? 'bad' : '', dir: false, meta: taskAddr(t), go: () => taskOpen(t) }); else if (COL[t.kw] === 'NEXT' && !t.session) items.push({ key: 'attn:' + taskKey(t), name: 'NEXT ' + plainTask(t.text).slice(0, 60), kind: 'iattn', dir: false, meta: taskAddr(t), go: () => taskOpen(t) }); }
   return items;
 }
 function attnList(): RgEntry[] { return attnItems(); }
@@ -12018,66 +11099,47 @@ function attnSeen(): void {
 function attnFocus(sid: string | null): void { attnSeen(); const n = sid && S?.nodes[sid]; if (n) focusOpen(n); else if (sid && OBS[sid]) meshOpen(sid); }
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.t === 'focus') attnFocus(String(e.data.sid)); });
 // Asked from a user gesture only (a new agent card, the chips, the palette); never on desktop-less phones.
-function notifyAsk(): void { try { if (DAEMON && MODE.v !== 'phone' && typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); } catch {} }
-cmd('Attention: notify me when a card needs a look while this tab is hidden', () => { if (typeof Notification === 'undefined') return toast('This browser has no notifications.'); Notification.requestPermission().then(p => toast('Notifications: ' + p)); }, '', () => DAEMON);
+function notifyAsk(): void { try { if (MODE.v !== 'phone' && typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); } catch {} }
+cmd('Attention: notify me when a card needs a look while this tab is hidden', () => { if (typeof Notification === 'undefined') return toast('This browser has no notifications.'); Notification.requestPermission().then(p => toast('Notifications: ' + p)); });
 cmd('Agents: revive all detached agents', () => reviveAll(), '', () => agentsDetached().length > 0);
 function attnCount(): number { try { return attnItems().length; } catch { return 0; } }
 function statusCounts(): StatusCounts {
-  const hosts = DAEMON ? allHosts() : [], down = hosts.filter(h => HOSTCONN[h.url]?.down).length;
-  let failed = 0; for (const d of Object.values(UNITS.data)) failed += (d?.units || []).filter(u => u.active === 'failed').length;
+  const hosts = allHosts(), down = hosts.filter(h => HOSTCONN[h.url]?.down).length;
   const acps = nodeList().filter(n => n.kind === 'acp'), st = (n: BoardNode) => SESS[n.id]?.state;
-  const agents = nodeList().filter(n => n.kind === 'term' && tagsOf(n).includes('agent') && !live[n.id]?.backend?.dead).length + acps.filter(n => st(n) && st(n) !== 'exited' && st(n) !== 'detached').length;
+  const agents = nodeList().filter(n => n.kind === 'term' && n.backend === 'pty' && tagsOf(n).includes('agent') && !live[n.id]?.backend?.dead).length + acps.filter(n => st(n) && st(n) !== 'exited' && st(n) !== 'detached').length;
   const waiting = acps.filter(n => ACP_BAD.has(st(n))).length;
   const due = RV.loaded ? rvQueue().dueNow.length : null;
-  const open = allTasks().filter(t => COL[t.kw] !== 'DONE'), tasks = open.length, dueToday = open.filter(t => taskDue(t) && taskDue(t)! <= TODAY).length;
   const mesh = INFO?.mesh ? meshFlat().filter(r => r.live) : [];
-  return { hosts: hosts.length, down, failed, agents, waiting, mesh: mesh.length, meshWaiting: mesh.filter(meshBad).length, due, tasks, dueToday };
+  return { hosts: hosts.length, down, agents, waiting, mesh: mesh.length, meshWaiting: mesh.filter(meshBad).length, due };
 }
 function statusRender(): void {
   const box = $('#st-host'); if (!box) return;
   const c = statusCounts(); box.replaceChildren();
   const add = (text: string, title: string, cls: string, fn: () => unknown) => { const b = el('button', 'stc' + (cls ? ' ' + cls : ''), text); b.title = title; b.onclick = fn; box.append(b); };
-  if (DAEMON && c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => { setView('ranger'); rgGo('root'); });
-  if (DAEMON || !DAEMON) add('✗ ' + c.failed, c.failed ? c.failed + ' failed unit(s). Click: units, failed first.' : 'No failed units. Click: units.', c.failed ? 'bad' : '', () => { goAddr('unit:'); });
+  if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => { setView('ranger'); rgGo('root'); });
   add('✦ ' + c.agents + (c.waiting ? ' · ' + c.waiting + ' waiting' : ''), c.agents + ' agent card(s) and shell(s) running an agent' + (c.waiting ? ', ' + c.waiting + ' waiting for you. Click: the next waiting card (F-A15).' : '. Click: filter the canvas by #agent.'), c.waiting ? 'bad' : '', () => {
     if (c.waiting) { notifyAsk(); attnNext(n => n.kind === 'acp' && ACP_BAD.has(SESS[n.id]?.state)); } else { setView('canvas'); tagFilter('agent'); }
   });
   if (INFO?.mesh) add('mesh ' + c.mesh + (c.meshWaiting ? ' · ' + c.meshWaiting + ' waiting' : ''), c.mesh + ' agent session(s) on the hosts of the mesh' + (c.meshWaiting ? ', ' + c.meshWaiting + ' waiting for you' : '') + '. Click: the Agents view (F-A48).', c.meshWaiting ? 'bad' : '', () => meshOpen(meshFlat().find(meshBad)?.id));
   if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => setView('review'));
-  add('☐ ' + c.tasks + (c.dueToday ? ' (' + c.dueToday + ' due)' : ''), c.tasks + ' open task(s) on the board and in the notes' + (c.dueToday ? ', ' + c.dueToday + ' scheduled or due by today' : '') + '. Click: the tasks view.', c.dueToday ? 'warn' : '', () => setView('tasks'));
   deskAttnTick(); deskQueryTick(); deskPager();
   const a = attnCount(), cards = attnBad().size;   // F-A15: with cards that need a look the chip steps through them; else it opens the list
   add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', ((e: MouseEvent) => { if (cards && !e.shiftKey) { notifyAsk(); attnNext(); } else { setView('ranger'); rgGo('attn:'); } }) as () => unknown);
 }
-function statusTick(): void { if (!S) return; if (DAEMON) { for (const h of [null, ...allHosts()]) if (!HOSTCONN[h ? h.url : '']?.down) unitsData(h); tasksLoad(); } else unitsData(null); statusRender(); }
+function statusTick(): void { if (S) statusRender(); }
 setInterval(statusTick, 20000); setTimeout(statusTick, 1500);
 cmd('Attention: what needs a look (addresses)', () => { setView('ranger'); rgGo('attn:'); }, '', () => true);
-cmd('Task: dispatch a task to an agent shell…', () => askName('Task (id, note:Title#^anchor, Page:line) [@host]', '', v => { const m = v.trim().match(/^(.*?)(?:\s+@([\w.-]+))?$/) as RegExpMatchArray; const t = findTask(m[1]); if (!t) return toast('No task ' + m[1] + ' (wb tasks lists them).'); dispatchTask(t, { host: m[2] }).then(r => toast('Dispatched to ' + r.shell + '.')).catch(e => toast(e.message)); }));
-cmd('Tasks: reload from the notes index', () => tasksLoad(true).then(r => toast(r.length + ' task(s) in the index.')), '', () => DAEMON);
 AGENT_TOOLS.push(
   { name: 'backlinks', description: 'Pages and notes that link to a title ([[Title]]): one line each with page:line and the linking text. Also the count of links out.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
     run: async ({ title }: { title: string }) => { await notesLoad(); await linksLoad(true); const e = linkEntity(title); const bl = backlinksOfTitle(e ? e.title : title); return [(e ? e.title : title) + ': ← ' + bl.length + ' in' + (e ? ', → ' + linkTargets(e).length + ' out' : ' (no page or note with this title)'), ...bl.map(b => `${b.title}:${b.line} · ${b.text.slice(0, 120)}`)].join('\n'); } },
   { name: 'journal', description: 'Open or create the journal entry for a day (YYYY-MM-DD or "today"); or step: "next" / "previous" from the open day.', inputSchema: { type: 'object', properties: { day: { type: 'string' } } },
     run: async ({ day }: { day?: string } = {}) => { const d = (day || 'today').trim(); const r: { name?: string; title?: string; path?: string } | null = d === 'next' ? await journalStep(1) : d === 'previous' || d === 'prev' ? await journalStep(-1) : await journalOpen(d === 'today' ? TODAY : d); return r ? 'journal ' + (r.name || r.title || r.path) : 'no entry'; } },
-  { name: 'list_tasks', description: 'Tasks on the board pages and in the notes index: one line each with its reference (task:<id> or Page:line), keyword, title, date, session. status: todo | next | waiting | done | open.', inputSchema: { type: 'object', properties: { status: { type: 'string' } } },
-    run: async ({ status }: { status?: string } = {}) => { await tasksLoad(true); let ts = allTasks(); const st = (status || 'open').toLowerCase(); if (st === 'open') ts = ts.filter(t => COL[t.kw] !== 'DONE'); else if (st !== 'all') ts = ts.filter(t => COL[t.kw] === st.toUpperCase()); return ts.map(t => `${taskAddr(t)} · ${t.kw} · ${plainTask(t.text)}${t.priority ? ' [#' + t.priority + ']' : ''}${t.deadline ? ' · deadline ' + t.deadline : t.scheduled ? ' · scheduled ' + t.scheduled : ''}${t.session ? ' · ' + t.session : ''}`).join('\n') || '(no tasks)'; } },
-  { name: 'set_task', description: 'Change a task\'s keyword: TODO NEXT WAITING HOLD SOMEDAY DONE CANCELLED. task: task:<id>, ^anchor, note:Title#^anchor, or Page:line.', inputSchema: { type: 'object', properties: { task: { type: 'string' }, keyword: { type: 'string' } }, required: ['task', 'keyword'] },
-    run: async ({ task, keyword }: { task: string; keyword: string }) => { await tasksLoad(true); const t = findTask(task); if (!t) throw new Error('no task ' + task); const kw = String(keyword).toUpperCase(); if (!TASK_KWS.includes(kw)) throw new Error('keyword must be one of ' + TASK_KWS.join(' ')); if (!await taskSetKw(t, kw)) throw new Error('could not write ' + kw + ' into ' + taskAddr(t)); return taskAddr(t) + ' → ' + kw; } },
-  { name: 'dispatch_task', description: 'Paste a task (title and body) into a shell running an agent, then write session:: and dispatched:: into the task and move TODO to NEXT. task: task:<id>, ^anchor, note:Title#^anchor or Page:line; host: a name from hosts.json; shell: a board path to use instead of the first #agent shell.', inputSchema: { type: 'object', properties: { task: { type: 'string' }, host: { type: 'string' }, shell: { type: 'string' } }, required: ['task'] },
-    run: async ({ task, host, shell }: { task: string; host?: string; shell?: string }) => { await tasksLoad(true); const t = findTask(task); if (!t) throw new Error('no task ' + task); const r = await dispatchTask(t, { host, shell }); return `dispatched ${taskAddr(t)} to ${r.shell} (${r.session}): ${r.text.slice(0, 120)}`; } }
 );
 AGENT_TOOLS.push(
-  { name: 'list_procs', description: 'Processes on a host from /proc: pid, parent, command, cwd, unit; board shells are marked with their card. pid: subtree root (empty = the roots). host: a name from hosts.json (empty = the serving daemon).', inputSchema: { type: 'object', properties: { host: { type: 'string' }, pid: { type: 'number' } } },
-    run: async ({ host, pid }: { host?: string; pid?: number } = {}) => { const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host); const d = await procLoad(h); const walk = (p: number, depth: number, out: string[]) => { for (const c of d.kids[p] || []) { if (out.length > 400) break; out.push('  '.repeat(depth) + `proc:${h ? '@' + h.name : ''}/${c.pid} · ${c.comm}${c.node && S.nodes[c.node] ? ' · card ' + S.nodes[c.node].name : ''}${c.unit ? ' · ' + c.unit : ''}${c.cwd ? ' · ' + c.cwd : ''}`); walk(c.pid, depth + 1, out); } return out; };
-      const roots = pid ? [d.byPid[+pid]].filter(Boolean) : d.list.filter(p => !d.byPid[p.ppid] || p.ppid === 0); const out: string[] = []; for (const r of roots) { out.push(`proc:${h ? '@' + h.name : ''}/${r.pid} · ${r.comm}${r.cmd ? ' · ' + r.cmd.slice(0, 80) : ''}`); walk(r.pid, 1, out); } return out.join('\n') || '(nothing)'; } },
-  { name: 'list_units', description: 'systemd units on a host: unit:@host/name · active/sub · description, failed first. host: a name from hosts.json (empty = the serving daemon).', inputSchema: { type: 'object', properties: { host: { type: 'string' } } },
-    run: async ({ host }: { host?: string } = {}) => { const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host); const d = await unitsLoad(h); if (d.error && !d.units.length) throw new Error(d.error); return [...d.units].sort((a, b) => unitOrder(a) - unitOrder(b) || a.unit.localeCompare(b.unit)).map(u => `unit:${h ? '@' + h.name : ''}/${u.unit} · ${u.active}${u.sub && u.sub !== u.active ? '/' + u.sub : ''} · ${u.description}`).join('\n') || '(no units)'; } },
-  { name: 'unit_status', description: 'systemctl status of one unit (unit:@host/name or a bare name with host).', inputSchema: { type: 'object', properties: { unit: { type: 'string' }, host: { type: 'string' } }, required: ['unit'] },
-    run: async ({ unit, host }: { unit: string; host?: string }) => { const a = parseAddr(unit); let h = host ? hostByName(host) : null, name = unit; if (a && a.kind === 'unit') { h = a.host ? hostByName(a.host) : h; if (a.host && !h) throw new Error('unknown host @' + a.host); name = a.path.replace(/^\/+/, ''); } const j = await unitShow(h, name); if (j.error && !j.status) throw new Error(j.error); return j.status || JSON.stringify(j.props || {}); } },
   { name: 'host_status', description: 'Health of a host: load, memory, disk, uptime, shells, unit counts (failed names). host: a name from hosts.json (empty = the serving daemon).', inputSchema: { type: 'object', properties: { host: { type: 'string' } } },
-    run: async ({ host }: { host?: string } = {}) => { const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host); if (!DAEMON) { const u = demoUnits(); return `demo host · load 0.4 · units ${u.filter(x => x.active === 'active').length}/${u.length} active, ${u.filter(x => x.active === 'failed').length} failed (${u.filter(x => x.active === 'failed').map(x => x.unit).join(', ')})`; } const j: HostStatusReply = await (await hFetch(h, '/api/status')).json(); const gb = (b: number) => (b / 2 ** 30).toFixed(1) + ' G'; return [`@${j.host}`, j.load ? 'load ' + j.load.map(x => x.toFixed(2)).join(' ') : '', j.mem ? 'mem ' + gb(j.mem.available) + ' free of ' + gb(j.mem.total) : '', j.disk ? 'disk / ' + gb(j.disk.free) + ' free of ' + gb(j.disk.total) : '', j.uptime != null ? 'up ' + Math.floor(j.uptime / 3600) + ' h' : '', `shells ${j.sessions?.alive ?? '?'}`, j.units?.error ? 'units: ' + j.units.error : `units ${j.units.active}/${j.units.total} active, ${j.units.failed} failed` + (j.units.failedNames?.length ? ' (' + j.units.failedNames.join(', ') + ')' : '')].filter(Boolean).join(' · '); } }
+    run: async ({ host }: { host?: string } = {}) => { const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host); const j: HostStatusReply = await (await hFetch(h, '/api/status')).json(); const gb = (b: number) => (b / 2 ** 30).toFixed(1) + ' G'; return [`@${j.host}`, j.load ? 'load ' + j.load.map(x => x.toFixed(2)).join(' ') : '', j.mem ? 'mem ' + gb(j.mem.available) + ' free of ' + gb(j.mem.total) : '', j.disk ? 'disk / ' + gb(j.disk.free) + ' free of ' + gb(j.disk.total) : '', j.uptime != null ? 'up ' + Math.floor(j.uptime / 3600) + ' h' : '', `shells ${j.sessions?.alive ?? '?'}`, j.units?.error ? 'units: ' + j.units.error : `units ${j.units.active}/${j.units.total} active, ${j.units.failed} failed` + (j.units.failedNames?.length ? ' (' + j.units.failedNames.join(', ') + ')' : '')].filter(Boolean).join(' · '); } }
 );
-window.__canvas = { OBS, MESH, meshRows, meshFlat, meshOpen, s2w, clipRecall, pasteData, pasteItems, pasteText, imagesOnCanvas, copyItems, imgUrl, typeInto, cardInput, setTool, SEL, PICKED, pickInRect, pickClear, pickToggle, removeSelection, removeUndo, sketchFromSelection, renderInk, inkBox, addShape, applyCam, wsFill, ASPECTS, aspectSize, tileAspect, tileAspectCycle, screenAspect, camArea, fitChrome, fitChromeAll, zoomAt, WS, wsEnter, wsLeave, findNode, graphSelect, jumpFolder, RESIZING, nodeResized, frameResized, tileFolder, packFolder, PHI, findPage, openPage, LINKS, linksLoad, linkEntities, linkTargets, backlinkCount, backlinksOfTitle, noteTree, noteKids, journalDays, journalOpen, journalStep, journalCurrentDay, linkPerspFrom, TASKS, tasksLoad, allTasks, findTask, dispatchTask, taskSetKw, taskText, collectTasks, renderTasks, TK, PROC, UNITS, procData, procLoad, unitsData, unitsLoad, unitShow, attnItems, statusCounts, statusRender, procRelList, unitRelList, shellRef, shellLogs, hostByName, termLines, rgParent, addrOf, parseAddr, keyToAddr, addrToKey, goAddr, resolveAddr, rgEntries, rgGo, rgPreview, RG, notesLoad, get NOTES() { return NOTES; }, hashSync, fsIdent, fsExpand, ghostOpen, fsFrameFor, fsDrop, perspEdgesRebuild, HOSTCONN, get HOSTLIST() { return HOSTLIST; }, hostOf, hostRes, hostRetry, rgFsList, fsSplit, PERSP, perspSet, perspCur, perspRebuild, setModeCascade, folderMode, fitAll, separateAll, separate, SEP, footprint, moveTree, placeAny, foldToggle, foldCycle, packFold, unfold, FOCUS, LEADER, setLeader, isLeader, wsGo, wsTop, focusOpen, focusClose, focusHide, optimise, neighbour, leaderOpen, leaderKey, renderTree, addNode, spawnChild, tagsOf, setTags, retag, tagFilter, get TAG_FILTER() { return TAG_FILTER; }, newWeb, newSketch, newArtifactFromFile, sketchClear, RV, renderReview, rvGrade, rvReveal, FSRS, newArtifact, artPublish, htmlBlocks, tearOutBlock, boardAdopt, HOSTS, get INFO() { return INFO; }, get DAEMON() { return DAEMON; }, MODE, rgKey, renderRanger, fuzzy, CMDS, palSearch, setTheme, sideTab, toggleDockTerm, INK, inkTrack, commitStroke, get S() { return S; }, live, setView, G, ED, adopt, setMode, containerAt, kidsOf, stashed, findFolder, AGENT_TOOLS, jumpNode, removeNode, SAVE, NET, SESS, BARS, WAKE, get BOARD_ETAG() { return BOARD_ETAG; }, get BOOTED() { return BOOTED; }, unsaved, pageText: pageTextById, pageState, pageAnchors, pagePoint, pageEdit, pageSetText, FR, frFocus, frSchedule, frUpdate, frAdopt, frWhenBuf, frOpenToday, frFileOpen, fsMv, noteOpen, dirty, boardChanged, changeCount, netKick, termTheme, pickShell, shellDefault, webUrlOk, AcpBackend, newAgentCard, lineDiff, elicitForm };  // for tests and debugging
+window.__canvas = { OBS, MESH, meshRows, meshFlat, meshOpen, s2w, clipRecall, pasteData, pasteItems, pasteText, imagesOnCanvas, copyItems, imgUrl, typeInto, cardInput, setTool, SEL, PICKED, pickInRect, pickClear, pickToggle, removeSelection, removeUndo, sketchFromSelection, renderInk, inkBox, addShape, applyCam, wsFill, ASPECTS, aspectSize, tileAspect, tileAspectCycle, screenAspect, camArea, fitChrome, fitChromeAll, zoomAt, WS, wsEnter, wsLeave, findNode, graphSelect, jumpFolder, RESIZING, nodeResized, frameResized, tileFolder, packFolder, PHI, findPage, openPage, LINKS, linksLoad, linkEntities, linkTargets, backlinkCount, backlinksOfTitle, noteTree, noteKids, journalDays, journalOpen, journalStep, journalCurrentDay, linkPerspFrom, attnItems, statusCounts, statusRender, shellRef, shellLogs, hostByName, termLines, rgParent, addrOf, parseAddr, keyToAddr, addrToKey, goAddr, resolveAddr, rgEntries, rgGo, rgPreview, RG, notesLoad, get NOTES() { return NOTES; }, hashSync, fsIdent, fsExpand, ghostOpen, fsFrameFor, fsDrop, perspEdgesRebuild, HOSTCONN, get HOSTLIST() { return HOSTLIST; }, hostOf, hostRes, hostRetry, rgFsList, fsSplit, PERSP, perspSet, perspCur, perspRebuild, setModeCascade, folderMode, fitAll, separateAll, separate, SEP, footprint, moveTree, placeAny, foldToggle, foldCycle, packFold, unfold, FOCUS, LEADER, setLeader, isLeader, wsGo, wsTop, focusOpen, focusClose, focusHide, optimise, neighbour, leaderOpen, leaderKey, renderTree, addNode, spawnChild, tagsOf, setTags, retag, tagFilter, get TAG_FILTER() { return TAG_FILTER; }, newWeb, newSketch, newArtifactFromFile, sketchClear, RV, renderReview, rvGrade, rvReveal, FSRS, newArtifact, artPublish, htmlBlocks, tearOutBlock, boardAdopt, HOSTS, get INFO() { return INFO; }, MODE, rgKey, renderRanger, fuzzy, CMDS, palSearch, setTheme, sideTab, toggleDockTerm, get S() { return S; }, live, setView, G, ED, adopt, setMode, containerAt, kidsOf, stashed, findFolder, AGENT_TOOLS, jumpNode, removeNode, SAVE, NET, SESS, BARS, WAKE, get BOARD_ETAG() { return BOARD_ETAG; }, get BOOTED() { return BOOTED; }, unsaved, pageText: pageTextById, pageState, pageAnchors, pagePoint, pageEdit, pageSetText, FR, frFocus, frSchedule, frUpdate, frAdopt, frWhenBuf, frOpenToday, frFileOpen, fsMv, noteOpen, dirty, boardChanged, changeCount, netKick, termTheme, pickShell, shellDefault, webUrlOk, AcpBackend, newAgentCard, lineDiff, elicitForm };  // for tests and debugging
 Object.assign(window.__canvas, { reviveAll, agentsDetached, ATTN_SIG, attnFocus, attnSeen, MODE, artHead, artMount, dbLoad, keyContext, keyInterior, leaveCard, hintsOpen, hintsClose, HINTS, ARR, arrangeOpen, cardActions, KC, focusMove, graphMove });
 Object.defineProperty(window.__canvas, 'activeId', { get: () => activeId });   // Object.assign would copy a getter's value once
 Object.defineProperty(window.__canvas, 'spaceHeld', { get: () => space });
@@ -12086,6 +11148,6 @@ Object.assign(window.__canvas, { DESK, deskGo, deskSend, deskList, deskAt, deskP
   deskPlace, deskBack, deskColumns, columnsShow, deskColumnOf, deskRevert, deskSaveState, deskDescribe, WIN, perspSwitch,
   deskQuery, deskQueryParse, deskQuerySet, deskQueryTick, MOTION, LOD, WHEEL, FLIP, TAP, FTOUCH, KM4, kmFlush, frKeymaps, settle });
 Object.defineProperty(window.__canvas, 'lastLod', { get: () => lastLod });
-Object.assign(window.__canvas, { pickChip, pdfFromPath, pdfsOnCanvas, pdfText, pdfSel, pdfQuote, pdfFind, pdfGo, pdfWhere, pdfPeek, peekGo, pdfUrl, jumpRef, selectionOf, pipeFrom, opNew, opRun, opRunStale, opSig, opStale, opInputs, opExtract, sketchSvg, sketchPng, sketchCopy, sketchInk, badgeOf });
+Object.assign(window.__canvas, { pickChip, pdfFromPath, pdfsOnCanvas, pdfText, pdfSel, pdfQuote, pdfFind, pdfGo, pdfWhere, pdfPeek, peekGo, pdfUrl, jumpRef, selectionOf, pipeFrom, sketchSvg, sketchPng, sketchCopy, sketchInk, badgeOf });
 boot();
 })();

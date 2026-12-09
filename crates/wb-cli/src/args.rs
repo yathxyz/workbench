@@ -20,12 +20,11 @@ pub const USAGE: &str = "usage: wb buf ls [--json]
        wb desk query [N] WORD... [--timeout SECS] [--socket PATH]
 ";
 
-/// Board tools that `wb` does not run (W-14): hosts, units and tmux.
+/// Board tools that `wb` does not run (W-14): hosts and tmux.
 pub const DROPPED_TOOLS: &[&str] = &[
     "list_hosts",
     "host_folder",
     "host_status",
-    "unit_control",
     "list_tmux",
     "adopt_tmux",
 ];

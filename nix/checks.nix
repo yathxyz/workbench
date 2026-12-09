@@ -212,9 +212,8 @@ in
 
   # tests/ui.mts (the frontend's) in headless Chromium from nixpkgs. It starts the harness from
   # WB_HARNESS and imports Playwright from WB_PLAYWRIGHT. The browser reaches the harness's Caddy
-  # through ui.mts's own 127.0.0.1:18443 forwarder, which accepts only this build's uid. Pages are
-  # Edwin frames (edwind from the edwin input on PATH); the demo section runs without
-  # edwind, where pages are read-only (edwind spec R9.21).
+  # through ui.mts's forwarder at the harness's publicOrigin, which accepts only this build's uid.
+  # Read-only pages run without an edit socket; editing checks use Edwin frames and edwind from PATH.
   ui = uiCheck;
 
   # lib.adapterCheck against the stub, so the probe and its plumbing run here too; the real

@@ -11,7 +11,7 @@ declare global { const wb: { use(name: string): Promise<any> }; }   // any: each
 export const ROOT = process.argv[2] || process.env.WB_WEB_ROOT, HARNESS = process.env.WB_HARNESS!;
 export const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-ui-'));
 
-// Values passed from earlier sections, in filename order. The demo and daemon share one browser.
+// Values passed from earlier checks, in run order.
 class UiState {
   browser!: Browser;
   DAY!: string;

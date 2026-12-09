@@ -15,7 +15,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use axum::body::Body as ResponseBody;
+use axum::body::{Body as ResponseBody, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG,
@@ -31,7 +31,7 @@ use crate::AppState;
 use crate::http::{ApiError, Body, Param};
 
 /// The largest image or PDF taken, in bytes.
-pub const BLOB_MAX: usize = 32 << 20;
+const BLOB_MAX: usize = 32 << 20;
 
 /// `POST /blob`, relative to `/api`.
 pub fn api_routes() -> Router<AppState> {
@@ -52,7 +52,7 @@ fn blob_dir(app: &AppState) -> PathBuf {
 }
 
 /// The image type of `b` from its first bytes, `None` for anything else.
-pub fn sniff(b: &[u8]) -> Option<&'static str> {
+fn sniff(b: &[u8]) -> Option<&'static str> {
     let at = |from: usize, sig: &[u8]| b.get(from..from + sig.len()) == Some(sig);
     if at(0, b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -70,7 +70,7 @@ pub fn sniff(b: &[u8]) -> Option<&'static str> {
 }
 
 /// The type of a blob the store takes: an image (`sniff`) or a PDF.
-pub fn sniff_blob(b: &[u8]) -> Option<&'static str> {
+fn sniff_blob(b: &[u8]) -> Option<&'static str> {
     sniff(b).or_else(|| b.starts_with(b"%PDF-").then_some("application/pdf"))
 }
 
@@ -100,14 +100,14 @@ async fn put_blob(State(app): State<AppState>, Body(body): Body) -> Response {
         .into_response();
     };
     let size = body.len();
-    match store(&app, body.to_vec()).await {
+    match store(&app, body).await {
         Ok(hash) => Json(json!({"hash": hash, "type": kind, "size": size})).into_response(),
         Err(e) => io_failure("cannot store the image", &e),
     }
 }
 
 /// Stores `body` under its hash and answers the hash. The caller has sniffed it.
-pub async fn store(app: &AppState, body: Vec<u8>) -> io::Result<String> {
+async fn store(app: &AppState, body: Bytes) -> io::Result<String> {
     let hash = hex(&Sha256::digest(&body));
     let dir = blob_dir(app);
     let name = hash.clone();
@@ -123,20 +123,6 @@ pub async fn store(app: &AppState, body: Vec<u8>) -> io::Result<String> {
     .await
     .map_err(io::Error::other)??;
     Ok(hash)
-}
-
-/// A stored image's bytes and type; `None` for a bad hash, a missing blob or a PDF.
-pub async fn read_image(app: &AppState, hash: &str) -> Option<(Vec<u8>, &'static str)> {
-    if !is_hash(hash) {
-        return None;
-    }
-    let path = blob_dir(app).join(hash);
-    let bytes = tokio::task::spawn_blocking(move || fs::read(path))
-        .await
-        .ok()?
-        .ok()?;
-    let kind = sniff(&bytes)?;
-    Some((bytes, kind))
 }
 
 /// Writes `body` to `dir/name` without a window where the name holds part of it. Each

@@ -88,9 +88,9 @@ test('the checker catches a conflict, a reserved key, and a key a card gives up 
   const canvas = K.MAPS.canvas, global = K.MAPS.global;
   try {
     K.MAPS.canvas = [...canvas, ['f', 'fit', 'twice'], ['C-w', 'fit', 'closes the tab'], ['C-SPC', 'fit', 'the leader']];
-    K.MAPS.global = global.filter(r => r[0] !== 'M-v');
+    K.MAPS.global = global.filter(r => r[0] !== 'M-b');
     const r = K.check();
-    for (const want of ['K1 canvas: f is bound twice', 'browser canvas: C-w', 'leader canvas: C-SPC', 'K2 text: leaves M-v'])
+    for (const want of ['K1 canvas: f is bound twice', 'browser canvas: C-w', 'leader canvas: C-SPC', 'K2 text: leaves M-b'])
       assert.ok(r.errors.some(x => x.startsWith(want)), want);
     // a key added to the board never reaches past a card that needs it: the walk stops at the card
     K.MAPS.global = [...global, ['C-l', 'fit', 'stolen']]; K.reindex();

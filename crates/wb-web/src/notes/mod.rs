@@ -1,4 +1,4 @@
-//! Notes, tasks, reviews, cards, the journal and appends (design §3.5.5, edwind spec
+//! Notes, reviews, cards, the journal and appends (design §3.5.5, edwind spec
 //! §11.3): each route is a `call` to edwind over `edit.sock`, and the `value` of its
 //! `result` is the response body. While edwind is unreachable, or `web.json` names no
 //! `editSocket`, every route is 503 (R11.8). Paths are relative to `/api`.
@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::edit_client::{EditHandle, NOT_RUNNING};
-use crate::http::{ApiError, ApiQuery, Body, Param, not_found};
+use crate::http::{ApiError, ApiQuery, Body, not_found};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -20,9 +20,6 @@ pub fn routes() -> Router<AppState> {
         .route("/links", get(links))
         .route("/cards", get(cards))
         .route("/reviews", get(reviews).post(reviews_append))
-        // Creating tasks is a removed feature (design §3.5.5), not a wrong method.
-        .route("/tasks", get(tasks).post(not_found))
-        .route("/task/{id}", get(task).post(task_set))
         // `GET /api/journal` was removed with the prototype (design §3.5.5).
         .route("/journal", post(journal).get(not_found))
         .route("/notes/append", post(append))
@@ -110,32 +107,6 @@ async fn reviews_append(State(app): State<AppState>, Body(body): Body) -> Reply 
         app.edit.as_ref(),
         "notes-reviews-append",
         json!([{"reviews": reviews}]),
-    )
-    .await
-}
-
-async fn tasks(State(app): State<AppState>) -> Reply {
-    forward(app.edit.as_ref(), "notes-tasks", json!([])).await
-}
-
-async fn task(State(app): State<AppState>, Param(id): Param<String>) -> Reply {
-    forward(app.edit.as_ref(), "notes-task", json!([{"id": id}])).await
-}
-
-/// `{kw, set?}`: the keyword, and the fields to set on the task line. The edit is
-/// attributed to the frame kind, as the board's own edits are.
-async fn task_set(
-    State(app): State<AppState>,
-    Param(id): Param<String>,
-    Body(body): Body,
-) -> Reply {
-    let body = object(&body)?;
-    let kw = required_str(&body, "kw")?;
-    let set = body.get("set").cloned().unwrap_or(Value::Null);
-    forward(
-        app.edit.as_ref(),
-        "notes-task-set",
-        json!([{"id": id, "kw": kw, "set": set, "by": {"kind": "frame"}}]),
     )
     .await
 }

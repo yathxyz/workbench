@@ -48,8 +48,8 @@ for p in web web/tsconfig.sw.json tests; do tools/node_modules/.bin/tsc -p $p; d
 node tools/strip.mts --web web /tmp/web-root   # web/ with each .ts as .js
 ```
 
-`tests/harness.py` starts wb-hub, wb-web and a test Caddy with temporary configuration and
-prints their addresses as one JSON line:
+`tests/harness.py` starts wb-hub, edwind, wb-web and a test Caddy with temporary configuration and
+prints their addresses as one JSON line. Pass `--no-edit` to omit the edit socket and see pages read-only:
 
 ```sh
 python3 -I tests/harness.py --bin-dir target/debug --web-root "$(nix build --no-link --print-out-paths .#workbench-web)"
@@ -72,6 +72,8 @@ machine your browser runs on with `ssh -L 18443:<caddySocket> <host>`, then open
 `http://127.0.0.1:18443`. `kill -HUP <harness pid>` restarts wb-web while the shells keep running.
 
 ## Deploy
+
+**Before upgrading from a version with media cards:** Remove `services.workbench.media.providers` from your NixOS configuration, even if it is set to `{}`. The option no longer exists, so leaving it defined prevents evaluation. If you maintain `/etc/workbench/web.json` yourself, remove the entire top-level `media` key before restarting wb-web. Even `"media": null` is an unknown field and prevents startup.
 
 The flake exports `nixosModules.workbench`. A minimal configuration:
 
