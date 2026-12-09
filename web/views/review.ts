@@ -93,17 +93,22 @@ function rvCloze(c: RvCard, show: boolean): DocumentFragment {
   while ((m = re.exec(c.text!))) { frag.append(c.text!.slice(last, m.index)); const s = el('span'); if (+m[1] === c.cloze) { s.className = show ? 'cloze' : 'blank'; s.textContent = m[2]; } else s.textContent = m[2]; frag.append(s); last = re.lastIndex; }
   frag.append(c.text!.slice(last)); return frag;
 }
-export async function renderReview() {
+export async function renderReview(preserve = false) {
   await rvLoad();
   const q = rvQueue();
   $('#rv-due')!.textContent = q.dueNow.length as unknown as string; $('#rv-new')!.textContent = q.list.filter(x => !x.st && !x.skip).length as unknown as string;
   $('#rv-learnt')!.textContent = q.list.filter(x => x.st && x.st.s >= 21).length as unknown as string; $('#rv-done')!.textContent = RV.done as unknown as string;
   $('#rv-source')!.textContent = RV.source;
-  if (!RV.cur || !q.dueNow.some(x => x.c.id === RV.cur!.id)) RV.cur = q.dueNow[0]?.c || null;
+  const previous = RV.cur, c = RV.cur = q.dueNow.find(x => x.c.id === previous?.id)?.c ?? q.dueNow[0]?.c ?? null;
+  if (preserve && c && c === previous) {
+    if (RV.mode === 'pen') rvResizeInk();
+    if (RV.mode === 'type' && !RV.revealed && !document.activeElement?.closest('#v-review')) $('#rv-typein')!.focus();
+    rvSide(c);
+    return;
+  }
   RV.revealed = false; RV.shownAt = Date.now();
   ['#rv-answer', '#rv-diff', '#rv-ai', '#rv-done-box', '#rv-typebox', '#rv-inkwrap'].forEach(s => { $(s)!.hidden = true; });
   $('#rv-grades')!.hidden = true; $('#rv-reveal')!.hidden = false;
-  const c = RV.cur;
   if (!c) { $('#rv-face')!.textContent = ''; $('#rv-cdeck')!.textContent = RV.deck; $('#rv-ckind')!.textContent = ''; $('#rv-done-box')!.hidden = false; $('#rv-reveal')!.hidden = true; rvSide(null); return; }
   if (!RV.touched && (c.kind === 'type' || c.kind === 'pen')) rvSetMode(c.kind, true);
   $('#rv-cdeck')!.textContent = `${c.file} · ${c.deck || 'no deck'}`; $('#rv-ckind')!.textContent = `${c.kind} · ${c.id}`;
@@ -174,7 +179,7 @@ export function mountReview(context: ViewContext) {
   const pt: (e: PointerEvent) => RvInkPoint = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || 0.5 }; };
   cv.addEventListener('pointerdown', e => { RV.drawing = true; cv.setPointerCapture(e.pointerId); RV.ink.push([pt(e)]); });
   cv.addEventListener('pointermove', e => { if (!RV.drawing) return; RV.ink[RV.ink.length - 1].push(pt(e)); rvRedraw(); });
-  ['pointerup', 'pointercancel'].forEach(t => cv.addEventListener(t, () => { RV.drawing = false; }));
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => cv.addEventListener(t, () => { RV.drawing = false; }));
   $('#rv-clearink')!.onclick = rvClearInk;
   window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); });
   $('#rv-reveal')!.onclick = rvReveal;
@@ -182,7 +187,7 @@ export function mountReview(context: ViewContext) {
   ($$('#rv-modes button') as HTMLButtonElement[]).forEach(b => b.onclick = () => { rvSetMode(b.dataset.mode as RvMode); renderReview(); });
   $('#rv-undo')!.onclick = rvUndo; $('#rv-suspend')!.onclick = () => rvFlag(-1); $('#rv-bury')!.onclick = () => rvFlag(-2);
   $('#rv-ask')!.onclick = rvAsk;
-  $('#rv-reload')!.onclick = () => { RV.cur = null; rvLoad(true).then(renderReview); };
+  $('#rv-reload')!.onclick = () => { RV.cur = null; rvLoad(true).then(() => renderReview()); };
   $('#rv-typein')!.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); rvReveal(); (e.target as HTMLElement).blur(); } });
   $('#rv-deck')!.onchange = (e: Event) => { RV.deck = (e.target as HTMLSelectElement).value; RV.cur = null; renderReview(); };
   $('#rv-ret')!.oninput = (e: Event) => { RV.ret = +(e.target as HTMLInputElement).value; $('#rv-retv')!.textContent = RV.ret.toFixed(2); if (RV.revealed) { const pv = FSRS.preview(FSRS.state(rvReviewsFor(RV.cur!.id)), Date.now(), RV.ret); for (const g of [1, 2, 3, 4]) $('#rv-iv' + g)!.textContent = fmtIv(pv[g]); } rvSide(RV.cur); };
@@ -226,5 +231,5 @@ export function registerReview(): void {
       } },
   );
   cmd('View: Review (flashcards)', () => setView('review'), '@view.review');
-  cmd('Review: reload cards from notes', () => { RV.cur = null; rvLoad(true).then(renderReview); }, '', () => VIEW === 'review');
+  cmd('Review: reload cards from notes', () => { RV.cur = null; rvLoad(true).then(() => renderReview()); }, '', () => VIEW === 'review');
 }

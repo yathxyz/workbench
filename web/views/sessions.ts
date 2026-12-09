@@ -1,21 +1,34 @@
 import { SESS } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
-import { mountAcp } from '../cards/agent';
+import { AcpBackend, mountAcp } from '../cards/agent';
 import { el } from '../core/dom';
 
 export const OBS: Record<string, ObservedSession> = Object.create(null);
 export type SessionRef = { sid: string; epoch: number; source: string };
 export type SessionViewer = { node: TermNode | AcpNode; live: LiveEntry; detach(): void };
 
+// Detached composer text belongs to this page, not the board or the hub.
+const drafts = new Map<string, { epoch: number; text: string }>();
+
 // Mount the control, not a canvas card. Only the explicit observed-terminal
 // action owns a helper process; a hub session is always borrowed.
-function mountViewer(at: HTMLElement, node: TermNode | AcpNode, epoch?: number): SessionViewer {
+function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef): SessionViewer {
   const host = el('div', 'mesh-live k-' + node.kind), hdr = el('div', 'hdr'), body = el('div', 'body');
   hdr.append(el('i', 'dot'), el('span', 'badge')); host.append(hdr, body); at.append(host);
   const live: LiveEntry = { el: host, hdr, body };
-  if (node.kind === 'acp') mountAcp(node, live, epoch); else mountTerm(node, live, epoch);
+  const key = ref && node.kind === 'acp' ? JSON.stringify([ref.source, ref.sid]) : '';
+  if (node.kind === 'acp') mountAcp(node, live, ref?.epoch); else mountTerm(node, live, ref?.epoch);
+  if (key) {
+    const draft = drafts.get(key);
+    if (draft && draft.epoch === ref!.epoch) live.ta!.value = draft.text;
+    drafts.delete(key);
+  }
   return { node, live, detach() {
+    if (key && live.backend instanceof AcpBackend) {
+      const text = live.backend.unsentPrompt();
+      if (text) drafts.set(key, { epoch: ref!.epoch, text });
+    }
     if (node.kind === 'term' && node._attach) live.backend?.kill?.(); else live.backend?.dispose?.();
     live.ro?.disconnect(); clearTimeout(live.fitT); host.remove();
     // xterm queues its initial viewport sync even when disposed immediately.
@@ -48,6 +61,6 @@ export const sessionClient = {
     if (!canAttach(s)) throw new Error('No session viewer on ' + s.host);
     const base = { id: s.sid, name: name ?? s.acp?.title ?? s.sid, x: 0, y: 0, w: 560, h: 520 };
     return mountViewer(at, s.kind === 'acp' ? { ...base, kind: 'acp', agent: s.acp?.agent || '', cwd: s.cwd || '' }
-      : { ...base, kind: 'term', backend: 'pty', env: {} }, s.createdAt);
+      : { ...base, kind: 'term', backend: 'pty', env: {} }, ref);
   },
 };

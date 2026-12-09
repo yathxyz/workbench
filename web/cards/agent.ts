@@ -845,6 +845,9 @@ export class AcpBackend implements CardBackend {
     }
     if (!this.disposed) { if (send) this.submit(); if (focus) this.L.ta.focus(); this.schedule(); }
   }
+  unsentPrompt(): string {
+    return this.editor?.buf.text ?? (this.draft == null ? this.L.ta.value : '');
+  }
   input(d: string) {   // duck typing: a trailing \r prompts (or throws); anything else drafts into the composer
     if (!d.endsWith('\r')) { this.L.ta.value += d; return; }
     this.prompt(d.slice(0, -1));
@@ -900,8 +903,11 @@ export class AcpBackend implements CardBackend {
   dispose() { this.stop(); try { this.ws?.close(); } catch {} }   // the card went in another tab: close here, the session is not ours to end
   maybeSeen() {   // seen only when the user can see the result (§3.4.6)
     const s = this.sum, a = s?.acp;
-    if (!a || !(VIEW === 'canvas' && activeId === this.n.id || VIEW === 'agents' && live.$agents === this.L && !this.L.el.hidden) || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    if ((s.state !== 'done' && s.state !== 'error') || a.headSeq <= a.seenSeq || this.seenSent >= a.headSeq) return;
+    if (!a || (s.state !== 'done' && s.state !== 'error') || a.headSeq <= a.seenSeq || this.seenSent >= a.headSeq) return;
+    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (this.agents
+      ? VIEW !== 'agents' || live.$agents !== this.L || this.L.el.hidden || !this.L.el.getClientRects().length
+      : VIEW !== 'canvas' || activeId !== this.n.id) return;
     if (this.send({ t: 'seen', seq: a.headSeq })) this.seenSent = a.headSeq;
   }
   text(max = 40): string {   // the transcript's last lines as plain text: read_node, snapshots, the navigator

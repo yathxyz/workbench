@@ -221,6 +221,15 @@ function meshUnmount(slot: '$agents' | '$agentsAttach'): void {
   delete viewers[slot]; delete live[slot];
   viewer.detach();
 }
+export function meshHide(): void {
+  meshUnmount('$agents'); MESH_PANE.node = null;
+  const helper = live.$agentsAttach;
+  if (!helper) return;
+  delete live.$agentsAttach;
+  // Keep the owned PTY and scrollback, but take its terminal out of the input path.
+  if (helper.term) helper.term.options.disableStdin = true;
+  helper.el.remove();
+}
 export function meshClose(): void {
   meshUnmount('$agentsAttach'); meshUnmount('$agents');
   MESH_PANE.row = null; MESH_PANE.hubKey = ''; MESH_PANE.actions = ''; MESH_PANE.node = null;
@@ -244,11 +253,12 @@ function meshAttachReason(r: MeshRow): string {
 }
 function meshReconcile(r: MeshRow): void {
   const hub = r.sess && context.sessions.canAttach(r.sess) ? r.sess : null;
-  const hubKey = hub ? [hub.sid, hub.kind, hub.createdAt].join(' ') : '';
+  const hubKey = hub ? JSON.stringify([hub.host, hub.sid, hub.kind, hub.createdAt]) : '';
   if (hubKey !== MESH_PANE.hubKey) {
     meshUnmount('$agents'); MESH_PANE.node = null; MESH_PANE.hubKey = hubKey;
-    if (hub) { MESH_PANE.terminal = false; meshMount(r); }
+    if (hub) MESH_PANE.terminal = false;
   }
+  if (hub && !viewers.$agents) meshMount(r);
   const claude = r.obs?.harness === 'claude' || r.obs?.attach?.kind === 'claude';
   const reason = meshAttachReason(r), canAttach = !reason && hub?.kind !== 'pty';
   const terminal = hub?.kind !== 'pty' && (MESH_PANE.terminal || !hub && MESH_PANE.committed && claude);
@@ -257,12 +267,18 @@ function meshReconcile(r: MeshRow): void {
     meshUnmount('$agentsAttach'); MESH_PANE.attach = attach;
     if (attach) meshMount(r, true);
   }
+  const helper = viewers.$agentsAttach?.live;
+  if (helper && !live.$agentsAttach) {
+    $('#mesh-detail .mesh-viewers')!.append(helper.el);
+    if (helper.term) helper.term.options.disableStdin = false;
+    live.$agentsAttach = helper;
+  }
   const transcript = live.$agents?.el;
   if (transcript && transcript.hidden !== terminal) {
     transcript.hidden = terminal;
     transcript.inert = terminal;
-    if (!terminal) live.$agents?.backend?.maybeSeen?.();
   }
+  if (!terminal) live.$agents?.backend?.maybeSeen?.();
   const backend = live.$agentsAttach?.backend, error = backend instanceof PtyBackend ? backend.attachError : '';
   const switchTo = hub?.kind === 'acp' && (canAttach || terminal) ? terminal ? 'Transcript' : 'Terminal' : '';
   const manual = canAttach && !hub && !claude && !terminal;
@@ -329,7 +345,8 @@ function meshSelect(id: string, commit = false, target?: SessionTarget): void {
     });
     expand(all);
   }
-  MESH.open = id; $('#v-agents')!.classList.add('detail-open'); meshRender(commit);
+  if (commit || target) $('#v-agents')!.classList.add('detail-open');
+  MESH.open = id; meshRender(commit);
   $(`#mesh-list .mesh-row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
   if (commit) {
     const list = $('#mesh-list')!;
@@ -346,8 +363,8 @@ export function meshBack(): void {
 }
 export function meshMove(by: number): void {
   const rows = MESH_PANE.rows; if (!rows.length) return;
-  const i = Math.max(0, rows.indexOf(MESH.open || '')); meshSelect(rows[clamp(i + by, 0, rows.length - 1)]); $('#mesh-list')!.focus();
   $('#v-agents')!.classList.remove('detail-open');
+  const i = Math.max(0, rows.indexOf(MESH.open || '')); meshSelect(rows[clamp(i + by, 0, rows.length - 1)]); $('#mesh-list')!.focus();
 }
 function meshFocus(): void {
   const L = meshViewer();
@@ -420,7 +437,7 @@ export function meshRender(commit = false): void {
 }
 // Open the Agents view, selecting the named session without adding a card.
 export function meshOpen(id?: string | null): void {
-  if (!id) { openedTarget = undefined; void context.open('agents').catch(() => {}); meshBack(); return; }
+  if (!id) { void context.open('agents').catch(() => {}); return; }
   // A row id may identify an observation or its hub session. Keep the row
   // address across boot rather than guessing from an incomplete RPC snapshot.
   void context.open('agents', { kind: 'agent-row', id }).catch(() => {});
@@ -435,9 +452,8 @@ export function openSessionTarget(t: JsonObject): void {
     if (t.kind === 'observed' && !Object.hasOwn(context.sessions.list().observed, id)) throw new Error('No observed session ' + id);
     target = { kind: t.kind === 'observed' ? 'observed' : 'agent-row', id };
   }
-  // A presentation never starts an observed helper. Only Enter, a click or
-  // the explicit terminal action commits the selection.
-  MESH_PANE.terminal = false; MESH_PANE.committed = false;
+  // Changing rows clears the selection in meshDetail. A presentation of the
+  // same row keeps any explicit Terminal choice without committing a new one.
   meshSelect(target.id, false, target);
 }
 // The graph follows the mesh: a session that starts or ends moves the layout, a change of state or title only redraws.
@@ -453,7 +469,7 @@ export function meshText(r: MeshRow): string { const o = r.obs; return [meshDoin
 
 export function mountAgents(ctx: ViewContext): void {
   context = ctx;
-  addEventListener('pagehide', e => { if (e.persisted) meshClose(); }); // leave no session viewer in the back-forward cache
+  addEventListener('pagehide', meshClose);
   $('#mesh-detail')!.addEventListener('keydown', e => {
     if (e.key === 'Escape' && (e.target as Element).matches('.ag-in textarea')) { e.preventDefault(); meshBack(); }
   });

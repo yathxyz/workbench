@@ -13,7 +13,7 @@ import { roText } from '../pages/readonly';
 import { ringNote } from '../places/ring';
 import { toast } from '../shell/chrome';
 import { openPicker, palSearch } from '../shell/palette';
-import { meshClose, meshRender, mountAgents, openSessionTarget } from './agents';
+import { meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
 import { viewContext } from './context';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
@@ -183,8 +183,8 @@ export function registerViews(): void {
     boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: ['file', 'buffer', 'page', 'scratch'], receive: openEditorTarget }),
     boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline }),
     boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: ['brain'], receive: openTaskTarget }),
-    boardView('review', 'Review', { mount: mountReview, enter: renderReview }),
-    boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshClose, enterOnTarget: false, targets: ['session', 'observed', 'agent-row'], receive: openSessionTarget }),
+    boardView('review', 'Review', { mount: mountReview, enter: () => { void renderReview(true); } }),
+    boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: ['session', 'observed', 'agent-row'], receive: openSessionTarget }),
   ]) {
     const context = viewContext(view.id, openView);
     context.commands.register(`wb-view-${view.id}`, `Open the ${view.title} view.`, () => context.open(view.id));
