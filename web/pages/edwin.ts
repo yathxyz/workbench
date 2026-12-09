@@ -305,11 +305,12 @@ function frOpenPage(name: string): boolean {
   const page = findPage(name);
   if (VIEW === 'editor-layout' && page) { void openView(VIEW, { kind: 'page', id: page.id }).catch(() => {}); return true; }
   if (page || nodeList().some(n => n.name.toLowerCase() === name.trim().toLowerCase())) return !!openPage(name, from);
-  const origin = VIEW, nav = viewNavigation;
+  const origin = VIEW, nav = viewNavigation, buffer = f?.buffer;
+  const stillHere = () => nav === viewNavigation && FR.Ed?.E.frame === f && f?.buffer === buffer && !!f?.root.isConnected;
   const file = frFileLink(name, f?.buffer);
-  if (file) queueMicrotask(() => { if (nav === viewNavigation) void followFile(file.path, file.line, origin); });
+  if (file) queueMicrotask(() => { if (stillHere()) void followFile(file.path, file.line, origin); });
   else void notesLoad().then(() => {
-    if (nav !== viewNavigation) return;
+    if (!stillHere()) return;
     const note = noteByAddrPath(name.trim());
     if (note) void followFile(note.path, note.line, origin);
     else openPage(name, from);

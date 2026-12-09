@@ -4,6 +4,7 @@ import type { TextRef } from '../pages/edwin';
 import { LayoutArtifact } from './layout-artifact';
 import { LayoutText, sameText, textLabel, textRef } from './layout-text';
 import type { ViewContext } from './registry';
+import { advanceViewNavigation } from './switch';
 import { targetKind } from './targets';
 
 export const layoutTabKinds = ['file', 'page', 'buffer', 'scratch', 'artifact'] as const;
@@ -83,6 +84,7 @@ export class LayoutGroup {
   }
   async select(index: number) {
     if (!Number.isInteger(index) || !this.tabs[index]) throw new Error('No such editor tab');
+    advanceViewNavigation();
     const opening = this.display(this.tabs[index], true); this.changed(); await opening;
   }
   cycle(delta: number) {
@@ -91,6 +93,7 @@ export class LayoutGroup {
   }
   closeTab() {
     const tab = this.current; if (!tab) return;
+    advanceViewNavigation();
     const index = this.tabs.indexOf(tab); this.tabs.splice(index, 1);
     tab.text?.close(); tab.artifact?.close(); tab.panel.remove(); tab.button.remove(); this.current = undefined;
     this.changed();
