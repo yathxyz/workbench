@@ -9,7 +9,7 @@ import { frameTouch, frameTouchDrop } from '../canvas/input';
 import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { dbDocument, dbFits, dbJsonSize, dbWritePath } from './artifact-db-json';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
-import { $, clamp, el, uid } from '../core/dom';
+import { $, clamp, el, uid, visibleControls } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
@@ -24,7 +24,7 @@ import { openFromArtifact, openView, pageText, resolveViewRequest, setView, VIEW
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
 // routing model requests to the daemon.
 const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room', 'open'];
-const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data' };
+const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data' };
 export const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
 let BRIDGE_SRC: string | null = null;
 async function bridgeSrc(): Promise<string> {
@@ -524,7 +524,7 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
     rec.granted = true;
     if (openArgs) {
       const args = openArgs;
-      await openFromArtifact(p.open, args.view, args.target, `${n.name} (${n.id})`, permitted, conn.life.signal); return ok(null);
+      await openFromArtifact(p.open, args.view, args.target, n, conn.revision, permitted, conn.life.signal); return ok(null);
     }
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
     if (cap === 'sample') {
@@ -675,7 +675,10 @@ function showGrant(): void {
   review.onclick = event => {
     if (!event.isTrusted) return;
     if (!valid() || decision(front.n, front.revision, front.cap)) { showGrant(); return; }
-    $('#grant-text', box)!.textContent = `Artifact "${front.n.name}" (${front.n.id}, revision ${front.revision}) wants to ${CAP_TEXT[front.cap] || 'use ' + front.cap}.`;
+    $('#grant-name', box)!.textContent = visibleControls(front.n.name);
+    $('#grant-id', box)!.textContent = visibleControls(front.n.id);
+    $('#grant-revision', box)!.textContent = visibleControls(front.revision);
+    $('#grant-action', box)!.textContent = CAP_TEXT[front.cap];
     box.oncancel = e => { e.preventDefault(); finish(false); };
     box.onclose = () => { if (!box.open) finish(false); };
     $('#grant-allow', box)!.onclick = e => { if (e.isTrusted) finish(true); };
@@ -705,10 +708,10 @@ export function artifactPermissions(n: ArtifactNode) {
       if (revisionOf(n) !== revision || !declared(n, c) || decisionVersion(n, revision, c) !== version) return;
       const allow = version !== 'granted';
       if (!decide(n, revision, c, allow, version)) return toast('Could not save this device’s permission decision');
-      showGrant(); toast(`${n.name}: ${c} ${allow ? 'granted' : 'denied'}`);
+      showGrant(); toast(`Artifact ${visibleControls(n.id)}: ${c} ${allow ? 'granted' : 'denied'}`);
     } };
   });
-  openPicker(`Permissions for ${n.name} (${n.id}, revision ${revision}): card and view`, items);
+  openPicker(`Permissions for artifact ${visibleControls(n.id)} (revision ${visibleControls(revision)}): card and view`, items);
 }
 // db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
 // after each write. wb-web persists the documents in its per-artifact store.

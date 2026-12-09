@@ -5,7 +5,7 @@ import { setTool } from '../canvas/input';
 import { jumpBuffer, jumpNode } from '../canvas/nodes';
 import { makeArtifactView, syncArtifactPresentations } from '../cards/artifact';
 import { pdfQuoteJump } from '../cards/pdf';
-import { $ } from '../core/dom';
+import { $, el, isolatedText } from '../core/dom';
 import { FR, live, nodeList, S, tool } from '../core/state';
 import { frBufOf } from '../pages/edwin';
 import { openPage } from '../pages/links';
@@ -60,7 +60,7 @@ export function resolveViewRequest(id: string, target?: JsonObject): { view: Boa
 }
 
 let cancelNavigation: (() => void) | undefined;
-export async function openFromArtifact(open: typeof openView, id: string, target: JsonObject | undefined, source: string, permitted: () => boolean, life: AbortSignal) {
+export async function openFromArtifact(open: typeof openView, id: string, target: JsonObject | undefined, source: ArtifactNode, revision: string, permitted: () => boolean, life: AbortSignal) {
   const { view } = resolveViewRequest(id, target);
   // Graph selection only changes its presentation; an artifact opens another
   // sandbox under that artifact's own grants. Other views must opt in here.
@@ -78,7 +78,15 @@ export async function openFromArtifact(open: typeof openView, id: string, target
   review.onclick = e => {
     if (!e.isTrusted) return;
     if (!permitted()) return clear();
-    $('#navigation-target')!.textContent = `${source} requests ${view.title}${target ? ': ' + JSON.stringify(target) : ''}`;
+    const field = (label: string, value: HTMLElement) => { const p = el('p', null, label + ': '); p.append(value); return p; };
+    const fields = [
+      field('Artifact name', isolatedText(source.name)),
+      field('Artifact ID', isolatedText(source.id, 'ltr')),
+      field('Revision', isolatedText(revision, 'ltr')),
+      field('Requested view', el('strong', null, view.title)),
+    ];
+    if (target) for (const [key, value] of Object.entries(target)) fields.push(field(key, isolatedText(String(value))));
+    $('#navigation-target')!.replaceChildren(...fields);
     dialog.onclose = () => { if (!dialog.open) clear(); };
     dialog.oncancel = ev => { ev.preventDefault(); clear(); };
     $('#navigation-cancel')!.onclick = clear;
@@ -99,7 +107,7 @@ export async function openView(id: string, target?: JsonObject): Promise<void> {
     showView(next, !!kind);
     if (kind) await next.receive!(target!);
   } catch (e) {
-    toast(e instanceof Error ? e.message : String(e), 6000);
+    toast(isolatedText(e instanceof Error ? e.message : String(e)), 6000);
     throw e;
   }
 }

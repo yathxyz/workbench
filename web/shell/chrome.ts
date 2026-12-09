@@ -11,8 +11,8 @@ import { toggleSide } from '../views/tasks';
 
 // ------------------------------------------------------------------ toast, ask, copy
 let toastT: number | null = null;
-export function toast(msg: string, ms = 2600, act?: [string, () => unknown]): void {
-  const t = $('#toast')!; t.textContent = msg;
+export function toast(msg: string | Node, ms = 2600, act?: [string, () => unknown]): void {
+  const t = $('#toast')!; t.replaceChildren(msg);
   if (act) { const b = el('button', 'mini', act[0]); b.onclick = () => { t.classList.remove('show'); act[1](); }; t.append(' ', b); }
   t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms);
 }

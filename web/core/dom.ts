@@ -6,6 +6,12 @@ export const MONO = '"JetBrainsMono Nerd Font Mono", "JetBrains Mono", ui-monosp
 export const $ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E | null => r.querySelector<E>(s);
 export const $$ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E[] => [...r.querySelectorAll<E>(s)];
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, text?: string | number | null): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text as string; return e; }   // text only: markup goes through innerHTML at the few static sites
+// Keep control codes and directional overrides visible in host security UI.
+export const visibleControls = (text: string): string => text.replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/g,
+  ch => ch === '\\' ? '\\\\' : '\\u' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'));
+export function isolatedText(text: string, dir = 'auto'): HTMLElement {
+  const field = el('bdi', null, visibleControls(text)); field.dir = dir; return field;
+}
 export function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string | number>): SVGElementTagNameMap[K] { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs || {}) e.setAttribute(k, attrs![k] as string); return e; }
 export const uid: (p: string) => string = p => p + Math.random().toString(36).slice(2, 9);
 export const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
