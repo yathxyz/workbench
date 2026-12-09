@@ -29,9 +29,12 @@ function plain(s: unknown): string {
 // A card's shell is a name in the hub's syntax for one (DELTA-1 §B.5); anything else on a board is never shown or sent.
 export const shellName: (n: { shell?: string }) => string = n => /^[a-z0-9-]{1,32}$/.test(n.shell || '') ? n.shell! : '';
 
-// xterm 5.5's write buffer calls this entry on each parser turn, including async continuations.
-// onData alone cannot tell a device reply from keyboard, paste, or focus reporting.
-type XtermWithParser = { _core: { _inputHandler: { parse(data: string | Uint8Array, result?: boolean): void | Promise<boolean> } } };
+// xterm 5.5's write buffer calls parse on each parser turn, including async continuations.
+// The core data entry also identifies explicit user input, which onData doesn't expose.
+type XtermCore = { _core: {
+  _inputHandler: { parse(data: string | Uint8Array, result?: boolean): void | Promise<boolean> };
+  coreService: { triggerDataEvent(data: string, wasUserInput?: boolean): void };
+} };
 
 export class PtyBackend implements CardBackend, Wakeable {
   declare n: TermNode; declare t: XtermTerminal; declare L: LiveEntry; declare spawn: boolean; declare tries: number;
@@ -51,8 +54,16 @@ export class PtyBackend implements CardBackend, Wakeable {
     this.viewerEpoch = this.epoch = viewerEpoch;
     this.n = n; this.t = term; this.L = L; this.spawn = viewerEpoch === undefined && !!n._spawn; delete n._spawn; this.tries = 0;
     this.sentCols = term.cols; this.sentRows = term.rows;
-    const xterm = term as unknown as XtermWithParser;   // the pinned runtime exposes what the public typings omit
-    const handler = xterm._core._inputHandler;
+    const { _inputHandler: handler, coreService } = (term as unknown as XtermCore)._core;
+    if (viewerEpoch !== undefined || n._attach) {
+      const triggerDataEvent = coreService.triggerDataEvent;
+      coreService.triggerDataEvent = (data, wasUserInput) => {
+        // A borrowed viewer doesn't own the PTY's focus. Blur can run before
+        // the host's click hides it, and DECSET 1004 also reports during parsing.
+        if (!wasUserInput && (data === '\x1b[I' || data === '\x1b[O') && (viewerEpoch !== undefined || this.inputHidden)) return;
+        triggerDataEvent.call(coreService, data, wasUserInput);
+      };
+    }
     const parse = handler.parse;
     handler.parse = (data, result) => {
       // Mark only the synchronous parser turn. Input remains separate while parsing yields.
@@ -62,11 +73,7 @@ export class PtyBackend implements CardBackend, Wakeable {
     };
     term.onData(d => {
       if (!this.parsing) this.input(d);
-      else if (this.parsingEpoch !== 0 && this.parsingEpoch === this.outputEpoch) {
-        // DECSET 1004 also emits the current focus state from inside the parser.
-        if ((d === '\x1b[I' || d === '\x1b[O') && this.inputHidden) return;
-        this.send(d);
-      }
+      else if (this.parsingEpoch !== 0 && this.parsingEpoch === this.outputEpoch) this.send(d);
     });
     this.connect();
   }
