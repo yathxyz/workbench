@@ -8,7 +8,6 @@
   runCommand,
   fetchurl,
   nodejs,
-  esbuild,
   vendor,
   nerd-fonts,
   noto-fonts,
@@ -18,6 +17,13 @@ let
   web = lib.fileset.toSource {
     root = ../web;
     fileset = lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/vendor);
+  };
+  # npm installs this native program at esbuild/bin/esbuild on the flake's x86_64-linux.
+  # Fetch only that platform, using exactly the artifact and integrity hash from the checkout lock.
+  esbuildBin = (lib.importJSON ../tools/package-lock.json).packages."node_modules/@esbuild/linux-x64";
+  esbuildTarball = fetchurl {
+    url = esbuildBin.resolved;
+    hash = esbuildBin.integrity;
   };
   # pdf.js for the pdf card (F-A40), which loads it only when a card mounts. Pinned here rather than in tools/'s
   # npm lock, where the package's optional @napi-rs/canvas binaries would come along for nothing. Keep it current:
@@ -30,8 +36,11 @@ let
   mono = "${nerd-fonts.jetbrains-mono}/share/fonts/truetype/NerdFonts/JetBrainsMono";
   noto = "${noto-fonts}/share/fonts/noto";
 in
-runCommand "workbench-web" { nativeBuildInputs = [ nodejs esbuild woff2 ]; } ''
-  node ${../tools/strip.mts} --web ${web} $out
+runCommand "workbench-web" { nativeBuildInputs = [ nodejs woff2 ]; } ''
+  mkdir -p node_modules/esbuild
+  tar xzf ${esbuildTarball} -C node_modules/esbuild --strip-components=1 package/bin/esbuild
+  cp ${../tools/strip.mts} strip.mts
+  node strip.mts --web ${web} $out
   chmod -R u+w $out
   install -Dm444 -t $out/vendor ${vendor}/vendor.js ${vendor}/xterm.css
   mkdir pdfjs && tar xzf ${pdfjs} -C pdfjs

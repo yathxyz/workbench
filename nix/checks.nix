@@ -50,10 +50,7 @@ let
         ../tools/package-lock.json
       ];
     };
-    npmDeps = pkgs.importNpmLock {
-      package = lib.importJSON ../tools/package.json;
-      packageLock = lib.importJSON ../tools/package-lock.json;
-    };
+    npmDeps = pkgs.callPackage ./npm-deps.nix { };
     npmFlags = [ "--ignore-scripts" ];
     nativeBuildInputs = [
       pkgs.nodejs

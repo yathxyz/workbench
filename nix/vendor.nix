@@ -20,10 +20,7 @@ stdenv.mkDerivation {
     ];
   };
 
-  npmDeps = importNpmLock {
-    package = lib.importJSON ../tools/package.json;
-    packageLock = lib.importJSON ../tools/package-lock.json;
-  };
+  npmDeps = import ./npm-deps.nix { inherit lib importNpmLock; };
   npmFlags = [ "--ignore-scripts" ];
 
   nativeBuildInputs = [

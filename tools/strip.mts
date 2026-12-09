@@ -1,6 +1,6 @@
 // Build the same classic scripts for a checkout and nix/web.nix.
 //   node tools/strip.mts --web WEB OUT
-// esbuild (on PATH) bundles app.ts to app.js. The other entry points stay independent:
+// The pinned esbuild CLI bundles app.ts to app.js. The other entry points stay independent:
 // keys.js also runs under Node, bridge.js is injected as text, and sw.js is a worker.
 //
 // For the unbundled scripts Node's stripper preserves every source line and column.
@@ -17,6 +17,7 @@ export function strip(src: string, file: string): string {
 }
 
 const SKIP = (f: string) => f.endsWith('.d.ts') || /^tsconfig.*\.json$/.test(f);
+const ESBUILD = fileURLToPath(new URL('./node_modules/esbuild/bin/esbuild', import.meta.url));
 
 export function stripWeb(webDir: string, out: string): string[] {
   const written: string[] = [];
@@ -26,8 +27,12 @@ export function stripWeb(webDir: string, out: string): string[] {
     if (SKIP(f) || !fs.statSync(src).isFile()) continue;
     if (f.endsWith('.ts')) {
       const dst = path.join(out, f.slice(0, -3) + '.js');
-      if (f === 'app.ts') execFileSync('esbuild', [src, '--bundle', '--format=iife', '--platform=browser', '--target=esnext', `--outfile=${dst}`], { stdio: 'inherit' });
-      else fs.writeFileSync(dst, strip(fs.readFileSync(src, 'utf8'), src));
+      if (f === 'app.ts') {
+        const args = ['app.ts', '--bundle', '--format=iife', '--platform=browser', '--target=esnext', `--outfile=${path.resolve(dst)}`];
+        // On Windows bin/esbuild is a Node launcher, not directly executable.
+        if (process.platform === 'win32') execFileSync(process.execPath, [ESBUILD, ...args], { cwd: webDir, stdio: 'inherit' });
+        else execFileSync(ESBUILD, args, { cwd: webDir, stdio: 'inherit' });
+      } else fs.writeFileSync(dst, strip(fs.readFileSync(src, 'utf8'), src));
       written.push(dst);
     } else fs.copyFileSync(src, path.join(out, f));
   }
