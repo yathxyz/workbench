@@ -1,5 +1,5 @@
 import { el } from '../core/dom';
-import { FR } from '../core/state';
+import { viewCommands } from '../shell/view-commands';
 import { toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
 import type { ViewContext } from './registry';
@@ -30,10 +30,10 @@ export function layoutCommand(ctx: ViewContext, id: string, label: string, actio
   if (key) defaults.set(key, name);
   const run = async (value?: number) => {
     // Same command body for native controls on deployments that do not serve Edwin.
-    if (!FR.on && (!numberPrompt || value !== undefined)) await execute(...(value === undefined ? [] : [value]));
+    if (!viewCommands.ready && (!numberPrompt || value !== undefined)) await execute(...(value === undefined ? [] : [value]));
     else await ctx.commands.run(name, value);
   };
-  cmd('Editor layout: ' + label, () => run(), key, () => VIEW === 'editor-layout' && (!numberPrompt || FR.on));
+  cmd('Editor layout: ' + label, () => run(), key, () => VIEW === 'editor-layout' && (!numberPrompt || viewCommands.ready));
   return (value?: number) => { void run(value).catch(e => toast(e.message || String(e))); };
 }
 

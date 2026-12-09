@@ -20,7 +20,6 @@ import { ovlHide, ringRecord } from '../places/ring';
 import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
 import { ED, edSyncPage } from '../views/editor';
-import { editorLayout } from '../views/editor-layout';
 import { hashRestore, RG } from '../views/navigator';
 import { syncArtifactViews } from '../views/switch';
 
@@ -360,7 +359,6 @@ export function boardAdopt(b: Board): void {
     inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();
     edSyncPage(edRebound, edStale);
-    editorLayout.syncBoard();
   } finally { ADOPTING = false; }
   if (viewSaveDeferred) { viewSaveDeferred = false; ringRecord(); viewSave(); }
   hashRestore('board');

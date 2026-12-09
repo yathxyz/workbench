@@ -21,6 +21,7 @@ function publish(L: EdwinLisp, name: CommandName, doc: string, handler: Handler,
 // Views mount before Edwin boots. Queue definitions, not invocations; once published,
 // always resolve the command in Edwin so init.scm can replace it.
 export const viewCommands = {
+  get ready() { return runtime !== undefined; },
   register(name: CommandName, doc: string, handler: Handler, numberPrompt?: string): void {
     if (runtime) publish(runtime, name, doc, handler, numberPrompt);
     else {

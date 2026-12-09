@@ -198,6 +198,7 @@ export function registerArtifactView(n: ArtifactNode): void {
   document.body.append(element);
   mountView(view, element, viewContext(view.id, openView));
   artifacts.set(n.id, n);
+  editorLayout.syncBoard();
 }
 
 // Board adoption updates surviving nodes in place. A removed/replaced node
@@ -213,6 +214,7 @@ export function syncArtifactViews(): void {
   for (const n of nodeList()) if (n.kind === 'artifact') registerArtifactView(n);
   const active = viewById(VIEW);
   if (active && VIEW.startsWith('artifact:')) $('#view-name')!.textContent = active.title;
+  editorLayout.syncBoard();
 }
 
 export function pickView(): void {

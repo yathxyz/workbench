@@ -1,27 +1,121 @@
-import { el } from '../core/dom';
-import type { ViewContext } from './registry';
+import { clamp, el, uid } from '../core/dom';
+import { S } from '../core/state';
+import type { TextRef } from '../pages/edwin';
+import { LayoutArtifact } from './layout-artifact';
 import { LayoutText, sameText, textLabel, textRef } from './layout-text';
+import type { ViewContext } from './registry';
+import { targetKind } from './targets';
+
+export const layoutTabKinds = ['file', 'page', 'buffer', 'scratch', 'artifact'] as const;
+type Target = TextRef | { kind: 'artifact'; id: string };
+type SavedTab = { target: Target; pos?: number; start?: number };
+interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; artifact?: LayoutArtifact }
+const TAB_LIMIT = 64;
+const label = (ref: Target) => ref.kind === 'artifact' ? S.nodes[ref.id]?.name ?? ref.id : textLabel(ref);
+const targetOf = (t: JsonObject): Target => t.kind === 'artifact' ? { kind: 'artifact', id: t.id as string } : textRef(t);
+const same = (a: Target, b: Target) => a.kind === 'artifact' ? b.kind === 'artifact' && a.id === b.id : b.kind !== 'artifact' && sameText(a, b);
+export const recordValue = (x: JsonValue | undefined): x is JsonObject => !!x && typeof x === 'object' && !Array.isArray(x);
+const offset = (v: JsonValue | undefined) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+const relabel = (tab: Tab) => { const name = label(tab.state.target); if (tab.button.textContent !== name) tab.button.textContent = name; };
 
 export class LayoutGroup {
   readonly element = el('section', 'layout-group');
-  private readonly heading = el('div', 'layout-heading');
-  private text?: LayoutText;
-  private point?: number;
-  constructor(privateContext: ViewContext) {
-    this.ctx = privateContext;
-    this.element.setAttribute('aria-label', 'Editor group'); this.element.append(this.heading);
-  }
+  private readonly bar = el('div', 'layout-tabs');
+  private readonly empty = el('div', 'layout-notice', 'No open tabs. Choose a file or open a scratch tab.');
+  private readonly tabs: Tab[] = [];
+  private current?: Tab;
   private readonly ctx: ViewContext;
-  async open(target: JsonObject, focus = true) {
-    const ref = textRef(target);
-    if (!this.text || !sameText(this.text.ref, ref)) {
-      this.hide(); this.text?.element.remove(); this.point = undefined;
-      this.text = new LayoutText(this.ctx, ref); this.element.append(this.text.element);
-    }
-    this.heading.textContent = textLabel(ref);
-    await this.text.open({ pos: typeof target.pos === 'number' ? target.pos : this.text.frame ? undefined : this.point, line: target.line as number | undefined }, focus);
+  private readonly changed: () => void;
+  private readonly pick: (group: LayoutGroup, index: number) => void;
+  constructor(ctx: ViewContext, changed: () => void, pick: (group: LayoutGroup, index: number) => void) {
+    this.ctx = ctx; this.changed = changed; this.pick = pick;
+    this.element.tabIndex = -1;
+    this.element.setAttribute('aria-label', 'Editor group'); this.bar.setAttribute('role', 'tablist');
+    this.element.append(this.bar, this.empty);
   }
-  syncBoard() { this.text?.rebindPage(); }
-  show() { void this.open(this.text?.ref ?? { kind: 'scratch', id: 'scratch' }, false).catch(() => {}); }
-  hide() { if (this.text?.frame) this.point = this.text.frame.point(); this.text?.close(); }
+  private capture(tab: Tab) {
+    if (tab.text?.frame) {
+      tab.state = tab.text.snapshot(); relabel(tab);
+    }
+  }
+  private append(state: SavedTab) {
+    if (this.tabs.length >= TAB_LIMIT) throw new Error('This group already has 64 tabs');
+    const button = el('button', 'layout-tab', label(state.target)), panel = el('div', 'layout-tab-panel');
+    panel.id = uid('layout-tab-'); panel.setAttribute('role', 'tabpanel'); panel.hidden = panel.inert = true;
+    button.id = panel.id + '-label'; button.type = 'button'; button.setAttribute('role', 'tab'); button.setAttribute('aria-controls', panel.id);
+    panel.setAttribute('aria-labelledby', button.id); button.setAttribute('aria-selected', 'false');
+    const tab: Tab = { state, button, panel }; button.onclick = () => this.pick(this, this.tabs.indexOf(tab));
+    this.tabs.push(tab); this.bar.append(button); this.element.append(panel); return tab;
+  }
+  private park(tab: Tab) {
+    this.capture(tab); tab.panel.hidden = tab.panel.inert = true;
+    tab.text?.close(); tab.text?.element.remove(); tab.text = undefined;
+    tab.artifact?.hide(); tab.button.setAttribute('aria-selected', 'false');
+  }
+  private async display(tab: Tab, focus: boolean, requested?: JsonObject) {
+    if (this.current && this.current !== tab) this.park(this.current);
+    this.current = tab; this.empty.hidden = true;
+    tab.button.setAttribute('aria-selected', 'true'); tab.panel.hidden = tab.panel.inert = false;
+    const target = tab.state.target;
+    tab.button.textContent = label(target);
+    if (target.kind === 'artifact') {
+      if (!tab.artifact) { tab.artifact = new LayoutArtifact(this.ctx, target.id); tab.panel.append(tab.artifact.element); }
+      tab.artifact.show(); if (focus) tab.button.focus({ preventScroll: true });
+    } else {
+      if (!tab.text) {
+        tab.text = new LayoutText(this.ctx, target, this.changed); tab.panel.replaceChildren(tab.text.element);
+      } else if (tab.text.frame && !requested) {
+        if (focus) tab.text.frame.focus(); return;
+      }
+      const pos = requested?.pos as number | undefined, line = requested?.line as number | undefined;
+      await tab.text.open({ pos: pos ?? (tab.text.frame || line !== undefined ? undefined : tab.state.pos), line,
+        start: tab.text.frame || pos !== undefined || line !== undefined ? undefined : tab.state.start }, focus);
+    }
+  }
+  async open(request: JsonObject, focus = true) {
+    if (this.current) this.capture(this.current);
+    const target = targetOf(request);
+    const tab = this.tabs.find(t => same(t.state.target, target)) ?? this.append({ target });
+    const opening = this.display(tab, focus, request); this.changed(); await opening;
+  }
+  async select(index: number) {
+    if (!Number.isInteger(index) || !this.tabs[index]) throw new Error('No such editor tab');
+    const opening = this.display(this.tabs[index], true); this.changed(); await opening;
+  }
+  cycle(delta: number) {
+    if (!this.tabs.length) return;
+    return this.select((this.tabs.indexOf(this.current!) + delta + this.tabs.length) % this.tabs.length);
+  }
+  closeTab() {
+    const tab = this.current; if (!tab) return;
+    const index = this.tabs.indexOf(tab); this.tabs.splice(index, 1);
+    tab.text?.close(); tab.artifact?.close(); tab.panel.remove(); tab.button.remove(); this.current = undefined;
+    this.changed();
+    if (this.tabs.length) return this.select(Math.min(index, this.tabs.length - 1));
+    this.empty.hidden = false; this.element.focus({ preventScroll: true });
+  }
+  snapshot(): JsonObject {
+    if (this.current) this.capture(this.current);
+    return { selected: this.current ? this.tabs.indexOf(this.current) : -1, tabs: this.tabs.map(({ state }) => state) };
+  }
+  restore(value?: JsonValue, seed = true) {
+    if (!recordValue(value) || !Array.isArray(value.tabs)) {
+      if (seed) this.current = this.append({ target: { kind: 'scratch', id: 'scratch' } });
+      return;
+    }
+    for (const raw of value.tabs.slice(0, TAB_LIMIT)) {
+      if (!recordValue(raw)) continue;
+      const target = raw.target;
+      if (!recordValue(target) || !layoutTabKinds.some(k => k === target.kind)) continue;
+      try { targetKind(target); } catch { continue; }
+      this.append({ target: targetOf(target), pos: offset(raw.pos), start: offset(raw.start) });
+    }
+    this.current = this.tabs[clamp(offset(value.selected) ?? 0, 0, this.tabs.length - 1)];
+  }
+  syncBoard() {
+    for (const tab of this.tabs) { tab.artifact?.syncBoard(); tab.text?.rebindPage(); relabel(tab); }
+  }
+  show() { if (this.current) void this.display(this.current, false).catch(() => {}); }
+  hide() { if (this.current) this.park(this.current); }
+  dispose() { for (const tab of this.tabs) { tab.text?.close(); tab.artifact?.close(); } this.element.remove(); }
 }

@@ -41,7 +41,7 @@ function wrapFragment(fragment: string, bridge: string, theme?: string): string 
   return `<!doctype html><html${theme ? ` data-theme="${theme}"` : ''}><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1">${ART_SKELETON}${b}</head><body>\n${fragment}\n</body></html>`;
 }
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; window?: Window; revision?: string }
+interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; inView: () => boolean; window?: Window; revision?: string }
 // One read of the source per node; each presentation gets its own opaque document and port.
 interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; revision?: string; publishing: number; notice: string; load?: AbortController; ready?: Promise<void>; generation: number }
 const sources = new Map<ArtifactNode, ArtSource>();
@@ -205,11 +205,16 @@ function closePane(p: ArtPane) {
   const { n, L } = p;
   clearTimeout(L.helloT);
   if (p.window) { HOSTS.delete(p.window); delete p.window; }
+  delete p.revision;
   if (L.port) {
     const port = L.port; L.port = null; port.onmessage = null; port.close();
     cancelGrants(port);
     const calls = connections.get(port);
-    if (calls) { calls.life.abort(); for (const c of calls.live.values()) c.cancel(); connections.delete(port); }
+    if (calls) {
+      calls.life.abort(); calls.navigationLife?.abort();
+      for (const c of calls.live.values()) c.cancel();
+      connections.delete(port);
+    }
     if (sources.get(n)?.card === L) frameTouchDrop(n.id);
   }
   (L.frame as HTMLIFrameElement | null)?.remove(); L.frame = null; L.hello = false;
@@ -295,26 +300,52 @@ async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
 }
 export function mountArtifact(n: ArtifactNode, L: LiveEntry) {
   n.capabilities ||= { ...DEFAULT_CAPS }; n.db ||= { docs: {} };
-  const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView }]), publishing: 0, generation: 0, stamp: '', doc: null, notice: '' };
+  const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView, inView: () => VIEW === 'canvas' }]), publishing: 0, generation: 0, stamp: '', doc: null, notice: '' };
   sources.set(n, s); dbLoad(n); artMount(n, L);
   if (n.file) artWatch(n);
 }
+export interface ArtifactPresentation {
+  syncBoard(): boolean;
+  focus(): void;
+  hide(): void;
+  close(): void;
+}
+
+// Full-size and tab presentations use the card's source, never its frame or port.
+export function mountArtifactPane(n: ArtifactNode, element: HTMLElement, open: ViewContext['open'], inView: () => boolean): ArtifactPresentation | undefined {
+  const source = sources.get(n);
+  if (!source || live[n.id] !== source.card) return;
+  const pane: ArtPane = { n, L: { el: element, body: element }, open, inView };
+  source.panes.add(pane); resetPane(pane); fillPane(pane, source);
+  return {
+    syncBoard() {
+      if (S.nodes[n.id] !== n || sources.get(n) !== source || live[n.id] !== source.card) return false;
+      const frame = pane.L.frame as HTMLIFrameElement | null;
+      if (frame && frame.title !== n.name) frame.title = n.name;
+      return true;
+    },
+    focus() { if (visiblePane(pane)) (pane.L.frame as HTMLIFrameElement).focus({ preventScroll: true }); },
+    hide() {
+      const port = pane.L.port, conn = port && connections.get(port);
+      if (!conn) return;
+      conn.navigationLife?.abort(); delete conn.navigationLife;
+      for (const call of conn.live.values()) if (foregroundCap(call.cap)) call.cancel(VISIBLE_ARTIFACT_REQUIRED);
+    },
+    close() { closePane(pane); source.panes.delete(pane); pane.L.notice?.remove(); },
+  };
+}
 export function makeArtifactView(n: ArtifactNode): { view: BoardView; element: HTMLElement } {
   const element = el('section', 'view artifact-view'); element.hidden = true; element.dataset.artifact = n.id;
-  let context: ViewContext, pane: ArtPane | undefined;
+  let context: ViewContext, pane: ArtifactPresentation | undefined;
   const view: BoardView = {
     id: `artifact:${n.id}`, get title() { return n.name; },
     mount(_, ctx) { context = ctx; element.setAttribute('aria-label', n.name); },
     show() {
       checkNode(n); element.hidden = false;
-      if (!pane) {
-        const s = sources.get(n)!;
-        pane = { n, L: { el: element, body: element }, open: context.open }; s.panes.add(pane);
-        resetPane(pane); fillPane(pane, s);
-      }
+      pane ??= mountArtifactPane(n, element, context.open, () => VIEW === `artifact:${n.id}`);
     },
     hide() { element.hidden = true; },
-    dispose() { if (pane) { closePane(pane); sources.get(n)?.panes.delete(pane); pane = undefined; } element.remove(); },
+    dispose() { pane?.close(); pane = undefined; element.remove(); },
   };
   return { view, element };
 }
@@ -335,6 +366,7 @@ interface ActiveArtCall {
 }
 interface ArtConnection {
   live: Map<string, ActiveArtCall>; life: AbortController; revision: string;
+  navigationLife?: AbortController;
   calls: number; watches: number;
 }
 // Bridge ids start at c1 in *each* document. Cancellation and tool replies never cross ports.
@@ -348,6 +380,8 @@ interface ArtCallError { code: string; message: string; text?: string }
 const PERMISSION_WITHDRAWN: ArtCallError = { code: 'not_granted', message: 'Permission withdrawn' };
 const GRANT_DEADLINE = 60_000;
 const GRANT_TIMEOUT: ArtCallError = { code: 'not_granted', message: 'Permission request timed out' };
+const VISIBLE_ARTIFACT_REQUIRED: ArtCallError = { code: 'not_granted', message: 'A visible artifact is required' };
+const foregroundCap = (cap: string) => cap === 'open' || cap === 'downloads';
 
 // Bound long-lived subscriptions independently of transient calls, including the arguments they retain.
 const PORT_CALLS = 8, ART_CALLS = 32, ART_ARG_BYTES = 16 << 20, ART_HELD_BYTES = 32 << 20;
@@ -495,9 +529,9 @@ function artEnvelope(m: Record<string, unknown>): m is Record<string, unknown> &
     default: return false;
   }
 }
-function visiblePane({ n, L }: ArtPane): boolean {
+function visiblePane({ L, inView }: ArtPane): boolean {
   const f = L.frame as HTMLIFrameElement | null;
-  if (!f || document.hidden || VIEW !== (L === live[n.id] ? 'canvas' : `artifact:${n.id}`) ||
+  if (!f || document.hidden || !inView() ||
       f.closest('[inert]') || !f.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
   const r = f.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
@@ -514,7 +548,7 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   if (m.t === 'cancel') { calls.get(m.id)?.cancel({ code: 'cancelled', message: 'Call cancelled' }); return; }
   if (m.t === 'leader') {
     const f = L.frame as HTMLIFrameElement | null;
-    if (!LEADER.on && f && document.activeElement === f && visiblePane(p)) { f.blur(); leaderOpen(); }
+    if (!LEADER.on && f && document.activeElement === f && visiblePane(p) && revisionOf(n) === conn.revision) { f.blur(); leaderOpen(); }
     return;
   }
   if (m.t === 'touch') {
@@ -553,8 +587,8 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
     try { validateArtifactViewRequest(openArgs.view, openArgs.target); }
     catch (e) { return invalid(e instanceof Error ? e.message : 'Invalid view request'); }
   }
-  const foreground = cap === 'open' || cap === 'downloads';
-  if (foreground && !visiblePane(p)) return sendError({ code: 'not_granted', message: 'A visible artifact is required' });
+  const foreground = foregroundCap(cap);
+  if (foreground && !visiblePane(p)) return sendError(VISIBLE_ARTIFACT_REQUIRED);
   if (cap !== 'permissions' && !declared(n, cap)) return sendError({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
 
   const ctl = new AbortController(), { signal } = ctl;
@@ -609,7 +643,7 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
       ok(null);
       // A new grant in another tab cannot revive a request under a withdrawn decision.
       if (!signal.aborted && stamp !== null) openFromArtifact(p.open, openArgs.view, openArgs.target, n, conn.revision,
-        () => permitted() && store.get(grantKey) === stamp, conn.life.signal);
+        () => permitted() && store.get(grantKey) === stamp, (conn.navigationLife ??= new AbortController()).signal);
       return;
     }
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
@@ -805,7 +839,7 @@ export function artifactPermissions(n: ArtifactNode) {
       showGrant(); toast(`Artifact ${visibleControls(n.id)}: ${c} ${allow ? 'granted' : 'denied'}`);
     } };
   });
-  openPicker(`Permissions for artifact ${visibleControls(n.id)} (revision ${visibleControls(revision)}): card and view`, items);
+  openPicker(`Permissions for artifact ${visibleControls(n.id)} (revision ${visibleControls(revision)}): card, view and tabs`, items);
 }
 // db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
 // after each write. wb-web persists the documents in its per-artifact store.

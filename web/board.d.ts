@@ -728,15 +728,17 @@ interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
 /* An Edwin frame mounted in a page card (contentWindow and src are never set: they tell it from an iframe). */
 interface EdwinFrame {
   buffer: EdwinBuffer; focused: boolean; root: HTMLElement; wroot: unknown; sel: EdwinWindow;
+  recenter: string | null;
   destroy(): void; point(): number; setPoint(p: number): void; lineTop(pos: number): number | null;
   showBuffer(b: EdwinBuffer): EdwinBuffer;
   posFromPoint(x: number, y: number): number | null;
   focus(): void; blur(): void;
   contentWindow?: never; src?: never;
 }
+interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
-  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null };
+  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
@@ -754,7 +756,8 @@ interface EdwinApi {
     linkNames?: () => { name: string; ann: string }[];
     applied?: (b: EdwinBuffer, ops: unknown[], origin: string) => unknown;
     wireWindow?: (w: EdwinWindow) => void;
-    renderOverlay?: () => void;
+    renderOverlay?: (f?: EdwinFrame) => void;
+    keepWindowStart?: (w: EdwinWindow, selected: boolean) => boolean;
     postCommand?: (cmd: unknown, b: EdwinBuffer, failed: boolean) => void;
     syncBufferState?: (msg: { t: string; buf?: string }) => void;
     beforeUserInit?: () => void;   // run by Ed.boot between the shipped Scheme files and the user's init.scm
@@ -766,7 +769,7 @@ interface EdwinApi {
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
   bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
   setLeaderKey(name: string): void;
-  onFrameEvent(fn: (...args: any[]) => void): void; // any: frame events carry per-event payloads
+  onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
@@ -778,6 +781,7 @@ interface EdwinApi {
   vLineStart(buf: EdwinBuffer, shownLine: number): number;
   windowRows(w: EdwinWindow): number;
   selectFrame(f: EdwinFrame): void;
+  scheduleRender(): void;
   selectWindow(w: EdwinWindow): void;
   windowAt(x: number, y: number): EdwinWindow | null;
   feedKey(key: string): void;

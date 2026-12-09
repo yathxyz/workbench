@@ -31,8 +31,6 @@ import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation 
 /* A page card's live entry: its frame field holds an Edwin frame, never an iframe. */
 export type FrPageLive = Omit<LiveEntry, 'frame'> & { frame?: EdwinFrame | null };
 export type TextRef = { kind: 'file'; path: string } | { kind: 'page' | 'buffer' | 'scratch'; id: string };
-/* A frame event (Ed.onFrameEvent). */
-interface FrFrameEvent { type: string; frame: EdwinFrame; buffer?: EdwinBuffer | null }
 /* One replica edit: [position, deleted text, inserted text]. */
 export type FrOp = [number, string, string];
 export const FR_CAP = 24, FR_FONT = 13, FR_CLOSE_MS = 5 * 60 * 1000, FR_HOLD_MS = 10000, FR_OFF_TEXT = 'Editing is off: edwind is not running';
@@ -186,11 +184,15 @@ export function frBoot(): Promise<EdwinApi> {
     Ed.sync.on('state', frStateChanged);
     Ed.sync.on('epoch', frEpoch);
     Ed.sync.on('display', frDisplay);
-    Ed.sync.on('moved', ({ buf, to }) => frMoved(buf, to, false));
+    Ed.sync.on('moved', ({ buf, to }) => {
+      frMoved(buf, to, false);
+      frFollowViewMove(Ed, buf, to);
+    });
     let pending: unknown = null; try { pending = JSON.parse(frSession.get('wb-edit-pending') || 'null'); } catch {} frSession.del('wb-edit-pending');
     const booted = Ed.bootServed({ sources, transport: frTransport, device: deviceId(), cid: frSession.get('wb-edit-cid') || undefined, pending: Array.isArray(pending) && pending.length ? pending : undefined });
     frSession.set('wb-edit-cid', Ed.sync.cid);
     frWireWindows();
+    frWireViewFrames(Ed);
     FR.ready = true; performance.mark('fr-boot-ready'); performance.measure('fr-boot', 'fr-boot-start', 'fr-boot-ready');
     frStateChanged(Ed.sync.state);
     frSchedule();
@@ -320,7 +322,9 @@ function frWireWindows() {
   Ed.hooks.wireWindow = w => { if (prev) prev(w); w.view.addEventListener('wheel', () => { const f = Ed.E.frames.find(x => Ed.leaves(x.wroot).includes(w)); const id = f && FR.byFrame.get(f); if (id) requestAnimationFrame(() => frOverlays(id)); }, { passive: true }); };
 }
 // Frame events (Ed.onFrameEvent): the card's title line, snapshot, ink and anchor overlays, status address, LRU.
-function frEvent({ type, frame, buffer }: FrFrameEvent) {
+function frEvent({ type, frame, buffer }: EdwinFrameEvent) {
+  if (!frame) return;
+  frViewObservers.get(frame)?.notify();
   const id = FR.byFrame.get(frame); if (!id) return;
   const n = S.nodes[id] as PageNode | undefined, L = live[id]; if (!n || !L) return;
   if (type === 'focus') { setFocusedBuffer(id); FR.lastSeen.set(id, performance.now()); if (activeId !== id) activate(id); showBufAddr(n); }
@@ -429,9 +433,10 @@ function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
 // Views pin the canonical id before awaiting an open (including a late rename). Cards pin their
 // live entry's buffer. Only the last release closes the subscription, after any local edits drain.
 const frViewPins = new Set<{ id: string }>(), frDraining = new WeakSet<EdwinBuffer>();
+const frDisplayedCloses = new WeakSet<EdwinBuffer>();
 function frPinned(id: string) { for (const pin of frViewPins) if (frBufNow(pin.id) === id) return true; return false; }
 function frCloseUnused(b: EdwinBuffer) {
-  if (!b.shared || FR.claimed.has(b.id) || frPinned(b.id)) return;
+  if (!b.shared || FR.claimed.has(b.id) || frHeld(b.id) || frPinned(b.id)) return;
   for (const id in live) {
     const L = live[id];
     if (L.buf === b) return;
@@ -443,9 +448,9 @@ function frCloseUnused(b: EdwinBuffer) {
   }
   const Ed = FR.Ed!;
   if (Ed.sync.buffers.get(b.id) !== b) return;
-  if (Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === b))) return;
+  if (Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === b))) { frDisplayedCloses.add(b); return; }
   if (b.inflight || b.queue?.length) { frDraining.add(b); return; }
-  frDraining.delete(b);
+  frDisplayedCloses.delete(b); frDraining.delete(b);
   for (const n of nodeList()) if (n.kind === 'buffer' && n.buf === b.id && FR.snapMine.has(n.id)) frCacheSnap(n);
   Ed.sync.close(b);
 }
@@ -692,7 +697,12 @@ function frHeld(id: string) { for (const h of FR.hold.values()) if (frBufNow(h.b
 function frHold(n: PageNode, buf: string) { let done!: (v?: unknown) => void; const p = new Promise(r => { done = r; }); FR.hold.set(n.id, { buf, p, done }); }
 export function frRelease(json: string) {
   const nodes: Record<string, { buf?: string } | undefined> = JSON.parse(json).nodes || {};
-  for (const [id, h] of FR.hold) if (nodes[id]?.buf === frBufNow(h.buf) || !S.nodes[id]) { FR.hold.delete(id); h.done(true); }
+  for (const [id, h] of FR.hold) {
+    const buf = frBufNow(h.buf);
+    if (nodes[id]?.buf !== buf && S.nodes[id]) continue;
+    FR.hold.delete(id); h.done(true);
+    const replica = FR.Ed?.sync.buffers.get(buf); if (replica) frCloseUnused(replica);
+  }
   edRetry();
   frSchedule();
 }
@@ -782,7 +792,116 @@ export function frBufNow(id: string): string {
 }
 // A scratch id is a tab-local draft, never a lookup by Edwin display name (which could refer
 // to a held page or an agent prompt). It does not open a file or a shared buffer on edwind.
-const frScratch = new Map<string, EdwinBuffer>();
+const frScratch = new Map<string, WeakRef<EdwinBuffer>>();
+const frScratchIds = new WeakMap<EdwinBuffer, string>();
+const frOwnedScratch = new WeakSet<EdwinBuffer>();
+
+export function frViewTextRef(b: EdwinBuffer, opened?: { target: TextRef; id: string }): TextRef {
+  if (b.shared) {
+    const id = frBufNow(b.id);
+    if (opened && id === frBufNow(opened.id)) {
+      if (opened.target.kind === 'page') return opened.target;
+      if (opened.target.kind === 'file' && id === opened.id &&
+          (opened.target.path === id || opened.target.path === b.meta.file)) return opened.target;
+    }
+    // Edwin's canonical file ids are paths too (notes-relative, home-relative or absolute).
+    // Persist a visit, not a loaded buffer id that a fresh daemon may not yet list.
+    return id.startsWith('name:') ? { kind: 'buffer', id } : { kind: 'file', path: id };
+  }
+  let id = frScratchIds.get(b);
+  if (id === undefined) {
+    id = b.name;
+    for (let i = 2; frScratch.get(id)?.deref(); i++) id = `${b.name}<${i}>`;
+    frScratch.set(id, new WeakRef(b)); frScratchIds.set(b, id);
+  }
+  return { kind: 'scratch', id };
+}
+
+interface ViewFrameObserver {
+  buffer: EdwinBuffer;
+  id: string;
+  pos: number;
+  start: number;
+  notify(): void;
+}
+const frViewObservers = new WeakMap<EdwinFrame, ViewFrameObserver>();
+const frViewStarts = new WeakMap<EdwinWindow, { frame: EdwinFrame; buffer: EdwinBuffer; ver: number; pos: number; start: number }>();
+
+function frWireViewFrames(Ed: EdwinApi) {
+  const overlay = Ed.hooks.renderOverlay;
+  Ed.hooks.renderOverlay = f => {
+    overlay?.(f);
+    // The pinned runtime redraws after a wheel scroll or a scroll-only command
+    // without otherwise emitting a frame event.
+    if (f) frViewObservers.get(f)?.notify();
+  };
+  const keepStart = Ed.hooks.keepWindowStart;
+  Ed.hooks.keepWindowStart = (w, selected) => {
+    const a = frViewStarts.get(w);
+    if (a) {
+      if (a.frame.sel === w && !(selected && a.frame.recenter) && a.buffer === w.buffer &&
+          a.ver === w.buffer.ver && a.pos === a.frame.point() && a.start === w.start) return true;
+      frViewStarts.delete(w);
+    }
+    return keepStart?.(w, selected) ?? false;
+  };
+}
+
+export function frRestoreViewStart(frame: EdwinFrame, start: number) {
+  const Ed = FR.Ed!, w = frame.sel, b = w.buffer;
+  w.start = Ed.vLineStart(b, Ed.vLineNo(b, Math.min(start, b.rope.length)));
+  frViewStarts.set(w, { frame, buffer: b, ver: b.ver, pos: frame.point(), start: w.start });
+  Ed.scheduleRender();
+}
+
+export function frWatchViewFrame(frame: EdwinFrame, life: AbortSignal, changed?: () => void) {
+  let queued = false;
+  const observer: ViewFrameObserver = {
+    buffer: frame.buffer, id: frame.buffer.id, pos: frame.point(), start: frame.sel.start,
+    notify() {
+      if (queued || life.aborted) return;
+      if (observer.buffer === frame.buffer && observer.id === frame.buffer.id &&
+          observer.pos === frame.point() && observer.start === frame.sel.start) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (life.aborted) return;
+        const { buffer } = frame, pos = frame.point(), start = frame.sel.start;
+        const previous = observer.buffer;
+        if (previous === buffer && observer.id === buffer.id && observer.pos === pos && observer.start === start) return;
+        observer.buffer = buffer; observer.id = buffer.id; observer.pos = pos; observer.start = start;
+        if (previous !== buffer && frDisplayedCloses.has(previous)) frCloseUnused(previous);
+        changed?.();
+      });
+    },
+  };
+  frViewObservers.set(frame, observer);
+  life.addEventListener('abort', () => frViewObservers.delete(frame), { once: true });
+}
+
+function frFollowViewMove(Ed: EdwinApi, from: string, to: string) {
+  const replica = Ed.sync.buffers.get(to);
+  for (const f of Ed.E.frames) {
+    const prev = frViewObservers.get(f);
+    if (!prev || prev.id !== from) continue;
+    // A rename can merge two opens of the same file. Edwin discards the old
+    // replica in that case; restore this presentation on the surviving one.
+    if (replica && !prev.buffer.shared && f.buffer !== replica) {
+      const current = Ed.E.current;
+      f.showBuffer(replica);
+      if (Ed.E.frame !== f) Ed.E.current = current;
+      f.setPoint(prev.pos); frRestoreViewStart(f, prev.start);
+    }
+    prev.notify();
+  }
+}
+
+function frDropViewFrame(Ed: EdwinApi, frame?: EdwinFrame) {
+  if (!frame) return;
+  const windows = Ed.leaves(frame.wroot);
+  frame.destroy();
+  for (const { buffer } of windows) if (frDisplayedCloses.has(buffer)) frCloseUnused(buffer);
+}
 // A view frame is a presentation, not a canvas card. File visits never create a file.
 // Shared buffer ids refer to existing replicas or canonical server buffer ids.
 interface ViewFrame { frame: EdwinFrame; buffer: EdwinBuffer }
@@ -799,17 +918,18 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
     const Ed = FR.ready ? FR.Ed! : await frBoot();
     life.throwIfAborted();
     const L = FR.L!;
-    let b = frScratch.get(ref.id);
+    let b = frScratch.get(ref.id)?.deref();
     if (!b || !Ed.E.buffers.includes(b)) {
       b = L.call('get-buffer-create', [L.call('generate-new-buffer-name', [`*scratch ${ref.id}*`])]) as EdwinBuffer;
-      frScratch.set(ref.id, b);
+      frScratch.set(ref.id, new WeakRef(b)); frScratchIds.set(b, ref.id);
+      frOwnedScratch.add(b);
     }
     const buf = b;
     let frame: EdwinFrame | undefined;
     const release = () => {
-      frame?.destroy();
-      if (!buf.modified && !buf.rope.length && !Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === buf))) {
-        frScratch.delete(ref.id); L.call('kill-buffer', [buf]);
+      frDropViewFrame(Ed, frame);
+      if (frOwnedScratch.has(buf) && !buf.modified && !buf.rope.length && Ed.E.buffers.includes(buf) && !Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === buf))) {
+        frScratch.delete(ref.id); frScratchIds.delete(buf); L.call('kill-buffer', [buf]);
       }
     };
     try { frame = Ed.makeFrame(at, { buffer: buf, kind: 'card', fontSize: 14 }); }
@@ -826,7 +946,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
     if (!page.buf && !frDown()) await frUnlessDown(frAdopt(page));
     if (!page.buf) throw new Error(frDown() ? 'edwind is not connected' : 'This page could not be moved to edwind');
     id = frBufNow(page.buf);
-  } else if (ref.kind === 'file') id = await frVisitId(ref.path);
+  } else if (ref.kind === 'file') id = frBufNow(await frVisitId(frBufNow(ref.path)));
   else id = frBufNow(ref.id);
   life.throwIfAborted();
   if (!FR.ready && !frDown()) await frUnlessDown(frWhenReady());
@@ -836,7 +956,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
   let frame: EdwinFrame | undefined, b: EdwinBuffer | null = null;
   const release = () => {
     frViewPins.delete(pin);
-    frame?.destroy(); frame = undefined;
+    frDropViewFrame(Ed, frame); frame = undefined;
     const replica = b ?? Ed.sync.buffers.get(frBufNow(id)); if (replica) frCloseUnused(replica);
   };
   life.addEventListener('abort', release, { once: true });

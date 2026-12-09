@@ -1761,6 +1761,10 @@ Opening the active view delivers the new target to its existing mount; an unknow
 Editor layout (`editor-layout`) opens a file from its Files sidebar in an Edwin frame, without creating a canvas card.
 File links use the originating text view when it displays files and otherwise open in Editor layout; adding a file to the canvas is a separate action.
 Sidebar visibility and width belong to this board on this device, not to the shared board file.
+Editor layout tabs hold either an Edwin frame or an artifact pane; choosing an already-open target selects its tab in the current group.
+The device remembers tab order, selection and text positions, not buffer contents; open windows do not adopt one another's layout changes.
+Inside a layout text frame, `C-x t 2` opens a scratch tab, `C-x t 0` closes the tab, and `C-x t o` and `C-x t O` select the next and previous tabs.
+`C-c l s` toggles Files; these are Edwin bindings in `wb-editor-layout-map`, not browser shortcuts.
 A full-size artifact uses the same opaque sandbox and grants as its card.
 See [Artifact security](ARTIFACT-SECURITY.md) for the bridge's authority, consent, navigation and storage rules and their known limits.
 A permission decision covers one artifact id, content revision and capability; replacing the content requires a new decision.
