@@ -12,7 +12,13 @@ import { toast } from '../shell/chrome';
 // Browser window: a page in a frame. Sites that send X-Frame-Options or a frame-ancestors CSP stay blank; ↗ opens them outside.
 // Only http(s) pages: a javascript: or data: URL from a board or a tool would run script (SEC-1).
 export const webUrlOk = (u: string): boolean => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } };
-export function normUrl(u: string): string { u = String(u || '').trim(); if (!u) return ''; if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u; return webUrlOk(u) ? u : ''; }
+export function normUrl(u: string): string {
+  u = String(u || '').trim();
+  if (!u || /^(?:javascript|data):/i.test(u)) return '';
+  // A DNS name followed by a numeric port also looks like a URI scheme.
+  if (/^[a-z\d.-]+:\d+(?:[/?#]|$)/i.test(u) || !/^[a-z][a-z\d+.-]*:/i.test(u)) u = 'https://' + u;
+  return webUrlOk(u) ? u : '';
+}
 export function newWeb(url: string) {
   const u = normUrl(url); const name = u ? u.replace(/^https?:\/\//, '').split('/')[0] : 'web';
   return newAt('web', { url: u, name, w: 720, h: 520 });

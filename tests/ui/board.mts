@@ -111,8 +111,17 @@ await p.evaluate(pid => { const c = window.__canvas; for (const n of Object.valu
 // Original card kinds around the terminal.
 const webUrl = `https://${webFixtureHost}/a`;
 await serveWebFixture(p, webUrl);
-st = await p.evaluate(host => { const w = window.__canvas.newWeb(host + '/a'); const s = window.__canvas.newSketch(); const L = window.__canvas.live[w.id]; return { url: w.url, name: w.name, frame: !!L.frame, bar: !!L.urlInput, sketch: s.kind, agentHidden: !document.querySelector('#add-agent'), emacsGone: !document.querySelector('#add-emacs') }; }, webFixtureHost);
+st = await p.evaluate(host => { const w = window.__canvas.newWeb(host + '/a'); const s = window.__canvas.newSketch(); const L = window.__canvas.live[w.id]; return { id: w.id, url: w.url, name: w.name, frame: !!L.frame, bar: !!L.urlInput, sketch: s.kind, agentHidden: !document.querySelector('#add-agent'), emacsGone: !document.querySelector('#add-emacs') }; }, webFixtureHost);
 check('web and sketch nodes, agent button hidden', st.url === webUrl && st.name === webFixtureHost && st.frame && st.bar && st.sketch === 'sketch' && st.agentHidden && st.emacsGone, JSON.stringify(st));
+const webCard = p.locator(`.node[data-id="${st.id}"]`), addressInput = webCard.locator('.web-bar input');
+const hostPortPath = `${webFixtureHost}:${new URL(p.url()).port}/address?q=1`, portUrl = 'https://' + hostPortPath;
+await serveWebFixture(p, portUrl);
+await addressInput.fill(hostPortPath);
+await addressInput.press('Enter');
+check('A bare host and numeric port in the address bar opens the HTTPS destination, preserving port and path',
+  await addressInput.inputValue() === portUrl && await webCard.locator('iframe').getAttribute('src') === portUrl && await p.evaluate(id => window.__canvas.S.nodes[id].url === window.__canvas.live[id].urlInput.value, st.id));
+await addressInput.fill('javascript:123'); await addressInput.press('Enter');
+check('A script scheme with numeric content is still refused', await addressInput.inputValue() === '' && await webCard.locator('iframe').getAttribute('src') === null);
 await p.evaluate(() => { for (const n of Object.values<BoardNode>(window.__canvas.S.nodes)) if (n.kind === 'web' || n.kind === 'sketch') window.__canvas.removeNode(n.id); });
 // review view
 const appendNote = async (path: string, text: string) => {
