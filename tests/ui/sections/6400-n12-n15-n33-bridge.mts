@@ -122,7 +122,11 @@ await section('N12-N15, N33', async () => {
       await P.locator('#view-name').focus(); await P.keyboard.press('Escape');
       const allowed = av.evaluate(async id => { await (await wb.use('open'))('artifact', { kind: 'artifact', id }); }, id);
       await decideGrant('allow'); await allowed;
-      check('Explicitly granted open delivers the requested target and shares the grant with the card',
+      check('An open grant is shared with the card but cannot directly start an artifact view',
+        await P.evaluate(agent => document.body.dataset.view === `artifact:${agent}`, agent) &&
+        await P.locator('#navigation-review').isEnabled());
+      await P.click('#navigation-review'); await P.click('#navigation-open');
+      check('Explicit host confirmation delivers the target and preserves the shared grant',
         await P.evaluate(id => document.body.dataset.view === `artifact:${id}`, id) &&
         await P.frameLocator(`.node[data-id="${agent}"] iframe`).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
       const hidden = await av.evaluate(async () => { try { await (await wb.use('open'))('graph'); return 'accepted'; } catch (e) { return e.code; } });

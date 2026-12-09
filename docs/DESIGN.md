@@ -1767,8 +1767,8 @@ An artifact's document store accepts only bounded JSON objects: at most 64 KiB p
 Rejected writes leave the previous document and the rest of the board savable.
 When several artifacts share a name, `publish_artifact` requires the destination's `id`.
 To request navigation, an artifact declares `open`, obtains `const open = await wb.use("open")`, and calls, for example, `await open("editor", {kind: "file", path})`; an undeclared capability returns `null`, and a denied call rejects.
-For artifact navigation, Graph and sandboxed artifact views can be shown directly.
-Other destinations enable **View request** without opening the target; the owner reviews the destination and explicitly opens it or cancels.
+Only Graph can be shown directly by an artifact with an `open` grant.
+Other destinations, including the artifact's own full-size presentation and other artifact views, require a **View request**. The target does not open or start running until the owner reviews and confirms it.
 The artifact receives a receipt, not the result of looking up a file, attaching a session, or the owner's decision.
 The card's **Open as view** action and the `asView: true` option on `publish_artifact` select the same presentation as `(wb-open-view "artifact" '((kind . "artifact") (id . "…")))`.
 

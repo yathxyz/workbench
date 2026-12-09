@@ -62,9 +62,9 @@ export function resolveViewRequest(id: string, target?: JsonObject): { view: Boa
 let cancelNavigation: (() => void) | undefined;
 export async function openFromArtifact(open: typeof openView, id: string, target: JsonObject | undefined, source: ArtifactNode, revision: string, permitted: () => boolean, life: AbortSignal) {
   const { view } = resolveViewRequest(id, target);
-  // Graph selection only changes its presentation; an artifact opens another
-  // sandbox under that artifact's own grants. Other views must opt in here.
-  if (view.id === 'graph' || view.id.startsWith('artifact:')) return open(id, target);
+  // Graph selection only changes its presentation. All other views, including
+  // sandboxed artifacts, need a separate host action before they can open.
+  if (view.id === 'graph') return open(id, target);
   if (cancelNavigation) throw { code: 'busy', message: 'A navigation request is already waiting' };
   const review = $<HTMLButtonElement>('#navigation-review')!, dialog = $<HTMLDialogElement>('#navigation-dialog')!;
   const clear = () => {
@@ -78,14 +78,20 @@ export async function openFromArtifact(open: typeof openView, id: string, target
   review.onclick = e => {
     if (!e.isTrusted) return;
     if (!permitted()) return clear();
+    const artifact = view.id.startsWith('artifact:');
     const field = (label: string, value: HTMLElement) => { const p = el('p', null, label + ': '); p.append(value); return p; };
     const fields = [
       field('Artifact name', isolatedText(source.name)),
       field('Artifact ID', isolatedText(source.id, 'ltr')),
       field('Revision', isolatedText(revision, 'ltr')),
-      field('Requested view', el('strong', null, view.title)),
+      field('Requested view', el('strong', null, artifact ? 'Artifact' : view.title)),
     ];
-    if (target) for (const [key, value] of Object.entries(target)) fields.push(field(key, isolatedText(String(value))));
+    if (artifact) {
+      fields.push(field('Destination name', isolatedText(view.title)),
+        field('Destination ID', isolatedText(view.id.slice('artifact:'.length), 'ltr')));
+    } else if (target) {
+      for (const [key, value] of Object.entries(target)) fields.push(field(key, isolatedText(String(value))));
+    }
     $('#navigation-target')!.replaceChildren(...fields);
     dialog.onclose = () => { if (!dialog.open) clear(); };
     dialog.oncancel = ev => { ev.preventDefault(); clear(); };
