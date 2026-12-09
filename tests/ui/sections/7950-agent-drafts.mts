@@ -53,6 +53,7 @@ await section('Agents unsent prompts through hide and replacement', async () => 
   } finally { await p.close(); await forget(one); await forget(two); }
 });
 
+// Ended observations remain in the daemon's history. Run after the fresh-mesh checks.
 await section('Selected observed terminal through retarget and hide', async () => {
   const p = await dpage(), sid = 'draft_joined_6413', observation = 'draft-observed-6413';
   p.setDefaultTimeout(ms);
