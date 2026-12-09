@@ -20,7 +20,7 @@ import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './edito
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
 import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
 import { mountOutline, renderOutline } from './outline';
-import { mountReview, renderReview } from './review';
+import { hideReview, mountReview, showReview } from './review';
 import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget } from './tasks';
 import { boardView, disposeViews, focusView, mountView, unmountView, viewById, viewIds, type BoardView } from './registry';
 import { targetKind } from './targets';
@@ -242,7 +242,7 @@ export function registerViews(): void {
     boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: VIEW_TARGETS.editor, receive: openEditorTarget }),
     boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline }),
     boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, receive: openTaskTarget }),
-    boardView('review', 'Review', { mount: mountReview, enter: () => { void renderReview(true); } }),
+    boardView('review', 'Review', { mount: mountReview, enter: showReview, leave: hideReview }),
     boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: VIEW_TARGETS.agents, receive: openSessionTarget }),
   ]) {
     const context = viewContext(view.id, openView);
