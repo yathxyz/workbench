@@ -73,6 +73,8 @@ machine your browser runs on with `ssh -L 18443:<caddySocket> <host>`, then open
 
 ## Deploy
 
+**Before upgrading from a version with media cards:** Remove `services.workbench.media.providers` from your NixOS configuration, even if it is set to `{}`. The option no longer exists, so leaving it defined prevents evaluation. If you maintain `/etc/workbench/web.json` yourself, remove the entire top-level `media` key before restarting wb-web. Even `"media": null` is an unknown field and prevents startup.
+
 The flake exports `nixosModules.workbench`. A minimal configuration:
 
 ```nix

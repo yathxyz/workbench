@@ -459,7 +459,6 @@ fn tools_lists_without_the_w14_tools() {
                 create_node(kind, name, text, parent, near): Create a node.\n\
                 list_tmux(host): tmux sessions.\n\
                 adopt_tmux(target, host): Adopt a session.\n\
-                unit_control(unit, verb, host, confirm): start | stop | restart.\n\
                 host_status(host): Health of a host.\n\
                 list_tools(): List the board tools and their input fields.";
     let (run, seen) = exchange(&["tools"], None, Script::ok(list));
@@ -665,7 +664,6 @@ fn w14_tools_are_usage_errors_and_never_connect() {
         "list_hosts",
         "host_folder",
         "host_status",
-        "unit_control",
         "list_tmux",
         "adopt_tmux",
     ] {

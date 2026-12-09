@@ -1170,7 +1170,7 @@ Only after the floor passes can a request get 404 (unknown upgrade path; only `/
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
 - There is no `sample` key: the model backend and its key file are edwind's (`services.edwind.models`, edwind spec R15.6). A config that still carries `sample` fails to load, as any unknown key does.
-- Subprocesses the web runs (`systemctl show`) get `env_clear()` plus `PATH`, `HOME` and `LANG`.
+- For the unit counts in `/api/status`, the web runs `systemctl list-units --output=json --no-pager --plain`. It inherits the web service's environment, overriding `SYSTEMD_COLORS` with `0` and `SYSTEMD_PAGER` with the empty string.
 - The web never spawns long-lived children.
 - There is **no `tmuxSocket`**.
 
@@ -1285,7 +1285,7 @@ Nothing else is inherited: no `NOTIFY_SOCKET`, `INVOCATION_ID`, `JOURNAL_STREAM`
 - **Protocol:** one `hello` and one `cmd` per invocation. `--url` and `--token` are usage errors.
 - **Exit codes:** 0 ok, 1 err, 2 usage, 7 no page (`no_page`; edwind spec §13.1).
 - **Messages:** `wb: cannot reach wb-web at <path> (<errno>)` and `wb: no Workbench page is open`.
-- **Commands:** there are no commands for `hosts`, `host`, `unit start|stop|restart`, `tmux` or `adopt`, and `create_node` does not accept `kind=agent`.
+- **Commands:** `wb` does not offer `list_hosts`, `host_folder`, `host_status`, `list_tmux` or `adopt_tmux`, and `create_node` does not accept `kind=agent`.
 - **Desks** (§10.8 D3): `wb desk ls`, `wb desk go N` and `wb desk send N [PATH]... [--keep] [--follow]` are the tools `list_desks`, `go_to_desk` and `send_to_desk`, sent as one `cmd` like `wb TOOL`; N is one digit 0-9. `wb desk query [N] WORD...` is `query_desk` (F-A38): the words, joined with spaces, are the query, and a lone digit 1-8 first is the desk.
 - **Open a file** (F-A27, F-A39): `open_file {file, line?}` opens a host file as an Edwin page card in the leader tab, or focuses its existing card. `file` is absolute or uses `~` for the home directory. An explicit `line` is a positive integer, clamped to the last line; omitting it leaves point where a click would. The result is `{file, line}` with the supplied path and the effective line. The tool uses the click opener and returns its refusals as tool errors. Call it with `wb open_file --json '{"file":"~/notes.md","line":12}'`.
 
@@ -1726,7 +1726,7 @@ The stream ends when wb-web shuts down.
 | W-11 | Fixtures take the shell from `$BASH`; the harness falls back to `/run/current-system/sw/bin/bash` if that exists, then to `PATH`. The harness env names are `WB_HARNESS` and `WB_PLAYWRIGHT`. | tests |
 | W-12 | Without `editSocket` the notes routes are 503, as while edwind is down, with `notesExists:false` (the empty-shape stubs went 2026-11-11). | `notes/mod.rs` |
 | W-13 | `/rpc` sends `hub{…}`, `board{etag}` and `sessions` on connect, then `session`, `gone{sid, epoch}`, `hub{…}` and `board{etag}`. With `api`, connect ends with `observed{sessions}`, and `observed_put` and `observed_gone` follow (§3.5.3). | `rpc.rs`, `hub.rs` |
-| W-14 | `wb` drops `hosts`, `host`, `unit start\|stop\|restart`, `tmux`, `adopt` and `create_node kind=agent`. | `wb-cli` |
+| W-14 | `wb` omits the host and tmux board tools (§3.7.4) and refuses `create_node kind=agent`. | `wb-cli` |
 | W-15 | Shutdown: axum stops tracking a connection once it is upgraded, so each WebSocket holds a guard (`App::socket()`) and `run()` waits for the count to reach 0 inside a 5 s grace. That is what lets the 1012 close frames go out. | `main.rs` |
 
 **Web test inventory.**

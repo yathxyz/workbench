@@ -667,13 +667,13 @@ const gs = await p.evaluate(() => { const C = window.__canvas; const r: Record<s
 if (gs.pal) { await p.keyboard.press('Escape'); await sleep(100); }
 await p.evaluate(() => window.__canvas.setView('canvas'));
 check('graph: a selection shows a card with ✕ and a hint; Esc clears it, so does ✕; then \'.\' opens no palette (N66)', st.sel && st.card && st.x && /Esc, ✕ or a click on empty space/.test(st.hint) && gs.sel === null && !gs.card && gs.afterX === null && !gs.pal, JSON.stringify({ st, gs }));
-// the assistant pane is gone: the graph card has no Ask assistant and the palette no Handwriting → ask the assistant
+// The graph selection card does not offer an assistant.
 await p.evaluate(() => window.__canvas.setView('graph')); await sleep(600);
 st = await p.evaluate(() => { const C = window.__canvas; C.graphSelect([...C.G.N.keys()][0]);
   const card = !document.querySelector<HTMLElement>('#g-card')!.hidden, ask = [...document.querySelectorAll('#g-card button')].some(b => b.textContent === 'Ask assistant'); C.graphSelect(null);
-  return { card, ask, ink: C.CMDS.some((c: PaletteItem) => c.l === 'Handwriting → ask the assistant') }; });
+  return { card, ask }; });
 await p.evaluate(() => window.__canvas.setView('canvas'));
-check('graph: the card offers no Ask assistant, and the palette no Handwriting → ask the assistant', st.card && !st.ask && !st.ink, JSON.stringify(st));
+check('graph: the card offers no Ask assistant', st.card && !st.ask, JSON.stringify(st));
 // the palette's Fullscreen: headless Chromium refuses a request without a user gesture; that is a toast, not an unhandled rejection
 st = await p.evaluate(async () => { const C = window.__canvas; let unhandled = 0; const on = () => { unhandled++; }; addEventListener('unhandledrejection', on);
   document.querySelector('#toast')!.textContent = ''; C.CMDS.find((c: PaletteItem) => c.l === 'Fullscreen (browser)').run(); await new Promise(r => setTimeout(r, 300));

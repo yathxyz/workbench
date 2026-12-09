@@ -1,13 +1,14 @@
 {
   "v": 5,
   "chat": {"id":"chat","log":[]}, "fs":{"t":"d","c":{}},
-  "rgBookmarks": {"a":"sheet","b":"oldQuote","c":"tab"},
+  "rgBookmarks": {"a":"sheet","b":"oldQuote","c":"tab","p":"proc:","u":"unit:failed"},
+  "persp": "unit", "manual": {"in":{"generation":null},"pos":{"generation":[80,500,300,200]},"order":{}},
   "nodes": {
     "picture": {"id":"picture","kind":"image","name":"retained peek","src":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC","iw":1,"ih":1,"at":{"node":"generation","page":1,"y":0},"x":0,"y":760,"w":120,"h":120},
     "sheet": {"id":"sheet","kind":"sketch","name":"drawing","x":10,"y":100,"w":420,"h":280,"tags":["keep"]},
     "quote": {"id":"quote","kind":"ref","name":"kept excerpt","text":"ink study","srcLabel":"drawing","src":{"node":"sheet"},"x":510,"y":100,"w":280,"h":180},
     "tab": {"id":"tab","kind":"sketch","name":"another drawing","x":820,"y":100,"w":360,"h":210},
-    "generation": {"id":"generation","kind":"op","name":"old generator","op":"imagine","prompt":"paint","x":80,"y":500,"w":300,"h":200},
+    "generation": {"id":"generation","kind":"op","name":"old generator","op":"imagine","prompt":"paint","in":"unitFolder","x":7080,"y":6500,"w":300,"h":200},
     "oldAgent": {"id":"oldAgent","kind":"agent","name":"old transcript","log":[],"x":480,"y":500,"w":300,"h":200},
     "oldRepl": {"id":"oldRepl","kind":"repl","name":"old evaluator","x":0,"y":0,"w":300,"h":200},
     "unitFolder": {"id":"unitFolder","kind":"frame","name":"units","mode":"free","derived":"unit","x":0,"y":0,"w":800,"h":600},
@@ -23,9 +24,13 @@
   ],
   "strokes": [
     {"id":"ink","owner":"sheet","color":"ink","size":3,"sim":false,"pts":[[0,0,0.2],[15,26,0.5]]},
-    {"id":"annotation","owner":"generation","color":"ink","size":3,"sim":false,"pts":[[1,3,0.2],[11,23,0.7]]}
+    {"id":"annotation","owner":"generation","color":"ink","size":3,"sim":false,"pts":[[1,3,0.2],[11,23,0.7]]},
+    {"id":"ghost-ink","owner":"processGhost","color":"ink","size":3,"sim":false,"pts":[[1,2,0.2],[3,4,0.7]]}
   ],
-  "shapes": [{"id":"arrow","type":"arrow","seed":3,"color":"ink","a":{"id":"generation","dx":5,"dy":16},"x1":0,"y1":0,"b":{"id":"sheet","dx":2,"dy":5},"x2":12,"y2":105}],
+  "shapes": [
+    {"id":"arrow","type":"arrow","seed":3,"color":"ink","a":{"id":"generation","dx":5,"dy":16},"x1":0,"y1":0,"b":{"id":"sheet","dx":2,"dy":5},"x2":12,"y2":105},
+    {"id":"ghost-arrow","type":"arrow","seed":4,"color":"ink","x1":0,"y1":0,"b":{"id":"processGhost","dx":2,"dy":5},"x2":0,"y2":0}
+  ],
   "desks": [{"slot":1,"name":"work","members":{"sheet":null,"generation":null},"saved":{"members":{"quote":null,"oldQuote":null}}}],
   "sticky": ["oldAgent","sheet"], "focusTabs": ["sheet","oldQuote","oldAgent","tab"],
   "views": {"home":{"x":0,"y":0,"z":1}}, "cam":{"x":0,"y":0,"z":1}, "side":false

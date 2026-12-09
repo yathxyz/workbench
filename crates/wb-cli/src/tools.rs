@@ -348,7 +348,6 @@ mod tests {
                     create_node(kind, name): Create a node.\n\
                     list_tmux(host): tmux sessions.\n\
                     adopt_tmux(target, host): adopt.\n\
-                    unit_control(unit, verb): units.\n\
                     host_status(host): health.\n\
                     list_tools(): List the board tools.";
         assert_eq!(

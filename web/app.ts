@@ -320,7 +320,9 @@ async function boardChanged(etag: string | null): Promise<void> {
 function prunePlaces(b: Board, gone: Set<string>) {
   if (b.treeClosed) for (const id of gone) delete b.treeClosed[id];
   if (b.edPage && gone.has(b.edPage)) delete b.edPage;
-  if (b.rgBookmarks) for (const k in b.rgBookmarks) if (gone.has(b.rgBookmarks[k])) delete b.rgBookmarks[k];
+  if (b.rgBookmarks) for (const [k, dir] of Object.entries(b.rgBookmarks)) {
+    if (gone.has(dir) || dir.startsWith('proc:') || dir.startsWith('unit:')) delete b.rgBookmarks[k];
+  }
 }
 // Clean the incoming board before mounting or reconciling live objects. Removing
 // a retired card here must never run a command or kill a session.
@@ -338,17 +340,20 @@ function cleanBoard(b: Board, scratch?: Desk[]) {
   // Restore folders stashed by older perspective saves, after recording any retired
   // generated folders but before examining the restored cards for references.
   if (b.manual && b.persp && b.persp !== 'manual') b.nodes = manualNodesOf(original, b.manual);
-  if (!gone.size) return gone;
-  // References can themselves be referenced. Walk reverse links once, including chains.
-  const refs = new Map<string, string[]>();
-  for (const id in b.nodes) {
-    const n = b.nodes[id]; if (n.kind !== 'ref' || !n.src?.node) continue;
-    const ids = refs.get(n.src.node);
-    if (ids) ids.push(id); else refs.set(n.src.node, [id]);
+  if (gone.size) {
+    // References can themselves be referenced. Walk reverse links once, including chains.
+    const refs = new Map<string, string[]>();
+    for (const id in b.nodes) {
+      const n = b.nodes[id]; if (n.kind !== 'ref' || !n.src?.node) continue;
+      const ids = refs.get(n.src.node);
+      if (ids) ids.push(id); else refs.set(n.src.node, [id]);
+    }
+    for (const id of gone) for (const ref of refs.get(id) || []) gone.add(ref);
   }
-  for (const id of gone) for (const ref of refs.get(id) || []) gone.add(ref);
+  prunePlaces(b, gone); // retired navigator addresses need no matching card
+  if (!gone.size) return gone;
   for (const s of b.strokes || []) if (s.owner && gone.has(s.owner)) {
-    const owner = original[s.owner];
+    const owner = b.nodes[s.owner] || original[s.owner];
     if (owner) for (const p of s.pts) { p[0] += owner.x; p[1] += owner.y; }
     s.owner = null; delete s.aid;
   }
@@ -356,7 +361,7 @@ function cleanBoard(b: Board, scratch?: Desk[]) {
     if (s.in && gone.has(s.in)) delete s.in;
     for (const end of ['a', 'b'] as const) {
       const bind = s[end]; if (!bind || !gone.has(bind.id)) continue;
-      const owner = original[bind.id];
+      const owner = b.nodes[bind.id] || original[bind.id];
       if (owner) { s[end === 'a' ? 'x1' : 'x2'] = owner.x + bind.dx; s[end === 'a' ? 'y1' : 'y2'] = owner.y + bind.dy; }
       delete s[end];
     }
@@ -378,7 +383,6 @@ function cleanBoard(b: Board, scratch?: Desk[]) {
   }
   if (b.edges) b.edges = b.edges.filter(e => !gone.has(e.from) && !gone.has(e.to));
   if (b.sticky) b.sticky = b.sticky.filter(id => !gone.has(id));
-  prunePlaces(b, gone);
   return gone;
 }
 // A clean tab takes another tab's board in place: nodes, links and ink. The camera and the view stay this device's: a tab
@@ -410,6 +414,9 @@ function boardAdopt(b: Board): void {
         if (ED.node === o && ED.pre) edStale = o;
       }
     }
+    S.views = b.views || {}; S.rgBookmarks = b.rgBookmarks; RG.bm = b.rgBookmarks || {};
+    const inkOwners = new Set<string | null>();
+    for (const s of S.strokes) inkOwners.add(s.owner); // repaint even if the owner's last stroke was erased
     S.edges = b.edges || []; S.strokes = b.strokes || []; S.shapes = b.shapes || []; if (Array.isArray(b.desks)) S.desks = b.desks; else delete S.desks; if (Array.isArray(b.sticky)) S.sticky = b.sticky; else delete S.sticky; BOARD_CAM = b.cam;
     deskSlotsFix();
     frameList().filter(f => !live[f.id]).sort((x, y) => depthOf(x) - depthOf(y)).forEach(mount);
@@ -424,7 +431,9 @@ function boardAdopt(b: Board): void {
     if (focused) { focusRememberRect(focused); focusGeometry(focused); }
     refreshBlockCards();   // a page the other tab removed, restored or rewrote
     if (roChanged) scheduleCrossRefresh();   // backlinks and the views over the pages, as a local edit does
-    restack(); updateAllTitles(); renderTree(); renderLinks(); renderInk(null);
+    restack(); updateAllTitles(); renderTree(); renderLinks();
+    for (const s of S.strokes) inkOwners.add(s.owner);
+    inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();
     if (edStale) { const e = edStale; setTimeout(() => { if (ED.node === e && ED.pre && VIEW === 'editor') frEdLoad(e); }); }   // the read-only Editor shows the newer text
   } finally { ADOPTING = false; }
@@ -3559,7 +3568,7 @@ function strokeWorldPts(s: Stroke): [number, number, number?][] {
   if (s.aid) { const t = lineTopBody(o.id, s.aid); if (t == null) return []; dy += HDR + t; }
   return s.pts.map(([x, y]) => [x + o.x, y + dy]);
 }
-function commitStroke(pts: [number, number, number][], sim: boolean, size: number): Stroke {
+function commitStroke(pts: [number, number, number][], sim: boolean, size: number): void {
   if (pts.length < 2) pts.push([pts[0][0] + 0.5, pts[0][1] + 0.5, pts[0][2]]);
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
@@ -3582,7 +3591,6 @@ function commitStroke(pts: [number, number, number][], sim: boolean, size: numbe
     else s.pts = pts;
   }
   S.strokes.push(s); renderInk(s.owner); dirty();
-  return s;
 }
 function eraseAt(clientX: number, clientY: number) {
   const r = vpRect(), w = s2w(clientX - r.left, clientY - r.top), thr = 9 / cam().z;
@@ -11131,7 +11139,7 @@ AGENT_TOOLS.push(
   { name: 'host_status', description: 'Health of a host: load, memory, disk, uptime, shells, unit counts (failed names). host: a name from hosts.json (empty = the serving daemon).', inputSchema: { type: 'object', properties: { host: { type: 'string' } } },
     run: async ({ host }: { host?: string } = {}) => { const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host); const j: HostStatusReply = await (await hFetch(h, '/api/status')).json(); const gb = (b: number) => (b / 2 ** 30).toFixed(1) + ' G'; return [`@${j.host}`, j.load ? 'load ' + j.load.map(x => x.toFixed(2)).join(' ') : '', j.mem ? 'mem ' + gb(j.mem.available) + ' free of ' + gb(j.mem.total) : '', j.disk ? 'disk / ' + gb(j.disk.free) + ' free of ' + gb(j.disk.total) : '', j.uptime != null ? 'up ' + Math.floor(j.uptime / 3600) + ' h' : '', `shells ${j.sessions?.alive ?? '?'}`, j.units?.error ? 'units: ' + j.units.error : `units ${j.units.active}/${j.units.total} active, ${j.units.failed} failed` + (j.units.failedNames?.length ? ' (' + j.units.failedNames.join(', ') + ')' : '')].filter(Boolean).join(' · '); } }
 );
-window.__canvas = { OBS, MESH, meshRows, meshFlat, meshOpen, s2w, clipRecall, pasteData, pasteItems, pasteText, imagesOnCanvas, copyItems, imgUrl, typeInto, cardInput, setTool, SEL, PICKED, pickInRect, pickClear, pickToggle, removeSelection, removeUndo, sketchFromSelection, renderInk, inkBox, addShape, applyCam, wsFill, ASPECTS, aspectSize, tileAspect, tileAspectCycle, screenAspect, camArea, fitChrome, fitChromeAll, zoomAt, WS, wsEnter, wsLeave, findNode, graphSelect, jumpFolder, RESIZING, nodeResized, frameResized, tileFolder, packFolder, PHI, findPage, openPage, LINKS, linksLoad, linkEntities, linkTargets, backlinkCount, backlinksOfTitle, noteTree, noteKids, journalDays, journalOpen, journalStep, journalCurrentDay, linkPerspFrom, attnItems, statusCounts, statusRender, shellRef, shellLogs, hostByName, termLines, rgParent, addrOf, parseAddr, keyToAddr, addrToKey, goAddr, resolveAddr, rgEntries, rgGo, rgPreview, RG, notesLoad, get NOTES() { return NOTES; }, hashSync, fsIdent, fsExpand, ghostOpen, fsFrameFor, fsDrop, perspEdgesRebuild, HOSTCONN, get HOSTLIST() { return HOSTLIST; }, hostOf, hostRes, hostRetry, rgFsList, fsSplit, PERSP, perspSet, perspCur, perspRebuild, setModeCascade, folderMode, fitAll, separateAll, separate, SEP, footprint, moveTree, placeAny, foldToggle, foldCycle, packFold, unfold, FOCUS, LEADER, setLeader, isLeader, wsGo, wsTop, focusOpen, focusClose, focusHide, optimise, neighbour, leaderOpen, leaderKey, renderTree, addNode, spawnChild, tagsOf, setTags, retag, tagFilter, get TAG_FILTER() { return TAG_FILTER; }, newWeb, newSketch, newArtifactFromFile, sketchClear, RV, renderReview, rvGrade, rvReveal, FSRS, newArtifact, artPublish, htmlBlocks, tearOutBlock, boardAdopt, HOSTS, get INFO() { return INFO; }, MODE, rgKey, renderRanger, fuzzy, CMDS, palSearch, setTheme, sideTab, toggleDockTerm, commitStroke, get S() { return S; }, live, setView, G, ED, adopt, setMode, containerAt, kidsOf, stashed, findFolder, AGENT_TOOLS, jumpNode, removeNode, SAVE, NET, SESS, BARS, WAKE, get BOARD_ETAG() { return BOARD_ETAG; }, get BOOTED() { return BOOTED; }, unsaved, pageText: pageTextById, pageState, pageAnchors, pagePoint, pageEdit, pageSetText, FR, frFocus, frSchedule, frUpdate, frAdopt, frWhenBuf, frOpenToday, frFileOpen, fsMv, noteOpen, dirty, boardChanged, changeCount, netKick, termTheme, pickShell, shellDefault, webUrlOk, AcpBackend, newAgentCard, lineDiff, elicitForm };  // for tests and debugging
+window.__canvas = { OBS, MESH, meshRows, meshFlat, meshOpen, s2w, clipRecall, pasteData, pasteItems, pasteText, imagesOnCanvas, copyItems, imgUrl, typeInto, cardInput, setTool, SEL, PICKED, pickInRect, pickClear, pickToggle, removeSelection, removeUndo, sketchFromSelection, renderInk, inkBox, addShape, applyCam, wsFill, ASPECTS, aspectSize, tileAspect, tileAspectCycle, screenAspect, camArea, fitChrome, fitChromeAll, zoomAt, WS, wsEnter, wsLeave, findNode, graphSelect, jumpFolder, RESIZING, nodeResized, frameResized, tileFolder, packFolder, PHI, findPage, openPage, LINKS, linksLoad, linkEntities, linkTargets, backlinkCount, backlinksOfTitle, noteTree, noteKids, journalDays, journalOpen, journalStep, journalCurrentDay, linkPerspFrom, attnItems, statusCounts, statusRender, shellRef, shellLogs, hostByName, termLines, rgParent, addrOf, parseAddr, keyToAddr, addrToKey, goAddr, resolveAddr, rgEntries, rgGo, rgPreview, RG, notesLoad, get NOTES() { return NOTES; }, hashSync, fsIdent, fsExpand, ghostOpen, fsFrameFor, fsDrop, perspEdgesRebuild, HOSTCONN, get HOSTLIST() { return HOSTLIST; }, hostOf, hostRes, hostRetry, rgFsList, fsSplit, PERSP, perspSet, perspCur, perspRebuild, setModeCascade, folderMode, fitAll, separateAll, separate, SEP, footprint, moveTree, placeAny, foldToggle, foldCycle, packFold, unfold, FOCUS, LEADER, setLeader, isLeader, wsGo, wsTop, focusOpen, focusClose, focusHide, optimise, neighbour, leaderOpen, leaderKey, renderTree, addNode, spawnChild, tagsOf, setTags, retag, tagFilter, get TAG_FILTER() { return TAG_FILTER; }, newWeb, newSketch, newArtifactFromFile, sketchClear, RV, renderReview, rvGrade, rvReveal, FSRS, newArtifact, artPublish, htmlBlocks, tearOutBlock, boardAdopt, HOSTS, get INFO() { return INFO; }, MODE, rgKey, renderRanger, fuzzy, CMDS, palSearch, setTheme, sideTab, toggleDockTerm, get S() { return S; }, live, setView, G, ED, adopt, setMode, containerAt, kidsOf, stashed, findFolder, AGENT_TOOLS, jumpNode, removeNode, SAVE, NET, SESS, BARS, WAKE, get BOARD_ETAG() { return BOARD_ETAG; }, get BOOTED() { return BOOTED; }, unsaved, pageText: pageTextById, pageState, pageAnchors, pagePoint, pageEdit, pageSetText, FR, frFocus, frSchedule, frUpdate, frAdopt, frWhenBuf, frOpenToday, frFileOpen, fsMv, noteOpen, dirty, boardChanged, changeCount, netKick, termTheme, pickShell, shellDefault, webUrlOk, AcpBackend, newAgentCard, lineDiff, elicitForm };  // for tests and debugging
 Object.assign(window.__canvas, { reviveAll, agentsDetached, ATTN_SIG, attnFocus, attnSeen, MODE, artHead, artMount, dbLoad, keyContext, keyInterior, leaveCard, hintsOpen, hintsClose, HINTS, ARR, arrangeOpen, cardActions, KC, focusMove, graphMove });
 Object.defineProperty(window.__canvas, 'activeId', { get: () => activeId });   // Object.assign would copy a getter's value once
 Object.defineProperty(window.__canvas, 'spaceHeld', { get: () => space });

@@ -28,6 +28,7 @@ export async function webRestart() { const from = hlog.length; harness.kill('SIG
 
 // The forwarder. Linux keeps the owner of each TCP socket in /proc/net/tcp; the browser's end of a loopback
 // connection is the entry whose local port is the accepted socket's remote port.
+const LOOPBACK = '127.0.0.1';
 const hexPort = (n: number) => n.toString(16).toUpperCase().padStart(4, '0');
 function peerUid(c: net.Socket): number {
   const local = '0100007F:' + hexPort(c.remotePort!), remote = '0100007F:' + hexPort(c.localPort!);
@@ -62,10 +63,11 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
     harness.on('exit', c => { clearInterval(t); rej(new Error(`harness exited with ${c}\n${hlog}`)); });
   });
   const origin = new URL(H.caddy);
+  if (origin.hostname !== LOOPBACK) throw new Error(`UI harness forwarder requires ${LOOPBACK}, got ${origin.hostname}`);
   ORIGIN = origin.origin;
 
   const fwd = net.createServer(c => {
-    if (FWD.down || c.remoteAddress !== '127.0.0.1' || peerUid(c) !== process.getuid!()) return c.destroy();
+    if (FWD.down || c.remoteAddress !== LOOPBACK || peerUid(c) !== process.getuid!()) return c.destroy();
     const u = net.connect(H.caddySocket);
     const end = () => { c.destroy(); u.destroy(); FWD.socks.delete(c); FWD.socks.delete(u); };
     for (const s of [c, u]) { FWD.socks.add(s); s.on('error', end); s.on('close', end); }
