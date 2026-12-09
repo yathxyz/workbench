@@ -5,21 +5,26 @@ await section('Artifact destination launch requires host review', async () => {
   const P = await dpage();
   const ids: string[] = [];
   try {
-    const source = await P.evaluate(async () => (await window.__canvas.newArtifact('Source', '<p>Source</p>', { open: {} })).id);
-    ids.push(source);
-    const targetName = 'דו״ח\u202e 2026';
-    const target = await P.evaluate(async name => (await window.__canvas.newArtifact(name, '<p>Destination</p>', {})).id, targetName);
-    ids.push(target);
+    const [source, target] = await P.evaluate(async targetName => {
+      const c = window.__canvas;
+      await c.openView('canvas');
+      Object.assign(c.S.cam, { x: 0, y: 0, z: 1 }); c.applyCam();
+      const add = (name: string, label: string, x: number, capabilities: Record<string, object>) =>
+        c.addNode({ kind: 'artifact', name, html: `<p>${label}</p>`, capabilities, x, y: 100, w: 320, h: 260 }).id as string;
+      return [add('Source', 'Source', 60, { open: {} }), add(targetName, 'Destination', 440, {})];
+    }, 'דו״ח\u202e 2026');
+    ids.push(source, target);
     const ownSelector = `.node[data-id="${source}"] iframe`, targetSelector = `.artifact-view[data-artifact="${target}"] iframe`;
     const review = P.locator('#navigation-review');
-    await P.evaluate(id => window.__canvas.openView('canvas', { kind: 'node', id }), source);
     await P.frameLocator(ownSelector).locator('p').waitFor();
     const card = (await (await P.$(ownSelector))!.contentFrame())!;
-    const launch = card.evaluate(async id => (await wb.use('open'))('artifact', { kind: 'artifact', id }), target);
-    await P.click('#grant-review'); await P.click('#grant-allow');
-    const receipt = await launch, started = await P.locator(targetSelector).count();
+    const permission = card.evaluate(async () => (await wb.use('permissions')).request('open'));
+    await P.click('#grant-review'); await P.click('#grant-allow'); await permission;
+    const receipt = await card.evaluate(async id =>
+      (await wb.use('open'))('artifact', { kind: 'artifact', id }).catch((e: { code: string }) => e.code), target);
+    const started = await P.locator(targetSelector).count();
     const reviewable = await review.isEnabled();
-    check('Cross-artifact open only submits a request; it does not start the destination iframe', receipt === null && !started && reviewable);
+    check('Cross-artifact open only submits a request; it does not start the destination iframe', receipt === null && !started && reviewable, { receipt, started });
     if (!reviewable) return;
     await review.click();
     const destination = P.locator('#navigation-target');
@@ -28,15 +33,15 @@ await section('Artifact destination launch requires host review', async () => {
       fields.includes(target) && fields.includes('דו״ח\\u202E 2026'), fields);
     await P.click('#navigation-open');
     await P.frameLocator(targetSelector).getByText('Destination').waitFor();
-    // Use a fresh artifact to exercise its own direct id, from its card.
-    const self = await P.evaluate(async () => (await window.__canvas.newArtifact('Own', '<p>Own</p>', { open: {} })).id);
-    ids.push(self);
-    const selfCard = `.node[data-id="${self}"] iframe`, selfView = `.artifact-view[data-artifact="${self}"] iframe`;
-    await P.frameLocator(selfCard).locator('p').waitFor();
-    const own = (await (await P.$(selfCard))!.contentFrame())!;
-    const selfLaunch = own.evaluate(async id => (await wb.use('open'))(`artifact:${id}`), self);
-    await P.click('#grant-review'); await P.click('#grant-allow');
-    check('An artifact cannot silently start its own second presentation', await selfLaunch === null && !await P.locator(selfView).count() && await review.isEnabled());
+    // The source is still running only in its card and already has the open grant.
+    await P.evaluate(() => window.__canvas.openView('canvas'));
+    await P.frameLocator(ownSelector).locator('p').waitFor();
+    const selfView = `.artifact-view[data-artifact="${source}"] iframe`;
+    const own = (await (await P.$(ownSelector))!.contentFrame())!;
+    const selfReceipt = await own.evaluate(async id => (await wb.use('open'))(`artifact:${id}`).catch((e: { code: string }) => e.code), source);
+    const selfReviewable = await review.isEnabled();
+    check('An artifact cannot silently start its own second presentation', selfReceipt === null && !await P.locator(selfView).count() && selfReviewable, selfReceipt);
+    if (!selfReviewable) return;
     await review.click(); await P.click('#navigation-cancel');
     await own.evaluate(async () => (await wb.use('open'))('graph'));
     check('Graph remains directly navigable with an open grant', await P.locator('#v-graph').isVisible());

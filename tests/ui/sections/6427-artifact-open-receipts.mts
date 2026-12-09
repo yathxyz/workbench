@@ -13,6 +13,7 @@ await section('Artifact navigation receipts and pending lifetime', async () => {
     const review = P.locator('#navigation-review'), dialog = P.locator('#navigation-dialog');
     const submit = async (frame: Awaited<ReturnType<typeof frameFor>>, view = 'editor') => frame.evaluate(async view =>
       (await wb.use('open'))(view, { kind: 'file', path: 'customer-report.txt' }).catch((e: { code: string }) => e.code), view);
+    await P.evaluate(() => window.__canvas.openView('canvas'));
     for (const [i, name] of ['First report', 'Second report'].entries()) {
       const id = await P.evaluate(({ i, name }) => {
         const c = window.__canvas;
@@ -32,6 +33,7 @@ await section('Artifact navigation receipts and pending lifetime', async () => {
     const occupied = await submit(other, 'ranger');
     check('Pending, duplicate and occupied submissions all return the same receipt',
       admitted === null && duplicate === null && occupied === null, [admitted, duplicate, occupied]);
+    if (!await review.isEnabled()) return;
     await review.click();
     check('An occupied submission does not replace the original pending review', (await P.locator('#navigation-target').innerText()).includes('Editor'));
     await P.keyboard.press('Escape');

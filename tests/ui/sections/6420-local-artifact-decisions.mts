@@ -9,7 +9,8 @@ await section('Local artifact permission decisions', async () => {
   const pages: Page[] = [];
   const boot = async (p: Page) => { await p.goto(ORIGIN + '/'); await p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.ready); };
   try {
-    id = await owner.evaluate(async () => (await window.__canvas.newArtifact('Permission scope', '<p id="customer-note">Customer note</p>', { db: {}, room: {} })).id);
+    id = await owner.evaluate(async (): Promise<string> => (await window.__canvas.newArtifact(
+      'Permission scope', '<p id="customer-note">Customer note</p>', { db: {}, room: {} })).id);
     await settled(owner);
     const selector = `.node[data-id="${id}"] .art-frame`;
     const presentation = async (p: Page) => {
@@ -61,7 +62,10 @@ await section('Local artifact permission decisions', async () => {
     await boot(alternate);
     check('Identical artifact id and revision on another board do not inherit decisions', await permission(await presentation(alternate), 'db') === 'prompt');
 
-    const picker = (p: Page) => p.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click();
+    const picker = async (p: Page) => {
+      await p.evaluate(id => { const C = window.__canvas; C.jumpNode(C.S.nodes[id], 1); }, id);
+      await p.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click({ timeout: 5000 });
+    };
     await picker(owner); // this displayed ✓ action must not become Allow after a peer revokes it
     await picker(peer);
     await peer.locator('#pal-list .pi').filter({ hasText: /^✓ db:/ }).click({ timeout: 5000 }).catch(() => peer.keyboard.press('Escape'));

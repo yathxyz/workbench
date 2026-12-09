@@ -25,11 +25,13 @@ await section('Artifact consent tracks edits before presentation refresh', async
     pageId = await p.evaluate(async () => {
       const C = window.__canvas, page = C.openPage('consent-block-generation', null, true);
       if (!await C.pageSetText(page, '# Customer note\n\n```html {#note}\n<p id="customer-note">original</p>\n```\n')) throw new Error('page did not take text');
+      C.jumpNode(page, 1);
       return page.id;
     });
     await p.waitForFunction(id => {
-      const C = window.__canvas; return C.S.nodes[id].buf && !C.FR.hold.has(id) && C.live[id].el.querySelector('.fr-tear');
-    }, pageId!);
+      const C = window.__canvas, n = C.S.nodes[id], replica = C.FR.Ed?.sync.buffers.get(n.buf);
+      return !!n.buf && !C.FR.hold.has(id) && replica?.sver >= 0;
+    }, pageId!, { timeout: 8000 });
     cardId = await p.evaluate(id => {
       const C = window.__canvas, page = C.S.nodes[id];
       return C.AGENT_TOOLS.find((t: AgentTool) => t.name === 'tear_out_block').run({ page: page.name, block: 'note' }).then(() =>
