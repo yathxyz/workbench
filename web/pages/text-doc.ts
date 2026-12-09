@@ -1,4 +1,3 @@
-import { ED, pageText } from '../app';
 import { dirty } from '../board/persistence';
 import { blockCardsChanged } from '../cards/artifact';
 import { clamp } from '../core/dom';
@@ -7,6 +6,8 @@ import { frAnchors, frBufOf, frDown, frEdit, type FrOp, type FrPageLive, frRepla
   frWhenWritable } from './edwin';
 import { scheduleCrossRefresh } from './links';
 import { RO_FILE, roEdit, roSelection, roText } from './readonly';
+import { ED } from '../views/editor';
+import { pageText } from '../views/switch';
 
 // ---- page text and positions: a TextDoc over the replica text (or a read-only page's) with the subset of the Text
 // API the address code reads (lineAt, line, lines, length, sliceString, toString).

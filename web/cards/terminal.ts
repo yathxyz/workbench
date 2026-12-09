@@ -1,10 +1,14 @@
-import { activity, cwdMoved, hostAuto, hostByUrl, hostDown, hostOf, hostUp, hWs, meshRender, retag, rpcFor,
-  updateTitle, VIEW } from '../app';
 import { backoff, NET, netKick, WAKE } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
+import { activity } from '../canvas/camera';
+import { updateTitle } from '../canvas/cards';
+import { retag } from '../canvas/tags';
 import { Reap } from './agent';
 import { activeId, live, pathOf, S } from '../core/state';
+import { cwdMoved, hostAuto, hostByUrl, hostDown, hostOf, hostUp, hWs, rpcFor } from '../places/filesystem';
+import { meshRender } from '../views/agents';
+import { VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ backends
 // Real PTY through wb-hub. The hub keeps the session alive across reloads and replays recent output.

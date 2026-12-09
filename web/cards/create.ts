@@ -1,7 +1,12 @@
-import { newAt, pathD, renderInk, SEL, setTool, strokeOpts, strokeWorldPts, toast, updateTitle } from '../app';
 import { dirty } from '../board/persistence';
+import { updateTitle } from '../canvas/cards';
+import { pathD, renderInk, strokeOpts, strokeWorldPts } from '../canvas/ink';
+import { setTool } from '../canvas/input';
+import { newAt } from '../canvas/nodes';
+import { SEL } from '../canvas/selection';
 import { $, el, V } from '../core/dom';
 import { S } from '../core/state';
+import { toast } from '../shell/chrome';
 
 // ------------------------------------------------------------------ node kinds around terminals: browser, artifacts, sketch
 // Browser window: a page in a frame. Sites that send X-Frame-Options or a frame-ancestors CSP stay blank; ↗ opens them outside.

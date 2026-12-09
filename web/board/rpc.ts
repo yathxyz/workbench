@@ -1,6 +1,6 @@
-import { hWs } from '../app';
 import { backoff, NET, netKick, RPC_EVENTS, WAKE } from './connection';
 import { AGENT_TOOLS } from './tools';
+import { hWs } from '../places/filesystem';
 
 // ------------------------------------------------------------------ daemon info and RPC
 // Every `sample` call (Review assistant and artifacts) goes to the daemon over

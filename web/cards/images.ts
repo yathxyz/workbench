@@ -1,14 +1,23 @@
-import { activate, activeNode, addNode, type AddNodeArg, addShape, arrowEnds, clearDrop, deskColumnsAfter, dragWith,
-  dropInto, hashSeed, hoverDrop, keyContext, pickChip, pickClear, PICKED, pickToggle, place, relayout, removeNode,
-  removeShape, renderEdges, renderInk, renderLinks, renderPicked, renderShapes, s2w, SEL, setView, SHAPE_TOOLS,
-  strokeWorldPts, toast, VIEW, viewCenterWorld } from '../app';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
+import { s2w } from '../canvas/camera';
+import { activate, dragWith, place } from '../canvas/cards';
+import { hashSeed, renderEdges, renderLinks } from '../canvas/edges';
+import { renderInk, strokeWorldPts } from '../canvas/ink';
+import { relayout } from '../canvas/layout';
+import { addNode, type AddNodeArg, removeNode, viewCenterWorld } from '../canvas/nodes';
+import { clearDrop, dropInto, hoverDrop, pickChip, pickClear, PICKED, pickToggle, renderPicked, SEL } from '../canvas/selection';
+import { addShape, arrowEnds, removeShape, renderShapes, SHAPE_TOOLS } from '../canvas/shapes';
 import { webUrlOk } from './create';
 import { isPdfFile, pdfsOnCanvas, pdfUrl } from './pdf';
 import { clamp, el, HDR, store, uid } from '../core/dom';
 import { BOOTED, clean, FR, inkColor, S, tool, viewport } from '../core/state';
 import { frBufOf } from '../pages/edwin';
+import { deskColumnsAfter } from '../places/desks';
+import { activeNode } from '../shell/actions';
+import { toast } from '../shell/chrome';
+import { keyContext } from '../shell/keyboard';
+import { setView, VIEW } from '../views/switch';
 
 // ================================================================ images and the clipboard on the canvas (F-A32)
 // An image pasted or dropped on the canvas is an `image` card. Served by wb-web, the bytes go to POST /api/blob and the

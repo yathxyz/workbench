@@ -1,10 +1,10 @@
-import { badgeOf, cancelCardFlight, depthOf, deskApply, deskAt, deskList, deskPinned, deskRecord, deskRefresh,
-  deskShapeDelta, deskSlotsFix, deskUnapply, ED, FOCUS, focusClose, focusGeometry, focusRememberRect, hashRestore,
-  manualNodes, manualNodesOf, mount, ovlHide, perspBuild, perspChip, perspClear, perspCur, place, placeFrame,
-  relayout, renderInk, renderLinks, renderTree, restack, RG, ringRecord, snapshotText, toast, updateAllTitles, VIEW,
-  WS, wsApply } from '../app';
 import { authBar, backoff, bar, barClear, bootFetch, type BootFetched, NET, netKick, netSet } from './connection';
 import { INFO } from './rpc';
+import { cancelCardFlight, snapshotText } from '../canvas/camera';
+import { badgeOf, mount, place, placeFrame, renderTree, updateAllTitles } from '../canvas/cards';
+import { renderLinks } from '../canvas/edges';
+import { renderInk } from '../canvas/ink';
+import { depthOf, relayout, restack } from '../canvas/layout';
 import { dbFlush, HOSTS, refreshBlockCards } from '../cards/artifact';
 import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
@@ -14,6 +14,15 @@ import { frBufNow, frEdLoad, frRelease, frSnapRefresh, frUnmount } from '../page
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
+import { deskApply, deskAt, deskList, deskPinned, deskRecord, deskRefresh, deskShapeDelta, deskSlotsFix, deskUnapply } from '../places/desks';
+import { FOCUS, focusClose, focusGeometry, focusRememberRect } from '../places/focus';
+import { manualNodes, manualNodesOf, perspBuild, perspChip, perspClear, perspCur } from '../places/perspectives';
+import { ovlHide, ringRecord } from '../places/ring';
+import { WS, wsApply } from '../places/workspace';
+import { toast } from '../shell/chrome';
+import { ED } from '../views/editor';
+import { hashRestore, RG } from '../views/navigator';
+import { VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ persistence
 export let saveT: number | null = null, camT: number | null = null;

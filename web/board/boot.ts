@@ -1,17 +1,29 @@
-import { applyCam, cam, camTarget, commitStroke, depthOf, deskRestore, detectMode, focusRestoreTabs, hashInit,
-  keyLabel, mount, PANE_W, PERSP_NAMES, perspChip, perspCur, perspEdgesRebuild, perspSet, relayout, renderInk,
-  renderLinks, renderTree, restack, RG, s2w, separateAll, setPaneW, setTheme, setTreeW, setView, sideTab, toast,
-  toggleDock, toggleSide, toggleTree, TREE_W, winInit, wirePaneGrip, wireReview, wsRestore } from '../app';
 import { bootFetch, type BootFetched, bootScreen, resetBootTries } from './connection';
 import { camLoad, cleanBoard, dirty, SAVE, serialize, viewLoad, viewSave } from './persistence';
 import { INFO, Rpc, setDaemonInfo, setRpc } from './rpc';
 import { attnFocus } from './shell-tools';
+import { applyCam, cam, camTarget, s2w } from '../canvas/camera';
+import { mount, renderTree, toggleTree } from '../canvas/cards';
+import { renderLinks } from '../canvas/edges';
+import { commitStroke, renderInk } from '../canvas/ink';
+import { depthOf, relayout, restack, separateAll } from '../canvas/layout';
 import { acpButton } from '../cards/agent';
 import { $, $$ } from '../core/dom';
 import { FR, frameList, inkColor, live, nodeList, S, setBoard, setBoardEtag, setBooted, setHubStarted, setInkColor,
   setStoredCamera, TODAY, viewport } from '../core/state';
 import { frBoot } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
+import { deskRestore, winInit } from '../places/desks';
+import { perspEdgesRebuild } from '../places/filesystem';
+import { focusRestoreTabs } from '../places/focus';
+import { PERSP_NAMES, perspChip, perspCur, perspSet } from '../places/perspectives';
+import { wsRestore } from '../places/workspace';
+import { detectMode, setTheme, sideTab, toast, toggleDock } from '../shell/chrome';
+import { keyLabel } from '../shell/palette';
+import { hashInit, RG } from '../views/navigator';
+import { wireReview } from '../views/review';
+import { setView } from '../views/switch';
+import { PANE_W, setPaneW, setTreeW, toggleSide, TREE_W, wirePaneGrip } from '../views/tasks';
 
 // ------------------------------------------------------------------ seed board
 const PLANS = `# Canvas workspace

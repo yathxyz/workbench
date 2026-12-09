@@ -1,5 +1,7 @@
-import { cam, ED, type MountedLive, scheduleBufAddr, scheduleLineInk } from '../app';
 import { dirty } from '../board/persistence';
+import { cam, scheduleBufAddr } from '../canvas/camera';
+import { type MountedLive } from '../canvas/cards';
+import { scheduleLineInk } from '../canvas/ink';
 import { blockCardsChanged, htmlBlocks, tearOutBlock } from '../cards/artifact';
 import { $, clamp, el, svgEl, uid } from '../core/dom';
 import { focusedBuf, FR, live, S, setFocusedBuffer } from '../core/state';
@@ -7,6 +9,7 @@ import { relocate } from './address';
 import { FR_CAP, type FrOp } from './edwin';
 import { scheduleCrossRefresh } from './links';
 import { pageAnchors } from './text-doc';
+import { ED } from '../views/editor';
 
 // ------------------------------------------------------------------ read-only pages (no edwind)
 // Without edwind a page and the Editor view display text but take no typing. Board tools can still

@@ -1,11 +1,14 @@
-import { addNode, edOpen, findFolder, jumpBuffer, jumpFolder, jumpNode, pageText, refreshViews, toast, VIEW,
-  viewCenterWorld } from '../app';
+import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
+import { findFolder, jumpFolder } from '../canvas/selection';
 import { $, el } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, S, TODAY } from '../core/state';
 import { bufferAddress, fmtAddr, resolveBufferAddress } from './address';
 import { frFocus, frOpenToday } from './edwin';
 import { roScrollTo } from './readonly';
 import { pageAnchors, pageState } from './text-doc';
+import { toast } from '../shell/chrome';
+import { edOpen } from '../views/editor';
+import { pageText, refreshViews, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ pages: [[links]], ((refs)), backlinks
 // The outliner keys, link faces and ((ref)) overlays are Edwin's (markdown-mode, edwin/scm/markdown.scm).

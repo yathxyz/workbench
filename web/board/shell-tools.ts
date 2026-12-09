@@ -1,13 +1,22 @@
-import { addNode, addrOf, allHosts, attnBad, attnNext, backlinksOfTitle, cmd, confirmSessionKill, deskAttnTick,
-  deskPager, deskQueryTick, focusOpen, FS_PREFIX, hFetch, hostByName, hostByUrl, HOSTCONN, hostOf, hostRetry,
-  journalOpen, journalStep, linkEntity, linksLoad, linkTargets, meshBad, meshDoing, meshFlat, meshName, meshOpen,
-  meshWants, MODE, notesLoad, OBS, obsWaits, rgGo, RV, rvQueue, setView, tagFilter, tagsOf, termLines, toast } from '../app';
 import { SESS } from './connection';
 import { INFO } from './rpc';
 import { AGENT_TOOLS, findNode, n0, pulse, str } from './tools';
+import { termLines } from '../canvas/camera';
+import { addNode, confirmSessionKill } from '../canvas/nodes';
+import { tagFilter, tagsOf } from '../canvas/tags';
 import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
 import { $, el, uid } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { attnBad, attnNext, deskAttnTick, deskPager, deskQueryTick } from '../places/desks';
+import { allHosts, hFetch, hostByName, hostByUrl, HOSTCONN, hostOf, hostRetry } from '../places/filesystem';
+import { focusOpen } from '../places/focus';
+import { MODE, toast } from '../shell/chrome';
+import { cmd } from '../shell/palette';
+import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits } from '../views/agents';
+import { addrOf, backlinksOfTitle, FS_PREFIX, journalOpen, journalStep, linkEntity, linksLoad, linkTargets, notesLoad,
+  rgGo } from '../views/navigator';
+import { RV, rvQueue } from '../views/review';
+import { setView } from '../views/switch';
 
 // ---- shells by address: the shell_* tools and commands act on a board shell (a path) or the active one.
 /* The shell a shell_* tool acts on: its card, its host and its address. */

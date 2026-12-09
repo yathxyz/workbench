@@ -1,13 +1,18 @@
-import { addNode, askName, badgeOf, hWs, jumpNode, meshRender, newAt, openPicker, toast, updateTitle, VIEW,
-  viewCenterWorld } from '../app';
 import { backoff, NET, netKick, SESS, sessPut, TOMBS, WAKE } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { notifyAsk } from '../board/shell-tools';
+import { badgeOf, updateTitle } from '../canvas/cards';
+import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { $, $$, clamp, el } from '../core/dom';
 import { activeId, FR, live, nodeList, S } from '../core/state';
 import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, frPromptKeymap, frTranscriptKeymap } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
+import { hWs } from '../places/filesystem';
+import { toast } from '../shell/chrome';
+import { askName, openPicker } from '../shell/palette';
+import { meshRender } from '../views/agents';
+import { VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through

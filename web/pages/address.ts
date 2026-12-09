@@ -1,4 +1,4 @@
-import { stashed } from '../app';
+import { stashed } from '../canvas/layout';
 import { clamp, GRID } from '../core/dom';
 import { frameList, live, nodeList } from '../core/state';
 import { pageState } from './text-doc';

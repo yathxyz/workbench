@@ -1,0 +1,427 @@
+import { copyText, hhmm, SESS, sessShown } from '../board/connection';
+import { INFO } from '../board/rpc';
+import { attnSignal } from '../board/shell-tools';
+import { mountTerm } from '../canvas/cards';
+import { confirmSessionKill, jumpNode } from '../canvas/nodes';
+import { ACP_BAD, AcpBackend, adoptOrphan, agentLabel, mountAcp, vtext } from '../cards/agent';
+import { webUrlOk } from '../cards/create';
+import { PtyBackend } from '../cards/terminal';
+import { $, clamp, el } from '../core/dom';
+import { live, S } from '../core/state';
+import { cmd } from '../shell/palette';
+import { G, graphRebuild, graphSelect } from './graph';
+import { setView, VIEW } from './switch';
+import { setMeshW } from './tasks';
+
+// ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)
+// Observed sessions from /rpc: observed replaces, observed_put upserts, observed_gone deletes.
+export const OBS: Record<string, ObservedSession> = {};
+export const MESH: { open: string | null; ended: boolean; facts: boolean; collapsed: Set<string>; graph: string; topo: string; t: number } = { open: null, ended: false, facts: false, collapsed: new Set(), graph: '', topo: '', t: 0 };
+const MESH_ROWS = new Map<string, HTMLElement>(), MESH_GROUPS = new Map<string | null, HTMLElement>();
+export const meshByTask = $<HTMLInputElement>('#mesh-by-task')!;
+export const MESH_PANE: { row: string | null; hubKey: string; actions: string; node: TermNode | AcpNode | null; attach: string; committed: boolean; terminal: boolean; rows: string[] } =
+  { row: null, hubKey: '', actions: '', node: null, attach: '', committed: false, terminal: false, rows: [] };
+// The hub session an observed one runs in: its WB_SESSION, believed only from the host that session is on.
+export function obsSess(o: ObservedSession): SessionSummary | null {
+  // A subagent can inherit the enclosing hub sid even when its parent was never reported.
+  if (!o.wbSession || o.parent) return null;
+  const s = SESS[o.wbSession];
+  return s && s.host === o.host ? s : null;
+}
+export function obsPut(o: ObservedSession | undefined, was = o && OBS[o.id]?.state): void {
+  if (!o?.id) return;
+  OBS[o.id] = o; meshChanged();
+  const sess = obsSess(o), card = sess?.kind === 'acp' && S?.nodes[sess.sid]?.kind === 'acp' ? sess.sid : null;
+  if (!obsCarded(sess)) attnSignal(card || o.id, was, o.state, card ? undefined : meshName(o));   // under its card's sid, so the hub saying the same next is not a second signal
+}
+// A session some harness reports that waits for you and that no waiting agent card already stands for.
+export function obsWaits(r: MeshRow): boolean { return !!r.obs && meshBad(r) && !obsCarded(r.sess); }
+// An agent card whose own session waits already says so: in the Attention list and in the out-of-page signal.
+function obsCarded(sess: SessionSummary | null): boolean { return !!sess && sess.kind === 'acp' && ACP_BAD.has(sess.state) && S?.nodes[sess.sid]?.kind === 'acp'; }
+// Shown at most every 250 ms, however fast the changes come.
+export function meshChanged(): void { if (!MESH.t) MESH.t = setTimeout(() => { MESH.t = 0; sessShown(); }, 250); }
+// The overview's rows: observed sessions with their subagents under them, then the agent sessions of the hub that
+// no harness reports. Either side saying a session waits for you makes it waiting.
+export function meshRows(): MeshRow[] {
+  const rows = new Map<string, MeshRow>(), aliases = new Map<string, MeshRow>(), joined = new Set<string>(), top: MeshRow[] = [];
+  for (const o of Object.values(OBS)) {
+    const sess = obsSess(o), acp = sess?.kind === 'acp' ? sess : null, ended = o.endedAt != null; if (sess) joined.add(sess.sid);
+    const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: o.repo || o.project,
+      task: acp?.acp?.task ?? o.task ?? null,
+      repoRoot: o.repoRoot || null, worktree: o.worktree || null, branch: o.branch || null,
+      parent: o.parent || sess?.parent || null, title: o.title, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
+      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [] };
+    rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
+  }
+  for (const s of Object.values(SESS)) if (s.kind === 'acp' && !joined.has(s.sid)) {
+    const card = S?.nodes[s.sid] || null, agent = agentLabel(s.acp?.agent), project = s.project || (s.projectRoot || s.cwd)?.replace(/\/+$/, '').split('/').pop() || '(no cwd)';
+    rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
+      task: s.acp?.task ?? null,
+      repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
+      title: s.acp?.title || card?.name || agent, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
+  }
+  for (const r of rows.values()) aliases.set(r.id, r);
+  const parents = new Map<string, MeshRow>();
+  for (const r of rows.values()) {
+    const up = r.parent ? aliases.get(r.parent) : undefined;
+    r.parent = up?.id || r.parent;   // retain ended/unknown lineage for the detail facts
+    if (up?.live && up !== r) parents.set(r.id, up);
+  }
+  // Break cycles before building children, including cycles through a joined hub sid alias.
+  const done = new Set<string>();
+  for (const r of rows.values()) {
+    const path = new Set<string>(); let cur: MeshRow | undefined = r;
+    while (cur && !done.has(cur.id)) {
+      if (path.has(cur.id)) { parents.delete(cur.id); break; }
+      path.add(cur.id); cur = parents.get(cur.id);
+    }
+    for (const id of path) done.add(id);
+  }
+  for (const r of rows.values()) (parents.get(r.id)?.kids || top).push(r);
+  return top;
+}
+export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.flatMap(r => [r, ...meshFlat(r.kids)]); }
+export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
+export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
+export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
+const agoShort = (t: number): string => { const s = Math.max(0, Date.now() - t) / 1000; return s < 60 ? 'now' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
+// What a session is doing, in one line.
+export function meshDoing(r: MeshRow): string {
+  const o = r.obs, p = o?.pending, line = (...xs: (string | null | undefined)[]) => xs.filter(Boolean).join(' ').split('\n')[0].slice(0, 120);
+  if (!r.live) return 'ended' + (o?.endReason && o.endReason !== 'session_end' ? ' (' + o.endReason.replace(/_/g, ' ') + ')' : '');
+  if (ACP_BAD.has(r.state)) { const what = line(p?.tool, p?.input || p?.message) || line(r.sess?.acp?.pending?.[0]?.title) || line(r.sess?.fault?.message); return meshWants(r.state) + (what ? ': ' + what : ''); }
+  if (r.state === 'running') return o?.tool ? line(o.tool.name, o.tool.input) : 'working';
+  return r.state === 'done' ? 'finished' : r.state.replace(/_/g, ' ');
+}
+function meshRowEl(r: MeshRow): HTMLElement {
+  const row = el('div', 'mesh-row'), main = el('div', 'mesh-main'), sub = el('span', 'mesh-sub'), context = el('span', 'mesh-context');
+  const toggle = el('button', 'mini mesh-collapse'), go = el('button', 'mini mesh-canvas', '↗');
+  row.dataset.id = r.id; row.setAttribute('role', 'listitem');
+  context.append(el('span', 'mesh-repo'), el('span', 'mesh-worktree'), el('span', 'mesh-branch'));
+  sub.append(context, el('span', 'mesh-harness'), ' · ', el('span', 'mesh-model'), el('span', 'mesh-doing'));
+  main.append(el('b'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
+  toggle.onclick = e => {
+    e.stopPropagation();
+    if (MESH.collapsed.has(r.id)) MESH.collapsed.delete(r.id);
+    else {
+      MESH.collapsed.add(r.id);
+      const current = meshFlat().find(x => x.id === r.id);
+      if (current && meshFlat(current.kids).some(x => x.id === MESH.open)) MESH.open = r.id;
+    }
+    meshRender();
+  };
+  go.title = 'Show its card on the canvas';
+  go.onclick = e => { e.stopPropagation(); const n = row.dataset.card && S.nodes[row.dataset.card]; if (n) { setView('canvas'); jumpNode(n); } };
+  row.onclick = () => meshSelect(r.id, true);
+  return row;
+}
+// Setting a reflected attribute to its existing value still mutates the DOM. An ordinary report
+// should update its row, not dirty every row's classes, disclosure and tooltips.
+function meshAttr(e: HTMLElement, name: string, value: string): void {
+  if (e.getAttribute(name) !== value) e.setAttribute(name, value);
+}
+function meshRowText(e: HTMLElement, text: string): void {
+  if (e.textContent !== text) e.textContent = text;
+}
+function meshFill(row: HTMLElement, r: MeshRow, depth: number, showRepo: boolean, visible: Set<string>): void {
+  meshAttr(row, 'class', 'mesh-row' + (r.live ? '' : ' ended') + (meshBad(r) ? ' bad' : '') + (r.id === MESH.open ? ' on' : ''));
+  const d = String(depth);
+  if (row.dataset.depth !== d) { row.dataset.depth = d; row.style.setProperty('--d', d); }
+  meshAttr(row, 'data-card', r.card?.id || '');
+  meshAttr(row, 'aria-current', String(r.id === MESH.open));
+  meshAttr($('.dot', row)!, 'class', 'dot st-' + (r.live ? r.state : 'exited'));
+  const set = (sel: string, text: string, title?: string) => {
+    const e = $(sel, row)!; meshRowText(e, text); if (title !== undefined) meshAttr(e, 'title', title);
+  };
+  set('b', r.title, r.title); set('.mesh-at', agoShort(r.at));
+  set('.mesh-task', r.task || '', r.task || '');
+  const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType ? r.harness + '/' + r.obs.agentType : r.harness;
+  set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? meshShort(model) + ' · ' : '', model);
+  set('.mesh-doing', [...(depth ? [] : ['@' + r.host]), meshDoing(r)].join(' · '));
+  const worktree = r.worktree?.replace(/\/+$/, '').split('/').pop() || '', branch = r.branch && r.branch !== r.worktree ? r.branch : '';
+  set('.mesh-repo', showRepo ? meshShort(r.repo) + ' · ' : '', r.repo);
+  set('.mesh-worktree', worktree ? meshShort(worktree) + ' · ' : '', r.worktree || '');
+  set('.mesh-branch', branch ? meshShort(branch) + ' · ' : '', r.branch || '');
+  const toggle = $('.mesh-collapse', row) as HTMLButtonElement, collapsed = MESH.collapsed.has(r.id), descendants = meshFlat(r.kids).filter(k => MESH.ended || k.live || k.id === MESH.open);
+  const label = (collapsed ? 'Expand' : 'Collapse') + ' descendants';
+  toggle.toggleAttribute('hidden', !descendants.length); meshRowText(toggle, collapsed ? '▸' : '▾');
+  meshAttr(toggle, 'title', label); meshAttr(toggle, 'aria-label', label); meshAttr(toggle, 'aria-expanded', String(!collapsed));
+  const summary = $('.mesh-collapsed', row)!; summary.toggleAttribute('hidden', !collapsed || !descendants.length);
+  if (!summary.hidden) {
+    const worst = descendants.reduce((a, b) => meshSeverity(b) < meshSeverity(a) ? b : a);
+    meshAttr(summary, 'data-count', String(descendants.length)); meshAttr(summary, 'data-hidden', String(descendants.filter(x => !visible.has(x.id)).length));
+    meshAttr(summary, 'data-state', worst.live ? worst.state : 'exited');
+    meshRowText(summary, `${descendants.length} descendant${descendants.length === 1 ? '' : 's'} · ${meshBad(worst) ? meshWants(worst.state) : worst.live ? worst.state.replace(/_/g, ' ') : 'ended'}`);
+  }
+  $('.mesh-canvas', row)!.toggleAttribute('hidden', !r.card);
+}
+const meshSeverity = (r: MeshRow): number => !r.live ? 7 : r.state === 'error' ? 0 : r.state === 'waiting_permission' ? 1 : r.state === 'waiting_input' ? 2 : r.state === 'running' ? 3 : r.state === 'done' ? 5 : 4;
+const meshShort = (s: string): string => s.length > 32 ? s.slice(0, 15) + '…' + s.slice(-16) : s;
+function meshConfig(r: MeshRow, category: string): string {
+  const b = MESH_PANE.row === r.id ? live.$agents?.backend : r.sess && live[r.sess.sid]?.backend, opts = b?.session?.configOptions;
+  if (!Array.isArray(opts)) return '';
+  const opt = opts.find(o => o && typeof o === 'object' && !Array.isArray(o) && (o.category === category || o.id === category)) as JsonObject | undefined;
+  return opt?.currentValue == null ? '' : vtext(opt.currentValue);
+}
+function meshInfo(box: HTMLElement, r: MeshRow): void {
+  const o = r.obs, b = MESH_PANE.row === r.id ? live.$agents?.backend as AcpBackend | undefined : undefined, out: HTMLElement[] = [];
+  const kv = (k: string, v: string | null | undefined | false) => {
+    if (!v) return;
+    const d = el('div', 'mesh-kv'), value = el('code');
+    if (k === 'task' && /^https?:\/\/[^/\s<>"\\][^\s<>"\\]*$/i.test(v) && webUrlOk(v)) {
+      const link = el('a', '', v); link.href = v; link.target = '_blank'; link.rel = 'noopener noreferrer'; value.append(link);
+    } else value.textContent = v;
+    d.append(el('span', '', k), value); out.push(d);
+  };
+  kv('task', r.task);
+  kv('harness', r.harness); kv('model', meshConfig(r, 'model') || o?.model); kv('host', r.host);
+  kv('folder', o?.cwd || r.sess?.cwd); kv('mode', b instanceof AcpBackend ? b.mode() || o?.permissionMode : o?.permissionMode); kv('reasoning', meshConfig(r, 'thinking'));
+  kv('repo', r.repo); kv('repo root', r.repoRoot); kv('worktree', r.worktree); kv('branch', r.branch);
+  const parent = r.parent && meshFlat().find(x => x.id === r.parent);
+  if (parent) {
+    const d = el('div', 'mesh-kv'), go = el('button', 'mesh-parent', parent.title);
+    go.title = parent.id; go.onclick = () => meshSelect(parent.id); d.append(el('span', '', 'started by'), go); out.push(d);
+  }
+  kv('waiting', meshBad(r) && meshDoing(r)); kv('prompt', o?.lastPrompt); kv('reply', o?.lastMessage);
+  kv('started', new Date(r.since).toLocaleString()); kv('last active', new Date(r.at).toLocaleString());
+  if (o) kv('counts', o.counts.prompts + ' prompt(s), ' + o.counts.tools + ' tool call(s)' + (o.counts.toolFailures ? ', ' + o.counts.toolFailures + ' failed' : ''));
+  if (o?.tail.length) out.push(el('pre', '', o.tail.slice(-12).map(t => hhmm(t.at) + ' ' + t.kind.replace(/_/g, ' ') + (t.text ? ' ' + t.text : '')).join('\n')));
+  box.replaceChildren(...out);
+}
+function meshHeader(r: MeshRow): void {
+  const box = $('#mesh-detail')!, title = $('h3', box)!, meta = $('.mesh-meta', box)!, b = live.$agents?.backend;
+  if (title.textContent !== r.title) title.textContent = r.title; title.title = r.title;
+  const values = [r.harness, meshConfig(r, 'model') || r.obs?.model, r.host, r.obs?.cwd || r.sess?.cwd,
+    b instanceof AcpBackend ? b.mode() || r.obs?.permissionMode : r.obs?.permissionMode, r.live ? r.state : 'ended'];
+  const parts = values.flatMap((v, i) => {
+    if (!v) return []; const s = el('span', i === 3 ? 'mesh-folder' : ''); s.title = v;
+    if (i === 3) { const path = el('bdi', '', v); path.dir = 'ltr'; s.append(path); } else s.textContent = v;
+    return [s];
+  });
+  meta.replaceChildren(...parts.flatMap((s, i) => i ? [' · ', s] : [s]));
+}
+function meshFactsMode(): void {
+  const box = $('#mesh-detail')!, mounted = !!meshViewer();
+  box.classList.toggle('mounted', mounted);
+  const toggle = $('.mesh-disclose', box)!;
+  toggle.hidden = !mounted; toggle.setAttribute('aria-expanded', String(MESH.facts));
+  $('.mesh-info', box)!.hidden = mounted && !MESH.facts;
+}
+export function meshViewer(): LiveEntry | undefined {
+  return live.$agentsAttach || (live.$agents?.el?.hidden ? undefined : live.$agents);
+}
+function meshUnmount(slot: '$agents' | '$agentsAttach'): void {
+  const L = live[slot]; if (!L) return;
+  delete live[slot];
+  if (slot === '$agentsAttach') L.backend?.kill?.(); else L.backend?.dispose?.();
+  L.ro?.disconnect(); clearTimeout(L.fitT); L.el.remove();
+  // xterm 5.5 queues its first viewport sync in a timer that disposal does not cancel.
+  if (L.term) setTimeout(() => L.term!.dispose(), 0);
+}
+export function meshClose(): void {
+  meshUnmount('$agentsAttach'); meshUnmount('$agents');
+  MESH_PANE.row = null; MESH_PANE.hubKey = ''; MESH_PANE.actions = ''; MESH_PANE.node = null;
+  MESH_PANE.attach = ''; MESH_PANE.committed = false; MESH_PANE.terminal = false;
+  $('#mesh-detail')!.classList.remove('mounted');
+}
+function meshMount(r: MeshRow, attach = false): void {
+  const box = $('#mesh-detail .mesh-viewers')!, host = el('div', 'mesh-live ' + (r.sess?.kind === 'acp' && !attach ? 'k-acp' : 'k-term')), hdr = el('div', 'hdr'), body = el('div', 'body');
+  const sid = attach ? 'attach_' + r.id + '_' + crypto.randomUUID() : r.sess!.sid, base = { id: sid, name: r.title, x: 0, y: 0, w: 560, h: 520 };   // o_ + 16 hex digits and a UUID: 62 sid-safe ASCII characters
+  const n: TermNode | AcpNode = r.sess?.kind === 'acp' && !attach ? { ...base, kind: 'acp', agent: r.sess.acp?.agent || '', cwd: r.sess.cwd || '' }
+    : { ...base, kind: 'term', backend: 'pty', env: {}, ...(attach ? { _spawn: true, _attach: r.id } : {}) };
+  hdr.append(el('i', 'dot'), el('span', 'badge')); host.append(hdr, body); box.append(host);
+  if (!attach) MESH_PANE.node = n;
+  const L = live[attach ? '$agentsAttach' : '$agents'] = { el: host, hdr, body };
+  if (n.kind === 'acp') mountAcp(n, L, true); else mountTerm(n, L);
+}
+const MESH_SETUP = 'Start a Claude background session, use tmux, or run in a Workbench shell or agent card to control it here.';
+function meshAttachReason(r: MeshRow): string {
+  if (r.obs?.endedAt != null) return 'The observed session has ended.';
+  if (!r.obs?.attach) return 'Started in a terminal the hub cannot reach.';
+  if (!INFO?.attach) return 'Terminal attachment is not configured.';
+  return '';
+}
+function meshReconcile(r: MeshRow): void {
+  const hub = r.sess?.kind === 'acp' || r.sess?.kind === 'pty' && r.sess.host === INFO?.host ? r.sess : null;
+  const hubKey = hub ? [hub.sid, hub.kind, hub.createdAt].join(' ') : '';
+  if (hubKey !== MESH_PANE.hubKey) {
+    meshUnmount('$agents'); MESH_PANE.node = null; MESH_PANE.hubKey = hubKey;
+    if (hub) { MESH_PANE.terminal = false; meshMount(r); }
+  }
+  const claude = r.obs?.harness === 'claude' || r.obs?.attach?.kind === 'claude';
+  const reason = meshAttachReason(r), canAttach = !reason && hub?.kind !== 'pty';
+  const terminal = hub?.kind !== 'pty' && (MESH_PANE.terminal || !hub && MESH_PANE.committed && claude);
+  const attach = terminal && canAttach ? JSON.stringify(r.obs!.attach) : '';
+  if (attach !== MESH_PANE.attach) {
+    meshUnmount('$agentsAttach'); MESH_PANE.attach = attach;
+    if (attach) meshMount(r, true);
+  }
+  const transcript = live.$agents?.el;
+  if (transcript && transcript.hidden !== terminal) {
+    transcript.hidden = terminal;
+    transcript.inert = terminal;
+    if (!terminal) live.$agents?.backend?.maybeSeen?.();
+  }
+  const backend = live.$agentsAttach?.backend, error = backend instanceof PtyBackend ? backend.attachError : '';
+  const switchTo = hub?.kind === 'acp' && (canAttach || terminal) ? terminal ? 'Transcript' : 'Terminal' : '';
+  const manual = canAttach && !hub && !claude && !terminal;
+  let hint = '';
+  if (error) hint = 'Terminal attachment failed: ' + error;
+  else if (attach || manual) hint = 'Closing this terminal leaves the agent running.';
+  else if (!hub || terminal) hint = reason ? reason + ' ' + MESH_SETUP : 'Click this session or press Enter to open its terminal.';
+  const key = JSON.stringify([r.card?.id, r.sess?.sid, !!hub && r.live, switchTo, manual, !!error, hint]);
+  if (key !== MESH_PANE.actions) {
+    MESH_PANE.actions = key; meshActions(r, !!hub, switchTo, manual, !!error, hint);
+  }
+  meshFactsMode();
+}
+function meshActions(r: MeshRow, reachable: boolean, switchTo: string, manual: boolean, retry: boolean, hint: string): void {
+  const box = $('#mesh-detail')!, acts = $('.ex-btns', box)!, sid = r.sess?.sid;
+  acts.replaceChildren(); $('.mesh-hint', box)?.remove();
+  const B = (label: string, fn: () => unknown) => { const b = el('button', 'tb', label); b.onclick = fn; acts.append(b); return b; };
+  if (r.card) B('Show on canvas', () => { const n = sid && S.nodes[sid]; if (n) { setView('canvas'); jumpNode(n); } });
+  else if (sid) B('Add its card', () => { if (SESS[sid]) { setView('canvas'); adoptOrphan(SESS[sid]); } });
+  B('Copy id', () => copyText(r.obs?.key || r.id));
+  if (reachable && r.live) B('Kill session', () => { const n = MESH_PANE.node, L = live.$agents; if (n && L) confirmSessionKill(n, L); }).classList.add('mesh-kill');
+  if (switchTo) {
+    const button = B(switchTo, () => {
+      const focused = document.activeElement === button;
+      meshSetTerminal(switchTo === 'Terminal');
+      if (focused) $('.mesh-switch', acts)?.focus();
+    });
+    button.classList.add('mesh-switch'); button.title = 'Switch between Transcript and Terminal (t)';
+  }
+  if (manual) B('Open terminal', () => { meshSetTerminal(true); meshFocus(); });
+  if (retry) B('Retry', () => { meshUnmount('$agentsAttach'); MESH_PANE.attach = ''; meshRender(); meshFocus(); });
+  if (hint) $('.mesh-head', box)!.append(el('div', 'mesh-hint', hint));
+}
+function meshSetTerminal(terminal: boolean): void {
+  MESH_PANE.terminal = terminal; $('#v-agents')!.classList.add('detail-open'); meshRender();
+}
+function meshDetail(r: MeshRow): void {
+  meshClose(); MESH_PANE.row = r.id;
+  const box = $('#mesh-detail')!, head = el('div', 'mesh-head'), back = el('button', 'tb mesh-back', '← Sessions'), toggle = el('button', 'tb mesh-disclose', 'Details'), info = el('div', 'mesh-info');
+  info.id = 'mesh-info'; toggle.setAttribute('aria-controls', info.id);
+  toggle.onclick = () => { MESH.facts = !MESH.facts; meshFactsMode(); meshViewer()?.fitNow?.(); };
+  back.onclick = meshBack; head.append(el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
+}
+function meshSelect(id: string, commit = false): void {
+  const all = meshRows(), flat = meshFlat(all), row = flat.find(r => r.id === id || r.sess?.sid === id);
+  if (row) {
+    id = row.id;
+    const expand = (rows: MeshRow[]): boolean => rows.some(r => {
+      if (r.id === id) return true;
+      if (!expand(r.kids)) return false;
+      MESH.collapsed.delete(r.id); return true;
+    });
+    expand(all);
+  }
+  MESH.open = id; $('#v-agents')!.classList.add('detail-open'); meshRender(commit);
+  $(`#mesh-list .mesh-row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  if (commit) {
+    const list = $('#mesh-list')!;
+    if (list.getClientRects().length) list.focus({ preventScroll: true });
+    else if (live.$agentsAttach) meshFocus();   // the single-pane layout hides the list
+  }
+}
+export function meshBack(): void {
+  $('#v-agents')!.classList.remove('detail-open');
+  if (MESH_PANE.committed || MESH_PANE.terminal) {
+    MESH_PANE.committed = false; MESH_PANE.terminal = false; meshRender();
+  }
+  $('#mesh-list')!.focus();
+}
+export function meshMove(by: number): void {
+  const rows = MESH_PANE.rows; if (!rows.length) return;
+  const i = Math.max(0, rows.indexOf(MESH.open || '')); meshSelect(rows[clamp(i + by, 0, rows.length - 1)]); $('#mesh-list')!.focus();
+  $('#v-agents')!.classList.remove('detail-open');
+}
+function meshFocus(): void {
+  const L = meshViewer();
+  if (L?.ta) L.ta.focus(); else if (L?.term) { L.fitNow?.(); L.term.focus(); }
+  else $('#mesh-detail button:not(.mesh-back)')?.focus();
+}
+export function meshEnter(): void {
+  $('#v-agents')!.classList.add('detail-open'); meshRender(true); meshFocus();
+}
+export function meshRender(commit = false): void {
+  const box = $('#mesh-list');
+  if (!box || VIEW !== 'agents') return;
+  if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
+  const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.id === MESH.open;
+  const all = meshRows(), flat = meshFlat(all), waiting = new Map<string, boolean>(), groups = new Map<string | null, MeshRow[]>();
+  const waits = (r: MeshRow): boolean => {
+    const cached = waiting.get(r.id); if (cached != null) return cached;
+    const value = meshBad(r) || r.kids.some(waits); waiting.set(r.id, value); return value;
+  };
+  const rank = (r: MeshRow) => waits(r) ? 0 : !r.live ? 3 : r.state === 'running' ? 1 : 2;
+  const order = (a: MeshRow, b: MeshRow) => rank(a) - rank(b) || b.since - a.since || a.id.localeCompare(b.id);
+  const byTask = meshByTask.checked;
+  for (const r of all.filter(shown).sort((a, b) => (byTask ? Number(!a.task) - Number(!b.task) : 0) || order(a, b))) {
+    const key = byTask ? r.task : r.repo, group = groups.get(key);
+    if (group) group.push(r); else groups.set(key, [r]);
+  }
+  const lines: { r: MeshRow; d: number; showRepo: boolean; head?: string | null }[] = [];
+  // A repository heading supplies context throughout its tree; in task mode only the immediate parent does.
+  const walk = (r: MeshRow, d: number, contextRepo: string | null, head?: string | null) => {
+    lines.push({ r, d, showRepo: r.repo !== contextRepo && (!byTask || !!r.repo), head });
+    if (!MESH.collapsed.has(r.id)) r.kids.filter(shown).sort(order).forEach(k => walk(k, d + 1, byTask ? r.repo : contextRepo));
+  };
+  for (const [name, rows] of groups) rows.forEach((r, i) => walk(r, 0, byTask ? null : r.repo, i ? undefined : name));
+  MESH_PANE.rows = lines.map(l => l.r.id);
+  const visible = new Set(MESH_PANE.rows), present = new Set(flat.map(r => r.id));
+  if (!MESH.open || !visible.has(MESH.open)) MESH.open = lines[0]?.r.id || null;
+  const live = flat.filter(r => r.live), bad = live.filter(meshBad).length, hosts = new Set(live.map(r => r.host)).size;
+  $('#mesh-sum')!.textContent = live.length ? `${live.length} session${live.length === 1 ? '' : 's'} on ${hosts} host${hosts === 1 ? '' : 's'}` + (bad ? ` · ${bad} waiting for you` : '') : 'No agent is running.';
+  // Reconcile by id even when shape/order/actions change: activity never replaces an existing row.
+  const elements: HTMLElement[] = [];
+  for (const l of lines) {
+    if (l.head !== undefined) {
+      let group = MESH_GROUPS.get(l.head); if (!group) { const label = l.head ?? 'No task'; group = el('div', 'mesh-group', label); group.title = label; MESH_GROUPS.set(l.head, group); }
+      elements.push(group);
+    }
+    let row = MESH_ROWS.get(l.r.id); if (!row) { row = meshRowEl(l.r); MESH_ROWS.set(l.r.id, row); }
+    elements.push(row);
+  }
+  const retained = new Set(elements);
+  for (const child of Array.from(box.children)) if (!retained.has(child as HTMLElement)) child.remove();
+  elements.forEach((e, i) => { if (box.children[i] !== e) box.insertBefore(e, box.children[i] || null); });
+  for (const id of MESH_ROWS.keys()) if (!present.has(id)) { MESH_ROWS.delete(id); MESH.collapsed.delete(id); }
+  for (const name of MESH_GROUPS.keys()) if (!groups.has(name)) MESH_GROUPS.delete(name);
+  if (!lines.length && !box.children.length) box.append(el('p', 'muted', 'A session shows here when a harness on any host of the mesh reports to this hub, or when an agent card starts.'));
+  const selected = lines.find(l => l.r.id === MESH.open)?.r;
+  if (selected) {
+    if (selected.id !== MESH_PANE.row) meshDetail(selected);
+    if (commit) MESH_PANE.committed = true;
+    meshReconcile(selected);
+    meshHeader(selected);
+    meshInfo($('#mesh-detail .mesh-info')!, selected);
+  } else { meshClose(); $('#mesh-detail')!.replaceChildren(el('p', 'muted', 'Select a session.')); $('#v-agents')!.classList.remove('detail-open'); }
+  lines.forEach(l => meshFill(MESH_ROWS.get(l.r.id)!, l.r, l.d, l.showRepo, visible));
+}
+// Open the Agents view, selecting the named session without adding a card.
+export function meshOpen(id?: string | null): void {
+  if (id) MESH.open = id;
+  setView('agents'); if (id) meshSelect(id); else meshBack();
+}
+// The graph follows the mesh: a session that starts or ends moves the layout, a change of state or title only redraws.
+export function graphMesh(): void {
+  if (VIEW !== 'graph' || !INFO?.mesh || !($('#g-mesh') as HTMLInputElement).checked) return;
+  const rows = meshFlat().filter(r => r.live), topo = rows.map(r => [r.id, r.host, r.repo, r.parent || '', r.card?.id || ''].join(' ')).join('\n'), sig = topo + '\n' + rows.map(r => r.state + ' ' + r.title).join('\n');
+  const sel = rows.find(r => 'mesh:' + r.id === G.sel), pre = sel && $('#g-card pre');
+  if (sig !== MESH.graph) { const moved = topo !== MESH.topo; MESH.graph = sig; MESH.topo = topo; graphRebuild(moved); if (G.sel && (moved || G.sel.startsWith('mesh:'))) graphSelect(G.sel); }   // the open card names its neighbours
+  else if (sel && pre && pre.textContent !== meshText(sel)) pre.textContent = meshText(sel);   // its text in place: the card's buttons stay under the pointer
+}
+// A session in a few lines, for its card in the graph.
+export function meshText(r: MeshRow): string { const o = r.obs; return [meshDoing(r), o?.cwd || r.sess?.cwd, o?.lastPrompt && '› ' + o.lastPrompt, ...(o?.tail.slice(-5).map(t => hhmm(t.at) + ' ' + t.kind.replace(/_/g, ' ') + (t.text ? ' ' + t.text : '')) || [])].filter(Boolean).join('\n'); }
+
+export function registerAgents(): void {
+  addEventListener('pagehide', meshClose);
+  $('#mesh-detail')!.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && (e.target as Element).matches('.ag-in textarea')) { e.preventDefault(); meshBack(); }
+  });
+  $('#mesh-ended')!.onchange = e => { MESH.ended = (e.target as HTMLInputElement).checked; meshRender(); };
+  meshByTask.onchange = () => { MESH_GROUPS.clear(); meshRender(); };
+  setInterval(() => meshRender(), 30000);   // the ages
+  cmd('Agents: every session', () => meshOpen(), '@view.agents');
+}

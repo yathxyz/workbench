@@ -1,13 +1,22 @@
-import { addNode, type AddNodeArg, addShape, adopt, arrowEnds, boardAt, findFolder, FSHAPES, fullPath, palSearch,
-  renderLinks, setMode, shellDefault, spawnChild, strokeWorldPts, termLines, updateAllTitles, viewCenterWorld } from '../app';
 import { dirty, syncBuffers } from './persistence';
 import { daemonSample, INFO } from './rpc';
+import { termLines } from '../canvas/camera';
+import { updateAllTitles } from '../canvas/cards';
+import { renderLinks } from '../canvas/edges';
+import { strokeWorldPts } from '../canvas/ink';
+import { shellDefault } from '../canvas/input';
+import { FSHAPES, fullPath, setMode } from '../canvas/layout';
+import { addNode, type AddNodeArg, spawnChild, viewCenterWorld } from '../canvas/nodes';
+import { adopt, findFolder } from '../canvas/selection';
+import { addShape, arrowEnds } from '../canvas/shapes';
 import { pdfText } from '../cards/pdf';
 import { uid } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
 import { frAppend, frReplaceAll, frWhenWritable } from '../pages/edwin';
 import { freeSpot, openPage } from '../pages/links';
 import { pageEdit, pageSetText, pageTextFull } from '../pages/text-doc';
+import { palSearch } from '../shell/palette';
+import { boardAt } from '../views/navigator';
 
 // ------------------------------------------------------------------ agent
 // Runs on the server's model through the `sample` capability. Tools are page functions over the board.

@@ -1,8 +1,10 @@
-import { activate, addNode, type AddNodeArg, boardLinkNames, cam, ED, edInfo, FOCUS, frKeymaps, jumpNode, lastLod,
-  leaderKeyName, meshBack, renderEdList, scheduleBufAddr, scheduleLineInk, showBufAddr, stashed, toast, VIEW,
-  viewCenterWorld } from '../app';
 import { changed, clearSaveTimer, dirty, save, SAVE, saveT } from '../board/persistence';
 import { statusRender } from '../board/shell-tools';
+import { cam, lastLod, scheduleBufAddr, showBufAddr } from '../canvas/camera';
+import { activate } from '../canvas/cards';
+import { scheduleLineInk } from '../canvas/ink';
+import { stashed } from '../canvas/layout';
+import { addNode, type AddNodeArg, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/agent';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks, tearOutBlock } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
@@ -10,6 +12,13 @@ import { activeId, clean, focusedBuf, FR, live, nodeList, pathOf, S, setFocusedB
 import { relocate } from './address';
 import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './links';
 import { pageState, TextDoc } from './text-doc';
+import { FOCUS } from '../places/focus';
+import { leaderKeyName } from '../shell/actions';
+import { boardLinkNames, toast } from '../shell/chrome';
+import { frKeymaps } from '../shell/keymap';
+import { meshBack } from '../views/agents';
+import { ED, edInfo, renderEdList } from '../views/editor';
+import { VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file

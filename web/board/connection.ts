@@ -1,14 +1,19 @@
-import { badgeOf, graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits,
-  PLACE, renderOutline, renderRanger, renderTree, toast, updateTitle, VIEW } from '../app';
 import { boot } from './boot';
 import { boardChanged, changed, save, SAVE } from './persistence';
 import { INFO, Rpc } from './rpc';
 import { attnSeen, attnSignal, reviveAll, statusRender } from './shell-tools';
+import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
+import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, ACP_FOLD_CHOICES, AcpBackend, acpButton } from '../cards/agent';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
 import { $, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
+import { toast } from '../shell/chrome';
+import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits } from '../views/agents';
+import { renderRanger } from '../views/navigator';
+import { renderOutline } from '../views/outline';
+import { VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ connection state, alert bar, sessions (30 §0)
 export const backoff: (n: number) => number = n => { const d = Math.min(30000, 500 * 2 ** Math.min(n, 6)); return d / 2 + Math.random() * d / 2; };   // equal jitter

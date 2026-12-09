@@ -1,13 +1,21 @@
-import { activate, activeNode, addNode, cam, fsBase, jumpNode, type KeyCmdFn, lastLod, newAt, renderEdges, setView,
-  stashed, toast, updateTitle, VIEW, viewCenterWorld } from '../app';
 import { ask } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { AGENT_TOOLS } from '../board/tools';
+import { cam, lastLod } from '../canvas/camera';
+import { activate, updateTitle } from '../canvas/cards';
+import { renderEdges } from '../canvas/edges';
+import { stashed } from '../canvas/layout';
+import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { artMount, artPublish, DEFAULT_CAPS } from './artifact';
 import { newWeb, normUrl } from './create';
 import { IMG_MAX, imgSize, imgStore, pastePoint, uniqueName } from './images';
 import { clamp, el, HDR, reduceMotion, uid } from '../core/dom';
 import { childrenOf, live, S, viewport } from '../core/state';
+import { fsBase } from '../places/filesystem';
+import { activeNode } from '../shell/actions';
+import { toast } from '../shell/chrome';
+import { type KeyCmdFn } from '../shell/keymap';
+import { setView, VIEW } from '../views/switch';
 
 // ================================================================ PDFs on the canvas (F-A40)
 // A `pdf` card draws a PDF with pdf.js inside the page itself: a web card on the browser's viewer would hide the

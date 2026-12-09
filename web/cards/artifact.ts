@@ -1,15 +1,22 @@
-import { activity, addNode, askName, cmd, frameTouch, jumpBuffer, jumpNode, leaderKeyName, leaderOpen, leaveCard,
-  openPicker, pageText, renderLinks, setView, toast, updateTitle, VIEW, viewCenterWorld } from '../app';
 import { backoff, bar, barClear, netKick, netSet } from '../board/connection';
 import { dirty, SAVE, syncBuffers } from '../board/persistence';
 import { INFO, SAMPLE_OFF } from '../board/rpc';
 import { AGENT_TOOLS, findNode, getSample, pulse, str } from '../board/tools';
+import { activity } from '../canvas/camera';
+import { updateTitle } from '../canvas/cards';
+import { renderLinks } from '../canvas/edges';
+import { frameTouch } from '../canvas/input';
+import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, el, uid } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageEdit, pagePoint, pageSetText, pageState, pageTextFull } from '../pages/text-doc';
+import { leaderKeyName, leaderOpen, leaveCard } from '../shell/actions';
+import { toast } from '../shell/chrome';
+import { askName, cmd, openPicker } from '../shell/palette';
+import { pageText, setView, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
