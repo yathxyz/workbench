@@ -94,9 +94,13 @@ export function syncBuffers() {
 export function serialize(): string {
   syncBuffers(); if (DESK.cur) deskRecord();
   const nodes = manualNodes(), shapes = DESK.snap ? S.shapes.map(sh => { const d = deskShapeDelta(sh); return d ? { ...sh, x: sh.x! + d[0], y: sh.y! + d[1] } : sh; }) : S.shapes;
+  // JSON.stringify walks one board record and all its children before the next.
+  // Only direct fields of that record are runtime slots; its children can contain user JSON.
+  let record: unknown;
   return JSON.stringify(S, function (this: unknown, k: string, v: unknown) {
     if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'shapes') return shapes; if (k === 'cam') return BOARD_CAM; }
-    return k.startsWith('_') ? undefined : v;
+    if (this === nodes || this === S.strokes || this === shapes || this === S.edges) record = v;
+    return k.startsWith('_') && (this === record || this === S || this === S.dockTerm) ? undefined : v;
   });
 }
 // One PUT in flight: each 204 carries the ETag the next PUT's If-Match needs (30 §2.3).

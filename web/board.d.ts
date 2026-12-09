@@ -23,7 +23,7 @@ interface BoardSize { w: number; h: number }
 /* Every node kind on the board (the `kind` tag of BoardNode). */
 type NodeKind = 'term' | 'buffer' | 'ref' | 'acp' | 'frame' | 'artifact' | 'web' | 'sketch' | 'image' | 'pdf' | 'ghost';
 
-/* The persisted board from /api/board (v 5; a reset writes {"v":0}). Keys starting with _ are never saved. */
+/* The persisted board from /api/board (v 5; a reset writes {"v":0}). Only runtime records reserve _-prefixed fields. */
 interface Board {
   v: number;
   boardId?: string;                    // stable across saves; legacy boards acquire one on their next write

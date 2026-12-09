@@ -12,15 +12,18 @@ await section('Artifact DB JSON writes', async () => {
     await P.frameLocator(selector).locator('#json-db').waitFor({ state: 'attached' });
     const frame = (await (await P.$(selector))!.contentFrame())!;
     const path = 'notes/current';
-    const benign = { label: 'révision', entries: [{ enabled: true }, null] };
+    const benign = { _id: 'current', label: 'révision', entries: [{ enabled: true, _dbT: 'document data' }, null] };
     await Promise.all([
       frame.evaluate(async ({ path, benign }) => (await wb.use('db')).doc(path).set(benign), { path, benign }),
       (async () => { await P.click('#grant-review'); await P.click('#grant-allow'); })(),
     ]);
     const savedDb = async () => (await (await api('/api/db/' + id)).json()).docs;
     const savedNode = () => boardFile()?.nodes?.[id!] as ArtifactNode | undefined;
-    check('An ordinary JSON document reaches both the artifact store and the board', await until(async () =>
-      isDeepStrictEqual(savedNode()?.db?.docs[path], benign) && isDeepStrictEqual((await savedDb())?.[path], benign)));
+    check('User underscore keys survive in both copies; the artifact timer is not a document field', await until(async () => {
+      const node = savedNode();
+      return !!node && !Object.hasOwn(node, '_dbT') && isDeepStrictEqual(node.db.docs[path], benign)
+        && isDeepStrictEqual((await savedDb())?.[path], benign);
+    }));
 
     const outcome = await frame.evaluate(async ({ path, benign }) => {
       const doc = (await wb.use('db')).doc(path);
