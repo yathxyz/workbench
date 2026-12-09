@@ -11,6 +11,12 @@ declare global { const wb: { use(name: string): Promise<any> }; }   // any: each
 export const ROOT = process.argv[2] || process.env.WB_WEB_ROOT, HARNESS = process.env.WB_HARNESS!;
 export const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-ui-'));
 
+// A per-run destination that cannot resolve in public DNS. Fulfill web-card
+// navigations inside Playwright, including those from another tab adopting the card.
+export const webFixtureHost = `${path.basename(TMP).toLowerCase()}.invalid`;
+export const serveWebFixture = (p: Page, url: string) => p.context().route(url, route =>
+  route.fulfill({ contentType: 'text/html', body: '<title>Web card fixture</title>' }));
+
 // Values passed from earlier checks, in run order.
 class UiState {
   browser!: Browser;
