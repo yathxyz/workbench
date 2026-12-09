@@ -76,12 +76,16 @@ export const pointers = new Map<number, { x: number; y: number; x0?: number; y0?
 export let space = false, pinch: { d: number; mx: number; my: number } | null = null;
 export function setSpaceHeld(value: typeof space): void { space = value; }
 export function clearPinch(): void { pinch = null; }
-function startPinch() { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; GLIDE.ok = false; }
+function startPinch() { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; GLIDE.ok = false; }
 function pinchStep() {
   if (pointers.size !== 2 || !pinch) return;
   const [a, b] = [...pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-  cam().x -= (mx - pinch.mx) / cam().z; cam().y -= (my - pinch.my) / cam().z;
-  zoomAt(mx, my, d / pinch.d); pinch = { d, mx, my };
+  if (!d) return; // coincident contacts have no scale or usable midpoint
+  if (pinch.d) {
+    cam().x -= (mx - pinch.mx) / cam().z; cam().y -= (my - pinch.my) / cam().z;
+    zoomAt(mx, my, d / pinch.d);
+  }
+  pinch = { d, mx, my };
 }
 const endPan = (ev: PointerEvent) => {
   if (!pointers.delete(ev.pointerId)) return; pinch = null; if (FTOUCH.ports.size) framePinchSay();
