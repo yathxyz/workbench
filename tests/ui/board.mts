@@ -20,7 +20,7 @@ check('artifact handshake', st.hello === true && st.notice === true && !!st.head
 const artFrame = async (pg: import('playwright-core').Page, i = 0) => (await pg.$$('.art-frame'))[i].contentFrame();
 let fr = await artFrame(p);
 check('frame present', !!fr);
-await fr!.click('#count'); await sleep(800);
+await fr!.click('#count'); await p.click('#grant-allow'); await sleep(800);
 check('db set/get through bridge', (await fr!.textContent('#out'))!.includes('count = 1'), await fr!.textContent('#out'));
 await fr!.click('#count'); await sleep(600);
 check('db persists', (await fr!.textContent('#out'))!.includes('count = 2'));
@@ -39,6 +39,8 @@ fr = await artFrame(p);
 st = await p.evaluate(() => { const n = Object.values<ArtifactNode>(window.__canvas.S.nodes).find(n => n.kind === 'artifact')!; return { versions: n.versions!.length, head: n.head }; });
 check('artifact.publish makes a version and reloads', st.versions === 2 && !!st.head && await fr!.textContent('#v2') === 'second', JSON.stringify(st));
 // db query / onSnapshot
+const dbDecision = fr!.evaluate(async () => (await wb.use('permissions')).request('db'));
+await p.click('#grant-allow'); await dbDecision;
 const q = await fr!.evaluate(async () => { try { const db = await wb.use('db'); const col = db.collection('items'); await col.doc('a').set({ n: 3, tag: 'x' }); await col.doc('b').set({ n: 1, tag: 'x' }); await col.doc('c').set({ n: 2, tag: 'y' });
   const got = await col.where('tag', '==', 'x').orderBy('n', 'desc').get(); let snaps = 0; const un = col.onSnapshot((s: { size: number }) => { snaps = s.size; }); await new Promise(r => setTimeout(r, 100)); await col.doc('d').set({ n: 9 }); await new Promise(r => setTimeout(r, 100)); un();
   return { ids: got.docs.map((d: { id: string }) => d.id), size: got.size, snaps }; } catch (e) { return { error: JSON.stringify(e), msg: String(e && e.message) }; } });
@@ -102,6 +104,8 @@ const schemeBlockView = () => p.evaluate(({ page, artifact }: { page: string; ar
 const firstOpen = await schemeBlockView();
 const blockView = `.artifact-view[data-artifact="${st.chart.id}"]`;
 await p.frameLocator(`${blockView} iframe`).locator('#hnv').waitFor();
+const blockDb = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('db'));
+await p.click('#grant-allow'); await blockDb;
 const again = await schemeBlockView();
 check('Frame-local Scheme reopens the same block view without replacing its iframe or port', firstOpen.opened && again.opened && again.kept &&
   await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => await (await wb.use('db')).doc('state/unwritten').get().then((snap: { exists: boolean }) => !snap.exists)));

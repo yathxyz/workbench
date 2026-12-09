@@ -60,6 +60,19 @@ function revisionOf(n: ArtifactNode): string | undefined {
   if (!s?.revision || s.publishing || S.nodes[n.id] !== n || s.revision !== n.grantRevision) return;
   return (n.block ? blockOf(n)?.code === s.card.blockCode : n.head === s.revision) ? s.revision : undefined;
 }
+function authorized(n: ArtifactNode, revision: string | undefined, cap: string) {
+  return !!revision && revision === revisionOf(n) && declared(n, cap) && n.grants[cap] === 'granted';
+}
+function revokeCalls(n: ArtifactNode) {
+  for (const p of sources.get(n)?.panes || []) {
+    const port = p.L.port, conn = port && connections.get(port);
+    if (!port || !conn) continue;
+    for (const [id, call] of conn.live) if (!authorized(n, conn.revision, call.cap)) {
+      conn.live.delete(id); call.cancel();
+      port.postMessage({ t: 'err', id, error: { code: 'not_granted', message: 'Permission withdrawn' } });
+    }
+  }
+}
 function adoptRevision(n: ArtifactNode, revision: string | undefined) {
   if (n.grantRevision !== revision || (!revision && Object.keys(n.grants).length)) {
     n.grants = {}; n.grantRevision = revision; dirty();
@@ -233,12 +246,13 @@ export function syncArtifactPresentations() {
       s.load?.abort(); for (const p of s.panes) closePane(p);
       clearInterval(n._poll); clearTimeout(n._dbT); SAVE.dbQueue.delete(n); sources.delete(n);
     } else if (s.stamp !== sourceStamp(n)) { if (n.file) artWatch(n); artMount(n, s.card); }
+    else revokeCalls(n);
   }
   const g = GRANT_Q[0]; if (g && g.n.grants[g.cap]) showGrant();
 }
 // A tool call's answer from the page.
 type ArtToolReply = Extract<ArtPageMsg, { t: 'tool_result' | 'tool_error' }>;
-type ArtCalls = Map<string, { cancel: () => void; tools?: Map<string, (r: ArtToolReply) => void> }>;
+type ArtCalls = Map<string, { cap: string; cancel: () => void; tools?: Map<string, (r: ArtToolReply) => void> }>;
 // Bridge ids start at c1 in *each* document. Cancellation and tool replies never cross ports.
 const connections = new WeakMap<MessagePort, { live: ArtCalls; life: AbortController; revision: string }>();
 // The arguments of the page's calls, by capability (the bridge sends one object).
@@ -255,43 +269,44 @@ async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: st
   if (m.t === 'cancel') { calls.get(key)?.cancel(); calls.delete(key); return; }
   if (m.t === 'key') { if (m.key === 'leader') { leaveCard(L.frame as HTMLIFrameElement); leaderOpen(); } return; }
   if (m.t === 'touch') { if (L === live[n.id] && VIEW === 'canvas') frameTouch(n, L, port, m); return; }
-  if (m.t === 'tool_result' || m.t === 'tool_error') { calls.get(key)?.tools?.get(m.callId)?.(m); return; }
+  if (m.t === 'tool_result' || m.t === 'tool_error') { if (authorized(n, conn.revision, 'sample')) calls.get(key)?.tools?.get(m.callId)?.(m); return; }
   if (m.t !== 'call') return;
   const ok = (value: unknown) => port.postMessage({ t: 'ok', id: m.id, value });
   const err = (error: ArtCallError) => port.postMessage({ t: 'err', id: m.id, error });
-  const ev = (event: string, data: unknown) => port.postMessage({ t: 'ev', id: m.id, event, data });
   const cap = m.cap === 'self' ? 'artifact' : m.cap;
+  const permitted = () => current() && authorized(n, conn.revision, cap);
+  const ev = (event: string, data: unknown) => { if (permitted()) port.postMessage({ t: 'ev', id: m.id, event, data }); };
   try {
     if (typeof m.id !== 'string' || calls.has(key)) return err({ code: 'invalid_request', message: 'invalid or active call id' });
-    if (!declared(n, cap) && !['permissions', 'user'].includes(cap)) return err({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
+    if (cap !== 'permissions' && !declared(n, cap)) return err({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
     if (cap === 'permissions') return ok(await hostPermissions(n, port, m.method, m.args as unknown as ArtPermArgs));
+    if (!(await grant(n, port, cap)) || !permitted()) return err({ code: 'not_granted', message: 'Permission not granted for ' + cap });
     if (cap === 'open') {
       const args = m.args as { view?: string; target?: JsonObject } | null;
       if (m.method !== 'open' || !args || typeof args.view !== 'string') return err({ code: 'invalid_request', message: 'open takes a view id and optional target' });
-      if (!(await grant(n, port, cap)) || !current() || !declared(n, cap)) return err({ code: 'not_granted', message: 'not allowed to open views' });
       await p.open(args.view, args.target); return ok(null);
     }
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
     if (cap === 'sample') {
-      if (m.method === 'limits') { const s = await getSample(); return ok(s ? await s.limits?.() : null); }
-      if (!(await grant(n, port, cap)) || !current()) return err({ code: 'not_granted', message: 'the user did not allow this artifact to use the language model' });
-      const sample = await getSample(); if (!current()) return; if (!sample) return err({ code: 'sampling_disabled', message: SAMPLE_OFF });
+      const sample = await getSample();
+      if (!permitted()) return err({ code: 'not_granted', message: 'Permission withdrawn' });
+      if (m.method === 'limits') return ok(sample ? await sample.limits?.() : null);
+      if (!sample) return err({ code: 'sampling_disabled', message: SAMPLE_OFF });
       if (calls.has(key)) return err({ code: 'invalid_request', message: 'active call id' });
-      const ctl = new AbortController(); const rec = { cancel: () => ctl.abort(), tools: new Map<string, (r: ArtToolReply) => void>() }; calls.set(key, rec);
+      const ctl = new AbortController(); const rec = { cap, cancel: () => ctl.abort(), tools: new Map<string, (r: ArtToolReply) => void>() }; calls.set(key, rec);
       const a = (m.args || {}) as ArtSampleArgs;
       const tools = a.tools?.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, execute: (input: AgentToolInput, ctx: { signal?: AbortSignal }) => new Promise((res, rej) => {
         const callId = uid('t'); rec.tools.set(callId, r => { rec.tools.delete(callId); r.t === 'tool_result' ? res(r.result) : rej(new Error(r.message)); });
         ev('tool', { callId, name: t.name, input }); ctx.signal?.addEventListener('abort', () => { rec.tools.delete(callId); rej(new Error('cancelled')); });
       }) }));
       activity(n.id);
-      try { const r = await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal: ctl.signal, onText: ({ text }: { text: string }) => ev('text', { text }) }); ok(r); }
+      try { const r = await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal: ctl.signal, onText: ({ text }: { text: string }) => ev('text', { text }) }); if (permitted()) ok(r); }
       catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) }); }
       finally { if (calls.get(key) === rec) calls.delete(key); }
       return;
     }
     if (cap === 'artifact') {
       if (m.method !== 'publish') return err({ code: 'invalid_request', message: 'unknown method' });
-      if (!(await grant(n, port, cap)) || !current()) return err({ code: 'not_granted', message: 'not allowed' });
       const r = await artPublish(n, (m.args || {}) as ArtPublishInput, undefined, conn.life.signal); ok(r); toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, live[n.id]), 50); return;
     }
     if (cap === 'db') return dbCall(n, calls, m, ok, err, ev);
@@ -300,7 +315,7 @@ async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: st
       const a = el('a'); a.href = URL.createObjectURL(blob); a.download = filename || 'download'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); return ok({ saved: true });
     }
     if (cap === 'room') {
-      if (m.method === 'emit') { for (const r of HOSTS.values()) if (r.n === n && r.L.port && r.L !== L) r.L.port.postMessage({ t: 'ev', id: 'room', event: 'msg', data: { type: (m.args as unknown as ArtRoomArgs).type, payload: (m.args as unknown as ArtRoomArgs).payload, from: 'local' } }); return ok(true); }
+      if (m.method === 'emit') { for (const r of HOSTS.values()) if (r.n === n && r.L.port && r.L !== L && authorized(n, connections.get(r.L.port)?.revision, cap)) r.L.port.postMessage({ t: 'ev', id: 'room', event: 'msg', data: { type: (m.args as unknown as ArtRoomArgs).type, payload: (m.args as unknown as ArtRoomArgs).payload, from: 'local' } }); return ok(true); }
       return ok(m.method === 'presence' ? [{ id: 'local' }] : true);
     }
     err({ code: 'capability_disabled', message: cap + ' is not served here' });
@@ -334,7 +349,7 @@ function showGrant(): void {
   const finish = (v: boolean) => {
     if (g !== GRANT_Q[0]) return;
     const applies = valid();
-    if (applies) { g.n.grants[g.cap] = v ? 'granted' : 'denied'; dirty(); }
+    if (applies) { g.n.grants[g.cap] = v ? 'granted' : 'denied'; if (!v) revokeCalls(g.n); dirty(); }
     GRANT_Q.shift(); g.res(applies && v); showGrant();
   };
   $('#grant-allow')!.onclick = () => finish(true); $('#grant-deny')!.onclick = () => finish(false);
@@ -350,7 +365,7 @@ async function hostPermissions(n: ArtifactNode, port: MessagePort, method: strin
 export function artifactPermissions(n: ArtifactNode) {
   const revision = revisionOf(n);
   if (!revision) return toast('Wait for the artifact revision to finish loading.');
-  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => { if (revisionOf(n) !== revision || !declared(n, c)) return; n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
+  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => { if (revisionOf(n) !== revision || !declared(n, c)) return; n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; revokeCalls(n); dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
   openPicker(`Permissions for ${n.name} (${n.id}, revision ${revision}): card and view`, items);
 }
 // db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
@@ -417,7 +432,7 @@ function dbCall(n: ArtifactNode, calls: ArtCalls, m: Extract<ArtPageMsg, { t: 'c
   if (m.method === 'watchDoc' || m.method === 'watchQuery') {
     const w: ArtDbWatch = { kind: m.method === 'watchDoc' ? 'doc' : 'query', path, q: a.q, push: ev };
     let watches = DB_WATCH.get(n); if (!watches) DB_WATCH.set(n, watches = new Set()); watches.add(w);
-    calls.set(m.id, { cancel: () => watches.delete(w) });
+    calls.set(m.id, { cap: 'db', cancel: () => watches.delete(w) });
     return w.kind === 'doc' ? ev('doc', { path, data: n.db.docs[path] ?? null }) : ev('query', { docs: dbQuery(n, path, a.q) });
   }
   err({ code: 'invalid_request', message: 'unknown db method ' + m.method });
@@ -575,7 +590,7 @@ export function registerArtifact(): void {
     if (ev.origin !== 'null' || !p?.revision || p.L.port || p.L.frame?.contentWindow !== ev.source || S.nodes[p.n.id] !== p.n) { port.close(); return; }
     const { n, L } = p; L.port = port; L.hello = true; L.notice!.hidden = true; clearTimeout(L.helloT);
     connections.set(port, { live: new Map(), life: new AbortController(), revision: p.revision });
-    const served = [...new Set([...Object.keys(n.capabilities || {}).filter(c => CAPS_ALL.includes(c) || c === 'self'), 'permissions', 'user'])];
+    const served = [...new Set([...Object.keys(n.capabilities || {}).filter(c => CAPS_ALL.includes(c)), 'permissions'])];
     if (served.includes('artifact')) served.push('self');
     port.onmessage = e => hostCall(p, port, e.data);
     port.postMessage({ t: 'hello', contract: '0.2.75', served, keys: { leader: leaderKeyName() }, canvasTouch: L === live[n.id] });

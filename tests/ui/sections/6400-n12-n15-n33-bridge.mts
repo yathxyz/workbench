@@ -19,7 +19,8 @@ await section('N12-N15, N33', async () => {
     const fr = await frameOf();
     const origin = await fr!.evaluate(() => self.origin);
     const written = P.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/db/' + id && r.ok());
-    await fr!.locator('#count').press('Enter'); await fr!.waitForFunction(() => document.querySelector('#out')?.textContent?.includes('count = 1'));
+    await fr!.locator('#count').press('Enter'); await P.click('#grant-allow');
+    await fr!.waitForFunction(() => document.querySelector('#out')?.textContent?.includes('count = 1'));
     await written;
     check('N33: the artifact frame\'s origin is null, it has no allow-same-origin, and the bridge answers (db)', origin === 'null' && !/allow-same-origin/.test(live?.sandbox || '') && (await fr!.textContent('#out'))!.includes('count = 1'), JSON.stringify({ origin, sandbox: live?.sandbox, out: await fr!.textContent('#out') }));
     // N13: artifact.publish from inside the page makes a version on the server and the frame reloads; a stale writer gets 409.
@@ -66,6 +67,8 @@ await section('N12-N15, N33', async () => {
 
     // Both bridges start their ids at c1. Unsubscribing a card must not remove the view's listener.
     const card = (await frameOf())!;
+    const dbPermission = card.evaluate(async () => (await wb.use('permissions')).request('db'));
+    await P.click('#grant-allow'); await dbPermission;
     const stop = await card.evaluateHandle(async () => (await wb.use('db')).doc('watch/card').onSnapshot(() => {}));
     await card.evaluate(async () => (await wb.use('db')).doc('watch/card').get());
     await fv.evaluate(async () => {
@@ -103,6 +106,22 @@ await section('N12-N15, N33', async () => {
       check('Explicitly granted open delivers the requested target and shares the grant with the card',
         await P.evaluate(({ agent, id }) => document.body.dataset.view === `artifact:${id}` && window.__canvas.S.nodes[agent].grants.open === 'granted', { agent, id }) &&
         await P.frameLocator(`.node[data-id="${agent}"] iframe`).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
+
+      await publish('view-cap', '<p id="locked">permissions</p>', { db: {}, downloads: {}, room: {}, sample: {} });
+      av = await viewFrame(agent, '#locked');
+      const denies = av.evaluate(async () => (await wb.use('permissions')).request(['db', 'downloads', 'room', 'sample']));
+      for (let i = 0; i < 4; i++) await P.click('#grant-deny');
+      await denies;
+      const decisions = await av.evaluate(async () => {
+        const doc = (await wb.use('db')).doc('test/new');
+        const outcome = (p: Promise<unknown>) => p.then(() => 'allowed', e => e.code);
+        const watched = new Promise<string>(resolve => doc.onSnapshot(() => resolve('snapshot'), (e: { code: string }) => resolve(e.code)));
+        return [await wb.use('user'), await outcome(doc.get()), await watched,
+          await outcome((await wb.use('room')).presence()), await outcome((await wb.use('sample')).limits()),
+          await outcome((await wb.use('downloads')).save({ filename: 'empty.txt', data: '' }))];
+      });
+      check('An undeclared identity is unavailable; denied calls and subscriptions never dispatch',
+        decisions[0] === null && decisions.slice(1).every(d => d === 'not_granted'), JSON.stringify(decisions));
 
       await publish('view-cap', '<p id="replacement">replacement</p>', { open: {}, sample: {} });
       av = await viewFrame(agent, '#replacement');
