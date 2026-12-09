@@ -2,54 +2,13 @@
    sketch, image and PDF cards; a folder holds items through `in`).
    Edges: spawn (tree lineage), pipe (dataflow), ref (pinned excerpt).
    Served by wb-web, cards run in wb-hub and pages are Edwin frames when edwind is configured. */
-(() => {
-'use strict';
-const V = window.V;
-const HDR = 30, GRID = 200, LOD_Z = 0.45;
-const MONO = '"JetBrainsMono Nerd Font Mono", "JetBrains Mono", ui-monospace, monospace';
+import { $, $$, clamp, cssVar, el, GRID, HDR, LOD_Z, MONO, MOTION, reduceMotion, registerDom, store, svgEl, uid, V } from './core/dom';
+import { activeId, BOARD_CAM, BOARD_ETAG, BOOTED, camBack, camFwd, childrenOf, clean, edgesSvg, focusedBuf, FR,
+  frameList, framesEl, HUB_STARTED, inkColor, inkLive, inkWorld, live, nextZ, nodeList, nodesEl, parentOf, pathOf,
+  penSeen, S, setActiveId, setBoard, setBoardEtag, setBooted, setFocusedBuffer, setHubStarted, setInkColor,
+  setPenSeen, setStoredCamera, setToolName, shapesSvg, TODAY, tool, topZ, VH, viewport, VW, world } from './core/state';
 
-// ------------------------------------------------------------------ utilities
-const $ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E | null => r.querySelector<E>(s);
-const $$ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E[] => [...r.querySelectorAll<E>(s)];
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, text?: string | number | null): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text as string; return e; }   // text only: markup goes through innerHTML at the few static sites
-function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string | number>): SVGElementTagNameMap[K] { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs || {}) e.setAttribute(k, attrs![k] as string); return e; }
-const uid: (p: string) => string = p => p + Math.random().toString(36).slice(2, 9);
-const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
-const cssVar: (n: string) => string = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const store = {
-  get(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k: string, v: string): void { try { localStorage.setItem(k, v); } catch {} },
-};
-const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
-let reduceMotion = motionQuery.matches;
-motionQuery.addEventListener?.('change', e => { reduceMotion = e.matches; });
-// Motion tokens (R5), the same three as style.css: fades and hovers, panels and small moves, the camera and layout.
-const MOTION = { fast: 120, mid: 200, slow: 320 };
-
-// ------------------------------------------------------------------ state
-let S: Board = null!;         // persisted board
-const live: Record<string, LiveEntry> = {};   // id -> runtime objects (DOM, xterm, Edwin frame, backend)
-let BOOTED = false, BOARD_ETAG: string | null = null, HUB_STARTED: number | null | undefined = null, BOARD_CAM: Cam | undefined;   // BOARD_CAM: the board's stored camera, written back untouched (F-A7)
-let tool = 'select', inkColor = 'ink', penSeen = false, activeId: string | null = null, topZ = 10, focusedBuf: string | null = null;
-const camBack: Cam[] = [], camFwd: Cam[] = [];
-
-const viewport = $('#viewport')!, world = $('#world')!, framesEl = $('#frames')!, nodesEl = $('#nodes')!;
-const edgesSvg = $<SVGSVGElement>('#edges')!, inkWorld = $<SVGSVGElement>('#ink-world')!, inkLive = $<SVGSVGElement>('#ink-live')!, shapesSvg = $<SVGSVGElement>('#shapes')!;
-const VW = () => viewport.clientWidth || innerWidth, VH = () => viewport.clientHeight || innerHeight;  // the side pane narrows the canvas
-const TODAY = (d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)(new Date());
-const clean: (name?: string | null) => string = name => String(name || '').replace(/[\/›#@]/g, '-').trim() || 'node';
-
-// ------------------------------------------------------------------ tree helpers
-function parentOf(id: string): string | null { const e = S.edges.find(e => e.to === id && e.type === 'spawn'); return e ? e.from : null; }
-function pathOf(id: string): string {
-  if (id === 'dock') return 'dock';
-  const parts: string[] = []; let cur: string | null = id, guard = 0;
-  while (cur && guard++ < 64) { const n = S.nodes[cur]; if (!n) break; parts.unshift(n.name); cur = parentOf(cur); }
-  return parts.join('/');
-}
-function childrenOf(id: string, type: EdgeType): BoardNode[] { return S.edges.filter(e => e.from === id && e.type === type).map(e => S.nodes[e.to]).filter(Boolean); }
-const nodeList = () => Object.values(S.nodes).filter(n => n.kind !== 'frame');
-const frameList = () => Object.values(S.nodes).filter(n => n.kind === 'frame');
+registerDom();
 
 // ------------------------------------------------------------------ camera
 const cam = (): Cam => S.cam;
@@ -265,7 +224,7 @@ function save(): void {
   SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
   fetch('/api/board', { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: json })
     .then(async r => {
-      if (r.status === 204) { BOARD_ETAG = r.headers.get('ETag'); SAVE.lastJson = json; SAVE.err = 0; SAVE.pending = SAVE.again; barClear('save'); if (FR.hold.size) frRelease(json); return; }
+      if (r.status === 204) { setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.err = 0; SAVE.pending = SAVE.again; barClear('save'); if (FR.hold.size) frRelease(json); return; }
       if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.paused = 'auth'; return netSet('signed_out'); }
       if (r.status === 412) {
         const theirs = (await r.json().catch(() => ({}))).etag;
@@ -295,7 +254,7 @@ function conflictBar() {
   const c = changeCount();
   bar('conflict', `The board changed in another tab or device. This tab: ${c} change${c === 1 ? '' : 's'}; server: newer.`, [
     ['Load it', () => { SAVE.leaving = true; location.reload(); }],
-    ['Overwrite with this tab', () => { BOARD_ETAG = SAVE.theirs; SAVE.paused = null; SAVE.lastJson = null; barClear('conflict'); save(); dbFlush(); }],
+    ['Overwrite with this tab', () => { setBoardEtag(SAVE.theirs); SAVE.paused = null; SAVE.lastJson = null; barClear('conflict'); save(); dbFlush(); }],
   ]);
 }
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
@@ -312,7 +271,7 @@ async function boardChanged(etag: string | null): Promise<void> {
   let b: BootFetched<Board>; try { b = await bootFetch<Board>('/api/board'); } catch { return netKick(); }
   if (b.etag === BOARD_ETAG || b.body?.v !== 5) return;
   if (unsaved() && !snapOnly()) { SAVE.theirs = b.etag; SAVE.paused = 'conflict'; return conflictBar(); }
-  boardAdopt(b.body); BOARD_ETAG = b.etag;
+  boardAdopt(b.body); setBoardEtag(b.etag);
   // snapOnly() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
   // fewer (only the pages it had open) is made to follow them here, and saved.
   if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }
@@ -417,7 +376,7 @@ function boardAdopt(b: Board): void {
     S.views = b.views || {}; S.rgBookmarks = b.rgBookmarks; RG.bm = b.rgBookmarks || {};
     const inkOwners = new Set<string | null>();
     for (const s of S.strokes) inkOwners.add(s.owner); // repaint even if the owner's last stroke was erased
-    S.edges = b.edges || []; S.strokes = b.strokes || []; S.shapes = b.shapes || []; if (Array.isArray(b.desks)) S.desks = b.desks; else delete S.desks; if (Array.isArray(b.sticky)) S.sticky = b.sticky; else delete S.sticky; BOARD_CAM = b.cam;
+    S.edges = b.edges || []; S.strokes = b.strokes || []; S.shapes = b.shapes || []; if (Array.isArray(b.desks)) S.desks = b.desks; else delete S.desks; if (Array.isArray(b.sticky)) S.sticky = b.sticky; else delete S.sticky; setStoredCamera(b.cam);
     deskSlotsFix();
     frameList().filter(f => !live[f.id]).sort((x, y) => depthOf(x) - depthOf(y)).forEach(mount);
     nodeList().filter(n => !live[n.id]).forEach(mount);
@@ -576,7 +535,7 @@ function hubStatus(m: Extract<HubMsg, { t: 'hub' }>): void {
 function hubSeen(hub: DaemonInfo['hub']): void {
   if (!hub?.startedAt) return;   // a probe while the hub is down must not forget the start time its return is compared with
   if (HUB_STARTED && hub.startedAt !== HUB_STARTED) toast('The Workbench hub restarted at ' + hhmm(hub.startedAt) + ': shells and agents ended. Enter restarts a shell; ↻ revives an agent.', 12000, S && nodeList().some(n => n.kind === 'acp') ? ['Revive all agents', reviveAll] : undefined);   // F-A14
-  HUB_STARTED = hub.startedAt;
+  setHubStarted(hub.startedAt);
 }
 function netChip(): void {
   const c = $('#st-net'); if (!c) return;
@@ -2791,7 +2750,8 @@ function marquee(ev: PointerEvent) {
   };
   viewport.addEventListener('pointermove', mv); viewport.addEventListener('pointerup', up); viewport.addEventListener('pointercancel', up);
 }
-type LayoutUndoSnap = { label: string; nodes: Record<string, { x: number; y: number; w: number; h: number; preTile?: BoardNodeBase['preTile'] }>; shapes: { sh: Shape; x: number; y: number }[] }; let LAYOUT_UNDO: LayoutUndoSnap | null = null;
+type LayoutUndoSnap = { label: string; nodes: Record<string, { x: number; y: number; w: number; h: number; preTile?: BoardNodeBase['preTile'] }>; shapes: { sh: Shape; x: number; y: number }[] };
+let LAYOUT_UNDO: LayoutUndoSnap | null = null;
 function layoutSnap(label: string) {
   const nodes: LayoutUndoSnap['nodes'] = {}; for (const n of Object.values(S.nodes)) nodes[n.id] = { x: n.x, y: n.y, w: n.w, h: n.h, preTile: n.preTile && { ...n.preTile } };
   LAYOUT_UNDO = { label, nodes, shapes: S.shapes.map(sh => ({ sh, x: sh.x!, y: sh.y! })) };
@@ -3023,14 +2983,15 @@ $('#toggle-tree')!.onclick = () => toggleTree();
 $('#tp-close')!.onclick = () => toggleTree(false);
 $('#tp-new')!.onclick = () => $('#add-frame')!.click();
 
-type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; lod: HTMLElement; ink: SVGSVGElement }; function mountNode(n: BoardNode): MountedLive {
+type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; lod: HTMLElement; ink: SVGSVGElement };
+function mountNode(n: BoardNode): MountedLive {
   const e = el('div', 'node k-' + n.kind); e.dataset.id = n.id;
   const hdr = Object.assign(el('div', 'hdr'), { innerHTML: '<i class="dot"></i><span class="path"><span class="anc"></span><b class="name"></b></span><span class="badge"></span><span class="tags"></span><span class="btns"></span>' });
   const body = el('div', 'body'), lod = Object.assign(el('div', 'lod'), { innerHTML: '<b></b><pre></pre>' }), ink = svgEl('svg', { class: 'ink' });
   const port = el('div', 'port'); port.title = 'Drag onto another node to add a pipe';
   const rs = el('div', 'rs'), rse = el('div', 'rse'), rsb = el('div', 'rsb'); rs.title = 'Drag to resize'; rse.title = 'Drag: width'; rsb.title = 'Drag: height';
   e.append(hdr, body, lod, ink, port, rse, rsb, rs); nodesEl.append(e);
-  e.style.zIndex = ++topZ as unknown as string;
+  e.style.zIndex = nextZ() as unknown as string;
   const L: MountedLive = live[n.id] = { el: e, hdr, body, lod, ink };
   const btns = $('.btns', hdr)!;
   const B = (label: string, title: string, fn: (b: HTMLButtonElement) => unknown) => { const b = el('button', 'hb'); b.textContent = label; b.title = title; b.onclick = ev => { ev.stopPropagation(); fn(b); }; btns.append(b); return b; };
@@ -3220,18 +3181,18 @@ function deactivate() {
   pdfQuoteJump?.finish();
   if (!activeId) return;
   live[activeId]?.el!.classList.remove('active');
-  activeId = null;
+  setActiveId(null);
   $$('#tp-list .tp-row.on').forEach(row => row.classList.remove('on'));
 }
 function activate(id: string) {
   if (pdfQuoteJump && pdfQuoteJump.id !== id) pdfQuoteJump.finish();
   if (activeId && live[activeId]) live[activeId].el!.classList.remove('active');
   hashCancelRestore();
-  activeId = id;
+  setActiveId(id);
   const L = live[id]; if (!L) return;
   L.el!.classList.add('active');
   if (L.term) L.backend?.resize?.(L.term.cols, L.term.rows);   // the card the user looks at sizes its PTY
-  if (L.el!.parentNode === nodesEl && +L.el!.style.zIndex < topZ) L.el!.style.zIndex = ++topZ as unknown as string;
+  if (L.el!.parentNode === nodesEl && +L.el!.style.zIndex < topZ) L.el!.style.zIndex = nextZ() as unknown as string;
   $$('#tp-list .tp-row').forEach(r => r.classList.toggle('on', r.dataset.id === id));
   L.backend?.maybeSeen?.();
   if (DESK.cur && VIEW === 'canvas' && !FOCUS.cur) {   // a columns desk scrolls to the selected column; under a pointer, once it is up (a drag first)
@@ -3280,7 +3241,8 @@ function wireNode(n: BoardNode, L: MountedLive, port: HTMLElement, rs: HTMLEleme
 
 // ------------------------------------------------------------------ node operations
 function viewCenterWorld() { return s2w(VW() / 2, VH() / 2); }
-type AddNodeArg = BoardNodeInit & { name: string; x: number; y: number; w: number; h: number }; function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
+type AddNodeArg = BoardNodeInit & { name: string; x: number; y: number; w: number; h: number };
+function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
   n.id = n.id || uid('n');
   // A new item lands in whatever folder is under its top-left corner, unless the caller said where it belongs.
   if (!('in' in n)) { const t = containerAt(n.x + Math.min(40, n.w / 2), n.y + 20, new Set([n.id])); if (t && t.mode !== 'stack') n.in = t.id; }
@@ -3340,7 +3302,8 @@ function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
     { k: 'session', l: 'Kill session', s: n.name + ' · this ends the running process', run: () => { if (L.backend === backend && (live[n.id] === L || live.$agents === L)) backend.end!(true); } },
   ]);
 }
-type SpawnChildInit = Pick<BoardNodeBase, 'id' | 'name' | 'x' | 'y' | 'w' | 'h' | 'in' | 'spawnFrom'> & { kind: NodeKind } & Partial<Pick<TermNode, 'backend' | 'cmd' | 'cwd' | 'env' | 'shell'> & Pick<AcpNode, 'agent'>>; function spawnChild(n: BoardNode, name?: string): SpawnChildInit {
+type SpawnChildInit = Pick<BoardNodeBase, 'id' | 'name' | 'x' | 'y' | 'w' | 'h' | 'in' | 'spawnFrom'> & { kind: NodeKind } & Partial<Pick<TermNode, 'backend' | 'cmd' | 'cwd' | 'env' | 'shell'> & Pick<AcpNode, 'agent'>>;
+function spawnChild(n: BoardNode, name?: string): SpawnChildInit {
   const kids = childrenOf(n.id, 'spawn'), k = kids.length, w = Math.min(n.w, 440), h = Math.min(n.h, 300);
   const child: SpawnChildInit = { id: uid('n'), kind: n.kind, name: name ? clean(name) : 'b' + (k + 1),
     x: n.x + k * (w + 40), y: n.y + n.h + 90, w, h, spawnFrom: n.id, in: n.agg && S.nodes[n.agg] ? n.agg : n.in };
@@ -3772,7 +3735,7 @@ window.addEventListener('paste', ev => { if (performance.now() - MID.at < 600) {
 viewport.addEventListener('pointerdown', ev => {
   if (pointers.has(ev.pointerId) || barrel(ev)) return;   // the pan above holds it: a barrel never inks
   const pen = ev.pointerType === 'pen';
-  if (pen) penSeen = true;
+  if (pen) setPenSeen(true);
   if (pen && ev.button === 2) return;   // the barrel button is a right-click: the menu, not ink
   const eraserButton = pen && (ev.button === 5 || (ev.buttons & 32));
   const drawTool = tool === 'pen' || tool === 'erase';
@@ -3874,7 +3837,8 @@ function framePinchSay() {
   for (const p of new Set(FTOUCH.ports.values())) try { p.postMessage({ t: 'pinch', on: on.has(p) }); } catch {}
 }
 LOD.busy = () => !!(anim || GLIDE.raf || WHEEL.raf || pinch || pointers.size || performance.now() - WHEEL.at < 150);
-viewport.addEventListener('pointerup', endPan); viewport.addEventListener('pointercancel', endPan);
+viewport.addEventListener('pointerup', endPan);
+viewport.addEventListener('pointercancel', endPan);
 viewport.addEventListener('wheel', e => {
   if (FOCUS.cur) return;
   const inBody = (e.target as Element).closest('.node.active .body');
@@ -3913,12 +3877,12 @@ viewport.addEventListener('dblclick', ev => {
 
 // ------------------------------------------------------------------ toolbar
 function setTool(t: string) {
-  tool = t;
+  setToolName(t);
   $$('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   viewport.classList.toggle('tool-pen', t === 'pen'); viewport.classList.toggle('tool-erase', t === 'erase'); viewport.classList.toggle('tool-shape', SHAPE_TOOLS.has(t)); viewport.classList.toggle('tool-area', t === 'area');
 }
 $$('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool!));
-$$('.sw').forEach(b => b.onclick = () => { inkColor = b.dataset.color!; $$('.sw').forEach(x => x.classList.toggle('on', x === b)); if (tool === 'select') setTool('pen'); });
+$$('.sw').forEach(b => b.onclick = () => { setInkColor(b.dataset.color!); $$('.sw').forEach(x => x.classList.toggle('on', x === b)); if (tool === 'select') setTool('pen'); });
 $('#add-artifact')!.onclick = () => newArtifact('artifact' + (nodeList().filter(n => n.kind === 'artifact').length + 1));
 $('#add-web')!.onclick = () => askName('Address', 'https://', u => newWeb(u));
 $('#add-acp')!.onclick = () => newAgentCard();
@@ -3946,13 +3910,14 @@ $('#help-close')!.onclick = () => { $('#help')!.hidden = true; };
 $('#reset-board')!.onclick = ev => confirmDel(ev.currentTarget as HTMLElement, () => {
   meshClose();
   for (const id in live) { if (id !== 'dock' && S.nodes[id]?.adopted) live[id].backend?.dispose?.(); else live[id].backend?.kill?.(); }
-  S = null!; clearTimeout(saveT);
+  setBoard(null!); clearTimeout(saveT);
   SAVE.leaving = true;   // a deliberate wipe: a 412 reloads too
   fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: '{"v":0}' }).finally(() => location.reload());
 });
 
 // ------------------------------------------------------------------ export (JSON Canvas 1.0)
-type JsonCanvasNode = { id: string; type: 'group' | 'text' | 'link'; x: number; y: number; width: number; height: number; label?: string; text?: string; url?: string; color?: string }; async function toJsonCanvas(): Promise<string> {
+type JsonCanvasNode = { id: string; type: 'group' | 'text' | 'link'; x: number; y: number; width: number; height: number; label?: string; text?: string; url?: string; color?: string };
+async function toJsonCanvas(): Promise<string> {
   const nodes: JsonCanvasNode[] = [], edges: { id: string; fromNode: string; toNode: string; label: string; color?: string }[] = [];
   const all = [...frameList(), ...nodeList()];
   const texts = new Map(await Promise.all(all.filter(n => n.kind === 'buffer').map(async n =>   // at once: one wait for the board, not one per page
@@ -4212,7 +4177,8 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 }, true);
 window.addEventListener('keyup', (e: KeyboardEvent) => { if (e.key === ' ') space = false; });
 // a keyup that happens in another window or tab, or inside a frame, never comes here: leaving the page lets go of Space
-window.addEventListener('blur', () => { space = false; }); document.addEventListener('visibilitychange', () => { space = false; });
+window.addEventListener('blur', () => { space = false; });
+document.addEventListener('visibilitychange', () => { space = false; });
 
 // ------------------------------------------------------------------ pages: [[links]], ((refs)), backlinks
 // The outliner keys, link faces and ((ref)) overlays are Edwin's (markdown-mode, edwin/scm/markdown.scm).
@@ -6935,7 +6901,7 @@ const MODE: { v: DeviceMode } = { v: 'desktop' };
 function setDeviceMode(v: DeviceMode) { if (MODE.v === v) return; MODE.v = v; document.body.dataset.mode = v; if (v !== 'desktop' && VIEW === 'canvas' && !S?.modeToastShown) { toast(v === 'phone' ? 'Phone mode: navigator, pages, review and the assistant. The canvas is a viewer here.' : 'Tablet mode: a pen draws anywhere.', 5000); if (S) S.modeToastShown = true; } }
 function detectMode() { setDeviceMode(penSeen ? 'tablet' : (innerWidth < 700 ? 'phone' : 'desktop')); }
 window.addEventListener('resize', detectMode);
-window.addEventListener('pointerdown', e => { if (e.pointerType === 'pen' && MODE.v !== 'tablet') { penSeen = true; setDeviceMode('tablet'); } }, true);
+window.addEventListener('pointerdown', e => { if (e.pointerType === 'pen' && MODE.v !== 'tablet') { setPenSeen(true); setDeviceMode('tablet'); } }, true);
 
 // ------------------------------------------------------------------ seed board
 const PLANS = `# Canvas workspace
@@ -7002,9 +6968,9 @@ function seedInk() {
     const ang = -2.6 + t * Math.PI * 2, wob = 1 + 0.04 * Math.sin(t * 9);
     pts.push([cx + Math.cos(ang) * rx * wob + t * 4, cy + Math.sin(ang) * ry * wob, 0.35 + 0.4 * Math.sin(t * Math.PI)]);
   }
-  const prev = inkColor; inkColor = 'red';
+  const prev = inkColor; setInkColor('red');
   commitStroke(pts, false, 3);
-  inkColor = prev;
+  setInkColor(prev);
 }
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
@@ -7020,7 +6986,6 @@ type FrPageLive = Omit<LiveEntry, 'frame'> & { frame?: EdwinFrame | null };
 interface FrFrameEvent { type: string; frame: EdwinFrame; buffer?: EdwinBuffer | null }
 /* One replica edit: [position, deleted text, inserted text]. */
 type FrOp = [number, string, string];
-const FR: EdwinFrState = { on: false, ready: false, online: false, tried: false, state: null, Ed: null, L: null, booting: null, failed: null, byFrame: new WeakMap(), lastSeen: new Map(), offAt: new Map(), pending: new Map(), claimed: new Set(), anchorCache: {}, localAnchors: {}, perf: [], waiters: [], downers: new Set(), snapT: new Map(), snapMine: new Set(), moved: new Map(), hold: new Map() };
 const FR_CAP = 24, FR_FONT = 13, FR_CLOSE_MS = 5 * 60 * 1000, FR_HOLD_MS = 10000, FR_OFF_TEXT = 'Editing is off: edwind is not running';
 // What the runtime says a page loads (edwin-web's manifest.json): the scripts in order, then the Scheme sources, both
 // relative to /edwin/. A manifest of another api is a runtime this board cannot load.
@@ -7244,7 +7209,7 @@ function frWireWindows() {
 function frEvent({ type, frame, buffer }: FrFrameEvent) {
   const id = FR.byFrame.get(frame); if (!id) { if (type === 'edited' && ED.frame === frame && ED.node) frSnapSoon(ED.node); return; }
   const n = S.nodes[id] as PageNode | undefined, L = live[id]; if (!n || !L) return;
-  if (type === 'focus') { focusedBuf = id; FR.lastSeen.set(id, performance.now()); if (activeId !== id) activate(id); showBufAddr(n); }
+  if (type === 'focus') { setFocusedBuffer(id); FR.lastSeen.set(id, performance.now()); if (activeId !== id) activate(id); showBufAddr(n); }
   else if (type === 'edited') { FR.lastSeen.set(id, performance.now()); frSnapSoon(n); scheduleCrossRefresh(); frOverlays(id); if (buffer && buffer.shared) frForgetLocalAnchors(buffer); }
   else if (type === 'point') { FR.lastSeen.set(id, performance.now()); if (focusedBuf === id) scheduleBufAddr(n); frOverlays(id); }
   else if (type === 'status') frOverlays(id);
@@ -7740,7 +7705,7 @@ function roMountPage(n: PageNode, L: MountedLive) {
   L.snap.addEventListener('scroll', () => { scheduleLineInk(n.id); roOverlays(n.id); }, { passive: true });
   // a resize rewraps the text: line-anchored ink, labelled anchors and tear-out controls move with the lines
   L.ro = new ResizeObserver(() => { scheduleLineInk(n.id); roOverlays(n.id); }); L.ro.observe(L.snap);
-  L.snap.addEventListener('mousedown', () => { focusedBuf = n.id; });
+  L.snap.addEventListener('mousedown', () => { setFocusedBuffer(n.id); });
   L.snap.addEventListener('mouseup', () => { if (focusedBuf === n.id) scheduleBufAddr(n); });
   roRender(n);
 }
@@ -7828,12 +7793,12 @@ async function boot() {
   try { b = await bootFetch<Board | null>('/api/board'); info = await bootFetch<DaemonInfo>('/api/info'); } catch (e) { return bootScreen(e); }
   const v = b.body?.v;
   if (!(b.body === null && b.etag === '"empty"') && v !== 0 && v !== 5) return bootScreen({ kind: 'format', v: b.body === null ? 'null' : v });
-  BOARD_ETAG = b.etag; INFO = info.body; HUB_STARTED = INFO!.hub?.startedAt; bootTries = 0;
+  setBoardEtag(b.etag); INFO = info.body; setHubStarted(INFO!.hub?.startedAt); bootTries = 0;
   if (INFO!.edit === true) { FR.on = true; frBoot(); }
   RPC = new Rpc();
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
-  S = v === 5 ? b.body! : seed();   // the server's empty board and Reset Board both start from the seed
-  BOARD_CAM = S.cam; S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) };
+  setBoard(v === 5 ? b.body! : seed());   // the server's empty board and Reset Board both start from the seed
+  setStoredCamera(S.cam); S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) };
   // F-A22: the view comes from this device; a board from before it lends its own view once, and one saved inside a
   // perspective is turned back into the manual layout here.
   const view: Partial<BoardViewState> = viewLoad() || { ws: S.ws, focusTabs: S.focusTabs, persp: S.persp };
@@ -7868,7 +7833,7 @@ async function boot() {
   if (view.persp && view.persp !== 'manual' && PERSP_NAMES[view.persp]) { perspSet(view.persp, true); if (perspCur() === 'fs') setTimeout(() => { perspEdgesRebuild(); renderLinks(); }, 300); }
   deskRestore(view); winInit();
   wsRestore(); focusRestoreTabs();
-  BOOTED = true; SAVE.lastJson = serialize(); viewSave();
+  setBooted(true); SAVE.lastJson = serialize(); viewSave();
   hashInit();   // navigate the mounted board before a later user action can take over
 }
 // ------------------------------------------------------------------ node kinds around terminals: browser, artifacts, sketch
@@ -9601,7 +9566,7 @@ function ovlShow() {
   ns.forEach((n, i) => {
     OVL.saved[n.id] = { x: n.x, y: n.y, w: n.w, h: n.h, in: n.in || null };
     delete n.in; [n.x, n.y, n.w, n.h] = rs[i]; placeAny(n);
-    const L = live[n.id]; if (L) { L.el!.classList.add('ovl'); if (L.el!.parentNode === nodesEl) L.el!.style.zIndex = ++topZ as unknown as string; }
+    const L = live[n.id]; if (L) { L.el!.classList.add('ovl'); if (L.el!.parentNode === nodesEl) L.el!.style.zIndex = nextZ() as unknown as string; }
   });
   OVL.on = true; document.body.classList.add('ovl-on');
   restack(); renderLinks(); activate(ns[0].id);
@@ -11127,7 +11092,8 @@ function statusRender(): void {
   add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', ((e: MouseEvent) => { if (cards && !e.shiftKey) { notifyAsk(); attnNext(); } else { setView('ranger'); rgGo('attn:'); } }) as () => unknown);
 }
 function statusTick(): void { if (S) statusRender(); }
-setInterval(statusTick, 20000); setTimeout(statusTick, 1500);
+setInterval(statusTick, 20000);
+setTimeout(statusTick, 1500);
 cmd('Attention: what needs a look (addresses)', () => { setView('ranger'); rgGo('attn:'); }, '', () => true);
 AGENT_TOOLS.push(
   { name: 'backlinks', description: 'Pages and notes that link to a title ([[Title]]): one line each with page:line and the linking text. Also the count of links out.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
@@ -11149,5 +11115,5 @@ Object.assign(window.__canvas, { DESK, deskGo, deskSend, deskList, deskAt, deskP
   deskQuery, deskQueryParse, deskQuerySet, deskQueryTick, MOTION, LOD, WHEEL, FLIP, TAP, FTOUCH, KM4, kmFlush, frKeymaps, settle });
 Object.defineProperty(window.__canvas, 'lastLod', { get: () => lastLod });
 Object.assign(window.__canvas, { pickChip, pdfFromPath, pdfsOnCanvas, pdfText, pdfSel, pdfQuote, pdfFind, pdfGo, pdfWhere, pdfPeek, peekGo, pdfUrl, jumpRef, selectionOf, pipeFrom, sketchSvg, sketchPng, sketchCopy, sketchInk, badgeOf });
+
 boot();
-})();
