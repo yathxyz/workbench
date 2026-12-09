@@ -59,6 +59,10 @@ await section('View focus', async () => {
       fs.writeFileSync(file, 'a page for the delayed jump'); files.push(file);
       const late = await p.evaluate(buf => {
         const C = window.__canvas;
+        // The previous jump can leave the camera here. Start outside the preload area
+        // so lazy frame loading cannot open this page before the gate is armed.
+        Object.assign(C.S.cam, { x: 0, y: 0, z: 1 });
+        C.applyCam();
         return C.addNode({ kind: 'buffer', name: buf, buf, x: 90000, y: 90000, w: 440, h: 320 }).id;
       }, buf);
       ids.push(late);

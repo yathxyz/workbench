@@ -4,7 +4,8 @@ import { check, section } from '../shared.mts';
 import { dpage, H, newTerm, settled } from '../daemon.mts';
 
 await section('User focus during a delayed canvas jump', async () => {
-  const p = await dpage();
+  // The warm-camera case installs a clock, which applies to the whole context.
+  const p = await dpage(true, { isolated: true });
   p.setDefaultTimeout(5000);
   const ids: string[] = [], files: string[] = [];
   const file = (name: string) => {
@@ -30,6 +31,10 @@ await section('User focus during a delayed canvas jump', async () => {
     for (const action of ['terminal', 'edwin', 'toolbar', 'none'] as const) {
       const buf = file(action);
       const gate = await p.evaluateHandle(buf => {
+        const C = window.__canvas;
+        // The jump, rather than lazy loading at the previous landing, must start the open.
+        Object.assign(C.S.cam, { x: 0, y: 0, z: 1 });
+        C.applyCam();
         const Ed = window.Ed, open = Ed.sync.open;
         const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
         Ed.sync.open = (id, opts) => id !== buf ? open(id, opts) : (started.resolve(), finish.promise.then(() => open(id, opts)));
