@@ -1,4 +1,4 @@
-import { copyText } from '../board/connection';
+import { ask, copyText } from '../board/connection';
 import { ADOPTING, dirty } from '../board/persistence';
 import { attnCount, attnList } from '../board/shell-tools';
 import { AGENT_TOOLS, findNode, n0 } from '../board/tools';
@@ -263,7 +263,7 @@ export function rgKey(e: KeyboardEvent): boolean {
   if (seq === 'gg') return sel(0), true;
   if (seq === 'gh') return rgGo(FS_PREFIX + rgHome()), true;
   if (seq === 'gw' || seq === 'gr') return rgGo('root'), true;
-  if (seq === 'ga') return askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', keyToAddr(RG.dir), v => goAddr(v)), true;
+  if (seq === 'ga') return askAddress(keyToAddr(RG.dir)), true;
   if (seq === 'dd') { const keys = rgTargets().filter(x => !isFs(x) && S.nodes[x]); if (keys.length) { RG.clip = { keys }; RG.marks.clear(); toast(`${keys.length} item(s) cut. Go to a folder and press pp.`); } return renderRanger(), true; }
   if (seq === 'pp') {
     if (!RG.clip) return toast('Nothing cut. Mark with space, then dd.'), true;
@@ -317,8 +317,8 @@ const ADDR_KINDS = ['board', 'fs', 'note', 'tag', 'journal', 'link', 'attn'];
 /* What resolveAddr finds at an address: the navigator key with its node, entries and canonical address; or only an error. */
 interface AddrResolution { error?: string; key: string; n: BoardNode | null; entries: RgEntry[]; addr: string }
 export function parseAddr(a: string | null | undefined): BoardAddr | null {
-  const m = String(a || '').trim().match(/^([a-z]+):([\s\S]*)$/); if (!m || !ADDR_KINDS.includes(m[1])) return null;
-  let rest = m[2], host = null;
+  const m = String(a || '').match(/^\s*([a-z]+):([\s\S]*)$/); if (!m || !ADDR_KINDS.includes(m[1])) return null;
+  let rest = m[1] === 'fs' ? m[2] : m[2].trimEnd(), host = null;
   if (m[1] === 'fs' && rest.startsWith('@')) { const hm = rest.match(/^@([^/~]+)([\s\S]*)$/); if (!hm) return null; host = hm[1]; rest = hm[2]; }
   return { kind: m[1], host, path: rest };
 }
@@ -346,7 +346,10 @@ export function keyToAddr(key: string): string {
   return S.nodes[key] ? addrOf(S.nodes[key]) : key;
 }
 export function addrToKey(addr: string): string | null {
-  const a = parseAddr(addr); if (!a) return null;
+  const a = parseAddr(addr);
+  return a && addrKey(a);
+}
+function addrKey(a: BoardAddr): string | null {
   if (a.kind === 'board') { const p = a.path.replace(/^\/+|\/+$/g, ''); if (!p) return 'root'; const f = findFolder(p); if (f) return f.id; const n = boardAt(p); return n ? n.id : null; }
   if (a.kind === 'fs') { const h = a.host ? hostByName(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
   if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
@@ -358,7 +361,7 @@ export function addrToKey(addr: string): string | null {
 export function boardAt(p: string): BoardNode | null { const parts = p.split('/'), name = parts.pop()!.toLowerCase(), dir = parts.join('/').toLowerCase(); return nodeList().find(n => n.name.toLowerCase() === name && folderPath(n).toLowerCase() === dir) || nodeList().find(n => n.name.toLowerCase() === name) || null; }
 export function resolveAddr(addr: string): AddrResolution {
   const a = parseAddr(addr); if (!a) return { error: 'not an address: ' + addr + ' (relation:path; relations ' + ADDR_KINDS.join(', ') + ')' } as AddrResolution;
-  const key = addrToKey(addr); if (key == null) return { error: 'nothing at ' + addr } as AddrResolution;
+  const key = addrKey(a); if (key == null) return { error: 'nothing at ' + addr } as AddrResolution;
   const n = S.nodes[key] || null;
   return { key, n, entries: rgEntries(key), addr: keyToAddr(key) };
 }
@@ -578,6 +581,10 @@ export async function openNavigatorTarget(t: JsonObject): Promise<void> {
   showResolution(r);
 }
 
+function askAddress(value: string) {
+  ask('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', value, goAddr, { raw: true });
+}
+
 // go to an address: board nodes on the canvas, everything else in the navigator
 export function goAddr(addr: string, push = true): boolean {
   hashCancelRestore();
@@ -598,8 +605,8 @@ export function goAddr(addr: string, push = true): boolean {
   return true;
 }
 const HASH = { last: '', pending: '' };
-function readHash(hash = location.hash): string {
-  try { return decodeURIComponent(hash.slice(1)); } catch { return ''; }
+function readHash(): string {
+  try { return decodeURIComponent(location.hash.slice(1)); } catch { return ''; }
 }
 export function hashCancelRestore(): void { if (!ADOPTING) HASH.pending = ''; }
 // A hidden canvas selection isn't an address for Graph, Tasks or an artifact.
@@ -616,7 +623,8 @@ export function hashRestore(kind: 'note' | 'board'): void {
 }
 export function currentAddr(): string { if (VIEW === 'ranger') return keyToAddr(RG.dir); const n = activeId && S.nodes[activeId]; return n ? addrOf(n) : (WS.cur && S.nodes[WS.cur] ? addrOf(S.nodes[WS.cur]) : 'board:/'); }
 export function hashSync(addr?: string | null, push?: boolean): void {
-  addr = addr || currentAddr(); if (!addr || addr === HASH.last) return;
+  // An explicit navigation must win even if it returns to the last address we wrote.
+  addr = addr || currentAddr(); if (!addr || (addr === HASH.last && (!push || addr === readHash()))) return;
   try {
     // Keep relation and path separators readable in links, but never leave a raw '%' or '#'.
     const url = '#' + encodeURI(addr).replace(/#/g, '%23');
@@ -632,9 +640,9 @@ export function hashInit(): void {
   } else if (a && !goAddr(start, false) && a.kind === 'board') HASH.pending = start;
   if (HASH.pending) setTimeout(hashCancelRestore, 5000);   // only boot can arm a restore
   addEventListener('hashchange', e => {
+    if (e.newURL !== location.href) return; // A later navigation already superseded this event.
     hashCancelRestore();
-    // Use this event's URL, not the current location: hashchanges can be queued in order.
-    const addr = readHash(new URL(e.newURL).hash);
+    const addr = readHash();
     if (!parseAddr(addr)) { HASH.last = ''; return; }
     if (addr !== HASH.last) { HASH.last = addr; goAddr(addr, false); }
   });
@@ -660,7 +668,7 @@ export function mountNavigator(context: ViewContext): void {
 }
 
 export function registerNavigator2(): void {
-  cmd('Go to address…', () => askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', currentAddr(), v => goAddr(v)), 'Ctrl-Space a · ga in the navigator');
+  cmd('Go to address…', () => askAddress(currentAddr()), 'Ctrl-Space a · ga in the navigator');
   cmd('Copy the address of the active node', () => { const n = activeId && S.nodes[activeId]; if (n) { copyText(addrOf(n)); toast(addrOf(n)); } else toast('Pick a node first.'); });
   AGENT_TOOLS.push(
     { name: 'list_addr', description: 'List what an address holds: board:/folder, fs:@host/dir, note:Title (its headings), tag:x, journal:2026/10, link:Page, attn:. Returns one entry per line with its own address.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },

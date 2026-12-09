@@ -182,8 +182,9 @@ export function copyText(text: string): void {
   try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
 }
 let askCb: ((v: string) => void) | null = null;
-export function ask(label: string, value: string | null | undefined, cb: (v: string) => void): void {
-  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || ''; askCb = cb;
+export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw: boolean }): void {
+  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || '';
+  askCb = input => { const v = options?.raw ? input : input.trim(); if (v) cb(v); };
   $('#ask')!.hidden = false; i.focus(); i.select();
 }
 export function confirmDel(btn: HTMLElement, fn: () => void): void {
@@ -197,5 +198,5 @@ export function registerConnection(): void {
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
   addEventListener('beforeunload', e => { if (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
-  $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value.trim(); $('#ask')!.hidden = true; const cb = askCb; askCb = null; if (v && cb) cb(v); PLACE.at = null; });
+  $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value; $('#ask')!.hidden = true; const cb = askCb; askCb = null; cb?.(v); PLACE.at = null; });
 }
