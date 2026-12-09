@@ -1,5 +1,5 @@
 import { dirty, syncBuffers } from './persistence';
-import { daemonSample, INFO } from './rpc';
+import { daemonSample, INFO, type DaemonSample } from './rpc';
 import { termLines } from '../canvas/camera';
 import { updateAllTitles } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
@@ -20,21 +20,8 @@ import { boardAt } from '../views/navigator';
 
 // ------------------------------------------------------------------ agent
 // Runs on the server's model through the `sample` capability. Tools are page functions over the board.
-/* The page's `sample` capability (daemonSample): a model call that streams text and runs tools. */
-interface PageSampleFn {
-  (input: unknown, opts?: PageSampleOpts): Promise<SampleResult>;
-  limits?(): Promise<{ maxPromptBytes?: number; images?: boolean; tools?: boolean } | null>;
-}
-/* What a page passes to its `sample` call. */
-interface PageSampleOpts {
-  modelTier?: string; model?: string; effort?: string; cache?: boolean;
-  images?: Blob[]; tools?: PageSampleTool[]; signal?: AbortSignal;
-  onText?: (d: { text: string; delta?: string }) => void;
-}
-/* A tool as a page hands it to `sample`: the spec and the function that runs a call. */
-interface PageSampleTool extends AgentToolSpec { execute(input: AgentToolInput | undefined, ctx: { signal?: AbortSignal }): Promise<unknown> }
-let samplePromise: Promise<PageSampleFn | null> | null = null;
-export function getSample(): Promise<PageSampleFn | null> {
+let samplePromise: Promise<DaemonSample | null> | null = null;
+export function getSample() {
   if (!samplePromise) samplePromise = INFO?.sample ? Promise.resolve(daemonSample()) : Promise.resolve(null);
   return samplePromise;
 }

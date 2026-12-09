@@ -45,6 +45,7 @@ interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; wi
 // One read of the source per node; each presentation gets its own opaque document and port.
 interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; revision?: string; publishing: number; notice: string; load?: AbortController; ready?: Promise<void> }
 const sources = new Map<ArtifactNode, ArtSource>();
+const publishers = new WeakMap<ArtifactNode, ActiveArtCall>();
 export const HOSTS = new Map<MessageEventSource | null, ArtPane>();
 const sourceStamp = (n: ArtifactNode) => JSON.stringify([n.head, n.file, n.fileMtime, n.block, n.capabilities]);
 const declared = (n: ArtifactNode, cap: string) => CAPS_ALL.includes(cap) && Object.hasOwn(n.capabilities || {}, cap);
@@ -52,9 +53,9 @@ function checkNode(n: ArtifactNode, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (S.nodes[n.id] !== n) throw new Error('Artifact no longer exists');
 }
-function revisionOf(n: ArtifactNode): string | undefined {
+function revisionOf(n: ArtifactNode, duringPublish = false): string | undefined {
   const s = sources.get(n);
-  if (!s?.revision || s.publishing || S.nodes[n.id] !== n) return;
+  if (!s?.revision || (s.publishing && !duringPublish) || S.nodes[n.id] !== n) return;
   return (n.block ? blockOf(n)?.code === s.card.blockCode : n.head === s.revision) ? s.revision : undefined;
 }
 type ArtDecision = 'granted' | 'denied';
@@ -80,14 +81,16 @@ function authorized(n: ArtifactNode, revision: string | undefined, cap: string) 
 }
 function revokeCalls(n: ArtifactNode, withdrawn?: string | null) {
   const source = sources.get(n), revision = revisionOf(n);
+  const publisher = publishers.get(n), publisherRevision = publisher ? revisionOf(n, true) : undefined;
   for (const p of source?.panes || []) {
     const port = p.L.port, conn = port && connections.get(port);
     if (!conn) continue;
     for (const call of conn.live.values()) {
-      if (call.granted && (withdrawn === null || (withdrawn !== undefined && withdrawn === decisionKey(n, conn.revision, call.cap)) ||
-          !declared(n, call.cap) || decision(n, conn.revision, call.cap) !== 'granted' ||
-          (conn.revision !== revision && !(source?.publishing && call.cap === 'artifact')))) {
-        call.cancel({ code: 'not_granted', message: 'Permission withdrawn' });
+      const liveRevision = call === publisher ? publisherRevision : revision;
+      if (conn.revision !== liveRevision || (call.granted && (withdrawn === null ||
+          (withdrawn !== undefined && withdrawn === decisionKey(n, conn.revision, call.cap)) ||
+          !declared(n, call.cap) || decision(n, conn.revision, call.cap) !== 'granted'))) {
+        call.cancel(PERMISSION_WITHDRAWN);
       }
     }
   }
@@ -120,22 +123,35 @@ function decisionsChanged(event: StorageEvent) {
 interface ArtPublishInput { html?: string; files?: Record<string, string | { text?: string; delete?: boolean } | null> }
 // What artPublish answers the page.
 interface ArtPublished { version: string; changed: boolean; shas: Record<string, string> }
-export async function artPublish(n: ArtifactNode, { html, files }: ArtPublishInput = {}, capabilities?: Record<string, object>, signal?: AbortSignal): Promise<ArtPublished> {
+export function artPublish(n: ArtifactNode, input: ArtPublishInput = {}, capabilities?: Record<string, object>, signal?: AbortSignal): Promise<ArtPublished> {
+  return publishArtifact(n, input, capabilities, signal);
+}
+interface ArtPublisher { call: ActiveArtCall; check: () => void; acknowledge: (r: ArtPublished) => void }
+async function publishArtifact(n: ArtifactNode, { html, files }: ArtPublishInput, capabilities?: Record<string, object>, signal?: AbortSignal, publisher?: ArtPublisher): Promise<ArtPublished> {
   checkNode(n, signal);
   const source = sources.get(n)!;
   source.publishing++;
+  if (publisher) publishers.set(n, publisher.call); else publishers.delete(n);
+  revokeCalls(n);
   for (const { L } of source.panes) if (L.port) cancelGrants(L.port);
-  try { return await putArtifact(n, { html, files }, capabilities, signal); }
-  finally { source.publishing--; }
-}
-async function putArtifact(n: ArtifactNode, { html, files }: ArtPublishInput, capabilities?: Record<string, object>, signal?: AbortSignal): Promise<ArtPublished> {
-  const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
-  const j = await r.json();
-  checkNode(n, signal);
-  if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
-  n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
-  if (capabilities) n.capabilities = capabilities;
-  delete n.html; dirty(); return { version: j.version, changed: true, shas: {} };
+  try {
+    publisher?.check();
+    const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
+    const j = await r.json();
+    checkNode(n, signal);
+    publisher?.check();
+    if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
+    n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
+    if (capabilities) n.capabilities = capabilities;
+    delete n.html; dirty();
+    const published = { version: j.version, changed: true, shas: {} };
+    // The PUT was authorized by the old document. Only its own receipt crosses this revision change.
+    publisher?.acknowledge(published);
+    return published;
+  } finally {
+    source.publishing--;
+    if (publisher && publishers.get(n) === publisher.call) publishers.delete(n);
+  }
 }
 async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
   if (n.block) return blockOf(n)?.code || '';
@@ -299,6 +315,7 @@ interface ArtPermArgs { name: string; names?: string[] }
 interface ArtRoomArgs { type: string; payload: unknown }
 // What the host answers a failed call with.
 interface ArtCallError { code: string; message: string; text?: string }
+const PERMISSION_WITHDRAWN: ArtCallError = { code: 'not_granted', message: 'Permission withdrawn' };
 
 // Bound both the retained arguments and the number of calls (including subscriptions).
 const PORT_CALLS = 8, ART_CALLS = 32, ART_ARG_BYTES = 16 << 20, ART_HELD_BYTES = 32 << 20;
@@ -471,10 +488,16 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
     if (L === live[n.id]) { if (visiblePane(p)) frameTouch(n, L, port, m); else frameTouchDrop(n.id); }
     return;
   }
-  if (m.t === 'tool_result' || m.t === 'tool_error') { if (authorized(n, conn.revision, 'sample')) calls.get(m.id)?.tools?.get(m.callId)?.(m); return; }
+  if (m.t === 'tool_result' || m.t === 'tool_error') {
+    const call = calls.get(m.id);
+    if (!call?.tools) return;
+    if (authorized(n, conn.revision, 'sample')) call.tools.get(m.callId)?.(m);
+    else call.cancel(PERMISSION_WITHDRAWN);
+    return;
+  }
   if (m.t !== 'call') return;
   if (revisionOf(n) !== conn.revision) {
-    port.postMessage({ t: 'err', id: m.id, error: { code: 'not_granted', message: 'Artifact revision is no longer active' } });
+    port.postMessage({ t: 'err', id: m.id, error: PERMISSION_WITHDRAWN });
     return;
   }
   const { id: key, method, args: rawArgs } = m, cap = canonicalCap(m.cap);
@@ -503,9 +526,15 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   const requester = { port, revision: conn.revision, current, signal };
   const active = () => !signal.aborted && current();
   const permitted = () => active() && authorized(n, conn.revision, cap) && (!foreground || visiblePane(p));
-  const ok = (value: unknown) => { if (active()) port.postMessage({ t: 'ok', id: key, value }); };
-  const err = (error: ArtCallError) => { if (!signal.aborted) sendError(error); };
-  const ev = (event: string, data: unknown) => { if (permitted()) port.postMessage({ t: 'ev', id: key, event, data }); };
+  const deliver = () => {
+    if (!active()) return false;
+    if (rec.granted ? authorized(n, conn.revision, cap) : revisionOf(n) === conn.revision) return true;
+    rec.cancel(PERMISSION_WITHDRAWN);
+    return false;
+  };
+  const ok = (value: unknown) => { if (deliver()) port.postMessage({ t: 'ok', id: key, value }); };
+  const err = (error: ArtCallError) => { if (deliver()) sendError(error); };
+  const postEvent = (event: string, data: unknown) => port.postMessage({ t: 'ev', id: key, event, data });
   let stopWatch: (() => void) | undefined;
   const release = () => { calls.delete(key); artCalls--; artHeldBytes -= size; };
   const rec: ActiveArtCall = {
@@ -529,12 +558,9 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
     if (cap === 'sample') {
       const sample = await getSample();
-      if (!permitted()) return err({ code: 'not_granted', message: 'Permission withdrawn' });
-      if (method === 'limits') {
-        const limits = sample ? await sample.limits?.() : null;
-        if (permitted()) ok(limits);
-        return;
-      }
+      const check = () => { if (!permitted()) throw PERMISSION_WITHDRAWN; };
+      check();
+      if (method === 'limits') return ok(sample ? await sample.limits({ signal, check }) : null);
       if (!sample) return err({ code: 'sampling_disabled', message: SAMPLE_OFF });
       const a = rawArgs as ArtSampleArgs;
       const pendingTools = a.tools?.length ? rec.tools = new Map<string, (r?: ArtToolReply) => void>() : undefined;
@@ -547,25 +573,27 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
             pending.delete(callId);
             if (r?.t === 'tool_result') resolve(r.result); else reject(new Error(r?.message || 'Tool call cancelled'));
           });
-          ev('tool', { callId, name: t.name, input });
+          postEvent('tool', { callId, name: t.name, input });
           return promise;
         },
       }));
       activity(n.id);
-      const r = await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal, onText: ({ text }: { text: string }) => ev('text', { text }) });
-      if (permitted()) ok(r); else err({ code: 'not_granted', message: 'Permission withdrawn' });
-      return;
+      return ok(await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal, check,
+        onText: ({ text }) => { if (deliver()) postEvent('text', { text }); } }));
     }
     if (cap === 'artifact') {
-      const r = await artPublish(n, rawArgs as ArtPublishInput, undefined, signal); ok(r); toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, live[n.id]), 50); return;
+      const r = await publishArtifact(n, rawArgs as ArtPublishInput, undefined, signal, {
+        call: rec,
+        check() {
+          if (!active() || publishers.get(n) !== rec || revisionOf(n, true) !== conn.revision ||
+              !declared(n, cap) || decision(n, conn.revision, cap) !== 'granted') throw PERMISSION_WITHDRAWN;
+        },
+        acknowledge: value => port.postMessage({ t: 'ok', id: key, value }),
+      });
+      toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, live[n.id]), 50); return;
     }
     if (cap === 'db') {
-      try { return dbCall(n, calls, m, ok, err, ev); }
-      finally {
-        // dbCall installs the unsubscribe function synchronously; keep its slot occupied until unsubscribe.
-        const watch = calls.get(key);
-        if (watch && watch !== rec) { stopWatch = watch.cancel; calls.set(key, rec); }
-      }
+      return dbCall(n, m, ok, err, deliver, postEvent, stop => { stopWatch = stop; });
     }
     if (cap === 'downloads') {
       if (downloadUrls >= PORT_CALLS) return err({ code: 'busy', message: 'Too many artifact downloads in progress' });
@@ -593,7 +621,7 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
     }
   } catch (e) {
     if (stopWatch) { stopWatch(); stopWatch = undefined; }
-    err({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) });
+    if (deliver()) sendError({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) });
   } finally {
     rec.tools?.forEach(reply => reply());
     if (!stopWatch) release();
@@ -721,7 +749,7 @@ interface ArtDbQuery {
   orderBy?: [string, string] | null; limit?: number | null;
 }
 // A live watch of one document or one query.
-interface ArtDbWatch { kind: 'doc' | 'query'; path: string; q: ArtDbQuery | undefined; push: (event: string, data: unknown) => void }
+interface ArtDbWatch { kind: 'doc' | 'query'; path: string; q: ArtDbQuery | undefined; authorized: () => boolean; push: (event: string, data: unknown) => void }
 const DB_WATCH = new WeakMap<ArtifactNode, Set<ArtDbWatch>>();
 function dbSave(n: ArtifactNode) { dirty(); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), 400); }
 function dbPut(n: ArtifactNode) {   // deferred while saving is paused (signed out, conflict); errors show and retry
@@ -755,10 +783,14 @@ function dbQuery(n: ArtifactNode, path: string, q: ArtDbQuery | undefined) {
   if (q?.limit) rows = rows.slice(0, q.limit);
   return rows;
 }
+function dbSnapshot(n: ArtifactNode, w: ArtDbWatch) {
+  if (!w.authorized()) return;
+  if (w.kind === 'doc') w.push('doc', { path: w.path, data: dbOwn(n.db.docs, w.path) ?? null });
+  else w.push('query', { docs: dbQuery(n, w.path, w.q) });
+}
 function dbNotify(n: ArtifactNode, path: string) {
   for (const w of DB_WATCH.get(n) || []) {
-    if (w.kind === 'doc' && w.path === path) w.push('doc', { path, data: dbOwn(n.db.docs, path) ?? null });
-    if (w.kind === 'query' && path.startsWith(w.path.replace(/\/+$/, '') + '/')) w.push('query', { docs: dbQuery(n, w.path, w.q) });
+    if (w.kind === 'doc' ? w.path === path : path.startsWith(w.path + '/')) dbSnapshot(n, w);
   }
 }
 // The arguments of a db call.
@@ -773,7 +805,8 @@ function dbWriteError(method: string, args: unknown): ArtCallError | undefined {
   if (dbWritePath(a?.path) === null) return DB_PATH_ERROR;
   if (method !== 'delete' && (!dbDocument(a?.data) || dbJsonSize(a.data) < 0)) return DB_DATA_ERROR;
 }
-function dbCall(n: ArtifactNode, calls: ArtCalls, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void, ev: (event: string, data: unknown) => void) {
+function dbCall(n: ArtifactNode, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void,
+  authorized: () => boolean, push: (event: string, data: unknown) => void, watch: (stop: () => void) => void) {
   const a = (m.args || {}) as ArtDbArgs, docs = n.db.docs;
   if (m.method === 'set' || m.method === 'update' || m.method === 'delete') {
     const path = dbWritePath(a.path);
@@ -801,10 +834,10 @@ function dbCall(n: ArtifactNode, calls: ArtCalls, m: Extract<ArtPageMsg, { t: 'c
   if (m.method === 'get') return ok(dbOwn(docs, path) ?? null);
   if (m.method === 'query') return ok(dbQuery(n, path, a.q));
   if (m.method === 'watchDoc' || m.method === 'watchQuery') {
-    const w: ArtDbWatch = { kind: m.method === 'watchDoc' ? 'doc' : 'query', path, q: a.q, push: ev };
+    const w: ArtDbWatch = { kind: m.method === 'watchDoc' ? 'doc' : 'query', path, q: a.q, authorized, push };
     let watches = DB_WATCH.get(n); if (!watches) DB_WATCH.set(n, watches = new Set()); watches.add(w);
-    calls.set(m.id, { cap: 'db', cancel: () => watches.delete(w) });
-    return w.kind === 'doc' ? ev('doc', { path, data: dbOwn(docs, path) ?? null }) : ev('query', { docs: dbQuery(n, path, a.q) });
+    watch(() => watches.delete(w));
+    return dbSnapshot(n, w);
   }
   err({ code: 'invalid_request', message: 'unknown db method ' + m.method });
 }

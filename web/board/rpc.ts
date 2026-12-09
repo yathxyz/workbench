@@ -16,6 +16,8 @@ type RpcInMsg = HubMsg & { id?: string };
 type RpcReply = Extract<HubMsg, { id: string }> | { t: 'error'; code: string; message: string; text?: string };
 // What `limits` answers: the largest prompt and whether images and tools are served.
 interface RpcLimits { maxPromptBytes: number; images: boolean; tools: boolean }
+// Host-supplied admission travels with a call across image encoding and socket readiness.
+interface RpcAdmission { signal?: AbortSignal; check?: () => void }
 // The arguments of a `sample` call, without its t and id.
 type RpcSampleArgs = Omit<Extract<HubClientMsg, { t: 'sample' }>, 't' | 'id'>;
 export class Rpc implements Wakeable {
@@ -61,28 +63,45 @@ export class Rpc implements Wakeable {
     try { const t = AGENT_TOOLS.find(x => x.name === m.tool); if (!t) throw new Error('unknown tool ' + m.tool + ' (wb tools lists them)'); const r = await t.run(m.input || {}, {}); this.send({ t: 'cmd_result', id: m.id, result: typeof r === 'string' ? r : JSON.stringify(r) }); }
     catch (e) { this.send({ t: 'cmd_result', id: m.id, error: e?.message || String(e) }); }
   }
-  async limits(): Promise<RpcLimits | null> {
-    await this.ready(); const id = 'l' + (++this.seq);
-    return new Promise(res => { this.calls.set(id, { on: m => { this.calls.delete(id); res((m as Extract<HubMsg, { t: 'ok' }>).value as RpcLimits || null); } }); this.send({ t: 'limits', id }); setTimeout(() => res(null), 4000); });
+  async limits({ signal, check }: RpcAdmission = {}): Promise<RpcLimits | null> {
+    await this.ready(); signal?.throwIfAborted(); check?.();
+    if (this.ws.readyState !== WebSocket.OPEN) return null;
+    const id = 'l' + (++this.seq);
+    const { promise, resolve, reject } = Promise.withResolvers<RpcLimits | null>();
+    const finish = () => { this.calls.delete(id); signal?.removeEventListener('abort', abort); };
+    const abort = () => { finish(); reject(signal!.reason); };
+    this.calls.set(id, { on: m => {
+      finish();
+      try { check?.(); resolve(m.t === 'ok' ? m.value as RpcLimits : null); }
+      catch (e) { reject(e); }
+    } });
+    signal?.addEventListener('abort', abort, { once: true });
+    this.send({ t: 'limits', id });
+    setTimeout(() => resolve(null), 4000);
+    return promise;
   }
-  async sample(args: RpcSampleArgs, { onText, onTool, signal }: SampleOpts = {}): Promise<SampleResult> {
-    await this.ready(); signal?.throwIfAborted();
+  async sample(args: RpcSampleArgs, { onText, onTool, signal, check }: SampleOpts & RpcAdmission = {}): Promise<SampleResult> {
+    await this.ready(); signal?.throwIfAborted(); check?.();
     if (this.ws.readyState !== WebSocket.OPEN) throw new Error('The server connection is not open');
     const id = 's' + (++this.seq);
     return new Promise<SampleResult>((resolve, reject) => {
       const done = <T,>(fn: (v: T) => void, v: T) => {
         this.calls.delete(id); signal?.removeEventListener('abort', abort); fn(v);
       };
-      const abort = () => { this.send({ t: 'cancel', id }); done(reject, signal!.reason); };
+      const cancel = (reason: unknown) => { done(reject, reason); this.send({ t: 'cancel', id }); };
+      const abort = () => cancel(signal!.reason);
+      const admitted = () => {
+        try { check?.(); return true; }
+        catch (e) { cancel(e); return false; }
+      };
       this.calls.set(id, { on: async m => {
+        if (!admitted()) return;
         if (m.t === 'text') onText?.(m.text);
         else if (m.t === 'tool') {
-          try {
-            const r = await onTool!(m);
-            if (this.calls.has(id)) this.send({ t: 'tool_result', id, callId: m.callId, result: r ?? '' });
-          } catch (e) {
-            if (this.calls.has(id)) this.send({ t: 'tool_error', id, callId: m.callId, message: String(e?.message || e) });
-          }
+          let reply: HubClientMsg;
+          try { reply = { t: 'tool_result', id, callId: m.callId, result: (await onTool!(m)) ?? '' }; }
+          catch (e) { reply = { t: 'tool_error', id, callId: m.callId, message: String(e?.message || e) }; }
+          if (this.calls.has(id) && admitted()) this.send(reply);
         }
         else if (m.t === 'done') done(resolve, { text: m.text, truncated: !!m.truncated, modelTierApplied: m.modelTierApplied, modelApplied: m.modelApplied || undefined });
         else if (m.t === 'error') done(reject, { code: m.code || 'upstream_error', message: m.message, ...(m.text ? { text: m.text } : {}) });
@@ -99,22 +118,29 @@ const blobB64 = (b: Blob) => new Promise<string>(res => { const r = new FileRead
 // A tool a `sample` caller offers the model: its spec and how to run it.
 interface ArtSampleTool { name: string; description: string; inputSchema: JsonObject; execute(input: AgentToolInput, ctx: { signal?: AbortSignal }): unknown }
 // The options of the artifact contract's `sample(input, options)`.
-interface ArtSampleOpts {
-  modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: ArtSampleTool[]; signal?: AbortSignal;
+interface ArtSampleOpts extends RpcAdmission {
+  modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: ArtSampleTool[];
   onText?: (d: { text: string; delta: string }) => void;
 }
-export function daemonSample() {
+export interface DaemonSample {
+  (input: unknown, opts?: ArtSampleOpts): Promise<SampleResult>;
+  limits(admission?: RpcAdmission): Promise<RpcLimits | null>;
+  json(input: unknown, opts?: ArtSampleOpts): Promise<unknown>;
+}
+export function daemonSample(): DaemonSample {
   const fn = async (input: unknown, o: ArtSampleOpts = {}) => {
+    o.signal?.throwIfAborted(); o.check?.();
     const images = o.images ? await Promise.all(o.images.map(async b => ({ media_type: b.type || 'image/png', data: await blobB64(b) }))) : undefined;
+    o.signal?.throwIfAborted(); o.check?.();
     const tools = o.tools ? o.tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) : undefined;
     let last = '';
     return RPC!.sample({ input, modelTier: o.modelTier, model: o.model, effort: o.effort, images, tools }, {
-      signal: o.signal,
+      signal: o.signal, check: o.check,
       onText: text => { if (o.onText && text !== last) { const delta = text.slice(last.length); last = text; o.onText({ text, delta }); } },
-      onTool: async m => { const t = o.tools?.find(x => x.name === m.name); if (!t) throw new Error('no such tool'); const ctl = new AbortController(); let r = await t.execute(m.input || {}, { signal: ctl.signal }); return typeof r === 'string' ? r : JSON.stringify(r); },
+      onTool: async m => { const t = o.tools?.find(x => x.name === m.name); if (!t) throw new Error('no such tool'); const r = await t.execute(m.input || {}, { signal: o.signal }); return typeof r === 'string' ? r : JSON.stringify(r); },
     });
   };
-  fn.limits = async () => { const l = await RPC!.limits(); return l ? { maxPromptBytes: l.maxPromptBytes, images: l.images, tools: l.tools } : null; };
+  fn.limits = (admission?: RpcAdmission) => RPC!.limits(admission);
   fn.json = async (input: unknown, o?: ArtSampleOpts): Promise<unknown> => JSON.parse((await fn(input, o)).text.replace(/^[\s\S]*?([\[{])/, '$1').replace(/[^\]}]*$/, ''));
   return fn;
 }

@@ -181,7 +181,9 @@ await section('N12-N15, N33', async () => {
       check('New artifact content awaits its own open decision', await av.evaluate(async () =>
         (await (await wb.use('permissions')).state('open')) === 'prompt'));
       // Observe consent state, never exercise a privileged handler in the replacement.
-      await av.evaluate(() => { void wb.use('permissions').then(p => p.request('sample')); });
+      const prompt = await av.evaluateHandle(async () => ({
+        result: (await wb.use('permissions')).request('sample').then(() => 'accepted', (e: { code: string }) => e.code),
+      }));
       await P.click('#grant-review'); await P.locator('#grant:modal').waitFor();
       const { promise: paused, resolve: pause } = Promise.withResolvers<void>();
       const { promise: resume, resolve: release } = Promise.withResolvers<void>();
@@ -192,8 +194,10 @@ await section('N12-N15, N33', async () => {
       const publishing = publish('view-cap', '<p id="after">after</p>', { sample: {} });
       try {
         await paused;
-        check('A pending permission decision is withdrawn before publishing the replacement', await P.locator('#grant').isHidden());
+        check('A pending permission request is withdrawn and denied before publishing the replacement', await P.locator('#grant').isHidden() &&
+          await Promise.race([prompt.evaluate(h => h.result), sleep(1500)]) === 'not_granted');
       } finally { release(); await publishing; await P.unroute('**/api/artifact/' + agent); }
+      await prompt.dispose();
       av = await viewFrame(agent, '#after');
       check('The replacement starts without the pending sample decision', await av.evaluate(async () =>
         (await (await wb.use('permissions')).state('sample')) === 'prompt'));
