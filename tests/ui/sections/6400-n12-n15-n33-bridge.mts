@@ -113,11 +113,25 @@ await section('N12-N15, N33', async () => {
         await P.evaluate(id => !Object.hasOwn(window.__canvas.S.nodes[id].grants, 'open'), agent));
       await publish('view-cap', '<p id="third">third</p>', { open: {} });
       av = await viewFrame(agent, '#third');
+      await av.locator('#third').click();
+      await P.keyboard.press('Control+Space'); await P.locator('#which-key').waitFor();
+      check('Leader handoff from the active artifact view blurs only its frame', await P.evaluate(() => document.activeElement?.tagName !== 'IFRAME'));
+      await av.locator('#third').click(); await P.keyboard.press('Control+Space');
+      await av.evaluate(async () => (await wb.use('permissions')).state('open')); // wait out preceding messages on this port
+      check('Handoff while the menu is open does not blur the iframe a second time', await P.evaluate(() => document.activeElement?.tagName === 'IFRAME'));
+      await P.locator('#view-name').focus(); await P.keyboard.press('Escape');
       const allowed = av.evaluate(async id => { await (await wb.use('open'))('artifact', { kind: 'artifact', id }); }, id);
       await decideGrant('allow'); await allowed;
       check('Explicitly granted open delivers the requested target and shares the grant with the card',
         await P.evaluate(({ agent, id }) => document.body.dataset.view === `artifact:${id}` && window.__canvas.S.nodes[agent].grants.open === 'granted', { agent, id }) &&
         await P.frameLocator(`.node[data-id="${agent}"] iframe`).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
+      const hidden = await av.evaluate(async () => { try { await (await wb.use('open'))('graph'); return 'accepted'; } catch (e) { return e.code; } });
+      check('An open grant does not authorize requests from a hidden view', hidden === 'not_granted' &&
+        await P.evaluate(id => document.body.dataset.view === `artifact:${id}`, id));
+      await P.evaluate(id => window.__canvas.openView('artifact', { kind: 'artifact', id }), agent);
+      await P.locator('#view-name').focus();
+      await av.evaluate(async () => (await wb.use('open'))('graph'));
+      check('A visible unfocused pane can use granted navigation', await P.locator('#v-graph').isVisible());
 
       await publish('view-cap', '<p id="locked">permissions</p>', { db: {}, downloads: {}, room: {}, sample: {} });
       av = await viewFrame(agent, '#locked');

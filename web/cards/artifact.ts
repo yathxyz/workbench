@@ -13,7 +13,7 @@ import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageEdit, pagePoint, pageSetText, pageState, pageTextFull } from '../pages/text-doc';
-import { leaderKeyName, leaderOpen, leaveCard } from '../shell/actions';
+import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { askName, cmd, openPicker } from '../shell/palette';
 import type { BoardView, ViewContext } from '../views/registry';
@@ -270,23 +270,39 @@ interface ArtPermArgs { name: string; names?: string[] }
 interface ArtRoomArgs { type: string; payload: unknown }
 // What the host answers a failed call with.
 interface ArtCallError { code: string; message: string; text?: string }
+function visiblePane({ n, L }: ArtPane): boolean {
+  const f = L.frame as HTMLIFrameElement | null;
+  if (!f || document.hidden || VIEW !== (L === live[n.id] ? 'canvas' : `artifact:${n.id}`) ||
+      f.closest('[inert]') || !f.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+  const r = f.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
+}
 async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: string }) {
   const { n, L } = p, conn = connections.get(port);
   const current = () => S.nodes[n.id] === n && L.port === port && L.el.isConnected;
   if (!m || typeof m !== 'object' || !conn || !current()) return;
   const calls = conn.live, key = m.id!;
   if (m.t === 'cancel') { calls.get(key)?.cancel(); calls.delete(key); return; }
-  if (m.t === 'key') { if (m.key === 'leader') { leaveCard(L.frame as HTMLIFrameElement); leaderOpen(); } return; }
-  if (m.t === 'touch') { if (L === live[n.id] && VIEW === 'canvas') frameTouch(n, L, port, m); return; }
+  if (m.t === 'leader') {
+    const f = L.frame as HTMLIFrameElement | null;
+    if (!LEADER.on && f && document.activeElement === f && visiblePane(p)) { f.blur(); leaderOpen(); }
+    return;
+  }
+  if (m.t === 'touch') {
+    if (L === live[n.id]) { if (visiblePane(p)) frameTouch(n, L, port, m); else frameTouchDrop(n.id); }
+    return;
+  }
   if (m.t === 'tool_result' || m.t === 'tool_error') { if (authorized(n, conn.revision, 'sample')) calls.get(key)?.tools?.get(m.callId)?.(m); return; }
   if (m.t !== 'call') return;
   const ok = (value: unknown) => port.postMessage({ t: 'ok', id: m.id, value });
   const err = (error: ArtCallError) => port.postMessage({ t: 'err', id: m.id, error });
   const cap = m.cap === 'self' ? 'artifact' : m.cap;
-  const permitted = () => current() && authorized(n, conn.revision, cap);
+  const foreground = cap === 'open' || cap === 'downloads';
+  const permitted = () => current() && authorized(n, conn.revision, cap) && (!foreground || visiblePane(p));
   const ev = (event: string, data: unknown) => { if (permitted()) port.postMessage({ t: 'ev', id: m.id, event, data }); };
   try {
     if (typeof m.id !== 'string' || calls.has(key)) return err({ code: 'invalid_request', message: 'invalid or active call id' });
+    if (foreground && !visiblePane(p)) return err({ code: 'not_granted', message: 'A visible artifact is required' });
     if (cap !== 'permissions' && !declared(n, cap)) return err({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
     if (cap === 'permissions') return ok(await hostPermissions(n, port, m.method, m.args as unknown as ArtPermArgs));
     if (!(await grant(n, port, cap)) || !permitted()) return err({ code: 'not_granted', message: 'Permission not granted for ' + cap });

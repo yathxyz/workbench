@@ -9,7 +9,7 @@
  *   {t:'ev', id, event, data}   (host -> page) a streamed event for a live call: text, snapshot, peers, tool
  *   {t:'tool_result'|'tool_error', id, callId, result|message}   the page answering a tool round-trip
  *   {t:'cancel', id}                           the page's AbortSignal fired
- *   {t:'key', key:'leader'}                    the board's leader key was pressed in the page (hello.keys.leader names it)
+ *   {t:'leader'}                               request keyboard handoff, not a host key or command
  *   {t:'keys', keys:{leader}}   (host -> page) the leader changed; hello.keys is the first one
  *   {t:'touch', phase, touches:[{id,x,y}]}     the fingers down in the page after a touch event (frame CSS pixels)
  *   {t:'pinch', on}             (host -> page) the board pinches with a finger of this page: scroll nothing meanwhile
@@ -33,7 +33,7 @@
   type BridgePageMsg =
     | { t: 'call'; id: string; cap: string; method: string; args: unknown }
     | { t: 'cancel'; id: string }
-    | { t: 'key'; key: 'leader' }
+    | { t: 'leader' }
     | { t: 'touch'; phase: 'start' | 'move' | 'end'; touches: { id: number; x: number; y: number }[] }
     | { t: 'tool_result'; id: string; callId: string; result: string }
     | { t: 'tool_error'; id: string; callId: string; message: string };
@@ -259,7 +259,7 @@
     : (e.code === 'Space' || e.key === ' ') && e.ctrlKey && !e.metaKey && !e.shiftKey ? (e.altKey ? 'C-M-SPC' : 'C-SPC') : null;
   window.addEventListener('keydown', e => {
     const want = keys && keys.leader;
-    if (want && leaderOf(e) === want) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) send({ t: 'key', key: 'leader' }); }   // a held leader is one press
+    if (want && leaderOf(e) === want) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) send({ t: 'leader' }); }
   }, true);
   // Touches (Workbench DESIGN F-A26): a finger that lands in this frame belongs to the frame, so the board never sees it.
   // The page tells the board where its fingers are. With two down here, or one here and one on the board's canvas, the
