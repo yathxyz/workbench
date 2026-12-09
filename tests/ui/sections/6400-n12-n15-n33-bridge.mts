@@ -2,7 +2,7 @@ import { check, section, sleep, until } from '../shared.mts';
 import { api, boardFile, dpage, settled } from '../daemon.mts';
 
 // fix 6 and M5-W3 (N12-N15, N33): artifacts in server mode. wb-web keeps the versions and the db; the page runs the
-// head in an opaque-origin srcdoc frame with the bridge, as block cards and the demo do.
+// head in an opaque-origin srcdoc frame with the bridge, as block cards do.
 await section('N12-N15, N33', async () => {
   const P = await dpage();
   try {

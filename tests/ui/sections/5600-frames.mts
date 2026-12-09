@@ -338,9 +338,8 @@ await section('frames', async () => {
 
   // (e) migration: a board written by an app.js before buf (pages with text and an anchor, no buf), installed as the
   // served board before any tab loads it; the first frame runtime that loads it moves the pages into edwind
-  const base = await (await api('/api/board')).json();
   const m1Text = '# Mig One\n\nfirst body line\nsecond body line\n', m2Text = '# mig two\n\n- TODO a task\n', m3Text = '# Mig Three\n\nthird body\n';
-  const pre = { v: 5, fs: base.fs, views: {}, nodes: {
+  const pre = { v: 5, views: {}, nodes: {
     m1: { id: 'm1', kind: 'buffer', name: 'Mig One', x: 100, y: 100, w: 480, h: 340, text: m1Text, anchors: [{ id: 'a-m1', label: 'spot', pos: m1Text.indexOf('second'), quote: 'second body line', prefix: 'first body line\n' }] },
     m2: { id: 'm2', kind: 'buffer', name: 'mig two', x: 700, y: 100, w: 480, h: 340, text: m2Text },
     m3: { id: 'm3', kind: 'buffer', name: 'Mig Three!', x: 100, y: 600, w: 480, h: 340, text: m3Text },
@@ -401,7 +400,7 @@ await section('frames', async () => {
   const keep = await (await api('/api/board')).json(), keepFile = path.join(TMP, 'before-held-board.json'); fs.writeFileSync(keepFile, JSON.stringify(keep));
   const hText = '# Held One\n\noriginal body\n', hEdited = hText + 'typed after the migration\n';
   const hFile = path.join(TMP, 'held-board.json');
-  fs.writeFileSync(hFile, JSON.stringify({ v: 5, fs: keep.fs, views: {}, nodes: { h1: { id: 'h1', kind: 'buffer', name: 'Held One', x: 100, y: 100, w: 480, h: 340, text: hText } }, edges: [], strokes: [], shapes: [], cam: { x: 0, y: 0, z: 1 } }));
+  fs.writeFileSync(hFile, JSON.stringify({ v: 5, views: {}, nodes: { h1: { id: 'h1', kind: 'buffer', name: 'Held One', x: 100, y: 100, w: 480, h: 340, text: hText } }, edges: [], strokes: [], shapes: [], cam: { x: 0, y: 0, z: 1 } }));
   const hInst = await harnessCtl('board ' + hFile);
   const R = await ctx.newPage();
   let blocked = 0; await R.route('**/api/board', route => { if (route.request().method() === 'PUT') { blocked++; return route.abort(); } return route.continue(); });
@@ -429,7 +428,7 @@ await section('frames', async () => {
   // (h) two tabs load a board with a page to migrate at once: both open the empty file before either fills it. edwind
   // fills a file only while it is empty, in one step (notes-fill), so it has the page text once and both tabs link it.
   const tText = '# Twice Loaded\n\nbody\n';
-  fs.writeFileSync(hFile, JSON.stringify({ v: 5, fs: keep.fs, views: {}, nodes: { t1: { id: 't1', kind: 'buffer', name: 'Twice Loaded', x: 100, y: 100, w: 480, h: 340, text: tText } }, edges: [], strokes: [], shapes: [], cam: { x: 0, y: 0, z: 1 } }));
+  fs.writeFileSync(hFile, JSON.stringify({ v: 5, views: {}, nodes: { t1: { id: 't1', kind: 'buffer', name: 'Twice Loaded', x: 100, y: 100, w: 480, h: 340, text: tText } }, edges: [], strokes: [], shapes: [], cam: { x: 0, y: 0, z: 1 } }));
   const tInst = await harnessCtl('board ' + hFile);
   const tabs = [await ctx.newPage(), await ctx.newPage()]; tabs.forEach(watchErrors);
   await Promise.all(tabs.map(t => t.goto(ORIGIN + '/')));

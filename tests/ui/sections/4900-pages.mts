@@ -12,19 +12,9 @@ type PageSelectors = typeof Q;
 
 // R16.8: page cards, driven through the UI (keys, clicks, the palette, header buttons); each check names a behaviour
 // the page kept from its CodeMirror days, as an Edwin frame. The page's text is read through pageText only.
-// The browser's speech engine is replaced by one that says window.__speech: dictation is the page's own path from
-// a recognition result to an insertion at the cursor.
 await section('pages', async () => {
   let st: any;   // Each snapshot has its own shape.
   const P = await ctx.newPage(); watchErrors(P); record(P);
-  await P.addInitScript(() => {
-    window.SpeechRecognition = window.webkitSpeechRecognition = class {
-      declare onaudiostart?: () => void; declare onresult: SpeechRecognitionLike['onresult']; declare onend: SpeechRecognitionLike['onend'];
-      start() { setTimeout(() => { this.onaudiostart?.(); this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: window.__speech || '' }], { isFinal: true })] }); }, 50); }
-      stop() { setTimeout(() => this.onend?.(), 0); }
-      abort() { this.stop(); }
-    } as new () => SpeechRecognitionLike;
-  });
   await P.goto(ORIGIN + '/'); await until(() => P.evaluate(() => window.__canvas?.BOOTED)); await P.bringToFront();
   await until(() => P.evaluate(() => window.__perf?.frame?.online), 20000);   // replicas open once the /edit socket is up
   try {
@@ -134,17 +124,9 @@ await section('pages', async () => {
     st = { lines: (await pageText(P, alpha)).split('\n').slice(3, 9), outdented };
     check('pages: Enter in a list continues the bullet, numbers the next item, outdents an empty item and ends the list; Tab and Shift-Tab indent and outdent', st.lines.join('|') === '- item one typed-here by-enter|- item two|  - sub|  - sub2|1. first|2. second' && outdented === '- sub', JSON.stringify(st));
 
-    // task cycling: t / T on the selected task in the tasks view change the keyword in the page
-    await P.keyboard.press('Alt+Digit6'); await sleep(400);
-    await P.locator('.tk-card', { hasText: 'Alpha task' }).first().click(); await sleep(150);
-    await P.keyboard.press('t'); await until(async () => /- NEXT Alpha task/.test(await pageText(P, tasksPg)), 3000);
-    const k1 = await pageText(P, tasksPg);
-    await P.keyboard.press('T'); await until(async () => /- TODO Alpha task/.test(await pageText(P, tasksPg)), 3000);
-    const k2 = await pageText(P, tasksPg);
-    await P.keyboard.press('Alt+Digit1'); await sleep(300);
     await show(tasksPg);
-    st = { k1: k1.split('\n')[2], k2: k2.split('\n')[2], mark: await P.evaluate(([id, q]: string[]) => document.querySelector(`.node[data-id="${id}"] ${q}`)?.textContent, [tasksPg, Q.task]) };
-    check('pages: t and T on the selected task in the tasks view cycle its keyword in the page, which shows the keyword marked', st.k1 === '- NEXT Alpha task' && st.k2 === '- TODO Alpha task' && st.mark === 'TODO', JSON.stringify(st));
+    const mark = await P.locator(`${card(tasksPg)} ${Q.task}`).first().textContent();
+    check('pages: Edwin marks the TODO keyword in a Markdown list', mark === 'TODO', mark);
 
     // the journal command opens today's page, creating it when the board has none
     await P.evaluate((day: string) => { const C = window.__canvas, n = C.findPage(day); if (n) C.removeNode(n.id); }, DAY);
@@ -154,17 +136,8 @@ await section('pages', async () => {
     check('pages: the journal command opens today\'s page, creating it when there is none', /today/i.test(ran || '') && st.page && st.active && st.name === DAY, JSON.stringify({ ran, st }));
     await leave();
 
-    // dictation inserts what the speech engine heard at the cursor
-    await enterPage(alpha); await gotoLine(2);
-    await P.evaluate(() => { window.__speech = 'dictated words'; });
-    await palette('Dictate into the page');
-    const heard = await until(async () => /dictated words/.test(await pageText(P, alpha)), 5000);
-    st = { line2: (await pageText(P, alpha)).split('\n')[1], heard: !!heard };
-    await P.evaluate(() => document.querySelector<HTMLElement>(`.hb.mic.on`)?.click());
-    await leave();
-    check('pages: dictation inserts the recognised text at the cursor', st.heard && st.line2 === 'dictated words', JSON.stringify(st));
-
     // a theme switch re-renders the page card in the new colours
+    await show(alpha);
     const look = () => P.evaluate(([id, q]: string[]) => { const e = document.querySelector(`.node[data-id="${id}"] ${q}`), cs = getComputedStyle(e!), bs = getComputedStyle(document.querySelector(`.node[data-id="${id}"] .body`)!); return { bg: cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? bs.backgroundColor : cs.backgroundColor, fg: cs.color, token: getComputedStyle(document.documentElement).getPropertyValue('--buf-bg').trim() }; }, [alpha, Q.look]);
     const l0 = await look();
     await palette('Theme: Modus Vivendi'); await sleep(300);

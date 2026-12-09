@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { TMP, check, section } from '../shared.mts';
+import { TMP, check, section, until } from '../shared.mts';
 import { api, dpage, settled } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
 
@@ -255,6 +255,27 @@ await section('N73', async () => {
     check('N73: an earlier annotation request finishing after resize cannot append an old-scale overlay',
       st.resizedLinks.kept && st.resizedLinks.layers === 1 && st.resizedLinks.links === 1, JSON.stringify(st.resizedLinks));
     await D.evaluate((ids: string[]) => { for (const id of ids) if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); window.__canvas.pickClear(); }, st.made);
+    await settled(D);
+    // Board files may already hold embedded bytes. Reload one and read both cards; opening a new file uses blobs instead.
+    const inline = await D.evaluate(src => {
+      const c = window.__canvas, canvas = document.createElement('canvas'); canvas.width = 3; canvas.height = 2;
+      const image = c.addNode({ kind: 'image', name: 'embedded image', src: canvas.toDataURL(), x: 1200, y: 1200, w: 240, h: 160 });
+      const pdf = c.addNode({ kind: 'pdf', name: 'embedded pdf', src, x: 1500, y: 1200, w: 520, h: 680 });
+      return { image: image.id, pdf: pdf.id };
+    }, 'data:application/pdf;base64,' + bytes.toString('base64'));
+    if (!await until(async () => {
+      const b = await (await api('/api/board')).json();
+      return b.nodes[inline.image]?.src && b.nodes[inline.pdf]?.src;
+    })) throw new Error('inline image and PDF were not saved');
+    await settled(D);
+    await D.reload(); await D.waitForFunction(() => window.__canvas?.BOOTED);
+    const rendered = await D.evaluate(async ({ image, pdf }) => {
+      const c = window.__canvas, img: HTMLImageElement = c.live[image].img;
+      await img.decode(); const text = await c.pdfText(c.S.nodes[pdf]);
+      return { w: img.naturalWidth, h: img.naturalHeight, pages: c.S.nodes[pdf].pages, text };
+    }, inline);
+    check('N63/N73: an existing inline image and PDF still open from a saved board', rendered.w === 3 && rendered.h === 2 && rendered.pages === 2 && rendered.text.includes('Second page text is here.'), JSON.stringify(rendered));
+    await D.evaluate(({ image, pdf }) => { window.__canvas.removeNode(image); window.__canvas.removeNode(pdf); }, inline);
     await settled(D);
   } finally { await D?.close(); }
 });

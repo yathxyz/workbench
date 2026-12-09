@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start wb-hub, edwind, wb-web and a test Caddy on loopback with temporary configs.
 
-  python3 -I tests/harness.py --web-root DIR [--bin-dir DIR] [--dogfood] [--board FILE] [--api]
+  python3 -I tests/harness.py --web-root DIR [--bin-dir DIR] [--dogfood] [--board FILE] [--api] [--no-edit]
 
 Prints one JSON line on stdout once everything listens:
   {web, caddy, caddySocket, hubSocket, webSocket, editSocket, caddyAdmin, stateDir, boardsDir, notesDir, host, boardFile}
@@ -68,7 +68,8 @@ forwards to edwind, has the authority it has in production), and the same host a
 editSocket points at it. `edwind` comes from --bin-dir
 or PATH when present (`nix develop` puts it there); otherwise the harness runs $EDWIND_MAIN (edwind's
 server/launch.mts) with node and the flags of the package wrapper. With editSocket set, the
-board's pages are Edwin frames (edwind spec R9.21).
+board's pages are Edwin frames (edwind spec R9.21). --no-edit omits the socket and does not start
+edwind, for a served board with read-only pages.
 """
 
 import argparse
@@ -172,7 +173,7 @@ def can_connect_unix(path):
 
 
 class Harness:
-    def __init__(self, web_root, bin_dir=None, dogfood=False, tcp=False, board=None, media=None, api=False):
+    def __init__(self, web_root, bin_dir=None, dogfood=False, tcp=False, board=None, api=False, edit=True):
         self.web_root = str(Path(web_root).resolve())
         self.bin_dir = bin_dir
         self.dogfood = dogfood
@@ -246,14 +247,12 @@ class Harness:
             "boardsDir": str(self.boards_dir),
             "notesDir": str(self.notes_dir),
             "host": host,
-            "editSocket": self.edit_sock,
             "attachCommand": str(attach),
         }
+        if edit:
+            self.web_config["editSocket"] = self.edit_sock
         if os.environ.get("WB_EDWIN_WEB_ROOT"):
             self.web_config["edwinWebRoot"] = str(Path(os.environ["WB_EDWIN_WEB_ROOT"]).resolve())
-        if media:
-            # one image provider on the OpenAI protocol at MEDIA (a stub the suite runs), no key
-            self.web_config["media"] = {"providers": {"stub": {"api": "openai", "baseUrl": media, "models": ["stub-image"]}}}
         # Edwin's server/main.mts loadConfig: unknown fields are refused, notesDir is required, the socket's
         # directory must be 0700 and owned by this user. configDir is private to the run: the user's own
         # init.scm never reaches a test.
@@ -416,6 +415,8 @@ class Harness:
             if can_connect_tcp(addr):
                 raise RuntimeError(f"{addr[0]}:{addr[1]} is already in use")
         for name, step in (("hub", self.start_hub), ("edit", self.start_edit), ("web", self.start_web), ("caddy", self.start_caddy)):
+            if name == "edit" and "editSocket" not in self.web_config:
+                continue
             try:
                 step()
             except RuntimeError as e:
@@ -474,7 +475,7 @@ class Harness:
             "caddySocket": self.caddy_sock,
             "hubSocket": self.hub_sock,
             "webSocket": self.web_sock,
-            "editSocket": self.edit_sock,
+            "editSocket": self.web_config.get("editSocket"),
             "caddyAdmin": self.caddy_admin,
             "stateDir": self.hub_config["stateDir"],
             "boardsDir": str(self.boards_dir),
@@ -501,8 +502,8 @@ def main():
     p.add_argument("--bin-dir", help="directory holding wb-hub and wb-web (default: PATH)")
     p.add_argument("--dogfood", action="store_true", help="real HOME, no canaries, ignore stdin")
     p.add_argument("--board", help="a board JSON file to install as <boardsDir>/<host>.json before the start")
+    p.add_argument("--no-edit", action="store_true", help="omit editSocket and run without edwind")
     p.add_argument("--api", action="store_true", help="web.json api: the mesh API on 127.0.0.1:18091, its tokens in the info line")
-    p.add_argument("--media", help="web.json media: an OpenAI-compatible image provider \"stub\" at this base URL")
     a = p.parse_args()
     if not a.web_root:
         p.error("--web-root or $WB_WEB_ROOT is required")
@@ -519,7 +520,7 @@ def main():
 
     try:
         h = Harness(a.web_root, a.bin_dir, a.dogfood, tcp=os.environ.get("WB_HARNESS_TCP") == "1",
-                    board=a.board, media=a.media, api=a.api)
+                    board=a.board, api=a.api, edit=not a.no_edit)
     except (RuntimeError, OSError, ValueError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 1
@@ -558,7 +559,9 @@ def main():
         nonlocal status
         words = line.split(None, 1)
         verb, rest = words[0], (words[1] if len(words) > 1 else "")
-        procs = {"hub": (lambda: h.stop_proc(h.hub), h.start_hub), "edit": (h.stop_edit, h.start_edit)}
+        procs = {"hub": (lambda: h.stop_proc(h.hub), h.start_hub)}
+        if "editSocket" in h.web_config:
+            procs["edit"] = (h.stop_edit, h.start_edit)
         if verb in ("stop", "start", "restart") and rest in procs:
             stop, start = procs[rest]
             try:
@@ -621,7 +624,7 @@ def main():
                     status = 1
                     return status
             for name, key, proc in (("wb-hub", "hub", h.hub), ("edwind", "edit", h.edit), ("wb-web", "web", h.web), ("caddy", "caddy", h.caddy)):
-                if stopped.get(key):
+                if proc is None or stopped.get(key):
                     continue
                 if proc.poll() is not None:
                     print(f"harness: {name} exited with {proc.returncode}", file=sys.stderr)

@@ -21,9 +21,9 @@ interface BoardSize { w: number; h: number }
 // ---- the persisted board: S (app.ts line 29)
 
 /* Every node kind on the board (the `kind` tag of BoardNode). */
-type NodeKind = 'term' | 'buffer' | 'ref' | 'acp' | 'frame' | 'artifact' | 'web' | 'sketch' | 'image' | 'pdf' | 'op' | 'ghost';
+type NodeKind = 'term' | 'buffer' | 'ref' | 'acp' | 'frame' | 'artifact' | 'web' | 'sketch' | 'image' | 'pdf' | 'ghost';
 
-/* The persisted board, S: what /api/board and localStorage hold (v 5; a reset writes {"v":0}). Keys starting with _ are never saved. */
+/* The persisted board from /api/board (v 5; a reset writes {"v":0}). Keys starting with _ are never saved. */
 interface Board {
   v: number;
   nodes: Record<string, BoardNode>;
@@ -32,7 +32,6 @@ interface Board {
   shapes: Shape[];
   views: Record<string, Cam>;          // saved camera bookmarks by name
   cam: Cam;
-  fs: FakeFsDir;                       // the demo shell's file system (seedFs)
   fresh?: boolean;                     // a board just seeded, not yet touched
   // desks (v17)
   desks?: Desk[];
@@ -49,7 +48,7 @@ interface Board {
   paneW?: number;
   meshW?: number;
   side?: boolean;                      // the side pane is open
-  sideTab?: 'chat' | 'term' | 'agents';   // old chat/agents tabs migrate to the docked terminal
+  sideTab?: 'term';
   docks?: Record<string, boolean>;
   theme?: BoardTheme;
   view?: ViewName;
@@ -59,9 +58,6 @@ interface Board {
   noOverlap?: boolean;
   leader?: LeaderName;
   modeToastShown?: boolean;
-  reviews?: ReviewLine[];              // the demo build's review log
-  // legacy
-  chat?: LegacyAgentNode;              // the old side-pane agent (id 'chat'); migrateV9 deletes it
   dockTerm?: TermNode;                 // the dock terminal (id 'dock'); never in nodes
 }
 
@@ -72,7 +68,7 @@ type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' |
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
-type PerspName = 'manual' | 'process' | 'fs' | 'tag' | 'proc' | 'unit' | 'journal' | 'link';
+type PerspName = 'manual' | 'process' | 'fs' | 'tag' | 'journal' | 'link';
 
 /* Fields every node has, whatever its kind. */
 interface BoardNodeBase {
@@ -98,11 +94,11 @@ interface BoardNodeBase {
 /* Where a card sits in a tile folder's split. */
 interface TileSlot { axis: 'x' | 'y' | null; avail: number; first?: boolean }
 
-/* A shell card: a PTY on a daemon, or the demo's FakeShell. */
+/* A shell card runs a PTY on the hub. */
 interface TermNode extends BoardNodeBase {
   kind: 'term';
-  backend: 'pty' | 'fake';
-  cmd?: string; cwd?: string; env?: Record<string, string>; shell?: string; spawnNote?: string;
+  backend: 'pty';
+  cmd?: string; cwd?: string; env?: Record<string, string>; shell?: string;
   _attach?: string;                    // transient Agents pane spawn; never a board card
   fg?: string;                         // the foreground command
   cwdLive?: string;                    // the cwd the PTY last reported
@@ -124,15 +120,6 @@ interface RefNode extends BoardNodeBase {
   src: { node: string; aid?: string; line?: number; lines?: number; page?: number; prefix?: string; suffix?: string };   // page, prefix, suffix: a quote from a PDF (W3C TextQuoteSelector)
   srcLabel: string;
 }
-/* The in-page agent card of boards from before v9 (kind 'agent'): never on a board now, migrateV9 makes it a page or a shell. */
-interface LegacyAgentNode extends Omit<BoardNodeBase, 'kind'> {
-  kind: 'agent';
-  log: LegacyAgentLogItem[];
-  turns: { role: string; content: unknown }[];
-  tier: 'quick' | 'default' | 'complex';
-}
-/* One line of a legacy agent card's transcript. */
-interface LegacyAgentLogItem { t: 'user' | 'assistant' | 'note' | 'tool'; text?: string; live?: boolean; name?: string; args?: string; res?: string }   // args, res: JSON, cut short
 /* An ACP agent card: a session of an agent the hub runs. */
 interface AcpNode extends BoardNodeBase {
   kind: 'acp';
@@ -146,20 +133,18 @@ interface FrameNode extends BoardNodeBase {
   shape: 'folder' | 'box' | 'round';
   packed?: boolean; prevMode?: FrameMode; openW?: number; openH?: number;
   fit?: BoardSize; packScale?: number; mfact?: number; aspect?: string | number;
-  owner?: string;                      // the node a process or proc folder belongs to
+  owner?: string;                      // the shell a spawn-lineage folder belongs to
   host?: FolderHost;                   // a host folder's host
   derived?: FrameDerived;
   tag?: string;                        // tag folders
   fsHost?: string; fsPath?: string; fsListed?: boolean;      // fs folders
-  procHost?: string; procPid?: number;                      // proc folders
-  unitName?: string; unitState?: string; unitHost?: string; // unit folders
   mount?: boolean | string; linkTitle?: string;
   suspended?: boolean; buried?: boolean | number;
 }
-/* How a folder lays out its items ('ribbon' is migrated to 'tile'). */
+/* How a folder lays out its items. */
 type FrameMode = 'free' | 'pack' | 'tile' | 'stack';
 /* Which perspective made a derived folder. */
-type FrameDerived = 'process' | 'fs' | 'tag' | 'proc' | 'unit' | 'journal' | 'link';
+type FrameDerived = Exclude<PerspName, 'manual'>;
 /* The host a host folder stands for (a copy of a Host). */
 interface FolderHost { name: string; url?: string; token?: string }
 /* An artifact card: a sandboxed HTML page with capabilities and a small database. */
@@ -168,7 +153,6 @@ interface ArtifactNode extends BoardNodeBase {
   html?: string; head?: string;
   versions?: ArtifactVersion[];
   url?: string;
-  files?: Record<string, string>;
   capabilities: Record<string, object>;
   grants: Record<string, 'granted' | 'denied'>;
   db: { docs: Record<string, unknown> };
@@ -178,40 +162,26 @@ interface ArtifactNode extends BoardNodeBase {
   _poll?: number | null; _dbT?: number; _dbErr?: number;
 }
 /* One published version of an artifact. */
-interface ArtifactVersion { sha: string; at: string; html: string }
+interface ArtifactVersion { sha: string; at: string }
 /* A web card: an iframe on a URL. */
 interface WebNode extends BoardNodeBase { kind: 'web'; url: string }
 /* A sketch card: ink only, its strokes carry its id as owner. */
 interface SketchNode extends BoardNodeBase { kind: 'sketch' }
-/* An image card: a blob on the daemon, or a data URL in the demo. */
+/* Image cards show a stored blob or an image embedded in a saved board. */
 interface ImageNode extends BoardNodeBase {
   kind: 'image';
   blob?: string;                       // sha256 of the stored image
   src?: string; mime?: string; iw?: number; ih?: number;
   at?: { node: string; page: number; y: number };   // a peek: the PDF card, page (from 1) and point (PDF units from the top) it shows
 }
-/* A PDF card (F-A40): a file on the serving host (`path`), or bytes in the blob store (`blob`; `src`, a data: URL, in the demo). */
+/* A PDF card (F-A40): a file on the serving host (`path`), stored bytes (`blob`) or an existing inline PDF (`src`). */
 interface PdfNode extends BoardNodeBase {
   kind: 'pdf';
   path?: string; blob?: string; src?: string;
   pos?: { page: number; y: number };   // the reading position, shared like a bookmark: page from 1, fraction of it scrolled past
   pages?: number;                      // the page count, once known
 }
-/* What a media card does (F-A41): images from text, an image from an image and text (a provider of the server's), or
- * text from an image or from text (`sample`). */
-type OpKind = 'imagine' | 'edit' | 'describe' | 'expand';
-/* A media card: a prompt and settings; its inputs come along the pipe edges into it, its output stays in the card. */
-interface OpNode extends BoardNodeBase {
-  kind: 'op';
-  op: OpKind;
-  prompt: string;
-  provider?: string; model?: string; size?: string; n?: number;
-  out?: OpOut;
-}
-/* A media card's last run: the signature of what it ran on, and its images or text, or the error. */
-interface OpOut { sig: string; at: number; images?: OpImage[]; pick?: number; text?: string; err?: string }
-interface OpImage { blob?: string; src?: string; mime?: string }
-/* A ghost: a perspective's stand-in for something not on the board (a file, a session, a process, a unit). */
+/* A ghost: a perspective's stand-in for a file, page, or another copy of a card. */
 interface GhostNode extends BoardNodeBase {
   kind: 'ghost';
   ghost: true;
@@ -221,10 +191,9 @@ interface GhostNode extends BoardNodeBase {
   path?: string; dir?: boolean; link?: string | null; host?: string; // host: a host url, not a FolderHost
   mount?: boolean | string; nlink?: number; ino?: number; dev?: number; hardlink?: string; // hardlink: the ghost of the same inode's first name
   journalDay?: string; noteId?: string; linkTitle?: string;
-  procPid?: number; cmd?: string; unitName?: string; unitState?: string;
 }
 /* Any node on the board: a union tagged on `kind`. */
-type BoardNode = TermNode | PageNode | RefNode | AcpNode | FrameNode | ArtifactNode | WebNode | SketchNode | ImageNode | PdfNode | OpNode | GhostNode;
+type BoardNode = TermNode | PageNode | RefNode | AcpNode | FrameNode | ArtifactNode | WebNode | SketchNode | ImageNode | PdfNode | GhostNode;
 /* The node type for one kind, e.g. NodeOfKind<'frame'> is FrameNode. */
 type NodeOfKind<K extends NodeKind> = Extract<BoardNode, { kind: K }>;
 /* What addNode takes: a kind and any of that kind's fields (the rest get defaults). */
@@ -291,17 +260,6 @@ type DeskWinMsg = { win: string; since: number } & (
   | { t: 'bye' }
 );
 
-// ---- the demo file system (seedFs line 634, FakeShell line 662)
-
-/* A demo FS directory. */
-interface FakeFsDir { t: 'd'; c: Record<string, FakeFsEntry>; mount?: boolean | string; ino?: number }
-/* A demo FS file. */
-interface FakeFsFile { t: 'f'; d: string; ino?: number; mount?: never }
-/* A demo FS symlink. */
-interface FakeFsLink { t: 'l'; d: string; ino?: number; mount?: never }
-/* Any demo FS entry. */
-type FakeFsEntry = FakeFsDir | FakeFsFile | FakeFsLink;
-
 // ---- live: the runtime side of each card (const live, line 30; mountNode line 2139, mountFrame line 1527)
 
 /* What a card's runtime holds: its DOM, its terminal or editor, its backend, timers and caches. Keyed by node id, plus 'dock' and 'plans'. */
@@ -321,7 +279,6 @@ interface LiveEntry {
   note?: HTMLElement;
   img?: HTMLImageElement;
   pdf?: PdfLive;                       // a PDF card's document and pages
-  op?: OpLive;                         // a media card's controls
   // runtime objects
   term?: XtermTerminal;
   fit?: XtermFitAddon;
@@ -374,8 +331,6 @@ interface PdfPageLive {
   textTask?: PdfJsTextTask | null;      // null once the current layer settles
   text: HTMLElement | null; links: HTMLElement | null; used: number;
 }
-/* A media card's controls. */
-interface OpLive { prompt: HTMLTextAreaElement; out: HTMLElement; ins: HTMLElement; run: HTMLButtonElement; busy: boolean }
 // pdf.js (vendor/pdfjs/pdf.min.mjs, loaded on demand): the part of its API the pdf card uses.
 interface PdfJsLib {
   GlobalWorkerOptions: { workerSrc: string };
@@ -419,7 +374,7 @@ interface BoardTextDoc {
 /* One line of a BoardTextDoc. */
 interface BoardTextLine { from: number; to: number; text: string; number: number }
 
-// ---- backends (PtyBackend line 791, AcpBackend line 925, FakeShell line 662, Offline line 1497)
+// ---- backends (PtyBackend, AcpBackend)
 
 /* What a card's backend offers; code calls the optional members after checking for them. The classes `implements` it. */
 interface CardBackend {
@@ -440,14 +395,12 @@ interface CardBackend {
   waitHub?: boolean;
   host?: Host | null;
   epoch?: number | null;
-  cwd?: string;                        // FakeShell's working directory
   // AcpBackend
   sum?: SessionSummary | null;
   session?: AcpSessionInfo | null;
   text?(max?: number): string;
   restart?(): void;
   revive?(): void;
-  promptable?(): boolean;
   stateText?(): string;
   cancel?(): void;
   setMode?(modeId: string): void;
@@ -482,15 +435,11 @@ interface BootError { kind: 'net' | 'signed_out' | 'forbidden' | 'http' | 'not_j
 interface DaemonInfo {
   host: string; home: string;
   edit?: boolean; mesh?: boolean; attach?: boolean; editUp?: boolean; sample?: boolean; models?: unknown; notes?: string; notesExists?: boolean;
-  media?: MediaProviderInfo[];         // the image providers media cards can use (F-A41)
   state?: string; artifactOrigin?: string;
   agents?: { name: string; label: string }[];
   shells?: string[]; defaultShell?: string;
   hub?: { status: HubStatus; version?: string; build?: string; proto?: number; startedAt?: number; stale?: boolean };
 }
-
-/* An image provider as /api/info lists it, without its key. */
-interface MediaProviderInfo { name: string; api: 'openai' | 'huggingface'; models: string[]; ops: OpKind[] }
 
 // ---- sessions: what the hub knows (SESS line 366)
 
@@ -707,42 +656,23 @@ interface PaletteItem {
 /* A bar across the top of the board (BARS, line 354): text and its buttons, each a handler or a URL. */
 interface BoardBar { text: string; actions: [string, (() => unknown) | string][] }
 
-// ---- tasks, notes, review
+// ---- notes, review
 
-/* A task line in a board page: where it is in the page's text, and the planning lines and fields under it. */
-interface PageTask {
-  idx?: undefined; node: PageNode; line: number; kw: string; kwFrom: number; text: string; pos: number;
-  st: PageViewState; fields: Record<string, string>; body: string[];
-  priority?: string; scheduled?: string; deadline?: string; closed?: string; lastLine?: number; session?: string; dispatched?: string;
-}
-/* A task from the notes index (/api/tasks). */
-interface IndexTask {
-  idx: true; id: string; nodeId: string; kw: string; text: string; path: string; line: number; body: string[]; tags: string[];
-  priority?: string; scheduled?: string; deadline?: string; session?: string; dispatched?: string; target?: string;
-}
-/* A task in the Tasks view: from a board page or from the notes index. */
-type TaskRow = PageTask | IndexTask;
-/* A row of /api/tasks. */
-interface ApiTaskRow {
-  id: string; node: string; kw: string; title: string; path: string; line: number; prompt?: string; tags?: string[];
-  priority?: string; scheduled?: string; deadline?: string; fields?: Record<string, string>;
-}
 /* A row of the notes index (/api/nodes; NOTES line 8559). */
 interface NoteRow {
   id: string; path: string; title: string; kind: string; // 'file' or 'heading', and others from the index
   level?: number; tags: string[]; body: string; line: number;
-  board?: PageNode;                    // demo rows: the page they come from
 }
 /* One review in the log: when (ISO time), card id, grade (-2 bury, -1 suspend, 0 undo, 1-4 grades), how long, the
- * review mode, and what the reviewer noted, the scheduler's state before, and the ink of a handwritten answer. */
+ * review mode, what the reviewer noted, the scheduler's state before, and the stroke counts for a drawn answer. */
 interface ReviewLine {
-  t: string; card: string; g: number; ms?: number; mode?: string; dev?: string; note?: string;
+  t: string; card: string; g: number; ms?: number; mode?: string; note?: string;
   pre?: { d: number; s: number; r: number }; ink?: { strokes: number; points: number };
 }
 
 // ---- the navigator (RG line 3990) and addresses
 
-/* An entry in the navigator (rgEntries): a board item, a file, a note, a session, a process, a unit or an attention item. */
+/* An entry in the navigator: a board item, file, note, relation or attention item. */
 interface RgEntry {
   key: string; name: string; kind: string; dir: boolean;
   n?: BoardNode; fsroot?: boolean; host?: Host | null;
@@ -750,12 +680,8 @@ interface RgEntry {
   link?: string | null | RgLinkRef;    // a symlink's target, or what a link view's entry names
   ino?: number; dev?: number; nlink?: number; mount?: boolean | string;
   note?: NoteRow;
-  proc?: ProcInfo;
-  unit?: { name: string; u: SystemdUnit; h: Host | null };
-  reserved?: string;                   // an explanation shown in place of contents
   go?: () => unknown;                  // what Enter does, when not the default
   attn?: 'bad' | '';
-  kids?: number;
 }
 /* A link view's entry (link:TITLE): the title, and the page or note it resolves to, if any. */
 interface RgLinkRef { title: string; page?: PageNode; note?: NoteRow }
@@ -764,18 +690,8 @@ interface BoardAddr { kind: string; host: string | null; path: string }
 /* A row of /api/ls. */
 interface LsEntry { name: string; dir: boolean; size: number; mtime: number; link: string | null; mount?: boolean | string; nlink?: number; ino?: number; dev?: number; path?: string }
 
-// ---- the host's own trees: proc, unit
-
-/* A process from /api/proc (or the demo host). */
-interface ProcInfo { pid: number; ppid: number; comm: string; state: string; cwd: string | null; cmd: string; start: number; rss: number; unit?: string | null; node?: string }
-/* A host's processes as PROC.data caches them, indexed by pid and by parent. */
-interface ProcData { at: number; list: ProcInfo[]; byPid: Record<number, ProcInfo>; kids: Record<number, ProcInfo[]>; loading?: boolean; err?: boolean }
-/* A systemd unit from /api/units. */
-interface SystemdUnit { unit: string; load: string; active: string; sub: string; description: string }
-/* A host's units as UNITS.data caches them. */
-interface UnitsData { at: number; units: SystemdUnit[]; error?: string | null; loading?: boolean }
 /* The status line's counts (statusCounts). */
-interface StatusCounts { hosts: number; down: number; failed: number; agents: number; waiting: number; mesh: number; meshWaiting: number; due: number | null; tasks: number; dueToday: number }
+interface StatusCounts { hosts: number; down: number; agents: number; waiting: number; mesh: number; meshWaiting: number; due: number | null }
 
 // ---- clipboard
 

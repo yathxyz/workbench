@@ -43,17 +43,46 @@ await section('Brain Tasks', async () => {
     fs.writeFileSync(tokenFile, token + '\n', { mode: 0o400, flag: 'wx' });
     const before = await api(PREFIX + 'tasks');
     check('Brain Tasks: the shared harness started without any brain configuration', (await before.json()).code === 'brain_not_configured');
-    enableAttempted = true;
-    const on = await harnessCtl('brain ' + JSON.stringify({ url: f.url, tokenFile }));
-    if (on?.event !== 'restarted' || on.what !== 'brain') throw new Error('harness did not enable brain');
     async function openTasks() {
       const p = await dpage(); pages.push(p); p.setDefaultTimeout(8000);
       previousView ??= await p.evaluate(() => document.body.dataset.view);
       await p.evaluate(() => window.__canvas.setView('tasks'));
-      await row(p, f.old.title).waitFor();
       return p;
     }
     const p = await openTasks();
+    const retry = (tab: Page) => tab.getByRole('button', { name: 'Retry', exact: true });
+    await marker(p, 'brain is not configured').waitFor();
+    const listReply = (tab: Page) => tab.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === PREFIX + 'tasks');
+    const [notConfigured] = await Promise.all([listReply(p), retry(p).click()]);
+    check('Brain Tasks: the unconfigured view offers a working retry and no capture',
+      (await notConfigured.json()).code === 'brain_not_configured' && !(await p.locator('#v-tasks input:visible, #v-tasks .tk-card:visible').count()));
+    enableAttempted = true;
+    const on = await harnessCtl('brain ' + JSON.stringify({ url: f.url, tokenFile }));
+    if (on?.event !== 'restarted' || on.what !== 'brain') throw new Error('harness did not enable brain');
+    await key(p, 'r'); await row(p, f.old.title).waitFor();
+
+    await section('N61: responsive Brain task columns', async () => {
+      const viewport = p.viewportSize()!;
+      async function fit(width: number) {
+        await p.setViewportSize({ width, height: viewport.height });
+        return row(p, f.long.title).evaluate(e => {
+          const text = document.createRange(); text.selectNodeContents(e);
+          const board = document.querySelector<HTMLElement>('#tk-brain')!;
+          return {
+            width: document.querySelector('#v-tasks')!.clientWidth,
+            columns: getComputedStyle(board).gridTemplateColumns.split(' ').length,
+            wrapped: text.getClientRects().length >= 2,
+            fit: [...board.querySelectorAll<HTMLElement>('.tk-col')].every(c => c.scrollWidth <= c.clientWidth + 1),
+          };
+        });
+      }
+      try {
+        const wide = await fit(1500), medium = await fit(1500 - wide.width + 760), narrow = await fit(500);
+        check('N61: long task titles wrap inside their columns at four, two and one column',
+          wide.columns === 4 && medium.columns === 2 && narrow.columns === 1 && [wide, medium, narrow].every(s => s.fit && s.wrapped),
+          { wide, medium, narrow });
+      } finally { await p.setViewportSize(viewport); }
+    });
 
     await section('Brain Tasks columns, keyboard and literal text', async () => {
       check('Brain Tasks: columns include closed tasks, with tags, priority, overdue date and actors',
@@ -87,9 +116,6 @@ await section('Brain Tasks', async () => {
         && (await detail(p).textContent())?.includes(UNSAFE_BODY)
         && await p.locator('[data-brain-probe]').count() === 0);
       await key(p, 'Escape'); await detail(p).waitFor({ state: 'hidden' });
-      await key(p, 'v'); await p.locator('#tk-board').waitFor();
-      await key(p, 'v'); await row(p, f.old.title, 'TODO').waitFor();
-      check('Brain Tasks: v switches between the real Brain columns and Pages', !await p.locator('#tk-board').isVisible());
     });
 
     await section('Brain Tasks agenda and filters', async () => {
@@ -118,6 +144,7 @@ await section('Brain Tasks', async () => {
     });
 
     const q = await openTasks();
+    await row(q, f.old.title).waitFor();
     // A board hash update can navigate the same document; only a new document is a reload.
     const documentStarts = () => Promise.all([p, q].map(tab => tab.evaluate(() => performance.timeOrigin)));
     await section('Brain Tasks two browser streams share one long poll', async () => {
@@ -287,11 +314,13 @@ await section('Brain Tasks', async () => {
       const startsBefore = starts();
       f.setAvailable(false);
       const status = () => Promise.all([p, q].map(tab => tab.locator('#tk-status').textContent()));
-      const outage = await until(async () => await p.locator('#tk-board').isVisible() && await q.locator('#tk-board').isVisible(), 12000);
+      const outage = await until(async () => await retry(p).isVisible() && await retry(q).isVisible(), 12000);
       const messages = await status();
-      check('Brain Tasks: losing brain says so and keeps the original Pages task board and add field',
+      check('Brain Tasks: an outage shows a retry in both tabs instead of task data or capture',
         outage && messages.every(m => m?.includes('brain is unavailable')) && !await brain(p).isVisible()
-        && await p.locator('#tk-in').isVisible() && await p.locator('#tk-board .tk-col').count() === 4, messages);
+        && !(await q.locator('#v-tasks input:visible, #v-tasks .tk-card:visible').count()), messages);
+      const [unreachable] = await Promise.all([listReply(q), retry(q).click()]);
+      check('Brain Tasks: retry re-reads the source during an outage', !unreachable.ok() && await retry(q).isVisible());
       const attempts = requests.filter(r => r.method() === 'PATCH').length;
       await save(p);
       check('Brain Tasks: submitting offline explains that no request was sent and keeps the draft',
@@ -302,10 +331,10 @@ await section('Brain Tasks', async () => {
       const sameDocuments = (await documentStarts()).every((start, i) => start === docs[i]), feedStarts = starts();
       check('Brain Tasks: the original tabs recover without reloading and refetch a saved change from the outage',
         restored && sameDocuments && feedStarts === startsBefore, { restored: !!restored, sameDocuments, feedStarts, startsBefore, status: await status() });
-      const retry = await mutate(p, 'PATCH', 'tasks/' + task.id, () => save(p));
+      const saved = await mutate(p, 'PATCH', 'tasks/' + task.id, () => save(p));
       await editor(p).waitFor({ state: 'hidden' });
-      check('Brain Tasks: the unchanged draft saves and closes after recovery', retry.ok() && task.title === draft);
-      const [refresh] = await Promise.all([p.waitForResponse(r => new URL(r.url()).pathname === PREFIX + 'tasks' && r.request().method() === 'GET'), key(p, 'r')]);
+      check('Brain Tasks: the unchanged draft saves and closes after recovery', saved.ok() && task.title === draft);
+      const [refresh] = await Promise.all([listReply(p), key(p, 'r')]);
       check('Brain Tasks: r explicitly reloads Brain tasks', refresh.ok());
     });
     await section('Brain Tasks stops paging when brain repeats the first page', async () => {
@@ -337,7 +366,7 @@ await section('Brain Tasks', async () => {
       try {
         if (enableAttempted) {
           const off = await harnessCtl('brain off');
-          check('Brain Tasks: the harness returns to Pages-only configuration', off?.event === 'restarted' && off.what === 'brain'
+          check('Brain Tasks: the harness returns to its unconfigured state', off?.event === 'restarted' && off.what === 'brain'
             && (await (await api(PREFIX + 'tasks')).json()).code === 'brain_not_configured');
         }
       } finally { await f.close(); fs.rmSync(tokenFile, { force: true }); }

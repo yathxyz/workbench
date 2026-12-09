@@ -53,8 +53,7 @@ fn cmd() {
     assert_eq!((rid, tool.as_str(), timeout), (1, "read_node", Some(60)));
     assert_eq!(input["depth"], 2);
 
-    let req: WbRequest =
-        round_trip(json!({"t": "cmd", "rid": 1, "tool": "list_tasks", "input": {}}));
+    let req: WbRequest = round_trip(json!({"t": "cmd", "rid": 1, "tool": "journal", "input": {}}));
     assert!(matches!(req, WbRequest::Cmd { timeout: None, .. }));
 }
 

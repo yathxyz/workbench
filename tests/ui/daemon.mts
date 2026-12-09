@@ -5,14 +5,12 @@ import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
 import { state, until, watchErrors } from './shared.mts';
 
-const PORT = 18443;
-export const ORIGIN = `http://127.0.0.1:${PORT}`;
+export let ORIGIN: string;
 export const EXIT_HUB = 'the Workbench hub restarted';   // app.js EXIT_TEXT.hub_restart
-export const MEDIA: { path: string; body: string }[] = [];
 
 // The harness's stdout is JSON lines: the info line first, then one {event, what} per control line sent to its stdin.
 /* The harness's info line (harness.py info()) and its answers to control lines. */
-interface UiHarnessInfo { web: string; caddy: string; caddySocket: string; hubSocket: string; webSocket: string; editSocket: string; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string } }
+interface UiHarnessInfo { web: string; caddy: string; caddySocket: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string } }
 interface UiHarnessEvent { event: string; what: string }
 const hEvents: (UiHarnessEvent | UiHarnessInfo)[] = []; let hOut = '';
 let harness: ChildProcessWithoutNullStreams;
@@ -32,7 +30,7 @@ export async function webRestart() { const from = hlog.length; harness.kill('SIG
 // connection is the entry whose local port is the accepted socket's remote port.
 const hexPort = (n: number) => n.toString(16).toUpperCase().padStart(4, '0');
 function peerUid(c: net.Socket): number {
-  const local = '0100007F:' + hexPort(c.remotePort!), remote = '0100007F:' + hexPort(PORT);
+  const local = '0100007F:' + hexPort(c.remotePort!), remote = '0100007F:' + hexPort(c.localPort!);
   for (const l of fs.readFileSync('/proc/net/tcp', 'utf8').split('\n')) { const f = l.trim().split(/\s+/); if (f[1] === local && f[2] === remote) return Number(f[7]); }
   return -1;
 }
@@ -55,12 +53,16 @@ export const puts = (since = 0) => REQ.filter(e => e.m === 'PUT' && e.url === OR
 // Attach once for the entire daemon phase; N11 reads the accumulated requests and sockets.
 export async function startDaemon(child: ChildProcessWithoutNullStreams) {
   harness = child;
+  hEvents.length = REQ.length = WSL.length = 0;
+  hOut = hlog = '';
   harness.stderr.on('data', d => { hlog += d; });
   harness.stdout.on('data', d => { hOut += d; let i; while ((i = hOut.indexOf('\n')) >= 0) { const line = hOut.slice(0, i); hOut = hOut.slice(i + 1); try { hEvents.push(JSON.parse(line)); } catch (e) { hEvents.push({ event: 'error', what: 'unparsable: ' + line }); } } });
   H = await new Promise<UiHarnessInfo>((res, rej) => {
     const t = setInterval(() => { if (hEvents.length) { clearInterval(t); res(hEvents.shift() as UiHarnessInfo); } }, 20);
     harness.on('exit', c => { clearInterval(t); rej(new Error(`harness exited with ${c}\n${hlog}`)); });
   });
+  const origin = new URL(H.caddy);
+  ORIGIN = origin.origin;
 
   const fwd = net.createServer(c => {
     if (FWD.down || c.remoteAddress !== '127.0.0.1' || peerUid(c) !== process.getuid!()) return c.destroy();
@@ -69,7 +71,7 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
     for (const s of [c, u]) { FWD.socks.add(s); s.on('error', end); s.on('close', end); }
     c.pipe(u); u.pipe(c);
   });
-  await new Promise<void>((res, rej) => { fwd.once('error', rej); fwd.listen(PORT, '127.0.0.1', res); });
+  await new Promise<void>((res, rej) => { fwd.once('error', rej); fwd.listen(Number(origin.port || 80), origin.hostname, res); });
 
   // Every request and WebSocket of the daemon phase. Service workers are blocked so page.route sees every request.
   ctx = await state.browser.newContext({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });

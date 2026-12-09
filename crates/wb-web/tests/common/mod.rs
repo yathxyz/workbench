@@ -45,9 +45,7 @@ pub const WAIT: Duration = Duration::from_secs(10);
 
 pub type Ws = WebSocketStream<TcpStream>;
 
-/// A `systemctl` first on wb-web's `PATH`, so the host endpoints never reach the
-/// machine's own manager. It appends its argv to `dir/bin/argv`; `list-units` prints
-/// `dir/bin/units.json` (`[]` without one), `status` exits 3 like an inactive unit.
+/// Keep `/api/status` off the machine's own system manager.
 fn fake_systemctl(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
@@ -55,15 +53,8 @@ fn fake_systemctl(dir: &Path) {
     let shell = std::env::var("BASH").unwrap_or_else(|_| "/bin/sh".into());
     let script = format!(
         r#"#!{shell}
-d=$(dirname "$0")
-echo "$*" >> "$d/argv"
-for a in "$@"; do n=$a; done
-case "$1" in
-  list-units) cat "$d/units.json" 2>/dev/null || echo '[]' ;;
-  status) echo "* $n - fake unit"; exit 3 ;;
-  show) printf 'Id=%s\nActiveState=inactive\n' "$n" ;;
-  *) exit 1 ;;
-esac
+[ "$1" = list-units ] || exit 1
+cat "$(dirname "$0")/units.json" 2>/dev/null || echo '[]'
 "#
     );
     let path = bin.join("systemctl");
@@ -177,11 +168,6 @@ impl Web {
             dir,
             log,
         }
-    }
-
-    /// wb-web's pid.
-    pub fn pid(&self) -> u32 {
-        self.child.id()
     }
 
     /// The fixture's `web.sock`.

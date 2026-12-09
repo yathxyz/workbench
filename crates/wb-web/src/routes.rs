@@ -11,8 +11,8 @@ use axum::response::Response;
 
 use crate::http::{ApiError, no_store, not_found};
 use crate::{
-    AppState, artifacts, auth, blobs, board, brain, fsapi, host, info, media, notes, relay_acp,
-    relay_edit, relay_pty, rpc, static_files,
+    AppState, artifacts, auth, blobs, board, brain, fsapi, info, notes, relay_acp, relay_edit,
+    relay_pty, rpc, static_files,
 };
 
 /// Request bodies outside the routes that set their own limit.
@@ -24,10 +24,8 @@ pub fn app(state: AppState) -> Router {
         .merge(board::routes())
         .merge(fsapi::routes())
         .merge(notes::routes())
-        .merge(host::routes())
         .merge(artifacts::routes())
         .merge(blobs::api_routes())
-        .merge(media::routes())
         .merge(brain::routes())
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(not_found)

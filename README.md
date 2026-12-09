@@ -48,8 +48,8 @@ for p in web web/tsconfig.sw.json tests; do tools/node_modules/.bin/tsc -p $p; d
 node tools/strip.mts --web web /tmp/web-root   # web/ with each .ts as .js
 ```
 
-`tests/harness.py` starts wb-hub, wb-web and a test Caddy with temporary configuration and
-prints their addresses as one JSON line:
+`tests/harness.py` starts wb-hub, edwind, wb-web and a test Caddy with temporary configuration and
+prints their addresses as one JSON line. Pass `--no-edit` to omit the edit socket and see pages read-only:
 
 ```sh
 python3 -I tests/harness.py --bin-dir target/debug --web-root "$(nix build --no-link --print-out-paths .#workbench-web)"

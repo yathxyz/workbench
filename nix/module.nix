@@ -170,17 +170,6 @@ let
       editSocket = edit.socket;
       edwinWebRoot = edit.webRoot;
     }
-    // lib.optionalAttrs (cfg.media.providers != { }) {
-      media.providers = lib.mapAttrs (
-        name: p:
-        {
-          inherit (p) api baseUrl models;
-        }
-        // lib.optionalAttrs (p.apiKeyFile != null) {
-          keyFile = "/run/credentials/workbench-web.service/media-${name}";
-        }
-      ) cfg.media.providers;
-    }
     // lib.optionalAttrs brainEnabled {
       brain = {
         inherit (cfg.brain) url;
@@ -210,22 +199,11 @@ let
   inherit (cfg.api) oidc;
   apiEnabled = cfg.api.clients != { } || oidc != null;
   apiCredentials = lib.mapAttrsToList (name: c: "api-${name}:${c.tokenFile}") cfg.api.clients;
-  mediaCredentials = lib.mapAttrsToList (name: p: "media-${name}:${p.apiKeyFile}") (
-    lib.filterAttrs (_: p: p.apiKeyFile != null) cfg.media.providers
-  );
   brainEnabled = cfg.brain.url != null && cfg.brain.tokenFile != null;
   brainCredentials = lib.optional brainEnabled "brain-token:${cfg.brain.tokenFile}";
 
   edit = cfg.edit;
 
-  isLoopbackHttp =
-    url:
-    lib.hasPrefix "https://" url
-    || lib.any (h: lib.hasPrefix h url) [
-      "http://localhost"
-      "http://127.0.0.1"
-      "http://[::1]"
-    ];
   # Match the entire authority before deciding whether cleartext is safe.
   isIntrospectionUrl =
     url:
@@ -681,45 +659,6 @@ in
       };
     };
 
-    # Image providers for the canvas's media cards (F-A41): wb-web calls them, so their keys stay on the server.
-    media.providers = mkOption {
-      default = { };
-      description = "Image providers for media cards, by name. A key file is loaded with LoadCredential as media-NAME and web.json names only its credential path. Describe and expand cards use edwind's models (`sample`) instead.";
-      example = lib.literalExpression ''
-        {
-          openai = { api = "openai"; baseUrl = "https://api.openai.com/v1"; apiKeyFile = "/run/secrets/openai"; models = [ "gpt-image-1" ]; };
-          xai = { api = "openai"; baseUrl = "https://api.x.ai/v1"; apiKeyFile = "/run/secrets/xai"; models = [ "grok-2-image" ]; };
-          hf = { api = "huggingface"; baseUrl = "https://router.huggingface.co/hf-inference"; apiKeyFile = "/run/secrets/hf"; models = [ "black-forest-labs/FLUX.1-schnell" ]; };
-        }
-      '';
-      type = types.attrsOf (
-        types.submodule {
-          options = {
-            api = mkOption {
-              type = types.enum [
-                "openai"
-                "huggingface"
-              ];
-              description = "openai: the OpenAI image API (OpenAI, xAI, LocalAI and others that copy it). huggingface: Hugging Face Inference.";
-            };
-            baseUrl = mkOption {
-              type = types.str;
-              description = "https, or http to loopback; the key is sent only here.";
-            };
-            apiKeyFile = mkOption {
-              type = types.nullOr types.path;
-              default = null;
-              description = "Root-readable key file, sent as a bearer token; null for a local server that takes none.";
-            };
-            models = mkOption {
-              type = types.nonEmptyListOf types.str;
-              description = "Models the card offers; the first is the default.";
-            };
-          };
-        }
-      );
-    };
-
     brain = {
       url = mkOption {
         type = types.nullOr types.str;
@@ -880,10 +819,6 @@ in
         message = "services.workbench.edit.webRoot is required with edit.socket: page cards are Edwin frames, served from it at /edwin/.";
       }
       {
-        assertion = lib.all (p: isLoopbackHttp p.baseUrl) (lib.attrValues cfg.media.providers);
-        message = "services.workbench.media.providers.*.baseUrl must be https, or http to loopback.";
-      }
-      {
         assertion = (cfg.brain.url == null) == (cfg.brain.tokenFile == null);
         message = "services.workbench.brain.url and brain.tokenFile must be set together.";
       }
@@ -940,10 +875,6 @@ in
       {
         assertion = oidc == null || lib.all (c: isScopeToken c.scope) (lib.attrValues oidc.clients);
         message = "services.workbench.api.oidc.clients.*.scope must be one OAuth scope-token.";
-      }
-      {
-        assertion = lib.all isName (lib.attrNames cfg.media.providers);
-        message = "services.workbench.media.providers: names must match ^[a-z0-9-]{1,32}$.";
       }
       {
         assertion = lib.hasAttr cfg.defaultShell cfg.shells;
@@ -1177,7 +1108,7 @@ in
         UMask = "0077";
         RuntimeDirectory = "workbench-web";
         RuntimeDirectoryMode = "0700";
-        LoadCredential = [ "proxy-secret:${cfg.proxySecretFile}" ] ++ mediaCredentials ++ apiCredentials ++ brainCredentials;
+        LoadCredential = [ "proxy-secret:${cfg.proxySecretFile}" ] ++ apiCredentials ++ brainCredentials;
         Restart = "always";
         RestartSec = 2;
         OOMScoreAdjust = 100;

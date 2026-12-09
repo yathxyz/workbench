@@ -58,8 +58,7 @@ The edwind phases (E0–E4) keep their order; H1 and later start after E3.
   block" open the block in the page.
 - A block without an id gets `#blockN` written into its info string before the card is made, so the card's address
   survives edits around it. `card=WxH` sets the card's size.
-- The frame is an opaque-origin `srcdoc` frame without `allow-same-origin`, in the demo and on the server alike, so
-  block cards do not wait for M5's artifact origin.
+- The frame is an opaque-origin `srcdoc` frame without `allow-same-origin`.
 - 400 ms after an edit to the page, every card whose block changed reloads. A removed block or page leaves a notice
   in the card; putting the block back restores it.
 
