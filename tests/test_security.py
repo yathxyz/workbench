@@ -26,7 +26,6 @@ import harness  # noqa: E402
 import wbctl  # noqa: E402
 
 SECRET = wbctl.SECRET_HEADER
-FOREIGN = "https://evil.example.org"
 FORBIDDEN = {"error": "forbidden"}
 MIB = 1024 * 1024
 
@@ -180,6 +179,8 @@ def main():
         WEB = h.web_addr
         ORIGIN = h.public_origin
         HOST = wbctl.Endpoint(ORIGIN).host
+        foreign_host = f"foreign-{h.host}.invalid"
+        FOREIGN = f"https://{foreign_host}"
 
         def request(method, target, headers, body=None, addr=WEB, source=None):
             return wbctl.http_request(addr, method, target, headers, body=body, source=source)
@@ -240,7 +241,7 @@ def main():
 
         # S3: right secret, wrong Host or an absolute-form target.
         cases = [(f"Host {v}", request("GET", "/api/info", auth(host=v))[::2])
-                 for v in (h.web_config["listen"], WEB[0], "evil.example.org")]
+                 for v in (h.web_config["listen"], WEB[0], foreign_host)]
         cases.append(("two Host", request("GET", "/api/info", auth() + [("Host", HOST)])[::2]))
         cases.append(("absolute-form", request("GET", f"{ORIGIN}/api/info", auth())[::2]))
         all_403("T-S3 Host mismatch or absolute-form target: 403", cases)

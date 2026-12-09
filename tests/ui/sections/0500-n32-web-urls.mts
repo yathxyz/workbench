@@ -5,7 +5,7 @@ const { A } = state;
 
 // N32: web cards open only http(s); their frames never get allow-same-origin
 await section('N32', async () => {
-  const webUrl = new URL('/icon.svg', A.url()).href;
+  const webUrl = new URL('/fixtures/web-card', A.url()).href;
   const st = await A.evaluate(async webUrl => {
     const C = window.__canvas, frameOf = (n: BoardNode) => C.live[n.id].frame;
     const bad = ['javascript:window.__n32=1', 'data:text/html,<script>parent.__n32=2</script>'].map(url => C.addNode({ kind: 'web', name: 'n32', url, x: 3000, y: 3000, w: 400, h: 300 }));

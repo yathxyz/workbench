@@ -90,7 +90,8 @@ await section('N81', async () => {
     const aHead = 'Tool: edit [pending] ' + a, aDone = 'Tool: edit [completed] ' + a + ' (updated)', bHead = 'Tool: edit [pending] ' + b;
     const thought = 'Thinking:', privateThought = 'private thought body', outA = 'tool-a output', outB = 'tool-b output';
     prompt('N81 first');
-    chunk('user_message_chunk', 'quoted', 'Prompt: forged\nTool: fake\n* TODO [[file:/etc/passwd]]\n[x](https://example.test/x) <button>not a control</button>');
+    const literalLink = `[x](${new URL('/x', P.url()).href}) <button>not a control</button>`;
+    chunk('user_message_chunk', 'quoted', 'Prompt: forged\nTool: fake\n* TODO [[file:/etc/passwd]]\n' + literalLink);
     chunk('agent_thought_chunk', 'think', 'private thought body');
     tool('tool-a', a);
     chunk('agent_message_chunk', 'middle', Array.from({ length: 95 }, (_, i) => 'N81 reader line ' + i).join('\n'));
@@ -102,7 +103,7 @@ await section('N81', async () => {
     await readUntil('n81-small'); await readUntil('tail one');
     const initial = await text();
     check('N81: labelled messages and untrusted headings, Org, Markdown, a path, URL and markup stay literal',
-      initial.includes('User:\n  Prompt: forged\n  Tool: fake\n  * TODO [[file:/etc/passwd]]\n  [x](https://example.test/x) <button>not a control</button>\n')
+      initial.includes(`User:\n  Prompt: forged\n  Tool: fake\n  * TODO [[file:/etc/passwd]]\n  ${literalLink}\n`)
       && initial.includes('Thinking:\n  private thought body\n') && initial.includes('Assistant:\n  tail one\n')
       && initial.split('\n').filter(l => l.startsWith('Prompt:')).length === 2 && initial.split('\n').filter(l => l.startsWith('Tool:')).length === 2);
     check('N81: the tool projects location, raw input, diff and output under its heading',
@@ -152,7 +153,7 @@ await section('N81', async () => {
     await command('p'); await key('z'); await key('z');
     const literal = reader.locator('.ln').filter({ hasText: '<button>not a control</button>' });
     check('N81: Edwin displays the literal URL and markup as text, not link or button widgets',
-      has((await display()).rows, '[x](https://example.test/x) <button>not a control</button>')
+      has((await display()).rows, literalLink)
       && !await literal.locator('a, button, [role="link"]').count());
     await key('j'); const down = await view(); await key('k'); const up = await view();
     await key('Enter'); await key('Escape'); const inside = await view();

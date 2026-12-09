@@ -61,8 +61,9 @@ await section('N63', async () => {
       dt = new DataTransfer(); dt.setData('text/plain', 'n62 label'); paste(dt);
       out.label = S.shapes.length === shapes0 + 1 && S.shapes[S.shapes.length - 1].type === 'text' && S.shapes[S.shapes.length - 1].text === 'n62 label';
       const label = S.shapes[S.shapes.length - 1];
-      dt = new DataTransfer(); dt.setData('text/plain', 'https://example.org/n62'); paste(dt);
-      const web = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'web' && n.url === 'https://example.org/n62');
+      const webUrl = new URL('/fixtures/web-card', location.href).href;
+      dt = new DataTransfer(); dt.setData('text/plain', webUrl); paste(dt);
+      const web = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'web' && n.url === webUrl);
       dt = new DataTransfer(); dt.setData('text/plain', '# n62 notes\n\nfirst line\nsecond line'); paste(dt);
       const pg = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'buffer' && n.name === 'n62 notes');
       out.text = { web: !!web, page: pg && pg.id, nodes: Object.keys(S.nodes).length - nodes0 };
