@@ -65,7 +65,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents' | `artifact:${string}`;
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'outline' | 'tasks' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
@@ -716,9 +716,10 @@ interface ClipItems { v: 1; cards: CopiedCard[]; strokes: Stroke[]; shapes: Shap
 interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
   pt: number; mark: number | null; markActive: boolean;
-  rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number };
+  rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
   undo: unknown[]; redo: unknown[]; pendingUndo: unknown;
   shared: boolean; sver: number; ver: number; modified: boolean;
+  brainNote?: unknown;
   meta: { anchors?: PageAnchor[]; [k: string]: unknown };
   inflight?: unknown; queue?: unknown[]; sync?: { gCount?: number };
 }
@@ -728,6 +729,7 @@ interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
 interface EdwinFrame {
   buffer: EdwinBuffer; focused: boolean; root: HTMLElement; wroot: unknown; sel: EdwinWindow;
   destroy(): void; point(): number; setPoint(p: number): void; lineTop(pos: number): number | null;
+  showBuffer(b: EdwinBuffer): EdwinBuffer;
   posFromPoint(x: number, y: number): number | null;
   focus(): void; blur(): void;
   contentWindow?: never; src?: never;
@@ -739,7 +741,7 @@ interface EdwinApi {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
     close(b: EdwinBuffer): void;
-    call(req: { cmd: string; args: unknown[]; ctx: object }): Promise<any>; // any: each edwind command answers its own shape
+    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { ctx: object }): Promise<any>; // any: each edwind command answers its own shape
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
     save(b: EdwinBuffer): Promise<{ error?: { condition: string; report: string } }>;
@@ -756,6 +758,7 @@ interface EdwinApi {
     postCommand?: (cmd: unknown, b: EdwinBuffer, failed: boolean) => void;
     syncBufferState?: (msg: { t: string; buf?: string }) => void;
     beforeUserInit?: () => void;   // run by Ed.boot between the shipped Scheme files and the user's init.scm
+    stateMaps?: (buffer: EdwinBuffer) => EdwinKeymap[];
   };
   Keymap: new (name?: string | null) => EdwinKeymap;
   message(text: string): void;
@@ -804,6 +807,7 @@ interface EdwinKeymap { name: string | null; map: Map<string, unknown>; parent: 
 /* Edwin's Scheme bridge (window.L). */
 interface EdwinLisp {
   call(name: string, args?: unknown[]): any; // any: Scheme procedures return their own shapes
+  apply(proc: unknown, args?: unknown[]): unknown;
   get(name: string): unknown;
   set(name: string, v: unknown): unknown;
   intern(name: string): { name: string };
@@ -817,4 +821,8 @@ interface EdwinLisp {
 }
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */
-interface Window { Ed: EdwinApi; L: EdwinLisp }
+interface Window {
+  Ed: EdwinApi;
+  L: EdwinLisp;
+  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null };
+}

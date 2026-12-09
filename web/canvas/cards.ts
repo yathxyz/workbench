@@ -193,7 +193,7 @@ function mountNode(n: BoardNode): MountedLive {
     B('⌕', 'Find in the PDF (/)', () => pdfFindAsk(n));
     B('↗', 'Open the PDF in a browser tab (downloads it)', () => { const u = pdfUrl(n); if (u && !u.startsWith('data:')) window.open(u, '_blank', 'noopener'); else toast('This PDF is embedded in the board.'); });
   } else if (n.kind === 'ghost') {
-    B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open: make it real (a page on the file when edwind edits it)', () => ghostOpen(n));
+    B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open', () => ghostOpen(n));
   }
   if (n.kind === 'acp' || n.kind === 'term' && n.backend === 'pty') B('■', 'Kill session', () => confirmSessionKill(n, L)).classList.add('session-kill');
   B('✕', 'Delete (click twice)', b => confirmDel(b, () => removeNode(n.id))).classList.add('hdel');

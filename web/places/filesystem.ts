@@ -9,15 +9,15 @@ import { ancestors, depthOf, descendants, FICON, fullPath, kidsOf, LABEL_H, PAD,
 import { addNode, jumpNode } from '../canvas/nodes';
 import { adopt, findFolder, layoutSnap } from '../canvas/selection';
 import { artMount } from '../cards/artifact';
-import { uniqueName } from '../cards/images';
 import { uid } from '../core/dom';
 import { FR, frameList, live, nodeList, S } from '../core/state';
-import { frFileOpen, frMoved } from '../pages/edwin';
+import { frMoved } from '../pages/edwin';
 import { PERSP, perspCur } from './perspectives';
 import { WS } from './workspace';
 import { folderMode } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
+import { followFile } from '../views/file-links';
 import { journalOpen, noteById, noteOpen, RG } from '../views/navigator';
 
 // ------------------------------------------------------------------ hosts, perspectives, cascading folder modes
@@ -161,7 +161,7 @@ export function fsFrameFor(host: string, dir: string, near?: BoardPoint | null):
 export function mountGhost(n: GhostNode, L: LiveEntry): void {
   L.body!.classList.add('ghost-body');
   if (n.journalDay && !n.noteId) { L.body!.textContent = '▦ ' + n.name; L.body!.title = 'No entry for ' + n.journalDay + ' yet. Double-click or ↗ creates it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.noteId && !n.alias) { L.body!.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'A note in the index, not on the board. Double-click or ↗ opens it' + (FR.on ? ' as a page.' : ' once edwind runs.'); L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
+  if (n.noteId && !n.alias) { L.body!.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'A note in the index, not on the board. Double-click or ↗ to open.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   if (n.linkTitle && !n.alias) { L.body!.textContent = '[[' + n.name + ']]  ' + (n.meta || 'no page yet'); L.body!.title = 'Linked, but no page or note has this title. Double-click or ↗ creates the page.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   if (n.alias) { const r = S.nodes[n.alias]; L.body!.textContent = '≡ ' + (r?.name || n.name) + '  (' + (n.meta || 'also here') + ')'; L.body!.title = 'A copy: the real node sits under its first tag. Double-click or ↗ jumps to it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   L.body!.textContent = (n.hardlink ? '⧉ ' : n.mount ? '⛁ ' : n.dir ? '▸ ' : '· ') + n.name + (n.link ? '  →  ' + n.link : n.hardlink ? '  (also ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || 'elsewhere') + ')' : n.nlink! > 1 ? '  ×' + n.nlink : n.mount ? '  mount' : '');
@@ -185,7 +185,7 @@ export async function fsExpand(f: FrameNode | null | undefined): Promise<number>
   }
   f.fsListed = true;
   SEP.keep = f; relayout(f, true); SEP.keep = null; restack(); renderTree(); perspEdgesRebuild(); renderLinks(); dirty();
-  toast(k ? `${f.fsPath}: ${k} entr${k === 1 ? 'y' : 'ies'} as ghost cards${entries.length > 150 ? ' (first 150)' : ''}. Open one to make it real.` : `${f.fsPath}: nothing new to list.`);
+  toast(k ? `${f.fsPath}: ${k} entr${k === 1 ? 'y' : 'ies'} as ghost cards${entries.length > 150 ? ' (first 150)' : ''}.` : `${f.fsPath}: nothing new to list.`);
   return k;
 }
 export function ghostOpen(n: BoardNode | null | undefined) {
@@ -196,12 +196,8 @@ export function ghostOpen(n: BoardNode | null | undefined) {
   if (n.linkTitle) { const f = n.in && S.nodes[n.in] as FrameNode; const p = addNode({ kind: 'buffer', name: n.linkTitle, text: '# ' + n.linkTitle + '\n\n- ', in: f ? f.id : undefined, x: n.x, y: n.y, w: 420, h: 300 }); removeGhost(n); if (f) { renumber(f); relayout(f, true); } restack(); renderTree(); dirty(); return p; }
   const f = n.in && S.nodes[n.in] as FrameNode, host = n.host || '', target = n.link ? fsNorm(n.link, fsDirname(n.path!)) : n.path!;
   if (n.dir) { const d = fsFrameFor(host, n.link ? target : n.path!, n); if (n.mount) { d.mount = true; placeFrame(d); } removeGhost(n); if (f) relayout(f, true); restack(); renderTree(); renderLinks(); dirty(); fsExpand(d); activate(d.id); return d; }
-  const place = { in: f ? f.id : undefined, x: n.x, y: n.y };
-  const done = (real: BoardNode | null | undefined) => { if (!real) return null; removeGhost(n); if (f) { renumber(f); relayout(f, true); } restack(); renderTree(); perspEdgesRebuild(); renderLinks(); dirty(); return real; };
-  if (!host && /\.pdf$/i.test(target)) return done(addNode({ kind: 'pdf', name: uniqueName(n.name.replace(/\.pdf$/i, ''), 'pdf'), path: target, ...place, w: 520, h: 680 }));   // a PDF reads as a pdf card (F-A40)
-  // A file on this host opens as a page when edwind edits it (frFileOpen); the /edit socket reaches this host's edwind only.
-  if (!FR.on || host) { toast(host ? 'Files on another host do not open here.' : 'Files open as pages, which need edwind.'); return null; }
-  return frFileOpen(target, { ...place, w: 460, h: 320 }, 0).then(done);
+  if (host) { toast('Files on another host do not open here.'); return null; }
+  return followFile(target);
 }
 export function perspEdgesRebuild(): void {
   PERSP.edges = []; if (perspCur() !== 'fs') return;

@@ -44,14 +44,19 @@ export async function boardFiles(p: Page) {
   check('dropping a shell changes its real cwd; a file drop asks before moving anything', (await p.textContent('#ask-label'))?.startsWith(`Move ${root}/memo.txt into ${project}?`) && fs.existsSync(path.join(root, 'memo.txt')));
   await p.fill('#ask-in', 'yes'); await p.keyboard.press('Enter');
   await p.waitForFunction(({ memo, project }) => window.__canvas.S.nodes[memo]?.in === project, st);
-  const opened = await p.evaluate(async ({ memo, project }) => {
-    const c = window.__canvas, n = await c.ghostOpen(c.S.nodes[memo]);
-    if (n) await c.frWhenBuf(n);
-    const r = { buf: n?.buf, text: n && c.pageText(n.id), inPlace: n?.in === project, ghostGone: !c.S.nodes[memo] };
-    c.perspSet('manual', true); if (n) c.removeNode(n.id);
+  const opened = await p.evaluate(async memo => {
+    const c = window.__canvas;
+    const ghost = c.S.nodes[memo], pos = [ghost.in, ghost.x, ghost.y].join();
+    const files = Object.keys(c.S.nodes).length;
+    const shown = await c.ghostOpen(ghost);
+    const frame = window.Ed.E.frames.find(f => f.root.closest('#v-editor-layout'));
+    const r = { shown, buf: frame?.buffer.id, text: frame?.buffer.text, unchanged: c.S.nodes[memo] === ghost &&
+      [ghost.in, ghost.x, ghost.y].join() === pos && Object.keys(c.S.nodes).length === files };
+    await c.openView('canvas');
+    c.perspSet('manual', true);
     return { ...r, clean: !Object.values<BoardNode & { derived?: string }>(c.S.nodes).some(x => x.derived || x.kind === 'ghost') && !c.PERSP.edges.length };
-  }, st);
-  check('confirmed move reaches disk; opening the ghost replaces it there with an Edwin page and manual clears the derived layout', !fs.existsSync(path.join(root, 'memo.txt')) && fs.readFileSync(path.join(project, 'memo.txt'), 'utf8') === 'buy pens\n' && opened.buf?.endsWith('/project/memo.txt') && opened.text === 'buy pens\n' && opened.inPlace && opened.ghostGone && opened.clean, JSON.stringify(opened));
+  }, st.memo);
+  check('confirmed move reaches disk; opening the ghost browses text without altering the board and manual clears the derived layout', !fs.existsSync(path.join(root, 'memo.txt')) && fs.readFileSync(path.join(project, 'memo.txt'), 'utf8') === 'buy pens\n' && opened.shown && opened.buf?.endsWith('/project/memo.txt') && opened.text === 'buy pens\n' && opened.unchanged && opened.clean, JSON.stringify(opened));
 
   const key = 'fs:' + root;
   const preview = (name: string, text: string) => p.waitForFunction(({ key, name, text }) => {

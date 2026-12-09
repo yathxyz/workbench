@@ -6,24 +6,26 @@ import { fitAll, termLines } from '../canvas/camera';
 import { badgeOf, deactivate, mount, placeFrame, renderTree, updateAllTitles } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
 import { shellDefault } from '../canvas/input';
+import { pdfFromPath } from '../cards/pdf';
 import { FICON, folderPath, fullPath, kidsOf, PAD, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
 import { addNode, jumpNode, removeNode, viewCenterWorld } from '../canvas/nodes';
 import { adopt, findFolder, jumpFolder } from '../canvas/selection';
 import { setTags, tagsOf } from '../canvas/tags';
 import { $, clamp, el, uid } from '../core/dom';
-import { activeId, BOOTED, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { activeId, BOOTED, clean, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
-import { allHosts, fsHostId, fsHostKey, fsSplit, hFetch, hostByName, hostByUrl, hostKey } from '../places/filesystem';
+import { allHosts, fsHostId, fsHostKey, fsSplit, ghostOpen, hFetch, hostByName, hostByUrl, hostKey } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
 import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
 import { askName, cmd, fuzzy } from '../shell/palette';
 import { ED, edOpen } from './editor';
+import { followFile } from './file-links';
 import type { ViewContext } from './registry';
-import { isJournal, pages, pageText, setView, VIEW } from './switch';
+import { isJournal, pages, pageText, setView, VIEW, viewNavigation } from './switch';
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
 // Workspace folders and items, plus the files on each host.
@@ -90,6 +92,7 @@ function getListing(path: string, retry = false): Listing {
   listings.set(path, pending);
   return pending;
 }
+export { getListing as rgDirectory };
 export function rgFsList(path: string): RgEntry[] {
   const listing = getListing(path);
   return listing.status === 'ready' ? listing.entries : [];
@@ -223,14 +226,20 @@ function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
   if (e.dir && !canvas) return rgGo(e.key);
   if (e.n?.kind === 'frame') return jumpFolder(e.n);
   if (e.n && e.kind === 'iattn' && MODE.v === 'phone') return focusOpen(e.n);   // F-A13: a full-screen card, not a pan of the canvas viewer
+  if (!canvas && e.n?.kind === 'ghost' && !e.n.dir && (e.n.path || e.n.noteId)) return ghostOpen(e.n);
   if (e.n) return e.n.kind === 'buffer' && !canvas ? edOpen(e.n) : jumpNode(e.n);
-  if (e.note) return noteOpen(e.note);
+  if (e.note) return canvas ? rgFileOnCanvas(e.note.path, e.note.line) : noteOpen(e.note);
   if (e.go) return e.go();
   if (e.kind === 'file') {
     const { h, p } = fsSplit(e.key.slice(FS_PREFIX.length));
     if (h) toast('No Edwin connection to @' + h.name);
-    else void navigatorContext.open('editor', { kind: 'file', path: p }).catch(() => {});
+    else return canvas ? rgFileOnCanvas(p) : followFile(p);
   }
+}
+function rgFileOnCanvas(path: string, line?: number) {
+  if (/\.pdf$/i.test(path)) return pdfFromPath(path);
+  const c = viewCenterWorld();
+  return frFileOpen(path, freeSpot(c.x - 210, c.y - 150, 420, 300), line);
 }
 const rgTargets = () => { const { e } = rgCur(); return RG.marks.size ? [...RG.marks] : e ? [e.key] : []; };
 function rgShellHere() {
@@ -394,14 +403,15 @@ export async function notesLoad(force?: boolean): Promise<NoteRow[]> {
 const noteFiles = () => NOTES.rows.filter(r => r.kind === 'file');
 export const noteById = (id: string): NoteRow | null => NOTES.rows.find(r => r.id === id) || null;
 function noteAddrPath(r: NoteRow): string { const f = r.kind === 'file' ? r : (NOTES.byPath[r.path] || []).find(x => x.kind === 'file'); const t = (f || r).title.replace(/[#]/g, ''); if (r.kind === 'file') return t; const an = String(r.id).match(/#\^([\w-]+)$/); return t + '#' + r.title.replace(/[#]/g, '') + (an ? '#^' + an[1] : ''); }
-function noteByAddrPath(p: string): NoteRow | null {
+export function noteByAddrPath(p: string): NoteRow | null {
   const am = p.match(/^#?\^([\w-]+)$/); if (am) return NOTES.rows.find(x => String(x.id).endsWith('#^' + am[1])) || null;   // an anchor alone finds its block anywhere
   const segs = p.split('#'), title = segs[0], anchor = segs.length > 1 && /^\^/.test(segs[segs.length - 1]) ? segs.pop() : undefined, heading = segs.length > 1 ? segs[segs.length - 1] : undefined;
   const f = noteFiles().find(r => r.title.toLowerCase() === title.toLowerCase()) || noteFiles().find(r => r.path.replace(/\.(md|org)$/, '').toLowerCase() === title.toLowerCase());
-  if (!f) return null; if (!heading) return f;
+  if (!f) return null;
+  if (!anchor && !heading) return f;
   const rows = NOTES.byPath[f.path] || [];
   if (anchor) { const an = anchor.replace(/^\^/, ''); const r = rows.find(x => String(x.id).endsWith('#^' + an)); if (r) return r; }
-  return rows.find(x => x.kind !== 'file' && x.title.toLowerCase() === heading.toLowerCase()) || null;
+  return heading ? rows.find(x => x.kind !== 'file' && x.title.toLowerCase() === heading.toLowerCase()) || null : null;
 }
 export const LINKS: { g: NotesLinkGraph | null; at: number; p: Promise<NotesLinkGraph | null> | null } = { g: null, at: 0, p: null };
 // A 503 (edwind down or not configured) leaves no index graph; board pages still link among themselves.
@@ -508,9 +518,14 @@ export async function journalOpen(day: string, quiet?: boolean) {
   if (day === 'today') day = TODAY;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { toast('A day is YYYY-MM-DD.'); return null; }
   const p = findPage(day); if (p) { if (VIEW === 'ranger') rgGo(journalKey(day)); else edOpen(p); return p; }
+  const origin = VIEW, nav = viewNavigation;
+  const show = (r: NoteRow) => {
+    if (nav !== viewNavigation) return;
+    if (origin === 'ranger') rgGo(journalKey(day)); else void noteOpen(r, origin);
+  };
   await notesLoad(); const x = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day);
-  if (x) { if (VIEW === 'ranger') rgGo(journalKey(day)); else noteOpen(x.r); return x.r; }
-  try { const r = await hFetch(null, '/api/journal', { method: 'POST', body: JSON.stringify({ day }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); await notesLoad(true); const y = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day); if (!quiet) toast((j.created ? 'Created ' : 'Opened ') + j.path); if (VIEW === 'ranger') rgGo(journalKey(day)); else if (y) noteOpen(y.r); return y ? y.r : null; } catch (e) { toast('Journal: ' + e.message); return null; }
+  if (x) { show(x.r); return x.r; }
+  try { const r = await hFetch(null, '/api/journal', { method: 'POST', body: JSON.stringify({ day }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); await notesLoad(true); const y = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day); if (!quiet) toast((j.created ? 'Created ' : 'Opened ') + j.path); if (y) show(y.r); return y ? y.r : null; } catch (e) { toast('Journal: ' + e.message); return null; }
 }
 export function journalStep(delta: number) {
   const cur = journalCurrentDay(), days = journalDays().map(d => d.day);
@@ -548,9 +563,8 @@ export function linkPerspBuild(related: Set<string>): void {
 }
 function ghostIn(f: FrameNode, props: Partial<GhostNode> & { name: string }): GhostNode { const g: GhostNode = { id: uid('n'), kind: 'ghost', ghost: true, in: f.id, order: 1e9, x: f.x + PAD, y: f.y + PAD, w: 300, h: 54, ...props }; S.nodes[g.id] = g; mount(g); renumber(f); relayout(f); return g; }
 export function linkPerspFrom(title: string): void { const e = title && linkEntity(title); if (!e) { toast('No page or note named ' + title); return; } PERSP.linkRoot = e.title; if (perspCur() === 'link') { perspClear(); perspBuild('link'); restack(); renderTree(); renderLinks(); dirty(); toast('Links from ' + e.title); } else perspSet('link'); }
-export function noteOpen(r: { path: string; line: number }) {
-  if (!FR.on) { toast('Notes open as pages, which need edwind.'); return null; }
-  const c = viewCenterWorld(); return frFileOpen(r.path, freeSpot(c.x - 210, c.y - 150, 420, 300), r.line > 1 ? r.line : 0);   // a page when edwind edits it
+export function noteOpen(r: { path: string; line?: number }, origin = VIEW) {
+  return followFile(r.path, r.line, origin);
 }
 function showResolution(r: AddrResolution) {
   if (r.key !== 'root' && r.n?.kind !== 'frame' && !r.entries.length && !isFs(r.key) && !/^(attn|tag|note|journal|link):$/.test(r.key)) rgGo(rgParent(r.key) || 'root', r.key);

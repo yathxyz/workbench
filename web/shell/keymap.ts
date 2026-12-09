@@ -24,6 +24,7 @@ import { activeFolderOf, activeNode, arrangeDone, arrangeMove, arrangeOpen, arra
 import { toast, toggleDockTerm } from './chrome';
 import { askName, clearPalettePick, closeOverlays, cmd, onCanvas, openPalette } from './palette';
 import { installViewCommands, viewCommands } from './view-commands';
+import { installLayoutKeys } from '../views/layout-commands';
 import { meshBack, meshByTask, meshEnter, meshMove } from '../views/agents';
 import { G, graphCenter, graphSelect } from '../views/graph';
 import { currentAddr, goAddr } from '../views/navigator';
@@ -79,6 +80,7 @@ export function frKeymaps() {
     KM4.sym.set(name, c);
   }
   installViewCommands(L, Ed);
+  installLayoutKeys(L, Ed);
   for (const [name, c] of KM4.sym) KM4.cmdOf.set(L.get(name), c);
   for (const name of Object.keys(WBKeys.MAPS)) kmMake(name);
   for (const [name, km] of KM4.obj) for (const r of WBKeys.MAPS[name]) km.map.set(r[0], r[1][0] === '>' ? KM4.obj.get(r[1].slice(1)) : L.intern(kmCmdName(r[1])));

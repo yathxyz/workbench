@@ -1758,6 +1758,9 @@ A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-vi
 Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.
 Targets are data descriptors, not Scheme forms to evaluate: an editor file uses `path`, a page or buffer uses `id`, and a hub session uses `sid` with optional source and incarnation (`epoch`).
 Opening the active view delivers the new target to its existing mount; an unknown destination or unsupported target reports an error.
+Editor layout (`editor-layout`) opens a file from its Files sidebar in an Edwin frame, without creating a canvas card.
+File links use the originating text view when it displays files and otherwise open in Editor layout; adding a file to the canvas is a separate action.
+Sidebar visibility and width belong to this board on this device, not to the shared board file.
 A full-size artifact uses the same opaque sandbox and grants as its card.
 See [Artifact security](ARTIFACT-SECURITY.md) for the bridge's authority, consent, navigation and storage rules and their known limits.
 A permission decision covers one artifact id, content revision and capability; replacing the content requires a new decision.

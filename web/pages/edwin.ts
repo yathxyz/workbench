@@ -11,14 +11,15 @@ import { $, el, store, svgEl, uid } from '../core/dom';
 import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
 import { relocate } from './address';
 import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './links';
-import { pageState, TextDoc } from './text-doc';
 import { FOCUS } from '../places/focus';
 import { leaderKeyName } from '../shell/actions';
 import { boardLinkNames, toast } from '../shell/chrome';
 import { frKeymaps } from '../shell/keymap';
 import { meshBack } from '../views/agents';
 import { edRetry } from '../views/editor';
-import { advanceViewNavigation, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
+import { fileView, followFile } from '../views/file-links';
+import { noteByAddrPath, notesLoad } from '../views/navigator';
+import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
@@ -169,7 +170,7 @@ export function frBoot(): Promise<EdwinApi> {
     Ed.setLeaderKey(leaderKeyName());
     Ed.hooks.openPage = name => frOpenPage(name);
     Ed.hooks.leaveFrame = f => frLeave(f);
-    Ed.hooks.beforeUserInit = () => frKeymaps();   // K4: the board's keymaps exist before the user's init.scm runs
+    Ed.hooks.beforeUserInit = () => { frFileLinkCommand(); frKeymaps(); };
     Ed.hooks.linkNames = boardLinkNames;
     Ed.onFrameEvent(frEvent);
     const applied = Ed.hooks.applied;   // sync.js's (local batches out, remote batches in): block cards follow every edit to a page's replica
@@ -242,19 +243,76 @@ function frEpoch() {
   if (changed()) save();
   SAVE.leaving = true; setTimeout(() => location.reload(), 600);
 }
-// display{buf, how} from edwind (a server command asked for a card): the page that has the buffer, else a new card on it.
+// Daemon display shows an existing buffer (often a read-only diagnostic),
+// not a persistent canvas card.
 function frDisplay({ buf }: { buf?: unknown }): boolean {
   if (typeof buf !== 'string') return false;
-  let n = nodeList().find(m => m.kind === 'buffer' && m.buf === buf) as PageNode | undefined;
-  if (!n) { const c = viewCenterWorld(), name = clean(buf.replace(/^.*\//, '').replace(/\.(md|org)$/, '')); n = addNode({ kind: 'buffer', name, ...freeSpot(c.x - 210, c.y - 150, 420, 300), w: 420, h: 300, buf }) as PageNode; }
-  frJumpFocus(n);
+  void openView(fileView(), { kind: 'buffer', id: buf }).catch(() => {});
   return true;
 }
-// wiki-follow and (open-page name) in a frame: the board's open-or-create page, placed beside the frame's card.
+
+// Edwin's Markdown RET delegates inline links to the Org command. Use its
+// link-at-point parser, keeping URL, brain and other non-file targets native.
+function frFileLinkCommand() {
+  const L = FR.L!, Ed = FR.Ed!, org = window.Org;
+  const nativeOpen = L.get('org-open-at-point');
+  L.CMD('org-open-at-point', '', '', 'Open the link at point.', () => {
+    const frame = Ed.E.frame;
+    if (!frame) return L.apply(nativeOpen);
+    const link = org.linkAt(frame.buffer, frame.point());
+    const file = link && frFileLink(link.target, frame.buffer);
+    if (!file) return L.apply(nativeOpen);
+    const origin = VIEW, nav = viewNavigation;
+    queueMicrotask(() => { if (nav === viewNavigation) void followFile(file.path, file.line, origin); });
+    return false;
+  });
+}
+
+function frFileLink(target: string, from?: EdwinBuffer) {
+  const raw = target.trim(), explicit = raw.startsWith('file:');
+  const [, name, search, numeric] = /^(.*?)(?:::(.*)|(?:#L|:)(\d+))?$/.exec(explicit ? raw.slice(5) : raw)!;
+  if (!explicit && (/^[a-z][\w+.-]*:/i.test(name) || !/^(?:~?\/|\.\.?\/)|\.[a-z][a-z\d]{0,11}$/i.test(name))) return null;
+  if (!name) return null;
+  const line = numeric || (search && /^\d+$/.test(search) ? search : undefined);
+  let path = name;
+  if (path.startsWith('//')) {
+    const url = URL.parse('file:' + path);
+    if (!url || url.host) return FR.L!.signal('user-error', 'Only local file links can be opened');
+    path = decodeURIComponent(url.pathname);
+  }
+  if (!/^(\/|~\/)/.test(path)) {
+    if (from?.brainNote) return FR.L!.signal('user-error', 'A brain note has no directory for relative file links');
+    if (from?.shared && !from.id.startsWith('name:')) path = from.id.slice(0, from.id.lastIndexOf('/') + 1) + path;
+  }
+  // visit-id takes canonical components. Resolve dot segments without
+  // converting notes-relative ids to absolute paths (edwind confines them).
+  const absolute = path.startsWith('/'), segments: string[] = [];
+  for (const part of path.split('/')) {
+    if (!part || part === '.') continue;
+    if (part !== '..') segments.push(part);
+    else if (!segments.length || segments.at(-1) === '~') return FR.L!.signal('user-error', 'File link goes above its root');
+    else segments.pop();
+  }
+  return { path: (absolute ? '/' : '') + segments.join('/'), line: line === undefined ? undefined : +line };
+}
+
+// Wiki titles can name board pages or a file in the notes index. Keep board
+// page navigation and creation separate from browsing an actual file.
 function frOpenPage(name: string): boolean {
   const f = FR.Ed!.E.frame, from = f && FR.byFrame.has(f) ? S.nodes[FR.byFrame.get(f)!] : null;
-  const t = openPage(name, from);
-  return !!t;
+  const page = findPage(name);
+  if (VIEW === 'editor-layout' && page) { void openView(VIEW, { kind: 'page', id: page.id }).catch(() => {}); return true; }
+  if (page || nodeList().some(n => n.name.toLowerCase() === name.trim().toLowerCase())) return !!openPage(name, from);
+  const origin = VIEW, nav = viewNavigation;
+  const file = frFileLink(name, f?.buffer);
+  if (file) queueMicrotask(() => { if (nav === viewNavigation) void followFile(file.path, file.line, origin); });
+  else void notesLoad().then(() => {
+    if (nav !== viewNavigation) return;
+    const note = noteByAddrPath(name.trim());
+    if (note) void followFile(note.path, note.line, origin);
+    else openPage(name, from);
+  });
+  return true;
 }
 // Scroll inside a window has no event of its own: the ink and anchor overlays follow the wheel (keys reach them through the point event).
 function frWireWindows() {
@@ -673,10 +731,8 @@ export async function frOpenToday() {
   toast(`Created page ${TODAY}`);
   jumpNode(p, 1, () => focusEnd(p));
 }
-// ---- notes and files open as pages (noteOpen, ghostOpen): edwind's visit-id names the id it would visit FILE under, or
-// refuses it (the refusal list, not UTF-8 text, missing) or answers read-only (outside its writable paths, over 32 MiB).
-// Then, and while edwind is down, nothing opens and a toast says why (the host has no other editor for a card).
-// A positive LINE puts the frame's point at the start of that line; zero leaves it where Edwin puts it.
+// Explicit canvas placement: edwind names the file's buffer or refuses it
+// (missing, not UTF-8 text, or read-only). A positive line moves point.
 // Only the first connection attempt is waited for (3 s at most); once it was made or failed, edwind down falls back at once.
 async function frVisitId(file: string): Promise<string> {
   if (FR.on && !FR.tried && !FR.failed) await Promise.race([frWhenReady(), new Promise(r => setTimeout(r, 3000))]);
@@ -692,11 +748,12 @@ async function frVisitId(file: string): Promise<string> {
   return id;
 }
 export async function frFileOpen(file: string, props: { x?: number; y?: number; w?: number; h?: number }, line = 0, refuse = (message: string) => toast(message, 6000)): Promise<PageNode | null> {
+  const nav = viewNavigation, intent = viewFocusIntent;
   let id: string;
   try { id = await frVisitId(file); } catch (e) { refuse(`${file} does not open as a page: ${e.message}.`); return null; }
   const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
-  const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => { const d = pageState(n)?.doc || new TextDoc(b.text); f.setPoint(d.line(Math.min(line, d.lines)).from); } : undefined;
-  frJumpFocus(n, at);
+  const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => f.setPoint(b.rope.lineStart(line)) : undefined;
+  if (nav === viewNavigation && intent === viewFocusIntent) frJumpFocus(n, at);
   return n;
 }
 // ---- renames through edwind (rename-file, spec R6.1): moved{buf, to} on /edit, or POST /api/mv's answer {from, to, dir}.
