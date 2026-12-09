@@ -2,25 +2,49 @@
    sketch, image and PDF cards; a folder holds items through `in`).
    Edges: spawn (tree lineage), pipe (dataflow), ref (pinned excerpt).
    Served by wb-web, cards run in wb-hub and pages are Edwin frames when edwind is configured. */
+import { boot } from './board/boot';
+import { ask, BARS, confirmDel, copyText, hhmm, NET, netKick, registerConnection, SESS, sessShown, WAKE } from './board/connection';
+import { ADOPTING, boardAdopt, boardChanged, changeCount, DESK, dirty, dirtyCam, OVL, registerPersistence, RING, SAVE,
+  saveT, serialize, syncBuffers, toJsonCanvas, unsaved, viewKey, viewSave, WIN, winLoad } from './board/persistence';
+import { INFO, Rpc, RPC, SAMPLE_OFF } from './board/rpc';
+import { agentsDetached, ATTN_SIG, attnCount, attnFocus, attnItems, attnList, attnSeen, attnSignal,
+  registerShellTools, reviveAll, shellLogs, shellRef, statusCounts, statusRender } from './board/shell-tools';
+import { AGENT_TOOLS, findNode, getSample, inkBox, n0, registerTools, str } from './board/tools';
+import { ACP_BAD, AcpBackend, adoptOrphan, agentLabel, elicitForm, lineDiff, mountAcp, newAgentCard, vtext } from './cards/agent';
+import { artHead, artifactPermissions, artifactSourcePage, artifactVersions, artMount, artPublish, blockCardsChanged,
+  dbLoad, HOSTS, htmlBlocks, jumpBlock, mountArtifact, newArtifact, registerArtifact, tearOutBlock } from './cards/artifact';
+import { mountSketch, mountWeb, newSketch, newWeb, sketchClear, sketchCopy, sketchInk, sketchPng, sketchSvg, webGo,
+  webUrlOk } from './cards/create';
+import { clipRecall, copyItems, imageCopy, imageFromFile, imageNatural, imageOpen, imagesOnCanvas, imgUrl, mountImage,
+  pasteData, pasteFromClipboard, pasteItems, pasteText, registerImages, uniqueName } from './cards/images';
+import { mountPdf, newArtifactFromFile, PDF_KC, pdfClose, pdfFind, pdfFindAsk, pdfFromDevice, pdfFromPath, pdfGo,
+  pdfJumpQuote, pdfLayout, pdfPeek, pdfQuote, pdfQuoteJump, pdfSel, pdfsOnCanvas, pdfSoon, pdfText, pdfUrl, pdfWhere,
+  peekGo, registerPdf } from './cards/pdf';
+import { PtyBackend, shellName } from './cards/terminal';
 import { $, $$, clamp, cssVar, el, GRID, HDR, LOD_Z, MONO, MOTION, reduceMotion, registerDom, store, svgEl, uid, V } from './core/dom';
-import { activeId, BOARD_CAM, BOARD_ETAG, BOOTED, camBack, camFwd, childrenOf, clean, edgesSvg, focusedBuf, FR,
-  frameList, framesEl, HUB_STARTED, inkColor, inkLive, inkWorld, live, nextZ, nodeList, nodesEl, parentOf, pathOf,
-  penSeen, S, setActiveId, setBoard, setBoardEtag, setBooted, setFocusedBuffer, setHubStarted, setInkColor,
-  setPenSeen, setStoredCamera, setToolName, shapesSvg, TODAY, tool, topZ, VH, viewport, VW, world } from './core/state';
+import { activeId, BOARD_ETAG, BOOTED, camBack, camFwd, childrenOf, clean, edgesSvg, focusedBuf, FR, frameList,
+  framesEl, inkColor, inkLive, inkWorld, live, nextZ, nodeList, nodesEl, parentOf, pathOf, penSeen, S, setActiveId,
+  setBoard, setInkColor, setPenSeen, setToolName, shapesSvg, TODAY, tool, topZ, VH, viewport, VW, world } from './core/state';
+import { bufferAddress, canvasAddr, colIndex, colName, fmtAddr, frameAt, nodeAt, resolveBufferAddress } from './pages/address';
+import { frAdopt, frAnchorAdd, frBufOf, frDown, frEdit, frEdLoad, frFileOpen, frFocus, frLeave, frMountPage, frMoved,
+  frOpenToday, frSchedule, frSnapText, frUnmount, frUpdate, frWhenBuf, frWhenWritable } from './pages/edwin';
+import { findPage, focusEnd, freeSpot, openPage, openToday } from './pages/links';
+import { registerReadonly, RO_FILE, roAnchorAdd, roLineTop, roMountPage, roNotice, roScrollTo, roSelection, roText } from './pages/readonly';
+import { pageAnchors, pageEdit, pagePoint, pagePosAt, pageSetText, pageState, pageTextById, pageTextFull, TextDoc } from './pages/text-doc';
 
 registerDom();
 
 // ------------------------------------------------------------------ camera
-const cam = (): Cam => S.cam;
+export const cam = (): Cam => S.cam;
 const touchChrome = matchMedia('(pointer: coarse)');
 touchChrome.addEventListener('change', () => {
   if (!touchChrome.matches) nodesEl.style.removeProperty('--iz');
   else if (S) nodesEl.style.setProperty('--iz', String(1 / cam().z));
 });
-function s2w(sx: number, sy: number): BoardPoint { return { x: sx / cam().z + cam().x, y: sy / cam().z + cam().y }; }
+export function s2w(sx: number, sy: number): BoardPoint { return { x: sx / cam().z + cam().x, y: sy / cam().z + cam().y }; }
 function w2s(wx: number, wy: number): BoardPoint { return { x: (wx - cam().x) * cam().z, y: (wy - cam().y) * cam().z }; }
-let lastLod: boolean | null = null, lodTimer: number | null = null;
-function applyCam() {
+export let lastLod: boolean | null = null, lodTimer: number | null = null;
+export function applyCam() {
   hashCancelRestore();
   const c = cam();
   world.style.transform = `translate(${-c.x * c.z}px, ${-c.y * c.z}px) scale(${c.z})`;
@@ -116,7 +140,7 @@ function camStop(finish = true, resumeCard?: string) {
   if (WHEEL.raf) { cancelAnimationFrame(WHEEL.raf); WHEEL.raf = 0; }
   return flight;
 }
-function cancelCardFlight(id: string) { if (anim?.card === id) { camStop(false); lodSettle(); } }
+export function cancelCardFlight(id: string) { if (anim?.card === id) { camStop(false); lodSettle(); } }
 function pushHistory() { camBack.push({ ...cam() }); if (camBack.length > 60) camBack.shift(); camFwd.length = 0; }
 function leaveFocus() { if (FOCUS.cur) focusHide(); }
 function cameraHistory(from: Cam[], to: Cam[]) {
@@ -128,7 +152,7 @@ function camArea(): { left: number; top: number; vw: number; vh: number } {   //
   const top = 56, bottom = 34; return { left, top, vw: VW() - left, vh: VH() - top - bottom };
 }
 const screenAspect = () => { const a = camArea(); return (a.vw * 0.88) / (a.vh * 0.86); };   // w : h of what a workspace fit shows
-function camTarget(x: number, y: number, w: number, h: number, maxZ = 1): Cam {
+export function camTarget(x: number, y: number, w: number, h: number, maxZ = 1): Cam {
   const { left, top, vw, vh } = camArea();
   const z = clamp(Math.min(maxZ, vw * 0.88 / w, vh * 0.86 / h), 0.08, 3);
   return { z, x: x + w / 2 - (left + vw / 2) / z, y: y + h / 2 - (top + vh / 2) / z };
@@ -145,2189 +169,14 @@ function fitAll(navigate = true) {
   else { Object.assign(cam(), t); applyCam(); }
 }
 
-// ------------------------------------------------------------------ persistence
-let saveT: number | null = null, camT: number | null = null;
-let ADOPTING = false;   // applying another tab's board: nothing in it is this tab's edit
-function dirty() { if (!S || ADOPTING) return; clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; save(); }, 500); }
-// The camera is per device (localStorage wb-cam-<host>), never saved in a served board, so a pan dirties nothing.
-const camKey = () => 'wb-cam-' + (INFO?.host || location.host);
-function camLoad(): Cam | null { try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
-function dirtyCam() { clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
-// The view is per device too (localStorage wb-view-<host>, F-A22): the entered workspace, the focus tabs and the
-// perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
-// opens the board as it was made.
-const VIEW_KEYS = ['ws', 'focusTabs', 'persp', 'manual'];
-const viewKey = () => 'wb-view-' + (INFO?.host || location.host);
-function viewLoad(): Partial<BoardViewState> | null { try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
-let viewSaveDeferred = false;
-function viewSave() {
-  if (!S || !BOOTED) return;
-  if (ADOPTING) { viewSaveDeferred = true; return; }
-  store.set(viewKey(), JSON.stringify({ ws: S.ws || null, focusTabs: S.focusTabs || [], persp: perspCur(), desk: DESK.cur, prevDesk: DESK.prev, scratch: DESK.scratch, deskCams: DESK.cams, ring: RING.list, overlay: OVL.ids }));
-  winSave();
-}
-// Desks (§10.8): the current desk, the one before it, the scratch desks and a camera per desk are this device's. snap is the
-// Board's geometry while another desk is shown; mem is that desk's members. smart is the attention desk while it is shown;
-// promoted and relay are what a promote changed on the Board, settled when the desk is left (D2).
-const DESK: { cur: number; prev: number | string; snap: PerspSnapshot | null; mem: Set<string>; scratch: Desk[]; cams: Record<string, Cam>; shapeIn: Map<string, string>; shapeOld: Set<string>; smart: Desk | null; tiled: string; promoted: Set<string>; relay: Set<string>; resizeT?: number } = { cur: 0, prev: 0 as number | string, snap: null as PerspSnapshot | null, mem: new Set<string>(), scratch: [] as Desk[], cams: {} as Record<string, Cam>, shapeIn: new Map<string, string>(), shapeOld: new Set<string>(), smart: null as Desk | null, tiled: '', promoted: new Set<string>(), relay: new Set<string>() };
-// D3: one desk per window. A window keeps its own desk in sessionStorage (wb-desk-<host>), over the device's. The windows
-// of this browser on one host tell each other which desk they show on a BroadcastChannel: going to a desk another window
-// shows swaps the two (xmonad's greedyView), and when two windows come up on one desk the one opened later gives way. A
-// send to a desk another window shows goes to that window, and the scratch desks follow the window that changed them.
-// The Board (0) and the perspectives may be in any number of windows.
-type DeskWinPost<M = DeskWinMsg> = M extends DeskWinMsg ? Omit<M, 'win' | 'since'> : never;
-const WIN = { id: Math.random().toString(36).slice(2, 10), since: Date.now(), ch: null as BroadcastChannel | null, seen: new Map<string, { desk: number; since: number }>(), told: '', toldScratch: '', swapping: false,
-  others(slot: number): boolean { return !!this.who(slot); },
-  who(slot: number): string | null { if (!slot) return null; for (const [id, w] of this.seen) if (w.desk === slot) return id; return null; },
-  post(m: DeskWinPost): void { try { this.ch?.postMessage({ ...m, win: this.id, since: this.since }); } catch {} } };
-const winKey = () => 'wb-desk-' + (INFO?.host || location.host);
-function winLoad(): Partial<BoardWinState> | null { try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
-function winSave() {
-  try { sessionStorage.setItem(winKey(), JSON.stringify({ desk: DESK.cur, prevDesk: DESK.prev })); } catch {}
-  const d = String(DESK.cur); if (d !== WIN.told) { WIN.told = d; WIN.post({ t: 'desk', desk: DESK.cur }); }
-  const sc = JSON.stringify(DESK.scratch); if (sc !== WIN.toldScratch) { WIN.toldScratch = sc; WIN.post({ t: 'scratch', list: DESK.scratch }); }
-}
-// The recent-places ring (desks, focus tabs, views) and the scratch overlay's cards are this device's too (D2).
-const RING = { list: [] as PlaceKey[], on: false, sel: 1 };
-const OVL = { ids: [] as string[], on: false, saved: {} as Record<string, { x: number; y: number; w: number; h: number; in: string | null }> };
-// A read-only page (no edwind: roMountPage) keeps its text and anchors on the node; each save refreshes the anchors'
-// quotes, which relocate() reads when the board loads, and drops the unlabelled ones no ink or reference uses.
-function syncBuffers() {
-  if (FR.on) return;
-  for (const n of nodeList()) {
-    if (n.kind !== 'buffer' || n.buf || !n.anchors?.length) continue;
-    const doc = n.text || '';
-    const used = new Set(S.strokes.filter(s => s.owner === n.id && s.aid).map(s => s.aid));
-    for (const r of S.nodes ? Object.values(S.nodes) : []) if (r.kind === 'ref' && r.src?.node === n.id && r.src.aid) used.add(r.src.aid);
-    n.anchors = n.anchors.filter(a => a.label || used.has(a.id)).map(a => ({
-      id: a.id, label: a.label, pos: a.pos, quote: doc.slice(a.pos, a.pos + 24), prefix: doc.slice(Math.max(0, a.pos - 16), a.pos),
-    }));
-  }
-}
-function serialize(): string {
-  syncBuffers(); if (DESK.cur) deskRecord();
-  const nodes = manualNodes(), shapes = DESK.snap ? S.shapes.map(sh => { const d = deskShapeDelta(sh); return d ? { ...sh, x: sh.x! + d[0], y: sh.y! + d[1] } : sh; }) : S.shapes;
-  return JSON.stringify(S, function (this: unknown, k: string, v: unknown) {
-    if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'shapes') return shapes; if (k === 'cam') return BOARD_CAM; }
-    return k.startsWith('_') ? undefined : v;
-  });
-}
-// One PUT in flight: each 204 carries the ETag the next PUT's If-Match needs (30 §2.3).
-const SAVE: SaveState = { busy: false, again: false, paused: null, pending: false, err: 0, theirs: null, lastJson: null, recheck: null, retryT: null, leaving: false, dbQueue: new Set() };
-function save(): void {
-  if (!S || !BOOTED) return;
-  if (DESK.cur) { deskRecord(); viewSave(); }   // a scratch desk's rectangles live in the view
-  if (SAVE.paused) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
-  if (SAVE.busy) { SAVE.again = true; return; }
-  const json = serialize();
-  if (json === SAVE.lastJson) { SAVE.pending = false; SAVE.err = 0; barClear('save'); return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
-  SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
-  fetch('/api/board', { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: json })
-    .then(async r => {
-      if (r.status === 204) { setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.err = 0; SAVE.pending = SAVE.again; barClear('save'); if (FR.hold.size) frRelease(json); return; }
-      if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.paused = 'auth'; return netSet('signed_out'); }
-      if (r.status === 412) {
-        const theirs = (await r.json().catch(() => ({}))).etag;
-        if (snapOnly(json)) { SAVE.recheck = theirs || 'stale'; SAVE.again = false; return; }   // only a page snapshot: take their board (boardChanged, below)
-        SAVE.theirs = theirs; SAVE.paused = 'conflict'; return conflictBar();
-      }
-      throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
-    })
-    .catch(e => { SAVE.err++; SAVE.again = false; bar('save', 'Board not saved: ' + e.message + '. Retrying…'); SAVE.retryT = setTimeout(save, backoff(SAVE.err)); netKick(); })
-    .finally(() => {
-      SAVE.busy = false;
-      if (SAVE.again && !SAVE.paused) { SAVE.again = false; save(); }
-      if (SAVE.recheck) { const e = SAVE.recheck; SAVE.recheck = null; boardChanged(e); }
-    });
-}
-// A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those).
-const changed = (): boolean => (saveT !== null || SAVE.pending) && serialize() !== SAVE.lastJson;
-const unsaved = (): boolean => !!SAVE.paused || changed();
-function changeCount(): number {   // this tab's changes against the board it last loaded or saved
-  const a: Board = JSON.parse(serialize()), b: Partial<Board> = JSON.parse(SAVE.lastJson || '{}'), an = a.nodes || {}, bn = b.nodes || {};
-  let c = 0;
-  for (const id of new Set([...Object.keys(an), ...Object.keys(bn)])) if (JSON.stringify(an[id]) !== JSON.stringify(bn[id])) c++;
-  for (const k of ['edges', 'strokes', 'shapes'] as const) if (JSON.stringify(a[k] || []) !== JSON.stringify(b[k] || [])) c++;
-  return c;
-}
-function conflictBar() {
-  const c = changeCount();
-  bar('conflict', `The board changed in another tab or device. This tab: ${c} change${c === 1 ? '' : 's'}; server: newer.`, [
-    ['Load it', () => { SAVE.leaving = true; location.reload(); }],
-    ['Overwrite with this tab', () => { setBoardEtag(SAVE.theirs); SAVE.paused = null; SAVE.lastJson = null; barClear('conflict'); save(); dbFlush(); }],
-  ]);
-}
-// A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
-// only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
-// page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
-const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v) : v));
-const snapOnly = (json = serialize()): boolean => FR.on && !SAVE.paused && SAVE.lastJson != null && noSnap(json) === noSnap(SAVE.lastJson);
-// /rpc board{etag}: another tab or device saved (F-A7). Each (re)connect brings one with the board's tag then, which
-// catches a save made before this tab's /rpc was subscribed: after its boot GET, or while it was disconnected.
-async function boardChanged(etag: string | null): Promise<void> {
-  if (!BOOTED || etag === BOARD_ETAG) return;   // our own save
-  if (SAVE.busy) { SAVE.recheck = etag; return; }          // our PUT's 204 may carry this very ETag
-  if (unsaved() && !snapOnly()) { if (SAVE.paused !== 'auth') { SAVE.theirs = etag; SAVE.paused = 'conflict'; conflictBar(); } return; }
-  let b: BootFetched<Board>; try { b = await bootFetch<Board>('/api/board'); } catch { return netKick(); }
-  if (b.etag === BOARD_ETAG || b.body?.v !== 5) return;
-  if (unsaved() && !snapOnly()) { SAVE.theirs = b.etag; SAVE.paused = 'conflict'; return conflictBar(); }
-  boardAdopt(b.body); setBoardEtag(b.etag);
-  // snapOnly() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
-  // fewer (only the pages it had open) is made to follow them here, and saved.
-  if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }
-}
-function prunePlaces(b: Board, gone: Set<string>) {
-  if (b.treeClosed) for (const id of gone) delete b.treeClosed[id];
-  if (b.edPage && gone.has(b.edPage)) delete b.edPage;
-  if (b.rgBookmarks) for (const [k, dir] of Object.entries(b.rgBookmarks)) {
-    if (gone.has(dir) || dir.startsWith('proc:') || dir.startsWith('unit:')) delete b.rgBookmarks[k];
-  }
-}
-// Clean the incoming board before mounting or reconciling live objects. Removing
-// a retired card here must never run a command or kill a session.
-function cleanBoard(b: Board, scratch?: Desk[]) {
-  const legacy = b as Board & { chat?: unknown; fs?: unknown };
-  const original = b.nodes;
-  const gone = new Set<string>();
-  if (legacy.chat && !b.nodes.chat) gone.add('chat');
-  delete legacy.chat; delete legacy.fs;
-  for (const id in b.nodes) {
-    const n = b.nodes[id], kind: string = n.kind;
-    if (kind === 'op' || kind === 'agent' || kind === 'repl' || (n.kind === 'frame' && ['proc', 'unit'].includes(n.derived || ''))
-      || (n.kind === 'ghost' && ('procPid' in n || 'unitName' in n))) gone.add(id);
-  }
-  // Restore folders stashed by older perspective saves, after recording any retired
-  // generated folders but before examining the restored cards for references.
-  if (b.manual && b.persp && b.persp !== 'manual') b.nodes = manualNodesOf(original, b.manual);
-  if (gone.size) {
-    // References can themselves be referenced. Walk reverse links once, including chains.
-    const refs = new Map<string, string[]>();
-    for (const id in b.nodes) {
-      const n = b.nodes[id]; if (n.kind !== 'ref' || !n.src?.node) continue;
-      const ids = refs.get(n.src.node);
-      if (ids) ids.push(id); else refs.set(n.src.node, [id]);
-    }
-    for (const id of gone) for (const ref of refs.get(id) || []) gone.add(ref);
-  }
-  prunePlaces(b, gone); // retired navigator addresses need no matching card
-  if (!gone.size) return gone;
-  for (const s of b.strokes || []) if (s.owner && gone.has(s.owner)) {
-    const owner = b.nodes[s.owner] || original[s.owner];
-    if (owner) for (const p of s.pts) { p[0] += owner.x; p[1] += owner.y; }
-    s.owner = null; delete s.aid;
-  }
-  for (const s of b.shapes || []) {
-    if (s.in && gone.has(s.in)) delete s.in;
-    for (const end of ['a', 'b'] as const) {
-      const bind = s[end]; if (!bind || !gone.has(bind.id)) continue;
-      const owner = b.nodes[bind.id] || original[bind.id];
-      if (owner) { s[end === 'a' ? 'x1' : 'x2'] = owner.x + bind.dx; s[end === 'a' ? 'y1' : 'y2'] = owner.y + bind.dy; }
-      delete s[end];
-    }
-  }
-  for (const id of gone) delete b.nodes[id];
-  for (const desks of [b.desks, scratch]) if (Array.isArray(desks)) for (const d of desks) {
-    if (d?.members) for (const id of gone) delete d.members[id];
-    if (d?.saved?.members) for (const id of gone) delete d.saved.members[id];
-  }
-  for (const id in b.nodes) {
-    const n = b.nodes[id];
-    for (const key of ['in', 'spawnFrom', 'agg'] as const) if (n[key] && gone.has(n[key])) delete n[key];
-    if (n.kind === 'frame' && n.owner && gone.has(n.owner)) delete n.owner;
-    if (n.kind === 'buffer' && n.artifactOf && gone.has(n.artifactOf)) delete n.artifactOf;
-    if (n.kind === 'artifact' && n.block && gone.has(n.block.page)) delete n.block;
-    if (n.kind === 'ghost' && n.alias && gone.has(n.alias)) delete n.alias;
-    if (n.kind === 'ghost' && n.hardlink && gone.has(n.hardlink)) delete n.hardlink;
-    if (n.kind === 'image' && n.at && gone.has(n.at.node)) delete n.at;
-  }
-  if (b.edges) b.edges = b.edges.filter(e => !gone.has(e.from) && !gone.has(e.to));
-  if (b.sticky) b.sticky = b.sticky.filter(id => !gone.has(id));
-  return gone;
-}
-// A clean tab takes another tab's board in place: nodes, links and ink. The camera and the view stay this device's: a tab
-// inside a perspective goes back to the manual layout, takes the board, and builds its perspective again over it.
-function boardAdopt(b: Board): void {
-  ADOPTING = true;
-  try {
-    const p = perspCur(); if (p !== 'manual') { perspClear(); S.persp = 'manual'; }
-    ovlHide();
-    const dk = deskAt(DESK.cur); if (dk) deskUnapply();   // the same for a desk: take the Board, then stand the desk up again
-    const gone = cleanBoard(b, DESK.scratch);
-    if (gone.size) {
-      prunePlaces(S, gone);
-      OVL.ids = OVL.ids.filter(id => !gone.has(id));
-      RING.list = RING.list.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
-      viewSaveDeferred = true;
-    }
-    const cur = S.nodes; let roChanged = false, edStale: PageNode | null = null;
-    for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind || b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend) { unmountQuiet(id); delete cur[id]; }
-    for (const [id, nn] of Object.entries(b.nodes || {})) {
-      const o = cur[id];
-      if (!o) { cur[id] = nn; continue; }
-      for (const k of Object.keys(o)) if (!k.startsWith('_') && !(k in nn)) delete (o as Partial<BoardNode>)[k as keyof BoardNode];
-      const was = o.kind === 'buffer' ? o.text : undefined, wasSnap = o.kind === 'buffer' ? o.snap : undefined, wasBuf = o.kind === 'buffer' ? o.buf : undefined;
-      Object.assign(o, nn);   // in place: the mounted card's closures hold this object
-      if (o.kind === 'buffer' && !FR.on) { roChanged ||= was !== o.text; if (live[id]) roRender(o); }   // a read-only page shows the text the other tab saved
-      else if (o.kind === 'buffer' && (was !== o.text || wasSnap !== o.snap || wasBuf !== o.buf)) {   // frames: a closed replica's snapshot, a read-only Editor
-        roChanged = true; if (live[id]) frSnapRefresh(o);
-        if (ED.node === o && ED.pre) edStale = o;
-      }
-    }
-    S.views = b.views || {}; S.rgBookmarks = b.rgBookmarks; RG.bm = b.rgBookmarks || {};
-    const inkOwners = new Set<string | null>();
-    for (const s of S.strokes) inkOwners.add(s.owner); // repaint even if the owner's last stroke was erased
-    S.edges = b.edges || []; S.strokes = b.strokes || []; S.shapes = b.shapes || []; if (Array.isArray(b.desks)) S.desks = b.desks; else delete S.desks; if (Array.isArray(b.sticky)) S.sticky = b.sticky; else delete S.sticky; setStoredCamera(b.cam);
-    deskSlotsFix();
-    frameList().filter(f => !live[f.id]).sort((x, y) => depthOf(x) - depthOf(y)).forEach(mount);
-    nodeList().filter(n => !live[n.id]).forEach(mount);
-    frameList().forEach(placeFrame); nodeList().forEach(place);
-    frameList().sort((x, y) => depthOf(y) - depthOf(x)).forEach(f => relayout(f));
-    if (p !== 'manual') { perspBuild(p); S.persp = p; perspChip(); wsApply(false); }
-    else if (WS.cur && gone.has(WS.cur)) wsApply(false);
-    if (dk) { const d = dk.smart ? dk : deskList().find(x => x === dk || (deskPinned(x) && x.slot === dk.slot)); if (d) { if (d.smart) DESK.smart = d; deskApply(d); } }   // a pinned desk comes back as the other device saved it
-    deskRefresh(true);
-    const focused = FOCUS.cur && S.nodes[FOCUS.cur];
-    if (focused) { focusRememberRect(focused); focusGeometry(focused); }
-    refreshBlockCards();   // a page the other tab removed, restored or rewrote
-    if (roChanged) scheduleCrossRefresh();   // backlinks and the views over the pages, as a local edit does
-    restack(); updateAllTitles(); renderTree(); renderLinks();
-    for (const s of S.strokes) inkOwners.add(s.owner);
-    inkOwners.forEach(renderInk);
-    SAVE.lastJson = serialize();
-    if (edStale) { const e = edStale; setTimeout(() => { if (ED.node === e && ED.pre && VIEW === 'editor') frEdLoad(e); }); }   // the read-only Editor shows the newer text
-  } finally { ADOPTING = false; }
-  if (viewSaveDeferred) { viewSaveDeferred = false; ringRecord(); viewSave(); }
-  hashRestore('board');
-}
-function unmountQuiet(id: string): void {   // the card went in another tab: drop it here without killing its session
-  cancelCardFlight(id);
-  focusClose(id);
-  const L = live[id]; if (!L) return;
-  pdfClose(L); L.backend?.dispose?.(); L.ro?.disconnect(); L.term?.dispose(); if (L.frame?.contentWindow) HOSTS.delete(L.frame.contentWindow);
-  if (FR.on) frUnmount(id);
-  L.el.remove(); delete live[id];
-}
-
 // ------------------------------------------------------------------ toast, ask, copy
 let toastT: number | null = null;
-function toast(msg: string, ms = 2600, act?: [string, () => unknown]): void {
+export function toast(msg: string, ms = 2600, act?: [string, () => unknown]): void {
   const t = $('#toast')!; t.textContent = msg;
   if (act) { const b = el('button', 'mini', act[0]); b.onclick = () => { t.classList.remove('show'); act[1](); }; t.append(' ', b); }
   t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms);
 }
-
-// ------------------------------------------------------------------ connection state, alert bar, sessions (30 §0)
-const backoff: (n: number) => number = n => { const d = Math.min(30000, 500 * 2 ** Math.min(n, 6)); return d / 2 + Math.random() * d / 2; };   // equal jitter
-const NET: NetState = { state: 'up', hub: null, tries: 0, probing: null, since: 0, timer: null };
-const WAKE = new Set<Wakeable>();   // parked until the network or the hub is back: PTY backends and the RPC socket, each with .wake()
-const SIGN_IN = '/oauth2/sign_in?rd=%2Ficon.svg';   // signs in in a new tab and lands on a harmless static file
-const hhmm: (t: number) => string = t => new Date(t).toTimeString().slice(0, 5);
-function netKick(): Promise<void> | undefined { if (!INFO) return; return NET.probing || (NET.probing = netProbe().finally(() => { NET.probing = null; })); }
-async function netProbe(): Promise<void> {
-  let r: Response;
-  try { r = await fetch('/api/info', { redirect: 'manual', cache: 'no-store' }); } catch { return netSet(navigator.onLine === false ? 'offline' : 'down'); }
-  if (r.type === 'opaqueredirect' || r.status === 401) return netSet('signed_out');
-  if (r.status === 403) return netSet('forbidden');
-  let info: DaemonInfo | null = null; if (r.ok) try { info = await r.json(); } catch {}
-  if (!info) return netSet('down');
-  const attachChanged = INFO?.attach !== info.attach || INFO?.host !== info.host;
-  Object.assign(INFO!, info); hubSeen(info.hub); acpButton(); netSet('up');
-  if (attachChanged) meshRender();
-}
-function netSet(s: NetState['state']): void {
-  const was = NET.state; NET.state = s; clearTimeout(NET.timer);
-  if (s !== was) NET.since = Date.now();
-  if (s === 'up') {
-    if (was !== 'up') {
-      NET.tries = 0; barClear('auth'); barClear('forbidden'); wakeAll();
-      if (SAVE.paused === 'auth') { SAVE.paused = null; save(); dbFlush(); }
-    }
-  } else if (s === 'down' || s === 'offline') NET.timer = setTimeout(netKick, backoff(NET.tries++));
-  else if (s === 'signed_out') {
-    if (!SAVE.paused) SAVE.paused = 'auth';
-    authBar();
-    NET.timer = setTimeout(netKick, 5000);
-  } else if (s === 'forbidden') { bar('forbidden', 'This account has no access to Workbench (403).', [['Retry', () => netKick()]]); NET.timer = setTimeout(netKick, 30000); }
-  netChip();
-}
-function authBar() {
-  const since = changed() ? 'changes since ' + hhmm(NET.since) + ' are not saved yet' : 'nothing is lost yet';
-  bar('auth', 'Signed out: ' + since + '.', [['Sign in', SIGN_IN], ['Reload (unsaved changes are lost)', () => { SAVE.leaving = true; location.reload(); }]]);
-}
-function wakeAll() { for (const w of [...WAKE]) w.wake(); }
-addEventListener('online', () => { wakeAll(); netKick(); });
-addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
-addEventListener('beforeunload', e => { if (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
-// One persistent strip; only the highest-priority key shows. A string action starting with / is a link.
-const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'hub'];
-function bar(key: string, text: string, actions: BoardBar['actions'] = []): void { BARS[key] = { text, actions }; barRender(); }
-function barClear(key: string): void { if (BARS[key]) { delete BARS[key]; barRender(); } }
-function barRender() {
-  const b = $('#bar')!, k = BAR_ORDER.find(x => BARS[x]);
-  b.hidden = !k; if (!k) return;
-  b.dataset.key = k; b.classList.toggle('bad', k !== 'save');
-  $('.msg', b)!.textContent = BARS[k].text;
-  $('.acts', b)!.replaceChildren(...BARS[k].actions.map(([label, act]) => {
-    if (typeof act === 'string') { const a = el('a', '', label); a.href = act; a.target = '_blank'; a.rel = 'noopener'; return a; }
-    const btn = el('button', '', label); btn.onclick = act; return btn;
-  }));
-}
-// Session facts from /rpc: sessions replaces, session upserts, gone deletes and leaves a tombstone (§3.5.3).
-const SESS: Record<string, SessionSummary> = {}, TOMBS = new Set<string>();
-function sessChanged(sid: string): void { if (S?.nodes[sid]) { updateTitle(S.nodes[sid]); live[sid]?.backend?.refresh?.(); } if (MESH_PANE.node?.id === sid) live.$agents?.backend?.refresh?.(); clearTimeout((sessChanged as SessTimerFn).t); (sessChanged as SessTimerFn).t = setTimeout(sessShown, 250); }
-// The Folders tree, the outline and the navigator show each agent card's state (30 §1.6): redraw them only when one
-// changed, since a running card's info arrives every 500 ms and a redraw replaces the rows under the pointer.
-type SessTimerFn = typeof sessChanged & { t?: number };
-type SessShownFn = typeof sessShown & { last?: string };
-function sessShown(): void {
-  statusRender(); meshRender(); graphMesh();
-  const shown = S ? nodeList().filter(n => n.kind === 'acp').map(n => n.id + ' ' + badgeOf(n) + ' ' + SESS[n.id]?.state).join('\n')
-    + '\n' + meshFlat().filter(obsWaits).map(r => r.id + ' ' + r.state + ' ' + r.title).join('\n') : '';   // the Attention list names these too (F-A47)
-  if (shown === (sessShown as SessShownFn).last) return;
-  (sessShown as SessShownFn).last = shown; renderTree();
-  if (VIEW === 'outline') renderOutline(); else if (VIEW === 'ranger') renderRanger();
-}
-function sessPut(x: SessionSummary | undefined, was = x && SESS[x.sid]?.state): void {
-  if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;
-  const choices = ACP_FOLD_CHOICES.get(x.sid);
-  if (choices && choices.epoch !== x.createdAt) ACP_FOLD_CHOICES.delete(x.sid);
-  SESS[x.sid] = x; sessChanged(x.sid); attnSignal(x.sid, was, x.state);
-  // Without a card that signal has no name: the harness's own record of the session has one (F-A47).
-  const o = x.kind === 'acp' && ACP_BAD.has(x.state) && !S?.nodes[x.sid] ? Object.values(OBS).find(o => obsSess(o) === x) : undefined;
-  if (o) attnSignal(o.id, was, x.state, meshName(o));
-}
-type RpcEventHandlers = { [K in HubMsg['t']]?: (m: Extract<HubMsg, { t: K }>) => void };
-const RPC_EVENTS: RpcEventHandlers = {
-  hub: m => hubStatus(m),
-  sessions: m => {
-    const was: Record<string, SessionState> = {}; for (const k in SESS) { was[k] = SESS[k].state; delete SESS[k]; }
-    (m.sessions || []).forEach(x => sessPut(x, was[x.sid]));
-    for (const sid of ACP_FOLD_CHOICES.keys()) if (!SESS[sid]) {
-      ACP_FOLD_CHOICES.delete(sid);
-      const b = live.$agents?.backend;
-      if (b instanceof AcpBackend && b.n.id === sid) b.transcript?.forgetChoices();
-    }
-    statusRender();
-  },
-  session: m => sessPut(m.session),
-  gone: m => {
-    TOMBS.add(m.sid + ' ' + m.epoch);
-    if (ACP_FOLD_CHOICES.get(m.sid)?.epoch === m.epoch) ACP_FOLD_CHOICES.delete(m.sid);
-    if (SESS[m.sid]?.createdAt === m.epoch) delete SESS[m.sid];
-    live[m.sid]?.backend?.goneElsewhere?.(m.epoch); if (MESH_PANE.node?.id === m.sid) live.$agents?.backend?.goneElsewhere?.(m.epoch); sessChanged(m.sid);
-    const attach = live.$agentsAttach?.backend;
-    if (attach instanceof PtyBackend && attach.n.id === m.sid) attach.goneElsewhere(m.epoch);
-  },
-  board: m => boardChanged(m.etag),
-  observed: m => { const was: Record<string, SessionState> = {}; for (const k in OBS) { was[k] = OBS[k].state; delete OBS[k]; } (m.sessions || []).forEach(o => obsPut(o, was[o.id])); meshChanged(); },
-  observed_put: m => obsPut(m.session),
-  observed_gone: m => { delete OBS[m.oid]; meshChanged(); },
-};
-// Hub status (30 §3.3).
-function hubStatus(m: Extract<HubMsg, { t: 'hub' }>): void {
-  const was = NET.hub?.status; NET.hub = m;
-  if (m.status === 'down') bar('hub', 'The Workbench hub is down: shells and agents are unavailable.');
-  else if (m.status === 'incompatible') bar('hub', 'The hub is older than this web version. Restart workbench-hub (this ends all shells and agents).');
-  else if (m.status === 'up' && (was === 'down' || was === 'incompatible')) { barClear('hub'); for (const w of [...WAKE]) if (w.waitHub) w.wake(); netKick(); }
-  netChip();
-}
-function hubSeen(hub: DaemonInfo['hub']): void {
-  if (!hub?.startedAt) return;   // a probe while the hub is down must not forget the start time its return is compared with
-  if (HUB_STARTED && hub.startedAt !== HUB_STARTED) toast('The Workbench hub restarted at ' + hhmm(hub.startedAt) + ': shells and agents ended. Enter restarts a shell; ↻ revives an agent.', 12000, S && nodeList().some(n => n.kind === 'acp') ? ['Revive all agents', reviveAll] : undefined);   // F-A14
-  setHubStarted(hub.startedAt);
-}
-function netChip(): void {
-  const c = $('#st-net'); if (!c) return;
-  const s = NET.state, h = NET.hub?.status;
-  const [text, cls, title]: [string, string, string] | [null, undefined?, undefined?] =
-    s === 'down' || s === 'offline' ? ['reconnecting…', 'warn', (s === 'offline' ? 'Offline' : 'Server unreachable') + ' since ' + hhmm(NET.since)] :
-    s === 'signed_out' ? ['signed out', 'bad', 'Click to sign in (opens a new tab)'] :
-    s === 'forbidden' ? ['no access', 'bad', 'This account has no access to Workbench (403)'] :
-    h === 'down' ? ['hub down', 'bad', 'The Workbench hub is down'] :
-    h === 'incompatible' ? ['hub needs restart', 'bad', 'The hub is older than this web version'] :
-    NET.hub?.stale ? ['⟳', 'dim', 'hub update pending; restart workbench-hub when convenient (ends all sessions)'] : [null];
-  c.hidden = !text; if (!text) return;
-  c.textContent = text; c.className = 'stc ' + cls; c.title = title;
-  c.onclick = s === 'signed_out' ? () => window.open(SIGN_IN, '_blank', 'noopener') : null;
-}
-// Boot fetches (30 §2.2): a manual redirect is how an expired sign-in shows up.
-interface BootFetched<T> { body: T; etag: string | null }
-async function bootFetch<T = unknown>(path: string): Promise<BootFetched<T>> {   // throws {kind, status?}
-  let r: Response; try { r = await fetch(path, { redirect: 'manual', cache: 'no-store' }); } catch { throw { kind: 'net' }; }
-  if (r.type === 'opaqueredirect' || r.status === 401) throw { kind: 'signed_out' };
-  if (r.status === 403) throw { kind: 'forbidden' };
-  if (!r.ok) throw { kind: 'http', status: r.status };
-  if (!/^application\/json\b/i.test(r.headers.get('content-type') || '')) throw { kind: 'not_json' };
-  try { return { body: await r.json(), etag: r.headers.get('ETag') }; } catch { throw { kind: 'not_json' }; }
-}
-let bootTries = 0, bootTimer: number | null = null;
-function bootScreen(e: BootError): void {
-  const m = $('#boot-msg')!, retry = () => { clearInterval(bootTimer); m.hidden = true; boot(); };
-  const auto = e.kind === 'net' || (e.kind === 'http' && e.status! >= 500);
-  const [title, text, acts]: [string, string, [string, () => void][]] =
-    e.kind === 'signed_out' ? ['Signed out', 'Sign in again to open the board.', [['Sign in', () => location.reload()]]] :
-    e.kind === 'forbidden' ? ['No access', 'This account has no access to Workbench (403).', [['Retry', retry]]] :
-    e.kind === 'not_json' ? ['Not a board', 'The server answered with something that is not a board. Nothing was changed.', [['Retry', retry]]] :
-    e.kind === 'format' ? ['Unknown board', `Board format not recognised (v=${e.v}); nothing was changed.`, [['Retry', retry]]] :
-    auto ? ['Workbench server unreachable', '', [['Retry now', retry]]] :
-    ['Error ' + e.status, 'The server refused to load the board.', [['Retry', retry]]];
-  m.dataset.kind = e.kind; $('h2', m)!.textContent = title; $('p', m)!.textContent = text;
-  $('.acts', m)!.replaceChildren(...acts.map(([label, fn]) => { const b = el('button', '', label); b.onclick = fn; return b; }));
-  m.hidden = false; clearInterval(bootTimer);
-  if (auto) {
-    let left = Math.ceil(backoff(bootTries++) / 1000);
-    const tick = () => { if (left <= 0) return retry(); $('p', m)!.textContent = `Retrying in ${left--} s.`; };
-    tick(); bootTimer = setInterval(tick, 1000);
-  }
-}
-function copyText(text: string): void {
-  const ok = () => toast('Copied: ' + text);
-  try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
-}
-let askCb: ((v: string) => void) | null = null;
-function ask(label: string, value: string | null | undefined, cb: (v: string) => void): void {
-  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || ''; askCb = cb;
-  $('#ask')!.hidden = false; i.focus(); i.select();
-}
-$('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value.trim(); $('#ask')!.hidden = true; const cb = askCb; askCb = null; if (v && cb) cb(v); PLACE.at = null; });
-function confirmDel(btn: HTMLElement, fn: () => void): void {
-  if (btn.classList.contains('armed')) { fn(); return; }
-  btn.classList.add('armed'); btn.title = 'Click again to delete';
-  setTimeout(() => btn.classList.remove('armed'), 2200);
-}
-
-// ------------------------------------------------------------------ page anchors
-// Anchors are document positions mapped through every edit, so they survive typing: edwind's shared markers on a page
-// in a file (R9.12), the node's anchors on a read-only page. Labeled anchors render as chips; unlabeled ones hold ink
-// and reference cards to their text. A board saved without positions that fit finds them again by quote.
-function relocate(doc: string, a: Pick<PageAnchor, 'pos' | 'quote' | 'prefix'>): number {
-  if (a.quote) {
-    for (const [needle, off] of [[(a.prefix || '') + a.quote, (a.prefix || '').length], [a.quote, 0]] as [string, number][]) {
-      let best = -1, bd = Infinity, i = doc.indexOf(needle);
-      while (i >= 0) { const p = i + off, d = Math.abs(p - (a.pos || 0)); if (d < bd) { bd = d; best = p; } i = doc.indexOf(needle, i + 1); }
-      if (best >= 0) return best;
-    }
-  }
-  return clamp(a.pos || 0, 0, doc.length);
-}
-// ------------------------------------------------------------------ addresses
-function colName(i: number): string { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
-function colIndex(s: string): number { let n = 0; for (const ch of s.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; }
-function frameAt(x: number, y: number): FrameNode | null { return frameList().filter(f => !stashed(f) && x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h).sort((a, b) => a.w * a.h - b.w * b.h)[0] || null; }
-function canvasAddr(x: number, y: number): string {
-  const f = frameAt(x, y);
-  if (f) return `${f.name}/${colName(Math.floor((x - f.x) / GRID))}${Math.floor((y - f.y) / GRID) + 1}`;
-  return `@${Math.round(x)},${Math.round(y)}`;
-}
-function nodeAt(x: number, y: number): BoardNode | null {
-  let best: BoardNode | null = null, bz = -1;
-  for (const n of nodeList()) {
-    if (!stashed(n) && x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) { const z = +live[n.id]?.el.style.zIndex || 0; if (z >= bz) { bz = z; best = n; } }
-  }
-  return best;
-}
-// Buffer address: heading path + paragraph number + a short quote. Readable, sayable, survives line shifts.
-interface BufAddr { name: string; path: string[]; para: number; quote: string }
-type AddrDoc = Pick<BoardTextDoc, 'length' | 'lines' | 'line' | 'lineAt' | 'sliceString' | 'toString'>;
-interface AddrState { doc: AddrDoc }   // pageState's {doc} over a TextDoc
-function bufferAddress(n: BoardNode, state: AddrState, pos: number): BufAddr {
-  const doc = state.doc, ln = doc.lineAt(pos).number;
-  let stack: { lvl: number; title: string }[] = [], para = 0, inPara = false, isHeading = false;
-  for (let i = 1; i <= ln; i++) {
-    const t = doc.line(i).text, m = t.match(/^(#{1,6})\s+(.*)$/);
-    if (m) { const lvl = m[1].length; stack = stack.filter(s => s.lvl < lvl); stack.push({ lvl, title: m[2].trim() }); para = 0; inPara = false; isHeading = i === ln; continue; }
-    isHeading = false;
-    if (!t.trim()) { inPara = false; continue; }
-    if (!inPara || /^\s*([-*+]|\d+\.)\s/.test(t)) { para++; inPara = true; }
-  }
-  const line = doc.lineAt(pos), off = pos - line.from;
-  let start = off; while (start > 0 && /\S/.test(line.text[start - 1])) start--;
-  let quote = line.text.slice(start).replace(/^[#>*\-\s]+/, '').split(/\s+/).slice(0, 3).join(' ').slice(0, 28).replace(/"/g, '');
-  if (!line.text.trim()) quote = '';
-  let h1s = 0; for (let i = 1; i <= doc.lines && h1s < 2; i++) if (/^#\s/.test(doc.line(i).text)) h1s++;
-  if (h1s === 1 && stack[0]?.lvl === 1 && (stack.length > 1 || stack[0].title.toLowerCase() === n.name.toLowerCase())) stack = stack.slice(1);  // a single H1 is the document title
-  return { name: n.name, path: stack.map(s => s.title), para: isHeading ? 0 : para, quote };
-}
-function fmtAddr(a: BufAddr): string { return [a.name, ...a.path].join(' › ') + (a.para ? ` ¶${a.para}` : '') + (a.quote ? ` "${a.quote}"` : ''); }
-function resolveBufferAddress(q: string): { node: PageNode; pos: number } | null {
-  const parts = q.split('›').map(s => s.trim()).filter(Boolean);
-  if (!parts.length) return null;
-  const last = parts.pop()!.match(/^(.*?)\s*(?:¶\s*(\d+))?\s*(?:"([^"]*)"?)?$/);
-  if (last && last[1]) parts.push(last[1]);
-  const para = last && last[2] ? +last[2] : 0, quote = last ? last[3] || '' : '';
-  const name = (parts.shift() || '').toLowerCase();
-  const n = nodeList().find(x => x.kind === 'buffer' && x.name.toLowerCase() === name) || nodeList().find(x => x.kind === 'buffer' && x.name.toLowerCase().startsWith(name));
-  const pst = n && pageState(n); if (!pst) return null;
-  const doc: AddrDoc = pst.doc;
-  let from = 1, to = doc.lines, lvl = 0;
-  for (const title of parts) {
-    let found = false;
-    for (let i = from; i <= to; i++) {
-      const m = doc.line(i).text.match(/^(#{1,6})\s+(.*)$/);
-      if (m && m[1].length > lvl && m[2].trim().toLowerCase().startsWith(title.toLowerCase())) {
-        lvl = m[1].length; from = i + 1; let j = i + 1;
-        while (j <= doc.lines) { const mm = doc.line(j).text.match(/^(#{1,6})\s/); if (mm && mm[1].length <= lvl) break; j++; }
-        to = j - 1; found = true; break;
-      }
-    }
-    if (!found) break;
-  }
-  let pos = doc.line(clamp(from - 1, 1, doc.lines)).from, pFrom = from, pTo = to;
-  if (para) {
-    let k = 0, inP = false;
-    for (let i = from; i <= to; i++) {
-      const t = doc.line(i).text;
-      if (/^#{1,6}\s/.test(t)) { k = 0; inP = false; continue; }
-      const bullet = /^\s*([-*+]|\d+\.)\s/.test(t);
-      if (!t.trim() || (bullet && inP && k === para)) { if (inP && k === para) { pTo = i - 1; break; } inP = false; if (!t.trim()) continue; }
-      if (!inP || bullet) { k++; inP = true; if (k === para) { pos = doc.line(i).from; pFrom = i; } }
-    }
-  }
-  if (quote) {
-    const scopes: [number, number][] = [[pFrom, pTo], [from, to], [1, doc.lines]];
-    for (const [a, b] of scopes) {
-      const s = doc.line(clamp(a, 1, doc.lines)).from, e = doc.line(clamp(b, 1, doc.lines)).to;
-      const i = doc.sliceString(s, e).toLowerCase().indexOf(quote.toLowerCase());
-      if (i >= 0) { pos = s + i; break; }
-    }
-  }
-  return { node: n as PageNode, pos };
-}
-
-// ------------------------------------------------------------------ backends
-// Real PTY through wb-hub. The hub keeps the session alive across reloads and replays recent output.
-// A real shell on the server (/pty, §3.5.1). `spawn` is true only on the first open of a card or temporary viewer
-// made in this page, or on Enter on an ended or not-found shell card. Reconnects attach with `resume` (SEC-2, F-A6).
-const IN_CHUNK = 262144;   // characters per `in` message: worst-case JSON escaping stays under the web's message cap
-const EXIT_TEXT: Partial<Record<PtyExitReason, string>> = {
-  hub_restart: 'the Workbench hub restarted: press Enter to start a new shell',
-  killed: 'process killed: press Enter to start a new one',
-  spawn_failed: 'could not start: press Enter to try again',
-};
-// Board, server or host text written into a terminal: control characters show escaped, so the text cannot rewrite the
-// prompt it sits in (SEC-2), and a long value is cut with a visible mark.
-function plain(s: unknown): string {
-  const t = String(s).replace(/[\x00-\x1f\x7f-\x9f]/g, c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
-  return t.length > 200 ? t.slice(0, 200) + '…' : t;
-}
-// A card's shell is a name in the hub's syntax for one (DELTA-1 §B.5); anything else on a board is never shown or sent.
-const shellName: (n: { shell?: string }) => string = n => /^[a-z0-9-]{1,32}$/.test(n.shell || '') ? n.shell! : '';
-class PtyBackend implements CardBackend, Wakeable {
-  declare n: TermNode; declare t: XtermTerminal; declare L: LiveEntry; declare spawn: boolean; declare tries: number;
-  declare resume?: { stream: number; out: number }; declare disposed?: boolean; declare timer?: number; declare waitHub: boolean;
-  declare host: Host | null; declare parked: boolean; declare final: boolean; declare helloSeen: boolean; declare ws: WebSocket;
-  declare dead?: boolean; declare exitReason?: PtyExitReason | null; declare epoch?: number; declare lost?: boolean; declare helloed?: boolean;
-  declare respawning?: boolean; declare shellOffer?: boolean;
-  declare attachError?: string;
-  constructor(n: TermNode, term: XtermTerminal, L: LiveEntry) { this.n = n; this.t = term; this.L = L; this.spawn = !!n._spawn; delete n._spawn; this.tries = 0; this.connect(); }
-  openMsg(): string {
-    const n = this.n, m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: n.id, cmd: n.cmd || '', parent: n.spawnFrom || '', cwd: n.cwd || '', cols: this.t.cols, rows: this.t.rows, env: { CANVAS_NODE: pathOf(n.id), ...(n.env || {}) }, spawn: this.spawn };
-    if (this.spawn && n._attach) { delete m.cmd; m.attach = n._attach; }
-    if (this.spawn && shellName(n)) m.shell = n.shell;
-    if (!this.spawn && this.resume) m.resume = this.resume;
-    return JSON.stringify(m);
-  }
-  connect(): void {
-    if (this.disposed) return;
-    clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
-    const h = this.host = this.n.hostUrl ? hostByUrl(this.n.hostUrl) : hostOf(this.n);   // a process stays on the host it started on
-    if (h) { this.n.hostUrl = h.url; rpcFor(h); } else delete this.n.hostUrl;
-    this.parked = false; this.final = false; this.helloSeen = false;
-    const ws = this.ws = new WebSocket(hWs(h, '/pty'));
-    ws.onopen = () => {
-      if (this.disposed || ws !== this.ws || ws.readyState !== 1) return;
-      ws.send(this.openMsg()); this.spawn = false; if (h) { this.tries = 0; hostUp(h); }   // a reconnect never spawns
-    };
-    ws.onmessage = ev => {
-      if (this.disposed || ws !== this.ws) return;
-      let m: PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.t === 'hello') {
-        this.dead = false; this.exitReason = null; this.helloSeen = true; this.tries = 0; this.epoch = m.epoch;
-        this.final = false;   // a respawn on the socket a failed open left open is live again
-        this.L?.el.classList.remove('net-wait');
-        if (m.stream != null) this.resume = { stream: m.stream, out: m.out! };
-        if (m.new) {
-          if (this.n.adopted) { delete this.n.adopted; dirty(); }
-          if (this.lost || (this.helloed && !this.respawning)) this.t.write('\r\n\x1b[33m[new shell: the server had no session for this card]\x1b[0m\r\n');
-        } else if (m.resumed) this.t.write(m.replay || '');   // the ring tail after our offset: the scrollback stays
-        else { this.t.reset(); this.t.write(m.replay || ''); }
-        this.helloed = true; this.respawning = false; this.lost = false;
-      } else if (m.t === 'out') { this.t.write(m.d); if (m.out != null && this.resume) this.resume.out = m.out; activity(this.n.id); }
-      else if (m.t === 'fg') { if (this.n.fg !== m.comm) { this.n.fg = m.comm; if (S.nodes[this.n.id] === this.n) retag(this.n); } if (m.cwd && this.n.cwdLive !== m.cwd) { this.n.cwdLive = m.cwd; if (S.nodes[this.n.id] === this.n) cwdMoved(this.n); } }
-      else if (m.t === 'exit') {
-        this.dead = true; this.exitReason = m.reason || null;
-        const how = m.code != null ? ` with code ${m.code}` : m.signal ? ` (signal ${m.signal})` : '';
-        if (this.n._attach) {
-          const reason = m.reason === 'hub_restart' ? 'the Workbench hub restarted' : m.reason === 'spawn_failed' ? 'could not start the attachment' : m.reason === 'killed' ? 'the viewer was killed' : `the process exited${how}`;
-          return this.attachFailed(reason);
-        }
-        this.t.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
-      } else if (m.t === 'gone') this.goneElsewhere(m.epoch);
-      else if (m.t === 'error') {
-        if (!this.helloSeen) this.final = true;   // a failed open: the server closes 1000, nothing to reconnect to (F-A4)
-        this.dead = true;
-        if (this.n._attach) return this.attachFailed(m.error || 'could not open the terminal');
-        if (m.code === 'not_found') {
-          const env = Object.keys(this.n.env || {});   // a board's env changes what starts too (PROMPT_COMMAND, BASH_ENV)
-          this.lost = true; this.t.write(`\r\n\x1b[33m[No session: press Enter to start ${plain(this.n.cmd || shellName(this.n) || 'a shell')}${env.length ? ' with env ' + plain(env.join(' ')) : ''}]\x1b[0m\r\n`);
-        }
-        else if (m.code === 'bad_request' && shellName(this.n) && INFO?.defaultShell && /^shell .* not available/.test(m.error || '')) this.offerDefault();
-        else this.t.write('\r\n\x1b[31m' + plain(m.error) + '\x1b[0m\r\n');
-      }
-    };
-    ws.onclose = ev => {
-      if (this.disposed || ws !== this.ws) return;
-      if (h) {
-        hostDown(h);
-        if (hostAuto(this.n)) { this.tries = (this.tries || 0) + 1; setTimeout(() => this.connect(), Math.min(15000, 1200 * 2 ** Math.min(this.tries, 4))); }
-        else { this.parked = true; this.t.write(`\r\n\x1b[2m[@${plain(h.name)} is unreachable. ↻ on the folder tab, or entering the workspace, reconnects.]\x1b[0m\r\n`); }
-        return;
-      }
-      // §3.5.4: 1000/1008/1009 are final and keep the card's state; 1013 waits for the hub; the rest back off.
-      if (this.final || [1000, 1008, 1009].includes(ev.code)) {
-        this.final = true;
-        const reason = ev.code === 1009 ? 'message too big' : ev.code === 1008 ? 'protocol error' : 'connection closed';
-        if (this.n._attach) { if (!this.attachError) this.attachFailed(reason); }
-        else if (ev.code === 1008 || ev.code === 1009) this.t.write(`\r\n\x1b[31m[connection closed: ${reason} (${ev.code}): press Enter to reopen]\x1b[0m\r\n`);
-        else if (!this.dead) this.t.write('\r\n\x1b[2m[connection closed: press Enter to start a new shell]\x1b[0m\r\n');
-        this.dead = true; this.L?.el.classList.remove('net-wait');
-        return;
-      }
-      this.L?.el.classList.add('net-wait'); WAKE.add(this);
-      if (ev.code === 1013) { this.waitHub = true; this.timer = setTimeout(() => this.wake(), 30000); return; }
-      netKick();
-      if (NET.state !== 'signed_out' && NET.state !== 'forbidden') this.timer = setTimeout(() => this.connect(), backoff(this.tries++));
-    };
-  }
-  attachFailed(reason: string): void {
-    this.final = true; this.dead = true; this.attachError = reason;
-    if (live.$agentsAttach === this.L) meshRender();
-  }
-  wake(): void { if (!this.disposed && !this.final && !this.host && this.ws?.readyState > 1) { this.tries = 0; this.connect(); } }
-  reconnect(): void { if (this.parked && !this.disposed) { this.tries = 0; this.connect(); } }
-  // /rpc or /pty `gone`: the session was ended in another tab or by wb; never reconnect or respawn on our own (ROB-19)
-  goneElsewhere(epoch?: number | null): void {
-    if (epoch != null && this.epoch != null && epoch !== this.epoch) return;
-    if (this.final) return;
-    this.final = true; this.dead = true; clearTimeout(this.timer); WAKE.delete(this); this.L?.el.classList.remove('net-wait');
-    if (this.n._attach) this.attachFailed('the viewer was ended elsewhere');
-    else this.t.write('\r\n\x1b[2m[this session was ended elsewhere: press Enter to start a new one]\x1b[0m\r\n');
-    try { this.ws?.close(); } catch {}
-  }
-  offerDefault(): void { this.shellOffer = true; this.t.write(`\r\n\x1b[33m[the shell ${shellName(this.n)} is not available here: press Enter to start ${plain(INFO!.defaultShell)}]\x1b[0m\r\n`); }
-  // Enter on an ended or not-found card: an explicit spawn with the card's shell, or the default one the card offered
-  respawn(): void {
-    if (!this.shellOffer && shellName(this.n) && INFO?.shells && INFO.defaultShell && !INFO.shells.includes(this.n.shell!)) return this.offerDefault();
-    if (this.shellOffer) { this.shellOffer = false; this.n.shell = INFO!.defaultShell; updateTitle(this.n); dirty(); }
-    this.dead = false; this.respawning = true; this.spawn = true;
-    // after a failed open the server is closing this socket (1000), so the spawn needs a new one
-    if (this.ws?.readyState === 1 && !this.final) { this.ws.send(this.openMsg()); this.spawn = false; } else this.connect();
-  }
-  send(d: string): void {
-    if (this.ws?.readyState !== 1) return;
-    for (let i = 0; i < d.length;) {
-      let j = Math.min(d.length, i + IN_CHUNK);
-      if (j < d.length && /[\ud800-\udbff]/.test(d[j - 1])) j--;   // never split a surrogate pair
-      this.ws.send(JSON.stringify({ t: 'in', d: d.slice(i, j) })); i = j;
-    }
-  }
-  input(d: string): void {
-    if (this.dead) { if (!this.n._attach && d === '\r') this.respawn(); return; }
-    this.send(d);
-  }
-  // only the tab the user is looking at sizes the PTY (ROB-8): the active card, or a terminal holding the keyboard (the dock is never a card)
-  resize(cols: number, rows: number): void { if (this.ws?.readyState === 1 && document.visibilityState === 'visible' && document.hasFocus() && (VIEW === 'canvas' && activeId === this.n.id || this.L?.body?.contains(document.activeElement))) this.ws.send(JSON.stringify({ t: 'resize', cols, rows })); }
-  // the card goes, and its session with it (a kill without `session` forgets it).
-  // Without an open socket the kill waits for the server; a connecting socket is dropped before it can send its open.
-  kill(): void {
-    this.disposed = true; clearTimeout(this.timer); WAKE.delete(this);
-    if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify({ t: 'kill' })); setTimeout(() => this.ws?.close(), 50); }
-    else {
-      try { this.ws?.close(); } catch {}
-      // A temporary viewer cancelled before its first open was sent cannot exist on the hub.
-      if (!this.n._attach || !this.spawn) new Reap('/pty', { t: 'open', id: this.n.id, spawn: false }, { t: 'kill' }, undefined, this.host);
-    }
-  }
-  // the card went in another tab: close here, the session is not ours to end
-  dispose(): void { this.disposed = true; clearTimeout(this.timer); WAKE.delete(this); try { this.ws?.close(); } catch {} }
-  // end the process but keep the card (session: true keeps the session record): it shows the exit and Enter starts anew
-  end(session?: boolean): void { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ t: 'kill', session })); }
-}
-// ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
-// Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
-// textContent (el()), never innerHTML. URLs stay text; only an https: one opens, and only on an explicit click (F-A19).
-/* Items keep the sequence of their first journal event, including across updates to their text. */
-interface AcpItemBase { seq: number; el?: HTMLElement }
-interface AcpChunkStamp { through: number; ts: number; text: string }
-interface AcpFirstChunk extends AcpChunkStamp { sessionId?: string; joined?: AcpChunkStamp }
-interface AcpChunkItem extends AcpItemBase { k: 'user' | 'asst' | 'thought'; text: string; mid?: string | null; closed?: boolean; journalKey?: string; first?: AcpFirstChunk }
-interface AcpNoteItem extends AcpItemBase { k: 'note'; text: string; cls?: string; host?: string; request?: 'Permission' | 'Elicitation' }
-interface AcpSepItem extends AcpItemBase { k: 'sep' }
-interface AcpToolItem extends AcpItemBase { k: 'tool'; id: string; status: JsonValue; title?: JsonValue; kind?: JsonValue; content?: JsonValue; locations?: JsonValue; rawInput?: JsonValue; rawOutput?: JsonValue; bodyVersion?: number }
-interface AcpStatusItem extends AcpItemBase { k: 'status'; plan: string; settings: string }
-type AcpItem = AcpChunkItem | AcpNoteItem | AcpSepItem | AcpToolItem | AcpStatusItem;
-type AcpItemSeed<T = AcpItem> = T extends AcpItem ? Omit<T, 'seq'> : never;
-/* A permission or elicitation request waiting for its answer, keyed by its journal seq (AcpBackend.pending). */
-interface AcpPermPending { kind: 'permission'; toolCall: JsonObject; options: JsonObject[]; request?: undefined; sent?: boolean }
-interface AcpElicitPending { kind: 'elicitation'; request: JsonObject; toolCall?: undefined; options?: undefined; sent?: boolean }
-type AcpPending = (AcpPermPending | AcpElicitPending) & { item?: AcpNoteItem };
-/* What a request sent with a rid was, so its error can be reported (AcpBackend.rids). */
-interface AcpReqCtx { t: 'prompt' | 'set_mode' | 'revive' | 'authenticate' | 'kill' | 'end' | 'permission' | 'elicitation'; req?: number; epoch?: number | null }
-/* The state panel over the composer (stateSpec, acpStatePanel): a message, a hint and buttons [label, handler, class]. */
-type AcpStateAct = [string, () => void, string];
-interface AcpStateSpec { key: string; text: string; hint?: string; auth?: boolean; acts?: AcpStateAct[] }
-/* A tool call's diff content (lineDiff) and one of its locations, as the agent sent them. */
-interface AcpDiffContent { type?: JsonValue; path?: JsonValue; oldText?: JsonValue; newText?: JsonValue }
-interface AcpToolLocation { path?: JsonValue; line?: JsonValue }
-/* An agent card's live entry once mountNode and mountAcp have filled it. */
-type AcpLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; logEl: HTMLElement; ta: HTMLTextAreaElement };
-interface AcpEditor { buf: EdwinBuffer; frame: EdwinFrame; root: HTMLElement }
-const ACP_COMPOSERS = new Set<AcpBackend>(), ACP_DRAFTS = new WeakMap<EdwinBuffer, AcpBackend>();
-const ACP_READERS = new WeakMap<EdwinBuffer, AcpBackend>();
-const PROMPT_MAX = 8388608;   // bytes of UTF-8 in one prompt's blocks (F-A17)
-const ACP_STATES = new Set<SessionState | undefined>(['idle', 'running', 'waiting_permission', 'waiting_input', 'done', 'error', 'exited', 'detached']);
-const ACP_BAD = new Set<SessionState | undefined>(['waiting_permission', 'waiting_input', 'error']);
-const CHUNK_KIND: Record<string, AcpChunkItem['k']> = { user_message_chunk: 'user', agent_message_chunk: 'asst', agent_thought_chunk: 'thought' };
-const TOOL_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '✓', failed: '✗' };
-const PLAN_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '●' };
-const agentLabel = (name: string | undefined): string => (INFO?.agents || []).find(a => a.name === name)?.label || name || 'agent';
-const vtext = (v: unknown): string => (v == null ? '' : typeof v === 'string' ? v : typeof v === 'object' ? JSON.stringify(v) : String(v));
-const blockText = (b: any): string => !b || typeof b !== 'object' ? '' : b.type === 'text' ? vtext(b.text) : b.type === 'image' ? '[image]' : b.type === 'audio' ? '[audio]'   // any: an ACP content block from the agent, read by duck typing
-  : b.type === 'resource_link' ? vtext(b.name || b.uri) : b.type === 'resource' ? vtext(b.resource?.uri) : '';
-const urlHost = (u: JsonValue | undefined): string => { try { return new URL(u as string).host || 'the page'; } catch { return 'the page'; } };
-
-type AcpSplice = [pos: number, remove: number, insert: string];
-interface AcpRange {
-  item: AcpItem; key: string; index: number; length: number; chars: number;
-  heading: number; toolHeader: number; bodyVersion?: number;
-}
-interface AcpReplayAnchor { key: string; offset: number; range?: AcpRange }
-interface AcpReplayPlace {
-  point?: AcpReplayAnchor; mark?: AcpReplayAnchor; start?: AcpReplayAnchor;
-  expectedPoint: number; expectedMark: number | null;
-}
-// Only the Agents detail pane has a foldable reader. Its most recent 16 non-default sessions (including
-// the mounted one, if any) survive remount. No journal item, reader or editor is retained by this cache.
-const ACP_FOLD_LIMIT = 16;
-type AcpOverrides = Map<string, true | AcpFirstChunk>;
-const ACP_FOLD_CHOICES = new Map<string, { epoch: number; items: AcpOverrides }>();
-function acpItemKey(item: AcpItem) {
-  if (item.k === 'tool') return 'tool:' + item.id;
-  return ('journalKey' in item && item.journalKey) || item.k + ':' + item.seq;
-}
-// Preserve the wire content, not the projection (which renders every image as "[image]").
-// For text, keep metadata before the text so that two differently coalesced runs can be compared.
-function acpTextBlock(block: JsonValue): block is JsonObject & { type: 'text'; text: string } {
-  return !!block && typeof block === 'object' && !Array.isArray(block) && block.type === 'text' && typeof block.text === 'string';
-}
-function acpJournalBlock(block: JsonValue): string {
-  if (!acpTextBlock(block)) return 'j' + JSON.stringify(block);
-  if (Object.keys(block).length === 2) return 't' + block.text;
-  const { text, ...metadata } = block;
-  return 'm' + JSON.stringify(metadata) + '\n' + text;
-}
-function acpSameChoice(choice: true | AcpFirstChunk | undefined, item: AcpItem) {
-  if (choice === true) return true;
-  if (!choice || item.k !== 'thought' || !item.first) return false;
-  const now = item.first;
-  // A coalesced event exposes only its terminal timestamp. Match its entire covered
-  // payload and timestamp against a run we actually received, never just a common prefix.
-  const known = choice.through === now.through ? choice : choice.joined;
-  return choice.sessionId === now.sessionId && !!known && known.through === now.through && known.ts === now.ts && known.text === now.text;
-}
-const ACP_PAINT_BATCH = 128, ACP_PAINT_CHARS = 64 * 1024, ACP_PAINT_MS = 5;
-function acpReaderField(text: string): string {
-  return text.replace(/\r\n|[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, c =>
-    c === '\r\n' ? '\n' : c === '\x7f' ? '␡' : c === '\u2028' ? '\\u2028' : c === '\u2029' ? '\\u2029' : String.fromCharCode(0x2400 + c.charCodeAt(0)));
-}
-const acpIndent = (text: string) => acpReaderField(text).replaceAll('\n', '\n  ');
-
-// Append-only item order. A prefix-sum tree maps item index -> Edwin offset without walking the
-// suffix of the journal when an early message grows. Text lives in the journal and Edwin's rope.
-class AcpTranscript {
-  private ranges = new Map<AcpItem, AcpRange>();
-  private sums = [0];
-  private sections: AcpRange[] = [];
-  private turns: AcpRange[] = [];
-  private tools: AcpRange[] = [];
-  private preferences?: AcpOverrides;
-  private candidates: AcpRange[] = []; // includes closed children currently hidden inside a closed turn
-  private owners: AcpRange[] = []; // parallel to the exact, disjoint pairs supplied to Edwin
-  private folds: { s: number; e: number }[] = [];
-  private foldFrom = 0; // first item whose published offsets may have changed
-  private warnedFolds = false;
-  private epoch: number | null = null;
-  private place?: AcpReplayPlace;
-  private remainder: { range: AcpRange; text: string; offset: number; lastNewline: number; more?: Generator<string, string> } | null = null;
-  private replacement: Generator<void, void> | null = null;
-  readonly buf: EdwinBuffer;
-  readonly frame: EdwinFrame;
-  private readonly sid: string;
-  private scrollPaused = false;
-  constructor(sid: string, buf: EdwinBuffer, frame: EdwinFrame) {
-    this.sid = sid; this.buf = buf; this.frame = frame;
-    this.wireScroll();
-  }
-  // Edwin virtualizes lines, not scrollTop. Its wheel moves point only in the selected frame,
-  // and a touch drag does not scroll its window. Use the same shown-line motion for both
-  // inputs without selecting the frame (the composer may have focus). All listeners are
-  // owned by the disposable reader root, never by the document or a shared Edwin hook.
-  private wireScroll() {
-    const { frame, buf } = this, Ed = FR.Ed!, root = frame.root;
-    const view = (e: Event) => frame.buffer === buf && e.target instanceof Node && frame.sel.view?.contains(e.target);
-    let pixels = 0;
-    const scroll = (dy: number, mode: number) => {
-      const w = frame.sel, lh = parseFloat(getComputedStyle(w.view).lineHeight), rows = Ed.windowRows(w);
-      pixels += dy * (mode === 1 ? lh : mode === 2 ? rows * lh : 1);
-      const lines = Math.trunc(pixels / lh);
-      if (!lines) return;
-      pixels -= lines * lh;
-      const tail = Math.max(0, buf.rope.length - 1), first = Ed.vLineNo(buf, w.start);
-      const bottom = Math.max(1, Ed.vLineNo(buf, tail) - rows + 1);
-      const next = clamp(first + lines, 1, Math.max(first, bottom));
-      const pt = frame.point(), line = Ed.vLineNo(buf, pt);
-      if (next !== first) { this.place = undefined; w.start = Ed.vLineStart(buf, next); }
-      if (lines > 0 && next >= bottom) {
-        this.scrollPaused = false; frame.setPoint(tail);
-      } else if (next !== first) {
-        const visible = clamp(line, next, next + rows - 1);
-        this.scrollPaused = visible === line && pt >= tail;
-        frame.setPoint(visible === line ? pt : Ed.vLineStart(buf, visible));
-      }
-    };
-    root.addEventListener('wheel', e => {
-      if (!view(e) || !e.deltaY) return;
-      e.preventDefault(); e.stopPropagation(); // do not also apply Edwin's native wheel step
-      scroll(e.deltaY, e.deltaMode);
-    }, { capture: true, passive: false });
-    let finger: Touch | null = null;
-    root.addEventListener('touchstart', e => {
-      finger = e.touches.length === 1 && view(e) ? e.touches[0] : null; pixels = 0;
-    }, { passive: true });
-    root.addEventListener('touchmove', e => {
-      if (!finger || e.touches.length !== 1) return;
-      const to = e.touches[0], dy = finger.clientY - to.clientY;
-      if (!dy || Math.abs(to.clientX - finger.clientX) > Math.abs(dy)) return;
-      e.preventDefault(); finger = to; scroll(dy, 0);
-    }, { passive: false });
-    const end = () => { finger = null; };
-    root.addEventListener('touchend', end); root.addEventListener('touchcancel', end);
-  }
-  private readingPoint(pt: number) {
-    // A short scroll can leave point on the empty tail sentinel. At the next edit anchor
-    // to the last item's terminator instead: appending *before* the sentinel must not drag
-    // point (and therefore Edwin's viewport) through all the new rows.
-    return this.scrollPaused ? Math.min(pt, Math.max(0, this.buf.rope.length - 2)) : pt;
-  }
-  afterCommand(cmd: unknown, failed: boolean) {
-    // A short scroll can leave G targeting the very same point. Counted G into history
-    // and unrelated commands at the sentinel are not requests to follow.
-    if (!failed && this.scrollPaused && this.frame.buffer === this.buf && this.buf.rope.length - this.frame.point() <= 1) {
-      const name = FR.L!.cmdName(cmd);
-      if (name === 'evil-goto-line' || name === 'end-of-buffer') this.scrollPaused = false;
-    }
-    this.readFolds();
-  }
-  get canFold() { return !!(FR.Ed!.setBufferFolds && FR.Ed!.getBufferFolds); }
-  get painting() { return !!(this.remainder || this.replacement); }
-  private start(index: number) {
-    let sum = 0;
-    for (; index > 0; index &= index - 1) sum += this.sums[index];
-    return sum;
-  }
-  private grow(range: AcpRange, n: number) {
-    range.length += n;
-    for (let i = range.index + 1; i < this.sums.length; i += i & -i) this.sums[i] += n;
-    this.invalidateFolds(range);
-  }
-  private register(item: AcpItem, text: string, toolHeader: number): AcpRange {
-    const key = acpItemKey(item);
-    const index = this.ranges.size, range: AcpRange = { item, key, index, length: 0, chars: 'mid' in item ? item.text.length : 0,
-      heading: text.indexOf('\n'), toolHeader, bodyVersion: item.k === 'tool' ? item.bodyVersion : undefined };
-    this.sums.push(this.start(index) - this.start(index & (index + 1)));
-    this.ranges.set(item, range);
-    if (this.isTurn(item)) this.turns.push(range);
-    if (item.k === 'tool') this.tools.push(range);
-    if (this.isTurn(item) || item.k === 'tool' || item.k === 'thought') {
-      this.sections.push(range); this.indexChoice(item, this.folded(item));
-    }
-    if (this.place) {
-      for (const a of [this.place.point, this.place.mark, this.place.start]) if (a?.key === key) a.range = range;
-    }
-    return range;
-  }
-  private isTurn(it: AcpItem) { return it.k === 'user' && it.closed; }
-  private folded(item: AcpItem) {
-    const closed = !this.isTurn(item);
-    if (!this.preferences) return closed;
-    return acpSameChoice(this.preferences.get(this.ranges.get(item)?.key ?? acpItemKey(item)), item) ? !closed : closed;
-  }
-  private choose(item: AcpItem, closed: boolean) {
-    this.storeChoice(item, closed);
-    this.indexChoice(item, closed);
-  }
-  private storeChoice(item: AcpItem, closed: boolean) {
-    const key = this.ranges.get(item)?.key ?? acpItemKey(item);
-    if (closed === !this.isTurn(item)) {
-      if (this.preferences?.delete(key)) this.dropEmptyChoices();
-    } else {
-      if (!this.preferences) {
-        this.preferences = new Map();
-        const s = SESS[this.sid];
-        if (this.epoch !== null && (!s || s.createdAt === this.epoch) && !ACP_READERS.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
-          ACP_FOLD_CHOICES.set(this.sid, { epoch: this.epoch, items: this.preferences });
-          if (ACP_FOLD_CHOICES.size > ACP_FOLD_LIMIT) ACP_FOLD_CHOICES.delete(ACP_FOLD_CHOICES.keys().next().value!);
-        }
-      }
-      this.preferences.set(key, item.k === 'thought' && item.first || true);
-    }
-  }
-  private dropEmptyChoices() {
-    if (!this.preferences || this.preferences.size) return;
-    if (ACP_FOLD_CHOICES.get(this.sid)?.items === this.preferences) ACP_FOLD_CHOICES.delete(this.sid);
-    this.preferences = undefined;
-  }
-  forgetChoices() {
-    this.preferences = undefined;
-    this.candidates = this.sections.filter(r => !this.isTurn(r.item));
-    this.foldFrom = 0;
-    this.publishFolds();
-  }
-  finishReplay() {
-    if (!this.preferences?.size) return;
-    const absent = new Set(this.preferences.keys());
-    for (const { key, item } of this.sections) if (acpSameChoice(this.preferences.get(key), item)) absent.delete(key);
-    for (const key of absent) this.preferences.delete(key);
-    this.dropEmptyChoices();
-  }
-  private bound(rows: AcpRange[], pos: number, inclusive: boolean) {
-    let lo = 0, hi = rows.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1, at = this.start(rows[mid].index);
-      if (at < pos || inclusive && at === pos) lo = mid + 1; else hi = mid;
-    }
-    return lo;
-  }
-  private lowerIndex(rows: AcpRange[], index: number) {
-    let lo = 0, hi = rows.length;
-    while (lo < hi) { const m = (lo + hi) >>> 1; if (rows[m].index < index) lo = m + 1; else hi = m; }
-    return lo;
-  }
-  private invalidateFolds(r: AcpRange) {
-    const parent = this.turns[this.lowerIndex(this.turns, r.index + 1) - 1];
-    const first = parent && this.candidates[this.lowerIndex(this.candidates, parent.index)] === parent ? parent : r;
-    this.foldFrom = Math.min(this.foldFrom, first.index);
-  }
-  private indexChoice(item: AcpItem, closed: boolean) {
-    const r = this.ranges.get(item);
-    if (!r) return; // received but not painted; register will pick up the choice
-    const i = this.lowerIndex(this.candidates, r.index);
-    if ((this.candidates[i] === r) === closed) return;
-    if (closed) this.candidates.splice(i, 0, r); else this.candidates.splice(i, 1);
-    this.invalidateFolds(r);
-  }
-  private publishFolds() {
-    const set = FR.Ed!.setBufferFolds;
-    if (!set) return;
-    const keep = this.lowerIndex(this.owners, this.foldFrom);
-    this.folds.length = this.owners.length = keep;
-    for (let i = this.lowerIndex(this.candidates, this.foldFrom); i < this.candidates.length;) {
-      const r = this.candidates[i++], turn = this.isTurn(r.item);
-      const after = turn ? this.turns[this.lowerIndex(this.turns, r.index + 1)]?.index ?? this.ranges.size : r.index + 1;
-      const s = this.start(r.index) + r.heading;
-      const end = this.remainder && after === this.ranges.size
-        ? this.start(this.remainder.range.index) + this.remainder.lastNewline : this.start(after) - 1;
-      if (end <= s) continue;
-      this.folds.push({ s, e: end }); this.owners.push(r);
-      if (turn) i = this.lowerIndex(this.candidates, after);
-    }
-    this.foldFrom = Infinity;
-    // Edwin invalidates *all* supplied ranges on edit, so the setter still needs the full list.
-    try { set(this.buf, this.folds); }
-    catch (e) {
-      this.folds.length = this.owners.length = this.foldFrom = 0;
-      if (!this.warnedFolds) { this.warnedFolds = true; console.warn('agent transcript: fold publication rejected', e); }
-      try { set(this.buf, []); } catch { /* The reader still works if the fold API is unavailable. */ }
-    }
-  }
-  // A foreign range is not evidence about any item, even if it shares a header newline.
-  readFolds(republish = true) {
-    if (!this.folds.length) return;
-    const closed = FR.Ed!.getBufferFolds!(this.buf);
-    let i = 0, opened = false;
-    for (let j = 0; j < this.folds.length; j++) {
-      const { s, e } = this.folds[j];
-      while (i < closed.length && closed[i].s < s) i++;
-      if (closed[i]?.s === s && closed[i].e === e) i++;
-      else { this.choose(this.owners[j].item, false); opened = true; }
-    }
-    if (opened && republish) this.publishFolds(); // reveal individually folded children of an opened turn
-  }
-  navigate(action: AcpNavigationAction, desired?: boolean, nativeOpen?: string) {
-    this.place = undefined;
-    const frame = this.frame, backend = ACP_READERS.get(this.buf)!;
-    if (action === 'follow') { this.scrollPaused = false; frame.setPoint(Math.max(0, this.buf.rope.length - 1)); return; }
-    const tools = action.endsWith('tool');
-    if (action === 'fold' || action === 'fold-all' || tools) {
-      // Before the scheduled first/reset paint, point and preferences can still belong to
-      // the old generation. Use the normal render transition before acting on the new one.
-      if (this.epoch !== backend.epoch || backend.cleared) {
-        backend.render();
-        if (backend.transcript !== this) return;
-      }
-      this.readFolds(); // an unfinished native command may have opened another item
-    }
-    const pt = frame.point();
-    if (action === 'fold' || action === 'fold-all') {
-      if (!this.canFold) return;
-      const r = this.sections[this.bound(this.sections, pt, true) - 1];
-      const turn = this.turns[this.bound(this.turns, pt, true) - 1];
-      const target = r && pt < this.start(r.index + 1) ? r : turn;
-      if (action === 'fold-all') {
-        const items = backend.items; // includes journal records queued for a later paint
-        const section = (it: AcpItem) => this.isTurn(it) || it.k === 'tool' || it.k === 'thought';
-        const fold = desired ?? items.some(it => section(it) && !this.folded(it));
-        for (const it of items) if (section(it)) this.storeChoice(it, fold);
-        this.candidates = fold ? this.sections.slice() : [];
-        this.foldFrom = 0;
-        if (fold && (turn || target)) frame.setPoint(this.start((turn || target).index));
-      } else if (target) {
-        const fold = desired ?? !this.folded(target.item);
-        const i = this.lowerIndex(this.owners, target.index);
-        if (!fold && nativeOpen && this.owners[i] === target) {
-          // The native catalogue is disjoint and only includes the last supplied closed targets.
-          // Point can be on a message inside this turn; address its visible semantic header.
-          if (pt > this.folds[i].s) frame.setPoint(this.start(target.index));
-          FR.L!.call(nativeOpen, []);
-          this.readFolds();
-          return;
-        }
-        this.choose(target.item, fold);
-        if (fold) frame.setPoint(this.start(target.index));
-      }
-      this.publishFolds(); return;
-    }
-    const rows = tools ? this.tools : this.turns;
-    const next = action.startsWith('next'), r = rows[this.bound(rows, pt, next) - (next ? 0 : 1)];
-    if (!r) return;
-    const pos = this.start(r.index);
-    if (tools && this.canFold) {
-      const parent = this.turns[this.bound(this.turns, pos, true) - 1];
-      if (parent && this.folded(parent.item)) { this.choose(parent.item, false); this.publishFolds(); }
-    }
-    frame.setPoint(pos);
-  }
-  private rememberPlace() {
-    const expectedPoint = this.frame.point(), point = this.readingPoint(expectedPoint), mark = this.buf.mark;
-    const w = FR.Ed!.leaves(this.frame.wroot).find(w => w.buffer === this.buf), tail = this.buf.rope.length - point <= 1;
-    const place: AcpReplayPlace = { expectedPoint, expectedMark: mark };
-    let at = 0;
-    for (const r of this.ranges.values()) {
-      const anchor = (p: number) => ({ key: r.key, offset: p - at });
-      if (!tail && point >= at && point < at + r.length) place.point = anchor(point);
-      if (!tail && w && w.start >= at && w.start < at + r.length) place.start = anchor(w.start);
-      if (mark != null && mark >= at && mark < at + r.length) place.mark = anchor(mark);
-      at += r.length;
-    }
-    this.place = place;
-  }
-  private restorePlace(done: boolean) {
-    const p = this.place;
-    if (!p) return;
-    const pos = (a?: AcpReplayAnchor) => a?.range ? this.start(a.range.index) + Math.min(a.offset, a.range.length - 1) : undefined;
-    const ready = (a?: AcpReplayAnchor) => !a || a.range && (a.range !== this.remainder?.range || a.offset < a.range.length);
-    if (done || ready(p.point) && ready(p.mark) && ready(p.start)) {
-      const pt = pos(p.point), mark = pos(p.mark), start = pos(p.start);
-      if (mark != null) this.buf.mark = mark;
-      const w = FR.Ed!.leaves(this.frame.wroot).find(w => w.buffer === this.buf);
-      if (w && start != null) w.start = start;
-      if (pt != null) this.frame.setPoint(pt);
-      this.place = undefined;
-    } else {
-      p.expectedPoint = this.frame.point(); p.expectedMark = this.buf.mark;
-    }
-  }
-  render(dirty: Set<AcpItem>, reset: boolean, epoch: number | null, replayed: boolean) {
-    const buf = this.buf;
-    // A pending editor command may already have opened a fold but not yet run its post-command hook.
-    // Read before an epoch switch or the first splice: the splice invalidates every owner range.
-    if (reset || dirty.size || this.painting) this.readFolds(false);
-    if (epoch !== this.epoch) {
-      const saved = ACP_FOLD_CHOICES.get(this.sid);
-      this.preferences = saved?.epoch === epoch ? saved.items : undefined;
-      if (saved && this.preferences) { ACP_FOLD_CHOICES.delete(this.sid); ACP_FOLD_CHOICES.set(this.sid, saved); }
-      this.place = undefined; this.epoch = epoch;
-    } else if (reset && this.ranges.size) this.rememberPlace();
-    else if (this.place && (this.frame.point() !== this.place.expectedPoint || buf.mark !== this.place.expectedMark)) this.place = undefined;
-    if (!reset && buf.rope.length && !this.painting && !dirty.size) { this.restorePlace(replayed); return; }
-    // runCallback renders in its finally. Never let it draw between a splice and its folds.
-    // Its undo transaction belongs to the Lisp current buffer. Do not finish a draft's undo
-    // group if the reader streams in the background; set-buffer selects no frame or window.
-    const L = FR.L!, saved = L.call('current-buffer') as EdwinBuffer;
-    if (saved !== buf) L.call('set-buffer', [buf]);
-    try {
-      if (!FR.Ed!.runCallback(() => { this.paint(dirty, reset, replayed); return true; }))
-        throw new Error('Edwin could not update the transcript');
-    } finally {
-      if (saved !== buf) L.call('set-buffer', [saved]);
-      buf.undo.length = buf.redo.length = 0; buf.pendingUndo = null;
-    }
-  }
-  private paint(dirty: Set<AcpItem>, reset: boolean, replayed: boolean) {
-    const buf = this.buf, ops: AcpSplice[] = [];
-    if (reset || !buf.rope.length) {
-      // An empty final line is the tail target for Evil's G.
-      ops.push([0, buf.rope.length, '\n']); this.ranges.clear(); this.sums = [0];
-      this.turns = []; this.tools = []; this.sections = []; this.remainder = this.replacement = null;
-      this.candidates.length = this.owners.length = this.folds.length = this.foldFrom = 0;
-    }
-    const deadline = performance.now() + ACP_PAINT_MS;
-    let chars = 0, count = 0, from = this.start(this.ranges.size);
-    const parts: string[] = [];
-    const flush = () => {
-      if (parts.length) { ops.push([from, 0, parts.join('')]); parts.length = 0; }
-      if (ops.length) { this.splice(ops); ops.length = 0; }
-      from = this.start(this.ranges.size);
-    };
-    const queue = dirty.values();
-    while (count < ACP_PAINT_BATCH && chars < ACP_PAINT_CHARS && (!count || performance.now() < deadline)) {
-      count++;
-      if (this.replacement) {
-        // Only the final step edits Edwin. The old body and its fold remain valid while preparing.
-        if (this.replacement.next().done) { this.replacement = null; from = this.start(this.ranges.size); }
-        continue;
-      }
-      if (!this.remainder) {
-        const entry = queue.next();
-        if (entry.done) break;
-        const it = entry.value, r = this.ranges.get(it);
-        dirty.delete(it);
-        if (r) {
-          flush();   // the rope now agrees with every offset in the index
-          chars += this.patch(r);
-          from = this.start(this.ranges.size);
-          continue;
-        }
-        if (it.k === 'tool') {
-          const header = acpToolHeader(it), body = acpToolBody(it), first = body.next();
-          this.remainder = { range: this.register(it, header, header.length), text: header + first.value,
-            more: first.done ? undefined : body, offset: 0, lastNewline: -1 };
-        } else {
-          const text = acpReaderText(it);
-          this.remainder = { range: this.register(it, text, 0), text, offset: 0, lastNewline: -1 };
-        }
-      }
-      const pending = this.remainder;
-      if (pending.more && pending.offset === pending.text.length) {
-        const next = pending.more.next();
-        pending.text = next.value; pending.offset = 0;
-        if (next.done) pending.more = undefined;
-      }
-      const { text, offset } = pending;
-      let end = Math.min(text.length, offset + ACP_PAINT_CHARS - chars);
-      if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1])) end++;
-      const part = text.slice(offset, end);
-      parts.push(part);
-      if (pending.more || end < text.length) {
-        const newline = part.lastIndexOf('\n'); // inspect only this batch, never rescan a long unterminated line
-        if (newline >= 0) pending.lastNewline = pending.range.length + newline;
-      }
-      this.grow(pending.range, end - offset); chars += end - offset;
-      if (!pending.more && end === text.length) this.remainder = null; else pending.offset = end;
-    }
-    flush();
-    if (this.canFold && (count || reset)) this.publishFolds();
-    this.restorePlace(replayed && !this.painting && !dirty.size);
-  }
-  private patch(r: AcpRange): number {
-    const it = r.item, at = this.start(r.index);
-    let pos = at, remove = r.length, text: string;
-    if ('mid' in it) {
-      // CRLF can straddle chunks: replace the CR picture with the single newline.
-      const back = it.text[r.chars - 1] === '\r' && it.text[r.chars] === '\n' ? 1 : 0;
-      pos += r.length - 1 - back; remove = back;
-      text = acpIndent(it.text.slice(r.chars - back)); r.chars = it.text.length;
-    } else {
-      if (it.k === 'tool') {
-        const header = acpToolHeader(it);
-        if (r.bodyVersion === it.bodyVersion) { remove = r.toolHeader; text = header; }
-        else {
-          const body = acpToolBody(it), first = body.next();
-          if (!first.done) {
-            this.replacement = this.replaceTool(r, header, it.bodyVersion, first.value, body);
-            return 0;
-          }
-          text = header + first.value; r.bodyVersion = it.bodyVersion;
-        }
-        r.toolHeader = header.length; r.heading = header.indexOf('\n');
-      } else text = acpReaderText(it);
-      const old = this.buf.rope.slice(at, at + remove);
-      if (text === old) return 0;
-      let pre = 0, suf = 0;
-      while (pre < old.length && pre < text.length && old[pre] === text[pre]) pre++;
-      while (suf < old.length - pre && suf < text.length - pre && old[old.length - suf - 1] === text[text.length - suf - 1]) suf++;
-      pos += pre; remove -= pre + suf; text = text.slice(pre, text.length - suf);
-    }
-    if (remove || text.length) {
-      this.splice([[pos, remove, text]]);
-      this.grow(r, text.length - remove);
-    }
-    return Math.max(remove, text.length);
-  }
-  private *replaceTool(r: AcpRange, header: string, version: number | undefined, first: string, body: Generator<string, string>) {
-    const parts = [header, first];
-    for (;;) {
-      const next = body.next(); parts.push(next.value);
-      if (next.done) break;
-      yield;
-    }
-    const text = parts.join(''), at = this.start(r.index), rope = this.buf.rope, limit = Math.min(text.length, r.length);
-    // Compare rope windows rather than materializing a second multi-MiB string; trim both
-    // ends so point/mark/viewport on the unchanged suffix keep following the same text.
-    let pre = 0, suf = 0;
-    while (pre < limit) {
-      const end = Math.min(limit, pre + ACP_PAINT_CHARS), old = rope.slice(at + pre, at + end);
-      if (old !== text.slice(pre, end)) {
-        const start = pre;
-        while (old[pre - start] === text[pre]) pre++;
-        break;
-      }
-      pre = end; yield;
-    }
-    while (suf < limit - pre) {
-      const end = Math.min(limit - pre, suf + ACP_PAINT_CHARS), old = rope.slice(at + r.length - end, at + r.length - suf);
-      if (old !== text.slice(text.length - end, text.length - suf)) {
-        const start = suf;
-        while (old[old.length - 1 - (suf - start)] === text[text.length - 1 - suf]) suf++;
-        break;
-      }
-      suf = end; yield;
-    }
-    r.heading = header.indexOf('\n'); r.toolHeader = header.length; r.bodyVersion = version;
-    if (pre + suf !== text.length || pre + suf !== r.length) {
-      this.splice([[at + pre, r.length - pre - suf, text.slice(pre, text.length - suf)]]);
-      this.grow(r, text.length - r.length);
-    }
-  }
-  private splice(ops: AcpSplice[]) {
-    const buf = this.buf;
-
-    // Edwin shifts point like an after-marker and does not shift window start. Keep the reader on the old text,
-    // except at EOF. Positions inside a replaced span retain their offset as far as the replacement permits.
-    const Ed = FR.Ed!, frame = this.frame, w = Ed.leaves(frame.wroot).find(w => w.buffer === buf);
-    let pt = this.readingPoint(frame.buffer === buf ? frame.point() : buf.pt), mark = buf.mark, start = w?.start ?? 0;
-    this.scrollPaused = false; // point now has before-gravity on the old text; normal motion to EOF resumes follow
-    const tail = buf.rope.length - pt, follow = !this.place?.point && tail <= 1;
-    for (const [pos, n, text] of ops) {
-      const move = (p: number, after = false) => p < pos || (p === pos && !after) ? p
-        : p >= pos + n ? p + text.length - n : pos + Math.min(p - pos, text.length);
-      pt = move(pt); if (mark != null) mark = move(mark);
-      start = move(start, !follow && !n && text.endsWith('\n'));
-    }
-    Ed.applyOps(buf, ops, 'agent');
-    buf.mark = mark;
-    if (w) w.start = start;
-    if (frame.buffer === buf) frame.setPoint(follow ? buf.rope.length - tail : pt);
-  }
-}
-
-class AcpBackend implements CardBackend {
-  declare n: AcpNode; declare L: AcpLive; declare spawn: boolean;
-  declare seq: number; declare epoch: number | null; declare sum: SessionSummary | null; declare session: AcpSessionInfo;
-  private replayFrom = 0;
-  private replacingJournal = false;
-  declare tries: number; declare rid: number; declare rids: Map<number, AcpReqCtx>;
-  declare items: AcpItem[]; declare changed: Set<AcpItem>; declare byMsg: Map<string, AcpChunkItem>; declare byTool: Map<string, AcpToolItem>;
-  declare pending: Map<number, AcpPending>; declare waiting: Map<string, AcpNoteItem>; declare panels: Map<number, HTMLElement>;
-  readonly unheld = new Map<number, AcpPending>();   // unanswerable since hello; retain metadata for the replayed outcome
-  statusItem?: AcpStatusItem;
-  declare draft: string | null; declare seenSent: number;
-  declare ws: WebSocket | null; declare timer: number | undefined; declare raf: number | undefined;
-  declare waitHub: boolean; declare final: boolean; declare opened: boolean; declare helloSeen: boolean; declare replayed: boolean;
-  declare gone?: boolean; declare missing?: boolean; declare failed?: string | null; declare restarting?: boolean; declare disposed?: boolean;
-  declare ended?: number | null; declare cleared?: boolean; declare authNeeded?: boolean;
-  declare modeSeen?: string; declare modeWanted?: string | null; declare planKey?: string; declare stateKey?: string;
-  editor: AcpEditor | null = null;
-  transcript: AcpTranscript | null = null;
-  transcriptTried = false;
-  editPrefix = 0;
-  readonly agents: boolean;
-  constructor(n: AcpNode, L: AcpLive, agents: boolean) {
-    this.agents = agents;
-    this.n = n; this.L = L; this.spawn = !!n._spawn; delete n._spawn;   // spawn fields only for a card made in this page (SEC-2)
-    this.seq = 0; this.epoch = null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
-    this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();
-    this.panels = new Map(); this.draft = null; this.seenSent = 0;
-    ACP_COMPOSERS.add(this); this.editorAvailability();
-    this.mountTranscript();
-    this.connect();
-  }
-  get dead() { return this.gone || this.missing || !this.sum?.alive; }
-  get parked() { return false; }
-  state(): SessionState | '' { return this.gone || this.missing ? 'exited' : ACP_STATES.has(this.sum?.state) ? this.sum!.state : ''; }
-  stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
-  promptable(): boolean { return !this.dead && !this.sum!.fault && this.sum!.acp?.activity === 'none' && this.draft == null && this.replayed && this.ws?.readyState === 1; }
-  modeNow(): string { return this.modeSeen ?? (this.sum?.acp?.modeId || this.session.modes?.currentModeId || ''); }   // the agent's latest word wins
-  mode(): string { return this.modeWanted ?? this.modeNow(); }
-  connect() {
-    if (this.disposed) return;
-    clearTimeout(this.timer); WAKE.delete(this);
-    this.waitHub = false; this.final = false; this.opened = false; this.helloSeen = false; this.replayed = false;   // per connection (F-A4)
-    const n = this.n, ws = this.ws = new WebSocket(hWs(null, '/acp'));
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ t: 'open', id: n.id, since: this.seq, ...(this.spawn ? { agent: n.agent, cwd: n.cwd } : this.epoch != null ? { epoch: this.epoch } : {}) }));
-      this.opened = true;
-    };
-    ws.onmessage = ev => { if (ws !== this.ws) return; let m; try { m = JSON.parse(ev.data); } catch { return; } this.onMessage(m); };
-    ws.onclose = ev => { if (ws === this.ws) this.onClose(ev); };
-    this.schedule();
-  }
-  onMessage(m: AcpServerMsg) {
-    if (m.t === 'hello') {
-      const info = m.info || {} as AcpInfo;
-      if (m.status === 'new' && this.n.adopted) { delete this.n.adopted; dirty(); }
-      this.helloSeen = true; this.tries = 0; this.spawn = false; this.missing = false; this.gone = false; this.failed = null;
-      this.L.el.classList.remove('net-wait');
-      if (m.reset) this.clear();   // F-A1: transcript, pending and cursor, before the replay
-      this.replayed = false; this.replayFrom = m.from;
-      if (!this.seq) this.replacingJournal = true; // fresh attach or reset, not a since-cursor catch-up
-      if (info.createdAt !== this.epoch) this.seenSent = 0;
-      this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
-      if (m.from > this.seq + 1) this.add({ k: 'note', text: '… earlier messages not shown (replay truncated)' });
-      // An answer may have been lost with the old socket: what the hub still holds can be answered again, the rest is gone
-      const held = new Set((Array.isArray(info.acp?.pending) ? info.acp.pending : []).map(x => Number(x?.req)));
-      for (const [req, p] of this.pending) if (held.has(req)) p.sent = false; else this.retireRequest(req);
-      this.setInfo(info);
-    } else if (m.t === 'ev') this.fold(m.ev);
-    else if (m.t === 'replayed') {
-      this.seq = Math.max(this.seq, m.head || 0); this.replayed = true; this.unheld.clear(); this.syncStatus();
-      if (this.draft != null) this.draftBack(); this.schedule();
-    }
-    else if (m.t === 'info') this.setInfo(m.info || {} as AcpInfo);
-    else if (m.t === 'error') this.onError(m);
-    else if (m.t === 'gone') this.goneElsewhere(m.epoch);
-  }
-  onError(m: Extract<AcpServerMsg, { t: 'error' }>) {
-    const ctx = m.rid != null ? this.rids.get(m.rid) : null, name = this.n.name, why = vtext(m.error) || vtext(m.code);
-    if (ctx) this.rids.delete(m.rid!);
-    if (!this.helloSeen && !ctx) {   // a failed open: the web closes 1000 and nothing reconnects (F-A4)
-      this.final = true;
-      if (m.code === 'not_found' || this.spawn) this.missing = true;   // a spawning open that failed left no session either
-      this.failed = m.code === 'not_found' ? null : why;
-      return this.schedule();
-    }
-    if (ctx?.t === 'kill' && this.restarting) {
-      if (m.code === 'not_found') return this.renew();   // already forgotten: start the new session straight away
-      this.restarting = false;
-    }
-    if (m.code === 'stale') toast(name + ': this request belongs to an ended session');
-    else if (m.code === 'already_resolved') toast(name + ': already answered elsewhere');
-    else if (ctx) toast(name + ': ' + why);
-    else this.add({ k: 'note', cls: 'err', text: why });
-    const p = ctx?.req != null && ctx.epoch === this.epoch ? this.pending.get(ctx.req) : null;
-    if (p) { if (m.code === 'stale' || m.code === 'already_resolved') this.retireRequest(ctx!.req!); else p.sent = false; }
-    if (ctx?.t === 'prompt') this.draftBack();
-    if (ctx?.t === 'set_mode') this.modeWanted = null;
-    this.schedule();
-  }
-  onClose(ev: CloseEvent) {
-    if (this.disposed) return;
-    if (this.restarting && ev.code === 1000) return this.renew();   // the kill-forget finished: a new session (F-A3)
-    this.restarting = false; this.replayed = false;
-    // §3.5.4: 1000/1008/1009 are final and keep the card's state; 1013 waits for the hub; the rest back off.
-    if (this.final || this.gone || [1000, 1008, 1009].includes(ev.code)) {
-      this.final = true; WAKE.delete(this); this.L.el.classList.remove('net-wait');
-      if (ev.code === 1008 || ev.code === 1009) this.failed = 'connection closed: ' + (ev.code === 1009 ? 'message too big' : 'protocol error') + ' (' + ev.code + ')';
-      else if (!this.missing && !this.gone && !this.failed) this.failed = 'connection closed';
-      if (this.draft != null) this.draftBack();
-      return this.schedule();
-    }
-    this.L.el.classList.add('net-wait'); WAKE.add(this); this.schedule();
-    if (ev.code === 1013) { this.waitHub = true; this.timer = setTimeout(() => this.wake(), 30000); return; }
-    netKick();
-    if (NET.state !== 'signed_out' && NET.state !== 'forbidden') this.timer = setTimeout(() => this.connect(), backoff(this.tries++));
-  }
-  wake() { if (!this.disposed && !this.final && this.ws?.readyState! > 1) { this.tries = 0; this.connect(); } }
-  reconnect() { if (!this.disposed && this.ws?.readyState! > 1) { this.tries = 0; this.failed = null; this.connect(); } }
-  // /rpc or /acp `gone`: the session was forgotten in another tab or by wb; never respawn on our own (ROB-19)
-  goneElsewhere(epoch?: number | null) {
-    if (epoch != null && ACP_FOLD_CHOICES.get(this.n.id)?.epoch === epoch) ACP_FOLD_CHOICES.delete(this.n.id);
-    if (this.disposed || this.restarting || this.gone) return;
-    if (epoch != null && (epoch === this.ended || (this.epoch != null && epoch !== this.epoch))) return;   // F-A3: our own restart's old epoch
-    this.gone = true; this.final = true; clearTimeout(this.timer); WAKE.delete(this); this.L.el.classList.remove('net-wait');
-    try { this.ws?.close(); } catch {}
-    if (this.draft != null) this.draftBack();
-    this.schedule();
-  }
-  setInfo(info: AcpInfo) {
-    const { session, ...sum } = info;
-    if (session) this.session = session;
-    this.sum = sum; sessPut(sum); this.schedule();
-  }
-  refresh() {   // sessChanged: /rpc may carry a fresher summary of the same incarnation
-    const s = SESS[this.n.id]; if (s && s.createdAt === this.epoch) this.sum = s;
-    this.schedule(); this.maybeSeen();
-  }
-  send(m: AcpClientMsg, ctx?: AcpReqCtx, early?: boolean): boolean {   // early: also before this connection's hello, for requests the epoch guards
-    if (!this.opened || this.ws?.readyState !== 1 || !(early || this.helloSeen)) return false;
-    if (ctx) { m.rid = ++this.rid; this.rids.set(m.rid, ctx); if (this.rids.size > 100) this.rids.delete(this.rids.keys().next().value!); }
-    this.ws!.send(JSON.stringify(m)); return true;
-  }
-  prompt(text: string, composer?: boolean) {
-    const blocks: JsonObject[] = [{ type: 'text', text }];
-    if (new TextEncoder().encode(JSON.stringify(blocks)).length > PROMPT_MAX) throw new Error(this.n.name + ': the prompt is over 8 MiB');
-    if (!this.promptable()) {
-      const s = this.sum!;
-      throw new Error(this.n.name + (this.dead ? ' is not running' : s.fault ? ' has a fault: ' + vtext(s.fault.message) : s.acp?.activity !== 'none' || this.draft != null ? ' is busy' : ' is not connected'));
-    }
-    this.send({ t: 'prompt', blocks }, { t: 'prompt' });
-    if (composer) this.draft = text;   // F-A5: the composer keeps the text until this prompt's echo
-    this.schedule();
-  }
-  submit() { const text = this.L.ta.value; if (!text.trim() || this.draft != null || this.editor) return; try { this.prompt(text, true); } catch (e) { toast(e.message); } }
-  editorAvailability() {
-    const b = $('.ag-edit', this.L.body) as HTMLButtonElement | null; if (!b) return;
-    b.hidden = !frPromptAvailable();
-    b.disabled = !!this.disposed || this.L.ta.disabled || this.draft != null || !!this.editor;
-  }
-  mountTranscript() {
-    if (!this.agents || this.transcriptTried || this.disposed || !frPromptAvailable()) return;
-    this.transcriptTried = true;   // decide on the first ready transition, never after the user leaves a control
-    if (this.L.el.contains(document.activeElement) || this.editor
-        || [...this.pending.values()].some(p => p.kind === 'elicitation' && p.request.mode !== 'url')) return;
-    const Ed = FR.Ed!, L = FR.L!, host = el('div', 'ag-reader');
-    let buf: EdwinBuffer | null = null, frame: EdwinFrame | null = null;
-    let reader: AcpTranscript;
-    try {
-      buf = L.call('get-buffer-create', [L.call('generate-new-buffer-name', [' *agent-transcript ' + this.n.id + '*'])]) as EdwinBuffer;
-      buf.mode = 'wb-agent-transcript-mode';
-      Object.defineProperty(buf, 'readOnly', { value: true, writable: false });
-      host.setAttribute('role', 'region'); host.setAttribute('aria-label', 'Agent transcript');
-      frame = Ed.makeFrame(host, { buffer: buf, kind: 'card', fontSize: FR_FONT });
-      $('.ed-input', host)!.setAttribute('aria-label', 'Agent transcript keyboard input');
-      reader = new AcpTranscript(this.n.id, buf, frame);
-      frTranscriptKeymap(reader.canFold);
-    } catch (e) {
-      this.destroyTranscript(buf, frame ?? Ed.E.frames.find(f => f.root === host) ?? null);
-      console.warn('agent transcript: Edwin frame not loaded', e);
-      return;
-    }
-    this.transcript = reader;
-    ACP_READERS.set(buf, this);
-    this.L.logEl.replaceWith(acpReaderActions(reader), host);
-    this.L.logEl.replaceChildren();
-    for (const it of this.items) delete it.el;
-    this.changed = new Set(this.items);
-    this.schedule();
-  }
-  destroyTranscript(buf: EdwinBuffer | null, frame: EdwinFrame | null) {
-    $('.ag-reader-actions', this.L.body)?.remove();
-    try { frame?.destroy(); } catch (e) { console.warn('agent transcript: could not destroy frame', e); }
-    if (buf) {
-      ACP_READERS.delete(buf);
-      try { if (FR.Ed!.E.buffers.includes(buf)) FR.L!.call('kill-buffer', [buf]); } catch (e) { console.warn('agent transcript: could not kill buffer', e); }
-    }
-  }
-  fallbackTranscript(reader: AcpTranscript) {
-    this.transcript = null;
-    this.destroyTranscript(reader.buf, reader.frame);
-    reader.frame.root.replaceWith(this.L.logEl);
-    this.changed = new Set(this.items);
-  }
-  composerKey(e: KeyboardEvent): boolean {
-    if (!frPromptAvailable() || e.isComposing) { this.editPrefix = 0; return false; }
-    if (e.key === 'Control') return false;   // releasing Ctrl between the two chords keeps the prefix
-    const ctrl = e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey, key = e.key.toLowerCase(), now = performance.now();
-    if (ctrl && key === 'c') { this.editPrefix = now; return false; }   // a lone C-c still copies
-    const open = ctrl && key === 'e' && this.editPrefix > 0 && now - this.editPrefix < 1500;
-    this.editPrefix = 0;
-    if (!open) return false;
-    e.preventDefault(); e.stopPropagation(); this.editPrompt(); return true;
-  }
-  editPrompt() {
-    if (this.editor) { this.editor.frame.focus(); return; }
-    if (!frPromptAvailable() || this.disposed || this.L.ta.disabled || this.draft != null) return;
-    const Ed = FR.Ed!, L = FR.L!, root = el('div', 'ag-editor'), head = el('div', 'ag-editor-head'), host = el('div', 'ag-editor-host');
-    const send = el('button', '', 'Send · C-c C-c'), back = el('button', '', 'Back · C-c C-k');
-    send.type = back.type = 'button'; send.onclick = () => this.finishPrompt(true); back.onclick = () => this.finishPrompt(false);
-    head.append(el('span', '', 'Prompt · local, unsaved'), send, back); root.append(head, host);
-    let buf: EdwinBuffer | null = null, frame: EdwinFrame | null = null;
-    try {
-      frPromptKeymap();
-      buf = L.call('get-buffer-create', [L.call('generate-new-buffer-name', [' *agent-prompt*'])]) as EdwinBuffer;
-      buf.mode = 'wb-agent-prompt-mode'; buf.text = this.L.ta.value; buf.pt = buf.text.length; buf.modified = false;
-      $('.ag-transcript', this.L.body)!.append(root);
-      frame = Ed.makeFrame(host, { buffer: buf, kind: 'card', fontSize: FR_FONT });
-      this.editor = { buf, frame, root }; ACP_DRAFTS.set(buf, this);
-      frame.focus(); Ed.withFrame(frame, () => L.call('evil-insert-state'));
-      this.L.ta.readOnly = true; this.editorAvailability(); this.schedule();
-    } catch (e) {
-      this.editor = null;
-      try { frame?.destroy(); } finally { if (buf) { ACP_DRAFTS.delete(buf); L.call('kill-buffer', [buf]); } root.remove(); }
-      toast('Prompt editor: ' + (e?.message || e));
-    }
-  }
-  finishPrompt(send: boolean, focus = true) {
-    const ed = this.editor; if (!ed) return;
-    this.editor = null; ACP_DRAFTS.delete(ed.buf);
-    this.L.ta.value = ed.buf.text; this.L.ta.readOnly = this.draft != null;
-    try { ed.frame.destroy(); } finally {
-      try { FR.L!.call('kill-buffer', [ed.buf]); } finally { ed.root.remove(); this.editorAvailability(); }
-    }
-    if (!this.disposed) { if (send) this.submit(); if (focus) this.L.ta.focus(); this.schedule(); }
-  }
-  input(d: string) {   // duck typing: a trailing \r prompts (or throws); anything else drafts into the composer
-    if (!d.endsWith('\r')) { this.L.ta.value += d; return; }
-    this.prompt(d.slice(0, -1));
-  }
-  echoed() { this.draft = null; this.L.ta.value = ''; }
-  draftBack() { this.draft = null; this.schedule(); }   // the text never left the composer
-  cancel() { this.send({ t: 'cancel' }); }
-  setMode(modeId: string) { if (this.send({ t: 'set_mode', modeId }, { t: 'set_mode' })) this.modeWanted = modeId; else toast(this.n.name + ': not connected'); this.schedule(); }
-  revive() { if (!this.send({ t: 'revive' }, { t: 'revive' })) toast(this.n.name + ': not connected'); }
-  authenticate(methodId: string) { if (!this.send({ t: 'authenticate', methodId }, { t: 'authenticate' })) toast(this.n.name + ': not connected'); }
-  answer(req: number, t: 'permission' | 'elicitation', body: { outcome: JsonValue } | { response: JsonValue }, p: AcpPending, ep: number | null) {   // p, ep: the request and the incarnation its panel was rendered from (ROB-2)
-    if (this.pending.get(req) !== p || ep !== this.epoch || p.sent) return;
-    if (this.gone || this.missing) { this.pending.delete(req); this.schedule(); return toast(this.n.name + ': this request belongs to an ended session'); }
-    if (!this.send({ t, req, epoch: ep, ...body } as AcpClientMsg, { t, req, epoch: ep }, true)) return toast(this.n.name + ': not connected');
-    p.sent = true; this.schedule();
-  }
-  answerPermission(req: number, optionId: string, p: AcpPending, ep: number | null) { this.answer(req, 'permission', { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } }, p, ep); }
-  answerElicitation(req: number, response: JsonObject, p: AcpPending, ep: number | null) { this.answer(req, 'elicitation', { response }, p, ep); }
-  // Start new session (F-A3): forget this one, wait for the close 1000, then open a new one with the spawn fields
-  restart() {
-    if (this.restarting || this.disposed) return;
-    if (this.gone || this.missing) return this.renew();
-    if (!this.send({ t: 'kill', forget: true }, { t: 'kill' })) return toast(this.n.name + ': not connected; reconnect first');
-    this.restarting = true; this.ended = this.epoch; this.schedule();
-  }
-  renew() {
-    const old = this.ws; this.ws = null; try { old?.close(); } catch {}
-    this.restarting = false; this.missing = false; this.gone = false; this.failed = null; this.sum = null; this.session = {}; this.draft = null;
-    this.clear(); this.spawn = true; this.tries = 0; this.connect();
-  }
-  end() { this.send({ t: 'kill', forget: false }, { t: 'end' }); }   // the card stays, detached and revivable
-  // The card goes: forget the session. Without an open socket the kill waits for the server (as for PTY cards).
-  kill() {
-    if (this.disposed) return;
-    const ws = this.ws, epoch = this.epoch, ended = this.gone || this.missing;
-    if (!ended && this.opened && ws?.readyState === 1) {
-      this.stop(); ws.send(JSON.stringify({ t: 'kill', forget: true }));
-      setTimeout(() => { try { ws.close(); } catch {} }, 5000);   // the web closes 1000 after the ok; the hub has the kill either way
-      return;
-    }
-    this.dispose();
-    if (!ended) new Reap('/acp', { t: 'open', id: this.n.id, since: this.seq }, { t: 'kill', forget: true }, (m: Extract<AcpServerMsg, { t: 'hello' }>) => epoch == null || m.info?.createdAt === epoch);
-  }
-  stop() {
-    this.disposed = true;
-    ACP_COMPOSERS.delete(this); clearTimeout(this.timer); WAKE.delete(this); cancelAnimationFrame(this.raf!);
-    try { this.finishPrompt(false, false); } finally {
-      const reader = this.transcript;
-      if (reader) { this.transcript = null; this.destroyTranscript(reader.buf, reader.frame); reader.frame.root.remove(); }
-    }
-  }
-  dispose() { this.stop(); try { this.ws?.close(); } catch {} }   // the card went in another tab: close here, the session is not ours to end
-  maybeSeen() {   // seen only when the user can see the result (§3.4.6)
-    const s = this.sum, a = s?.acp;
-    if (!a || !(VIEW === 'canvas' && activeId === this.n.id || VIEW === 'agents' && live.$agents === this.L && !this.L.el.hidden) || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    if ((s.state !== 'done' && s.state !== 'error') || a.headSeq <= a.seenSeq || this.seenSent >= a.headSeq) return;
-    if (this.send({ t: 'seen', seq: a.headSeq })) this.seenSent = a.headSeq;
-  }
-  text(max = 40): string {   // the transcript's last lines as plain text: read_node, snapshots, the navigator
-    const out: string[] = [];
-    for (let i = this.items.length - 1; i >= 0 && out.length < max; i--) {
-      const it = this.items[i], t = it.k === 'user' ? '› ' + it.text : it.k === 'asst' ? it.text : it.k === 'note' ? '· ' + it.text
-        : it.k === 'tool' ? '⚙ ' + (vtext(it.kind) || 'tool') + ' ' + vtext(it.title) + ' [' + vtext(it.status) + ']' : '';
-      if (t) out.unshift(...t.split('\n').slice(-(max - out.length)));
-    }
-    return out.join('\n');
-  }
-  clear() {   // the panels go at once: no button of the old incarnation survives until the next frame
-    this.items = []; this.changed.clear(); this.byMsg.clear(); this.byTool.clear(); this.pending.clear(); this.waiting.clear();
-    this.unheld.clear(); this.statusItem = undefined;
-    for (const P of this.panels.values()) P.remove();
-    this.panels.clear();
-    this.seq = 0; this.cleared = true; this.authNeeded = false; this.modeSeen = undefined;
-  }
-  add<T extends AcpItemSeed>(seed: T, seq = this.seq): T & { seq: number } {
-    const it = Object.assign(seed, { seq }); this.items.push(it); this.changed.add(it); return it;
-  }
-  holdRequest(req: number, p: AcpPending, title: string) {
-    this.pending.set(req, p);
-    if (this.agents) p.item = this.add({ k: 'note', cls: 'held', request: p.kind === 'permission' ? 'Permission' : 'Elicitation', text: 'waiting' + (title ? ' — ' + title : '') }, req);
-  }
-  retireRequest(req: number) {
-    const p = this.pending.get(req);
-    this.pending.delete(req);
-    if (p?.item) { this.unheld.set(req, p); p.item.text = 'no longer pending'; delete p.item.cls; this.changed.add(p.item); }
-  }
-  resolveRequest(req: number, label: 'Permission' | 'Elicitation', p: AcpPending | undefined, outcome: string): AcpNoteItem {
-    this.pending.delete(req); this.unheld.delete(req);
-    if (!p?.item) return this.add({ k: 'note', text: outcome, request: this.agents ? label : undefined }, req);
-    p.item.text = outcome; delete p.item.cls; this.changed.add(p.item); return p.item;
-  }
-  fold(ev: JournalEvent | undefined) {
-    if (!ev || !(ev.seq > this.seq)) return;   // the cursor: an event never applies twice
-    // The hub stamps a coalesced text run with its last event's seq and timestamp; hello.from
-    // is the first covered seq of the retained suffix, even when pinned requests precede it.
-    const from = this.replayed ? ev.seq : Math.min(ev.seq, Math.max(this.seq + 1, this.replayFrom));
-    this.seq = ev.seq;
-    try { this.apply(ev, from); } catch (e) { console.warn('acp: event ' + ev.seq + ' not shown', e); }
-    const update = ev.e === 'update' && ev.update?.sessionUpdate;
-    this.schedule(typeof update === 'string' && (Object.hasOwn(CHUNK_KIND, update) || update === 'tool_call' || update === 'tool_call_update'));
-  }
-  apply(ev: JournalEvent, from: number) {
-    switch (ev.e) {
-      case 'prompt': {
-        this.byMsg.clear();
-        const blocks = Array.isArray(ev.prompt) ? ev.prompt : [], text = blocks.map(blockText).join('');
-        this.add({ k: 'user', text, closed: true, journalKey: this.agents
-          ? 'prompt:' + ev.seq + ':' + ev.ts + ':' + (blocks.length === 1 ? acpJournalBlock(blocks[0]) : JSON.stringify(blocks)) : undefined });
-        if (this.draft != null && text === this.draft) this.echoed();
-        break;
-      }
-      case 'update': this.update(ev.update || {}, from, ev.ts, ev.sessionId); break;
-      case 'turn_end': this.add(ev.stopReason === 'end_turn' ? { k: 'sep' } : { k: 'note', text: 'stopped: ' + vtext(ev.stopReason) }); break;
-      case 'turn_error': this.add({ k: 'note', cls: 'err', text: 'turn failed: ' + vtext(ev.message) }); break;
-      case 'setup_error':
-        this.add({ k: 'note', cls: 'err', text: (ev.code === 'revive_failed' ? 'could not revive: ' : 'setup failed: ') + vtext(ev.message) });
-        if (ev.code === 'auth_required') this.authNeeded = true;
-        break;
-      case 'permission': {
-        const toolCall = ev.toolCall && typeof ev.toolCall === 'object' ? ev.toolCall : {};
-        if (toolCall.toolCallId != null) this.tool(toolCall);
-        this.holdRequest(ev.seq, { kind: 'permission', toolCall, options: Array.isArray(ev.options) ? ev.options : [] }, vtext(toolCall.title));
-        break;
-      }
-      case 'permission_resolved': {
-        const req = Number(ev.req), p = this.pending.get(req) ?? this.unheld.get(req), o = ev.outcome as JsonObject | null;
-        const opt = p?.options?.find(x => x?.optionId === o?.optionId), by = ev.by && ev.by !== 'user' ? ' (by ' + vtext(ev.by) + ')' : '';
-        const verb = /^allow/.test(vtext(opt?.kind)) ? 'allowed' : /^reject/.test(vtext(opt?.kind)) ? 'rejected' : 'answered';
-        this.resolveRequest(req, 'Permission', p, o?.outcome === 'selected' ? verb + ': ' + vtext(opt?.name || o.optionId) + by : 'permission cancelled' + by);
-        break;
-      }
-      case 'elicitation': {
-        const request = ev.request && typeof ev.request === 'object' ? ev.request : {};
-        this.holdRequest(ev.seq, { kind: 'elicitation', request }, vtext(request.message)); break;
-      }
-      case 'elicitation_resolved': {
-        const req = Number(ev.req), p = this.pending.get(req) ?? this.unheld.get(req), q = p?.request, r = ev.response as JsonObject | null;
-        const by = ev.by && ev.by !== 'user' ? ' (by ' + vtext(ev.by) + ')' : '';
-        if (q?.mode === 'url' && r?.action === 'accept') {
-          const host = urlHost(q.url), it = this.resolveRequest(req, 'Elicitation', p, 'waiting for ' + host + '…');
-          it.host = host; this.waiting.set(vtext(q.elicitationId), it);
-        } else {
-          const action = r?.action === 'decline' ? 'declined' : r?.action === 'cancel' ? 'cancelled' : 'answered';
-          this.resolveRequest(req, 'Elicitation', p, 'question ' + action + by);
-        }
-        break;
-      }
-      case 'elicitation_complete': {
-        const id = vtext(ev.elicitationId), it = this.waiting.get(id);
-        if (it) { this.waiting.delete(id); it.text = it.host + ': completed'; this.changed.add(it); } else this.add({ k: 'note', text: 'completed' });
-        break;
-      }
-      case 'spawn': this.authNeeded = false; this.add({ k: 'note', text: ev.via === 'revive' ? 'agent restarted to revive the session' : 'agent started' }); break;
-      case 'session': {
-        const mode = (ev.modes as JsonObject | null)?.currentModeId;
-        this.session.configOptions = ev.configOptions;
-        this.modeSeen = typeof mode === 'string' ? mode : undefined;
-        this.syncStatus();
-        this.authNeeded = false; this.add({ k: 'note', text: ev.via === 'load' ? 'resumed via load' : ev.via === 'resume' ? 'resumed' : 'session ready' }); break;
-      }
-      case 'authenticate': this.add({ k: 'note', text: 'authenticating…' }); break;
-      case 'mode':
-        this.modeSeen = vtext(ev.modeId);
-        if (this.agents) this.syncStatus();
-        else this.add({ k: 'note', text: 'mode: ' + vtext((this.session.modes?.availableModes || []).find(x => x?.id === ev.modeId)?.name || ev.modeId) });
-        break;
-      case 'config': this.session.configOptions = ev.configOptions; this.syncStatus(); break;
-      case 'notice': this.add({ k: 'note', cls: ev.level === 'error' ? 'err' : ev.level === 'warn' ? 'warn' : '', text: vtext(ev.text) }); break;
-      case 'exit': this.add({ k: 'note', text: 'agent exited' + (ev.reason ? ' (' + vtext(ev.reason) + ')' : '') }); break;
-    }
-  }
-  update(u: JsonObject, from: number, ts: number, sessionId?: string) {
-    const tag = u.sessionUpdate, k = typeof tag === 'string' && Object.hasOwn(CHUNK_KIND, tag) ? CHUNK_KIND[tag] : undefined;
-    if (k) {   // a chunk joins the open item of its kind and messageId, else the last item when neither has one
-      const mid = u.messageId == null ? null : vtext(u.messageId), key = k + '\n' + mid, last = this.items[this.items.length - 1];
-      let it = mid != null ? this.byMsg.get(key) : last?.k === k && last.mid == null && !last.closed ? last : null;
-      const text = blockText(u.content);
-      if (!it) {
-        it = this.add({ k, text: '', mid });
-        if (this.agents) {
-          it.journalKey = k + ':' + from + (mid == null ? '' : ':msg:' + mid);
-          if (k === 'thought') it.first = { through: this.seq, ts, sessionId, text: acpJournalBlock(u.content) };
-        }
-        if (mid != null) this.byMsg.set(key, it);
-      } else if (it.first && it.first.sessionId === sessionId && it.first.text[0] !== 'j'
-          && from === (it.first.joined ?? it.first).through + 1 && acpTextBlock(u.content)) {
-        // Only adjacent text chunks can be one hub replay event. A messageId can also
-        // join chunks across intervening records on screen; those are not a replay run.
-        const run = it.first.joined ??= { through: this.seq, ts, text: it.first.text };
-        run.through = this.seq; run.ts = ts; run.text += text;
-      }
-      it.text += text; this.changed.add(it);
-      return;
-    }
-    if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') this.tool(u);
-    else if (u.sessionUpdate === 'plan') { this.session.plan = { entries: Array.isArray(u.entries) ? u.entries : [] }; this.syncStatus(); }
-    else if (u.sessionUpdate === 'current_mode_update') { this.modeSeen = vtext(u.currentModeId); this.syncStatus(); }
-    else if (u.sessionUpdate === 'config_option_update') { this.session.configOptions = u.configOptions; this.syncStatus(); }
-  }
-  tool(u: JsonObject) {   // tool_call and tool_call_update merge into one item per toolCallId; content replaces (ACP)
-    const id = vtext(u.toolCallId); let it = this.byTool.get(id);
-    if (!it) { it = this.add({ k: 'tool', id, status: 'pending' }); this.byTool.set(id, it); }
-    for (const f of ['title', 'kind', 'status'] as const) if (u[f] != null) it[f] = u[f];
-    for (const f of ['content', 'locations', 'rawInput', 'rawOutput'] as const) if (u[f] != null && it[f] !== u[f]) {
-      it[f] = u[f]; it.bodyVersion = (it.bodyVersion ?? 0) + 1;
-    }
-    this.changed.add(it);
-  }
-  private controlsDirty = true;
-  schedule(textOnly = false) {
-    if (!textOnly) this.controlsDirty = true;
-    if (!this.raf && !this.disposed) this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); });
-  }
-  render() {
-    const L = this.L, log = L.logEl; if (this.disposed || !log) return;
-    const reader = this.transcript;
-    if (reader) {
-      if (reader.frame.buffer !== reader.buf || !FR.Ed!.E.buffers.includes(reader.buf)) this.fallbackTranscript(reader);
-      else try {
-        reader.render(this.changed, !!this.cleared, this.epoch, !!this.replayed);
-        this.cleared = false;
-        if (this.changed.size || reader.painting) this.schedule(true);
-        else if (this.replacingJournal && this.replayed) { reader.finishReplay(); this.replacingJournal = false; }
-      } catch (e) {
-        this.fallbackTranscript(reader);
-        console.warn('agent transcript: Edwin paint failed', e);
-      }
-    }
-    if (!this.transcript) {
-      const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-      if (this.cleared) { this.cleared = false; log.replaceChildren(); }
-      for (const it of this.changed) { if (!it.el) log.append(it.el = acpItemEl(it)); acpFill(it); }
-      this.changed.clear();
-      if (stick) log.scrollTop = log.scrollHeight;
-    }
-    if (!this.controlsDirty) return;
-    this.controlsDirty = false;
-    this.renderPlan(); this.renderPending(); this.paint();
-    if (live.$agents === L) meshRender();
-  }
-  syncStatus() {
-    if (!this.agents) return;   // canvas cards keep their existing DOM plan and mode picker
-    const entries = acpPlanEntries(this.session);
-    const active = entries.find(e => e?.status === 'in_progress')?.content;
-    const plan = entries.length ? entries.filter(e => e?.status === 'completed').length + '/' + entries.length + ' completed' + (active ? ' · ' + vtext(active) : '') : '';
-    const mode = this.modeNow(), fields = mode ? ['Mode=' + mode] : [];
-    for (const o of Array.isArray(this.session.configOptions) ? this.session.configOptions : []) {
-      if (!o || typeof o !== 'object' || Array.isArray(o) || o.currentValue == null || !(o.name || o.id)) continue;
-      fields.push(vtext(o.name || o.id) + '=' + vtext(o.currentValue));
-    }
-    const settings = fields.join(' · ');
-    if (this.statusItem) {
-      if (this.statusItem.plan === plan && this.statusItem.settings === settings) return;
-      this.statusItem.plan = plan; this.statusItem.settings = settings; this.changed.add(this.statusItem);
-    } else if (plan || settings) this.statusItem = this.add({ k: 'status', plan, settings });
-  }
-  renderPlan() {
-    const box = $('.ag-plan', this.L.body)!;
-    if (this.transcript) { box.hidden = true; this.planKey = undefined; return; }
-    const es = acpPlanEntries(this.session), key = JSON.stringify(es);
-    if (key === this.planKey) return; this.planKey = key;
-    box.hidden = !es.length;
-    let d = box.firstChild as HTMLDetailsElement | null; if (!d) { d = el('details'); d.open = true; box.append(d); }
-    const st = (e: JsonObject | null) => Object.hasOwn(PLAN_GLYPH, vtext(e?.status)) ? vtext(e?.status) : 'pending';
-    d.replaceChildren(el('summary', '', 'Plan ' + es.filter(e => e?.status === 'completed').length + '/' + es.length), ...es.map(e => el('div', 'pe ' + st(e), PLAN_GLYPH[st(e)] + ' ' + vtext(e?.content))));
-  }
-  renderPending() {
-    const box = $('.ag-pend', this.L.body)!, sp = this.stateSpec(), key = sp ? sp.key : '';
-    if (key !== this.stateKey) { this.stateKey = key; acpStatePanel($('.ag-state', box)!, sp, this); }
-    for (const [req, P] of this.panels) if (!this.pending.has(req)) { P.remove(); this.panels.delete(req); }
-    for (const [req, p] of this.pending) {   // one panel per request, in req order; a kept panel keeps a half-filled form
-      let P = this.panels.get(req);
-      if (!P) {
-        P = p.kind === 'permission' ? this.permPanel(req, p) : this.elicitPanel(req, p); this.panels.set(req, P);
-        const next = [...this.panels].filter(([r]) => r > req).sort((a, b) => a[0] - b[0])[0];
-        box.insertBefore(P, next ? next[1] : null);
-      }
-      P.classList.toggle('sent', !!p.sent);
-    }
-  }
-  stateSpec(): AcpStateSpec | null {
-    const s = this.sum, a = s?.acp, renew: AcpStateAct = ['Start new session', () => this.restart(), 'go'];
-    const runs = 'Start new session runs ' + agentLabel(this.n.agent) + ' in ' + (vtext(this.n.cwd) || '(no folder)') + '.';
-    if (this.restarting) return { key: 'ending', text: 'Ending the session…' };
-    if (this.gone) return { key: 'gone', text: 'This session was ended elsewhere.', hint: runs, acts: [renew] };
-    if (this.missing) return { key: 'missing ' + this.failed, text: this.failed ? 'Could not open the session: ' + this.failed : 'No session for this card.', hint: runs, acts: [renew] };
-    if (this.failed) return { key: 'failed ' + this.failed, text: this.failed[0].toUpperCase() + this.failed.slice(1) + '.', acts: [['Reconnect', () => this.reconnect(), 'go']] };
-    if (!s) return null;
-    if (s.fault) {
-      const ended = !s.alive && !a?.revivable;   // F-A16, e.g. a quarantined load_failed session
-      return { key: 'fault ' + ended + ' ' + s.fault.message, text: 'Fault: ' + vtext(s.fault.message), ...(ended ? { hint: runs, acts: [renew] } : {}) };
-    }
-    if (!s.alive && !a?.revivable) return { key: 'ended', text: 'The session ended and cannot be revived.', hint: runs, acts: [renew] };   // F-A16
-    if (this.authNeeded && s.alive && a?.activity === 'none') return { key: 'auth ' + JSON.stringify(this.session.authMethods), auth: true, text: agentLabel(this.n.agent) + ' needs a login.', acts: [renew] };
-    return null;
-  }
-  permPanel(req: number, p: AcpPermPending): HTMLElement {
-    const tc = p.toolCall, d = el('div', 'ag-perm'), h = el('div', 'ph'), ep = this.epoch;
-    h.append(el('b', '', 'Permission'), el('span', 'tt', vtext(tc.title) || 'tool call')); if (tc.kind) h.append(el('span', 'kind', vtext(tc.kind)));
-    d.append(h);
-    const diff = Array.isArray(tc.content) ? tc.content.find(c => (c as JsonObject | null)?.type === 'diff') : null;
-    if (diff) d.append(lineDiff(diff as AcpDiffContent));
-    else if (tc.rawInput != null) { const j = JSON.stringify(tc.rawInput, null, 1) || ''; d.append(el('pre', 'raw', j.length > 2048 ? j.slice(0, 2048) + '…' : j)); }
-    const row = el('div', 'acts');
-    for (const o of p.options) {   // no keyboard shortcut: a stray Enter must not approve a tool
-      const kind = vtext(o?.kind), always = kind === 'allow_always' || kind === 'reject_always';
-      const b = el('button', kind.startsWith('allow') ? 'go' : '', vtext(o?.name || o?.optionId) + (always ? ' · remembered by ' + agentLabel(this.n.agent) : ''));
-      b.type = 'button'; b.dataset.kind = kind;
-      if (always) b.title = 'The agent stores this rule and applies it to its future sessions on this server';
-      b.onclick = () => this.answerPermission(req, vtext(o?.optionId), p, ep);
-      row.append(b);
-    }
-    d.append(row); return d;
-  }
-  elicitPanel(req: number, p: AcpElicitPending): HTMLElement {
-    const q = p.request, ep = this.epoch, answer = (r: JsonObject) => this.answerElicitation(req, r, p, ep), btn = (label: string, cls: string, fn: () => void) => { const b = el('button', cls, label); b.type = 'button'; b.onclick = fn; return b; };
-    const decline = btn('Decline', '', () => answer({ action: 'decline' })), cancel = btn('Cancel', '', () => answer({ action: 'cancel' })), row = el('div', 'acts');
-    if (q.mode === 'url') {   // F-A19: the full origin, never auto-opened, only https:
-      const d = el('div', 'ag-url'), code = el('code', 'u');
-      let u: URL | null = null; try { u = new URL(vtext(q.url)); } catch {}
-      const ok = u?.protocol === 'https:' && !!u.host, open = btn(ok ? 'Open ' + u!.host : 'Open', 'go open', () => { window.open(u!.href, '_blank', 'noopener,noreferrer'); answer({ action: 'accept' }); });
-      if (ok) { code.append('https://', el('b', '', u!.host), u!.pathname + u!.search + u!.hash); open.title = 'Opens ' + u!.origin + ' in a new tab'; }
-      else { code.textContent = vtext(q.url); open.disabled = true; open.title = 'Only https: addresses open from an agent card'; }
-      d.append(el('div', 'msg', vtext(q.message)), ok ? el('div', 'org', 'Origin: ' + u!.origin) : el('div', 'warn', 'Not an https: address: it cannot be opened from here.'), code);
-      row.append(open, decline, cancel); d.append(row); return d;
-    }
-    const d = el('div', 'ag-form'); d.append(el('div', 'msg', vtext(q.message)));
-    if (q.mode !== 'form' && !q.requestedSchema) { d.append(el('div', 'warn', 'This kind of question is not supported here (' + vtext(q.mode) + ').')); row.append(decline, cancel); d.append(row); return d; }
-    const f = elicitForm(q.requestedSchema), err = el('div', 'err'), accept = btn('Accept', 'go', () => { const r = check(); if (r.ok) answer({ action: 'accept', content: r.content }); });
-    const check = () => { const r = f.check(); accept.disabled = !r.ok; err.textContent = r.ok ? '' : r.err; return r; };
-    f.el.addEventListener('input', check); f.el.addEventListener('change', check);
-    row.append(accept, decline, cancel); d.append(f.el, err, row); check(); return d;
-  }
-  paint() {
-    const L = this.L, s = this.sum, a = s?.acp, ta = L.ta, go = $('.ag-row .go', L.body) as HTMLButtonElement, sel = $('.ag-mode', L.body) as HTMLSelectElement;   // .ag-row: the state panel has a .go too
-    const off = this.restarting || this.gone || this.missing || !s || !s.alive || a?.activity === 'setup';
-    ta.disabled = off; ta.readOnly = this.draft != null || !!this.editor; this.editorAvailability();
-    ta.placeholder = this.restarting ? 'Ending the session…' : this.gone || this.missing ? 'No session: Start new session, or ⑂ for a new card'
-      : !s ? 'Connecting…' : !s.alive ? (a?.revivable ? 'Detached: ↻ revive to continue' : 'Ended: Start new session, or ⑂ for a new card')
-      : a?.activity === 'setup' ? 'Starting…' : 'Message ' + agentLabel(this.n.agent) + ' (Enter sends, Shift+Enter is a new line)';
-    go.disabled = off || !this.promptable() || !!this.editor;
-    go.textContent = this.draft != null ? 'Sending…' : 'Send';
-    $('.ag-row .stop', L.body)!.hidden = !(s?.alive && a?.activity === 'turn');
-    const modes = (Array.isArray(this.session.modes?.availableModes) ? this.session.modes.availableModes : []).filter(m => m && m.id != null);
-    sel.hidden = modes.length < 2;
-    const mk = JSON.stringify(modes.map(m => [m.id, m.name]));
-    if (sel.dataset.key !== mk) { sel.dataset.key = mk; sel.replaceChildren(...modes.map(m => { const o = el('option', '', vtext(m.name || m.id)); o.value = vtext(m.id); o.title = vtext(m.description); return o; })); }
-    if (this.modeWanted != null && this.modeWanted === this.modeNow()) this.modeWanted = null;
-    if (sel.value !== this.mode()) sel.value = this.mode();
-    if (L.revive) L.revive.hidden = !(s && !s.alive && a?.revivable && !this.gone && !this.missing && !this.restarting);
-    const st = this.state(), badge = $('.badge', L.hdr)!;
-    $('.dot', L.hdr)!.className = 'dot' + (st ? ' st-' + st : '');
-    // Checked against the DOM: sessChanged writes the badge too, from a /rpc summary that may be older than this one.
-    if (live[this.n.id] === L) { if (badge.textContent !== badgeOf(this.n)) updateTitle(this.n); }
-    else badge.textContent = this.stateText();
-    badge.className = 'badge' + (st ? ' st-' + st : '');
-  }
-}
-// The kill of a card removed while its socket was down (§3.5.1): attach without spawning once the server is back, then end
-// the session, but only when `mine(hello)` says it is still the one the card had. It lives in this page only, so a reload
-// before the server returns leaves the session running.
-/* A message Reap sends: the open of /acp or /pty, then the kill. */
-type ReapMsg = { t: string; [k: string]: unknown };
-/* The hello of either socket, which `mine` checks. */
-type ReapHello = Extract<AcpServerMsg | PtyServerMsg, { t: 'hello' }>;
-class Reap<H extends ReapHello = ReapHello> implements Wakeable {
-  declare path: string; declare open: ReapMsg; declare kill: ReapMsg; declare mine: (hello: H) => boolean; declare h: Host | null; declare tries: number;
-  declare ws: WebSocket; declare timer: number | undefined; declare waitHub: boolean; declare done?: boolean;
-  constructor(path: string, open: ReapMsg, kill: ReapMsg, mine: (hello: H) => boolean = () => true, h: Host | null = null) { Object.assign(this, { path, open, kill, mine, h, tries: 0 }); this.connect(); }
-  connect() {
-    clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
-    const ws = this.ws = new WebSocket(hWs(this.h, this.path));
-    ws.onopen = () => ws.send(JSON.stringify(this.open));
-    ws.onmessage = ev => {
-      let m: AcpServerMsg | PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.t === 'hello') { this.done = true; if (this.mine(m as H)) ws.send(JSON.stringify(this.kill)); setTimeout(() => ws.close(), 50); }
-      else if (m.t === 'error' || m.t === 'gone') { this.done = true; ws.close(); }   // no session left to end
-    };
-    ws.onclose = ev => {
-      if (this.done || [1000, 1008, 1009].includes(ev.code)) return;
-      WAKE.add(this);
-      if (ev.code === 1013) { this.waitHub = true; this.timer = setTimeout(() => this.wake(), 30000); return; }
-      netKick();
-      if (NET.state !== 'signed_out' && NET.state !== 'forbidden') this.timer = setTimeout(() => this.connect(), backoff(this.tries++));
-    };
-  }
-  wake() { if (this.ws?.readyState > 1) { this.tries = 0; this.connect(); } }
-}
-function acpItemEl(it: AcpItem): HTMLElement {
-  if (it.k === 'thought') { const d = el('details', 'ag-thought'); d.append(el('summary', '', 'thinking'), el('div', 'ag-msg')); return d; }
-  return el('div', ({ user: 'ag-msg ag-user', asst: 'ag-msg ag-asst', tool: 'ag-tool', sep: 'ag-sep' } as Record<string, string>)[it.k] || 'ag-note');
-}
-function acpPlanEntries(session: AcpSessionInfo): (JsonObject | null)[] {
-  const entries = (session.plan as JsonObject | null)?.entries;
-  return Array.isArray(entries) ? entries as (JsonObject | null)[] : [];
-}
-function acpToolStatus(it: AcpToolItem) {
-  const status = vtext(it.status);
-  return Object.hasOwn(TOOL_GLYPH, status) ? status : 'pending';
-}
-function acpToolLocations(locations: AcpToolItem['locations']) {
-  const locs = Array.isArray(locations) ? locations as (AcpToolLocation | null)[] : [];
-  return locs.length ? locs.map(l => vtext(l?.path) + (l?.line != null ? ':' + vtext(l.line) : '')).join('  ') : null;
-}
-function acpToolText(item: JsonValue) {
-  const c = item as JsonObject | null;
-  return c?.type === 'terminal' ? '[terminal output not available]' : blockText(c?.content);
-}
-
-function acpReaderText(it: Exclude<AcpItem, AcpToolItem>): string {
-  if (it.k === 'user') return (it.closed ? 'Prompt: ' : 'User:\n  ') + acpIndent(it.text) + '\n';
-  if (it.k === 'asst' || it.k === 'thought') return (it.k === 'asst' ? 'Assistant:' : 'Thinking:') + '\n  ' + acpIndent(it.text) + '\n';
-  if (it.k === 'note') return (it.request ? it.request + ' #' + it.seq + ': ' : '· ') + acpIndent(it.text) + '\n';
-  if (it.k === 'status') return (it.plan ? 'Plan: ' + acpIndent(it.plan) + '\n' : '') + (it.settings ? 'Settings: ' + acpIndent(it.settings) + '\n' : '');
-  return '\n';   // normal turn end
-}
-function acpToolHeader(it: AcpToolItem): string {
-  return 'Tool: ' + acpIndent(vtext(it.kind) || 'tool') + ' [' + acpIndent(vtext(it.status) || 'pending') + '] ' + acpIndent(vtext(it.title)) + '\n';
-}
-// The reducer replaces fields on the same item between paints. Capture the header's body
-// revision by reference before yielding; formatting can still proceed one field at a time.
-function* acpToolFields({ locations, rawInput, content, rawOutput }: AcpToolItem): Generator<[string, string]> {
-  const locs = acpToolLocations(locations);
-  if (locs != null) yield ['  Location: ', locs];
-  if (rawInput != null) yield ['  Input:\n  ', vtext(rawInput)];
-  for (const c of Array.isArray(content) ? content : []) {
-    if ((c as AcpDiffContent | null)?.type === 'diff') {
-      const { title, lines, large } = acpDiff(c as AcpDiffContent, acpReaderField);
-      if (large == null) yield ['  Diff: ', title];
-      for (const [, line] of lines) yield ['  ', line];
-    } else {
-      const output = acpToolText(c);
-      if (output) yield ['  Output:\n  ', output];
-    }
-  }
-  if (rawOutput != null) yield ['  Output:\n  ', vtext(rawOutput)];
-}
-// Format long fields as the paint cursor consumes them; never flatten a multi-MiB
-// indented string before yielding the first piece.
-function* acpToolBody(it: AcpToolItem): Generator<string, string> {
-  let text = '';
-  for (const [label, field] of acpToolFields(it)) {
-    text += label;
-    for (let i = 0; i < field.length;) {
-      let j = Math.min(i + ACP_PAINT_CHARS, field.length);
-      // CRLF must normalize together; never split a surrogate pair between rope pieces.
-      if (j < field.length && (field[j - 1] === '\r' && field[j] === '\n' || /[\ud800-\udbff]/.test(field[j - 1]))) j++;
-      text += acpIndent(field.slice(i, j)); i = j;
-      if (text.length >= ACP_PAINT_CHARS) { yield text; text = ''; }
-    }
-    text += '\n';
-  }
-  return text;
-}
-function acpFill(it: AcpItem) {
-  const e = it.el!;
-  if (it.k === 'user' || it.k === 'asst') e.textContent = it.text;
-  else if (it.k === 'thought') e.lastChild!.textContent = it.text;
-  else if (it.k === 'note') {
-    e.hidden = it.cls === 'held';   // the pending panel already displays the request in the DOM fallback
-    e.textContent = it.text; e.classList.toggle('err', it.cls === 'err'); e.classList.toggle('warn', it.cls === 'warn');
-  }
-  else if (it.k === 'status') e.hidden = true;   // the DOM fallback has its own plan and settings
-  else if (it.k === 'tool') {
-    const st = acpToolStatus(it), h = el('div', 'th'), locs = acpToolLocations(it.locations);
-    h.append(el('span', 'tg ' + st, TOOL_GLYPH[st]), el('b', '', vtext(it.kind) || 'tool'), el('span', 'tt', vtext(it.title)));
-    const parts: HTMLElement[] = [h];
-    if (locs != null) parts.push(el('div', 'tl', locs));
-    for (const c of Array.isArray(it.content) ? it.content : []) parts.push(toolContent(c));
-    e.replaceChildren(...parts); e.dataset.status = st;
-  }
-}
-function toolContent(item: JsonValue): HTMLElement {
-  const c = item as JsonObject | null;
-  if (c?.type === 'diff') return lineDiff(c);
-  const t = acpToolText(item);
-  if (c?.type === 'terminal') return el('div', 'ag-note', t);
-  const lines = t.split('\n').length, pre = el('pre', lines > 20 ? 'clip' : '', t);
-  if (lines <= 20) return pre;
-  const box = el('div'), more = el('button', 'more', 'show all ' + lines + ' lines');
-  more.type = 'button'; more.onclick = () => { pre.classList.remove('clip'); more.remove(); };
-  box.append(pre, more); return box;
-}
-function acpStatePanel(box: HTMLElement, sp: AcpStateSpec | null, b: AcpBackend) {
-  box.hidden = !sp; box.replaceChildren(); if (!sp) return;
-  box.append(el('div', 'msg', sp.text));
-  if (sp.auth) {   // agent-handled methods are buttons; the others need a shell (§1.4)
-    for (const m of Array.isArray(b.session.authMethods) ? b.session.authMethods as (JsonObject | null)[] : []) {
-      if (!m || typeof m !== 'object') continue;
-      if (!m.type || m.type === 'agent') { const x = el('button', 'go', 'Log in: ' + vtext(m.name || m.id)); x.type = 'button'; x.title = vtext(m.description); x.onclick = () => b.authenticate(vtext(m.id)); box.append(x); }
-      else box.append(el('div', 'hint', vtext(m.name || m.id) + (m.description ? ': ' + vtext(m.description) : '') + '. Log in from a shell card on this server, then Start new session.'));
-    }
-  }
-  if (sp.hint) box.append(el('div', 'hint', sp.hint));
-  if (sp.acts) { const row = el('div', 'acts'); for (const [label, fn, cls] of sp.acts) { const x = el('button', cls || '', label); x.type = 'button'; x.onclick = fn; row.append(x); } box.append(row); }
-}
-// A tool call's diff content (30 §1.2): common prefix and suffix trimmed, an LCS over the middle when it is small enough,
-// 3 lines of context around each change.
-function acpDiff(d: AcpDiffContent, format?: (text: string) => string): { title: string; lines: [string, string][]; large?: string } {
-  const path = vtext(d.path), oldT = d.oldText == null ? null : vtext(d.oldText), newT = vtext(d.newText), title = path + (oldT == null ? ' (new file)' : '');
-  if ((oldT || '').length + newT.length > 200000) {
-    const count = (text: string) => { let n = 1; for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) n++; return n; };
-    return { title, lines: [['gap', 'diff too large: ' + path + ' (' + (oldT == null ? 0 : count(oldT)) + ' → ' + count(newT) + ' lines)']], large: newT };
-  }
-  const split = (text: string) => (format ? format(text) : text).split('\n');
-  const a = oldT == null ? [] : split(oldT), b = split(newT);
-  let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
-  let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
-  const am = a.slice(p, a.length - s), bm = b.slice(p, b.length - s), ops = a.slice(0, p).map(x => ['=', x]), m = am.length, n = bm.length;
-  if (m * n <= 1e6) {
-    const T = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-    for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) T[i][j] = am[i] === bm[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
-    let i = 0, j = 0;
-    while (i < m && j < n) { if (am[i] === bm[j]) { ops.push(['=', am[i]]); i++; j++; } else if (T[i + 1][j] >= T[i][j + 1]) ops.push(['-', am[i++]]); else ops.push(['+', bm[j++]]); }
-    while (i < m) ops.push(['-', am[i++]]);
-    while (j < n) ops.push(['+', bm[j++]]);
-  } else { for (const x of am) ops.push(['-', x]); for (const x of bm) ops.push(['+', x]); }
-  for (const x of a.slice(a.length - s)) ops.push(['=', x]);
-  const keep = ops.map(() => false);
-  ops.forEach(([o], i) => { if (o !== '=') for (let k = Math.max(0, i - 3); k <= Math.min(ops.length - 1, i + 3); k++) keep[k] = true; });
-  const lines: [string, string][] = [];
-  for (let i = 0; i < ops.length;) {
-    if (keep[i]) { const [o, t] = ops[i++]; lines.push([o === '+' ? 'add' : o === '-' ? 'del' : 'ctx', (o === '=' ? ' ' : o) + ' ' + t]); continue; }
-    let j = i; while (j < ops.length && !keep[j]) j++;
-    lines.push(['gap', '… ' + (j - i) + ' unchanged line' + (j - i === 1 ? '' : 's')]); i = j;
-  }
-  return { title, lines };
-}
-function lineDiff(d: AcpDiffContent): HTMLElement {
-  const { title, lines, large } = acpDiff(d), box = el('div', 'ag-diff');
-  box.append(el('div', 'dp', title));
-  if (large != null) {
-    box.append(el('div', 'gap', lines[0][1]));
-    const t = el('button', 'more', 'show new text'); t.type = 'button'; t.onclick = () => t.replaceWith(el('pre', '', large));
-    box.append(t);
-  } else {
-    const pre = el('pre');
-    for (const [cls, text] of lines) pre.append(el('div', cls, text));
-    box.append(pre);
-  }
-  return box;
-}
-// An elicitation form from requestedSchema (30 §1.4): one control per property, in object order.
-/* A field of an elicitation form: its schema, its control and how to read its value; and what the form's check says. */
-type AcpFormValue = string | number | boolean | string[];
-interface AcpFormField { key: string; p: any; req: boolean; ctl?: HTMLElement; get?: () => AcpFormValue | undefined; bad?: boolean }   // any: the property's JSON Schema from the agent
-type AcpFormCheck = { ok: true; content: JsonObject } | { ok: false; err: string };
-function elicitForm(schema: any): { el: HTMLElement; check: () => AcpFormCheck } {   // any: requestedSchema from the agent, a JSON Schema read by duck typing
-  const props = schema && typeof schema.properties === 'object' && schema.properties ? schema.properties : {};
-  const need = new Set<string>(Array.isArray(schema?.required) ? schema.required : []), box = el('div', 'fields'), fields: AcpFormField[] = [];
-  const choices = (p: any): { v: string; t: string }[] | null => {   // any: an enum's schema from the agent
-    if (Array.isArray(p.enum)) return p.enum.map((v: JsonValue, i: number) => ({ v: vtext(v), t: vtext(Array.isArray(p.enumNames) ? p.enumNames[i] ?? v : v) }));
-    const alt = p.oneOf || p.anyOf;
-    return Array.isArray(alt) && alt.length && alt.every(o => o && typeof o === 'object' && 'const' in o) ? alt.map(o => ({ v: vtext(o.const), t: vtext(o.title ?? o.const) })) : null;
-  };
-  for (const [key, raw] of Object.entries(props)) {
-    const p: any = raw && typeof raw === 'object' ? raw : {}, req = need.has(key), row = el('div', 'fld'), f: AcpFormField = { key, p, req };   // any: the property's JSON Schema from the agent
-    row.dataset.key = key;
-    row.append(el('span', 'lbl', vtext(p.title || key) + (req ? ' *' : '')));
-    const opts = p.type === 'string' ? choices(p) : null, items = p.type === 'array' && p.items && typeof p.items === 'object' ? choices(p.items) : null;
-    if (opts) {
-      const s = f.ctl = el('select'); if (!req) s.append(Object.assign(el('option', '', ''), { value: '' }));
-      for (const o of opts) s.append(Object.assign(el('option', '', o.t), { value: o.v }));
-      if (p.default != null) s.value = vtext(p.default);
-      f.get = () => s.value || undefined;
-    } else if (p.type === 'string') {
-      const type = ({ email: 'email', uri: 'url', date: 'date', 'date-time': 'datetime-local' } as Record<string, string>)[p.format] || 'text';
-      const i = f.ctl = p.maxLength > 200 && type === 'text' ? el('textarea') : Object.assign(el('input'), { type });
-      if (p.default != null) i.value = type === 'datetime-local' ? vtext(p.default).slice(0, 16) : vtext(p.default);
-      f.get = () => (i.value === '' ? undefined : type === 'datetime-local' ? new Date(i.value).toISOString() : i.value);
-    } else if (p.type === 'number' || p.type === 'integer') {
-      const i = f.ctl = Object.assign(el('input'), { type: 'number' });
-      if (p.minimum != null) i.min = vtext(p.minimum); if (p.maximum != null) i.max = vtext(p.maximum); i.step = p.type === 'integer' ? '1' : 'any';
-      if (p.default != null) i.value = vtext(p.default);
-      f.get = () => (i.value === '' ? undefined : Number(i.value));
-    } else if (p.type === 'boolean') {
-      const i = f.ctl = Object.assign(el('input'), { type: 'checkbox', checked: p.default === true });
-      f.get = () => i.checked;
-    } else if (items) {
-      const g = f.ctl = el('div', 'multi'), def = Array.isArray(p.default) ? p.default.map(vtext) : [];
-      for (const o of items) { const l = el('label'), c = Object.assign(el('input'), { type: 'checkbox', value: o.v, checked: def.includes(o.v) }); l.append(c, ' ' + o.t); g.append(l); }
-      f.get = () => { const v = ($$('input:checked', g) as HTMLInputElement[]).map(c => c.value); return v.length ? v : undefined; };
-    } else { f.ctl = el('span', 'warn', 'unsupported field (' + vtext(p.type || 'no type') + ')'); f.get = () => undefined; f.bad = true; }
-    row.append(f.ctl); if (p.description) row.append(el('span', 'hint', vtext(p.description)));
-    box.append(row); fields.push(f);
-  }
-  const check = (): AcpFormCheck => {
-    const content: JsonObject = {};
-    for (const { key, p, req, get, bad } of fields) {
-      const v = get!(), name = vtext(p.title || key);
-      if (bad) { if (req) return { ok: false, err: name + ' cannot be filled in here' }; continue; }
-      if (v === undefined) { if (req) return { ok: false, err: name + ' is required' }; continue; }
-      if (typeof v === 'string') {
-        if (p.minLength != null && v.length < p.minLength) return { ok: false, err: name + ': at least ' + p.minLength + ' characters' };
-        if (p.maxLength != null && v.length > p.maxLength) return { ok: false, err: name + ': at most ' + p.maxLength + ' characters' };
-        if (typeof p.pattern === 'string') { let re = null; try { re = new RegExp(p.pattern, 'u'); } catch {} if (re && !re.test(v)) return { ok: false, err: name + ' does not have the expected form' }; }
-      }
-      if (typeof v === 'number') {
-        if (!Number.isFinite(v) || (p.type === 'integer' && !Number.isInteger(v))) return { ok: false, err: name + ' must be ' + (p.type === 'integer' ? 'a whole number' : 'a number') };
-        if (p.minimum != null && v < p.minimum) return { ok: false, err: name + ': at least ' + p.minimum };
-        if (p.maximum != null && v > p.maximum) return { ok: false, err: name + ': at most ' + p.maximum };
-      }
-      if (Array.isArray(v)) {
-        if (p.minItems != null && v.length < p.minItems) return { ok: false, err: name + ': pick at least ' + p.minItems };
-        if (p.maxItems != null && v.length > p.maxItems) return { ok: false, err: name + ': pick at most ' + p.maxItems };
-      }
-      content[key] = v;
-    }
-    return { ok: true, content };
-  };
-  return { el: box, check };
-}
-function newAgentCard() {
-  const ag = INFO?.agents || [];
-  if (!ag.length) return toast('No agents are configured on this server.');
-  const go = (a: { name: string; label: string }) => askName('Folder for the agent', defaultCwd(), (cwd: string) => {
-    if (!cwd.startsWith('/')) return toast('The folder must be an absolute path.');
-    newAt('acp', { agent: a.name, cwd, w: 560, h: 520 }); notifyAsk();   // F-A12: the first card is the gesture that asks
-  });
-  if (ag.length === 1) return go(ag[0]);
-  openPicker('Agent', ag.map(a => ({ k: 'agent', l: a.label || a.name, s: a.name, run: () => go(a) })));
-}
-function acpButton() { const b = $('#add-acp') as HTMLButtonElement | null; if (b) b.disabled = !(INFO?.agents || []).length; }
-function defaultCwd(): string {
-  const a = (activeId && S.nodes[activeId]) as BoardNode | null | undefined;
-  if (a && a.kind === 'term') { const c = a.cwdLive || SESS[a.id]?.cwd; if (c) return c; }
-  if (a?.kind === 'acp' && a.cwd) return a.cwd;
-  return INFO?.home || '';
-}
-// An alive session with no card on this board (a "load theirs" conflict, or a tab that missed a card): a card with the
-// same id attaches to it and never spawns (N25).
-function adoptOrphan(s: SessionSummary) {
-  if (String(s.sid).startsWith('ed-')) return toast('That session belongs to the editing server (edwind); it has no card.');   // R9.22
-  if (S.nodes[s.sid]) return jumpNode(S.nodes[s.sid]);
-  const acp = s.kind === 'acp', c = viewCenterWorld(), w = 560, h = acp ? 520 : 320;
-  const base = acp ? { kind: 'acp' as const, agent: s.acp?.agent || '', cwd: s.cwd || '' } : { kind: 'term' as const, backend: 'pty' as const, env: {}, ...(s.cwd ? { cwd: s.cwd } : {}) };
-  const n = addNode({ id: s.sid, name: (acp ? 'agent' : 'shell') + (nodeList().length + 1), ...base, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, adopted: true, _spawn: false });
-  jumpNode(n);
-}
-function mountAcp(n: AcpNode, L: LiveEntry, agents = false) {
-  L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
-    + '<form class="ag-in"><textarea rows="2"></textarea><div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
-    + '<button type="button" class="ag-edit" title="Edit prompt in Edwin (C-c C-e)" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
-  L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
-  const b = L.backend = new AcpBackend(n, L as AcpLive, agents);
-  $('.ag-in', L.body)!.addEventListener('submit', e => { e.preventDefault(); b.submit(); });
-  L.ta.addEventListener('keydown', e => { if (b.composerKey(e)) return; if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); b.submit(); } });
-  $('.ag-edit', L.body)!.onclick = () => b.editPrompt();
-  $('.ag-row .stop', L.body)!.onclick = () => b.cancel();
-  ($('.ag-mode', L.body) as HTMLSelectElement).onchange = e => b.setMode((e.target as HTMLSelectElement).value);
-}
+registerConnection();
 // ------------------------------------------------------------------ mounting
 function termTheme() {   // Modus tinted terminal colours, from the --ansi-* tokens in style.css
   const names = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
@@ -2335,7 +184,7 @@ function termTheme() {   // Modus tinted terminal colours, from the --ansi-* tok
   names.forEach((nm, i) => { t[nm] = cssVar('--ansi-' + i); t['bright' + nm[0].toUpperCase() + nm.slice(1)] = cssVar('--ansi-' + (i + 8)); });
   return t;
 }
-function mount(n: BoardNode) { if (n.kind === 'frame') mountFrame(n); else mountNode(n); }
+export function mount(n: BoardNode) { if (n.kind === 'frame') mountFrame(n); else mountNode(n); }
 
 function mountFrame(n: FrameNode) {
   const e = el('div', 'frame'); e.dataset.id = n.id;
@@ -2374,7 +223,7 @@ function mountFrame(n: FrameNode) {
   renderInk(n.id);
   return L;
 }
-function placeFrame(n: FrameNode) {
+export function placeFrame(n: FrameNode) {
   const L = live[n.id] as (LiveEntry & { el: HTMLElement }) | undefined; if (!L) return;
   Object.assign(L.el.style, { left: n.x + 'px', top: n.y + 'px', width: n.w + 'px', height: n.h + 'px' }); fitChrome(n);
   const mode = n.mode || 'free', shape = n.shape || 'folder';
@@ -2408,17 +257,17 @@ type SepDir = 'l' | 'r' | 'u' | 'd';
 /* A tiled folder's aspect ratio: a fixed ratio r, or the screen's (counting lh, the tab row). */
 interface FolderAspect { name: string; r?: number; lh?: number }
 const PAD = 28, GAP = 24, LABEL_H = 32, DECK = { w: 300, h: 230 };
-const FSHAPES: FrameNode['shape'][] = ['folder', 'box', 'round'], FICON: Record<FrameMode, string> = { free: '◻', pack: '▦', tile: '⊞', stack: '❐' };
+export const FSHAPES: FrameNode['shape'][] = ['folder', 'box', 'round'], FICON: Record<FrameMode, string> = { free: '◻', pack: '▦', tile: '⊞', stack: '❐' };
 const KIND_GLYPH: Record<NodeKind, string> = { term: '$', buffer: '¶', acp: '✦', ref: '❝', frame: '▭', artifact: '◧', web: '⌾', sketch: '✎', image: '▣', ghost: '◌', pdf: '▤' };
 const kidsOf = (fid: string): BoardNode[] => Object.values(S.nodes).filter(m => m.in === fid);
 const byOrder = (a: BoardNode, b: BoardNode): number => (a.order ?? 0) - (b.order ?? 0) || a.y - b.y || a.x - b.x;
 function descendants(fid: string, out: BoardNode[] = []): BoardNode[] { for (const k of kidsOf(fid)) { out.push(k); if (k.kind === 'frame') descendants(k.id, out); } return out; }
 function ancestors(n: BoardNode): FrameNode[] { const out: FrameNode[] = []; let cur = n.in, g = 0; while (cur && S.nodes[cur] && g++ < 32) { out.push(S.nodes[cur] as FrameNode); cur = S.nodes[cur].in; } return out; }
-const stashed = (n: BoardNode): boolean => deskOff(n) || ovlOff(n) || ancestors(n).some(a => a.mode === 'stack');
+export const stashed = (n: BoardNode): boolean => deskOff(n) || ovlOff(n) || ancestors(n).some(a => a.mode === 'stack');
 const visibleOf = (n: BoardNode): BoardNode => ancestors(n).reverse().find(a => a.mode === 'stack') || n;
-const depthOf = (n: BoardNode): number => ancestors(n).length;
+export const depthOf = (n: BoardNode): number => ancestors(n).length;
 const folderPath = (n: BoardNode): string => ancestors(n).reverse().map(a => a.name).join('/');
-const fullPath = (f: BoardNode): string => [...ancestors(f).reverse(), f].map(a => a.name).join('/');
+export const fullPath = (f: BoardNode): string => [...ancestors(f).reverse(), f].map(a => a.name).join('/');
 const placeAny = (m: BoardNode) => (m.kind === 'frame' ? placeFrame(m) : place(m));
 // The viewport's box, kept between resizes: a drag or a stroke reads it on every move, right after it has moved
 // things, and getBoundingClientRect() there forced a layout of the whole board per move.
@@ -2512,7 +361,7 @@ function separate(container: FrameNode | null, keep: BoardNode | null, depth = 0
   if (moved && container) { growFolder(container); placeFrame(container); if (container.in && S.nodes[container.in]) { SEP.keep = container; relayoutUp(S.nodes[container.in] as FrameNode, depth + 1); } else separate(null, container, depth + 1); }
   return moved;
 }
-function separateAll() {
+export function separateAll() {
   // whole board, deepest folders first so each folder has its final size before its level is cleared; boards saved before boundaries existed get cleaned on load
   if (!SEP.on()) return 0;
   let moved = 0; SEP.keep = null;
@@ -2610,7 +459,7 @@ function relayoutInner(f: FrameNode) {
   if (f.mode === 'tile') tileFolder(f); else if (f.mode === 'pack') packFolder(f);
   placeFrame(f);
 }
-function relayout(f: BoardNode | null | undefined, anim?: boolean) {
+export function relayout(f: BoardNode | null | undefined, anim?: boolean) {
   if (!f || f.kind !== 'frame') return;
   if (anim) settle();
   if (f.mode === 'pack') packFolder(f);
@@ -2620,7 +469,7 @@ function relayout(f: BoardNode | null | undefined, anim?: boolean) {
   placeFrame(f);
   if (f.in && S.nodes[f.in]) relayout(S.nodes[f.in], anim); else separate(null, SEP.keep && ancestors(SEP.keep).includes(f) ? SEP.keep : f);
 }
-function setMode(f: FrameNode, m: FrameMode, quiet?: boolean) {
+export function setMode(f: FrameNode, m: FrameMode, quiet?: boolean) {
   const cur = f.mode || 'free';
   if (cur === 'free' && m === 'free') {  // ◻ again on a free folder pulls the walls in to fit what it holds
     const ks = kidsOf(f.id); if (!ks.length) return;
@@ -2650,7 +499,7 @@ function setMode(f: FrameNode, m: FrameMode, quiet?: boolean) {
   SEP.keep = f; relayout(f, true); SEP.keep = null; restack(); renderTree(); renderLinks(); dirty();
   if (!quiet) toast(m === 'stack' ? `${f.name} stacked: ${kidsOf(f.id).length} card(s). Drag a card out, or double-click to spread.` : m === 'tile' ? `${f.name} tiled in the screen's ratio: Enter fills the view with its panes; ⊞ again cycles 16:9, 3:2, 4:3, 1:1… Drag a pane's edge for its share.` : m === 'pack' ? `${f.name} packed: items flow into rows. Drop between two to insert.` : `${f.name} is free: items stay where you drop them.`);
 }
-function restack() {
+export function restack() {
   for (const n of Object.values(S.nodes)) live[n.id]?.el!.classList.toggle('stashed', stashed(n));
   frameList().sort((a, b) => depthOf(a) - depthOf(b)).forEach(f => { if (live[f.id]) { framesEl.append(live[f.id].el!); placeFrame(f); } });
 }
@@ -2658,18 +507,18 @@ function restack() {
 // Shift-drag on empty canvas draws a selection box; Shift-click a header or folder tab toggles an item.
 // Compact (c, or the palette) packs the selection, or with nothing selected the whole board, into tight rows.
 // Ctrl-Z undoes the last compact or tile change (layout only).
-const PICKED = new Set<string>();                                   // cards and folders
-const SEL = { strokes: new Set<string>(), shapes: new Set<string>() };     // ink and drawn shapes picked by the area tool
-function renderPicked() {
+export const PICKED = new Set<string>();                                   // cards and folders
+export const SEL = { strokes: new Set<string>(), shapes: new Set<string>() };     // ink and drawn shapes picked by the area tool
+export function renderPicked() {
   document.querySelectorAll<SVGPathElement>('path.stroke[data-id]').forEach(p => p.classList.toggle('picked', SEL.strokes.has(p.dataset.id!)));
   shapesSvg.querySelectorAll<SVGGElement>('g.shape').forEach(g => g.classList.toggle('picked', SEL.shapes.has(g.dataset.id!)));
 }
-function pickToggle(id: string, on?: boolean) {
+export function pickToggle(id: string, on?: boolean) {
   on = on ?? !PICKED.has(id); on ? PICKED.add(id) : PICKED.delete(id);
   live[id]?.el!.classList.toggle('picked', on); pickChip();
 }
-function pickClear() { for (const id of PICKED) live[id]?.el!.classList.remove('picked'); PICKED.clear(); SEL.strokes.clear(); SEL.shapes.clear(); renderPicked(); pickChip(); }
-function pickChip() {
+export function pickClear() { for (const id of PICKED) live[id]?.el!.classList.remove('picked'); PICKED.clear(); SEL.strokes.clear(); SEL.shapes.clear(); renderPicked(); pickChip(); }
+export function pickChip() {
   const c = $('#pick-chip'); if (!c) return;
   const ids = [...PICKED].filter(id => S.nodes[id]), ns = SEL.strokes.size, nh = SEL.shapes.size;
   c.hidden = !ids.length && !ns && !nh;
@@ -2813,7 +662,7 @@ function slotOrder(t: FrameNode, n: BoardNode, w: BoardPoint) {
   return (sib[i]?.order ?? sib.length) - 0.5;
 }
 // Put n into folder t (null: the bare canvas). w is the drop point; without one, n goes to the end of the folder.
-function adopt(n: BoardNode, t: FrameNode | null, w?: BoardPoint | null, quiet?: boolean) {
+export function adopt(n: BoardNode, t: FrameNode | null, w?: BoardPoint | null, quiet?: boolean) {
   const from = n.in && S.nodes[n.in] ? S.nodes[n.in] as FrameNode : null;
   if (t && (t === n || (n.kind === 'frame' && descendants(n.id).includes(t)))) return;
   if (!PERSP.building && t?.derived === 'process' && !(t.owner && S.edges.some(e => e.type === 'spawn' && e.from === t.owner && e.to === n.id))) { toast('In the process perspective a folder is a shell and what it spawned. Spawn from the shell (⑂), or switch to the manual perspective.'); return; }
@@ -2844,14 +693,14 @@ function adopt(n: BoardNode, t: FrameNode | null, w?: BoardPoint | null, quiet?:
 }
 let dropHint: string | null = null;
 function dragSkip(n: BoardNode): Set<string> { return new Set([n.id, ...(n.kind === 'frame' ? descendants(n.id).map(d => d.id) : [])]); }
-function hoverDrop(e: PointerEvent, n: BoardNode, skip?: Set<string>) {
+export function hoverDrop(e: PointerEvent, n: BoardNode, skip?: Set<string>) {
   const w = evWorld(e), t = containerAt(w.x, w.y, skip || dragSkip(n)), id = t ? t.id : null;
   $('#st-addr')!.textContent = t ? `drop into ${fullPath(t)}${t.mode !== 'free' ? ` (${t.mode})` : ''}` : 'drop on the canvas';
   if (id === dropHint) return;
   clearDrop(); dropHint = id; if (id) live[id]?.el!.classList.add('drop-target');
 }
-function clearDrop() { if (dropHint) live[dropHint]?.el!.classList.remove('drop-target'); dropHint = null; }
-function dropInto(n: BoardNode, e: PointerEvent, skip?: Set<string>) { clearDrop(); const w = evWorld(e); adopt(n, containerAt(w.x, w.y, skip || dragSkip(n)), w); }
+export function clearDrop() { if (dropHint) live[dropHint]?.el!.classList.remove('drop-target'); dropHint = null; }
+export function dropInto(n: BoardNode, e: PointerEvent, skip?: Set<string>) { clearDrop(); const w = evWorld(e); adopt(n, containerAt(w.x, w.y, skip || dragSkip(n)), w); }
 function startFolderDrag(ev: PointerEvent, handle: HTMLElement, n: FrameNode) {
   ev.stopPropagation(); ev.preventDefault(); activate(n.id);
   const items = [n, ...descendants(n.id)], skip = dragSkip(n), b = { x0: n.x, y0: n.y - LABEL_H, x1: n.x + n.w, y1: n.y + n.h };
@@ -2906,20 +755,20 @@ function pullCard(ev: PointerEvent, row: HTMLElement, deck: FrameNode, k: BoardN
   };
   row.addEventListener('pointermove', mv); row.addEventListener('pointerup', up); row.addEventListener('pointercancel', up);
 }
-function jumpFolder(f: FrameNode) {
+export function jumpFolder(f: FrameNode) {
   if (VIEW !== 'canvas') setView('canvas');
   leaveFocus();
   reveal(f); pushHistory(); activate(f.id);
   animateTo(camTarget(f.x, f.y - LABEL_H, f.w, f.h + LABEL_H, 1));
 }
-function findFolder(p: string | null | undefined): FrameNode | null {
+export function findFolder(p: string | null | undefined): FrameNode | null {
   if (!p) return null;
   const low = String(p).trim().toLowerCase().replace(/\s*\/\s*/g, '/');
   return frameList().find(f => fullPath(f).toLowerCase() === low) || frameList().find(f => f.name.toLowerCase() === low) || frameList().find(f => f.id === p) || null;
 }
 
 // ------------------------------------------------------------------ folder tree: the same nesting as a list
-function renderTree() {
+export function renderTree() {
   const list = $('#tp-list'); if (!list || !S) return;
   const closed = S.treeClosed || (S.treeClosed = {});
   const rows = [];
@@ -2973,7 +822,7 @@ function renderTree() {
   });
   list.addEventListener('dragend', () => { over?.classList.remove('drop'); over = null; dragId = null; });
 })();
-function toggleTree(open?: boolean) {
+export function toggleTree(open?: boolean) {
   open = open ?? !document.body.classList.contains('tree-open');
   document.body.classList.toggle('tree-open', open);
   $('#toggle-tree')!.classList.toggle('on', open);
@@ -2983,7 +832,7 @@ $('#toggle-tree')!.onclick = () => toggleTree();
 $('#tp-close')!.onclick = () => toggleTree(false);
 $('#tp-new')!.onclick = () => $('#add-frame')!.click();
 
-type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; lod: HTMLElement; ink: SVGSVGElement };
+export type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; lod: HTMLElement; ink: SVGSVGElement };
 function mountNode(n: BoardNode): MountedLive {
   const e = el('div', 'node k-' + n.kind); e.dataset.id = n.id;
   const hdr = Object.assign(el('div', 'hdr'), { innerHTML: '<i class="dot"></i><span class="path"><span class="anc"></span><b class="name"></b></span><span class="badge"></span><span class="tags"></span><span class="btns"></span>' });
@@ -3054,7 +903,7 @@ function mountNode(n: BoardNode): MountedLive {
   renderInk(n.id);
   return L;
 }
-function place(n: BoardNode) { const L = live[n.id]; if (L) { Object.assign(L.el!.style, { left: n.x + 'px', top: n.y + 'px', width: n.w + 'px', height: n.h + 'px' }); fitChrome(n); if (FR.on && n.kind === 'buffer') frSchedule(); } }
+export function place(n: BoardNode) { const L = live[n.id]; if (L) { Object.assign(L.el!.style, { left: n.x + 'px', top: n.y + 'px', width: n.w + 'px', height: n.h + 'px' }); fitChrome(n); if (FR.on && n.kind === 'buffer') frSchedule(); } }
 // a folder's tab and a card's header keep their screen size, so a narrow item (or a far zoom) cannot show all of them:
 // t-narrow drops the count, badge and tags; t-tiny drops the mode buttons, host and all header buttons but ✕. The name
 // is always the last thing to go (ellipsis). Re-run when the zoom moves (applyCam) and when an item is placed.
@@ -3066,7 +915,7 @@ function fitChrome(n: BoardNode, z = cam().z) {
   L.el!.classList.toggle('t-narrow', sw < t[0]); L.el!.classList.toggle('t-tiny', sw < t[1]);
 }
 function fitChromeAll(z = cam().z) { chromeZ = z; for (const id in live) if (S.nodes[id]) fitChrome(S.nodes[id], z); }
-function badgeOf(n: BoardNode): string {
+export function badgeOf(n: BoardNode): string {
   if (n.kind === 'frame' && n.owner && S.nodes[n.owner]) return '✦ ' + S.nodes[n.owner].name;
   if (n.kind === 'artifact') return n.head ? 'v ' + String(n.head).slice(0, 6) : '';
   if (n.kind === 'ghost') return n.alias ? 'copy' : n.journalDay && !n.noteId ? 'journal' : n.noteId ? 'note' : n.linkTitle ? 'link' : n.hardlink ? 'hardlink' : n.link ? 'symlink' : n.mount ? 'mount' : n.dir ? 'directory' : 'file';
@@ -3075,7 +924,7 @@ function badgeOf(n: BoardNode): string {
   if (n.kind === 'pdf') return n.pages ? `p. ${n.pos?.page || 1} / ${n.pages}` : 'pdf';
   return ({ buffer: 'page', ref: 'ref' } as Record<string, string>)[n.kind] || n.kind;
 }
-function updateTitle(n: BoardNode) {
+export function updateTitle(n: BoardNode) {
   const L = live[n.id]; if (!L?.hdr) return;
   const p = pathOf(n.id), i = p.lastIndexOf('/');
   $('.anc', L.hdr)!.textContent = i >= 0 ? p.slice(0, i + 1) : '';
@@ -3084,7 +933,7 @@ function updateTitle(n: BoardNode) {
   renderTags(n, L);
   $('b', L.lod)!.textContent = p;
 }
-const updateAllTitles = () => nodeList().forEach(updateTitle);
+export const updateAllTitles = () => nodeList().forEach(updateTitle);
 function rename(n: BoardNode, nameEl: HTMLElement) {
   const old = n.name;
   nameEl.contentEditable = 'true'; nameEl.focus();
@@ -3130,7 +979,7 @@ function mountRef(n: RefNode, L: MountedLive) {
 }
 
 // ------------------------------------------------------------------ dragging and node wiring
-function dragWith(ev: PointerEvent, handle: HTMLElement, items: { x: number; y: number }[], onMove: (e: PointerEvent) => unknown, onEnd?: (e: PointerEvent) => unknown) {
+export function dragWith(ev: PointerEvent, handle: HTMLElement, items: { x: number; y: number }[], onMove: (e: PointerEvent) => unknown, onEnd?: (e: PointerEvent) => unknown) {
   const sx = ev.clientX, sy = ev.clientY, starts = items.map(m => ({ m, x: m.x, y: m.y }));
   handle.setPointerCapture(ev.pointerId);
   const mv = (e: PointerEvent) => { const dx = (e.clientX - sx) / cam().z, dy = (e.clientY - sy) / cam().z; for (const s of starts) { s.m.x = Math.round(s.x + dx); s.m.y = Math.round(s.y + dy); } onMove(e); };
@@ -3184,7 +1033,7 @@ function deactivate() {
   setActiveId(null);
   $$('#tp-list .tp-row.on').forEach(row => row.classList.remove('on'));
 }
-function activate(id: string) {
+export function activate(id: string) {
   if (pdfQuoteJump && pdfQuoteJump.id !== id) pdfQuoteJump.finish();
   if (activeId && live[activeId]) live[activeId].el!.classList.remove('active');
   hashCancelRestore();
@@ -3240,9 +1089,9 @@ function wireNode(n: BoardNode, L: MountedLive, port: HTMLElement, rs: HTMLEleme
 }
 
 // ------------------------------------------------------------------ node operations
-function viewCenterWorld() { return s2w(VW() / 2, VH() / 2); }
-type AddNodeArg = BoardNodeInit & { name: string; x: number; y: number; w: number; h: number };
-function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
+export function viewCenterWorld() { return s2w(VW() / 2, VH() / 2); }
+export type AddNodeArg = BoardNodeInit & { name: string; x: number; y: number; w: number; h: number };
+export function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
   n.id = n.id || uid('n');
   // A new item lands in whatever folder is under its top-left corner, unless the caller said where it belongs.
   if (!('in' in n)) { const t = containerAt(n.x + Math.min(40, n.w / 2), n.y + 20, new Set([n.id])); if (t && t.mode !== 'stack') n.in = t.id; }
@@ -3258,8 +1107,8 @@ function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
 }
 // "New … here" (the right-click menu): the next newAt puts the item's top-left at this world point, in the folder under it.
 // One shot: closing the shell picker or the address prompt without making the item drops it.
-const PLACE: { at: BoardPoint | null } = { at: null };
-function newAt<K extends NodeKind>(kind: K, extra: Partial<NodeOfKind<K>> = {}): NodeOfKind<K> {
+export const PLACE: { at: BoardPoint | null } = { at: null };
+export function newAt<K extends NodeKind>(kind: K, extra: Partial<NodeOfKind<K>> = {}): NodeOfKind<K> {
   const at = PLACE.at; PLACE.at = null;
   if (at && !('in' in extra)) { const t = containerAt(at.x, at.y); extra = { in: t && t.mode !== 'stack' ? t.id : undefined, ...extra }; }
   const c = viewCenterWorld(), w = extra.w || (kind === 'frame' ? 760 : kind === 'buffer' ? 460 : 560), h = extra.h || (kind === 'frame' ? 460 : 320);
@@ -3275,7 +1124,7 @@ function cardGhost(e: HTMLElement) {
   const g = el('div', 'node-ghost'); for (const k of ['left', 'top', 'width', 'height', 'zIndex'] as const) g.style[k] = e.style[k];
   nodesEl.append(g); setTimeout(() => g.remove(), MOTION.fast + 40);
 }
-function removeNode(id: string) {
+export function removeNode(id: string) {
   cancelCardFlight(id);
   focusClose(id);
   PICKED.delete(id); pickChip();
@@ -3294,7 +1143,7 @@ function removeNode(id: string) {
   if (gone?.kind === 'buffer') blockCardsChanged(gone);
   restack(); renderEdges(); updateAllTitles(); renderTree(); dirty();
 }
-function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
+export function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
   const backend = L.backend;
   if (!backend?.end) return toast('No live session.');
   openPicker('Kill session?', [
@@ -3303,7 +1152,7 @@ function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
   ]);
 }
 type SpawnChildInit = Pick<BoardNodeBase, 'id' | 'name' | 'x' | 'y' | 'w' | 'h' | 'in' | 'spawnFrom'> & { kind: NodeKind } & Partial<Pick<TermNode, 'backend' | 'cmd' | 'cwd' | 'env' | 'shell'> & Pick<AcpNode, 'agent'>>;
-function spawnChild(n: BoardNode, name?: string): SpawnChildInit {
+export function spawnChild(n: BoardNode, name?: string): SpawnChildInit {
   const kids = childrenOf(n.id, 'spawn'), k = kids.length, w = Math.min(n.w, 440), h = Math.min(n.h, 300);
   const child: SpawnChildInit = { id: uid('n'), kind: n.kind, name: name ? clean(name) : 'b' + (k + 1),
     x: n.x + k * (w + 40), y: n.y + n.h + 90, w, h, spawnFrom: n.id, in: n.agg && S.nodes[n.agg] ? n.agg : n.in };
@@ -3390,13 +1239,13 @@ function anchorAtCursor(n: PageNode) {
 }
 
 // ------------------------------------------------------------------ jumping
-function jumpNode(n: BoardNode, maxZ = 1, done?: () => unknown) {
+export function jumpNode(n: BoardNode, maxZ = 1, done?: () => unknown) {
   if (VIEW !== 'canvas') setView('canvas');
   leaveFocus();
   reveal(n); pushHistory(); activate(n.id);
   animateTo(camTarget(n.x, n.y, n.w, n.h, maxZ), done, n.id);
 }
-function jumpBuffer(n: PageNode, pos: number) {
+export function jumpBuffer(n: PageNode, pos: number) {
   if (VIEW === 'editor') return edOpen(n, pos);
   jumpNode(n, 1, () => {
     if (FR.on) { if (n.buf) frFocus(n, (f, b) => f.setPoint(Math.min(pos, b.text.length))); return; }
@@ -3433,11 +1282,11 @@ function flowPipe(e: Edge) {
   edgesSvg.querySelector(`.redge[data-edge="${CSS.escape(e.id)}"]`)?.classList.add('flowing');
   setTimeout(() => { if ((FLOWING.get(e.id) || 0) > Date.now()) return; FLOWING.delete(e.id); edgesSvg.querySelector(`.redge[data-edge="${CSS.escape(e.id)}"]`)?.classList.remove('flowing'); }, 2450);
 }
-const hashSeed = (id: string) => { let h = 7; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) | 0; return (Math.abs(h) % 2147483646) + 1; };
+export const hashSeed = (id: string) => { let h = 7; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) | 0; return (Math.abs(h) % 2147483646) + 1; };
 // An edge's drawing is kept while its ends, its type and its flow stay the same, so a drag redraws only the edges of
 // what moves (each edge was redrawn, rough.js and all, on every pointer move).
 const edgeDrawn = new WeakMap<Edge, { key: string; els: SVGGElement[] }>();   // edge → { key, els }
-function renderEdges() {
+export function renderEdges() {
   const rs = rsEdges || (rsEdges = V.rough.svg(edgesSvg));
   const out = [];
   for (const e of [...S.edges, ...PERSP.edges]) {
@@ -3475,13 +1324,13 @@ function renderEdges() {
   if (kids.length === out.length && out.every((x, i) => kids[i] === x || !x.isConnected)) out.forEach((x, i) => { if (kids[i] !== x) kids[i].replaceWith(x); });
   else edgesSvg.replaceChildren(...out);
 }
-function renderLinks() { renderEdges(); renderShapes(); }
+export function renderLinks() { renderEdges(); renderShapes(); }
 
 // ------------------------------------------------------------------ ink
-function strokeOpts(s: { size: number; sim: boolean }) {
+export function strokeOpts(s: { size: number; sim: boolean }) {
   return { size: s.size, thinning: s.sim ? 0.5 : 0.65, smoothing: 0.5, streamline: 0.45, simulatePressure: !!s.sim, last: true };
 }
-function pathD(pts: number[][]): string {
+export function pathD(pts: number[][]): string {
   if (pts.length < 2) return '';
   const d = ['M', pts[0][0].toFixed(1), pts[0][1].toFixed(1), 'Q'];
   for (let i = 0; i < pts.length; i++) {
@@ -3503,7 +1352,7 @@ function lineTopBody(id: string, aid: string): number | null {
   const top = (L.frame as EdwinFrame).lineTop(a.pos); return top == null ? null : top + L.host!.offsetTop;   // null when the line is not drawn
 }
 const lineInkQueued = new Set<string>();
-function scheduleLineInk(id: string) {
+export function scheduleLineInk(id: string) {
   if (!live[id]?.inkLines || lineInkQueued.has(id)) return;
   lineInkQueued.add(id);
   requestAnimationFrame(() => { lineInkQueued.delete(id); renderLineInk(id); });
@@ -3518,20 +1367,20 @@ function renderLineInk(id: string) {
   }
   L.inkLines.replaceChildren(...gs);
 }
-function renderInk(owner: string | null | undefined) {
+export function renderInk(owner: string | null | undefined) {
   if (owner == null) { inkWorld.replaceChildren(...S.strokes.filter(s => !s.owner).map(strokePath)); return; }
   const L = live[owner]; if (!L) return;
   L.ink!.replaceChildren(...S.strokes.filter(s => s.owner === owner && !s.aid).map(strokePath));
   if (L.inkLines) scheduleLineInk(owner);
 }
-function strokeWorldPts(s: Stroke): [number, number, number?][] {
+export function strokeWorldPts(s: Stroke): [number, number, number?][] {
   const o = s.owner && S.nodes[s.owner];
   if (!o) return s.pts;
   let dy = o.y;
   if (s.aid) { const t = lineTopBody(o.id, s.aid); if (t == null) return []; dy += HDR + t; }
   return s.pts.map(([x, y]) => [x + o.x, y + dy]);
 }
-function commitStroke(pts: [number, number, number][], sim: boolean, size: number): void {
+export function commitStroke(pts: [number, number, number][], sim: boolean, size: number): void {
   if (pts.length < 2) pts.push([pts[0][0] + 0.5, pts[0][1] + 0.5, pts[0][2]]);
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
@@ -3601,17 +1450,17 @@ function startInk(ev: PointerEvent, erasing: boolean | number) {
 }
 
 // ------------------------------------------------------------------ activity and level of detail
-function activity(id: string) {
+export function activity(id: string) {
   const d = live[id]?.hdr && $('.dot', live[id].hdr); if (!d) return;
   d.classList.add('busy'); clearTimeout(live[id].busyT); live[id].busyT = setTimeout(() => d.classList.remove('busy'), 1200);
 }
-function termLines(L: LiveEntry, max: number): string[] {
+export function termLines(L: LiveEntry, max: number): string[] {
   const b = L.term!.buffer.active, out: string[] = [];
   for (let i = Math.max(0, b.length - 400); i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
   while (out.length && !out[out.length - 1].trim()) out.pop();
   return out.slice(-max);
 }
-function snapshotText(n: BoardNode, max = 12): string {
+export function snapshotText(n: BoardNode, max = 12): string {
   const L = live[n.id]; if (!L) return '';
   if (L.term) return termLines(L, max).join('\n');
   if (n.kind === 'buffer') return (FR.on && n.buf ? frSnapText(n) : roText(n)).split('\n').slice(0, max).join('\n');
@@ -3627,8 +1476,8 @@ function refreshSnapshots() { for (const n of nodeList()) { const L = live[n.id]
 
 // ------------------------------------------------------------------ status bar
 let bufAddrT = 0;
-function scheduleBufAddr(n: BoardNode) { clearTimeout(bufAddrT); bufAddrT = setTimeout(() => { if (focusedBuf === n.id) showBufAddr(n); }, 120); }
-function showBufAddr(n: BoardNode) {
+export function scheduleBufAddr(n: BoardNode) { clearTimeout(bufAddrT); bufAddrT = setTimeout(() => { if (focusedBuf === n.id) showBufAddr(n); }, 120); }
+export function showBufAddr(n: BoardNode) {
   const st = pageState(n); if (!st) return;
   const t = $('#st-buf-text')!; t.textContent = fmtAddr(bufferAddress(n, st, pagePoint(n))); t.classList.add('live');
   $('#st-copy')!.hidden = false;
@@ -3804,7 +1653,7 @@ const endPan = (ev: PointerEvent) => {
 // frame and one on the canvas pinch too (the canvas finger's pointerdown finds the frame's in TOUCH). While the board
 // pinches with a frame's finger, that page scrolls nothing ({t:'pinch'}). Web cards are other origins and cannot report.
 const FTOUCH = { ids: new Map<string, number>(), next: -1000, ports: new Map<number, MessagePort>() };
-function frameTouch(n: BoardNode, L: LiveEntry, port: MessagePort, m: Extract<ArtPageMsg, { t: 'touch' }>) {
+export function frameTouch(n: BoardNode, L: LiveEntry, port: MessagePort, m: Extract<ArtPageMsg, { t: 'touch' }>) {
   const f = L.frame as HTMLIFrameElement | undefined; if (!f?.isConnected || !Array.isArray(m.touches)) return;
   const r = f.getBoundingClientRect(), k = f.clientWidth ? r.width / f.clientWidth : 1, pre = n.id + ':', now = new Map<number, BoardPoint>();
   for (const t of m.touches.slice(0, 5)) {
@@ -3876,7 +1725,7 @@ viewport.addEventListener('dblclick', ev => {
 });
 
 // ------------------------------------------------------------------ toolbar
-function setTool(t: string) {
+export function setTool(t: string) {
   setToolName(t);
   $$('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   viewport.classList.toggle('tool-pen', t === 'pen'); viewport.classList.toggle('tool-erase', t === 'erase'); viewport.classList.toggle('tool-shape', SHAPE_TOOLS.has(t)); viewport.classList.toggle('tool-area', t === 'area');
@@ -3891,7 +1740,7 @@ $('#open-today')!.onclick = () => openToday();
 $('#add-shell')!.onclick = () => pickShell(shell => newAt('term', { backend: 'pty', env: {}, ...(shell ? { shell } : {}) }));
 // The server's shells (/api/info.shells); the default is the last one picked on this device, else the server's default.
 const SHELL_KEY = 'wb-shell';
-function shellDefault(): string | undefined { const sh = INFO?.shells || [], last = store.get(SHELL_KEY); return sh.includes(last!) ? last! : INFO?.defaultShell; }
+export function shellDefault(): string | undefined { const sh = INFO?.shells || [], last = store.get(SHELL_KEY); return sh.includes(last!) ? last! : INFO?.defaultShell; }
 function pickShell(then: (shell?: string) => unknown) {
   const sh = INFO?.shells || [];
   if (sh.length < 2) return then(sh[0]);
@@ -3914,36 +1763,12 @@ $('#reset-board')!.onclick = ev => confirmDel(ev.currentTarget as HTMLElement, (
   SAVE.leaving = true;   // a deliberate wipe: a 412 reloads too
   fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: '{"v":0}' }).finally(() => location.reload());
 });
-
-// ------------------------------------------------------------------ export (JSON Canvas 1.0)
-type JsonCanvasNode = { id: string; type: 'group' | 'text' | 'link'; x: number; y: number; width: number; height: number; label?: string; text?: string; url?: string; color?: string };
-async function toJsonCanvas(): Promise<string> {
-  const nodes: JsonCanvasNode[] = [], edges: { id: string; fromNode: string; toNode: string; label: string; color?: string }[] = [];
-  const all = [...frameList(), ...nodeList()];
-  const texts = new Map(await Promise.all(all.filter(n => n.kind === 'buffer').map(async n =>   // at once: one wait for the board, not one per page
-    [n.id, await pageTextFull(n).catch(() => `> ${n.buf}: only its first lines are here (${RO_FILE})\n\n${roText(n)}`)] as const)));
-  for (const n of all) {
-    const base = { id: n.id, x: Math.round(n.x), y: Math.round(n.y), width: Math.round(n.w), height: Math.round(n.h) };
-    if (n.kind === 'frame') nodes.push({ ...base, type: 'group', label: n.name });
-    else if (n.kind === 'buffer') nodes.push({ ...base, type: 'text', text: texts.get(n.id)! });
-    else if (n.kind === 'image' && n.blob) nodes.push({ ...base, type: 'link', url: location.origin + imgUrl(n) });
-    else if (n.kind === 'ref') nodes.push({ ...base, type: 'text', text: `> from ${n.srcLabel}\n\n\`\`\`\n${n.text}\n\`\`\``, color: '6' });
-    else nodes.push({ ...base, type: 'text', text: `**${pathOf(n.id)}** · ${badgeOf(n)}\n\n\`\`\`\n${snapshotText(n, 30)}\n\`\`\``, color: '4' });
-  }
-  for (const e of S.edges) edges.push({ id: e.id, fromNode: e.from, toNode: e.to, label: e.type, color: ({ spawn: '2', pipe: '5', ref: '6' } as Record<string, string | undefined>)[e.type] });
-  return JSON.stringify({ nodes, edges }, null, 2);
-}
-$('#ex-close')!.onclick = () => { $('#export-box')!.hidden = true; };
-$('#ex-copy')!.onclick = () => { const t = $('#ex-text') as HTMLTextAreaElement; try { navigator.clipboard.writeText(t.value).then(() => toast('Copied JSON Canvas'), () => { t.select(); toast('Press Ctrl-C to copy'); }); } catch { t.select(); } };
-$('#ex-dl')!.onclick = () => {
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([($('#ex-text') as HTMLTextAreaElement).value], { type: 'application/json' }));
-  a.download = 'board.canvas'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-};
+registerPersistence();
 
 // ------------------------------------------------------------------ palette
 // ------------------------------------------------------------------ command palette: fuzzy search over everything you can open or do
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-const keyLabel = (k: string | undefined) => (k || '').replace(/Mod-/g, IS_MAC ? '⌘' : 'Ctrl-').replace(/Alt-/g, IS_MAC ? '⌥' : 'Alt-');
+export const keyLabel = (k: string | undefined) => (k || '').replace(/Mod-/g, IS_MAC ? '⌘' : 'Ctrl-').replace(/Alt-/g, IS_MAC ? '⌥' : 'Alt-');
 // fzf-style: every query character must appear in order; runs, word starts and prefixes score higher.
 function fuzzy(q: string, s: string): { score: number; idx: number[] } | null {
   if (!q) return { score: 0, idx: [] };
@@ -3959,7 +1784,7 @@ function fuzzy(q: string, s: string): { score: number; idx: number[] } | null {
 }
 const CMDS: PaletteItem[] = [];
 // keys: a label, or @command to show where web/keys.ts binds that command (so the palette follows the keymaps)
-function cmd(title: string, run: () => unknown, keys = '', when: (() => unknown) | null = null) {
+export function cmd(title: string, run: () => unknown, keys = '', when: (() => unknown) | null = null) {
   const kc = keys[0] === '@' ? keys.slice(1) : null;
   CMDS.push({ k: 'command', l: title, get keys() { return kc ? WBKeys.whereIs(kc, LEADERS[leaderName()].key) : keys; }, run, when, cmd: true });
 }
@@ -3970,11 +1795,11 @@ interface PalettePick { prompt: string; items: PaletteItem[]; at: BoardPoint | n
 let PICK: PalettePick | null = null;  // a sub-list the palette shows instead of everything (pick a folder, a page name…)
 // at {x, y}: the palette opens there as a menu (the right-click menu), clamped to the window, with no scrim. The menu
 // remembers what had the keys (a terminal, an Edwin frame) and closing it gives them back, unless the pick moved them
-function openPicker(prompt: string, items: PaletteItem[], at: BoardPoint | null = null) {
+export function openPicker(prompt: string, items: PaletteItem[], at: BoardPoint | null = null) {
   const a = document.activeElement as HTMLElement | null, ret = at && a && a !== document.body && !a.closest('#palette') ? a : null;
   PICK = { prompt, items, at, ret }; openPalette(''); ($('#pal-in') as HTMLInputElement).placeholder = prompt;
 }
-function palSearch(q: string): PaletteItem[] {
+export function palSearch(q: string): PaletteItem[] {
   const out: PaletteItem[] = [], raw = q.trim(), ql = raw.toLowerCase();
   if (PICK) return rank(PICK.items, ql);
   if (q.startsWith('>save')) {
@@ -4074,7 +1899,7 @@ $('#pal-in')!.addEventListener('keydown', (e: KeyboardEvent) => {
   else if (e.key === 'ArrowUp' || (e.ctrlKey && ['p', 'k'].includes(e.key.toLowerCase()))) { e.preventDefault(); move(-1); }
   else if (e.key === 'Enter') { e.preventDefault(); const it = palItems[palSel]; if (it) runItem(it); else closeOverlays(); }
 });
-function askName(label: string, value: string, cb: (v: string) => unknown) { ask(label, value, cb); }
+export function askName(label: string, value: string, cb: (v: string) => unknown) { ask(label, value, cb); }
 function pickFolder(prompt: string, cb: (f: FrameNode | null) => unknown) {
   openPicker(prompt, [{ k: 'canvas', l: '(loose on the canvas)', run: () => cb(null) }, ...frameList().map(f => ({ k: 'folder', l: fullPath(f) + '/', s: f.mode || 'free', run: () => cb(f) }))]);
 }
@@ -4152,7 +1977,7 @@ function keyInterior(a: Element | null = document.activeElement) {
   if (a.matches('button, a[href], summary')) return 'control';
   return null;
 }
-function keyContext(): WBKeyContext {
+export function keyContext(): WBKeyContext {
   const ov = $$('.overlay').find(o => !o.hidden);
   const transient = HINTS.on ? 'hints' : ARR.on ? 'arrange' : OVW.on ? 'overview' : RING.on ? 'ring' : ov ? (ov.id === 'palette' ? 'palette' : 'dialog') : null;
   return { transient, interior: transient ? null : keyInterior(), view: VIEW, place: FOCUS.cur ? 'tab' : WS.cur ? 'workspace' : 'board' };
@@ -4180,109 +2005,11 @@ window.addEventListener('keyup', (e: KeyboardEvent) => { if (e.key === ' ') spac
 window.addEventListener('blur', () => { space = false; });
 document.addEventListener('visibilitychange', () => { space = false; });
 
-// ------------------------------------------------------------------ pages: [[links]], ((refs)), backlinks
-// The outliner keys, link faces and ((ref)) overlays are Edwin's (markdown-mode, edwin/scm/markdown.scm).
-function findPage(name: string): PageNode | null { name = String(name).trim().toLowerCase(); return nodeList().find(n => n.kind === 'buffer' && n.name.toLowerCase() === name) as PageNode | undefined || null; }
-function resolveRef(addr: string | undefined): { node: PageNode; pos: number; text: string } | null {
-  addr = String(addr).trim(); let hit: { node: PageNode; pos: number } | null = null;
-  const m = addr.match(/^([^#›]+)#([\w-]+)$/);
-  if (m) {
-    const n = findPage(m[1]);
-    if (n && pageState(n)) for (const a of pageAnchors(n)) if (a.label === m[2]) hit = { node: n, pos: a.pos };
-  } else if (addr.includes('›')) hit = resolveBufferAddress(addr);
-  else { const n = findPage(addr); if (n && pageState(n)) hit = { node: n, pos: 0 }; }
-  const hst = hit && pageState(hit.node); if (!hst) return null;
-  const doc = hst.doc, line = doc.lineAt(Math.min(hit!.pos, doc.length));
-  let text = (doc.sliceString(hit!.pos, line.to).trim() || line.text.trim()).replace(/^([-*+]|\d+\.)\s+|^#+\s+/, '');
-  return { ...hit!, text: text.length > 90 ? text.slice(0, 88) + '…' : text || hit!.node.name };
-}
-// [[name]] opens any node with that name, or creates a page.
-function openPage(name: string | undefined, from?: BoardNode | null, quiet?: boolean): BoardNode {
-  name = clean(name);
-  const fo = !findPage(name) && findFolder(name); if (fo) { if (!quiet) jumpFolder(fo); return fo; }
-  let n = findPage(name) || nodeList().find(m => m.name.toLowerCase() === name.toLowerCase());
-  if (!n) {
-    const base = from || S.nodes[activeId!], c = viewCenterWorld();
-    const pos = base ? freeSpot(base.x + base.w + 60, base.y + 30, 420, 300) : freeSpot(c.x - 210, c.y - 150, 420, 300);
-    n = addNode({ kind: 'buffer', name, ...pos, w: 420, h: 300, text: `# ${name}\n\n- ` }) as PageNode;
-    if (!quiet) toast(`Created page ${name}`);
-  }
-  if (!quiet) { if (VIEW === 'editor') edOpen(n); else jumpNode(n, 1, () => focusEnd(n)); }
-  return n;
-}
-function focusEnd(n: BoardNode) {
-  if (n.kind !== 'buffer') return;
-  if (FR.on) frFocus(n, (f: EdwinFrame, b: EdwinBuffer) => f.setPoint(b.text.length));
-  else roScrollTo(n, pageText(n).length);
-}
-function openToday() {
-  if (FR.on && VIEW !== 'editor') return frOpenToday();   // journal/YYYY-MM-DD.md through edwind
-  if (VIEW === 'editor') return edOpen(openPage(TODAY, null, true));
-  const n = findPage(TODAY);
-  if (n) return jumpNode(n, 1, () => focusEnd(n));
-  openPage(TODAY);
-}
-function freeSpot(x: number, y: number, w: number, h: number): BoardPoint {
-  for (let i = 0; i < 40; i++) {
-    if (!nodeList().some(m => x < m.x + m.w + 20 && x + w + 20 > m.x && y < m.y + m.h + 20 && y + h + 20 > m.y)) break;
-    y += 60;
-  }
-  return { x: Math.round(x), y: Math.round(y) };
-}
-/* A line of one page that links to another, as updateBacklinks collects it. */
-interface PageBacklinkHit { q: BoardNode; pos: number; t: string; st: NonNullable<ReturnType<typeof pageState>> }
-// One pass over every page: each line is lowercased once and its [[name]], ((name#…)) and ((name ›…)) targets are
-// collected, so the cost is the board's text, not pages × pages × lines. A box is rebuilt only when its hits changed.
-function updateBacklinks() {
-  const pages = nodeList().filter(n => n.kind === 'buffer' && pageState(n));
-  const names = new Set(pages.map(p => p.name.toLowerCase())), hitsOf = new Map<string, PageBacklinkHit[]>();
-  const RX = /\[\[([^\[\]\n]+)\]\]|\(\(([^()#›\n]+?)\s*(?:#|›)/g;
-  for (const q of pages) {
-    const st = pageState(q)!, doc = st.doc, text = doc.toString();
-    if (!text.includes('[[') && !text.includes('((')) continue;
-    for (let i = 1; i <= doc.lines; i++) {
-      const line = doc.line(i), low = line.text.toLowerCase(), seen = new Set<string>();
-      if (!low.includes('[[') && !low.includes('((')) continue;
-      for (const m of low.matchAll(RX)) {
-        const name = m[1] !== undefined ? m[1] : m[2].trimEnd();
-        if (!names.has(name) || seen.has(name)) continue;
-        seen.add(name);
-        if (!hitsOf.has(name)) hitsOf.set(name, []);
-        hitsOf.get(name)!.push({ q, pos: line.from, t: line.text, st });
-      }
-    }
-  }
-  for (const p of pages) {
-    const box = live[p.id].backlinks; if (!box) continue;
-    const hits = (hitsOf.get(p.name.toLowerCase()) || []).filter(h => h.q !== p);
-    const sig = hits.length + '\n' + hits.slice(0, 20).map(h => h.q.id + ':' + h.pos + ':' + h.t).join('\n');
-    if (box._sig === sig) continue;
-    box._sig = sig; box.replaceChildren();
-    if (!hits.length) continue;
-    box.append(el('h4', null, `Linked references · ${hits.length}`));
-    for (const h of hits.slice(0, 20)) {
-      const a = el('span', 'bl'); a.innerHTML = '<b></b> <span></span>';
-      $('b', a)!.textContent = fmtAddr({ ...bufferAddress(h.q, h.st, h.pos), quote: '' });
-      $('span', a)!.textContent = h.t.trim().replace(/^([-*+]|\d+\.)\s+/, '');
-      a.onclick = () => jumpBuffer(h.q as PageNode, h.pos);
-      box.append(a);
-    }
-  }
-}
-let crossT: number | null = null;
-function scheduleCrossRefresh() {
-  clearTimeout(crossT as number | undefined);
-  crossT = setTimeout(() => {
-    updateBacklinks();
-    refreshViews();
-  }, 250);
-}
-
 // ------------------------------------------------------------------ sketch shapes (Excalidraw-style)
-const SHAPE_TOOLS = new Set(['rect', 'diamond', 'ellipse', 'arrow', 'text']);
+export const SHAPE_TOOLS = new Set(['rect', 'diamond', 'ellipse', 'arrow', 'text']);
 let rsShapes: import('roughjs/bin/svg').RoughSVG | null = null, selShape: string | null = null;
 function anyById(id: string): BoardNode | Shape | null { return S.nodes[id] || S.shapes.find(s => s.id === id) || null; }
-function arrowEnds(s: Shape) {
+export function arrowEnds(s: Shape) {
   const end = (b: ShapeBinding | null | undefined, x: number, y: number) => { const o = b && anyById(b.id); return o ? [o.x! + b!.dx, o.y! + b!.dy] : [x, y]; };
   const [x1, y1] = end(s.a, s.x1!, s.y1!), [x2, y2] = end(s.b, s.x2!, s.y2!);
   return { x1, y1, x2, y2 };
@@ -4325,19 +2052,19 @@ function shapeHidden(s: Shape): boolean {
   if (s.type === 'arrow') for (const e of [s.a, s.b]) { if (!e) continue; const nd = S.nodes[e.id], sh = !nd && S.shapes.find(x => x.id === e.id); if ((nd && stashed(nd)) || (sh && shapeHidden(sh))) return true; }
   return false;
 }
-function renderShapes() { if (S) shapesSvg.replaceChildren(...S.shapes.filter(s => !shapeHidden(s)).map(drawShape)); }
+export function renderShapes() { if (S) shapesSvg.replaceChildren(...S.shapes.filter(s => !shapeHidden(s)).map(drawShape)); }
 function fitText(s: { text?: string; w?: number; h?: number }) {
   const lines = (s.text || '').split('\n'), fs = 22;
   s.w = Math.round(Math.max(...lines.map(l => l.length), 2) * fs * 0.56 + 14); s.h = Math.round(lines.length * fs * 1.25 + 8);
 }
 /* What addShape takes: a shape's type and any of its fields (the rest get defaults; text shapes get their size). */
 type ShapeInit = Partial<Shape> & Pick<Shape, 'type'>;
-function addShape(s: ShapeInit): Shape {
+export function addShape(s: ShapeInit): Shape {
   s.id = s.id || uid('sh'); s.seed = s.seed || hashSeed(s.id); s.color = s.color || inkColor;
   if (s.type === 'text') fitText(s);
   S.shapes.push(s as Shape); renderShapes(); dirty(); return s as Shape;
 }
-function removeShape(id: string) {
+export function removeShape(id: string) {
   for (const a of S.shapes) {   // arrows bound to the removed element keep their last position
     if (a.type !== 'arrow') continue;
     const e = arrowEnds(a);
@@ -4411,150 +2138,7 @@ shapesSvg.addEventListener('dblclick', (ev: MouseEvent) => {
   const g = (ev.target as Element).closest('.shape') as SVGElement | null; if (!g) return;
   ev.stopPropagation(); const s = S.shapes.find(x => x.id === g.dataset.id); if (s) editShapeText(s);
 });
-
-// ------------------------------------------------------------------ agent
-// Runs on the server's model through the `sample` capability. Tools are page functions over the board.
-/* The page's `sample` capability (daemonSample): a model call that streams text and runs tools. */
-interface PageSampleFn {
-  (input: unknown, opts?: PageSampleOpts): Promise<SampleResult>;
-  limits?(): Promise<{ maxPromptBytes?: number; images?: boolean; tools?: boolean } | null>;
-}
-/* What a page passes to its `sample` call. */
-interface PageSampleOpts {
-  modelTier?: string; model?: string; effort?: string; cache?: boolean;
-  images?: Blob[]; tools?: PageSampleTool[]; signal?: AbortSignal;
-  onText?: (d: { text: string; delta?: string }) => void;
-}
-/* A tool as a page hands it to `sample`: the spec and the function that runs a call. */
-interface PageSampleTool extends AgentToolSpec { execute(input: AgentToolInput | undefined, ctx: { signal?: AbortSignal }): Promise<unknown> }
-let samplePromise: Promise<PageSampleFn | null> | null = null;
-function getSample(): Promise<PageSampleFn | null> {
-  if (!samplePromise) samplePromise = INFO?.sample ? Promise.resolve(daemonSample()) : Promise.resolve(null);
-  return samplePromise;
-}
-function findNode(p: string | null | undefined): BoardNode | null {
-  if (!p) return null;
-  p = String(p).trim().replace(/^\[\[|\]\]$/g, '');
-  if (p === 'dock' && S.dockTerm) return S.dockTerm;
-  const all = nodeList(), low = p.toLowerCase();
-  const hit = all.find(n => pathOf(n.id) === p) || all.find(n => pathOf(n.id).toLowerCase() === low) || all.find(n => n.name.toLowerCase() === low) || all.find(n => n.id === p) || null;
-  if (hit) return hit;
-  return boardAt(p.replace(/^board:/, '').replace(/^\/+/, '')) || null;   // folder path as addresses write it (board:/folder/name)
-}
-const str = (v: unknown) => (v == null ? '' : String(v));
-const AGENT_TOOLS: AgentTool[] = [
-  { name: 'read_node', description: 'Read a node by path. A page returns its markdown; a shell returns its last 80 lines of output; a ref returns its text.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-    run: async ({ path }: { path: string }) => {
-      const n = findNode(path); if (!n) throw new Error('no node at ' + path);
-      syncBuffers();
-      if (n.kind === 'buffer') return (await pageTextFull(n)).slice(0, 8000);   // the replica is what every editor sees (R13.7)
-      if (live[n.id]?.term) return termLines(live[n.id], 80).join('\n') || '(empty)';
-      if (n.kind === 'acp') return live[n.id]?.backend?.text!(40) ?? '(not mounted)';
-      if (n.kind === 'pdf') return pdfText(n, n.pos?.page || 1, (n.pos?.page || 1) + 1, 8000);   // read_pdf reads any pages
-      return (n as RefNode).text || '';
-    } },
-  { name: 'run_in_shell', description: 'Type a command into a shell node and press Enter. Returns the new output, up to 60 lines.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' }, command: { type: 'string' } }, required: ['path', 'command'] },
-    run: async ({ path, command }: { path: string; command: string }, ctx?: { signal?: AbortSignal }) => {
-      const n = findNode(path), L = n && live[n.id]; if (!L?.term) throw new Error('not a shell: ' + path);
-      const before = termLines(L, 2000);
-      L.backend!.input(str(command).replace(/\n/g, '\r') + '\r'); pulse(n!.id);
-      let last = '', stable = 0;
-      for (let i = 0; i < 40 && stable < 3 && !ctx?.signal?.aborted; i++) { await new Promise(r => setTimeout(r, 200)); const cur = termLines(L, 2000).join('\n'); stable = cur === last ? stable + 1 : 0; last = cur; }
-      const after = termLines(L, 2000); let k = 0;
-      while (k < before.length - 1 && before[k] === after[k]) k++;
-      return after.slice(k).slice(-60).join('\n') || '(no output)';
-    } },
-  { name: 'write_page', description: 'Write markdown to a page. mode "append" (default) adds at the end; "replace" replaces all text. Creates the page if it does not exist.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' }, text: { type: 'string' }, mode: { type: 'string', enum: ['append', 'replace'] } }, required: ['path', 'text'] },
-    run: async ({ path, text, mode }: { path: string; text: string; mode?: string }) => {
-      let n = findNode(path); if (!n) n = openPage(str(path), live[activeId!] ? S.nodes[activeId!] : null, true);
-      if (n.kind !== 'buffer') throw new Error(path + ' is not a page');
-      if (FR.on) {   // one edit batch through the replica, one undo group (R13.7)
-        const b = await frWhenWritable(n); if (!b) throw new Error(path + ': the page is not open in edwind');
-        if (mode === 'replace') frReplaceAll(b, str(text)); else frAppend(b, str(text));
-        pulse(n.id);
-        return `ok, ${pathOf(n.id)} now has ${b.text.split('\n').length} lines`;
-      }
-      if (n.buf) throw new Error(path + ': page editing needs edwind');
-      const doc = n.text || '', t = str(text);
-      if (mode === 'replace') pageSetText(n, t);
-      else pageEdit(n, doc.length, doc.length, (doc.length && !doc.endsWith('\n') ? '\n' : '') + t);
-      pulse(n.id);
-      return `ok, ${pathOf(n.id)} now has ${(n.text || '').split('\n').length} lines`;
-    } },
-  { name: 'create_node', description: 'Create a node. kind is page or shell. parent (a node path of the same kind) makes it a spawned child that inherits context; near (a node path) places it beside that node. Returns the new path.',
-    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['page', 'shell'] }, name: { type: 'string' }, text: { type: 'string', description: 'initial markdown for a page' }, parent: { type: 'string' }, near: { type: 'string' } }, required: ['kind', 'name'] },
-    run: ({ kind, name, text, parent, near }: { kind: 'page' | 'shell'; name: string; text?: string; parent?: string; near?: string }) => {
-      const k = { page: 'buffer', shell: 'term' }[kind] as 'buffer' | 'term'; if (!k) throw new Error('unknown kind ' + kind);
-      const par = parent && findNode(parent), nr = near && findNode(near);
-      if (par && par.kind === k) return pathOf(spawnChild(par, name).id);
-      const extra = { term: { backend: 'pty', shell: shellDefault(), env: {} }, buffer: { text: str(text) || `# ${clean(name)}\n\n- ` } }[k];
-      const w = k === 'buffer' ? 420 : 520, h = k === 'buffer' ? 300 : 340, base = nr || par || n0();
-      const pos = base ? freeSpot(base.x + base.w + 60, base.y, w, h) : (c => freeSpot(c.x - w / 2, c.y - h / 2, w, h))(viewCenterWorld());
-      const m = addNode({ kind: k, name: clean(name), ...pos, w, h, ...extra } as AddNodeArg);
-      if (par) { S.edges.push({ id: uid('e'), from: par.id, to: m.id, type: 'spawn' }); renderLinks(); updateAllTitles(); dirty(); }
-      return pathOf(m.id);
-    } },
-  { name: 'link_nodes', description: 'Add an edge between two nodes. type is spawn (tree lineage), pipe (data flows from -> to) or ref.',
-    inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, type: { type: 'string', enum: ['spawn', 'pipe', 'ref'] } }, required: ['from', 'to', 'type'] },
-    run: ({ from, to, type }: { from: string; to: string; type: string }) => {
-      const a = findNode(from), b = findNode(to); if (!a || !b) throw new Error('unknown node');
-      S.edges.push({ id: uid('e'), from: a.id, to: b.id, type: ['spawn', 'pipe', 'ref'].includes(type) ? type as EdgeType : 'pipe' });
-      renderLinks(); updateAllTitles(); dirty(); return `ok: ${pathOf(a.id)} -${type}-> ${pathOf(b.id)}`;
-    } },
-  { name: 'draw_shape', description: 'Draw a hand-drawn shape. shape is rect, ellipse, diamond, text or arrow. An arrow needs from and to (node paths or shape ids) and binds to them. Other shapes take a label and either near (a node path) or x and y world coordinates. color is ink, red or blue. Returns the shape id.',
-    inputSchema: { type: 'object', properties: { shape: { type: 'string', enum: ['rect', 'ellipse', 'diamond', 'text', 'arrow'] }, label: { type: 'string' }, near: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, from: { type: 'string' }, to: { type: 'string' }, color: { type: 'string', enum: ['ink', 'red', 'blue'] } }, required: ['shape'] },
-    run: ({ shape, label, near, x, y, from, to, color }: { shape: string; label?: string; near?: string; x?: number; y?: number; from?: string; to?: string; color?: string }) => {
-      const c = ['ink', 'red', 'blue'].includes(color!) ? color! : 'blue', t = str(label);
-      if (shape === 'arrow') {
-        const a = findNode(from) || S.shapes.find(s => s.id === from), b = findNode(to) || S.shapes.find(s => s.id === to);
-        if (!a || !b) throw new Error('an arrow needs existing from and to');
-        // an arrow has no box to bind to (bindTarget skips arrows too): that end sits unbound at its midpoint as drawn
-        const mid = (o: BoardNode | Shape): BoardPoint | null => { if (!('type' in o) || o.type !== 'arrow') return null; const e = arrowEnds(o); return { x: (e.x1 + e.x2) / 2, y: (e.y1 + e.y2) / 2 }; };
-        const pa = mid(a), pb = mid(b), down = (pb ? pb.y : b.y!) > (pa ? pa.y : a.y! + a.h!);
-        const s = addShape({ type: 'arrow', color: c, text: t, x1: pa?.x ?? 0, y1: pa?.y ?? 0, x2: pb?.x ?? 0, y2: pb?.y ?? 0,
-          a: pa ? null : { id: a.id, dx: down ? a.w! / 2 : a.w!, dy: down ? a.h! : a.h! / 2 }, b: pb ? null : { id: b.id, dx: down ? b.w! / 2 : 0, dy: down ? 0 : b.h! / 2 } });
-        return s.id;
-      }
-      const nr = near && findNode(near), lines = t.split('\n'), longest = Math.max(...lines.map(l => l.length), 6);
-      const w = Math.max(140, longest * 10 + 50), h = Math.max(70, lines.length * 24 + 40);
-      const base = nr ? { x: nr.x + nr.w + 40, y: nr.y + nr.h - h } : { x: Number.isFinite(+x!) && x !== undefined ? +x : viewCenterWorld().x - w / 2, y: Number.isFinite(+y!) && y !== undefined ? +y : viewCenterWorld().y - h / 2 };
-      const s = addShape({ type: ['rect', 'ellipse', 'diamond', 'text'].includes(shape) ? shape as ShapeType : 'rect', color: c, text: t, x: Math.round(base.x), y: Math.round(base.y), w, h });
-      return s.id;
-    } },
-  { name: 'make_folder', description: 'Create a folder: a container on the canvas. mode is free (items stay where placed), pack (items flow into rows) or stack (collapsed deck). shape is folder, box or round. inside nests it in an existing folder. Returns its path.',
-    inputSchema: { type: 'object', properties: { name: { type: 'string' }, mode: { type: 'string', enum: ['free', 'pack', 'tile', 'stack'] }, shape: { type: 'string', enum: FSHAPES }, inside: { type: 'string' } }, required: ['name'] },
-    run: ({ name, mode, shape, inside }: { name: string; mode?: FrameMode; shape?: FrameNode['shape']; inside?: string }) => {
-      const par = inside ? findFolder(inside) : null; if (inside && !par) throw new Error('no folder ' + inside);
-      const c = viewCenterWorld(), pos = freeSpot(c.x - 300, c.y - 160, 600, 320);
-      const f = addNode({ kind: 'frame', name: clean(name), ...pos, w: 600, h: 320, mode: 'free', shape: FSHAPES.includes(shape!) ? shape : 'folder', in: undefined }) as FrameNode;
-      if (par) adopt(f, par, null, true);
-      if (mode && mode !== 'free') setMode(f, mode, true);
-      pulse(f.id); return fullPath(f) + '/';
-    } },
-  { name: 'put_in_folder', description: 'Move a node or folder into a folder (it goes to the end, or on top of a deck), or onto the bare canvas when folder is empty. mode optionally changes that folder to free, pack or stack.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' }, folder: { type: 'string' }, mode: { type: 'string', enum: ['free', 'pack', 'tile', 'stack'] } }, required: ['path'] },
-    run: ({ path, folder, mode }: { path: string; folder?: string; mode?: FrameMode }) => {
-      const n = findNode(path) || findFolder(path); if (!n) throw new Error('nothing at ' + path);
-      const f = folder ? findFolder(folder) : null; if (folder && !f) throw new Error('no folder ' + folder);
-      if ((n.in || null) !== (f ? f.id : null)) adopt(n, f, null, true);
-      if (f && mode) setMode(f, mode, true);
-      return `${n.name} is now ${f ? 'in ' + fullPath(f) + '/ (' + (f.mode || 'free') + ')' : 'loose on the canvas'}`;
-    } },
-  { name: 'move_view', description: 'Move the user\'s view to show something: a node path, a folder path, a folder cell like machines/B2, a page address, an anchor like plans#freeze, or text to search.',
-    inputSchema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] },
-    run: ({ target }: { target: string }) => { const r = palSearch(str(target))[0]; if (!r) throw new Error('nothing matches ' + target); r.run(); return 'showing ' + r.l; } },
-];
-const n0 = () => (activeId && S.nodes[activeId]) || null;
-function pulse(id: string) { const L = live[id]; if (!L) return; L.el!.classList.remove('pulse'); void L.el!.offsetWidth; L.el!.classList.add('pulse'); }
-
-function inkBox(ids: string[]): { x0: number; y0: number; x1: number; y1: number } | null {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const s of S.strokes) if (ids.includes(s.id)) for (const [x, y] of strokeWorldPts(s)) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-  return x0 < Infinity ? { x0, y0, x1, y1 } : null;
-}
+registerTools();
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
 // Workspace folders and items, plus the files on each host.
@@ -4565,8 +2149,8 @@ interface RgState {
   dir: string; sel: Record<string, number>; filter: string; filtering?: boolean; marks: Set<string>; clip: { keys: string[] } | null;
   seq: string; fs: Record<string, RgEntry[] | string | null>; home?: string | null; bm: Record<string, string>;
 }
-const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', fs: {}, home: null, bm: {} };
-const FS_PREFIX = 'fs:';
+export const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', fs: {}, home: null, bm: {} };
+export const FS_PREFIX = 'fs:';
 const rgHome = () => RG.home || '~';
 const isFs = (k: string) => k.startsWith(FS_PREFIX);
 function rgEntryOf(n: BoardNode): RgEntry { return { key: n.id, name: n.name, kind: n.kind, dir: n.kind === 'frame', n }; }
@@ -4654,7 +2238,7 @@ function rgPreview(e: RgEntry | undefined) {
   if (RG.fs[k] === undefined) { RG.fs[k] = null; const fp = fsSplit(path); hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { RG.fs[k] = j.text; if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { RG.fs[k] = '(cannot read)'; }); }
   pre.textContent = RG.fs[k] as string | null ?? 'loading…'; box.append(pre);
 }
-function renderRanger() {
+export function renderRanger() {
   if (VIEW !== 'ranger' || !S) return;
   const { list, i, e } = rgCur(), par = rgParent(RG.dir);
   const pc = $('#rg-parent')!; pc.replaceChildren();
@@ -4674,7 +2258,7 @@ function renderRanger() {
   if (RG.seq) info.push(RG.seq + '…');
   $('#rg-info')!.textContent = info.join('   ');
 }
-function rgGo(key: string, selKey?: string) {
+export function rgGo(key: string, selKey?: string) {
   hashCancelRestore();
   RG.dir = key; RG.filter = ''; RG.filtering = false;
   if (selKey) { const j = rgEntries(key).findIndex(x => x.key === selKey); if (j >= 0) RG.sel[key] = j; }
@@ -4766,7 +2350,7 @@ $('#rg-parent')!.addEventListener('click', (e: MouseEvent) => { const r = (e.tar
 $('#rg-prev')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; const cur = rgCur().e; if (r && cur?.dir) rgGo(cur.key, r.dataset.key); });
 
 // ------------------------------------------------------------------ docked terminal: a shell in the side pane
-function sideTab() {
+export function sideTab() {
   S.sideTab = 'term';
   if (!S.dockTerm) { S.dockTerm = { id: 'dock', kind: 'term', name: 'dock', backend: 'pty', env: {}, _spawn: BOOTED } as TermNode; if (shellDefault()) S.dockTerm.shell = shellDefault(); dirty(); }
   if (!live.dock) { live.dock = { el: $('#side-term')!, body: $('#side-term-body')!, hdr: null }; mountTerm(S.dockTerm, live.dock); }
@@ -4779,31 +2363,31 @@ function toggleDockTerm() {
 
 // ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)
 // Observed sessions from /rpc: observed replaces, observed_put upserts, observed_gone deletes.
-const OBS: Record<string, ObservedSession> = {};
+export const OBS: Record<string, ObservedSession> = {};
 const MESH: { open: string | null; ended: boolean; facts: boolean; collapsed: Set<string>; graph: string; topo: string; t: number } = { open: null, ended: false, facts: false, collapsed: new Set(), graph: '', topo: '', t: 0 };
 const MESH_ROWS = new Map<string, HTMLElement>(), MESH_GROUPS = new Map<string | null, HTMLElement>();
 const meshByTask = $<HTMLInputElement>('#mesh-by-task')!;
-const MESH_PANE: { row: string | null; hubKey: string; actions: string; node: TermNode | AcpNode | null; attach: string; committed: boolean; terminal: boolean; rows: string[] } =
+export const MESH_PANE: { row: string | null; hubKey: string; actions: string; node: TermNode | AcpNode | null; attach: string; committed: boolean; terminal: boolean; rows: string[] } =
   { row: null, hubKey: '', actions: '', node: null, attach: '', committed: false, terminal: false, rows: [] };
 // The hub session an observed one runs in: its WB_SESSION, believed only from the host that session is on.
-function obsSess(o: ObservedSession): SessionSummary | null {
+export function obsSess(o: ObservedSession): SessionSummary | null {
   // A subagent can inherit the enclosing hub sid even when its parent was never reported.
   if (!o.wbSession || o.parent) return null;
   const s = SESS[o.wbSession];
   return s && s.host === o.host ? s : null;
 }
-function obsPut(o: ObservedSession | undefined, was = o && OBS[o.id]?.state): void {
+export function obsPut(o: ObservedSession | undefined, was = o && OBS[o.id]?.state): void {
   if (!o?.id) return;
   OBS[o.id] = o; meshChanged();
   const sess = obsSess(o), card = sess?.kind === 'acp' && S?.nodes[sess.sid]?.kind === 'acp' ? sess.sid : null;
   if (!obsCarded(sess)) attnSignal(card || o.id, was, o.state, card ? undefined : meshName(o));   // under its card's sid, so the hub saying the same next is not a second signal
 }
 // A session some harness reports that waits for you and that no waiting agent card already stands for.
-function obsWaits(r: MeshRow): boolean { return !!r.obs && meshBad(r) && !obsCarded(r.sess); }
+export function obsWaits(r: MeshRow): boolean { return !!r.obs && meshBad(r) && !obsCarded(r.sess); }
 // An agent card whose own session waits already says so: in the Attention list and in the out-of-page signal.
 function obsCarded(sess: SessionSummary | null): boolean { return !!sess && sess.kind === 'acp' && ACP_BAD.has(sess.state) && S?.nodes[sess.sid]?.kind === 'acp'; }
 // Shown at most every 250 ms, however fast the changes come.
-function meshChanged(): void { if (!MESH.t) MESH.t = setTimeout(() => { MESH.t = 0; sessShown(); }, 250); }
+export function meshChanged(): void { if (!MESH.t) MESH.t = setTimeout(() => { MESH.t = 0; sessShown(); }, 250); }
 // The overview's rows: observed sessions with their subagents under them, then the agent sessions of the hub that
 // no harness reports. Either side saying a session waits for you makes it waiting.
 function meshRows(): MeshRow[] {
@@ -4844,13 +2428,13 @@ function meshRows(): MeshRow[] {
   for (const r of rows.values()) (parents.get(r.id)?.kids || top).push(r);
   return top;
 }
-function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.flatMap(r => [r, ...meshFlat(r.kids)]); }
-const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
-const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
-const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
+export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.flatMap(r => [r, ...meshFlat(r.kids)]); }
+export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
+export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
+export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
 const agoShort = (t: number): string => { const s = Math.max(0, Date.now() - t) / 1000; return s < 60 ? 'now' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
 // What a session is doing, in one line.
-function meshDoing(r: MeshRow): string {
+export function meshDoing(r: MeshRow): string {
   const o = r.obs, p = o?.pending, line = (...xs: (string | null | undefined)[]) => xs.filter(Boolean).join(' ').split('\n')[0].slice(0, 120);
   if (!r.live) return 'ended' + (o?.endReason && o.endReason !== 'session_end' ? ' (' + o.endReason.replace(/_/g, ' ') + ')' : '');
   if (ACP_BAD.has(r.state)) { const what = line(p?.tool, p?.input || p?.message) || line(r.sess?.acp?.pending?.[0]?.title) || line(r.sess?.fault?.message); return meshWants(r.state) + (what ? ': ' + what : ''); }
@@ -5088,7 +2672,7 @@ function meshSelect(id: string, commit = false): void {
     else if (live.$agentsAttach) meshFocus();   // the single-pane layout hides the list
   }
 }
-function meshBack(): void {
+export function meshBack(): void {
   $('#v-agents')!.classList.remove('detail-open');
   if (MESH_PANE.committed || MESH_PANE.terminal) {
     MESH_PANE.committed = false; MESH_PANE.terminal = false; meshRender();
@@ -5112,7 +2696,7 @@ addEventListener('pagehide', meshClose);
 $('#mesh-detail')!.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (e.target as Element).matches('.ag-in textarea')) { e.preventDefault(); meshBack(); }
 });
-function meshRender(commit = false): void {
+export function meshRender(commit = false): void {
   const box = $('#mesh-list');
   if (!box || VIEW !== 'agents') return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
@@ -5168,12 +2752,12 @@ function meshRender(commit = false): void {
   lines.forEach(l => meshFill(MESH_ROWS.get(l.r.id)!, l.r, l.d, l.showRepo, visible));
 }
 // Open the Agents view, selecting the named session without adding a card.
-function meshOpen(id?: string | null): void {
+export function meshOpen(id?: string | null): void {
   if (id) MESH.open = id;
   setView('agents'); if (id) meshSelect(id); else meshBack();
 }
 // The graph follows the mesh: a session that starts or ends moves the layout, a change of state or title only redraws.
-function graphMesh(): void {
+export function graphMesh(): void {
   if (VIEW !== 'graph' || !INFO?.mesh || !($('#g-mesh') as HTMLInputElement).checked) return;
   const rows = meshFlat().filter(r => r.live), topo = rows.map(r => [r.id, r.host, r.repo, r.parent || '', r.card?.id || ''].join(' ')).join('\n'), sig = topo + '\n' + rows.map(r => r.state + ' ' + r.title).join('\n');
   const sel = rows.find(r => 'mesh:' + r.id === G.sel), pre = sel && $('#g-card pre');
@@ -5188,7 +2772,7 @@ setInterval(() => meshRender(), 30000);   // the ages
 cmd('Agents: every session', () => meshOpen(), '@view.agents');
 
 // ------------------------------------------------------------------ chrome: docks, theme
-function toggleDock(which: string, open?: boolean) {
+export function toggleDock(which: string, open?: boolean) {
   const d = $('#dock-' + which)!; open = open ?? d.hidden as boolean; d.hidden = !open;
   $('#toggle-' + which)!.classList.toggle('on', open);
   S.docks = { ...(S.docks || {}), [which]: open }; dirty();
@@ -5197,7 +2781,7 @@ function toggleDock(which: string, open?: boolean) {
 $('#toggle-draw')!.onclick = () => toggleDock('draw');
 $('#toggle-new')!.onclick = () => toggleDock('new');
 $('#view-name')!.onclick = () => openPalette('>view ');
-function setTheme(t: BoardTheme) {
+export function setTheme(t: BoardTheme) {
   setTimeout(() => { for (const n of nodeList()) if (n.kind === 'artifact' && live[n.id]?.frame) artMount(n, live[n.id]); }, 0);
   S.theme = t; dirty();
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
@@ -5209,21 +2793,21 @@ function setTheme(t: BoardTheme) {
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (!S?.theme || S.theme === 'auto') setTheme('auto'); });
 // [[ completes to any page, folder, shell or agent: notes link to anything (zettelkasten). Edwin's popup offers the
 // notes and open pages; the board adds its own cards and folders (Ed.hooks.linkNames, markdown.ts).
-function boardLinkNames(): { name: string; ann: string }[] {
+export function boardLinkNames(): { name: string; ann: string }[] {
   return [...nodeList().map(n => ({ name: n.name, ann: n.kind === 'buffer' ? 'page' : badgeOf(n) })), ...frameList().map(f => ({ name: f.name, ann: 'folder' }))];
 }
 
 // ------------------------------------------------------------------ views: one board, several ways to look at it
 // Every view reads and writes the same S (nodes, edges, shapes) and the same page buffers,
 // so switching never copies or forks data. The canvas stays mounted underneath the other views.
-let VIEW: ViewName = 'canvas';
+export let VIEW: ViewName = 'canvas';
 const VIEWS: ViewName[] = ['canvas', 'ranger', 'graph', 'editor', 'outline', 'tasks', 'review', 'agents'];
 const VIEW_NAMES: Record<ViewName, string> = { canvas: 'Canvas', ranger: 'Navigator', graph: 'Graph', editor: 'Editor', outline: 'Outline', tasks: 'Tasks', review: 'Review', agents: 'Agents' };
 const pages = () => nodeList().filter(n => n.kind === 'buffer');
-const pageText = (n: PageNode): string => FR.on && n.buf ? (frBufOf(n)?.text ?? n.snap ?? '') : roText(n);
+export const pageText = (n: PageNode): string => FR.on && n.buf ? (frBufOf(n)?.text ?? n.snap ?? '') : roText(n);
 const isJournal = (n: BoardNode): boolean => /^\d{4}-\d\d-\d\d$/.test(n.name);
 function sortPages(list: PageNode[]): PageNode[] { return list.sort((a, b) => (isJournal(b) as unknown as number - (isJournal(a) as unknown as number)) || (isJournal(a) ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name))); }
-function setView(v: string) {
+export function setView(v: string) {
   if (!VIEWS.includes(v as ViewName)) return;
   if (v !== VIEW) hashCancelRestore();
   if (v !== 'canvas') pdfQuoteJump?.finish();
@@ -5250,7 +2834,7 @@ function setView(v: string) {
 }
 $$('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view!));
 // Pages changed somewhere: refresh whichever non-canvas view is showing.
-function refreshViews() {
+export function refreshViews() {
   if (VIEW === 'editor') edInfo();
   else if (VIEW === 'outline') renderOutline();
   else if (VIEW === 'graph') graphRebuild();
@@ -5261,12 +2845,12 @@ function refreshViews() {
 // The editor is a second Edwin frame on the page's shared buffer (R9.14), so anchors, ink and backlinks on the canvas
 // follow edits made here. A read-only page (no edwind) shows its text.
 interface EdViewState { node: PageNode | null; next?: PageNode | null; frame?: EdwinFrame | null; pre?: HTMLElement | null }
-const ED: EdViewState = { node: null };
+export const ED: EdViewState = { node: null };
 function edEnsure() {
   const n = (ED.node && S.nodes[ED.node.id]) ? ED.node : (S.nodes[S.edPage!] as PageNode | undefined || findPage(TODAY) || sortPages(pages())[0]);
   if (n) edLoad(n); else renderEdList();
 }
-function edOpen(n: BoardNode | null | undefined, pos?: number) {
+export function edOpen(n: BoardNode | null | undefined, pos?: number) {
   if (!n || n.kind !== 'buffer') return;
   hashCancelRestore();
   ED.next = n;
@@ -5282,7 +2866,7 @@ function edLoad(n: PageNode, pos?: number) {
   $('#ed-crumb')!.textContent = pathOf(n.id);
   renderEdList(); edInfo();
 }
-function renderEdList() {
+export function renderEdList() {
   const q = ($('#ed-filter') as HTMLInputElement).value.trim().toLowerCase(), list = $('#ed-list')!;
   list.replaceChildren();
   for (const p of sortPages(pages())) {
@@ -5316,7 +2900,7 @@ function backlinksOf(p: PageNode) {
   return hits;
 }
 let edInfoT: number | null = null;
-function edInfo() {
+export function edInfo() {
   clearTimeout(edInfoT);
   edInfoT = setTimeout(() => {
     const n = ED.node; if (!n || (!ED.frame && !ED.pre)) return;
@@ -5598,7 +3182,7 @@ $('#g-fit')!.onclick = () => { graphFit(); graphDraw(); };
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { graphColors(); if (VIEW === 'graph') graphDraw(); });
 
 // ------------------------------------------------------------------ outline view: the whole workspace as a tree
-function renderOutline() {
+export function renderOutline() {
   const list = $('#ol-list')!, open = new Set($$('#ol-list details:not([open])').map(d => d.dataset.k));
   list.replaceChildren();
   const groups = new Map<string, { f: FrameNode | null; items: BoardNode[] }>(frameList().sort((a, b) => fullPath(a).localeCompare(fullPath(b))).map(f => [f.id, { f, items: [] }])); groups.set('', { f: null, items: [] });
@@ -6020,15 +3604,15 @@ brainEditorForm.onsubmit = async e => {
   }
 };
 
-function toggleSide(open?: boolean | null) {
+export function toggleSide(open?: boolean | null) {
   open = open ?? !document.body.classList.contains('side-open');
   document.body.classList.toggle('side-open', open);
   if (S) { S.side = open; dirty(); }
   if (open) meshRender();
   if (VIEW === 'graph') setTimeout(graphDraw, 220);
 }
-const PANE_W = 400, TREE_W = 240;
-function setTreeW(w: number, save?: boolean) {
+export const PANE_W = 400, TREE_W = 240;
+export function setTreeW(w: number, save?: boolean) {
   w = Math.round(Math.max(180, Math.min(w, 560, innerWidth * 0.5)));
   document.documentElement.style.setProperty('--tree-w', w + 'px');
   if (save && S) { S.treeW = w; dirty(); }
@@ -6046,7 +3630,7 @@ function wireGrip(g: HTMLElement, widthAt: (ev: PointerEvent) => number, set: (w
 }
 // setPaneW keeps its graph redraw timer on itself (setPaneW.t).
 type PaneWidthFn = typeof setPaneW & { t?: number };
-function setPaneW(w: number, save?: boolean) {
+export function setPaneW(w: number, save?: boolean) {
   w = Math.round(Math.max(280, Math.min(w, innerWidth * 0.85)));
   document.documentElement.style.setProperty('--pane-w', w + 'px');
   if (save && S) { S.paneW = w; dirty(); }
@@ -6062,7 +3646,7 @@ function setMeshW(w?: number, save = false): void {
   if (save) { S.meshW = w; dirty(); }
   meshViewer()?.fitNow?.();
 }
-function wirePaneGrip() {
+export function wirePaneGrip() {
   wireGrip($('#side-grip')!, ev => innerWidth - ev.clientX, setPaneW, PANE_W);
   wireGrip($('#tree-grip')!, ev => ev.clientX - $('#tree-pane')!.getBoundingClientRect().left, setTreeW, TREE_W);
   const grip = $('#mesh-grip')!;
@@ -6126,554 +3710,7 @@ AGENT_TOOLS.push({
     return 'showing ' + view;
   },
 });
-
-// ------------------------------------------------------------------ daemon info and RPC
-// Every `sample` call (Review assistant and artifacts) goes to the daemon over
-// one WebSocket; the key lives in the daemon's environment.
-let INFO: DaemonInfo | null = null;
-// F-A11: every /rpc tells its server how long ago this tab was last visible and focused, `active{ago}`, on each (re)open,
-// on focus and on visibilitychange to visible, so `wb` reaches the tab used last (§3.3, §3.5.3). A tab that never was
-// visible and focused sends nothing and ranks below every tab that did.
-// A message on /rpc as the page reads it: replies to its own calls carry their id.
-type RpcInMsg = HubMsg & { id?: string };
-// What a call's handler receives: a reply with its id, or the error a closed socket answers every open call with.
-type RpcReply = Extract<HubMsg, { id: string }> | { t: 'error'; code: string; message: string; text?: string };
-// What `limits` answers: the largest prompt and whether images and tools are served.
-interface RpcLimits { maxPromptBytes: number; images: boolean; tools: boolean }
-// The arguments of a `sample` call, without its t and id.
-type RpcSampleArgs = Omit<Extract<HubClientMsg, { t: 'sample' }>, 't' | 'id'>;
-class Rpc implements Wakeable {
-  declare h: Host | null; declare calls: Map<string, { on(m: RpcReply): void }>; declare seq: number; declare tries: number;
-  declare ws: WebSocket; declare timer: number | undefined; declare opened: boolean | undefined;
-  static ALL = new Set<Rpc>();
-  // When this tab was last visible and focused, on both clocks; null until it first was. `ago` is the larger
-  // span: the monotonic one hides a wall-clock step back, the wall one counts time the machine slept.
-  static SEEN: { wall: number; mono: number } | null = null;
-  static ON = false;    // whether it was at the last look
-  // `leaving` (a blur, a hide): if it was on until now, now is when it last was.
-  static look(leaving = false) { const on = document.visibilityState === 'visible' && document.hasFocus(); if (on || (leaving && Rpc.ON)) Rpc.SEEN = { wall: Date.now(), mono: performance.now() }; Rpc.ON = on; }
-  static active() { Rpc.look(); for (const r of Rpc.ALL) r.active(); }
-  constructor(h: Host | null = null) {
-    this.h = h; this.calls = new Map(); this.seq = 0; this.tries = 0;
-    if (!Rpc.ALL.size) addEventListener('blur', () => setTimeout(() => Rpc.look(true)));   // after the event: focus may only have moved into a frame
-    Rpc.ALL.add(this); this.connect();
-  }
-  static ago() { const s = Rpc.SEEN!; return Rpc.ON ? 0 : Math.max(0, Math.round(Math.max(Date.now() - s.wall, performance.now() - s.mono))); }
-  active() { Rpc.look(); if (Rpc.SEEN != null) this.send({ t: 'active', ago: Rpc.ago() }); }
-  connect() {
-    clearTimeout(this.timer); WAKE.delete(this);
-    const ws = this.ws = new WebSocket(hWs(this.h, '/rpc'));
-    ws.onopen = () => { this.tries = 0; this.active(); if (!this.h && this.opened) netKick(); this.opened = true; };   // a reopen re-reads /api/info: hubSeen spots a restart
-    ws.onmessage = ev => {
-      let m: RpcInMsg; try { m = JSON.parse(ev.data); } catch { return; }
-      if (!this.h && RPC_EVENTS[m.t] && m.id == null) return (RPC_EVENTS[m.t] as (m: RpcInMsg) => void)(m);
-      if (m.t === 'cmd') return this.runCmd(m);
-      const c = this.calls.get(m.id!); if (c) c.on(m as RpcReply);
-    };
-    ws.onclose = () => {
-      for (const c of this.calls.values()) c.on({ t: 'error', code: 'upstream_error', message: 'the server connection closed' }); this.calls.clear();
-      if (this.h) { this.tries++; return void setTimeout(() => this.connect(), Math.min(30000, 1500 * 2 ** Math.min(this.tries, 4))); }
-      WAKE.add(this);
-      if (NET.state === 'signed_out' || NET.state === 'forbidden') return;
-      netKick(); this.timer = setTimeout(() => this.connect(), backoff(this.tries++));
-    };
-  }
-  wake() { if (this.ws?.readyState > 1) { this.tries = 0; this.connect(); } }
-  ready() { return new Promise<boolean>(res => { if (this.ws.readyState === 1) return res(true); this.ws.addEventListener('open', () => res(true), { once: true }); setTimeout(() => res(this.ws.readyState === 1), 4000); }); }
-  send(m: HubClientMsg) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(m)); }
-  async runCmd(m: Extract<HubMsg, { t: 'cmd' }>) {
-    try { const t = AGENT_TOOLS.find(x => x.name === m.tool); if (!t) throw new Error('unknown tool ' + m.tool + ' (wb tools lists them)'); const r = await t.run(m.input || {}, {}); this.send({ t: 'cmd_result', id: m.id, result: typeof r === 'string' ? r : JSON.stringify(r) }); }
-    catch (e) { this.send({ t: 'cmd_result', id: m.id, error: e?.message || String(e) }); }
-  }
-  async limits(): Promise<RpcLimits | null> {
-    await this.ready(); const id = 'l' + (++this.seq);
-    return new Promise(res => { this.calls.set(id, { on: m => { this.calls.delete(id); res((m as Extract<HubMsg, { t: 'ok' }>).value as RpcLimits || null); } }); this.send({ t: 'limits', id }); setTimeout(() => res(null), 4000); });
-  }
-  async sample(args: RpcSampleArgs, { onText, onTool, signal }: SampleOpts = {}): Promise<SampleResult> {
-    await this.ready(); const id = 's' + (++this.seq);
-    return new Promise<SampleResult>((resolve, reject) => {
-      const done = <T,>(fn: (v: T) => void, v: T) => { this.calls.delete(id); fn(v); };
-      this.calls.set(id, { on: async m => {
-        if (m.t === 'text') onText?.(m.text);
-        else if (m.t === 'tool') { try { const r = await onTool!(m); this.send({ t: 'tool_result', id, callId: m.callId, result: r ?? '' }); } catch (e) { this.send({ t: 'tool_error', id, callId: m.callId, message: String(e?.message || e) }); } }
-        else if (m.t === 'done') done(resolve, { text: m.text, truncated: !!m.truncated, modelTierApplied: m.modelTierApplied, modelApplied: m.modelApplied || undefined });
-        else if (m.t === 'error') done(reject, { code: m.code || 'upstream_error', message: m.message, ...(m.text ? { text: m.text } : {}) });
-      } });
-      signal?.addEventListener('abort', () => this.send({ t: 'cancel', id }), { once: true });
-      this.send({ t: 'sample', id, ...args });
-    });
-  }
-}
-let RPC: Rpc | null = null;
-const blobB64 = (b: Blob) => new Promise<string>(res => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(b); });
-// A `sample` function with the contract's shape, answered by the daemon.
-// A tool a `sample` caller offers the model: its spec and how to run it.
-interface ArtSampleTool { name: string; description: string; inputSchema: JsonObject; execute(input: AgentToolInput, ctx: { signal?: AbortSignal }): unknown }
-// The options of the artifact contract's `sample(input, options)`.
-interface ArtSampleOpts {
-  modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: ArtSampleTool[]; signal?: AbortSignal;
-  onText?: (d: { text: string; delta: string }) => void;
-}
-function daemonSample() {
-  const fn = async (input: unknown, o: ArtSampleOpts = {}) => {
-    const images = o.images ? await Promise.all(o.images.map(async b => ({ media_type: b.type || 'image/png', data: await blobB64(b) }))) : undefined;
-    const tools = o.tools ? o.tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) : undefined;
-    let last = '';
-    return RPC!.sample({ input, modelTier: o.modelTier, model: o.model, effort: o.effort, images, tools }, {
-      signal: o.signal,
-      onText: text => { if (o.onText && text !== last) { const delta = text.slice(last.length); last = text; o.onText({ text, delta }); } },
-      onTool: async m => { const t = o.tools?.find(x => x.name === m.name); if (!t) throw new Error('no such tool'); const ctl = new AbortController(); let r = await t.execute(m.input || {}, { signal: ctl.signal }); return typeof r === 'string' ? r : JSON.stringify(r); },
-    });
-  };
-  fn.limits = async () => { const l = await RPC!.limits(); return l ? { maxPromptBytes: l.maxPromptBytes, images: l.images, tools: l.tools } : null; };
-  fn.json = async (input: unknown, o?: ArtSampleOpts): Promise<unknown> => JSON.parse((await fn(input, o)).text.replace(/^[\s\S]*?([\[{])/, '$1').replace(/[^\]}]*$/, ''));
-  return fn;
-}
-// Said where a model feature is used, never at startup: a server without a model is a normal setup, not a fault.
-// Provider-neutral: the server's `sample` backend is configured on the server, with its key there, never in a page.
-const SAMPLE_OFF = 'No language model on this server: the Review assistant and artifacts that ask a model stay off until edwind runs with a model backend (the model and its key are configured for edwind, on the server). Shells, agent cards and pages work without it.';
-
-// ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
-// Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
-// routing model requests to the daemon.
-const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room'];
-const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself' };
-const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
-let BRIDGE_SRC: string | null = null;
-async function bridgeSrc(): Promise<string> {
-  if (BRIDGE_SRC) return BRIDGE_SRC;
-  try { BRIDGE_SRC = await (await fetch('bridge.js')).text(); } catch { BRIDGE_SRC = ''; }
-  return BRIDGE_SRC;
-}
-const ART_SKELETON = '<style>:root{color-scheme:light;box-sizing:border-box}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>';
-function wrapFragment(fragment: string, bridge: string, theme?: string): string {
-  const b = `<script>${bridge.replace(/<\/script/g, '<\\/script')}<\/script>`;
-  if (/^\s*<!doctype/i.test(fragment)) return fragment.replace(/<head[^>]*>/i, m => m + b);
-  return `<!doctype html><html${theme ? ` data-theme="${theme}"` : ''}><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1">${ART_SKELETON}${b}</head><body>\n${fragment}\n</body></html>`;
-}
-const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-const HOSTS = new Map<MessageEventSource | null, { n: ArtifactNode; L: LiveEntry }>();   // iframe contentWindow -> {n, port}
-
-// What a publish carries: a page, or files (index.html is the page; null or {delete} removes one).
-interface ArtPublishInput { html?: string; files?: Record<string, string | { text?: string; delete?: boolean } | null> }
-// What artPublish answers the page.
-interface ArtPublished { version: string; changed: boolean; shas: Record<string, string> }
-async function artPublish(n: ArtifactNode, { html, files }: ArtPublishInput = {}, capabilities?: Record<string, object>): Promise<ArtPublished> {
-  const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
-  const j = await r.json();
-  if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
-  n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
-  if (capabilities) n.capabilities = capabilities;
-  delete n.html; dirty(); return { version: j.version, changed: true, shas: {} };
-}
-async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
-  if (n.block) return blockOf(n)?.code || '';
-  const r = await fetch(`/api/artifact/${n.id}${sha ? '?v=' + sha : ''}`); const j = await r.json();
-  const c = j.content; if (!c) return n.html || '';
-  return c.kind === 'page' ? c.html : (c.files['index.html']?.text || '');   // the source, as the page wrote it
-}
-// The head the server holds, and its versions into the node: another tab or a `wb` publish may have moved it.
-// null while the server holds none. A node's own head that the server never had is dropped, so its next publish
-// (ifMatch null) is not refused.
-async function artHead(n: ArtifactNode): Promise<string | null> {
-  const r = await fetch(`/api/artifact/${n.id}`, { cache: 'no-store' }); const j = await r.json();
-  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
-  const head = j.meta?.head ?? null;
-  if (head !== (n.head ?? null)) { if (head) { n.head = head; n.versions = (j.meta.versions || []).slice(-30); } else delete n.head; dirty(); }
-  const caps = j.meta?.capabilities;   // a publish elsewhere may declare others; an empty map is a publish that named none
-  if (caps && Object.keys(caps).length && JSON.stringify(caps) !== JSON.stringify(n.capabilities)) { n.capabilities = caps; dirty(); }
-  const c = j.content; if (!c) return null;
-  return c.kind === 'page' ? c.html : artInline(c.files);
-}
-// A files artifact in one srcdoc document: there is no origin to serve its other files from, so a quoted src or href
-// naming one of them (relative, `./` allowed) becomes a data: URL of that file.
-const ART_MIME: Record<string, string> = { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json', html: 'text/html', txt: 'text/plain' };
-function artInline(files: Record<string, { text: string }>): string {
-  const b64 = (t: string) => { const u = new TextEncoder().encode(t); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
-  return (files['index.html']?.text ?? '').replace(/\b(src|href)=(["'])([^"']+)\2/gi, (m, attr: string, q: string, url: string) => {
-    const p = url.replace(/^\.\//, ''), f = p !== 'index.html' && files[p]; if (!f) return m;
-    return `${attr}=${q}data:${ART_MIME[p.split('.').pop()!.toLowerCase()] || 'text/plain'};base64,${b64(f.text)}${q}`;
-  });
-}
-async function artMount(n: ArtifactNode, L: LiveEntry) {
-  const f = L.frame as HTMLIFrameElement | undefined; if (!f) return;
-  f.removeAttribute('srcdoc'); f.removeAttribute('src');
-  L.hello = false; L.notice!.hidden = true; L.notice!.textContent = '';
-  if (n.block) {   // a block card: the page's block is the source, in an opaque-origin frame
-    let b = blockOf(n);
-    let down = false;
-    if (!b && FR.on) { const p = S.nodes[n.block.page] as PageNode | undefined; if (p?.buf && !frBufOf(p)) { const w = frWhenBuf(p); down = !(await frUnlessDown(w).catch(() => null)); if (L.frame !== f) return; b = blockOf(n);   // frames mode: the block is in the replica, not the snapshot
-      if (down) w.then(() => { if (L.frame === f && live[n.id] === L) artMount(n, L); }, () => {}); } }   // known down: the notice now, the card once the replica opens
-    L.blockCode = b?.code;
-    if (!b) { L.notice!.hidden = false; L.notice!.textContent = down ? `${S.nodes[n.block.page]?.name || 'The page'} shows its blocks once edwind is connected again` : blockMissing(n); return; }
-    f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
-    f.srcdoc = wrapFragment(b.code, await bridgeSrc(), artTheme());
-  } else {   // fix 6: wb-web keeps the versions and has no second origin, so the head runs in an opaque srcdoc frame too
-    let src: string | null;
-    try {
-      src = await artHead(n);
-      if (n.file) { try { if (await artFromFile(n, L)) src = await artHead(n); } catch (e) { L.notice!.hidden = false; L.notice!.textContent = 'Cannot read ' + n.file + ': ' + (e?.message || e); return; } }
-      if (src == null && n.html) { await artPublish(n, { html: n.html }, n.capabilities); src = await artHead(n); }   // a page kept in the board from before the server held versions
-    } catch (e) { L.notice!.hidden = false; L.notice!.textContent = 'Cannot load the artifact: ' + (e?.message || e); return; }
-    if (L.frame !== f) return;
-    if (src == null) { L.notice!.hidden = false; L.notice!.textContent = 'Empty artifact. Publish a page from the assistant or the palette.'; return; }
-    f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
-    f.srcdoc = wrapFragment(src, await bridgeSrc(), artTheme());
-  }
-  clearTimeout(L.helloT);
-  L.helloT = setTimeout(() => { if (!L.hello && live[n.id] === L) { L.notice!.hidden = false; L.notice!.textContent = 'The page did not answer the bridge within 6 s. It still runs, but window.wb.use() resolves null for it.'; } }, 6000);
-}
-function mountArtifact(n: ArtifactNode, L: LiveEntry) {
-  n.capabilities = n.capabilities || { ...DEFAULT_CAPS }; n.grants = n.grants || {}; n.db = n.db || { docs: {} };
-  const f = el('iframe', 'art-frame'); f.title = n.name; f.setAttribute('referrerpolicy', 'no-referrer');
-  const notice = el('div', 'art-notice'); notice.hidden = true;
-  L.frame = f; L.notice = notice; L.body!.append(f, notice);
-  f.addEventListener('load', () => { f.contentWindow && HOSTS.set(f.contentWindow, { n, L }); });
-  dbLoad(n);
-  artMount(n, L);
-  if (n.file) artWatch(n);
-}
-// The host side of the bridge: one listener; the frame introduces itself with a port.
-window.addEventListener('message', ev => {
-  const d = ev.data; if (!d || d.wb !== 'hello' || !ev.ports?.[0]) return;
-  let rec = HOSTS.get(ev.source);
-  if (!rec) { for (const n of nodeList()) if (n.kind === 'artifact' && live[n.id]?.frame?.contentWindow === ev.source) { rec = { n, L: live[n.id] }; HOSTS.set(ev.source, rec); } }
-  if (!rec) return;
-  const { n, L } = rec; const port = ev.ports[0]; L.port = port; L.hello = true; L.notice!.hidden = true; clearTimeout(L.helloT);
-  const served = [...new Set([...Object.keys(n.capabilities || {}).filter(c => CAPS_ALL.includes(c) || c === 'self'), 'permissions', 'user'])];
-  if (served.includes('artifact')) served.push('self');
-  port.onmessage = e => hostCall(n, L, port, e.data);
-  port.postMessage({ t: 'hello', contract: '0.2.75', served, keys: { leader: leaderKeyName() } });   // keys: the page hands the leader back (DESIGN §6.4)
-  activity(n.id);
-});
-// A tool call's answer from the page.
-type ArtToolReply = Extract<ArtPageMsg, { t: 'tool_result' | 'tool_error' }>;
-const LIVE_CALLS = new Map<string, { cancel?: () => void; tools?: Map<string, (r: ArtToolReply) => void> }>();  // `${node}:${id}` -> {cancel, ...}
-// The arguments of the page's calls, by capability (the bridge sends one object).
-interface ArtSampleArgs { input?: unknown; modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: { name: string; description: string; inputSchema: JsonObject }[] }
-interface ArtPermArgs { name: string; names?: string[] }
-interface ArtRoomArgs { type: string; payload: unknown }
-// What the host answers a failed call with.
-interface ArtCallError { code: string; message: string; text?: string }
-async function hostCall(n: ArtifactNode, L: LiveEntry, port: MessagePort, m: ArtPageMsg & { id?: number | string }) {
-  if (!m || typeof m !== 'object') return;
-  const key = n.id + ':' + m.id;
-  if (m.t === 'cancel') { LIVE_CALLS.get(key)?.cancel?.(); LIVE_CALLS.delete(key); return; }
-  if (m.t === 'key') { if (m.key === 'leader') { leaveCard(L.frame as HTMLIFrameElement); leaderOpen(); } return; }
-  if (m.t === 'touch') { frameTouch(n, L, port, m); return; }
-  if (m.t === 'tool_result' || m.t === 'tool_error') { const c = LIVE_CALLS.get(key); c?.tools?.get(m.callId)?.(m); return; }
-  if (m.t !== 'call') return;
-  const ok = (value: unknown) => port.postMessage({ t: 'ok', id: m.id, value });
-  const err = (error: ArtCallError) => port.postMessage({ t: 'err', id: m.id, error });
-  const ev = (event: string, data: unknown) => port.postMessage({ t: 'ev', id: m.id, event, data });
-  const cap = m.cap === 'self' ? 'artifact' : m.cap;
-  try {
-    if (!(cap in (n.capabilities || {})) && !['permissions', 'user'].includes(cap)) return err({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
-    if (cap === 'permissions') return ok(await hostPermissions(n, m.method, m.args as unknown as ArtPermArgs));
-    if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
-    if (cap === 'sample') {
-      if (m.method === 'limits') { const s = await getSample(); return ok(s ? await s.limits?.() : null); }
-      if (!(await grant(n, 'sample'))) return err({ code: 'not_granted', message: 'the user did not allow this artifact to use the language model' });
-      const sample = await getSample(); if (!sample) return err({ code: 'sampling_disabled', message: SAMPLE_OFF });
-      const ctl = new AbortController(); const rec = { cancel: () => ctl.abort(), tools: new Map<string, (r: ArtToolReply) => void>() }; LIVE_CALLS.set(key, rec);
-      const a = (m.args || {}) as ArtSampleArgs;
-      const tools = a.tools?.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, execute: (input: AgentToolInput, ctx: { signal?: AbortSignal }) => new Promise((res, rej) => {
-        const callId = uid('t'); rec.tools.set(callId, r => { rec.tools.delete(callId); r.t === 'tool_result' ? res(r.result) : rej(new Error(r.message)); });
-        ev('tool', { callId, name: t.name, input }); ctx.signal?.addEventListener('abort', () => { rec.tools.delete(callId); rej(new Error('cancelled')); });
-      }) }));
-      activity(n.id);
-      try { const r = await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal: ctl.signal, onText: ({ text }: { text: string }) => ev('text', { text }) }); ok(r); }
-      catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) }); }
-      finally { LIVE_CALLS.delete(key); }
-      return;
-    }
-    if (cap === 'artifact') {
-      if (m.method !== 'publish') return err({ code: 'invalid_request', message: 'unknown method' });
-      if (!(await grant(n, 'artifact'))) return err({ code: 'not_granted', message: 'not allowed' });
-      const r = await artPublish(n, (m.args || {}) as ArtPublishInput); ok(r); toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, L), 50); return;
-    }
-    if (cap === 'db') return dbCall(n, L, port, m, ok, err, ev, key);
-    if (cap === 'downloads') {
-      const { filename, data } = (m.args || {}) as { filename?: string; data?: unknown }; const blob = data instanceof Blob ? data : new Blob([typeof data === 'string' ? data : JSON.stringify(data)]);
-      const a = el('a'); a.href = URL.createObjectURL(blob); a.download = filename || 'download'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); return ok({ saved: true });
-    }
-    if (cap === 'room') {
-      if (m.method === 'emit') { for (const [w, r] of HOSTS) if (r.n.id === n.id && r.L.port && r.L !== L) r.L.port.postMessage({ t: 'ev', id: 'room', event: 'msg', data: { type: (m.args as unknown as ArtRoomArgs).type, payload: (m.args as unknown as ArtRoomArgs).payload, from: 'local' } }); return ok(true); }
-      return ok(m.method === 'presence' ? [{ id: 'local' }] : true);
-    }
-    err({ code: 'capability_disabled', message: cap + ' is not served here' });
-  } catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e) }); }
-}
-// grants: asked once per capability per artifact, in the Workbench (never inside the frame)
-const GRANT_Q: { n: ArtifactNode; cap: string; res: (v: boolean) => void }[] = [];
-function grant(n: ArtifactNode, cap: string): Promise<boolean> {
-  if (n.grants[cap] === 'granted') return Promise.resolve(true);
-  if (n.grants[cap] === 'denied') return Promise.resolve(false);
-  return new Promise<boolean>(res => { GRANT_Q.push({ n, cap, res }); if (GRANT_Q.length === 1) showGrant(); });
-}
-function showGrant() {
-  const g = GRANT_Q[0]; if (!g) return;
-  const box = $('#grant')!; box.hidden = false;
-  $('#grant-text', box)!.textContent = `Artifact "${g.n.name}" wants to ${CAP_TEXT[g.cap] || 'use ' + g.cap}.`;
-  const finish = (v: boolean) => { g.n.grants[g.cap] = v ? 'granted' : 'denied'; dirty(); GRANT_Q.shift(); box.hidden = true; g.res(v); if (GRANT_Q.length) showGrant(); };
-  $('#grant-allow')!.onclick = () => finish(true); $('#grant-deny')!.onclick = () => finish(false);
-  $('#grant-allow')!.focus();
-}
-async function hostPermissions(n: ArtifactNode, method: string, args: ArtPermArgs) {
-  const st = (name: string) => n.grants[name === 'self' ? 'artifact' : name] || 'prompt';
-  if (method === 'state') return st(args.name);
-  if (method === 'request') { const out: Record<string, 'granted' | 'denied'> = {}; for (const name of args.names || []) out[name] = (await grant(n, name === 'self' ? 'artifact' : name)) ? 'granted' : 'denied'; return out; }
-  if (method === 'manage') { artifactPermissions(n); return true; }
-  return null;
-}
-function artifactPermissions(n: ArtifactNode) {
-  const items = CAPS_ALL.filter(c => c !== 'permissions').map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}${c in (n.capabilities || {}) ? '' : ' (not declared)'}`, run: () => { n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
-  openPicker(`Permissions for ${n.name}: pick one to toggle`, items);
-}
-// db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
-// after each write. wb-web persists the documents in its per-artifact store.
-// A query of the page's db: filters, an order and a limit.
-interface ArtDbQuery {
-  where?: [string, string, any][];   // any: a value the page compares fields with (==, <, in ...)
-  orderBy?: [string, string] | null; limit?: number | null;
-}
-// A live watch of one document or one query.
-interface ArtDbWatch { kind: 'doc' | 'query'; path: string; q: ArtDbQuery | undefined; push: (event: string, data: unknown) => void }
-const DB_WATCH = new Map<string, Set<ArtDbWatch>>();  // node id -> Set of {kind, path, q, push}
-function dbSave(n: ArtifactNode) { dirty(); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), 400); }
-function dbPut(n: ArtifactNode) {   // deferred while saving is paused (signed out, conflict); errors show and retry
-  if (SAVE.paused) return void SAVE.dbQueue.add(n);
-  fetch(`/api/db/${n.id}`, { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(n.db) })
-    .then(r => {
-      if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.dbQueue.add(n); return netSet('signed_out'); }
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      n._dbErr = 0; if (!SAVE.err) barClear('save');
-    })
-    .catch(e => { bar('save', 'Data for ' + n.name + ' not saved: ' + e.message + '. Retrying…'); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), backoff(n._dbErr = (n._dbErr as number || 0) + 1)); netKick(); });
-}
-// The db wb-web holds, for a node whose board copy has none (a board saved before it, or restored from a backup).
-function dbLoad(n: ArtifactNode) {
-  if (Object.keys(n.db.docs).length) return;
-  fetch(`/api/db/${n.id}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
-    if (!j?.docs || Object.keys(n.db.docs).length || !Object.keys(j.docs).length) return;
-    n.db = { docs: j.docs }; dirty(); for (const p of Object.keys(j.docs)) dbNotify(n, p);
-  }).catch(() => {});
-}
-function dbFlush() { const q = [...SAVE.dbQueue]; SAVE.dbQueue.clear(); q.forEach(dbPut); }
-const dbGetField = (d: unknown, f: string): any => f.split('.').reduce((o: any, k) => (o == null ? undefined : o[k]), d);   // any: a field of a document the page wrote, compared with < and >
-function dbQuery(n: ArtifactNode, path: string, q: ArtDbQuery | undefined) {
-  const prefix = path.replace(/\/+$/, '') + '/';
-  let rows = Object.entries(n.db.docs).filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/')).map(([p, data]) => ({ path: p, data }));
-  for (const [f, op, v] of q?.where || []) rows = rows.filter(r => { const x = dbGetField(r.data, f); return op === '==' ? x === v : op === '!=' ? x !== v : op === '<' ? x < v : op === '<=' ? x <= v : op === '>' ? x > v : op === '>=' ? x >= v : op === 'in' ? (v || []).includes(x) : op === 'array-contains' ? Array.isArray(x) && x.includes(v) : true; });
-  if (q?.orderBy) { const [f, dir] = q.orderBy; rows.sort((a, b) => { const x = dbGetField(a.data, f), y = dbGetField(b.data, f); return (x < y ? -1 : x > y ? 1 : 0) * (dir === 'desc' ? -1 : 1); }); }
-  if (q?.limit) rows = rows.slice(0, q.limit);
-  return rows;
-}
-function dbNotify(n: ArtifactNode, path: string) {
-  for (const w of DB_WATCH.get(n.id) || []) {
-    if (w.kind === 'doc' && w.path === path) w.push('doc', { path, data: n.db.docs[path] ?? null });
-    if (w.kind === 'query' && path.startsWith(w.path.replace(/\/+$/, '') + '/')) w.push('query', { docs: dbQuery(n, w.path, w.q) });
-  }
-}
-// The arguments of a db call.
-interface ArtDbArgs { path?: string; data?: object; q?: ArtDbQuery }
-function dbCall(n: ArtifactNode, L: LiveEntry, port: MessagePort, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void, ev: (event: string, data: unknown) => void, key: string) {
-  const a = (m.args || {}) as ArtDbArgs; const path = String(a.path || '').replace(/^\/+|\/+$/g, '');
-  const segs = path.split('/').filter(Boolean);
-  if (m.method === 'get') return ok(n.db.docs[path] ?? null);
-  if (['set', 'update', 'delete'].includes(m.method)) {
-    if (segs.length % 2) return err({ code: 'invalid_path', message: 'a document path has an even number of segments' });
-    if (m.method === 'set') n.db.docs[path] = structuredClone(a.data || {});
-    else if (m.method === 'update') { if (!(path in n.db.docs)) return err({ code: 'not_found', message: 'no document at ' + path }); Object.assign(n.db.docs[path] as object, structuredClone(a.data || {})); }
-    else delete n.db.docs[path];
-    dbSave(n); dbNotify(n, path); return ok(null);
-  }
-  if (m.method === 'query') return ok(dbQuery(n, path, a.q));
-  if (m.method === 'watchDoc' || m.method === 'watchQuery') {
-    const w: ArtDbWatch = { kind: m.method === 'watchDoc' ? 'doc' : 'query', path, q: a.q, push: ev };
-    if (!DB_WATCH.has(n.id)) DB_WATCH.set(n.id, new Set()); DB_WATCH.get(n.id)!.add(w);
-    LIVE_CALLS.set(key, { cancel: () => DB_WATCH.get(n.id)?.delete(w) });
-    return w.kind === 'doc' ? ev('doc', { path, data: n.db.docs[path] ?? null }) : ev('query', { docs: dbQuery(n, path, a.q) });
-  }
-  err({ code: 'invalid_request', message: 'unknown db method ' + m.method });
-}
-const ART_TEMPLATE = `<title>Hello Workbench</title>
-<style>
-:root{--bg:#fff;--fg:#000;--accent:#0031a9}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#000;--fg:#fff;--accent:#2fafff}}
-:root[data-theme="dark"]{--bg:#000;--fg:#fff;--accent:#2fafff}
-body{background:var(--bg);color:var(--fg);font-family:system-ui;padding:16px}
-button{font:inherit;padding:6px 10px}
-#out{white-space:pre-wrap;margin-top:12px}
-</style>
-<h1>Hello from an artifact</h1>
-<p>This page runs in a sandboxed frame. It can only reach the outside through <code>wb.use()</code>.</p>
-<button id="ask">Ask the model for a haiku</button> <button id="count">Count (db)</button>
-<div id="out"></div>
-<script>
-const out = document.getElementById('out');
-document.getElementById('ask').onclick = async () => {
-  const sample = await wb.use('sample');
-  if (!sample) { out.textContent = 'sample is not served here'; return; }
-  out.textContent = '…';
-  try { await sample('Write a haiku about a workbench.', { modelTier: 'quick', onText: ({ text }) => { out.textContent = text; } }); }
-  catch (e) { out.textContent = 'failed: ' + e.code; }
-};
-document.getElementById('count').onclick = async () => {
-  const db = await wb.use('db'); if (!db) { out.textContent = 'db is not served here'; return; }
-  const ref = db.doc('data/counter'); const snap = await ref.get(); const n = (snap.data()?.n || 0) + 1;
-  await ref.set({ n }); out.textContent = 'count = ' + n + ' (kept in this workspace)';
-};
-<\/script>`;
-async function newArtifact(name: string, html?: string, capabilities?: Record<string, object>): Promise<ArtifactNode> {
-  if (VIEW !== 'canvas') setView('canvas');
-  const c = viewCenterWorld(), w = 640, h = 480;
-  const n = addNode({ kind: 'artifact', name: clean(name || 'artifact'), ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, html: html ?? ART_TEMPLATE, capabilities: capabilities || { ...DEFAULT_CAPS }, grants: {}, db: { docs: {} } }) as ArtifactNode;
-  try { await artPublish(n, { html: n.html }, n.capabilities); artMount(n, live[n.id]); } catch (e) { toast('Publish failed: ' + (e.message || e)); }
-  jumpNode(n); return n;
-}
-function artifactSourcePage(n: ArtifactNode) {
-  const name = n.name + '.html';
-  let p = findPage(name);
-  artSource(n).then(async src => {
-    const refused = () => toast(`${p!.name} takes no edit now, so the artifact's HTML was not written into it`);
-    if (!p) { p = openPage(name, n, true) as PageNode; p.artifactOf = n.id; if (!(await pageSetText(p, src))) return refused(); }
-    else {
-      let t: string; try { t = await pageTextFull(p); } catch (e) { return toast(`${p.name}: ${(e as Error).message}`); }   // a closed replica's snapshot is not the page
-      if (t === '' && !(await pageSetText(p, src))) return refused();
-    }
-    p.artifactOf = n.id; if (!S.edges.some(e => e.from === n.id && e.to === p!.id)) { S.edges.push({ id: uid('e'), from: n.id, to: p.id, type: 'ref' }); renderLinks(); }
-    jumpNode(p); dirty(); toast('Edit the HTML here, then run "Artifact: publish from this page".');
-  });
-}
-async function publishFromPage(p: PageNode) {
-  const n = S.nodes[p.artifactOf!] as ArtifactNode | undefined || nodeList().find(x => x.kind === 'artifact' && x.name + '.html' === p.name) as ArtifactNode | undefined; if (!n) return toast('This page is not the source of an artifact.');
-  syncBuffers();
-  try { const r = await artPublish(n, { html: await pageTextFull(p) }); toast(`${n.name}: version ${r.version.slice(0, 8)} published`); updateTitle(n); artMount(n, live[n.id]); }
-  catch (e) { toast('Publish failed: ' + (e.message || e)); }
-}
-async function artifactVersions(n: ArtifactNode) {
-  const list = (n.versions || []).slice().reverse();
-  if (!list.length) return toast('No versions yet.');
-  openPicker(`${n.name}: versions (head ${String(n.head).slice(0, 8)})`, list.map(v => ({ l: `${v.sha === n.head ? '● ' : '○ '}${v.sha.slice(0, 8)} · ${v.at.replace('T', ' ')}`, run: async () => { if (v.sha === n.head) return; const src = await artSource(n, v.sha); await artPublish(n, { html: src }); artMount(n, live[n.id]); toast(`Rolled ${n.name} to ${v.sha.slice(0, 8)} (as a new version)`); } })));
-}
-AGENT_TOOLS.push(
-  { name: 'publish_artifact', description: 'Create or update an artifact node: a self-contained HTML page (fragment: no doctype/html/head/body; first element a <title>; CSS tokens on :root with a dark variant; scripts only inline or from cdnjs/jsdelivr/unpkg; no fetch) that may call window.wb.use("sample"|"db"|"artifact"). name identifies the node; an existing artifact of that name gets a new version.',
-    inputSchema: { type: 'object', properties: { name: { type: 'string' }, html: { type: 'string' }, capabilities: { type: 'object', description: 'e.g. {"sample":{"images":true},"db":{}}' } }, required: ['name', 'html'] },
-    run: async ({ name, html, capabilities }: { name: string; html: string; capabilities?: Record<string, object> }) => {
-      const ex = nodeList().find(x => x.kind === 'artifact' && x.name.toLowerCase() === str(name).toLowerCase()) as ArtifactNode | undefined;
-      if (ex?.block) throw new Error(`${pathOf(ex.id)} shows a block of a page; edit the block with write_page instead`);
-      if (ex) { const r = await artPublish(ex, { html: str(html) }, capabilities); artMount(ex, live[ex.id]); pulse(ex.id); return `${pathOf(ex.id)} now at version ${r.version.slice(0, 8)}`; }
-      const n = await newArtifact(str(name), str(html), capabilities); return `created artifact ${pathOf(n.id)}`;
-    } },
-  { name: 'read_artifact', description: 'Read the HTML source of an artifact node by path.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-    run: async ({ path }: { path: string }) => { const n = findNode(path); if (!n || n.kind !== 'artifact') throw new Error('no artifact at ' + path); return (await artSource(n)).slice(0, 60000); } },
-);
-cmd('New artifact (hello page)', () => newArtifact('artifact' + (nodeList().filter(n => n.kind === 'artifact').length + 1)));
-cmd('New artifact from a file… (any agent writes the HTML, the node reloads)', () => askName('HTML file path', INFO?.notes ? INFO.notes + '/' : '~/', f => newArtifactFromFile(f)));
-cmd('New artifact from HTML…', () => askName('Artifact name', '', name => { const n = newArtifact(name, '<title>' + name + '</title>\n<h1>' + name + '</h1>'); setTimeout(() => n.then?.(a => artifactSourcePage(a)), 300); }));
-cmd('Artifact: edit the source page', () => artifactSourcePage(S.nodes[activeId!] as ArtifactNode), '', () => S.nodes[activeId!]?.kind === 'artifact' && !(S.nodes[activeId!] as ArtifactNode).block);
-cmd('Artifact: publish from this page', () => publishFromPage(S.nodes[activeId!] as PageNode), '', () => S.nodes[activeId!]?.kind === 'buffer' && /\.html$/.test(S.nodes[activeId!].name));
-cmd('Artifact: reload', () => artMount(S.nodes[activeId!] as ArtifactNode, live[activeId!]), '', () => S.nodes[activeId!]?.kind === 'artifact');
-cmd('Artifact: versions…', () => artifactVersions(S.nodes[activeId!] as ArtifactNode), '', () => S.nodes[activeId!]?.kind === 'artifact' && !(S.nodes[activeId!] as ArtifactNode).block);
-cmd('Artifact: permissions…', () => artifactPermissions(S.nodes[activeId!] as ArtifactNode), '', () => S.nodes[activeId!]?.kind === 'artifact');
-cmd('Artifact: paste HTML from the clipboard as a new artifact', async () => { try { const t = await navigator.clipboard.readText(); if (!t.trim()) return toast('Clipboard is empty.'); askName('Artifact name', 'pasted', name => newArtifact(name, t)); } catch { toast('Clipboard read is not allowed here. Use "New artifact from HTML…" and paste into the page.'); } });
-
-// ------------------------------------------------------------------ block cards: ```html fences in a page as live cards
-// A fenced html block in a page can be torn out onto the canvas. The card is an artifact node bound to the block by
-// {page, id}: it keeps no source of its own, shows the block in an opaque-origin srcdoc frame and reloads when the block
-// changes. The info string carries the attributes, as Pandoc reads them: ```html {#chart card=520x430}. Step H0 of the
-// hypernotes plan (docs/HYPERNOTES.md); nothing in a block runs outside its frame.
-/* The attributes of an html fence's info string: ```html {#id card=WxH}. */
-interface HtmlBlockAttrs { id?: string; card?: string; [k: string]: string | undefined }
-/* An html fence of a page (htmlBlocks). */
-interface HtmlBlock { id: string | null; attrs: HtmlBlockAttrs; from: number; head: number; to: number; code: string }
-function blockAttrs(s: string | null | undefined): HtmlBlockAttrs {
-  const a: HtmlBlockAttrs = {};
-  for (const t of String(s || '').trim().split(/\s+/)) { if (t[0] === '#') a.id = t.slice(1); else { const i = t.indexOf('='); if (i > 0) a[t.slice(0, i)] = t.slice(i + 1); } }
-  return a;
-}
-// The html fences of TEXT: {id, attrs, from (fence line start), head (fence line end), to (block end), code}.
-function htmlBlocks(text: string): HtmlBlock[] {
-  const out: HtmlBlock[] = [];
-  if (!/^ {0,3}(`{3,}|~{3,})[ \t]*html\b/mi.test(text)) return out;
-  let pos = 0, open: { fence: string; lang: string; attrs: string | undefined; from: number; head: number } | null = null;
-  const done = (to: number, code: string) => { if (open!.lang === 'html') { const attrs = blockAttrs(open!.attrs); out.push({ id: attrs.id || null, attrs, from: open!.from, head: open!.head, to, code }); } open = null; };
-  for (const line of text.split('\n')) {
-    const end = pos + line.length;
-    if (!open) {
-      const m = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*([^\s{`~]*)[ \t]*(?:\{([^}\n]*)\})?/);
-      if (m) open = { fence: m[1], lang: m[2].toLowerCase(), attrs: m[3], from: pos, head: end };
-    } else {
-      const c = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (c && c[1][0] === open.fence[0] && c[1].length >= open.fence.length) done(end, text.slice(open.head + 1, pos).replace(/\n$/, ''));
-    }
-    pos = end + 1;
-  }
-  if (open) done(text.length, text.slice(open.head + 1));   // an unclosed fence runs to the end, as in CommonMark
-  return out;
-}
-function blockOf(n: ArtifactNode): HtmlBlock | null {
-  const p = S.nodes[n.block?.page!] as PageNode | undefined;
-  return p ? htmlBlocks(pageText(p)).find(b => b.id === n.block!.id) || null : null;
-}
-function blockMissing(n: ArtifactNode): string {
-  const p = S.nodes[n.block!.page];
-  return p ? `${p.name} has no html block #${n.block!.id} now. Put it back, or close this card.` : 'The page this card came from is gone.';
-}
-function jumpBlock(n: ArtifactNode) {
-  const p = S.nodes[n.block?.page!] as PageNode | undefined, b = p && blockOf(n);
-  if (!b) return toast(blockMissing(n));
-  jumpBuffer(p!, Math.min(b.head + 1, b.to));
-}
-// Tear the html block at POS of page P out as a card. A block without an id gets one in its info string first, so
-// the card's address survives edits around it.
-function tearOutBlock(p: PageNode, pos: number): ArtifactNode | null {
-  const st = pageState(p); if (!st) { toast('Open the page first.'); return null; }   // the replica's text, or a read-only page's
-  const text = st.doc.toString(), blocks = htmlBlocks(text), b = blocks.find(b => pos >= b.from && pos <= b.to);
-  if (!b) { toast('Put the cursor in a ```html block first.'); return null; }
-  let id = b.id;
-  if (!id) {
-    const ids = new Set(blocks.map(x => x.id)); let k = 1; while (ids.has('block' + k)) k++; id = 'block' + k;
-    const br = text.slice(b.from, b.head).indexOf('{');
-    const at = br >= 0 ? b.from + br + 1 : b.head;
-    if (!pageEdit(p, at, at, br >= 0 ? '#' + id + ' ' : ' {#' + id + '}')) { toast('The page cannot be edited now.'); return null; }
-  }
-  return newBlockCard(p, id, b.attrs.card);
-}
-function newBlockCard(p: PageNode, id: string, size?: string): ArtifactNode {
-  if (VIEW !== 'canvas') setView('canvas');
-  const m = /^(\d+)x(\d+)$/.exec(size || ''), w = clamp(m ? +m[1] : 480, 200, 1600), h = clamp(m ? +m[2] : 360, 120, 1200);
-  const k = nodeList().filter(x => (x as ArtifactNode).block?.page === p.id).length;
-  const n = addNode({ kind: 'artifact', name: clean(p.name + '-' + id), ...freeSpot(p.x + p.w + 60, p.y + k * 40, w, h), w, h, block: { page: p.id, id }, capabilities: { sample: { images: true }, db: {} }, grants: {}, db: { docs: {} } }) as ArtifactNode;
-  S.edges.push({ id: uid('e'), from: p.id, to: n.id, type: 'ref' }); renderLinks(); dirty();
-  jumpNode(n); return n;
-}
-// Every block card (of page PID, or of any page) whose block changed or vanished reloads.
-function refreshBlockCards(pid?: string) {
-  for (const n of nodeList()) if (n.kind === 'artifact' && n.block && (!pid || n.block.page === pid) && live[n.id]?.frame && blockOf(n)?.code !== live[n.id].blockCode) artMount(n, live[n.id]);
-}
-// After an edit to page P settles, its block cards follow.
-const BLOCK_T = new Map<string, ReturnType<typeof setTimeout>>();
-function blockCardsChanged(p: BoardNode) {
-  clearTimeout(BLOCK_T.get(p.id));
-  BLOCK_T.set(p.id, setTimeout(() => { BLOCK_T.delete(p.id); refreshBlockCards(p.id); }, 400));
-}
-AGENT_TOOLS.push(
-  { name: 'tear_out_block', description: 'Put a ```html block of a page on the canvas as a live card. The card shows the block in a sandboxed frame (window.wb.use offers sample and db) and reloads whenever the block changes, so edit the block with write_page to change the card. block is the id from the info string (```html {#chart}) or the 1-based position among the page\'s html blocks; a block without an id gets one.',
-    inputSchema: { type: 'object', properties: { page: { type: 'string', description: 'page path' }, block: { type: 'string' } }, required: ['page'] },
-    run: async ({ page, block }: { page: string; block?: string }) => {
-      const p = findNode(str(page)); if (!p || p.kind !== 'buffer') throw new Error('no page at ' + page);
-      const blocks = htmlBlocks(pageText(p)), want = str(block || '1');
-      const b = blocks.find(x => x.id === want) || (/^\d+$/.test(want) ? blocks[+want - 1] : null);
-      if (!b) throw new Error(`${pathOf(p.id)} has no html block ${want} (it has ${blocks.length})`);
-      const n = tearOutBlock(p, b.from); if (!n) throw new Error('could not tear out the block');
-      return `created ${pathOf(n.id)}, showing ${pathOf(p.id)}#${n.block!.id}`;
-    } },
-);
-cmd('Page: tear out the html block at the cursor as a card', () => { const n = S.nodes[activeId!] as PageNode; tearOutBlock(n, pagePoint(n)); }, '', () => S.nodes[activeId!]?.kind === 'buffer' && !!pageState(S.nodes[activeId!]));
-cmd('Artifact: jump to its html block', () => jumpBlock(S.nodes[activeId!] as ArtifactNode), '', () => !!(S.nodes[activeId!] as ArtifactNode | undefined)?.block);
+registerArtifact();
 
 // ------------------------------------------------------------------ flashcards: a review view over cards from notes
 // Cards are blocks in notes (card:: basic|reverse|cloze|type|pen; back::; deck::), read through the daemon's index.
@@ -6726,7 +3763,7 @@ const SAMPLE_CARDS: RvCard[] = [
   { id: 'e07f3#^bx9dy', file: 'roam/rust/ownership.md', line: 30, deck: 'rust', kind: 'basic', front: 'Rust: what does `Box<dyn Trait>` give you that `impl Trait` does not?', back: 'Dynamic dispatch and a single concrete type: heterogeneous collections and runtime choice of implementation.', extra: '', src: '## Rust: what does `Box<dyn Trait>` give you that `impl Trait` does not? ^bx9dy\ncard:: basic\ndeck:: rust\nback:: Dynamic dispatch and a single concrete type: heterogeneous collections and runtime choice of implementation.' },
   { id: 'f912a#^csw01', file: 'roam/maths/analysis.md', line: 3, deck: 'maths', kind: 'pen', front: 'State the Cauchy–Schwarz inequality', back: '|⟨u, v⟩| ≤ ‖u‖ · ‖v‖', extra: 'Equality iff u and v are linearly dependent. Write it by hand.', src: '## State the Cauchy–Schwarz inequality ^csw01\ncard:: pen              ; default answer mode for this card\ndeck:: maths\nback:: |⟨u, v⟩| ≤ ‖u‖ · ‖v‖\nEquality iff u and v are linearly dependent.' },
 ];
-const RV: RvState = { cards: [], log: [], mode: 'basic', cur: null, revealed: false, ret: 0.9, shownAt: 0, undo: [], deck: 'all', done: 0, ink: [], drawing: false, loaded: false, touched: false, source: '' };
+export const RV: RvState = { cards: [], log: [], mode: 'basic', cur: null, revealed: false, ret: 0.9, shownAt: 0, undo: [], deck: 'all', done: 0, ink: [], drawing: false, loaded: false, touched: false, source: '' };
 const rvAnswer: (c: RvCard) => string = c => (c.kind === 'cloze' ? ([...String(c.text || '').matchAll(/\{\{c(\d+)::(.*?)\}\}/g)].find(m => +m[1] === c.cloze)?.[2] || '') : c.back || '');
 const rvFront: (c: RvCard) => string = c => (c.kind === 'cloze' ? c.text! : c.front!);
 function rvReviewsFor(id: string): RvLogLine[] { const out: RvLogLine[] = []; for (const r of RV.log) { if (r.card !== id) continue; if (r.g === 0) { out.pop(); continue; } if (r.g < 0) continue; out.push(r); } return out; }
@@ -6745,7 +3782,7 @@ async function rvLoad(force?: boolean) {
   const sel = $('#rv-deck') as HTMLSelectElement; const decks = ['all', ...new Set(RV.cards.map(c => c.deck || 'none'))];
   sel.replaceChildren(...decks.map(d => { const o = el('option') as HTMLOptionElement; o.value = d; o.textContent = d; return o; })); sel.value = decks.includes(RV.deck) ? RV.deck : 'all';
 }
-function rvQueue() {
+export function rvQueue() {
   const now = Date.now();
   const list = RV.cards.filter(c => RV.deck === 'all' || (c.deck || 'none') === RV.deck).map(c => {
     const st = FSRS.state(rvReviewsFor(c.id)), fl = rvFlags(c.id);
@@ -6836,7 +3873,7 @@ function rvSetMode(m: RvMode, auto?: boolean) {
 function rvResizeInk() { const cv = $('#rv-ink') as HTMLCanvasElement; const r = cv.getBoundingClientRect(); if (!r.width) return; const dpr = devicePixelRatio || 1; cv.width = r.width * dpr; cv.height = r.height * dpr; cv.getContext('2d')!.setTransform(dpr, 0, 0, dpr, 0, 0); rvRedraw(); }
 function rvRedraw() { const cv = $('#rv-ink') as HTMLCanvasElement, g = cv.getContext('2d')!; g.clearRect(0, 0, cv.width, cv.height); g.lineCap = g.lineJoin = 'round'; g.strokeStyle = cssVar('--accent') || '#0031a9'; for (const s of RV.ink) { g.beginPath(); s.forEach((p, i) => { g.lineWidth = 2 + p.p * 3; i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); }); g.stroke(); } }
 function rvClearInk() { RV.ink = []; rvRedraw(); }
-function wireReview() {
+export function wireReview() {
   const cv = $('#rv-ink') as HTMLCanvasElement;
   const pt: (e: PointerEvent) => RvInkPoint = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || 0.5 }; };
   cv.addEventListener('pointerdown', e => { RV.drawing = true; cv.setPointerCapture(e.pointerId); RV.ink.push([pt(e)]); });
@@ -6897,1857 +3934,14 @@ cmd('Review: reload cards from notes', () => { RV.cur = null; rvLoad(true).then(
 // One breakpoint; a pen promotes the session to tablet whatever the width. Views read document.body.dataset.mode.
 /* The device mode Workbench lays itself out for. */
 type DeviceMode = 'desktop' | 'phone' | 'tablet';
-const MODE: { v: DeviceMode } = { v: 'desktop' };
+export const MODE: { v: DeviceMode } = { v: 'desktop' };
 function setDeviceMode(v: DeviceMode) { if (MODE.v === v) return; MODE.v = v; document.body.dataset.mode = v; if (v !== 'desktop' && VIEW === 'canvas' && !S?.modeToastShown) { toast(v === 'phone' ? 'Phone mode: navigator, pages, review and the assistant. The canvas is a viewer here.' : 'Tablet mode: a pen draws anywhere.', 5000); if (S) S.modeToastShown = true; } }
-function detectMode() { setDeviceMode(penSeen ? 'tablet' : (innerWidth < 700 ? 'phone' : 'desktop')); }
+export function detectMode() { setDeviceMode(penSeen ? 'tablet' : (innerWidth < 700 ? 'phone' : 'desktop')); }
 window.addEventListener('resize', detectMode);
 window.addEventListener('pointerdown', e => { if (e.pointerType === 'pen' && MODE.v !== 'tablet') { setPenSeen(true); setDeviceMode('tablet'); } }, true);
-
-// ------------------------------------------------------------------ seed board
-const PLANS = `# Canvas workspace
-
-## Rollout
-
-- Ship terminals as trees first. Ink second.
-- Code freeze on Friday before the demo.
-  - Runbook lives in [[log]]; the build runs in [[ops]].
-- DOING Wire the side-pane assistant into every view
-- TODO Try the [[graph]] layout on a bigger board
-- DONE Outline pages with backlinks
-
-## Ideas
-
-- Pipe a terminal selection into [[log]].
-- Circle words with the pen; the circle follows its line.
-- Jump with Ctrl-K (⌘K on a Mac): try \`plans › Rollout ¶2\`.
-`;
-function seed(): Board {
-  const B: Board = { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 0.5 }, fresh: true };
-  const add: (n: BoardNode) => void = n => { B.nodes[n.id] = n; };
-  // canvas-workbench: a free folder (no gravity) with a nested box of machines
-  add({ id: 'fCW', kind: 'frame', name: 'canvas-workbench', shape: 'folder', mode: 'free', x: 0, y: 0, w: 2130, h: 1100 });
-  add({ id: 'fMach', kind: 'frame', name: 'machines', shape: 'box', mode: 'free', in: 'fCW', x: 1050, y: 70, w: 1040, h: 1000 });
-  add({ id: 'plans', kind: 'buffer', name: 'plans', in: 'fCW', x: 40, y: 50, w: 560, h: 470, text: PLANS,
-    anchors: [{ id: 'a-freeze', label: 'freeze', pos: PLANS.indexOf('freeze on'), quote: 'freeze on Friday', prefix: 'Code ' }] });
-  add({ id: 'log', kind: 'buffer', name: 'log', in: 'fCW', x: 640, y: 50, w: 370, h: 400, text: '# log\n\n- Select text in [[ops]], then press ⇢ on ops.\n' });
-  add({ id: 'agent', kind: 'term', backend: 'pty', cmd: '', name: 'claude', tags: ['agent'], env: {}, in: 'fCW', x: 40, y: 560, w: 560, h: 400 });
-  add({ id: 'ops', kind: 'term', backend: 'pty', name: 'ops', in: 'fMach', x: 1090, y: 110, w: 640, h: 360, env: { PROJECT: 'canvas' } });
-  add({ id: 'build', kind: 'term', backend: 'pty', name: 'build', in: 'fMach', x: 1090, y: 580, w: 440, h: 300, spawnFrom: 'ops', env: { PROJECT: 'canvas', STAGE: 'build' } });
-  add({ id: 'logs', kind: 'term', backend: 'pty', name: 'logs', in: 'fMach', x: 1580, y: 580, w: 440, h: 300, spawnFrom: 'ops', env: { PROJECT: 'canvas', STAGE: 'logs' } });
-  // scratch: a round folder in pack mode; items flow into rows
-  add({ id: 'fScratch', kind: 'frame', name: 'scratch', shape: 'round', mode: 'pack', x: 0, y: 1220, w: 1240, h: 700 });
-  add({ id: 'reading', kind: 'buffer', name: 'reading', in: 'fScratch', order: 2, x: 0, y: 1220, w: 420, h: 260, text: '# reading\n\n- Logseq: pages are outlines; links make the graph.\n- Excalidraw: sketch over everything, arrows bind.\n- LATER Compare with [[plans]] and the journal.\n' });
-  add({ id: 'scratchpad', kind: 'buffer', name: 'scratchpad', in: 'fScratch', order: 3, x: 0, y: 1220, w: 340, h: 260, text: '# scratchpad\n\n- Drag any node in here: it joins the row where you drop it.\n- Drag it out again and it stays where you leave it.\n' });
-  // homelab: a folder stacked into a deck; its items keep their places for when it is spread
-  add({ id: 'fLab', kind: 'frame', name: 'homelab', shape: 'folder', mode: 'stack', prevMode: 'free', x: 2250, y: 40, w: 300, h: 230, openW: 1000, openH: 560 });
-  add({ id: 'hosts', kind: 'buffer', name: 'hosts', in: 'fLab', order: 0, x: 2280, y: 70, w: 420, h: 500, text: '# hosts\n\n- nas: 192.0.2.12, zfs pool `tank`\n- pi: 192.0.2.20, runs the backups\n- TODO Rotate the backup key on [[pi]]\n' });
-  add({ id: 'labsh', kind: 'term', backend: 'pty', name: 'sh', in: 'fLab', order: 1, x: 2740, y: 70, w: 480, h: 290, env: { SITE: 'homelab' } });
-  add({ id: 'backup', kind: 'buffer', name: 'backup-rotation', in: 'fLab', order: 2, x: 2740, y: 390, w: 480, h: 180, text: '# backup-rotation\n\nNotes for the backup rotation: check the hosts page, run the steps in sh.\n' });
-  add({ id: 'journal', kind: 'buffer', name: TODAY, x: 2250, y: 640, w: 380, h: 470,
-    text: `# ${TODAY}\n\n- Folders are containers on the canvas. Drag anything by its header into a folder.\n- Each folder is ◻ free, ▦ packed or ❐ stacked: the buttons sit on its tab.\n- Freeze reminder: ((plans#freeze))\n- TODO Drag [[reading]] out of scratch and drop it in canvas-workbench\n- TODO Spread the homelab deck (double-click it), then stack it again\n- DONE Sketch the [[canvas]] layout\n- ` });
-  B.edges.push({ id: 'e1', from: 'ops', to: 'build', type: 'spawn' }, { id: 'e2', from: 'ops', to: 'logs', type: 'spawn' },
-    { id: 'e4', from: 'ops', to: 'log', type: 'pipe' }, { id: 'e5', from: 'labsh', to: 'hosts', type: 'pipe' });
-  B.shapes.push(
-    { id: 'sh-idea', type: 'ellipse', color: 'red', x: 1150, y: 940, w: 250, h: 92, text: 'cache the build?', seed: 11 },
-    { id: 'sh-arrow', type: 'arrow', color: 'red', x1: 0, y1: 0, x2: 0, y2: 0, seed: 12, a: { id: 'sh-idea', dx: 125, dy: 0 }, b: { id: 'build', dx: 190, dy: 302 } },
-    { id: 'sh-note', type: 'text', color: 'blue', x: 1770, y: 470, w: 250, h: 62, text: 'children inherit\nfolder + env', seed: 13 },
-    { id: 'sh-q', type: 'diamond', color: 'ink', x: 2700, y: 700, w: 220, h: 110, text: 'ship it?', seed: 14 },
-  );
-  return B;
-}
-// Hand-drawn ellipse around "freeze on Friday", anchored to its line, made after layout so it fits the real glyphs.
-function seedInk() {
-  const n = S.nodes.plans as PageNode | undefined, t = !FR.on && live.plans?.snap?.firstChild; if (!n || !t) return;   // without edwind the text is laid out in a read-only page
-  const i = (n.text || '').indexOf('freeze on Friday'); if (i < 0) return;
-  const rg = document.createRange(); rg.setStart(t, i); rg.setEnd(t, i + 16);
-  const a = rg.getBoundingClientRect(); if (!a.width) return;
-  const r = viewport.getBoundingClientRect(), p0 = s2w(a.left - r.left, a.top - r.top), p1 = s2w(a.right - r.left, a.bottom - r.top);
-  const cx = (p0.x + p1.x) / 2, cy = (p0.y + p1.y) / 2, rx = (p1.x - p0.x) / 2 + 12, ry = (p1.y - p0.y) / 2 + 7;
-  const pts: [number, number, number][] = [];
-  for (let t = 0; t <= 1.12; t += 0.02) {
-    const ang = -2.6 + t * Math.PI * 2, wob = 1 + 0.04 * Math.sin(t * 9);
-    pts.push([cx + Math.cos(ang) * rx * wob + t * 4, cy + Math.sin(ang) * ry * wob, 0.35 + 0.4 * Math.sin(t * Math.PI)]);
-  }
-  const prev = inkColor; setInkColor('red');
-  commitStroke(pts, false, 3);
-  setInkColor(prev);
-}
-
-// ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
-// With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
-// under notesDir (n.buf). One frame runtime per tab, loaded from /edwin/src/ at boot, one WebSocket to /edit carrying
-// every frame's replica (sync.js). With it false nothing below runs and pages are read-only (roMountPage). Frames are
-// lazy (R9.4, R9.5): a frame exists only while its card is within the viewport plus one viewport of margin above the
-// far-zoom line (or focused), at most FR_CAP per tab (least recently drawn unfocused first); otherwise the card shows the 12-line
-// snapshot from the replica text (Q8). A replica off screen for FR_CLOSE_MS is closed. Pages without buf are migrated to notes/<slug>.md through the replica (R8.17, Q3).
-/* A page card's live entry: its frame field holds an Edwin frame, never an iframe. */
-type FrPageLive = Omit<LiveEntry, 'frame'> & { frame?: EdwinFrame | null };
-/* A frame event (Ed.onFrameEvent). */
-interface FrFrameEvent { type: string; frame: EdwinFrame; buffer?: EdwinBuffer | null }
-/* One replica edit: [position, deleted text, inserted text]. */
-type FrOp = [number, string, string];
-const FR_CAP = 24, FR_FONT = 13, FR_CLOSE_MS = 5 * 60 * 1000, FR_HOLD_MS = 10000, FR_OFF_TEXT = 'Editing is off: edwind is not running';
-// What the runtime says a page loads (edwin-web's manifest.json): the scripts in order, then the Scheme sources, both
-// relative to /edwin/. A manifest of another api is a runtime this board cannot load.
-interface FrManifest { api: number; files: string[]; scm: string[] }
-const FR_API = 1;
-// Agent drafts never open a replica or a file: only a local runtime buffer, killed with its overlay.
-const frPromptAvailable = (): boolean => FR.on && FR.ready && FR.online && !FR.failed;
-let frPromptKeys = false;
-function frPromptKeymap() {
-  if (frPromptKeys) return;
-  const Ed = FR.Ed!, L = FR.L!, map = new Ed.Keymap('wb-agent-prompt-mode-map');
-  for (const [key, send] of [['C-c C-c', true], ['C-c C-k', false]] as const) {
-    const name = send ? 'wb-agent-prompt-send' : 'wb-agent-prompt-back';
-    L.CMD(name, '', '', send ? 'Send this agent prompt.' : 'Keep this agent prompt unsent.', () => {
-      const buf = L.call('current-buffer') as EdwinBuffer, b = ACP_DRAFTS.get(buf), editor = b?.editor;
-      if (b && editor) setTimeout(() => { if (b.editor === editor) b.finishPrompt(send); });
-      return false;
-    });
-    L.call('define-key', [map, key, L.intern(name)]);
-  }
-  L.set('wb-agent-prompt-mode-map', map); frPromptKeys = true;
-}
-const ACP_NAVIGATION = [
-  ['previous-turn', 'C-c p', 'Previous turn', '↑ Turn'],
-  ['next-turn', 'C-c n', 'Next turn', '↓ Turn'],
-  ['previous-tool', 'C-c [', 'Previous tool', '↑ Tool'],
-  ['next-tool', 'C-c ]', 'Next tool', '↓ Tool'],
-  ['follow', 'C-c f', 'Follow tail', 'Follow'],
-] as const;
-const ACP_NAVIGATION_WITH_FOLDS = [...ACP_NAVIGATION,
-  ['fold', 'C-c TAB', 'Toggle fold at point', 'Fold'],
-  ['fold-all', 'C-c a', 'Toggle all folds', 'Fold all'],
-] as const;
-type AcpNavigationAction = (typeof ACP_NAVIGATION_WITH_FOLDS)[number][0];
-
-function acpReaderActions(reader: AcpTranscript): HTMLElement {
-  const bar = el('div', 'ex-btns ag-reader-actions');
-  bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', 'Transcript navigation');
-  for (const [action, key, label, short] of reader.canFold ? ACP_NAVIGATION_WITH_FOLDS : ACP_NAVIGATION) {
-    const b = el('button', 'tb', short);
-    b.type = 'button'; b.title = `${label} (${key})`; b.setAttribute('aria-label', label);
-    b.onpointerdown = e => e.preventDefault();   // navigate without blurring a draft or summoning a keyboard
-    b.onclick = () => reader.navigate(action);
-    bar.append(b);
-  }
-  return bar;
-}
-let frTranscriptKeys = false;
-function frTranscriptKeymap(canFold: boolean) {
-  if (frTranscriptKeys) return;
-  const Ed = FR.Ed!, L = FR.L!, map = new Ed.Keymap('wb-agent-transcript-mode-map'), name = 'wb-agent-transcript-edit-prompt';
-  L.CMD(name, '', '', 'Edit an unsent prompt for this agent.', () => {
-    const b = ACP_READERS.get(L.call('current-buffer') as EdwinBuffer);
-    if (b) setTimeout(() => b.editPrompt());
-    return false;
-  });
-  L.call('define-key', [map, 'C-c C-e', L.intern(name)]);
-  for (const [action, key, label] of canFold ? ACP_NAVIGATION_WITH_FOLDS : ACP_NAVIGATION) {
-    const cmd = 'wb-agent-transcript-' + action;
-    L.CMD(cmd, '', '', label + '.', () => {
-      ACP_READERS.get(L.call('current-buffer') as EdwinBuffer)?.transcript?.navigate(action);
-      return false;
-    });
-    L.call('define-key', [map, key, L.intern(cmd)]);
-  }
-  L.set('wb-agent-transcript-mode-map', map);
-  if (canFold) {
-    // Open items (and a parent that contains a closed child) cannot be listed in a disjoint
-    // closed-range catalogue. Resolve those against journal headings, never agent-supplied text.
-    for (const [keys, action, desired, native] of [
-      ['z a', 'fold', undefined, 'evil-toggle-fold'], ['TAB', 'fold', undefined, 'org-cycle'],
-      ['z c', 'fold', true], ['z o', 'fold', false, 'evil-open-fold'], ['z O', 'fold', false, 'evil-open-fold-rec'],
-      ['z M', 'fold-all', true], ['z R', 'fold-all', false],
-    ] as const) {
-      const cmd = 'wb-agent-transcript-fold-key-' + keys.replace(' ', '-');
-      L.CMD(cmd, '', '', 'Change transcript fold visibility.', () => {
-        ACP_READERS.get(L.call('current-buffer') as EdwinBuffer)?.transcript?.navigate(action, desired, native);
-        return false;
-      });
-      for (const state of ['normal', 'motion']) L.call('evil-define-key', [L.intern(state), L.intern('wb-agent-transcript-mode'), keys, L.intern(cmd)]);
-    }
-  }
-  for (const cmd of ['save-buffer', 'write-file']) L.call('advice-add', [L.intern(cmd), L.intern(':before'), () => {
-    if (ACP_READERS.has(L.call('current-buffer') as EdwinBuffer)) throw new Error('Agent transcripts do not visit files');
-    return false;
-  }]);
-  L.call('add-hook!', [L.intern('kill-buffer-hook'), () => {
-    ACP_READERS.get(L.call('current-buffer') as EdwinBuffer)?.schedule();
-    return false;
-  }]);
-  const post = Ed.hooks.postCommand;
-  Ed.hooks.postCommand = (cmd, b, failed) => {
-    post?.(cmd, b, failed);
-    // An async editor command can straddle a journal paint and mistake it for its own edit.
-    const reader = ACP_READERS.get(b);
-    if (reader) {
-      b.undo.length = b.redo.length = 0; b.pendingUndo = null;
-      reader.transcript?.afterCommand(cmd, failed);
-      if (reader.transcript?.frame.buffer !== b) reader.schedule();
-    }
-  };
-  frTranscriptKeys = true;
-}
-// This browser profile's device id (R9.16), made once; the per-tab client id lives in sessionStorage so a reload keeps it (R7.16).
-function deviceId() { let d = store.get('wb-device'); if (!d) { d = uid('d'); store.set('wb-device', d); } return d; }
-const frSession = { get(k: string): string | null { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k: string, v: string) { try { sessionStorage.setItem(k, v); } catch {} }, del(k: string) { try { sessionStorage.removeItem(k); } catch {} } };
-function frLoadScript(src: string): Promise<unknown> { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('could not load ' + src)); document.head.append(s); }); }
-class FrameSocket extends WebSocket {
-  override send(data: Parameters<WebSocket['send']>[0]): void {
-    // Edwin's open flag is cleared by onclose, after the native socket may have begun closing.
-    // Its sync client catches send failures and replays unacknowledged edits after reconnect.
-    if (this.readyState !== WebSocket.OPEN) throw new DOMException('Edwin socket is not open', 'InvalidStateError');
-    super.send(data);
-  }
-}
-const frTransport = (): WebSocket => new FrameSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/edit');
-// Boot (R9.1, R9.17, R4.11): the runtime files and the shipped Scheme sources /edwin/manifest.json lists, then Ed.bootServed
-// with this device's id and this tab's cid; the user's init.scm and the image come from edwind, never from localStorage.
-// The runtime is usable (FR.ready) as soon as bootServed has booted the core and started the client; replicas open when
-// the socket is online, so an edwind that is down leaves the cards on their snapshots with the R9.18 notice.
-function frBoot(): Promise<EdwinApi> {
-  if (FR.booting) return FR.booting;
-  FR.booting = (async () => {
-    performance.mark('fr-boot-start');
-    const mr = await fetch('/edwin/manifest.json', { cache: 'no-cache' });
-    if (!mr.ok) throw new Error(`/edwin/manifest.json: HTTP ${mr.status}`);
-    const man = await mr.json() as FrManifest;
-    if (man.api !== FR_API || !Array.isArray(man.files) || !Array.isArray(man.scm)) throw new Error(`/edwin/manifest.json: not a runtime of api ${FR_API} (api ${man.api})`);
-    for (const f of man.files) await frLoadScript('/edwin/' + f);
-    const sources: Record<string, string> = {};
-    await Promise.all(man.scm.map(async f => { const r = await fetch('/edwin/' + f, { cache: 'no-cache' }); if (!r.ok) throw new Error(`/edwin/${f}: HTTP ${r.status}`); sources[f.slice(f.lastIndexOf('/') + 1)] = await r.text(); }));
-    const Ed = FR.Ed = window.Ed; FR.L = window.L;
-    Ed.setLeaderKey(leaderKeyName());
-    Ed.hooks.openPage = name => frOpenPage(name);
-    Ed.hooks.leaveFrame = f => frLeave(f);
-    Ed.hooks.beforeUserInit = () => frKeymaps();   // K4: the board's keymaps exist before the user's init.scm runs
-    Ed.hooks.linkNames = boardLinkNames;
-    Ed.onFrameEvent(frEvent);
-    const applied = Ed.hooks.applied;   // sync.js's (local batches out, remote batches in): block cards follow every edit to a page's replica
-    Ed.hooks.applied = (b, ops, origin) => { const r = applied ? applied(b, ops, origin) : undefined; frBufEdited(b, origin); return r; };
-    Ed.sync.on('state', frStateChanged);
-    Ed.sync.on('epoch', frEpoch);
-    Ed.sync.on('display', frDisplay);
-    Ed.sync.on('moved', ({ buf, to }) => frMoved(buf, to, false));
-    let pending: unknown = null; try { pending = JSON.parse(frSession.get('wb-edit-pending') || 'null'); } catch {} frSession.del('wb-edit-pending');
-    const booted = Ed.bootServed({ sources, transport: frTransport, device: deviceId(), cid: frSession.get('wb-edit-cid') || undefined, pending: Array.isArray(pending) && pending.length ? pending : undefined });
-    frSession.set('wb-edit-cid', Ed.sync.cid);
-    frWireWindows();
-    FR.ready = true; performance.mark('fr-boot-ready'); performance.measure('fr-boot', 'fr-boot-start', 'fr-boot-ready');
-    frStateChanged(Ed.sync.state);
-    frSchedule();
-    booted.then(() => { frStateChanged(Ed.sync.state); frDropSourceBuffers(); }, e => { console.warn('edwin boot', e); });
-    return Ed;
-  })();
-  FR.booting.catch(e => { FR.failed = e; frDownNow(); frOffRender(); console.warn('edwin frames: runtime not loaded', e); toast('Page editor runtime did not load: ' + (e?.message || e), 8000); });
-  return FR.booting;
-}
-// Resolves once the runtime is booted and the socket has had its first welcome (opens need it).
-// The served boot leaves the Scheme sources it loaded open as buffers (emacs.scm, evil.scm, init.scm). Their words,
-// read with the Lisp symbol class, reach the completion popup of every page ("first." offered after "first", and RET
-// then takes it instead of continuing the list), so the board closes them: the files stay in the runtime's store.
-function frDropSourceBuffers() {
-  const Ed = FR.Ed; if (!Ed || !FR.L) return;
-  for (const b of (Ed.E.buffers as EdwinBuffer[]).slice()) if (!b.shared && /\.scm$/.test(b.name) && !b.modified) { try { FR.L.call('kill-buffer', [b]); } catch (e) { /* a shown or modified buffer stays */ } }
-}
-function frWhenReady(): Promise<unknown> { if (FR.ready && FR.online) return Promise.resolve(); return new Promise(r => FR.waiters.push(r)); }
-// edwind is known down: the first connection failed or it dropped, or the frame runtime did not load (frWhenReady
-// then waits for good)
-const frDown = (): boolean => !!FR.failed || (FR.tried && !FR.online);
-function frDownNow() { const d = [...FR.downers]; FR.downers.clear(); for (const r of d) r(); }
-// P, or null as soon as edwind is known down: frWhenReady waits on.
-function frUnlessDown<T>(p: Promise<T>): Promise<T | null> {
-  if (frDown()) return Promise.resolve(null);
-  return new Promise((res, rej) => {
-    const d = () => res(null); FR.downers.add(d);
-    p.then(v => { FR.downers.delete(d); res(v); }, e => { FR.downers.delete(d); rej(e); });
-  });
-}
-// the "editing is off" notice of every page card: shown while edwind is away, and for good once the runtime failed
-function frOffSet(off: HTMLElement) { off.textContent = FR.failed ? 'Editing is off: the page editor runtime did not load' : FR_OFF_TEXT; off.hidden = FR.failed ? false : !FR.ready || FR.online; }
-function frOffRender() { for (const n of nodeList()) { const L = live[n.id]; if (L?.off && n.kind === 'buffer') frOffSet(L.off); } }
-function frStateChanged(s: string) {
-  FR.online = s === 'online';
-  if (FR.state === 'connecting' && s !== 'connecting') FR.tried = true;   // the first connection was made, or failed
-  FR.state = s;
-  if (FR.online) { const w = FR.waiters.splice(0); for (const r of w) r(); }
-  else if (FR.tried) frDownNow();
-  frOffRender();
-  for (const b of ACP_COMPOSERS) { b.editorAvailability(); b.mountTranscript(); }
-  document.body.classList.toggle('edit-off', FR.ready && !FR.online);
-  statusRender();
-}
-// R7.19: the image was reset or compacted; the tab starts a fresh frame runtime. The core keeps its state in globals, so
-// the fresh runtime is a page reload; the unsent edits ride through sessionStorage into bootServed's pending.
-function frEpoch() {
-  frSession.set('wb-edit-pending', JSON.stringify(FR.Ed!.sync.exportPending()));
-  toast('The editor image changed: reloading');
-  if (changed()) save();
-  SAVE.leaving = true; setTimeout(() => location.reload(), 600);
-}
-// display{buf, how} from edwind (a server command asked for a card): the page that has the buffer, else a new card on it.
-function frDisplay({ buf }: { buf?: unknown }): boolean {
-  if (typeof buf !== 'string') return false;
-  let n = nodeList().find(m => m.kind === 'buffer' && m.buf === buf) as PageNode | undefined;
-  if (!n) { const c = viewCenterWorld(), name = clean(buf.replace(/^.*\//, '').replace(/\.(md|org)$/, '')); n = addNode({ kind: 'buffer', name, ...freeSpot(c.x - 210, c.y - 150, 420, 300), w: 420, h: 300, buf }) as PageNode; }
-  jumpNode(n, 1, () => frFocus(n!));
-  return true;
-}
-// wiki-follow and (open-page name) in a frame: the board's open-or-create page, placed beside the frame's card.
-function frOpenPage(name: string): boolean {
-  const f = FR.Ed!.E.frame, from = f && FR.byFrame.has(f) ? S.nodes[FR.byFrame.get(f)!] : null;
-  const t = openPage(name, from);
-  return !!t;
-}
-// Scroll inside a window has no event of its own: the ink and anchor overlays follow the wheel (keys reach them through the point event).
-function frWireWindows() {
-  const Ed = FR.Ed!, prev = Ed.hooks.wireWindow;
-  Ed.hooks.wireWindow = w => { if (prev) prev(w); w.view.addEventListener('wheel', () => { const f = Ed.E.frames.find(x => Ed.leaves(x.wroot).includes(w)); const id = f && FR.byFrame.get(f); if (id) requestAnimationFrame(() => frOverlays(id)); }, { passive: true }); };
-}
-// Frame events (Ed.onFrameEvent): the card's title line, snapshot, ink and anchor overlays, status address, LRU.
-function frEvent({ type, frame, buffer }: FrFrameEvent) {
-  const id = FR.byFrame.get(frame); if (!id) { if (type === 'edited' && ED.frame === frame && ED.node) frSnapSoon(ED.node); return; }
-  const n = S.nodes[id] as PageNode | undefined, L = live[id]; if (!n || !L) return;
-  if (type === 'focus') { setFocusedBuffer(id); FR.lastSeen.set(id, performance.now()); if (activeId !== id) activate(id); showBufAddr(n); }
-  else if (type === 'edited') { FR.lastSeen.set(id, performance.now()); frSnapSoon(n); scheduleCrossRefresh(); frOverlays(id); if (buffer && buffer.shared) frForgetLocalAnchors(buffer); }
-  else if (type === 'point') { FR.lastSeen.set(id, performance.now()); if (focusedBuf === id) scheduleBufAddr(n); frOverlays(id); }
-  else if (type === 'status') frOverlays(id);
-}
-// An edit to replica B, from any origin: the block cards of the page it belongs to reload (F-A25). The page's cached
-// snapshot (snap) is written by the tab that made the edit; an edit from another tab ('remote') reaches this tab's
-// board with that tab's save, so writing it here too would only race the two saves. Disk, server and agent edits have
-// no tab: every tab writes, and snapOnly() settles the race.
-function frBufEdited(b: EdwinBuffer, origin: string) {
-  for (const [id, L] of Object.entries(live)) if (L.buf === b) {
-    const n = S.nodes[id]; if (!n) continue;
-    if (origin !== 'remote') FR.snapMine.add(id);
-    if (nodeList().some(m => (m as ArtifactNode).block?.page === id)) blockCardsChanged(n);
-  }
-}
-// ---- the page card (mountBuffer in frames mode)
-function frMountPage(n: PageNode, L: LiveEntry) {
-  L.host = el('div', 'fr-host'); L.snap = el('pre', 'fr-snap'); L.off = el('div', 'fr-off'); frOffSet(L.off); L.chips = el('div', 'fr-anchors');
-  L.body!.append(L.host, L.snap, L.off, L.chips);
-  L.backlinks = el('div', 'backlinks'); L.body!.append(L.backlinks);
-  L.inkLines = svgEl('svg', { class: 'ink-lines' }); L.body!.append(L.inkLines);
-  L.frame = null; L.buf = null;
-  frSnapRefresh(n);
-  if (!n.buf) frAdopt(n); else frSchedule();
-}
-function frUnmount(id: string) {
-  const L = live[id]; if (!L) return;
-  // Only an Edwin frame: an artifact or web card keeps its iframe in the same field.
-  if (L.frame && FR.byFrame.has(L.frame as EdwinFrame)) { FR.byFrame.delete(L.frame as EdwinFrame); (L.frame as EdwinFrame).destroy(); L.frame = null; }
-  FR.lastSeen.delete(id); FR.offAt.delete(id);
-  // The card is going away (deleted, or adopted by another tab): its replica is closed too, unless the Editor
-  // view or another card still shows the buffer, so edwind stops sending its edits and the runtime drops it.
-  const b = L.buf;
-  if (b) {
-    L.buf = null;
-    const used = (ED.frame && ED.frame.buffer === b) || Object.entries(live).some(([k, M]) => k !== id && M.buf === b);
-    if (!used) { if (b.meta?.anchors) FR.anchorCache[id] = (b.meta.anchors as PageAnchor[]).map(a => ({ ...a })); try { if (b.shared) FR.L!.call('kill-buffer', [b]); } catch (e) { console.warn('edwin close', e); } }
-  }
-}
-const frBufOf: (n: BoardNode) => EdwinBuffer | null = n => { const b = live[n.id]?.buf; return b && b.shared && b.sver >= 0 ? b : null; };
-// The replica of N, opened if needed (create: the page's file is recreated when it went missing on disk).
-async function frWhenBuf(n: BoardNode): Promise<EdwinBuffer | null> {
-  if (!FR.on || n.kind !== 'buffer') return null;
-  if (!n.buf) await frAdopt(n);
-  if (!n.buf) return null;
-  await frWhenReady();
-  const L = live[n.id]; if (!L) return null;
-  if (L.buf && L.buf.shared) return L.buf.sver >= 0 ? L.buf : FR.Ed!.sync.open(n.buf);
-  return frOpen(n);
-}
-// open{create} of notes/<x>.md fails with no_buffer while notes/ does not exist (edwind's paths.realPath needs the parent):
-// notes-append with an empty text makes the directory and the buffer, then the open proceeds.
-async function frOpenCreate(id: string): Promise<EdwinBuffer | null> {
-  const Ed = FR.Ed!;
-  try { return await Ed.sync.open(id, { create: true }); }
-  catch (e) {
-    if (e?.code !== 'no_buffer' || id.startsWith('/') || id.startsWith('~')) throw e;
-    const r = await Ed.sync.call({ cmd: 'notes-append', args: [{ path: id, text: '' }], ctx: {} });
-    if (r.error) throw Object.assign(new Error(r.error.report || r.error.condition), { code: r.error.condition });
-    return Ed.sync.open(id, { create: true });
-  }
-}
-function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
-  const L = live[n.id] as FrPageLive | undefined; if (!L || !n.buf || !FR.ready) return Promise.resolve(null);
-  if (L.open) return L.open;
-  L.open = frOpenCreate(n.buf).then(b => {
-    L.open = null; L.buf = b; L.el!.classList.remove('fr-error');
-    if (L.frame && L.frame.buffer !== b) frDrop(n);   // made on the early replica, which edwind's moved replaced with one this tab held
-    frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
-    return b;
-  }, e => { L.open = null; L.buf = null; L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e); return null; });
-  const early = FR.Ed!.sync.buffers.get(n.buf); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
-  return L.open;
-}
-function frCloseReplica(n: PageNode) {
-  const L = live[n.id], b = L?.buf; if (!b) return;
-  if (b.meta?.anchors) FR.anchorCache[n.id] = (b.meta.anchors as PageAnchor[]).map(a => ({ ...a }));
-  L!.buf = null;
-  try { if (b.shared) FR.L!.call('kill-buffer', [b]); } catch (e) { console.warn('edwin close', e); }
-}
-// ---- lazy frames (R9.4, R9.5)
-let frTimer = 0;
-function frSchedule() { if (!FR.on || frTimer) return; frTimer = requestAnimationFrame(() => { frTimer = 0; frUpdate(); }); }
-function frUpdate() {
-  if (!FR.ready || !S) return;
-  const c = cam(), z = c.z, vw = VW() / z, vh = VH() / z;
-  const x0 = c.x - vw, y0 = c.y - vh, x1 = c.x + 2 * vw, y1 = c.y + 2 * vh, now = performance.now();
-  const want: { n: PageNode; L: FrPageLive; focused: boolean }[] = [], held = new Set<string>();   // pages a live block card shows: their replicas stay open (F-A25)
-  for (const m of nodeList()) if ((m as ArtifactNode).block && live[m.id]?.frame) held.add((m as ArtifactNode).block!.page);
-  for (const n of nodeList()) {
-    if (n.kind !== 'buffer') continue;
-    const L = live[n.id] as FrPageLive | undefined; if (!L?.host) continue;
-    if (!n.buf) continue;
-    const vis = held.has(n.id) || (!stashed(n) && n.x < x1 && n.x + n.w > x0 && n.y < y1 && n.y + n.h > y0);
-    const focused = FOCUS.cur === n.id || !!(L.frame && L.frame.focused) || (ED.node === n && VIEW === 'editor');
-    if (vis || focused) { FR.offAt.delete(n.id); if (!L.buf && !L.open && FR.online) frOpen(n); }
-    else if (!FR.offAt.has(n.id)) FR.offAt.set(n.id, now);
-    else if (L.buf && now - FR.offAt.get(n.id)! > FR_CLOSE_MS && !L.buf.inflight && !L.buf.queue?.length && ED.node !== n) frCloseReplica(n);
-    if (focused || (vis && !lastLod)) want.push({ n, L, focused });   // frames live while the cards are not far-zoom snapshots (R2)
-    else if (L.frame) frDrop(n);
-  }
-  if (want.length > FR_CAP) {
-    want.sort((a, b) => ((b.focused as unknown as number) - (a.focused as unknown as number)) || ((FR.lastSeen.get(b.n.id) || 0) - (FR.lastSeen.get(a.n.id) || 0)));
-    for (const w of want.splice(FR_CAP)) if (w.L.frame) frDrop(w.n);
-  }
-  for (const w of want) if (!w.L.frame && w.L.buf) frMake(w.n);
-}
-// Frame creation is measured (§16.5: under 16 ms median for a 2 KB page) and exposed as window.__perf.frame.
-function frMake(n: PageNode): EdwinFrame | null {
-  const L = live[n.id] as FrPageLive | undefined; if (!L || L.frame || !L.buf || !FR.ready || FR.hold.has(n.id)) return null;
-  const t0 = performance.now(); performance.mark('fr-frame-start');
-  const f = FR.Ed!.makeFrame(L.host!, { buffer: L.buf, kind: 'card', fontSize: FR_FONT });
-  performance.mark('fr-frame-end'); performance.measure('fr-frame', 'fr-frame-start', 'fr-frame-end');
-  FR.perf.push(performance.now() - t0); if (FR.perf.length > 500) FR.perf.shift();
-  L.frame = f; FR.byFrame.set(f, n.id); L.el!.classList.add('fr-live');
-  if (!FR.lastSeen.has(n.id)) FR.lastSeen.set(n.id, performance.now());
-  requestAnimationFrame(() => frOverlays(n.id));
-  return f;
-}
-function frDrop(n: PageNode) {
-  const L = live[n.id] as FrPageLive | undefined; if (!L?.frame) return;
-  FR.byFrame.delete(L.frame); L.frame.destroy(); L.frame = null; L.el!.classList.remove('fr-live');
-  L.chips!.replaceChildren(); L.inkLines?.replaceChildren();
-  frSnapRefresh(n);
-}
-// A frame for N now (Enter on the card, a jump): the replica and the frame are made whatever the viewport says,
-// then the frame takes the keyboard; frUpdate keeps a focused frame.
-function frFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => void) {
-  const L = live[n.id]; if (!L?.host) return;
-  const go = () => { const L2 = live[n.id] as FrPageLive | undefined; if (!L2) return; if (!L2.frame && L2.buf) frMake(n); if (L2.frame) { FR.lastSeen.set(n.id, performance.now()); activate(n.id); L2.frame.focus(); if (then) then(L2.frame, L2.buf!); } };
-  if (L.buf && L.buf.sver >= 0 && !FR.hold.has(n.id)) go(); else frWhenWritable(n).then(b => { if (b) go(); });
-}
-// Leader then Esc, or (leave-frame): the keyboard goes back to the board and the card stays selected (R9.6).
-function frLeave(f: EdwinFrame | null | undefined) {
-  const frame = f && f.root ? f : null;
-  const id = frame ? FR.byFrame.get(frame) : null;
-  if (frame) frame.blur();
-  if (document.activeElement && document.activeElement !== document.body) (document.activeElement as HTMLElement).blur();
-  if (VIEW === 'agents' && frame?.root.matches('.ag-reader')) { meshBack(); return; }
-  if (id && live[id]) activate(id);
-}
-// ---- snapshots (Q8: the raw first 12 lines) and the node's cached head for a replica that is not open yet (R9.6)
-function frSnapText(n: PageNode): string { const b = frBufOf(n); const t = b ? b.text : n.snap != null ? n.snap : n.text || ''; return t.split('\n').slice(0, 12).join('\n'); }
-function frSnapRefresh(n: PageNode) { const L = live[n.id]; if (!L?.snap) return; const t = frSnapText(n); if (L.snap.textContent !== t) L.snap.textContent = t; if (L.lod) $('pre', L.lod)!.textContent = t; }
-function frSnapSoon(n: PageNode) {
-  if (FR.snapT.has(n.id)) return;
-  FR.snapT.set(n.id, setTimeout(() => { FR.snapT.delete(n.id); if (!S.nodes[n.id]) return; const t = frSnapText(n), mine = FR.snapMine.delete(n.id); if (n.buf && n.snap !== t && mine) { n.snap = t; dirty(); } frSnapRefresh(n); }, 1500));
-}
-// ---- anchors (R9.12): server markers from meta.anchors; a closed replica's last known set is kept per card
-function frAnchors(n: PageNode): PageAnchor[] {
-  const b = frBufOf(n); const out = b ? (b.meta.anchors as PageAnchor[]).slice() : (FR.anchorCache[n.id] || []).slice();
-  for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === n.buf && !out.some(x => x.id === aid)) out.push({ id: aid, pos: a.pos, label: a.label });
-  return out;
-}
-function frForgetLocalAnchors(b: EdwinBuffer) { for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === b.id && (b.meta.anchors as PageAnchor[]).some(x => x.id === aid)) delete FR.localAnchors[aid]; }
-// A shared anchor at POS of N's page: known locally at once (ink and ref cards draw from it), confirmed by meta.
-function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string): string {
-  const aid = id || uid('a');
-  FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined };
-  frWhenBuf(n).then(b => b && FR.Ed!.sync.anchorAdd(n.buf!, pos, label || null, aid)).then(() => { frOverlays(n.id); }, e => { delete FR.localAnchors[aid]; toast('Anchor not set: ' + (e?.message || e)); });
-  frOverlays(n.id);
-  return aid;
-}
-// Labelled anchors as chips at the right of their line, and the ink lines, placed from the frame's line geometry.
-function frOverlays(id: string) {
-  const n = S.nodes[id] as PageNode | undefined, L = live[id] as FrPageLive | undefined; if (!n || !L?.chips) return;
-  if (!L.frame) { L.chips.replaceChildren(); return; }
-  const chips = [];
-  for (const a of frAnchors(n)) {
-    if (!a.label) continue;
-    const top = L.frame.lineTop(a.pos); if (top == null) continue;
-    const s = el('span', 'anchor-chip', '⚓' + a.label); s.style.top = top + 'px'; chips.push(s);
-  }
-  // The tear-out button of every html fence (F-A25), on the fence line
-  const b = L.buf;
-  if (b) {
-    if (!L._blocks || L._blocks.ver !== b.ver) L._blocks = { ver: b.ver, blocks: htmlBlocks(b.text) };
-    for (const blk of L._blocks.blocks as HtmlBlock[]) {
-      const top = L.frame.lineTop(blk.head); if (top == null) continue;
-      const s = el('span', 'fr-tear', '⇱ card'); s.title = 'Tear this block out onto the canvas as a live card'; s.style.top = top + 'px';
-      s.addEventListener('mousedown', (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); tearOutBlock(n, blk.head); });
-      chips.push(s);
-    }
-  }
-  L.chips.replaceChildren(...chips);
-  scheduleLineInk(id);
-  // The runtime runs its overlay pass (the resolved text of a ((reference)), markdown.js) only for the selected frame.
-  // Other live frames get the same pass here, after their lines are drawn (two animation frames), unless a completion
-  // popup is open: that pass also places the popup and must only run for the frame that owns it.
-  const Ed = FR.Ed;
-  if (Ed && Ed.hooks.renderOverlay && Ed.withFrame && Ed.E.frame !== L.frame && !Ed.E.corfu && !L.overlayQueued) {
-    L.overlayQueued = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      L.overlayQueued = false;
-      if (!L.frame || Ed.E.frame === L.frame || Ed.E.corfu) return;
-      try { Ed.withFrame(L.frame, () => Ed.hooks.renderOverlay!()); } catch (e) { /* the overlay is cosmetic */ }
-    }));
-  }
-}
-// ---- edits through the replica: one batch, one undo group of this frame (R13.7; the server tags the origin)
-function frEdit(b: EdwinBuffer | null, ops: FrOp[]): boolean {
-  const Ed = FR.Ed!; if (!b || !b.shared || b.sver < 0) return false;
-  for (const h of FR.hold.values()) if (h.buf === b.id) return false;   // migrated, the board with its buf not saved yet
-  ops = ops.filter(([, del, ins]) => (del && del.length) || (ins && ins.length)); if (!ops.length) return true;
-  Ed.sync.pendingUndo = { g: ++b.sync!.gCount! };
-  try { Ed.applyOps(b, ops, 'local'); } finally { Ed.sync.pendingUndo = null; }
-  return true;
-}
-const frReplaceAll = (b: EdwinBuffer, text: string): boolean => frEdit(b, [[0, b.text, text]]);
-const frAppend = (b: EdwinBuffer, text: string): boolean => { const t = b.text; return frEdit(b, [[t.length, '', (t.length && !t.endsWith('\n') ? '\n' : '') + text]]); };
-// ---- migration (R8.16-R8.19, Q3): a page node without buf gets its text written to notes/<slug>.md through the replica
-const frSlug: (name: string) => string = name => String(name || '').toLowerCase().trim().replace(/\s+/g, '-').replace(/[^a-z0-9._-]/g, '').replace(/^[.-]+|[.-]+$/g, '').replace(/-{2,}/g, '-') || 'page';
-function frAdopt(n: PageNode): Promise<string | null> {
-  if (!FR.on || n.kind !== 'buffer' || n.buf) return Promise.resolve(n.buf || null);
-  if (FR.pending.has(n.id)) return FR.pending.get(n.id) as Promise<string | null>;
-  const p = (async () => {
-    await frWhenReady();
-    if (!S.nodes[n.id] || n.buf) return n.buf || null;
-    const Ed = FR.Ed!, base = frSlug(n.name), taken = new Set(nodeList().map(m => (m as PageNode).buf).filter(Boolean));
-    let chosen: string | null = null, b: EdwinBuffer | null = null;
-    const adopted = () => !S.nodes[n.id] || !!n.buf;
-    const quit = (id: string) => { FR.claimed.delete(id); if (b && b.id === id && id !== n.buf) try { FR.L!.call('kill-buffer', [b]); } catch {} return n.buf || null; };
-    for (let i = 1; i < 200 && !chosen; i++) {
-      const id = `notes/${base}${i > 1 ? '-' + i : ''}.md`;
-      if (taken.has(id) || FR.claimed.has(id)) continue;
-      FR.claimed.add(id);
-      b = await frOpenCreate(id);
-      // another tab's board save may have adopted the page (boardAdopt set buf, dropped text) while this one waited
-      if (adopted()) return quit(id);
-      if (b!.id !== id) continue;   // a file renamed from this name: edwind sent the open on to it, which stays as it is
-      let text = n.text || ''; let cur = b!.text;
-      if (cur === '' && text) {
-        // edwind fills the file only while it is empty, in one step: two tabs migrating this page at once fill it once.
-        // Its edit reaches this replica before the answer, so cur is the file's text after it.
-        const r = await Ed.sync.call({ cmd: 'notes-fill', args: [{ path: id, text }], ctx: {} });
-        if (adopted()) return quit(id);
-        if (r.error) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} throw new Error(`${id} could not be filled: ${r.error.report}`); }
-        cur = b!.text;
-      }
-      if (cur !== '' && cur !== text) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} continue; }   // R8.18: another text, next suffix
-      // The node keeps its text unless the file has it on disk (an empty page too: a new buffer has no file yet). A buffer
-      // with this text that is still modified (a failed first save: edwind keeps the shared buffer after this replica
-      // closes) is saved too, so no page is adopted before its file holds the text. A text the node took while a save
-      // ran (pageSetText on the unmigrated page) is written and saved again.
-      let saved = !(cur === '' || b!.modified), failed: unknown[] = [];
-      const added = new Set((b!.meta.anchors as PageAnchor[]).map(a => a.id));
-      for (let round = 0; ; round++) {
-        const before = b!.text;
-        while (!saved || (n.text || '') !== text) {
-          text = n.text || '';
-          if (b!.text !== text) frReplaceAll(b!, text);
-          const r = await Ed.sync.save(b!);
-          if (adopted()) return quit(id);
-          // the replica closes as it is (other clients may have edited it meanwhile); a later try that finds this text there takes it (R8.18)
-          if (r.error) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} throw new Error(`${id} could not be saved: ${r.error.report}`); }
-          saved = true;
-        }
-        if (round && b!.text !== before) {   // the text was replaced as a whole: anchors placed on the old one are placed again
-          const ids = (n.anchors || []).map(a => a.id).filter(aid => added.has(aid));
-          const rm = await Promise.allSettled(ids.map(aid => Ed.sync.anchorRemove(id, aid)));
-          if (adopted()) return quit(id);
-          rm.forEach((r, i) => { if (r.status === 'fulfilled') added.delete(ids[i]); });
-          failed = rm.flatMap(r => (r.status === 'rejected' ? [r.reason] : []));
-          if (failed.length) break;
-          if ((n.text || '') !== text) continue;
-        }
-        // the node's anchors go onto the buffer under their own ids (labels, ink and references use them); one already there is not added again
-        const todo = (n.anchors || []).filter(a => !added.has(a.id));
-        const res = await Promise.allSettled(todo.map(a => Ed.sync.anchorAdd(id, relocate(text, a), a.label || null, a.id)));
-        if (adopted()) return quit(id);
-        res.forEach((r, i) => { if (r.status === 'fulfilled') added.add(todo[i].id); });
-        failed = res.flatMap(r => (r.status === 'rejected' ? [r.reason] : []));
-        if (failed.length || (n.text || '') === text) break;   // a text the node took meanwhile is saved again, with the anchors it moved
-      }
-      // the node keeps its text and anchors until every anchor is on the buffer; a later try finds this text and adds the rest (R8.18)
-      if (failed.length) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} throw new Error(`${id}: ${failed.length} anchor(s) could not be placed: ${(failed[0] as Error)?.message || failed[0]}`); }
-      chosen = id;
-    }
-    if (!chosen || !S.nodes[n.id]) return null;
-    const L = live[n.id]; if (L) L.buf = b;
-    const text = b!.text;
-    for (const a of n.anchors || []) FR.localAnchors[a.id] = { buf: chosen, pos: relocate(text, a), label: a.label || undefined };   // until the buffer's meta lists them
-    n.buf = chosen; n.snap = text.split('\n').slice(0, 12).join('\n'); delete n.text; delete n.anchors;
-    console.log(`edwin: migrated page ${n.name} -> ${chosen}`);
-    frHold(n, chosen); clearTimeout(saveT); saveT = null; save(); frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
-    return chosen;
-  })();
-  FR.pending.set(n.id, p);
-  p.catch(e => { console.warn('edwin migrate', n.name, e); toast(`Page ${n.name} could not be moved to edwind: ${e?.message || e}`, 6000); }).finally(() => FR.pending.delete(n.id));
-  return p;
-}
-// A migrated page is held until the board PUT that carries its buf gets its 204: no frame, no edit through the replica.
-// Until then the file keeps exactly the node's text, so a migration whose board save never lands (the tab closed or
-// crashed, the PUT failing or paused, a 412 left on the conflict bar) is linked again by the next load (R8.18) instead
-// of an edited file being taken for another text and the page moved to <slug>-2.md.
-function frHold(n: PageNode, buf: string) { let done!: (v?: unknown) => void; const p = new Promise(r => { done = r; }); FR.hold.set(n.id, { buf, p, done }); }
-function frRelease(json: string) {
-  const nodes: Record<string, { buf?: string } | undefined> = JSON.parse(json).nodes || {};
-  for (const [id, h] of FR.hold) if (nodes[id]?.buf || !S.nodes[id]) { FR.hold.delete(id); h.done(true); }   // saved with its buf, or gone
-  const e = ED.node; if (e?.buf && ED.pre && !FR.hold.has(e.id) && VIEW === 'editor') frEdLoad(e);   // an Editor view that gave up on the hold
-  frSchedule();
-}
-// The replica of N for an edit: a held page waits for its board save, FR_HOLD_MS at most.
-async function frWhenWritable(n: PageNode): Promise<EdwinBuffer | null> {
-  // frWhenBuf waits for a reconnect: once edwind is known down (connected or failed once, not online now), an open
-  // replica takes the edit (it syncs on reconnect) and anything else is refused at once
-  if (frDown()) {
-    const o = frBufOf(n); if (o && !FR.hold.has(n.id)) return o;
-    toast(`${n.name}: edwind is not connected`); return null;
-  }
-  const b = await frUnlessDown(frWhenBuf(n)), h = FR.hold.get(n.id);
-  if (!b && frDown()) { toast(`${n.name}: edwind is not connected`); return null; }
-  if (!b || !h) return b;
-  if (await Promise.race([h.p, new Promise(r => setTimeout(r, FR_HOLD_MS, false))])) return b;
-  toast(`${n.name} can be edited once the board is saved`);
-  return null;
-}
-// ---- the journal page through edwind (notes-journal makes journal/YYYY-MM-DD.md with its template)
-async function frOpenToday() {
-  const n = findPage(TODAY); if (n) return jumpNode(n, 1, () => focusEnd(n));
-  if (!(await frUnlessDown(frWhenReady().then(() => true)))) return toast(`edwind is not connected: today's page (journal/${TODAY}.md) is made once it is back`);
-  const r = await FR.Ed!.sync.call({ cmd: 'notes-journal', args: [{ day: TODAY }], ctx: {} });
-  const id = (r.value && r.value.path) || `journal/${TODAY}.md`;
-  if (r.error) console.warn('edwin journal', r.error);
-  const again = findPage(TODAY); if (again) return jumpNode(again, 1, () => focusEnd(again));
-  const base = S.nodes[activeId!], c = viewCenterWorld();
-  const pos = base ? freeSpot(base.x + base.w + 60, base.y + 30, 420, 300) : freeSpot(c.x - 210, c.y - 150, 420, 300);
-  const p = addNode({ kind: 'buffer', name: TODAY, ...pos, w: 420, h: 300, buf: id }) as PageNode;
-  toast(`Created page ${TODAY}`);
-  jumpNode(p, 1, () => focusEnd(p));
-}
-// ---- notes and files open as pages (noteOpen, ghostOpen): edwind's visit-id names the id it would visit FILE under, or
-// refuses it (the refusal list, not UTF-8 text, missing) or answers read-only (outside its writable paths, over 32 MiB).
-// Then, and while edwind is down, nothing opens and a toast says why (the host has no other editor for a card).
-// A positive LINE puts the frame's point at the start of that line; zero leaves it where Edwin puts it.
-// Only the first connection attempt is waited for (3 s at most); once it was made or failed, edwind down falls back at once.
-async function frFileOpen(file: string, props: { x?: number; y?: number; w?: number; h?: number }, line = 0, refuse = (message: string) => toast(message, 6000)): Promise<PageNode | null> {
-  if (FR.on && !FR.tried && !FR.failed) await Promise.race([frWhenReady(), new Promise(r => setTimeout(r, 3000))]);
-  const r = FR.online ? await FR.Ed!.sync.call({ cmd: 'visit-id', args: [file], ctx: {} }) : null;
-  const id = r && !r.error && r.value && !r.value.readOnly ? r.value.buf : null;
-  if (!id) {
-    const error = r?.error;
-    const why = !r ? 'edwind is not running' : error
-      ? error.condition === 'no_buffer' ? 'file not found' : /: (EACCES|EPERM)$/.test(error.report) ? 'file is not readable' : error.report || error.message || 'edwind refused it'
-      : r.value?.readOnly ? `edwind has it read-only (${r.value.readOnly})` : 'edwind refused it';
-    refuse(`${file} does not open as a page: ${why}.`); return null;
-  }
-  const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
-  const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => { const d = pageState(n)?.doc || new TextDoc(b.text); f.setPoint(d.line(Math.min(line, d.lines)).from); } : undefined;
-  jumpNode(n, 1, () => frFocus(n, at));
-  return n;
-}
-// ---- renames through edwind (rename-file, spec R6.1): moved{buf, to} on /edit, or POST /api/mv's answer {from, to, dir}.
-// Pages naming the old id, or an id under an old directory, take the new one and the board is saved with it; the
-// replicas follow on their own (sync.js). The records stay for noSnap(), so a tab whose only change is following a move
-// takes another tab's board that already follows it instead of raising the conflict bar.
-function frMoved(from: unknown, to: unknown, dir: boolean) {
-  if (typeof from !== 'string' || typeof to !== 'string' || from === to) return;
-  FR.moved.delete(to); FR.moved.set(from, { to, dir });
-  const map: (id: string) => string = id => (id === from ? to : dir && typeof id === 'string' && id.startsWith(from + '/') ? to + id.slice(from.length) : id);
-  let changed = false;
-  for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) { n.buf = map(n.buf); changed = true; }
-  for (const a of Object.values(FR.localAnchors)) a.buf = map(a.buf);
-  if (changed) dirty();
-}
-// ID as it is now, after the renames this tab heard of.
-function frBufNow(id: string): string {
-  if (typeof id !== 'string' || !FR.moved.size) return id;
-  const seen = new Set([id]);
-  for (;;) {
-    let next: string | null = null; const m = FR.moved.get(id);
-    if (m) next = m.to; else for (const [from, d] of FR.moved) if (d.dir && id.startsWith(from + '/')) { next = d.to + id.slice(from.length); break; }
-    if (next === null || seen.has(next)) return id;
-    seen.add(next); id = next;
-  }
-}
-// ---- the Editor view (Alt-4): a second frame on the same buffer (R9.14)
-function frEdLoad(n: PageNode, pos?: number | null) {
-  ED.next = null;
-  if (ED.frame && ED.node !== n) { ED.frame.destroy(); ED.frame = null; }
-  ED.pre = null;
-  if (!n.buf && frDown()) { ED.node = n; S.edPage = n.id; dirty(); frEdShut(n, pos); edCrumb(n); return; }   // the move waits for edwind
-  if (!n.buf) { ED.node = n; S.edPage = n.id; dirty(); $('#ed-host')!.replaceChildren(el('div', 'fr-snap', 'Moving this page to edwind…')); edCrumb(n); frUnlessDown(frAdopt(n)).then(() => { if (ED.node !== n) return; if (n.buf) frEdLoad(n, pos); else if (frDown()) frEdShut(n, pos); }, e => { if (ED.node === n) frEdShut(n, pos, `${n.name} could not be moved to edwind (${(e as Error)?.message || e}): it is read-only here; open it again to retry`); }); return; }   // migrated first (R8.17)
-  ED.node = n; S.edPage = n.id; dirty();
-  const host = $('#ed-host')!;
-  if (!ED.frame) host.replaceChildren(el('div', 'fr-snap', 'Opening this page…'));   // not the last page's frame meanwhile
-  frWhenWritable(n).then(b => {
-    if (ED.node !== n) return;
-    if (!b) { if (!ED.frame) frEdShut(n, pos); return; }
-    if (!ED.frame) { ED.pre = null; const root = el('div', 'fr-ed'); host.replaceChildren(root); ED.frame = FR.Ed!.makeFrame(root, { buffer: b, kind: 'card', fontSize: 14 }); }
-    if (pos != null) ED.frame.setPoint(Math.min(pos, b.text.length));
-    requestAnimationFrame(() => ED.frame?.focus());
-    edInfo();
-  });
-  edCrumb(n);
-}
-function edCrumb(n: PageNode) { $('#ed-crumb')!.textContent = pathOf(n.id); renderEdList(); edInfo(); }
-// The Editor view on a page that has no frame now: its text read-only (a file page's 12-line snapshot) and why. While
-// edwind is down the view opens the frame once it is back, if it still shows the page.
-function frEdShut(n: PageNode, pos?: number | null, why?: string) {
-  const down = !why && frDown();
-  ED.pre = el('pre', 'ro-text ed-ro', (n.buf ? n.snap : n.text) || '');
-  $('#ed-host')!.replaceChildren(ED.pre, el('div', 'fr-off', why || (down ? `${FR.failed ? 'The page editor runtime did not load' : 'edwind is not connected'}: this page is read-only until it is back${n.buf ? ' (its first lines)' : ''}` : 'This page takes no edit until the board is saved')));
-  if (down) frWhenReady().then(() => { if (ED.node === n && ED.pre && VIEW === 'editor') frEdLoad(n, pos); });
-  edInfo();
-}
-// ---- page text and positions: a TextDoc over the replica text (or a read-only page's) with the subset of the Text
-// API the address code reads (lineAt, line, lines, length, sliceString, toString).
-class TextDoc implements BoardTextDoc {
-  declare text: string; declare length: number; declare _s: number[] | null;
-  constructor(text: string) { this.text = text; this.length = text.length; this._s = null; }
-  get starts(): number[] { if (!this._s) { const s = [0]; let i = -1; while ((i = this.text.indexOf('\n', i + 1)) >= 0) s.push(i + 1); this._s = s; } return this._s; }
-  get lines(): number { return this.starts.length; }
-  line(k: number) { const s = this.starts, from = s[k - 1], to = k < s.length ? s[k] - 1 : this.length; return { number: k, from, to, text: this.text.slice(from, to), length: to - from }; }
-  lineAt(pos: number) { const s = this.starts; pos = clamp(pos, 0, this.length); let lo = 0, hi = s.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (s[mid] <= pos) lo = mid; else hi = mid - 1; } return this.line(lo + 1); }
-  sliceString(a: number, b?: number): string { return this.text.slice(a, b); }
-  toString(): string { return this.text; }
-}
-// The page's state: {doc} over the replica, or over a read-only page's text (null while no text is at hand, and for a
-// file page with no edwind, whose snap is only its first lines: no backlink or address is read from it).
-function pageState(n: BoardNode): PageViewState | null {
-  const L = live[n.id]; if (!L || n.kind !== 'buffer') return null;
-  if (!FR.on) {
-    if (n.buf) return null;
-    const t = roText(n); if (!L._doc || L._doc.doc.text !== t) L._doc = { ver: -1, doc: new TextDoc(t) };
-    return { doc: L._doc.doc };
-  }
-  const b = frBufOf(n); if (!b) return null;
-  if (!L._doc || L._doc.ver !== b.ver) L._doc = { ver: b.ver, doc: new TextDoc(b.text) };
-  return { doc: L._doc.doc };
-}
-// The anchors of a page as {id, pos, label}: the shared markers, or a read-only page's own.
-function pageAnchors(n: PageNode): PageAnchor[] {
-  if (!FR.on) return n.buf ? [] : (n.anchors || []).map(a => ({ id: a.id, pos: a.pos, label: a.label }));
-  return n.buf ? frAnchors(n) : [];
-}
-// The cursor position of a page: the frame's point (else the replica's), or the start of what is selected in a read-only page.
-function pagePoint(n: BoardNode): number {
-  const L = live[n.id] as FrPageLive | undefined; if (!L) return 0;
-  if (!FR.on) { const r = n.kind === 'buffer' ? roSelection(n) : null; return r ? r[0] : 0; }
-  return L.frame ? L.frame.point() : L.buf ? L.buf.pt : 0;
-}
-// One edit: one replica batch, or a change to a read-only page's text.
-function pageEdit(n: BoardNode, from: number, to: number, insert: string): boolean {
-  if (!live[n.id] || n.kind !== 'buffer') return false;
-  const t = pageText(n), op: FrOp = [from, t.slice(from, to), insert];
-  if (!FR.on) return roEdit(n, [op]);
-  return frEdit(frBufOf(n), [op]);
-}
-// Replace the whole text: a page still waiting for its file keeps the text on the node for the migration to write.
-async function pageSetText(n: PageNode, text: string): Promise<boolean> {
-  if (!FR.on) return roEdit(n, [[0, roText(n), text]]);
-  if (!n.buf) { n.text = text; dirty(); frSnapRefresh(n); if (ED.node === n && ED.pre) ED.pre.textContent = text; scheduleCrossRefresh(); blockCardsChanged(n); return true; }
-  const b = await frWhenWritable(n); return b ? frReplaceAll(b, text) : false;
-}
-// Exposed for the UI suite and debugging: the page's text, and the live frames count and timing.
-function pageTextById(id: string): string { const n = S?.nodes[id] as PageNode | undefined; return n ? pageText(n) : ''; }
-// The whole text of a page for an export or a publish: the replica is opened when it is closed (pageText would
-// give the snapshot's first lines then); unmigrated and read-only pages answer at once.
-async function pageTextFull(n: PageNode): Promise<string> {
-  if (!n.buf) return n.text || '';
-  // an open replica holds the full text, offline edits too; frWhenBuf waits for edwind to come back: known down, give
-  // up at once; still connecting, after 5 s
-  const o = FR.on ? frBufOf(n) : null; if (o) return o.text;
-  const down = frDown();
-  const b = FR.on && !down ? await Promise.race([frWhenBuf(n), new Promise<null>(r => setTimeout(() => r(null), 5000))]) : null; if (b) return b.text;
-  throw new Error(`${n.buf}: ${FR.on ? 'edwind is not connected' : RO_FILE}`);   // its snap holds only the first lines
-}
-// A page position under a point on screen: the frame's, or the read-only text's (null off the text).
-function pagePosAt(n: BoardNode, x: number, y: number): number | null {
-  const L = live[n.id]; if (!L || n.kind !== 'buffer') return null;
-  if (FR.on) { const f = L.frame as EdwinFrame | null | undefined; return f && FR.byFrame.has(f) ? f.posFromPoint(x, y) : null; }
-  const t = L.snap?.firstChild; if (!t || n.buf) return null;
-  const c = document.caretPositionFromPoint?.(x, y);
-  if (c) return c.offsetNode === t ? c.offset : null;
-  const r = document.caretRangeFromPoint?.(x, y); return r && r.startContainer === t ? r.startOffset : null;
-}
-
-// ------------------------------------------------------------------ read-only pages (no edwind)
-// Without edwind a page and the Editor view display text but take no typing. Board tools can still
-// change a page holding text on its node; a file-backed page shows only its cached snapshot.
-const RO_OFF = 'Page editing needs edwind';
-const RO_FILE = 'the full text of a file page needs edwind';
-const roText = (n: PageNode): string => (n.buf ? n.snap ?? '' : n.text || '');
-const roNotice = (n: PageNode): string => RO_OFF + (n.buf ? ` · ${n.buf}` : '');
-function roMountPage(n: PageNode, L: MountedLive) {
-  L.snap = el('pre', 'ro-text'); L.off = el('div', 'fr-off ro-off', roNotice(n)); L.chips = el('div', 'fr-anchors');
-  L.body.append(L.snap, L.off, L.chips);
-  L.backlinks = el('div', 'backlinks'); L.body.append(L.backlinks);
-  L.inkLines = svgEl('svg', { class: 'ink-lines' }); L.body.append(L.inkLines);
-  const t = n.text || '';
-  if (!n.buf) for (const a of n.anchors || []) a.pos = relocate(t, a);
-  L.snap.addEventListener('scroll', () => { scheduleLineInk(n.id); roOverlays(n.id); }, { passive: true });
-  // a resize rewraps the text: line-anchored ink, labelled anchors and tear-out controls move with the lines
-  L.ro = new ResizeObserver(() => { scheduleLineInk(n.id); roOverlays(n.id); }); L.ro.observe(L.snap);
-  L.snap.addEventListener('mousedown', () => { setFocusedBuffer(n.id); });
-  L.snap.addEventListener('mouseup', () => { if (focusedBuf === n.id) scheduleBufAddr(n); });
-  roRender(n);
-}
-// The text and the chips; the card's zoomed-out snapshot follows.
-function roRender(n: PageNode) {
-  const L = live[n.id]; if (!L?.snap) return;
-  const t = roText(n);
-  if (L.snap.textContent !== t) L.snap.textContent = t;
-  if (L.off) L.off.textContent = roNotice(n);
-  if (L.lod) $('pre', L.lod)!.textContent = t.split('\n').slice(0, 12).join('\n');
-  if (ED.node === n && ED.pre && ED.pre.textContent !== t) ED.pre.textContent = t;
-  requestAnimationFrame(() => roOverlays(n.id));
-}
-// The anchor maps as edwind's after-markers do: past an insertion at its position, to the end of a deletion it was in.
-function roEdit(n: PageNode, ops: FrOp[]): boolean {
-  if (n.buf) return false;
-  let t = n.text || '';
-  for (const [pos, del, ins] of ops) {
-    if (t.slice(pos, pos + del.length) !== del) return false;
-    t = t.slice(0, pos) + ins + t.slice(pos + del.length);
-    for (const a of n.anchors || []) a.pos = a.pos < pos ? a.pos : a.pos >= pos + del.length ? a.pos + ins.length - del.length : pos + ins.length;
-  }
-  if (t === (n.text || '')) return true;
-  n.text = t; dirty(); roRender(n); scheduleCrossRefresh(); blockCardsChanged(n); scheduleLineInk(n.id);
-  return true;
-}
-function roAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string): string {
-  const aid = id || uid('a');
-  (n.anchors ||= []).push({ id: aid, pos: clamp(pos, 0, (n.text || '').length), label });
-  dirty(); requestAnimationFrame(() => roOverlays(n.id));
-  return aid;
-}
-// The selection inside a read-only page's text as [from, to], or null when it is elsewhere.
-function roSelection(n: PageNode): [number, number] | null {
-  const t = live[n.id]?.snap?.firstChild, sel = getSelection(); if (!t || !sel || !sel.rangeCount) return null;
-  const r = sel.getRangeAt(0); if (r.startContainer !== t || r.endContainer !== t) return null;
-  return [r.startOffset, r.endOffset];
-}
-// Top of the line at POS, in the card body's own (unscaled) coordinates; null when the text is not drawn.
-function roLineTop(n: PageNode, pos: number): number | null {
-  const L = live[n.id], t = L?.snap?.firstChild as Text | null | undefined; if (!t || !L!.body || !L!.snap!.isConnected) return null;
-  const r = document.createRange(), p = clamp(pos, 0, t.length); r.setStart(t, p); r.setEnd(t, p);
-  const box = r.getClientRects()[0] || r.getBoundingClientRect(); if (!box || (!box.top && !box.height)) return null;
-  return (box.top - L!.body.getBoundingClientRect().top) / cam().z;
-}
-function roScrollTo(n: PageNode, pos: number) {
-  for (const pre of [live[n.id]?.snap, ED.node === n ? ED.pre : null]) {
-    const t = pre?.firstChild; if (!pre || !t) continue;
-    const r = document.createRange(), p = clamp(pos, 0, (t as Text).length); r.setStart(t, p); r.setEnd(t, p);
-    const box = r.getClientRects()[0] || r.getBoundingClientRect(), top = pre.getBoundingClientRect().top;
-    if (box) pre.scrollTop += (box.top - top) / (pre === ED.pre ? 1 : cam().z) - 24;
-  }
-}
-// Labelled anchors as chips and the tear-out button of every html fence (F-A25), as on a frame.
-function roOverlays(id: string) {
-  const n = S.nodes[id] as PageNode | undefined, L = live[id]; if (!n || n.kind !== 'buffer' || !L?.chips || FR.on) return;
-  const chips: HTMLElement[] = [], t = roText(n);
-  for (const a of pageAnchors(n)) {
-    if (!a.label) continue;
-    const top = roLineTop(n, a.pos); if (top == null) continue;
-    const s = el('span', 'anchor-chip', '⚓' + a.label); s.style.top = top + 'px'; chips.push(s);
-  }
-  if (!n.buf) for (const blk of htmlBlocks(t)) {
-    const top = roLineTop(n, blk.head); if (top == null) continue;
-    const s = el('span', 'fr-tear', '⇱ card'); s.title = 'Tear this block out onto the canvas as a live card'; s.style.top = top + 'px';
-    s.addEventListener('mousedown', (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); tearOutBlock(n, blk.head); });
-    chips.push(s);
-  }
-  L.chips.replaceChildren(...chips);
-}
-window.__perf = Object.assign(window.__perf || {}, {
-  frame: {
-    get samples() { return FR.perf.slice(); }, get count() { return FR.perf.length; },
-    get median() { const s = FR.perf.slice().sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; },
-    get live() { return Object.values(live).filter(L => L.frame && FR.byFrame.has(L.frame as EdwinFrame)).length; },
-    get cap() { return FR_CAP; }, get ready() { return FR.ready; }, get online() { return FR.online; },
-  },
-});
-
-// ------------------------------------------------------------------ boot
-async function boot() {
-  // @font-face fonts load lazily: wait for the faces xterm and the Edwin frames measure (at most 1.5 s)
-  try { await Promise.race([Promise.all([document.fonts.load('13px "JetBrainsMono Nerd Font Mono"'), document.fonts.load('13px "Noto Sans"')]), new Promise(r => setTimeout(r, 1500))]); } catch {}
-  let b: BootFetched<Board | null>, info: BootFetched<DaemonInfo>;
-  try { b = await bootFetch<Board | null>('/api/board'); info = await bootFetch<DaemonInfo>('/api/info'); } catch (e) { return bootScreen(e); }
-  const v = b.body?.v;
-  if (!(b.body === null && b.etag === '"empty"') && v !== 0 && v !== 5) return bootScreen({ kind: 'format', v: b.body === null ? 'null' : v });
-  setBoardEtag(b.etag); INFO = info.body; setHubStarted(INFO!.hub?.startedAt); bootTries = 0;
-  if (INFO!.edit === true) { FR.on = true; frBoot(); }
-  RPC = new Rpc();
-  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
-  setBoard(v === 5 ? b.body! : seed());   // the server's empty board and Reset Board both start from the seed
-  setStoredCamera(S.cam); S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) };
-  // F-A22: the view comes from this device; a board from before it lends its own view once, and one saved inside a
-  // perspective is turned back into the manual layout here.
-  const view: Partial<BoardViewState> = viewLoad() || { ws: S.ws, focusTabs: S.focusTabs, persp: S.persp };
-  const gone = cleanBoard(S, view.scratch);
-  if (gone.size && view.ring) view.ring = view.ring.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
-  delete S.manual; S.persp = 'manual'; S.ws = view.ws || null; S.focusTabs = Array.isArray(view.focusTabs) ? view.focusTabs : [];
-  // No /api/hosts at boot: wb-web answers it 404 by design (multi-host is a v1 non-goal; DESIGN §3.5.5), so the call
-  // only put an error in the console of every load.
-  perspChip(); acpButton();
-  { const f = new URLSearchParams(location.search).get('focus'); if (f) { history.replaceState(null, '', location.pathname + location.hash); setTimeout(() => attnFocus(f), 600); } }   // opened by a notification (F-A12)
-  if (separateAll()) { restack(); renderLinks(); }
-  S.views = S.views || {}; S.strokes = S.strokes || []; S.shapes = S.shapes || [];
-  setTheme(S.theme || 'auto'); setPaneW(S.paneW || PANE_W, false); setTreeW(S.treeW || TREE_W, false); wirePaneGrip();
-  RG.bm = S.rgBookmarks || {};
-  $('.k-pal')!.textContent = keyLabel('Mod-K');
-  ($$('[data-modkey]') as HTMLElement[]).forEach(e => { e.textContent = keyLabel(e.dataset.modkey!); });
-  toggleSide(S.side ?? innerWidth >= 1500);
-  for (const [k, v] of Object.entries(S.docks || {})) toggleDock(k, v);
-  frameList().sort((a, b) => depthOf(a) - depthOf(b)).forEach(mount);
-  nodeList().forEach(mount);
-  frameList().sort((a, b) => depthOf(b) - depthOf(a)).forEach(f => relayout(f));
-  restack(); toggleTree(S.tree ?? innerWidth >= 900); renderTree();
-  renderLinks(); renderInk(null); scheduleCrossRefresh();
-  const fresh = S.fresh; delete S.fresh;
-  if (fresh) { Object.assign(cam(), camTarget(-30, -50, 2960, 1180, 1)); applyCam(); } else applyCam();
-  if (fresh) requestAnimationFrame(() => setTimeout(() => { seedInk(); dirty(); }, 60));
-  if (fresh) setTimeout(() => toast(`${keyLabel('Mod-K')} finds anything and runs any command · Alt-2 navigator · drag items into folders · ? for keys`, 7000), 600);
-  setView(S.view || (fresh && innerWidth < 760 ? 'ranger' : 'canvas'));
-  ($$('.needs-mesh') as HTMLElement[]).forEach(e => { e.hidden = !INFO?.mesh; });
-  sideTab();
-  wireReview(); detectMode();
-  if (view.persp && view.persp !== 'manual' && PERSP_NAMES[view.persp]) { perspSet(view.persp, true); if (perspCur() === 'fs') setTimeout(() => { perspEdgesRebuild(); renderLinks(); }, 300); }
-  deskRestore(view); winInit();
-  wsRestore(); focusRestoreTabs();
-  setBooted(true); SAVE.lastJson = serialize(); viewSave();
-  hashInit();   // navigate the mounted board before a later user action can take over
-}
-// ------------------------------------------------------------------ node kinds around terminals: browser, artifacts, sketch
-// Browser window: a page in a frame. Sites that send X-Frame-Options or a frame-ancestors CSP stay blank; ↗ opens them outside.
-// Only http(s) pages: a javascript: or data: URL from a board or a tool would run script (SEC-1).
-const webUrlOk = (u: string): boolean => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } };
-function normUrl(u: string): string { u = String(u || '').trim(); if (!u) return ''; if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u; return webUrlOk(u) ? u : ''; }
-function newWeb(url: string) {
-  const u = normUrl(url); const name = u ? u.replace(/^https?:\/\//, '').split('/')[0] : 'web';
-  return newAt('web', { url: u, name, w: 720, h: 520 });
-}
-function mountWeb(n: WebNode, L: LiveEntry) {
-  const bar = el('div', 'web-bar'); const inp = el('input'); inp.type = 'text'; inp.value = n.url || ''; inp.placeholder = 'https://'; inp.spellcheck = false;
-  const go = el('button'); go.textContent = 'Go'; const out = el('button'); out.textContent = '↗'; out.title = 'Open in a browser tab';
-  bar.append(inp, go, out);
-  const f = el('iframe', 'web-frame'); f.title = n.name; f.setAttribute('referrerpolicy', 'no-referrer');
-  f.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-modals');
-  const note = el('div', 'web-note'); note.textContent = 'Blank? That site refuses to be framed; ↗ opens it in a tab.';
-  L.body!.append(bar, f, note); L.frame = f; L.urlInput = inp; L.note = note;
-  inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { n.url = normUrl(inp.value); inp.value = n.url; dirty(); webGo(n, L); updateTitle(n); } });
-  inp.addEventListener('pointerdown', e => e.stopPropagation());
-  go.onclick = e => { e.stopPropagation(); n.url = normUrl(inp.value); inp.value = n.url; dirty(); webGo(n, L); updateTitle(n); };
-  out.onclick = e => { e.stopPropagation(); if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); };
-  webGo(n, L);
-}
-function webGo(n: WebNode, L: LiveEntry) {
-  const f = L.frame as HTMLIFrameElement | undefined; if (!f) return;
-  const ok = webUrlOk(n.url);
-  L.note!.textContent = n.url && !ok ? 'Refused: only http and https pages open in a web card.' : 'Blank? That site refuses to be framed; ↗ opens it in a tab.';
-  if (!ok) { f.removeAttribute('src'); return; }
-  f.src = n.url;
-}
-// Sketch: a card the pen writes on. Ink attaches to the node (existing stroke model), so it moves and nests with it.
-function newSketch() {
-  const n = newAt('sketch', { w: 480, h: 360 });
-  if (typeof setTool === 'function') setTool('pen');
-  return n;
-}
-function mountSketch(n: SketchNode, L: LiveEntry) { if (!$('.sk-hint', L.body)) { const h = el('div', 'sk-hint'); h.textContent = 'Write or draw here with the pen tool.'; L.body!.append(h); } }
-function sketchClear(n: SketchNode) { const ids = new Set(S.strokes.filter(x => x.owner === n.id).map(x => x.id)); if (!ids.size) return; S.strokes = S.strokes.filter(x => !ids.has(x.id)); renderInk(n.id); dirty(); toast('Ink cleared'); }
-// Copy as PNG / Copy as SVG (F-A42): a sketch card's ink, or the selected strokes, on the system clipboard for another
-// program (Krita takes either; Inkscape and the browser take the SVG). Both draw the ink as the board draws it (the
-// perfect-freehand outline of each stroke) in the light theme's ink colours, on a transparent ground, cut to the ink
-// with a margin. The PNG is drawn at twice the board's scale. An SVG goes as image/svg+xml where the browser writes
-// that type, else as its text.
-const SK_INK: Record<string, string> = { ink: '#000000', red: '#a60000', blue: '#0031a9' }, SK_PAD = 16;
-// the ink to copy: the selected strokes, else card N's own ink
-function sketchInk(n?: BoardNode | null): Stroke[] {
-  if (!n && SEL.strokes.size) return S.strokes.filter(s => SEL.strokes.has(s.id) && !s.aid);
-  return n ? S.strokes.filter(s => s.owner === n.id && !s.aid) : [];
-}
-function sketchShape(list: Stroke[]): { box: { x0: number; y0: number; w: number; h: number }; polys: { color: string; pts: number[][] }[] } | null {
-  const polys = list.map(s => ({ color: SK_INK[s.color] || SK_INK.ink, pts: V.getStroke(strokeWorldPts(s).map((p, i) => [p[0], p[1], s.pts[i]?.[2] ?? 0.5]), strokeOpts(s)) as number[][] })).filter(p => p.pts.length > 1);
-  if (!polys.length) return null;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const p of polys) for (const [x, y] of p.pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-  x0 = Math.floor(x0 - SK_PAD); y0 = Math.floor(y0 - SK_PAD);
-  return { box: { x0, y0, w: Math.ceil(x1 + SK_PAD) - x0, h: Math.ceil(y1 + SK_PAD) - y0 }, polys };
-}
-function sketchSvg(list: Stroke[]): string | null {
-  const sh = sketchShape(list); if (!sh) return null;
-  const { x0, y0, w, h } = sh.box, local = (pts: number[][]) => pts.map(([x, y]) => [x - x0, y - y0]);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n`
-    + sh.polys.map(p => `<path fill="${p.color}" d="${pathD(local(p.pts))}"/>`).join('\n') + '\n</svg>\n';
-}
-async function sketchPng(list: Stroke[], k = 2): Promise<Blob | null> {
-  const sh = sketchShape(list); if (!sh) return null;
-  const { x0, y0, w, h } = sh.box, s = Math.min(k, 8192 / Math.max(w, h)), cv = document.createElement('canvas');
-  cv.width = Math.max(1, Math.round(w * s)); cv.height = Math.max(1, Math.round(h * s));
-  const g = cv.getContext('2d')!; g.setTransform(s, 0, 0, s, -x0 * s, -y0 * s);
-  for (const p of sh.polys) { g.fillStyle = p.color; g.fill(new Path2D(pathD(p.pts))); }
-  return new Promise(res => cv.toBlob(res, 'image/png'));
-}
-async function sketchCopy(as: 'png' | 'svg', n?: BoardNode | null) {
-  const list = sketchInk(n), what = n ? n.name : list.length + (list.length === 1 ? ' stroke' : ' strokes');
-  if (!list.length) return toast(n ? 'Nothing drawn on this card yet.' : 'Select some ink first (the area tool).');
-  try {
-    if (as === 'svg') {
-      const svg = sketchSvg(list)!;
-      const rich = typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined' && (ClipboardItem as unknown as { supports?: (t: string) => boolean }).supports?.('image/svg+xml');
-      if (rich) await navigator.clipboard.write([new ClipboardItem({ 'image/svg+xml': new Blob([svg], { type: 'image/svg+xml' }), 'text/plain': new Blob([svg], { type: 'text/plain' }) })]);
-      else await navigator.clipboard.writeText(svg);
-      return toast(`${what}: the ink is on the clipboard as SVG${rich ? '' : ' text'}.`);
-    }
-    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') return toast('This browser cannot put images on the clipboard; Copy as SVG works.', 5000);
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': sketchPng(list).then(b => { if (!b) throw new Error('could not draw the ink'); return b; }) })]);
-    toast(`${what}: the ink is on the clipboard as PNG (transparent, 2×).`);
-  } catch (e) { toast('Could not copy the ink: ' + (e?.message || e), 5000); }
-}
-// ================================================================ images and the clipboard on the canvas (F-A32)
-// An image pasted or dropped on the canvas is an `image` card. Served by wb-web, the bytes go to POST /api/blob and the
-// card keeps only their sha256 (`blob`), shown from /blob/<hash>. PNG,
-// JPEG, GIF, WebP and AVIF go as they are; any other image the browser can draw (BMP, SVG, TIFF on Safari) is redrawn
-// as a PNG first, so the server only ever holds raster bytes.
-const IMG_RAW = /^image\/(png|jpeg|gif|webp|avif)$/, IMG_MAX = 32 << 20;
-const imgUrl = (n: { blob?: unknown; src?: unknown }): string => typeof n.blob === 'string' && /^[0-9a-f]{64}$/.test(n.blob) ? '/blob/' + n.blob
-  : typeof n.src === 'string' && /^data:image\/(png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/.test(n.src) ? n.src : '';
-function imgLoad(url: string): Promise<HTMLImageElement> { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('the browser cannot read this image')); i.src = url; }); }
-async function imgRedraw(blob: Blob, type = 'image/png') {
-  const url = URL.createObjectURL(blob);
-  try {
-    const i = await imgLoad(url), w = i.naturalWidth || 800, h = i.naturalHeight || 600, cv = document.createElement('canvas');
-    cv.width = w; cv.height = h; cv.getContext('2d')!.drawImage(i, 0, 0, w, h);
-    const out = await new Promise<Blob | null>(r => cv.toBlob(r, type));
-    if (!out) throw new Error('could not redraw the image');
-    return { data: out, iw: w, ih: h };
-  } finally { URL.revokeObjectURL(url); }
-}
-/* An image ready to store: its bytes, their type and its natural size. */
-type ImgPrepared = { data: Blob; type: string; iw: number; ih: number };
-async function imgPrepare(file: File): Promise<ImgPrepared> {
-  if (!IMG_RAW.test(file.type)) { const r = await imgRedraw(file); return { ...r, type: 'image/png' }; }
-  const url = URL.createObjectURL(file);
-  try { const i = await imgLoad(url); return { data: file, type: file.type, iw: i.naturalWidth, ih: i.naturalHeight }; } finally { URL.revokeObjectURL(url); }
-}
-async function imgStore(p: ImgPrepared) {
-  if (p.data.size > IMG_MAX) throw new Error(`too large (${Math.round(p.data.size / 1048576)} MB, the limit is 32 MB)`);
-  const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': p.type }, body: p.data });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
-  return { blob: j.hash, mime: j.type };
-}
-// a card that shows the image whole: at most 640 × 480 on the board, never narrower than 160
-function imgSize(iw: number, ih: number): BoardSize {
-  iw = iw || 480; ih = ih || 360;
-  const k = Math.min(1, 640 / iw, 480 / ih), w = Math.max(160, Math.round(iw * k));
-  return { w, h: clamp(Math.round(w * ih / iw), 60, 640) + HDR };
-}
-function uniqueName(base: string, kind: NodeKind): string {
-  const taken = new Set(Object.values(S.nodes).filter(m => m.kind === kind).map(m => m.name));
-  let name = clean(base), i = 2; while (taken.has(name)) name = clean(base) + '-' + i++;
-  return name;
-}
-// where a paste lands: under the pointer while it is over the canvas, else the middle of the view
-const POINTER = { x: 0, y: 0, in: false };
-viewport.addEventListener('pointermove', e => { POINTER.x = e.clientX; POINTER.y = e.clientY; POINTER.in = true; }, { passive: true });
-viewport.addEventListener('pointerleave', () => { POINTER.in = false; });
-function pastePoint(): BoardPoint {
-  if (!POINTER.in) return viewCenterWorld();
-  const r = viewport.getBoundingClientRect(); return s2w(POINTER.x - r.left, POINTER.y - r.top);
-}
-async function imagesOnCanvas(files: Iterable<File>, at = pastePoint()): Promise<BoardNode[]> {
-  const list = [...files].filter(f => f && /^image\//.test(f.type));
-  if (!list.length) return [];
-  if (VIEW !== 'canvas') setView('canvas');
-  toast(list.length === 1 ? 'Adding the image…' : `Adding ${list.length} images…`);
-  const made: BoardNode[] = [], failed: string[] = [];
-  for (const [i, f] of list.entries()) {
-    try {
-      const p = await imgPrepare(f), stored = await imgStore(p), sz = imgSize(p.iw, p.ih);
-      const base = String(f.name || '').replace(/\.[A-Za-z0-9]+$/, '');
-      const name = uniqueName(base && !/^image$/i.test(base) ? base : 'image' + (Object.values(S.nodes).filter(m => m.kind === 'image').length + 1), 'image');
-      made.push(addNode({ kind: 'image', name, ...stored, iw: p.iw, ih: p.ih, x: Math.round(at.x - sz.w / 2 + i * 24), y: Math.round(at.y - sz.h / 2 + i * 24), w: sz.w, h: sz.h }));
-    } catch (e) { failed.push((f.name || 'image') + ': ' + (e?.message || e)); }
-  }
-  if (made.length) { pickClear(); for (const n of made) pickToggle(n.id, true); activate(made[made.length - 1].id); }
-  if (failed.length) toast('Not added: ' + failed.join('; '), 6000);
-  else toast(made.length === 1 ? `${made[0].name}: an image card. The pen draws on it; Ctrl-C copies it.` : `${made.length} image cards.`);
-  return made;
-}
-function mountImage(n: ImageNode, L: LiveEntry) {
-  const img = el('img', 'img-card') as HTMLImageElement & { onerror: () => void }, note = el('div', 'img-note');
-  img.alt = n.name; img.draggable = false; img.decoding = 'async'; note.hidden = true;
-  img.onerror = () => { note.hidden = false; note.textContent = n.blob ? 'The image is not on this server (' + String(n.blob).slice(0, 12) + '…).' : 'No image.'; };
-  img.onload = () => { note.hidden = true; if (!n.iw && img.naturalWidth) { n.iw = img.naturalWidth; n.ih = img.naturalHeight; dirty(); } };
-  L.body!.append(img, note); L.img = img;
-  const u = imgUrl(n); if (u) img.src = u; else img.onerror();
-  // the picture has no inside to click into, so with the select tool it is a handle like the header
-  L.body!.addEventListener('pointerdown', ev => {
-    if (tool !== 'select' || ev.button !== 0 || ev.shiftKey) return;
-    ev.preventDefault(); activate(n.id);
-    const moved = { x: n.x, y: n.y };
-    dragWith(ev, L.body!, [n], e => { place(n); renderLinks(); hoverDrop(e, n); }, e => { if (n.x !== moved.x || n.y !== moved.y) { dropInto(n, e); deskColumnsAfter(n); } else clearDrop(); });
-  });
-}
-async function imageBlobOf(n: { blob?: unknown; src?: unknown }): Promise<Blob> {
-  const u = imgUrl(n); if (!u) throw new Error('no image');
-  const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.blob();
-}
-async function imageOpen(n: ImageNode) {
-  if (n.blob && imgUrl(n)) { window.open(imgUrl(n), '_blank', 'noopener'); return; }
-  try { const u = URL.createObjectURL(await imageBlobOf(n)); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); } catch (e) { toast('Cannot open the image: ' + (e?.message || e)); }
-}
-// the image itself on the system clipboard, as PNG (the one image type every browser writes), for another program, with
-// its URL as the text side; the board remembers the card under that text, so a paste back here is the same card (clipRecall)
-const imgClipText = (n: { blob?: string; name: string }): string => n.blob ? location.origin + '/blob/' + n.blob : n.name;
-function imageCopy(n: ImageNode | CopiedCard, quiet?: boolean): Promise<boolean> {
-  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { if (!quiet) toast('This browser cannot put images on the clipboard; ↗ opens the image to copy it from there.', 5000); return Promise.resolve(false); }
-  const text = imgClipText(n), c: CopiedCard = { id: n.id, kind: 'image', name: n.name, x: n.x, y: n.y, w: n.w, h: n.h };
-  for (const k of COPY_FIELDS.image) if (n[k as keyof typeof n] !== undefined) c[k] = n[k as keyof typeof n];
-  clipRemember(text, { v: 1, cards: [c], strokes: [], shapes: [], edges: [] });
-  const png = imageBlobOf(n).then(b => b.type === 'image/png' ? b : imgRedraw(b).then(r => r.data));
-  return navigator.clipboard.write([new ClipboardItem({ 'image/png': png, 'text/plain': new Blob([text], { type: 'text/plain' }) })]).then(
-    () => { toast(`${n.name}: the image is on the clipboard (PNG). Paste it into another program, or here.`); return true; },
-    e => { if (!quiet) toast('Could not copy the image: ' + (e?.message || e)); return false; });
-}
-function imageNatural(n: ImageNode) {
-  if (!n.iw || !n.ih) return toast('The image has not loaded yet.');
-  n.w = n.iw; n.h = n.ih + HDR; place(n); if (n.in && S.nodes[n.in]) relayout(S.nodes[n.in], true); renderEdges(); dirty();
-}
-// drop image and PDF files on the canvas; any other file is refused here, not opened by the browser in place of the board
-viewport.addEventListener('dragover', e => { if (VIEW === 'canvas' && [...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.dataTransfer!.dropEffect = 'copy'; } });
-viewport.addEventListener('drop', e => {
-  if (VIEW !== 'canvas' || ![...(e.dataTransfer?.types || [])].includes('Files')) return;
-  e.preventDefault();
-  const files = [...e.dataTransfer!.files].filter(f => /^image\//.test(f.type)), docs = [...e.dataTransfer!.files].filter(isPdfFile);
-  if (!files.length && !docs.length) return toast('Only images and PDFs can be dropped on the canvas.');
-  const r = viewport.getBoundingClientRect(), at = s2w(e.clientX - r.left, e.clientY - r.top);
-  if (docs.length) pdfsOnCanvas(docs, at);
-  if (files.length) imagesOnCanvas(files, docs.length ? { x: at.x + 40, y: at.y + 40 } : at);
-});
-
-// Copy, cut and paste on the board. Ctrl-C/V/X (Cmd on a Mac) are canvas keymap rows whose commands give the key back
-// to the browser, so its copy, cut and paste events come here. They are the board's only when the keyboard is on the
-// board: a shell, a page, a text field or a frame keeps its own clipboard.
-const WB_MIME = 'application/x-workbench-items';
-// kinds a copy duplicates, and the fields each keeps; a live card (shell, agent, artifact) or a folder is not copied
-const COPY_FIELDS: { image: string[]; sketch: string[]; web: string[]; ref: string[]; buffer: string[] } & Partial<Record<NodeKind, string[]>> = { image: ['blob', 'src', 'mime', 'iw', 'ih', 'at'], sketch: [], web: ['url'], ref: ['text', 'src', 'srcLabel'], buffer: ['text'],
-  pdf: ['path', 'blob', 'src', 'pos', 'pages'] };
-// The last copy, by its text side, for the clipboards that carry no board items: the async clipboard (the palette's paste)
-// and the system clipboard after an image copy, which holds the PNG and the text only. Per device, so another tab of
-// this browser pastes it too; a text that matches nothing pastes as text.
-const clipKey = () => 'wb-clip-' + (INFO?.host || location.host);
-function clipRemember(text: string, items: ClipItems): void { if (text) store.set(clipKey(), JSON.stringify({ text, items })); }
-function clipRecall(text: string): ClipItems | null { if (!text) return null; try { const c = JSON.parse(store.get(clipKey())!); return c && c.text === text ? c.items : null; } catch { return null; } }
-function canvasClipOk(): boolean {
-  if (!S || !BOOTED || VIEW !== 'canvas') return false;
-  const c = keyContext(); return !c.transient && (!c.interior || c.interior === 'control');
-}
-function copyItems(): null | { items?: undefined; skipped: BoardNode[] } | { items: ClipItems; text: string; skipped: BoardNode[]; ids: string[] } {
-  let ids = [...PICKED].filter(id => S.nodes[id]);
-  const strokes = S.strokes.filter(x => SEL.strokes.has(x.id)), shapes = S.shapes.filter(x => SEL.shapes.has(x.id));
-  if (!ids.length && !strokes.length && !shapes.length) { const a = activeNode(); if (!a) return null; ids = [a.id]; }
-  const cards: CopiedCard[] = [], skipped: BoardNode[] = [], texts: string[] = [], ok = new Set<string>();
-  for (const id of ids) {
-    const n = S.nodes[id], keep = COPY_FIELDS[n.kind];
-    if (!keep) { skipped.push(n); continue; }
-    const c: CopiedCard = { id: n.id, kind: n.kind, name: n.name, x: n.x, y: n.y, w: n.w, h: n.h };
-    if (Array.isArray(n.tags)) c.tags = n.tags.slice();
-    for (const k of keep) if (n[k as keyof typeof n] !== undefined) c[k] = JSON.parse(JSON.stringify(n[k as keyof typeof n]));
-    if (n.kind === 'buffer') { const t = FR.on && n.buf ? frBufOf(n)?.text : n.buf ? null : n.text; if (t == null) { skipped.push(n); continue; } c.text = t; }
-    cards.push(c); ok.add(id);
-    texts.push(n.kind === 'image' ? imgClipText(n) : n.kind === 'web' ? n.url || '' : n.kind === 'buffer' || n.kind === 'ref' ? c.text || '' : n.kind === 'pdf' ? n.path || n.name : n.name);
-  }
-  // ink: the copied cards' own (not ink anchored to a page's lines), and the selected loose ink in board coordinates
-  const ink: Stroke[] = [];
-  for (const x of S.strokes) if (x.owner && ok.has(x.owner) && !x.aid) ink.push({ ...x });
-  for (const x of strokes) if (!(x.owner && ok.has(x.owner)) && !x.aid) ink.push({ ...x, owner: null, pts: strokeWorldPts(x) as Stroke['pts'] });
-  const shapeIds = new Set(shapes.map(s => s.id)), sh: Shape[] = [];
-  for (const s of shapes) {
-    const c: Shape = JSON.parse(JSON.stringify(s));
-    if (s.type === 'arrow') {   // an end bound to something not copied stays where it is drawn now
-      const e = arrowEnds(s);
-      if (c.a && !ok.has(c.a.id) && !shapeIds.has(c.a.id)) { c.x1 = e.x1; c.y1 = e.y1; delete c.a; }
-      if (c.b && !ok.has(c.b.id) && !shapeIds.has(c.b.id)) { c.x2 = e.x2; c.y2 = e.y2; delete c.b; }
-    }
-    sh.push(c); if (s.text) texts.push(s.text);
-  }
-  // an arrow drawn between two copied cards comes along like an edge, picked or not
-  for (const s of S.shapes) if (s.type === 'arrow' && !shapeIds.has(s.id) && s.a && s.b && ok.has(s.a.id) && ok.has(s.b.id)) { sh.push(JSON.parse(JSON.stringify(s))); shapeIds.add(s.id); if (s.text) texts.push(s.text); }
-  const edges = S.edges.filter(e => ok.has(e.from) && ok.has(e.to)).map(e => ({ ...e }));
-  if (!cards.length && !ink.length && !sh.length) return { skipped };
-  return { items: { v: 1, cards, strokes: ink, shapes: sh, edges }, text: texts.filter(Boolean).join('\n\n'), skipped, ids: [...ok] };
-}
-function clipNote(skipped: BoardNode[]): string {
-  if (!skipped.length) return '';
-  const kinds = [...new Set(skipped.map(n => n.kind === 'frame' ? 'folders' : n.kind === 'buffer' ? 'pages not loaded yet' : n.kind === 'artifact' ? 'artifacts' : 'live sessions (⑂ branches one)'))];
-  return ` Not copied: ${skipped.length} (${kinds.join(', ')}).`;
-}
-function clipCopy(ev: ClipboardEvent, cut: boolean) {
-  if (!canvasClipOk() || !ev.clipboardData) return;
-  const sel = getSelection(); if (sel && !sel.isCollapsed && String(sel).trim()) return;   // selected text copies as text
-  const got = copyItems(); if (!got) return;
-  ev.preventDefault();
-  if (!got.items) { toast('Nothing to copy.' + clipNote(got.skipped)); return; }
-  const it = got.items;
-  ev.clipboardData.setData(WB_MIME, JSON.stringify(it, (k, v) => k.startsWith('_') ? undefined : v));
-  ev.clipboardData.setData('text/plain', got.text); clipRemember(got.text, it);
-  const parts: string[] = []; if (it.cards.length) parts.push(it.cards.length + (it.cards.length === 1 ? ' card' : ' cards')); if (it.strokes.length) parts.push(it.strokes.length + ' strokes'); if (it.shapes.length) parts.push(it.shapes.length + (it.shapes.length === 1 ? ' shape' : ' shapes'));
-  if (cut) {
-    const gone = new Set(it.strokes.map(x => x.id)), owners = new Set(S.strokes.filter(x => gone.has(x.id)).map(x => x.owner || null));
-    S.strokes = S.strokes.filter(x => !gone.has(x.id)); owners.forEach(o => renderInk(o));
-    for (const s of it.shapes) removeShape(s.id);
-    for (const id of got.ids) if (S.nodes[id]) removeNode(id);
-    pickClear(); dirty();
-  }
-  // one image with nothing drawn on it also goes on the system clipboard as the image, for another program
-  const one = it.cards.length === 1 && !it.strokes.length && !it.shapes.length && it.cards[0].kind === 'image' ? it.cards[0] : null;
-  if (one && !cut) imageCopy(one, true).then(done => { if (!done) toast(`Copied ${parts.join(', ')}.${clipNote(got.skipped)}`); });
-  else toast(`${cut ? 'Cut' : 'Copied'} ${parts.join(', ')}.${clipNote(got.skipped)}`, got.skipped.length ? 5000 : 2600);
-}
-document.addEventListener('copy', ev => clipCopy(ev, false));
-document.addEventListener('cut', ev => clipCopy(ev, true));
-document.addEventListener('paste', ev => { if (canvasClipOk() && ev.clipboardData && pasteData(ev.clipboardData)) ev.preventDefault(); });
-// what a paste holds, in order: cards copied on a board, image files, then text
-function pasteData(dt: DataTransfer, at = pastePoint()): boolean {
-  const items = dt.getData(WB_MIME);
-  if (items) { try { if (pasteItems(JSON.parse(items), at)) return true; } catch {} }
-  const text = dt.getData('text/plain'), mine = clipRecall(text);
-  if (mine && pasteItems(mine, at)) return true;
-  const files = [...(dt.files || [])].filter(f => /^image\//.test(f.type)), docs = [...(dt.files || [])].filter(isPdfFile);
-  if (docs.length) pdfsOnCanvas(docs, at);
-  if (files.length) imagesOnCanvas(files, at);
-  if (files.length || docs.length) return true;
-  if (text && text.trim()) { pasteText(text, at); return true; }
-  return false;
-}
-// a lone http(s) URL becomes a web card, one short line a text label, anything longer a page
-function pasteText(text: string, at = pastePoint()) {
-  const t = text.replace(/\r\n?/g, '\n').trim();
-  if (VIEW !== 'canvas') setView('canvas');
-  if (/^https?:\/\/\S+$/.test(t) && webUrlOk(t)) {
-    const n = addNode({ kind: 'web', url: t, name: t.replace(/^https?:\/\//, '').split('/')[0], x: Math.round(at.x - 360), y: Math.round(at.y - 260), w: 720, h: 520 });
-    toast(`${n.name}: a web card.`); return n;
-  }
-  if (!t.includes('\n') && t.length <= 120) {
-    const s = addShape({ type: 'text', x: 0, y: Math.round(at.y - 14), text: t }); s.x = Math.round(at.x - s.w! / 2); renderShapes(); dirty();
-    pickClear(); SEL.shapes.add(s.id); renderPicked(); pickChip(); return s;
-  }
-  const first = t.split('\n').find(l => l.trim())!.replace(/^#+\s*/, '').trim().slice(0, 40);
-  const n = addNode({ kind: 'buffer', name: uniqueName(first || 'pasted', 'buffer'), text: t + '\n', x: Math.round(at.x - 230), y: Math.round(at.y - 160), w: 460, h: 320 });
-  toast(`${n.name}: a page with the pasted text.`); return n;
-}
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-function pasteItems(p: ClipItems | null, at = pastePoint()) {
-  if (!p || p.v !== 1) return null;
-  const cards = (Array.isArray(p.cards) ? p.cards : []).filter(c => c && COPY_FIELDS[c.kind] && [c.x, c.y, c.w, c.h].every(finite));
-  const okPts = (x: Stroke) => x && Array.isArray(x.pts) && x.pts.length && x.pts.every(q => Array.isArray(q) && finite(q[0]) && finite(q[1]));
-  const ink = (Array.isArray(p.strokes) ? p.strokes : []).filter(okPts);
-  const shapes = (Array.isArray(p.shapes) ? p.shapes : []).filter(s => s && SHAPE_TOOLS.has(s.type) && (s.type === 'arrow' ? [s.x1, s.y1, s.x2, s.y2] : [s.x, s.y, s.w, s.h]).every(finite));
-  const boxes = [...cards.map(c => [c.x, c.y, c.x + c.w, c.y + c.h]),
-    ...shapes.map(s => s.type === 'arrow' ? [Math.min(s.x1!, s.x2!), Math.min(s.y1!, s.y2!), Math.max(s.x1!, s.x2!), Math.max(s.y1!, s.y2!)] : [s.x, s.y, s.x + s.w, s.y + s.h]),
-    ...ink.filter(x => !x.owner || !cards.some(c => c.id === x.owner)).map(x => { const xs = x.pts.map(q => q[0]), ys = x.pts.map(q => q[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; })];
-  if (!boxes.length) return null;
-  if (VIEW !== 'canvas') setView('canvas');
-  const x0 = Math.min(...boxes.map(b => b[0])), y0 = Math.min(...boxes.map(b => b[1])), x1 = Math.max(...boxes.map(b => b[2])), y1 = Math.max(...boxes.map(b => b[3]));
-  const dx = Math.round(at.x - (x0 + x1) / 2), dy = Math.round(at.y - (y0 + y1) / 2), map = new Map<string, string>();
-  pickClear();
-  for (const c of cards) {
-    const n: ClipCardFields = { kind: c.kind, name: uniqueName(String(c.name || c.kind), c.kind), x: Math.round(c.x + dx), y: Math.round(c.y + dy), w: clamp(Math.round(c.w), 60, 8000), h: clamp(Math.round(c.h), 40, 8000) };
-    if (Array.isArray(c.tags)) n.tags = c.tags.filter(t => typeof t === 'string');
-    for (const k of COPY_FIELDS[c.kind]!) if (c[k] !== undefined) n[k] = c[k];
-    if (n.kind === 'image' && !imgUrl(n)) continue;
-    if (n.kind === 'pdf' && !pdfUrl(n as PdfNode)) continue;
-    if (n.kind === 'web' && !webUrlOk(n.url!)) n.url = '';
-    if ((n.kind === 'buffer' || n.kind === 'ref') && typeof n.text !== 'string') n.text = '';
-    addNode(n as AddNodeArg); map.set(c.id, n.id!); pickToggle(n.id!, true);
-  }
-  const owners = new Set<string | null | undefined>();
-  for (const x of ink) {
-    const owner = x.owner ? map.get(x.owner) : null;
-    if (x.owner && !owner) continue;
-    const s = { id: uid('s'), color: typeof x.color === 'string' ? x.color : inkColor, size: finite(x.size) ? x.size : undefined, sim: !!x.sim, owner,
-      pts: x.pts.map(q => owner ? [q[0], q[1], finite(q[2]) ? q[2] : 0.5] : [q[0] + dx, q[1] + dy, finite(q[2]) ? q[2] : 0.5]) };
-    S.strokes.push(s as Stroke); owners.add(owner); if (!owner) SEL.strokes.add(s.id);
-  }
-  const shapeMap = new Map(shapes.map(s => [s.id, uid('sh')]));
-  for (const s of shapes) {
-    const c = { ...s, id: shapeMap.get(s.id)! }; c.seed = hashSeed(c.id); delete c.in;   // folders are not copied: a pasted shape stands loose
-    if (s.type === 'arrow') {
-      Object.assign(c, { x1: s.x1! + dx, y1: s.y1! + dy, x2: s.x2! + dx, y2: s.y2! + dy });
-      for (const e of ['a', 'b'] as const) { const to = s[e] && (map.get(s[e].id) || shapeMap.get(s[e].id)); if (to) c[e] = { ...s[e]!, id: to }; else delete c[e]; }
-    } else Object.assign(c, { x: s.x + dx, y: s.y + dy });
-    S.shapes.push(c); SEL.shapes.add(c.id);
-  }
-  for (const e of Array.isArray(p.edges) ? p.edges : []) if (map.has(e.from) && map.has(e.to)) S.edges.push({ id: uid('e'), from: map.get(e.from)!, to: map.get(e.to)!, type: e.type });
-  owners.forEach(o => renderInk(o)); renderShapes(); renderEdges(); renderPicked(); pickChip(); dirty();
-  const parts: string[] = []; if (map.size) parts.push(map.size + (map.size === 1 ? ' card' : ' cards')); if (ink.length) parts.push(ink.length + ' strokes'); if (shapes.length) parts.push(shapes.length + (shapes.length === 1 ? ' shape' : ' shapes'));
-  toast('Pasted ' + parts.join(', ') + '.');
-  return { cards: [...map.values()], shapes: [...shapeMap.values()] };
-}
-// the palette's way in (a touch screen has no Ctrl-V, and Safari fires no paste on the board): the async clipboard
-async function pasteFromClipboard() {
-  if (!navigator.clipboard?.read) {
-    try { const t = await navigator.clipboard.readText(), mine = clipRecall(t); if (mine && pasteItems(mine)) return; if (t.trim()) return pasteText(t); } catch {}
-    return toast('This browser does not let the page read the clipboard. Press Ctrl-V (⌘V) on the board instead.', 5000);
-  }
-  let items: ClipboardItem[]; try { items = await navigator.clipboard.read(); } catch { return toast('Clipboard read is not allowed here. Press Ctrl-V (⌘V) on the board instead.', 5000); }
-  for (const it of items) if (it.types.includes('text/plain')) { const mine = clipRecall(await (await it.getType('text/plain')).text()); if (mine && pasteItems(mine)) return; }
-  const files: File[] = [];
-  for (const it of items) { const t = it.types.find(x => /^image\//.test(x)); if (t) files.push(new File([await it.getType(t)], 'image', { type: t })); }
-  if (files.length) return imagesOnCanvas(files);
-  for (const it of items) if (it.types.includes('text/plain')) { const t = await (await it.getType('text/plain')).text(); if (t.trim()) return pasteText(t); }
-  toast('The clipboard holds no image or text.');
-}
-function imageFromFile() {
-  const inp = Object.assign(el('input'), { type: 'file', accept: 'image/*', multiple: true });
-  inp.onchange = () => { if (inp.files!.length) imagesOnCanvas(inp.files!, viewCenterWorld()); };
-  inp.click();
-}
-// ================================================================ PDFs on the canvas (F-A40)
-// A `pdf` card draws a PDF with pdf.js inside the page itself: a web card on the browser's viewer would hide the
-// selection, the page and the links, and swallow pinches and keys. The bytes come from /api/raw (a file on this host,
-// read in ranges) or /blob/<hash> (a file dropped or opened from this device). pdf.js loads
-// with the first card, from vendor/pdfjs/; since v5 it has no eval path, and the build pins it (nix/web.nix).
-// Pages are boxes at the card's width, sized from the first page until each is read. Those in view (and half a card
-// around) get a bitmap at the camera's zoom, drawn again when the zoom settles; at most PDF_LIVE bitmaps stay per card
-// and PDF_LIVE_ALL in the tab, least recently seen first, and none at far zoom or off the desk. A text layer makes the
-// text selectable. A link to a place in the file opens a peek: an image card of that place, which ⤴ takes back to it.
-// ❝ (q) makes the selection a quote card: a ref holding the page and the text around the quote (W3C TextQuoteSelector),
-// whose ↗ finds the text again, on another page too when the file changed. The reading position is in the card, so
-// every device opens it where it was left.
-const PDF_PAD = 10, PDF_LIVE = 6, PDF_LIVE_ALL = 18, PDF_MAXPX = 4096, PDF_CTX = 32;
-const PDFJS: { p: Promise<PdfJsLib> | null; tick: number; t: number | null } = { p: null, tick: 0, t: null };
-function pdfLib(): Promise<PdfJsLib> {
-  if (!PDFJS.p) {
-    const url = new URL('vendor/pdfjs/pdf.min.mjs', location.href).href;
-    PDFJS.p = (import(url) as Promise<PdfJsLib>).then(m => { m.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.mjs', location.href).href; return m; });
-    PDFJS.p.catch(() => { PDFJS.p = null; });
-  }
-  return PDFJS.p;
-}
-const pdfUrl = (n: PdfNode): string => typeof n.blob === 'string' && /^[0-9a-f]{64}$/.test(n.blob) ? '/blob/' + n.blob
-  : typeof n.path === 'string' && n.path ? '/api/raw?path=' + encodeURIComponent(n.path)
-  : typeof n.src === 'string' && /^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/.test(n.src) ? n.src : '';
-const pdfs = (): PdfNode[] => Object.values(S.nodes).filter((n): n is PdfNode => n.kind === 'pdf' && !!live[n.id]?.pdf);
-function mountPdf(n: PdfNode, L: LiveEntry) {
-  const scroll = el('div', 'pdf-pages'), note = el('div', 'pdf-note', 'Opening…');
-  scroll.tabIndex = 0; scroll.setAttribute('aria-label', 'PDF ' + n.name);
-  L.body!.append(scroll, note); L.note = note;
-  const P: PdfLive = L.pdf = { doc: null, load: null, err: '', scroll, pages: [], w: 0, texts: [] };
-  scroll.addEventListener('scroll', () => {
-    pdfUnclampOnScroll(P);
-    pdfSoon(80); pdfPosSave(n);
-  }, { passive: true });
-  scroll.addEventListener('pointerdown', () => activate(n.id));
-  L.ro = new ResizeObserver(() => { if (pdfLayout(n)) pdfSoon(60); }); L.ro.observe(L.body!);
-  P.load = pdfOpen(n, L);
-}
-function pdfSetError(L: LiveEntry, msg: string, bitmap?: number) {
-  L.pdf!.err = msg; L.pdf!.errBitmap = bitmap;
-  L.note!.textContent = msg; L.note!.hidden = !msg;
-}
-function pdfError(n: PdfNode, P: PdfLive, cause: unknown, bitmap?: number) {
-  const L = live[n.id]; if (L?.pdf !== P) return;   // an error from a removed or remounted card
-  const m = String(cause && typeof cause === 'object' && 'message' in cause ? cause.message : cause);
-  pdfSetError(L, /Missing PDF|Unexpected server response \((400|404)\)/.test(m) ? `Cannot open ${n.path || 'the PDF'}: the file is missing or not a PDF.` : 'Cannot open the PDF: ' + m, bitmap);
-}
-async function pdfOpen(n: PdfNode, L: LiveEntry): Promise<PdfJsDocument | null> {
-  const url = pdfUrl(n); if (!url) { pdfSetError(L, 'This card names no PDF.'); return null; }
-  let doc: PdfJsDocument, first: PdfJsPage;
-  try {
-    const lib = await pdfLib().catch(() => { throw new Error('pdf.js is not in this build of Workbench'); });
-    if (live[n.id] !== L) return null;
-    const src = url.startsWith('data:') ? { data: Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), c => c.charCodeAt(0)) } : { url };
-    const task = L.pdf!.task = lib.getDocument({ ...src, enableXfa: false, cMapUrl: new URL('vendor/pdfjs/cmaps/', location.href).href, cMapPacked: true });
-    doc = await task.promise;
-    if (live[n.id] !== L) return null;
-    first = await doc.getPage(1);
-  } catch (e) {
-    if (live[n.id] !== L) return null;   // pdfClose destroyed the task while it was loading
-    pdfReset(L.pdf!); pdfError(n, L.pdf!, e);
-    return null;
-  }
-  if (live[n.id] !== L) return null;
-  const P = L.pdf!, vp = first.getViewport({ scale: 1 });
-  P.doc = doc; P.texts = new Array(doc.numPages).fill(null);
-  P.pages = Array.from({ length: doc.numPages }, (_, i) => {
-    const box = el('div', 'pdf-page'); box.dataset.page = String(i + 1);
-    box.append(el('span', 'pdf-ph', 'p. ' + (i + 1)));
-    P.scroll.append(box);
-    return { i, page: i ? null : first, el: box, pw: vp.width, ph: vp.height, canvas: null, r: 0, task: null, text: null, links: null, used: 0 };
-  });
-  if (n.pages !== doc.numPages) { n.pages = doc.numPages; dirty(); }
-  L.note!.hidden = true; P.w = 0; pdfLayout(n);
-  if (n.pos && n.pos.page > 1 || (n.pos?.y || 0) > 0) pdfGo(n, (n.pos!.page || 1) - 1, n.pos!.y || 0, true);
-  updateTitle(n); pdfSoon(0);
-  return doc;
-}
-function pdfClose(L: LiveEntry) {
-  const P = L.pdf; if (!P) return;
-  if (pdfQuoteJump?.owner === P) pdfQuoteJump.finish();
-  pdfReset(P);
-}
-function pdfReset(P: PdfLive) {
-  for (const p of P.pages) { pdfEvict(p); pdfDropText(p); }
-  P.task?.destroy().catch(() => {}); P.task = null; P.doc = null; P.pages = []; clearTimeout(P.posT);
-}
-// the page boxes at the card's width; true when it changed (the text layers and links are made again at the new scale)
-function pdfLayout(n: PdfNode): boolean {
-  const P = live[n.id]?.pdf; if (!P?.pages.length) return false;
-  const w = Math.max(80, Math.floor(P.scroll.clientWidth - 2 * PDF_PAD));
-  if (!P.scroll.clientWidth || w === P.w) return false;
-  const at = P.w ? pdfWhere(n) : null;
-  const jump = pdfQuoteJump?.owner === P ? pdfQuoteJump : null, target = jump?.page;
-  const top = P.scroll.scrollTop;
-  // The viewport can clamp the old scroll before the page boxes have been resized.
-  const follow = target && at && (at.page === target.i + 1 || top === jump!.clampedTop ||
-    (at.page < target.i + 1 && top + 1 >= P.scroll.scrollHeight - P.scroll.clientHeight));
-  P.w = w;
-  for (const p of P.pages) {
-    const k = w / p.pw;
-    Object.assign(p.el.style, { width: w + 'px', height: Math.round(p.ph * k) + 'px' });
-    p.el.style.setProperty('--total-scale-factor', String(k));
-    pdfDropText(p); p.links?.remove(); p.links = null;
-  }
-  if (at) pdfGo(n, at.page - 1, at.y, true);
-  if (target) jump!.clampedTop = follow && pdfWhere(n).page < target.i + 1 ? P.scroll.scrollTop : undefined;
-  pdfQuoteDraw(P);
-  return true;
-}
-// where the reading is: the page at the top of the card (from 1) and how far down it, as a fraction
-function pdfWhere(n: PdfNode): { page: number; y: number } {
-  const P = live[n.id]?.pdf; if (!P?.pages.length) return { page: 1, y: 0 };
-  const top = P.scroll.scrollTop + PDF_PAD;
-  let p = P.pages[0];
-  for (const q of P.pages) { if (q.el.offsetTop <= top + 1) p = q; else break; }
-  return { page: p.i + 1, y: clamp((top - p.el.offsetTop) / (p.el.offsetHeight || 1), 0, 1) };
-}
-function pdfGo(n: PdfNode, i: number, y = 0, instant?: boolean) {
-  const P = live[n.id]?.pdf, p = P?.pages[clamp(i, 0, (P?.pages.length || 1) - 1)]; if (!P || !p) return;
-  const top = p.el.offsetTop - PDF_PAD + y * p.el.offsetHeight;
-  if (instant) P.scroll.scrollTop = top;
-  else P.scroll.scrollTo({ top, behavior: reduceMotion ? 'auto' : 'smooth' });
-  pdfSoon(instant ? 0 : 200);
-}
-function pdfPosSave(n: PdfNode) {
-  const P = live[n.id]?.pdf; if (!P) return;
-  clearTimeout(P.posT);
-  P.posT = setTimeout(() => {
-    if (!S.nodes[n.id]) return;
-    const w = pdfWhere(n), pos = { page: w.page, y: Math.round(w.y * 1000) / 1000 };
-    const turned = pos.page !== n.pos?.page;
-    if (turned || Math.abs(pos.y - (n.pos?.y || 0)) > 0.02) { n.pos = pos; dirty(); }
-    if (turned) updateTitle(n);
-  }, 700);
-}
-// one update for every pdf card, soon: after a scroll, a zoom, a resize, a desk change
-function pdfSoon(ms = 120) { clearTimeout(PDFJS.t); PDFJS.t = setTimeout(() => { PDFJS.t = null; PDFJS.tick++; for (const n of pdfs()) pdfUpdate(n); pdfBudget(); }, ms); }
-function pdfUpdate(n: PdfNode) {
-  const P = live[n.id]?.pdf; if (!P?.doc || !P.pages.length || !P.w) return;
-  const off = lastLod || VIEW !== 'canvas' || stashed(n);
-  const sr = P.scroll.getBoundingClientRect(), vr = viewport.getBoundingClientRect(), z = cam().z;
-  const a = Math.max(sr.top, vr.top), b = Math.min(sr.bottom, vr.bottom);
-  if (off || b <= a || sr.right <= vr.left || sr.left >= vr.right) return;
-  const m = P.scroll.clientHeight / 2, top = P.scroll.scrollTop + (a - sr.top) / z - m, bot = P.scroll.scrollTop + (b - sr.top) / z + m, t = PDFJS.tick;
-  for (const p of P.pages) {
-    const y0 = p.el.offsetTop, y1 = y0 + p.el.offsetHeight;
-    if (y1 < top) continue; if (y0 > bot) break;
-    p.used = t; pdfDraw(n, P, p);
-  }
-}
-// the bitmaps over the budget go, least recently seen first; a page in view now is never taken
-function pdfBudget() {
-  const all: [PdfLive, PdfPageLive][] = [];
-  for (const n of pdfs()) {
-    const P = live[n.id].pdf!, mine = P.pages.filter(p => p.canvas || p.task).sort((x, y) => x.used - y.used);
-    const off = lastLod || VIEW !== 'canvas' || stashed(n);
-    while (mine.length && (off || mine.length > PDF_LIVE) && (off || mine[0].used !== PDFJS.tick)) pdfEvict(mine.shift()!);
-    for (const p of mine) all.push([P, p]);
-  }
-  all.sort((x, y) => x[1].used - y[1].used);
-  while (all.length > PDF_LIVE_ALL && all[0][1].used !== PDFJS.tick) pdfEvict(all.shift()![1]);
-}
-function pdfEvict(p: PdfPageLive) { p.task?.cancel(); p.task = null; if (p.canvas) { p.canvas.width = 0; p.canvas.remove(); } p.canvas = null; p.r = 0; }
-async function pdfPage(P: PdfLive, p: PdfPageLive): Promise<PdfJsPage | null> {
-  if (p.page) return p.page;
-  const doc = P.doc; if (!doc) return null;
-  // pdfClose destroys the document under a pending getPage (a card closed or remounted while it draws): no page then
-  let page: PdfJsPage; try { page = await doc.getPage(p.i + 1); } catch (e) { if (P.doc !== doc) return null; throw e; }
-  if (P.doc !== doc) return null;
-  p.page = page;
-  const vp = page.getViewport({ scale: 1 });
-  if (Math.abs(vp.width - p.pw) > 0.5 || Math.abs(vp.height - p.ph) > 0.5) {   // not the first page's size: this box only
-    p.pw = vp.width; p.ph = vp.height; const k = P.w / p.pw;
-    p.el.style.height = Math.round(p.ph * k) + 'px'; p.el.style.setProperty('--total-scale-factor', String(k));
-  }
-  return page;
-}
-async function pdfDraw(n: PdfNode, P: PdfLive, p: PdfPageLive) {
-  let page: PdfJsPage | null;
-  try { page = await pdfPage(P, p); } catch (e) { pdfError(n, P, e); return; }
-  if (!page || !P.doc) return;
-  const k = P.w / p.pw, r = Math.min(k * cam().z * Math.min(devicePixelRatio || 1, 3), PDF_MAXPX / p.pw, PDF_MAXPX / p.ph);
-  if (!(p.canvas && Math.abs(p.r - r) / r < 0.12) && !(p.task && p.taskR && Math.abs(p.taskR - r) / r < 0.12)) {
-    p.task?.cancel();
-    const vp = page.getViewport({ scale: r }), c = document.createElement('canvas');
-    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height); c.className = 'pdf-bmp';
-    const task = page.render({ canvasContext: c.getContext('2d')!, viewport: vp }); p.task = task; p.taskR = r;
-    task.promise.then(() => {
-      if (p.task !== task) { c.width = 0; return; }
-      if (P.errBitmap === p.i) pdfSetError(live[n.id], '');
-      p.task = null; if (p.canvas) { p.canvas.width = 0; p.canvas.remove(); }
-      p.el.querySelector('.pdf-ph')?.remove(); p.el.prepend(c); p.canvas = c; p.r = r;
-    }, e => {
-      c.width = 0; if (p.task !== task) return;
-      p.task = null;
-      if (e?.name !== 'RenderingCancelledException') pdfError(n, P, e, p.i);
-    });
-  }
-  if (!p.text) pdfTextLayer(P, p, page);
-  if (!p.links) pdfLinks(n, P, p, page);
-}
-function pdfTextLayer(P: PdfLive, p: PdfPageLive, page: PdfJsPage) {
-  const div = el('div', 'textLayer'); p.text = div; p.el.append(div);
-  p.textReady = pdfLib().then(lib => {
-    if (p.text !== div) return;
-    const task = p.textTask = new lib.TextLayer({ textContentSource: page.streamTextContent(), container: div, viewport: page.getViewport({ scale: P.w / p.pw }) });
-    return task.render();
-  }).catch(() => {}).then(() => {
-    if (p.text !== div) return;
-    p.textTask = null;
-  });
-}
-function pdfDropText(p: PdfPageLive) {
-  if (!p.text) return;
-  p.text.remove(); p.text = null; p.textReady = undefined;
-  p.textTask?.cancel(); p.textTask = undefined;
-}
-async function pdfLinks(n: PdfNode, P: PdfLive, p: PdfPageLive, page: PdfJsPage) {
-  const doc = P.doc, box = p.links = el('div', 'pdf-links'), vp = page.getViewport({ scale: P.w / p.pw });
-  let anns: Awaited<ReturnType<PdfJsPage['getAnnotations']>> = [];
-  try { anns = await page.getAnnotations(); } catch {}
-  if (P.doc !== doc || p.links !== box) return;   // closed document or a newer layout's overlay
-  for (const a of anns) {
-    if (a.subtype !== 'Link' || !(a.dest || (a.url && /^https?:\/\//i.test(a.url)))) continue;
-    const [x1, y1] = vp.convertToViewportPoint(a.rect[0], a.rect[1]), [x2, y2] = vp.convertToViewportPoint(a.rect[2], a.rect[3]), l = el('a', 'pdf-link');
-    Object.assign(l.style, { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' });
-    if (a.dest) { l.title = 'Peek: show this place in a card beside the PDF'; l.onclick = e => { e.preventDefault(); pdfPeek(n, a.dest, p.i); }; }
-    else { l.title = a.url!; l.onclick = e => { e.preventDefault(); window.open(a.url!, '_blank', 'noopener'); }; }
-    box.append(l);
-  }
-  p.el.append(box);
-}
-// a page's text, whitespace made single spaces: what quotes are anchored in and agents read
-async function pdfPageText(n: PdfNode, i: number): Promise<string> {
-  const P = live[n.id]?.pdf; if (!P) return '';
-  if (!P.doc) await P.load;
-  if (live[n.id]?.pdf !== P || !P.doc || i < 0 || i >= P.pages.length) return '';
-  if (P.texts[i] == null) {
-    const page = await pdfPage(P, P.pages[i]); if (!page || live[n.id]?.pdf !== P) return '';
-    const tc = await page.getTextContent(); if (live[n.id]?.pdf !== P) return '';
-    P.texts[i] = tc.items.map(t => (t.str || '') + (t.hasEOL ? '\n' : '')).join(' ').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/[ \t]+/g, ' ').trim();
-  }
-  return P.texts[i]!;
-}
-const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
-// pages FROM..TO (from 1) as text with page markers, for agents and the ⇢ pipe: plain text works with every model
-async function pdfText(n: PdfNode, from = 1, to = from + 9, max = 60000): Promise<string> {
-  const P = live[n.id]?.pdf; if (!P) return '';
-  if (!P.doc) await P.load;
-  if (!P.doc) throw new Error(P.err || 'the PDF did not open');
-  const a = clamp(Math.floor(from), 1, P.pages.length), b = clamp(Math.floor(to), a, P.pages.length), out: string[] = [];
-  let size = 0;
-  for (let i = a; i <= b; i++) {
-    const t = `--- ${n.name} p. ${i} ---\n${await pdfPageText(n, i - 1) || '(no text on this page: a scan or a figure)'}`;
-    if (size + t.length > max) { out.push(`--- cut at ${max} characters: ask for p. ${i}–${b} ---`); break; }
-    out.push(t); size += t.length;
-  }
-  return out.join('\n\n') + (b < P.pages.length && size < max ? `\n\n(${P.pages.length} pages; this was p. ${a}–${b})` : '');
-}
-// the selected text in a pdf card, and the page it starts on
-function pdfSel(n: PdfNode): { text: string; p: PdfPageLive } | null {
-  const P = live[n.id]?.pdf, sel = getSelection(); if (!P || !sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const a = sel.anchorNode, pg = (a?.nodeType === 1 ? a as Element : a?.parentElement)?.closest('.pdf-page'), p = pg && P.pages.find(q => q.el === pg);
-  const text = flat(String(sel)); if (!p || text.length < 2) return null;
-  return { text, p };
-}
-async function pdfQuote(n: PdfNode) {
-  const s = pdfSel(n); if (!s) return toast('Select some text in the PDF first.');
-  const P = live[n.id].pdf!;
-  let full: string;
-  try { full = flat(await pdfPageText(n, s.p.i)); } catch (e) { pdfError(n, P, e); return; }
-  if (live[n.id]?.pdf !== P) return;
-  const k = full.indexOf(s.text);
-  const prefix = k > 0 ? full.slice(Math.max(0, k - PDF_CTX), k) : '', suffix = k >= 0 ? full.slice(k + s.text.length, k + s.text.length + PDF_CTX) : '';
-  const kids = childrenOf(n.id, 'ref').filter(c => c.kind === 'ref'), lines = Math.ceil(s.text.length / 44);
-  const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: uniqueName(`${n.name}-q${kids.length + 1}`, 'ref'), text: s.text, src: { node: n.id, page: s.p.i + 1, prefix, suffix },
-    srcLabel: `${n.name} › p. ${s.p.i + 1}`, x: n.x + n.w + 60, y: n.y + kids.length * 40, w: 340, h: clamp(70 + lines * 18, 110, 320) };
-  S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' });
-  getSelection()?.removeAllRanges();
-  addNode(r);
-  toast(`${r.name}: a quote from p. ${s.p.i + 1}. Its ↗ finds the text in the PDF again.`);
-  return r;
-}
-// Find the quote's page, trying its original page first.
-async function pdfLocate(n: PdfNode, P: PdfLive, want: string, i: number, prefix: string, suffix: string, current?: () => boolean): Promise<PdfPageLive | undefined> {
-  if (!P.doc) await P.load;
-  if (live[n.id]?.pdf !== P || !P.doc || current?.() === false) return;
-  const context = flat(prefix) + want + flat(suffix), order = [i, ...P.pages.map(p => p.i).filter(j => j !== i)];
-  for (const j of order) {
-    if (j < 0 || j >= P.pages.length) continue;
-    const t = flat(await pdfPageText(n, j)); if (live[n.id]?.pdf !== P || current?.() === false) return;
-    if (t.includes(context) || t.includes(want)) return P.pages[j];
-  }
-}
-function pdfLight(P: PdfLive, p: PdfPageLive, want: string): boolean {
-  const spans = [...(p.text?.querySelectorAll<HTMLElement>('span:not(.markedContent)') || [])];
-  // the text layer's spans as one flat string, each character remembering its span
-  let s = '', own: number[] = [];
-  spans.forEach((sp, si) => { for (const ch of sp.textContent!.replace(/\s+/g, ' ')) { if (ch === ' ' && (!s || s.endsWith(' '))) continue; s += ch; own.push(si); } if (s && !s.endsWith(' ')) { s += ' '; own.push(-1); } });
-  let h = s.indexOf(want); if (h < 0) h = s.indexOf(want.slice(0, 40));
-  const hit = new Set<number>(); if (h >= 0) for (let c = h; c < h + want.length && c < own.length; c++) if (own[c] >= 0) hit.add(own[c]);
-  const firstHit = hit.values().next().value;
-  if (firstHit == null) return false;
-  P.scroll.scrollTop = p.el.offsetTop - PDF_PAD + Math.max(0, spans[firstHit].offsetTop - 60);
-  hit.forEach(si => spans[si].classList.add('pdf-hit')); setTimeout(() => hit.forEach(si => spans[si].classList.remove('pdf-hit')), 2200);
-  return true;
-}
-// Manual find scrolls to the page once, then scrolls again only if it has a highlight to show.
-async function pdfFind(n: PdfNode, text: string, i: number, prefix = '', suffix = ''): Promise<boolean> {
-  const P = live[n.id]?.pdf; if (!P) return false;
-  const want = flat(text), p = await pdfLocate(n, P, want, i, prefix, suffix);
-  if (!p || live[n.id]?.pdf !== P) return false;
-  pdfGo(n, p.i, 0, true);
-  await pdfDraw(n, P, p); if (live[n.id]?.pdf !== P) return false;
-  for (let ready = p.textReady; ready; ready = p.textReady) {
-    await ready;
-    if (live[n.id]?.pdf !== P || !P.doc) return false;
-    if (ready === p.textReady) break;
-    if (!p.text) await pdfDraw(n, P, p);
-  }
-  if (live[n.id]?.pdf !== P || !P.doc) return false;
-  pdfLight(P, p, want);
-  return true;
-}
-interface PdfQuoteJump { id: string; owner: PdfLive; want: string; page?: PdfPageLive; clampedTop?: number; start(): Promise<void>; finish(): void }
-let pdfQuoteJump: PdfQuoteJump | null = null;
-function pdfUnclampOnScroll(P: PdfLive) {
-  const jump = pdfQuoteJump;
-  if (jump?.owner === P && jump.clampedTop !== P.scroll.scrollTop) jump.clampedTop = undefined;
-}
-// Layout redraws the target even if clamping put it off screen. Only its current render can land the jump.
-function pdfQuoteDraw(P: PdfLive) {
-  const jump = pdfQuoteJump;
-  if (jump?.owner !== P || !jump.page) return;
-  const p = jump.page;
-  if (!p.text && p.page) pdfTextLayer(P, p, p.page);
-  if (p.textTask === null) pdfQuoteReady(P, p);
-  else {
-    // Give a find rejoining after cancellation its turn on the replacement layer first.
-    const ready = p.textReady;
-    void ready?.then(() => queueMicrotask(() => {
-      if (pdfQuoteJump === jump && p.textReady === ready) pdfQuoteReady(P, p);
-    }));
-  }
-}
-function pdfQuoteReady(P: PdfLive, p: PdfPageLive) {
-  const jump = pdfQuoteJump;
-  if (jump?.owner !== P || jump.page !== p) return;
-  try {
-    if (!pdfLight(P, p, jump.want) && P.scroll.scrollTop === jump.clampedTop) P.scroll.scrollTop = p.el.offsetTop - PDF_PAD;
-    P.scroll.focus({ preventScroll: true });
-  } finally { jump.finish(); }
-}
-function pdfJumpQuote(r: RefNode, n: PdfNode, onSettled?: () => void) {
-  const P = live[n.id]?.pdf; if (!P) return;
-  pdfQuoteJump?.finish();
-  const jump: PdfQuoteJump = pdfQuoteJump = {
-    id: n.id, owner: P, want: flat(r.text), start,
-    finish() {
-      if (pdfQuoteJump !== jump) return;
-      pdfQuoteJump = null;
-      onSettled?.();
-    },
-  };
-  const current = () => pdfQuoteJump === jump;
-  jumpNode(n, 1, start);
-  async function start() {
-    if (!current()) return;
-    const P = jump.owner;
-    const i = (r.src.page || 1) - 1;
-    try {
-      const p = await pdfLocate(n, P, jump.want, i, r.src.prefix || '', r.src.suffix || '', current);
-      if (!current()) return;
-      if (p) {
-        jump.page = p;
-        pdfGo(n, p.i, 0, true);
-        pdfQuoteDraw(P);
-        return;
-      }
-      pdfGo(n, i); toast('The quote is no longer in the PDF; here is the page it came from.');
-      P.scroll.focus({ preventScroll: true });
-    } catch (e) {
-      if (current()) pdfError(n, P, e);
-    }
-    jump.finish();
-  }
-}
-const PDF_FIND: { q: string; id: string; page: number } = { q: '', id: '', page: -1 };
-function pdfFindAsk(n: PdfNode) {
-  const P = live[n.id]?.pdf; if (!P) return;
-  ask('Find in ' + n.name, PDF_FIND.id === n.id ? PDF_FIND.q : '', async q => {
-    q = flat(q); if (!q || live[n.id]?.pdf !== P || !P.doc) return;
-    const again = PDF_FIND.id === n.id && PDF_FIND.q === q, start = again ? PDF_FIND.page + 1 : pdfWhere(n).page - 1;
-    Object.assign(PDF_FIND, { q, id: n.id });
-    try {
-      for (let s = 0; s < P.pages.length; s++) {
-        const j = (start + s) % P.pages.length, t = flat(await pdfPageText(n, j));
-        if (live[n.id]?.pdf !== P) return;
-        const k = t.toLowerCase().indexOf(q.toLowerCase()); if (k < 0) continue;
-        if (!await pdfFind(n, t.slice(k, k + q.length), j) || live[n.id]?.pdf !== P) return;
-        PDF_FIND.page = j;
-        P.scroll.focus({ preventScroll: true });
-        return toast(`p. ${j + 1}: found. / and Enter again for the next one.`);
-      }
-      toast(`"${q}" is not in ${n.name}.`);
-    } catch (e) { pdfError(n, P, e); }
-  });
-}
-// A peek: the place a link points at, drawn into an image card beside the PDF (so it can be kept, moved, copied or sent on)
-async function pdfPeek(n: PdfNode, dest: unknown, from: number) {
-  const P = live[n.id]?.pdf; if (!P?.doc) return;
-  try {
-    const d = typeof dest === 'string' ? await P.doc.getDestination(dest) : dest as unknown[]; if (!Array.isArray(d)) return;
-    const idx = typeof d[0] === 'object' && d[0] ? await P.doc.getPageIndex(d[0]) : Number(d[0]);
-    const p = P.pages[idx]; if (!p) return;
-    const page = await pdfPage(P, p); if (!page) return;
-    const vp1 = page.getViewport({ scale: 1 }), xyz = (d[1] as { name?: string } | null)?.name === 'XYZ' && typeof d[3] === 'number';
-    const y = xyz ? vp1.convertToViewportPoint(0, d[3] as number)[1] : 0, y0 = Math.max(0, Math.round(y - 14)), h = Math.min(280, p.ph - y0);
-    const old = Object.values(S.nodes).find((m): m is ImageNode => m.kind === 'image' && m.at?.node === n.id && m.at.page === idx + 1 && Math.abs(m.at.y - y0) < 4);
-    if (old) { jumpNode(old); return; }
-    const sc = Math.min(3, 1400 / p.pw), vp = page.getViewport({ scale: sc }), full = document.createElement('canvas');
-    full.width = Math.floor(vp.width); full.height = Math.floor(vp.height);
-    await page.render({ canvasContext: full.getContext('2d')!, viewport: vp }).promise;
-    const cut = document.createElement('canvas'); cut.width = full.width; cut.height = Math.max(1, Math.floor(h * sc));
-    cut.getContext('2d')!.drawImage(full, 0, Math.floor(y0 * sc), full.width, cut.height, 0, 0, cut.width, cut.height); full.width = 0;
-    const blob = await new Promise<Blob | null>(r => cut.toBlob(r, 'image/png')); if (!blob) throw new Error('could not draw the page');
-    const stored = await imgStore({ data: blob, type: 'image/png', iw: cut.width, ih: cut.height }), sz = imgSize(cut.width, cut.height);
-    const peeks = childrenOf(n.id, 'ref').filter(c => c.kind === 'image').length, w = 340, hh = Math.round(w * cut.height / cut.width) + HDR;
-    const fromTop = P.pages[from] ? P.pages[from].el.offsetTop - P.scroll.scrollTop : 0;
-    const img = addNode({ kind: 'image', name: uniqueName(`${n.name}-p${idx + 1}`, 'image'), ...stored, iw: cut.width, ih: cut.height, at: { node: n.id, page: idx + 1, y: y0 },
-      in: n.in, x: n.x + n.w + 60, y: Math.round(n.y + HDR + clamp(fromTop, 0, n.h - 80) + peeks * 12), w: sz.w > w ? w : sz.w, h: sz.w > w ? hh : sz.h });
-    S.edges.push({ id: uid('e'), from: n.id, to: img.id, type: 'ref' }); renderEdges(); dirty();
-    toast(`${img.name}: a peek at p. ${idx + 1}. ⤴ goes there in the PDF.`);
-  } catch (e) { toast('Could not show that place: ' + (e?.message || e)); }
-}
-function peekGo(n: ImageNode) {
-  const p = n.at && S.nodes[n.at.node] as PdfNode | undefined; if (!p || p.kind !== 'pdf') return toast('The PDF this peek came from is gone.');
-  jumpNode(p, 1, () => { const P = live[p.id]?.pdf, pg = P?.pages[n.at!.page - 1]; pdfGo(p, n.at!.page - 1, pg ? n.at!.y / pg.ph : 0); P?.scroll.focus({ preventScroll: true }); });
-}
-// the keys of a pdf card (keys.ts map `pdf`): the card that has the keyboard, else the selected one
-function pdfKeyCard(): PdfNode | null {
-  const a = document.activeElement?.closest('.node') as HTMLElement | null, n = (a && S.nodes[a.dataset.id!]) || activeNode();
-  return n?.kind === 'pdf' ? n : null;
-}
-function pdfKey(f: (n: PdfNode, P: PdfLive) => unknown) { return () => { const n = pdfKeyCard(), P = n && live[n.id]?.pdf; if (!n || !P) return false; f(n, P); }; }
-const pdfStep = (top: number) => pdfKey((_, P) => { P.scroll.scrollBy({ top }); pdfUnclampOnScroll(P); });
-const PDF_KC: Record<string, KeyCmdFn> = {
-  'pdf.down': pdfStep(60), 'pdf.up': pdfStep(-60),
-  'pdf.screen': pdfKey((n, P) => P.scroll.scrollBy({ top: P.scroll.clientHeight * 0.9, behavior: reduceMotion ? 'auto' : 'smooth' })),
-  'pdf.screenBack': pdfKey((n, P) => P.scroll.scrollBy({ top: -P.scroll.clientHeight * 0.9, behavior: reduceMotion ? 'auto' : 'smooth' })),
-  'pdf.next': pdfKey(n => pdfGo(n, pdfWhere(n).page)), 'pdf.prev': pdfKey(n => { const w = pdfWhere(n); pdfGo(n, w.y > 0.05 ? w.page - 1 : w.page - 2); }),
-  'pdf.first': pdfKey(n => pdfGo(n, 0)), 'pdf.last': pdfKey((n, P) => pdfGo(n, P.pages.length - 1)),
-  'pdf.quote': pdfKey(n => pdfQuote(n)), 'pdf.find': pdfKey(n => pdfFindAsk(n)),
-  'pdf.goto': pdfKey((n, P) => ask(`Go to page (1–${P.pages.length})`, '', v => { const k = parseInt(v, 10); if (k >= 1) pdfGo(n, k - 1); })),
-};
-// a PDF onto the board: a file on this host (`path`), or bytes from this device into the blob store
-function pdfFromPath(path: string, at: BoardPoint | null = null, extra: Partial<PdfNode> = {}): PdfNode {
-  if (VIEW !== 'canvas') setView('canvas');
-  const name = uniqueName(fsBase(path).replace(/\.pdf$/i, '') || 'paper', 'pdf');
-  if (at) return addNode({ kind: 'pdf', name, path, x: Math.round(at.x - 260), y: Math.round(at.y - 340), w: 520, h: 680, ...extra });
-  return newAt('pdf', { name, path, w: 520, h: 680, ...extra });
-}
-const isPdfFile = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
-async function pdfsOnCanvas(files: Iterable<File>, at = pastePoint()): Promise<PdfNode[]> {
-  const made: PdfNode[] = [], failed: string[] = [];
-  for (const [i, f] of [...files].filter(isPdfFile).entries()) {
-    try {
-      if (f.size > IMG_MAX) throw new Error(`too large (${Math.round(f.size / 1048576)} MB, the limit is 32 MB); a file on the host opens at any size`);
-      const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/pdf' }, body: f });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
-      if (j.type !== 'application/pdf') throw new Error('not a PDF');
-      if (VIEW !== 'canvas') setView('canvas');
-      made.push(addNode({ kind: 'pdf', name: uniqueName((f.name || 'paper').replace(/\.pdf$/i, ''), 'pdf'), blob: j.hash, x: Math.round(at.x - 260 + i * 30), y: Math.round(at.y - 340 + i * 30), w: 520, h: 680 }));
-    } catch (e) { failed.push((f.name || 'PDF') + ': ' + (e?.message || e)); }
-  }
-  if (failed.length) toast('Not opened: ' + failed.join('; '), 6000);
-  else if (made.length) toast(made.length === 1 ? `${made[0].name}: a PDF card. Select text and press ❝ (q) to quote it; links open peeks.` : `${made.length} PDF cards.`);
-  return made;
-}
-function pdfFromDevice() {
-  const inp = Object.assign(el('input'), { type: 'file', accept: 'application/pdf,.pdf', multiple: true });
-  inp.onchange = () => { if (inp.files!.length) pdfsOnCanvas(inp.files!, viewCenterWorld()); };
-  inp.click();
-}
-// File-backed artifact: the HTML file is the source of truth; any agent (claude code, oh-my-pi, a script) writes it and the node republishes and reloads.
-async function artFromFile(n: ArtifactNode, L: LiveEntry): Promise<boolean> {
-  const st = await (await fetch(`/api/stat?path=${encodeURIComponent(n.file!)}`)).json();
-  if (!st.exists) throw new Error('no such file');
-  if (st.mtime === n.fileMtime && n.head) return false;
-  const r = await fetch(`/api/cat?path=${encodeURIComponent(n.file!)}&limit=6000000`), j = await r.json();   // /api/cat answers {path, text, size}
-  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
-  if (j.text === '(binary file)') throw new Error('not a text file');
-  const before = n.head;
-  await artPublish(n, { html: j.text });   // the server names versions by content: an unchanged file keeps its head
-  n.fileMtime = st.mtime; dirty();
-  return n.head !== before;
-}
-function artWatch(n: ArtifactNode) {
-  if (!n.file) return;
-  const tick = async () => {
-    const L = live[n.id]; if (!L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
-    try {
-      const st = await (await fetch(`/api/stat?path=${encodeURIComponent(n.file!)}`)).json();
-      if (st.exists && st.mtime !== n.fileMtime) { const before = n.head; await artFromFile(n, L); if (n.head !== before) { artMount(n, L); updateTitle(n); } else n.fileMtime = st.mtime; }
-    } catch {}
-  };
-  if (!n._poll) n._poll = setInterval(tick, 2000);
-}
-async function newArtifactFromFile(file: string) {
-  file = String(file || '').trim(); if (!file) return null;
-  const name = file.split('/').pop()!.replace(/\.html?$/i, '') || 'artifact';
-  const n = newAt('artifact', { name, file, w: 640, h: 480, capabilities: { ...DEFAULT_CAPS }, grants: {}, db: { docs: {} } });
-  artWatch(n);
-  return n;
-}
-// start watching file-backed artifacts that were on the board at load, and new ones as they mount
-AGENT_TOOLS.push(
-  { name: 'open_web', description: 'Open a web page as a browser-window node on the canvas.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] }, run: ({ url }: { url: string }) => { if (!normUrl(url)) throw new Error('only http and https URLs open in a web node'); const n = newWeb(url); return `opened ${n.name}`; } },
-  { name: 'artifact_from_file', description: 'Show an HTML file as an artifact node that reloads whenever the file changes.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }, run: async ({ path }: { path: string }) => { const n = await newArtifactFromFile(path); if (!n) throw new Error('an HTML file path is required'); return `showing ${path} as ${n.name}`; } },
-);
+registerReadonly();
+registerImages();
+registerPdf();
 // ------------------------------------------------------------------ tags on nodes; agents are terminals; no assistant pane
 // A node carries tags. Some are read off the node itself (auto), the rest are the user's. #agent: a terminal whose foreground
 // process is an agent CLI. #aggregator: the node is a container (folders always are; a tagged terminal gets a folder of its own).
@@ -8760,7 +3954,7 @@ function autoTags(n: BoardNode): string[] {
   if (n.kind === 'acp') t.push('agent');   // the state is never a tag: tags write the board
   return t;
 }
-function tagsOf(n: BoardNode | null | undefined): string[] { return n ? [...new Set([...autoTags(n), ...(n.tags || [])])] : []; }
+export function tagsOf(n: BoardNode | null | undefined): string[] { return n ? [...new Set([...autoTags(n), ...(n.tags || [])])] : []; }
 function cleanTags(v: unknown): string[] { return [...new Set(String(Array.isArray(v) ? v.join(' ') : v || '').toLowerCase().split(/[\s,#]+/).map(x => x.replace(/[^a-z0-9_\-:.\/]/g, '')).filter(Boolean))]; }
 function renderTags(n: BoardNode, L: LiveEntry) {
   const box = L?.hdr && $('.tags', L.hdr); if (!box) return;
@@ -8768,7 +3962,7 @@ function renderTags(n: BoardNode, L: LiveEntry) {
   for (const t of tagsOf(n)) { if (n.kind === 'frame' && t === 'aggregator') continue; const sp = el('span', auto.has(t) ? 'auto' : ''); sp.textContent = '#' + t; sp.title = (auto.has(t) ? 'from the node itself · ' : '') + 'click to filter by #' + t; sp.onclick = ev => { ev.stopPropagation(); tagFilter(TAG_FILTER === t ? '' : t); }; box.append(sp); }
   if (L.el) L.el.classList.toggle('dim', !!TAG_FILTER && !tagsOf(n).includes(TAG_FILTER));
 }
-function retag(n: BoardNode) { const L = live[n.id]; if (L) renderTags(n, L); if (tagsOf(n).includes('aggregator') && n.kind !== 'frame' && !n.agg) aggWrap(n); renderTree(); dirty(); }
+export function retag(n: BoardNode) { const L = live[n.id]; if (L) renderTags(n, L); if (tagsOf(n).includes('aggregator') && n.kind !== 'frame' && !n.agg) aggWrap(n); renderTree(); dirty(); }
 function setTags(n: BoardNode | null | undefined, tags: unknown, { remove }: { remove?: boolean } = {}): string[] {
   if (!n) return [];
   const t = cleanTags(tags);
@@ -8799,7 +3993,7 @@ function tagPrompt(n: BoardNode | null | '') {
     toast(tagsOf(n).length ? n.name + ': ' + tagsOf(n).map(t => '#' + t).join(' ') : n.name + ': no tags');
   });
 }
-function tagFilter(tag: string) {
+export function tagFilter(tag: string) {
   TAG_FILTER = cleanTags(tag)[0] || '';
   for (const n of nodeList()) { const L = live[n.id]; if (L?.el) L.el.classList.toggle('dim', !!TAG_FILTER && !tagsOf(n).includes(TAG_FILTER)); }
   let chip = $('#tag-chip');
@@ -8824,9 +4018,9 @@ AGENT_TOOLS.push(
 // ------------------------------------------------------------------ workspaces, focus tabs, leader key, optimiser
 // ---- workspaces: an entered aggregator is the desktop; everything outside dims; Esc steps up a level
 /* Ids are typed string & {} so that `cur && S.nodes[cur]` is a node or null, never ''. */
-const WS: { cur: (string & {}) | null; last: (string & {}) | null } = { cur: null, last: null };
+export const WS: { cur: (string & {}) | null; last: (string & {}) | null } = { cur: null, last: null };
 function wsTop() { return frameList().filter(f => !f.in || !S.nodes[f.in]).sort((a, b) => a.y - b.y || a.x - b.x); }
-function wsApply(animateCam = true): void {
+export function wsApply(animateCam = true): void {
   const f = WS.cur && S.nodes[WS.cur];
   if (WS.cur && !f) WS.cur = null;
   const inside = f ? new Set([f.id, ...descendants(f.id).map(d => d.id)]) : null;
@@ -8869,12 +4063,12 @@ function wsLeave() {
 }
 function wsGo(i: number) { const list = wsTop(); const f = list[i - 1]; if (f) wsEnter(f); else toast(`No workspace ${i}: there are ${list.length} top-level folders.`); }
 function wsToggleLast() { const f = WS.last && S.nodes[WS.last]; if (f) wsEnter(f); else if (WS.cur) wsLeave(); }
-function wsRestore() { if (S?.ws && S.nodes[S.ws] && !deskOff(S.nodes[S.ws])) { WS.cur = S.ws; wsApply(false); } }
+export function wsRestore() { if (S?.ws && S.nodes[S.ws] && !deskOff(S.nodes[S.ws])) { WS.cur = S.ws; wsApply(false); } }
 
 // ---- focus tabs: a node fills the main area at 100 %; the canvas is untouched underneath; tabs persist
 /* The focus tabs: their ids, the one shown, the camera it left and the card's own rectangle. */
 interface FocusTabsState { tabs: string[]; cur: (string & {}) | null; saved: Cam | null; rect: (BoardPoint & BoardSize) | null }
-const FOCUS: FocusTabsState = { tabs: [], cur: null, saved: null, rect: null };
+export const FOCUS: FocusTabsState = { tabs: [], cur: null, saved: null, rect: null };
 const FT_TOP = 56, FT_H = 34, FT_BOTTOM = 34;
 function focusStrip() {
   const strip = $('#focus-tabs') as HTMLElement | null; if (!strip) return;
@@ -8890,8 +4084,8 @@ function focusStrip() {
     strip.append(b);
   }
 }
-function focusRememberRect({ x, y, w, h }: BoardNode) { FOCUS.rect = { x, y, w, h }; }
-function focusGeometry(n: BoardNode) {
+export function focusRememberRect({ x, y, w, h }: BoardNode) { FOCUS.rect = { x, y, w, h }; }
+export function focusGeometry(n: BoardNode) {
   const w = Math.max(200, VW() - 2), h = Math.max(120, VH() - FT_TOP - FT_H - FT_BOTTOM - 2);
   n.w = w; n.h = h; placeAny(n);
   Object.assign(cam(), { z: 1, x: n.x - 1, y: n.y - FT_TOP - FT_H - 1 }); applyCam();
@@ -8918,7 +4112,7 @@ function focusRestoreNode() {
   L?.el!.classList.remove('focused'); document.body.classList.remove('focus');
   FOCUS.cur = null; FOCUS.rect = null;
 }
-function focusOpen(n: BoardNode | null | undefined) { if (!n || n.kind === 'frame') return wsEnter(n); if (!FOCUS.tabs.includes(n.id)) FOCUS.tabs.push(n.id); focusShow(n.id); }
+export function focusOpen(n: BoardNode | null | undefined) { if (!n || n.kind === 'frame') return wsEnter(n); if (!FOCUS.tabs.includes(n.id)) FOCUS.tabs.push(n.id); focusShow(n.id); }
 // Enter on the active card puts the keyboard in it where it stands: a shell's cursor, an agent's composer, a page's
 // text, a web card's address. A card that is off screen, in a closed deck or drawn as a far-zoom snapshot is brought
 // into view at reading size first. A card with no text input opens as a focus tab, as Shift-Enter does for any card.
@@ -8936,7 +4130,7 @@ function focusHide() {
   if (FOCUS.saved) { Object.assign(cam(), FOCUS.saved); applyCam(); FOCUS.saved = null; }
   focusStrip(); renderLinks(); dirty(); ringNote();
 }
-function focusClose(id: string | null) {
+export function focusClose(id: string | null) {
   if (!id || (FOCUS.cur !== id && !FOCUS.tabs.includes(id))) return;
   const wasCur = FOCUS.cur === id;
   FOCUS.tabs = FOCUS.tabs.filter(x => x !== id);
@@ -8944,7 +4138,7 @@ function focusClose(id: string | null) {
   dirty();
 }
 function focusCycle(d: number) { if (!FOCUS.tabs.length) return; const i = FOCUS.tabs.indexOf(FOCUS.cur!); focusShow(FOCUS.tabs[(i + d + FOCUS.tabs.length) % FOCUS.tabs.length]); }
-function focusRestoreTabs() { FOCUS.tabs = (S?.focusTabs || []).filter(id => S.nodes[id]); focusStrip(); }
+export function focusRestoreTabs() { FOCUS.tabs = (S?.focusTabs || []).filter(id => S.nodes[id]); focusStrip(); }
 window.addEventListener('resize', () => { if (FOCUS.cur && S?.nodes[FOCUS.cur]) focusGeometry(S.nodes[FOCUS.cur]); });
 
 // ---- desks (DESIGN §10.8, D1): named arrangements of some cards, switched as i3 switches workspaces. Desk 0 is the Board,
@@ -8953,9 +4147,9 @@ window.addEventListener('resize', () => { if (FOCUS.cur && S?.nodes[FOCUS.cur]) 
 // writes the Board whichever desk is shown, and leaving the desk puts it back. Pinned desks are records in the board
 // (S.desks); scratch desks are this device's until pinned, and go when they are left empty.
 const DESK_MAX = 8;
-function deskList(): Desk[] { return [...(S.desks || []), ...DESK.scratch].sort((a, b) => a.slot - b.slot); }
-function deskAt(slot: number): Desk | null { return slot === 9 ? DESK.smart : slot ? (S.desks || []).find(d => d.slot === slot) || DESK.scratch.find(d => d.slot === slot) || null : null; }
-const deskPinned = (d: Desk | null | undefined): boolean => !!d && (S.desks || []).includes(d);
+export function deskList(): Desk[] { return [...(S.desks || []), ...DESK.scratch].sort((a, b) => a.slot - b.slot); }
+export function deskAt(slot: number): Desk | null { return slot === 9 ? DESK.smart : slot ? (S.desks || []).find(d => d.slot === slot) || DESK.scratch.find(d => d.slot === slot) || null : null; }
+export const deskPinned = (d: Desk | null | undefined): boolean => !!d && (S.desks || []).includes(d);
 const deskName = (d: Desk | null | undefined): string => d ? d.slot + (d.name && d.name !== String(d.slot) ? ' ' + d.name : '') : '0 Board';
 // The place the canvas shows: a desk's slot, or a perspective (D3: a perspective is a place of its own beside the Board,
 // 'persp:NAME', which the previous-desk key, the ring and the pager go back to; the Board itself is always manual).
@@ -8972,12 +4166,12 @@ function deskShown(n: BoardNode): boolean { const on = (m: BoardNode) => DESK.me
 function deskOff(n: BoardNode): boolean { return !!DESK.cur && !deskShown(n); }
 function deskFree(): number { for (let s = 1; s <= DESK_MAX; s++) if (!deskAt(s)) return s; return 0; }
 // A pinned desk from another device wins its slot; a scratch desk there moves to a free one.
-function deskSlotsFix() {
+export function deskSlotsFix() {
   const taken = new Set((S.desks || []).map(d => d.slot));
   for (const d of [...DESK.scratch]) if (taken.has(d.slot)) { const s = deskFree(); if (s) d.slot = s; else DESK.scratch = DESK.scratch.filter(x => x !== d); }
 }
 // the shown desk's rectangles, from the page (a card in a focus tab keeps its rectangle on the desk)
-function deskRecord() {
+export function deskRecord() {
   const d = deskAt(DESK.cur); if (!d) return;
   for (const id of [...DESK.mem]) { const n = S.nodes[id]; if (!n) { DESK.mem.delete(id); delete d.members[id]; continue; } const r = FOCUS.cur === id && FOCUS.rect ? FOCUS.rect : OVL.on && OVL.saved[id] || n; d.members[id] = [r.x, r.y, r.w, r.h]; }
 }
@@ -9016,8 +4210,8 @@ function deskShapeFrame(sh: Shape): BoardNode | null {
   for (const f of frameList()) if (!stashed(f) && shapeInside(sh, f)) { const d = depthOf(f); if (d > bd) { bd = d; best = f; } }
   return best;
 }
-function deskShapeDelta(sh: Shape): [number, number] | null { const f = DESK.snap && deskShapeFrame(sh), p = f && DESK.snap!.pos[f.id]; return p && (p[0] !== f!.x || p[1] !== f!.y) ? [p[0] - f!.x, p[1] - f!.y] : null; }
-function deskApply(d: Desk) {
+export function deskShapeDelta(sh: Shape): [number, number] | null { const f = DESK.snap && deskShapeFrame(sh), p = f && DESK.snap!.pos[f.id]; return p && (p[0] !== f!.x || p[1] !== f!.y) ? [p[0] - f!.x, p[1] - f!.y] : null; }
+export function deskApply(d: Desk) {
   const snap: PerspSnapshot = { in: {}, pos: {}, order: {} };
   for (const n of Object.values(S.nodes)) { snap.in[n.id] = n.in || null; snap.pos[n.id] = [n.x, n.y, n.w, n.h]; if ('order' in n) snap.order[n.id] = n.order!; }
   for (const id of Object.keys(d.members)) if (!S.nodes[id]) delete d.members[id];
@@ -9034,7 +4228,7 @@ function deskApply(d: Desk) {
   for (const [id, fid] of DESK.shapeIn) { const sh = S.shapes.find(x => x.id === id), f = S.nodes[fid], p = snap.pos[fid]; if (sh && f) { sh.x! += f.x - p[0]; sh.y! += f.y - p[1]; } }
   for (const n of Object.values(S.nodes)) placeAny(n);
 }
-function deskUnapply() {
+export function deskUnapply() {
   if (!DESK.snap) return;
   deskRecord();
   for (const sh of S.shapes) { const d = deskShapeDelta(sh); if (d) { sh.x! += d[0]; sh.y! += d[1]; } }
@@ -9054,7 +4248,7 @@ function deskUnapply() {
   for (const [n, x, y] of promoted) { moveTree(n, x - n.x, y - n.y); SEP.keep = n; separate(n.in ? S.nodes[n.in] as FrameNode : null, n); SEP.keep = null; placeAny(n); }   // a folder's relayout may have pushed it: the Board makes room where it now stands
 }
 // what the page shows after a desk changes; quiet: no save (another device's board is being taken)
-function deskRefresh(quiet?: boolean) {
+export function deskRefresh(quiet?: boolean) {
   document.body.classList.toggle('on-desk', !!DESK.cur);
   const d = deskAt(DESK.cur); if (d?.layout && deskSig() !== DESK.tiled) deskArrange(true);
   for (const n of nodeList()) live[n.id]?.el!.classList.toggle('sticky', isSticky(n));
@@ -9208,8 +4402,8 @@ function boardAncestors(n: BoardNode): BoardNode[] {
 }
 function deskHolds(d: Desk | null, n: BoardNode): boolean { return !d || n.id in d.members || isSticky(n) || (d.slot === DESK.cur ? ancestors(n) : boardAncestors(n)).some(a => a.id in d.members); }
 // cards that need a look; a card kept in the hidden scratch overlay waits there until the overlay is shown
-function attnBad(): Set<string> { const out = new Set<string>(); try { for (const it of attnItems()) if (it.attn === 'bad' && it.n && S.nodes[it.n.id] && it.n.kind !== 'frame' && !ovlOff(S.nodes[it.n.id])) out.add(it.n.id); } catch {} return out; }
-function deskPager() {
+export function attnBad(): Set<string> { const out = new Set<string>(); try { for (const it of attnItems()) if (it.attn === 'bad' && it.n && S.nodes[it.n.id] && it.n.kind !== 'frame' && !ovlOff(S.nodes[it.n.id])) out.add(it.n.id); } catch {} return out; }
+export function deskPager() {
   const st = $('#st-desk'); if (!st) return;
   st.replaceChildren(); const ds = deskList(), bad = attnBad(), here = deskPlace();
   const pv = typeof here === 'string' ? here : typeof DESK.prev === 'string' && placeOk(DESK.prev) ? DESK.prev : null;   // the perspective shown, or the one left last
@@ -9227,7 +4421,7 @@ function deskPager() {
   }
 }
 // boot: the desk this device was on, its scratch desks and cameras
-function deskRestore(view: Partial<BoardViewState> | null | undefined) {
+export function deskRestore(view: Partial<BoardViewState> | null | undefined) {
   const w = winLoad(); if (w) view = { ...view, desk: w.desk, prevDesk: w.prevDesk };   // this window's desk, over the device's
   DESK.scratch = Array.isArray(view?.scratch) ? view.scratch.filter(d => d && d.slot >= 1 && d.slot <= DESK_MAX && d.members && typeof d.members === 'object') : [];
   DESK.cams = view?.deskCams && typeof view.deskCams === 'object' ? view.deskCams : {};
@@ -9241,7 +4435,7 @@ function deskRestore(view: Partial<BoardViewState> | null | undefined) {
   deskRefresh(true);
 }
 // boot: join the other windows of this host, and give way if one of them already shows this window's desk
-function winInit() {
+export function winInit() {
   if (typeof BroadcastChannel !== 'function') return;
   try { WIN.ch = new BroadcastChannel('wb-desks-' + (INFO?.host || location.host)); } catch { return; }
   WIN.ch.onmessage = e => { try { winHear(e.data || {}); } catch (err) { console.warn('desk window message', err); } };
@@ -9362,7 +4556,7 @@ function columnsShow(n: BoardNode | null | undefined, saved?: Cam | null, animat
   if (animate) animateTo(t); else { Object.assign(c, t); applyCam(); }
 }
 // after a card is dragged or resized on a columns desk: the row closes up in its new order, and the camera follows it
-function deskColumnsAfter(n: BoardNode) { const col = deskColumnOf(n); if (!col) return; deskColumns(true); renderLinks(); columnsShow(col); dirty(); }
+export function deskColumnsAfter(n: BoardNode) { const col = deskColumnOf(n); if (!col) return; deskColumns(true); renderLinks(); columnsShow(col); dirty(); }
 window.addEventListener('resize', () => { clearTimeout(DESK.resizeT); DESK.resizeT = setTimeout(() => { if (S && deskAt(DESK.cur)?.layout) deskArrange(); }, 250); });
 // Desk 9, the attention desk: the cards that need a look (Attention's bad items), tiled. It is built each time it is
 // entered and lives in no record; a card that stops needing a look stays until the desk is left.
@@ -9370,7 +4564,7 @@ function deskAttention(): Desk | null {
   const ids = [...attnBad()]; if (!ids.length) return null;
   return { slot: 9, name: 'attention', smart: 'attn', layout: 'tile', members: Object.fromEntries(ids.map(id => [id, null])) };
 }
-function deskAttnTick() {   // new cards that need a look join the attention desk while it is shown
+export function deskAttnTick() {   // new cards that need a look join the attention desk while it is shown
   const d = DESK.cur === 9 && DESK.smart; if (!d) return;
   const add = [...attnBad()].filter(id => !(id in d.members)).map(id => S.nodes[id]); if (!add.length) return;
   for (const n of add) { d.members[n.id] = null; DESK.mem.add(n.id); if (n.in && !deskShown(S.nodes[n.in])) delete n.in; }
@@ -9422,7 +4616,7 @@ function deskQueryFill(d: Desk) {
   const ids = deskQuery(d.query);
   d.members = Object.fromEntries(ids.map(id => [id, d.members[id] || null]));
 }
-function deskQueryTick() {   // new matches join the shown query desk
+export function deskQueryTick() {   // new matches join the shown query desk
   const d = deskAt(DESK.cur); if (!d?.query) return;
   const add = deskQuery(d.query).filter(id => !(id in d.members) && !deskShown(S.nodes[id])).map(id => S.nodes[id]); if (!add.length) return;
   for (const n of add) { d.members[n.id] = null; DESK.mem.add(n.id); if (n.in && !deskShown(S.nodes[n.in])) delete n.in; placeAny(n); }
@@ -9455,7 +4649,7 @@ function deskQuerySet(slot: number, q: string): string {   // returns what it sa
 // F-A15 across desks (leader !): the next card that needs a look, after the active one, in Attention's order. A card that
 // is not on the shown desk is shown on the first desk that holds it, else on the Board. Non-card items stay in the
 // Attention list: stepping must not open or adopt anything.
-function attnNext(only?: (n: BoardNode) => boolean) {
+export function attnNext(only?: (n: BoardNode) => boolean) {
   const items = attnItems().filter(it => it.attn === 'bad' && it.n && S.nodes[it.n.id] && it.n.kind !== 'frame' && !ovlOff(S.nodes[it.n.id]) && (!only || only(S.nodes[it.n.id])));
   if (!items.length) return toast(attnCount() ? 'No card needs a look; the Attention list (palette: Attention) has the rest.' : 'Nothing needs a look.');
   const i = items.findIndex(it => it.n!.id === (FOCUS.cur || activeId)), it = items[(i + 1) % items.length], n = S.nodes[it.n!.id];
@@ -9523,7 +4717,7 @@ function placeLabel(k: PlaceKey): string {
   if (k.startsWith('persp:')) return 'perspective · ' + v;
   return 'desk · ' + (+v === 9 ? '9 attention' : deskName(deskAt(+v)));
 }
-function ringRecord(): boolean {
+export function ringRecord(): boolean {
   const k = placeNow(); if (RING.list[0] === k) return false;
   RING.list = [k, ...RING.list.filter(x => x !== k)].slice(0, RING_MAX); return true;
 }
@@ -9576,7 +4770,7 @@ function ovlPut(id: string) {   // one card back to the place it had before the 
   if (!n || !s) return;
   Object.assign(n, { x: s.x, y: s.y, w: s.w, h: s.h }); if (s.in && S.nodes[s.in]) n.in = s.in; else delete n.in; placeAny(n);
 }
-function ovlHide() {
+export function ovlHide() {
   if (!OVL.on) return;
   for (const id of Object.keys(OVL.saved)) ovlPut(id);
   OVL.on = false; OVL.saved = {}; document.body.classList.remove('ovl-on');
@@ -9854,14 +5048,14 @@ function optimise(f: FrameNode | null) {
 const LEADER: { on: boolean; pass: boolean; target: HTMLElement | null; prefix: string | null } = { on: false, pass: false, target: null, prefix: null };
 const LEADERS: Record<LeaderName, { label: string; key: string }> = { 'C-SPC': { label: 'Ctrl-Space', key: 'C-SPC' }, 'C-M-SPC': { label: 'Ctrl-Alt-Space', key: 'C-M-SPC' }, 'F1': { label: 'F1', key: '<f1>' } };
 function leaderName(): LeaderName { return S?.leader && LEADERS[S.leader] ? S.leader : 'C-SPC'; }
-const leaderKeyName = () => LEADERS[leaderName()].key;
+export const leaderKeyName = () => LEADERS[leaderName()].key;
 function isLeader(e: KeyboardEvent): boolean { return WBKeys.keyName(e) === leaderKeyName(); }
 function setLeader(k: LeaderName) { if (!LEADERS[k]) return; S.leader = k; dirty(); keysToFrames(); if (FR.Ed) { FR.Ed.setLeaderKey(leaderKeyName()); frLeaderBind(); } toast('Leader key: ' + LEADERS[k].label + ' (press it twice to send it to the terminal or editor).'); }
 // Open artifacts watch for the leader themselves (bridge.js); tell them when it changes.
 function keysToFrames() { for (const L of Object.values(live)) if (L?.port) try { L.port.postMessage({ t: 'keys', keys: { leader: leaderKeyName() } }); } catch {} }
 function folderMode(m: FrameMode, cascade?: boolean) { const n = activeId && S.nodes[activeId]; const f = n && (n.kind === 'frame' ? n : n.in && S.nodes[n.in] as FrameNode); if (f) cascade ? setModeCascade(f, m) : setMode(f, m); else toast('Pick a folder or something inside one.'); }
 function toggleFullscreen() { const no = () => toast('Fullscreen is not available here.'); try { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())?.catch(no); } catch { no(); } }   // it rejects without a user gesture, or in a frame that does not allow it
-function leaderOpen(prefix?: string) {
+export function leaderOpen(prefix?: string) {
   const wk = $('#which-key') as HTMLElement | null; if (!wk) return;
   if (!LEADER.on) LEADER.target = document.activeElement as HTMLElement | null;
   LEADER.on = true; LEADER.prefix = prefix || null; wk.hidden = false; wk.replaceChildren();
@@ -9894,14 +5088,14 @@ function leaderKey(k: string, e: KeyboardEvent) {
   KC[b.cmd]?.(e, k, 'leader');
 }
 // Leave the card that has the keyboard (K3): the keyboard goes back to the board and the card stays selected.
-function leaveCard(t: HTMLElement | null | undefined = document.activeElement as HTMLElement | null) {
+export function leaveCard(t: HTMLElement | null | undefined = document.activeElement as HTMLElement | null) {
   const fe = t?.closest?.('.edwin-frame'); if (fe && FR.ready) { const f = FR.Ed!.E.frames.find(x => x.root === fe); if (f) return frLeave(f); }
   const id = t?.closest?.<HTMLElement>('.node')?.dataset.id || (t?.tagName === 'IFRAME' && Object.keys(live).find(i => live[i]?.frame === t || live[i]?.el?.contains(t)));
   try { t?.blur?.(); } catch {}
   if (document.activeElement && document.activeElement !== document.body) try { (document.activeElement as HTMLElement).blur(); } catch {}
   if (id && S.nodes[id]) activate(id);
 }
-const activeNode = (): BoardNode | null => activeId && S.nodes[activeId] || null;
+export const activeNode = (): BoardNode | null => activeId && S.nodes[activeId] || null;
 const activeFolderOf = (): FrameNode | null => { const n = activeNode(); return n && (n.kind === 'frame' ? n : n.in && S.nodes[n.in] as FrameNode) || null; };
 function panBy(fx: number, fy: number) { const c = cam(); animateTo({ z: c.z, x: c.x + fx * VW() / 3 / c.z, y: c.y + fy * VH() / 3 / c.z }); }
 
@@ -10119,7 +5313,7 @@ function graphOpen() { const b = G.sel && $('#g-card .ex-btns button') as HTMLBu
 
 // The commands the keymaps of web/keys.ts name. A command returns false when it did nothing, so the browser keeps the key.
 /* A command: the key event, the key's name, and 'leader' when the leader ran it. */
-type KeyCmdFn = (e?: KeyboardEvent, k?: string, via?: string) => unknown;
+export type KeyCmdFn = (e?: KeyboardEvent, k?: string, via?: string) => unknown;
 const KC: Record<string, KeyCmdFn> = {
   ...PDF_KC,
   'palette.open': () => { PICK = null; openPalette(''); },
@@ -10206,7 +5400,7 @@ class WbKeyStore extends Map<string, unknown> {
 const KM4 = { obj: new Map<string, EdwinKeymap>(), name: new Map<EdwinKeymap, string>(), cmdOf: new Map<unknown, string>(), sym: new Map<string, string>(),
   ext: new Map<string, unknown>(), dirty: new Set<string>(), t: 0, leader: '', leaderWas: undefined as unknown, made: 0 };
 const kmEdName = (map: string) => 'wb-' + map + '-map', kmCmdName = (cmd: string) => 'wb-' + cmd.replace(/\./g, '-');
-function frKeymaps() {
+export function frKeymaps() {
   const Ed = FR.Ed!, L = FR.L!, rowOf = new Map<string, WBKeyRow>();
   for (const rows of Object.values(WBKeys.MAPS)) for (const r of rows) if (!rowOf.has(r[1])) rowOf.set(r[1], r);
   for (const c of [...new Set([...Object.keys(KC), ...WBKeys.commands()])].sort()) {
@@ -10343,7 +5537,7 @@ cmd('Fold: package the other folders on this level (focus) / unfold all', onCanv
 // listing) runs on that host's daemon; folders without a host use the daemon that served the page. One page, one board,
 // several daemons. Sampling always goes through the serving daemon (one API key, in its environment).
 let HOSTLIST: Host[] = [];           // known hosts; empty since wb-web serves no /api/hosts (multi-host is a non-goal)
-const HOSTCONN: Record<string, HostConn & { rpc?: Rpc }> = {};         // url -> { rpc, down, since }
+export const HOSTCONN: Record<string, HostConn & { rpc?: Rpc }> = {};         // url -> { rpc, down, since }
 const hostKey = (h: Host | null | undefined): string => h ? h.url : '';
 function hostRes(h: Partial<Host> | null | undefined): Host | null {        // a folder's host record resolved against hosts.json (the file wins on name; a typed URL stands alone)
   if (!h) return null;
@@ -10352,31 +5546,31 @@ function hostRes(h: Partial<Host> | null | undefined): Host | null {        // a
   if (!h.url) return null;
   return { name: h.name || h.url.replace(/^https?:\/\//, '').split(/[/:]/)[0], url: h.url.replace(/\/$/, ''), token: h.token || '' };
 }
-function hostOf(n: BoardNode | null | undefined): Host | null { for (let cur: BoardNode | '' | null | undefined = n, g = 0; cur && g++ < 40; cur = cur.in && S.nodes[cur.in]) if (cur.kind === 'frame' && cur.host) return hostRes(cur.host); return null; }
-function hostByUrl(url: string): Host | null { return hostRes(HOSTLIST.find(h => h.url === url) || frameList().map(f => f.host).find(h => h && h.url === url) || { url }); }
-function hostByName(name: string): Host | null { const h = HOSTLIST.find(h => h.name === name) || frameList().map(f => f.host).find(h => h && h.name === name); return h ? hostRes(h) : null; }
-function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of HOSTLIST) m.set(h.url, h); for (const f of frameList()) { const h = f.host && hostRes(f.host); if (h && !m.has(h.url)) m.set(h.url, h); } return [...m.values()]; }
-function hFetch(h: Host | null | undefined, path: string, opts: RequestInit = {}): Promise<Response> {
+export function hostOf(n: BoardNode | null | undefined): Host | null { for (let cur: BoardNode | '' | null | undefined = n, g = 0; cur && g++ < 40; cur = cur.in && S.nodes[cur.in]) if (cur.kind === 'frame' && cur.host) return hostRes(cur.host); return null; }
+export function hostByUrl(url: string): Host | null { return hostRes(HOSTLIST.find(h => h.url === url) || frameList().map(f => f.host).find(h => h && h.url === url) || { url }); }
+export function hostByName(name: string): Host | null { const h = HOSTLIST.find(h => h.name === name) || frameList().map(f => f.host).find(h => h && h.name === name); return h ? hostRes(h) : null; }
+export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of HOSTLIST) m.set(h.url, h); for (const f of frameList()) { const h = f.host && hostRes(f.host); if (h && !m.has(h.url)) m.set(h.url, h); } return [...m.values()]; }
+export function hFetch(h: Host | null | undefined, path: string, opts: RequestInit = {}): Promise<Response> {
   if (h) return fetch(h.url + path, { ...opts, headers: { 'X-Token': h.token || '', ...(opts.headers || {}) } });
   return fetch(path, opts).catch(e => { netKick(); throw e; });   // same-origin cookies authenticate; a throw feeds the connection state
 }
-function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`; }
-function rpcFor(h: Host | null | undefined) { if (!h) return RPC; const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); return c.rpc || (c.rpc = new Rpc(h)); }
+export function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`; }
+export function rpcFor(h: Host | null | undefined) { if (!h) return RPC; const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); return c.rpc || (c.rpc = new Rpc(h)); }
 function fsSplit(raw: string): { h: Host | null; p: string } { const m = String(raw).match(/^@([^:]+):([\s\S]*)$/); return m ? { h: hostByName(m[1]), p: m[2] || '~' } : { h: null, p: raw }; }
 function hostFrames(url: string): FrameNode[] { return frameList().filter(f => f.host && hostRes(f.host)?.url === url); }
-function hostDown(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (!c.down) { c.down = true; c.since = Date.now(); for (const f of hostFrames(h.url)) placeFrame(f); } }
-function hostUp(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (c.down) { c.down = false; for (const f of hostFrames(h.url)) placeFrame(f); toast('@' + h.name + ' is reachable again.'); } }
+export function hostDown(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (!c.down) { c.down = true; c.since = Date.now(); for (const f of hostFrames(h.url)) placeFrame(f); } }
+export function hostUp(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (c.down) { c.down = false; for (const f of hostFrames(h.url)) placeFrame(f); toast('@' + h.name + ' is reachable again.'); } }
 // reconnect policy (the user's default): automatic, with backoff, for shells inside the open workspace; elsewhere a shell parks
 // until ↻ on the folder tab, the palette, or entering that workspace
-function hostAuto(n: BoardNode): boolean { const f = WS.cur && S.nodes[WS.cur]; return !!f && (n.id === f.id || ancestors(n).some(a => a.id === f.id)); }
-function hostRetry(url: string, loud?: boolean): number {
+export function hostAuto(n: BoardNode): boolean { const f = WS.cur && S.nodes[WS.cur]; return !!f && (n.id === f.id || ancestors(n).some(a => a.id === f.id)); }
+export function hostRetry(url: string, loud?: boolean): number {
   let k = 0;
   for (const n of nodeList()) { const b = live[n.id]?.backend; if (b?.reconnect && n.hostUrl === url && b.parked) { b.reconnect(); k++; } }
   const c = HOSTCONN[url]; if (c?.rpc && c.rpc.ws.readyState > 1) { c.rpc.tries = 0; c.rpc.connect(); }
   if (loud) toast(k ? `Reconnecting ${k} shell(s)…` : 'No parked shell on that host.');
   return k;
 }
-function cwdMoved(n: TermNode): void { PERSP.onCwd?.(n); }
+export function cwdMoved(n: TermNode): void { PERSP.onCwd?.(n); }
 
 // ---- cascading folder modes (user, 11:26): Shift-click a mode button, leader E B T R S, or the palette
 function setModeCascade(f: BoardNode | null | undefined, m: FrameMode, quiet?: boolean): void {
@@ -10397,8 +5591,8 @@ AGENT_TOOLS.push({ name: 'folder_mode', description: 'Set a folder\'s mode: free
 /* The perspectives' state: whether one is being built, the fs hook on a cd, its edges, the link root and pending loads. */
 interface PerspState { building: boolean; onCwd: ((n: TermNode) => void) | null; fsReady: boolean; edges: Edge[]; linkRoot?: string; linkWait?: string }
 const PERSP: PerspState = { building: false, onCwd: null, fsReady: true, edges: [] };
-const PERSP_NAMES: Record<string, string | undefined> & Record<PerspName, string> = { manual: 'manual: folders as you made them', process: 'process: a shell and what it spawned', fs: 'filesystem: directories on each host', tag: 'tags: one folder per tag, copies under the others', journal: 'journal: year › month › day over the dated pages and journal files', link: 'links: pages under the page that links to them (from one root)' };
-const perspCur = (): PerspName => S.persp || 'manual';
+export const PERSP_NAMES: Record<string, string | undefined> & Record<PerspName, string> = { manual: 'manual: folders as you made them', process: 'process: a shell and what it spawned', fs: 'filesystem: directories on each host', tag: 'tags: one folder per tag, copies under the others', journal: 'journal: year › month › day over the dated pages and journal files', link: 'links: pages under the page that links to them (from one root)' };
+export const perspCur = (): PerspName => S.persp || 'manual';
 function perspSnapshot(): void {
   const snap: Required<PerspSnapshot> = { in: {}, pos: {}, order: {}, frames: {} };   // order: a derived folder renumbers what it takes in
   for (const n of Object.values(S.nodes)) { snap.in[n.id] = n.in || null; snap.pos[n.id] = [n.x, n.y, n.w, n.h]; if ('order' in n) snap.order[n.id] = n.order!; }
@@ -10407,7 +5601,7 @@ function perspSnapshot(): void {
 }
 // The board as the manual perspective holds it, built without touching the page: the stashed folders, each node's
 // manual folder and rectangle, no derived folders or ghosts. A node made inside a derived folder goes home as in perspClear.
-function manualNodesOf(nodes: Record<string, BoardNode>, snap: PerspSnapshot): Record<string, BoardNode> {
+export function manualNodesOf(nodes: Record<string, BoardNode>, snap: PerspSnapshot): Record<string, BoardNode> {
   const out: Record<string, BoardNode> = {};
   for (const [id, f] of Object.entries(snap.frames || {})) out[id] = f;
   for (const n of Object.values(nodes)) {
@@ -10424,13 +5618,13 @@ function manualNodesOf(nodes: Record<string, BoardNode>, snap: PerspSnapshot): R
 }
 // What a save writes as nodes: a card shown in a focus tab keeps its place on the canvas, and a desk's or a perspective's
 // layout gives way to the Board's.
-function manualNodes() {
+export function manualNodes() {
   let nodes = ovlNodes(S.nodes); const f = FOCUS.cur && FOCUS.rect && nodes[FOCUS.cur];
   if (f) nodes = { ...nodes, [f.id]: { ...f, ...FOCUS.rect } };
   if (DESK.snap) return deskBoardOf(nodes);
   return perspCur() !== 'manual' && S.manual ? manualNodesOf(nodes, S.manual) : nodes;
 }
-function perspClear(): void {
+export function perspClear(): void {
   const snap = S.manual; if (!snap) return;
   for (const f of frameList()) if (f.derived) { const L = live[f.id]; if (L) { L.el!.remove(); delete live[f.id]; } delete S.nodes[f.id]; }
   for (const n of nodeList()) if (n.kind === 'ghost') { const L = live[n.id]; if (L) { L.el!.remove(); delete live[n.id]; } delete S.nodes[n.id]; }
@@ -10446,7 +5640,7 @@ function perspClear(): void {
   for (const n of Object.values(S.nodes)) placeAny(n);
   for (const hf of landed) relayout(hf, true);
 }
-function perspBuild(p: PerspName): void {
+export function perspBuild(p: PerspName): void {
   perspSnapshot(); PERSP.building = true;
   for (const f of frameList()) { const L = live[f.id]; if (L) { L.el!.remove(); delete live[f.id]; } delete S.nodes[f.id]; }
   for (const n of Object.values(S.nodes)) delete n.in;
@@ -10491,7 +5685,7 @@ function perspBuild(p: PerspName): void {
   for (const n of nodeList()) live[n.id]?.el!.classList.toggle('persp-dim', !related.has(n.id));
   separateAll();
 }
-function perspSet(p: PerspName, quiet?: boolean): void {
+export function perspSet(p: PerspName, quiet?: boolean): void {
   if (!PERSP_NAMES[p]) return;
   if (p === 'fs' && !PERSP.fsReady) { toast('The filesystem perspective comes in the next version.'); return; }
   if (p === 'link' && !PERSP.linkRoot) { const n = n0(); const e = n && n.kind === 'buffer' ? n.name : (linkEntities().map(e => [e, linkTargets(e).length] as const).sort((a, b) => b[1] - a[1])[0] || [])[0]?.title; if (!e) { toast('No page links to another yet.'); return; } PERSP.linkRoot = e; }
@@ -10520,7 +5714,7 @@ function perspSwitch(p: PerspName): void {
   S.persp = p; viewSave(); perspChip(); restack(); renderTree(); renderLinks(); updateAllTitles(); if (VIEW === 'ranger') renderRanger(); dirty();
 }
 function perspRebuild() { const p = perspCur(); if (p === 'manual') return toast('The manual perspective is the stored one; nothing to rebuild.'); perspClear(); perspBuild(p); restack(); renderTree(); renderLinks(); dirty(); toast('Rebuilt the ' + p + ' perspective.'); }
-function perspChip() {
+export function perspChip() {
   let chip = $('#persp-chip'); const p = perspCur();
   if (p === 'manual') { chip?.remove(); return; }
   if (!chip) { chip = el('div'); chip.id = 'persp-chip'; document.body.append(chip); }
@@ -10547,7 +5741,7 @@ AGENT_TOOLS.push({ name: 'set_perspective', description: 'Switch the board persp
 // directory with a dashed `symlink` edge to the target when that target is on the board. Dropping into a directory: a shell
 // cd's there; a file is moved on the host (mv) after a confirm.
 const fsDirname = (p: string): string => { const i = p.lastIndexOf('/'); return i > 0 ? p.slice(0, i) : i === 0 ? '/' : ''; };
-const fsBase = (p: string): string => p.replace(/\/$/, '').split('/').pop() || p;
+export const fsBase = (p: string): string => p.replace(/\/$/, '').split('/').pop() || p;
 function fsNorm(p: string, base?: string): string {
   if (!p) return p;
   if (!p.startsWith('/') && !p.startsWith('~')) p = (base || '/') + '/' + p;
@@ -10631,7 +5825,7 @@ function ghostOpen(n: BoardNode | null | undefined) {
   if (!FR.on || host) { toast(host ? 'Files on another host do not open here.' : 'Files open as pages, which need edwind.'); return null; }
   return frFileOpen(target, { ...place, w: 460, h: 320 }, 0).then(done);
 }
-function perspEdgesRebuild(): void {
+export function perspEdgesRebuild(): void {
   PERSP.edges = []; if (perspCur() !== 'fs') return;
   const byPath = new Map<string, BoardNode>();
   for (const n of Object.values(S.nodes)) { const p = n.kind === 'frame' ? (n.derived === 'fs' ? n.fsPath : null) : fsIdent(n)?.path, host = n.kind === 'frame' ? (n.fsHost || '') : (fsIdent(n)?.host || ''); if (p) byPath.set(host + '|' + p, n); }
@@ -10692,7 +5886,7 @@ function parseAddr(a: string | null | undefined): BoardAddr | null {
   return { kind: m[1], host, path: rest };
 }
 function fsAddr(hostUrl: string | undefined, path: string | undefined): string { const h = hostUrl ? hostByUrl(hostUrl) : null; return 'fs:' + (h ? '@' + h.name : '') + (path || '~'); }
-function addrOf(n: BoardNode | null | undefined): string {
+export function addrOf(n: BoardNode | null | undefined): string {
   if (!n) return '';
   if (n.kind === 'frame' && n.derived === 'fs') return fsAddr(n.fsHost, n.fsPath);
   if (n.kind === 'frame' && n.derived === 'tag') return 'tag:' + n.tag;
@@ -10724,7 +5918,7 @@ function addrToKey(addr: string): string | null {
   if (a.kind === 'attn') return 'attn:' + a.path.replace(/^\/+|\/+$/g, '');
   return a.kind + ':' + a.path;
 }
-function boardAt(p: string): BoardNode | null { const parts = p.split('/'), name = parts.pop()!.toLowerCase(), dir = parts.join('/').toLowerCase(); return nodeList().find(n => n.name.toLowerCase() === name && folderPath(n).toLowerCase() === dir) || nodeList().find(n => n.name.toLowerCase() === name) || null; }
+export function boardAt(p: string): BoardNode | null { const parts = p.split('/'), name = parts.pop()!.toLowerCase(), dir = parts.join('/').toLowerCase(); return nodeList().find(n => n.name.toLowerCase() === name && folderPath(n).toLowerCase() === dir) || nodeList().find(n => n.name.toLowerCase() === name) || null; }
 function resolveAddr(addr: string): AddrResolution {
   const a = parseAddr(addr); if (!a) return { error: 'not an address: ' + addr + ' (relation:path; relations ' + ADDR_KINDS.join(', ') + ')' } as AddrResolution;
   const key = addrToKey(addr); if (key == null) return { error: 'nothing at ' + addr } as AddrResolution;
@@ -10749,7 +5943,7 @@ interface JournalDayEntry { day: string; page?: PageNode; note?: NoteRow; empty?
 const NOTES: { rows: NoteRow[]; at: number; byPath: Record<string, NoteRow[]>; tree?: Record<string, NoteTreeIndex> } = { rows: [], at: 0, byPath: {} };
 let coldNotes: Promise<NoteRow[]> | null = null;
 function notesReady(): Promise<NoteRow[]> { return coldNotes ??= notesLoad().finally(() => { coldNotes = null; }); }
-async function notesLoad(force?: boolean): Promise<NoteRow[]> {
+export async function notesLoad(force?: boolean): Promise<NoteRow[]> {
   if (!force && Date.now() - NOTES.at < 30000) return NOTES.rows;
   try { const j = await (await hFetch(null, '/api/nodes?limit=20000')).json(); NOTES.rows = j.nodes || []; } catch { NOTES.rows = []; }
   NOTES.at = Date.now(); NOTES.byPath = {}; NOTES.tree = {}; for (const r of NOTES.rows) (NOTES.byPath[r.path] ||= []).push(r);
@@ -10771,7 +5965,7 @@ function noteByAddrPath(p: string): NoteRow | null {
 }
 const LINKS: { g: NotesLinkGraph | null; at: number; p: Promise<NotesLinkGraph | null> | null } = { g: null, at: 0, p: null };
 // A 503 (edwind down or not configured) leaves no index graph; board pages still link among themselves.
-function linksLoad(force?: boolean): Promise<NotesLinkGraph | null> {
+export function linksLoad(force?: boolean): Promise<NotesLinkGraph | null> {
   if (LINKS.p) return LINKS.p;   // one fetch in flight: every caller awaits the same one
   if (!force && Date.now() - LINKS.at < 30000) return Promise.resolve(LINKS.g);
   return LINKS.p = (async () => { try { const r = await hFetch(null, '/api/links'), j = await r.json(); LINKS.g = r.ok && Array.isArray(j?.links) && j.files ? j : null; } catch { LINKS.g = null; } LINKS.at = Date.now(); LINKS.p = null; if (VIEW === 'ranger') renderRanger(); return LINKS.g; })();
@@ -10779,10 +5973,10 @@ function linksLoad(force?: boolean): Promise<NotesLinkGraph | null> {
 const WIKI_RE = /\[\[([^\[\]\n]+)\]\]/g;
 const linkTitle = (t: string) => t.replace(/^id:/, '').split('#')[0].trim();
 // a "page-like" thing: a board page or an index file. Board pages win when a title is both.
-function linkEntity(title: string): NavLinkEntity | null { const p = findPage(title); if (p) return { title: p.name, page: p }; const r = noteFiles().find(f => f.title.toLowerCase() === String(title).toLowerCase() || f.path.replace(/\.(md|org)$/, '').toLowerCase() === String(title).toLowerCase()); return r ? { title: r.title, note: r } : null; }
+export function linkEntity(title: string): NavLinkEntity | null { const p = findPage(title); if (p) return { title: p.name, page: p }; const r = noteFiles().find(f => f.title.toLowerCase() === String(title).toLowerCase() || f.path.replace(/\.(md|org)$/, '').toLowerCase() === String(title).toLowerCase()); return r ? { title: r.title, note: r } : null; }
 function linkEntities(): NavLinkEntity[] { const out: NavLinkEntity[] = pages().map(p => ({ title: p.name, page: p })), seen = new Set(out.map(e => e.title.toLowerCase())); for (const r of noteFiles()) if (!seen.has(r.title.toLowerCase())) { out.push({ title: r.title, note: r }); seen.add(r.title.toLowerCase()); } return out; }
 // titles an entity links to, with how many times (the pick rule for multi-parent nodes = the parent that links most)
-function linkTargets(e: NavLinkEntity): { title: string; n: number }[] {
+export function linkTargets(e: NavLinkEntity): { title: string; n: number }[] {
   const c: Record<string, number> = {};
   if (e.page) for (const m of pageText(e.page).matchAll(WIKI_RE)) { const t = linkTitle(m[1]); if (t && t.toLowerCase() !== e.title.toLowerCase()) c[t] = (c[t] || 0) + 1; }
   else if (LINKS.g) for (const l of LINKS.g.links) if (l.srcFile === e.note.id) { const t = l.dstFile ? (LINKS.g.files[l.dstFile]?.title || linkTitle(l.dst)) : l.kind === 'title' || l.kind === 'file' ? linkTitle(l.dst) : null; if (t && l.dstFile !== e.note.id) c[t] = (c[t] || 0) + 1; }
@@ -10795,7 +5989,7 @@ function backlinkCount(x: string | PageNode | NoteRow): number {   // x: a board
   if (LINKS.g) { const f = Object.entries(LINKS.g.files).find(([, v]) => v.title.toLowerCase() === low); if (f) n += LINKS.g.backlinks[f[0]] || 0; }
   return n;
 }
-function backlinksOfTitle(title: string): NavBacklink[] {
+export function backlinksOfTitle(title: string): NavBacklink[] {
   const low = title.toLowerCase(), out: NavBacklink[] = [];
   for (const p of pages()) if (p.name.toLowerCase() !== low) { const lines = pageText(p).split('\n'); lines.forEach((ln, i) => { for (const m of ln.matchAll(WIKI_RE)) if (linkTitle(m[1]).toLowerCase() === low) out.push({ title: p.name, page: p, line: i + 1, text: ln.trim() }); }); }
   if (LINKS.g) { const f = Object.entries(LINKS.g.files).find(([, v]) => v.title.toLowerCase() === low); if (f) for (const l of LINKS.g.links) if (l.dstFile === f[0] && l.srcFile !== f[0]) { const row = noteById(l.src) || noteById(l.srcFile); out.push({ title: LINKS.g.files[l.srcFile]?.title || l.path, note: row, line: l.line, text: '[[' + l.dst + ']]' }); } }
@@ -10870,7 +6064,7 @@ function journalCurrentDay(): string {
   const n = n0(); if (n && isJournal(n)) return n.name;
   return TODAY;
 }
-async function journalOpen(day: string, quiet?: boolean) {
+export async function journalOpen(day: string, quiet?: boolean) {
   if (day === 'today') day = TODAY;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { toast('A day is YYYY-MM-DD.'); return null; }
   const p = findPage(day); if (p) { if (VIEW === 'ranger') rgGo(journalKey(day)); else edOpen(p); return p; }
@@ -10878,7 +6072,7 @@ async function journalOpen(day: string, quiet?: boolean) {
   if (x) { if (VIEW === 'ranger') rgGo(journalKey(day)); else noteOpen(x.r); return x.r; }
   try { const r = await hFetch(null, '/api/journal', { method: 'POST', body: JSON.stringify({ day }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); await notesLoad(true); const y = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day); if (!quiet) toast((j.created ? 'Created ' : 'Opened ') + j.path); if (VIEW === 'ranger') rgGo(journalKey(day)); else if (y) noteOpen(y.r); return y ? y.r : null; } catch (e) { toast('Journal: ' + e.message); return null; }
 }
-function journalStep(delta: number) {
+export function journalStep(delta: number) {
   const cur = journalCurrentDay(), days = journalDays().map(d => d.day);
   const next = delta > 0 ? days.find(d => d > cur) : days.slice().reverse().find(d => d < cur);
   if (!next) { if (delta > 0 && cur < TODAY) return journalOpen(TODAY); toast(delta > 0 ? 'No later journal entry (today is ' + TODAY + ').' : 'No earlier journal entry.'); return null; }
@@ -10939,7 +6133,7 @@ function goAddr(addr: string, push = true): boolean {
 }
 const HASH = { busy: false, last: '', pending: '' };
 function hashCancelRestore(): void { if (!ADOPTING) HASH.pending = ''; }
-function hashRestore(kind: 'note' | 'board'): void {
+export function hashRestore(kind: 'note' | 'board'): void {
   const addr = HASH.pending; if (!addr.startsWith(kind + ':')) return;
   HASH.pending = '';
   if (decodeURIComponent(location.hash.slice(1)) === addr && (kind !== 'board' || addrToKey(addr))) goAddr(addr, false);
@@ -10951,7 +6145,7 @@ function hashSync(addr?: string | null, push?: boolean): void {
   try { if (push) history.pushState(null, '', '#' + addr); else history.replaceState(null, '', '#' + addr); } catch {}
   setTimeout(() => { HASH.busy = false; }, 0);
 }
-function hashInit(): void {
+export function hashInit(): void {
   const start = decodeURIComponent(location.hash.slice(1)), a = parseAddr(start);
   if (a?.kind === 'note' && a.path && !NOTES.at) {
     HASH.pending = start; notesReady().then(() => hashRestore('note'), hashCancelRestore);
@@ -10982,129 +6176,7 @@ function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: FrameNode 
   toast(`${real.name}: ${tagsOf(real).filter(x => x !== 'aggregator').map(x => '#' + x).join(' ') || 'no tags'}`);
   perspRebuild();
 }
-// ---- shells by address: the shell_* tools and commands act on a board shell (a path) or the active one.
-/* The shell a shell_* tool acts on: its card, its host and its address. */
-interface ShellTarget { n: TermNode; h: Host | null; addr: string }
-function shellRef(p: string | undefined): ShellTarget {
-  const n = p ? findNode(p) : activeId && S.nodes[activeId];
-  if (!n || n.kind !== 'term') throw new Error('no shell at ' + (p || '(active)'));
-  return { n, h: n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n), addr: addrOf(n) };
-}
-async function shellLogs(r: ShellTarget, lines: number): Promise<string> {
-  if (r.n.backend === 'pty') { try { const j = await (await hFetch(r.h, '/api/pty/' + r.n.id + '/capture?lines=' + lines)).json(); if (j.text != null) return j.text; } catch {} }
-  const L = live[r.n.id]; return L?.term ? termLines(L, lines).join('\n') : '(not a running shell)';
-}
-AGENT_TOOLS.push(
-  { name: 'shell_send', description: 'Type text into a shell and (by default) press Enter. path: a board path, or empty for the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, text: { type: 'string' }, enter: { type: 'boolean' } }, required: ['text'] },
-    run: async ({ path, text, enter = true }: { path?: string; text: string; enter?: boolean }) => { const r = shellRef(path); const L = live[r.n.id]; if (!L?.backend) throw new Error(r.addr + ' is not running'); L.backend.input(str(text).replace(/\n/g, '\r') + (enter ? '\r' : '')); pulse(r.n.id); return 'sent to ' + r.addr; } },
-  { name: 'shell_interrupt', description: 'Send Ctrl-C to a shell (board path, or the active shell).', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
-    run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (!L?.backend) throw new Error(r.addr + ' is not running'); L.backend.input('\x03'); return 'interrupted ' + r.addr; } },
-  { name: 'shell_logs', description: 'The last lines of a shell: the server\'s scrollback for a PTY, else the terminal buffer. path: board path, or empty for the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, lines: { type: 'number' } } },
-    run: async ({ path, lines = 200 }: { path?: string; lines?: number } = {}) => shellLogs(shellRef(path), Math.max(1, Math.min(+lines || 200, 5000))) },
-  { name: 'shell_kill', description: 'End a shell\'s process. The card stays and shows the exit. path: board path, or the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
-    run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (L?.backend?.end) L.backend.end(true); else throw new Error(r.addr + ' is not running'); return 'killed ' + r.addr; } }
-);
-cmd('Shell: interrupt the active shell (Ctrl-C)', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
-cmd('Shell: kill the active shell\'s process', () => { try { const r = shellRef(''); const L = live[r.n.id]; if (L?.backend?.end) confirmSessionKill(r.n, L); else toast('This shell is not running.'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
-cmd('Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); const text = await shellLogs(shellRef(''), 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, '', () => n0()?.kind === 'term');
-/* What /api/status answers: a host's health. */
-interface HostStatusReply {
-  host: string; load?: number[]; mem?: { available: number; total: number }; disk?: { free: number; total: number }; uptime?: number | null;
-  sessions?: { alive?: number };
-  units: { error?: string; active: number; total: number; failed: number; failedNames?: string[] };
-}
-// the status line: counts that are each a click to the matching place; the Attention query lists the same items
-function attnItems(): RgEntry[] {
-  const items: RgEntry[] = [];
-  for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + h.name + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => { hostRetry(h.url, true); } });
-  for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.dead && live[n.id].backend!.exitReason !== 'hub_restart') items.push({ key: n.id, name: n.name + ' ended', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'shell exited' });
-  for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.parked) items.push({ key: n.id, name: n.name + ' parked', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'host unreachable' });
-  for (const n of nodeList()) {   // agent cards, from the session feed (§3.4.6)
-    const s = n.kind === 'acp' && SESS[n.id], a = (s as SessionSummary | undefined)?.acp, it = { key: n.id, kind: 'iattn', n, dir: false };
-    if (!s) continue;
-    if (s.state === 'waiting_permission') items.push({ ...it, name: n.name + ' needs permission', attn: 'bad', meta: a?.pending?.find(p => p.kind === 'permission')?.title || '' });
-    else if (s.state === 'waiting_input') items.push({ ...it, name: n.name + ' asks a question', attn: 'bad', meta: a?.pending?.[0]?.title || '' });
-    else if (s.state === 'error') items.push({ ...it, name: n.name + ' failed', attn: 'bad', meta: s.fault?.message || a?.last?.error?.message || a?.last?.outcome || '' });
-    else if (s.state === 'done') items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
-  }
-  const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: reviveAll });   // F-A14
-  if (S) for (const s of Object.values(SESS)) if (s.alive && !S.nodes[s.sid] && s.sid !== 'dock' && !String(s.sid).startsWith('ed-') && !(s.kind === 'pty' && s.sid.startsWith('attach_')))   // dock, attach terminals and edwind's PTYs are not cards
-    items.push({ key: 'orphan:' + s.sid, name: (s.kind === 'acp' ? agentLabel(s.acp?.agent) : s.pty?.fg?.comm || 'shell') + ' running without a card', kind: 'iattn', attn: 'bad', dir: false, meta: s.cwd || '', go: () => adoptOrphan(s) });
-  for (const r of meshFlat().filter(obsWaits))   // F-A47: a session some harness reports; an agent card that waits is listed above. In a card, the card is the place
-    items.push({ key: 'obs:' + r.id, name: meshName(r) + ' ' + meshWants(r.state), kind: 'iattn', attn: 'bad', dir: false, meta: '@' + r.host + ' · ' + meshDoing(r), ...(r.card ? { n: r.card } : { go: () => meshOpen(r.id) }) });
-  const due = RV.loaded ? rvQueue().dueNow.length : 0; if (due) items.push({ key: 'attn:review', name: due + ' card' + (due === 1 ? '' : 's') + ' due', kind: 'iattn', dir: false, meta: 'review', go: () => setView('review') });
-  return items;
-}
-function attnList(): RgEntry[] { return attnItems(); }
-// F-A14: agent cards whose session ended but can be revived (after a hub restart), and ↻ on every one of them.
-function agentsDetached(): BoardNode[] { return S ? nodeList().filter(n => { const s = n.kind === 'acp' && SESS[n.id]; return !!s && !s.alive && !!s.acp?.revivable; }) : []; }
-function reviveAll(): void {
-  const ns = agentsDetached(); if (!ns.length) return toast('No detached agent to revive.');
-  let k = 0; for (const n of ns) { const b = live[n.id]?.backend; if (b?.revive) { b.revive(); k++; } }
-  toast(`Reviving ${k} agent${k === 1 ? '' : 's'}` + (k < ns.length ? ` (${ns.length - k} not open in this tab)` : '') + '.');
-}
-// F-A12: the out-of-page signal. An agent card whose session turns bad while this page is hidden counts in the title
-// ("(N) "), in the app badge where there is one, and in a notification tagged with its sid, whose click focuses this
-// page (or opens one) at the card full screen. Seen again when the page is visible. Desktop only for v1.
-const ATTN_SIG = { unseen: new Set<string>(), base: document.title };
-function attnSignal(sid: string, was: SessionState | undefined, now: SessionState, name = S?.nodes[sid]?.kind === 'acp' ? S.nodes[sid].name : ''): void {
-  if (!name || was === undefined || ACP_BAD.has(was) || !ACP_BAD.has(now) || !document.hidden || MODE.v === 'phone' || ATTN_SIG.unseen.has(sid)) return;   // once per card until the page is seen
-  ATTN_SIG.unseen.add(sid); attnTitle();
-  try { (navigator as Navigator & { setAppBadge?: (n: number) => Promise<void> }).setAppBadge?.(ATTN_SIG.unseen.size)?.catch(() => {}); } catch {}
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
-  navigator.serviceWorker.ready.then(r => r.showNotification(`${name} ${meshWants(now)}`, { tag: sid, body: 'Workbench · ' + (INFO?.host || location.host), data: { sid } })).catch(() => {});
-}
-function attnTitle(): void { const k = ATTN_SIG.unseen.size; document.title = (k ? `(${k}) ` : '') + ATTN_SIG.base; }
-function attnSeen(): void {
-  if (!ATTN_SIG.unseen.size) return;
-  ATTN_SIG.unseen.clear(); attnTitle();
-  try { (navigator as Navigator & { clearAppBadge?: () => Promise<void> }).clearAppBadge?.()?.catch(() => {}); } catch {}
-}
-// A notification's click (sw.ts posts {t:'focus', sid}, or opens /?focus=SID): the card full screen.
-function attnFocus(sid: string | null): void { attnSeen(); const n = sid && S?.nodes[sid]; if (n) focusOpen(n); else if (sid && OBS[sid]) meshOpen(sid); }
-navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.t === 'focus') attnFocus(String(e.data.sid)); });
-// Asked from a user gesture only (a new agent card, the chips, the palette); never on desktop-less phones.
-function notifyAsk(): void { try { if (MODE.v !== 'phone' && typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); } catch {} }
-cmd('Attention: notify me when a card needs a look while this tab is hidden', () => { if (typeof Notification === 'undefined') return toast('This browser has no notifications.'); Notification.requestPermission().then(p => toast('Notifications: ' + p)); });
-cmd('Agents: revive all detached agents', () => reviveAll(), '', () => agentsDetached().length > 0);
-function attnCount(): number { try { return attnItems().length; } catch { return 0; } }
-function statusCounts(): StatusCounts {
-  const hosts = allHosts(), down = hosts.filter(h => HOSTCONN[h.url]?.down).length;
-  const acps = nodeList().filter(n => n.kind === 'acp'), st = (n: BoardNode) => SESS[n.id]?.state;
-  const agents = nodeList().filter(n => n.kind === 'term' && n.backend === 'pty' && tagsOf(n).includes('agent') && !live[n.id]?.backend?.dead).length + acps.filter(n => st(n) && st(n) !== 'exited' && st(n) !== 'detached').length;
-  const waiting = acps.filter(n => ACP_BAD.has(st(n))).length;
-  const due = RV.loaded ? rvQueue().dueNow.length : null;
-  const mesh = INFO?.mesh ? meshFlat().filter(r => r.live) : [];
-  return { hosts: hosts.length, down, agents, waiting, mesh: mesh.length, meshWaiting: mesh.filter(meshBad).length, due };
-}
-function statusRender(): void {
-  const box = $('#st-host'); if (!box) return;
-  const c = statusCounts(); box.replaceChildren();
-  const add = (text: string, title: string, cls: string, fn: () => unknown) => { const b = el('button', 'stc' + (cls ? ' ' + cls : ''), text); b.title = title; b.onclick = fn; box.append(b); };
-  if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => { setView('ranger'); rgGo('root'); });
-  add('✦ ' + c.agents + (c.waiting ? ' · ' + c.waiting + ' waiting' : ''), c.agents + ' agent card(s) and shell(s) running an agent' + (c.waiting ? ', ' + c.waiting + ' waiting for you. Click: the next waiting card (F-A15).' : '. Click: filter the canvas by #agent.'), c.waiting ? 'bad' : '', () => {
-    if (c.waiting) { notifyAsk(); attnNext(n => n.kind === 'acp' && ACP_BAD.has(SESS[n.id]?.state)); } else { setView('canvas'); tagFilter('agent'); }
-  });
-  if (INFO?.mesh) add('mesh ' + c.mesh + (c.meshWaiting ? ' · ' + c.meshWaiting + ' waiting' : ''), c.mesh + ' agent session(s) on the hosts of the mesh' + (c.meshWaiting ? ', ' + c.meshWaiting + ' waiting for you' : '') + '. Click: the Agents view (F-A48).', c.meshWaiting ? 'bad' : '', () => meshOpen(meshFlat().find(meshBad)?.id));
-  if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => setView('review'));
-  deskAttnTick(); deskQueryTick(); deskPager();
-  const a = attnCount(), cards = attnBad().size;   // F-A15: with cards that need a look the chip steps through them; else it opens the list
-  add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', ((e: MouseEvent) => { if (cards && !e.shiftKey) { notifyAsk(); attnNext(); } else { setView('ranger'); rgGo('attn:'); } }) as () => unknown);
-}
-function statusTick(): void { if (S) statusRender(); }
-setInterval(statusTick, 20000);
-setTimeout(statusTick, 1500);
-cmd('Attention: what needs a look (addresses)', () => { setView('ranger'); rgGo('attn:'); }, '', () => true);
-AGENT_TOOLS.push(
-  { name: 'backlinks', description: 'Pages and notes that link to a title ([[Title]]): one line each with page:line and the linking text. Also the count of links out.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
-    run: async ({ title }: { title: string }) => { await notesLoad(); await linksLoad(true); const e = linkEntity(title); const bl = backlinksOfTitle(e ? e.title : title); return [(e ? e.title : title) + ': ← ' + bl.length + ' in' + (e ? ', → ' + linkTargets(e).length + ' out' : ' (no page or note with this title)'), ...bl.map(b => `${b.title}:${b.line} · ${b.text.slice(0, 120)}`)].join('\n'); } },
-  { name: 'journal', description: 'Open or create the journal entry for a day (YYYY-MM-DD or "today"); or step: "next" / "previous" from the open day.', inputSchema: { type: 'object', properties: { day: { type: 'string' } } },
-    run: async ({ day }: { day?: string } = {}) => { const d = (day || 'today').trim(); const r: { name?: string; title?: string; path?: string } | null = d === 'next' ? await journalStep(1) : d === 'previous' || d === 'prev' ? await journalStep(-1) : await journalOpen(d === 'today' ? TODAY : d); return r ? 'journal ' + (r.name || r.title || r.path) : 'no entry'; } },
-);
-AGENT_TOOLS.push(
-  { name: 'host_status', description: 'Health of a host: load, memory, disk, uptime, shells, unit counts (failed names). host: a name from hosts.json (empty = the serving daemon).', inputSchema: { type: 'object', properties: { host: { type: 'string' } } },
-    run: async ({ host }: { host?: string } = {}) => { const h = host ? hostByName(host) : null; if (host && !h) throw new Error('unknown host @' + host); const j: HostStatusReply = await (await hFetch(h, '/api/status')).json(); const gb = (b: number) => (b / 2 ** 30).toFixed(1) + ' G'; return [`@${j.host}`, j.load ? 'load ' + j.load.map(x => x.toFixed(2)).join(' ') : '', j.mem ? 'mem ' + gb(j.mem.available) + ' free of ' + gb(j.mem.total) : '', j.disk ? 'disk / ' + gb(j.disk.free) + ' free of ' + gb(j.disk.total) : '', j.uptime != null ? 'up ' + Math.floor(j.uptime / 3600) + ' h' : '', `shells ${j.sessions?.alive ?? '?'}`, j.units?.error ? 'units: ' + j.units.error : `units ${j.units.active}/${j.units.total} active, ${j.units.failed} failed` + (j.units.failedNames?.length ? ' (' + j.units.failedNames.join(', ') + ')' : '')].filter(Boolean).join(' · '); } }
-);
+registerShellTools();
 window.__canvas = { OBS, MESH, meshRows, meshFlat, meshOpen, s2w, clipRecall, pasteData, pasteItems, pasteText, imagesOnCanvas, copyItems, imgUrl, typeInto, cardInput, setTool, SEL, PICKED, pickInRect, pickClear, pickToggle, removeSelection, removeUndo, sketchFromSelection, renderInk, inkBox, addShape, applyCam, wsFill, ASPECTS, aspectSize, tileAspect, tileAspectCycle, screenAspect, camArea, fitChrome, fitChromeAll, zoomAt, WS, wsEnter, wsLeave, findNode, graphSelect, jumpFolder, RESIZING, nodeResized, frameResized, tileFolder, packFolder, PHI, findPage, openPage, LINKS, linksLoad, linkEntities, linkTargets, backlinkCount, backlinksOfTitle, noteTree, noteKids, journalDays, journalOpen, journalStep, journalCurrentDay, linkPerspFrom, attnItems, statusCounts, statusRender, shellRef, shellLogs, hostByName, termLines, rgParent, addrOf, parseAddr, keyToAddr, addrToKey, goAddr, resolveAddr, rgEntries, rgGo, rgPreview, RG, notesLoad, get NOTES() { return NOTES; }, hashSync, fsIdent, fsExpand, ghostOpen, fsFrameFor, fsDrop, perspEdgesRebuild, HOSTCONN, get HOSTLIST() { return HOSTLIST; }, hostOf, hostRes, hostRetry, rgFsList, fsSplit, PERSP, perspSet, perspCur, perspRebuild, setModeCascade, folderMode, fitAll, separateAll, separate, SEP, footprint, moveTree, placeAny, foldToggle, foldCycle, packFold, unfold, FOCUS, LEADER, setLeader, isLeader, wsGo, wsTop, focusOpen, focusClose, focusHide, optimise, neighbour, leaderOpen, leaderKey, renderTree, addNode, spawnChild, tagsOf, setTags, retag, tagFilter, get TAG_FILTER() { return TAG_FILTER; }, newWeb, newSketch, newArtifactFromFile, sketchClear, RV, renderReview, rvGrade, rvReveal, FSRS, newArtifact, artPublish, htmlBlocks, tearOutBlock, boardAdopt, HOSTS, get INFO() { return INFO; }, MODE, rgKey, renderRanger, fuzzy, CMDS, palSearch, setTheme, sideTab, toggleDockTerm, get S() { return S; }, live, setView, G, ED, adopt, setMode, containerAt, kidsOf, stashed, findFolder, AGENT_TOOLS, jumpNode, removeNode, SAVE, NET, SESS, BARS, WAKE, get BOARD_ETAG() { return BOARD_ETAG; }, get BOOTED() { return BOOTED; }, unsaved, pageText: pageTextById, pageState, pageAnchors, pagePoint, pageEdit, pageSetText, FR, frFocus, frSchedule, frUpdate, frAdopt, frWhenBuf, frOpenToday, frFileOpen, fsMv, noteOpen, dirty, boardChanged, changeCount, netKick, termTheme, pickShell, shellDefault, webUrlOk, AcpBackend, newAgentCard, lineDiff, elicitForm };  // for tests and debugging
 Object.assign(window.__canvas, { reviveAll, agentsDetached, ATTN_SIG, attnFocus, attnSeen, MODE, artHead, artMount, dbLoad, keyContext, keyInterior, leaveCard, hintsOpen, hintsClose, HINTS, ARR, arrangeOpen, cardActions, KC, focusMove, graphMove });
 Object.defineProperty(window.__canvas, 'activeId', { get: () => activeId });   // Object.assign would copy a getter's value once

@@ -1,0 +1,196 @@
+import { badgeOf, graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits,
+  PLACE, renderOutline, renderRanger, renderTree, toast, updateTitle, VIEW } from '../app';
+import { boot } from './boot';
+import { boardChanged, changed, save, SAVE } from './persistence';
+import { INFO, Rpc } from './rpc';
+import { attnSeen, attnSignal, reviveAll, statusRender } from './shell-tools';
+import { ACP_BAD, ACP_FOLD_CHOICES, AcpBackend, acpButton } from '../cards/agent';
+import { dbFlush } from '../cards/artifact';
+import { PtyBackend } from '../cards/terminal';
+import { $, el } from '../core/dom';
+import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
+
+// ------------------------------------------------------------------ connection state, alert bar, sessions (30 §0)
+export const backoff: (n: number) => number = n => { const d = Math.min(30000, 500 * 2 ** Math.min(n, 6)); return d / 2 + Math.random() * d / 2; };   // equal jitter
+export const NET: NetState = { state: 'up', hub: null, tries: 0, probing: null, since: 0, timer: null };
+export const WAKE = new Set<Wakeable>();   // parked until the network or the hub is back: PTY backends and the RPC socket, each with .wake()
+const SIGN_IN = '/oauth2/sign_in?rd=%2Ficon.svg';   // signs in in a new tab and lands on a harmless static file
+export const hhmm: (t: number) => string = t => new Date(t).toTimeString().slice(0, 5);
+export function netKick(): Promise<void> | undefined { if (!INFO) return; return NET.probing || (NET.probing = netProbe().finally(() => { NET.probing = null; })); }
+async function netProbe(): Promise<void> {
+  let r: Response;
+  try { r = await fetch('/api/info', { redirect: 'manual', cache: 'no-store' }); } catch { return netSet(navigator.onLine === false ? 'offline' : 'down'); }
+  if (r.type === 'opaqueredirect' || r.status === 401) return netSet('signed_out');
+  if (r.status === 403) return netSet('forbidden');
+  let info: DaemonInfo | null = null; if (r.ok) try { info = await r.json(); } catch {}
+  if (!info) return netSet('down');
+  const attachChanged = INFO?.attach !== info.attach || INFO?.host !== info.host;
+  Object.assign(INFO!, info); hubSeen(info.hub); acpButton(); netSet('up');
+  if (attachChanged) meshRender();
+}
+export function netSet(s: NetState['state']): void {
+  const was = NET.state; NET.state = s; clearTimeout(NET.timer);
+  if (s !== was) NET.since = Date.now();
+  if (s === 'up') {
+    if (was !== 'up') {
+      NET.tries = 0; barClear('auth'); barClear('forbidden'); wakeAll();
+      if (SAVE.paused === 'auth') { SAVE.paused = null; save(); dbFlush(); }
+    }
+  } else if (s === 'down' || s === 'offline') NET.timer = setTimeout(netKick, backoff(NET.tries++));
+  else if (s === 'signed_out') {
+    if (!SAVE.paused) SAVE.paused = 'auth';
+    authBar();
+    NET.timer = setTimeout(netKick, 5000);
+  } else if (s === 'forbidden') { bar('forbidden', 'This account has no access to Workbench (403).', [['Retry', () => netKick()]]); NET.timer = setTimeout(netKick, 30000); }
+  netChip();
+}
+export function authBar() {
+  const since = changed() ? 'changes since ' + hhmm(NET.since) + ' are not saved yet' : 'nothing is lost yet';
+  bar('auth', 'Signed out: ' + since + '.', [['Sign in', SIGN_IN], ['Reload (unsaved changes are lost)', () => { SAVE.leaving = true; location.reload(); }]]);
+}
+function wakeAll() { for (const w of [...WAKE]) w.wake(); }
+// One persistent strip; only the highest-priority key shows. A string action starting with / is a link.
+export const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'hub'];
+export function bar(key: string, text: string, actions: BoardBar['actions'] = []): void { BARS[key] = { text, actions }; barRender(); }
+export function barClear(key: string): void { if (BARS[key]) { delete BARS[key]; barRender(); } }
+function barRender() {
+  const b = $('#bar')!, k = BAR_ORDER.find(x => BARS[x]);
+  b.hidden = !k; if (!k) return;
+  b.dataset.key = k; b.classList.toggle('bad', k !== 'save');
+  $('.msg', b)!.textContent = BARS[k].text;
+  $('.acts', b)!.replaceChildren(...BARS[k].actions.map(([label, act]) => {
+    if (typeof act === 'string') { const a = el('a', '', label); a.href = act; a.target = '_blank'; a.rel = 'noopener'; return a; }
+    const btn = el('button', '', label); btn.onclick = act; return btn;
+  }));
+}
+// Session facts from /rpc: sessions replaces, session upserts, gone deletes and leaves a tombstone (§3.5.3).
+export const SESS: Record<string, SessionSummary> = {}, TOMBS = new Set<string>();
+function sessChanged(sid: string): void { if (S?.nodes[sid]) { updateTitle(S.nodes[sid]); live[sid]?.backend?.refresh?.(); } if (MESH_PANE.node?.id === sid) live.$agents?.backend?.refresh?.(); clearTimeout((sessChanged as SessTimerFn).t); (sessChanged as SessTimerFn).t = setTimeout(sessShown, 250); }
+// The Folders tree, the outline and the navigator show each agent card's state (30 §1.6): redraw them only when one
+// changed, since a running card's info arrives every 500 ms and a redraw replaces the rows under the pointer.
+type SessTimerFn = typeof sessChanged & { t?: number };
+type SessShownFn = typeof sessShown & { last?: string };
+export function sessShown(): void {
+  statusRender(); meshRender(); graphMesh();
+  const shown = S ? nodeList().filter(n => n.kind === 'acp').map(n => n.id + ' ' + badgeOf(n) + ' ' + SESS[n.id]?.state).join('\n')
+    + '\n' + meshFlat().filter(obsWaits).map(r => r.id + ' ' + r.state + ' ' + r.title).join('\n') : '';   // the Attention list names these too (F-A47)
+  if (shown === (sessShown as SessShownFn).last) return;
+  (sessShown as SessShownFn).last = shown; renderTree();
+  if (VIEW === 'outline') renderOutline(); else if (VIEW === 'ranger') renderRanger();
+}
+export function sessPut(x: SessionSummary | undefined, was = x && SESS[x.sid]?.state): void {
+  if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;
+  const choices = ACP_FOLD_CHOICES.get(x.sid);
+  if (choices && choices.epoch !== x.createdAt) ACP_FOLD_CHOICES.delete(x.sid);
+  SESS[x.sid] = x; sessChanged(x.sid); attnSignal(x.sid, was, x.state);
+  // Without a card that signal has no name: the harness's own record of the session has one (F-A47).
+  const o = x.kind === 'acp' && ACP_BAD.has(x.state) && !S?.nodes[x.sid] ? Object.values(OBS).find(o => obsSess(o) === x) : undefined;
+  if (o) attnSignal(o.id, was, x.state, meshName(o));
+}
+type RpcEventHandlers = { [K in HubMsg['t']]?: (m: Extract<HubMsg, { t: K }>) => void };
+export const RPC_EVENTS: RpcEventHandlers = {
+  hub: m => hubStatus(m),
+  sessions: m => {
+    const was: Record<string, SessionState> = {}; for (const k in SESS) { was[k] = SESS[k].state; delete SESS[k]; }
+    (m.sessions || []).forEach(x => sessPut(x, was[x.sid]));
+    for (const sid of ACP_FOLD_CHOICES.keys()) if (!SESS[sid]) {
+      ACP_FOLD_CHOICES.delete(sid);
+      const b = live.$agents?.backend;
+      if (b instanceof AcpBackend && b.n.id === sid) b.transcript?.forgetChoices();
+    }
+    statusRender();
+  },
+  session: m => sessPut(m.session),
+  gone: m => {
+    TOMBS.add(m.sid + ' ' + m.epoch);
+    if (ACP_FOLD_CHOICES.get(m.sid)?.epoch === m.epoch) ACP_FOLD_CHOICES.delete(m.sid);
+    if (SESS[m.sid]?.createdAt === m.epoch) delete SESS[m.sid];
+    live[m.sid]?.backend?.goneElsewhere?.(m.epoch); if (MESH_PANE.node?.id === m.sid) live.$agents?.backend?.goneElsewhere?.(m.epoch); sessChanged(m.sid);
+    const attach = live.$agentsAttach?.backend;
+    if (attach instanceof PtyBackend && attach.n.id === m.sid) attach.goneElsewhere(m.epoch);
+  },
+  board: m => boardChanged(m.etag),
+  observed: m => { const was: Record<string, SessionState> = {}; for (const k in OBS) { was[k] = OBS[k].state; delete OBS[k]; } (m.sessions || []).forEach(o => obsPut(o, was[o.id])); meshChanged(); },
+  observed_put: m => obsPut(m.session),
+  observed_gone: m => { delete OBS[m.oid]; meshChanged(); },
+};
+// Hub status (30 §3.3).
+function hubStatus(m: Extract<HubMsg, { t: 'hub' }>): void {
+  const was = NET.hub?.status; NET.hub = m;
+  if (m.status === 'down') bar('hub', 'The Workbench hub is down: shells and agents are unavailable.');
+  else if (m.status === 'incompatible') bar('hub', 'The hub is older than this web version. Restart workbench-hub (this ends all shells and agents).');
+  else if (m.status === 'up' && (was === 'down' || was === 'incompatible')) { barClear('hub'); for (const w of [...WAKE]) if (w.waitHub) w.wake(); netKick(); }
+  netChip();
+}
+function hubSeen(hub: DaemonInfo['hub']): void {
+  if (!hub?.startedAt) return;   // a probe while the hub is down must not forget the start time its return is compared with
+  if (HUB_STARTED && hub.startedAt !== HUB_STARTED) toast('The Workbench hub restarted at ' + hhmm(hub.startedAt) + ': shells and agents ended. Enter restarts a shell; ↻ revives an agent.', 12000, S && nodeList().some(n => n.kind === 'acp') ? ['Revive all agents', reviveAll] : undefined);   // F-A14
+  setHubStarted(hub.startedAt);
+}
+function netChip(): void {
+  const c = $('#st-net'); if (!c) return;
+  const s = NET.state, h = NET.hub?.status;
+  const [text, cls, title]: [string, string, string] | [null, undefined?, undefined?] =
+    s === 'down' || s === 'offline' ? ['reconnecting…', 'warn', (s === 'offline' ? 'Offline' : 'Server unreachable') + ' since ' + hhmm(NET.since)] :
+    s === 'signed_out' ? ['signed out', 'bad', 'Click to sign in (opens a new tab)'] :
+    s === 'forbidden' ? ['no access', 'bad', 'This account has no access to Workbench (403)'] :
+    h === 'down' ? ['hub down', 'bad', 'The Workbench hub is down'] :
+    h === 'incompatible' ? ['hub needs restart', 'bad', 'The hub is older than this web version'] :
+    NET.hub?.stale ? ['⟳', 'dim', 'hub update pending; restart workbench-hub when convenient (ends all sessions)'] : [null];
+  c.hidden = !text; if (!text) return;
+  c.textContent = text; c.className = 'stc ' + cls; c.title = title;
+  c.onclick = s === 'signed_out' ? () => window.open(SIGN_IN, '_blank', 'noopener') : null;
+}
+// Boot fetches (30 §2.2): a manual redirect is how an expired sign-in shows up.
+export interface BootFetched<T> { body: T; etag: string | null }
+export async function bootFetch<T = unknown>(path: string): Promise<BootFetched<T>> {   // throws {kind, status?}
+  let r: Response; try { r = await fetch(path, { redirect: 'manual', cache: 'no-store' }); } catch { throw { kind: 'net' }; }
+  if (r.type === 'opaqueredirect' || r.status === 401) throw { kind: 'signed_out' };
+  if (r.status === 403) throw { kind: 'forbidden' };
+  if (!r.ok) throw { kind: 'http', status: r.status };
+  if (!/^application\/json\b/i.test(r.headers.get('content-type') || '')) throw { kind: 'not_json' };
+  try { return { body: await r.json(), etag: r.headers.get('ETag') }; } catch { throw { kind: 'not_json' }; }
+}
+export let bootTries = 0, bootTimer: number | null = null;
+export function resetBootTries(): void { bootTries = 0; }
+export function bootScreen(e: BootError): void {
+  const m = $('#boot-msg')!, retry = () => { clearInterval(bootTimer); m.hidden = true; boot(); };
+  const auto = e.kind === 'net' || (e.kind === 'http' && e.status! >= 500);
+  const [title, text, acts]: [string, string, [string, () => void][]] =
+    e.kind === 'signed_out' ? ['Signed out', 'Sign in again to open the board.', [['Sign in', () => location.reload()]]] :
+    e.kind === 'forbidden' ? ['No access', 'This account has no access to Workbench (403).', [['Retry', retry]]] :
+    e.kind === 'not_json' ? ['Not a board', 'The server answered with something that is not a board. Nothing was changed.', [['Retry', retry]]] :
+    e.kind === 'format' ? ['Unknown board', `Board format not recognised (v=${e.v}); nothing was changed.`, [['Retry', retry]]] :
+    auto ? ['Workbench server unreachable', '', [['Retry now', retry]]] :
+    ['Error ' + e.status, 'The server refused to load the board.', [['Retry', retry]]];
+  m.dataset.kind = e.kind; $('h2', m)!.textContent = title; $('p', m)!.textContent = text;
+  $('.acts', m)!.replaceChildren(...acts.map(([label, fn]) => { const b = el('button', '', label); b.onclick = fn; return b; }));
+  m.hidden = false; clearInterval(bootTimer);
+  if (auto) {
+    let left = Math.ceil(backoff(bootTries++) / 1000);
+    const tick = () => { if (left <= 0) return retry(); $('p', m)!.textContent = `Retrying in ${left--} s.`; };
+    tick(); bootTimer = setInterval(tick, 1000);
+  }
+}
+export function copyText(text: string): void {
+  const ok = () => toast('Copied: ' + text);
+  try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
+}
+let askCb: ((v: string) => void) | null = null;
+export function ask(label: string, value: string | null | undefined, cb: (v: string) => void): void {
+  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || ''; askCb = cb;
+  $('#ask')!.hidden = false; i.focus(); i.select();
+}
+export function confirmDel(btn: HTMLElement, fn: () => void): void {
+  if (btn.classList.contains('armed')) { fn(); return; }
+  btn.classList.add('armed'); btn.title = 'Click again to delete';
+  setTimeout(() => btn.classList.remove('armed'), 2200);
+}
+
+export function registerConnection(): void {
+  addEventListener('online', () => { wakeAll(); netKick(); });
+  addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
+  addEventListener('beforeunload', e => { if (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
+  $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value.trim(); $('#ask')!.hidden = true; const cb = askCb; askCb = null; if (v && cb) cb(v); PLACE.at = null; });
+}
