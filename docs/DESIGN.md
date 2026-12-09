@@ -1761,6 +1761,8 @@ A full-size artifact uses the same opaque sandbox and grants as its card.
 A permission decision covers one artifact id, content revision and capability; replacing the content requires a new decision.
 An artifact request enables **Permissions** in the host toolbar without moving focus; the owner opens that control to allow or deny it, and dismissing the dialog denies the request.
 The host card's permission control can later revoke a grant; denial covers calls and subscriptions in both presentations.
+An artifact's document store accepts only bounded JSON objects: at most 64 KiB per document and 256 documents or 256 KiB for the store.
+Rejected writes leave the previous document and the rest of the board savable.
 When several artifacts share a name, `publish_artifact` requires the destination's `id`.
 To request navigation, an artifact declares `open`, obtains `const open = await wb.use("open")`, and calls, for example, `await open("editor", {kind: "file", path})`; an undeclared capability returns `null`, and a denied call rejects.
 For artifact navigation, Graph and sandboxed artifact views can be shown directly.

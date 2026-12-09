@@ -7,6 +7,7 @@ import { updateTitle } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
 import { frameTouch, frameTouchDrop } from '../canvas/input';
 import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
+import { dbDocument, dbFits, dbJsonSize, dbWritePath } from './artifact-db-json';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, el, uid } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
@@ -463,6 +464,10 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   const size = artArgSize(rawArgs, cap === 'sample' ? 'images' : cap === 'downloads' ? 'data' : cap === 'room' ? 'payload' : undefined);
   if (size < 0 || size > ART_ARG_BYTES) return invalid('Artifact arguments are too large or contain unsupported values');
   if (artHeldBytes + size > ART_HELD_BYTES) return sendError({ code: 'busy', message: 'Too many outstanding artifact arguments' });
+  if (cap === 'db') {
+    const error = dbWriteError(method, rawArgs);
+    if (error) return sendError(error);
+  }
   const openArgs = cap === 'open' ? rawArgs as { view: string; target?: JsonObject } : undefined;
   if (openArgs) {
     try { resolveViewRequest(openArgs.view, openArgs.target); }
@@ -713,7 +718,8 @@ export function dbLoad(n: ArtifactNode) {
   }).catch(() => {});
 }
 export function dbFlush() { const q = [...SAVE.dbQueue]; SAVE.dbQueue.clear(); q.forEach(dbPut); }
-const dbGetField = (d: unknown, f: string): any => f.split('.').reduce((o: any, k) => (o == null ? undefined : o[k]), d);   // any: a field of a document the page wrote, compared with < and >
+const dbOwn = (d: unknown, k: string): unknown => d != null && Object.hasOwn(d as object, k) ? (d as Record<string, unknown>)[k] : undefined;
+const dbGetField = (d: unknown, f: string): any => f.split('.').reduce(dbOwn, d);   // any: a field of a document the page wrote, compared with < and >
 function dbQuery(n: ArtifactNode, path: string, q: ArtDbQuery | undefined) {
   const prefix = path.replace(/\/+$/, '') + '/';
   let rows = Object.entries(n.db.docs).filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/')).map(([p, data]) => ({ path: p, data }));
@@ -724,29 +730,54 @@ function dbQuery(n: ArtifactNode, path: string, q: ArtDbQuery | undefined) {
 }
 function dbNotify(n: ArtifactNode, path: string) {
   for (const w of DB_WATCH.get(n) || []) {
-    if (w.kind === 'doc' && w.path === path) w.push('doc', { path, data: n.db.docs[path] ?? null });
+    if (w.kind === 'doc' && w.path === path) w.push('doc', { path, data: dbOwn(n.db.docs, path) ?? null });
     if (w.kind === 'query' && path.startsWith(w.path.replace(/\/+$/, '') + '/')) w.push('query', { docs: dbQuery(n, w.path, w.q) });
   }
 }
 // The arguments of a db call.
-interface ArtDbArgs { path?: string; data?: object; q?: ArtDbQuery }
+interface ArtDbArgs { path?: string; data?: unknown; q?: ArtDbQuery }
+const DB_PATH_ERROR: ArtCallError = { code: 'invalid_path', message: 'A document path needs an even number of nonempty segments within the path limit' };
+const DB_DATA_ERROR: ArtCallError = { code: 'invalid_request', message: 'A document must be a plain JSON object within its size and nesting limits' };
+
+// Check the stateless bounds before the request can wait for permission.
+function dbWriteError(method: string, args: unknown): ArtCallError | undefined {
+  if (method !== 'set' && method !== 'update' && method !== 'delete') return;
+  const a = args as ArtDbArgs | null;
+  if (dbWritePath(a?.path) === null) return DB_PATH_ERROR;
+  if (method !== 'delete' && (!dbDocument(a?.data) || dbJsonSize(a.data) < 0)) return DB_DATA_ERROR;
+}
 function dbCall(n: ArtifactNode, calls: ArtCalls, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void, ev: (event: string, data: unknown) => void) {
-  const a = (m.args || {}) as ArtDbArgs; const path = String(a.path || '').replace(/^\/+|\/+$/g, '');
-  const segs = path.split('/').filter(Boolean);
-  if (m.method === 'get') return ok(n.db.docs[path] ?? null);
-  if (['set', 'update', 'delete'].includes(m.method)) {
-    if (segs.length % 2) return err({ code: 'invalid_path', message: 'a document path has an even number of segments' });
-    if (m.method === 'set') n.db.docs[path] = structuredClone(a.data || {});
-    else if (m.method === 'update') { if (!(path in n.db.docs)) return err({ code: 'not_found', message: 'no document at ' + path }); Object.assign(n.db.docs[path] as object, structuredClone(a.data || {})); }
-    else delete n.db.docs[path];
+  const a = (m.args || {}) as ArtDbArgs, docs = n.db.docs;
+  if (m.method === 'set' || m.method === 'update' || m.method === 'delete') {
+    const path = dbWritePath(a.path);
+    if (path === null) return err(DB_PATH_ERROR);
+    if (m.method === 'delete') delete docs[path];
+    else {
+      const { data } = a;
+      if (!dbDocument(data)) return err(DB_DATA_ERROR);
+      let prior: Record<string, unknown> | undefined;
+      if (m.method === 'update') {
+        if (!Object.hasOwn(docs, path)) return err({ code: 'not_found', message: 'no document at ' + path });
+        const old = docs[path];
+        if (!dbDocument(old)) return err(DB_DATA_ERROR);
+        prior = old;
+      }
+      const size = prior ? dbJsonSize(prior, data) : dbJsonSize(data);
+      if (size < 0) return err(DB_DATA_ERROR);
+      if (!dbFits(docs, path, size)) return err({ code: 'invalid_request', message: 'The artifact database is full' });
+      // The port already cloned data into the host. A merge replaces the old value only after every check.
+      docs[path] = prior ? { ...prior, ...data } : data;
+    }
     dbSave(n); dbNotify(n, path); return ok(null);
   }
+  const path = String(a.path || '').replace(/^\/+|\/+$/g, '');
+  if (m.method === 'get') return ok(dbOwn(docs, path) ?? null);
   if (m.method === 'query') return ok(dbQuery(n, path, a.q));
   if (m.method === 'watchDoc' || m.method === 'watchQuery') {
     const w: ArtDbWatch = { kind: m.method === 'watchDoc' ? 'doc' : 'query', path, q: a.q, push: ev };
     let watches = DB_WATCH.get(n); if (!watches) DB_WATCH.set(n, watches = new Set()); watches.add(w);
     calls.set(m.id, { cap: 'db', cancel: () => watches.delete(w) });
-    return w.kind === 'doc' ? ev('doc', { path, data: n.db.docs[path] ?? null }) : ev('query', { docs: dbQuery(n, path, a.q) });
+    return w.kind === 'doc' ? ev('doc', { path, data: dbOwn(docs, path) ?? null }) : ev('query', { docs: dbQuery(n, path, a.q) });
   }
   err({ code: 'invalid_request', message: 'unknown db method ' + m.method });
 }
