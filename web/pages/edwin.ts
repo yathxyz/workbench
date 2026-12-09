@@ -18,7 +18,7 @@ import { boardLinkNames, toast } from '../shell/chrome';
 import { frKeymaps } from '../shell/keymap';
 import { meshBack } from '../views/agents';
 import { edRetry } from '../views/editor';
-import { VIEW } from '../views/switch';
+import { advanceViewNavigation, VIEW, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
@@ -295,34 +295,53 @@ export function frMountPage(n: PageNode, L: LiveEntry) {
   if (!n.buf) frAdopt(n); else frSchedule();
 }
 export function frUnmount(id: string) {
-  const L = live[id]; if (!L) return;
-  // Only an Edwin frame: an artifact or web card keeps its iframe in the same field.
-  if (L.frame && FR.byFrame.has(L.frame as EdwinFrame)) { FR.byFrame.delete(L.frame as EdwinFrame); (L.frame as EdwinFrame).destroy(); L.frame = null; }
+  const n = S.nodes[id]; if (n?.kind === 'buffer') frDetachPage(n);
+}
+// Board adoption keeps the card's DOM but its previous binding (including an
+// open in flight) no longer belongs to it.
+export function frRebindPage(n: PageNode) {
+  frDetachPage(n);
+  live[n.id]?.el?.classList.remove('fr-error');
+  frSnapRefresh(n);
+  if (n.buf) frSchedule(); else void frAdopt(n);
+}
+function frDetachPage(n: PageNode) {
+  const id = n.id, L = live[id];
+  const hold = FR.hold.get(id);
+  if (hold) { FR.hold.delete(id); hold.done(false); }
+  clearTimeout(FR.snapT.get(id));
+  FR.snapT.delete(id); FR.snapMine.delete(id); delete FR.anchorCache[id];
   FR.lastSeen.delete(id); FR.offAt.delete(id);
-  frReleaseCard(id, L);
+  if (!L) return;
+  const b = L.buf;
+  L.open = null; L.buf = null;
+  frDrop(n);
+  if (b) frCloseUnused(b);
 }
 export const frBufOf: (n: BoardNode) => EdwinBuffer | null = n => {
-  const b = live[n.id]?.buf || (n.kind === 'buffer' && n.buf ? FR.Ed?.sync.buffers.get(n.buf) : null);
+  const b = live[n.id]?.buf || (n.kind === 'buffer' && n.buf ? FR.Ed?.sync.buffers.get(frBufNow(n.buf)) : null);
   return b && b.shared && b.sver >= 0 ? b : null;
 };
 // The replica of N, opened if needed (create: the page's file is recreated when it went missing on disk).
 export async function frWhenBuf(n: BoardNode): Promise<EdwinBuffer | null> {
   if (!FR.on || n.kind !== 'buffer') return null;
   if (!n.buf) await frAdopt(n);
-  if (!n.buf) return null;
+  const id = n.buf; if (!id) return null;
   await frWhenReady();
-  const L = live[n.id]; if (!L) return null;
-  if (L.buf && L.buf.shared) return L.buf.sver >= 0 ? L.buf : FR.Ed!.sync.open(n.buf);
+  if (S.nodes[n.id] !== n || !n.buf || frBufNow(n.buf) !== frBufNow(id)) return null;
+  const b = live[n.id]?.buf;
+  if (b?.shared && b.sver >= 0) return b;
   return frOpen(n);
 }
 // open{create} of notes/<x>.md fails with no_buffer while notes/ does not exist (edwind's paths.realPath needs the parent):
 // notes-append with an empty text makes the directory and the buffer, then the open proceeds.
-async function frOpenCreate(id: string): Promise<EdwinBuffer> {
+async function frOpenCreate(id: string, owns?: () => boolean): Promise<EdwinBuffer> {
   const Ed = FR.Ed!;
   try { return await Ed.sync.open(id, { create: true }); }
   catch (e) {
-    if (e?.code !== 'no_buffer' || id.startsWith('/') || id.startsWith('~')) throw e;
+    if (e?.code !== 'no_buffer' || id.startsWith('/') || id.startsWith('~') || (owns && !owns())) throw e;
     const r = await Ed.sync.call({ cmd: 'notes-append', args: [{ path: id, text: '' }], ctx: {} });
+    if (owns && !owns()) throw e;
     if (r.error) throw Object.assign(new Error(r.error.report || r.error.condition), { code: r.error.condition });
     return Ed.sync.open(id, { create: true });
   }
@@ -330,22 +349,23 @@ async function frOpenCreate(id: string): Promise<EdwinBuffer> {
 function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
   const L = live[n.id] as FrPageLive | undefined; if (!L || !n.buf || !FR.ready) return Promise.resolve(null);
   if (L.open) return L.open;
-  const id = n.buf;
-  L.open = frOpenCreate(id).then(b => {
+  const id = frBufNow(n.buf);
+  const owns = () => live[n.id] === L && L.open === opening && !!n.buf && frBufNow(id) === frBufNow(n.buf);
+  const opening: Promise<EdwinBuffer | null> = frOpenCreate(id, owns).then(b => {
+    if (!owns()) { frCloseUnused(b); return null; }
     L.open = null;
-    if (live[n.id] !== L || !n.buf || frBufNow(id) !== frBufNow(n.buf)) { L.buf = null; if (b) frCloseUnused(b); return null; }
     L.buf = b; L.el!.classList.remove('fr-error');
     if (L.frame && L.frame.buffer !== b) frDrop(n);   // made on the early replica, which edwind's moved replaced with one this tab held
     frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
     return b;
   }, e => {
+    if (!owns()) return null;
     L.open = null; L.buf = null;
-    if (live[n.id] === L && L.frame) frDrop(n);
-    if (live[n.id] === L) { L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e); }
-    return null;
+    if (L.frame) frDrop(n);
+    L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e);
   });
-  const early = FR.Ed!.sync.buffers.get(n.buf); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
-  return L.open;
+  const early = FR.Ed!.sync.buffers.get(id); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
+  return L.open = opening;
 }
 // Views pin the canonical id before awaiting an open (including a late rename). Cards pin their
 // live entry's buffer. Only the last release closes the subscription, after any local edits drain.
@@ -353,8 +373,17 @@ const frViewPins = new Set<{ id: string }>(), frDraining = new WeakSet<EdwinBuff
 function frPinned(id: string) { for (const pin of frViewPins) if (frBufNow(pin.id) === id) return true; return false; }
 function frCloseUnused(b: EdwinBuffer) {
   if (!b.shared || FR.claimed.has(b.id) || frPinned(b.id)) return;
-  for (const L of Object.values(live)) if (L.buf === b) return;
+  for (const id in live) {
+    const L = live[id];
+    if (L.buf === b) return;
+    // A card can be between the failed first open and its retry, without an early replica.
+    if (L.open) {
+      const n = S.nodes[id];
+      if (n?.kind === 'buffer' && n.buf && frBufNow(n.buf) === b.id) return;
+    }
+  }
   const Ed = FR.Ed!;
+  if (Ed.sync.buffers.get(b.id) !== b) return;
   if (Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === b))) return;
   if (b.inflight || b.queue?.length) { frDraining.add(b); return; }
   frDraining.delete(b);
@@ -415,9 +444,19 @@ function frDrop(n: PageNode) {
 // A frame for N now (Enter on the card, a jump): the replica and the frame are made whatever the viewport says,
 // then the frame takes the keyboard; frUpdate keeps a focused frame.
 export function frFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => void) {
-  const L = live[n.id]; if (!L?.host) return;
-  const go = () => { const L2 = live[n.id] as FrPageLive | undefined; if (!L2) return; if (!L2.frame && L2.buf) frMake(n); if (L2.frame) { FR.lastSeen.set(n.id, performance.now()); activate(n.id); L2.frame.focus(); if (then) then(L2.frame, L2.buf!); } };
-  if (L.buf && L.buf.sver >= 0 && !FR.hold.has(n.id)) go(); else frWhenWritable(n).then(b => { if (b) go(); });
+  const L = live[n.id] as FrPageLive | undefined;
+  if (VIEW !== 'canvas' || !L?.host) return;
+  const nav = advanceViewNavigation();
+  const go = (b: EdwinBuffer) => {
+    if (nav !== viewNavigation || VIEW !== 'canvas' || live[n.id] !== L || L.buf !== b) return;
+    if (L.frame && L.frame.buffer !== b) frDrop(n);
+    const frame = L.frame || frMake(n);
+    if (!frame) return;
+    FR.lastSeen.set(n.id, performance.now()); activate(n.id); frame.focus();
+    then?.(frame, b);
+  };
+  if (L.buf?.shared && L.buf.sver >= 0 && !FR.hold.has(n.id)) go(L.buf);
+  else void frWhenWritable(n).then(b => { if (b) go(b); });
 }
 // Leader then Esc, or (leave-frame): the keyboard goes back to the board and the card stays selected (R9.6).
 export function frLeave(f: EdwinFrame | null | undefined) {
@@ -595,6 +634,7 @@ export function frRelease(json: string) {
 }
 // The replica of N for an edit: a held page waits for its board save, FR_HOLD_MS at most.
 export async function frWhenWritable(n: PageNode): Promise<EdwinBuffer | null> {
+  if (S.nodes[n.id] !== n) return null;
   // frWhenBuf waits for a reconnect: once edwind is known down (connected or failed once, not online now), an open
   // replica takes the edit (it syncs on reconnect) and anything else is refused at once
   if (frDown()) {
@@ -602,9 +642,14 @@ export async function frWhenWritable(n: PageNode): Promise<EdwinBuffer | null> {
     toast(`${n.name}: edwind is not connected`); return null;
   }
   const b = await frUnlessDown(frWhenBuf(n)), h = FR.hold.get(n.id);
+  if (S.nodes[n.id] !== n || (b && frBufOf(n) !== b)) return null;
   if (!b && frDown()) { toast(`${n.name}: edwind is not connected`); return null; }
   if (!b || !h) return b;
-  if (await Promise.race([h.p, new Promise(r => setTimeout(r, FR_HOLD_MS, false))])) return b;
+  const timeout = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => timeout.resolve(false), FR_HOLD_MS);
+  const saved = await Promise.race([h.p, timeout.promise]); clearTimeout(timer);
+  if (S.nodes[n.id] !== n || frBufOf(n) !== b) return null;
+  if (saved) return b;
   toast(`${n.name} can be edited once the board is saved`);
   return null;
 }
@@ -677,14 +722,15 @@ export function frBufNow(id: string): string {
 const frScratch = new Map<string, EdwinBuffer>();
 // A view frame is a presentation, not a canvas card. File visits never create a file.
 // Shared buffer ids refer to existing replicas or canonical server buffer ids.
-export async function frViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<EdwinFrame> {
+interface ViewFrame { frame: EdwinFrame; buffer: EdwinBuffer }
+export async function frViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<ViewFrame> {
   life.throwIfAborted();
   const cancelled = Promise.withResolvers<never>(), cancel = () => cancelled.reject(life.reason);
   life.addEventListener('abort', cancel, { once: true });
   try { return await Promise.race([frOpenViewFrame(at, ref, life), cancelled.promise]); }
   finally { life.removeEventListener('abort', cancel); }
 }
-async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<EdwinFrame> {
+async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<ViewFrame> {
   if (!FR.on) throw new Error('Page editing needs edwind');
   if (ref.kind === 'scratch') {
     const Ed = FR.ready ? FR.Ed! : await frBoot();
@@ -707,7 +753,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
     catch (e) { release(); throw e; }
     if (life.aborted) { release(); throw life.reason; }
     life.addEventListener('abort', release, { once: true });
-    return frame;
+    return { frame, buffer: buf };
   }
   const n = ref.kind === 'page' ? S.nodes[ref.id] : null;
   if (ref.kind === 'page' && n?.kind !== 'buffer') throw new Error(`Unknown page: ${ref.id}`);
@@ -724,19 +770,18 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
   life.throwIfAborted();
   const Ed = FR.Ed; if (!Ed || !FR.ready) throw new Error(FR.failed ? 'The page editor runtime did not load' : 'edwind is not connected');
   const pin = { id }; frViewPins.add(pin);
-  let frame: EdwinFrame | undefined;
+  let frame: EdwinFrame | undefined, b: EdwinBuffer | null = null;
   const release = () => {
-    if (!frViewPins.delete(pin) && !frame) return;
+    frViewPins.delete(pin);
     frame?.destroy(); frame = undefined;
-    const b = Ed.sync.buffers.get(frBufNow(id)); if (b) frCloseUnused(b);
+    const replica = b ?? Ed.sync.buffers.get(frBufNow(id)); if (replica) frCloseUnused(replica);
   };
   life.addEventListener('abort', release, { once: true });
   try {
-    let b: EdwinBuffer | null;
     if (page) {
       b = await frWhenWritable(page);
       if (!b) throw new Error(frDown() ? 'edwind is not connected' : FR.hold.has(page.id) ? 'This page takes no edit until the board is saved' : 'Could not open this page in Edwin');
-      if (S.nodes[page.id] !== page) throw new Error(`Unknown page: ${page.id}`);
+      if (S.nodes[page.id] !== page || !page.buf || frBufNow(page.buf) !== frBufNow(id)) throw new Error(`Page binding changed: ${page.id}`);
     } else {
       const cached = Ed.sync.buffers.get(id);
       if (cached?.shared && cached.sver >= 0) b = cached;
@@ -758,7 +803,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
     if (!b.shared || frHeld(b.id) || FR.claimed.has(b.id)) throw new Error('This page takes no edit until the board is saved');
     frame = Ed.makeFrame(at, { buffer: b, kind: 'card', fontSize: 14 });
     life.throwIfAborted();
-    return frame;
+    return { frame, buffer: b };
   } catch (e) {
     life.removeEventListener('abort', release); release(); throw e;
   }

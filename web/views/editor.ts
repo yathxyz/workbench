@@ -2,18 +2,19 @@ import { ask } from '../board/connection';
 import { $, el } from '../core/dom';
 import { FR, pathOf, S, TODAY } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
-import { frDown, type TextRef } from '../pages/edwin';
+import { frBufNow, frDown, type TextRef } from '../pages/edwin';
 import { findPage, openPage } from '../pages/links';
 import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
-import type { ViewContext } from './registry';
-import { isJournal, openView, pages, pageText, sortPages, VIEW } from './switch';
+import { focusView, type ViewContext } from './registry';
+import { isJournal, openView, pages, pageText, sortPages, VIEW, viewNavigation } from './switch';
 
 // The Editor is a view onto text, not its owner. On a page it shares the canvas card's
 // replica, so anchors, ink and backlinks follow its edits. Without Edwin it shows the page snapshot.
 interface EdViewState { node: PageNode | null; frame?: EdwinFrame | null; pre?: HTMLElement | null }
 export const ED: EdViewState = { node: null };
 let context: ViewContext, current: TextRef | null = null, life: AbortController | null = null, position: number | undefined;
+let bound: EdwinBuffer | null = null;
 export function edEnsure() {
   if (life) return;
   if (current && current.kind !== 'page') { void edLoad(current, null, position).catch(() => {}); return; }
@@ -22,35 +23,62 @@ export function edEnsure() {
   const n = ED.node && S.nodes[ED.node.id] === ED.node ? ED.node : restored?.kind === 'buffer' ? restored
     : S.nodes[S.edPage!] || findPage(TODAY) || sortPages(pages())[0];
   if (n?.kind === 'buffer') void edLoad({ kind: 'page', id: n.id }, n, current?.kind === 'page' && current.id === n.id ? position : undefined).catch(() => {});
-  else renderEdList();
+  else edEmpty();
 }
 export function edOpen(n: BoardNode | null | undefined, pos?: number) {
   if (n?.kind === 'buffer') void openView('editor', pos == null ? { kind: 'page', id: n.id } : { kind: 'page', id: n.id, pos }).catch(() => {});
 }
 export function edHide() {
-  if (ED.frame) {
-    position = ED.frame.point();
-    // On return use the same (possibly renamed, possibly still offline) replica.
-    if (current?.kind === 'file' || current?.kind === 'buffer') current = { kind: 'buffer', id: ED.frame.buffer.id };
+  if (bound) {
+    if (ED.frame?.buffer === bound) position = ED.frame.point();
+    // Edwin may show another buffer in the window; resume the requested file or buffer.
+    if (current?.kind === 'file' || current?.kind === 'buffer') current = { kind: 'buffer', id: bound.id };
   }
-  life?.abort(); life = null; ED.frame = null; ED.pre = null;
+  life?.abort(); life = null; ED.frame = null; ED.pre = null; bound = null;
   clearTimeout(edInfoT);
   $('#ed-host')!.replaceChildren();
 }
-export function openEditorTarget(t: JsonObject): Promise<void> {
+function edEmpty() {
+  $('#ed-crumb')!.textContent = '';
+  $('#ed-canvas')!.hidden = true; $('.ed-info')!.hidden = true;
+  renderEdList();
+}
+const edOwnsFocus = () => document.activeElement === $('#v-editor') || $('#ed-host')!.contains(document.activeElement);
+
+export function edSyncPage(rebind = false, refresh = false) {
+  const n = ED.node; if (!n) return;
+  if (S.nodes[n.id] !== n) {
+    const focus = edOwnsFocus();
+    edHide(); ED.node = null; current = null; position = undefined;
+    if (VIEW === 'editor') { edEmpty(); if (focus) focusView('editor'); }
+  } else if (rebind) {
+    if (VIEW === 'editor') void edLoad({ kind: 'page', id: n.id }, n, undefined, edOwnsFocus()).catch(() => {});
+    else position = undefined;
+  } else if (refresh && ED.pre) {
+    ED.pre.textContent = roText(n);
+    edRetry();
+  }
+}
+export async function openEditorTarget(t: JsonObject): Promise<void> {
   const ref = t as TextRef, n = ref.kind === 'page' ? S.nodes[ref.id] : null;
   if (ref.kind === 'page' && n?.kind !== 'buffer') throw new Error(`Unknown page: ${ref.id}`);
-  return edLoad(ref, n?.kind === 'buffer' ? n : null, t.pos as number | undefined);
+  const page = n?.kind === 'buffer' ? n : null, pos = t.pos as number | undefined, frame = ED.frame;
+  if (frame && bound && page === ED.node && (ref.kind === 'file' ? current?.kind === 'file' && current.path === ref.path
+    : current?.kind === ref.kind && (ref.kind === 'buffer' ? frBufNow(current.id) === frBufNow(ref.id) : current.id === ref.id))) {
+    if (frame.buffer !== bound && FR.Ed!.E.buffers.includes(bound)) FR.L!.call('set-window-buffer', [frame.sel, bound]);
+    if (frame.buffer === bound) {
+      if (pos != null) frame.setPoint(Math.min(pos, bound.text.length));
+      frame.focus();
+      return;
+    }
+  }
+  return edLoad(ref, page, pos);
 }
 export function edRetry() {
   const n = ED.node;
-  if (n && S.nodes[n.id] === n && ED.pre && VIEW === 'editor' && FR.online && !FR.hold.has(n.id)) void edLoad({ kind: 'page', id: n.id }, n, position).catch(() => {});
+  if (n && S.nodes[n.id] === n && ED.pre && VIEW === 'editor' && FR.online && !FR.hold.has(n.id)) void edLoad({ kind: 'page', id: n.id }, n, position, edOwnsFocus()).catch(() => {});
 }
-async function edLoad(ref: TextRef, n: PageNode | null, pos?: number) {
-  if (ED.frame && (ref.kind === 'file' ? current?.kind === 'file' && current.path === ref.path : current?.kind === ref.kind && current.id === ref.id)) {
-    if (pos != null) ED.frame.setPoint(Math.min(pos, ED.frame.buffer.text.length));
-    ED.frame.focus(); return;
-  }
+async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = true) {
   edHide();
   const { signal } = life = new AbortController();
   ED.node = n; current = ref; position = pos;
@@ -61,6 +89,8 @@ async function edLoad(ref: TextRef, n: PageNode | null, pos?: number) {
   $('.ed-info')!.hidden = !n;
   renderEdList();
   const host = $('#ed-host')!;
+  if (focus && document.activeElement === document.body) focusView('editor');
+  const nav = viewNavigation, origin = document.activeElement;
   const readonly = (notice: string) => {
     ED.pre = el('pre', 'ro-text ed-ro', roText(n!));
     host.replaceChildren(ED.pre, el('div', 'fr-off', notice));
@@ -71,12 +101,15 @@ async function edLoad(ref: TextRef, n: PageNode | null, pos?: number) {
   const root = el('div', 'fr-ed');
   host.replaceChildren(el('div', 'fr-snap', n && !n.buf ? 'Moving this page to edwind…' : 'Opening…'), root);
   try {
-    const frame = await context.frame(root, ref, signal);
+    const { frame, buffer } = await context.frame(root, ref, signal);
     if (signal.aborted) return;
-    ED.frame = frame;
+    ED.frame = frame; bound = buffer;
     root.previousElementSibling?.remove();
-    if (pos != null) frame.setPoint(Math.min(pos, frame.buffer.text.length));
-    requestAnimationFrame(() => { if (!signal.aborted && VIEW === 'editor') frame.focus(); });
+    if (pos != null) frame.setPoint(Math.min(pos, buffer.text.length));
+    if (focus) requestAnimationFrame(() => {
+      if (!signal.aborted && nav === viewNavigation && VIEW === 'editor' &&
+          (document.activeElement === origin || document.activeElement === $('#v-editor'))) frame.focus();
+    });
     edInfo();
   } catch (e) {
     if (signal.aborted) return;
@@ -125,7 +158,7 @@ export function edInfo() {
     const toc = $('#ed-toc')!; toc.replaceChildren();
     for (const h of headingsOf(edText())) {
       const b = el('button', 'toc-h'); b.style.paddingLeft = (h.level - 1) * 12 + 6 + 'px'; b.textContent = h.text;
-      b.onclick = () => { if (ED.frame) { ED.frame.setPoint(h.pos); ED.frame.focus(); } else roScrollTo(n, h.pos); };
+      b.onclick = () => edOpen(n, h.pos);
       toc.append(b);
     }
     if (!toc.children.length) toc.append(el('p', 'muted small', 'No headings yet. Lines that start with # show here.'));
@@ -155,5 +188,9 @@ export function mountEditor(ctx: ViewContext): void {
   $('#ed-filter')!.addEventListener('input', renderEdList);
   $('#ed-new')!.onclick = () => ask('New page name', '', name => edOpen(openPage(name, ED.node, true)));
   $('#ed-today')!.onclick = () => edOpen(openPage(TODAY, null, true));
-  $('#ed-canvas')!.onclick = () => { if (ED.node) void context.open('canvas', { kind: 'page', id: ED.node.id, pos: ED.frame?.point() ?? position ?? 0 }).catch(() => {}); };
+  $('#ed-canvas')!.onclick = () => {
+    if (!ED.node) return;
+    const frame = ED.frame, pos = frame && frame.buffer === bound ? frame.point() : position ?? 0;
+    void context.open('canvas', { kind: 'page', id: ED.node.id, pos }).catch(() => {});
+  };
 }

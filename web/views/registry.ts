@@ -44,14 +44,14 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
       panel.mount?.(context);
     },
     show(targeted = false) {
-      if (id !== 'canvas') pane.hidden = false;
+      if (id === 'canvas') pane.inert = false; else pane.hidden = false;
       const wasShown = shown;
       shown = true;
       if (targeted && (wasShown || panel.enterOnTarget === false)) return;
       if (wasShown && panel.refresh) panel.refresh(); else panel.enter();
     },
     hide() {
-      if (id !== 'canvas') pane.hidden = true;
+      if (id === 'canvas') pane.inert = true; else pane.hidden = true;
       if (shown) panel.leave?.();
       shown = false;
     },
@@ -59,22 +59,29 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
   };
 }
 
-const views = new Map<string, BoardView>();
-export const viewById = (id: string) => views.get(id);
-export const viewIds = () => Array.from(views.values(), view => view.id);
+const views = new Map<string, { view: BoardView; pane: HTMLElement }>();
+export const viewById = (id: string) => views.get(id)?.view;
+export const viewIds = () => Array.from(views.values(), ({ view }) => view.id);
+
+// Put keyboard navigation at the destination without forcing its first input.
+export function focusView(id: ViewName, force = false): void {
+  const pane = views.get(id)!.pane;
+  if (force || !pane.contains(document.activeElement)) pane.focus({ preventScroll: true });
+}
 
 export function mountView(view: BoardView, element: HTMLElement, context: ViewContext): void {
   if (views.has(view.id)) throw new Error('Duplicate view: ' + view.id);
+  element.tabIndex = -1;
   view.mount(element, context);
-  views.set(view.id, view);
+  views.set(view.id, { view, pane: element });
 }
 
 export function unmountView(id: string): void {
-  views.get(id)?.dispose();
+  viewById(id)?.dispose();
   views.delete(id);
 }
 
 export function disposeViews(): void {
-  for (const view of views.values()) view.dispose();
+  for (const { view } of views.values()) view.dispose();
   views.clear();
 }

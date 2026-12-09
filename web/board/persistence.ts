@@ -10,7 +10,7 @@ import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
-import { frBufNow, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
+import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
@@ -20,7 +20,7 @@ import { manualNodes, manualNodesOf, perspBuild, perspChip, perspClear, perspCur
 import { ovlHide, ringRecord } from '../places/ring';
 import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
-import { ED, edRetry } from '../views/editor';
+import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, RG } from '../views/navigator';
 import { syncArtifactViews } from '../views/switch';
 
@@ -251,18 +251,22 @@ export function boardAdopt(b: Board): void {
       RING.list = RING.list.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
       viewSaveDeferred = true;
     }
-    const cur = S.nodes; let roChanged = false, edStale: PageNode | null = null;
+    const cur = S.nodes; let roChanged = false, edStale = false, edRebound = false;
     for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind || b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend) { unmountQuiet(id); delete cur[id]; }
     for (const [id, nn] of Object.entries(b.nodes || {})) {
       const o = cur[id];
       if (!o) { cur[id] = nn; continue; }
-      for (const k of Object.keys(o)) if (!k.startsWith('_') && !(k in nn)) delete (o as Partial<BoardNode>)[k as keyof BoardNode];
       const was = o.kind === 'buffer' ? o.text : undefined, wasSnap = o.kind === 'buffer' ? o.snap : undefined, wasBuf = o.kind === 'buffer' ? o.buf : undefined;
+      for (const k of Object.keys(o)) if (!k.startsWith('_') && !(k in nn)) delete (o as Partial<BoardNode>)[k as keyof BoardNode];
       Object.assign(o, nn);   // in place: the mounted card's closures hold this object
-      if (o.kind === 'buffer' && !FR.on) { roChanged ||= was !== o.text; if (live[id]) roRender(o); }   // a read-only page shows the text the other tab saved
-      else if (o.kind === 'buffer' && (was !== o.text || wasSnap !== o.snap || wasBuf !== o.buf)) {   // frames: a closed replica's snapshot, a read-only Editor
-        roChanged = true; if (live[id]) frSnapRefresh(o);
-        if (ED.node === o && ED.pre) edStale = o;
+      if (o.kind === 'buffer') {
+        const rebound = (wasBuf && frBufNow(wasBuf)) !== (o.buf && frBufNow(o.buf));
+        const textChanged = was !== o.text || wasSnap !== o.snap || wasBuf !== o.buf;
+        if (!FR.on) roRender(o);
+        else if (rebound) frRebindPage(o);
+        else if (textChanged) frSnapRefresh(o);
+        roChanged ||= textChanged;
+        if (ED.node === o) { edRebound = rebound; edStale = textChanged; }
       }
     }
     S.views = b.views || {}; S.rgBookmarks = b.rgBookmarks; RG.bm = b.rgBookmarks || {};
@@ -287,7 +291,7 @@ export function boardAdopt(b: Board): void {
     for (const s of S.strokes) inkOwners.add(s.owner);
     inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();
-    if (edStale && ED.pre) { ED.pre.textContent = roText(edStale); edRetry(); }   // the read-only Editor shows the newer text
+    edSyncPage(edRebound, edStale);
   } finally { ADOPTING = false; }
   if (viewSaveDeferred) { viewSaveDeferred = false; ringRecord(); viewSave(); }
   hashRestore('board');

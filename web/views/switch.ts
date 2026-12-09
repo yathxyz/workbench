@@ -11,23 +11,27 @@ import { frBufOf } from '../pages/edwin';
 import { openPage } from '../pages/links';
 import { roText } from '../pages/readonly';
 import { ringNote } from '../places/ring';
+import { LEADER } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { openPicker, palSearch } from '../shell/palette';
 import { meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
 import { viewContext } from './context';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
-import { hashCancelRestore, hashLeaveAddress, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
+import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
 import { mountOutline, renderOutline } from './outline';
 import { mountReview, renderReview } from './review';
 import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget } from './tasks';
-import { boardView, disposeViews, mountView, unmountView, viewById, viewIds, type BoardView } from './registry';
+import { boardView, disposeViews, focusView, mountView, unmountView, viewById, viewIds, type BoardView } from './registry';
 import { targetKind } from './targets';
 
 // ------------------------------------------------------------------ views: one board, several ways to look at it
 // Every view reads and writes the same S (nodes, edges, shapes) and the same page buffers,
 // so switching never copies or forks data. The canvas stays mounted underneath the other views.
 export let VIEW: ViewName = 'canvas';
+// Both switching presentations and retargeting within one supersede deferred focus.
+export let viewNavigation = 0;
+export const advanceViewNavigation = () => ++viewNavigation;
 export const pages = () => nodeList().filter(n => n.kind === 'buffer');
 export const pageText = (n: PageNode): string => FR.on && n.buf ? (frBufOf(n)?.text ?? n.snap ?? '') : roText(n);
 export const isJournal = (n: BoardNode): boolean => /^\d{4}-\d\d-\d\d$/.test(n.name);
@@ -102,8 +106,10 @@ export async function openView(id: string, target?: JsonObject): Promise<void> {
 
 function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
-  if (changed) cancelNavigation?.();
+  if (changed || targeted) advanceViewNavigation();
   if (changed) {
+    cancelNavigation?.();
+    LEADER.target = null; // a pass-through key may not go back to the pane being left
     hashCancelRestore();
     if (next.id !== 'ranger' && next.id !== 'canvas') hashLeaveAddress();
   }
@@ -114,6 +120,7 @@ function showView(next: BoardView, targeted: boolean) {
   document.body.dataset.view = next.id;
   if (changed) prev?.hide();
   next.show(targeted);
+  if (changed) focusView(next.id);
   $('#view-name')!.textContent = next.title;
   if (next.id !== 'canvas') { if (tool !== 'select') setTool('select'); $('#st-addr')!.textContent = next.title; $('#st-zoom')!.textContent = ''; }
   ringNote();
@@ -167,6 +174,10 @@ export function pickView(): void {
 function openCanvasTarget(t: JsonObject): void {
   const n = Object.hasOwn(S.nodes, t.id as string) && S.nodes[t.id as string];
   if (!n || (t.kind === 'page' && n.kind !== 'buffer')) throw new Error('No such ' + t.kind + ': ' + t.id);
+  if (!live[n.id]?.el?.contains(document.activeElement)) {
+    LEADER.target = null;
+    focusView('canvas', true);
+  }
   if (n.kind === 'buffer' && typeof t.pos === 'number') jumpBuffer(n, t.pos);
   else jumpNode(n);
 }
@@ -174,7 +185,7 @@ function openCanvasTarget(t: JsonObject): void {
 export function registerViews(): void {
   for (const view of [
     boardView('canvas', 'Canvas', { enter: showCanvas, targets: ['node', 'page'], receive: openCanvasTarget }),
-    boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, targets: ['address', 'file'], receive: openNavigatorTarget }),
+    boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, leave: hideNavigator, targets: ['address', 'file'], receive: openNavigatorTarget }),
     boardView('graph', 'Graph', { mount: mountGraph, enter: graphStart, leave: graphStop, targets: ['node'], receive(t) {
       const id = t.id as string;
       if (!G.N.has(id)) throw new Error('No visible graph node: ' + id);

@@ -1752,6 +1752,7 @@ The board is served by wb-web. An empty store or Reset Board opens the seed boar
 
 The view switcher lists peer presentations of the same data, including each stored HTML artifact by name.
 Switching presentations does not copy the target to the canvas.
+The covered canvas stays mounted but cannot receive keyboard or pointer input. Switching views moves focus into the visible destination without taking focus away from a control the target itself opens. A delayed jump cannot take focus back after the user switches views or chooses a new target.
 The selected view and view-specific preferences are local to the device; a board update from another window does not switch views.
 A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-view "tasks" '((kind . "brain") (id . "…")))` or `(wb-open-view "graph")`.
 Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.

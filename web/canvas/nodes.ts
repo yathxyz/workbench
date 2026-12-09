@@ -12,7 +12,7 @@ import { shellName } from '../cards/terminal';
 import { clamp, el, MOTION, reduceMotion, uid } from '../core/dom';
 import { BOOTED, childrenOf, clean, FR, live, nodesEl, pathOf, S, VH, VW } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
-import { frAnchorAdd, frBufOf, frEdit, frFocus, frUnmount, frWhenWritable } from '../pages/edwin';
+import { frAnchorAdd, frBufNow, frBufOf, frEdit, frFocus, frUnmount, frWhenWritable } from '../pages/edwin';
 import { RO_FILE, roAnchorAdd, roScrollTo, roSelection, roText } from '../pages/readonly';
 import { pageAnchors, pageEdit, pagePoint, pageState, TextDoc } from '../pages/text-doc';
 import { deskJoin, deskList, ovlHas } from '../places/desks';
@@ -20,8 +20,8 @@ import { focusClose } from '../places/focus';
 import { PERSP } from '../places/perspectives';
 import { toast } from '../shell/chrome';
 import { openPicker } from '../shell/palette';
-import { edOpen } from '../views/editor';
-import { pageText, registerArtifactView, setView, syncArtifactViews, VIEW } from '../views/switch';
+import { edOpen, edSyncPage } from '../views/editor';
+import { advanceViewNavigation, pageText, registerArtifactView, setView, syncArtifactViews, VIEW, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ node operations
 export function viewCenterWorld() { return s2w(VW() / 2, VH() / 2); }
@@ -77,7 +77,7 @@ export function removeNode(id: string) {
   S.edges = S.edges.filter(e => e.from !== id && e.to !== id);
   S.strokes = S.strokes.filter(s => s.owner !== id);
   if (parent) relayout(parent, true);
-  if (gone?.kind === 'buffer') blockCardsChanged(gone);
+  if (gone?.kind === 'buffer') { edSyncPage(); blockCardsChanged(gone); }
   restack(); renderEdges(); updateAllTitles(); renderTree(); dirty();
 }
 export function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
@@ -178,16 +178,21 @@ export function anchorAtCursor(n: PageNode) {
 // ------------------------------------------------------------------ jumping
 export function jumpNode(n: BoardNode, maxZ = 1, done?: () => unknown) {
   if (VIEW !== 'canvas') setView('canvas');
+  advanceViewNavigation();
   leaveFocus();
   reveal(n); pushHistory(); activate(n.id);
   animateTo(camTarget(n.x, n.y, n.w, n.h, maxZ), done, n.id);
 }
 export function jumpBuffer(n: PageNode, pos: number) {
   if (VIEW === 'editor') return edOpen(n, pos);
+  const buf = n.buf;
   jumpNode(n, 1, () => {
+    if (VIEW !== 'canvas' || nav !== viewNavigation || S.nodes[n.id] !== n ||
+        (buf && (!n.buf || frBufNow(buf) !== frBufNow(n.buf)))) return;
     if (FR.on) { if (n.buf) frFocus(n, (f, b) => f.setPoint(Math.min(pos, b.text.length))); return; }
     roScrollTo(n, pos);
   });
+  const nav = viewNavigation;
 }
 export function jumpRef(r: RefNode, onQuoteSettled?: () => void) {
   const n = S.nodes[r.src?.node]; if (!n) return toast('The source node is gone.');
