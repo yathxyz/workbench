@@ -477,10 +477,12 @@ def main():
         etag = request("GET", "/api/board", auth())[1].get("etag", "")
         st_put = request("PUT", "/api/board", json_auth + [("If-Match", etag)], json.dumps(board).encode())[0]
         st_get, _, back = request("GET", "/api/board", auth())
+        stored = body_json(back)
+        board_id = stored.pop("boardId", None) if isinstance(stored, dict) else None
         r = wbctl.pty_session(caddy_ep, "t-s21", spawn=False, timeout=10)
         time.sleep(0.5)
         t.check("T-S21 a board with a cmd/env node is stored as data (PUT 204, GET returns it)",
-                (st_put, st_get) == (204, 200) and body_json(back) == board, repr((st_put, st_get, back[:80])))
+                (st_put, st_get) == (204, 200) and bool(board_id) and stored == board, repr((st_put, st_get, back[:80])))
         t.check("T-S21 nothing spawned; its card opens not_found",
                 sids(h) == before and (r["error"] or {}).get("code") == "not_found" and not pwned21.exists(),
                 repr((before, sids(h), r["error"])))

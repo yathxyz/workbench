@@ -318,7 +318,7 @@ export function deskRestore(view: Partial<BoardViewState> | null | undefined) {
 }
 // Join the other windows of this board, and yield a desk another window already shows.
 export function winInit() {
-  if (typeof BroadcastChannel !== 'function') return;
+  if (!boardScope || typeof BroadcastChannel !== 'function') return;
   try { WIN.ch = new BroadcastChannel('wb-desks-' + boardScope); } catch { return; }
   WIN.ch.onmessage = e => { try { winHear(e.data || {}); } catch (err) { console.warn('desk window message', err); } };
   addEventListener('pagehide', () => WIN.post({ t: 'bye' }));

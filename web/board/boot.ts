@@ -108,7 +108,7 @@ export async function boot() {
   setRpc(new Rpc());
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
   setBoard(v === 5 ? b.body! : seed());   // the server's empty board and Reset Board both start from the seed
-  bindBoardScope(S, b.etag);
+  bindBoardScope(b.scope);
   setStoredCamera(S.cam); S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) };
   // F-A22: the view comes from this device; a board from before it lends its own view once, and one saved inside a
   // perspective is turned back into the manual layout here.

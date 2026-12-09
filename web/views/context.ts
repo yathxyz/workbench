@@ -1,4 +1,4 @@
-import { viewKey } from '../board/persistence';
+import { boardScope, viewKey } from '../board/persistence';
 import { store } from '../core/dom';
 import { frViewFrame } from '../pages/edwin';
 import { hFetch, hostByName } from '../places/filesystem';
@@ -20,9 +20,10 @@ export function viewContext(id: string, open: ViewContext['open']): ViewContext 
   const key = () => `${viewKey()}:v1:${id}`;
   return { frame: frViewFrame, files, sessions: sessionClient, brain: brainClient, commands: viewCommands, open, state: {
     read() {
+      if (!boardScope) return null;
       try { const v = JSON.parse(store.get(key()) || 'null'); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; }
       catch { return null; }
     },
-    write(value) { store.set(key(), JSON.stringify(value)); },
+    write(value) { if (boardScope) store.set(key(), JSON.stringify(value)); },
   } };
 }

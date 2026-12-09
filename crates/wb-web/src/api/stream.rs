@@ -130,7 +130,7 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use axum::response::IntoResponse;
-    use tokio::sync::{Mutex, broadcast, watch};
+    use tokio::sync::{broadcast, watch};
     use wb_proto::hub::{Kind, Summary};
 
     #[tokio::test]
@@ -163,7 +163,7 @@ mod tests {
             feed: tx.clone(),
             observed: None,
             git_metadata: Default::default(),
-            board_lock: Mutex::default(),
+            board_lock: Default::default(),
             pages: Default::default(),
             shutdown,
             sockets: watch::channel(0).0,

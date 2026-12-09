@@ -1,5 +1,4 @@
-import { authBar, backoff, bar, barClear, bootFetch, type BootFetched, NET, netKick, netSet } from './connection';
-import { INFO } from './rpc';
+import { authBar, backoff, bar, barClear, BOARD_SCOPE_HEADER, bootFetch, type BootFetched, NET, netKick, netSet } from './connection';
 import { cancelCardFlight, snapshotText } from '../canvas/camera';
 import { badgeOf, mount, place, placeFrame, renderTree, updateAllTitles } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
@@ -31,24 +30,19 @@ export let ADOPTING = false;   // applying another tab's board: nothing in it is
 export function dirty() { if (!S || ADOPTING) return; clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; save(); }, 500); }
 // Resolve once at boot, not during a reconnect to a potentially different server.
 export let boardScope = '';
-export function bindBoardScope(b: Board, etag: string | null) {
-  // Two tabs migrating the same legacy revision agree without a migration PUT.
-  // Each new seed gets its own identity, including a reset at the same path.
-  b.boardId ||= etag && etag !== '"empty"' ? 'legacy:' + etag : crypto.getRandomValues(new Uint32Array(4)).join('-');
-  boardScope = JSON.stringify([INFO!.board || INFO!.host, b.boardId]);
-}
+export function bindBoardScope(scope: string | null) { boardScope = scope || ''; }
 const camKey = () => 'wb-cam-' + boardScope;
-export function camLoad(): Cam | null { try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
-export function dirtyCam() { clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
+export function camLoad(): Cam | null { if (!boardScope) return null; try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
+export function dirtyCam() { if (!boardScope) return; clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
 // The view is per device too (F-A22): the entered workspace, the focus tabs and the
 // perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
 // opens the board as it was made.
 const VIEW_KEYS = ['view', 'ws', 'focusTabs', 'persp', 'manual', 'edPage'];
 export const viewKey = () => 'wb-view-' + boardScope;
-export function viewLoad(): Partial<BoardViewState> | null { try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
+export function viewLoad(): Partial<BoardViewState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
 let viewSaveDeferred = false;
 export function viewSave() {
-  if (!S || !BOOTED) return;
+  if (!S || !BOOTED || !boardScope) return;
   if (ADOPTING) { viewSaveDeferred = true; return; }
   store.set(viewKey(), JSON.stringify({ view: S.view, ws: S.ws || null, focusTabs: S.focusTabs || [], persp: perspCur(), desk: DESK.cur, prevDesk: DESK.prev, scratch: DESK.scratch, deskCams: DESK.cams, ring: RING.list, overlay: OVL.ids }));
   winSave();
@@ -68,7 +62,7 @@ export const WIN = { id: Math.random().toString(36).slice(2, 10), since: Date.no
   who(slot: number): string | null { if (!slot) return null; for (const [id, w] of this.seen) if (w.desk === slot) return id; return null; },
   post(m: DeskWinPost): void { try { this.ch?.postMessage({ ...m, win: this.id, since: this.since }); } catch {} } };
 const winKey = () => 'wb-desk-' + boardScope;
-export function winLoad(): Partial<BoardWinState> | null { try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
+export function winLoad(): Partial<BoardWinState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
 function winSave() {
   try { sessionStorage.setItem(winKey(), JSON.stringify({ desk: DESK.cur, prevDesk: DESK.prev })); } catch {}
   const d = String(DESK.cur); if (d !== WIN.told) { WIN.told = d; WIN.post({ t: 'desk', desk: DESK.cur }); }
@@ -105,35 +99,48 @@ export function serialize(): string {
 }
 // One PUT in flight: each 204 carries the ETag the next PUT's If-Match needs (30 §2.3).
 export const SAVE: SaveState = { busy: false, again: false, paused: null, pending: false, err: 0, theirs: null, lastJson: null, recheck: null, retryT: null, leaving: false, dbQueue: new Set() };
+let verifying = false, verification = 0, overwriteTag: string | null = null;
+export function boardWriteHeaders(tag = BOARD_ETAG): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (tag) headers['If-Match'] = tag;
+  if (boardScope) headers[BOARD_SCOPE_HEADER] = boardScope;
+  return headers;
+}
 export function save(): void {
   if (!S || !BOOTED) return;
   if (DESK.cur) { deskRecord(); viewSave(); }   // a scratch desk's rectangles live in the view
-  if (SAVE.paused) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
+  if (SAVE.paused || verifying) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
   if (SAVE.busy) { SAVE.again = true; return; }
   const json = serialize();
-  if (json === SAVE.lastJson) { SAVE.pending = false; SAVE.err = 0; barClear('save'); return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
+  if (!overwriteTag && json === SAVE.lastJson) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
   SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
-  fetch('/api/board', { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: json })
+  fetch('/api/board', { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
     .then(async r => {
-      if (r.status === 204) { setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.err = 0; SAVE.pending = SAVE.again; barClear('save'); if (FR.hold.size) frRelease(json); return; }
+      if (r.status === 204) {
+        setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.pending = SAVE.again;
+        if (SAVE.err) barClear('save'); SAVE.err = 0;
+        if (FR.hold.size) frRelease(json);
+        if (overwriteTag) { overwriteTag = null; dbFlush(); }
+        return;
+      }
       if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.paused = 'auth'; return netSet('signed_out'); }
       if (r.status === 412) {
-        const theirs = (await r.json().catch(() => ({}))).etag;
-        if (snapOnly(json)) { SAVE.recheck = theirs || 'stale'; SAVE.again = false; return; }   // only a page snapshot: take their board (boardChanged, below)
-        SAVE.theirs = theirs; SAVE.paused = 'conflict'; return conflictBar();
+        overwriteTag = null;
+        SAVE.recheck = ''; SAVE.again = false;   // verify with a fresh GET after this PUT leaves flight
+        return;
       }
       throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     })
     .catch(e => { SAVE.err++; SAVE.again = false; bar('save', 'Board not saved: ' + e.message + '. Retrying…'); SAVE.retryT = setTimeout(save, backoff(SAVE.err)); netKick(); })
     .finally(() => {
       SAVE.busy = false;
+      if (SAVE.recheck !== null) { const e = SAVE.recheck; SAVE.recheck = null; void boardChanged(e || null); }
       if (SAVE.again && !SAVE.paused) { SAVE.again = false; save(); }
-      if (SAVE.recheck) { const e = SAVE.recheck; SAVE.recheck = null; boardChanged(e); }
     });
 }
 // A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those).
 export const changed = (): boolean => (saveT !== null || SAVE.pending) && serialize() !== SAVE.lastJson;
-export const unsaved = (): boolean => !!SAVE.paused || changed();
+export const unsaved = (): boolean => !!SAVE.paused || !!overwriteTag || changed();
 export function changeCount(): number {   // this tab's changes against the board it last loaded or saved
   const a: Board = JSON.parse(serialize()), b: Partial<Board> = JSON.parse(SAVE.lastJson || '{}'), an = a.nodes || {}, bn = b.nodes || {};
   let c = 0;
@@ -141,33 +148,80 @@ export function changeCount(): number {   // this tab's changes against the boar
   for (const k of ['edges', 'strokes', 'shapes'] as const) if (JSON.stringify(a[k] || []) !== JSON.stringify(b[k] || [])) c++;
   return c;
 }
-function conflictBar() {
+const reloadBoard = () => { SAVE.leaving = true; location.reload(); };
+function conflictBar(tag: string) {
   const c = changeCount();
+  SAVE.theirs = tag;
   bar('conflict', `The board changed in another tab or device. This tab: ${c} change${c === 1 ? '' : 's'}; server: newer.`, [
-    ['Load it', () => { SAVE.leaving = true; location.reload(); }],
-    ['Overwrite with this tab', () => { setBoardEtag(SAVE.theirs); SAVE.paused = null; SAVE.lastJson = null; barClear('conflict'); save(); dbFlush(); }],
+    ['Load it', reloadBoard],
+    ['Overwrite with this tab', () => void verifyBoard(tag)],
   ]);
+}
+function blockedBoard(text: string, retry = false) {
+  SAVE.paused = 'conflict';
+  SAVE.theirs = null;
+  bar('conflict', text, retry ? [['Retry', () => void verifyBoard()], ['Reload', reloadBoard]] : [['Reload', reloadBoard]]);
 }
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
 const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v) : v));
-const snapOnly = (json = serialize()): boolean => FR.on && !SAVE.paused && SAVE.lastJson != null && noSnap(json) === noSnap(SAVE.lastJson);
+const snapOnly = (json: string): boolean => FR.on && SAVE.lastJson != null && noSnap(json) === noSnap(SAVE.lastJson);
 // /rpc board{etag}: another tab or device saved (F-A7). Each (re)connect brings one with the board's tag then, which
 // catches a save made before this tab's /rpc was subscribed: after its boot GET, or while it was disconnected.
 export async function boardChanged(etag: string | null): Promise<void> {
-  if (!BOOTED || etag === BOARD_ETAG) return;   // our own save
-  if (SAVE.busy) { SAVE.recheck = etag; return; }          // our PUT's 204 may carry this very ETag
-  if (unsaved() && !snapOnly()) { if (SAVE.paused !== 'auth') { SAVE.theirs = etag; SAVE.paused = 'conflict'; conflictBar(); } return; }
-  let b: BootFetched<Board>; try { b = await bootFetch<Board>('/api/board'); } catch { return netKick(); }
-  if (b.etag === BOARD_ETAG || b.body?.v !== 5) return;
-  if (unsaved() && !snapOnly()) { SAVE.theirs = b.etag; SAVE.paused = 'conflict'; return conflictBar(); }
-  if (b.body.boardId && b.body.boardId !== S.boardId) {
-    SAVE.paused = 'conflict';
-    bar('conflict', 'A different board is now served here. Reload to switch boards.', [['Reload', () => location.reload()]]);
+  if (!BOOTED || etag && etag === BOARD_ETAG && !verifying && !SAVE.paused) return;
+  if (SAVE.busy) { if (SAVE.recheck !== '') SAVE.recheck = etag ?? ''; return; }   // our 204 may carry this ETag
+  await verifyBoard();
+}
+
+async function verifyBoard(approved?: string): Promise<void> {
+  if (NET.state === 'signed_out') return;
+  const seq = ++verification;
+  verifying = true;
+  overwriteTag = null;
+  if (SAVE.paused === 'conflict') {
+    SAVE.theirs = null;
+    bar('conflict', 'Checking which board is served here…');
+  }
+  let b: BootFetched<Board | null>;
+  try { b = await bootFetch<Board | null>('/api/board'); }
+  catch (e) {
+    if (seq !== verification) return;
+    verifying = false;
+    if (SAVE.paused !== 'auth') blockedBoard('Could not verify the current board. This tab has not been changed.', true);
+    if ((e as BootError).kind === 'signed_out') netSet('signed_out'); else netKick();
     return;
   }
-  boardAdopt(b.body); setBoardEtag(b.etag);
+  if (seq !== verification) return;   // a later notice or action superseded this response
+  verifying = false;
+  if (SAVE.paused === 'auth') return;
+  const v = b.body?.v;
+  const seed = v === 0 || (b.body === null && b.etag === '"empty"');
+  if (!b.etag || !b.scope || !boardScope || (!seed && v !== 5)) {
+    return blockedBoard('The current board could not be identified. Reload to check it.');
+  }
+  if (b.scope !== boardScope) return blockedBoard('A different board is now served here. Reload to switch boards.');
+  if (seed && b.etag !== BOARD_ETAG) return blockedBoard('The board was reset. Reload to open it.');
+  if (approved === b.etag) {
+    overwriteTag = approved;
+    SAVE.paused = null; barClear('conflict'); save();
+    return;
+  }
+  if (b.etag === BOARD_ETAG) {
+    if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
+    if (SAVE.pending) save();
+    return;
+  }
+  const json = serialize();
+  if (approved || ((saveT !== null || SAVE.pending) && json !== SAVE.lastJson && !snapOnly(json))) {
+    SAVE.paused = 'conflict'; return conflictBar(b.etag);
+  }
+  if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
+  clearTimeout(saveT); clearSaveTimer(); clearTimeout(SAVE.retryT);
+  SAVE.pending = false;
+  if (SAVE.err) barClear('save'); SAVE.err = 0;
+  boardAdopt(b.body!); setBoardEtag(b.etag);
   // snapOnly() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
   // fewer (only the pages it had open) is made to follow them here, and saved.
   if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }

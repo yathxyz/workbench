@@ -26,7 +26,7 @@ type NodeKind = 'term' | 'buffer' | 'ref' | 'acp' | 'frame' | 'artifact' | 'web'
 /* The persisted board from /api/board (v 5; a reset writes {"v":0}). Only runtime records reserve _-prefixed fields. */
 interface Board {
   v: number;
-  boardId?: string;                    // stable across saves; legacy boards acquire one on their next write
+  boardId?: string;                    // stored board generation; the server supplies the configured-board scope separately
   nodes: Record<string, BoardNode>;
   edges: Edge[];
   strokes: Stroke[];
@@ -430,7 +430,7 @@ type HubStatus = 'up' | 'down' | 'incompatible';
 interface SaveState {
   busy: boolean; again: boolean; paused: null | 'auth' | 'conflict';
   pending: boolean; err: number; theirs: string | null; lastJson: string | null;   // err: failed PUTs in a row; theirs: the other side's ETag
-  recheck: string | null; retryT: number | null | undefined; leaving: boolean; dbQueue: Set<ArtifactNode>;   // recheck: an ETag to look at once the PUT ends
+  recheck: string | null; retryT: number | null | undefined; leaving: boolean; dbQueue: Set<ArtifactNode>;   // recheck: an ETag to look at after the PUT (empty string forces a check)
 }
 /* Why a boot fetch failed (bootFetch). */
 interface BootError { kind: 'net' | 'signed_out' | 'forbidden' | 'http' | 'not_json' | 'format'; status?: number; v?: number | string }

@@ -147,14 +147,15 @@ function netChip(): void {
   c.onclick = s === 'signed_out' ? () => window.open(SIGN_IN, '_blank', 'noopener') : null;
 }
 // Boot fetches (30 §2.2): a manual redirect is how an expired sign-in shows up.
-export interface BootFetched<T> { body: T; etag: string | null }
+export const BOARD_SCOPE_HEADER = 'X-Workbench-Board-Scope';
+export interface BootFetched<T> { body: T; etag: string | null; scope: string | null }
 export async function bootFetch<T = unknown>(path: string): Promise<BootFetched<T>> {   // throws {kind, status?}
   let r: Response; try { r = await fetch(path, { redirect: 'manual', cache: 'no-store' }); } catch { throw { kind: 'net' }; }
   if (r.type === 'opaqueredirect' || r.status === 401) throw { kind: 'signed_out' };
   if (r.status === 403) throw { kind: 'forbidden' };
   if (!r.ok) throw { kind: 'http', status: r.status };
   if (!/^application\/json\b/i.test(r.headers.get('content-type') || '')) throw { kind: 'not_json' };
-  try { return { body: await r.json(), etag: r.headers.get('ETag') }; } catch { throw { kind: 'not_json' }; }
+  try { return { body: await r.json(), etag: r.headers.get('ETag'), scope: r.headers.get(BOARD_SCOPE_HEADER) }; } catch { throw { kind: 'not_json' }; }
 }
 export let bootTries = 0, bootTimer: number | null = null;
 export function resetBootTries(): void { bootTries = 0; }

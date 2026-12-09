@@ -56,10 +56,24 @@ pub fn split_utf8(s: &str, max: usize) -> Vec<&str> {
 /// Replaces `path` with `data` atomically: a 0600 temp file next to it, fsync, rename,
 /// then an fsync of the directory. Returns the metadata of the new file.
 pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<Metadata> {
+    atomic_save(path, data, true)
+}
+
+/// Like `atomic_write`, but fails instead of replacing an existing destination.
+pub fn atomic_create(path: &Path, data: &[u8]) -> io::Result<Metadata> {
+    atomic_save(path, data, false)
+}
+
+fn atomic_save(path: &Path, data: &[u8], replace: bool) -> io::Result<Metadata> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::Error::other("not a file path"));
     };
-    let tmp = dir.join(format!(".{}.wbtmp", name.to_string_lossy()));
+    let name = name.to_string_lossy();
+    let tmp = dir.join(if replace {
+        format!(".{name}.wbtmp")
+    } else {
+        format!(".{name}.{}.wbtmp", std::process::id())
+    });
     let _ = fs::remove_file(&tmp);
     let written = (|| -> io::Result<Metadata> {
         let mut f = OpenOptions::new()
@@ -70,7 +84,12 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<Metadata> {
         f.write_all(data)?;
         f.sync_all()?;
         let meta = f.metadata()?;
-        fs::rename(&tmp, path)?;
+        if replace {
+            fs::rename(&tmp, path)?;
+        } else {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            renameat_with(CWD, &tmp, CWD, path, RenameFlags::NOREPLACE)?;
+        }
         Ok(meta)
     })();
     if written.is_err() {

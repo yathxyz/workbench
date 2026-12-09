@@ -87,11 +87,12 @@ def board(t, h):
     t.check("board: a fresh boardsDir gives null with ETag \"empty\"",
             (st, body, hd.get("etag"), hd.get("cache-control")) == (200, b"null", EMPTY, "no-store"),
             repr((st, body[:80], hd.get("etag"), hd.get("cache-control"))))
+    empty = board_file.read_bytes()
 
     first = json.dumps({"nodes": [{"id": "a1"}], "edges": []}).encode()
     st, _, body = put(first)
     t.check("board: PUT without If-Match is 428 and writes nothing",
-            (st, body) == (428, {"error": "If-Match required"}) and not board_file.exists(), repr((st, body)))
+            (st, body) == (428, {"error": "If-Match required"}) and board_file.read_bytes() == empty, repr((st, body)))
 
     st, hd, _ = put(first, EMPTY)
     tag1 = hd.get("etag")
