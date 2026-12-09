@@ -37,7 +37,7 @@ const VIEW_KEYFN: Record<string, (e: KeyboardEvent) => unknown> = { ranger: e =>
 export function registerKeyboard(): void {
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     if (LEADER.pass) return;
-    if (VIEW === 'tasks' && $('#v-tasks dialog[open]')) return;   // native modal owns focus, Escape and form keys
+    if ($('#grant:modal') || (VIEW === 'tasks' && $('#v-tasks dialog[open]'))) return;   // native modal owns focus, Escape and form keys
     const k = WBKeys.keyName(e); if (!k) return;
     if (e.repeat && (LEADER.on || k === leaderKeyName())) { e.preventDefault(); e.stopPropagation(); return; }   // a held leader is one press: its auto-repeat would pass the key through
     if (LEADER.on) { e.preventDefault(); e.stopPropagation(); leaderKey(k, e); return; }

@@ -20,27 +20,27 @@ check('artifact handshake', st.hello === true && st.notice === true && !!st.head
 const artFrame = async (pg: import('playwright-core').Page, i = 0) => (await pg.$$('.art-frame'))[i].contentFrame();
 let fr = await artFrame(p);
 check('frame present', !!fr);
-await fr!.click('#count'); await p.click('#grant-allow'); await sleep(800);
+const allowPermission = async () => { await p.click('#grant-review'); await p.click('#grant-allow'); };
+await fr!.click('#count'); await allowPermission(); await sleep(800);
 check('db set/get through bridge', (await fr!.textContent('#out'))!.includes('count = 1'), await fr!.textContent('#out'));
 await fr!.click('#count'); await sleep(600);
 check('db persists', (await fr!.textContent('#out'))!.includes('count = 2'));
 await fr!.click('#ask'); await sleep(800);
-const grantVisible = await p.evaluate(() => !document.querySelector<HTMLElement>('#grant')!.hidden);
-check('grant prompt shown for sample', grantVisible);
-await p.click('#grant-allow'); await sleep(800);
+check('The host offers to review the sample request without opening consent', await p.locator('#grant-review').isEnabled() && await p.locator('#grant').isHidden());
+await allowPermission(); await sleep(800);
 check('sampling disabled by the server rejects with code', (await fr!.textContent('#out'))!.includes('failed: sampling_disabled'), await fr!.textContent('#out'));
 const nsCheck = await fr!.evaluate(async () => { const s = await wb.use('sample'); const d = await wb.use('db'); const x = await wb.use('nope'); const perm = await wb.use('permissions'); return { frozen: Object.isFrozen(s) && Object.isFrozen(d), same: (await wb.use('db')) === d, nope: x, st: await perm.state('sample'), limits: await s.limits() }; });
 check('namespaces frozen, memoised, unknown null, permissions state', nsCheck.frozen && nsCheck.same && nsCheck.nope === null && nsCheck.st === 'granted', JSON.stringify(nsCheck));
 // artifact.publish from inside the page -> new version, frame reloads
 fr!.evaluate(() => { wb.use('artifact').then(a => a.publish('<title>Hi2</title><p id=v2>second</p>')).catch(() => {}); }).catch(() => {});
-await sleep(800); if (await p.evaluate(() => !document.querySelector<HTMLElement>('#grant')!.hidden)) await p.click('#grant-allow');
+await allowPermission();
 await sleep(1500);
 fr = await artFrame(p);
 st = await p.evaluate(() => { const n = Object.values<ArtifactNode>(window.__canvas.S.nodes).find(n => n.kind === 'artifact')!; return { versions: n.versions!.length, head: n.head }; });
 check('artifact.publish makes a version and reloads', st.versions === 2 && !!st.head && await fr!.textContent('#v2') === 'second', JSON.stringify(st));
 // db query / onSnapshot
 const dbDecision = fr!.evaluate(async () => (await wb.use('permissions')).request('db'));
-await p.click('#grant-allow'); await dbDecision;
+await allowPermission(); await dbDecision;
 const q = await fr!.evaluate(async () => { try { const db = await wb.use('db'); const col = db.collection('items'); await col.doc('a').set({ n: 3, tag: 'x' }); await col.doc('b').set({ n: 1, tag: 'x' }); await col.doc('c').set({ n: 2, tag: 'y' });
   const got = await col.where('tag', '==', 'x').orderBy('n', 'desc').get(); let snaps = 0; const un = col.onSnapshot((s: { size: number }) => { snaps = s.size; }); await new Promise(r => setTimeout(r, 100)); await col.doc('d').set({ n: 9 }); await new Promise(r => setTimeout(r, 100)); un();
   return { ids: got.docs.map((d: { id: string }) => d.id), size: got.size, snaps }; } catch (e) { return { error: JSON.stringify(e), msg: String(e && e.message) }; } });
@@ -105,12 +105,12 @@ const firstOpen = await schemeBlockView();
 const blockView = `.artifact-view[data-artifact="${st.chart.id}"]`;
 await p.frameLocator(`${blockView} iframe`).locator('#hnv').waitFor();
 const blockDb = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('db'));
-await p.click('#grant-allow'); await blockDb;
+await allowPermission(); await blockDb;
 const again = await schemeBlockView();
 check('Frame-local Scheme reopens the same block view without replacing its iframe or port', firstOpen.opened && again.opened && again.kept &&
   await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => await (await wb.use('db')).doc('state/unwritten').get().then((snap: { exists: boolean }) => !snap.exists)));
 const blockGrant = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('sample'));
-await p.click('#grant-allow'); await blockGrant;
+await allowPermission(); await blockGrant;
 await p.evaluate(id => { const c = window.__canvas, d = c.pageText(id), i = d.indexOf('one'); c.pageEdit(c.S.nodes[id], i, i + 3, 'uno'); }, st.page);
 check('block card: an edit to the block reloads the card', await until(async () => (await p.frameLocator(`.node[data-id="${st.chart.id}"] iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
 check('An open block view follows the same page edit', await until(async () => (await p.frameLocator(`${blockView} iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));

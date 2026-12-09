@@ -7,6 +7,7 @@ import { api, boardFile, dpage, H, settled } from '../daemon.mts';
 // head in an opaque-origin srcdoc frame with the bridge, as block cards do.
 await section('N12-N15, N33', async () => {
   const P = await dpage();
+  const decideGrant = async (choice: 'allow' | 'deny') => { await P.click('#grant-review'); await P.click('#grant-' + choice); };
   let root: string | null = null;
   try {
     const id: string = root = await P.evaluate(async () => (await window.__canvas.newArtifact('n12')).id);
@@ -19,13 +20,13 @@ await section('N12-N15, N33', async () => {
     const fr = await frameOf();
     const origin = await fr!.evaluate(() => self.origin);
     const written = P.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/db/' + id && r.ok());
-    await fr!.locator('#count').press('Enter'); await P.click('#grant-allow');
+    await fr!.locator('#count').press('Enter'); await decideGrant('allow');
     await fr!.waitForFunction(() => document.querySelector('#out')?.textContent?.includes('count = 1'));
     await written;
     check('N33: the artifact frame\'s origin is null, it has no allow-same-origin, and the bridge answers (db)', origin === 'null' && !/allow-same-origin/.test(live?.sandbox || '') && (await fr!.textContent('#out'))!.includes('count = 1'), JSON.stringify({ origin, sandbox: live?.sandbox, out: await fr!.textContent('#out') }));
     // N13: artifact.publish from inside the page makes a version on the server and the frame reloads; a stale writer gets 409.
     fr!.evaluate(() => { wb.use('artifact').then(a => a.publish('<title>Hi2</title><p id=v2>second</p>')).catch(() => {}); }).catch(() => {});
-    await until(() => P.evaluate(() => !document.querySelector<HTMLElement>('#grant')!.hidden), 3000); if (await P.evaluate(() => !document.querySelector<HTMLElement>('#grant')!.hidden)) await P.click('#grant-allow');
+    await decideGrant('allow');
     const v2 = await until(async () => { const f = await frameOf(); return f && await f.$('#v2').catch(() => null) ? f : null; }, 8000);
     const s2 = await (await api('/api/artifact/' + id)).json();
     const stale = await api('/api/artifact/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: 'x', ifMatch: srv.meta.head }) });
@@ -68,7 +69,7 @@ await section('N12-N15, N33', async () => {
     // Both bridges start their ids at c1. Unsubscribing a card must not remove the view's listener.
     const card = (await frameOf())!;
     const dbPermission = card.evaluate(async () => (await wb.use('permissions')).request('db'));
-    await P.click('#grant-allow'); await dbPermission;
+    await decideGrant('allow'); await dbPermission;
     const stop = await card.evaluateHandle(async () => (await wb.use('db')).doc('watch/card').onSnapshot(() => {}));
     await card.evaluate(async () => (await wb.use('db')).doc('watch/card').get());
     await fv.evaluate(async () => {
@@ -87,11 +88,22 @@ await section('N12-N15, N33', async () => {
     const agent = await publish('view-cap', '<p id="first">first</p>', { open: {} });
     try {
       let av = await viewFrame(agent, '#first');
+      await P.locator('#view-name').focus();
+      const managed = await av.evaluate(async () => (await wb.use('permissions')).manage().catch(() => false));
+      check('An artifact cannot open the host permission manager', managed === false && await P.locator('#palette').isHidden());
+      await P.locator('#view-name').focus();
       const denied = av.evaluate(async () => {
         try { await (await wb.use('open'))('graph'); return 'opened'; } catch (e) { return e.code; }
       });
-      await P.click('#grant-deny');
-      check('An agent-created artifact view cannot navigate after denial', await denied === 'not_granted' &&
+      await P.locator('#grant-review:enabled').waitFor();
+      check('A pending artifact request leaves host focus in place and does not open a dialog',
+        await P.locator('#grant').isHidden() && await P.locator('#view-name').evaluate(b => b === document.activeElement));
+      await P.click('#grant-review');
+      check('The host opens a modal on Deny naming the artifact id and revision', await P.locator('#grant-deny').evaluate(b =>
+        b === document.activeElement && !!b.closest('dialog:modal')) && (await P.textContent('#grant-text'))!.includes(agent));
+      await P.keyboard.press('Escape');
+      check('Dismissing consent settles the request as denied', await denied === 'not_granted');
+      check('An agent-created artifact view cannot navigate after denial',
         await P.evaluate(id => document.body.dataset.view === `artifact:${id}`, agent));
 
       // Replacing the declarations with an empty set removes open and its grant in both presentations.
@@ -102,7 +114,7 @@ await section('N12-N15, N33', async () => {
       await publish('view-cap', '<p id="third">third</p>', { open: {} });
       av = await viewFrame(agent, '#third');
       const allowed = av.evaluate(async id => { await (await wb.use('open'))('artifact', { kind: 'artifact', id }); }, id);
-      await P.click('#grant-allow'); await allowed;
+      await decideGrant('allow'); await allowed;
       check('Explicitly granted open delivers the requested target and shares the grant with the card',
         await P.evaluate(({ agent, id }) => document.body.dataset.view === `artifact:${id}` && window.__canvas.S.nodes[agent].grants.open === 'granted', { agent, id }) &&
         await P.frameLocator(`.node[data-id="${agent}"] iframe`).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
@@ -110,7 +122,7 @@ await section('N12-N15, N33', async () => {
       await publish('view-cap', '<p id="locked">permissions</p>', { db: {}, downloads: {}, room: {}, sample: {} });
       av = await viewFrame(agent, '#locked');
       const denies = av.evaluate(async () => (await wb.use('permissions')).request(['db', 'downloads', 'room', 'sample']));
-      for (let i = 0; i < 4; i++) await P.click('#grant-deny');
+      for (let i = 0; i < 4; i++) await decideGrant('deny');
       await denies;
       const decisions = await av.evaluate(async () => {
         const doc = (await wb.use('db')).doc('test/new');
@@ -129,7 +141,7 @@ await section('N12-N15, N33', async () => {
         (await (await wb.use('permissions')).state('open')) === 'prompt'));
       // Observe consent state, never exercise a privileged handler in the replacement.
       await av.evaluate(() => { void wb.use('permissions').then(p => p.request('sample')); });
-      await P.locator('#grant').waitFor();
+      await P.click('#grant-review'); await P.locator('#grant:modal').waitFor();
       const { promise: paused, resolve: pause } = Promise.withResolvers<void>();
       const { promise: resume, resolve: release } = Promise.withResolvers<void>();
       await P.route('**/api/artifact/' + agent, async route => {
@@ -164,7 +176,7 @@ await section('N12-N15, N33', async () => {
         await P.evaluate(id => window.__canvas.openView('artifact', { kind: 'artifact', id }), fileId);
         const fileFrame = await viewFrame(fileId, '#file-a');
         const decide = fileFrame.evaluate(async () => (await wb.use('permissions')).request('sample'));
-        await P.click('#grant-allow'); await decide;
+        await decideGrant('allow'); await decide;
         fs.writeFileSync(file, '<p id="file-b">second</p>');
         const next = await viewFrame(fileId, '#file-b');
         check('A watched file needs fresh consent when its content changes', await next.evaluate(async () =>
@@ -175,7 +187,7 @@ await section('N12-N15, N33', async () => {
       await publish('n12', '<!doctype html><html><p id="request">request</p></html>', { open: {} });
       const requesting = await viewFrame(id, '#request');
       await requesting.evaluate(() => { void wb.use('open').then(open => open('graph')).catch(() => {}); });
-      await P.locator('#grant').waitFor({ state: 'visible' });
+      await P.click('#grant-review'); await P.locator('#grant:modal').waitFor();
       await P.evaluate(id => window.__canvas.removeNode(id), id);
       check('Removing an artifact dismisses its pending grant and disposes its full-size presentation',
         await P.locator('#grant').isHidden() && await P.locator(pane(id)).count() === 0 && await P.evaluate(() => document.body.dataset.view === 'canvas'));

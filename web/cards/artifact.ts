@@ -57,11 +57,14 @@ function checkNode(n: ArtifactNode, signal?: AbortSignal) {
 }
 function revisionOf(n: ArtifactNode): string | undefined {
   const s = sources.get(n);
-  if (!s?.revision || s.publishing || S.nodes[n.id] !== n || s.revision !== n.grantRevision) return;
+  if (!s?.revision || s.publishing || S.nodes[n.id] !== n) return;
   return (n.block ? blockOf(n)?.code === s.card.blockCode : n.head === s.revision) ? s.revision : undefined;
 }
+function decision(n: ArtifactNode, revision: string | undefined, cap: string) {
+  return revision && revision === n.grantRevision ? n.grants[cap] : undefined;
+}
 function authorized(n: ArtifactNode, revision: string | undefined, cap: string) {
-  return !!revision && revision === revisionOf(n) && declared(n, cap) && n.grants[cap] === 'granted';
+  return !!revision && revision === revisionOf(n) && declared(n, cap) && decision(n, revision, cap) === 'granted';
 }
 function revokeCalls(n: ArtifactNode) {
   for (const p of sources.get(n)?.panes || []) {
@@ -74,9 +77,15 @@ function revokeCalls(n: ArtifactNode) {
   }
 }
 function adoptRevision(n: ArtifactNode, revision: string | undefined) {
-  if (n.grantRevision !== revision || (!revision && Object.keys(n.grants).length)) {
-    n.grants = {}; n.grantRevision = revision; dirty();
-  }
+  if (revision && n.grantRevision === revision) return;
+  if (!n.grantRevision && !Object.keys(n.grants).length) return;   // rendering alone is not a board edit
+  n.grants = {}; delete n.grantRevision; dirty();
+}
+function decide(n: ArtifactNode, revision: string, cap: string, allow: boolean) {
+  if (n.grantRevision !== revision) { n.grants = {}; n.grantRevision = revision; }
+  n.grants[cap] = allow ? 'granted' : 'denied';
+  if (!allow) revokeCalls(n);
+  dirty();
 }
 
 // What a publish carries: a page, or files (index.html is the page; null or {delete} removes one).
@@ -248,7 +257,7 @@ export function syncArtifactPresentations() {
     } else if (s.stamp !== sourceStamp(n)) { if (n.file) artWatch(n); artMount(n, s.card); }
     else revokeCalls(n);
   }
-  const g = GRANT_Q[0]; if (g && g.n.grants[g.cap]) showGrant();
+  const g = GRANT_Q[0]; if (g && decision(g.n, g.revision, g.cap)) showGrant();
 }
 // A tool call's answer from the page.
 type ArtToolReply = Extract<ArtPageMsg, { t: 'tool_result' | 'tool_error' }>;
@@ -331,41 +340,62 @@ function cancelGrants(port: MessagePort) {
 function grant(n: ArtifactNode, port: MessagePort, cap: string): Promise<boolean> {
   const revision = revisionOf(n);
   if (!revision || connections.get(port)?.revision !== revision || !declared(n, cap)) return Promise.resolve(false);
-  if (n.grants[cap] === 'granted') return Promise.resolve(true);
-  if (n.grants[cap] === 'denied') return Promise.resolve(false);
+  const prior = decision(n, revision, cap);
+  if (prior) return Promise.resolve(prior === 'granted');
   const { promise, resolve } = Promise.withResolvers<boolean>();
   GRANT_Q.push({ n, port, revision, cap, res: resolve }); if (GRANT_Q.length === 1) showGrant();
   return promise;
 }
 function showGrant(): void {
-  const g = GRANT_Q[0], box = $('#grant')!;
-  if (!g) { box.hidden = true; $('#grant-allow')!.onclick = $('#grant-deny')!.onclick = null; return; }
+  const box = document.querySelector<HTMLDialogElement>('#grant')!;
+  const review = document.querySelector<HTMLButtonElement>('#grant-review')!;
+  box.onclose = box.oncancel = null; box.close();
+  const g = GRANT_Q[0];
+  review.disabled = !g; review.onclick = null;
+  $('#grant-allow')!.onclick = $('#grant-deny')!.onclick = null;
+  if (!g) return;
   const valid = () => revisionOf(g.n) === g.revision && connections.get(g.port)?.revision === g.revision && declared(g.n, g.cap);
-  if (!valid() || g.n.grants[g.cap]) {
-    GRANT_Q.shift(); g.res(valid() && g.n.grants[g.cap] === 'granted'); return showGrant();
+  const prior = decision(g.n, g.revision, g.cap);
+  if (!valid() || prior) {
+    GRANT_Q.shift(); g.res(valid() && prior === 'granted'); return showGrant();
   }
-  box.hidden = false;
-  $('#grant-text', box)!.textContent = `Artifact "${g.n.name}" (${g.n.id}, revision ${g.revision}) wants to ${CAP_TEXT[g.cap] || 'use ' + g.cap}.`;
   const finish = (v: boolean) => {
     if (g !== GRANT_Q[0]) return;
     const applies = valid();
-    if (applies) { g.n.grants[g.cap] = v ? 'granted' : 'denied'; if (!v) revokeCalls(g.n); dirty(); }
+    if (applies) decide(g.n, g.revision, g.cap, v);
     GRANT_Q.shift(); g.res(applies && v); showGrant();
   };
-  $('#grant-allow')!.onclick = () => finish(true); $('#grant-deny')!.onclick = () => finish(false);
-  $('#grant-allow')!.focus();
+  // Only a press in the host toolbar opens consent. New requests never take focus,
+  // replace an open question, or automatically open the next one.
+  review.onclick = event => {
+    if (!event.isTrusted || g !== GRANT_Q[0] || !valid()) return;
+    $('#grant-text', box)!.textContent = `Artifact "${g.n.name}" (${g.n.id}, revision ${g.revision}) wants to ${CAP_TEXT[g.cap] || 'use ' + g.cap}.`;
+    box.oncancel = e => { e.preventDefault(); finish(false); };
+    box.onclose = () => { if (!box.open) finish(false); };
+    $('#grant-allow', box)!.onclick = e => { if (e.isTrusted) finish(true); };
+    $('#grant-deny', box)!.onclick = () => finish(false);
+    box.showModal();
+  };
 }
 async function hostPermissions(n: ArtifactNode, port: MessagePort, method: string, args: ArtPermArgs) {
-  const st = (name: string) => { const cap = name === 'self' ? 'artifact' : name; return declared(n, cap) && revisionOf(n) === connections.get(port)?.revision ? n.grants[cap] || 'prompt' : 'denied'; };
-  if (method === 'state') return st(args.name);
+  if (method === 'state') {
+    const cap = args.name === 'self' ? 'artifact' : args.name, revision = revisionOf(n);
+    return revision && revision === connections.get(port)?.revision && declared(n, cap) ? decision(n, revision, cap) || 'prompt' : 'denied';
+  }
   if (method === 'request') { const out: Record<string, 'granted' | 'denied'> = Object.create(null); for (const name of args.names || []) out[name] = (await grant(n, port, name === 'self' ? 'artifact' : name)) ? 'granted' : 'denied'; return out; }
-  if (method === 'manage') { artifactPermissions(n); return true; }
+  if (method === 'manage') throw { code: 'host_only', message: 'Manage permissions from the artifact’s host controls' };
   return null;
 }
 export function artifactPermissions(n: ArtifactNode) {
   const revision = revisionOf(n);
   if (!revision) return toast('Wait for the artifact revision to finish loading.');
-  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => { if (revisionOf(n) !== revision || !declared(n, c)) return; n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; revokeCalls(n); dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
+  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => {
+    const state = decision(n, revision, c);
+    return { l: `${state === 'granted' ? '✓' : state === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => {
+      if (revisionOf(n) !== revision || !declared(n, c)) return;
+      decide(n, revision, c, decision(n, revision, c) !== 'granted'); toast(`${n.name}: ${c} ${n.grants[c]}`);
+    } };
+  });
   openPicker(`Permissions for ${n.name} (${n.id}, revision ${revision}): card and view`, items);
 }
 // db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
