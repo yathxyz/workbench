@@ -22,11 +22,16 @@ export function sideTab() {
   S.sideTab = 'term';
   if (!S.dockTerm) { S.dockTerm = { id: 'dock', kind: 'term', name: 'dock', backend: 'pty', env: {}, _spawn: BOOTED } as TermNode; if (shellDefault()) S.dockTerm.shell = shellDefault(); dirty(); }
   if (!live.dock) { live.dock = { el: $('#side-term')!, body: $('#side-term-body')!, hdr: null }; mountTerm(S.dockTerm, live.dock); }
-  setTimeout(() => { live.dock.term?.focus(); live.dock.fitNow?.(); }, 60);
 }
 export function toggleDockTerm() {
   const open = document.body.classList.contains('side-open');
-  if (open) toggleSide(false); else { toggleSide(true); sideTab(); }
+  if (open) toggleSide(false);
+  else {
+    toggleSide(true);
+    sideTab();
+    // Restoring the dock at boot must not take the keyboard from the restored view.
+    live.dock.term?.focus();
+  }
 }
 
 // ------------------------------------------------------------------ chrome: docks, theme

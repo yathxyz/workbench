@@ -120,15 +120,22 @@ await section('Navigator selects only the current cold target', async () => {
 
 await section('Inherited names are ordinary relative filesystem addresses', async () => {
   const p = await state.browser.newPage({ serviceWorkers: 'block' });
+  const names = ['constructor', 'toString', '__proto__'];
   try {
+    await p.clock.install();
+    await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET'
+      ? { json: { v: 5, side: true, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"navigator"' } }
+      : { status: 204, headers: { etag: '"saved"' } }));
     await p.route(u => u.pathname === '/api/ls', r => {
       const path = new URL(r.request().url()).searchParams.get('path');
       return r.fulfill({ json: { path: '/test/' + path, entries: [{ name: 'listed', dir: false }] } });
     });
     await p.route(u => u.pathname === '/api/cat', r => r.fulfill({ json: { text: '' } }));
-    await p.goto(ORIGIN, { timeout }); await boot(p);
-    for (const name of ['constructor', 'toString', '__proto__']) {
-      const error = await open(p, 'fs:' + name).then(() => '', (e: Error) => e.message);
+    await p.goto(ORIGIN + '/#fs:' + names[0], { timeout }); await boot(p);
+    // Include delayed startup work: a restored dock must not take the navigator's keys.
+    await p.clock.runFor(100);
+    for (const [i, name] of names.entries()) {
+      const error = i ? await open(p, 'fs:' + name).then(() => '', (e: Error) => e.message) : '';
       check(`relative fs:${name} is listed`, !error && await at(p, 'fs:' + name) && await seen(p, '#rg-cur .nm', 'listed'), error);
       await p.keyboard.press('ArrowLeft');
       check(`ArrowLeft leaves the single-component relative path fs:${name}`,
