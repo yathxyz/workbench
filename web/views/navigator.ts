@@ -554,27 +554,28 @@ function showResolution(r: AddrResolution) {
   else rgGo(r.key);
 }
 
+async function visitSelection(key: string, wanted: RowSelection, missing: string): Promise<void> {
+  const listing = visitDirectory(key, wanted);
+  const here = navigation;
+  const result = listing?.status === 'pending' ? await listing.ready : listing;
+  if (VIEW !== 'ranger' || here !== navigation) return;
+  if (result && result.status !== 'ready') throw new Error(result.message);
+  if (!wanted.found) throw new Error(missing);
+}
+
 export async function openNavigatorTarget(t: JsonObject): Promise<void> {
   if (t.kind === 'file') {
     const path = t.path as string;
     if (!/^(\/|~\/)/.test(path)) throw new Error('Navigator files require an absolute path or ~/');
     const dir = path.slice(0, path.lastIndexOf('/')) || '/';
-    const name = path.slice(path.lastIndexOf('/') + 1), wanted: RowSelection = { matches: e => e.name === name };
-    const listing = visitDirectory(FS_PREFIX + dir, wanted)!;
-    const here = navigation;
-    const result = listing.status === 'pending' ? await listing.ready : listing;
-    if (VIEW !== 'ranger' || here !== navigation) return;
-    if (result.status !== 'ready') throw new Error(result.message);
-    if (!wanted.found) throw new Error('No file at ' + path);
-    return;
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    return visitSelection(FS_PREFIX + dir, { matches: e => e.name === name }, 'No file at ' + path);
   }
   const r = resolveAddr(t.addr as string);
   if (r.error) throw new Error(r.error);
   const select = t.select as string | undefined;
-  if (select) {
-    const listing = visitDirectory(r.key, { matches: e => e.key === select });
-    if (listing?.status === 'pending') await listing.ready;
-  } else showResolution(r);
+  if (select) return visitSelection(r.key, { matches: e => e.key === select }, `No entry ${select} at ${r.addr}`);
+  showResolution(r);
 }
 
 // go to an address: board nodes on the canvas, everything else in the navigator
