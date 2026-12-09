@@ -523,7 +523,7 @@ type JournalEvent = { seq: number; ts: number } & (
   | { e: 'session'; via: string; sessionId: string; modes?: JsonValue; configOptions?: JsonValue }
   | { e: 'setup_error'; code: string; message: string; rpc?: JsonValue }
   | { e: 'authenticate'; methodId: string }
-  | { e: 'prompt'; prompt: JsonValue[] }
+  | { e: 'prompt'; prompt: JsonValue[]; submissionId?: string }
   | { e: 'update'; update: JsonObject; sessionId?: string }
   | { e: 'turn_end'; stopReason: string }
   | { e: 'turn_error'; code: string; message: string; rpc?: JsonValue }
@@ -561,7 +561,7 @@ type PtyServerMsg =
 /* Browser to hub on /acp (each may carry a request id). */
 type AcpClientMsg = { rid?: number } & (
   | { t: 'open'; id: string; since: number; epoch?: number; agent?: string; cwd?: string }
-  | { t: 'prompt'; blocks: JsonObject[] }
+  | { t: 'prompt'; blocks: JsonObject[]; epoch?: number; submissionId?: string }
   | { t: 'cancel' }
   | { t: 'permission'; req: number | string; epoch: number; outcome: JsonValue }
   | { t: 'elicitation'; req: number | string; epoch: number; response: JsonValue }

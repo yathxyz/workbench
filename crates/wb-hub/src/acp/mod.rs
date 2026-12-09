@@ -2207,6 +2207,7 @@ impl Acp {
         let session = self.facts.agent_session_id.clone().unwrap_or_default();
         if !self.record(EventBody::Prompt {
             prompt: blocks.clone(),
+            submission_id: None,
         }) {
             return reply.err(ErrorCode::Faulted, JOURNAL_FAILED);
         }
@@ -2383,6 +2384,7 @@ impl Acp {
         };
         if !self.record(EventBody::Prompt {
             prompt: blocks.clone(),
+            submission_id: Some(id.clone()),
         }) {
             return;
         }
@@ -5066,6 +5068,7 @@ mod tests {
         };
         let prompt = || EventBody::Prompt {
             prompt: vec![json!({"type":"text","text":"go"})],
+            submission_id: None,
         };
         assert!(old.record(EventBody::Spawn {
             pid: 1,

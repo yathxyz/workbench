@@ -162,7 +162,11 @@ fn prompt() {
         {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
     ]);
     let e = round_trip(ev(5, "prompt", json!({"prompt": blocks})));
-    let EventBody::Prompt { prompt } = e.body else {
+    let EventBody::Prompt {
+        prompt,
+        submission_id: None,
+    } = e.body
+    else {
         panic!("{e:?}")
     };
     assert_eq!(prompt.len(), 3);

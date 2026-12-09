@@ -408,6 +408,7 @@ async fn events_and_the_replay_end_are_relayed_for_this_sid_only() {
                 1,
                 EventBody::Prompt {
                     prompt: vec![json!({"type": "text", "text": "go"})],
+                    submission_id: Some("example-id".into()),
                 },
             ),
         ),
@@ -452,7 +453,7 @@ async fn events_and_the_replay_end_are_relayed_for_this_sid_only() {
     assert_eq!(
         next_json(&mut ws).await,
         json!({"t": "ev", "ev": {"seq": 1, "ts": EPOCH + 1, "e": "prompt",
-                                 "prompt": [{"type": "text", "text": "go"}]}})
+                                 "submissionId": "example-id", "prompt": [{"type": "text", "text": "go"}]}})
     );
     // The unknown kind is skipped; the verbatim update keeps every field.
     assert_eq!(

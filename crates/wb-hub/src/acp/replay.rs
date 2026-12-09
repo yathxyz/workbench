@@ -462,6 +462,7 @@ mod tests {
         let evs = events(vec![
             EventBody::Prompt {
                 prompt: vec![json!({"type": "text", "text": "go"})],
+                submission_id: None,
             },
             msg(Some("m1"), "a"),
             msg(Some("m1"), "b"),

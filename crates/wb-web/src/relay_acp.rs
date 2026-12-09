@@ -15,7 +15,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep_until};
 use wb_proto::hub::{
-    AcpOpenReply, AcpSessionInfo, ConfigOption, ErrorCode, HubMessage, HubRequest, SpawnAcp,
+    AcpOpenReply, AcpSessionInfo, ConfigOption, ErrorCode, HubMessage, HubRequest, PromptContent,
+    SpawnAcp,
 };
 use wb_proto::journal::EventBody;
 use wb_proto::limits::{CARD_OPEN_DEADLINE, MAX_LINE, WS_MAX_ACP};
@@ -57,7 +58,11 @@ enum Browser {
         policy: Option<Policy>,
     },
     #[serde(rename = "prompt")]
-    Prompt { blocks: Vec<Value> },
+    Prompt {
+        blocks: Vec<Value>,
+        epoch: Option<u64>,
+        submission_id: Option<String>,
+    },
     #[serde(rename = "cancel")]
     Cancel,
     #[serde(rename = "permission")]
@@ -288,11 +293,28 @@ impl Relay {
                 let e = error("open was already sent", ErrorCode::BadRequest, browser_rid);
                 return send_json(ws, &e).await.map_err(|_| End::Gone);
             }
-            Browser::Prompt { blocks } => HubRequest::AcpPrompt {
-                rid,
-                sid,
-                epoch: None,
-                prompt: blocks,
+            Browser::Prompt {
+                blocks,
+                epoch,
+                submission_id,
+            } => match (submission_id, epoch) {
+                (Some(submission_id), Some(epoch)) => HubRequest::AcpSubmitPrompt {
+                    rid,
+                    sid,
+                    epoch,
+                    submission_id,
+                    content: PromptContent::Blocks { blocks },
+                },
+                (None, epoch) => HubRequest::AcpPrompt {
+                    rid,
+                    sid,
+                    epoch,
+                    prompt: blocks,
+                },
+                (Some(_), None) => {
+                    let e = error("submissionId requires epoch", ErrorCode::BadRequest, browser_rid);
+                    return send_json(ws, &e).await.map_err(|_| End::Gone);
+                }
             },
             Browser::Cancel => HubRequest::AcpCancel {
                 rid,

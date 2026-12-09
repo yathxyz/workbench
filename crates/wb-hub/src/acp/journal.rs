@@ -915,6 +915,7 @@ mod tests {
     fn prompt() -> EventBody {
         EventBody::Prompt {
             prompt: vec![json!({"type": "text", "text": "go"})],
+            submission_id: None,
         }
     }
 
