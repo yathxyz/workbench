@@ -466,7 +466,7 @@ export async function focusFlights(p: Page, shell: string) {
     }, shell);
     await p.waitForFunction(visits => visits.length === 2, visits);
     const selected = await visits.jsonValue();
-    check('N50: queued hashchanges select the card then return to the board root', selected[0] === shell && selected[1] === null, JSON.stringify(selected));
+    check('N50: a queued fragment superseded by the board root never selects the stale card', selected[0] === null && selected[1] === null, JSON.stringify(selected));
 
     for (const action of ['card', 'fit', 'workspace'] as const) await interruptedQuote(p, id, shell, action);
 
