@@ -9,7 +9,7 @@ import { ARR, HINTS, LEADER, leaderKey, leaderKeyName, leaderOpen } from './acti
 import { KC } from './keymap';
 import { rgKey } from '../views/navigator';
 import { reviewKey } from '../views/review';
-import { VIEW } from '../views/switch';
+import { advanceViewFocusIntent, VIEW } from '../views/switch';
 import { brainTasksKey } from '../views/tasks';
 
 // ------------------------------------------------------------------ keyboard (DESIGN §6.4)
@@ -35,7 +35,11 @@ export function keyContext(): WBKeyContext {
 const VIEW_KEYFN: Record<string, (e: KeyboardEvent) => unknown> = { ranger: e => !e.ctrlKey && !e.metaKey && !e.altKey && rgKey(e), tasks: e => !e.ctrlKey && !e.metaKey && !e.altKey && brainTasksKey(e.key), review: e => reviewKey(e) };
 
 export function registerKeyboard(): void {
+  // Capture before the target handles it, even when it prevents native focus.
+  // Do not use focusin: automatic pane/card focus is part of navigation.
+  window.addEventListener('pointerdown', e => { if (e.isTrusted) advanceViewFocusIntent(); }, true);
   window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.isTrusted && e.key === 'Tab') advanceViewFocusIntent();
     if (LEADER.pass) return;
     if ($('dialog:modal')) return;   // native modal owns focus, Escape and form keys
     const k = WBKeys.keyName(e); if (!k) return;

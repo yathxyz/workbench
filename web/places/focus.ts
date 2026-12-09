@@ -12,7 +12,7 @@ import { frFocus } from '../pages/edwin';
 import { deskReveal } from './desks';
 import { ringNote } from './ring';
 import { wsEnter } from './workspace';
-import { setView, VIEW } from '../views/switch';
+import { advanceViewFocusIntent, setView, VIEW, viewFocusIntent } from '../views/switch';
 
 // ---- focus tabs: a node fills the main area at 100 %; the canvas is untouched underneath; tabs persist
 /* The focus tabs: their ids, the one shown, the camera it left and the card's own rectangle. */
@@ -67,8 +67,9 @@ export function focusOpen(n: BoardNode | null | undefined) { if (!n || n.kind ==
 // into view at reading size first. A card with no text input opens as a focus tab, as Shift-Enter does for any card.
 export function cardInput(n: BoardNode): { focus(): void } | null { const L = live[n.id]; return L && (L.term || L.ta || (FR.on && n.kind === 'buffer' && L.host && { focus: () => frFocus(n) }) || (n.kind === 'web' && $('.web-bar input', L.body) as HTMLInputElement | null)) || null; }
 export function typeInto(n: BoardNode) {
+  const intent = advanceViewFocusIntent();
   const t = cardInput(n); if (!t) return focusOpen(n);
-  const go = () => { activate(n.id); t.focus(); };
+  const go = () => { if (intent === viewFocusIntent && VIEW === 'canvas') { activate(n.id); t.focus(); } };
   if (FOCUS.cur === n.id) return go();
   const a = w2s(n.x, n.y), b = w2s(n.x + n.w, n.y + n.h);
   if (lastLod || stashed(n) || a.x < 0 || a.y < 0 || b.x > VW() || b.y > VH()) jumpNode(n, 1, go); else go();

@@ -18,7 +18,7 @@ import { boardLinkNames, toast } from '../shell/chrome';
 import { frKeymaps } from '../shell/keymap';
 import { meshBack } from '../views/agents';
 import { edRetry } from '../views/editor';
-import { advanceViewNavigation, VIEW, viewNavigation } from '../views/switch';
+import { advanceViewNavigation, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
@@ -247,7 +247,7 @@ function frDisplay({ buf }: { buf?: unknown }): boolean {
   if (typeof buf !== 'string') return false;
   let n = nodeList().find(m => m.kind === 'buffer' && m.buf === buf) as PageNode | undefined;
   if (!n) { const c = viewCenterWorld(), name = clean(buf.replace(/^.*\//, '').replace(/\.(md|org)$/, '')); n = addNode({ kind: 'buffer', name, ...freeSpot(c.x - 210, c.y - 150, 420, 300), w: 420, h: 300, buf }) as PageNode; }
-  jumpNode(n, 1, () => frFocus(n!));
+  frJumpFocus(n);
   return true;
 }
 // wiki-follow and (open-page name) in a frame: the board's open-or-create page, placed beside the frame's card.
@@ -447,9 +447,9 @@ function frDrop(n: PageNode) {
 export function frFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => void) {
   const L = live[n.id] as FrPageLive | undefined;
   if (VIEW !== 'canvas' || !L?.host) return;
-  const nav = advanceViewNavigation();
+  const nav = advanceViewNavigation(), intent = viewFocusIntent;
   const go = (b: EdwinBuffer) => {
-    if (nav !== viewNavigation || VIEW !== 'canvas' || live[n.id] !== L || L.buf !== b) return;
+    if (nav !== viewNavigation || intent !== viewFocusIntent || VIEW !== 'canvas' || live[n.id] !== L || L.buf !== b) return;
     if (L.frame && L.frame.buffer !== b) frDrop(n);
     const frame = L.frame || frMake(n);
     if (!frame) return;
@@ -458,6 +458,11 @@ export function frFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => v
   };
   if (L.buf?.shared && L.buf.sver >= 0 && !FR.hold.has(n.id)) go(L.buf);
   else void frWhenWritable(n).then(b => { if (b) go(b); });
+}
+function frJumpFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => void) {
+  const intent = viewFocusIntent;
+  jumpNode(n, 1, () => { if (nav === viewNavigation && intent === viewFocusIntent) frFocus(n, then); });
+  const nav = viewNavigation;
 }
 // Leader then Esc, or (leave-frame): the keyboard goes back to the board and the card stays selected (R9.6).
 export function frLeave(f: EdwinFrame | null | undefined) {
@@ -691,7 +696,7 @@ export async function frFileOpen(file: string, props: { x?: number; y?: number; 
   try { id = await frVisitId(file); } catch (e) { refuse(`${file} does not open as a page: ${e.message}.`); return null; }
   const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
   const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => { const d = pageState(n)?.doc || new TextDoc(b.text); f.setPoint(d.line(Math.min(line, d.lines)).from); } : undefined;
-  jumpNode(n, 1, () => frFocus(n, at));
+  frJumpFocus(n, at);
   return n;
 }
 // ---- renames through edwind (rename-file, spec R6.1): moved{buf, to} on /edit, or POST /api/mv's answer {from, to, dir}.

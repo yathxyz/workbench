@@ -32,6 +32,9 @@ export let VIEW: ViewName = 'canvas';
 // Both switching presentations and retargeting within one supersede deferred focus.
 export let viewNavigation = 0;
 export const advanceViewNavigation = () => ++viewNavigation;
+// User focus choices can supersede a deferred focus without changing views or targets.
+export let viewFocusIntent = 0;
+export const advanceViewFocusIntent = () => ++viewFocusIntent;
 export const pages = () => nodeList().filter(n => n.kind === 'buffer');
 export const pageText = (n: PageNode): string => FR.on && n.buf ? (frBufOf(n)?.text ?? n.snap ?? '') : roText(n);
 export const isJournal = (n: BoardNode): boolean => /^\d{4}-\d\d-\d\d$/.test(n.name);

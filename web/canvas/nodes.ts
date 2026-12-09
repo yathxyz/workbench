@@ -21,7 +21,7 @@ import { PERSP } from '../places/perspectives';
 import { toast } from '../shell/chrome';
 import { openPicker } from '../shell/palette';
 import { edOpen, edSyncPage } from '../views/editor';
-import { advanceViewNavigation, pageText, registerArtifactView, setView, syncArtifactViews, VIEW, viewNavigation } from '../views/switch';
+import { advanceViewNavigation, pageText, registerArtifactView, setView, syncArtifactViews, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ node operations
 export function viewCenterWorld() { return s2w(VW() / 2, VH() / 2); }
@@ -185,10 +185,10 @@ export function jumpNode(n: BoardNode, maxZ = 1, done?: () => unknown) {
 }
 export function jumpBuffer(n: PageNode, pos: number) {
   if (VIEW === 'editor') return edOpen(n, pos);
-  const buf = n.buf;
+  const buf = n.buf, intent = viewFocusIntent;
   jumpNode(n, 1, () => {
-    if (VIEW !== 'canvas' || nav !== viewNavigation || S.nodes[n.id] !== n ||
-        (buf && (!n.buf || frBufNow(buf) !== frBufNow(n.buf)))) return;
+    if (VIEW !== 'canvas' || nav !== viewNavigation || intent !== viewFocusIntent ||
+        S.nodes[n.id] !== n || (buf && (!n.buf || frBufNow(buf) !== frBufNow(n.buf)))) return;
     if (FR.on) { if (n.buf) frFocus(n, (f, b) => f.setPoint(Math.min(pos, b.text.length))); return; }
     roScrollTo(n, pos);
   });
