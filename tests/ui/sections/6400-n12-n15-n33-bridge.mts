@@ -140,6 +140,7 @@ await section('N12-N15, N33', async () => {
       const sampleFile = path.join(H.notesDir, 'bridge-navigation.txt');
       fs.writeFileSync(sampleFile, 'preview test');
       try {
+        await P.clock.install();
         const requests: [string, Record<string, string>][] = [
           ['editor', { kind: 'file', path: sampleFile }], ['editor', { kind: 'file', path: sampleFile + '.missing' }],
           ['editor', { kind: 'page', id: 'preview-page' }], ['agents', { kind: 'session', sid: 'preview-session' }],
@@ -156,7 +157,7 @@ await section('N12-N15, N33', async () => {
           await review.click();
           check(`The owner sees the requested ${target.kind} before authorizing its effects`, (await P.locator('#navigation-target').innerText()).includes(String(target.path || target.sid || target.id)));
           if (view === 'canvas') { await P.click('#navigation-open'); check('Explicit host confirmation opens the canvas target', await P.evaluate(() => document.body.dataset.view === 'canvas')); }
-          else await P.keyboard.press('Escape');
+          else { await P.keyboard.press('Escape'); await P.clock.fastForward(2500); }
         }
       } finally { fs.unlinkSync(sampleFile); }
 

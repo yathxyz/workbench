@@ -9,7 +9,7 @@ import { frameTouch, frameTouchDrop } from '../canvas/input';
 import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { dbDocument, dbFits, dbJsonSize, dbWritePath } from './artifact-db-json';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
-import { $, clamp, el, uid, visibleControls } from '../core/dom';
+import { $, clamp, el, store, uid, visibleControls } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
@@ -18,7 +18,7 @@ import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { askName, cmd, openPicker } from '../shell/palette';
 import type { BoardView, ViewContext } from '../views/registry';
-import { openFromArtifact, openView, pageText, setView, validateArtifactViewRequest, VIEW } from '../views/switch';
+import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setView, validateArtifactViewRequest, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
@@ -80,6 +80,10 @@ function authorized(n: ArtifactNode, revision: string | undefined, cap: string) 
   return !!revision && revision === revisionOf(n) && declared(n, cap) && decision(n, revision, cap) === 'granted';
 }
 function revokeCalls(n: ArtifactNode, withdrawn?: string | null) {
+  const pending = pendingArtifactNavigation(n);
+  if (pending && (withdrawn === null ||
+      (withdrawn !== undefined && withdrawn === decisionKey(n, pending.revision, 'open')) ||
+      !authorized(n, pending.revision, 'open'))) pending.dismiss();
   const source = sources.get(n), revision = revisionOf(n);
   const publisher = publishers.get(n), publisherRevision = publisher ? revisionOf(n, true) : undefined;
   for (const p of source?.panes || []) {
@@ -552,8 +556,13 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
     if (!(await grant(n, requester, cap)) || !permitted()) return err({ code: 'not_granted', message: 'Permission not granted for ' + cap });
     rec.granted = true;
     if (openArgs) {
-      const args = openArgs;
-      await openFromArtifact(p.open, args.view, args.target, n, conn.revision, permitted, conn.life.signal); return ok(null);
+      const grantKey = decisionKey(n, conn.revision, 'open'), stamp = store.get(grantKey);
+      // The reply acknowledges authorized submission, not availability or dispatch.
+      ok(null);
+      // A new grant in another tab cannot revive a request under a withdrawn decision.
+      if (!signal.aborted && stamp !== null) openFromArtifact(p.open, openArgs.view, openArgs.target, n, conn.revision,
+        () => permitted() && store.get(grantKey) === stamp, conn.life.signal);
+      return;
     }
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
     if (cap === 'sample') {

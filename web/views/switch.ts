@@ -77,24 +77,38 @@ function resolveViewRequest(id: string, target?: JsonObject): { view: BoardView;
   return { view, kind };
 }
 
-let cancelNavigation: (() => void) | undefined;
-export async function openFromArtifact(open: typeof openView, id: string, target: JsonObject | undefined, source: ArtifactNode, revision: string, permitted: () => boolean, life: AbortSignal) {
-  // Graph selection only changes its presentation. All other views, including
-  // sandboxed artifacts, need a separate host action before they can open.
-  if (id === 'graph') return open(id, target).catch(() => {});
-  if (cancelNavigation) throw { code: 'busy', message: 'A navigation request is already waiting' };
+const NAVIGATION_TTL_MS = 30_000, NAVIGATION_COOLDOWN_MS = 2000;
+const navigationCooldown = new WeakMap<ArtifactNode, number>();
+let navigation: { source: ArtifactNode; revision: string; deadline: number; dismiss(): void } | undefined;
+
+export function pendingArtifactNavigation(n: ArtifactNode): { revision: string; dismiss(): void } | undefined {
+  return navigation?.source === n ? navigation : undefined;
+}
+
+export function openFromArtifact(open: typeof openView, id: string, target: JsonObject | undefined, source: ArtifactNode, revision: string, permitted: () => boolean, life: AbortSignal): void {
+  // Only Graph can open directly; openView handles any missing target in the host.
+  if (id === 'graph') {
+    if (permitted()) void open(id, target).catch(() => {});
+    return;
+  }
+  const now = performance.now(), deadline = now + NAVIGATION_TTL_MS;
+  if (navigation && navigation.deadline <= now) navigation.dismiss();
+  if (navigation || (navigationCooldown.get(source) ?? 0) > now) return;
   const review = $<HTMLButtonElement>('#navigation-review')!, dialog = $<HTMLDialogElement>('#navigation-dialog')!;
+  const details = $('#navigation-target', dialog)!, confirm = $('#navigation-open', dialog)!, cancel = $('#navigation-cancel', dialog)!;
   const clear = () => {
-    life.removeEventListener('abort', clear); cancelNavigation = undefined;
+    clearTimeout(expire); life.removeEventListener('abort', dismiss); navigation = undefined;
     review.disabled = true; review.onclick = null;
-    dialog.onclose = dialog.oncancel = null; $('#navigation-open')!.onclick = $('#navigation-cancel')!.onclick = null;
-    dialog.close();
+    dialog.onclose = dialog.oncancel = confirm.onclick = cancel.onclick = null;
+    dialog.close(); details.replaceChildren();
   };
-  cancelNavigation = clear; life.addEventListener('abort', clear, { once: true });
+  const dismiss = () => { navigationCooldown.set(source, performance.now() + NAVIGATION_COOLDOWN_MS); clear(); };
+  const expire = setTimeout(dismiss, NAVIGATION_TTL_MS);
+  navigation = { source, revision, deadline, dismiss }; life.addEventListener('abort', dismiss, { once: true });
   review.disabled = false;
   review.onclick = e => {
     if (!e.isTrusted) return;
-    if (!permitted()) return clear();
+    if (performance.now() >= deadline || !permitted()) return dismiss();
     const key = id === 'artifact' ? ARTIFACT_VIEW + target!.id : id;
     const artifact = key.startsWith(ARTIFACT_VIEW), view = viewById(key);
     const field = (label: string, value: HTMLElement) => { const p = el('p', null, label + ': '); p.append(value); return p; };
@@ -110,18 +124,17 @@ export async function openFromArtifact(open: typeof openView, id: string, target
     } else if (target) {
       for (const [key, value] of Object.entries(target)) fields.push(field(key, isolatedText(String(value))));
     }
-    $('#navigation-target')!.replaceChildren(...fields);
-    dialog.onclose = () => { if (!dialog.open) clear(); };
-    dialog.oncancel = ev => { ev.preventDefault(); clear(); };
-    $('#navigation-cancel')!.onclick = clear;
-    $('#navigation-open')!.onclick = event => {
+    details.replaceChildren(...fields);
+    dialog.onclose = () => { if (!dialog.open) dismiss(); };
+    dialog.oncancel = ev => { ev.preventDefault(); dismiss(); };
+    cancel.onclick = dismiss;
+    confirm.onclick = event => {
       if (!event.isTrusted) return;
-      const allowed = permitted(); clear();
-      if (allowed) void open(id, target).catch(() => {}); // openView presents errors to the owner, not to the requesting page
+      if (performance.now() >= deadline || !permitted()) return dismiss();
+      clear(); void open(id, target).catch(() => {}); // openView presents errors to the owner, not to the requesting page
     };
     dialog.showModal();
   };
-  // Receipt only: do not wait for consent, access the target, or report its availability.
 }
 
 export async function openView(id: string, target?: JsonObject): Promise<void> {
@@ -140,7 +153,7 @@ function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
   if (changed || targeted) advanceViewNavigation();
   if (changed) {
-    cancelNavigation?.();
+    navigation?.dismiss();
     LEADER.target = null; // a pass-through key may not go back to the pane being left
     hashCancelRestore();
     if (next.id !== 'ranger' && next.id !== 'canvas') hashLeaveAddress();

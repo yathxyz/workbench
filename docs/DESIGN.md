@@ -1769,7 +1769,8 @@ When several artifacts share a name, `publish_artifact` requires the destination
 To request navigation, an artifact declares `open`, obtains `const open = await wb.use("open")`, and calls, for example, `await open("editor", {kind: "file", path})`; an undeclared capability returns `null`, and a denied call rejects.
 Only Graph can be shown directly by an artifact with an `open` grant.
 Other destinations, including the artifact's own full-size presentation and other artifact views, require a **View request**. The target does not open or start running until the owner reviews and confirms it.
-The artifact receives a receipt, not the result of looking up a file, attaching a session, or the owner's decision.
+An authorized submission receives a receipt, not the result of looking up a target, whether a review is waiting, or what the owner decides.
+A pending review expires and is cleared by replacing the requesting content or withdrawing its grant. After dismissal the same artifact must wait briefly before it can request another review.
 The card's **Open as view** action and the `asView: true` option on `publish_artifact` select the same presentation as `(wb-open-view "artifact" '((kind . "artifact") (id . "…")))`.
 
 When the browser loads a board or takes another device's changes, it drops retired cards, references to them and their edges. Surviving cards, ink, shapes and layouts remain on the board; the next edit saves the cleaned board. The store's Edwin migration guard still applies (§3.5.5).
