@@ -20,7 +20,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import Harness, PUBLIC_ORIGIN, private_netns
+from harness import Harness, private_netns
 from wbctl import Endpoint, open_frame, ws_connect
 
 # Include terminal escapes, JSON escaping and multibyte text. The child loads
@@ -129,7 +129,7 @@ def run(binary, count, keys, bursts):
     with RelayHarness(binary) as h, ExitStack() as stack:
         # The proxy's 0600 Unix socket carries the real public Host and Origin;
         # no listener forwarding the proxy's credential is needed.
-        ep = Endpoint(PUBLIC_ORIGIN, unix=h.caddy_sock)
+        ep = Endpoint(h.public_origin, unix=h.caddy_sock)
         corpus = h.home / 'burst'
         corpus.write_bytes(BURST)
         cmd = (f'IFS= read -r -d "" chunk < {shlex.quote(str(corpus))}; '

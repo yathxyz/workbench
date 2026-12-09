@@ -67,9 +67,9 @@ WB_PLAYWRIGHT=<playwright>/index.mjs WB_HARNESS=tests/harness.py node tests/perf
 
 The test Caddy adds the proxy secret to every request it forwards, so it listens only on a unix
 socket in the harness's private temporary directory (`caddySocket` in the JSON line), never on
-TCP. Add `--dogfood` to use your real home directory for shells, forward the socket from the
-machine your browser runs on with `ssh -L 18443:<caddySocket> <host>`, then open
-`http://127.0.0.1:18443`. `kill -HUP <harness pid>` restarts wb-web while the shells keep running.
+TCP. For shells in your real home directory, add `--dogfood`. On a trusted single-user browser
+machine, run the SSH forwarding command printed by the harness, then open the printed `caddy` URL.
+`kill -HUP <harness pid>` restarts wb-web while the shells keep running.
 
 ## Deploy
 

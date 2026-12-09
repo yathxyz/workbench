@@ -32,7 +32,7 @@ function taskRef(seq: number) {
 // dated row layout implicit: this fixture uses {tasks} and a date-keyed map of full rows with why.
 // Search models just the fixture's quoted phrase and negative tag. Two seeded completions
 // model documented write results, not a general recurrence or checklist engine.
-export async function startBrain(token: string) {
+export async function startBrain(token: string, loopback: string) {
   const tasks = new Map<string, Task>();
   const changes: Change[] = [];
   const misses: string[] = [];
@@ -78,7 +78,7 @@ export async function startBrain(token: string) {
   async function route(req: IncomingMessage, r: ServerResponse) {
     if (!available) { r.destroy(); return; }
     if (req.headers.authorization !== 'Bearer ' + token) return error(r, 401, 'unknown brain token');
-    const url = new URL(req.url!, 'http://127.0.0.1'), path = url.pathname, query = url.searchParams, method = req.method!;
+    const url = new URL(req.url!, origin), path = url.pathname, query = url.searchParams, method = req.method!;
     log.push({ method, path, query });
     const patch = /^\/v1\/tasks\/([0-9a-f-]{36})$/.exec(path), id = patch?.[1];
     if (method === 'GET' && path === '/v1/tasks') {
@@ -199,10 +199,11 @@ export async function startBrain(token: string) {
   const server = http.createServer((req, r) => {
     route(req, r).catch(e => { misses.push(String(e.message)); if (!r.headersSent && !r.destroyed) error(r, 500, 'fixture failed'); });
   });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, loopback, resolve); });
+  const { address, port } = server.address() as AddressInfo;
+  const origin = `http://${address}:${port}`;
   const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
-  return { url, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
+  return { url: origin, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
     repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
     old, now, upcoming, next, closed, ended, repeated, long, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
 }

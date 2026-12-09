@@ -2,7 +2,7 @@
 """Small Workbench client for tests (stdlib only).
 
 Web commands speak the browser's /pty WebSocket through the proxy, sending Host and Origin
-from --url (and the proxy secret only when --secret-file is given, for direct access). --unix
+from --url or $WB_URL (and the proxy secret only with --secret-file, for direct access). --unix
 connects to a unix socket, such as the harness's Caddy, instead of the host and port of --url:
 
   wbctl.py [...] pty-open SID [--spawn] [--cmd CMD] [--shell NAME] [--send TEXT] [--expect REGEX] [--wait-exit]
@@ -68,7 +68,6 @@ import sys
 import time
 import urllib.parse
 
-DEFAULT_URL = "http://127.0.0.1:18443"
 PAGE_TEXT = "wbctl page: read_node"
 DEFAULT_HUB = "/run/workbench-hub/hub.sock"
 SECRET_HEADER = "X-Workbench-Proxy-Secret"
@@ -230,7 +229,7 @@ def http_request(addr, method, target, headers, body=None, source=None, timeout=
     Returns (status, headers, body).
     """
     # The host argument is unused: the socket is already connected and Host comes from `headers`.
-    conn = http.client.HTTPConnection("localhost", timeout=timeout)
+    conn = http.client.HTTPConnection("", timeout=timeout)
     conn.sock = connect(addr, timeout, source)
     try:
         conn.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
@@ -762,7 +761,7 @@ def bench(ep, samples, flood_bytes, ssh_rtt_ms, timeout):
 
 def main():
     p = argparse.ArgumentParser(prog="wbctl.py", description=__doc__.splitlines()[0])
-    p.add_argument("--url", default=os.environ.get("WB_URL", DEFAULT_URL), help="proxy (or wb-web) base URL")
+    p.add_argument("--url", default=os.environ.get("WB_URL"), help="proxy (or wb-web) base URL; required for web commands unless WB_URL is set")
     p.add_argument("--unix", help="connect to this unix socket instead of the host and port of --url")
     p.add_argument("--origin", help="Origin header (default: the origin of --url)")
     p.add_argument("--secret-file", help="send the proxy secret from this file (direct access only)")
@@ -819,6 +818,8 @@ def main():
 
     if a.command in ("sessions", "raw"):
         return hub_command(a)
+    if not a.url:
+        p.error("web commands require --url or $WB_URL")
     secret = open(a.secret_file).read().strip() if a.secret_file else None
     ep = Endpoint(a.url, a.origin, secret, a.unix)
     if a.command == "page":

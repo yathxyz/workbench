@@ -1,16 +1,17 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
+import type net from 'node:net';
 import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
 import { state, until, watchErrors } from './shared.mts';
+import { forwardCaddy } from './forwarder.mts';
 
 export let ORIGIN: string;
 export const EXIT_HUB = 'the Workbench hub restarted';   // app.js EXIT_TEXT.hub_restart
 
 // The harness's stdout is JSON lines: the info line first, then one {event, what} per control line sent to its stdin.
 /* The harness's info line (harness.py info()) and its answers to control lines. */
-interface UiHarnessInfo { web: string; caddy: string; caddySocket: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string } }
+interface UiHarnessInfo { web: string; caddy: string; caddySocket: string; caddyConfigDir: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string }; apiHosts: { near: string; far: string } }
 interface UiHarnessEvent { event: string; what: string }
 const hEvents: (UiHarnessEvent | UiHarnessInfo)[] = []; let hOut = '';
 let harness: ChildProcessWithoutNullStreams;
@@ -26,15 +27,6 @@ export const harnessCtl = (line: string) => { const n = hEvents.length; harness.
 export const hubCtl = (verb: 'stop' | 'start') => { const from = hlog.length; harness.stdin.write(verb + ' hub\n'); return harnessSays(`harness: wb-hub ${verb === 'stop' ? 'stopped' : 'started'}`, from); };
 export async function webRestart() { const from = hlog.length; harness.kill('SIGHUP'); return harnessSays('harness: wb-web restarted', from); }
 
-// The forwarder. Linux keeps the owner of each TCP socket in /proc/net/tcp; the browser's end of a loopback
-// connection is the entry whose local port is the accepted socket's remote port.
-const LOOPBACK = '127.0.0.1';
-const hexPort = (n: number) => n.toString(16).toUpperCase().padStart(4, '0');
-function peerUid(c: net.Socket): number {
-  const local = '0100007F:' + hexPort(c.remotePort!), remote = '0100007F:' + hexPort(c.localPort!);
-  for (const l of fs.readFileSync('/proc/net/tcp', 'utf8').split('\n')) { const f = l.trim().split(/\s+/); if (f[1] === local && f[2] === remote) return Number(f[7]); }
-  return -1;
-}
 const FWD = { down: false, socks: new Set<net.Socket>() };
 
 export const netCut = () => { FWD.down = true; for (const s of FWD.socks) s.destroy(); FWD.socks.clear(); };
@@ -62,18 +54,8 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
     const t = setInterval(() => { if (hEvents.length) { clearInterval(t); res(hEvents.shift() as UiHarnessInfo); } }, 20);
     harness.on('exit', c => { clearInterval(t); rej(new Error(`harness exited with ${c}\n${hlog}`)); });
   });
-  const origin = new URL(H.caddy);
-  if (origin.hostname !== LOOPBACK) throw new Error(`UI harness forwarder requires ${LOOPBACK}, got ${origin.hostname}`);
-  ORIGIN = origin.origin;
-
-  const fwd = net.createServer(c => {
-    if (FWD.down || c.remoteAddress !== LOOPBACK || peerUid(c) !== process.getuid!()) return c.destroy();
-    const u = net.connect(H.caddySocket);
-    const end = () => { c.destroy(); u.destroy(); FWD.socks.delete(c); FWD.socks.delete(u); };
-    for (const s of [c, u]) { FWD.socks.add(s); s.on('error', end); s.on('close', end); }
-    c.pipe(u); u.pipe(c);
-  });
-  await new Promise<void>((res, rej) => { fwd.once('error', rej); fwd.listen(Number(origin.port || 80), origin.hostname, res); });
+  const fwd = await forwardCaddy(H, FWD);
+  ORIGIN = H.caddy;
 
   // Every request and WebSocket of the daemon phase. Service workers are blocked so page.route sees every request.
   ctx = await state.browser.newContext({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });

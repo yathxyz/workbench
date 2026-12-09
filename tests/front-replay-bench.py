@@ -34,7 +34,6 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
-import socket
 import struct
 import sys
 import time
@@ -43,7 +42,7 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
 sys.path[:0] = [str(TESTS), str(ROOT / 'crates/wb-hub/bench')]
 from fleet import EPOCH, seed
-from harness import Harness, PUBLIC_ORIGIN, WEB_ADDR, private_netns, wait_until
+from harness import Harness, private_netns, wait_until
 from metrics import counters, quantiles
 from wbctl import EchoCard, Endpoint, hub_sessions, ws_connect
 
@@ -79,10 +78,6 @@ class ReplayHarness(Harness):
         if self.trace:
             from front_replay_counts import ReplayCounts
             self.counts = ReplayCounts(self.root)
-        # Refuse to contact any pre-existing listener, even in this private ns.
-        with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            probe.bind(WEB_ADDR)
         return super().start()
 
     def spawn(self, name, argv, env, cwd=None):
@@ -286,7 +281,7 @@ def run(binaries, mode, samples, loaded_hub_workers):
     # Stay below the 4 MiB replay limit but sustain traffic well beyond a single
     # socket buffer. Keep the historical replay timing/trace fixture unchanged.
     with ReplayHarness(binaries, mode == 'trace', TURNS * 5 if loaded else TURNS, loaded_hub_workers) as h:
-        ep = Endpoint(PUBLIC_ORIGIN, unix=h.caddy_sock)
+        ep = Endpoint(h.public_origin, unix=h.caddy_sock)
         warm = replay(h, ep, capture=loaded)
         # Caddy and the hub detach asynchronously. Do not let that connection's
         # viewer-count change or a recycled fd bleed into the next attach.
