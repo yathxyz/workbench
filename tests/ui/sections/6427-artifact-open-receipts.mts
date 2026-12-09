@@ -2,7 +2,7 @@ import { check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact navigation receipts and pending lifetime', async () => {
-  const P = await dpage();
+  const P = await dpage(true, { isolated: true });
   const ids: string[] = [];
   try {
     const frameFor = async (id: string) => {

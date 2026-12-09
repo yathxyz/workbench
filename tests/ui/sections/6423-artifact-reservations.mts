@@ -3,7 +3,7 @@ import { settled } from '../daemon.mts';
 import { artifactRpcPage } from '../artifact-rpc.mts';
 
 await section('Artifact reservation cleanup', async () => {
-  const p = await artifactRpcPage();
+  const p = await artifactRpcPage({ isolated: true });
   let id: string | undefined;
   try {
     await p.clock.install();

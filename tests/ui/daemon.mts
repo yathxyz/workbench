@@ -40,6 +40,7 @@ type UiPtyOpen = Extract<PtyClientMsg, { t: 'open' }>; type UiAcpOpen = Extract<
 interface UiReqLog { r: import('playwright-core').Request; m: string; url: string; h: Record<string, string>; t: number }
 interface UiSocketLog { url: string; p: import('playwright-core').Page; t: number; open: (Partial<UiPtyOpen & UiAcpOpen> & { t: 'open'; id: string }) | null; hello: (Partial<Extract<PtyServerMsg, { t: 'hello' }> & Extract<AcpServerMsg, { t: 'hello' }>> & { t: 'hello' }) | null; helloT?: number; closed: number | null; sent: AcpClientMsg[]; recv: AcpServerMsg[] }
 export const REQ: UiReqLog[] = [], WSL: UiSocketLog[] = [];
+const recordRequest = (r: import('playwright-core').Request) => REQ.push({ r, m: r.method(), url: r.url(), h: r.headers(), t: Date.now() });
 export const status = async (e: UiReqLog) => (await e.r.response().catch(() => null))?.status();
 export const puts = (since = 0) => REQ.filter(e => e.m === 'PUT' && e.url === ORIGIN + '/api/board' && e.t >= since);
 
@@ -54,10 +55,22 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
   lines.on('line', line => hEvents.push(JSON.parse(line)));
   ORIGIN = H.caddy;
 
-  // Every request and WebSocket of the daemon phase. Service workers are blocked so page.route sees every request.
-  ctx = await state.browser.newContext({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });
-  ctx.on('request', r => REQ.push({ r, m: r.method(), url: r.url(), h: r.headers(), t: Date.now() }));
+  ctx = await state.browser.newContext(daemonPageOptions);
+  ctx.on('request', recordRequest);
   return fwd;
+}
+
+// Service workers are blocked so page.route sees every request.
+const daemonPageOptions = { viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' } as const;
+interface DaemonPageOptions { isolated?: boolean }
+
+export async function newDaemonPage({ isolated }: DaemonPageOptions = {}): Promise<Page> {
+  // Playwright's page.clock installs on the entire context, including future pages.
+  // Browser.newPage owns its context, so closing the fixture page also removes its clock.
+  const p = isolated ? await state.browser.newPage(daemonPageOptions) : await ctx.newPage();
+  if (isolated) p.on('request', recordRequest);
+  watchErrors(p); record(p);
+  return p;
 }
 
 // Each socket's first open and first hello, into WSL; an /acp socket also keeps every frame (sent, recv).
@@ -69,8 +82,8 @@ export function record(p: import('playwright-core').Page): void {
     ws.on('close', () => { w.closed = Date.now(); });
   });
 }
-export async function dpage(boot = true): Promise<import('playwright-core').Page> {
-  const p = await ctx.newPage(); watchErrors(p); record(p);
+export async function dpage(boot = true, options?: DaemonPageOptions): Promise<Page> {
+  const p = await newDaemonPage(options);
   await p.goto(ORIGIN + '/');
   if (boot) await until(() => p.evaluate(() => window.__canvas?.BOOTED));
   if (boot) await until(() => p.evaluate(() => window.__perf?.frame?.ready), 30000);   // the Scheme boot blocks the tab's main thread

@@ -6,7 +6,7 @@ import { api, boardFile, dpage, H, settled } from '../daemon.mts';
 // fix 6 and M5-W3 (N12-N15, N33): artifacts in server mode. wb-web keeps the versions and the db; the page runs the
 // head in an opaque-origin srcdoc frame with the bridge, as block cards do.
 await section('N12-N15, N33', async () => {
-  const P = await dpage();
+  const P = await dpage(true, { isolated: true });
   const decideGrant = async (choice: 'allow' | 'deny') => { await P.click('#grant-review'); await P.click('#grant-' + choice); };
   let root: string | null = null;
   try {

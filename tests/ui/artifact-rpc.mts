@@ -1,11 +1,10 @@
-import { ctx, ORIGIN, record } from './daemon.mts';
-import { until, watchErrors } from './shared.mts';
+import { newDaemonPage, ORIGIN } from './daemon.mts';
+import { until } from './shared.mts';
 
 // A controlled daemon transport and image reader in Chromium. Artifact calls still go through
 // the sandbox port and the normal grant UI; test data never goes to a model or outside the tab.
-export async function artifactRpcPage() {
-  const page = await ctx.newPage();
-  watchErrors(page); record(page);
+export async function artifactRpcPage(options?: Parameters<typeof newDaemonPage>[0]) {
+  const page = await newDaemonPage(options);
   await page.route('**/api/info', async route => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...await response.json(), sample: true } });
