@@ -34,7 +34,7 @@ import { registerEditor } from './views/editor';
 import { registerGraph } from './views/graph';
 import { registerNavigator, registerNavigator2 } from './views/navigator';
 import { registerReview } from './views/review';
-import { registerSwitch } from './views/switch';
+import { registerViews } from './views/switch';
 import { registerTasks } from './views/tasks';
 
 registerDom();
@@ -52,7 +52,7 @@ registerTools();
 registerNavigator();
 registerAgents();
 registerChrome();
-registerSwitch();
+registerViews();
 registerEditor();
 registerGraph();
 registerTasks();

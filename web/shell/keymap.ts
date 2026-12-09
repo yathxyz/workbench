@@ -26,7 +26,8 @@ import { askName, clearPalettePick, closeOverlays, cmd, onCanvas, openPalette } 
 import { meshBack, meshByTask, meshEnter, meshMove } from '../views/agents';
 import { G, graphCenter, graphSelect } from '../views/graph';
 import { currentAddr, goAddr } from '../views/navigator';
-import { setView, VIEW, VIEWS } from '../views/switch';
+import { viewIds } from '../views/registry';
+import { setView, VIEW } from '../views/switch';
 import { PANE_W, setPaneW, toggleSide } from '../views/tasks';
 
 // ---- graph keys: h j k l move the selection to the nearest node that way, Enter takes the card's first action
@@ -161,7 +162,7 @@ export function registerKeymap(): void {
     'pane.wider': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) + 80, true); },
     'pane.narrower': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) - 80, true); },
     'tree.toggle': () => toggleTree(),
-    ...Object.fromEntries(VIEWS.map(v => ['view.' + v, () => setView(v)])),
+    ...Object.fromEntries(viewIds().map(v => ['view.' + v, () => setView(v)])),
     'agents.next': () => meshMove(1), 'agents.prev': () => meshMove(-1), 'agents.enter': () => meshEnter(), 'agents.back': () => meshBack(),
     'agents.source': () => $('#mesh-detail .mesh-switch')?.click(),
     'agents.group': () => meshByTask.click(),

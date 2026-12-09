@@ -16,7 +16,8 @@ import { palSearch } from '../shell/palette';
 import { meshRender, meshViewer } from './agents';
 import { edOpen } from './editor';
 import { G, graphCenter, graphDraw, graphSelect } from './graph';
-import { setView, VIEW, VIEWS } from './switch';
+import { viewById, viewIds } from './registry';
+import { setView, VIEW } from './switch';
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
 type BrainTask = {
@@ -494,9 +495,9 @@ export function registerTasks(): void {
   });
   AGENT_TOOLS.push({
     name: 'open_view', description: 'Switch the main area to a view: canvas, ranger, graph, editor, outline, tasks, review or agents. With editor, page opens that page (created if missing). With canvas, target is anything move_view accepts. With graph, target selects that node.',
-    inputSchema: { type: 'object', properties: { view: { type: 'string', enum: VIEWS }, page: { type: 'string' }, target: { type: 'string' } }, required: ['view'] },
+    inputSchema: { type: 'object', properties: { view: { type: 'string', enum: viewIds() }, page: { type: 'string' }, target: { type: 'string' } }, required: ['view'] },
     run: ({ view, page, target }: { view: ViewName; page?: string; target?: string }) => {
-      if (!VIEWS.includes(view)) throw new Error('unknown view ' + view);
+      if (!viewById(view)) throw new Error('unknown view ' + view);
       if (view === 'editor' && (page || target)) {
         const nm = str(page || target), n = findNode(nm) || openPage(nm, null, true);
         if (n.kind !== 'buffer') throw new Error(nm + ' is not a page');

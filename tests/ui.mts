@@ -26,15 +26,21 @@ if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=test
 const browser = state.browser = await chromium.launch();
 process.on('uncaughtException', e => { console.log('UNCAUGHT', e); process.exit(2); });   // the harness stops when our end of its stdin closes
 const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
-// The board exercises change layout, files, sessions and review history. Do not feed that state into N4b's fresh-install
-// check. Close the contexts and wait for each harness to release its listeners before starting the next one.
-for (const [phase, args] of [['read-only', ['--no-edit']], ['board', []], ['sections', ['--api']]] as const) {
+// View changes save the board, including any geometry settled during reload. Give the
+// warm-cache section its own harness rather than changing the fresh-install and adoption fixtures.
+const sections = sectionFiles(new URL('./ui/sections/', import.meta.url));
+const warm = new URL('./ui/sections/0001-warm-shell-views.mts', import.meta.url);
+for (const [phase, args, files] of [
+  ['read-only', ['--no-edit'], [new URL('./ui/read-only.mts', import.meta.url)]],
+  ['board', [], [new URL('./ui/board.mts', import.meta.url)]],
+  ['warm-cache', ['--api'], [warm]],
+  ['sections', ['--api'], sections.filter(file => file.href !== warm.href)],
+] as const) {
   const child = spawn('python3', ['-I', HARNESS, '--web-root', ROOT, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
   const done = once(child, 'close');
   const forwarder = await startDaemon(child);
   try {
-    if (phase === 'sections') for (const file of sectionFiles(new URL('./ui/sections/', import.meta.url))) await loadSection(file);
-    else await loadSection(new URL(`./ui/${phase}.mts`, import.meta.url));
+    for (const file of files) await loadSection(file);
   } finally {
     for (const context of browser.contexts()) await context.close();
     forwarder.close(); child.stdin.end();

@@ -416,7 +416,7 @@ export function graphMesh(): void {
 export function meshText(r: MeshRow): string { const o = r.obs; return [meshDoing(r), o?.cwd || r.sess?.cwd, o?.lastPrompt && '› ' + o.lastPrompt, ...(o?.tail.slice(-5).map(t => hhmm(t.at) + ' ' + t.kind.replace(/_/g, ' ') + (t.text ? ' ' + t.text : '')) || [])].filter(Boolean).join('\n'); }
 
 export function registerAgents(): void {
-  addEventListener('pagehide', meshClose);
+  addEventListener('pagehide', e => { if (e.persisted) meshClose(); }); // leave no session viewer in the back-forward cache
   $('#mesh-detail')!.addEventListener('keydown', e => {
     if (e.key === 'Escape' && (e.target as Element).matches('.ag-in textarea')) { e.preventDefault(); meshBack(); }
   });

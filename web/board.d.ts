@@ -63,7 +63,7 @@ interface Board {
 
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
-/* The main views (VIEWS, line 4256). */
+/* The registered top-level views, in the same vocabulary as the standalone key table. */
 type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents';
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';

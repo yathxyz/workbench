@@ -11,7 +11,8 @@ import { FOCUS, focusHide, focusShow } from './focus';
 import { PERSP_NAMES, perspCur, perspSet } from './perspectives';
 import { leaderName, LEADERS } from '../shell/actions';
 import { toast } from '../shell/chrome';
-import { setView, VIEW, VIEW_NAMES, VIEWS } from '../views/switch';
+import { viewById } from '../views/registry';
+import { setView, VIEW } from '../views/switch';
 
 // ---- the recent-places ring (leader w): desks, focus tabs and views, most recent first, as Alt-Tab is. w (or Tab, ↓)
 // steps on, W (Shift-Tab, ↑) back, Enter or Space goes, a digit goes to that entry, Esc stays.
@@ -19,11 +20,11 @@ export const RING_MAX = 12;
 const placeNow = (): PlaceKey => VIEW !== 'canvas' ? 'view:' + VIEW : FOCUS.cur ? 'tab:' + FOCUS.cur : typeof deskPlace() === 'string' ? deskPlace() as string : 'desk:' + DESK.cur;
 export function placeOk(k: PlaceKey): boolean {
   const [t, v] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
-  return t === 'view' ? VIEWS.includes(v as ViewName) : t === 'tab' ? !!S.nodes[v] && FOCUS.tabs.includes(v) : t === 'persp' ? !!PERSP_NAMES[v as PerspName] && v !== 'manual' : t === 'desk' ? v === '0' || (+v === 9 ? attnBad().size > 0 : !!deskAt(+v)) : false;
+  return t === 'view' ? !!viewById(v) : t === 'tab' ? !!S.nodes[v] && FOCUS.tabs.includes(v) : t === 'persp' ? !!PERSP_NAMES[v as PerspName] && v !== 'manual' : t === 'desk' ? v === '0' || (+v === 9 ? attnBad().size > 0 : !!deskAt(+v)) : false;
 }
 function placeLabel(k: PlaceKey): string {
   const v = k.slice(k.indexOf(':') + 1);
-  if (k.startsWith('view:')) return 'view · ' + (VIEW_NAMES[v as ViewName] || v);
+  if (k.startsWith('view:')) return 'view · ' + (viewById(v)?.title || v);
   if (k.startsWith('tab:')) { const n = S.nodes[v]; return 'tab · ' + (KIND_GLYPH[n?.kind as NodeKind] || '') + ' ' + (n?.name || v); }
   if (k.startsWith('persp:')) return 'perspective · ' + v;
   return 'desk · ' + (+v === 9 ? '9 attention' : deskName(deskAt(+v)));
