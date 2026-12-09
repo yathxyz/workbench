@@ -31,12 +31,12 @@ const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
 const sections = sectionFiles(new URL('./ui/sections/', import.meta.url));
 const warm = new URL('./ui/sections/0001-warm-shell-views.mts', import.meta.url);
 for (const [phase, args, files] of [
-  ['read-only', ['--no-edit'], [new URL('./ui/read-only.mts', import.meta.url)]],
+  ['read-only', ['--no-edit'], [new URL('./ui/harness-listeners.mts', import.meta.url), new URL('./ui/read-only.mts', import.meta.url)]],
   ['board', [], [new URL('./ui/board.mts', import.meta.url)]],
   ['warm-cache', ['--api'], [warm]],
   ['sections', ['--api'], sections.filter(file => file.href !== warm.href)],
 ] as const) {
-  const child = spawn('python3', ['-I', HARNESS, '--web-root', ROOT, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
+  const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
   const done = once(child, 'close');
   const forwarder = await startDaemon(child);
   try {

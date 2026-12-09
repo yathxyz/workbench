@@ -9,11 +9,11 @@ import { forwardCaddy } from './forwarder.mts';
 export let ORIGIN: string;
 export const EXIT_HUB = 'the Workbench hub restarted';   // app.js EXIT_TEXT.hub_restart
 
-// The harness's stdout is JSON lines: the info line first, then one {event, what} per control line sent to its stdin.
+// After the forwarder handshake the harness reports its info, then one {event, what} per control on stdin.
 /* The harness's info line (harness.py info()) and its answers to control lines. */
 interface UiHarnessInfo { web: string; caddy: string; caddySocket: string; caddyConfigDir: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string }; apiHosts: { near: string; far: string } }
 interface UiHarnessEvent { event: string; what: string }
-const hEvents: (UiHarnessEvent | UiHarnessInfo)[] = []; let hOut = '';
+const hEvents: UiHarnessEvent[] = [];
 let harness: ChildProcessWithoutNullStreams;
 export let H: UiHarnessInfo;
 export let ctx: BrowserContext;
@@ -47,14 +47,11 @@ export const puts = (since = 0) => REQ.filter(e => e.m === 'PUT' && e.url === OR
 export async function startDaemon(child: ChildProcessWithoutNullStreams) {
   harness = child;
   hEvents.length = REQ.length = WSL.length = 0;
-  hOut = hlog = '';
+  hlog = '';
   harness.stderr.on('data', d => { hlog += d; });
-  harness.stdout.on('data', d => { hOut += d; let i; while ((i = hOut.indexOf('\n')) >= 0) { const line = hOut.slice(0, i); hOut = hOut.slice(i + 1); try { hEvents.push(JSON.parse(line)); } catch (e) { hEvents.push({ event: 'error', what: 'unparsable: ' + line }); } } });
-  H = await new Promise<UiHarnessInfo>((res, rej) => {
-    const t = setInterval(() => { if (hEvents.length) { clearInterval(t); res(hEvents.shift() as UiHarnessInfo); } }, 20);
-    harness.on('exit', c => { clearInterval(t); rej(new Error(`harness exited with ${c}\n${hlog}`)); });
-  });
-  const fwd = await forwardCaddy(H, FWD);
+  const { fwd, info, lines } = await forwardCaddy<UiHarnessInfo>(child, () => hlog, FWD);
+  H = info;
+  lines.on('line', line => hEvents.push(JSON.parse(line)));
   ORIGIN = H.caddy;
 
   // Every request and WebSocket of the daemon phase. Service workers are blocked so page.route sees every request.

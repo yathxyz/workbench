@@ -23,6 +23,10 @@ WB_HARNESS_TCP=1 also forwards the printed loopback address to caddySocket, so a
 in the same network namespace can open `caddy`. It is refused unless the network namespace has no
 interface but lo (the nix build sandbox, `unshare -rn`), where no other user can connect.
 
+WB_HARNESS_LOOPBACK can select another IPv4 loopback address. With --forwarder, stdout
+first names that address as {"loopback": ...}; the browser runner listens there on port 0
+and sends its bound port on stdin before the harness configures the public origin.
+
 Shells: bash from $BASH, else /run/current-system/sw/bin/bash when it exists, else PATH; and
 sh (/bin/sh) as a second shell for tests.
 
@@ -73,6 +77,8 @@ edwind, for a served board with read-only pages.
 """
 
 import argparse
+import errno
+import ipaddress
 import json
 import os
 import pwd
@@ -85,7 +91,6 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack
 from pathlib import Path
 from string import Template
 
@@ -110,23 +115,22 @@ def wait_until(check, what, proc, timeout=15.0):
     raise RuntimeError(f"{what}: not ready after {timeout:.0f} s")
 
 
-def reserve_loopback():
+def loopback():
+    addr = ipaddress.IPv4Address(os.environ.get("WB_HARNESS_LOOPBACK", socket.INADDR_LOOPBACK))
+    if not addr.is_loopback:
+        raise ValueError(f"harness address is not IPv4 loopback: {addr}")
+    return str(addr)
+
+
+def reserve_loopback(ip):
     """Reserve a kernel-assigned port without accepting TCP connections."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((ip, 0))
     except OSError:
         sock.close()
         raise
     return sock
-
-
-def can_connect_tcp(addr):
-    try:
-        socket.create_connection(addr, timeout=0.5).close()
-        return True
-    except OSError:
-        return False
 
 
 def resolve_bash():
@@ -182,7 +186,9 @@ def can_connect_unix(path):
 
 
 class Harness:
-    def __init__(self, web_root, bin_dir=None, dogfood=False, tcp=False, board=None, api=False, edit=True):
+    def __init__(self, web_root, bin_dir=None, dogfood=False, tcp=False, board=None, api=False, edit=True,
+                 forwarded_port=None):
+        ip = loopback()
         self.web_root = str(Path(web_root).resolve())
         self.bin_dir = bin_dir
         self.dogfood = dogfood
@@ -212,13 +218,17 @@ class Harness:
         self.notes_dir = self.root / "notes"
         self.home = Path(pwd.getpwuid(os.getuid()).pw_dir) if dogfood else self.root / "home"
         self.hub = self.edit = self.web = self.caddy = None
-        # Reserve distinct ports during setup. wb-web opens its own listeners; the optional
-        # private-netns forwarder can keep the public port's reservation as its actual socket.
-        self.web_ports = ExitStack()
-        self.web_addr = self.web_ports.enter_context(reserve_loopback()).getsockname()
-        self.api_addr = self.web_ports.enter_context(reserve_loopback()).getsockname() if api else None
-        self.caddy_bind = reserve_loopback()
-        self.caddy_addr = self.caddy_bind.getsockname()
+        # Retain both web sockets across restarts: neither Caddy's upstream nor an API
+        # client's destination can be taken by another process while wb-web is down.
+        self.web_bind = reserve_loopback(ip)
+        self.web_addr = self.web_bind.getsockname()
+        self.api_bind = reserve_loopback(ip) if api else None
+        self.api_addr = self.api_bind.getsockname() if api else None
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect(self.web_addr)  # kernel-selected source for Caddy's connection, no packet sent
+            proxy_source = route.getsockname()[0]
+        self.caddy_bind = reserve_loopback(ip) if forwarded_port is None else None
+        self.caddy_addr = self.caddy_bind.getsockname() if self.caddy_bind else (self.web_addr[0], forwarded_port)
         self.public_origin = "http://%s:%d" % self.caddy_addr
         self.caddy_config_dir = self.root / "caddy"
 
@@ -257,7 +267,7 @@ class Harness:
         self.web_config = {
             "listen": "%s:%d" % self.web_addr,
             "publicOrigin": self.public_origin,
-            "trustedProxy": self.web_addr[0],
+            "trustedProxy": proxy_source,
             "proxySecretFile": str(self.secret_file),
             "socket": self.web_sock,
             "hubSocket": self.hub_sock,
@@ -300,9 +310,6 @@ class Harness:
                 self.api_tokens[name] = str(path)
                 clients[name] = {"tokenFile": str(path), "scopes": ["events", "control"] if name == "near" else ["events"], "host": client_host}
             self.web_config["api"] = {"listen": "%s:%d" % self.api_addr, "clients": clients}
-        for src in CADDY_DIR.glob("*.Caddyfile"):
-            (self.caddy_config_dir / src.name).write_text(Template(src.read_text()).substitute(
-                origin=self.public_origin, upstream=self.web_config["listen"]))
         self.hub_json = self.write_json("hub.json", self.hub_config)
         self.web_json = self.write_json("web.json", self.web_config)
         self.edit_json = self.write_json("edit.json", self.edit_config)
@@ -336,9 +343,9 @@ class Harness:
     def log(self, name):
         return open(self.root / f"{name}.log", "ab")
 
-    def spawn(self, name, argv, env, cwd=None):
+    def spawn(self, name, argv, env, cwd=None, stdin=subprocess.DEVNULL):
         with self.log(name) as log:
-            return subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            return subprocess.Popen(argv, env=env, cwd=cwd, stdin=stdin, stdout=log, stderr=log)
 
     def log_tail(self, name, n=20):
         try:
@@ -391,10 +398,15 @@ class Harness:
         return str(self.board_file)
 
     def start_web(self):
-        self.web_ports.close()
-        self.web = self.spawn("web", [self.bin("wb-web"), "--config", self.web_json], self.base_env())
-        # wb-web binds both TCP listeners before its private Unix socket. A stale or racing
-        # TCP listener cannot satisfy this readiness check.
+        listeners = [self.web_bind] + ([self.api_bind] if self.api_bind else [])
+        sender, receiver = socket.socketpair()
+        with sender, receiver:
+            for sock in listeners:
+                sock.listen()
+            socket.send_fds(sender, [b"L"], [sock.fileno() for sock in listeners])
+            self.web = self.spawn("web", [self.bin("wb-web"), "--config", self.web_json, "--listen-stdin"],
+                                  self.base_env(), stdin=receiver)
+        # Only the new process's private Unix socket establishes readiness.
         wait_until(lambda: can_connect_unix(self.web_sock), "wb-web", self.web)
 
     def caddy_env(self):
@@ -403,6 +415,9 @@ class Harness:
         return env
 
     def start_caddy(self):
+        for src in CADDY_DIR.glob("*.Caddyfile"):
+            (self.caddy_config_dir / src.name).write_text(Template(src.read_text()).substitute(
+                origin=self.public_origin, upstream=self.web_config["listen"]))
         env = self.caddy_env()
         env["CADDY_UPSTREAM_SECRET_WORKBENCH"] = self.secret
         argv = [self.bin("caddy"), "run", "--config", str(self.caddy_config_dir / "live.Caddyfile"), "--adapter", "caddyfile"]
@@ -445,9 +460,6 @@ class Harness:
                 raise RuntimeError(f"{e}\n--- {name}.log ---\n{self.log_tail(name)}") from None
         if self.tcp:
             self.start_tcp()
-        else:
-            # A same-uid browser forwarder (or a remote SSH client) supplies this listener.
-            self.caddy_bind.close()
         return self
 
     @staticmethod
@@ -482,15 +494,18 @@ class Harness:
             raise
 
     def stop(self):
-        self.web_ports.close()
         if self.tcp:
             try:
                 self.caddy_bind.shutdown(socket.SHUT_RDWR)  # wakes the accept() thread
             except OSError:
                 pass
-        self.caddy_bind.close()
         for proc in (self.caddy, self.web, self.edit, self.hub):
             self.stop_proc(proc)
+        self.web_bind.close()
+        if self.api_bind:
+            self.api_bind.close()
+        if self.caddy_bind:
+            self.caddy_bind.close()
         shutil.rmtree(self.root, ignore_errors=True)
 
     def info(self):
@@ -524,6 +539,33 @@ class Harness:
         self.stop()
 
 
+class BenchmarkHarness(Harness):
+    """Compare older wb-web binaries using their normal bind path, before publishing any addresses."""
+
+    def start_web(self):
+        assert self.api_bind is None and self.caddy is None  # benchmarks never restart or serve the mesh API
+        for attempt in range(4):
+            self.web_bind.close()
+            with self.log("web") as log:
+                start = log.tell()
+            self.web = self.spawn("web", [self.bin("wb-web"), "--config", self.web_json], self.base_env())
+            try:
+                wait_until(lambda: can_connect_unix(self.web_sock), "wb-web", self.web)
+                return
+            except RuntimeError:
+                with (self.root / "web.log").open("rb") as log:
+                    log.seek(start)
+                    error = log.read().decode(errors="replace")
+                if (attempt == 3 or self.web.poll() is None
+                        or f"cannot listen on {self.web_config['listen']}" not in error
+                        or f"(os error {errno.EADDRINUSE})" not in error):
+                    raise
+            self.web_bind = reserve_loopback(self.web_addr[0])
+            self.web_addr = self.web_bind.getsockname()
+            self.web_config["listen"] = "%s:%d" % self.web_addr
+            self.write_json("web.json", self.web_config)
+
+
 def main():
     p = argparse.ArgumentParser(description="Run wb-hub, wb-web and Caddy on loopback.")
     p.add_argument("--web-root", default=os.environ.get("WB_WEB_ROOT"))
@@ -532,9 +574,22 @@ def main():
     p.add_argument("--board", help="a board JSON file to install as <boardsDir>/<host>.json before the start")
     p.add_argument("--no-edit", action="store_true", help="omit editSocket and run without edwind")
     p.add_argument("--api", action="store_true", help="enable the loopback mesh API; its address and token files are in the info line")
+    p.add_argument("--forwarder", action="store_true", help="use the browser runner's same-uid loopback forwarder")
     a = p.parse_args()
     if not a.web_root:
         p.error("--web-root or $WB_WEB_ROOT is required")
+    tcp = os.environ.get("WB_HARNESS_TCP") == "1"
+    forwarded_port = None
+    if a.forwarder:
+        if tcp or a.dogfood:
+            p.error("--forwarder needs test mode without WB_HARNESS_TCP")
+        try:
+            print(json.dumps({"loopback": loopback()}), flush=True)
+            forwarded_port = int(sys.stdin.buffer.readline())
+            if not 0 < forwarded_port <= 65535:
+                raise ValueError("invalid forwarder port")
+        except ValueError as e:
+            p.error(str(e))
 
     events = []
     wake = threading.Event()
@@ -547,8 +602,8 @@ def main():
         signal.signal(s, on_signal)
 
     try:
-        h = Harness(a.web_root, a.bin_dir, a.dogfood, tcp=os.environ.get("WB_HARNESS_TCP") == "1",
-                    board=a.board, api=a.api, edit=not a.no_edit)
+        h = Harness(a.web_root, a.bin_dir, a.dogfood, tcp=tcp, board=a.board, api=a.api, edit=not a.no_edit,
+                    forwarded_port=forwarded_port)
     except (RuntimeError, OSError, ValueError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 1

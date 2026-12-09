@@ -20,7 +20,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import Harness, private_netns
+from harness import BenchmarkHarness, private_netns
 from wbctl import Endpoint, open_frame, ws_connect
 
 # Include terminal escapes, JSON escaping and multibyte text. The child loads
@@ -29,7 +29,7 @@ LINE = '\x1b[32mPASS\x1b[0m path="src/a\\b.rs"  café  12 tests completed\r\n'.e
 BURST = LINE * (65536 // len(LINE))
 
 
-class RelayHarness(Harness):
+class RelayHarness(BenchmarkHarness):
     def __init__(self, web_bin):
         self.web_bin = web_bin
         super().__init__(os.environ['WB_WEB_ROOT'])

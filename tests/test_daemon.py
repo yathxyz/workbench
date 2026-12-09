@@ -10,9 +10,11 @@ Prints one line per check and exits 1 if any failed.
 """
 
 import argparse
+import errno
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -1208,7 +1210,30 @@ def session_snapshots(t, web_root, bin_dir, wide=False):
         h.stop()
 
 
-SECTIONS = [board, fs, session_config, configured_open, session_task, session_policy, worktrees]
+def listener_restart(t, h):
+    """Try to claim the published addresses in the gap between two real web processes."""
+    origin = wbctl.Endpoint(h.public_origin, unix=h.caddy_sock)
+    web, api = h.web_addr, h.api_addr
+    h.stop_proc(h.web)
+    for label, addr in (("web", web), ("API", api)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            try:
+                other.bind(addr)
+            except OSError as e:
+                if e.errno != errno.EADDRINUSE:
+                    raise
+            else:
+                t.check(f"restart: another process claimed the {label} listener", False, repr(addr))
+    h.start_web()
+    status, _, info = wbctl.http_request(origin.addr, "GET", "/api/info", origin.headers())
+    token = Path(h.api_tokens["near"]).read_text().strip()
+    api_status, _, api_info = wbctl.http_request(api, "GET", "/v1/info", [
+        ("Host", "%s:%d" % api), ("Authorization", "Bearer " + token)])
+    t.check("restart: the original Caddy origin and API token still reach this host",
+            (status, api_status) == (200, 200) and json.loads(info)["host"] == json.loads(api_info)["host"] == h.host)
+
+
+SECTIONS = [listener_restart, board, fs, session_config, configured_open, session_task, session_policy, worktrees]
 
 
 def main():

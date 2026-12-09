@@ -1,29 +1,60 @@
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import { endianness } from 'node:os';
+import { createInterface } from 'node:readline';
 
 // Linux's /proc/net/tcp identifies the owner of the browser end of the connection by its
 // local and remote addresses. Only bind IPv4 loopback, and never forward an unknown uid.
-const LOOPBACK = '127.0.0.1';
-const procAddr = (port: number) => '0100007F:' + port.toString(16).toUpperCase().padStart(4, '0');
+const isLoopback = (ip: string | undefined): ip is string => !!ip && net.isIPv4(ip) && ip.startsWith('127.');
+function procAddr(ip: string, port: number) {
+  const bytes = Buffer.from(ip.split('.').map(Number));
+  if (endianness() === 'LE') bytes.reverse();
+  return bytes.toString('hex').toUpperCase() + ':' + port.toString(16).toUpperCase().padStart(4, '0');
+}
 function peerUid(c: net.Socket) {
-  const local = procAddr(c.remotePort!), remote = procAddr(c.localPort!);
-  for (const l of fs.readFileSync('/proc/net/tcp', 'utf8').split('\n')) {
+  const local = procAddr(c.remoteAddress!, c.remotePort!), remote = procAddr(c.localAddress!, c.localPort!);
+  let table;
+  try { table = fs.readFileSync('/proc/net/tcp', 'utf8'); }
+  catch { return -1; }  // No verifiable peer credentials: never connect to Caddy.
+  for (const l of table.split('\n')) {
     const f = l.trim().split(/\s+/);
     if (f[1] === local && f[2] === remote && f[3] === '01') return Number(f[7]);
   }
   return -1;
 }
 
-export async function forwardCaddy(info: { caddy: string; caddySocket: string }, network?: { down: boolean; socks: Set<net.Socket> }) {
-  const url = new URL(info.caddy);
-  if (url.protocol !== 'http:' || url.hostname !== LOOPBACK) throw new Error(`expected a loopback harness origin, got ${url.origin}`);
+// The harness supplies the address; our *actual listener* chooses its port before web.json
+// or any Caddyfile is written. No other process can acquire the published browser origin.
+export async function forwardCaddy<T extends { caddy: string; caddySocket: string }>(
+  child: ChildProcessWithoutNullStreams, stderr: () => string, network?: { down: boolean; socks: Set<net.Socket> },
+) {
+  const lines = createInterface({ input: child.stdout });
+  const exit = once(child, 'close').then(([code]) => { throw Error(`harness exited with ${code}\n${stderr()}`); });
+  const next = () => Promise.race([once(lines, 'line').then(([l]) => JSON.parse(l)), exit]);
+  let upstream: string | undefined;
   const fwd = net.createServer(c => {
-    if (network?.down || c.remoteAddress !== LOOPBACK || peerUid(c) !== process.getuid!()) return c.destroy();
-    const u = net.connect(info.caddySocket);
+    if (!upstream || network?.down || !isLoopback(c.remoteAddress) || peerUid(c) !== process.getuid!()) return c.destroy();
+    const u = net.connect(upstream);
     const end = () => { c.destroy(); u.destroy(); network?.socks.delete(c); network?.socks.delete(u); };
     for (const s of [c, u]) { network?.socks.add(s); s.on('error', end); s.on('close', end); }
     c.pipe(u); u.pipe(c);
   });
-  await new Promise<void>((res, rej) => { fwd.once('error', rej); fwd.listen(Number(url.port || 80), url.hostname, res); });
-  return fwd;
+  try {
+    const { loopback } = await next();
+    if (!isLoopback(loopback)) throw Error(`expected a harness IPv4 loopback address, got ${loopback}`);
+    const listening = once(fwd, 'listening');
+    fwd.listen(0, loopback);
+    await listening;
+    const { port } = fwd.address() as net.AddressInfo;
+    const ready = next();
+    child.stdin.write(`${port}\n`);
+    const info: T = await ready;
+    if (info.caddy !== `http://${loopback}:${port}`) throw Error(`harness origin disagrees with forwarder: ${info.caddy}`);
+    upstream = info.caddySocket;
+    return { fwd, info, lines };
+  } catch (e) {
+    lines.close(); fwd.close(); child.stdin.end(); throw e;
+  }
 }

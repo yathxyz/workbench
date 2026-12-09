@@ -42,7 +42,7 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
 sys.path[:0] = [str(TESTS), str(ROOT / 'crates/wb-hub/bench')]
 from fleet import EPOCH, seed
-from harness import Harness, private_netns, wait_until
+from harness import BenchmarkHarness, private_netns, wait_until
 from metrics import counters, quantiles
 from wbctl import EchoCard, Endpoint, hub_sessions, ws_connect
 
@@ -50,7 +50,7 @@ SID = 'bench-acp-replay'
 TURNS = 1000  # fleet.history: 5 nonmergeable events per turn, 4 lifecycle events
 
 
-class ReplayHarness(Harness):
+class ReplayHarness(BenchmarkHarness):
     def __init__(self, binaries, trace, turns=TURNS, hub_workers=4):
         self.binaries = binaries
         self.trace = trace

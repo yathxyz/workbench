@@ -84,13 +84,10 @@ const check = (name: string, ok: boolean, info = '') => { console.log((ok ? 'ok 
 
 // ---------------- the harness and the forwarder (ui.mts's daemon phase)
 const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
-const harness = spawn('python3', ['-I', HARNESS, '--web-root', ROOT], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
+const harness = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
 let hlog = ''; harness.stderr.on('data', d => { hlog += d; });
-const H = await new Promise<{ caddy: string; caddySocket: string; notesDir: string }>((res, rej) => {
-  let out = ''; harness.stdout.on('data', d => { out += d; const i = out.indexOf('\n'); if (i >= 0) try { res(JSON.parse(out.slice(0, i))); } catch (e) { rej(e); } });
-  harness.on('exit', c => rej(new Error(`harness exited with ${c}\n${hlog}`)));
-});
-const fwd = await forwardCaddy(H), ORIGIN = H.caddy;
+const { fwd, info: H } = await forwardCaddy<{ caddy: string; caddySocket: string; notesDir: string }>(harness, () => hlog);
+const ORIGIN = H.caddy;
 
 // ---------------- the page, its probes and the profiler
 const browser = await chromium.launch();

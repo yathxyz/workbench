@@ -11,6 +11,7 @@ Prints one line per check and exits 1 if any check failed.
 
 import argparse
 import base64
+import ipaddress
 import json
 import os
 import socket
@@ -264,13 +265,14 @@ def main():
         all_403("T-S5 mutation without a matching Origin: 403", cases)
 
         # S6: everything right, but the TCP source is not the trusted proxy.
-        src = ("127.0.0.2", 0)
+        proxy = int(ipaddress.IPv4Address(h.web_config["trustedProxy"]))
+        src = (str(ipaddress.IPv4Address(proxy ^ (1 << 8))), 0)
         cases = [
             ("GET /api/info", request("GET", "/api/info", auth(), source=src)[::2]),
             ("PUT /api/board", request("PUT", "/api/board", auth(ORIGIN), b"{}", source=src)[::2]),
             ("upgrade /pty", upgrade("/pty", auth(ORIGIN), source=src)),
         ]
-        all_403("T-S6 non-proxy source 127.0.0.2: 403", cases)
+        all_403(f"T-S6 non-proxy source {src[0]}: 403", cases)
 
         # S7: the prototype RCE, byte for byte: the prototype's handshake (no Origin, no secret),
         # then its open frame whatever the answer was.
@@ -603,9 +605,7 @@ def main():
         # S15: wb-web fails closed on a bad secret or config and never listens.
         def run_web(mutate=None, secret_text=None, argv_extra=()):
             d = Path(tempfile.mkdtemp(prefix="s15-", dir=h.root))
-            with harness.reserve_loopback() as slot:
-                addr = slot.getsockname()
-            cfg = dict(h.web_config, listen="%s:%d" % addr, stateDir=str(d / "state"),
+            cfg = dict(h.web_config, listen=f"{WEB[0]}:0", stateDir=str(d / "state"),
                        socket=str(d / "web.sock"), proxySecretFile=str(d / "secret"))
             if secret_text is not None:
                 (d / "secret").write_text(secret_text)
@@ -618,7 +618,10 @@ def main():
             listened = False
             deadline = time.monotonic() + 5
             while proc.poll() is None and time.monotonic() < deadline:
-                listened = listened or harness.can_connect_tcp(addr)
+                # Observe this child's actual production bind, never some other run's port.
+                if tcp_listeners(proc.pid):
+                    listened = True
+                    break
                 time.sleep(0.05)
             harness.Harness.stop_proc(proc)
             return proc.returncode, listened
