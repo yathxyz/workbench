@@ -372,7 +372,7 @@ async fn put_board(State(app): State<AppState>, headers: HeaderMap, Body(body): 
                 if bytes == EMPTY_BOARD { EMPTY } else { tag }
             },
         );
-        if let Err(status) = precondition(&if_match, &current) {
+        if let Err(status) = precondition(&if_match, current) {
             return Ok(Put::Refused(status, current.to_owned()));
         }
         let current_generation = stored

@@ -312,7 +312,11 @@ impl Relay {
                     prompt: blocks,
                 },
                 (Some(_), None) => {
-                    let e = error("submissionId requires epoch", ErrorCode::BadRequest, browser_rid);
+                    let e = error(
+                        "submissionId requires epoch",
+                        ErrorCode::BadRequest,
+                        browser_rid,
+                    );
                     return send_json(ws, &e).await.map_err(|_| End::Gone);
                 }
             },
