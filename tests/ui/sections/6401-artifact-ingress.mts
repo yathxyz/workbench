@@ -46,20 +46,22 @@ await section('Artifact ingress and consent', async () => {
 
     const waiting = await view.evaluateHandle(async () => {
       const db = await wb.use('db');
-      const watches = Array.from({ length: 7 }, (_, i) => {
+      const watch = (name: string) => {
         const { promise, resolve } = Promise.withResolvers<string>();
-        const stop = db.doc('notes/watch' + i).onSnapshot(() => resolve('dispatched'), (e: { code: string }) => resolve(e.code));
+        const stop = db.doc('notes/' + name).onSnapshot(() => resolve('dispatched'), (e: { code: string }) => resolve(e.code));
         return { promise, stop };
-      });
+      };
       const write = (name: string) => db.doc('notes/' + name).set({ note: name }).then(() => 'dispatched', (e: { code: string }) => e.code);
-      return { watches, write, first: write('first'), overflow: write('overflow') };
+      const watches = Array.from({ length: 8 }, (_, i) => watch('watch' + i));
+      const writes = Array.from({ length: 8 }, (_, i) => write('write' + i));
+      return { watches, writes, watch, overflow: write('overflow') };
     });
     const overflow = await Promise.race([waiting.evaluate(o => o.overflow), sleep(1500).then(() => 'waiting for consent')]);
     check('An artifact has a limit on simultaneous unresolved calls', overflow === 'busy', overflow);
     if (overflow !== 'busy') return;
-    const replacement = await waiting.evaluateHandle(({ watches, write }) => {
+    const replacement = await waiting.evaluateHandle(({ watches, watch }) => {
       watches[0].stop();
-      return { result: write('replacement') };
+      return { result: watch('replacement').promise };
     });
     await cancelCard.evaluate(stop => stop());
     await cancelCard.dispose();
@@ -69,12 +71,12 @@ await section('Artifact ingress and consent', async () => {
     if (!coalesced) return;
     await P.click('#grant-deny');
     const outcomes = await Promise.race([
-      waiting.evaluate(({ watches, first }) => Promise.all([first, ...watches.slice(1).map(w => w.promise)])),
+      waiting.evaluate(({ watches, writes }) => Promise.all([...writes, ...watches.slice(1).map(w => w.promise)])),
       sleep(1500).then(() => 'waiting for consent'),
     ]);
     check('One denial settles the remaining coalesced calls without invoking their handlers',
       Array.isArray(outcomes) && outcomes.every(code => code === 'not_granted'), JSON.stringify(outcomes));
-    check('Canceling a waiter releases capacity for the next call',
+    check('Canceling a subscription awaiting consent releases its slot for the next subscription',
       await Promise.race([replacement.evaluate(o => o.result), sleep(1500).then(() => 'waiting for consent')]) === 'not_granted');
     await replacement.dispose(); await waiting.dispose();
     const after = await view.evaluate(async () => (await wb.use('permissions')).state('db'));

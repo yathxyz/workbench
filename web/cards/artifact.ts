@@ -333,9 +333,12 @@ type ArtToolReply = Extract<ArtPageMsg, { t: 'tool_result' | 'tool_error' }>;
 interface ActiveArtCall {
   cap: string; granted?: boolean; cancel: (error?: ArtCallError) => void; tools?: Map<string, (r?: ArtToolReply) => void>
 }
-type ArtCalls = Map<string, ActiveArtCall>;
+interface ArtConnection {
+  live: Map<string, ActiveArtCall>; life: AbortController; revision: string;
+  calls: number; watches: number;
+}
 // Bridge ids start at c1 in *each* document. Cancellation and tool replies never cross ports.
-const connections = new WeakMap<MessagePort, { live: ArtCalls; life: AbortController; revision: string }>();
+const connections = new WeakMap<MessagePort, ArtConnection>();
 // The arguments of the page's calls, by capability (the bridge sends one object).
 interface ArtSampleArgs { input?: unknown; modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: { name: string; description: string; inputSchema: JsonObject }[] }
 interface ArtPermArgs { name: string; names?: string[] }
@@ -343,10 +346,13 @@ interface ArtRoomArgs { type: string; payload: unknown }
 // What the host answers a failed call with.
 interface ArtCallError { code: string; message: string; text?: string }
 const PERMISSION_WITHDRAWN: ArtCallError = { code: 'not_granted', message: 'Permission withdrawn' };
+const GRANT_DEADLINE = 60_000;
+const GRANT_TIMEOUT: ArtCallError = { code: 'not_granted', message: 'Permission request timed out' };
 
-// Bound both the retained arguments and the number of calls (including subscriptions).
+// Bound long-lived subscriptions independently of transient calls, including the arguments they retain.
 const PORT_CALLS = 8, ART_CALLS = 32, ART_ARG_BYTES = 16 << 20, ART_HELD_BYTES = 32 << 20;
-let artCalls = 0, artHeldBytes = 0;
+const callPool = { count: 0, bytes: 0, maxBytes: ART_HELD_BYTES };
+const watchPool = { count: 0, bytes: 0, maxBytes: 8 << 20 };
 // Completed downloads retain their Blob URL briefly so the browser can open it.
 let downloadUrls = 0, downloadBytes = 0;
 const canonicalCap = (cap: string) => cap === 'self' ? 'artifact' : cap;
@@ -532,10 +538,12 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   const invalid = (message: string) => sendError({ code: 'invalid_request', message });
   if (calls.has(key)) return invalid('Call id is already active');
   if (!artArgsShape(cap, method, rawArgs)) return invalid('Invalid capability, method or arguments');
-  if (calls.size >= PORT_CALLS || artCalls >= ART_CALLS) return sendError({ code: 'busy', message: 'Too many outstanding artifact calls' });
+  const lane = cap === 'db' && (method === 'watchDoc' || method === 'watchQuery') ? 'watches' : 'calls';
+  const pool = lane === 'watches' ? watchPool : callPool;
+  if (conn[lane] >= PORT_CALLS || pool.count >= ART_CALLS) return sendError({ code: 'busy', message: 'Too many outstanding artifact ' + lane });
   const size = artArgSize(rawArgs, cap === 'sample' ? 'images' : cap === 'downloads' ? 'data' : cap === 'room' ? 'payload' : undefined);
   if (size < 0 || size > ART_ARG_BYTES) return invalid('Artifact arguments are too large or contain unsupported values');
-  if (artHeldBytes + size > ART_HELD_BYTES) return sendError({ code: 'busy', message: 'Too many outstanding artifact arguments' });
+  if (pool.bytes + size > pool.maxBytes) return sendError({ code: 'busy', message: 'Too many outstanding artifact arguments' });
   if (cap === 'db') {
     const error = dbWriteError(method, rawArgs);
     if (error) return sendError(error);
@@ -562,21 +570,38 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   const ok = (value: unknown) => { if (deliver()) port.postMessage({ t: 'ok', id: key, value }); };
   const err = (error: ArtCallError) => { if (deliver()) sendError(error); };
   const postEvent = (event: string, data: unknown) => port.postMessage({ t: 'ev', id: key, event, data });
-  let stopWatch: (() => void) | undefined;
-  const release = () => { calls.delete(key); artCalls--; artHeldBytes -= size; };
+  let stopWatch: (() => void) | undefined, consentTimer: number | undefined;
+  const clearConsent = () => {
+    if (consentTimer === undefined) return;
+    clearTimeout(consentTimer); consentTimer = undefined;
+  };
+  const release = () => {
+    if (calls.get(key) !== rec) return;
+    calls.delete(key); conn[lane]--; pool.count--; pool.bytes -= size;
+    clearConsent();
+    stopWatch?.(); stopWatch = undefined;
+    rec.tools?.forEach(reply => reply());
+  };
   const rec: ActiveArtCall = {
     cap, cancel(error) {
       if (signal.aborted) return;
-      ctl.abort();
-      rec.tools?.forEach(reply => reply());
-      if (stopWatch) { stopWatch(); release(); }
+      ctl.abort(error);
+      release();
       if (error) sendError(error);
     },
   };
-  calls.set(key, rec); artCalls++; artHeldBytes += size;
+  calls.set(key, rec); conn[lane]++; pool.count++; pool.bytes += size;
+  const expireConsent = () => rec.cancel(GRANT_TIMEOUT);
   try {
-    if (cap === 'permissions') return ok(await hostPermissions(n, requester, method, rawArgs as unknown as ArtPermArgs));
-    if (!(await grant(n, requester, cap)) || !permitted()) return err({ code: 'not_granted', message: 'Permission not granted for ' + cap });
+    if (cap === 'permissions') {
+      if (method === 'request') consentTimer = setTimeout(expireConsent, GRANT_DEADLINE);
+      return ok(await hostPermissions(n, requester, method, rawArgs as unknown as ArtPermArgs));
+    }
+    const approval = grant(n, requester, cap);
+    if (typeof approval !== 'boolean') consentTimer = setTimeout(expireConsent, GRANT_DEADLINE);
+    const allowed = typeof approval === 'boolean' ? approval : await approval;
+    clearConsent();
+    if (!allowed || !permitted()) return err({ code: 'not_granted', message: 'Permission not granted for ' + cap });
     rec.granted = true;
     if (openArgs) {
       const grantKey = decisionKey(n, conn.revision, 'open'), stamp = store.get(grantKey);
@@ -625,7 +650,13 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
       toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, live[n.id]), 50); return;
     }
     if (cap === 'db') {
-      return dbCall(n, m, ok, err, deliver, postEvent, stop => { stopWatch = stop; });
+      if (lane === 'calls') return dbCall(n, m, ok, err);
+      const { path, q } = rawArgs as ArtDbArgs;
+      const w: ArtDbWatch = { kind: method === 'watchDoc' ? 'doc' : 'query', path: path!.replace(/^\/+|\/+$/g, ''),
+        q, authorized: deliver, push: postEvent, fail: () => rec.cancel({ code: 'upstream_error', message: 'Subscription could not be evaluated' }) };
+      let watches = DB_WATCH.get(n); if (!watches) DB_WATCH.set(n, watches = new Set()); watches.add(w);
+      stopWatch = () => { watches.delete(w); if (!watches.size) DB_WATCH.delete(n); };
+      return dbSnapshot(n, w);
     }
     if (cap === 'downloads') {
       if (downloadUrls >= PORT_CALLS) return err({ code: 'busy', message: 'Too many artifact downloads in progress' });
@@ -635,8 +666,10 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
       if (downloadBytes + bytes > ART_HELD_BYTES) return err({ code: 'busy', message: 'Too many artifact downloads in progress' });
       const url = URL.createObjectURL(blob);
       downloadUrls++; downloadBytes += bytes;
-      setTimeout(() => { URL.revokeObjectURL(url); downloadUrls--; downloadBytes -= bytes; }, 5000);
-      const a = el('a'); a.href = url; a.download = filename || 'download'; a.click(); return ok({ saved: true });
+      const freeUrl = () => { URL.revokeObjectURL(url); downloadUrls--; downloadBytes -= bytes; };
+      try { const a = el('a'); a.href = url; a.download = filename || 'download'; a.click(); }
+      catch (e) { freeUrl(); throw e; }
+      setTimeout(freeUrl, 5000); return ok({ saved: true });
     }
     if (cap === 'room') {
       if (method === 'emit') {
@@ -652,10 +685,9 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
       return ok(m.method === 'presence' ? [{ id: 'local' }] : true);
     }
   } catch (e) {
-    if (stopWatch) { stopWatch(); stopWatch = undefined; }
+    if (stopWatch) release();
     if (deliver()) sendError({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) });
   } finally {
-    rec.tools?.forEach(reply => reply());
     if (!stopWatch) release();
   }
 }
@@ -783,7 +815,10 @@ interface ArtDbQuery {
   orderBy?: [string, string] | null; limit?: number | null;
 }
 // A live watch of one document or one query.
-interface ArtDbWatch { kind: 'doc' | 'query'; path: string; q: ArtDbQuery | undefined; authorized: () => boolean; push: (event: string, data: unknown) => void }
+interface ArtDbWatch {
+  kind: 'doc' | 'query'; path: string; q: ArtDbQuery | undefined;
+  authorized: () => boolean; push: (event: string, data: unknown) => void; fail: () => void;
+}
 const DB_WATCH = new WeakMap<ArtifactNode, Set<ArtDbWatch>>();
 function dbSave(n: ArtifactNode) { dirty(); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), 400); }
 function dbPut(n: ArtifactNode) {   // deferred while saving is paused (signed out, conflict); errors show and retry
@@ -819,8 +854,10 @@ function dbQuery(n: ArtifactNode, path: string, q: ArtDbQuery | undefined) {
 }
 function dbSnapshot(n: ArtifactNode, w: ArtDbWatch) {
   if (!w.authorized()) return;
-  if (w.kind === 'doc') w.push('doc', { path: w.path, data: dbOwn(n.db.docs, w.path) ?? null });
-  else w.push('query', { docs: dbQuery(n, w.path, w.q) });
+  try {
+    if (w.kind === 'doc') w.push('doc', { path: w.path, data: dbOwn(n.db.docs, w.path) ?? null });
+    else w.push('query', { docs: dbQuery(n, w.path, w.q) });
+  } catch { w.fail(); }
 }
 function dbNotify(n: ArtifactNode, path: string) {
   for (const w of DB_WATCH.get(n) || []) {
@@ -839,8 +876,7 @@ function dbWriteError(method: string, args: unknown): ArtCallError | undefined {
   if (dbWritePath(a?.path) === null) return DB_PATH_ERROR;
   if (method !== 'delete' && (!dbDocument(a?.data) || dbJsonSize(a.data) < 0)) return DB_DATA_ERROR;
 }
-function dbCall(n: ArtifactNode, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void,
-  authorized: () => boolean, push: (event: string, data: unknown) => void, watch: (stop: () => void) => void) {
+function dbCall(n: ArtifactNode, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void) {
   const a = (m.args || {}) as ArtDbArgs, docs = n.db.docs;
   if (m.method === 'set' || m.method === 'update' || m.method === 'delete') {
     const path = dbWritePath(a.path);
@@ -867,12 +903,6 @@ function dbCall(n: ArtifactNode, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (val
   const path = String(a.path || '').replace(/^\/+|\/+$/g, '');
   if (m.method === 'get') return ok(dbOwn(docs, path) ?? null);
   if (m.method === 'query') return ok(dbQuery(n, path, a.q));
-  if (m.method === 'watchDoc' || m.method === 'watchQuery') {
-    const w: ArtDbWatch = { kind: m.method === 'watchDoc' ? 'doc' : 'query', path, q: a.q, authorized, push };
-    let watches = DB_WATCH.get(n); if (!watches) DB_WATCH.set(n, watches = new Set()); watches.add(w);
-    watch(() => watches.delete(w));
-    return dbSnapshot(n, w);
-  }
   err({ code: 'invalid_request', message: 'unknown db method ' + m.method });
 }
 const ART_TEMPLATE = `<title>Hello Workbench</title>
@@ -1036,7 +1066,7 @@ export function registerArtifact(): void {
     const p = HOSTS.get(ev.source), port = ev.ports[0];
     if (ev.origin !== 'null' || !p?.revision || p.L.port || p.L.frame?.contentWindow !== ev.source || S.nodes[p.n.id] !== p.n) { port.close(); return; }
     const { n, L } = p; L.port = port; L.hello = true; L.notice!.hidden = true; clearTimeout(L.helloT);
-    connections.set(port, { live: new Map(), life: new AbortController(), revision: p.revision });
+    connections.set(port, { live: new Map(), life: new AbortController(), revision: p.revision, calls: 0, watches: 0 });
     const served = [...new Set([...Object.keys(n.capabilities || {}).filter(c => CAPS_ALL.includes(c)), 'permissions'])];
     if (served.includes('artifact')) served.push('self');
     port.onmessage = e => hostCall(p, port, e.data);
