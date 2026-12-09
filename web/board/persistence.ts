@@ -197,6 +197,7 @@ export function cleanBoard(b: Board, scratch?: Desk[]) {
   for (const id in b.nodes) {
     const n = b.nodes[id], kind: string = n.kind;
     if (n.kind === 'term') dropPtyReports(n);
+    if (n.kind === 'artifact') { const old = n as ArtifactNode & { grants?: unknown; grantRevision?: unknown }; delete old.grants; delete old.grantRevision; }
     if (kind === 'op' || kind === 'agent' || kind === 'repl' || (n.kind === 'frame' && ['proc', 'unit'].includes(n.derived || ''))
       || (n.kind === 'ghost' && ('procPid' in n || 'unitName' in n))) gone.add(id);
   }

@@ -1,5 +1,5 @@
 import { backoff, bar, barClear, netKick, netSet } from '../board/connection';
-import { dirty, SAVE, syncBuffers } from '../board/persistence';
+import { boardScope, dirty, SAVE, syncBuffers } from '../board/persistence';
 import { INFO, SAMPLE_OFF } from '../board/rpc';
 import { AGENT_TOOLS, findNode, getSample, pulse, str } from '../board/tools';
 import { activity } from '../canvas/camera';
@@ -48,10 +48,6 @@ const sources = new Map<ArtifactNode, ArtSource>();
 export const HOSTS = new Map<MessageEventSource | null, ArtPane>();
 const sourceStamp = (n: ArtifactNode) => JSON.stringify([n.head, n.file, n.fileMtime, n.block, n.capabilities]);
 const declared = (n: ArtifactNode, cap: string) => CAPS_ALL.includes(cap) && Object.hasOwn(n.capabilities || {}, cap);
-function setCaps(n: ArtifactNode, caps: ArtifactNode['capabilities']) {
-  for (const cap of Object.keys(n.grants)) if (!declared(n, cap) || !Object.hasOwn(caps, cap)) delete n.grants[cap];
-  n.capabilities = caps;
-}
 function checkNode(n: ArtifactNode, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (S.nodes[n.id] !== n) throw new Error('Artifact no longer exists');
@@ -61,35 +57,63 @@ function revisionOf(n: ArtifactNode): string | undefined {
   if (!s?.revision || s.publishing || S.nodes[n.id] !== n) return;
   return (n.block ? blockOf(n)?.code === s.card.blockCode : n.head === s.revision) ? s.revision : undefined;
 }
-function decision(n: ArtifactNode, revision: string | undefined, cap: string) {
-  return revision && revision === n.grantRevision ? n.grants[cap] : undefined;
+type ArtDecision = 'granted' | 'denied';
+const decisionPrefix = () => `wb-artifact-permission:${JSON.stringify(boardScope)}:`;
+const decisionKey = (n: ArtifactNode, revision: string, cap: string) => decisionPrefix() + JSON.stringify([n.id, revision, cap]);
+// A withdrawal has its own stamp. An Allow racing a withdrawal in another tab cannot
+// erase it: an Allow is valid only for the last withdrawal the owner actually saw.
+function decisionVersion(n: ArtifactNode, revision: string | undefined, cap: string): string | undefined {
+  if (!revision) return;
+  if (!boardScope) return 'unavailable';
+  const key = decisionKey(n, revision, cap);
+  try {
+    const grantedFor = localStorage.getItem(key), withdrawn = localStorage.getItem(key + ':withdrawn');
+    return grantedFor === (withdrawn ?? '') ? 'granted' : withdrawn ?? undefined;
+  } catch { return 'unavailable'; }
+}
+function decision(n: ArtifactNode, revision: string | undefined, cap: string): ArtDecision | undefined {
+  const v = decisionVersion(n, revision, cap);
+  return v === 'granted' ? v : v ? 'denied' : undefined;
 }
 function authorized(n: ArtifactNode, revision: string | undefined, cap: string) {
   return !!revision && revision === revisionOf(n) && declared(n, cap) && decision(n, revision, cap) === 'granted';
 }
-function revokeCalls(n: ArtifactNode) {
+function revokeCalls(n: ArtifactNode, withdrawn?: string | null) {
   const source = sources.get(n), revision = revisionOf(n);
   for (const p of source?.panes || []) {
     const port = p.L.port, conn = port && connections.get(port);
     if (!conn) continue;
     for (const call of conn.live.values()) {
-      if (call.granted && (!declared(n, call.cap) || decision(n, conn.revision, call.cap) !== 'granted' ||
+      if (call.granted && (withdrawn === null || (withdrawn !== undefined && withdrawn === decisionKey(n, conn.revision, call.cap)) ||
+          !declared(n, call.cap) || decision(n, conn.revision, call.cap) !== 'granted' ||
           (conn.revision !== revision && !(source?.publishing && call.cap === 'artifact')))) {
         call.cancel({ code: 'not_granted', message: 'Permission withdrawn' });
       }
     }
   }
 }
-function adoptRevision(n: ArtifactNode, revision: string | undefined) {
-  if (revision && n.grantRevision === revision) return;
-  if (!n.grantRevision && !Object.keys(n.grants).length) return;   // rendering alone is not a board edit
-  n.grants = {}; delete n.grantRevision; dirty();
+function decide(n: ArtifactNode, revision: string, cap: string, allow: boolean, version = ''): boolean {
+  if (!boardScope) return false;
+  const key = decisionKey(n, revision, cap);
+  if (allow) {
+    try { localStorage.setItem(key, version); } catch { return false; }
+    return decision(n, revision, cap) === 'granted';
+  }
+  try { localStorage.setItem(key + ':withdrawn', crypto.getRandomValues(new Uint32Array(4)).join('-')); }
+  catch { return false; }
+  revokeCalls(n, key);
+  return true;
 }
-function decide(n: ArtifactNode, revision: string, cap: string, allow: boolean) {
-  if (n.grantRevision !== revision) { n.grants = {}; n.grantRevision = revision; }
-  n.grants[cap] = allow ? 'granted' : 'denied';
-  if (!allow) revokeCalls(n);
-  dirty();
+function decisionsChanged(event: StorageEvent) {
+  if (!boardScope) return;
+  const prefix = decisionPrefix(), key = event.key;
+  if (key !== null && !key.startsWith(prefix)) return;
+  try { if (event.storageArea !== localStorage) return; } catch {}
+  const marker = ':withdrawn';
+  const withdrawn = key === null ? null : key.endsWith(marker) && event.newValue !== null ? key.slice(0, -marker.length) : undefined;
+  // Use current storage for decisions, but cancel work across even a brief withdrawal.
+  for (const n of sources.keys()) if (key === null || key.startsWith(prefix + '[' + JSON.stringify(n.id) + ',')) revokeCalls(n, withdrawn);
+  showGrant();
 }
 
 // What a publish carries: a page, or files (index.html is the page; null or {delete} removes one).
@@ -110,8 +134,7 @@ async function putArtifact(n: ArtifactNode, { html, files }: ArtPublishInput, ca
   checkNode(n, signal);
   if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
   n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
-  adoptRevision(n, j.version);
-  if (capabilities) setCaps(n, capabilities);
+  if (capabilities) n.capabilities = capabilities;
   delete n.html; dirty(); return { version: j.version, changed: true, shas: {} };
 }
 async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
@@ -133,9 +156,8 @@ async function readHead(n: ArtifactNode, signal?: AbortSignal): Promise<ArtConte
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   const head = j.meta?.head ?? null;
   if (head !== (n.head ?? null)) { if (head) { n.head = head; n.versions = (j.meta.versions || []).slice(-30); } else delete n.head; dirty(); }
-  adoptRevision(n, head ?? undefined);
   const caps = j.meta?.capabilities;   // a publish elsewhere may declare others; an empty map is a publish that named none
-  if (head && caps && JSON.stringify(caps) !== JSON.stringify(n.capabilities)) { setCaps(n, caps); dirty(); }
+  if (head && caps && JSON.stringify(caps) !== JSON.stringify(n.capabilities)) { n.capabilities = caps; dirty(); }
   const c = j.content; if (!c || !head) return null;
   return { html: c.kind === 'page' ? c.html : artInline(c.files), revision: head };
 }
@@ -219,7 +241,7 @@ async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
     const { html, revision } = await loadSource(n, s.card, ctl.signal), bridge = await bridgeSrc();
     checkNode(n, ctl.signal);
     if (!n.block && n.head !== revision) return;
-    adoptRevision(n, revision); s.revision = revision;
+    s.revision = revision;
     s.doc = wrapFragment(html, bridge, artTheme());
   } catch (e) {
     if (ctl.signal.aborted || S.nodes[n.id] !== n) return;
@@ -229,7 +251,7 @@ async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
   for (const p of s.panes) fillPane(p, s);
 }
 export function mountArtifact(n: ArtifactNode, L: LiveEntry) {
-  n.capabilities ||= { ...DEFAULT_CAPS }; n.grants ||= {}; n.db ||= { docs: {} };
+  n.capabilities ||= { ...DEFAULT_CAPS }; n.db ||= { docs: {} };
   const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView }]), publishing: 0, stamp: '', doc: null, notice: '' };
   sources.set(n, s); dbLoad(n); artMount(n, L);
   if (n.file) artWatch(n);
@@ -644,8 +666,8 @@ function showGrant(): void {
     if (GRANT_Q[0] !== front) return;
     const applies = valid(), prior = decision(front.n, front.revision, front.cap);
     GRANT_Q.shift();
-    if (applies && !prior) decide(front.n, front.revision, front.cap, allow);
-    for (const w of front.waiters) w.finish(applies && (prior ? prior === 'granted' : allow) && requesterCurrent(w.caller));
+    const allowed = applies && (prior ? prior === 'granted' : decide(front.n, front.revision, front.cap, allow) && allow);
+    for (const w of front.waiters) w.finish(allowed && requesterCurrent(w.caller));
     showGrant();
   };
   // Only a press in the host toolbar opens consent. New requests never take focus,
@@ -678,10 +700,12 @@ export function artifactPermissions(n: ArtifactNode) {
   const revision = revisionOf(n);
   if (!revision) return toast('Wait for the artifact revision to finish loading.');
   const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => {
-    const state = decision(n, revision, c);
-    return { l: `${state === 'granted' ? '✓' : state === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => {
-      if (revisionOf(n) !== revision || !declared(n, c)) return;
-      decide(n, revision, c, decision(n, revision, c) !== 'granted'); showGrant(); toast(`${n.name}: ${c} ${n.grants[c]}`);
+    const version = decisionVersion(n, revision, c);
+    return { l: `${version === 'granted' ? '✓' : version ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => {
+      if (revisionOf(n) !== revision || !declared(n, c) || decisionVersion(n, revision, c) !== version) return;
+      const allow = version !== 'granted';
+      if (!decide(n, revision, c, allow, version)) return toast('Could not save this device’s permission decision');
+      showGrant(); toast(`${n.name}: ${c} ${allow ? 'granted' : 'denied'}`);
     } };
   });
   openPicker(`Permissions for ${n.name} (${n.id}, revision ${revision}): card and view`, items);
@@ -812,7 +836,7 @@ document.getElementById('count').onclick = async () => {
 export async function newArtifact(name: string, html?: string, capabilities?: Record<string, object>): Promise<ArtifactNode> {
   if (VIEW !== 'canvas') setView('canvas');
   const c = viewCenterWorld(), w = 640, h = 480;
-  const n = addNode({ kind: 'artifact', name: clean(name || 'artifact'), ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, html: html ?? ART_TEMPLATE, capabilities: capabilities || { ...DEFAULT_CAPS }, grants: {}, db: { docs: {} } }) as ArtifactNode;
+  const n = addNode({ kind: 'artifact', name: clean(name || 'artifact'), ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, html: html ?? ART_TEMPLATE, capabilities: capabilities || { ...DEFAULT_CAPS }, db: { docs: {} } }) as ArtifactNode;
   const s = sources.get(n)!; let pending;
   do { pending = s.ready; await pending; } while (pending !== s.ready);
   checkNode(n);
@@ -911,7 +935,7 @@ function newBlockCard(p: PageNode, id: string, size?: string): ArtifactNode {
   if (VIEW !== 'canvas') setView('canvas');
   const m = /^(\d+)x(\d+)$/.exec(size || ''), w = clamp(m ? +m[1] : 480, 200, 1600), h = clamp(m ? +m[2] : 360, 120, 1200);
   const k = nodeList().filter(x => (x as ArtifactNode).block?.page === p.id).length;
-  const n = addNode({ kind: 'artifact', name: clean(p.name + '-' + id), ...freeSpot(p.x + p.w + 60, p.y + k * 40, w, h), w, h, block: { page: p.id, id }, capabilities: { sample: { images: true }, db: {} }, grants: {}, db: { docs: {} } }) as ArtifactNode;
+  const n = addNode({ kind: 'artifact', name: clean(p.name + '-' + id), ...freeSpot(p.x + p.w + 60, p.y + k * 40, w, h), w, h, block: { page: p.id, id }, capabilities: { sample: { images: true }, db: {} }, db: { docs: {} } }) as ArtifactNode;
   S.edges.push({ id: uid('e'), from: p.id, to: n.id, type: 'ref' }); renderLinks(); dirty();
   jumpNode(n); return n;
 }
@@ -927,6 +951,7 @@ export function blockCardsChanged(p: BoardNode) {
 }
 
 export function registerArtifact(): void {
+  window.addEventListener('storage', decisionsChanged);
   // The host side of the bridge: one listener; the frame introduces itself with a port.
   window.addEventListener('message', ev => {
     if (ev.data?.wb !== 'hello' || !ev.ports[0]) return;

@@ -533,7 +533,7 @@ export function artWatch(n: ArtifactNode) {
 export async function newArtifactFromFile(file: string) {
   file = String(file || '').trim(); if (!file) return null;
   const name = file.split('/').pop()!.replace(/\.html?$/i, '') || 'artifact';
-  const n = newAt('artifact', { name, file, w: 640, h: 480, capabilities: { ...DEFAULT_CAPS }, grants: {}, db: { docs: {} } });
+  const n = newAt('artifact', { name, file, w: 640, h: 480, capabilities: { ...DEFAULT_CAPS }, db: { docs: {} } });
   artWatch(n);
   return n;
 }
