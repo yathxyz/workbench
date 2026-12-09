@@ -39,7 +39,7 @@ await section('PTY replay replies', async () => {
     const holdParser = () => P.evaluateHandle(id => {
       let release!: (v: boolean) => void, paused = false;
       const gate = new Promise<boolean>(r => { release = r; });
-      const handler = window.__canvas.live[id].term!.parser.registerOscHandler(0, title => {
+      const handler = window.__canvas.live[id].term!.parser.registerOscHandler(0, (title: string) => {
         if (title !== 'Hold PTY test parser') return false;
         paused = true; return gate;
       });

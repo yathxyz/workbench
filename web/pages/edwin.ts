@@ -363,6 +363,7 @@ function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
     L.open = null; L.buf = null;
     if (L.frame) frDrop(n);
     L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e);
+    return null;
   });
   const early = FR.Ed!.sync.buffers.get(id); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
   return L.open = opening;
