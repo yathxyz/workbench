@@ -67,12 +67,15 @@ function authorized(n: ArtifactNode, revision: string | undefined, cap: string) 
   return !!revision && revision === revisionOf(n) && declared(n, cap) && decision(n, revision, cap) === 'granted';
 }
 function revokeCalls(n: ArtifactNode) {
-  for (const p of sources.get(n)?.panes || []) {
+  const source = sources.get(n), revision = revisionOf(n);
+  for (const p of source?.panes || []) {
     const port = p.L.port, conn = port && connections.get(port);
-    if (!port || !conn) continue;
-    for (const [id, call] of conn.live) if (!authorized(n, conn.revision, call.cap)) {
-      conn.live.delete(id); call.cancel();
-      port.postMessage({ t: 'err', id, error: { code: 'not_granted', message: 'Permission withdrawn' } });
+    if (!conn) continue;
+    for (const call of conn.live.values()) {
+      if (call.granted && (!declared(n, call.cap) || decision(n, conn.revision, call.cap) !== 'granted' ||
+          (conn.revision !== revision && !(source?.publishing && call.cap === 'artifact')))) {
+        call.cancel({ code: 'not_granted', message: 'Permission withdrawn' });
+      }
     }
   }
 }
@@ -151,9 +154,9 @@ function closePane(p: ArtPane) {
   if (p.window) { HOSTS.delete(p.window); delete p.window; }
   if (L.port) {
     const port = L.port; L.port = null; port.onmessage = null; port.close();
+    cancelGrants(port);
     const calls = connections.get(port);
     if (calls) { calls.life.abort(); for (const c of calls.live.values()) c.cancel(); connections.delete(port); }
-    cancelGrants(port);
     if (sources.get(n)?.card === L) frameTouchDrop(n.id);
   }
   (L.frame as HTMLIFrameElement | null)?.remove(); L.frame = null; L.hello = false;
@@ -257,11 +260,14 @@ export function syncArtifactPresentations() {
     } else if (s.stamp !== sourceStamp(n)) { if (n.file) artWatch(n); artMount(n, s.card); }
     else revokeCalls(n);
   }
-  const g = GRANT_Q[0]; if (g && decision(g.n, g.revision, g.cap)) showGrant();
+  showGrant();
 }
 // A tool call's answer from the page.
 type ArtToolReply = Extract<ArtPageMsg, { t: 'tool_result' | 'tool_error' }>;
-type ArtCalls = Map<string, { cap: string; cancel: () => void; tools?: Map<string, (r: ArtToolReply) => void> }>;
+interface ActiveArtCall {
+  cap: string; granted?: boolean; cancel: (error?: ArtCallError) => void; tools?: Map<string, (r?: ArtToolReply) => void>
+}
+type ArtCalls = Map<string, ActiveArtCall>;
 // Bridge ids start at c1 in *each* document. Cancellation and tool replies never cross ports.
 const connections = new WeakMap<MessagePort, { live: ArtCalls; life: AbortController; revision: string }>();
 // The arguments of the page's calls, by capability (the bridge sends one object).
@@ -270,6 +276,152 @@ interface ArtPermArgs { name: string; names?: string[] }
 interface ArtRoomArgs { type: string; payload: unknown }
 // What the host answers a failed call with.
 interface ArtCallError { code: string; message: string; text?: string }
+
+// Bound both the retained arguments and the number of calls (including subscriptions).
+const PORT_CALLS = 8, ART_CALLS = 32, ART_ARG_BYTES = 16 << 20, ART_HELD_BYTES = 32 << 20;
+let artCalls = 0, artHeldBytes = 0;
+// Completed downloads retain their Blob URL briefly so the browser can open it.
+let downloadUrls = 0, downloadBytes = 0;
+const canonicalCap = (cap: string) => cap === 'self' ? 'artifact' : cap;
+const artRecord = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+const artString = (v: unknown, max: number, min = 0): v is string => typeof v === 'string' && v.length >= min && v.length <= max;
+const safeArtKey = (k: string) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+function artShape(v: unknown, ...keys: string[]): v is Record<string, unknown> {
+  if (!artRecord(v)) return false;
+  for (const k in v) if (Object.hasOwn(v, k) && !keys.includes(k)) return false;
+  return true;
+}
+function artList(v: unknown, max: number): v is unknown[] {
+  if (!Array.isArray(v) || v.length > max) return false;
+  let count = 0;
+  for (const k in v) if (Object.hasOwn(v, k)) {
+    const i = Number(k);
+    if (!Number.isInteger(i) || i < 0 || i >= v.length || String(i) !== k) return false;
+    count++;
+  }
+  return count === v.length;
+}
+function artArgSize(args: Record<string, unknown>, binaryKey?: string): number {
+  let budget = ART_ARG_BYTES, slots = 8192;
+  // Charge shared subtrees on each visit: downstream serialization may expand them.
+  const visit = (v: unknown, depth: number, binary: boolean): boolean => {
+    if (--slots < 0 || (budget -= 64) < 0 || depth > 16) return false;
+    if (v == null || typeof v === 'boolean') return true;
+    if (typeof v === 'number') return Number.isFinite(v);
+    if (typeof v === 'string') return (budget -= v.length * 2) >= 0;
+    if (binary && v instanceof Blob) return artString(v.type, 256) &&
+      (!(v instanceof File) || artString(v.name, 512)) && (budget -= v.size + (v.type.length + (v instanceof File ? v.name.length : 0)) * 2) >= 0;
+    if (Array.isArray(v)) return artList(v, 1024) && v.every(x => visit(x, depth + 1, binary));
+    if (!artRecord(v)) return false;
+    let fields = 0;
+    for (const k in v) if (Object.hasOwn(v, k)) {
+      if (++fields > 256 || !artString(k, 1024) || !safeArtKey(k) || (budget -= k.length * 2) < 0 ||
+          !visit(v[k], depth + 1, binary)) return false;
+    }
+    return true;
+  };
+  for (const k in args) if (Object.hasOwn(args, k) && !visit(args[k], 0, k === binaryKey)) return -1;
+  return ART_ARG_BYTES - budget + 64;
+}
+function artFilePath(path: string) {
+  if (!artString(path, 256, 1) || path.includes('\0') || path.split('/').some(s => !s || s === '.' || s === '..')) return false;
+  let bytes = 0;
+  for (const c of path) {
+    const cp = c.codePointAt(0)!;
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+  }
+  return bytes <= 256;
+}
+const artDbField = (v: unknown) => artString(v, 512, 1) && v.split('.').every(k => !!k && safeArtKey(k));
+function artDbPath(path: unknown, query = false) {
+  if (!artString(path, 512, 1)) return false;
+  const parts = path.replace(/^\/+|\/+$/g, '').split('/');
+  return parts.length % 2 === (query ? 1 : 0) && parts.every(k => !!k && safeArtKey(k));
+}
+function artDbReadArgs(method: string, a: unknown) {
+  const query = method === 'query' || method === 'watchQuery';
+  if (!artShape(a, ...(query ? ['path', 'q'] : ['path'])) || !artDbPath(a.path, query)) return false;
+  if (!query || a.q === undefined) return true;
+  const q = a.q;
+  if (!artShape(q, 'where', 'orderBy', 'limit')) return false;
+  return (q.where === undefined || artList(q.where, 16) && q.where.every(w => artList(w, 3) && w.length === 3 &&
+      artDbField(w[0]) && typeof w[1] === 'string' && ['==', '!=', '<', '<=', '>', '>=', 'in', 'array-contains'].includes(w[1]) &&
+      (w[1] !== 'in' || Array.isArray(w[2])))) &&
+    (q.orderBy == null || artList(q.orderBy, 2) && q.orderBy.length === 2 && artDbField(q.orderBy[0]) &&
+      (q.orderBy[1] === 'asc' || q.orderBy[1] === 'desc')) &&
+    (q.limit == null || typeof q.limit === 'number' && Number.isSafeInteger(q.limit) && q.limit > 0);
+}
+function artArgsShape(cap: string, method: string, a: unknown): a is Record<string, unknown> {
+  switch (cap) {
+    case 'permissions':
+      if (method === 'state') return artShape(a, 'name') && artString(a.name, 64, 1);
+      if (method === 'request') return artShape(a, 'names') && artList(a.names, 16) && a.names.every(v => artString(v, 64, 1));
+      return method === 'manage' && artShape(a);
+    case 'open':
+      return method === 'open' && artShape(a, 'view', 'target') && artString(a.view, 8192, 1) &&
+        (a.target === undefined || artRecord(a.target));
+    case 'sample':
+      if (method === 'limits') return artShape(a);
+      return method === 'sample' && artShape(a, 'input', 'modelTier', 'model', 'effort', 'cache', 'images', 'tools') &&
+        (typeof a.input === 'string' || Array.isArray(a.input)) &&
+        [a.modelTier, a.model, a.effort].every(v => v === undefined || artString(v, 256)) &&
+        (a.images === undefined || artList(a.images, 16) && a.images.every(v => v instanceof Blob)) &&
+        (a.tools === undefined || artList(a.tools, 32) && a.tools.every(v => artShape(v, 'name', 'description', 'inputSchema') &&
+          artString(v.name, 128, 1) && artString(v.description, 8192) && (v.inputSchema === undefined || artRecord(v.inputSchema))));
+    case 'artifact': {
+      if (method !== 'publish' || !artShape(a, 'html', 'files')) return false;
+      if (typeof a.html === 'string') return a.files === undefined;
+      const files = a.files;
+      if (a.html !== undefined || !artRecord(files)) return false;
+      let count = 0;
+      for (const path in files) if (Object.hasOwn(files, path)) {
+        if (++count > 256 || !safeArtKey(path) || !artFilePath(path)) return false;
+        const v = files[path];
+        if (v !== null && typeof v !== 'string' && !(artShape(v, 'delete', 'text') &&
+          (v.delete === undefined || typeof v.delete === 'boolean') &&
+          (v.text === undefined || typeof v.text === 'string') && (v.delete === true || typeof v.text === 'string'))) return false;
+      }
+      return count > 0;
+    }
+    case 'db':
+      if (method === 'set' || method === 'update') return artShape(a, 'path', 'data') && artDbPath(a.path) && artRecord(a.data);
+      if (method === 'delete') return artShape(a, 'path') && artDbPath(a.path);
+      return ['get', 'watchDoc', 'query', 'watchQuery'].includes(method) && artDbReadArgs(method, a);
+    case 'downloads':
+      return method === 'save' && artShape(a, 'filename', 'data') && (a.filename === undefined || artString(a.filename, 512));
+    case 'user':
+      if (method === 'can') return artShape(a, 'level') && artString(a.level, 128);
+      if (method === 'search') return artShape(a, 'q') && artString(a.q, 1024);
+      if (method === 'profiles') return artShape(a, 'ids') && artList(a.ids, 128) && a.ids.every(v => artString(v, 128, 1));
+      return ['id', 'me', 'isOwner', 'canEdit'].includes(method) && artShape(a);
+    case 'room':
+      if (method === 'emit') return artShape(a, 'type', 'payload') && artString(a.type, 128);
+      return ['join', 'presence'].includes(method) && artShape(a);
+    default: return false;
+  }
+}
+function artEnvelope(m: Record<string, unknown>): m is Record<string, unknown> & ArtPageMsg {
+  switch (m.t) {
+    case 'call': return artShape(m, 't', 'id', 'cap', 'method', 'args') && artString(m.id, 128, 1) &&
+      artString(m.cap, 32, 1) && artString(m.method, 32, 1);
+    case 'cancel': return artShape(m, 't', 'id') && artString(m.id, 128, 1);
+    case 'leader': return artShape(m, 't');
+    case 'tool_result': return artShape(m, 't', 'id', 'callId', 'result') && artString(m.id, 128, 1) && artString(m.callId, 128, 1) && artString(m.result, 32768);
+    case 'tool_error': return artShape(m, 't', 'id', 'callId', 'message') && artString(m.id, 128, 1) && artString(m.callId, 128, 1) && artString(m.message, 32768);
+    case 'touch': {
+      if (!artShape(m, 't', 'phase', 'touches') || (m.phase !== 'start' && m.phase !== 'move' && m.phase !== 'end') ||
+          !artList(m.touches, 16)) return false;
+      const ids = new Set<number>();
+      return m.touches.every(t => {
+        if (!artShape(t, 'id', 'x', 'y') || typeof t.id !== 'number' || !Number.isSafeInteger(t.id) || ids.has(t.id) ||
+            typeof t.x !== 'number' || !(Math.abs(t.x) <= 1e6) || typeof t.y !== 'number' || !(Math.abs(t.y) <= 1e6)) return false;
+        ids.add(t.id); return true;
+      });
+    }
+    default: return false;
+  }
+}
 function visiblePane({ n, L }: ArtPane): boolean {
   const f = L.frame as HTMLIFrameElement | null;
   if (!f || document.hidden || VIEW !== (L === live[n.id] ? 'canvas' : `artifact:${n.id}`) ||
@@ -277,12 +429,16 @@ function visiblePane({ n, L }: ArtPane): boolean {
   const r = f.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
 }
-async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: string }) {
+async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   const { n, L } = p, conn = connections.get(port);
-  const current = () => S.nodes[n.id] === n && L.port === port && L.el.isConnected;
-  if (!m || typeof m !== 'object' || !conn || !current()) return;
-  const calls = conn.live, key = m.id!;
-  if (m.t === 'cancel') { calls.get(key)?.cancel(); calls.delete(key); return; }
+  const current = () => S.nodes[n.id] === n && L.port === port && L.el.isConnected && !conn?.life.signal.aborted;
+  if (!conn || !current() || !artRecord(raw)) return;
+  if (!artEnvelope(raw)) {
+    if (raw.t === 'call' && artString(raw.id, 128, 1)) port.postMessage({ t: 'err', id: raw.id, error: { code: 'invalid_request', message: 'Invalid call envelope' } });
+    return;
+  }
+  const m = raw, calls = conn.live;
+  if (m.t === 'cancel') { calls.get(m.id)?.cancel({ code: 'cancelled', message: 'Call cancelled' }); return; }
   if (m.t === 'leader') {
     const f = L.frame as HTMLIFrameElement | null;
     if (!LEADER.on && f && document.activeElement === f && visiblePane(p)) { f.blur(); leaderOpen(); }
@@ -292,100 +448,207 @@ async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: st
     if (L === live[n.id]) { if (visiblePane(p)) frameTouch(n, L, port, m); else frameTouchDrop(n.id); }
     return;
   }
-  if (m.t === 'tool_result' || m.t === 'tool_error') { if (authorized(n, conn.revision, 'sample')) calls.get(key)?.tools?.get(m.callId)?.(m); return; }
+  if (m.t === 'tool_result' || m.t === 'tool_error') { if (authorized(n, conn.revision, 'sample')) calls.get(m.id)?.tools?.get(m.callId)?.(m); return; }
   if (m.t !== 'call') return;
-  const ok = (value: unknown) => port.postMessage({ t: 'ok', id: m.id, value });
-  const err = (error: ArtCallError) => port.postMessage({ t: 'err', id: m.id, error });
-  const cap = m.cap === 'self' ? 'artifact' : m.cap;
+  if (revisionOf(n) !== conn.revision) {
+    port.postMessage({ t: 'err', id: m.id, error: { code: 'not_granted', message: 'Artifact revision is no longer active' } });
+    return;
+  }
+  const { id: key, method, args: rawArgs } = m, cap = canonicalCap(m.cap);
+  const sendError = (error: ArtCallError) => { if (current()) port.postMessage({ t: 'err', id: key, error }); };
+  const invalid = (message: string) => sendError({ code: 'invalid_request', message });
+  if (calls.has(key)) return invalid('Call id is already active');
+  if (!artArgsShape(cap, method, rawArgs)) return invalid('Invalid capability, method or arguments');
+  if (calls.size >= PORT_CALLS || artCalls >= ART_CALLS) return sendError({ code: 'busy', message: 'Too many outstanding artifact calls' });
+  const size = artArgSize(rawArgs, cap === 'sample' ? 'images' : cap === 'downloads' ? 'data' : cap === 'room' ? 'payload' : undefined);
+  if (size < 0 || size > ART_ARG_BYTES) return invalid('Artifact arguments are too large or contain unsupported values');
+  if (artHeldBytes + size > ART_HELD_BYTES) return sendError({ code: 'busy', message: 'Too many outstanding artifact arguments' });
+  const openArgs = cap === 'open' ? rawArgs as { view: string; target?: JsonObject } : undefined;
+  if (openArgs) {
+    try { resolveViewRequest(openArgs.view, openArgs.target); }
+    catch (e) { return invalid(e instanceof Error ? e.message : 'Invalid view request'); }
+  }
   const foreground = cap === 'open' || cap === 'downloads';
-  const permitted = () => current() && authorized(n, conn.revision, cap) && (!foreground || visiblePane(p));
-  const ev = (event: string, data: unknown) => { if (permitted()) port.postMessage({ t: 'ev', id: m.id, event, data }); };
+  if (foreground && !visiblePane(p)) return sendError({ code: 'not_granted', message: 'A visible artifact is required' });
+  if (cap !== 'permissions' && !declared(n, cap)) return sendError({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
+
+  const ctl = new AbortController(), { signal } = ctl;
+  const requester = { port, revision: conn.revision, current, signal };
+  const active = () => !signal.aborted && current();
+  const permitted = () => active() && authorized(n, conn.revision, cap) && (!foreground || visiblePane(p));
+  const ok = (value: unknown) => { if (active()) port.postMessage({ t: 'ok', id: key, value }); };
+  const err = (error: ArtCallError) => { if (!signal.aborted) sendError(error); };
+  const ev = (event: string, data: unknown) => { if (permitted()) port.postMessage({ t: 'ev', id: key, event, data }); };
+  let stopWatch: (() => void) | undefined;
+  const release = () => { calls.delete(key); artCalls--; artHeldBytes -= size; };
+  const rec: ActiveArtCall = {
+    cap, cancel(error) {
+      if (signal.aborted) return;
+      ctl.abort();
+      rec.tools?.forEach(reply => reply());
+      if (stopWatch) { stopWatch(); release(); }
+      if (error) sendError(error);
+    },
+  };
+  calls.set(key, rec); artCalls++; artHeldBytes += size;
   try {
-    if (typeof m.id !== 'string' || calls.has(key)) return err({ code: 'invalid_request', message: 'invalid or active call id' });
-    if (foreground && !visiblePane(p)) return err({ code: 'not_granted', message: 'A visible artifact is required' });
-    if (cap !== 'permissions' && !declared(n, cap)) return err({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
-    if (cap === 'permissions') return ok(await hostPermissions(n, port, m.method, m.args as unknown as ArtPermArgs));
-    if (!(await grant(n, port, cap)) || !permitted()) return err({ code: 'not_granted', message: 'Permission not granted for ' + cap });
-    if (cap === 'open') {
-      const args = m.args as { view?: string; target?: JsonObject } | null;
-      if (m.method !== 'open' || !args || typeof args.view !== 'string') return err({ code: 'invalid_request', message: 'open takes a view id and optional target' });
+    if (cap === 'permissions') return ok(await hostPermissions(n, requester, method, rawArgs as unknown as ArtPermArgs));
+    if (!(await grant(n, requester, cap)) || !permitted()) return err({ code: 'not_granted', message: 'Permission not granted for ' + cap });
+    rec.granted = true;
+    if (openArgs) {
+      const args = openArgs;
       await openFromArtifact(p.open, args.view, args.target, `${n.name} (${n.id})`, permitted, conn.life.signal); return ok(null);
     }
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
     if (cap === 'sample') {
       const sample = await getSample();
       if (!permitted()) return err({ code: 'not_granted', message: 'Permission withdrawn' });
-      if (m.method === 'limits') return ok(sample ? await sample.limits?.() : null);
+      if (method === 'limits') {
+        const limits = sample ? await sample.limits?.() : null;
+        if (permitted()) ok(limits);
+        return;
+      }
       if (!sample) return err({ code: 'sampling_disabled', message: SAMPLE_OFF });
-      if (calls.has(key)) return err({ code: 'invalid_request', message: 'active call id' });
-      const ctl = new AbortController(); const rec = { cap, cancel: () => ctl.abort(), tools: new Map<string, (r: ArtToolReply) => void>() }; calls.set(key, rec);
-      const a = (m.args || {}) as ArtSampleArgs;
-      const tools = a.tools?.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, execute: (input: AgentToolInput, ctx: { signal?: AbortSignal }) => new Promise((res, rej) => {
-        const callId = uid('t'); rec.tools.set(callId, r => { rec.tools.delete(callId); r.t === 'tool_result' ? res(r.result) : rej(new Error(r.message)); });
-        ev('tool', { callId, name: t.name, input }); ctx.signal?.addEventListener('abort', () => { rec.tools.delete(callId); rej(new Error('cancelled')); });
-      }) }));
+      const a = rawArgs as ArtSampleArgs;
+      const pendingTools = a.tools?.length ? rec.tools = new Map<string, (r?: ArtToolReply) => void>() : undefined;
+      const tools = a.tools?.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema,
+        execute: (input: AgentToolInput) => {
+          const pending = pendingTools!;
+          if (!permitted() || calls.get(key) !== rec || pending.size >= 32) return Promise.reject(new Error('Tool call is no longer available'));
+          const callId = uid('t'), { promise, resolve, reject } = Promise.withResolvers<unknown>();
+          pending.set(callId, r => {
+            pending.delete(callId);
+            if (r?.t === 'tool_result') resolve(r.result); else reject(new Error(r?.message || 'Tool call cancelled'));
+          });
+          ev('tool', { callId, name: t.name, input });
+          return promise;
+        },
+      }));
       activity(n.id);
-      try { const r = await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal: ctl.signal, onText: ({ text }: { text: string }) => ev('text', { text }) }); if (permitted()) ok(r); }
-      catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) }); }
-      finally { if (calls.get(key) === rec) calls.delete(key); }
+      const r = await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal, onText: ({ text }: { text: string }) => ev('text', { text }) });
+      if (permitted()) ok(r); else err({ code: 'not_granted', message: 'Permission withdrawn' });
       return;
     }
     if (cap === 'artifact') {
-      if (m.method !== 'publish') return err({ code: 'invalid_request', message: 'unknown method' });
-      const r = await artPublish(n, (m.args || {}) as ArtPublishInput, undefined, conn.life.signal); ok(r); toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, live[n.id]), 50); return;
+      const r = await artPublish(n, rawArgs as ArtPublishInput, undefined, signal); ok(r); toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, live[n.id]), 50); return;
     }
-    if (cap === 'db') return dbCall(n, calls, m, ok, err, ev);
+    if (cap === 'db') {
+      try { return dbCall(n, calls, m, ok, err, ev); }
+      finally {
+        // dbCall installs the unsubscribe function synchronously; keep its slot occupied until unsubscribe.
+        const watch = calls.get(key);
+        if (watch && watch !== rec) { stopWatch = watch.cancel; calls.set(key, rec); }
+      }
+    }
     if (cap === 'downloads') {
-      const { filename, data } = (m.args || {}) as { filename?: string; data?: unknown }; const blob = data instanceof Blob ? data : new Blob([typeof data === 'string' ? data : JSON.stringify(data)]);
-      const a = el('a'); a.href = URL.createObjectURL(blob); a.download = filename || 'download'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); return ok({ saved: true });
+      if (downloadUrls >= PORT_CALLS) return err({ code: 'busy', message: 'Too many artifact downloads in progress' });
+      const { filename, data } = rawArgs as { filename?: string; data?: unknown };
+      const blob = data instanceof Blob ? data : new Blob([typeof data === 'string' ? data : JSON.stringify(data)]);
+      const bytes = blob.size;
+      if (downloadBytes + bytes > ART_HELD_BYTES) return err({ code: 'busy', message: 'Too many artifact downloads in progress' });
+      const url = URL.createObjectURL(blob);
+      downloadUrls++; downloadBytes += bytes;
+      setTimeout(() => { URL.revokeObjectURL(url); downloadUrls--; downloadBytes -= bytes; }, 5000);
+      const a = el('a'); a.href = url; a.download = filename || 'download'; a.click(); return ok({ saved: true });
     }
     if (cap === 'room') {
-      if (m.method === 'emit') { for (const r of HOSTS.values()) if (r.n === n && r.L.port && r.L !== L && authorized(n, connections.get(r.L.port)?.revision, cap)) r.L.port.postMessage({ t: 'ev', id: 'room', event: 'msg', data: { type: (m.args as unknown as ArtRoomArgs).type, payload: (m.args as unknown as ArtRoomArgs).payload, from: 'local' } }); return ok(true); }
+      if (method === 'emit') {
+        const { type, payload } = rawArgs as unknown as ArtRoomArgs;
+        for (const r of sources.get(n)!.panes) {
+          const other = r.L.port;
+          if (other && r.L !== L && r.L.el.isConnected && authorized(n, connections.get(other)?.revision, cap)) {
+            other.postMessage({ t: 'ev', id: 'room', event: 'msg', data: { type, payload, from: 'local' } });
+          }
+        }
+        return ok(true);
+      }
       return ok(m.method === 'presence' ? [{ id: 'local' }] : true);
     }
-    err({ code: 'capability_disabled', message: cap + ' is not served here' });
-  } catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e) }); }
+  } catch (e) {
+    if (stopWatch) { stopWatch(); stopWatch = undefined; }
+    err({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) });
+  } finally {
+    rec.tools?.forEach(reply => reply());
+    if (!stopWatch) release();
+  }
 }
-// grants: asked once per capability per artifact, in the Workbench (never inside the frame)
-const GRANT_Q: { n: ArtifactNode; port: MessagePort; revision: string; cap: string; res: (v: boolean) => void }[] = [];
+// Each admitted call can wait on at most one grant. Coalesce only for the same node, revision and capability.
+interface ArtRequester { port: MessagePort; revision: string; current: () => boolean; signal: AbortSignal }
+interface ArtGrantWaiter { caller: ArtRequester; finish: (allow: boolean) => void }
+interface ArtGrant { n: ArtifactNode; revision: string; cap: string; waiters: Set<ArtGrantWaiter> }
+const GRANT_Q: ArtGrant[] = [];
+let shownGrant: ArtGrant | undefined;
 function cancelGrants(port: MessagePort) {
   const first = GRANT_Q[0];
-  for (let i = GRANT_Q.length - 1; i >= 0; i--) if (GRANT_Q[i].port === port) GRANT_Q.splice(i, 1)[0].res(false);
+  for (let i = GRANT_Q.length - 1; i >= 0; i--) {
+    const g = GRANT_Q[i];
+    for (const waiter of g.waiters) if (waiter.caller.port === port) waiter.finish(false);
+    if (!g.waiters.size) GRANT_Q.splice(i, 1);
+  }
   if (first !== GRANT_Q[0]) showGrant();
 }
-function grant(n: ArtifactNode, port: MessagePort, cap: string): Promise<boolean> {
-  const revision = revisionOf(n);
-  if (!revision || connections.get(port)?.revision !== revision || !declared(n, cap)) return Promise.resolve(false);
+const grantCurrent = (g: ArtGrant) => revisionOf(g.n) === g.revision && declared(g.n, g.cap);
+const requesterCurrent = (caller: ArtRequester) => !caller.signal.aborted && caller.current();
+function grant(n: ArtifactNode, caller: ArtRequester, cap: string): boolean | Promise<boolean> {
+  const { revision, signal } = caller;
+  if (!requesterCurrent(caller) || revisionOf(n) !== revision || !declared(n, cap)) return false;
   const prior = decision(n, revision, cap);
-  if (prior) return Promise.resolve(prior === 'granted');
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  GRANT_Q.push({ n, port, revision, cap, res: resolve }); if (GRANT_Q.length === 1) showGrant();
+  if (prior) return prior === 'granted';
+  let g = GRANT_Q.find(g => g.n === n && g.revision === revision && g.cap === cap);
+  if (!g) { g = { n, revision, cap, waiters: new Set() }; GRANT_Q.push(g); }
+  const entry = g, { promise, resolve } = Promise.withResolvers<boolean>();
+  const abort = () => {
+    waiter.finish(false);
+    if (!entry.waiters.size) {
+      const i = GRANT_Q.indexOf(entry);
+      if (i !== -1) GRANT_Q.splice(i, 1);
+      if (i === 0) showGrant();
+    }
+  };
+  const waiter = { caller, finish(allow: boolean) {
+    entry.waiters.delete(waiter); signal.removeEventListener('abort', abort); resolve(allow);
+  } };
+  entry.waiters.add(waiter); signal.addEventListener('abort', abort, { once: true });
+  if (entry === GRANT_Q[0] && entry !== shownGrant) showGrant();
   return promise;
 }
 function showGrant(): void {
+  let g: ArtGrant | undefined;
+  while ((g = GRANT_Q[0])) {
+    for (const w of g.waiters) if (!requesterCurrent(w.caller)) w.finish(false);
+    const valid = g.waiters.size > 0 && grantCurrent(g), prior = decision(g.n, g.revision, g.cap);
+    if (valid && !prior) break;
+    GRANT_Q.shift();
+    for (const w of g.waiters) w.finish(valid && prior === 'granted');
+  }
+  if (shownGrant === g) return;
+  shownGrant = g;
   const box = document.querySelector<HTMLDialogElement>('#grant')!;
   const review = document.querySelector<HTMLButtonElement>('#grant-review')!;
   box.onclose = box.oncancel = null; box.close();
-  const g = GRANT_Q[0];
   review.disabled = !g; review.onclick = null;
   $('#grant-allow')!.onclick = $('#grant-deny')!.onclick = null;
   if (!g) return;
-  const valid = () => revisionOf(g.n) === g.revision && connections.get(g.port)?.revision === g.revision && declared(g.n, g.cap);
-  const prior = decision(g.n, g.revision, g.cap);
-  if (!valid() || prior) {
-    GRANT_Q.shift(); g.res(valid() && prior === 'granted'); return showGrant();
-  }
-  const finish = (v: boolean) => {
-    if (g !== GRANT_Q[0]) return;
-    const applies = valid();
-    if (applies) decide(g.n, g.revision, g.cap, v);
-    GRANT_Q.shift(); g.res(applies && v); showGrant();
+  const front = g;
+  const valid = () => {
+    if (GRANT_Q[0] !== front || !grantCurrent(front)) return false;
+    for (const w of front.waiters) if (requesterCurrent(w.caller)) return true;
+    return false;
+  };
+  const finish = (allow: boolean) => {
+    if (GRANT_Q[0] !== front) return;
+    const applies = valid(), prior = decision(front.n, front.revision, front.cap);
+    GRANT_Q.shift();
+    if (applies && !prior) decide(front.n, front.revision, front.cap, allow);
+    for (const w of front.waiters) w.finish(applies && (prior ? prior === 'granted' : allow) && requesterCurrent(w.caller));
+    showGrant();
   };
   // Only a press in the host toolbar opens consent. New requests never take focus,
   // replace an open question, or automatically open the next one.
   review.onclick = event => {
-    if (!event.isTrusted || g !== GRANT_Q[0] || !valid()) return;
-    $('#grant-text', box)!.textContent = `Artifact "${g.n.name}" (${g.n.id}, revision ${g.revision}) wants to ${CAP_TEXT[g.cap] || 'use ' + g.cap}.`;
+    if (!event.isTrusted) return;
+    if (!valid() || decision(front.n, front.revision, front.cap)) { showGrant(); return; }
+    $('#grant-text', box)!.textContent = `Artifact "${front.n.name}" (${front.n.id}, revision ${front.revision}) wants to ${CAP_TEXT[front.cap] || 'use ' + front.cap}.`;
     box.oncancel = e => { e.preventDefault(); finish(false); };
     box.onclose = () => { if (!box.open) finish(false); };
     $('#grant-allow', box)!.onclick = e => { if (e.isTrusted) finish(true); };
@@ -393,14 +656,18 @@ function showGrant(): void {
     box.showModal();
   };
 }
-async function hostPermissions(n: ArtifactNode, port: MessagePort, method: string, args: ArtPermArgs) {
+async function hostPermissions(n: ArtifactNode, caller: ArtRequester, method: string, args: ArtPermArgs) {
   if (method === 'state') {
-    const cap = args.name === 'self' ? 'artifact' : args.name, revision = revisionOf(n);
-    return revision && revision === connections.get(port)?.revision && declared(n, cap) ? decision(n, revision, cap) || 'prompt' : 'denied';
+    const cap = canonicalCap(args.name), revision = caller.revision;
+    return revisionOf(n) === revision && declared(n, cap) ? decision(n, revision, cap) || 'prompt' : 'denied';
   }
-  if (method === 'request') { const out: Record<string, 'granted' | 'denied'> = Object.create(null); for (const name of args.names || []) out[name] = (await grant(n, port, name === 'self' ? 'artifact' : name)) ? 'granted' : 'denied'; return out; }
   if (method === 'manage') throw { code: 'host_only', message: 'Manage permissions from the artifact’s host controls' };
-  return null;
+  const out: Record<string, 'granted' | 'denied'> = Object.create(null);
+  for (const name of args.names!) {
+    if (caller.signal.aborted) break;
+    out[name] = await grant(n, caller, canonicalCap(name)) ? 'granted' : 'denied';
+  }
+  return out;
 }
 export function artifactPermissions(n: ArtifactNode) {
   const revision = revisionOf(n);
@@ -409,7 +676,7 @@ export function artifactPermissions(n: ArtifactNode) {
     const state = decision(n, revision, c);
     return { l: `${state === 'granted' ? '✓' : state === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => {
       if (revisionOf(n) !== revision || !declared(n, c)) return;
-      decide(n, revision, c, decision(n, revision, c) !== 'granted'); toast(`${n.name}: ${c} ${n.grants[c]}`);
+      decide(n, revision, c, decision(n, revision, c) !== 'granted'); showGrant(); toast(`${n.name}: ${c} ${n.grants[c]}`);
     } };
   });
   openPicker(`Permissions for ${n.name} (${n.id}, revision ${revision}): card and view`, items);

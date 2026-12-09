@@ -66,16 +66,28 @@ export class Rpc implements Wakeable {
     return new Promise(res => { this.calls.set(id, { on: m => { this.calls.delete(id); res((m as Extract<HubMsg, { t: 'ok' }>).value as RpcLimits || null); } }); this.send({ t: 'limits', id }); setTimeout(() => res(null), 4000); });
   }
   async sample(args: RpcSampleArgs, { onText, onTool, signal }: SampleOpts = {}): Promise<SampleResult> {
-    await this.ready(); const id = 's' + (++this.seq);
+    await this.ready(); signal?.throwIfAborted();
+    if (this.ws.readyState !== WebSocket.OPEN) throw new Error('The server connection is not open');
+    const id = 's' + (++this.seq);
     return new Promise<SampleResult>((resolve, reject) => {
-      const done = <T,>(fn: (v: T) => void, v: T) => { this.calls.delete(id); fn(v); };
+      const done = <T,>(fn: (v: T) => void, v: T) => {
+        this.calls.delete(id); signal?.removeEventListener('abort', abort); fn(v);
+      };
+      const abort = () => { this.send({ t: 'cancel', id }); done(reject, signal!.reason); };
       this.calls.set(id, { on: async m => {
         if (m.t === 'text') onText?.(m.text);
-        else if (m.t === 'tool') { try { const r = await onTool!(m); this.send({ t: 'tool_result', id, callId: m.callId, result: r ?? '' }); } catch (e) { this.send({ t: 'tool_error', id, callId: m.callId, message: String(e?.message || e) }); } }
+        else if (m.t === 'tool') {
+          try {
+            const r = await onTool!(m);
+            if (this.calls.has(id)) this.send({ t: 'tool_result', id, callId: m.callId, result: r ?? '' });
+          } catch (e) {
+            if (this.calls.has(id)) this.send({ t: 'tool_error', id, callId: m.callId, message: String(e?.message || e) });
+          }
+        }
         else if (m.t === 'done') done(resolve, { text: m.text, truncated: !!m.truncated, modelTierApplied: m.modelTierApplied, modelApplied: m.modelApplied || undefined });
         else if (m.t === 'error') done(reject, { code: m.code || 'upstream_error', message: m.message, ...(m.text ? { text: m.text } : {}) });
       } });
-      signal?.addEventListener('abort', () => this.send({ t: 'cancel', id }), { once: true });
+      signal?.addEventListener('abort', abort, { once: true });
       this.send({ t: 'sample', id, ...args });
     });
   }
