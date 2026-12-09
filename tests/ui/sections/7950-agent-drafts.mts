@@ -1,6 +1,7 @@
 import fs from 'node:fs';
-import { check, section, TMP, until } from '../shared.mts';
-import { H, dpage, ptyOf, sessions, termText } from '../daemon.mts';
+import type { WebSocketRoute } from 'playwright-core';
+import { check, section, TMP, until, watchErrors } from '../shared.mts';
+import { ctx, H, ORIGIN, dpage, ptyOf, sessions, termText } from '../daemon.mts';
 import { acpIdle, acpSent } from '../acp.mts';
 
 const ms = 5000;
@@ -145,4 +146,85 @@ await section('Review answer and ink through hide', async () => {
     await p.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => r())));
     check('Returning to the same Review card keeps the pen strokes', drawn && await card.textContent() === same && await hasInk(), { drawn });
   } finally { await open('canvas'); await p.close(); }
+});
+
+// Keep this observation after the fresh-mesh checks as well.
+// Only the observed-session listing is real. No terminal frame reaches a process.
+await section('Hidden observed terminal replies only to live protocol queries', async () => {
+  const p = await ctx.newPage(); watchErrors(p);
+  const sockets: { ws: WebSocketRoute; packets: PtyClientMsg[] }[] = [];
+  await p.routeWebSocket(u => u.pathname === '/pty', ws => {
+    const packets: PtyClientMsg[] = [];
+    ws.onMessage(frame => packets.push(JSON.parse(frame as string)));
+    sockets.push({ ws, packets });
+  });
+  const observation = 'hidden-pty-6429', sid = 'hidden_pty_6429';
+  const report = (kind: 'prompt' | 'end') => api('/events', 'POST', {
+    harness: 'pi', wbSession: sid, attach: { kind: 'claude', id: 'cabba6e0' },
+    payload: { session_id: observation, cwd: TMP, kind, ...(kind === 'prompt' ? { text: 'observed fixture' } : {}) },
+  });
+  const send = (ws: WebSocketRoute, packet: PtyServerMsg) => ws.send(JSON.stringify(packet));
+  const inputs = (packets: PtyClientMsg[]) => packets.flatMap(m => m.t === 'in' ? [m.d] : []);
+  const openOf = (packets: PtyClientMsg[]) => packets.find(m => m.t === 'open');
+  const historical = '\x1b[5n', historicalReply = '\x1b[0n';
+  const live = (row: number) => `\x1b[${row};1H\x1b[6n`, reply = (row: number) => `\x1b[${row};1R`;
+  try {
+    await p.goto(ORIGIN + '/'); await p.bringToFront();
+    await p.waitForFunction(() => window.__canvas?.BOOTED);
+    const started = await api('/sessions', 'POST', { sid, agent: 'stub', cwd: TMP });
+    if (!started.ok) throw new Error(`Start fixture: ${started.status} ${await started.text()}`);
+    const r = await report('prompt');
+    if (r.status !== 204) throw new Error(`Observe fixture: ${r.status} ${await r.text()}`);
+    const id = await until(() => p.evaluate(key => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === key)?.id, observation));
+    if (!id) throw new Error('Observed row missing');
+    await p.evaluate(id => window.__canvas.openView('agents', { kind: 'observed', id }), id);
+    await p.getByRole('button', { name: 'Terminal', exact: true }).click({ timeout: 5000 });
+    const first = await until(() => sockets.find(s => openOf(s.packets)?.attach === id), 3500);
+    if (!first) throw new Error('Explicit helper was not opened: ' + JSON.stringify(sockets.map(s => s.packets)));
+    send(first.ws, { t: 'hello', epoch: 1, new: false, resumed: false, stream: 7, out: 10, replay: 'SNAPSHOT' + historical + '\x1b[?1004h' });
+    send(first.ws, { t: 'out', d: live(2), out: 11 });
+    if (!await until(() => inputs(first.packets).includes(reply(2)), 3500)) throw new Error('Visible protocol reply missing');
+    const textarea = p.locator('#mesh-detail .xterm-helper-textarea');
+    await textarea.focus();
+    if (!await until(() => inputs(first.packets).includes('\x1b[I'), 1500)) throw new Error('Visible focus report missing');
+    const lastSize = first.packets.findLast(m => m.t === 'resize') ?? openOf(first.packets)!;
+    const helper = await p.evaluateHandle(() => window.__canvas.live.$agentsAttach);
+    const from = first.packets.length;
+    await p.evaluate(() => window.__canvas.openView('canvas'));
+    await helper.evaluate(l => {
+      l.term!.paste('hidden draft'); l.backend!.input('hidden input');
+      const { cols, rows } = l.term!;
+      l.term!.resize(cols + 1, rows); l.backend!.resize!(cols + 1, rows);
+    });
+    send(first.ws, { t: 'out', d: '\x1b[?1004h' + live(3), out: 12 });
+    const hiddenReply = await until(() => inputs(first.packets.slice(from)).includes(reply(3)), 1200);
+    check('Detached helper replies to live queries but not paste, keyboard input, blur or resize',
+      hiddenReply && !await textarea.count() && inputs(first.packets.slice(from)).join('|') === reply(3) &&
+      !first.packets.slice(from).some(m => m.t === 'resize') && !inputs(first.packets).includes(historicalReply), first.packets);
+
+    await first.ws.close({ code: 1011 });
+    const second = await until(() => sockets.find(s => s !== first && openOf(s.packets)?.id === openOf(first.packets)!.id), 3500);
+    if (!second) throw new Error('Hidden helper did not reconnect');
+    const reopen = openOf(second.packets)!;
+    send(second.ws, { t: 'hello', epoch: 1, new: false, resumed: true, stream: 7, out: 13, replay: '\r\nTAIL' + historical });
+    send(second.ws, { t: 'out', d: live(4), out: 14 });
+    const resumed = await until(() => inputs(second.packets).includes(reply(4)), 1200);
+    check('Hidden reconnect resumes at the last offset and replies only to the new live query', resumed &&
+      !reopen.spawn && reopen.resume?.stream === 7 && reopen.resume.out === 12 &&
+      reopen.cols === lastSize.cols && reopen.rows === lastSize.rows && inputs(second.packets).join('|') === reply(4), second.packets);
+
+    await p.evaluate(() => window.__canvas.openView('agents'));
+    await textarea.focus(); await p.keyboard.press('k');
+    const typed = await until(() => inputs(second.packets).includes('k'), 1500);
+    const same = await helper.evaluate(l => window.__canvas.live.$agentsAttach === l);
+    let screen = '';
+    const scrollback = await until(async () => {
+      screen = await termText(p, '$agentsAttach');
+      return screen.includes('SNAPSHOT') && screen.includes('TAIL');
+    }, 1200);
+    const opens = sockets.map(s => openOf(s.packets)).filter(m => m?.id === reopen.id || m?.attach === id);
+    check('Reopening keeps the same viewer and scrollback, restores input and does not respawn',
+      typed && same && scrollback && opens.length === 2, { typed, same, screen, opens });
+    await helper.dispose();
+  } finally { await p.close(); await report('end'); await api(`/sessions/${sid}?forget=true`, 'DELETE'); }
 });

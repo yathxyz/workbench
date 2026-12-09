@@ -30,7 +30,7 @@ function plain(s: unknown): string {
 export const shellName: (n: { shell?: string }) => string = n => /^[a-z0-9-]{1,32}$/.test(n.shell || '') ? n.shell! : '';
 
 // xterm 5.5's write buffer calls this entry on each parser turn, including async continuations.
-// The public API has no way to suppress replies from a write without also blocking keyboard input.
+// onData alone cannot tell a device reply from keyboard, paste, or focus reporting.
 type XtermWithParser = { _core: { _inputHandler: { parse(data: string | Uint8Array, result?: boolean): void | Promise<boolean> } } };
 
 export class PtyBackend implements CardBackend, Wakeable {
@@ -44,22 +44,30 @@ export class PtyBackend implements CardBackend, Wakeable {
   private outputEpoch = 0;
   private queuedEpoch = 0;
   private parsingEpoch = 0;   // zero is display-only, even with an open connection
+  private parsing = false;
+  private sentCols: number;
+  private sentRows: number;
   constructor(n: TermNode, term: XtermTerminal, L: LiveEntry, viewerEpoch?: number) {
     this.viewerEpoch = this.epoch = viewerEpoch;
     this.n = n; this.t = term; this.L = L; this.spawn = viewerEpoch === undefined && !!n._spawn; delete n._spawn; this.tries = 0;
+    this.sentCols = term.cols; this.sentRows = term.rows;
     const xterm = term as unknown as XtermWithParser;   // the pinned runtime exposes what the public typings omit
     const handler = xterm._core._inputHandler;
     const parse = handler.parse;
     handler.parse = (data, result) => {
-      if (term.options.disableStdin ||
-        (this.parsingEpoch === this.outputEpoch && this.helloSeen && !this.dead && !this.disposed && this.ws?.readyState === 1)) {
-        return parse.call(handler, data, result);
-      }
-      term.options.disableStdin = true;
+      // Mark only the synchronous parser turn. Input remains separate while parsing yields.
+      this.parsing = true;
       try { return parse.call(handler, data, result); }
-      finally { term.options.disableStdin = false; }
+      finally { this.parsing = false; }
     };
-    term.onData(d => this.input(d));
+    term.onData(d => {
+      if (!this.parsing) this.input(d);
+      else if (this.parsingEpoch !== 0 && this.parsingEpoch === this.outputEpoch) {
+        // DECSET 1004 also emits the current focus state from inside the parser.
+        if ((d === '\x1b[I' || d === '\x1b[O') && this.helperHidden) return;
+        this.send(d);
+      }
+    });
     this.connect();
   }
   private write(d: string, epoch = 0, reset = false): void {
@@ -79,9 +87,14 @@ export class PtyBackend implements CardBackend, Wakeable {
     const s = SESS[this.n.id];
     return !this.disposed && !this.dead && this.helloSeen && s?.createdAt === this.viewerEpoch && s.alive;
   }
+  private get helperHidden(): boolean {
+    return !!this.n._attach && (VIEW !== 'agents' || !this.L.el.isConnected);
+  }
   openMsg(): string {
     if (this.viewerEpoch !== undefined) return JSON.stringify({ t: 'open', id: this.n.id, cols: this.t.cols, rows: this.t.rows, spawn: false, resume: this.resume });
-    const n = this.n, m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: n.id, cmd: n.cmd || '', parent: n.spawnFrom || '', cwd: n.cwd || '', cols: this.t.cols, rows: this.t.rows, env: { CANVAS_NODE: pathOf(n.id), ...(n.env || {}) }, spawn: this.spawn };
+    // A hidden reconnect must not advertise a new size from a detached terminal.
+    if (!this.helperHidden) { this.sentCols = this.t.cols; this.sentRows = this.t.rows; }
+    const n = this.n, m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: n.id, cmd: n.cmd || '', parent: n.spawnFrom || '', cwd: n.cwd || '', cols: this.sentCols, rows: this.sentRows, env: { CANVAS_NODE: pathOf(n.id), ...(n.env || {}) }, spawn: this.spawn };
     if (this.spawn && n._attach) { delete m.cmd; m.attach = n._attach; }
     if (this.spawn && shellName(n)) m.shell = n.shell;
     if (!this.spawn && this.resume) m.resume = this.resume;
@@ -200,8 +213,8 @@ export class PtyBackend implements CardBackend, Wakeable {
     // after a failed open the server is closing this socket (1000), so the spawn needs a new one
     if (this.ws?.readyState === 1 && !this.final) { this.ws.send(this.openMsg()); this.spawn = false; } else this.connect();
   }
-  send(d: string): void {
-    if (this.disposed || !this.helloSeen || this.ws?.readyState !== 1 || !this.canAct()) return;
+  private send(d: string): void {
+    if (this.disposed || this.dead || !this.helloSeen || this.ws?.readyState !== 1 || !this.canAct()) return;
     for (let i = 0; i < d.length;) {
       let j = Math.min(d.length, i + IN_CHUNK);
       if (j < d.length && /[\ud800-\udbff]/.test(d[j - 1])) j--;   // never split a surrogate pair
@@ -209,14 +222,18 @@ export class PtyBackend implements CardBackend, Wakeable {
     }
   }
   input(d: string): void {
+    if (this.helperHidden) return;
     if (this.host?.url === null) { if (d === '\r') this.connect(); return; }
     if (this.dead) { if (!this.n._attach && d === '\r') this.respawn(); return; }
     this.send(d);
   }
   // only the tab the user is looking at sizes the PTY (ROB-8): the active card, or a terminal holding the keyboard (the dock is never a card)
   resize(cols: number, rows: number): void {
-    if (this.ws?.readyState === 1 && this.canAct() && document.visibilityState === 'visible' && document.hasFocus()
-      && (VIEW === 'canvas' && this.viewerEpoch === undefined && activeId === this.n.id || this.L?.body?.contains(document.activeElement))) this.ws.send(JSON.stringify({ t: 'resize', cols, rows }));
+    if (!this.helperHidden && this.ws?.readyState === 1 && this.helloSeen && this.canAct() && document.visibilityState === 'visible' && document.hasFocus()
+      && (VIEW === 'canvas' && this.viewerEpoch === undefined && activeId === this.n.id || this.L?.body?.contains(document.activeElement))) {
+      this.ws.send(JSON.stringify({ t: 'resize', cols, rows }));
+      this.sentCols = cols; this.sentRows = rows;
+    }
   }
   // the card goes, and its session with it (a kill without `session` forgets it).
   // Without an open socket the kill waits for the server; a connecting socket is dropped before it can send its open.

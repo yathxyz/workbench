@@ -226,8 +226,7 @@ export function meshHide(): void {
   const helper = live.$agentsAttach;
   if (!helper) return;
   delete live.$agentsAttach;
-  // Keep the owned PTY and scrollback, but take its terminal out of the input path.
-  if (helper.term) helper.term.options.disableStdin = true;
+  // Keep the PTY and scrollback; its backend gates interactive input while detached.
   helper.el.remove();
 }
 export function meshClose(): void {
@@ -270,7 +269,6 @@ function meshReconcile(r: MeshRow): void {
   const helper = viewers.$agentsAttach?.live;
   if (helper && !live.$agentsAttach) {
     $('#mesh-detail .mesh-viewers')!.append(helper.el);
-    if (helper.term) helper.term.options.disableStdin = false;
     live.$agentsAttach = helper;
   }
   const transcript = live.$agents?.el;
