@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { TMP, until } from '../../shared.mts';
-import { H, dpage, ptyOf, record, sessions, settled, termText } from '../../daemon.mts';
+import { api, barOf, H, dpage, ptyOf, puts, record, sessions, settled, termText } from '../../daemon.mts';
 import { acpIdle, acpView, gatedPage, type TailPage } from '../../acp.mts';
 
 // Only acquired resources need mutable slots: the outer finally must also see partially completed steps.
@@ -76,7 +76,27 @@ export async function openFixture() {
     return until(async () => await D.evaluate(({ sid, add }) => !!window.__canvas.S.nodes[sid] === add, { sid, add })
       && await D.getByRole('button', { name: add ? 'Show on canvas' : 'Add its card', exact: true }).count() === 1, 15000);
   };
-  const reload = async () => { if (!await settled(D)) throw new Error('N78 board did not settle before reload'); await D.reload(); await D.waitForFunction(() => window.__canvas?.BOOTED); };
+  const reload = async () => {
+    if (!await settled(D)) {
+      const state = await D.evaluate(() => {
+        const C = window.__canvas, { busy, pending, paused, again, err, theirs, recheck, lastJson } = C.SAVE;
+        const current: Board = JSON.parse(C.serialize()), saved: Partial<Board> = JSON.parse(lastJson || '{}');
+        const changedNodes = Object.keys({ ...saved.nodes, ...current.nodes }).filter(id =>
+          JSON.stringify(saved.nodes?.[id]) !== JSON.stringify(current.nodes[id]));
+        return { etag: C.BOARD_ETAG, id: current.boardId, busy, pending, paused, again, err, theirs, recheck, changedNodes };
+      });
+      const server = await api('/api/board'), body: Partial<Board> | null = await server.json();
+      const writes = await Promise.all(puts().slice(-12).map(async ({ r, h }) => {
+        const response = await r.response(), source = r.frame().page();
+        return { page: source === D ? 'N78 main' : source === owner ? 'N78 owner' : 'other',
+          match: h['if-match'], status: response?.status(), etag: response?.headers().etag };
+      }));
+      throw new Error('N78 board did not settle before reload: ' + JSON.stringify({
+        state, bar: await barOf(D), server: { status: server.status, etag: server.headers.get('etag'), id: body?.boardId }, writes,
+      }));
+    }
+    await D.reload(); await D.waitForFunction(() => window.__canvas?.BOOTED);
+  };
   return {
     D, g, owner, sid, model, cwd, meshApi, startPty, report, reportClaude, row, info, nodes, attachSid,
     attachText, attachOpens, forgot, switchButton, composer, reader, log, readerText, readerState, readUntil,

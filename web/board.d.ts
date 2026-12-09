@@ -101,8 +101,8 @@ interface TermNode extends BoardNodeBase {
   backend: 'pty';
   cmd?: string; cwd?: string; env?: Record<string, string>; shell?: string;
   _attach?: string;                    // transient Agents pane spawn; never a board card
-  fg?: string;                         // the foreground command
-  cwdLive?: string;                    // the cwd the PTY last reported
+  _fg?: string;                        // live foreground command, never saved
+  _cwdLive?: string;                   // live cwd reported by the PTY, never saved
 }
 /* A page (kind 'buffer'): its file in edwind (buf), edited in Edwin frames; a page not yet migrated, or on a board without edwind, keeps its Markdown in text. */
 interface PageNode extends BoardNodeBase {

@@ -591,7 +591,7 @@ st = await p.evaluate(async ({ y, ym, project }) => { const C = window.__canvas,
   return { addrs, res, root, tags, agent, notes, plans, journal, links, lh, v1, v2, ls, cd }; }, { y: Y, ym: YM.replace('-', '/'), project });
 check('addresses: board paths; resolve finds folders, files, tags, notes, journal days and links; bogus addresses refused', st.addrs.join() === 'board:/canvas-workbench,board:/canvas-workbench/machines,board:/canvas-workbench/machines/build' && st.res['board:/canvas-workbench/machines'].startsWith('fMach|') && +st.res['fs:~'].split('|')[2] > 0 && st.res['tag:agent'] === 'tag:agent|tag:agent|1' && st.res['note:nav-index'].includes('|note:nav-index|') && st.res['journal:' + YM.replace('-', '/')].endsWith('|1') && st.res['link:hosts'].endsWith('|1') && st.res.bogus === 'ERR', JSON.stringify(st.res));
 check('navigator root lists every relation; tag, note, journal and link trees list', st.root.slice(-5).join() === '# tags,¶ notes,▦ journal,⇄ links,! attention' && st.tags.includes('#agent:1') && st.agent.join() === 'claude' && st.notes.some((x: string) => x.startsWith('nav-index:')) && st.plans.some((x: string) => x === 'iblock:Navigation') && st.journal.join('|') === `${Y}|${YM}|${DAY}` && st.links.some((x: string) => x.startsWith('hosts:')) && st.lh.join() === 'pi:ghost', JSON.stringify(st));
-await p.waitForFunction(({ id, project }) => window.__canvas.S.nodes[id].cwdLive === project, { id: cdShell, project });
+await p.waitForFunction(({ id, project }) => window.__canvas.S.nodes[id]._cwdLive === project, { id: cdShell, project });
 check('goAddr opens the navigator or the canvas and writes the hash; wb-style ls and cd work', st.v1 === 'tag:agent #tag:agent' && st.v2 === '#board:/canvas-workbench/machines canvas' && st.ls.includes('journal:' + DAYP) && st.cd === 'cdsh: cd ' + project, JSON.stringify({ v1: st.v1, v2: st.v2, ls: st.ls, cd: st.cd }));
 // Give the serving host a name. The host-qualified address must work even outside a host folder; no second daemon is needed.
 const dir = path.dirname(project);
@@ -603,7 +603,7 @@ st = await p.evaluate(({ id, dir }) => {
   try { return { there: run('fs:@cdhost' + dir), here: run('fs:' + dir) }; }
   finally { delete sh.hostUrl; c.HOSTLIST.splice(c.HOSTLIST.indexOf(host), 1); }
 }, { id: cdShell, dir });
-await p.waitForFunction(({ id, dir }) => window.__canvas.S.nodes[id].cwdLive === dir, { id: cdShell, dir });
+await p.waitForFunction(({ id, dir }) => window.__canvas.S.nodes[id]._cwdLive === dir, { id: cdShell, dir });
 check('cd_shell takes the address of the shell’s own named host and refuses a different host', st.there === 'cdsh: cd ' + dir && /another host/.test(st.here), JSON.stringify(st));
 await p.evaluate(id => window.__canvas.removeNode(id), cdShell);
 // The cd_shell check changed the active card; establish this check's own two history entries.

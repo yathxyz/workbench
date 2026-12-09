@@ -175,6 +175,12 @@ function prunePlaces(b: Board, gone: Set<string>) {
     if (gone.has(dir) || dir.startsWith('proc:') || dir.startsWith('unit:')) delete b.rgBookmarks[k];
   }
 }
+// Older boards stored live PTY reports. The next attachment learns them from the hub.
+function dropPtyReports(n: TermNode & { fg?: string; cwdLive?: string }): void {
+  delete n.fg;
+  delete n.cwdLive;
+}
+
 // Clean the incoming board before mounting or reconciling live objects. Removing
 // a retired card here must never run a command or kill a session.
 export function cleanBoard(b: Board, scratch?: Desk[]) {
@@ -183,8 +189,10 @@ export function cleanBoard(b: Board, scratch?: Desk[]) {
   const gone = new Set<string>();
   if (legacy.chat && !b.nodes.chat) gone.add('chat');
   delete legacy.chat; delete legacy.fs;
+  if (b.dockTerm) dropPtyReports(b.dockTerm);
   for (const id in b.nodes) {
     const n = b.nodes[id], kind: string = n.kind;
+    if (n.kind === 'term') dropPtyReports(n);
     if (kind === 'op' || kind === 'agent' || kind === 'repl' || (n.kind === 'frame' && ['proc', 'unit'].includes(n.derived || ''))
       || (n.kind === 'ghost' && ('procPid' in n || 'unitName' in n))) gone.add(id);
   }

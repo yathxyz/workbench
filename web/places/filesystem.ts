@@ -134,7 +134,7 @@ export function fsIdent(n: BoardNode): FsIdent | null {
   if (n.kind === 'frame') return n.derived === 'fs' ? { host: n.fsHost || '', dir: n.fsPath! } : null;
   if (n.kind === 'ghost') return n.path ? { host: n.host || '', dir: fsDirname(n.path), path: n.path } : null;
   if (n.kind === 'term') {
-    const host = fsHostKey(n), d = n.cwdLive || n.cwd;
+    const host = fsHostKey(n), d = n._cwdLive || n.cwd;
     if (!d || host === null) return null; return { host, dir: fsTilde(fsNorm(d), host) };
   }
   if (n.kind === 'artifact' && n.file) { const f = fsTilde(fsNorm(n.file, '~'), ''); return { host: '', dir: fsDirname(f), path: f }; }

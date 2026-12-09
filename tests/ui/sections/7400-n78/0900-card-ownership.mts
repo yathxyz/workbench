@@ -1,11 +1,11 @@
 import { check, until } from '../../shared.mts';
-import { newTerm, ptyOf, typeIn } from '../../daemon.mts';
+import { barOf, newTerm, ptyOf, settled, typeIn } from '../../daemon.mts';
 import { acpIdle, acpNew, acpSent } from '../../acp.mts';
 import type { N78Fixture, N78Resources } from './fixtures.mts';
 
 export default async function run({
-  D, sid, ids, externalPty, before, meshApi, nodes, liveIdle, isAlive, open, showCard, closeCard,
-  reload,
+  D, owner, sid, ids, externalPty, before, meshApi, nodes, liveIdle, isAlive, open, showCard, closeCard,
+  reload, syncBoard,
 }: N78Fixture, resources: N78Resources) {
   // Borrowed ownership is part of the saved board, not the backend's lifetime in this page.
   await open(sid); await D.getByRole('button', { name: 'Add its card', exact: true }).click();
@@ -66,6 +66,16 @@ export default async function run({
   const ownedPty = resources.ownedPty = await newTerm(D, 'n78-owned');
   await reload(); await acpIdle(D, owned);
   await until(() => ptyOf(D, ownedPty).some(w => w.hello && !w.closed));
+  await syncBoard(D, owner);
+  const etag = (p: typeof D) => p.evaluate(() => window.__canvas.BOARD_ETAG);
+  const beforeFg = await etag(D);
+  await typeIn(D, ownedPty, 'exec cat\r');
+  const foreground = (p: typeof D) => p.evaluate(id => window.__canvas.S.nodes[id]?._fg, ownedPty);
+  const reported = await until(async () => await foreground(D) === 'cat' && await foreground(owner) === 'cat');
+  const saved = await settled(D) && await settled(owner);
+  const tags = await Promise.all([etag(D), etag(owner)]);
+  check('N78: a foreground command reported to both shell viewers does not change the board revision',
+    !!reported && !!saved && tags.every(tag => tag === beforeFg), { reported, saved, beforeFg, tags, main: await barOf(D), owner: await barOf(owner) });
   const started = await isAlive(owned) && await isAlive(ownedPty);
   const ownedAfterReload = await D.evaluate((ids: string[]) => ids.every(id => !window.__canvas.S.nodes[id].adopted), [owned, ownedPty]);
   const closedOwned = await closeCard(owned), closedOwnedPty = await closeCard(ownedPty);

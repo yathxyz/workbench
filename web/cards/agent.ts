@@ -1477,7 +1477,7 @@ export function newAgentCard() {
 export function acpButton() { const b = $('#add-acp') as HTMLButtonElement | null; if (b) b.disabled = !(INFO?.agents || []).length; }
 function defaultCwd(): string {
   const a = (activeId && S.nodes[activeId]) as BoardNode | null | undefined;
-  if (a && a.kind === 'term') { const c = a.cwdLive || SESS[a.id]?.cwd; if (c) return c; }
+  if (a && a.kind === 'term') { const c = a._cwdLive || SESS[a.id]?.cwd; if (c) return c; }
   if (a?.kind === 'acp' && a.cwd) return a.cwd;
   return INFO?.home || '';
 }

@@ -122,8 +122,11 @@ export class PtyBackend implements CardBackend, Wakeable {
         } else this.write(m.replay || '', 0, !m.resumed);   // a ring tail continues the existing screen
         this.helloed = true; this.respawning = false; this.lost = false;
       } else if (m.t === 'out') { this.write(m.d, this.helloSeen ? this.outputEpoch : 0); if (m.out != null && this.resume) this.resume.out = m.out; activity(this.n.id); }
-      else if (m.t === 'fg') { if (this.n.fg !== m.comm) { this.n.fg = m.comm; if (S.nodes[this.n.id] === this.n) retag(this.n); } if (m.cwd && this.n.cwdLive !== m.cwd) { this.n.cwdLive = m.cwd; if (S.nodes[this.n.id] === this.n) cwdMoved(this.n); } }
-      else if (m.t === 'exit') {
+      else if (m.t === 'fg') {
+        const card = S.nodes[this.n.id] === this.n;
+        if (this.n._fg !== m.comm) { this.n._fg = m.comm; if (card) retag(this.n); }
+        if (m.cwd && this.n._cwdLive !== m.cwd) { this.n._cwdLive = m.cwd; if (card) cwdMoved(this.n); }
+      } else if (m.t === 'exit') {
         this.dead = true; this.exitReason = m.reason || null;
         const how = m.code != null ? ` with code ${m.code}` : m.signal ? ` (signal ${m.signal})` : '';
         if (this.n._attach) {
