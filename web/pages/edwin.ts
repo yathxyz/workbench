@@ -281,7 +281,7 @@ function frBufEdited(b: EdwinBuffer, origin: string) {
     const id = n.id;
     if (origin !== 'remote') FR.snapMine.add(id);
     frSnapSoon(n); scheduleCrossRefresh();
-    if (nodes.some(m => (m as ArtifactNode).block?.page === id)) blockCardsChanged(n);
+    blockCardsChanged(n);
   }
 }
 // ---- the page card (mountBuffer in frames mode)

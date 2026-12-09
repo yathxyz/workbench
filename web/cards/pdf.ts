@@ -520,15 +520,26 @@ export async function artFromFile(n: ArtifactNode, signal?: AbortSignal): Promis
   return n.head !== before;
 }
 export function artWatch(n: ArtifactNode) {
-  if (!n.file) return;
-  const tick = async () => {
-    const L = live[n.id]; if (!n.file || !L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
+  if (!n.file || n._poll) return;
+  let checking = false, missing = false;
+  n._poll = setInterval(async () => {
+    const L = live[n.id], path = n.file;
+    if (!path || !L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
+    if (checking) return;
+    checking = true;
     try {
-      const st = await (await fetch(`/api/stat?path=${encodeURIComponent(n.file!)}`)).json();
-      if (st.exists && st.mtime !== n.fileMtime && S.nodes[n.id] === n) { const before = n.head; await artFromFile(n); if (n.head !== before) { artMount(n, L); updateTitle(n); } else n.fileMtime = st.mtime; }
+      const r = await fetch(`/api/stat?path=${encodeURIComponent(path)}`);
+      if (!r.ok) return;
+      const st = await r.json();
+      if (S.nodes[n.id] !== n || n.file !== path) return;
+      if (st.exists ? !missing && st.mtime === n.fileMtime : missing) return;
+      missing = !st.exists;
+      const before = n.head;
+      await artMount(n, L); // withdraw the previous presentation as soon as stat detects a change
+      if (n.head !== before) updateTitle(n);
     } catch {}
-  };
-  if (!n._poll) n._poll = setInterval(tick, 2000);
+    finally { checking = false; }
+  }, 2000);
 }
 export async function newArtifactFromFile(file: string) {
   file = String(file || '').trim(); if (!file) return null;

@@ -43,11 +43,14 @@ function wrapFragment(fragment: string, bridge: string, theme?: string): string 
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; window?: Window; revision?: string }
 // One read of the source per node; each presentation gets its own opaque document and port.
-interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; revision?: string; publishing: number; notice: string; load?: AbortController; ready?: Promise<void> }
+interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; revision?: string; publishing: number; notice: string; load?: AbortController; ready?: Promise<void>; generation: number }
 const sources = new Map<ArtifactNode, ArtSource>();
 const publishers = new WeakMap<ArtifactNode, ActiveArtCall>();
 export const HOSTS = new Map<MessageEventSource | null, ArtPane>();
-const sourceStamp = (n: ArtifactNode) => JSON.stringify([n.head, n.file, n.fileMtime, n.block, n.capabilities]);
+const sourceStamp = (n: ArtifactNode) => {
+  const page = n.block && S.nodes[n.block.page];
+  return JSON.stringify([n.head, n.file, n.fileMtime, n.block, n.capabilities, page?.kind === 'buffer' && page.buf]);
+};
 const declared = (n: ArtifactNode, cap: string) => CAPS_ALL.includes(cap) && Object.hasOwn(n.capabilities || {}, cap);
 function checkNode(n: ArtifactNode, signal?: AbortSignal) {
   signal?.throwIfAborted();
@@ -136,8 +139,7 @@ async function publishArtifact(n: ArtifactNode, { html, files }: ArtPublishInput
   const source = sources.get(n)!;
   source.publishing++;
   if (publisher) publishers.set(n, publisher.call); else publishers.delete(n);
-  revokeCalls(n);
-  for (const { L } of source.panes) if (L.port) cancelGrants(L.port);
+  source.generation++; cancelGrants(n); revokeCalls(n);
   try {
     publisher?.check();
     const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
@@ -174,10 +176,18 @@ async function readHead(n: ArtifactNode, signal?: AbortSignal): Promise<ArtConte
   const r = await fetch(`/api/artifact/${n.id}`, { cache: 'no-store', signal }); const j = await r.json();
   checkNode(n, signal);
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
-  const head = j.meta?.head ?? null;
-  if (head !== (n.head ?? null)) { if (head) { n.head = head; n.versions = (j.meta.versions || []).slice(-30); } else delete n.head; dirty(); }
-  const caps = j.meta?.capabilities;   // a publish elsewhere may declare others; an empty map is a publish that named none
-  if (head && caps && JSON.stringify(caps) !== JSON.stringify(n.capabilities)) { n.capabilities = caps; dirty(); }
+  const head = j.meta?.head ?? null, caps = j.meta?.capabilities;
+  const headChanged = head !== (n.head ?? null);
+  const capsChanged = head && caps && JSON.stringify(caps) !== JSON.stringify(n.capabilities);
+  if (headChanged || capsChanged) {
+    const s = sources.get(n);
+    if (s && s.load?.signal !== signal) invalidateSource(n, s);
+    if (headChanged) {
+      if (head) { n.head = head; n.versions = (j.meta.versions || []).slice(-30); } else delete n.head;
+    }
+    if (capsChanged) n.capabilities = caps;
+    dirty();
+  }
   const c = j.content; if (!c || !head) return null;
   return { html: c.kind === 'page' ? c.html : artInline(c.files), revision: head };
 }
@@ -223,14 +233,18 @@ function fillPane(p: ArtPane, source: ArtSource) {
 }
 async function loadSource(n: ArtifactNode, L: LiveEntry, signal: AbortSignal): Promise<ArtContent> {
   if (n.block) {
-    let b = blockOf(n), down = false;
-    const p = S.nodes[n.block.page] as PageNode | undefined;
-    if (!b && FR.on && p?.buf && !frBufOf(p)) {
-      const w = frWhenBuf(p); down = !(await frUnlessDown(w).catch(() => null)); checkNode(n, signal); b = blockOf(n);
-      if (down) w.then(() => { if (!signal.aborted) artMount(n, L); }, () => {});
+    let down = false;
+    const p = S.nodes[n.block.page];
+    if (FR.on && p?.kind === 'buffer' && p.buf && !frBufOf(p)) {
+      // The board's cached preview is not the file that the card follows.
+      const w = frWhenBuf(p); down = !(await frUnlessDown(w).catch(() => null)); checkNode(n, signal);
+      if (down) w.then(buf => { if (buf && !signal.aborted) artMount(n, L); }, () => {});
     }
+    const b = down ? null : blockOf(n);
     L.blockCode = b?.code;
     if (!b) throw new Error(down ? `${p?.name || 'The page'} shows its blocks once edwind is connected again` : blockMissing(n));
+    // TextEncoder replaces lone surrogates, which would alias a different srcdoc.
+    if (!b.code.isWellFormed()) throw new Error('The HTML block is not well-formed Unicode.');
     // On non-secure origins there is no SubtleCrypto: ask again on reload
     // rather than persist a grant under a non-cryptographic fingerprint.
     const bytes = crypto.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(b.code)))
@@ -249,18 +263,27 @@ async function loadSource(n: ArtifactNode, L: LiveEntry, signal: AbortSignal): P
   if (!content) throw new Error('Empty artifact. Publish a page from the assistant or the palette.');
   return content;
 }
+function invalidateSource(n: ArtifactNode, s: ArtSource) {
+  // Keep the old DOM through the edit debounce, but give it no live authority.
+  s.generation++;
+  s.revision = undefined; s.doc = null; s.notice = '';
+  s.load?.abort();
+  cancelGrants(n);
+  revokeCalls(n, null);
+}
 export function artMount(n: ArtifactNode, L: LiveEntry) {
   const s = sources.get(n); if (!s || s.card !== L || S.nodes[n.id] !== n) return;
   return s.ready = reloadArtifact(n, s);
 }
 async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
-  s.load?.abort(); const ctl = s.load = new AbortController();
-  s.stamp = sourceStamp(n); s.doc = null; s.revision = undefined; s.notice = '';
+  invalidateSource(n, s);
+  const ctl = s.load = new AbortController();
+  s.stamp = sourceStamp(n);
   for (const p of s.panes) resetPane(p);
   try {
     const { html, revision } = await loadSource(n, s.card, ctl.signal), bridge = await bridgeSrc();
     checkNode(n, ctl.signal);
-    if (!n.block && n.head !== revision) return;
+    if (n.block ? blockOf(n)?.code !== html : n.head !== revision) return;
     s.revision = revision;
     s.doc = wrapFragment(html, bridge, artTheme());
   } catch (e) {
@@ -272,7 +295,7 @@ async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
 }
 export function mountArtifact(n: ArtifactNode, L: LiveEntry) {
   n.capabilities ||= { ...DEFAULT_CAPS }; n.db ||= { docs: {} };
-  const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView }]), publishing: 0, stamp: '', doc: null, notice: '' };
+  const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView }]), publishing: 0, generation: 0, stamp: '', doc: null, notice: '' };
   sources.set(n, s); dbLoad(n); artMount(n, L);
   if (n.file) artWatch(n);
 }
@@ -298,7 +321,7 @@ export function makeArtifactView(n: ArtifactNode): { view: BoardView; element: H
 export function syncArtifactPresentations() {
   for (const [n, s] of sources) {
     if (S.nodes[n.id] !== n || live[n.id] !== s.card) {
-      s.load?.abort(); for (const p of s.panes) closePane(p);
+      invalidateSource(n, s); for (const p of s.panes) closePane(p);
       clearInterval(n._poll); clearTimeout(n._dbT); SAVE.dbQueue.delete(n); sources.delete(n);
     } else if (s.stamp !== sourceStamp(n)) { if (n.file) artWatch(n); artMount(n, s.card); }
     else revokeCalls(n);
@@ -639,27 +662,28 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
 // Each admitted call can wait on at most one grant. Coalesce only for the same node, revision and capability.
 interface ArtRequester { port: MessagePort; revision: string; current: () => boolean; signal: AbortSignal }
 interface ArtGrantWaiter { caller: ArtRequester; finish: (allow: boolean) => void }
-interface ArtGrant { n: ArtifactNode; revision: string; cap: string; waiters: Set<ArtGrantWaiter> }
+interface ArtGrant { n: ArtifactNode; generation: number; revision: string; cap: string; waiters: Set<ArtGrantWaiter> }
 const GRANT_Q: ArtGrant[] = [];
 let shownGrant: ArtGrant | undefined;
-function cancelGrants(port: MessagePort) {
+function cancelGrants(target: MessagePort | ArtifactNode) {
   const first = GRANT_Q[0];
   for (let i = GRANT_Q.length - 1; i >= 0; i--) {
     const g = GRANT_Q[i];
-    for (const waiter of g.waiters) if (waiter.caller.port === port) waiter.finish(false);
+    for (const waiter of g.waiters) if (g.n === target || waiter.caller.port === target) waiter.finish(false);
     if (!g.waiters.size) GRANT_Q.splice(i, 1);
   }
   if (first !== GRANT_Q[0]) showGrant();
 }
-const grantCurrent = (g: ArtGrant) => revisionOf(g.n) === g.revision && declared(g.n, g.cap);
+const grantCurrent = (g: ArtGrant) => sources.get(g.n)?.generation === g.generation && revisionOf(g.n) === g.revision && declared(g.n, g.cap);
 const requesterCurrent = (caller: ArtRequester) => !caller.signal.aborted && caller.current();
 function grant(n: ArtifactNode, caller: ArtRequester, cap: string): boolean | Promise<boolean> {
   const { revision, signal } = caller;
   if (!requesterCurrent(caller) || revisionOf(n) !== revision || !declared(n, cap)) return false;
   const prior = decision(n, revision, cap);
   if (prior) return prior === 'granted';
-  let g = GRANT_Q.find(g => g.n === n && g.revision === revision && g.cap === cap);
-  if (!g) { g = { n, revision, cap, waiters: new Set() }; GRANT_Q.push(g); }
+  const generation = sources.get(n)!.generation;
+  let g = GRANT_Q.find(g => g.n === n && g.generation === generation && g.revision === revision && g.cap === cap);
+  if (!g) { g = { n, generation, revision, cap, waiters: new Set() }; GRANT_Q.push(g); }
   const entry = g, { promise, resolve } = Promise.withResolvers<boolean>();
   const abort = () => {
     waiter.finish(false);
@@ -739,10 +763,11 @@ async function hostPermissions(n: ArtifactNode, caller: ArtRequester, method: st
 export function artifactPermissions(n: ArtifactNode) {
   const revision = revisionOf(n);
   if (!revision) return toast('Wait for the artifact revision to finish loading.');
+  const generation = sources.get(n)!.generation;
   const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => {
     const version = decisionVersion(n, revision, c);
     return { l: `${version === 'granted' ? '✓' : version ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => {
-      if (revisionOf(n) !== revision || !declared(n, c) || decisionVersion(n, revision, c) !== version) return;
+      if (sources.get(n)?.generation !== generation || revisionOf(n) !== revision || !declared(n, c) || decisionVersion(n, revision, c) !== version) return;
       const allow = version !== 'granted';
       if (!decide(n, revision, c, allow, version)) return toast('Could not save this device’s permission decision');
       showGrant(); toast(`Artifact ${visibleControls(n.id)}: ${c} ${allow ? 'granted' : 'denied'}`);
@@ -949,8 +974,8 @@ export function htmlBlocks(text: string): HtmlBlock[] {
   return out;
 }
 function blockOf(n: ArtifactNode): HtmlBlock | null {
-  const p = S.nodes[n.block?.page!] as PageNode | undefined;
-  return p ? htmlBlocks(pageText(p)).find(b => b.id === n.block!.id) || null : null;
+  const p = S.nodes[n.block?.page!];
+  return p?.kind === 'buffer' ? htmlBlocks(pageText(p)).find(b => b.id === n.block!.id) || null : null;
 }
 function blockMissing(n: ArtifactNode): string {
   const p = S.nodes[n.block!.page];
@@ -986,11 +1011,19 @@ function newBlockCard(p: PageNode, id: string, size?: string): ArtifactNode {
 }
 // Every block card (of page PID, or of any page) whose block changed or vanished reloads.
 export function refreshBlockCards(pid?: string) {
-  for (const n of nodeList()) if (n.kind === 'artifact' && n.block && (!pid || n.block.page === pid) && live[n.id]?.frame && blockOf(n)?.code !== live[n.id].blockCode) artMount(n, live[n.id]);
+  for (const [n, s] of sources) {
+    if (n.block && (!pid || n.block.page === pid) && (s.load?.signal.aborted || blockOf(n)?.code !== s.card.blockCode)) artMount(n, s.card);
+  }
 }
-// After an edit to page P settles, its block cards follow.
+// An edit withdraws authority immediately; only the expensive presentation refresh waits.
 const BLOCK_T = new Map<string, ReturnType<typeof setTimeout>>();
 export function blockCardsChanged(p: BoardNode) {
+  let refresh = false;
+  for (const [n, s] of sources) if (n.block?.page === p.id) {
+    if (!s.load?.signal.aborted && blockOf(n)?.code !== s.card.blockCode) invalidateSource(n, s);
+    if (s.load?.signal.aborted) refresh = true;
+  }
+  if (!refresh) return;
   clearTimeout(BLOCK_T.get(p.id));
   BLOCK_T.set(p.id, setTimeout(() => { BLOCK_T.delete(p.id); refreshBlockCards(p.id); }, 400));
 }
