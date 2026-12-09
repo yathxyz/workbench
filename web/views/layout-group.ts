@@ -98,6 +98,16 @@ export class LayoutGroup {
     if (this.current) this.capture(this.current);
     return { selected: this.current ? this.tabs.indexOf(this.current) : -1, tabs: this.tabs.map(({ state }) => state) };
   }
+  selectedState(): JsonObject {
+    if (!this.current) return { tabs: [], selected: -1 };
+    this.capture(this.current);
+    return { selected: 0, tabs: [this.current.state] };
+  }
+  focus() {
+    const tab = this.current;
+    if (tab?.text?.frame) tab.text.frame.focus();
+    else (tab?.button ?? this.element).focus({ preventScroll: true });
+  }
   restore(value?: JsonValue, seed = true) {
     if (!recordValue(value) || !Array.isArray(value.tabs)) {
       if (seed) this.current = this.append({ target: { kind: 'scratch', id: 'scratch' } });

@@ -1765,6 +1765,8 @@ Editor layout tabs hold either an Edwin frame or an artifact pane; choosing an a
 The device remembers tab order, selection and text positions, not buffer contents; open windows do not adopt one another's layout changes.
 Inside a layout text frame, `C-x t 2` opens a scratch tab, `C-x t 0` closes the tab, and `C-x t o` and `C-x t O` select the next and previous tabs.
 `C-c l s` toggles Files; these are Edwin bindings in `wb-editor-layout-map`, not browser shortcuts.
+`C-x 3` and `C-x 2` show the current tab in a second group beside or below the first; `C-x o` visits the next group and `C-x 0` closes the current group.
+Split size adjusts the active group's nearest divider; each group's point and viewport are independent even when its text is shared.
 A full-size artifact uses the same opaque sandbox and grants as its card.
 See [Artifact security](ARTIFACT-SECURITY.md) for the bridge's authority, consent, navigation and storage rules and their known limits.
 A permission decision covers one artifact id, content revision and capability; replacing the content requires a new decision.
