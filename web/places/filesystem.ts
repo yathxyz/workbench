@@ -26,12 +26,19 @@ import { journalOpen, noteById, noteOpen, RG } from '../views/navigator';
 export let HOSTLIST: Host[] = [];           // known hosts; empty since wb-web serves no /api/hosts (multi-host is a non-goal)
 export const HOSTCONN: Record<string, HostConn & { rpc?: Rpc }> = {};         // url -> { rpc, down, since }
 export const hostKey = (h: HostBinding): string | null => h ? h.url : '';
-export function hostRes(h: Partial<Host> | null | undefined): Host | null {        // a folder's host record resolved against hosts.json (the file wins on name; a typed URL stands alone)
+function urlHost(h: Partial<Host>): Host | null {
+  const u = h.url && URL.parse(h.url);
+  if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return null;
+  const url = u.href.replace(/\/$/, '');
+  return { name: h.name || url, url, token: h.token || '' };
+}
+export function hostRes(h: FolderHost | null | undefined): Host | null {
   if (!h) return null;
-  const known = HOSTLIST.find(x => x.name === h.name) || HOSTLIST.find(x => h.url && x.url === h.url);
-  if (known) return known;
-  if (!h.url) return null;
-  return { name: h.name || h.url.replace(/^https?:\/\//, '').split(/[/:]/)[0], url: h.url.replace(/\/$/, ''), token: h.token || '' };
+  const named = h.name && HOSTLIST.find(x => x.name === h.name);
+  if (named) return urlHost(named);
+  const target = urlHost(h);
+  if (target) for (const binding of HOSTLIST) { const known = urlHost(binding); if (known?.url === target.url) return known; }
+  return target;
 }
 export function hostOf(n: BoardNode | null | undefined): HostBinding {
   const manual = S?.manual;
@@ -44,16 +51,40 @@ export function hostOf(n: BoardNode | null | undefined): HostBinding {
   return null;
 }
 export function processHost(n: BoardNode): HostBinding { return n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n); }
-export function hostByUrl(url: string): Host | null { return hostRes(HOSTLIST.find(h => h.url === url) || frameList().map(f => f.host).find(h => h && h.url === url) || { url }); }
-export function hostByName(name: string): Host | null { const h = HOSTLIST.find(h => h.name === name) || frameList().map(f => f.host).find(h => h && h.name === name); return h ? hostRes(h) : null; }
-export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of HOSTLIST) m.set(h.url, h); for (const f of frameList()) { const h = f.host && hostRes(f.host); if (h && !m.has(h.url)) m.set(h.url, h); } return [...m.values()]; }
+// Simple aliases keep their spelling. Other names (including full URLs) must survive both
+// @key:path and fs:@key/path, plus the URL hash's decoding step.
+export function fsHostId(h: Pick<Host, 'name'>): string {
+  return /^[\w.-]+$/.test(h.name) ? h.name : '!' + new TextEncoder().encode(h.name).toBase64({ alphabet: 'base64url', omitPadding: true });
+}
+function* resolvedHosts(): Generator<Host> {
+  for (const binding of HOSTLIST) { const h = urlHost(binding); if (h) yield h; }
+  // Manual folders remain the source of bindings when a perspective takes them off the canvas.
+  const manual = S.manual?.frames;
+  if (manual) for (const id in manual) { const h = hostRes(manual[id].host); if (h) yield h; }
+  for (const id in S.nodes) { const n = S.nodes[id]; if (n.kind === 'frame' && n.host) { const h = hostRes(n.host); if (h) yield h; } }
+}
+export function hostByUrl(url: string): NonNullable<HostBinding> {
+  const target = urlHost({ url });
+  if (!target) return { name: url, url: null };
+  for (const h of resolvedHosts()) if (h.url === target.url) return h;
+  return target;
+}
+export function hostByName(name: string): Host | null {
+  for (const h of resolvedHosts()) if ((!name.startsWith('!') && h.name === name) || fsHostId(h) === name) return h;
+  return null;
+}
+export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of resolvedHosts()) if (!m.has(h.url)) m.set(h.url, h); return [...m.values()]; }
 export function hFetch(h: Host | null | undefined, path: string, opts: RequestInit = {}): Promise<Response> {
   if (h) return fetch(h.url + path, { ...opts, headers: { 'X-Token': h.token || '', ...(opts.headers || {}) } });
   return fetch(path, opts).catch(e => { netKick(); throw e; });   // same-origin cookies authenticate; a throw feeds the connection state
 }
 export function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`; }
 export function rpcFor(h: Host | null | undefined) { if (!h) return RPC; const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); return c.rpc || (c.rpc = new Rpc(h)); }
-export function fsSplit(raw: string): { h: Host | null; p: string } { const m = String(raw).match(/^@([^:]+):([\s\S]*)$/); return m ? { h: hostByName(m[1]), p: m[2] || '~' } : { h: null, p: raw }; }
+export function fsSplit(raw: string): { h: HostBinding; p: string } {
+  if (!raw.startsWith('@')) return { h: null, p: raw };
+  const i = raw.indexOf(':'), name = i < 0 ? raw.slice(1) : raw.slice(1, i);
+  return { h: hostByName(name) || { name, url: null }, p: i < 0 ? '~' : raw.slice(i + 1) || '~' };
+}
 export function hostFrames(url: string): FrameNode[] { return frameList().filter(f => f.host && hostRes(f.host)?.url === url); }
 export function hostDown(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (!c.down) { c.down = true; c.since = Date.now(); for (const f of hostFrames(h.url)) placeFrame(f); } }
 export function hostUp(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (c.down) { c.down = false; for (const f of hostFrames(h.url)) placeFrame(f); toast('@' + h.name + ' is reachable again.'); } }
@@ -122,7 +153,7 @@ export function fsFrameFor(host: string, dir: string, near?: BoardPoint | null):
   let f = fsFrame(host, dir); if (f) return f;
   const up = fsDirname(dir), parent = up && up !== dir && fsAncestorFrame(host, up) ? fsFrameFor(host, up, near) : null;
   const hn = host ? hostByUrl(host) : null, was = PERSP.building; PERSP.building = true;
-  f = addNode({ kind: 'frame', name: parent ? fsBase(dir) : dir + (hn ? ' @' + hn.name : ''), mode: 'pack', shape: 'folder', derived: 'fs', fsHost: host, fsPath: dir, in: null, ...(hn && !parent ? { host: { name: hn.name, url: hn.url } } : {}), x: near ? near.x - PAD : 0, y: near ? near.y - PAD - LABEL_H : 0, w: 520, h: 300 }) as FrameNode;
+  f = addNode({ kind: 'frame', name: parent ? fsBase(dir) : dir + (hn ? ' @' + hn.name : ''), mode: 'pack', shape: 'folder', derived: 'fs', fsHost: host, fsPath: dir, in: null, ...(hn && !parent ? { host: { name: hn.name, url: host } } : {}), x: near ? near.x - PAD : 0, y: near ? near.y - PAD - LABEL_H : 0, w: 520, h: 300 }) as FrameNode;
   if (parent) adopt(f, parent, null, true);
   PERSP.building = was; return f;
 }
@@ -140,6 +171,7 @@ function removeGhost(n: BoardNode): void { const L = live[n.id]; if (L) { L.el!.
 export async function fsExpand(f: FrameNode | null | undefined): Promise<number> {
   if (!f || f.derived !== 'fs') { toast('Pick a directory folder in the filesystem perspective.'); return 0; }
   const host = f.fsHost || '', h = host ? hostByUrl(host) : null; let entries: (Pick<LsEntry, 'name' | 'dir'> & Partial<LsEntry>)[];
+  if (h?.url === null) { toast('Unknown host @' + h.name); return 0; }
   try { const r = await hFetch(h, '/api/ls?path=' + encodeURIComponent(f.fsPath!)); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); entries = j.entries; if (f.fsPath === '~' && j.path) { if (h) (HOSTCONN[host] ||= {}).home = j.path; else RG.home = RG.home || j.path; } } catch (e) { toast('Could not list ' + f.fsPath + (h ? ' on @' + h.name : '') + ': ' + (e.message || e)); return 0; }
   const have = new Set(kidsOf(f.id).map(k => k.kind === 'frame' ? k.fsPath : fsIdent(k)?.path).filter(Boolean));
   let k = 0, order = kidsOf(f.id).length;
@@ -179,6 +211,7 @@ export function perspEdgesRebuild(): void {
 }
 export function fsDrop(n: BoardNode, t: FrameNode) {
   const host = t.fsHost || '', dst = t.fsPath!, hn = host ? hostByUrl(host) : null, where = dst + (hn ? ' @' + hn.name : ''), i = fsIdent(n);
+  if (hn?.url === null) return toast('Unknown host @' + hn.name);
   const settle = () => { PERSP.building = true; adopt(n, t, null, true); PERSP.building = false; perspEdgesRebuild(); renderLinks(); updateTitle(n); dirty(); };
   if (n.kind === 'frame') return toast('Directories are moved from a shell (mv); these folders mirror the host.');
   if (n.kind === 'term') {   // a shell lives in its cwd: dropping it into a directory is cd

@@ -15,7 +15,7 @@ import { activeId, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/s
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
-import { allHosts, fsHostKey, fsSplit, hFetch, hostByName, hostByUrl, hostKey } from '../places/filesystem';
+import { allHosts, fsHostId, fsHostKey, fsSplit, hFetch, hostByName, hostByUrl, hostKey } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
 import { WS, wsApply, wsEnter } from '../places/workspace';
@@ -47,7 +47,7 @@ export function rgEntries(key: string): RgEntry[] {
   if (key === 'root') {
     const roots = Object.values(S.nodes).filter(n => !n.in || !S.nodes[n.in]).map(rgEntryOf);
     return [...rgSort(roots), { key: FS_PREFIX + rgHome(), name: '~ files', kind: 'fsdir', dir: true, fsroot: true },
-      ...allHosts().map(h => ({ key: FS_PREFIX + '@' + h.name + ':~', name: '@' + h.name + ' files', kind: 'fsdir', dir: true, fsroot: true, host: h })),
+      ...allHosts().map(h => ({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' files', kind: 'fsdir', dir: true, fsroot: true, host: h })),
       ...rgPerspRoots()];
   }
   if (isFs(key)) return rgFsList(key.slice(FS_PREFIX.length));
@@ -55,10 +55,12 @@ export function rgEntries(key: string): RgEntry[] {
   return S.nodes[key] ? rgSort(kidsOf(key).map(rgEntryOf)) : [];
 }
 export function rgFsList(path: string): RgEntry[] {
+  const { h, p: rel } = fsSplit(path);
+  if (h?.url === null) return [];   // a stale bookmark must never list the serving host
   const c = RG.fs[path];
   if (c === undefined) {
     RG.fs[path] = null;
-    const { h, p: rel } = fsSplit(path), pre = h ? '@' + h.name + ':' : '';
+    const pre = h ? '@' + fsHostId(h) + ':' : '';
     hFetch(h, '/api/ls?path=' + encodeURIComponent(rel)).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(j => {
       if (rel === '~' && !h && !RG.home) RG.home = j.path;
       RG.fs[path] = j.entries.map((e: LsEntry) => ({ key: FS_PREFIX + pre + j.path.replace(/\/$/, '') + '/' + e.name, name: e.name, kind: e.dir ? 'fsdir' : 'file', dir: e.dir, size: e.size, mtime: e.mtime, link: e.link, host: h, meta: e.mount ? 'mount' : e.nlink! > 1 ? 'hardlink ×' + e.nlink : e.link ? '→ ' + e.link : undefined, ino: e.ino, dev: e.dev, nlink: e.nlink, mount: e.mount }));
@@ -119,7 +121,9 @@ export function rgPreview(e: RgEntry | undefined) {
   }
   const path = e.key.slice(FS_PREFIX.length);
   const k = 'cat:' + path;
-  if (RG.fs[k] === undefined) { RG.fs[k] = null; const fp = fsSplit(path); hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { RG.fs[k] = j.text; if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { RG.fs[k] = '(cannot read)'; }); }
+  const fp = fsSplit(path);
+  if (fp.h?.url === null) { pre.textContent = 'Unknown host @' + fp.h.name; box.append(pre); return; }
+  if (RG.fs[k] === undefined) { RG.fs[k] = null; hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { RG.fs[k] = j.text; if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { RG.fs[k] = '(cannot read)'; }); }
   pre.textContent = RG.fs[k] as string | null ?? 'loading…'; box.append(pre);
 }
 export function renderRanger() {
@@ -128,7 +132,10 @@ export function renderRanger() {
   const pc = $('#rg-parent')!; pc.replaceChildren();
   if (par) { const pl = rgEntries(par); pc.append(...pl.map(x => rgRow(x, x.key === RG.dir))); }
   const cc = $('#rg-cur')!; cc.replaceChildren(...list.map((x, j) => rgRow(x, j === i, true)));
-  if (!list.length) cc.append(el('div', 'rg-empty', RG.filter ? 'no match for “' + RG.filter + '”' : 'empty'));
+  if (!list.length) {
+    const h = isFs(RG.dir) ? fsSplit(RG.dir.slice(FS_PREFIX.length)).h : null;
+    cc.append(el('div', 'rg-empty', h?.url === null ? 'Unknown host @' + h.name : RG.filter ? 'no match for “' + RG.filter + '”' : 'empty'));
+  }
   cc.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); pc.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   rgPreview(e);
   $('#rg-path')!.textContent = rgLabel(RG.dir) + (e ? (RG.dir === 'root' ? ' › ' : '/') + e.name : '');
@@ -160,11 +167,12 @@ function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
 }
 const rgTargets = () => { const { e } = rgCur(); return RG.marks.size ? [...RG.marks] : e ? [e.key] : []; };
 function rgShellHere() {
-  const { e } = rgCur(), fsh = isFs(RG.dir) ? fsSplit(RG.dir.slice(3)) : null, fsDir = fsh ? fsh.p : null, folder = !isFs(RG.dir) && RG.dir !== 'root' ? S.nodes[RG.dir] : null;
+  const fsh = isFs(RG.dir) ? fsSplit(RG.dir.slice(FS_PREFIX.length)) : null, folder = !fsh && RG.dir !== 'root' ? S.nodes[RG.dir] : null;
+  if (fsh?.h?.url === null) return toast('Unknown host @' + fsh.h.name);
   setView('canvas');
   const c = viewCenterWorld(), w = 560, h = 320;
   const n = addNode({ kind: 'term', backend: 'pty', shell: shellDefault(), name: 'sh' + (nodeList().filter(m => m.kind === 'term').length + 1), env: {}, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h,
-    cwd: fsDir || undefined, in: folder ? folder.id : undefined });
+    cwd: fsh?.p || undefined, hostUrl: fsh?.h?.url || undefined, in: folder ? folder.id : undefined });
   jumpNode(n, 1, () => live[n.id]?.term?.focus());
 }
 function rgSelect(j: number): void {
@@ -240,10 +248,10 @@ interface AddrResolution { error?: string; key: string; n: BoardNode | null; ent
 export function parseAddr(a: string | null | undefined): BoardAddr | null {
   const m = String(a || '').trim().match(/^([a-z]+):([\s\S]*)$/); if (!m || !ADDR_KINDS.includes(m[1])) return null;
   let rest = m[2], host = null;
-  if (m[1] === 'fs') { const hm = rest.match(/^@([\w.-]+)(.*)$/); if (hm) { host = hm[1]; rest = hm[2]; } }
+  if (m[1] === 'fs' && rest.startsWith('@')) { const hm = rest.match(/^@([^/~]+)([\s\S]*)$/); if (!hm) return null; host = hm[1]; rest = hm[2]; }
   return { kind: m[1], host, path: rest };
 }
-function fsAddr(hostUrl: string | undefined, path: string | undefined): string { const h = hostUrl ? hostByUrl(hostUrl) : null; return 'fs:' + (h ? '@' + h.name : '') + (path || '~'); }
+function fsAddr(hostUrl: string | undefined, path: string | undefined): string { const h = hostUrl ? hostByUrl(hostUrl) : null; return 'fs:' + (h ? '@' + fsHostId(h) : '') + (path || '~'); }
 export function addrOf(n: BoardNode | null | undefined): string {
   if (!n) return '';
   if (n.kind === 'frame' && n.derived === 'fs') return fsAddr(n.fsHost, n.fsPath);
@@ -261,7 +269,7 @@ export function addrOf(n: BoardNode | null | undefined): string {
 // navigator keys <-> addresses. Keys: node id · 'root' · 'fs:[@host:]path' · 'tag:x' · 'note:<id>' · 'journal:Y/M/D' · 'link:Title'
 export function keyToAddr(key: string): string {
   if (key === 'root') return 'board:/';
-  if (isFs(key)) { const { h, p } = fsSplit(key.slice(FS_PREFIX.length)); return 'fs:' + (h ? '@' + h.name : '') + p; }
+  if (isFs(key)) return key.replace(/^fs:(@[^:]+):/, 'fs:$1');
   if (key.startsWith('note:')) { const r = noteById(key.slice(5)); return r ? 'note:' + noteAddrPath(r) : key; }
   if (/^(tag|journal|link|attn):/.test(key)) return key;
   return S.nodes[key] ? addrOf(S.nodes[key]) : key;
@@ -269,7 +277,7 @@ export function keyToAddr(key: string): string {
 export function addrToKey(addr: string): string | null {
   const a = parseAddr(addr); if (!a) return null;
   if (a.kind === 'board') { const p = a.path.replace(/^\/+|\/+$/g, ''); if (!p) return 'root'; const f = findFolder(p); if (f) return f.id; const n = boardAt(p); return n ? n.id : null; }
-  if (a.kind === 'fs') { const h = a.host ? hostByName(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + h.name + ':' : '') + (a.path || '~'); }
+  if (a.kind === 'fs') { const h = a.host ? hostByName(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
   if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
   if (a.kind === 'journal') { let p = a.path.replace(/^\/+|\/+$/g, ''); if (p === 'today') p = TODAY.replace(/-/g, '/'); else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) p = p.replace(/-/g, '/'); return 'journal:' + p; }
   if (a.kind === 'link') return 'link:' + a.path.replace(/^\/+|\/+$/g, '');

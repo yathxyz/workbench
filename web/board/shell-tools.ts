@@ -8,7 +8,7 @@ import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
 import { $, el, uid } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { attnBad, attnNext, deskAttnTick, deskPager, deskQueryTick } from '../places/desks';
-import { allHosts, hFetch, hostByName, HOSTCONN, hostRetry, processHost } from '../places/filesystem';
+import { allHosts, fsHostId, hFetch, hostByName, HOSTCONN, hostRetry, processHost } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
@@ -41,7 +41,7 @@ interface HostStatusReply {
 // the status line: counts that are each a click to the matching place; the Attention query lists the same items
 export function attnItems(): RgEntry[] {
   const items: RgEntry[] = [];
-  for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + h.name + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => { hostRetry(h.url, true); } });
+  for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => { hostRetry(h.url, true); } });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.dead && live[n.id].backend!.exitReason !== 'hub_restart') items.push({ key: n.id, name: n.name + ' ended', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'shell exited' });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.parked) items.push({ key: n.id, name: n.name + ' parked', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'host unreachable' });
   for (const n of nodeList()) {   // agent cards, from the session feed (§3.4.6)

@@ -146,7 +146,7 @@ type FrameMode = 'free' | 'pack' | 'tile' | 'stack';
 /* Which perspective made a derived folder. */
 type FrameDerived = Exclude<PerspName, 'manual'>;
 /* The host a host folder stands for (a copy of a Host). */
-interface FolderHost { name: string; url?: string; token?: string }
+interface FolderHost { name?: string; url?: string; token?: string }
 /* An artifact card: a sandboxed HTML page with capabilities and a small database. */
 interface ArtifactNode extends BoardNodeBase {
   kind: 'artifact';
