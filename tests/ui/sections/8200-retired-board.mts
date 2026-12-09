@@ -11,6 +11,9 @@ await section('Retired cards in a saved board', async () => {
     const r = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': tag }, body: JSON.stringify(body) });
     assert.equal(r.status, 204); return r.headers.get('ETag')!;
   }
+  // This section replaces the entire shared board and waits for exact revisions.
+  // A tab left open by an earlier section can adopt the fixture and save over those revisions.
+  for (const context of state.browser.contexts()) for (const page of context.pages()) await page.close();
   const previous = await (await get()).json();
   const p = await state.browser.newPage({ serviceWorkers: 'block' }); watchErrors(p);
   const booted = () => p.waitForFunction(() => window.__canvas?.BOOTED);
@@ -40,7 +43,8 @@ await section('Retired cards in a saved board', async () => {
     await put(fixture); await p.goto(ORIGIN + '/'); await booted();
     expectBoard(await snapshot(), 'boot'); assert.deepEqual(await tabs(), ['sheet','tab']);
     assert.deepEqual(await inkOn('sheet'), ['ink']);
-    await p.evaluate(() => window.__canvas.focusOpen(window.__canvas.S.nodes.tab)); await settled(p);
+    await p.evaluate(() => window.__canvas.focusOpen(window.__canvas.S.nodes.tab));
+    assert.ok(await settled(p), 'fixture page must be clean before the remote card replacement');
     const next = structuredClone(fixture);
     next.nodes.tab.kind = 'op'; next.nodes.sheet.name = 'remote drawing';
     next.persp = 'proc'; next.views = remoteViews;
@@ -55,7 +59,7 @@ await section('Retired cards in a saved board', async () => {
     await p.evaluate(() => window.__canvas.setTags(window.__canvas.S.nodes.sheet, ['edited'])); await saved;
     const edited = await (await get()).json(); expectBoard(edited, 'edit');
     // Even a board with no retired cards may still bookmark a retired navigator address.
-    await settled(p);
+    assert.ok(await settled(p), 'fixture edit must have settled before the remote bookmark change');
     const marksTag = await put({ ...edited, rgBookmarks: { ...remoteBookmarks, x: 'proc:', y: 'unit:failed' } });
     await p.waitForFunction(tag => window.__canvas.BOARD_ETAG === tag, marksTag);
     assert.deepEqual(await p.evaluate(() => window.__canvas.RG.bm), remoteBookmarks); expectBoard(await snapshot(), 'edit');
