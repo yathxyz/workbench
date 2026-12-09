@@ -14,13 +14,19 @@ const shown = (p: Page, view: string, file: string, pos?: number) => until(() =>
 }, { view, file, pos }), 3000, 25);
 
 await section('File links display contents without implicitly placing cards', async () => {
-  const p = await dpage(); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
   const folder = path.join(H.notesDir, dir), absolute = path.join(H.notesDir, target);
   let boardPage: string | undefined, ghost: string | undefined, placed: string | undefined;
   try {
     await p.bringToFront();
     fs.mkdirSync(folder);
-    fs.writeFileSync(absolute, body);
+    // Populate Review through the indexed note writer, not a race between
+    // indexing a newly created directory and opening its first replica.
+    const append = await api('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target, text: body }) });
+    if (!append.ok) throw new Error(`Writing Review fixture: ${append.status} ${await append.text()}`);
+    const indexed = await until(async () => fs.existsSync(absolute) && (await (await api('/api/cards')).json()).cards?.some((c: { file: string; deck: string }) => c.file === target && c.deck === dir), 5000, 100);
+    if (!indexed) throw new Error('Review fixture not published by the notes index');
     fs.writeFileSync(path.join(H.notesDir, source), '[read](./destination.md::3)');
     fs.writeFileSync(path.join(folder, 'invalid.md'), Buffer.from([0xff, 0x00]));
     const pdf = path.join(folder, 'not-placed.pdf');
@@ -79,7 +85,6 @@ await section('File links display contents without implicitly placing cards', as
     }, `${dir}/invalid.md`);
     check('Text ghosts stay in place and refused files create no board cards', openedGhost === true && refused && await nodes() === withGhost);
 
-    await until(async () => (await (await api('/api/cards')).json()).cards?.some((c: { file: string }) => c.file === target), 5000, 100);
     await open('review');
     await p.locator('#rv-deck').selectOption(dir);
     await p.waitForFunction(target => document.querySelector('#rv-srcfile')?.textContent?.startsWith(target + ':') &&

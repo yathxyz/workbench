@@ -17,13 +17,17 @@ async fn failed_flush_keeps_superseded_open_reply_for_pending_kill() {
         hub,
         default_shell: String::new(),
         next_rid: 2,
-        cur: Some("A".into()),
+        cur: Some(Attached {
+            sid: "A".into(),
+            expected_epoch: None,
+        }),
         pending: None,
         superseded: HashMap::from([(
             rid_b,
             PendingOpen {
                 rid: rid_b,
                 sid: "B".into(),
+                expected_epoch: None,
                 deadline,
                 kill: Some(true),
             },
@@ -76,7 +80,10 @@ async fn failed_flush_leaves_a_non_kill_reply_parked_after_cleanup() {
             hub,
             default_shell: String::new(),
             next_rid: 3,
-            cur: Some("A".into()),
+            cur: Some(Attached {
+                sid: "A".into(),
+                expected_epoch: None,
+            }),
             pending: None,
             superseded: HashMap::from([
                 (
@@ -84,6 +91,7 @@ async fn failed_flush_leaves_a_non_kill_reply_parked_after_cleanup() {
                     PendingOpen {
                         rid: rid_b,
                         sid: "B".into(),
+                        expected_epoch: None,
                         deadline,
                         kill: None,
                     },
@@ -93,6 +101,7 @@ async fn failed_flush_leaves_a_non_kill_reply_parked_after_cleanup() {
                     PendingOpen {
                         rid: 2,
                         sid: "C".into(),
+                        expected_epoch: None,
                         deadline,
                         kill: unrelated_kill,
                     },
@@ -124,13 +133,17 @@ async fn reply_deadline_dispatches_parked_kill_after_successful_flush() {
         hub,
         default_shell: String::new(),
         next_rid: 2,
-        cur: Some("A".into()),
+        cur: Some(Attached {
+            sid: "A".into(),
+            expected_epoch: None,
+        }),
         pending: None,
         superseded: HashMap::from([(
             rid_b,
             PendingOpen {
                 rid: rid_b,
                 sid: "B".into(),
+                expected_epoch: None,
                 deadline,
                 kill: Some(true),
             },

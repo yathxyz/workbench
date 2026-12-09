@@ -285,6 +285,7 @@ interface LiveEntry {
   fit?: XtermFitAddon;
   ro?: ResizeObserver;
   backend?: CardBackend;
+  viewerVisible?: () => boolean;        // mounted borrowed viewer; not proof of session identity
   frame?: HTMLIFrameElement | EdwinFrame | null; // an iframe on artifact and web cards, an Edwin frame on pages
   // artifact bridge
   port?: MessagePort | null;
@@ -543,7 +544,7 @@ type JournalEvent = { seq: number; ts: number } & (
 
 /* Browser to daemon on /pty. */
 type PtyClientMsg =
-  | { t: 'open'; id: string; cmd?: string; attach?: string; parent?: string | null; cwd?: string; cols: number; rows: number; env?: Record<string, string>; spawn?: boolean; shell?: string; resume?: { stream: number; out: number } }
+  | { t: 'open'; id: string; cmd?: string; attach?: string; parent?: string | null; cwd?: string; cols: number; rows: number; env?: Record<string, string>; spawn?: boolean; shell?: string; expectedEpoch?: number; resume?: { stream: number; out: number } }
   | { t: 'in'; d: string }
   | { t: 'resize'; cols: number; rows: number }
   | { t: 'kill'; session?: boolean };   // no session: forget the card, keep nothing

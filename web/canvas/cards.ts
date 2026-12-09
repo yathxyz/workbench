@@ -264,7 +264,7 @@ export function mountTerm(n: TermNode, L: LiveEntry, viewerEpoch?: number) {
   const fit = new V.FitAddon(); term.loadAddon(fit);
   term.open(L.body!); L.term = term;
   L.fitNow = () => {
-    if ((lastLod && S.nodes[n.id] === n) || !L.body!.clientWidth || !L.body!.isConnected) return;
+    if (L.viewerVisible?.() === false || (lastLod && S.nodes[n.id] === n) || !L.body!.clientWidth || !L.body!.isConnected) return;
     try { fit.fit(); } catch {}
     L.backend?.resize?.(term.cols, term.rows);
   };

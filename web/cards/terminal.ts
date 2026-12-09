@@ -64,7 +64,7 @@ export class PtyBackend implements CardBackend, Wakeable {
       if (!this.parsing) this.input(d);
       else if (this.parsingEpoch !== 0 && this.parsingEpoch === this.outputEpoch) {
         // DECSET 1004 also emits the current focus state from inside the parser.
-        if ((d === '\x1b[I' || d === '\x1b[O') && this.helperHidden) return;
+        if ((d === '\x1b[I' || d === '\x1b[O') && this.inputHidden) return;
         this.send(d);
       }
     });
@@ -87,13 +87,16 @@ export class PtyBackend implements CardBackend, Wakeable {
     const s = SESS[this.n.id];
     return !this.disposed && !this.dead && this.helloSeen && s?.createdAt === this.viewerEpoch && s.alive;
   }
-  private get helperHidden(): boolean {
-    return !!this.n._attach && (VIEW !== 'agents' || !this.L.el.isConnected);
+  private get inputHidden(): boolean {
+    return this.L.viewerVisible?.() === false || !!this.n._attach && (VIEW !== 'agents' || !this.L.el.isConnected);
   }
   openMsg(): string {
-    if (this.viewerEpoch !== undefined) return JSON.stringify({ t: 'open', id: this.n.id, cols: this.t.cols, rows: this.t.rows, spawn: false, resume: this.resume });
+    if (this.viewerEpoch !== undefined) {
+      const m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: this.n.id, cols: this.t.cols, rows: this.t.rows, spawn: false, expectedEpoch: this.viewerEpoch, resume: this.resume };
+      return JSON.stringify(m);
+    }
     // A hidden reconnect must not advertise a new size from a detached terminal.
-    if (!this.helperHidden) { this.sentCols = this.t.cols; this.sentRows = this.t.rows; }
+    if (!this.inputHidden) { this.sentCols = this.t.cols; this.sentRows = this.t.rows; }
     const n = this.n, m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: n.id, cmd: n.cmd || '', parent: n.spawnFrom || '', cwd: n.cwd || '', cols: this.sentCols, rows: this.sentRows, env: { CANVAS_NODE: pathOf(n.id), ...(n.env || {}) }, spawn: this.spawn };
     if (this.spawn && n._attach) { delete m.cmd; m.attach = n._attach; }
     if (this.spawn && shellName(n)) m.shell = n.shell;
@@ -134,7 +137,7 @@ export class PtyBackend implements CardBackend, Wakeable {
           if (this.lost || (this.helloed && !this.respawning)) this.write('\r\n\x1b[33m[new shell: the server had no session for this card]\x1b[0m\r\n');
         } else this.write(m.replay || '', 0, !m.resumed);   // a ring tail continues the existing screen
         this.helloed = true; this.respawning = false; this.lost = false;
-      } else if (m.t === 'out') { this.write(m.d, this.helloSeen ? this.outputEpoch : 0); if (m.out != null && this.resume) this.resume.out = m.out; activity(this.n.id); }
+      } else if (m.t === 'out') { this.write(m.d, this.helloSeen ? this.outputEpoch : 0); if (m.out != null && this.resume) this.resume.out = m.out; if (this.viewerEpoch === undefined) activity(this.n.id); }
       else if (m.t === 'fg') {
         const card = S.nodes[this.n.id] === this.n;
         if (this.n._fg !== m.comm) { this.n._fg = m.comm; if (card) retag(this.n); }
@@ -150,6 +153,7 @@ export class PtyBackend implements CardBackend, Wakeable {
         this.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
       } else if (m.t === 'gone') this.goneElsewhere(m.epoch);
       else if (m.t === 'error') {
+        if (this.viewerEpoch !== undefined && m.code === 'stale') { this.goneElsewhere(); return; }
         if (!this.helloSeen) this.final = true;   // a failed open: the server closes 1000, nothing to reconnect to (F-A4)
         this.dead = true;
         if (this.n._attach) return this.attachFailed(m.error || 'could not open the terminal');
@@ -222,14 +226,14 @@ export class PtyBackend implements CardBackend, Wakeable {
     }
   }
   input(d: string): void {
-    if (this.helperHidden) return;
+    if (this.inputHidden) return;
     if (this.host?.url === null) { if (d === '\r') this.connect(); return; }
     if (this.dead) { if (!this.n._attach && d === '\r') this.respawn(); return; }
     this.send(d);
   }
   // only the tab the user is looking at sizes the PTY (ROB-8): the active card, or a terminal holding the keyboard (the dock is never a card)
   resize(cols: number, rows: number): void {
-    if (!this.helperHidden && this.ws?.readyState === 1 && this.helloSeen && this.canAct() && document.visibilityState === 'visible' && document.hasFocus()
+    if (!this.inputHidden && this.ws?.readyState === 1 && this.helloSeen && this.canAct() && document.visibilityState === 'visible' && document.hasFocus()
       && (VIEW === 'canvas' && this.viewerEpoch === undefined && activeId === this.n.id || this.L?.body?.contains(document.activeElement))) {
       this.ws.send(JSON.stringify({ t: 'resize', cols, rows }));
       this.sentCols = cols; this.sentRows = rows;

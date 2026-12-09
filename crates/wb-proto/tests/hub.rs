@@ -443,7 +443,8 @@ fn pty_open_requests() {
             cols: 80,
             rows: 24,
             spawn: None,
-            resume: None
+            resume: None,
+            expected_epoch: None,
         }
     );
 }
@@ -520,7 +521,8 @@ fn pty_requests_without_reply_and_kill_detach_capture() {
         req,
         HubRequest::PtyInput {
             sid: "n_1".into(),
-            d: "ls\r".into()
+            d: "ls\r".into(),
+            epoch: None,
         }
     );
     let req: HubRequest =
@@ -530,7 +532,8 @@ fn pty_requests_without_reply_and_kill_detach_capture() {
         HubRequest::PtyResize {
             sid: "n_1".into(),
             cols: 100,
-            rows: 30
+            rows: 30,
+            epoch: None,
         }
     );
     let req: HubRequest = round_trip(json!({"t": "pty.detach", "rid": 9, "sid": "n_1"}));
@@ -638,7 +641,8 @@ fn unknown_fields_are_ignored() {
         req,
         HubRequest::PtyInput {
             sid: "n_1".into(),
-            d: "x".into()
+            d: "x".into(),
+            epoch: None,
         }
     );
     let req: HubRequest = serde_json::from_str(

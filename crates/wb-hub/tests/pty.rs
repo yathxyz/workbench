@@ -724,6 +724,63 @@ fn winch(n: u32, size: &str) -> (u32, String) {
 }
 
 #[test]
+fn borrowed_open_does_not_size_or_nudge_the_alternate_screen() {
+    let hub = Hub::start();
+    let mut owner = hub.connect();
+    let first = owner.spawn("borrowed-alt", &["bash", "-c", &winch_counter(true)]);
+    owner.output_until("borrowed-alt", "READY42");
+    owner.ok(json!({"t": "pty.detach", "sid": "borrowed-alt"}));
+
+    let epoch = &first["epoch"];
+    let mut viewer = hub.connect();
+    let opened = viewer.ok(json!({"t": "pty.open", "sid": "borrowed-alt",
+        "cols": 100, "rows": 20, "expectedEpoch": epoch}));
+    assert_eq!(opened["epoch"], *epoch);
+    // Let an unwanted attach nudge restore before the explicit, authorized resize.
+    std::thread::sleep(Duration::from_millis(150));
+    viewer.send(&json!({"t": "pty.resize", "sid": "borrowed-alt",
+        "cols": 90, "rows": 30, "epoch": epoch}));
+    assert_eq!(winches(&mut viewer, "borrowed-alt", 1), [winch(1, "30 90")]);
+}
+
+#[test]
+fn borrowed_pty_commands_require_the_attached_incarnation() {
+    let hub = Hub::start();
+    let (mut owner, mut viewer) = (hub.connect(), hub.connect());
+    let sid = "borrowed";
+    let open = |epoch: &Value| json!({"t": "pty.open", "sid": sid, "cols": 120, "rows": 30, "expectedEpoch": epoch});
+    let first = owner.spawn(sid, &["bash"]);
+    viewer.ok(open(&first["epoch"]));
+    owner.ok(json!({"t": "pty.kill", "sid": sid, "forget": true}));
+
+    let missing = viewer.request(open(&first["epoch"]));
+    assert_eq!(missing["code"], "not_found");
+    let fresh = owner.spawn(sid, &["bash"]);
+    assert_ne!(fresh["epoch"], first["epoch"]);
+    let stale = viewer.request(open(&first["epoch"]));
+    assert_eq!(stale["code"], "stale");
+    let send = |viewer: &mut Client, epoch: &Value, label: &str, rows: u32| {
+        viewer.send(
+            &json!({"t": "pty.resize", "sid": sid, "cols": 120, "rows": rows, "epoch": epoch}),
+        );
+        viewer.send(&json!({"t": "pty.input", "sid": sid, "d": format!("echo {label}$((6*7))\r"), "epoch": epoch}));
+    };
+    send(&mut viewer, &fresh["epoch"], "UNATTACHED", 31);
+    viewer.ok(open(&fresh["epoch"]));
+    send(&mut viewer, &first["epoch"], "STALE", 32);
+    // These follow the rejected commands from the same connection all the way to
+    // the PTY; reading their result also checks the replacement's real winsize.
+    viewer.send(&json!({"t": "pty.input", "sid": sid,
+        "d": "echo OK=$(stty size)=E$((6*7))\r", "epoch": fresh["epoch"]}));
+    let out = owner.output_until(sid, "=E42");
+    assert!(out.contains("OK=24 80=E42"), "{out:?}");
+    assert!(
+        !out.contains("UNATTACHED42") && !out.contains("STALE42"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn an_attach_to_the_alternate_screen_nudges_with_exactly_two_winches() {
     let hub = Hub::start();
     let mut a = hub.connect();

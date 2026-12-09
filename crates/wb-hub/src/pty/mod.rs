@@ -55,10 +55,12 @@ pub enum Cmd {
     Input {
         d: String,
         from: Arc<OutQ>,
+        authority: Option<(u64, ConnId)>,
     },
     Resize {
         cols: u32,
         rows: u32,
+        authority: Option<(u64, ConnId)>,
     },
     Kill {
         epoch: Option<u64>,
@@ -83,8 +85,11 @@ pub struct Open {
     pub viewer: Viewer,
     pub cols: u32,
     pub rows: u32,
-    pub spawn: Option<SpawnPty>,
+    // Keep launch arguments out of every event and mailbox slot; only a
+    // requesting spawner pays for them, never input, resize, or attachment.
+    pub spawn: Option<Box<SpawnPty>>,
     pub resume: Option<Resume>,
+    pub expected_epoch: Option<u64>,
     pub reply: Reply,
 }
 
@@ -122,6 +127,9 @@ pub enum Start {
 /// Boxed because a forgotten actor routes its queued opens through here again.
 pub fn open(ctx: Arc<Ctx>, sid: String, open: Open) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     Box::pin(async move {
+        if open.expected_epoch.is_some() {
+            return ctx.registry.deliver(&sid, Cmd::Open(open)).await;
+        }
         // The second round covers an actor that was forgotten between the lookup and
         // the send; it removed its registry entry before it stopped receiving.
         for _ in 0..2 {
@@ -505,11 +513,21 @@ impl Pty {
         }
         match cmd {
             Cmd::Open(o) => self.open(o).await,
-            Cmd::Input { d, from } => self.input(d, &from),
-            Cmd::Resize { cols, rows } => {
-                // A nudge left the PTY at another size: apply even an unchanged size.
-                let nudged = self.nudge_until.take().is_some();
-                self.resize(winsize(cols, rows), nudged);
+            Cmd::Input { d, from, authority } => {
+                if self.accepts(authority) {
+                    self.input(d, &from);
+                }
+            }
+            Cmd::Resize {
+                cols,
+                rows,
+                authority,
+            } => {
+                if self.accepts(authority) {
+                    // A nudge left the PTY at another size: apply even an unchanged size.
+                    let nudged = self.nudge_until.take().is_some();
+                    self.resize(winsize(cols, rows), nudged);
+                }
             }
             Cmd::Kill { forget, reply, .. } => self.kill(forget, reply),
             Cmd::Detach { conn, reply } => {
@@ -541,6 +559,12 @@ impl Pty {
         }
     }
 
+    fn accepts(&self, authority: Option<(u64, ConnId)>) -> bool {
+        authority.is_none_or(|(epoch, conn)| {
+            epoch == self.created_at && lock(&self.viewers).iter().any(|v| v.id == conn)
+        })
+    }
+
     fn input(&mut self, d: String, from: &OutQ) {
         #[cfg(debug_assertions)]
         if self.ctx.test_panic_input.as_deref() == Some(d.as_str()) {
@@ -564,9 +588,13 @@ impl Pty {
             rows,
             spawn,
             resume,
+            expected_epoch,
             reply,
         } = o;
-        let size = winsize(cols, rows);
+        if expected_epoch.is_some_and(|epoch| epoch != self.created_at) {
+            return reply.err(ErrorCode::Stale, "the session was created again");
+        }
+        let size = expected_epoch.is_none().then(|| winsize(cols, rows));
         match spawn {
             Some(spawn) if self.pid.is_none() || self.status.is_some() => {
                 self.finish_exit();
@@ -579,11 +607,12 @@ impl Pty {
                         rows,
                         spawn: Some(spawn),
                         resume,
+                        expected_epoch,
                         reply,
                     });
                     return;
                 }
-                self.spawn(viewer, size, spawn, reply).await;
+                self.spawn(viewer, winsize(cols, rows), *spawn, reply).await;
             }
             _ if self.master.is_some() => self.attach_live(viewer, size, resume, reply),
             _ => self.attach_corpse(viewer, size, reply).await,
@@ -591,9 +620,17 @@ impl Pty {
     }
 
     /// Attaches to a live session: the ring tail when `resume` still matches, else the
-    /// snapshot. The requested size applies only to a sole viewer.
-    fn attach_live(&mut self, viewer: Viewer, size: Winsize, resume: Option<Resume>, reply: Reply) {
-        if lock(&self.viewers).iter().all(|v| v.id == viewer.id) {
+    /// snapshot. A normal open's requested size applies only to a sole viewer.
+    fn attach_live(
+        &mut self,
+        viewer: Viewer,
+        size: Option<Winsize>,
+        resume: Option<Resume>,
+        reply: Reply,
+    ) {
+        if let Some(size) = size
+            && lock(&self.viewers).iter().all(|v| v.id == viewer.id)
+        {
             self.resize(size, false);
         }
         self.poll_fg();
@@ -602,7 +639,8 @@ impl Pty {
             .and_then(|r| self.ring.since(r.out));
         let resumed = tail.is_some();
         let replay = tail.unwrap_or_else(|| self.vt.as_mut().map(Vt::snapshot).unwrap_or_default());
-        let nudge = !resumed && self.vt.as_ref().is_some_and(Vt::alternate_screen);
+        let nudge =
+            size.is_some() && !resumed && self.vt.as_ref().is_some_and(Vt::alternate_screen);
         reply.ok(&PtyOpenReply {
             new: false,
             pid: self.pid,
@@ -621,12 +659,13 @@ impl Pty {
         }
     }
 
-    /// Attaches to a dead session: its last snapshot at the requested size, and its exit.
-    /// Nothing runs.
-    async fn attach_corpse(&mut self, viewer: Viewer, size: Winsize, reply: Reply) {
+    /// Attaches to a dead session: its last snapshot, and its exit. Nothing runs.
+    async fn attach_corpse(&mut self, viewer: Viewer, size: Option<Winsize>, reply: Reply) {
         let replay = match self.corpse_vt().await {
             Some(mut vt) => {
-                vt.resize(size.ws_col, size.ws_row);
+                if let Some(size) = size {
+                    vt.resize(size.ws_col, size.ws_row);
+                }
                 vt.snapshot()
             }
             None => String::new(),

@@ -3,11 +3,12 @@ import { nodeList } from '../core/state';
 import { cmd, openPicker } from '../shell/palette';
 import { commandButton, layoutCommand, sizeControl, type SizeControl } from './layout-commands';
 import { LayoutGroup, layoutTabKinds } from './layout-group';
+import { LayoutPanel } from './layout-panel';
 import { createLayoutSidebar, type LayoutSidebar } from './layout-sidebar';
 import { LayoutSplits } from './layout-splits';
 import type { BoardView, ViewContext } from './registry';
 
-export const layoutTargets = layoutTabKinds;
+export const layoutTargets = [...layoutTabKinds, 'session'] as const;
 
 // The registry mounts the chrome once. Read this device's state on first show,
 // after the board identity is known; another window never updates this instance.
@@ -23,6 +24,7 @@ class EditorLayout implements BoardView {
   private width!: SizeControl;
   private splits!: LayoutSplits;
   private splitSize!: SizeControl;
+  private panel!: LayoutPanel;
   private get group() { return this.splits.active; }
   private entered = false;
   private openSidebar = true;
@@ -67,6 +69,8 @@ class EditorLayout implements BoardView {
     this.splitSize = sizeControl('Split size', 10, 90, fraction); this.splitSize.wrapper.hidden = true;
     tools.append(commandButton('Split right', right), commandButton('Split below', below),
       commandButton('Other group', other), commandButton('Close group', drop), this.splitSize.wrapper);
+    this.panel = new LayoutPanel(ctx, tools, () => this.scheduleSave(), () => this.group.focus());
+    root.append(this.panel.element);
     document.addEventListener('visibilitychange', () => { if (document.hidden && !root.hidden) this.save(); });
     addEventListener('pagehide', () => { if (!root.hidden) this.save(); });
     cmd('View: Editor layout', () => ctx.open(this.id));
@@ -91,7 +95,7 @@ class EditorLayout implements BoardView {
   private save() {
     window.clearTimeout(this.saveTimer); this.saveTimer = undefined;
     if (this.entered) this.ctx.state.write({ sidebar: this.savedSidebar ?? this.sidebar.snapshot(), sidebarOpen: this.openSidebar,
-      sidebarWidth: this.sidebarWidth, splits: this.splits.snapshot() });
+      sidebarWidth: this.sidebarWidth, splits: this.splits.snapshot(), panel: this.panel.snapshot() });
   }
   show(targeted = false) {
     if (!this.root.hidden) return;
@@ -100,17 +104,27 @@ class EditorLayout implements BoardView {
       if (typeof s?.sidebarWidth === 'number') this.sidebarWidth = clamp(s.sidebarWidth, 140, 600);
       if (typeof s?.sidebarOpen === 'boolean') this.openSidebar = s.sidebarOpen;
       this.splits.restore(s?.splits, s?.group, !targeted);
+      this.panel.restore(s?.panel);
       this.entered = true;
     }
     this.root.hidden = false; this.applySidebar();
-    this.splits.show(targeted); this.updateSplitSize();
+    if (!targeted) { this.splits.show(false); this.panel.show(); }
+    this.updateSplitSize();
   }
-  receive(target: JsonObject) { return this.group.open(target); }
+  receive(target: JsonObject) {
+    const session = target.kind === 'session';
+    this.splits.show(!session);
+    if (session) {
+      try { this.panel.open(target); } finally { this.panel.show(); }
+    } else {
+      this.panel.show(); return this.group.open(target);
+    }
+  }
   syncBoard() { if (this.entered) this.splits.syncBoard(); }
   hide() {
     if (this.root.hidden) return;
-    this.splits.hide(); this.sidebar.hide(); this.save(); this.root.hidden = true;
+    this.panel.hide(); this.splits.hide(); this.sidebar.hide(); this.save(); this.root.hidden = true;
   }
-  dispose() { this.hide(); this.splits.dispose(); }
+  dispose() { this.hide(); this.splits.dispose(); this.panel.dispose(); }
 }
 export const editorLayout = new EditorLayout();

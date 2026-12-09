@@ -576,6 +576,57 @@ async fn observed_attach_refuses_when_not_configured() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn borrowed_pty_commands_use_the_acknowledged_epoch_and_cannot_kill() {
+    let (hub, web) = up().await;
+    let release = hub.hold_next_open();
+    let mut ws = web.ws("/pty").await;
+    send_json(
+        &mut ws,
+        json!({"t": "open", "id": "borrowed", "expectedEpoch": EPOCH}),
+    )
+    .await;
+    let (conn, request) = hub.wait_for(is_open).await;
+    assert!(matches!(
+        request,
+        HubRequest::PtyOpen {
+            expected_epoch: Some(EPOCH),
+            spawn: None,
+            ..
+        }
+    ));
+    send_json(&mut ws, json!({"t": "kill"})).await;
+    browser_barrier(&mut ws).await;
+    release
+        .send(Ok(PtyOpenReply {
+            new: false,
+            ..spawned()
+        }))
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await["epoch"], EPOCH);
+    send_json(&mut ws, json!({"t": "kill"})).await;
+    send_json(&mut ws, json!({"t": "in", "d": "input", "epoch": 1})).await;
+    send_json(&mut ws, json!({"t": "resize", "cols": 90, "rows": 22})).await;
+    hub.wait_for(|r| matches!(r, HubRequest::PtyResize { .. }))
+        .await;
+    assert_eq!(
+        on_conn(&hub, conn)[1..],
+        [
+            HubRequest::PtyInput {
+                sid: "borrowed".into(),
+                d: "input".into(),
+                epoch: Some(EPOCH),
+            },
+            HubRequest::PtyResize {
+                sid: "borrowed".into(),
+                cols: 90,
+                rows: 22,
+                epoch: Some(EPOCH),
+            },
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_in_out_exit_are_relayed() {
     let (hub, web) = up().await;
     let mut ws = web.ws("/pty").await;
@@ -596,6 +647,7 @@ async fn open_in_out_exit_are_relayed() {
         rows: 30,
         spawn: None,
         resume: None,
+        expected_epoch: None,
     };
     assert_eq!(req, want);
 
@@ -605,7 +657,8 @@ async fn open_in_out_exit_are_relayed() {
         input,
         HubRequest::PtyInput {
             sid: "a1".into(),
-            d: "echo hi\r".into()
+            d: "echo hi\r".into(),
+            epoch: None,
         }
     );
 
@@ -652,7 +705,8 @@ async fn open_in_out_exit_are_relayed() {
         HubRequest::PtyResize {
             sid: "a1".into(),
             cols: 120,
-            rows: 40
+            rows: 40,
+            epoch: None,
         }
     );
 
@@ -733,6 +787,7 @@ async fn a_second_open_detaches_first_and_maps_the_spawn_fields() {
                 env: Some(BTreeMap::from([("CANVAS_NODE".into(), "b2".into())])),
             }),
             resume: None,
+            expected_epoch: None,
         }
     );
 
@@ -765,6 +820,7 @@ async fn a_second_open_detaches_first_and_maps_the_spawn_fields() {
             rows: 24,
             spawn: None,
             resume: Some(Resume { stream: 3, out: 42 }),
+            expected_epoch: None,
         }
     );
 

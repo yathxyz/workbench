@@ -183,6 +183,10 @@ impl SessionCmd for pty::Cmd {
     }
     fn expected_epoch(&self) -> Option<u64> {
         match self {
+            pty::Cmd::Open(open) => open.expected_epoch,
+            pty::Cmd::Input { authority, .. } | pty::Cmd::Resize { authority, .. } => {
+                authority.map(|(epoch, _)| epoch)
+            }
             pty::Cmd::Kill { epoch, .. } => *epoch,
             _ => None,
         }

@@ -476,6 +476,12 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .layout-text { flex: 1; min-height: 0; overflow: hidden; }
 .layout-notice { padding: .8em; color: var(--muted); overflow-wrap: anywhere; }
 .layout-tools input[type=range] { width: 5em; vertical-align: middle; }
+.layout-panel:not([hidden]) { display: flex; flex-direction: column; flex: none; height: min(var(--panel-height), 65%); min-height: 0; border-top: 1px solid var(--line); background: var(--buf-bg); }
+.layout-panel-controls { display: flex; align-items: center; gap: 6px; padding: 3px 8px; overflow-x: auto; white-space: nowrap; border-bottom: 1px solid var(--line); background: var(--panel); }
+.layout-panel-controls > :not(.layout-tabs) { flex-shrink: 0; }
+.layout-panel-controls .layout-tabs { border: 0; }
+.layout-panel-controls input[type=range] { width: 5em; vertical-align: middle; }
+.layout-session:not([hidden]) { min-height: 0; flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 
 /* editor */
 #v-editor { display: grid; grid-template-columns: 210px minmax(0, 1fr) 250px; }
