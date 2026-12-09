@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function strip(src: string, file: string): string {
   try { return stripTypeScriptTypes(src, { mode: 'strip' }); } catch (e) { throw new Error(`${file}: ${e.message}`); }
@@ -18,6 +18,22 @@ export function strip(src: string, file: string): string {
 
 const SKIP = (f: string) => f.endsWith('.d.ts') || /^tsconfig.*\.json$/.test(f);
 const ESBUILD = fileURLToPath(new URL('./node_modules/esbuild/bin/esbuild', import.meta.url));
+
+function bundleApp(webDir: string, dst: string): void {
+  const args = ['app.ts', '--bundle', '--format=iife', '--platform=browser', '--target=esnext', '--sourcemap=linked', `--outfile=${path.resolve(dst)}`];
+  // On Windows bin/esbuild is a Node launcher, not directly executable.
+  if (process.platform === 'win32') execFileSync(process.execPath, [ESBUILD, ...args], { cwd: webDir, stdio: 'inherit' });
+  else execFileSync(ESBUILD, args, { cwd: webDir, stdio: 'inherit' });
+
+  // esbuild names sources relative to its output, which can be anywhere. Keep the
+  // embedded source texts and their indices; give them stable, web-relative URLs.
+  const mapPath = `${dst}.map`;
+  const map = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { sources: string[] };
+  const base = pathToFileURL(mapPath);
+  const root = pathToFileURL(fs.realpathSync(webDir)).pathname;
+  map.sources = map.sources.map(src => path.posix.relative(root, new URL(src, base).pathname));
+  fs.writeFileSync(mapPath, JSON.stringify(map) + '\n');
+}
 
 export function stripWeb(webDir: string, out: string): string[] {
   const written: string[] = [];
@@ -28,10 +44,8 @@ export function stripWeb(webDir: string, out: string): string[] {
     if (f.endsWith('.ts')) {
       const dst = path.join(out, f.slice(0, -3) + '.js');
       if (f === 'app.ts') {
-        const args = ['app.ts', '--bundle', '--format=iife', '--platform=browser', '--target=esnext', `--outfile=${path.resolve(dst)}`];
-        // On Windows bin/esbuild is a Node launcher, not directly executable.
-        if (process.platform === 'win32') execFileSync(process.execPath, [ESBUILD, ...args], { cwd: webDir, stdio: 'inherit' });
-        else execFileSync(ESBUILD, args, { cwd: webDir, stdio: 'inherit' });
+        bundleApp(webDir, dst);
+        written.push(`${dst}.map`);
       } else fs.writeFileSync(dst, strip(fs.readFileSync(src, 'utf8'), src));
       written.push(dst);
     } else fs.copyFileSync(src, path.join(out, f));
