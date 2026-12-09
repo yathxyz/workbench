@@ -8,7 +8,7 @@ import { targetKind } from './targets';
 
 export const layoutTabKinds = ['file', 'page', 'buffer', 'scratch', 'artifact'] as const;
 type Target = TextRef | { kind: 'artifact'; id: string };
-type SavedTab = { target: Target; pos?: number; start?: number };
+type SavedTab = { target: Target; pos?: number; line?: number; start?: number };
 interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; artifact?: LayoutArtifact }
 const TAB_LIMIT = 64;
 const label = (ref: Target) => ref.kind === 'artifact' ? S.nodes[ref.id]?.name ?? ref.id : textLabel(ref);
@@ -68,8 +68,11 @@ export class LayoutGroup {
         if (focus) tab.text.frame.focus(); return;
       }
       const pos = requested?.pos as number | undefined, line = requested?.line as number | undefined;
-      await tab.text.open({ pos: pos ?? (tab.text.frame || line !== undefined ? undefined : tab.state.pos), line,
-        start: tab.text.frame || pos !== undefined || line !== undefined ? undefined : tab.state.start }, focus);
+      const relocate = pos !== undefined || line !== undefined;
+      if (relocate) tab.state = { target, pos, line };
+      const text = tab.text;
+      await text.open(text.frame && !relocate ? {} : tab.state, focus);
+      if (tab.text === text) this.capture(tab);
     }
   }
   async open(request: JsonObject, focus = true) {
@@ -118,7 +121,7 @@ export class LayoutGroup {
       const target = raw.target;
       if (!recordValue(target) || !layoutTabKinds.some(k => k === target.kind)) continue;
       try { targetKind(target); } catch { continue; }
-      this.append({ target: targetOf(target), pos: offset(raw.pos), start: offset(raw.start) });
+      this.append({ target: targetOf(target), pos: offset(raw.pos), line: offset(raw.line) || undefined, start: offset(raw.start) });
     }
     this.current = this.tabs[clamp(offset(value.selected) ?? 0, 0, this.tabs.length - 1)];
   }
