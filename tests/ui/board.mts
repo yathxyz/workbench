@@ -105,9 +105,13 @@ await p.frameLocator(`${blockView} iframe`).locator('#hnv').waitFor();
 const again = await schemeBlockView();
 check('Frame-local Scheme reopens the same block view without replacing its iframe or port', firstOpen.opened && again.opened && again.kept &&
   await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => await (await wb.use('db')).doc('state/unwritten').get().then((snap: { exists: boolean }) => !snap.exists)));
+const blockGrant = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('sample'));
+await p.click('#grant-allow'); await blockGrant;
 await p.evaluate(id => { const c = window.__canvas, d = c.pageText(id), i = d.indexOf('one'); c.pageEdit(c.S.nodes[id], i, i + 3, 'uno'); }, st.page);
 check('block card: an edit to the block reloads the card', await until(async () => (await p.frameLocator(`.node[data-id="${st.chart.id}"] iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
 check('An open block view follows the same page edit', await until(async () => (await p.frameLocator(`${blockView} iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
+check('An edited HTML block asks again for its capabilities', await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () =>
+  await (await wb.use('permissions')).state('sample') === 'prompt'));
 const gone = await p.evaluate(async ([pid, cid]) => {
   const c = window.__canvas, d = c.pageText(pid), a = d.indexOf('```html {#chart'), b = d.indexOf('```\n', d.indexOf('<p id=hnv>')) + 4;
   c.pageEdit(c.S.nodes[pid], a, b, ''); await new Promise(r => setTimeout(r, 900));

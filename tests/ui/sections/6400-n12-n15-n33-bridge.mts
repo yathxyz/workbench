@@ -1,5 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { check, section, sleep, until } from '../shared.mts';
-import { api, boardFile, dpage, settled } from '../daemon.mts';
+import { api, boardFile, dpage, H, settled } from '../daemon.mts';
 
 // fix 6 and M5-W3 (N12-N15, N33): artifacts in server mode. wb-web keeps the versions and the db; the page runs the
 // head in an opaque-origin srcdoc frame with the bridge, as block cards do.
@@ -16,7 +18,9 @@ await section('N12-N15, N33', async () => {
       !!live && live.srcdoc && live.src === null && live.notice && !!live.head && srv.meta?.head === live.head && srv.content?.kind === 'page' && srv.url === null && !!disk && disk.head === live.head && disk.html === undefined, JSON.stringify({ live, head: srv.meta?.head, disk: disk && { head: disk.head, html: !!disk.html } }));
     const fr = await frameOf();
     const origin = await fr!.evaluate(() => self.origin);
-    await fr!.click('#count'); await sleep(600);
+    const written = P.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/db/' + id && r.ok());
+    await fr!.locator('#count').press('Enter'); await fr!.waitForFunction(() => document.querySelector('#out')?.textContent?.includes('count = 1'));
+    await written;
     check('N33: the artifact frame\'s origin is null, it has no allow-same-origin, and the bridge answers (db)', origin === 'null' && !/allow-same-origin/.test(live?.sandbox || '') && (await fr!.textContent('#out'))!.includes('count = 1'), JSON.stringify({ origin, sandbox: live?.sandbox, out: await fr!.textContent('#out') }));
     // N13: artifact.publish from inside the page makes a version on the server and the frame reloads; a stale writer gets 409.
     fr!.evaluate(() => { wb.use('artifact').then(a => a.publish('<title>Hi2</title><p id=v2>second</p>')).catch(() => {}); }).catch(() => {});
@@ -99,6 +103,54 @@ await section('N12-N15, N33', async () => {
       check('Explicitly granted open delivers the requested target and shares the grant with the card',
         await P.evaluate(({ agent, id }) => document.body.dataset.view === `artifact:${id}` && window.__canvas.S.nodes[agent].grants.open === 'granted', { agent, id }) &&
         await P.frameLocator(`.node[data-id="${agent}"] iframe`).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
+
+      await publish('view-cap', '<p id="replacement">replacement</p>', { open: {}, sample: {} });
+      av = await viewFrame(agent, '#replacement');
+      check('New artifact content awaits its own open decision', await av.evaluate(async () =>
+        (await (await wb.use('permissions')).state('open')) === 'prompt'));
+      // Observe consent state, never exercise a privileged handler in the replacement.
+      await av.evaluate(() => { void wb.use('permissions').then(p => p.request('sample')); });
+      await P.locator('#grant').waitFor();
+      const { promise: paused, resolve: pause } = Promise.withResolvers<void>();
+      const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+      await P.route('**/api/artifact/' + agent, async route => {
+        if (route.request().method() === 'PUT') { pause(); await resume; }
+        await route.continue();
+      });
+      const publishing = publish('view-cap', '<p id="after">after</p>', { sample: {} });
+      try {
+        await paused;
+        check('A pending permission decision is withdrawn before publishing the replacement', await P.locator('#grant').isHidden());
+      } finally { release(); await publishing; await P.unroute('**/api/artifact/' + agent); }
+      av = await viewFrame(agent, '#after');
+      check('The replacement starts without the pending sample decision', await av.evaluate(async () =>
+        (await (await wb.use('permissions')).state('sample')) === 'prompt'));
+      const ambiguous = await P.evaluate(async agent => {
+        const c = window.__canvas, second = await c.newArtifact('VIEW-CAP', '<p>other</p>', {});
+        const tool = c.AGENT_TOOLS.find((t: AgentTool) => t.name === 'publish_artifact');
+        const old = c.S.nodes[agent].head;
+        try {
+          let refused = false;
+          try { await tool.run({ name: 'view-cap', html: '<p>ambiguous</p>' }); } catch { refused = true; }
+          await tool.run({ name: second.name, id: second.id, html: '<p>chosen</p>' });
+          return refused && old === c.S.nodes[agent].head && (await (await fetch('/api/artifact/' + second.id)).json()).content.html === '<p>chosen</p>';
+        } finally { c.removeNode(second.id); }
+      }, agent);
+      check('A name collision requires an artifact id and updates only the chosen artifact', ambiguous);
+
+      const file = path.join(H.notesDir, 'revision-check.html');
+      fs.writeFileSync(file, '<p id="file-a">first</p>');
+      const fileId = await P.evaluate(file => window.__canvas.addNode({ kind: 'artifact', file, name: 'local file', capabilities: { sample: {} }, x: 100, y: 100, w: 400, h: 300 }).id, file);
+      try {
+        await P.evaluate(id => window.__canvas.openView('artifact', { kind: 'artifact', id }), fileId);
+        const fileFrame = await viewFrame(fileId, '#file-a');
+        const decide = fileFrame.evaluate(async () => (await wb.use('permissions')).request('sample'));
+        await P.click('#grant-allow'); await decide;
+        fs.writeFileSync(file, '<p id="file-b">second</p>');
+        const next = await viewFrame(fileId, '#file-b');
+        check('A watched file needs fresh consent when its content changes', await next.evaluate(async () =>
+          await (await wb.use('permissions')).state('sample') === 'prompt'));
+      } finally { await P.evaluate(id => window.__canvas.removeNode(id), fileId); fs.unlinkSync(file); }
 
       // A pending prompt belongs to the requesting document, not a future node with that id.
       await publish('n12', '<!doctype html><html><p id="request">request</p></html>', { open: {} });

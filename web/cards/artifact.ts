@@ -40,9 +40,9 @@ function wrapFragment(fragment: string, bridge: string, theme?: string): string 
   return `<!doctype html><html${theme ? ` data-theme="${theme}"` : ''}><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1">${ART_SKELETON}${b}</head><body>\n${fragment}\n</body></html>`;
 }
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; window?: Window }
+interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; window?: Window; revision?: string }
 // One read of the source per node; each presentation gets its own opaque document and port.
-interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; notice: string; load?: AbortController; ready?: Promise<void> }
+interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; revision?: string; publishing: number; notice: string; load?: AbortController; ready?: Promise<void> }
 const sources = new Map<ArtifactNode, ArtSource>();
 export const HOSTS = new Map<MessageEventSource | null, ArtPane>();
 const sourceStamp = (n: ArtifactNode) => JSON.stringify([n.head, n.file, n.fileMtime, n.block, n.capabilities]);
@@ -55,6 +55,16 @@ function checkNode(n: ArtifactNode, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (S.nodes[n.id] !== n) throw new Error('Artifact no longer exists');
 }
+function revisionOf(n: ArtifactNode): string | undefined {
+  const s = sources.get(n);
+  if (!s?.revision || s.publishing || S.nodes[n.id] !== n || s.revision !== n.grantRevision) return;
+  return (n.block ? blockOf(n)?.code === s.card.blockCode : n.head === s.revision) ? s.revision : undefined;
+}
+function adoptRevision(n: ArtifactNode, revision: string | undefined) {
+  if (n.grantRevision !== revision || (!revision && Object.keys(n.grants).length)) {
+    n.grants = {}; n.grantRevision = revision; dirty();
+  }
+}
 
 // What a publish carries: a page, or files (index.html is the page; null or {delete} removes one).
 interface ArtPublishInput { html?: string; files?: Record<string, string | { text?: string; delete?: boolean } | null> }
@@ -62,11 +72,19 @@ interface ArtPublishInput { html?: string; files?: Record<string, string | { tex
 interface ArtPublished { version: string; changed: boolean; shas: Record<string, string> }
 export async function artPublish(n: ArtifactNode, { html, files }: ArtPublishInput = {}, capabilities?: Record<string, object>, signal?: AbortSignal): Promise<ArtPublished> {
   checkNode(n, signal);
+  const source = sources.get(n)!;
+  source.publishing++;
+  for (const { L } of source.panes) if (L.port) cancelGrants(L.port);
+  try { return await putArtifact(n, { html, files }, capabilities, signal); }
+  finally { source.publishing--; }
+}
+async function putArtifact(n: ArtifactNode, { html, files }: ArtPublishInput, capabilities?: Record<string, object>, signal?: AbortSignal): Promise<ArtPublished> {
   const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
   const j = await r.json();
   checkNode(n, signal);
   if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
   n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
+  adoptRevision(n, j.version);
   if (capabilities) setCaps(n, capabilities);
   delete n.html; dirty(); return { version: j.version, changed: true, shas: {} };
 }
@@ -80,15 +98,20 @@ async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
 // null while the server holds none. A node's own head that the server never had is dropped, so its next publish
 // (ifMatch null) is not refused.
 export async function artHead(n: ArtifactNode, signal?: AbortSignal): Promise<string | null> {
+  return (await readHead(n, signal))?.html ?? null;
+}
+type ArtContent = { html: string; revision: string };
+async function readHead(n: ArtifactNode, signal?: AbortSignal): Promise<ArtContent | null> {
   const r = await fetch(`/api/artifact/${n.id}`, { cache: 'no-store', signal }); const j = await r.json();
   checkNode(n, signal);
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   const head = j.meta?.head ?? null;
   if (head !== (n.head ?? null)) { if (head) { n.head = head; n.versions = (j.meta.versions || []).slice(-30); } else delete n.head; dirty(); }
+  adoptRevision(n, head ?? undefined);
   const caps = j.meta?.capabilities;   // a publish elsewhere may declare others; an empty map is a publish that named none
   if (head && caps && JSON.stringify(caps) !== JSON.stringify(n.capabilities)) { setCaps(n, caps); dirty(); }
-  const c = j.content; if (!c) return null;
-  return c.kind === 'page' ? c.html : artInline(c.files);
+  const c = j.content; if (!c || !head) return null;
+  return { html: c.kind === 'page' ? c.html : artInline(c.files), revision: head };
 }
 // A files artifact in one srcdoc document: there is no origin to serve its other files from, so a quoted src or href
 // naming one of them (relative, `./` allowed) becomes a data: URL of that file.
@@ -125,11 +148,12 @@ function resetPane(p: ArtPane) {
 function fillPane(p: ArtPane, source: ArtSource) {
   const { L } = p, f = L.frame as HTMLIFrameElement;
   if (source.doc === null) { L.notice!.textContent = source.notice; L.notice!.hidden = !source.notice; return; }
+  p.revision = source.revision;
   f.srcdoc = source.doc;
   p.window = f.contentWindow!; HOSTS.set(p.window, p);
   L.helloT = setTimeout(() => { L.notice!.hidden = false; L.notice!.textContent = 'The page did not answer the bridge within 6 s. It still runs, but window.wb.use() resolves null for it.'; }, 6000);
 }
-async function loadSource(n: ArtifactNode, L: LiveEntry, signal: AbortSignal): Promise<string> {
+async function loadSource(n: ArtifactNode, L: LiveEntry, signal: AbortSignal): Promise<ArtContent> {
   if (n.block) {
     let b = blockOf(n), down = false;
     const p = S.nodes[n.block.page] as PageNode | undefined;
@@ -139,16 +163,23 @@ async function loadSource(n: ArtifactNode, L: LiveEntry, signal: AbortSignal): P
     }
     L.blockCode = b?.code;
     if (!b) throw new Error(down ? `${p?.name || 'The page'} shows its blocks once edwind is connected again` : blockMissing(n));
-    return b.code;
+    // On non-secure origins there is no SubtleCrypto: ask again on reload
+    // rather than persist a grant under a non-cryptographic fingerprint.
+    const bytes = crypto.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(b.code)))
+      : crypto.getRandomValues(new Uint8Array(16));
+    return { html: b.code, revision: 'block:' + bytes.toHex() };
   }
-  let src = await artHead(n, signal);
+  let content = await readHead(n, signal);
   if (n.file) {
-    try { if (await artFromFile(n, signal)) src = await artHead(n, signal); }
+    try { if (await artFromFile(n, signal)) content = await readHead(n, signal); }
     catch (e) { throw new Error('Cannot read ' + n.file + ': ' + (e?.message || e)); }
   }
-  if (src === null && n.html !== undefined) { src = n.html; await artPublish(n, { html: src }, n.capabilities, signal); }
-  if (src === null) throw new Error('Empty artifact. Publish a page from the assistant or the palette.');
-  return src;
+  if (!content && n.html !== undefined) {
+    const html = n.html, published = await artPublish(n, { html }, n.capabilities, signal);
+    content = { html, revision: published.version };
+  }
+  if (!content) throw new Error('Empty artifact. Publish a page from the assistant or the palette.');
+  return content;
 }
 export function artMount(n: ArtifactNode, L: LiveEntry) {
   const s = sources.get(n); if (!s || s.card !== L || S.nodes[n.id] !== n) return;
@@ -156,11 +187,14 @@ export function artMount(n: ArtifactNode, L: LiveEntry) {
 }
 async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
   s.load?.abort(); const ctl = s.load = new AbortController();
-  s.stamp = sourceStamp(n); s.doc = null; s.notice = '';
+  s.stamp = sourceStamp(n); s.doc = null; s.revision = undefined; s.notice = '';
   for (const p of s.panes) resetPane(p);
   try {
-    const src = await loadSource(n, s.card, ctl.signal), bridge = await bridgeSrc();
-    checkNode(n, ctl.signal); s.doc = wrapFragment(src, bridge, artTheme());
+    const { html, revision } = await loadSource(n, s.card, ctl.signal), bridge = await bridgeSrc();
+    checkNode(n, ctl.signal);
+    if (!n.block && n.head !== revision) return;
+    adoptRevision(n, revision); s.revision = revision;
+    s.doc = wrapFragment(html, bridge, artTheme());
   } catch (e) {
     if (ctl.signal.aborted || S.nodes[n.id] !== n) return;
     s.notice = e?.message || String(e);
@@ -170,7 +204,7 @@ async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
 }
 export function mountArtifact(n: ArtifactNode, L: LiveEntry) {
   n.capabilities ||= { ...DEFAULT_CAPS }; n.grants ||= {}; n.db ||= { docs: {} };
-  const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView }]), stamp: '', doc: null, notice: '' };
+  const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView }]), publishing: 0, stamp: '', doc: null, notice: '' };
   sources.set(n, s); dbLoad(n); artMount(n, L);
   if (n.file) artWatch(n);
 }
@@ -206,7 +240,7 @@ export function syncArtifactPresentations() {
 type ArtToolReply = Extract<ArtPageMsg, { t: 'tool_result' | 'tool_error' }>;
 type ArtCalls = Map<string, { cancel: () => void; tools?: Map<string, (r: ArtToolReply) => void> }>;
 // Bridge ids start at c1 in *each* document. Cancellation and tool replies never cross ports.
-const connections = new WeakMap<MessagePort, { live: ArtCalls; life: AbortController }>();
+const connections = new WeakMap<MessagePort, { live: ArtCalls; life: AbortController; revision: string }>();
 // The arguments of the page's calls, by capability (the bridge sends one object).
 interface ArtSampleArgs { input?: unknown; modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: { name: string; description: string; inputSchema: JsonObject }[] }
 interface ArtPermArgs { name: string; names?: string[] }
@@ -273,46 +307,51 @@ async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: st
   } catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e) }); }
 }
 // grants: asked once per capability per artifact, in the Workbench (never inside the frame)
-const GRANT_Q: { n: ArtifactNode; port: MessagePort; cap: string; res: (v: boolean) => void }[] = [];
+const GRANT_Q: { n: ArtifactNode; port: MessagePort; revision: string; cap: string; res: (v: boolean) => void }[] = [];
 function cancelGrants(port: MessagePort) {
   const first = GRANT_Q[0];
   for (let i = GRANT_Q.length - 1; i >= 0; i--) if (GRANT_Q[i].port === port) GRANT_Q.splice(i, 1)[0].res(false);
   if (first !== GRANT_Q[0]) showGrant();
 }
 function grant(n: ArtifactNode, port: MessagePort, cap: string): Promise<boolean> {
-  if (S.nodes[n.id] !== n || !connections.has(port) || !declared(n, cap)) return Promise.resolve(false);
+  const revision = revisionOf(n);
+  if (!revision || connections.get(port)?.revision !== revision || !declared(n, cap)) return Promise.resolve(false);
   if (n.grants[cap] === 'granted') return Promise.resolve(true);
   if (n.grants[cap] === 'denied') return Promise.resolve(false);
   const { promise, resolve } = Promise.withResolvers<boolean>();
-  GRANT_Q.push({ n, port, cap, res: resolve }); if (GRANT_Q.length === 1) showGrant();
+  GRANT_Q.push({ n, port, revision, cap, res: resolve }); if (GRANT_Q.length === 1) showGrant();
   return promise;
 }
 function showGrant(): void {
   const g = GRANT_Q[0], box = $('#grant')!;
   if (!g) { box.hidden = true; $('#grant-allow')!.onclick = $('#grant-deny')!.onclick = null; return; }
-  if (!declared(g.n, g.cap) || S.nodes[g.n.id] !== g.n || g.n.grants[g.cap]) {
-    GRANT_Q.shift(); g.res(S.nodes[g.n.id] === g.n && declared(g.n, g.cap) && g.n.grants[g.cap] === 'granted'); return showGrant();
+  const valid = () => revisionOf(g.n) === g.revision && connections.get(g.port)?.revision === g.revision && declared(g.n, g.cap);
+  if (!valid() || g.n.grants[g.cap]) {
+    GRANT_Q.shift(); g.res(valid() && g.n.grants[g.cap] === 'granted'); return showGrant();
   }
   box.hidden = false;
-  $('#grant-text', box)!.textContent = `Artifact "${g.n.name}" wants to ${CAP_TEXT[g.cap] || 'use ' + g.cap}.`;
+  $('#grant-text', box)!.textContent = `Artifact "${g.n.name}" (${g.n.id}, revision ${g.revision}) wants to ${CAP_TEXT[g.cap] || 'use ' + g.cap}.`;
   const finish = (v: boolean) => {
     if (g !== GRANT_Q[0]) return;
-    if (S.nodes[g.n.id] === g.n && declared(g.n, g.cap)) { g.n.grants[g.cap] = v ? 'granted' : 'denied'; dirty(); }
-    GRANT_Q.shift(); g.res(v && g.n.grants[g.cap] === 'granted'); showGrant();
+    const applies = valid();
+    if (applies) { g.n.grants[g.cap] = v ? 'granted' : 'denied'; dirty(); }
+    GRANT_Q.shift(); g.res(applies && v); showGrant();
   };
   $('#grant-allow')!.onclick = () => finish(true); $('#grant-deny')!.onclick = () => finish(false);
   $('#grant-allow')!.focus();
 }
 async function hostPermissions(n: ArtifactNode, port: MessagePort, method: string, args: ArtPermArgs) {
-  const st = (name: string) => { const cap = name === 'self' ? 'artifact' : name; return declared(n, cap) ? n.grants[cap] || 'prompt' : 'denied'; };
+  const st = (name: string) => { const cap = name === 'self' ? 'artifact' : name; return declared(n, cap) && revisionOf(n) === connections.get(port)?.revision ? n.grants[cap] || 'prompt' : 'denied'; };
   if (method === 'state') return st(args.name);
   if (method === 'request') { const out: Record<string, 'granted' | 'denied'> = Object.create(null); for (const name of args.names || []) out[name] = (await grant(n, port, name === 'self' ? 'artifact' : name)) ? 'granted' : 'denied'; return out; }
   if (method === 'manage') { artifactPermissions(n); return true; }
   return null;
 }
 export function artifactPermissions(n: ArtifactNode) {
-  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => { if (S.nodes[n.id] !== n || !declared(n, c)) return; n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
-  openPicker(`Permissions for ${n.name}: pick one to toggle`, items);
+  const revision = revisionOf(n);
+  if (!revision) return toast('Wait for the artifact revision to finish loading.');
+  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => { if (revisionOf(n) !== revision || !declared(n, c)) return; n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
+  openPicker(`Permissions for ${n.name} (${n.id}, revision ${revision}): card and view`, items);
 }
 // db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
 // after each write. wb-web persists the documents in its per-artifact store.
@@ -533,9 +572,9 @@ export function registerArtifact(): void {
   window.addEventListener('message', ev => {
     if (ev.data?.wb !== 'hello' || !ev.ports[0]) return;
     const p = HOSTS.get(ev.source), port = ev.ports[0];
-    if (ev.origin !== 'null' || !p || p.L.port || p.L.frame?.contentWindow !== ev.source || S.nodes[p.n.id] !== p.n) { port.close(); return; }
+    if (ev.origin !== 'null' || !p?.revision || p.L.port || p.L.frame?.contentWindow !== ev.source || S.nodes[p.n.id] !== p.n) { port.close(); return; }
     const { n, L } = p; L.port = port; L.hello = true; L.notice!.hidden = true; clearTimeout(L.helloT);
-    connections.set(port, { live: new Map(), life: new AbortController() });
+    connections.set(port, { live: new Map(), life: new AbortController(), revision: p.revision });
     const served = [...new Set([...Object.keys(n.capabilities || {}).filter(c => CAPS_ALL.includes(c) || c === 'self'), 'permissions', 'user'])];
     if (served.includes('artifact')) served.push('self');
     port.onmessage = e => hostCall(p, port, e.data);
@@ -543,10 +582,22 @@ export function registerArtifact(): void {
     activity(n.id);
   });
   AGENT_TOOLS.push(
-    { name: 'publish_artifact', description: 'Create or update an artifact node: a self-contained HTML page (fragment: no doctype/html/head/body; first element a <title>; CSS tokens on :root with a dark variant; scripts only inline or from cdnjs/jsdelivr/unpkg; no fetch) that may call window.wb.use("sample"|"db"|"artifact"|"open"). Declare open to request permission to open Workbench views. name identifies the node; an existing artifact of that name gets a new version. Set asView to show the result as a full-size view.',
-      inputSchema: { type: 'object', properties: { name: { type: 'string' }, html: { type: 'string' }, capabilities: { type: 'object', description: 'e.g. {"sample":{"images":true},"db":{}}' }, asView: { type: 'boolean' } }, required: ['name', 'html'] },
-      run: async ({ name, html, capabilities, asView }: { name: string; html: string; capabilities?: Record<string, object>; asView?: boolean }) => {
-        const ex = nodeList().find(x => x.kind === 'artifact' && x.name.toLowerCase() === str(name).toLowerCase()) as ArtifactNode | undefined;
+    { name: 'publish_artifact', description: 'Publish an HTML fragment with a title to an artifact. Identify an update by id, or by a unique name. New content requires new permission decisions. Set asView to show the result full-size.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, html: { type: 'string' }, capabilities: { type: 'object', description: 'e.g. {"sample":{"images":true},"db":{}}' }, asView: { type: 'boolean' } }, required: ['html'] },
+      run: async ({ id, name, html, capabilities, asView }: { id?: string; name?: string; html: string; capabilities?: Record<string, object>; asView?: boolean }) => {
+        let ex: ArtifactNode | undefined;
+        if (id !== undefined) {
+          const n = Object.hasOwn(S.nodes, id) && S.nodes[id];
+          if (!n || n.kind !== 'artifact') throw new Error('Unknown artifact id');
+          ex = n;
+        } else {
+          if (!name?.trim()) throw new Error('Publish needs an artifact id or name');
+          const key = name.toLowerCase();
+          for (const n of nodeList()) if (n.kind === 'artifact' && n.name.toLowerCase() === key) {
+            if (ex) throw new Error('Ambiguous artifact name; publish by id');
+            ex = n;
+          }
+        }
         if (ex?.block) throw new Error(`${pathOf(ex.id)} shows a block of a page; edit the block with write_page instead`);
         const n = ex || await newArtifact(str(name), str(html), capabilities);
         if (ex) { await artPublish(n, { html: str(html) }, capabilities); artMount(n, live[n.id]); pulse(n.id); }

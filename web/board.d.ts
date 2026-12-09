@@ -154,6 +154,7 @@ interface ArtifactNode extends BoardNodeBase {
   versions?: ArtifactVersion[];
   url?: string;
   capabilities: Record<string, object>;
+  grantRevision?: string;
   grants: Record<string, 'granted' | 'denied'>;
   db: { docs: Record<string, unknown> };
   file?: string; fileMtime?: number;   // an artifact opened from a file
