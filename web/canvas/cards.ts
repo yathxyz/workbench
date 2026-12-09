@@ -57,7 +57,7 @@ function mountFrame(n: FrameNode) {
   const label = $('.flabel', e)!, name = $('.fname', e)!;
   $('.fdel', e)!.onclick = ev => { ev.stopPropagation(); confirmDel(ev.currentTarget as HTMLElement, () => removeNode(n.id)); };
   $$('.fmodes button', e).forEach(b => { b.title += ' Shift-click: cascade it to every nested folder.'; b.onclick = ev => { ev.stopPropagation(); ev.shiftKey ? setModeCascade(n, b.dataset.m as FrameMode) : setMode(n, b.dataset.m as FrameMode); }; });
-  $('.fre', e)!.onclick = ev => { ev.stopPropagation(); const h = hostOf(n); if (h) hostRetry(h.url, true); };
+  $('.fre', e)!.onclick = ev => { ev.stopPropagation(); const h = hostOf(n); if (h?.url) hostRetry(h.url, true); };
   $('.fls', e)!.onclick = ev => { ev.stopPropagation(); fsExpand(n); };
   $('.fws', e)!.onclick = ev => { ev.stopPropagation(); WS.cur === n.id ? wsLeave() : wsEnter(n); };
   $('.fshape', e)!.onclick = ev => { ev.stopPropagation(); n.shape = FSHAPES[(FSHAPES.indexOf(n.shape || 'folder') + 1) % FSHAPES.length]; placeFrame(n); dirty(); };

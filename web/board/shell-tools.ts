@@ -8,7 +8,7 @@ import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
 import { $, el, uid } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { attnBad, attnNext, deskAttnTick, deskPager, deskQueryTick } from '../places/desks';
-import { allHosts, hFetch, hostByName, hostByUrl, HOSTCONN, hostOf, hostRetry } from '../places/filesystem';
+import { allHosts, hFetch, hostByName, HOSTCONN, hostRetry, processHost } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
@@ -24,7 +24,9 @@ interface ShellTarget { n: TermNode; h: Host | null; addr: string }
 export function shellRef(p: string | undefined): ShellTarget {
   const n = p ? findNode(p) : activeId && S.nodes[activeId];
   if (!n || n.kind !== 'term') throw new Error('no shell at ' + (p || '(active)'));
-  return { n, h: n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n), addr: addrOf(n) };
+  const h = processHost(n);
+  if (h?.url === null) throw new Error('Unknown host @' + h.name);
+  return { n, h, addr: addrOf(n) };
 }
 export async function shellLogs(r: ShellTarget, lines: number): Promise<string> {
   if (r.n.backend === 'pty') { try { const j = await (await hFetch(r.h, '/api/pty/' + r.n.id + '/capture?lines=' + lines)).json(); if (j.text != null) return j.text; } catch {} }
@@ -126,7 +128,7 @@ export function registerShellTools(): void {
   );
   cmd('Shell: interrupt the active shell (Ctrl-C)', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
   cmd('Shell: kill the active shell\'s process', () => { try { const r = shellRef(''); const L = live[r.n.id]; if (L?.backend?.end) confirmSessionKill(r.n, L); else toast('This shell is not running.'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
-  cmd('Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); const text = await shellLogs(shellRef(''), 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, '', () => n0()?.kind === 'term');
+  cmd('Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); let target: ShellTarget; try { target = shellRef(''); } catch (e) { return toast(e.message); } const text = await shellLogs(target, 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, '', () => n0()?.kind === 'term');
   navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.t === 'focus') attnFocus(String(e.data.sid)); });
   cmd('Attention: notify me when a card needs a look while this tab is hidden', () => { if (typeof Notification === 'undefined') return toast('This browser has no notifications.'); Notification.requestPermission().then(p => toast('Notifications: ' + p)); });
   cmd('Agents: revive all detached agents', () => reviveAll(), '', () => agentsDetached().length > 0);

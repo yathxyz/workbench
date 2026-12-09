@@ -6,7 +6,7 @@ import { updateTitle } from '../canvas/cards';
 import { retag } from '../canvas/tags';
 import { Reap } from './agent';
 import { activeId, live, pathOf, S } from '../core/state';
-import { cwdMoved, hostAuto, hostByUrl, hostDown, hostOf, hostUp, hWs, rpcFor } from '../places/filesystem';
+import { cwdMoved, hostAuto, hostDown, hostUp, hWs, processHost, rpcFor } from '../places/filesystem';
 import { meshRender } from '../views/agents';
 import { VIEW } from '../views/switch';
 
@@ -31,7 +31,7 @@ export const shellName: (n: { shell?: string }) => string = n => /^[a-z0-9-]{1,3
 export class PtyBackend implements CardBackend, Wakeable {
   declare n: TermNode; declare t: XtermTerminal; declare L: LiveEntry; declare spawn: boolean; declare tries: number;
   declare resume?: { stream: number; out: number }; declare disposed?: boolean; declare timer?: number; declare waitHub: boolean;
-  declare host: Host | null; declare parked: boolean; declare final: boolean; declare helloSeen: boolean; declare ws: WebSocket;
+  declare host: HostBinding; declare parked: boolean; declare final: boolean; declare helloSeen: boolean; declare ws?: WebSocket;
   declare dead?: boolean; declare exitReason?: PtyExitReason | null; declare epoch?: number; declare lost?: boolean; declare helloed?: boolean;
   declare respawning?: boolean; declare shellOffer?: boolean;
   declare attachError?: string;
@@ -46,7 +46,12 @@ export class PtyBackend implements CardBackend, Wakeable {
   connect(): void {
     if (this.disposed) return;
     clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
-    const h = this.host = this.n.hostUrl ? hostByUrl(this.n.hostUrl) : hostOf(this.n);   // a process stays on the host it started on
+    const h = this.host = processHost(this.n);
+    if (h?.url === null) {
+      this.final = true; this.dead = true;
+      this.t.write(`\r\n\x1b[33m[Unknown host @${plain(h.name)}: check the folder binding, then press Enter to retry.]\x1b[0m\r\n`);
+      return;
+    }
     if (h) { this.n.hostUrl = h.url; rpcFor(h); } else delete this.n.hostUrl;
     this.parked = false; this.final = false; this.helloSeen = false;
     const ws = this.ws = new WebSocket(hWs(h, '/pty'));
@@ -119,7 +124,7 @@ export class PtyBackend implements CardBackend, Wakeable {
     this.final = true; this.dead = true; this.attachError = reason;
     if (live.$agentsAttach === this.L) meshRender();
   }
-  wake(): void { if (!this.disposed && !this.final && !this.host && this.ws?.readyState > 1) { this.tries = 0; this.connect(); } }
+  wake(): void { if (!this.disposed && !this.final && !this.host && this.ws && this.ws.readyState > 1) { this.tries = 0; this.connect(); } }
   reconnect(): void { if (this.parked && !this.disposed) { this.tries = 0; this.connect(); } }
   // /rpc or /pty `gone`: the session was ended in another tab or by wb; never reconnect or respawn on our own (ROB-19)
   goneElsewhere(epoch?: number | null): void {
@@ -148,6 +153,7 @@ export class PtyBackend implements CardBackend, Wakeable {
     }
   }
   input(d: string): void {
+    if (this.host?.url === null) { if (d === '\r') this.connect(); return; }
     if (this.dead) { if (!this.n._attach && d === '\r') this.respawn(); return; }
     this.send(d);
   }
@@ -157,6 +163,7 @@ export class PtyBackend implements CardBackend, Wakeable {
   // Without an open socket the kill waits for the server; a connecting socket is dropped before it can send its open.
   kill(): void {
     this.disposed = true; clearTimeout(this.timer); WAKE.delete(this);
+    if (this.host?.url === null) return;   // never attach to or reap a session on a substitute host
     if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify({ t: 'kill' })); setTimeout(() => this.ws?.close(), 50); }
     else {
       try { this.ws?.close(); } catch {}

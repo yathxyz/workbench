@@ -37,7 +37,7 @@ export function wsEnter(f: BoardNode | null | undefined, quiet?: boolean) {
   if (WS.cur !== f.id) WS.last = WS.cur;
   WS.cur = f.id; reveal(f); pushHistory(); activate(f.id);
   wsFill(f);
-  { const h = hostOf(f); if (h && HOSTCONN[h.url]?.down) hostRetry(h.url); }
+  { const h = hostOf(f); if (h?.url && HOSTCONN[h.url]?.down) hostRetry(h.url); }
   animateTo(camTarget(f.x, f.y - LABEL_H, f.w, f.h + LABEL_H, 1));
   wsApply(); dirty();
   if (!quiet) toast(`Workspace ${pathOf(f.id)}: the other folders are dimmed. ⇱ Leave at the top, Esc, or a click on a dimmed folder steps out.`);

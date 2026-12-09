@@ -25,7 +25,7 @@ import { journalOpen, noteById, noteOpen, RG } from '../views/navigator';
 // several daemons. Sampling always goes through the serving daemon (one API key, in its environment).
 export let HOSTLIST: Host[] = [];           // known hosts; empty since wb-web serves no /api/hosts (multi-host is a non-goal)
 export const HOSTCONN: Record<string, HostConn & { rpc?: Rpc }> = {};         // url -> { rpc, down, since }
-export const hostKey = (h: Host | null | undefined): string => h ? h.url : '';
+export const hostKey = (h: HostBinding): string | null => h ? h.url : '';
 export function hostRes(h: Partial<Host> | null | undefined): Host | null {        // a folder's host record resolved against hosts.json (the file wins on name; a typed URL stands alone)
   if (!h) return null;
   const known = HOSTLIST.find(x => x.name === h.name) || HOSTLIST.find(x => h.url && x.url === h.url);
@@ -33,7 +33,17 @@ export function hostRes(h: Partial<Host> | null | undefined): Host | null {     
   if (!h.url) return null;
   return { name: h.name || h.url.replace(/^https?:\/\//, '').split(/[/:]/)[0], url: h.url.replace(/\/$/, ''), token: h.token || '' };
 }
-export function hostOf(n: BoardNode | null | undefined): Host | null { for (let cur: BoardNode | '' | null | undefined = n, g = 0; cur && g++ < 40; cur = cur.in && S.nodes[cur.in]) if (cur.kind === 'frame' && cur.host) return hostRes(cur.host); return null; }
+export function hostOf(n: BoardNode | null | undefined): HostBinding {
+  const manual = S?.manual;
+  for (let cur = n, g = 0; cur && g++ < 40;) {
+    if (cur.kind === 'frame' && cur.host) return hostRes(cur.host) || { name: cur.host.name || '?', url: null };
+    // A perspective changes the displayed parent, not the folder that binds the process.
+    const parent: string | null | undefined = manual && cur.id in manual.in ? manual.in[cur.id] : cur.in;
+    cur = parent ? manual?.frames?.[parent] || S.nodes[parent] : null;
+  }
+  return null;
+}
+export function processHost(n: BoardNode): HostBinding { return n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n); }
 export function hostByUrl(url: string): Host | null { return hostRes(HOSTLIST.find(h => h.url === url) || frameList().map(f => f.host).find(h => h && h.url === url) || { url }); }
 export function hostByName(name: string): Host | null { const h = HOSTLIST.find(h => h.name === name) || frameList().map(f => f.host).find(h => h && h.name === name); return h ? hostRes(h) : null; }
 export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of HOSTLIST) m.set(h.url, h); for (const f of frameList()) { const h = f.host && hostRes(f.host); if (h && !m.has(h.url)) m.set(h.url, h); } return [...m.values()]; }
@@ -86,7 +96,7 @@ function fsNorm(p: string, base?: string): string {
 function fsHome(host: string): string | null { const h = host ? HOSTCONN[host]?.home : RG.home; return h || null; }
 function fsTilde(p: string, host: string): string { const h = fsHome(host); return h && p.startsWith('~') ? h + p.slice(1) : p; }
 export function fsCommonDir(dirs: string[]): string { const segs = dirs.map(d => d.split('/')); const out = []; for (let i = 0; ; i++) { const s = segs[0][i]; if (s === undefined || segs.some(x => x[i] !== s)) break; out.push(s); } return out.join('/') || (dirs[0]?.startsWith('/') ? '/' : dirs[0] || '/'); }
-export function fsHostKey(n: BoardNode): string { const h = n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n); return h ? h.url : ''; }
+export function fsHostKey(n: BoardNode): string | null { return hostKey(processHost(n)); }
 /* Where a node sits in a host's file tree: its host url ('' for this one), its directory and its file. */
 export interface FsIdent { host: string; dir: string; path?: string }
 export function fsIdent(n: BoardNode): FsIdent | null {
@@ -94,7 +104,7 @@ export function fsIdent(n: BoardNode): FsIdent | null {
   if (n.kind === 'ghost') return n.path ? { host: n.host || '', dir: fsDirname(n.path), path: n.path } : null;
   if (n.kind === 'term') {
     const host = fsHostKey(n), d = n.cwdLive || n.cwd;
-    if (!d) return null; return { host, dir: fsTilde(fsNorm(d), host) };
+    if (!d || host === null) return null; return { host, dir: fsTilde(fsNorm(d), host) };
   }
   if (n.kind === 'artifact' && n.file) { const f = fsTilde(fsNorm(n.file, '~'), ''); return { host: '', dir: fsDirname(f), path: f }; }
   if (n.kind === 'pdf' && n.path) { const f = fsTilde(fsNorm(n.path, '~'), ''); return { host: '', dir: fsDirname(f), path: f }; }
@@ -172,7 +182,7 @@ export function fsDrop(n: BoardNode, t: FrameNode) {
   const settle = () => { PERSP.building = true; adopt(n, t, null, true); PERSP.building = false; perspEdgesRebuild(); renderLinks(); updateTitle(n); dirty(); };
   if (n.kind === 'frame') return toast('Directories are moved from a shell (mv); these folders mirror the host.');
   if (n.kind === 'term') {   // a shell lives in its cwd: dropping it into a directory is cd
-    if ((i?.host || '') !== host) return toast('That directory is on another host; open a shell there instead.');
+    if (fsHostKey(n) !== host) return toast('That directory is on another host; open a shell there instead.');
     const backend = live[n.id]?.backend; if (!backend) return toast('This shell is not running.');
     backend.input(` cd '${dst.replace(/'/g, "'\\''")}'\r`); toast(`${n.name}: cd ${dst}. It moves when the shell reports its new directory.`);
     return;

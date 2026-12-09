@@ -393,7 +393,7 @@ interface CardBackend {
   exitReason?: PtyExitReason | null;
   ws?: WebSocket | null;
   waitHub?: boolean;
-  host?: Host | null;
+  host?: HostBinding;
   epoch?: number | null;
   // AcpBackend
   sum?: SessionSummary | null;
@@ -414,6 +414,8 @@ interface ReconnectState { ws: WebSocket | null; tries: number; timer: number | 
 
 /* A host from hosts.json: another canvasd the board reaches (HOSTS line 5063). */
 interface Host { name: string; url: string; token?: string; sample?: boolean }
+/* null is the serving daemon; a named binding without a URL is not the serving daemon. */
+type HostBinding = Host | { name: string; url: null } | null;
 /* A host's connection state (HOSTCONN, line 8107). */
 interface HostConn { rpc?: unknown; down?: boolean; since?: number; home?: string }
 /* The network state (NET, line 313). */
