@@ -34,7 +34,7 @@ await section('Artifact reservation cleanup', async () => {
     await p.click('#grant-review'); await p.click('#grant-allow'); await allow;
     const cancelAtReady = await frame.evaluateHandle(async () => {
       const sample = await wb.use('sample'), ctl = new AbortController();
-      return { ctl, done: sample('Cancel while connecting', { signal: ctl.signal }).then(() => 'accepted', e => e.code) };
+      return { ctl, done: sample('Cancel while connecting', { signal: ctl.signal }).then(() => 'accepted', (e: { code: string }) => e.code) };
     });
     if (!await until(() => p.evaluate(() => window.artifactRpc.socket.opens.size), 1500)) throw new Error('RPC ready listener was not installed');
     await cancelAtReady.evaluate(o => o.ctl.abort());
@@ -72,7 +72,8 @@ await section('Artifact reservation cleanup', async () => {
     await limits.dispose();
 
     const next = await frame.evaluateHandle(async () => ({ done: (await wb.use('sample')).limits() }));
-    const nextId = await until(() => p.evaluate(old => window.artifactRpc.socket.sent.find(m => m.t === 'limits' && m.id !== old)?.id, sent), 1500);
+    const nextId = await until(() => p.evaluate(old => window.artifactRpc.socket.sent.find(
+      (m): m is Extract<HubClientMsg, { t: 'limits' }> => m.t === 'limits' && m.id !== old)?.id, sent), 1500);
     if (!nextId) throw new Error('Limits was not reusable after timeout');
     await p.evaluate(id => window.artifactRpc.socket.receive({ t: 'ok', id, value: { maxPromptBytes: 1234, images: true, tools: true } }), nextId);
     check('A new limits request receives its own value and releases on completion',

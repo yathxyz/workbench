@@ -62,12 +62,12 @@ await section('Local artifact permission decisions', async () => {
     await boot(alternate);
     check('Identical artifact id and revision on another board do not inherit decisions', await permission(await presentation(alternate), 'db') === 'prompt');
 
-    const picker = async (p: Page) => {
+    const picker = async (p: Page, id: string) => {
       await p.evaluate(id => { const C = window.__canvas; C.jumpNode(C.S.nodes[id], 1); }, id);
       await p.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click({ timeout: 5000 });
     };
-    await picker(owner); // this displayed ✓ action must not become Allow after a peer revokes it
-    await picker(peer);
+    await picker(owner, id); // this displayed ✓ action must not become Allow after a peer revokes it
+    await picker(peer, id);
     await peer.locator('#pal-list .pi').filter({ hasText: /^✓ db:/ }).click({ timeout: 5000 }).catch(() => peer.keyboard.press('Escape'));
     const revoked = await until(async () => await permission(local, 'db') === 'denied', 2500);
     await owner.locator('#pal-list .pi').filter({ hasText: /^✓ db:/ }).click({ timeout: 5000 });

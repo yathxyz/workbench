@@ -13,7 +13,7 @@ export async function artifactRpcPage() {
   await page.addInitScript(() => {
     if (window !== window.top) return;
     class Socket extends EventTarget {
-      readyState = WebSocket.CONNECTING;
+      readyState: number = WebSocket.CONNECTING;
       sent: HubClientMsg[] = [];
       opens = new Set<EventListenerOrEventListenerObject>();
       onopen?: () => void;

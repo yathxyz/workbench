@@ -5,7 +5,7 @@ await section('Artifact navigation validates without a lookup', async () => {
   const P = await dpage();
   let id: string | undefined;
   try {
-    id = await P.evaluate(async () => {
+    id = await P.evaluate(async (): Promise<string> => {
       const n = await window.__canvas.newArtifact('Report', '<p>Report</p>', { open: {} });
       await window.__canvas.openView('artifact', { kind: 'artifact', id: n.id });
       return n.id;
@@ -13,7 +13,7 @@ await section('Artifact navigation validates without a lookup', async () => {
     const selector = `.artifact-view[data-artifact="${id}"] iframe`;
     await P.frameLocator(selector).locator('p').waitFor();
     const frame = (await (await P.$(selector))!.contentFrame())!;
-    const requests: [string, JsonObject?][] = [
+    const requests: [string, Record<string, string>?][] = [
       ['artifact:', undefined], ['artifact:unavailable record', undefined], ['artifact', { kind: 'artifact', id: 'bad/id' }],
       ['graph', { kind: 'file', path: 'report.txt' }], ['graph', { kind: 'node' }],
       [`artifact:${id}`, { kind: 'node', id }], ['unknown view', undefined],
@@ -44,8 +44,8 @@ await section('Artifact navigation validates without a lookup', async () => {
     check('A missing Graph node also returns the same receipt and its error goes only to the host', graph === null, graph);
     const trusted = await P.evaluate(async id => {
       const open = window.__canvas.openView;
-      return Promise.all([open('artifact', { kind: 'artifact', id }).catch(e => e.message),
-        open('graph', { kind: 'file', path: 'report.txt' }).catch(e => e.message)]);
+      return Promise.all([open('artifact', { kind: 'artifact', id }).catch((e: Error) => e.message),
+        open('graph', { kind: 'file', path: 'report.txt' }).catch((e: Error) => e.message)]);
     }, missing);
     check('Trusted openView still rejects with its original resolution errors',
       trusted[0] === 'Unknown view: artifact:' + missing && trusted[1] === 'Graph cannot open a file target', trusted);

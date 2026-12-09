@@ -9,7 +9,7 @@ await section('Artifact consent text', async () => {
     const path = '/docs/דו״ח\u001b\u007f\u009f\u061c\u200e\u202d\u2069.txt';
     const escapedName = 'דו״ח\\u0001\\u007F\\u0085\\u202E\\u2066 2026';
     const escapedPath = '/docs/דו״ח\\u001B\\u007F\\u009F\\u061C\\u200E\\u202D\\u2069.txt';
-    const n = await P.evaluate(async name => {
+    const n = await P.evaluate(async (name): Promise<{ id: string; head: string }> => {
       const n = await window.__canvas.newArtifact(name, '<p>Report</p>', { open: {} });
       await window.__canvas.openView('artifact', { kind: 'artifact', id: n.id });
       return { id: n.id, head: n.head };

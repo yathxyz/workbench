@@ -616,8 +616,10 @@ export class AcpBackend implements CardBackend {
   transcript: AcpTranscript | null = null;
   transcriptTried = false;
   editPrefix = 0;
+  private readonly viewer?: SessionRef;
   get agents(): boolean { return this.viewer !== undefined; }
-  constructor(n: AcpNode, L: AcpLive, private readonly viewer?: SessionRef, saved?: AcpComposerDraft) {
+  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, saved?: AcpComposerDraft) {
+    this.viewer = viewer;
     this.n = n; this.L = L; this.spawn = !this.agents && !!n._spawn; delete n._spawn;
     this.seq = 0; this.epoch = viewer?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
     this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();

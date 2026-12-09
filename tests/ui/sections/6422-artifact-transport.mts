@@ -6,7 +6,7 @@ await section('Artifact authority at the transport', async () => {
   const p = await artifactRpcPage();
   let id: string | undefined;
   try {
-    id = await p.evaluate(async () => (await window.__canvas.newArtifact('Transport', '<p id="transport">Transport</p>',
+    id = await p.evaluate(async (): Promise<string> => (await window.__canvas.newArtifact('Transport', '<p id="transport">Transport</p>',
       { sample: { images: true }, artifact: {}, db: {} })).id);
     const selector = `.node[data-id="${id}"] .art-frame`;
     await p.frameLocator(selector).locator('#transport').waitFor();
@@ -51,7 +51,7 @@ await section('Publishing aborts other work without suppressing its own receipt'
       dbSeen.resolve(); await holdDb.promise;
       try { await route.fulfill({ json: { docs: { 'notes/today': { title: 'Customer note' } } } }); } catch { /* tab teardown */ }
     });
-    id = await p.evaluate(async () => (await window.__canvas.newArtifact('Publish', '<p id="first">First</p>',
+    id = await p.evaluate(async (): Promise<string> => (await window.__canvas.newArtifact('Publish', '<p id="first">First</p>',
       { sample: { images: true }, artifact: {}, db: {} })).id);
     await dbSeen.promise;
     const selector = `.node[data-id="${id}"] .art-frame`;
@@ -65,7 +65,7 @@ await section('Publishing aborts other work without suppressing its own receipt'
       socket.open();
       const state = Object.assign(window, { publishProbe: { queries: 0, receipt: null as unknown } }).publishProbe;
       const entries = Object.entries;
-      Object.entries = obj => {
+      Object.entries = (obj: object) => {
         if (obj === window.__canvas.S.nodes[id]?.db?.docs) state.queries++;
         return entries(obj);
       };
