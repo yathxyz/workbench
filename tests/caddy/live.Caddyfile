@@ -13,11 +13,6 @@ ${origin} {
 	handle /oauth2/* {
 		respond "signed in" 200
 	}
-	# A frameable HTTP document for web-card tests. wb-web itself denies framing.
-	handle /fixtures/web-card {
-		header Content-Type text/html
-		respond "<title>Web card fixture</title>"
-	}
 	handle {
 		reverse_proxy ${upstream} {
 			header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_WORKBENCH}

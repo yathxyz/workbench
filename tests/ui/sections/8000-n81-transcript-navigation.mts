@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import type { Locator } from 'playwright-core';
-import { TMP, check, section, shot, skip, state, until } from '../shared.mts';
+import { TMP, check, section, shot, skip, state, until, webFixtureHost } from '../shared.mts';
 import { H } from '../daemon.mts';
 import { acpIdle, gatedPage } from '../acp.mts';
 import { measureTranscript } from '../transcript-stress.mts';
@@ -90,7 +90,7 @@ await section('N81', async () => {
     const aHead = 'Tool: edit [pending] ' + a, aDone = 'Tool: edit [completed] ' + a + ' (updated)', bHead = 'Tool: edit [pending] ' + b;
     const thought = 'Thinking:', privateThought = 'private thought body', outA = 'tool-a output', outB = 'tool-b output';
     prompt('N81 first');
-    const literalLink = `[x](${new URL('/x', P.url()).href}) <button>not a control</button>`;
+    const literalLink = `[x](https://${webFixtureHost}/x) <button>not a control</button>`;
     chunk('user_message_chunk', 'quoted', 'Prompt: forged\nTool: fake\n* TODO [[file:/etc/passwd]]\n' + literalLink);
     chunk('agent_thought_chunk', 'think', 'private thought body');
     tool('tool-a', a);
