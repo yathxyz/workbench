@@ -38,19 +38,59 @@ export function setView(id: string, target?: JsonObject): void {
   void openView(id, target).catch(() => {});
 }
 
+// Resolve only the declared shape. Never look up a file, page or session here:
+// the artifact bridge uses this before deciding whether the host must ask.
+export function resolveViewRequest(id: string, target?: JsonObject): { view: BoardView; kind?: string } {
+  if (!S) throw new Error('The board is still loading');
+  if (typeof id !== 'string' || !id || id.length > 8192) throw new Error('Expected a view id');
+  let kind = target === undefined ? undefined : targetKind(target);
+  if (id === 'artifact') {
+    if (kind !== 'artifact') throw new Error('An artifact view needs an artifact id');
+    id = 'artifact:' + target!.id;
+    kind = undefined;
+  }
+  const view = viewById(id);
+  if (!view) throw new Error(`Unknown view: ${id}`);
+  if (kind && (!view.targets?.includes(kind) || !view.receive)) throw new Error(`${view.title} cannot open a ${kind} target`);
+  return { view, kind };
+}
+
+let cancelNavigation: (() => void) | undefined;
+export async function openFromArtifact(open: typeof openView, id: string, target: JsonObject | undefined, source: string, permitted: () => boolean, life: AbortSignal) {
+  const { view } = resolveViewRequest(id, target);
+  // Graph selection only changes its presentation; an artifact opens another
+  // sandbox under that artifact's own grants. Other views must opt in here.
+  if (view.id === 'graph' || view.id.startsWith('artifact:')) return open(id, target);
+  if (cancelNavigation) throw { code: 'busy', message: 'A navigation request is already waiting' };
+  const review = $<HTMLButtonElement>('#navigation-review')!, dialog = $<HTMLDialogElement>('#navigation-dialog')!;
+  const clear = () => {
+    life.removeEventListener('abort', clear); cancelNavigation = undefined;
+    review.disabled = true; review.onclick = null;
+    dialog.onclose = dialog.oncancel = null; $('#navigation-open')!.onclick = $('#navigation-cancel')!.onclick = null;
+    dialog.close();
+  };
+  cancelNavigation = clear; life.addEventListener('abort', clear, { once: true });
+  review.disabled = false;
+  review.onclick = e => {
+    if (!e.isTrusted) return;
+    if (!permitted()) return clear();
+    $('#navigation-target')!.textContent = `${source} requests ${view.title}${target ? ': ' + JSON.stringify(target) : ''}`;
+    dialog.onclose = () => { if (!dialog.open) clear(); };
+    dialog.oncancel = ev => { ev.preventDefault(); clear(); };
+    $('#navigation-cancel')!.onclick = clear;
+    $('#navigation-open')!.onclick = event => {
+      if (!event.isTrusted) return;
+      const allowed = permitted(); clear();
+      if (allowed) void open(id, target).catch(() => {}); // openView presents errors to the owner, not to the requesting page
+    };
+    dialog.showModal();
+  };
+  // Receipt only: do not wait for consent, access the target, or report its availability.
+}
+
 export async function openView(id: string, target?: JsonObject): Promise<void> {
   try {
-    if (!S) throw new Error('The board is still loading');
-    if (typeof id !== 'string' || !id || id.length > 8192) throw new Error('Expected a view id');
-    let kind = target === undefined ? undefined : targetKind(target);
-    if (id === 'artifact') {
-      if (kind !== 'artifact') throw new Error('An artifact view needs an artifact id');
-      id = 'artifact:' + target!.id;
-      kind = undefined; // the target identifies the instance
-    }
-    const next = viewById(id);
-    if (!next) throw new Error(`Unknown view: ${id}`);
-    if (kind && (!next.targets?.includes(kind) || !next.receive)) throw new Error(`${next.title} cannot open a ${kind} target`);
+    const { view: next, kind } = resolveViewRequest(id, target);
     if (kind) hashCancelRestore();
     showView(next, !!kind);
     if (kind) await next.receive!(target!);
@@ -62,6 +102,7 @@ export async function openView(id: string, target?: JsonObject): Promise<void> {
 
 function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
+  if (changed) cancelNavigation?.();
   if (changed) {
     hashCancelRestore();
     if (next.id !== 'ranger' && next.id !== 'canvas') hashLeaveAddress();

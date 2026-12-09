@@ -1763,6 +1763,9 @@ An artifact request enables **Permissions** in the host toolbar without moving f
 The host card's permission control can later revoke a grant; denial covers calls and subscriptions in both presentations.
 When several artifacts share a name, `publish_artifact` requires the destination's `id`.
 To request navigation, an artifact declares `open`, obtains `const open = await wb.use("open")`, and calls, for example, `await open("editor", {kind: "file", path})`; an undeclared capability returns `null`, and a denied call rejects.
+For artifact navigation, Graph and sandboxed artifact views can be shown directly.
+Other destinations enable **View request** without opening the target; the owner reviews the destination and explicitly opens it or cancels.
+The artifact receives a receipt, not the result of looking up a file, attaching a session, or the owner's decision.
 The card's **Open as view** action and the `asView: true` option on `publish_artifact` select the same presentation as `(wb-open-view "artifact" '((kind . "artifact") (id . "…")))`.
 
 When the browser loads a board or takes another device's changes, it drops retired cards, references to them and their edges. Surviving cards, ink, shapes and layouts remain on the board; the next edit saves the cleaned board. The store's Edwin migration guard still applies (§3.5.5).

@@ -133,6 +133,29 @@ await section('N12-N15, N33', async () => {
       await av.evaluate(async () => (await wb.use('open'))('graph'));
       check('A visible unfocused pane can use granted navigation', await P.locator('#v-graph').isVisible());
 
+      const sampleFile = path.join(H.notesDir, 'bridge-navigation.txt');
+      fs.writeFileSync(sampleFile, 'preview test');
+      try {
+        const requests: [string, Record<string, string>][] = [
+          ['editor', { kind: 'file', path: sampleFile }], ['editor', { kind: 'file', path: sampleFile + '.missing' }],
+          ['editor', { kind: 'page', id: 'preview-page' }], ['agents', { kind: 'session', sid: 'preview-session' }],
+          ['canvas', { kind: 'node', id }],
+        ];
+        for (const [view, target] of requests) {
+          await P.evaluate(id => window.__canvas.openView('artifact', { kind: 'artifact', id }), agent);
+          const reply = await av.evaluate(async ([view, target]) => {
+            try { return await (await wb.use('open'))(view, target); } catch (e) { return e.code; }
+          }, [view, target]);
+          const review = P.locator('#navigation-review');
+          const stayed = await P.evaluate(id => document.body.dataset.view === `artifact:${id}`, agent);
+          check(`Artifact ${view}/${target.kind} returns only a receipt and does not enter the destination`, reply === null && stayed && await review.isEnabled());
+          await review.click();
+          check(`The owner sees the requested ${target.kind} before authorizing its effects`, (await P.locator('#navigation-target').innerText()).includes(String(target.path || target.sid || target.id)));
+          if (view === 'canvas') { await P.click('#navigation-open'); check('Explicit host confirmation opens the canvas target', await P.evaluate(() => document.body.dataset.view === 'canvas')); }
+          else await P.keyboard.press('Escape');
+        }
+      } finally { fs.unlinkSync(sampleFile); }
+
       await publish('view-cap', '<p id="locked">permissions</p>', { db: {}, downloads: {}, room: {}, sample: {} });
       av = await viewFrame(agent, '#locked');
       const denies = av.evaluate(async () => (await wb.use('permissions')).request(['db', 'downloads', 'room', 'sample']));

@@ -17,7 +17,7 @@ import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { askName, cmd, openPicker } from '../shell/palette';
 import type { BoardView, ViewContext } from '../views/registry';
-import { openView, pageText, setView, VIEW } from '../views/switch';
+import { openFromArtifact, openView, pageText, resolveViewRequest, setView, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
@@ -309,7 +309,7 @@ async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: st
     if (cap === 'open') {
       const args = m.args as { view?: string; target?: JsonObject } | null;
       if (m.method !== 'open' || !args || typeof args.view !== 'string') return err({ code: 'invalid_request', message: 'open takes a view id and optional target' });
-      await p.open(args.view, args.target); return ok(null);
+      await openFromArtifact(p.open, args.view, args.target, `${n.name} (${n.id})`, permitted, conn.life.signal); return ok(null);
     }
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
     if (cap === 'sample') {

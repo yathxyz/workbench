@@ -117,7 +117,7 @@ export function openPalette(prefill: string) {
 }
 export function closeOverlays() {
   const ret = PICK?.ret;
-  document.querySelector<HTMLDialogElement>('#grant[open]')?.close();   // dismissal settles the open decision as denial
+  document.querySelector<HTMLDialogElement>('#grant[open], #navigation-dialog[open]')?.close();   // dismissal settles the open decision as denial
   $$('.overlay').forEach(o => o.hidden = true); PICK = null;
   if (ret) setTimeout(() => {   // after the press that closed it (its mousedown moves focus) and after the pick's own run
     const a = document.activeElement;
