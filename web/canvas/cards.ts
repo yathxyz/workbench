@@ -273,7 +273,6 @@ export function mountTerm(n: TermNode, L: LiveEntry, viewerEpoch?: number) {
   term.textarea?.addEventListener('focus', () => L.backend?.resize?.(term.cols, term.rows));   // focus makes this tab the one that sizes the PTY
   L.fitNow();
   L.backend = new PtyBackend(n, term, L, viewerEpoch);
-  term.onData(d => L.backend!.input(d));
 }
 
 function mountBuffer(n: PageNode, L: MountedLive) {

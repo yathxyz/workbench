@@ -28,6 +28,11 @@ function plain(s: unknown): string {
 }
 // A card's shell is a name in the hub's syntax for one (DELTA-1 §B.5); anything else on a board is never shown or sent.
 export const shellName: (n: { shell?: string }) => string = n => /^[a-z0-9-]{1,32}$/.test(n.shell || '') ? n.shell! : '';
+
+// xterm 5.5's write buffer calls this entry on each parser turn, including async continuations.
+// The public API has no way to suppress replies from a write without also blocking keyboard input.
+type XtermWithParser = { _core: { _inputHandler: { parse(data: string | Uint8Array, result?: boolean): void | Promise<boolean> } } };
+
 export class PtyBackend implements CardBackend, Wakeable {
   declare n: TermNode; declare t: XtermTerminal; declare L: LiveEntry; declare spawn: boolean; declare tries: number;
   declare resume?: { stream: number; out: number }; declare disposed?: boolean; declare timer?: number; declare waitHub: boolean;
@@ -36,9 +41,38 @@ export class PtyBackend implements CardBackend, Wakeable {
   declare respawning?: boolean; declare shellOffer?: boolean;
   declare attachError?: string;
   readonly viewerEpoch?: number;
+  private outputEpoch = 0;
+  private queuedEpoch = 0;
+  private parsingEpoch = 0;   // zero is display-only, even with an open connection
   constructor(n: TermNode, term: XtermTerminal, L: LiveEntry, viewerEpoch?: number) {
     this.viewerEpoch = this.epoch = viewerEpoch;
-    this.n = n; this.t = term; this.L = L; this.spawn = viewerEpoch === undefined && !!n._spawn; delete n._spawn; this.tries = 0; this.connect();
+    this.n = n; this.t = term; this.L = L; this.spawn = viewerEpoch === undefined && !!n._spawn; delete n._spawn; this.tries = 0;
+    const xterm = term as unknown as XtermWithParser;   // the pinned runtime exposes what the public typings omit
+    const handler = xterm._core._inputHandler;
+    const parse = handler.parse;
+    handler.parse = (data, result) => {
+      if (term.options.disableStdin ||
+        (this.parsingEpoch === this.outputEpoch && this.helloSeen && !this.dead && !this.disposed && this.ws?.readyState === 1)) {
+        return parse.call(handler, data, result);
+      }
+      term.options.disableStdin = true;
+      try { return parse.call(handler, data, result); }
+      finally { term.options.disableStdin = false; }
+    };
+    term.onData(d => this.input(d));
+    this.connect();
+  }
+  private write(d: string, epoch = 0, reset = false): void {
+    if (this.queuedEpoch !== epoch || reset) {
+      this.queuedEpoch = epoch;
+      // The callback runs between writes even if an earlier parse yielded. CAN cancels
+      // an unfinished sequence before replacing the screen (xterm.reset() does not).
+      this.t.write(reset ? '\x18' : '', () => {
+        this.parsingEpoch = epoch;
+        if (reset) this.t.reset();
+      });
+    }
+    if (d) this.t.write(d);
   }
   private canAct(): boolean {
     if (this.viewerEpoch === undefined) return true;
@@ -59,7 +93,7 @@ export class PtyBackend implements CardBackend, Wakeable {
     const h = this.host = this.viewerEpoch === undefined ? processHost(this.n) : null;
     if (h?.url === null) {
       this.final = true; this.dead = true;
-      this.t.write(`\r\n\x1b[33m[Unknown host @${plain(h.name)}: check the folder binding, then press Enter to retry.]\x1b[0m\r\n`);
+      this.write(`\r\n\x1b[33m[Unknown host @${plain(h.name)}: check the folder binding, then press Enter to retry.]\x1b[0m\r\n`);
       return;
     }
     if (h) { this.n.hostUrl = h.url; rpcFor(h); } else delete this.n.hostUrl;
@@ -77,16 +111,17 @@ export class PtyBackend implements CardBackend, Wakeable {
           ws.onmessage = null; this.goneElsewhere(); return;
         }
         this.dead = false; this.exitReason = null; this.helloSeen = true; this.tries = 0; this.epoch = m.epoch;
+        this.outputEpoch++;
         this.final = false;   // a respawn on the socket a failed open left open is live again
         this.L?.el.classList.remove('net-wait');
         if (m.stream != null) this.resume = { stream: m.stream, out: m.out! };
         if (m.new) {
           if (this.n.adopted) { delete this.n.adopted; dirty(); }
-          if (this.lost || (this.helloed && !this.respawning)) this.t.write('\r\n\x1b[33m[new shell: the server had no session for this card]\x1b[0m\r\n');
-        } else if (m.resumed) this.t.write(m.replay || '');   // the ring tail after our offset: the scrollback stays
-        else { this.t.reset(); this.t.write(m.replay || ''); }
+          this.write('\x18');   // a new process cannot complete the old process's unfinished escape sequence
+          if (this.lost || (this.helloed && !this.respawning)) this.write('\r\n\x1b[33m[new shell: the server had no session for this card]\x1b[0m\r\n');
+        } else this.write(m.replay || '', 0, !m.resumed);   // a ring tail continues the existing screen
         this.helloed = true; this.respawning = false; this.lost = false;
-      } else if (m.t === 'out') { this.t.write(m.d); if (m.out != null && this.resume) this.resume.out = m.out; activity(this.n.id); }
+      } else if (m.t === 'out') { this.write(m.d, this.helloSeen ? this.outputEpoch : 0); if (m.out != null && this.resume) this.resume.out = m.out; activity(this.n.id); }
       else if (m.t === 'fg') { if (this.n.fg !== m.comm) { this.n.fg = m.comm; if (S.nodes[this.n.id] === this.n) retag(this.n); } if (m.cwd && this.n.cwdLive !== m.cwd) { this.n.cwdLive = m.cwd; if (S.nodes[this.n.id] === this.n) cwdMoved(this.n); } }
       else if (m.t === 'exit') {
         this.dead = true; this.exitReason = m.reason || null;
@@ -95,20 +130,20 @@ export class PtyBackend implements CardBackend, Wakeable {
           const reason = m.reason === 'hub_restart' ? 'the Workbench hub restarted' : m.reason === 'spawn_failed' ? 'could not start the attachment' : m.reason === 'killed' ? 'the viewer was killed' : `the process exited${how}`;
           return this.attachFailed(reason);
         }
-        if (this.viewerEpoch !== undefined) { this.t.write(`\r\n[Session ended${how}]\r\n`); return; }
-        this.t.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
+        if (this.viewerEpoch !== undefined) { this.write(`\r\n[Session ended${how}]\r\n`); return; }
+        this.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
       } else if (m.t === 'gone') this.goneElsewhere(m.epoch);
       else if (m.t === 'error') {
         if (!this.helloSeen) this.final = true;   // a failed open: the server closes 1000, nothing to reconnect to (F-A4)
         this.dead = true;
         if (this.n._attach) return this.attachFailed(m.error || 'could not open the terminal');
-        if (this.viewerEpoch !== undefined) { this.t.write('\r\n[Session unavailable: ' + plain(m.error) + ']\r\n'); return; }
+        if (this.viewerEpoch !== undefined) { this.write('\r\n[Session unavailable: ' + plain(m.error) + ']\r\n'); return; }
         if (m.code === 'not_found') {
           const env = Object.keys(this.n.env || {});   // a board's env changes what starts too (PROMPT_COMMAND, BASH_ENV)
-          this.lost = true; this.t.write(`\r\n\x1b[33m[No session: press Enter to start ${plain(this.n.cmd || shellName(this.n) || 'a shell')}${env.length ? ' with env ' + plain(env.join(' ')) : ''}]\x1b[0m\r\n`);
+          this.lost = true; this.write(`\r\n\x1b[33m[No session: press Enter to start ${plain(this.n.cmd || shellName(this.n) || 'a shell')}${env.length ? ' with env ' + plain(env.join(' ')) : ''}]\x1b[0m\r\n`);
         }
         else if (m.code === 'bad_request' && shellName(this.n) && INFO?.defaultShell && /^shell .* not available/.test(m.error || '')) this.offerDefault();
-        else this.t.write('\r\n\x1b[31m' + plain(m.error) + '\x1b[0m\r\n');
+        else this.write('\r\n\x1b[31m' + plain(m.error) + '\x1b[0m\r\n');
       }
     };
     ws.onclose = ev => {
@@ -116,7 +151,7 @@ export class PtyBackend implements CardBackend, Wakeable {
       if (h) {
         hostDown(h);
         if (hostAuto(this.n)) { this.tries = (this.tries || 0) + 1; setTimeout(() => this.connect(), Math.min(15000, 1200 * 2 ** Math.min(this.tries, 4))); }
-        else { this.parked = true; this.t.write(`\r\n\x1b[2m[@${plain(h.name)} is unreachable. ↻ on the folder tab, or entering the workspace, reconnects.]\x1b[0m\r\n`); }
+        else { this.parked = true; this.write(`\r\n\x1b[2m[@${plain(h.name)} is unreachable. ↻ on the folder tab, or entering the workspace, reconnects.]\x1b[0m\r\n`); }
         return;
       }
       // §3.5.4: 1000/1008/1009 are final and keep the card's state; 1013 waits for the hub; the rest back off.
@@ -124,9 +159,9 @@ export class PtyBackend implements CardBackend, Wakeable {
         this.final = true;
         const reason = ev.code === 1009 ? 'message too big' : ev.code === 1008 ? 'protocol error' : 'connection closed';
         if (this.n._attach) { if (!this.attachError) this.attachFailed(reason); }
-        else if (this.viewerEpoch !== undefined) { if (!this.dead) this.t.write('\r\n[Session connection closed]\r\n'); }
-        else if (ev.code === 1008 || ev.code === 1009) this.t.write(`\r\n\x1b[31m[connection closed: ${reason} (${ev.code}): press Enter to reopen]\x1b[0m\r\n`);
-        else if (!this.dead) this.t.write('\r\n\x1b[2m[connection closed: press Enter to start a new shell]\x1b[0m\r\n');
+        else if (this.viewerEpoch !== undefined) { if (!this.dead) this.write('\r\n[Session connection closed]\r\n'); }
+        else if (ev.code === 1008 || ev.code === 1009) this.write(`\r\n\x1b[31m[connection closed: ${reason} (${ev.code}): press Enter to reopen]\x1b[0m\r\n`);
+        else if (!this.dead) this.write('\r\n\x1b[2m[connection closed: press Enter to start a new shell]\x1b[0m\r\n');
         this.dead = true; this.L?.el.classList.remove('net-wait');
         return;
       }
@@ -148,22 +183,22 @@ export class PtyBackend implements CardBackend, Wakeable {
     if (this.final) return;
     this.final = true; this.dead = true; clearTimeout(this.timer); WAKE.delete(this); this.L?.el.classList.remove('net-wait');
     if (this.n._attach) this.attachFailed('the viewer was ended elsewhere');
-    else if (this.viewerEpoch !== undefined) this.t.write('\r\n[This session ended or was replaced.]\r\n');
-    else this.t.write('\r\n\x1b[2m[this session was ended elsewhere: press Enter to start a new one]\x1b[0m\r\n');
+    else if (this.viewerEpoch !== undefined) this.write('\r\n[This session ended or was replaced.]\r\n');
+    else this.write('\r\n\x1b[2m[this session was ended elsewhere: press Enter to start a new one]\x1b[0m\r\n');
     try { this.ws?.close(); } catch {}
   }
-  offerDefault(): void { this.shellOffer = true; this.t.write(`\r\n\x1b[33m[the shell ${shellName(this.n)} is not available here: press Enter to start ${plain(INFO!.defaultShell)}]\x1b[0m\r\n`); }
+  offerDefault(): void { this.shellOffer = true; this.write(`\r\n\x1b[33m[the shell ${shellName(this.n)} is not available here: press Enter to start ${plain(INFO!.defaultShell)}]\x1b[0m\r\n`); }
   // Enter on an ended or not-found card: an explicit spawn with the card's shell, or the default one the card offered
   respawn(): void {
     if (this.viewerEpoch !== undefined) return;
     if (!this.shellOffer && shellName(this.n) && INFO?.shells && INFO.defaultShell && !INFO.shells.includes(this.n.shell!)) return this.offerDefault();
     if (this.shellOffer) { this.shellOffer = false; this.n.shell = INFO!.defaultShell; updateTitle(this.n); dirty(); }
-    this.dead = false; this.respawning = true; this.spawn = true;
+    this.dead = false; this.helloSeen = false; this.respawning = true; this.spawn = true;
     // after a failed open the server is closing this socket (1000), so the spawn needs a new one
     if (this.ws?.readyState === 1 && !this.final) { this.ws.send(this.openMsg()); this.spawn = false; } else this.connect();
   }
   send(d: string): void {
-    if (this.ws?.readyState !== 1 || !this.canAct()) return;
+    if (this.disposed || !this.helloSeen || this.ws?.readyState !== 1 || !this.canAct()) return;
     for (let i = 0; i < d.length;) {
       let j = Math.min(d.length, i + IN_CHUNK);
       if (j < d.length && /[\ud800-\udbff]/.test(d[j - 1])) j--;   // never split a surrogate pair
