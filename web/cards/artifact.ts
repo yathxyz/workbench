@@ -18,7 +18,7 @@ import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { askName, cmd, openPicker } from '../shell/palette';
 import type { BoardView, ViewContext } from '../views/registry';
-import { openFromArtifact, openView, pageText, resolveViewRequest, setView, VIEW } from '../views/switch';
+import { openFromArtifact, openView, pageText, setView, validateArtifactViewRequest, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
@@ -492,7 +492,7 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   }
   const openArgs = cap === 'open' ? rawArgs as { view: string; target?: JsonObject } : undefined;
   if (openArgs) {
-    try { resolveViewRequest(openArgs.view, openArgs.target); }
+    try { validateArtifactViewRequest(openArgs.view, openArgs.target); }
     catch (e) { return invalid(e instanceof Error ? e.message : 'Invalid view request'); }
   }
   const foreground = cap === 'open' || cap === 'downloads';

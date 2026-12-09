@@ -42,9 +42,27 @@ export function setView(id: string, target?: JsonObject): void {
   void openView(id, target).catch(() => {});
 }
 
-// Resolve only the declared shape. Never look up a file, page or session here:
-// the artifact bridge uses this before deciding whether the host must ask.
-export function resolveViewRequest(id: string, target?: JsonObject): { view: BoardView; kind?: string } {
+type StaticViewName = Exclude<ViewName, `artifact:${string}`>;
+const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
+  canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch'],
+  outline: [], tasks: ['brain'], review: [], agents: ['session', 'observed', 'agent-row'],
+};
+const ARTIFACT_VIEW = 'artifact:';
+
+// Before consent, validate only the public address grammar, not the live registry.
+export function validateArtifactViewRequest(id: string, target?: JsonObject): void {
+  const kind = target === undefined ? undefined : targetKind(target);
+  if (id === 'artifact' || id.startsWith(ARTIFACT_VIEW)) {
+    if (id === 'artifact' ? kind !== 'artifact' : kind !== undefined) throw new Error('Invalid artifact view target');
+    const nodeId = id === 'artifact' ? target!.id as string : id.slice(ARTIFACT_VIEW.length);
+    if (!/^[\w-]{1,64}$/.test(nodeId)) throw new Error('Invalid artifact id');
+  } else {
+    if (!Object.hasOwn(VIEW_TARGETS, id)) throw new Error('Invalid view id');
+    if (kind && !VIEW_TARGETS[id as StaticViewName].includes(kind)) throw new Error('Unsupported target kind for this view');
+  }
+}
+
+function resolveViewRequest(id: string, target?: JsonObject): { view: BoardView; kind?: string } {
   if (!S) throw new Error('The board is still loading');
   if (typeof id !== 'string' || !id || id.length > 8192) throw new Error('Expected a view id');
   let kind = target === undefined ? undefined : targetKind(target);
@@ -61,10 +79,9 @@ export function resolveViewRequest(id: string, target?: JsonObject): { view: Boa
 
 let cancelNavigation: (() => void) | undefined;
 export async function openFromArtifact(open: typeof openView, id: string, target: JsonObject | undefined, source: ArtifactNode, revision: string, permitted: () => boolean, life: AbortSignal) {
-  const { view } = resolveViewRequest(id, target);
   // Graph selection only changes its presentation. All other views, including
   // sandboxed artifacts, need a separate host action before they can open.
-  if (view.id === 'graph') return open(id, target);
+  if (id === 'graph') return open(id, target).catch(() => {});
   if (cancelNavigation) throw { code: 'busy', message: 'A navigation request is already waiting' };
   const review = $<HTMLButtonElement>('#navigation-review')!, dialog = $<HTMLDialogElement>('#navigation-dialog')!;
   const clear = () => {
@@ -78,17 +95,18 @@ export async function openFromArtifact(open: typeof openView, id: string, target
   review.onclick = e => {
     if (!e.isTrusted) return;
     if (!permitted()) return clear();
-    const artifact = view.id.startsWith('artifact:');
+    const key = id === 'artifact' ? ARTIFACT_VIEW + target!.id : id;
+    const artifact = key.startsWith(ARTIFACT_VIEW), view = viewById(key);
     const field = (label: string, value: HTMLElement) => { const p = el('p', null, label + ': '); p.append(value); return p; };
     const fields = [
       field('Artifact name', isolatedText(source.name)),
       field('Artifact ID', isolatedText(source.id, 'ltr')),
       field('Revision', isolatedText(revision, 'ltr')),
-      field('Requested view', el('strong', null, artifact ? 'Artifact' : view.title)),
+      field('Requested view', el('strong', null, artifact ? 'Artifact' : view!.title)),
     ];
     if (artifact) {
-      fields.push(field('Destination name', isolatedText(view.title)),
-        field('Destination ID', isolatedText(view.id.slice('artifact:'.length), 'ltr')));
+      fields.push(field('Destination ID', isolatedText(key.slice(ARTIFACT_VIEW.length), 'ltr')));
+      if (view) fields.push(field('Destination name', isolatedText(view.title)));
     } else if (target) {
       for (const [key, value] of Object.entries(target)) fields.push(field(key, isolatedText(String(value))));
     }
@@ -198,18 +216,18 @@ function openCanvasTarget(t: JsonObject): void {
 
 export function registerViews(): void {
   for (const view of [
-    boardView('canvas', 'Canvas', { enter: showCanvas, targets: ['node', 'page'], receive: openCanvasTarget }),
-    boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, leave: hideNavigator, targets: ['address', 'file'], receive: openNavigatorTarget }),
-    boardView('graph', 'Graph', { mount: mountGraph, enter: graphStart, leave: graphStop, targets: ['node'], receive(t) {
+    boardView('canvas', 'Canvas', { enter: showCanvas, targets: VIEW_TARGETS.canvas, receive: openCanvasTarget }),
+    boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, leave: hideNavigator, targets: VIEW_TARGETS.ranger, receive: openNavigatorTarget }),
+    boardView('graph', 'Graph', { mount: mountGraph, enter: graphStart, leave: graphStop, targets: VIEW_TARGETS.graph, receive(t) {
       const id = t.id as string;
       if (!G.N.has(id)) throw new Error('No visible graph node: ' + id);
       graphSelect(id); graphCenter(id);
     } }),
-    boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: ['file', 'buffer', 'page', 'scratch'], receive: openEditorTarget }),
+    boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: VIEW_TARGETS.editor, receive: openEditorTarget }),
     boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline }),
-    boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: ['brain'], receive: openTaskTarget }),
+    boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, receive: openTaskTarget }),
     boardView('review', 'Review', { mount: mountReview, enter: () => { void renderReview(true); } }),
-    boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: ['session', 'observed', 'agent-row'], receive: openSessionTarget }),
+    boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: VIEW_TARGETS.agents, receive: openSessionTarget }),
   ]) {
     const context = viewContext(view.id, openView);
     context.commands.register(`wb-view-${view.id}`, `Open the ${view.title} view.`, () => context.open(view.id));
