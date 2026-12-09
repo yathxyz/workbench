@@ -1,12 +1,11 @@
 import { INFO, SAMPLE_OFF } from '../board/rpc';
 import { AGENT_TOOLS, getSample, str } from '../board/tools';
-import { jumpNode } from '../canvas/nodes';
 import { $, $$, clamp, cssVar, el } from '../core/dom';
 import { findPage, openPage } from '../pages/links';
 import { pageSetText, pageTextFull } from '../pages/text-doc';
 import { toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
-import { FS_PREFIX, RG, rgGo } from './navigator';
+import type { ViewContext } from './registry';
 import { setView, VIEW } from './switch';
 
 // ------------------------------------------------------------------ flashcards: a review view over cards from notes
@@ -170,7 +169,7 @@ function rvSetMode(m: RvMode, auto?: boolean) {
 function rvResizeInk() { const cv = $('#rv-ink') as HTMLCanvasElement; const r = cv.getBoundingClientRect(); if (!r.width) return; const dpr = devicePixelRatio || 1; cv.width = r.width * dpr; cv.height = r.height * dpr; cv.getContext('2d')!.setTransform(dpr, 0, 0, dpr, 0, 0); rvRedraw(); }
 function rvRedraw() { const cv = $('#rv-ink') as HTMLCanvasElement, g = cv.getContext('2d')!; g.clearRect(0, 0, cv.width, cv.height); g.lineCap = g.lineJoin = 'round'; g.strokeStyle = cssVar('--accent') || '#0031a9'; for (const s of RV.ink) { g.beginPath(); s.forEach((p, i) => { g.lineWidth = 2 + p.p * 3; i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); }); g.stroke(); } }
 function rvClearInk() { RV.ink = []; rvRedraw(); }
-export function wireReview() {
+export function mountReview(context: ViewContext) {
   const cv = $('#rv-ink') as HTMLCanvasElement;
   const pt: (e: PointerEvent) => RvInkPoint = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || 0.5 }; };
   cv.addEventListener('pointerdown', e => { RV.drawing = true; cv.setPointerCapture(e.pointerId); RV.ink.push([pt(e)]); });
@@ -187,15 +186,15 @@ export function wireReview() {
   $('#rv-typein')!.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); rvReveal(); (e.target as HTMLElement).blur(); } });
   $('#rv-deck')!.onchange = (e: Event) => { RV.deck = (e.target as HTMLSelectElement).value; RV.cur = null; renderReview(); };
   $('#rv-ret')!.oninput = (e: Event) => { RV.ret = +(e.target as HTMLInputElement).value; $('#rv-retv')!.textContent = RV.ret.toFixed(2); if (RV.revealed) { const pv = FSRS.preview(FSRS.state(rvReviewsFor(RV.cur!.id)), Date.now(), RV.ret); for (const g of [1, 2, 3, 4]) $('#rv-iv' + g)!.textContent = fmtIv(pv[g]); } rvSide(RV.cur); };
-  $('#rv-open')!.onclick = () => rvOpenSource();
+  $('#rv-open')!.onclick = () => rvOpenSource(context).catch(e => toast(e.message));
 }
-async function rvOpenSource() {
+async function rvOpenSource(context: ViewContext) {
   const c = RV.cur; if (!c) return;
-  if (!String(c.file).startsWith('roam/')) { const p = `${INFO!.notes}/${c.file}`; RG.home = INFO!.notes; setView('ranger'); rgGo(FS_PREFIX + p.replace(/\/[^/]*$/, ''), FS_PREFIX + p); return; }
+  if (!String(c.file).startsWith('roam/')) return context.open('ranger', { kind: 'file', path: `${INFO!.notes}/${c.file}` });
   const name = (c.file || 'card').replace(/^roam\//, '').replace(/\.md$/, ''); const p = (findPage(name) || openPage(name, null, true)) as PageNode;
   let t: string; try { t = await pageTextFull(p); } catch (e) { t = '-'; toast(`${p.name}: ${(e as Error).message}`); }   // a closed replica's snapshot is not the page
   if (t === '' && !(await pageSetText(p, `# ${name}\n\n${c.src}\n`))) toast(`${p.name} takes no edit now, so the card's source was not written into it`);
-  jumpNode(p);
+  await context.open('canvas', { kind: 'page', id: p.id });
 }
 async function rvAsk() {
   const c = RV.cur; if (!c) return; const box = $('#rv-ai')!; box.hidden = false;
@@ -208,7 +207,7 @@ export function reviewKey(e: KeyboardEvent): boolean {
   if (e.altKey || e.ctrlKey || e.metaKey) return false;
   if (e.key === ' ' || e.key === 'Enter') { rvReveal(); return true; }
   if (['1', '2', '3', '4'].includes(e.key) && RV.revealed) { rvGrade(+e.key); return true; }
-  const map: Record<string, () => unknown> = { u: rvUndo, s: () => rvFlag(-1), b: () => rvFlag(-2), '?': rvAsk, o: rvOpenSource, r: () => $('#rv-reload')!.click() };
+  const map: Record<string, () => unknown> = { u: rvUndo, s: () => rvFlag(-1), b: () => rvFlag(-2), '?': rvAsk, o: () => $('#rv-open')!.click(), r: () => $('#rv-reload')!.click() };
   if (map[e.key]) { map[e.key](); return true; }
   return false;
 }

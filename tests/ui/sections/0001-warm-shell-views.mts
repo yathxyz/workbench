@@ -39,7 +39,37 @@ await section('Warm shell and view transitions', async () => {
             !refresh.fromServiceWorker() && (await refresh.json()).code === 'brain_not_configured' && await status.isVisible());
         }
       }
-    } finally { await switcher.press('Alt+Digit1'); await settled(p); }   // view changes are shared board writes
+    } finally { await switcher.press('Alt+Digit1'); await settled(p); }
     check('Returning to Canvas reveals the original mounted card', await switcher.innerText() === 'Canvas' && !await p.locator('.view:visible').count() && await card!.evaluate(e => e.isConnected));
+
+    await p.evaluate(() => window.__canvas.openView('graph', { kind: 'node', id: 'plans' }));
+    await p.locator('#g-q').fill('keep my search');
+    const search = await p.locator('#g-q').elementHandle();
+    const first = await p.locator('#g-card .gc-head b').textContent();
+    await p.evaluate(() => window.__canvas.openView('graph', { kind: 'node', id: 'log' }));
+    check('A second target selects a different node in the mounted Graph, preserving its search',
+      first === 'plans' && await p.locator('#g-card .gc-head b').textContent() === 'log' &&
+      await search!.evaluate(e => e === document.querySelector('#g-q')) && await p.locator('#g-q').inputValue() === 'keep my search');
+    for (const [view, message] of [['outline', 'cannot open'], ['missing-view', 'Unknown view']]) {
+      const error = await p.evaluate(async view => {
+        try { await window.__canvas.openView(view, { kind: 'brain', id: 'x' }); return ''; }
+        catch (e) { return String(e); }
+      }, view);
+      check(`Rejected navigation (${view}) keeps the current view and explains why`,
+        error.includes(message) && (await p.locator('#toast').innerText()).includes(message) && await switcher.innerText() === 'Graph');
+    }
+
+    await p.locator('#g-ghost').uncheck();
+    await p.reload();
+    await p.waitForFunction(() => window.__canvas?.BOOTED);
+    check('The selected view and its graph filters restore on this device',
+      await switcher.innerText() === 'Graph' && !await p.locator('#g-ghost').isChecked());
+    const other = await state.browser.newPage({ serviceWorkers: 'block' });
+    try {
+      await other.goto(root); await other.waitForFunction(() => window.__canvas?.BOOTED);
+      check('Another device did not switch to Graph', await other.locator('#view-name').innerText() === 'Canvas');
+      await other.evaluate(() => window.__canvas.openView('graph'));
+      check('Another device retains its own graph filters', await other.locator('#g-ghost').isChecked());
+    } finally { await other.close(); }
   } finally { await ctx.close(); }
 });

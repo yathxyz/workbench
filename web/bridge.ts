@@ -22,7 +22,7 @@
   interface BridgeError { code: string; message: string; [extra: string]: unknown }
   /* Host to page, over the port. */
   type BridgeHostMsg =
-    | { t: 'hello'; contract: string; served?: string[]; keys?: BridgeKeys | null }
+    | { t: 'hello'; contract: string; served?: string[]; keys?: BridgeKeys | null; canvasTouch?: boolean }
     | { t: 'keys'; keys?: BridgeKeys | null }
     | { t: 'ok'; id: string; value: unknown }
     | { t: 'err'; id: string; error?: BridgeError }
@@ -235,7 +235,9 @@
       presence: () => call('room', 'presence', {}), onPeers: (fn: BridgeRoomHandler) => { handlers.set('__peers', new Set([fn])); return () => handlers.delete('__peers'); }, join: () => call('room', 'join', {}),
     });
   }
-  const builders: Record<string, () => unknown> = { sample: makeSample, artifact: makeArtifact, self: makeArtifact, db: makeDb, permissions: makePermissions, downloads: makeDownloads, user: makeUser, room: makeRoom };
+  const builders: Record<string, () => unknown> = { sample: makeSample, artifact: makeArtifact, self: makeArtifact, db: makeDb, permissions: makePermissions, downloads: makeDownloads, user: makeUser, room: makeRoom,
+    open: () => freeze((view: string, target?: JsonObject) => call('open', 'open', { view, target })),
+  };
 
   const memo = new Map<string, Promise<unknown>>();
   function use(name: string): Promise<unknown> {
@@ -264,6 +266,7 @@
   // board pinches its camera, and this page scrolls and zooms nothing meanwhile; one finger alone stays the page's own.
   const fingers = (e: TouchEvent) => Array.from(e.touches, t => ({ id: t.identifier, x: t.clientX, y: t.clientY }));
   const touch = (phase: 'start' | 'move' | 'end') => (e: TouchEvent) => {
+    if (!hello?.canvasTouch) return;
     if (phase === 'move' && (e.touches.length > 1 || pinching) && e.cancelable) e.preventDefault();
     if (phase === 'end' && !e.touches.length) pinching = false;
     send({ t: 'touch', phase, touches: fingers(e) });

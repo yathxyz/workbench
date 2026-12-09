@@ -11,7 +11,7 @@ import { addNode, jumpNode, removeNode, viewCenterWorld } from '../canvas/nodes'
 import { adopt, findFolder, jumpFolder } from '../canvas/selection';
 import { setTags, tagsOf } from '../canvas/tags';
 import { $, clamp, el, uid } from '../core/dom';
-import { activeId, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { activeId, BOOTED, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
@@ -22,6 +22,7 @@ import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
 import { askName, cmd, fuzzy } from '../shell/palette';
 import { ED, edOpen } from './editor';
+import type { ViewContext } from './registry';
 import { isJournal, pages, pageText, setView, VIEW } from './switch';
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
@@ -34,6 +35,9 @@ interface RgState {
   seq: string; fs: Record<string, RgEntry[] | string | null>; home?: string | null; bm: Record<string, string>;
 }
 export const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', fs: {}, home: null, bm: {} };
+let navigatorContext: ViewContext;
+const listings = new Map<string, Promise<void>>();
+let navigation = 0;
 export const FS_PREFIX = 'fs:';
 const rgHome = () => RG.home || '~';
 const isFs = (k: string) => k.startsWith(FS_PREFIX);
@@ -61,12 +65,13 @@ export function rgFsList(path: string): RgEntry[] {
   if (c === undefined) {
     RG.fs[path] = null;
     const pre = h ? '@' + fsHostId(h) + ':' : '';
-    hFetch(h, '/api/ls?path=' + encodeURIComponent(rel)).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(j => {
+    const loading = navigatorContext.files(rel, h ? fsHostId(h) : undefined).then(j => {
       if (rel === '~' && !h && !RG.home) RG.home = j.path;
       RG.fs[path] = j.entries.map((e: LsEntry) => ({ key: FS_PREFIX + pre + j.path.replace(/\/$/, '') + '/' + e.name, name: e.name, kind: e.dir ? 'fsdir' : 'file', dir: e.dir, size: e.size, mtime: e.mtime, link: e.link, host: h, meta: e.mount ? 'mount' : e.nlink! > 1 ? 'hardlink ×' + e.nlink : e.link ? '→ ' + e.link : undefined, ino: e.ino, dev: e.dev, nlink: e.nlink, mount: e.mount }));
       if (rel === '~') { RG.fs[pre + j.path] = RG.fs[path]; if (RG.dir === FS_PREFIX + pre + '~') RG.dir = FS_PREFIX + pre + j.path; }
       renderRanger();
-    }).catch(() => { RG.fs[path] = []; renderRanger(); });
+    }).catch(() => { RG.fs[path] = []; renderRanger(); }).finally(() => listings.delete(path));
+    listings.set(path, loading);
   }
   return RG.fs[path] as RgEntry[] | null || [];
 }
@@ -150,6 +155,7 @@ export function renderRanger() {
   $('#rg-info')!.textContent = info.join('   ');
 }
 export function rgGo(key: string, selKey?: string) {
+  navigation++;
   hashCancelRestore();
   RG.dir = key; RG.filter = ''; RG.filtering = false;
   if (selKey) { const j = rgEntries(key).findIndex(x => x.key === selKey); if (j >= 0) RG.sel[key] = j; }
@@ -163,7 +169,11 @@ function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
   if (e.n) return e.n.kind === 'buffer' && !canvas ? edOpen(e.n) : jumpNode(e.n);
   if (e.note) return noteOpen(e.note);
   if (e.go) return e.go();
-  toast('Files show in the preview. S opens a shell in this directory.');
+  if (e.kind === 'file') {
+    const { h, p } = fsSplit(e.key.slice(FS_PREFIX.length));
+    if (h) toast('No Edwin connection to @' + h.name);
+    else void navigatorContext.open('editor', { kind: 'file', path: p }).catch(() => {});
+  }
 }
 const rgTargets = () => { const { e } = rgCur(); return RG.marks.size ? [...RG.marks] : e ? [e.key] : []; };
 function rgShellHere() {
@@ -176,6 +186,7 @@ function rgShellHere() {
   jumpNode(n, 1, () => live[n.id]?.term?.focus());
 }
 function rgSelect(j: number): void {
+  navigation++;
   if (j !== RG.sel[RG.dir]) hashCancelRestore();
   RG.sel[RG.dir] = j; renderRanger();
 }
@@ -227,8 +238,8 @@ export function rgKey(e: KeyboardEvent): boolean {
     case 'v': list.forEach(x => (RG.marks.has(x.key) ? RG.marks.delete(x.key) : RG.marks.add(x.key))); return renderRanger(), true;
     case 'Escape': RG.marks.clear(); RG.clip = null; RG.filter = ''; return renderRanger(), true;
     case 'r': if (cur?.n) askName('Rename ' + cur.n.name, cur.n.name, v => { cur.n!.name = clean(v); cur.n!.kind === 'frame' ? placeFrame(cur.n) : updateAllTitles(); renderTree(); renderRanger(); dirty(); }); return true;
-    case '+': if (!isFs(RG.dir)) askName('New folder name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const c = viewCenterWorld(); const f = addNode({ kind: 'frame', name: clean(v), ...freeSpot(c.x - 300, c.y - 160, 600, 320), w: 600, h: 320, mode: 'free', shape: 'folder', in: undefined }); if (par) adopt(f, par, null, true); setView('ranger'); rgGo(RG.dir, f.id); }); return true;
-    case 'n': if (!isFs(RG.dir)) askName('New page name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const p = openPage(v, null, true); if (par && p.in !== par.id) adopt(p, par, null, true); setView('ranger'); rgGo(RG.dir, p.id); }); return true;
+    case '+': if (!isFs(RG.dir)) askName('New folder name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const c = viewCenterWorld(); const f = addNode({ kind: 'frame', name: clean(v), ...freeSpot(c.x - 300, c.y - 160, 600, 320), w: 600, h: 320, mode: 'free', shape: 'folder', in: undefined }); if (par) adopt(f, par, null, true); setView('ranger', { kind: 'address', addr: keyToAddr(RG.dir), select: f.id }); }); return true;
+    case 'n': if (!isFs(RG.dir)) askName('New page name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const p = openPage(v, null, true); if (par && p.in !== par.id) adopt(p, par, null, true); setView('ranger', { kind: 'address', addr: keyToAddr(RG.dir), select: p.id }); }); return true;
     case 'S': rgShellHere(); return true;
     case '1': case '2': case '3': case '4': case '5': if (cur?.n?.kind === 'frame') { setMode(cur.n, ['free', 'pack', 'tile', 'stack'][+k - 1] as FrameMode || 'tile'); renderRanger(); } return true;
     case 'f': if (cur?.n) { cur.n.kind === 'frame' ? wsEnter(cur.n) : focusOpen(cur.n); } return true;
@@ -478,6 +489,31 @@ export function noteOpen(r: { path: string; line: number }) {
   if (!FR.on) { toast('Notes open as pages, which need edwind.'); return null; }
   const c = viewCenterWorld(); return frFileOpen(r.path, freeSpot(c.x - 210, c.y - 150, 420, 300), r.line > 1 ? r.line : 0);   // a page when edwind edits it
 }
+function showResolution(r: AddrResolution, select?: string) {
+  if (select) return rgGo(r.key, select);
+  if (r.key !== 'root' && r.n?.kind !== 'frame' && !r.entries.length && !isFs(r.key) && !/^(attn|tag|note|journal|link):$/.test(r.key)) rgGo(rgParent(r.key) || 'root', r.key);
+  else rgGo(r.key);
+}
+
+export async function openNavigatorTarget(t: JsonObject): Promise<void> {
+  if (t.kind === 'file') {
+    const path = t.path as string;
+    if (!/^(\/|~\/)/.test(path)) throw new Error('Navigator files require an absolute path or ~/');
+    const dir = path.slice(0, path.lastIndexOf('/')) || '/';
+    rgGo(FS_PREFIX + dir);
+    const here = navigation;
+    await listings.get(dir);
+    if (VIEW !== 'ranger' || here !== navigation) return;
+    const row = rgEntries(RG.dir).find(e => e.name === path.slice(path.lastIndexOf('/') + 1));
+    if (!row) throw new Error('No file at ' + path);
+    rgGo(RG.dir, row.key);
+    return;
+  }
+  const r = resolveAddr(t.addr as string);
+  if (r.error) throw new Error(r.error);
+  showResolution(r, t.select as string | undefined);
+}
+
 // go to an address: board nodes on the canvas, everything else in the navigator
 export function goAddr(addr: string, push = true): boolean {
   hashCancelRestore();
@@ -493,12 +529,19 @@ export function goAddr(addr: string, push = true): boolean {
       if (WS.cur) { WS.last = WS.cur; WS.cur = null; wsApply(); }
     }
   }
-  else { if (VIEW !== 'ranger') setView('ranger'); const e = r.entries; if (!r.entries.length && !isFs(r.key) && !/^(tag|note|journal|link):$/.test(r.key)) { const par = rgParent(r.key); rgGo(par || 'root', r.key); } else rgGo(r.key); void e; }
+  else setView('ranger', { kind: 'address', addr: r.addr });
   if (push) hashSync(r.addr, true);
   return true;
 }
 const HASH = { busy: false, last: '', pending: '' };
 export function hashCancelRestore(): void { if (!ADOPTING) HASH.pending = ''; }
+// A hidden canvas selection isn't an address for Graph, Tasks or an artifact.
+// Keep explicit incoming links at boot; drop the old surface's hash on navigation.
+export function hashLeaveAddress(): void {
+  if (!BOOTED || !location.hash) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  HASH.last = '';
+}
 export function hashRestore(kind: 'note' | 'board'): void {
   const addr = HASH.pending; if (!addr.startsWith(kind + ':')) return;
   HASH.pending = '';
@@ -518,7 +561,7 @@ export function hashInit(): void {
   } else if (a && !goAddr(start, false) && a.kind === 'board') HASH.pending = start;
   if (HASH.pending) setTimeout(hashCancelRestore, 5000);   // only boot can arm a restore
   addEventListener('hashchange', e => { hashCancelRestore(); if (HASH.busy) return; const a = decodeURIComponent(new URL(e.newURL).hash.slice(1)); if (a && parseAddr(a) && a !== HASH.last) { HASH.last = a; goAddr(a, false); } });
-  setInterval(() => { if (!HASH.pending && !HASH.busy && !document.hidden) hashSync(); }, 1500);
+  setInterval(() => { if ((VIEW === 'canvas' || VIEW === 'ranger') && !HASH.pending && !HASH.busy && !document.hidden) hashSync(); }, 1500);
 }
 // ---- dropping into a tag folder tags the node; dragging between tag folders retags it; out of a tag folder removes the tag
 export function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: FrameNode | null | undefined): void {
@@ -531,7 +574,8 @@ export function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: Fra
   perspRebuild();
 }
 
-export function registerNavigator(): void {
+export function mountNavigator(context: ViewContext): void {
+  navigatorContext = context;
   $('#rg-cur')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const l = rgList(), j = l.findIndex(x => x.key === r.dataset.key); if (j >= 0) { rgSelect(j); if (MODE.v === 'phone' && l[j].kind === 'iattn' && l[j].n) rgOpen(l[j]); } });   // F-A13: on a phone one tap opens an Attention card
   $('#rg-cur')!.addEventListener('dblclick', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row'); if (r) rgOpen(rgCur().e); });
   $('#rg-parent')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const p = rgParent(RG.dir); if (p) rgGo(p, r.dataset.key); });

@@ -10,7 +10,7 @@ import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
-import { frBufNow, frEdLoad, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
+import { frBufNow, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
@@ -20,9 +20,9 @@ import { manualNodes, manualNodesOf, perspBuild, perspChip, perspClear, perspCur
 import { ovlHide, ringRecord } from '../places/ring';
 import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
-import { ED } from '../views/editor';
+import { ED, edRetry } from '../views/editor';
 import { hashRestore, RG } from '../views/navigator';
-import { VIEW } from '../views/switch';
+import { syncArtifactViews } from '../views/switch';
 
 // ------------------------------------------------------------------ persistence
 export let saveT: number | null = null, camT: number | null = null;
@@ -36,14 +36,14 @@ export function dirtyCam() { clearTimeout(camT); camT = setTimeout(() => store.s
 // The view is per device too (localStorage wb-view-<host>, F-A22): the entered workspace, the focus tabs and the
 // perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
 // opens the board as it was made.
-const VIEW_KEYS = ['ws', 'focusTabs', 'persp', 'manual'];
+const VIEW_KEYS = ['view', 'ws', 'focusTabs', 'persp', 'manual', 'edPage'];
 export const viewKey = () => 'wb-view-' + (INFO?.host || location.host);
 export function viewLoad(): Partial<BoardViewState> | null { try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
 let viewSaveDeferred = false;
 export function viewSave() {
   if (!S || !BOOTED) return;
   if (ADOPTING) { viewSaveDeferred = true; return; }
-  store.set(viewKey(), JSON.stringify({ ws: S.ws || null, focusTabs: S.focusTabs || [], persp: perspCur(), desk: DESK.cur, prevDesk: DESK.prev, scratch: DESK.scratch, deskCams: DESK.cams, ring: RING.list, overlay: OVL.ids }));
+  store.set(viewKey(), JSON.stringify({ view: S.view, ws: S.ws || null, focusTabs: S.focusTabs || [], persp: perspCur(), desk: DESK.cur, prevDesk: DESK.prev, scratch: DESK.scratch, deskCams: DESK.cams, ring: RING.list, overlay: OVL.ids }));
   winSave();
 }
 // Desks (§10.8): the current desk, the one before it, the scratch desks and a camera per desk are this device's. snap is the
@@ -260,6 +260,7 @@ export function boardAdopt(b: Board): void {
     deskSlotsFix();
     frameList().filter(f => !live[f.id]).sort((x, y) => depthOf(x) - depthOf(y)).forEach(mount);
     nodeList().filter(n => !live[n.id]).forEach(mount);
+    syncArtifactViews();
     frameList().forEach(placeFrame); nodeList().forEach(place);
     frameList().sort((x, y) => depthOf(y) - depthOf(x)).forEach(f => relayout(f));
     if (p !== 'manual') { perspBuild(p); S.persp = p; perspChip(); wsApply(false); }
@@ -274,7 +275,7 @@ export function boardAdopt(b: Board): void {
     for (const s of S.strokes) inkOwners.add(s.owner);
     inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();
-    if (edStale) { const e = edStale; setTimeout(() => { if (ED.node === e && ED.pre && VIEW === 'editor') frEdLoad(e); }); }   // the read-only Editor shows the newer text
+    if (edStale && ED.pre) { ED.pre.textContent = roText(edStale); edRetry(); }   // the read-only Editor shows the newer text
   } finally { ADOPTING = false; }
   if (viewSaveDeferred) { viewSaveDeferred = false; ringRecord(); viewSave(); }
   hashRestore('board');

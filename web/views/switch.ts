@@ -1,20 +1,28 @@
-import { dirty } from '../board/persistence';
+import { ADOPTING, viewSave } from '../board/persistence';
+import { AGENT_TOOLS, findNode } from '../board/tools';
 import { cam } from '../canvas/camera';
 import { setTool } from '../canvas/input';
+import { jumpBuffer, jumpNode } from '../canvas/nodes';
+import { makeArtifactView, syncArtifactPresentations } from '../cards/artifact';
 import { pdfQuoteJump } from '../cards/pdf';
-import { $, $$ } from '../core/dom';
+import { $ } from '../core/dom';
 import { FR, live, nodeList, S, tool } from '../core/state';
 import { frBufOf } from '../pages/edwin';
+import { openPage } from '../pages/links';
 import { roText } from '../pages/readonly';
 import { ringNote } from '../places/ring';
-import { meshClose, meshRender } from './agents';
-import { edEnsure, edInfo } from './editor';
-import { graphRebuild, graphStart, graphStop } from './graph';
-import { hashCancelRestore, renderRanger } from './navigator';
-import { renderOutline } from './outline';
-import { renderReview } from './review';
-import { brainTasksRefresh, brainTasksStart, brainTasksStop } from './tasks';
-import { boardView, disposeViews, mountView, viewById, type ViewContext } from './registry';
+import { toast } from '../shell/chrome';
+import { openPicker, palSearch } from '../shell/palette';
+import { meshClose, meshRender, mountAgents, openSessionTarget } from './agents';
+import { viewContext } from './context';
+import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
+import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
+import { hashCancelRestore, hashLeaveAddress, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
+import { mountOutline, renderOutline } from './outline';
+import { mountReview, renderReview } from './review';
+import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget } from './tasks';
+import { boardView, disposeViews, mountView, unmountView, viewById, viewIds, type BoardView } from './registry';
+import { targetKind } from './targets';
 
 // ------------------------------------------------------------------ views: one board, several ways to look at it
 // Every view reads and writes the same S (nodes, edges, shapes) and the same page buffers,
@@ -24,21 +32,51 @@ export const pages = () => nodeList().filter(n => n.kind === 'buffer');
 export const pageText = (n: PageNode): string => FR.on && n.buf ? (frBufOf(n)?.text ?? n.snap ?? '') : roText(n);
 export const isJournal = (n: BoardNode): boolean => /^\d{4}-\d\d-\d\d$/.test(n.name);
 export function sortPages(list: PageNode[]): PageNode[] { return list.sort((a, b) => (isJournal(b) as unknown as number - (isJournal(a) as unknown as number)) || (isJournal(a) ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name))); }
-export function setView(v: string) {
-  const next = viewById(v); if (!next) return;
+// UI actions don't consume a result. Scheme, tools and bridge callers use the
+// rejecting operation below; both paths display the same error.
+export function setView(id: string, target?: JsonObject): void {
+  void openView(id, target).catch(() => {});
+}
+
+export async function openView(id: string, target?: JsonObject): Promise<void> {
+  try {
+    if (!S) throw new Error('The board is still loading');
+    if (typeof id !== 'string' || !id || id.length > 8192) throw new Error('Expected a view id');
+    let kind = target === undefined ? undefined : targetKind(target);
+    if (id === 'artifact') {
+      if (kind !== 'artifact') throw new Error('An artifact view needs an artifact id');
+      id = 'artifact:' + target!.id;
+      kind = undefined; // the target identifies the instance
+    }
+    const next = viewById(id);
+    if (!next) throw new Error(`Unknown view: ${id}`);
+    if (kind && (!next.targets?.includes(kind) || !next.receive)) throw new Error(`${next.title} cannot open a ${kind} target`);
+    if (kind) hashCancelRestore();
+    showView(next, !!kind);
+    if (kind) await next.receive!(target!);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 6000);
+    throw e;
+  }
+}
+
+function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
-  if (changed) hashCancelRestore();
-  if (v !== 'canvas') pdfQuoteJump?.finish();
+  if (changed) {
+    hashCancelRestore();
+    if (next.id !== 'ranger' && next.id !== 'canvas') hashLeaveAddress();
+  }
+  if (next.id !== 'canvas') pdfQuoteJump?.finish();
   ringNote();   // the place being left, so the first switch away from it can come back
   const prev = viewById(VIEW); VIEW = next.id;
-  if (S && S.view !== VIEW) { S.view = VIEW; dirty(); }
-  document.body.dataset.view = v;
-  $$('[data-view]').forEach(b => { b.classList.toggle('on', b.dataset.view === v); b.setAttribute('aria-selected', (b.dataset.view === v) as unknown as string); });
+  S.view = next.id; // serialized in this device's view, never in the shared board
+  document.body.dataset.view = next.id;
   if (changed) prev?.hide();
-  next.show();
+  next.show(targeted);
   $('#view-name')!.textContent = next.title;
   if (next.id !== 'canvas') { if (tool !== 'select') setTool('select'); $('#st-addr')!.textContent = next.title; $('#st-zoom')!.textContent = ''; }
   ringNote();
+  if (changed && ADOPTING) viewSave(); // defer until adoption finishes, even though ringNote is paused
 }
 // Pages changed somewhere: refresh whichever non-canvas view is showing.
 export function refreshViews() {
@@ -54,17 +92,79 @@ function showCanvas() {
   requestAnimationFrame(() => { for (const n of nodeList()) live[n.id]?.fitNow?.(); });
 }
 
+const artifacts = new Map<string, ArtifactNode>();
+
+export function registerArtifactView(n: ArtifactNode): void {
+  if (artifacts.get(n.id) === n) return;
+  const { view, element } = makeArtifactView(n);
+  document.body.append(element);
+  mountView(view, element, viewContext(view.id, openView));
+  artifacts.set(n.id, n);
+}
+
+// Board adoption updates surviving nodes in place. A removed/replaced node
+// cannot lend its sandbox, outstanding calls or grants to its successor.
+export function syncArtifactViews(): void {
+  syncArtifactPresentations();
+  for (const [id, n] of artifacts) if (S.nodes[id] !== n) {
+    const key = 'artifact:' + id;
+    if (VIEW === key) setView('canvas');
+    unmountView(key);
+    artifacts.delete(id);
+  }
+  for (const n of nodeList()) if (n.kind === 'artifact') registerArtifactView(n);
+  const active = viewById(VIEW);
+  if (active && VIEW.startsWith('artifact:')) $('#view-name')!.textContent = active.title;
+}
+
+export function pickView(): void {
+  openPicker('Switch view', viewIds().map(id => ({
+    k: 'view', l: viewById(id)!.title, s: id, run: () => setView(id),
+  })));
+}
+
+function openCanvasTarget(t: JsonObject): void {
+  const n = Object.hasOwn(S.nodes, t.id as string) && S.nodes[t.id as string];
+  if (!n || (t.kind === 'page' && n.kind !== 'buffer')) throw new Error('No such ' + t.kind + ': ' + t.id);
+  if (n.kind === 'buffer' && typeof t.pos === 'number') jumpBuffer(n, t.pos);
+  else jumpNode(n);
+}
+
 export function registerViews(): void {
-  const context: ViewContext = { controls: $$('[data-view]'), select: setView };
   for (const view of [
-    boardView('canvas', 'Canvas', showCanvas),
-    boardView('ranger', 'Navigator', renderRanger),
-    boardView('graph', 'Graph', graphStart, graphStop),
-    boardView('editor', 'Editor', edEnsure),
-    boardView('outline', 'Outline', renderOutline),
-    boardView('tasks', 'Tasks', brainTasksStart, brainTasksStop, brainTasksRefresh),
-    boardView('review', 'Review', renderReview),
-    boardView('agents', 'Agents', meshRender, meshClose),
-  ]) mountView(view, $(view.id === 'canvas' ? '#viewport' : '#v-' + view.id)!, context);
+    boardView('canvas', 'Canvas', { enter: showCanvas, targets: ['node', 'page'], receive: openCanvasTarget }),
+    boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, targets: ['address', 'file'], receive: openNavigatorTarget }),
+    boardView('graph', 'Graph', { mount: mountGraph, enter: graphStart, leave: graphStop, targets: ['node'], receive(t) {
+      const id = t.id as string;
+      if (!G.N.has(id)) throw new Error('No visible graph node: ' + id);
+      graphSelect(id); graphCenter(id);
+    } }),
+    boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: ['file', 'buffer', 'page', 'scratch'], receive: openEditorTarget }),
+    boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline }),
+    boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: ['brain'], receive: openTaskTarget }),
+    boardView('review', 'Review', { mount: mountReview, enter: renderReview }),
+    boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshClose, enterOnTarget: false, targets: ['session', 'observed', 'agent-row'], receive: openSessionTarget }),
+  ]) {
+    const context = viewContext(view.id, openView);
+    context.commands.register(`wb-view-${view.id}`, `Open the ${view.title} view.`, () => context.open(view.id));
+    mountView(view, $(view.id === 'canvas' ? '#viewport' : '#v-' + view.id)!, context);
+  }
+
+  AGENT_TOOLS.push({
+    name: 'open_view', description: 'Open a view, optionally on data. Examples: editor on {kind:\"file\",path}, tasks on {kind:\"brain\",id}, agents on {kind:\"session\",sid}, artifact on {kind:\"artifact\",id}. A string target retains the board tool’s canvas search, graph node or editor page-name behavior.',
+    inputSchema: { type: 'object', properties: { view: { type: 'string' }, page: { type: 'string' }, target: { oneOf: [{ type: 'string' }, { type: 'object' }] } }, required: ['view'] },
+    async run({ view, target, page }: { view: string; target?: string | JsonObject; page?: string }) {
+      if (view === 'editor' && (page || typeof target === 'string')) {
+        const name = page || target as string, n = findNode(name) || openPage(name, null, true);
+        await openView(view, { kind: 'page', id: n.id }); return 'editor showing ' + n.name;
+      }
+      if (typeof target === 'string') {
+        if (view === 'canvas') { await openView(view); const hit = palSearch(target)[0]; if (!hit) throw new Error('No match: ' + target); hit.run(); }
+        else if (view === 'graph') { const n = findNode(target); if (!n) throw new Error('Unknown node: ' + target); await openView(view, { kind: 'node', id: n.id }); }
+        else throw new Error(view + ' needs a plain target object');
+      } else await openView(view, target);
+      return 'showing ' + view;
+    },
+  });
   addEventListener('pagehide', e => { if (!e.persisted) disposeViews(); });
 }

@@ -64,7 +64,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents';
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
@@ -243,6 +243,7 @@ interface PerspSnapshot {
 type PlaceKey = string;
 /* The view keys one window keeps in localStorage wb-view-<host>. */
 interface BoardViewState {
+  view?: ViewName;
   ws: string | null; focusTabs: string[]; persp: PerspName;
   desk: number | string | null; prevDesk: number | string | null;
   scratch: Desk[]; deskCams: Record<string, Cam>; ring: PlaceKey[]; overlay: PlaceKey[];
@@ -611,11 +612,11 @@ interface SampleResult { text: string; truncated?: boolean; modelTierApplied?: s
 /* Options for a model sample: streaming callbacks and a cancel signal. */
 interface SampleOpts { onText?: (text: string) => void; onTool?: (call: { callId: string; name: string; input: AgentToolInput }) => unknown; signal?: AbortSignal; [k: string]: unknown }
 
-// ---- the artifact bridge: a MessagePort per artifact card
+// ---- the artifact bridge: a MessagePort per sandbox document (card or view)
 
 /* Host to artifact page. */
 type ArtHostMsg =
-  | { t: 'hello'; contract: string; served: string[]; keys: { leader?: string } | null }
+  | { t: 'hello'; contract: string; served: string[]; keys: { leader?: string } | null; canvasTouch: boolean }
   | { t: 'keys'; keys: { leader?: string } | null }   // the leader key changed
   | { t: 'ok'; id: string; value: unknown }
   | { t: 'err'; id: string; error: { code: string; message: string; [extra: string]: unknown } }
@@ -736,6 +737,7 @@ interface EdwinApi {
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
+    close(b: EdwinBuffer): void;
     call(req: { cmd: string; args: unknown[]; ctx: object }): Promise<any>; // any: each edwind command answers its own shape
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
@@ -751,10 +753,12 @@ interface EdwinApi {
     wireWindow?: (w: EdwinWindow) => void;
     renderOverlay?: () => void;
     postCommand?: (cmd: unknown, b: EdwinBuffer, failed: boolean) => void;
+    syncBufferState?: (msg: { t: string; buf?: string }) => void;
     beforeUserInit?: () => void;   // run by Ed.boot between the shipped Scheme files and the user's init.scm
   };
   Keymap: new (name?: string | null) => EdwinKeymap;
   message(text: string): void;
+  readMini(prompt: string, initial: string, complete: () => string[], opts: { require: boolean }): Promise<string>;
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
   bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
   setLeaderKey(name: string): void;
@@ -803,8 +807,12 @@ interface EdwinLisp {
   set(name: string, v: unknown): unknown;
   intern(name: string): { name: string };
   Sym: new (...a: never[]) => { name: string };
+  Pair: new (...a: never[]) => { car: unknown; cdr: unknown };
+  NIL: object;
+  signal(kind: string, message: string): never;
+  resetOps(): void;
   cmdName(x: unknown): string;
-  CMD(name: string, spec: string, args: string, doc: string, fn: (args: unknown[]) => unknown): unknown;
+  CMD(name: string, spec: string | (() => Promise<unknown[]>), args: string, doc: string, fn: (args: unknown[]) => unknown): unknown;
 }
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */

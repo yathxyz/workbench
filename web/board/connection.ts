@@ -103,7 +103,7 @@ export const RPC_EVENTS: RpcEventHandlers = {
       const b = live.$agents?.backend;
       if (b instanceof AcpBackend && b.n.id === sid) b.transcript?.forgetChoices();
     }
-    statusRender();
+    statusRender(); meshChanged(); // a reconnect can replace the last surviving session with an empty list
   },
   session: m => sessPut(m.session),
   gone: m => {

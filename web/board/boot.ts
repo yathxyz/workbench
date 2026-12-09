@@ -21,8 +21,8 @@ import { wsRestore } from '../places/workspace';
 import { detectMode, setTheme, sideTab, toast, toggleDock } from '../shell/chrome';
 import { keyLabel } from '../shell/palette';
 import { hashInit, RG } from '../views/navigator';
-import { wireReview } from '../views/review';
-import { setView } from '../views/switch';
+import { viewById } from '../views/registry';
+import { setView, syncArtifactViews } from '../views/switch';
 import { PANE_W, setPaneW, setTreeW, toggleSide, TREE_W, wirePaneGrip } from '../views/tasks';
 
 // ------------------------------------------------------------------ seed board
@@ -136,10 +136,13 @@ export async function boot() {
   if (fresh) { Object.assign(cam(), camTarget(-30, -50, 2960, 1180, 1)); applyCam(); } else applyCam();
   if (fresh) requestAnimationFrame(() => setTimeout(() => { seedInk(); dirty(); }, 60));
   if (fresh) setTimeout(() => toast(`${keyLabel('Mod-K')} finds anything and runs any command · Alt-2 navigator · drag items into folders · ? for keys`, 7000), 600);
-  setView(S.view || (fresh && innerWidth < 760 ? 'ranger' : 'canvas'));
+  syncArtifactViews();
+  const savedView = view.view || S.view;
+  if (savedView && !viewById(savedView)) toast('Saved view is no longer available: ' + savedView);
+  setView(savedView && viewById(savedView) ? savedView : fresh && innerWidth < 760 ? 'ranger' : 'canvas');
   ($$('.needs-mesh') as HTMLElement[]).forEach(e => { e.hidden = !INFO?.mesh; });
   sideTab();
-  wireReview(); detectMode();
+  detectMode();
   if (view.persp && view.persp !== 'manual' && PERSP_NAMES[view.persp]) { perspSet(view.persp, true); if (perspCur() === 'fs') setTimeout(() => { perspEdgesRebuild(); renderLinks(); }, 300); }
   deskRestore(view); winInit();
   wsRestore(); focusRestoreTabs();

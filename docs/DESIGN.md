@@ -1750,6 +1750,17 @@ The stream ends when wb-web shuts down.
 
 The board is served by wb-web. An empty store or Reset Board opens the seed board; a server without an edit socket displays pages read-only. Camera, desks, workspaces and focus tabs remain per-device state.
 
+The view switcher lists peer presentations of the same data, including each stored HTML artifact by name.
+Switching presentations does not copy the target to the canvas.
+The selected view and view-specific preferences are local to the device; a board update from another window does not switch views.
+A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-view "tasks" '((kind . "brain") (id . "…")))` or `(wb-open-view "graph")`.
+Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.
+Targets are data descriptors, not Scheme forms to evaluate: an editor file uses `path`, a page or buffer uses `id`, and a hub session uses `sid` with optional source and incarnation (`epoch`).
+Opening the active view delivers the new target to its existing mount; an unknown destination or unsupported target reports an error.
+A full-size artifact uses the same opaque sandbox and grants as its card.
+To request navigation, an artifact declares `open`, obtains `const open = await wb.use("open")`, and calls, for example, `await open("editor", {kind: "file", path})`; an undeclared capability returns `null`, and a denied call rejects.
+The card's **Open as view** action and the `asView: true` option on `publish_artifact` select the same presentation as `(wb-open-view "artifact" '((kind . "artifact") (id . "…")))`.
+
 When the browser loads a board or takes another device's changes, it drops retired cards, references to them and their edges. Surviving cards, ink, shapes and layouts remain on the board; the next edit saves the cleaned board. The store's Edwin migration guard still applies (§3.5.5).
 
 **Fixes.**

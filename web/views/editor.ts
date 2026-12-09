@@ -1,40 +1,91 @@
 import { ask } from '../board/connection';
-import { dirty } from '../board/persistence';
-import { jumpBuffer } from '../canvas/nodes';
 import { $, el } from '../core/dom';
 import { FR, pathOf, S, TODAY } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
-import { frEdLoad } from '../pages/edwin';
+import { frDown, type TextRef } from '../pages/edwin';
 import { findPage, openPage } from '../pages/links';
 import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
-import { hashCancelRestore } from './navigator';
-import { isJournal, pages, pageText, setView, sortPages, VIEW } from './switch';
+import type { ViewContext } from './registry';
+import { isJournal, openView, pages, pageText, sortPages, VIEW } from './switch';
 
-// ------------------------------------------------------------------ editor view: one page as a full text editor
-// The editor is a second Edwin frame on the page's shared buffer (R9.14), so anchors, ink and backlinks on the canvas
-// follow edits made here. A read-only page (no edwind) shows its text.
-interface EdViewState { node: PageNode | null; next?: PageNode | null; frame?: EdwinFrame | null; pre?: HTMLElement | null }
+// The Editor is a view onto text, not its owner. On a page it shares the canvas card's
+// replica, so anchors, ink and backlinks follow its edits. Without Edwin it shows the page snapshot.
+interface EdViewState { node: PageNode | null; frame?: EdwinFrame | null; pre?: HTMLElement | null }
 export const ED: EdViewState = { node: null };
+let context: ViewContext, current: TextRef | null = null, life: AbortController | null = null, position: number | undefined;
 export function edEnsure() {
-  const n = (ED.node && S.nodes[ED.node.id]) ? ED.node : (S.nodes[S.edPage!] as PageNode | undefined || findPage(TODAY) || sortPages(pages())[0]);
-  if (n) edLoad(n); else renderEdList();
+  if (life) return;
+  if (current && current.kind !== 'page') { void edLoad(current, null, position).catch(() => {}); return; }
+  const saved = context.state.read()?.page;
+  const restored = typeof saved === 'string' ? S.nodes[saved] : null;
+  const n = ED.node && S.nodes[ED.node.id] === ED.node ? ED.node : restored?.kind === 'buffer' ? restored
+    : S.nodes[S.edPage!] || findPage(TODAY) || sortPages(pages())[0];
+  if (n?.kind === 'buffer') void edLoad({ kind: 'page', id: n.id }, n, current?.kind === 'page' && current.id === n.id ? position : undefined).catch(() => {});
+  else renderEdList();
 }
 export function edOpen(n: BoardNode | null | undefined, pos?: number) {
-  if (!n || n.kind !== 'buffer') return;
-  hashCancelRestore();
-  ED.next = n;
-  if (VIEW !== 'editor') setView('editor');
-  edLoad(n, pos);
+  if (n?.kind === 'buffer') void openView('editor', pos == null ? { kind: 'page', id: n.id } : { kind: 'page', id: n.id, pos }).catch(() => {});
 }
-function edLoad(n: PageNode, pos?: number) {
-  if (FR.on) return frEdLoad(n, pos);   // a second frame on the shared buffer (R9.14)
-  ED.next = null; ED.node = n; S.edPage = n.id; dirty();
-  ED.pre = el('pre', 'ro-text ed-ro', roText(n));
-  $('#ed-host')!.replaceChildren(ED.pre, el('div', 'fr-off', roNotice(n)));
-  if (pos != null) roScrollTo(n, pos);
-  $('#ed-crumb')!.textContent = pathOf(n.id);
-  renderEdList(); edInfo();
+export function edHide() {
+  if (ED.frame) {
+    position = ED.frame.point();
+    // On return use the same (possibly renamed, possibly still offline) replica.
+    if (current?.kind === 'file' || current?.kind === 'buffer') current = { kind: 'buffer', id: ED.frame.buffer.id };
+  }
+  life?.abort(); life = null; ED.frame = null; ED.pre = null;
+  clearTimeout(edInfoT);
+  $('#ed-host')!.replaceChildren();
+}
+export function openEditorTarget(t: JsonObject): Promise<void> {
+  const ref = t as TextRef, n = ref.kind === 'page' ? S.nodes[ref.id] : null;
+  if (ref.kind === 'page' && n?.kind !== 'buffer') throw new Error(`Unknown page: ${ref.id}`);
+  return edLoad(ref, n?.kind === 'buffer' ? n : null, t.pos as number | undefined);
+}
+export function edRetry() {
+  const n = ED.node;
+  if (n && S.nodes[n.id] === n && ED.pre && VIEW === 'editor' && FR.online && !FR.hold.has(n.id)) void edLoad({ kind: 'page', id: n.id }, n, position).catch(() => {});
+}
+async function edLoad(ref: TextRef, n: PageNode | null, pos?: number) {
+  if (ED.frame && (ref.kind === 'file' ? current?.kind === 'file' && current.path === ref.path : current?.kind === ref.kind && current.id === ref.id)) {
+    if (pos != null) ED.frame.setPoint(Math.min(pos, ED.frame.buffer.text.length));
+    ED.frame.focus(); return;
+  }
+  edHide();
+  const { signal } = life = new AbortController();
+  ED.node = n; current = ref; position = pos;
+  if (n) context.state.write({ page: n.id });
+  const label = n ? pathOf(n.id) : ref.kind === 'file' ? ref.path : ref.id;
+  $('#ed-crumb')!.textContent = label;
+  $('#ed-canvas')!.hidden = !n;
+  $('.ed-info')!.hidden = !n;
+  renderEdList();
+  const host = $('#ed-host')!;
+  const readonly = (notice: string) => {
+    ED.pre = el('pre', 'ro-text ed-ro', roText(n!));
+    host.replaceChildren(ED.pre, el('div', 'fr-off', notice));
+    if (pos != null) roScrollTo(n!, pos);
+    edInfo();
+  };
+  if (n && !FR.on) { readonly(roNotice(n)); return; }
+  const root = el('div', 'fr-ed');
+  host.replaceChildren(el('div', 'fr-snap', n && !n.buf ? 'Moving this page to edwind…' : 'Opening…'), root);
+  try {
+    const frame = await context.frame(root, ref, signal);
+    if (signal.aborted) return;
+    ED.frame = frame;
+    root.previousElementSibling?.remove();
+    if (pos != null) frame.setPoint(Math.min(pos, frame.buffer.text.length));
+    requestAnimationFrame(() => { if (!signal.aborted && VIEW === 'editor') frame.focus(); });
+    edInfo();
+  } catch (e) {
+    if (signal.aborted) return;
+    if (n && S.nodes[n.id] === n) {
+      const notice = frDown() ? `${FR.failed ? 'The page editor runtime did not load' : 'edwind is not connected'}: this page is read-only until it is back${n.buf ? ' (its first lines)' : ''}` : e.message;
+      readonly(notice); return;
+    }
+    host.replaceChildren(el('div', 'fr-off', `${label}: ${e.message}`)); throw e;
+  }
 }
 export function renderEdList() {
   const q = ($('#ed-filter') as HTMLInputElement).value.trim().toLowerCase(), list = $('#ed-list')!;
@@ -99,9 +150,10 @@ export function edInfo() {
   }, 120);
 }
 
-export function registerEditor(): void {
+export function mountEditor(ctx: ViewContext): void {
+  context = ctx;
   $('#ed-filter')!.addEventListener('input', renderEdList);
   $('#ed-new')!.onclick = () => ask('New page name', '', name => edOpen(openPage(name, ED.node, true)));
   $('#ed-today')!.onclick = () => edOpen(openPage(TODAY, null, true));
-  $('#ed-canvas')!.onclick = () => { const n = ED.node; if (!n) return; const pos = ED.frame ? ED.frame.point() : 0; setView('canvas'); jumpBuffer(n, pos); };
+  $('#ed-canvas')!.onclick = () => { if (ED.node) void context.open('canvas', { kind: 'page', id: ED.node.id, pos: ED.frame?.point() ?? position ?? 0 }).catch(() => {}); };
 }

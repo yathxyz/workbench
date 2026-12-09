@@ -505,25 +505,27 @@ export function pdfFromDevice() {
   inp.click();
 }
 // File-backed artifact: the HTML file is the source of truth; any agent (claude code, oh-my-pi, a script) writes it and the node republishes and reloads.
-export async function artFromFile(n: ArtifactNode, L: LiveEntry): Promise<boolean> {
-  const st = await (await fetch(`/api/stat?path=${encodeURIComponent(n.file!)}`)).json();
+export async function artFromFile(n: ArtifactNode, signal?: AbortSignal): Promise<boolean> {
+  const path = n.file!;
+  const st = await (await fetch(`/api/stat?path=${encodeURIComponent(path)}`, { signal })).json();
   if (!st.exists) throw new Error('no such file');
   if (st.mtime === n.fileMtime && n.head) return false;
-  const r = await fetch(`/api/cat?path=${encodeURIComponent(n.file!)}&limit=6000000`), j = await r.json();   // /api/cat answers {path, text, size}
+  const r = await fetch(`/api/cat?path=${encodeURIComponent(path)}&limit=6000000`, { signal }), j = await r.json();   // /api/cat answers {path, text, size}
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   if (j.text === '(binary file)') throw new Error('not a text file');
   const before = n.head;
-  await artPublish(n, { html: j.text });   // the server names versions by content: an unchanged file keeps its head
+  if (n.file !== path || S.nodes[n.id] !== n) return false;
+  await artPublish(n, { html: j.text }, n.head ? undefined : n.capabilities, signal);   // an unchanged file keeps its head
   n.fileMtime = st.mtime; dirty();
   return n.head !== before;
 }
 export function artWatch(n: ArtifactNode) {
   if (!n.file) return;
   const tick = async () => {
-    const L = live[n.id]; if (!L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
+    const L = live[n.id]; if (!n.file || !L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
     try {
       const st = await (await fetch(`/api/stat?path=${encodeURIComponent(n.file!)}`)).json();
-      if (st.exists && st.mtime !== n.fileMtime) { const before = n.head; await artFromFile(n, L); if (n.head !== before) { artMount(n, L); updateTitle(n); } else n.fileMtime = st.mtime; }
+      if (st.exists && st.mtime !== n.fileMtime && S.nodes[n.id] === n) { const before = n.head; await artFromFile(n); if (n.head !== before) { artMount(n, L); updateTitle(n); } else n.fileMtime = st.mtime; }
     } catch {}
   };
   if (!n._poll) n._poll = setInterval(tick, 2000);

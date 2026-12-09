@@ -5,9 +5,8 @@ import { setTool, shellDefault } from '../canvas/input';
 import { artMount } from '../cards/artifact';
 import { $, el } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from '../core/state';
-import { openPalette } from './palette';
 import { graphColors, graphDraw } from '../views/graph';
-import { VIEW } from '../views/switch';
+import { pickView, VIEW } from '../views/switch';
 import { toggleSide } from '../views/tasks';
 
 // ------------------------------------------------------------------ toast, ask, copy
@@ -63,7 +62,7 @@ export function detectMode() { setDeviceMode(penSeen ? 'tablet' : (innerWidth < 
 export function registerChrome(): void {
   $('#toggle-draw')!.onclick = () => toggleDock('draw');
   $('#toggle-new')!.onclick = () => toggleDock('new');
-  $('#view-name')!.onclick = () => openPalette('>view ');
+  $('#view-name')!.onclick = pickView;
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (!S?.theme || S.theme === 'auto') setTheme('auto'); });
 }
 

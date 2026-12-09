@@ -1,44 +1,61 @@
-// A view owns an existing element for the lifetime of the page. The canvas is the
-// surface underneath the panels: switching away must not hide or detach its cards.
+import type { frViewFrame } from '../pages/edwin';
+import type { viewCommands } from '../shell/view-commands';
+import type { sessionClient } from './sessions';
+import type { brainClient } from './brain';
+
 export interface ViewContext {
-  controls: HTMLElement[];
-  select(id: ViewName): void;
+  frame: typeof frViewFrame;
+  files(path: string, source?: string): Promise<{ path: string; entries: LsEntry[] }>;
+  brain: typeof brainClient;
+  sessions: typeof sessionClient;
+  commands: typeof viewCommands;
+  state: { read(): JsonObject | null; write(value: JsonObject): void };
+  open(viewId: string, target?: JsonObject): Promise<void>;
 }
 export interface BoardView {
   readonly id: ViewName;
   readonly title: string;
   mount(element: HTMLElement, context: ViewContext): void;
-  show(): void;
+  show(targeted?: boolean): void;
+  readonly targets?: readonly string[];
+  receive?(target: JsonObject): void | Promise<void>;
   hide(): void;
   dispose(): void;
 }
 
-export function boardView(id: ViewName, title: string, enter: () => void, leave?: () => void, refresh = enter): BoardView {
+interface Panel {
+  enter(): void;
+  mount?(context: ViewContext): void;
+  leave?(): void;
+  refresh?(): void;
+  targets?: readonly string[];
+  receive?(target: JsonObject): void | Promise<void>;
+  // The target itself chooses the editor buffer; don't start a competing default open.
+  enterOnTarget?: boolean;
+}
+
+export function boardView(id: ViewName, title: string, panel: Panel): BoardView {
   let pane: HTMLElement;
-  let controls: HTMLElement[];
   let shown = false;
   return {
-    id, title,
+    id, title, targets: panel.targets, receive: panel.receive,
     mount(element, context) {
       pane = element;
-      controls = context.controls.filter(button => button.dataset.view === id);
-      for (const button of controls) button.onclick = () => context.select(id);
+      panel.mount?.(context);
     },
-    show() {
+    show(targeted = false) {
       if (id !== 'canvas') pane.hidden = false;
-      const draw = shown ? refresh : enter;
+      const wasShown = shown;
       shown = true;
-      draw();
+      if (targeted && (wasShown || panel.enterOnTarget === false)) return;
+      if (wasShown && panel.refresh) panel.refresh(); else panel.enter();
     },
     hide() {
       if (id !== 'canvas') pane.hidden = true;
-      if (shown) leave?.();
+      if (shown) panel.leave?.();
       shown = false;
     },
-    dispose() {
-      this.hide();
-      for (const button of controls) button.onclick = null;
-    },
+    dispose() { this.hide(); },
   };
 }
 
@@ -50,6 +67,11 @@ export function mountView(view: BoardView, element: HTMLElement, context: ViewCo
   if (views.has(view.id)) throw new Error('Duplicate view: ' + view.id);
   view.mount(element, context);
   views.set(view.id, view);
+}
+
+export function unmountView(id: string): void {
+  views.get(id)?.dispose();
+  views.delete(id);
 }
 
 export function disposeViews(): void {

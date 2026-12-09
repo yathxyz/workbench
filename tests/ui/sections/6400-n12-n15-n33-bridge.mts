@@ -5,8 +5,9 @@ import { api, boardFile, dpage, settled } from '../daemon.mts';
 // head in an opaque-origin srcdoc frame with the bridge, as block cards do.
 await section('N12-N15, N33', async () => {
   const P = await dpage();
+  let root: string | null = null;
   try {
-    const id: string = await P.evaluate(async () => (await window.__canvas.newArtifact('n12')).id);
+    const id: string = root = await P.evaluate(async () => (await window.__canvas.newArtifact('n12')).id);
     const frameOf = async () => (await P.$(`.node[data-id="${id}"] .art-frame`))?.contentFrame();
     const live = await until(() => P.evaluate((id: string) => { const C = window.__canvas, L = C.live[id], f = L?.frame as HTMLIFrameElement; return L?.hello ? { srcdoc: f.hasAttribute('srcdoc'), src: f.getAttribute('src'), sandbox: f.getAttribute('sandbox'), notice: L.notice.hidden, head: C.S.nodes[id].head } : null; }, id), 10000);
     const srv = await (await api('/api/artifact/' + id)).json();
@@ -43,6 +44,73 @@ await section('N12-N15, N33', async () => {
     const ran = await until(async () => { const f = await frameOf(); return f && await f.evaluate(() => document.getElementById('v4')?.dataset.ran).catch(() => null); }, 8000);
     const caps = await P.evaluate((id: string) => Object.keys(window.__canvas.S.nodes[id].capabilities).sort().join(), id);
     check('N15: a files artifact runs its own script (inlined: there is no origin to serve it from), and capabilities published elsewhere reach the node', files.status === 200 && ran === '1' && caps === 'db,downloads', JSON.stringify({ status: files.status, ran, caps }));
-    await P.evaluate((id: string) => window.__canvas.removeNode(id), id); await settled(P);
-  } finally { await P.close(); }
+    await P.locator(`.node[data-id="${id}"] button[title="Open as view"]`).click();
+    const pane = (id: string) => `.artifact-view[data-artifact="${id}"]`;
+    const viewFrame = async (id: string, marker: string) => {
+      await P.frameLocator(`${pane(id)} iframe`).locator(marker).waitFor({ state: 'attached' });
+      return (await (await P.$(`${pane(id)} iframe`))!.contentFrame())!;
+    };
+    const fv = await viewFrame(id, '#v4[data-ran="1"]');
+    const isolated = await fv.evaluate(async () => {
+      let blocked = false; try { void parent.document.title; } catch (e) { blocked = e instanceof DOMException && e.name === 'SecurityError'; }
+      return { origin: self.origin, blocked, ran: document.querySelector<HTMLElement>('#v4')!.dataset.ran, open: await wb.use('open') };
+    });
+    check('Open as view runs the files page full-size in its own opaque sandbox, without undeclared open',
+      isolated.origin === 'null' && isolated.blocked && isolated.ran === '1' && isolated.open === null &&
+      await P.locator(pane(id)).isVisible() && await fv.frameElement().then(e => e.evaluate(f =>
+        f instanceof HTMLIFrameElement && f.clientWidth === f.parentElement!.clientWidth && f.clientHeight === f.parentElement!.clientHeight)), JSON.stringify(isolated));
+
+    // Both bridges start their ids at c1. Unsubscribing a card must not remove the view's listener.
+    const card = (await frameOf())!;
+    const stop = await card.evaluateHandle(async () => (await wb.use('db')).doc('watch/card').onSnapshot(() => {}));
+    await card.evaluate(async () => (await wb.use('db')).doc('watch/card').get());
+    await fv.evaluate(async () => {
+      const db = await wb.use('db'); db.doc('watch/view').onSnapshot((snap: { data(): { v: number } | undefined }) => { document.body.dataset.seen = String(snap.data()?.v); });
+      await db.doc('watch/view').get();   // the subscription has reached the host
+    });
+    await stop.evaluate((unsubscribe: () => void) => unsubscribe()); await stop.dispose();
+    await card.evaluate(async () => (await wb.use('db')).doc('watch/card').get());   // the unsubscribe reached the host too
+    const seen = await fv.evaluate(async () => { await (await wb.use('db')).doc('watch/view').set({ v: 42 }); return document.body.dataset.seen; });
+    check('A card cannot cancel another presentation’s subscription with the same call id', seen === '42', seen);
+
+    const publish = (name: string, html: string, capabilities: Record<string, object>) => P.evaluate(async args => {
+      const C = window.__canvas; await C.AGENT_TOOLS.find((t: AgentTool) => t.name === 'publish_artifact').run({ ...args, asView: true });
+      return Object.values<ArtifactNode>(C.S.nodes).find(n => n.kind === 'artifact' && n.name === args.name)!.id;
+    }, { name, html, capabilities });
+    const agent = await publish('view-cap', '<p id="first">first</p>', { open: {} });
+    try {
+      let av = await viewFrame(agent, '#first');
+      const denied = av.evaluate(async () => {
+        try { await (await wb.use('open'))('graph'); return 'opened'; } catch (e) { return e.code; }
+      });
+      await P.click('#grant-deny');
+      check('An agent-created artifact view cannot navigate after denial', await denied === 'not_granted' &&
+        await P.evaluate(id => document.body.dataset.view === `artifact:${id}`, agent));
+
+      // Replacing the declarations with an empty set removes open and its grant in both presentations.
+      await publish('view-cap', '<p id="second">second</p>', {});
+      av = await viewFrame(agent, '#second');
+      check('Publishing no capabilities removes open and its previous decision', await av.evaluate(async () => await wb.use('open') === null) &&
+        await P.evaluate(id => !Object.hasOwn(window.__canvas.S.nodes[id].grants, 'open'), agent));
+      await publish('view-cap', '<p id="third">third</p>', { open: {} });
+      av = await viewFrame(agent, '#third');
+      const allowed = av.evaluate(async id => { await (await wb.use('open'))('artifact', { kind: 'artifact', id }); }, id);
+      await P.click('#grant-allow'); await allowed;
+      check('Explicitly granted open delivers the requested target and shares the grant with the card',
+        await P.evaluate(({ agent, id }) => document.body.dataset.view === `artifact:${id}` && window.__canvas.S.nodes[agent].grants.open === 'granted', { agent, id }) &&
+        await P.frameLocator(`.node[data-id="${agent}"] iframe`).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
+
+      // A pending prompt belongs to the requesting document, not a future node with that id.
+      await publish('n12', '<!doctype html><html><p id="request">request</p></html>', { open: {} });
+      const requesting = await viewFrame(id, '#request');
+      await requesting.evaluate(() => { void wb.use('open').then(open => open('graph')).catch(() => {}); });
+      await P.locator('#grant').waitFor({ state: 'visible' });
+      await P.evaluate(id => window.__canvas.removeNode(id), id);
+      check('Removing an artifact dismisses its pending grant and disposes its full-size presentation',
+        await P.locator('#grant').isHidden() && await P.locator(pane(id)).count() === 0 && await P.evaluate(() => document.body.dataset.view === 'canvas'));
+    } finally { await P.evaluate(id => window.__canvas.removeNode(id), agent); }
+  } finally {
+    try { if (root) await P.evaluate(id => { if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, root); await settled(P); }
+    finally { await P.close(); }
+  }
 });

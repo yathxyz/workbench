@@ -5,7 +5,7 @@ import { AGENT_TOOLS, findNode, getSample, pulse, str } from '../board/tools';
 import { activity } from '../canvas/camera';
 import { updateTitle } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
-import { frameTouch } from '../canvas/input';
+import { frameTouch, frameTouchDrop } from '../canvas/input';
 import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, el, uid } from '../core/dom';
@@ -16,13 +16,14 @@ import { pageEdit, pagePoint, pageSetText, pageState, pageTextFull } from '../pa
 import { leaderKeyName, leaderOpen, leaveCard } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { askName, cmd, openPicker } from '../shell/palette';
-import { pageText, setView, VIEW } from '../views/switch';
+import type { BoardView, ViewContext } from '../views/registry';
+import { openView, pageText, setView, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
 // routing model requests to the daemon.
-const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room'];
-const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself' };
+const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room', 'open'];
+const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data' };
 export const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
 let BRIDGE_SRC: string | null = null;
 async function bridgeSrc(): Promise<string> {
@@ -33,22 +34,40 @@ async function bridgeSrc(): Promise<string> {
 const ART_SKELETON = '<style>:root{color-scheme:light;box-sizing:border-box}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>';
 function wrapFragment(fragment: string, bridge: string, theme?: string): string {
   const b = `<script>${bridge.replace(/<\/script/g, '<\\/script')}<\/script>`;
-  if (/^\s*<!doctype/i.test(fragment)) return fragment.replace(/<head[^>]*>/i, m => m + b);
+  // Standalone HTML files may omit <head>. Inject before their scripts in either form.
+  const prelude = fragment.match(/^\s*<!doctype\b[^>]*>(?:\s*<html\b[^>]*>)?(?:\s*<head\b[^>]*>)?/i);
+  if (prelude) return prelude[0] + b + fragment.slice(prelude[0].length);
   return `<!doctype html><html${theme ? ` data-theme="${theme}"` : ''}><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1">${ART_SKELETON}${b}</head><body>\n${fragment}\n</body></html>`;
 }
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-export const HOSTS = new Map<MessageEventSource | null, { n: ArtifactNode; L: LiveEntry }>();   // iframe contentWindow -> {n, port}
+interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; window?: Window }
+// One read of the source per node; each presentation gets its own opaque document and port.
+interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; notice: string; load?: AbortController; ready?: Promise<void> }
+const sources = new Map<ArtifactNode, ArtSource>();
+export const HOSTS = new Map<MessageEventSource | null, ArtPane>();
+const sourceStamp = (n: ArtifactNode) => JSON.stringify([n.head, n.file, n.fileMtime, n.block, n.capabilities]);
+const declared = (n: ArtifactNode, cap: string) => CAPS_ALL.includes(cap) && Object.hasOwn(n.capabilities || {}, cap);
+function setCaps(n: ArtifactNode, caps: ArtifactNode['capabilities']) {
+  for (const cap of Object.keys(n.grants)) if (!declared(n, cap) || !Object.hasOwn(caps, cap)) delete n.grants[cap];
+  n.capabilities = caps;
+}
+function checkNode(n: ArtifactNode, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (S.nodes[n.id] !== n) throw new Error('Artifact no longer exists');
+}
 
 // What a publish carries: a page, or files (index.html is the page; null or {delete} removes one).
 interface ArtPublishInput { html?: string; files?: Record<string, string | { text?: string; delete?: boolean } | null> }
 // What artPublish answers the page.
 interface ArtPublished { version: string; changed: boolean; shas: Record<string, string> }
-export async function artPublish(n: ArtifactNode, { html, files }: ArtPublishInput = {}, capabilities?: Record<string, object>): Promise<ArtPublished> {
-  const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
+export async function artPublish(n: ArtifactNode, { html, files }: ArtPublishInput = {}, capabilities?: Record<string, object>, signal?: AbortSignal): Promise<ArtPublished> {
+  checkNode(n, signal);
+  const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
   const j = await r.json();
+  checkNode(n, signal);
   if (!r.ok) throw { code: j.error?.code || 'upstream_error', message: j.error?.code === 'conflict' ? 'another tab published a newer version; reload the card first' : j.error?.message || j.error || 'publish failed', head: j.error?.head };
   n.head = j.version; n.versions = j.meta.versions.slice(-30); n.url = j.url;
-  if (capabilities) n.capabilities = capabilities;
+  if (capabilities) setCaps(n, capabilities);
   delete n.html; dirty(); return { version: j.version, changed: true, shas: {} };
 }
 async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
@@ -60,13 +79,14 @@ async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
 // The head the server holds, and its versions into the node: another tab or a `wb` publish may have moved it.
 // null while the server holds none. A node's own head that the server never had is dropped, so its next publish
 // (ifMatch null) is not refused.
-export async function artHead(n: ArtifactNode): Promise<string | null> {
-  const r = await fetch(`/api/artifact/${n.id}`, { cache: 'no-store' }); const j = await r.json();
+export async function artHead(n: ArtifactNode, signal?: AbortSignal): Promise<string | null> {
+  const r = await fetch(`/api/artifact/${n.id}`, { cache: 'no-store', signal }); const j = await r.json();
+  checkNode(n, signal);
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   const head = j.meta?.head ?? null;
   if (head !== (n.head ?? null)) { if (head) { n.head = head; n.versions = (j.meta.versions || []).slice(-30); } else delete n.head; dirty(); }
   const caps = j.meta?.capabilities;   // a publish elsewhere may declare others; an empty map is a publish that named none
-  if (caps && Object.keys(caps).length && JSON.stringify(caps) !== JSON.stringify(n.capabilities)) { n.capabilities = caps; dirty(); }
+  if (head && caps && JSON.stringify(caps) !== JSON.stringify(n.capabilities)) { setCaps(n, caps); dirty(); }
   const c = j.content; if (!c) return null;
   return c.kind === 'page' ? c.html : artInline(c.files);
 }
@@ -80,74 +100,150 @@ function artInline(files: Record<string, { text: string }>): string {
     return `${attr}=${q}data:${ART_MIME[p.split('.').pop()!.toLowerCase()] || 'text/plain'};base64,${b64(f.text)}${q}`;
   });
 }
-export async function artMount(n: ArtifactNode, L: LiveEntry) {
-  const f = L.frame as HTMLIFrameElement | undefined; if (!f) return;
-  f.removeAttribute('srcdoc'); f.removeAttribute('src');
-  L.hello = false; L.notice!.hidden = true; L.notice!.textContent = '';
-  if (n.block) {   // a block card: the page's block is the source, in an opaque-origin frame
-    let b = blockOf(n);
-    let down = false;
-    if (!b && FR.on) { const p = S.nodes[n.block.page] as PageNode | undefined; if (p?.buf && !frBufOf(p)) { const w = frWhenBuf(p); down = !(await frUnlessDown(w).catch(() => null)); if (L.frame !== f) return; b = blockOf(n);   // frames mode: the block is in the replica, not the snapshot
-      if (down) w.then(() => { if (L.frame === f && live[n.id] === L) artMount(n, L); }, () => {}); } }   // known down: the notice now, the card once the replica opens
-    L.blockCode = b?.code;
-    if (!b) { L.notice!.hidden = false; L.notice!.textContent = down ? `${S.nodes[n.block.page]?.name || 'The page'} shows its blocks once edwind is connected again` : blockMissing(n); return; }
-    f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
-    f.srcdoc = wrapFragment(b.code, await bridgeSrc(), artTheme());
-  } else {   // fix 6: wb-web keeps the versions and has no second origin, so the head runs in an opaque srcdoc frame too
-    let src: string | null;
-    try {
-      src = await artHead(n);
-      if (n.file) { try { if (await artFromFile(n, L)) src = await artHead(n); } catch (e) { L.notice!.hidden = false; L.notice!.textContent = 'Cannot read ' + n.file + ': ' + (e?.message || e); return; } }
-      if (src == null && n.html) { await artPublish(n, { html: n.html }, n.capabilities); src = await artHead(n); }   // a page kept in the board from before the server held versions
-    } catch (e) { L.notice!.hidden = false; L.notice!.textContent = 'Cannot load the artifact: ' + (e?.message || e); return; }
-    if (L.frame !== f) return;
-    if (src == null) { L.notice!.hidden = false; L.notice!.textContent = 'Empty artifact. Publish a page from the assistant or the palette.'; return; }
-    f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
-    f.srcdoc = wrapFragment(src, await bridgeSrc(), artTheme());
-  }
+function closePane(p: ArtPane) {
+  const { n, L } = p;
   clearTimeout(L.helloT);
-  L.helloT = setTimeout(() => { if (!L.hello && live[n.id] === L) { L.notice!.hidden = false; L.notice!.textContent = 'The page did not answer the bridge within 6 s. It still runs, but window.wb.use() resolves null for it.'; } }, 6000);
+  if (p.window) { HOSTS.delete(p.window); delete p.window; }
+  if (L.port) {
+    const port = L.port; L.port = null; port.onmessage = null; port.close();
+    const calls = connections.get(port);
+    if (calls) { calls.life.abort(); for (const c of calls.live.values()) c.cancel(); connections.delete(port); }
+    cancelGrants(port);
+    if (sources.get(n)?.card === L) frameTouchDrop(n.id);
+  }
+  (L.frame as HTMLIFrameElement | null)?.remove(); L.frame = null; L.hello = false;
+}
+function resetPane(p: ArtPane) {
+  closePane(p);
+  const { n, L } = p;
+  const f = el('iframe', 'art-frame'); f.title = n.name; f.referrerPolicy = 'no-referrer';
+  f.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals');
+  if (!L.notice) { L.notice = el('div', 'art-notice'); L.body!.append(L.notice); }
+  L.notice.hidden = true; L.notice.textContent = '';
+  L.frame = f; L.notice.before(f);
+}
+function fillPane(p: ArtPane, source: ArtSource) {
+  const { L } = p, f = L.frame as HTMLIFrameElement;
+  if (source.doc === null) { L.notice!.textContent = source.notice; L.notice!.hidden = !source.notice; return; }
+  f.srcdoc = source.doc;
+  p.window = f.contentWindow!; HOSTS.set(p.window, p);
+  L.helloT = setTimeout(() => { L.notice!.hidden = false; L.notice!.textContent = 'The page did not answer the bridge within 6 s. It still runs, but window.wb.use() resolves null for it.'; }, 6000);
+}
+async function loadSource(n: ArtifactNode, L: LiveEntry, signal: AbortSignal): Promise<string> {
+  if (n.block) {
+    let b = blockOf(n), down = false;
+    const p = S.nodes[n.block.page] as PageNode | undefined;
+    if (!b && FR.on && p?.buf && !frBufOf(p)) {
+      const w = frWhenBuf(p); down = !(await frUnlessDown(w).catch(() => null)); checkNode(n, signal); b = blockOf(n);
+      if (down) w.then(() => { if (!signal.aborted) artMount(n, L); }, () => {});
+    }
+    L.blockCode = b?.code;
+    if (!b) throw new Error(down ? `${p?.name || 'The page'} shows its blocks once edwind is connected again` : blockMissing(n));
+    return b.code;
+  }
+  let src = await artHead(n, signal);
+  if (n.file) {
+    try { if (await artFromFile(n, signal)) src = await artHead(n, signal); }
+    catch (e) { throw new Error('Cannot read ' + n.file + ': ' + (e?.message || e)); }
+  }
+  if (src === null && n.html !== undefined) { src = n.html; await artPublish(n, { html: src }, n.capabilities, signal); }
+  if (src === null) throw new Error('Empty artifact. Publish a page from the assistant or the palette.');
+  return src;
+}
+export function artMount(n: ArtifactNode, L: LiveEntry) {
+  const s = sources.get(n); if (!s || s.card !== L || S.nodes[n.id] !== n) return;
+  return s.ready = reloadArtifact(n, s);
+}
+async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
+  s.load?.abort(); const ctl = s.load = new AbortController();
+  s.stamp = sourceStamp(n); s.doc = null; s.notice = '';
+  for (const p of s.panes) resetPane(p);
+  try {
+    const src = await loadSource(n, s.card, ctl.signal), bridge = await bridgeSrc();
+    checkNode(n, ctl.signal); s.doc = wrapFragment(src, bridge, artTheme());
+  } catch (e) {
+    if (ctl.signal.aborted || S.nodes[n.id] !== n) return;
+    s.notice = e?.message || String(e);
+  }
+  s.stamp = sourceStamp(n);
+  for (const p of s.panes) fillPane(p, s);
 }
 export function mountArtifact(n: ArtifactNode, L: LiveEntry) {
-  n.capabilities = n.capabilities || { ...DEFAULT_CAPS }; n.grants = n.grants || {}; n.db = n.db || { docs: {} };
-  const f = el('iframe', 'art-frame'); f.title = n.name; f.setAttribute('referrerpolicy', 'no-referrer');
-  const notice = el('div', 'art-notice'); notice.hidden = true;
-  L.frame = f; L.notice = notice; L.body!.append(f, notice);
-  f.addEventListener('load', () => { f.contentWindow && HOSTS.set(f.contentWindow, { n, L }); });
-  dbLoad(n);
-  artMount(n, L);
+  n.capabilities ||= { ...DEFAULT_CAPS }; n.grants ||= {}; n.db ||= { docs: {} };
+  const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView }]), stamp: '', doc: null, notice: '' };
+  sources.set(n, s); dbLoad(n); artMount(n, L);
   if (n.file) artWatch(n);
+}
+export function makeArtifactView(n: ArtifactNode): { view: BoardView; element: HTMLElement } {
+  const element = el('section', 'view artifact-view'); element.hidden = true; element.dataset.artifact = n.id;
+  let context: ViewContext, pane: ArtPane | undefined;
+  const view: BoardView = {
+    id: `artifact:${n.id}`, get title() { return n.name; },
+    mount(_, ctx) { context = ctx; element.setAttribute('aria-label', n.name); },
+    show() {
+      checkNode(n); element.hidden = false;
+      if (!pane) {
+        const s = sources.get(n)!;
+        pane = { n, L: { el: element, body: element }, open: context.open }; s.panes.add(pane);
+        resetPane(pane); fillPane(pane, s);
+      }
+    },
+    hide() { element.hidden = true; },
+    dispose() { if (pane) { closePane(pane); sources.get(n)?.panes.delete(pane); pane = undefined; } element.remove(); },
+  };
+  return { view, element };
+}
+export function syncArtifactPresentations() {
+  for (const [n, s] of sources) {
+    if (S.nodes[n.id] !== n || live[n.id] !== s.card) {
+      s.load?.abort(); for (const p of s.panes) closePane(p);
+      clearInterval(n._poll); clearTimeout(n._dbT); SAVE.dbQueue.delete(n); sources.delete(n);
+    } else if (s.stamp !== sourceStamp(n)) { if (n.file) artWatch(n); artMount(n, s.card); }
+  }
+  const g = GRANT_Q[0]; if (g && g.n.grants[g.cap]) showGrant();
 }
 // A tool call's answer from the page.
 type ArtToolReply = Extract<ArtPageMsg, { t: 'tool_result' | 'tool_error' }>;
-const LIVE_CALLS = new Map<string, { cancel?: () => void; tools?: Map<string, (r: ArtToolReply) => void> }>();  // `${node}:${id}` -> {cancel, ...}
+type ArtCalls = Map<string, { cancel: () => void; tools?: Map<string, (r: ArtToolReply) => void> }>;
+// Bridge ids start at c1 in *each* document. Cancellation and tool replies never cross ports.
+const connections = new WeakMap<MessagePort, { live: ArtCalls; life: AbortController }>();
 // The arguments of the page's calls, by capability (the bridge sends one object).
 interface ArtSampleArgs { input?: unknown; modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: { name: string; description: string; inputSchema: JsonObject }[] }
 interface ArtPermArgs { name: string; names?: string[] }
 interface ArtRoomArgs { type: string; payload: unknown }
 // What the host answers a failed call with.
 interface ArtCallError { code: string; message: string; text?: string }
-async function hostCall(n: ArtifactNode, L: LiveEntry, port: MessagePort, m: ArtPageMsg & { id?: number | string }) {
-  if (!m || typeof m !== 'object') return;
-  const key = n.id + ':' + m.id;
-  if (m.t === 'cancel') { LIVE_CALLS.get(key)?.cancel?.(); LIVE_CALLS.delete(key); return; }
+async function hostCall(p: ArtPane, port: MessagePort, m: ArtPageMsg & { id?: string }) {
+  const { n, L } = p, conn = connections.get(port);
+  const current = () => S.nodes[n.id] === n && L.port === port && L.el.isConnected;
+  if (!m || typeof m !== 'object' || !conn || !current()) return;
+  const calls = conn.live, key = m.id!;
+  if (m.t === 'cancel') { calls.get(key)?.cancel(); calls.delete(key); return; }
   if (m.t === 'key') { if (m.key === 'leader') { leaveCard(L.frame as HTMLIFrameElement); leaderOpen(); } return; }
-  if (m.t === 'touch') { frameTouch(n, L, port, m); return; }
-  if (m.t === 'tool_result' || m.t === 'tool_error') { const c = LIVE_CALLS.get(key); c?.tools?.get(m.callId)?.(m); return; }
+  if (m.t === 'touch') { if (L === live[n.id] && VIEW === 'canvas') frameTouch(n, L, port, m); return; }
+  if (m.t === 'tool_result' || m.t === 'tool_error') { calls.get(key)?.tools?.get(m.callId)?.(m); return; }
   if (m.t !== 'call') return;
   const ok = (value: unknown) => port.postMessage({ t: 'ok', id: m.id, value });
   const err = (error: ArtCallError) => port.postMessage({ t: 'err', id: m.id, error });
   const ev = (event: string, data: unknown) => port.postMessage({ t: 'ev', id: m.id, event, data });
   const cap = m.cap === 'self' ? 'artifact' : m.cap;
   try {
-    if (!(cap in (n.capabilities || {})) && !['permissions', 'user'].includes(cap)) return err({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
-    if (cap === 'permissions') return ok(await hostPermissions(n, m.method, m.args as unknown as ArtPermArgs));
+    if (typeof m.id !== 'string' || calls.has(key)) return err({ code: 'invalid_request', message: 'invalid or active call id' });
+    if (!declared(n, cap) && !['permissions', 'user'].includes(cap)) return err({ code: 'not_declared', message: `this artifact does not declare ${cap}` });
+    if (cap === 'permissions') return ok(await hostPermissions(n, port, m.method, m.args as unknown as ArtPermArgs));
+    if (cap === 'open') {
+      const args = m.args as { view?: string; target?: JsonObject } | null;
+      if (m.method !== 'open' || !args || typeof args.view !== 'string') return err({ code: 'invalid_request', message: 'open takes a view id and optional target' });
+      if (!(await grant(n, port, cap)) || !current() || !declared(n, cap)) return err({ code: 'not_granted', message: 'not allowed to open views' });
+      await p.open(args.view, args.target); return ok(null);
+    }
     if (cap === 'user') return ok(({ id: 'local', me: { id: 'local', name: 'you', isOwner: true }, isOwner: true, canEdit: true, can: true, profiles: [], search: [] } as Record<string, unknown>)[m.method]);
     if (cap === 'sample') {
       if (m.method === 'limits') { const s = await getSample(); return ok(s ? await s.limits?.() : null); }
-      if (!(await grant(n, 'sample'))) return err({ code: 'not_granted', message: 'the user did not allow this artifact to use the language model' });
-      const sample = await getSample(); if (!sample) return err({ code: 'sampling_disabled', message: SAMPLE_OFF });
-      const ctl = new AbortController(); const rec = { cancel: () => ctl.abort(), tools: new Map<string, (r: ArtToolReply) => void>() }; LIVE_CALLS.set(key, rec);
+      if (!(await grant(n, port, cap)) || !current()) return err({ code: 'not_granted', message: 'the user did not allow this artifact to use the language model' });
+      const sample = await getSample(); if (!current()) return; if (!sample) return err({ code: 'sampling_disabled', message: SAMPLE_OFF });
+      if (calls.has(key)) return err({ code: 'invalid_request', message: 'active call id' });
+      const ctl = new AbortController(); const rec = { cancel: () => ctl.abort(), tools: new Map<string, (r: ArtToolReply) => void>() }; calls.set(key, rec);
       const a = (m.args || {}) as ArtSampleArgs;
       const tools = a.tools?.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, execute: (input: AgentToolInput, ctx: { signal?: AbortSignal }) => new Promise((res, rej) => {
         const callId = uid('t'); rec.tools.set(callId, r => { rec.tools.delete(callId); r.t === 'tool_result' ? res(r.result) : rej(new Error(r.message)); });
@@ -156,50 +252,66 @@ async function hostCall(n: ArtifactNode, L: LiveEntry, port: MessagePort, m: Art
       activity(n.id);
       try { const r = await sample(a.input, { modelTier: a.modelTier, model: a.model, effort: a.effort, images: a.images, tools, signal: ctl.signal, onText: ({ text }: { text: string }) => ev('text', { text }) }); ok(r); }
       catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e), ...(e?.text ? { text: e.text } : {}) }); }
-      finally { LIVE_CALLS.delete(key); }
+      finally { if (calls.get(key) === rec) calls.delete(key); }
       return;
     }
     if (cap === 'artifact') {
       if (m.method !== 'publish') return err({ code: 'invalid_request', message: 'unknown method' });
-      if (!(await grant(n, 'artifact'))) return err({ code: 'not_granted', message: 'not allowed' });
-      const r = await artPublish(n, (m.args || {}) as ArtPublishInput); ok(r); toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, L), 50); return;
+      if (!(await grant(n, port, cap)) || !current()) return err({ code: 'not_granted', message: 'not allowed' });
+      const r = await artPublish(n, (m.args || {}) as ArtPublishInput, undefined, conn.life.signal); ok(r); toast(`${n.name} published version ${r.version.slice(0, 8)}`); updateTitle(n); setTimeout(() => artMount(n, live[n.id]), 50); return;
     }
-    if (cap === 'db') return dbCall(n, L, port, m, ok, err, ev, key);
+    if (cap === 'db') return dbCall(n, calls, m, ok, err, ev);
     if (cap === 'downloads') {
       const { filename, data } = (m.args || {}) as { filename?: string; data?: unknown }; const blob = data instanceof Blob ? data : new Blob([typeof data === 'string' ? data : JSON.stringify(data)]);
       const a = el('a'); a.href = URL.createObjectURL(blob); a.download = filename || 'download'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); return ok({ saved: true });
     }
     if (cap === 'room') {
-      if (m.method === 'emit') { for (const [w, r] of HOSTS) if (r.n.id === n.id && r.L.port && r.L !== L) r.L.port.postMessage({ t: 'ev', id: 'room', event: 'msg', data: { type: (m.args as unknown as ArtRoomArgs).type, payload: (m.args as unknown as ArtRoomArgs).payload, from: 'local' } }); return ok(true); }
+      if (m.method === 'emit') { for (const r of HOSTS.values()) if (r.n === n && r.L.port && r.L !== L) r.L.port.postMessage({ t: 'ev', id: 'room', event: 'msg', data: { type: (m.args as unknown as ArtRoomArgs).type, payload: (m.args as unknown as ArtRoomArgs).payload, from: 'local' } }); return ok(true); }
       return ok(m.method === 'presence' ? [{ id: 'local' }] : true);
     }
     err({ code: 'capability_disabled', message: cap + ' is not served here' });
   } catch (e) { err({ code: e?.code || 'upstream_error', message: e?.message || String(e) }); }
 }
 // grants: asked once per capability per artifact, in the Workbench (never inside the frame)
-const GRANT_Q: { n: ArtifactNode; cap: string; res: (v: boolean) => void }[] = [];
-function grant(n: ArtifactNode, cap: string): Promise<boolean> {
+const GRANT_Q: { n: ArtifactNode; port: MessagePort; cap: string; res: (v: boolean) => void }[] = [];
+function cancelGrants(port: MessagePort) {
+  const first = GRANT_Q[0];
+  for (let i = GRANT_Q.length - 1; i >= 0; i--) if (GRANT_Q[i].port === port) GRANT_Q.splice(i, 1)[0].res(false);
+  if (first !== GRANT_Q[0]) showGrant();
+}
+function grant(n: ArtifactNode, port: MessagePort, cap: string): Promise<boolean> {
+  if (S.nodes[n.id] !== n || !connections.has(port) || !declared(n, cap)) return Promise.resolve(false);
   if (n.grants[cap] === 'granted') return Promise.resolve(true);
   if (n.grants[cap] === 'denied') return Promise.resolve(false);
-  return new Promise<boolean>(res => { GRANT_Q.push({ n, cap, res }); if (GRANT_Q.length === 1) showGrant(); });
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  GRANT_Q.push({ n, port, cap, res: resolve }); if (GRANT_Q.length === 1) showGrant();
+  return promise;
 }
-function showGrant() {
-  const g = GRANT_Q[0]; if (!g) return;
-  const box = $('#grant')!; box.hidden = false;
+function showGrant(): void {
+  const g = GRANT_Q[0], box = $('#grant')!;
+  if (!g) { box.hidden = true; $('#grant-allow')!.onclick = $('#grant-deny')!.onclick = null; return; }
+  if (!declared(g.n, g.cap) || S.nodes[g.n.id] !== g.n || g.n.grants[g.cap]) {
+    GRANT_Q.shift(); g.res(S.nodes[g.n.id] === g.n && declared(g.n, g.cap) && g.n.grants[g.cap] === 'granted'); return showGrant();
+  }
+  box.hidden = false;
   $('#grant-text', box)!.textContent = `Artifact "${g.n.name}" wants to ${CAP_TEXT[g.cap] || 'use ' + g.cap}.`;
-  const finish = (v: boolean) => { g.n.grants[g.cap] = v ? 'granted' : 'denied'; dirty(); GRANT_Q.shift(); box.hidden = true; g.res(v); if (GRANT_Q.length) showGrant(); };
+  const finish = (v: boolean) => {
+    if (g !== GRANT_Q[0]) return;
+    if (S.nodes[g.n.id] === g.n && declared(g.n, g.cap)) { g.n.grants[g.cap] = v ? 'granted' : 'denied'; dirty(); }
+    GRANT_Q.shift(); g.res(v && g.n.grants[g.cap] === 'granted'); showGrant();
+  };
   $('#grant-allow')!.onclick = () => finish(true); $('#grant-deny')!.onclick = () => finish(false);
   $('#grant-allow')!.focus();
 }
-async function hostPermissions(n: ArtifactNode, method: string, args: ArtPermArgs) {
-  const st = (name: string) => n.grants[name === 'self' ? 'artifact' : name] || 'prompt';
+async function hostPermissions(n: ArtifactNode, port: MessagePort, method: string, args: ArtPermArgs) {
+  const st = (name: string) => { const cap = name === 'self' ? 'artifact' : name; return declared(n, cap) ? n.grants[cap] || 'prompt' : 'denied'; };
   if (method === 'state') return st(args.name);
-  if (method === 'request') { const out: Record<string, 'granted' | 'denied'> = {}; for (const name of args.names || []) out[name] = (await grant(n, name === 'self' ? 'artifact' : name)) ? 'granted' : 'denied'; return out; }
+  if (method === 'request') { const out: Record<string, 'granted' | 'denied'> = Object.create(null); for (const name of args.names || []) out[name] = (await grant(n, port, name === 'self' ? 'artifact' : name)) ? 'granted' : 'denied'; return out; }
   if (method === 'manage') { artifactPermissions(n); return true; }
   return null;
 }
 export function artifactPermissions(n: ArtifactNode) {
-  const items = CAPS_ALL.filter(c => c !== 'permissions').map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}${c in (n.capabilities || {}) ? '' : ' (not declared)'}`, run: () => { n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
+  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => ({ l: `${n.grants[c] === 'granted' ? '✓' : n.grants[c] === 'denied' ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => { if (S.nodes[n.id] !== n || !declared(n, c)) return; n.grants[c] = n.grants[c] === 'granted' ? 'denied' : 'granted'; dirty(); toast(`${n.name}: ${c} ${n.grants[c]}`); } }));
   openPicker(`Permissions for ${n.name}: pick one to toggle`, items);
 }
 // db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
@@ -211,23 +323,25 @@ interface ArtDbQuery {
 }
 // A live watch of one document or one query.
 interface ArtDbWatch { kind: 'doc' | 'query'; path: string; q: ArtDbQuery | undefined; push: (event: string, data: unknown) => void }
-const DB_WATCH = new Map<string, Set<ArtDbWatch>>();  // node id -> Set of {kind, path, q, push}
+const DB_WATCH = new WeakMap<ArtifactNode, Set<ArtDbWatch>>();
 function dbSave(n: ArtifactNode) { dirty(); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), 400); }
 function dbPut(n: ArtifactNode) {   // deferred while saving is paused (signed out, conflict); errors show and retry
+  if (S.nodes[n.id] !== n) return;
   if (SAVE.paused) return void SAVE.dbQueue.add(n);
   fetch(`/api/db/${n.id}`, { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(n.db) })
     .then(r => {
+      if (S.nodes[n.id] !== n) return;
       if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.dbQueue.add(n); return netSet('signed_out'); }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       n._dbErr = 0; if (!SAVE.err) barClear('save');
     })
-    .catch(e => { bar('save', 'Data for ' + n.name + ' not saved: ' + e.message + '. Retrying…'); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), backoff(n._dbErr = (n._dbErr as number || 0) + 1)); netKick(); });
+    .catch(e => { if (S.nodes[n.id] !== n) return; bar('save', 'Data for ' + n.name + ' not saved: ' + e.message + '. Retrying…'); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), backoff(n._dbErr = (n._dbErr as number || 0) + 1)); netKick(); });
 }
 // The db wb-web holds, for a node whose board copy has none (a board saved before it, or restored from a backup).
 export function dbLoad(n: ArtifactNode) {
   if (Object.keys(n.db.docs).length) return;
   fetch(`/api/db/${n.id}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
-    if (!j?.docs || Object.keys(n.db.docs).length || !Object.keys(j.docs).length) return;
+    if (S.nodes[n.id] !== n || !j?.docs || Object.keys(n.db.docs).length || !Object.keys(j.docs).length) return;
     n.db = { docs: j.docs }; dirty(); for (const p of Object.keys(j.docs)) dbNotify(n, p);
   }).catch(() => {});
 }
@@ -242,14 +356,14 @@ function dbQuery(n: ArtifactNode, path: string, q: ArtDbQuery | undefined) {
   return rows;
 }
 function dbNotify(n: ArtifactNode, path: string) {
-  for (const w of DB_WATCH.get(n.id) || []) {
+  for (const w of DB_WATCH.get(n) || []) {
     if (w.kind === 'doc' && w.path === path) w.push('doc', { path, data: n.db.docs[path] ?? null });
     if (w.kind === 'query' && path.startsWith(w.path.replace(/\/+$/, '') + '/')) w.push('query', { docs: dbQuery(n, w.path, w.q) });
   }
 }
 // The arguments of a db call.
 interface ArtDbArgs { path?: string; data?: object; q?: ArtDbQuery }
-function dbCall(n: ArtifactNode, L: LiveEntry, port: MessagePort, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void, ev: (event: string, data: unknown) => void, key: string) {
+function dbCall(n: ArtifactNode, calls: ArtCalls, m: Extract<ArtPageMsg, { t: 'call' }>, ok: (value: unknown) => void, err: (error: ArtCallError) => void, ev: (event: string, data: unknown) => void) {
   const a = (m.args || {}) as ArtDbArgs; const path = String(a.path || '').replace(/^\/+|\/+$/g, '');
   const segs = path.split('/').filter(Boolean);
   if (m.method === 'get') return ok(n.db.docs[path] ?? null);
@@ -263,8 +377,8 @@ function dbCall(n: ArtifactNode, L: LiveEntry, port: MessagePort, m: Extract<Art
   if (m.method === 'query') return ok(dbQuery(n, path, a.q));
   if (m.method === 'watchDoc' || m.method === 'watchQuery') {
     const w: ArtDbWatch = { kind: m.method === 'watchDoc' ? 'doc' : 'query', path, q: a.q, push: ev };
-    if (!DB_WATCH.has(n.id)) DB_WATCH.set(n.id, new Set()); DB_WATCH.get(n.id)!.add(w);
-    LIVE_CALLS.set(key, { cancel: () => DB_WATCH.get(n.id)?.delete(w) });
+    let watches = DB_WATCH.get(n); if (!watches) DB_WATCH.set(n, watches = new Set()); watches.add(w);
+    calls.set(m.id, { cancel: () => watches.delete(w) });
     return w.kind === 'doc' ? ev('doc', { path, data: n.db.docs[path] ?? null }) : ev('query', { docs: dbQuery(n, path, a.q) });
   }
   err({ code: 'invalid_request', message: 'unknown db method ' + m.method });
@@ -301,7 +415,10 @@ export async function newArtifact(name: string, html?: string, capabilities?: Re
   if (VIEW !== 'canvas') setView('canvas');
   const c = viewCenterWorld(), w = 640, h = 480;
   const n = addNode({ kind: 'artifact', name: clean(name || 'artifact'), ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, html: html ?? ART_TEMPLATE, capabilities: capabilities || { ...DEFAULT_CAPS }, grants: {}, db: { docs: {} } }) as ArtifactNode;
-  try { await artPublish(n, { html: n.html }, n.capabilities); artMount(n, live[n.id]); } catch (e) { toast('Publish failed: ' + (e.message || e)); }
+  const s = sources.get(n)!; let pending;
+  do { pending = s.ready; await pending; } while (pending !== s.ready);
+  checkNode(n);
+  if (!n.head) toast('Publish failed: ' + live[n.id].notice!.textContent);
   jumpNode(n); return n;
 }
 export function artifactSourcePage(n: ArtifactNode) {
@@ -414,25 +531,28 @@ export function blockCardsChanged(p: BoardNode) {
 export function registerArtifact(): void {
   // The host side of the bridge: one listener; the frame introduces itself with a port.
   window.addEventListener('message', ev => {
-    const d = ev.data; if (!d || d.wb !== 'hello' || !ev.ports?.[0]) return;
-    let rec = HOSTS.get(ev.source);
-    if (!rec) { for (const n of nodeList()) if (n.kind === 'artifact' && live[n.id]?.frame?.contentWindow === ev.source) { rec = { n, L: live[n.id] }; HOSTS.set(ev.source, rec); } }
-    if (!rec) return;
-    const { n, L } = rec; const port = ev.ports[0]; L.port = port; L.hello = true; L.notice!.hidden = true; clearTimeout(L.helloT);
+    if (ev.data?.wb !== 'hello' || !ev.ports[0]) return;
+    const p = HOSTS.get(ev.source), port = ev.ports[0];
+    if (ev.origin !== 'null' || !p || p.L.port || p.L.frame?.contentWindow !== ev.source || S.nodes[p.n.id] !== p.n) { port.close(); return; }
+    const { n, L } = p; L.port = port; L.hello = true; L.notice!.hidden = true; clearTimeout(L.helloT);
+    connections.set(port, { live: new Map(), life: new AbortController() });
     const served = [...new Set([...Object.keys(n.capabilities || {}).filter(c => CAPS_ALL.includes(c) || c === 'self'), 'permissions', 'user'])];
     if (served.includes('artifact')) served.push('self');
-    port.onmessage = e => hostCall(n, L, port, e.data);
-    port.postMessage({ t: 'hello', contract: '0.2.75', served, keys: { leader: leaderKeyName() } });   // keys: the page hands the leader back (DESIGN §6.4)
+    port.onmessage = e => hostCall(p, port, e.data);
+    port.postMessage({ t: 'hello', contract: '0.2.75', served, keys: { leader: leaderKeyName() }, canvasTouch: L === live[n.id] });
     activity(n.id);
   });
   AGENT_TOOLS.push(
-    { name: 'publish_artifact', description: 'Create or update an artifact node: a self-contained HTML page (fragment: no doctype/html/head/body; first element a <title>; CSS tokens on :root with a dark variant; scripts only inline or from cdnjs/jsdelivr/unpkg; no fetch) that may call window.wb.use("sample"|"db"|"artifact"). name identifies the node; an existing artifact of that name gets a new version.',
-      inputSchema: { type: 'object', properties: { name: { type: 'string' }, html: { type: 'string' }, capabilities: { type: 'object', description: 'e.g. {"sample":{"images":true},"db":{}}' } }, required: ['name', 'html'] },
-      run: async ({ name, html, capabilities }: { name: string; html: string; capabilities?: Record<string, object> }) => {
+    { name: 'publish_artifact', description: 'Create or update an artifact node: a self-contained HTML page (fragment: no doctype/html/head/body; first element a <title>; CSS tokens on :root with a dark variant; scripts only inline or from cdnjs/jsdelivr/unpkg; no fetch) that may call window.wb.use("sample"|"db"|"artifact"|"open"). Declare open to request permission to open Workbench views. name identifies the node; an existing artifact of that name gets a new version. Set asView to show the result as a full-size view.',
+      inputSchema: { type: 'object', properties: { name: { type: 'string' }, html: { type: 'string' }, capabilities: { type: 'object', description: 'e.g. {"sample":{"images":true},"db":{}}' }, asView: { type: 'boolean' } }, required: ['name', 'html'] },
+      run: async ({ name, html, capabilities, asView }: { name: string; html: string; capabilities?: Record<string, object>; asView?: boolean }) => {
         const ex = nodeList().find(x => x.kind === 'artifact' && x.name.toLowerCase() === str(name).toLowerCase()) as ArtifactNode | undefined;
         if (ex?.block) throw new Error(`${pathOf(ex.id)} shows a block of a page; edit the block with write_page instead`);
-        if (ex) { const r = await artPublish(ex, { html: str(html) }, capabilities); artMount(ex, live[ex.id]); pulse(ex.id); return `${pathOf(ex.id)} now at version ${r.version.slice(0, 8)}`; }
-        const n = await newArtifact(str(name), str(html), capabilities); return `created artifact ${pathOf(n.id)}`;
+        const n = ex || await newArtifact(str(name), str(html), capabilities);
+        if (ex) { await artPublish(n, { html: str(html) }, capabilities); artMount(n, live[n.id]); pulse(n.id); }
+        if (!n.head) throw new Error(live[n.id].notice!.textContent || 'Publish failed');
+        if (asView === true) await openView('artifact', { kind: 'artifact', id: n.id });
+        return (ex ? `${pathOf(n.id)} now at version ${n.head.slice(0, 8)}` : `created artifact ${pathOf(n.id)}`) + (asView === true ? ' (opened as view)' : '');
       } },
     { name: 'read_artifact', description: 'Read the HTML source of an artifact node by path.',
       inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },

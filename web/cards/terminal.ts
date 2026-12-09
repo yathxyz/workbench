@@ -1,4 +1,4 @@
-import { backoff, NET, netKick, WAKE } from '../board/connection';
+import { backoff, NET, netKick, SESS, WAKE } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { activity } from '../canvas/camera';
@@ -35,8 +35,18 @@ export class PtyBackend implements CardBackend, Wakeable {
   declare dead?: boolean; declare exitReason?: PtyExitReason | null; declare epoch?: number; declare lost?: boolean; declare helloed?: boolean;
   declare respawning?: boolean; declare shellOffer?: boolean;
   declare attachError?: string;
-  constructor(n: TermNode, term: XtermTerminal, L: LiveEntry) { this.n = n; this.t = term; this.L = L; this.spawn = !!n._spawn; delete n._spawn; this.tries = 0; this.connect(); }
+  readonly viewerEpoch?: number;
+  constructor(n: TermNode, term: XtermTerminal, L: LiveEntry, viewerEpoch?: number) {
+    this.viewerEpoch = this.epoch = viewerEpoch;
+    this.n = n; this.t = term; this.L = L; this.spawn = viewerEpoch === undefined && !!n._spawn; delete n._spawn; this.tries = 0; this.connect();
+  }
+  private canAct(): boolean {
+    if (this.viewerEpoch === undefined) return true;
+    const s = SESS[this.n.id];
+    return !this.disposed && !this.dead && this.helloSeen && s?.createdAt === this.viewerEpoch && s.alive;
+  }
   openMsg(): string {
+    if (this.viewerEpoch !== undefined) return JSON.stringify({ t: 'open', id: this.n.id, cols: this.t.cols, rows: this.t.rows, spawn: false, resume: this.resume });
     const n = this.n, m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: n.id, cmd: n.cmd || '', parent: n.spawnFrom || '', cwd: n.cwd || '', cols: this.t.cols, rows: this.t.rows, env: { CANVAS_NODE: pathOf(n.id), ...(n.env || {}) }, spawn: this.spawn };
     if (this.spawn && n._attach) { delete m.cmd; m.attach = n._attach; }
     if (this.spawn && shellName(n)) m.shell = n.shell;
@@ -46,7 +56,7 @@ export class PtyBackend implements CardBackend, Wakeable {
   connect(): void {
     if (this.disposed) return;
     clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
-    const h = this.host = processHost(this.n);
+    const h = this.host = this.viewerEpoch === undefined ? processHost(this.n) : null;
     if (h?.url === null) {
       this.final = true; this.dead = true;
       this.t.write(`\r\n\x1b[33m[Unknown host @${plain(h.name)}: check the folder binding, then press Enter to retry.]\x1b[0m\r\n`);
@@ -63,6 +73,9 @@ export class PtyBackend implements CardBackend, Wakeable {
       if (this.disposed || ws !== this.ws) return;
       let m: PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
       if (m.t === 'hello') {
+        if (this.viewerEpoch !== undefined && m.epoch !== this.viewerEpoch) {
+          ws.onmessage = null; this.goneElsewhere(); return;
+        }
         this.dead = false; this.exitReason = null; this.helloSeen = true; this.tries = 0; this.epoch = m.epoch;
         this.final = false;   // a respawn on the socket a failed open left open is live again
         this.L?.el.classList.remove('net-wait');
@@ -82,12 +95,14 @@ export class PtyBackend implements CardBackend, Wakeable {
           const reason = m.reason === 'hub_restart' ? 'the Workbench hub restarted' : m.reason === 'spawn_failed' ? 'could not start the attachment' : m.reason === 'killed' ? 'the viewer was killed' : `the process exited${how}`;
           return this.attachFailed(reason);
         }
+        if (this.viewerEpoch !== undefined) { this.t.write(`\r\n[Session ended${how}]\r\n`); return; }
         this.t.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
       } else if (m.t === 'gone') this.goneElsewhere(m.epoch);
       else if (m.t === 'error') {
         if (!this.helloSeen) this.final = true;   // a failed open: the server closes 1000, nothing to reconnect to (F-A4)
         this.dead = true;
         if (this.n._attach) return this.attachFailed(m.error || 'could not open the terminal');
+        if (this.viewerEpoch !== undefined) { this.t.write('\r\n[Session unavailable: ' + plain(m.error) + ']\r\n'); return; }
         if (m.code === 'not_found') {
           const env = Object.keys(this.n.env || {});   // a board's env changes what starts too (PROMPT_COMMAND, BASH_ENV)
           this.lost = true; this.t.write(`\r\n\x1b[33m[No session: press Enter to start ${plain(this.n.cmd || shellName(this.n) || 'a shell')}${env.length ? ' with env ' + plain(env.join(' ')) : ''}]\x1b[0m\r\n`);
@@ -109,6 +124,7 @@ export class PtyBackend implements CardBackend, Wakeable {
         this.final = true;
         const reason = ev.code === 1009 ? 'message too big' : ev.code === 1008 ? 'protocol error' : 'connection closed';
         if (this.n._attach) { if (!this.attachError) this.attachFailed(reason); }
+        else if (this.viewerEpoch !== undefined) { if (!this.dead) this.t.write('\r\n[Session connection closed]\r\n'); }
         else if (ev.code === 1008 || ev.code === 1009) this.t.write(`\r\n\x1b[31m[connection closed: ${reason} (${ev.code}): press Enter to reopen]\x1b[0m\r\n`);
         else if (!this.dead) this.t.write('\r\n\x1b[2m[connection closed: press Enter to start a new shell]\x1b[0m\r\n');
         this.dead = true; this.L?.el.classList.remove('net-wait');
@@ -132,12 +148,14 @@ export class PtyBackend implements CardBackend, Wakeable {
     if (this.final) return;
     this.final = true; this.dead = true; clearTimeout(this.timer); WAKE.delete(this); this.L?.el.classList.remove('net-wait');
     if (this.n._attach) this.attachFailed('the viewer was ended elsewhere');
+    else if (this.viewerEpoch !== undefined) this.t.write('\r\n[This session ended or was replaced.]\r\n');
     else this.t.write('\r\n\x1b[2m[this session was ended elsewhere: press Enter to start a new one]\x1b[0m\r\n');
     try { this.ws?.close(); } catch {}
   }
   offerDefault(): void { this.shellOffer = true; this.t.write(`\r\n\x1b[33m[the shell ${shellName(this.n)} is not available here: press Enter to start ${plain(INFO!.defaultShell)}]\x1b[0m\r\n`); }
   // Enter on an ended or not-found card: an explicit spawn with the card's shell, or the default one the card offered
   respawn(): void {
+    if (this.viewerEpoch !== undefined) return;
     if (!this.shellOffer && shellName(this.n) && INFO?.shells && INFO.defaultShell && !INFO.shells.includes(this.n.shell!)) return this.offerDefault();
     if (this.shellOffer) { this.shellOffer = false; this.n.shell = INFO!.defaultShell; updateTitle(this.n); dirty(); }
     this.dead = false; this.respawning = true; this.spawn = true;
@@ -145,7 +163,7 @@ export class PtyBackend implements CardBackend, Wakeable {
     if (this.ws?.readyState === 1 && !this.final) { this.ws.send(this.openMsg()); this.spawn = false; } else this.connect();
   }
   send(d: string): void {
-    if (this.ws?.readyState !== 1) return;
+    if (this.ws?.readyState !== 1 || !this.canAct()) return;
     for (let i = 0; i < d.length;) {
       let j = Math.min(d.length, i + IN_CHUNK);
       if (j < d.length && /[\ud800-\udbff]/.test(d[j - 1])) j--;   // never split a surrogate pair
@@ -158,10 +176,14 @@ export class PtyBackend implements CardBackend, Wakeable {
     this.send(d);
   }
   // only the tab the user is looking at sizes the PTY (ROB-8): the active card, or a terminal holding the keyboard (the dock is never a card)
-  resize(cols: number, rows: number): void { if (this.ws?.readyState === 1 && document.visibilityState === 'visible' && document.hasFocus() && (VIEW === 'canvas' && activeId === this.n.id || this.L?.body?.contains(document.activeElement))) this.ws.send(JSON.stringify({ t: 'resize', cols, rows })); }
+  resize(cols: number, rows: number): void {
+    if (this.ws?.readyState === 1 && this.canAct() && document.visibilityState === 'visible' && document.hasFocus()
+      && (VIEW === 'canvas' && this.viewerEpoch === undefined && activeId === this.n.id || this.L?.body?.contains(document.activeElement))) this.ws.send(JSON.stringify({ t: 'resize', cols, rows }));
+  }
   // the card goes, and its session with it (a kill without `session` forgets it).
   // Without an open socket the kill waits for the server; a connecting socket is dropped before it can send its open.
   kill(): void {
+    if (this.viewerEpoch !== undefined) return this.dispose();
     this.disposed = true; clearTimeout(this.timer); WAKE.delete(this);
     if (this.host?.url === null) return;   // never attach to or reap a session on a substitute host
     if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify({ t: 'kill' })); setTimeout(() => this.ws?.close(), 50); }
@@ -174,5 +196,5 @@ export class PtyBackend implements CardBackend, Wakeable {
   // the card went in another tab: close here, the session is not ours to end
   dispose(): void { this.disposed = true; clearTimeout(this.timer); WAKE.delete(this); try { this.ws?.close(); } catch {} }
   // end the process but keep the card (session: true keeps the session record): it shows the exit and Enter starts anew
-  end(session?: boolean): void { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ t: 'kill', session })); }
+  end(session?: boolean): void { if (this.ws?.readyState === 1 && this.canAct()) this.ws.send(JSON.stringify({ t: 'kill', session })); }
 }

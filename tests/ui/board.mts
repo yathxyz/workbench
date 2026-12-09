@@ -87,18 +87,36 @@ st = await p.evaluate(async id => {
   return { page: pg.id, ids, tears: tear.length, widget: byWidget?.block?.id, info: c.pageText(pg.id).includes('~~~html {#block1}'), out, chart: chart && { id: chart.id, w: chart.w, h: chart.h, caps: Object.keys(chart.capabilities).join(), html: 'html' in chart, edge: c.S.edges.some((e: Edge) => e.from === pg.id && e.to === chart.id && e.type === 'ref') } };
 }, blockPage);
 check('block cards: the fence button and tear_out_block make cards bound to page blocks; an id is written for a block without one', st.ids.join() === 'chart,' && st.tears === 2 && st.widget === 'block1' && st.info && st.out.startsWith('created') && st.chart?.w === 420 && st.chart.h === 260 && st.chart.caps === 'sample,db' && !st.chart.html && st.chart.edge, JSON.stringify(st));
-let bf = await blockFrame('#hnv');
+const bf = await blockFrame('#hnv');
 const bfOrigin = bf && await bf.evaluate(() => origin);
 check('block card: the block renders in an opaque-origin frame', !!bf && bfOrigin === 'null' && (await bf.textContent('#hnv')) === 'one', String(bfOrigin));
+const schemeBlockView = () => p.evaluate(({ page, artifact }: { page: string; artifact: string }) => {
+  const C = window.__canvas, L = C.FR.L, selector = `.artifact-view[data-artifact="${artifact}"] iframe`;
+  const before = document.querySelector<HTMLIFrameElement>(selector), win = before?.contentWindow;
+  const dispatched = window.Ed.withFrame(C.live[page].frame, () => {
+    L.resetOps(); return L.ev(L.read(`(wb-open-view "artifact" '((kind . "artifact") (id . ${JSON.stringify(artifact)})))`));
+  });
+  const after = document.querySelector<HTMLIFrameElement>(selector);
+  return { opened: dispatched === true && document.body.dataset.view === `artifact:${artifact}`, kept: !!win && before === after && after?.contentWindow === win };
+}, { page: st.page, artifact: st.chart.id });
+const firstOpen = await schemeBlockView();
+const blockView = `.artifact-view[data-artifact="${st.chart.id}"]`;
+await p.frameLocator(`${blockView} iframe`).locator('#hnv').waitFor();
+const again = await schemeBlockView();
+check('Frame-local Scheme reopens the same block view without replacing its iframe or port', firstOpen.opened && again.opened && again.kept &&
+  await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => await (await wb.use('db')).doc('state/unwritten').get().then((snap: { exists: boolean }) => !snap.exists)));
 await p.evaluate(id => { const c = window.__canvas, d = c.pageText(id), i = d.indexOf('one'); c.pageEdit(c.S.nodes[id], i, i + 3, 'uno'); }, st.page);
-bf = await until(async () => { const f = await blockFrame('#hnv'); return f && (await f.textContent('#hnv')) === 'uno' ? f : null; }, 6000);
-check('block card: an edit to the block reloads the card', !!bf);
+check('block card: an edit to the block reloads the card', await until(async () => (await p.frameLocator(`.node[data-id="${st.chart.id}"] iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
+check('An open block view follows the same page edit', await until(async () => (await p.frameLocator(`${blockView} iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
 const gone = await p.evaluate(async ([pid, cid]) => {
   const c = window.__canvas, d = c.pageText(pid), a = d.indexOf('```html {#chart'), b = d.indexOf('```\n', d.indexOf('<p id=hnv>')) + 4;
   c.pageEdit(c.S.nodes[pid], a, b, ''); await new Promise(r => setTimeout(r, 900));
   const L = c.live[cid]; return { hidden: L.notice.hidden, text: L.notice.textContent };
 }, [st.page, st.chart?.id]);
 check('block card: a removed block leaves a notice in the card', !gone.hidden && gone.text.includes('no html block #chart'), JSON.stringify(gone));
+check('Removing the block clears its old document in the view too', await p.locator(`${blockView} .art-notice`).isVisible() &&
+  (await p.locator(`${blockView} .art-notice`).textContent())!.includes('no html block #chart') && await p.frameLocator(`${blockView} iframe`).locator('#hnv').count() === 0);
+await p.evaluate(() => window.__canvas.setView('canvas'));
 const adopted = await p.evaluate(async pid => {   // another tab removed the page: the adopted board leaves its cards a notice
   const c = window.__canvas, b = JSON.parse(c.serialize());
   delete b.nodes[pid]; b.edges = b.edges.filter((e: Edge) => e.from !== pid && e.to !== pid);
@@ -781,7 +799,7 @@ check('agent text in a permission request stays text; allow_always says remember
 st = await p.evaluate(() => {
   // Exercise the request lifecycle directly; the daemon sections also exercise it over ACP.
   const b = Object.assign(Object.create(window.__canvas.AcpBackend.prototype), {
-    agents: false, pending: new Map(), unheld: new Map(), items: [], changed: new Set(),
+    pending: new Map(), unheld: new Map(), items: [], changed: new Set(),
   });
   b.apply({ e: 'elicitation', seq: 5, request: { message: 'q' } });
   b.apply({ e: 'permission', seq: 7, toolCall: {}, options: [{ optionId: 'y', name: 'Allow', kind: 'allow_once' }] });

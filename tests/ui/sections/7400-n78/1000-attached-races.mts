@@ -13,10 +13,12 @@ export default async function run({ D, owner, cwd, meshApi, startPty, isAlive, c
     const messages: { id: string; msg: PtyClientMsg | AcpClientMsg }[] = [];
     let agentReply: Extract<AcpServerMsg, { t: 'hello' }> | undefined, shellReply: Extract<PtyServerMsg, { t: 'hello' }> | undefined;
     let hideIncarnation = false, latest: { ws: TailPw.WebSocketRoute; message: string | Buffer; session: SessionSummary } | undefined;
+    let holdShellReports = false;
     await P.routeWebSocket(/\/rpc$/, ws => {
       const server = ws.connectToServer();
       server.onMessage(message => {
         const m = JSON.parse(message as string) as HubMsg;
+        if (holdShellReports && (m.t === 'gone' && m.sid === shell || m.t === 'session' && m.session.sid === shell)) return;
         if (hideIncarnation && m.t === 'gone' && m.sid === agent) return;
         if (hideIncarnation && m.t === 'session' && m.session.sid === agent) { latest = { ws, message, session: m.session }; return; }
         ws.send(message);
@@ -87,6 +89,30 @@ export default async function run({ D, owner, cwd, meshApi, startPty, isAlive, c
         !!fresh && fresh.epoch === incarnation.session.createdAt && fresh.epoch !== oldEpoch && replacedComposer && selected
         && !messages.some(m => m.id === agent && m.msg.t === 'kill') && await isAlive(agent),
         JSON.stringify({ oldEpoch, epoch: fresh?.epoch, expected: incarnation.session.createdAt, replacedComposer, selected }));
+
+      // Reuse a real standalone PTY between its /rpc snapshot and its viewer
+      // hello. Even Enter must not restart it or reach the replacement shell.
+      const shellTarget = await P.evaluate((sid: string) => {
+        const s = window.__canvas.SESS[sid]; return { kind: 'session', sid, source: s.host as string, epoch: s.createdAt as number };
+      }, shell);
+      holdShellReports = true;
+      const ended = await meshApi('/sessions/' + shell + '?forget=true', 'DELETE');
+      if (!ended.ok) throw new Error('N78 removing original shell: ' + ended.status);
+      await startPty(shell);
+      const beforeTarget = messages.length;
+      await P.evaluate(t => window.__canvas.openView('agents', t), shellTarget);
+      const refused = await until(async () => (await termText(P, '$agents')).includes('ended or was replaced'), 10000);
+      await typeIn(P, '$agents', 'wrong-incarnation\r'); await typeIn(P, '$agents', '\r');
+      await P.evaluate(() => window.__canvas.openView('canvas'));
+      const sent = messages.slice(beforeTarget).filter(m => m.id === shell).map(m => m.msg);
+      check('A targeted viewer refuses a reused PTY at hello without sending input, spawning or killing',
+        !!refused && sent.some(m => m.t === 'open' && 'spawn' in m && m.spawn === false)
+        && sent.every(m => m.t === 'open' && !('spawn' in m && m.spawn)) && await isAlive(shell), sent);
+      const rejected = await P.evaluate(async ({ sid, epoch }) => {
+        try { await window.__canvas.openView('agents', { kind: 'session', sid, epoch }); return false; }
+        catch (err) { return String(err).includes('was replaced'); }
+      }, { sid: agent, epoch: oldEpoch });
+      check('An explicitly stale session target rejects rather than selecting its replacement', rejected);
     } finally {
       await P.evaluate((ids: string[]) => { const C = window.__canvas; C.setView('canvas'); for (const id of ids) if (C.S.nodes[id]) C.removeNode(id); }, ids);
       for (const id of ids) await meshApi('/sessions/' + id + '?forget=true', 'DELETE');
