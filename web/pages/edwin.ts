@@ -134,9 +134,18 @@ export function acpReaderActions(reader: AcpTranscript): HTMLElement {
 }
 
 function installAcpSearch(Ed: EdwinApi, L: EdwinLisp) {
-  const bindings = [['C-s', 'isearch-forward'], ['C-r', 'isearch-backward']] as const;
+  const bindings = [['C-s', 'isearch-forward'], ['C-c s', 'isearch-backward']] as const;
   const wake = '\0wb-agent-isearch-quit';
   let active: { reader: AcpTranscript; origin: EdwinMarker; navigation: number } | undefined;
+  // C-r changes direction inside Edwin isearch, not in the reader's normal map
+  // where it would collide with the browser's reload key.
+  const searching = new Ed.Keymap();
+  Ed.defineKey(searching, 'C-r', L.intern('isearch-backward'));
+  const stateMaps = Ed.hooks.stateMaps;
+  Ed.hooks.stateMaps = buffer => {
+    const maps = stateMaps?.(buffer) ?? [];
+    return Ed.E.isearch && active?.reader.buf === buffer ? [searching, ...maps] : maps;
+  };
   // Edwin's nextKey reads one shared queue and its native isearch looks up the
   // current buffer anew after every await. End our search before it gets any key
   // from a different owner. A private queue entry wakes it even on a bare blur.
@@ -176,15 +185,12 @@ function installAcpSearch(Ed: EdwinApi, L: EdwinLisp) {
       }
     }]);
   }
-  return bindings;
 }
 export function installAcpEditorHooks() {
   const Ed = FR.Ed!, L = FR.L!;
-  const search = installAcpSearch(Ed, L);
+  installAcpSearch(Ed, L);
   for (const state of ['normal', 'motion']) {
-    for (const [key, name] of [...search, ['R', 'wb-agent-transcript-recall']]) {
-      L.call('evil-define-key', [L.intern(state), L.intern('wb-agent-transcript-mode'), key, L.intern(name)]);
-    }
+    L.call('evil-define-key', [L.intern(state), L.intern('wb-agent-transcript-mode'), 'R', L.intern('wb-agent-transcript-recall')]);
   }
   if (Ed.setBufferFolds && Ed.getBufferFolds) {
     // Both native Evil states need the journal-aware commands, including on open items

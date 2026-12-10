@@ -1,5 +1,5 @@
 import type { Locator } from 'playwright-core';
-import { newDaemonPage, ORIGIN } from '../daemon.mts';
+import { H, newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
 
 await section('Read actions stay in the mounted ACP transcript', async () => {
@@ -22,9 +22,10 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     { seq: 8, ts: epoch + 8, e: 'update', update: { sessionUpdate: 'agent_message_chunk', messageId: 'not-a-closer', content: { type: 'text', text: '~~~\nseparate journal record' } } },
   ];
   const head = events.length;
-  const info: SessionSummary = { sid, kind: 'acp', host: 'local', createdAt: epoch, updatedAt: epoch, alive: true, viewers: 0, cwd: TMP, fault: null,
-    state: 'idle', acp: { agent: 'stub', agentSessionId: 'synthetic', revivable: true, activity: 'none', pending: [], last: null,
-      headSeq: head, seenSeq: 0, title: null, modeId: null } };
+  const summary = (sid: string): SessionSummary => ({ sid, kind: 'acp', host: H.host, createdAt: epoch, updatedAt: epoch, alive: true, viewers: 0, cwd: TMP, fault: null,
+    state: 'idle', acp: { agent: 'stub', agentSessionId: `${sid}_agent`, revivable: true, activity: 'none', pending: [], last: null,
+      headSeq: head, seenSeq: 0, title: null, modeId: null } });
+  const info = summary(sid), alternate = summary(other);
   const sent: AcpClientMsg[] = [];
   const key = (k: string) => p.keyboard.press(k);
   const chord = async (k: string) => { await key('Control+c'); await key(k); };
@@ -58,14 +59,14 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
       const server = ws.connectToServer();
       server.onMessage(raw => {
         const message = JSON.parse(String(raw)) as HubMsg;
-        ws.send(message.t === 'sessions' ? JSON.stringify({ ...message, sessions: [info] }) : raw);
+        ws.send(message.t === 'sessions' ? JSON.stringify({ ...message, sessions: [info, alternate] }) : raw);
       });
     });
     await p.routeWebSocket(/\/acp$/, ws => ws.onMessage(raw => {
       const message = JSON.parse(String(raw)) as AcpClientMsg;
       if (message.t !== 'open') { sent.push(message); return; }
       if (message.id !== sid && message.id !== other) return;
-      for (const m of [{ t: 'hello', status: 'attached', info: { ...info, sid: message.id }, head, from: 1 }, ...events.map(ev => ({ t: 'ev', ev })), { t: 'replayed', head, truncated: false }])
+      for (const m of [{ t: 'hello', status: 'attached', info: message.id === sid ? info : alternate, head, from: 1, reset: false }, ...events.map(ev => ({ t: 'ev', ev })), { t: 'replayed', head, truncated: false }])
         ws.send(JSON.stringify(m));
     }));
     await p.goto(ORIGIN + '/'); await p.bringToFront();
@@ -144,7 +145,7 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     await selectReader(cardReader);
     await chord('n');
     check('The explicit card reader uses the same structural turn navigation', await until(async () => (await row(cardReader)) === 'Prompt: second turn'));
-    await key('Control+r'); await p.keyboard.type('const data'); await key('Enter');
+    await chord('s'); await p.keyboard.type('const data'); await key('Enter');
     check('The card uses the same literal backward search', await until(async () => (await row(cardReader)).includes('const data')));
     await chord('y'); await acceptTurnIfNeeded();
     check('The canvas card copies the same structural turn as the Agents reader', await until(async () => await clipboard() === turn));
@@ -162,9 +163,10 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     await p.evaluate(({ other, cwd }) => {
       const C = window.__canvas;
       const n = C.addNode({ id: other, kind: 'acp', agent: 'stub', name: 'Other transcript', cwd, x: 860, y: 100, w: 680, h: 490, _spawn: false });
-      C.jumpNode(n, 1);
+      return new Promise<void>(resolve => C.jumpNode(n, 1, resolve));
     }, { other, cwd: TMP });
     const otherCard = p.locator(`.node[data-id="${other}"]`), otherReader = otherCard.getByRole('region', { name: 'Agent transcript' });
+    await otherCard.locator('.ag-log').getByText(second, { exact: false }).waitFor();
     await otherCard.locator('.ag-in textarea').focus(); await chord('t');
     await selectReader(otherReader);
     await cardReader.locator('.ed-input').focus(); await top(); await search('const data');
@@ -178,7 +180,7 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
 
     await top(); await search('const data');
     const viewMatch = await until(async () => (await row(otherReader)).includes('const data'));
-    await p.evaluate(sid => window.__canvas.openView('editor-layout', { kind: 'session', sid }), sid);
+    await p.evaluate(({ sid, source, epoch }) => window.__canvas.openView('editor-layout', { kind: 'session', sid, source, epoch }), { sid, source: H.host, epoch });
     const panel = p.getByRole('region', { name: 'Session panel' }).getByRole('region', { name: 'Agent transcript' });
     await selectReader(panel);
     await chord('n');

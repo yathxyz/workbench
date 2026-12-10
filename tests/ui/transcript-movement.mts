@@ -8,6 +8,7 @@ import { ctx, forgetFixtureSession, H, hubCtl, ORIGIN } from './daemon.mts';
 import { state, watchErrors } from './shared.mts';
 
 const sid = 'transcript-20k', turns = 1000, lines = 20_000, epoch = 1_750_000_000_000;
+const controlSid = sid + '-control';
 // Three lifecycle rows, 19,995 turn rows, and Edwin's two empty tail rows.
 const longEvery = 100, longOutput = 110, shortOutput = 10, lastOutput = 5;
 const label = (n: number) => `T${String(n).padStart(4, '0')}`;
@@ -21,8 +22,13 @@ type Body<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'> : n
 
 function seed() {
   const dir = path.join(H.stateDir, 'acp');
+  const record = (e: Body, seq: number, createdAt = epoch) => JSON.stringify({ seq, ts: createdAt + seq, ...e });
+  const writeJournal = (id: string, createdAt: number, journal: string) => {
+    fs.writeFileSync(path.join(dir, id + '.jsonl'), journal, { flag: 'wx' });
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ sid: id, agent: 'stub', cwd: H.notesDir, createdAt, agentSessionId: id, seenSeq: 0 }), { flag: 'wx' });
+  };
   const events: string[] = [];
-  const add = (e: Body) => events.push(JSON.stringify({ seq: events.length + 1, ts: epoch + events.length + 1, ...e }));
+  const add = (e: Body) => events.push(record(e, events.length + 1));
   const text = (value: string) => ({ type: 'text', text: value });
   add({ e: 'spawn', via: 'new', pid: 1234 });
   add({ e: 'session', via: 'new', sessionId: sid, configOptions: [] });
@@ -37,11 +43,14 @@ function seed() {
     add({ e: 'update', update: { sessionUpdate: 'agent_message_chunk', messageId: 'reply-' + id, content: text(id + ' result') } });
     add({ e: 'turn_end', stopReason: 'end_turn' });
   }
-  add({ e: 'exit', code: 0, signal: null, reason: 'exited' });
+  const exit: Body = { e: 'exit', code: 0, signal: null, reason: 'exited' };
+  add(exit);
   const journal = events.join('\n') + '\n';
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, sid + '.jsonl'), journal, { flag: 'wx' });
-  fs.writeFileSync(path.join(dir, sid + '.json'), JSON.stringify({ sid, agent: 'stub', cwd: H.notesDir, createdAt: epoch, agentSessionId: sid, seenSeq: 0 }), { flag: 'wx' });
+  writeJournal(sid, epoch, journal);
+  // With ended sessions visible, Agents automatically attaches its first row. Keep that
+  // selection off the measured session, even on a fresh board with no live agents.
+  writeJournal(controlSid, epoch + 1, record({ e: 'session', via: 'new', sessionId: controlSid }, 1, epoch + 1) + '\n' + record(exit, 2, epoch + 1) + '\n');
   return { lines, turns, events: events.length, journalBytes: Buffer.byteLength(journal), longTools: turns / longEvery, longOutput, shortOutput, lastOutput };
 }
 
@@ -233,9 +242,15 @@ const describe = (xs: number[]) => ({ ...stats(xs.map(round)), over16ms: xs.filt
 
 async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof seed>, repeats: number) {
   await p.goto(ORIGIN + '/');
-  await p.waitForFunction(sid => window.__canvas?.BOOTED && window.__canvas.FR.online && window.__canvas.SESS[sid]?.acp?.headSeq, sid);
+  await p.waitForFunction(([sid, control]) => window.__canvas?.BOOTED && window.__canvas.FR.online &&
+    window.__canvas.SESS[sid]?.acp?.headSeq && window.__canvas.SESS[control]?.acp?.headSeq, [sid, controlSid]);
   await p.evaluate(() => window.__canvas.setView('agents'));
   await p.locator('#mesh-ended').check();
+  await p.locator(`#mesh-list .mesh-row[data-id="${controlSid}"] .mesh-main`).click();
+  await p.waitForFunction(control => {
+    const c = window.__canvas, b = c.live.$agents?.backend;
+    return c.MESH.open === control && b?.n.id === control && b.replayed && b.transcript && !b.changed.size;
+  }, controlSid);
   const row = p.locator(`#mesh-list .mesh-row[data-id="${sid}"] .mesh-main`);
   await row.waitFor();
   await p.bringToFront();
@@ -336,5 +351,5 @@ export async function measureTranscriptMovement(openSamples: number, motionSampl
       })),
       samples,
     };
-  } finally { await forgetFixtureSession(sid); }
+  } finally { await Promise.all([forgetFixtureSession(sid), forgetFixtureSession(controlSid)]); }
 }

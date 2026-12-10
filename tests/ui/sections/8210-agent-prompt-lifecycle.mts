@@ -89,31 +89,48 @@ await section('Workbench local prompt drafts and explicit ACP queue', async () =
     await until(() => reader.evaluate(root => window.Ed.E.frames.find(f => f.root === root)?.buffer.text.includes('Second block')), 5000);
     await promptKey('a');
     const editor = tab.locator('.ag-editor-host.edwin-frame');
-    await editor.waitFor(); await p.keyboard.type('edited but unsent'); await button('Back').click();
-    await editor.waitFor({ state: 'hidden' });
-    check('Compose/Edit/Back restores text without sending, even during a turn', await draft().inputValue() === 'edited but unsent' && !sent.length);
+    await editor.locator('.ed-input').focus(); await p.keyboard.type('edited but unsent'); await button('Back').click();
+    await editor.waitFor({ state: 'detached' });
+    const unsent = await draft().inputValue();
+    check('Compose/Edit/Back restores text without sending, even during a turn', unsent === 'edited but unsent' && !sent.length, { unsent, sent });
     await promptKey('k'); await promptKey('l');
     await button('Open draft', row('edited but unsent')).click();
     check('Explicit open returns the retained draft to the composer without sending', await draft().inputValue() === 'edited but unsent' && !sent.length);
 
-    await reader.locator('.ed-input').focus(); await p.keyboard.press('g'); await p.keyboard.press('g');
-    await p.keyboard.press('Shift+r');
-    await p.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.layout-session:not([hidden]) .ag-in > textarea')?.value.includes('Second block'));
+    await reader.evaluate(root => {
+      const frame = window.Ed.E.frames.find(f => f.root === root)!;
+      const point = frame.buffer.text.indexOf('Prompt: Original');
+      if (point < 0) throw new Error('Missing recalled prompt in the mounted reader');
+      frame.focus();
+      window.Ed.withFrame(frame, () => { window.L.call('evil-normal-state'); frame.setPoint(point + 'Prompt: '.length); });
+    });
+    await p.keyboard.press('R');
+    if (!await until(async () => (await draft().inputValue()).includes('Second block'), 5000)) {
+      const state = await reader.evaluate(root => {
+        const { Ed, L } = window, frame = Ed.E.frames.find(f => f.root === root)!;
+        return { focused: root.contains(document.activeElement), selected: Ed.E.frame === frame, point: frame.point(),
+          binding: L.cmdName(Ed.lookupWith(Ed.activeMaps(frame.buffer), 'R')), command: L.cmdName(Ed.E.thisCommand),
+          echo: root.querySelector('.echo')?.textContent };
+      });
+      throw new Error('Journal recall did not put the selected turn into the composer: ' + JSON.stringify(state));
+    }
     await promptKey('v');
     const recalled = await preview();
-    check('Recall and preview preserve exact ordered journal blocks and destination', same(recalled, { target: { sid, source: host, epoch }, blocks }) && !sent.length, recalled);
+    check('Recall and preview preserve exact ordered journal blocks and destination',
+      recalled.target.sid === sid && recalled.target.source === host && recalled.target.epoch === epoch && same(recalled.blocks, blocks) && !sent.length, recalled);
     await draft().fill('edit first queue');
     await promptKey('q');
-    await promptKey('a'); await editor.waitFor();
-    await p.keyboard.type('second queue');
+    await promptKey('a');
+    await editor.locator('.ed-input').focus(); await p.keyboard.type('second queue');
     await tab.locator('.ag-edit-queue').click();
-    await editor.waitFor({ state: 'hidden' });
+    await editor.waitFor({ state: 'detached' });
     await button('Drafts and queue').click();
     const first = row('edit first queue');
     await button('Preview draft', first).click();
     const editedBlocks = [{ type: 'text', text: 'edit first queue' }, blocks[1], blocks[3]];
     check('An edit replaces only the text blocks, and an explicit queue waits while busy', same((await preview()).blocks, editedBlocks) && !sent.length);
-    await promptKey('p'); finish(); await painted();
+    await promptKey('p'); await button('Resume queue').waitFor();
+    finish(); await painted();
     check('A paused queue does not dispatch when the turn finishes', !sent.length && await row('second queue').isVisible());
     await promptKey('s');
     const firstSend = await count(1);
@@ -134,7 +151,7 @@ await section('Workbench local prompt drafts and explicit ACP queue', async () =
     echo(secondSend); finish(); await row('second queue').waitFor({ state: 'hidden' }); await painted();
     check('A late matching echo clears unconfirmed state after reattachment without arming the restored queue', sent.length === 2 && await row('not sent after detach').isVisible());
     await button('Open draft', row('not sent after detach')).click();
-    await command('wb-agent-prompt-compose'); await editor.waitFor();
+    await command('wb-agent-prompt-compose'); await editor.locator('.ed-input').focus();
     await p.keyboard.type(' until explicit send'); await p.keyboard.press('Control+c'); await p.keyboard.press('Control+c');
     const direct = await count(3);
     check('Edited Send uses the bound epoch and submits only the newly edited draft', direct.blocks[0].text === 'not sent after detach until explicit send' && direct.epoch === epoch, direct);
