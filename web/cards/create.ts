@@ -6,6 +6,7 @@ import { SEL } from '../canvas/selection';
 import { $, clipboardHeld, el, V } from '../core/dom';
 import { S } from '../core/state';
 import { toast } from '../shell/chrome';
+import { confirmBoardRemoval } from '../shell/confirm';
 import { runCommand } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ node kinds around terminals: browser, artifacts, sketch
@@ -51,7 +52,18 @@ export function newSketch() {
   return n;
 }
 export function mountSketch(n: SketchNode, L: LiveEntry) { if (!$('.sk-hint', L.body)) { const h = el('div', 'sk-hint'); h.textContent = 'Write or draw here with the pen tool.'; L.body!.append(h); } }
-export function sketchClear(n: SketchNode) { const ids = new Set(S.strokes.filter(x => x.owner === n.id).map(x => x.id)); if (!ids.size) return; S.strokes = S.strokes.filter(x => !ids.has(x.id)); renderInk(n.id); dirty(); toast('Ink cleared'); }
+export function sketchClear(n: SketchNode): void {
+  const strokes = S.strokes.filter(x => x.owner === n.id);
+  if (!strokes.length) return;
+  confirmBoardRemoval({ title: 'Clear sketch ink?', message: `Remove the ink on ${n.name}. The card stays.`, confirm: 'Clear ink' }, () => {
+    if (S.nodes[n.id] !== n) return false;
+    let i = 0;
+    for (const stroke of S.strokes) if (stroke.owner === n.id && stroke !== strokes[i++]) return false;
+    return i === strokes.length;
+  }, () => {
+    S.strokes = S.strokes.filter(x => x.owner !== n.id); renderInk(n.id); dirty(); toast('Ink cleared');
+  });
+}
 // Copy as PNG / Copy as SVG (F-A42): a sketch card's ink, or the selected strokes, on the system clipboard for another
 // program (Krita takes either; Inkscape and the browser take the SVG). Both draw the ink as the board draws it (the
 // perfect-freehand outline of each stroke) in the light theme's ink colours, on a transparent ground, cut to the ink

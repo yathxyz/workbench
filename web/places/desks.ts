@@ -19,6 +19,7 @@ import { ovlHide, placeOk, RING_MAX, ringNote } from './ring';
 import { WS, wsApply } from './workspace';
 import { activeFolderOf, leaderName, LEADERS } from '../shell/actions';
 import { MODE, toast } from '../shell/chrome';
+import { confirmBoardRemoval } from '../shell/confirm';
 import { askName } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
 import { addrOf, hashCancelRestore, renderRanger } from '../views/navigator';
@@ -264,11 +265,17 @@ export function deskRevert() {
   deskGo(d.slot, true); DESK.prev = prev; viewSave();
   toast(`Desk ${deskName(d)} reverted to its saved state: ${Object.keys(d.members).length} item(s).`);
 }
-export function deskDelete() {
+export function deskDelete(request = false) {
   const d = deskAt(DESK.cur); if (!d) return toast('The Board cannot be deleted.'); if (d.smart) return toast(SMART_NO);
-  deskGo(0, true);
-  S.desks = (S.desks || []).filter(x => x !== d); DESK.scratch = DESK.scratch.filter(x => x !== d); delete DESK.cams[d.slot];
-  deskRefresh(); toast(`Desk ${deskName(d)} deleted. Its cards are still on the Board.`);
+  const remove = () => {
+    deskGo(0, true);
+    S.desks = (S.desks || []).filter(x => x !== d); DESK.scratch = DESK.scratch.filter(x => x !== d); delete DESK.cams[d.slot];
+    deskRefresh(); toast(`Desk ${deskName(d)} deleted. Its cards are still on the Board.`);
+  };
+  if (request) confirmBoardRemoval({
+    title: 'Delete desk?', message: `Delete ${deskName(d)} and its arrangement. Its cards stay on the Board.`, confirm: 'Delete desk',
+  }, () => deskAt(DESK.cur) === d, remove);
+  else remove();
 }
 export function deskAlso() {   // which desks hold the active item
   const n = activeId && S.nodes[activeId]; if (!n) return toast('Pick a card or folder first.');

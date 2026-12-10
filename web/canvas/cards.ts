@@ -492,7 +492,9 @@ function registerCardCommands() {
   card('wb-web-open', 'Open a web card in a browser tab', ['web'], n => {
     if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); else toast('Only http and https URLs open in a tab.');
   });
-  card('wb-sketch-clear', 'Clear the ink on a sketch card', ['sketch'], sketchClear);
+  viewCommands.register('wb-sketch-clear', 'Request to clear the ink on a sketch card', id => {
+    const n = target(id); if (n?.kind === 'sketch') sketchClear(n);
+  }, optionalId, () => target()?.kind === 'sketch', 'canvas');
   for (const format of ['png', 'svg'] as const) {
     viewCommands.register(`wb-ink-copy-${format}`, `Ink: copy as ${format.toUpperCase()} (the selected strokes, or the active sketch card)`, async id => {
       const n = target(id);

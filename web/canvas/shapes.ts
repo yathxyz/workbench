@@ -7,6 +7,7 @@ import { clamp, svgEl, uid, V } from '../core/dom';
 import { inkColor, S, shapesSvg, tool, viewport } from '../core/state';
 import { nodeAt } from '../pages/address';
 import { deskOff, deskShapeFrame } from '../places/desks';
+import { confirmBoardRemoval } from '../shell/confirm';
 import { runCommand, viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ sketch shapes (Excalidraw-style)
@@ -79,6 +80,14 @@ export function removeShape(id: string) {
   S.shapes = S.shapes.filter(s => s.id !== id); if (selShape === id) selShape = null;
   renderShapes(); dirty();
 }
+
+export function requestRemoveShape(id?: string): void {
+  const shape = S.shapes.find(s => s.id === (id ?? selShape));
+  if (!shape) return;
+  confirmBoardRemoval({ title: 'Delete shape?', message: shape.text || `Remove this ${shape.type} from the board.`, confirm: 'Delete shape' },
+    () => S.shapes.includes(shape) && (id !== undefined || selShape === shape.id),
+    () => removeShape(shape.id));
+}
 function bindTarget(x: number, y: number, except?: string): BoardNode | Shape | null {
   const n = nodeAt(x, y); if (n && n.id !== except) return n;
   for (let i = S.shapes.length - 1; i >= 0; i--) { const s = S.shapes[i]; if (s.type !== 'arrow' && s.id !== except && x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) return s; }
@@ -128,10 +137,8 @@ export function registerShapes(): void {
   const shapeId = { optional: 'string' } as const;
   viewCommands.register('wb-shape-edit-text', 'Edit the text of a shape', id => {
     const n = S.shapes.find(s => s.id === (id ?? selShape)); if (n) editShapeText(n);
-  }, shapeId, () => !!selShape);
-  viewCommands.register('wb-shape-remove', 'Remove a shape', id => {
-    const shape = id ?? selShape; if (shape) removeShape(shape);
-  }, shapeId, () => !!selShape);
+  }, shapeId, () => !!selShape, 'canvas');
+  viewCommands.register('wb-shape-remove', 'Request deletion of a shape', requestRemoveShape, shapeId, () => !!selShape, 'canvas');
   viewCommands.register('wb-shape-label-commit', 'Finish editing the shape label', () => {
     const text = document.activeElement;
     if (text instanceof HTMLTextAreaElement && text.matches('.text-edit')) text.blur();
