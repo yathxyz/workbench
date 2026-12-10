@@ -554,7 +554,7 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
     const f = L.frame as HTMLIFrameElement | null;
     if (!LEADER.on && f && document.hasFocus() && document.activeElement === f && visiblePane(p) && revisionOf(n) === conn.revision) {
       f.dispatchEvent(new Event(ARTIFACT_KEYBOARD_HANDOFF, { bubbles: true }));
-      f.blur(); leaderOpen();
+      f.blur(); leaderOpen(undefined, f);
     }
     return;
   }

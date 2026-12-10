@@ -1,41 +1,40 @@
 import { toast } from './chrome';
 import { label, leaderMap } from './host-keys';
-import { activeKeymaps, keyInterior } from './keyboard';
+import { activeKeymaps, keyContext, lookupHostBinding, sameKeyOwner, type KeyOwner } from './keyboard';
 import { leaderKeyName } from './actions';
 
 // Native Edwin uses the selected frame's mode/minibuffer maps and *Help* buffer.
 // A board pane has neither; read from the same maps as its capture adapter and
 // report into host chrome. Describing a binding never invokes it.
-function hostBinding(seq: string): unknown {
+function hostBinding(seq: string, ctx = keyContext()): unknown {
   const { Ed } = window, [first, ...rest] = seq.split(' ');
-  if (first === leaderKeyName()) {
+  if (!ctx.foreground && first === leaderKeyName()) {
     const map = leaderMap();
     if (map) return rest.length ? Ed.lookupWith([map], rest.join(' ')) : Ed.PREFIX;
   }
-  return Ed.lookupWith(activeKeymaps(first), seq);
+  return lookupHostBinding(activeKeymaps(first, ctx), seq, ctx);
 }
 
-let reading: { keys: string[]; resolve(value: string): void; cancel(): void } | undefined;
-function hostSequence(): Promise<string> {
-  reading?.cancel();
-  const life = new AbortController();
+let reading: { keys: string[]; owner: KeyOwner; resolve(value: string): void; cancel(): void } | undefined;
+export function cancelKeyDescription() { reading?.cancel(); }
+
+function hostSequence(owner: KeyOwner): Promise<string> {
+  cancelKeyDescription();
   toast('Describe key: press a key or prefix.');
   const { promise, resolve, reject } = Promise.withResolvers<string>();
-  const clear = () => { life.abort(); reading = undefined; };
+  const clear = () => { reading = undefined; };
   const cancel = () => { clear(); reject(new Error('Describe key cancelled')); };
-  reading = { keys: [], resolve(value) { clear(); resolve(value); }, cancel };
-  for (const event of ['pointerdown', 'focusin', 'blur', 'pagehide']) window.addEventListener(event, cancel, { capture: true, signal: life.signal });
+  reading = { keys: [], owner, resolve(value) { clear(); resolve(value); }, cancel };
   return promise;
 }
 
 /** Called by the board's sole DOM key adapter, after browser and modal exclusions. */
-export function readDescriptionKey(k: string): boolean {
+export function readDescriptionKey(k: string, ctx: KeyOwner): boolean {
   if (!reading) return false;
-  const owner = keyInterior();
-  if (owner === 'term' || owner === 'edwin' || owner === 'frame') { reading.cancel(); return false; }
+  if (!sameKeyOwner(reading.owner, ctx)) { cancelKeyDescription(); return false; }
   reading.keys.push(k);
   const seq = reading.keys.join(' ');
-  if (hostBinding(seq) === window.Ed.PREFIX) toast('Describe key: ' + label(seq) + ' …');
+  if (hostBinding(seq, ctx) === window.Ed.PREFIX) toast('Describe key: ' + label(seq) + ' …');
   else reading.resolve(seq);
   return true;
 }
@@ -44,12 +43,12 @@ export function installKeyHelp(L: EdwinLisp, Ed: EdwinApi): void {
   for (const name of ['describe-key', 'describe-key-briefly']) {
     const native = L.get(name), prompt = 'Describe key: ';
     L.CMD(name, async () => {
-      const owner = keyInterior();
-      if (owner === 'edwin') return [await Ed.readKeySeq(prompt)];
-      if (owner === 'term' || owner === 'frame' || document.querySelector('dialog:modal')) return L.signal('user-error', 'Leave the viewer to describe a board key');
-      return [await hostSequence()];
+      const ctx = keyContext();
+      if (ctx.modal || ctx.interior === 'term' || ctx.interior === 'frame') return L.signal('user-error', 'Leave the viewer to describe a board key');
+      if (ctx.interior === 'edwin') return [await Ed.readKeySeq(prompt)];
+      return [await hostSequence(ctx)];
     }, 'KEY', L.fnOrNull(native)?.doc || prompt, args => {
-      if (keyInterior() === 'edwin') return L.apply(native, args);
+      if (keyContext().interior === 'edwin') return L.apply(native, args);
       if (args.length !== 1 || typeof args[0] !== 'string') return L.signal('user-error', name + ' needs a key sequence');
       const seq = Ed.kbd(args[0]), binding = hostBinding(seq), proc = L.fnOrNull(binding);
       const text = binding === Ed.PREFIX ? 'prefix' : proc?.interactive === undefined ? 'unbound' : L.cmdName(binding);

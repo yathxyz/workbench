@@ -15,14 +15,14 @@ export function keymap(name: string): EdwinKeymap {
 }
 
 const SHIFT_DIGIT = ')!@#$%^&*(';
+export const macKeys = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 // Physical host input only. Edwin's kbd strips s-, so use ordinary named events for Super.
 // AltGraph and composing input are data, never Ctrl+Alt shortcuts.
 export function keyName(e: KeyboardEvent): string | null {
   const { Ed } = window;
-  if (!Ed?.keyName || !e.key || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph')) return null;
+  if (!Ed?.keyName || !e.key || e.key === 'Dead' || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph')) return null;
   const { ctrlKey: ctrl, altKey: alt, metaKey: meta, shiftKey: shift, code, key } = e;
-  if (!meta && ctrl && shift && code === 'KeyV') return null; // native clipboard paste
   if (ctrl || alt || meta) {
     // Edwin normally uses the letter position. Keep a typed Latin layout such as Dvorak
     // and use the position only when Option/the layout produced a different symbol.

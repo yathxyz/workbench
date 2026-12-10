@@ -20,7 +20,7 @@ import { perspCur } from '../places/perspectives';
 import { WS } from '../places/workspace';
 import { refreshKeyLabels, toast } from './chrome';
 import { editorClipboardTarget, registerClipboardActions, terminalClipboardTarget } from './clipboard-actions';
-import { keyInterior } from './keyboard';
+import { cancelBoardTransients, keyContext, sameKeyOwner, sameKeyView, type KeyOwner } from './keyboard';
 import { frLeaderBind, invoke, keyName, label, leaderMap, passLeaderToEdwin, rows } from './host-keys';
 import { cmd, onCanvas, openPicker } from './palette';
 import { runCommand, viewCommands } from './view-commands';
@@ -28,7 +28,8 @@ import { G } from '../views/graph';
 import { setView, VIEW } from '../views/switch';
 
 // The board-wide leader presents the actual Edwin prefix; only the double press is a handoff gesture.
-export const LEADER: { on: boolean; pass: boolean; target: HTMLElement | null; prefix: EdwinKeymap | null } = { on: false, pass: false, target: null, prefix: null };
+export const LEADER: { on: boolean; pass: boolean; owner: KeyOwner | null; artifact: HTMLIFrameElement | null; prefix: EdwinKeymap | null } =
+  { on: false, pass: false, owner: null, artifact: null, prefix: null };
 export const LEADERS: Record<LeaderName, { label: string; key: string }> = { 'C-SPC': { label: 'Ctrl-Space', key: 'C-SPC' }, 'C-M-SPC': { label: 'Ctrl-Alt-Space', key: 'C-M-SPC' }, 'F1': { label: 'F1', key: '<f1>' } };
 export function leaderName(): LeaderName { return S?.leader && LEADERS[S.leader] ? S.leader : 'C-SPC'; }
 export const leaderKeyName = () => LEADERS[leaderName()].key;
@@ -48,9 +49,14 @@ export function folderMode(m: FrameMode, cascade?: boolean, id?: string) {
   if (f) cascade ? setModeCascade(f, m) : setMode(f, m); else toast('Pick a folder or something inside one.');
 }
 export function toggleFullscreen() { const no = () => toast('Fullscreen is not available here.'); try { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())?.catch(no); } catch { no(); } }   // it rejects without a user gesture, or in a frame that does not allow it
-export function leaderOpen(map = leaderMap()) {
+export function leaderOpen(map = leaderMap(), artifact: HTMLIFrameElement | null = null) {
   const wk = $('#which-key'); if (!map || !wk) return;
-  if (!LEADER.on) LEADER.target = document.activeElement as HTMLElement | null;
+  if (!LEADER.on) {
+    const owner = keyContext();
+    if (owner.foreground) return;
+    LEADER.owner = cancelBoardTransients() ? keyContext() : owner;
+    LEADER.artifact = artifact;
+  }
   LEADER.on = true; LEADER.prefix = map; wk.hidden = false; wk.replaceChildren();
   const prefix = map.name?.slice(3, -4);
   const t = el('div', 'wk-title');
@@ -59,18 +65,39 @@ export function leaderOpen(map = leaderMap()) {
     : prefix === 'leader-m' ? 'Send ' + n + ' to desk' + desks : prefix === 'leader-M' ? 'Send ' + n + ' to desk and go there' + desks : prefix === 'leader-da' ? 'Also on desk (' + n + ')' + desks
     : prefix === 'leader-d' ? 'Desk ' + deskName(deskAt(DESK.cur)) + (DESK.cur && !deskPinned(deskAt(DESK.cur)) ? ' (this device)' : '')
     : map !== leaderMap() ? (prefix || 'Prefix')
-    : LEADERS[leaderName()].label + '  ·  desk ' + deskName(deskAt(DESK.cur)) + (WS.cur && S.nodes[WS.cur] ? '  ·  workspace ' + pathOf(WS.cur) : '') + (FOCUS.tabs.length ? '  ·  ' + FOCUS.tabs.length + ' tab(s)' : '') + (keyInterior(LEADER.target) ? '  ·  Esc leaves the card' : '');
+    : LEADERS[leaderName()].label + '  ·  desk ' + deskName(deskAt(DESK.cur)) + (WS.cur && S.nodes[WS.cur] ? '  ·  workspace ' + pathOf(WS.cur) : '') + (FOCUS.tabs.length ? '  ·  ' + FOCUS.tabs.length + ' tab(s)' : '') + (LEADER.owner?.interior ? '  ·  Esc leaves the card' : '');
   wk.append(t);
   for (const r of rows(map)) { const s = el('span'), b = el('b'); b.textContent = r.keys; s.append(b, r.label); wk.append(s); }
   if (map === leaderMap()) { const s = el('span'), b = el('b'); b.textContent = 'leader'; s.append(b, 'send the key through'); wk.append(s); }
 }
-export function leaderClose() { LEADER.on = false; LEADER.prefix = null; const wk = $('#which-key'); if (wk) wk.hidden = true; }
-export function leaderKey(k: string, e: KeyboardEvent) {
-  const prefix = LEADER.prefix;
-  if (k === leaderKeyName()) { // leader twice: pass the key through to the terminal or editor that had it (Emacs set-mark, tmux prefix)
-    const t = LEADER.target; leaderClose();
-    if (t?.isConnected && t.closest('.edwin-frame')) passLeaderToEdwin(t);
-    else if (t?.isConnected && t.closest('.xterm')) {
+export function leaderClose() {
+  if (!LEADER.on) return;
+  LEADER.on = false; LEADER.prefix = null; LEADER.owner = null; LEADER.artifact = null;
+  $('#which-key')!.hidden = true;
+}
+
+export function leaderCurrent(ctx: KeyOwner): boolean {
+  const { owner, artifact } = LEADER;
+  if (!owner) return false;
+  // Artifact handoff opens a host menu, not a sequence owned by the iframe.
+  // Refocusing that iframe preserves the visible menu without giving it any host keys.
+  if (!ctx.foreground && (artifact
+    ? sameKeyView(owner, ctx) && artifact.isConnected && (ctx.active === artifact || !ctx.interior || ctx.interior === 'control')
+    : sameKeyOwner(owner, ctx))) return true;
+  leaderClose();
+  return false;
+}
+
+export function leaderKey(k: string, e: KeyboardEvent, ctx: KeyOwner) {
+  const { prefix, owner, artifact } = LEADER, t = owner?.active ?? null;
+  if (k === leaderKeyName()) { // leader twice: pass through to the terminal or editor that still owns the keyboard
+    leaderClose();
+    if (!e.isTrusted || artifact || !owner || !sameKeyOwner(owner, ctx) || !document.hasFocus() ||
+      !t?.isConnected || t !== document.activeElement || t.closest('[inert]') || !t.checkVisibility({ visibilityProperty: true })) return;
+    if (ctx.interior === 'edwin') {
+      const { frame, current } = window.Ed.E;
+      if (frame && frame.root === t.closest('.edwin-frame') && frame.buffer === current) passLeaderToEdwin(t);
+    } else if (ctx.interior === 'term') {
       // xterm needs keyCode (Ctrl-Space uses 32 → NUL). Do not synthesize input in any other DOM scope.
       const ev = new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true });
       for (const p of ['keyCode', 'which']) Object.defineProperty(ev, p, { get: () => e.keyCode });
@@ -82,7 +109,7 @@ export function leaderKey(k: string, e: KeyboardEvent) {
   const Ed = window.Ed, binding = Ed.lookupIn(prefix, [k]);
   if (binding instanceof Ed.Keymap) { leaderOpen(binding); return; }
   leaderClose();
-  if (binding !== undefined && binding !== false) invoke(binding, e, LEADER.target);
+  if (binding !== undefined && binding !== false) invoke(binding, e, t);
   else if (k !== 'ESC' && k !== 'C-g') toast('Leader: no binding for ' + label(k) + '.');
 }
 // Leave the card that has the keyboard (K3): the keyboard goes back to the board and the card stays selected.

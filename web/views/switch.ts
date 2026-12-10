@@ -11,8 +11,8 @@ import { frBufOf } from '../pages/edwin';
 import { openPage } from '../pages/links';
 import { roText } from '../pages/readonly';
 import { ringNote } from '../places/ring';
-import { LEADER } from '../shell/actions';
 import { toast } from '../shell/chrome';
+import { cancelKeySurface } from '../shell/keyboard';
 import { openPicker, palSearch } from '../shell/palette';
 import { registerViewDestination, viewChoices, viewCommands } from '../shell/view-commands';
 import { meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
@@ -158,10 +158,9 @@ export async function openView(id: string, target?: JsonObject): Promise<void> {
 
 function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
-  if (changed || targeted) advanceViewNavigation();
+  if (changed || targeted) { cancelKeySurface(); advanceViewNavigation(); }
   if (changed) {
     navigation?.dismiss();
-    LEADER.target = null; // a pass-through key may not go back to the pane being left
     hashCancelRestore();
     if (next.id !== 'ranger' && next.id !== 'canvas') hashLeaveAddress();
   }
@@ -231,10 +230,7 @@ export function pickView(): void {
 function openCanvasTarget(t: JsonObject): void {
   const n = Object.hasOwn(S.nodes, t.id as string) && S.nodes[t.id as string];
   if (!n || (t.kind === 'page' && n.kind !== 'buffer')) throw new Error('No such ' + t.kind + ': ' + t.id);
-  if (!live[n.id]?.el?.contains(document.activeElement)) {
-    LEADER.target = null;
-    focusView('canvas', true);
-  }
+  if (!live[n.id]?.el?.contains(document.activeElement)) focusView('canvas', true);
   if (n.kind === 'buffer' && typeof t.pos === 'number') jumpBuffer(n, t.pos);
   else jumpNode(n);
 }

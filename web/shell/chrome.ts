@@ -9,7 +9,7 @@ import { graphColors, graphDraw, refreshGraphSelectionKey } from '../views/graph
 import { VIEW } from '../views/switch';
 import { toggleSide } from '../views/tasks';
 import { leaderKeyName } from './actions';
-import { keymapNames, label, leaderMap, rows, shortcuts } from './host-keys';
+import { keymapNames, label, leaderMap, macKeys, rows, shortcuts } from './host-keys';
 import { cmd, palItems, refreshPaletteKeys } from './palette';
 import { runCommand } from './view-commands';
 
@@ -98,8 +98,7 @@ export function refreshKeyLabels(): void {
     elt.title = elt.dataset.tip + (keys ? ` (${keys})` : '');
   }
   const keys = rows('global').filter(r => r.cmd === 'wb-palette-open');
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  const shortcut = keys.find(r => r.key.startsWith(mac ? '<super-' : 'C-')) ?? keys[0];
+  const shortcut = keys.find(r => r.key.startsWith(macKeys ? '<super-' : 'C-')) ?? keys[0];
   const badge = $('.k-pal')!;
   const badgeText = shortcut?.keys ?? keyOf.get('wb-palette-open');
   badge.hidden = !badgeText; badge.textContent = badgeText || '';
