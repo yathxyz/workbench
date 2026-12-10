@@ -2,17 +2,15 @@ import { copyText } from '../board/connection';
 import { DESK, dirty } from '../board/persistence';
 import { inkBox } from '../board/tools';
 import { SNAP } from '../canvas/arrangement';
-import { animateTo, cam, fitAll, GLIDE, s2w, w2s } from '../canvas/camera';
-import { activate, nodeResized, updateAllTitles } from '../canvas/cards';
+import { animateTo, cam, GLIDE, s2w, w2s } from '../canvas/camera';
+import { activate, nodeResized } from '../canvas/cards';
 import { renderEdges, renderLinks } from '../canvas/edges';
 import { clearPinch, newPage, PEN, pointers } from '../canvas/input';
 import { LABEL_H, moveTree, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
-import { PLACE, removeNode } from '../canvas/nodes';
+import { removeNode } from '../canvas/nodes';
 import { adopt, layoutSnap, layoutUndo, PICKED, SEL } from '../canvas/selection';
-import { editShapeText, removeShape, renderShapes, selectShape } from '../canvas/shapes';
-import { tagPrompt } from '../canvas/tags';
+import { renderShapes, selectShape } from '../canvas/shapes';
 import { HOSTS } from '../cards/artifact';
-import { newSketch } from '../cards/create';
 import { $, $$, clamp, el, uid } from '../core/dom';
 import { activeId, FR, live, pathOf, S, VH, viewport, VW } from '../core/state';
 import { frLeave } from '../pages/edwin';
@@ -21,55 +19,71 @@ import { setModeCascade } from '../places/filesystem';
 import { FOCUS } from '../places/focus';
 import { perspCur } from '../places/perspectives';
 import { WS } from '../places/workspace';
-import { toast } from './chrome';
+import { refreshKeyLabels, toast } from './chrome';
 import { keyInterior } from './keyboard';
-import { frLeaderBind, KC } from './keymap';
-import { closeOverlays, CMDS, openPicker, palItems, palSel, renderPalette, setPaletteSelection } from './palette';
+import { frLeaderBind, invoke, keyName, label, leaderMap, passLeaderToEdwin, rows } from './host-keys';
+import { closeOverlays, cmd, onCanvas, openPicker, palItems, renderPalette, setPaletteSelection } from './palette';
+import { runCommand, viewCommands } from './view-commands';
 import { G } from '../views/graph';
 import { setView, VIEW } from '../views/switch';
 
-// ---- leader key (Ctrl-Space) with a which-key popup. Its keymap is MAPS.leader in web/keys.ts (DESIGN §6.4).
-export const LEADER: { on: boolean; pass: boolean; target: HTMLElement | null; prefix: string | null } = { on: false, pass: false, target: null, prefix: null };
+// The board-wide leader presents the actual Edwin prefix; only the double press is a handoff gesture.
+export const LEADER: { on: boolean; pass: boolean; target: HTMLElement | null; prefix: EdwinKeymap | null } = { on: false, pass: false, target: null, prefix: null };
 export const LEADERS: Record<LeaderName, { label: string; key: string }> = { 'C-SPC': { label: 'Ctrl-Space', key: 'C-SPC' }, 'C-M-SPC': { label: 'Ctrl-Alt-Space', key: 'C-M-SPC' }, 'F1': { label: 'F1', key: '<f1>' } };
 export function leaderName(): LeaderName { return S?.leader && LEADERS[S.leader] ? S.leader : 'C-SPC'; }
 export const leaderKeyName = () => LEADERS[leaderName()].key;
-export function isLeader(e: KeyboardEvent): boolean { return WBKeys.keyName(e) === leaderKeyName(); }
-export function setLeader(k: LeaderName) { if (!LEADERS[k]) return; S.leader = k; dirty(); keysToFrames(); if (FR.Ed) { FR.Ed.setLeaderKey(leaderKeyName()); frLeaderBind(); } toast('Leader key: ' + LEADERS[k].label + ' (press it twice to send it to the terminal or editor).'); }
+export function isLeader(e: KeyboardEvent): boolean { return keyName(e) === leaderKeyName(); }
+export function setLeader(k: LeaderName) {
+  if (!LEADERS[k]) return;
+  leaderClose(); S.leader = k; dirty(); keysToFrames();
+  if (FR.Ed) { FR.Ed.setLeaderKey(leaderKeyName()); frLeaderBind(); }
+  refreshKeyLabels();
+  toast('Leader key: ' + LEADERS[k].label + ' (press it twice to send it to the terminal or editor).');
+}
 // Open artifacts watch for the leader themselves (bridge.js); tell them when it changes.
 function keysToFrames() { for (const { L } of HOSTS.values()) L.port?.postMessage({ t: 'keys', keys: { leader: leaderKeyName() } }); }
-export function folderMode(m: FrameMode, cascade?: boolean) { const n = activeId && S.nodes[activeId]; const f = n && (n.kind === 'frame' ? n : n.in && S.nodes[n.in] as FrameNode); if (f) cascade ? setModeCascade(f, m) : setMode(f, m); else toast('Pick a folder or something inside one.'); }
+export function folderMode(m: FrameMode, cascade?: boolean, id?: string) {
+  const n = id === undefined ? activeNode() : S.nodes[id];
+  const f = n?.kind === 'frame' ? n : id === undefined && n?.in ? S.nodes[n.in] as FrameNode : null;
+  if (f) cascade ? setModeCascade(f, m) : setMode(f, m); else toast('Pick a folder or something inside one.');
+}
 export function toggleFullscreen() { const no = () => toast('Fullscreen is not available here.'); try { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())?.catch(no); } catch { no(); } }   // it rejects without a user gesture, or in a frame that does not allow it
-export function leaderOpen(prefix?: string) {
-  const wk = $('#which-key') as HTMLElement | null; if (!wk) return;
+export function leaderOpen(map = leaderMap()) {
+  const wk = $('#which-key'); if (!map || !wk) return;
   if (!LEADER.on) LEADER.target = document.activeElement as HTMLElement | null;
-  LEADER.on = true; LEADER.prefix = prefix || null; wk.hidden = false; wk.replaceChildren();
+  LEADER.on = true; LEADER.prefix = map; wk.hidden = false; wk.replaceChildren();
+  const prefix = map.name?.slice(3, -4);
   const t = el('div', 'wk-title');
   const desks = '  ·  0 Board' + deskList().map(d => '  ·  ' + deskName(d)).join(''), n = deskTargets().length + ' item(s)';
   t.textContent = prefix === 'leader-v' ? 'Perspective (now: ' + perspCur() + ')'
     : prefix === 'leader-m' ? 'Send ' + n + ' to desk' + desks : prefix === 'leader-M' ? 'Send ' + n + ' to desk and go there' + desks : prefix === 'leader-da' ? 'Also on desk (' + n + ')' + desks
     : prefix === 'leader-d' ? 'Desk ' + deskName(deskAt(DESK.cur)) + (DESK.cur && !deskPinned(deskAt(DESK.cur)) ? ' (this device)' : '')
+    : map !== leaderMap() ? (prefix || 'Prefix')
     : LEADERS[leaderName()].label + '  ·  desk ' + deskName(deskAt(DESK.cur)) + (WS.cur && S.nodes[WS.cur] ? '  ·  workspace ' + pathOf(WS.cur) : '') + (FOCUS.tabs.length ? '  ·  ' + FOCUS.tabs.length + ' tab(s)' : '') + (keyInterior(LEADER.target) ? '  ·  Esc leaves the card' : '');
   wk.append(t);
-  const rows = WBKeys.rows(prefix || 'leader');
-  if (!prefix) rows.push({ keys: 'leader', label: 'send the key through' } as WBKeyHelpRow);
-  for (const r of rows) { const s = el('span'); const b = el('b'); b.textContent = r.keys; s.append(b, r.label); wk.append(s); }
+  for (const r of rows(map)) { const s = el('span'), b = el('b'); b.textContent = r.keys; s.append(b, r.label); wk.append(s); }
+  if (map === leaderMap()) { const s = el('span'), b = el('b'); b.textContent = 'leader'; s.append(b, 'send the key through'); wk.append(s); }
 }
-function leaderClose() { LEADER.on = false; LEADER.prefix = null; const wk = $('#which-key') as HTMLElement | null; if (wk) wk.hidden = true; }
+export function leaderClose() { LEADER.on = false; LEADER.prefix = null; const wk = $('#which-key'); if (wk) wk.hidden = true; }
 export function leaderKey(k: string, e: KeyboardEvent) {
-  const prefix = LEADER.prefix; leaderClose();
+  const prefix = LEADER.prefix;
   if (k === leaderKeyName()) { // leader twice: pass the key through to the terminal or editor that had it (Emacs set-mark, tmux prefix)
-    const t = LEADER.target; if (t && t.isConnected) {
-      // keyCode is not settable from the constructor and xterm reads it (Ctrl-Space is keyCode 32 → NUL)
+    const t = LEADER.target; leaderClose();
+    if (t?.isConnected && t.closest('.edwin-frame')) passLeaderToEdwin(t);
+    else if (t?.isConnected && t.closest('.xterm')) {
+      // xterm needs keyCode (Ctrl-Space uses 32 → NUL). Do not synthesize input in any other DOM scope.
       const ev = new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true });
       for (const p of ['keyCode', 'which']) Object.defineProperty(ev, p, { get: () => e.keyCode });
       LEADER.pass = true; try { t.dispatchEvent(ev); } finally { LEADER.pass = false; }
     }
     return;
   }
-  const b = WBKeys.leaderResolve(k, prefix);
-  if (!b) { toast('Leader: no binding for ' + WBKeys.label(k) + '. ' + LEADERS[leaderName()].label + ' ? lists them.'); return; }
-  if (b.cmd[0] === '>') return leaderOpen(b.cmd.slice(1));
-  KC[b.cmd]?.(e, k, 'leader');
+  if (!prefix) return;
+  const Ed = window.Ed, binding = Ed.lookupIn(prefix, [k]);
+  if (binding instanceof Ed.Keymap) { leaderOpen(binding); return; }
+  leaderClose();
+  if (binding !== undefined && binding !== false) invoke(binding, e, LEADER.target);
+  else if (k !== 'ESC' && k !== 'C-g') toast('Leader: no binding for ' + label(k) + '.');
 }
 // Leave the card that has the keyboard (K3): the keyboard goes back to the board and the card stays selected.
 export function leaveCard(t: HTMLElement | null | undefined = document.activeElement as HTMLElement | null) {
@@ -86,7 +100,7 @@ export function panBy(fx: number, fy: number) { const c = cam(); animateTo({ z: 
 // ---- hints (f on the board, leader ; from anywhere): a label on every card on screen and on the selected card's
 // buttons; typing a label picks it, as Vimium and avy do. Mode pipe picks the target of a new pipe instead.
 /* A hint label on a card or a button (label and el are set once every spot is found). */
-interface HintItem { x: number; y: number; node?: BoardNode; button?: HTMLButtonElement; label: string; el: HTMLElement }
+interface HintItem { x: number; y: number; node?: BoardNode; command?: ButtonCommand; label: string; el: HTMLElement }
 export const HINTS: { on: boolean; typed: string; items: HintItem[]; mode: 'pick' | 'pipe'; from: string | null } = { on: false, typed: '', items: [], mode: 'pick', from: null };
 const HINT_KEYS = 'fjdkslaghrueiwoqptyzxcvbnm';
 function hintLabels(n: number): string[] { const A = [...HINT_KEYS]; if (n <= A.length) return A.slice(0, n); const out: string[] = []; for (const a of A) for (const b of A) { if (out.length === n) return out; out.push(a + b); } return out; }
@@ -101,23 +115,25 @@ export function hintsOpen(mode: 'pick' | 'pipe' = 'pick', from: string | null = 
   }
   if (mode === 'pick') {
     const scope = VIEW === 'graph' ? $('#g-card') : activeId && live[activeId]?.hdr;
-    if (scope && !scope.hidden) for (const b of $$('button', scope) as HTMLButtonElement[]) if (b.getClientRects().length && !b.disabled) { const r = b.getBoundingClientRect(); items.push({ x: r.left, y: r.top, button: b }); }
+    if (scope && !scope.hidden) for (const b of $$<HTMLButtonElement>('button[data-command]:not([data-native-only])', scope)) if (b.getClientRects().length && !b.disabled) {
+      const r = b.getBoundingClientRect(); items.push({ x: r.left, y: r.top, command: buttonCommand(b) });
+    }
   }
   if (!items.length) { toast(mode === 'pipe' ? 'No other card on screen to pipe to.' : 'Nothing on screen to pick.'); return; }
   const labels = hintLabels(items.length), box = el('div'); box.id = 'hints';
-  items.forEach((it, i) => { it.label = labels[i]; it.el = el('span', 'hint' + (it.button ? ' hint-b' : '')); it.el.textContent = it.label; Object.assign(it.el.style, { left: it.x + 'px', top: it.y + 'px' }); box.append(it.el); });
+  items.forEach((it, i) => { it.label = labels[i]; it.el = el('span', 'hint' + (it.command ? ' hint-b' : '')); it.el.textContent = it.label; Object.assign(it.el.style, { left: it.x + 'px', top: it.y + 'px' }); box.append(it.el); });
   $('#hints')?.remove(); document.body.append(box);
   Object.assign(HINTS, { on: true, typed: '', items, mode, from });
 }
 export function hintsClose() { HINTS.on = false; HINTS.items = []; $('#hints')?.remove(); }
 export function hintsType(k: string) {
   const typed = HINTS.typed + k, left = HINTS.items.filter(it => it.label.startsWith(typed));
-  if (!left.length) { toast('No hint ' + typed + '. Esc cancels.'); return; }
+  if (!left.length) { toast('No hint ' + typed + '.'); return; }
   HINTS.typed = typed;
   const hit = left.find(it => it.label === typed);
   if (!hit) { for (const it of HINTS.items) it.el.hidden = !it.label.startsWith(typed); return; }
   const { mode, from } = HINTS; hintsClose();
-  if (hit.button) return hit.button.click();
+  if (hit.command) return runCommand(hit.command.name, hit.command.argument);
   const n = hit.node!;
   if (mode === 'pipe') {
     if (S.edges.some(x => x.from === from && x.to === n.id)) return toast('Those nodes are already linked.');
@@ -127,14 +143,19 @@ export function hintsType(k: string) {
   activate(n.id);
 }
 // ---- card actions (. on the board): the selected card's buttons and commands, in the palette
-const CARD_CMDS = ['Rename the active item…', 'Move the active item to a folder…', 'Branch the active shell or agent', 'Agent: start a new session in the active card (ends the current one)', 'Agent: end the active card\'s session (the card stays, ↻ revives)'];
+const CARD_COMMANDS = ['wb-card-rename', 'wb-card-move', 'wb-card-branch', 'wb-agent-restart', 'wb-session-kill'];
+const SELECTION_COMMANDS = ['wb-selection-remove', 'wb-selection-sketch', 'wb-ink-copy-png', 'wb-ink-copy-svg', 'wb-compact', 'wb-selection-clear'];
+interface ButtonCommand { name: string; argument?: string }
+function buttonCommand(button: HTMLButtonElement): ButtonCommand {
+  return { name: button.dataset.command!, argument: button.dataset.commandArg };
+}
 function buttonItems(btns: HTMLButtonElement[]): PaletteItem[] {
   const items: PaletteItem[] = [], seen = new Set<string>();
   for (const b of btns) {
-    if (b.hidden || b.disabled) continue;   // hidden by its state; one only out of sight (far zoom, a deck) still counts
-    const l = (b.title || b.textContent || '').trim().split(/(?<=[.:;])\s/)[0].replace(/[.:;]$/, '');   // the title's first clause
+    if (b.hidden || b.disabled || !b.dataset.command || b.hasAttribute('data-native-only')) continue;
+    const l = (b.title || b.textContent || '').trim().split(/(?<=[.:;])\s/)[0].replace(/[.:;]$/, '');
     if (!l || seen.has(l)) continue; seen.add(l);
-    items.push({ k: 'button', l, s: b.title ? b.textContent.trim() : '', run: () => b.click() });
+    items.push({ k: 'button', l, s: b.title ? b.textContent.trim() : '', ...buttonCommand(b) });
   }
   return items;
 }
@@ -145,22 +166,23 @@ function actionsFor(n: BoardNode): PaletteItem[] {
   const L = live[n.id], st = (c: string) => !!L?.el!.classList.contains(c);
   const btns = L ? ($$('button', (L.hdr || $('.flabel', L.el))!) as HTMLButtonElement[]).filter(b => !b.matches('.hdel, .fdel') && !(b.matches('.fre') && !st('hdown')) && !(b.matches('.fls') && !st('d-fs'))) : [];
   const items = buttonItems(btns);
-  if (n.kind !== 'frame') items.push({ k: 'card', l: 'Pipe to… (pick the target with hints)', run: () => hintsOpen('pipe', n.id) });
-  items.push({ k: 'card', l: 'Tag…', run: () => tagPrompt(n) }, { k: 'card', l: 'Arrange: move and resize with the keys', run: () => arrangeOpen() });
-  for (const c of CMDS) if (CARD_CMDS.includes(c.l) && (!c.when || c.when())) items.push({ k: 'card', l: c.l, run: c.run });
+  if (n.kind !== 'frame') items.push({ k: 'card', l: 'Pipe to… (pick the target with hints)', name: 'wb-card-pipe-to', argument: n.id });
+  items.push({ k: 'card', l: 'Tag…', name: 'wb-tag', argument: n.id }, { k: 'card', l: 'Arrange: move and resize with the keys', name: 'wb-arrange' });
+  for (const c of viewCommands.items()) if (c.name && CARD_COMMANDS.includes(c.name) && !items.some(it => it.name === c.name))
+    items.push({ ...c, k: 'card', argument: n.id });
   const del: PaletteItem & { armed?: boolean } = { k: 'card', l: n.kind === 'frame' ? 'Delete the folder (its items move up one level)' : 'Delete', keepOpen: true, run: () => {
     if (del.armed) { closeOverlays(); removeNode(n.id); return; }
     del.armed = true; del.l += ': pick again to confirm';
     const i = $('#pal-in') as HTMLInputElement; renderPalette(); i.focus();
-    setPaletteSelection(Math.max(0, palItems.findIndex(x => x.l === del.l))); $$('#pal-list .pi').forEach((x, j) => x.classList.toggle('sel', j === palSel));
+    setPaletteSelection(palItems.findIndex(x => x.l === del.l));
   } };
   items.push(del);
   return items;
 }
 export function cardActions() {
   const scope = VIEW === 'graph' ? $('#g-card') : null, n = activeNode();
-  if (scope && (scope.hidden || !G.sel)) return toast('Select a node first: h j k l, or a click.');   // the hidden card keeps the last node's buttons
-  if (!scope && !n) return toast('Select a card first: h j k l, or f for hints.');
+  if (scope && (scope.hidden || !G.sel)) return toast('Select a node first.');   // the hidden card keeps the last node's buttons
+  if (!scope && !n) return toast('Select a card first.');
   openPicker(scope ? 'Actions of ' + (G.N.get(G.sel!)?.label || 'the node') : 'Actions of ' + n!.name, scope ? buttonItems($$('button', scope) as HTMLButtonElement[]) : actionsFor(n!));
 }
 // ---- right-click (F-A34): the palette at the pointer with what the item under it can do. Shift+right-click, text fields and
@@ -168,7 +190,6 @@ export function cardActions() {
 // button itself (tmux's own menu). The menu key and Shift-F10 open it for what has the keys (a terminal, an Edwin frame),
 // else for the selected card on the canvas; a touch long-press is the same event, and it stops the pan the finger started.
 // Where there is nothing to offer (the side pane, the other views) the browser's menu stays.
-const MENUKEY = { t: -1e9 };
 function clipRead(then: (text: string) => void) {
   const no = () => toast('The browser did not let the page read the clipboard: paste with Ctrl-Shift-V or Ctrl-V.');
   try { navigator.clipboard.readText().then(t => t && then(t), no); } catch { no(); }
@@ -197,9 +218,10 @@ function menuTarget(t: Element, pt: BoardPoint | null): CtxMenuTarget | null {
 // H J K L resize it; Enter keeps it, Esc puts it back. One undo step.
 export const ARR: { on: boolean; id: string | null } = { on: false, id: null };
 export function arrangeOpen() {
-  const n = activeNode(); if (!n) return toast('Select a card first: h j k l, or f for hints.');
+  const n = activeNode(); if (!n) return toast('Select a card first.');
   layoutSnap('arrange ' + n.name); ARR.on = true; ARR.id = n.id; live[n.id]?.el!.classList.add('arranging');
-  toast('Arrange ' + n.name + ': h j k l move · H J K L resize · Enter keeps it · Esc puts it back', 5000);
+  const keys = rows('arrange').map(r => `${r.keys}: ${r.label}`).join(' · ');
+  toast(`Arrange ${n.name}${keys ? ': ' + keys : ''}`, 5000);
 }
 export function arrangeMove(dx: number, dy: number) {
   const n = S.nodes[ARR.id!]; if (!n) return arrangeDone(true);
@@ -222,9 +244,16 @@ export function arrangeDone(cancel: boolean) {
 }
 
 export function registerActions(): void {
-  window.addEventListener('keydown', e => { if (!e.defaultPrevented && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) MENUKEY.t = e.timeStamp; });
+  cmd('wb-new-page-here', 'New page here', onCanvas(newPage));
+  viewCommands.register('wb-card-pipe-to', 'Pipe to… (pick the target with hints)', id => {
+    const n = id === undefined ? activeNode() : S.nodes[id];
+    if (n && n.kind !== 'frame') hintsOpen('pipe', n.id);
+  }, { optional: 'string' }, () => !!activeNode() && activeNode()?.kind !== 'frame');
   window.addEventListener('contextmenu', ev => {
-    const kb = ev.timeStamp - MENUKEY.t < 1000, t = kb ? document.activeElement : ev.target; MENUKEY.t = -1e9;   // one key, one menu
+    if ($('dialog:modal')) return;
+    // The browser emits a contextmenu for Menu and Shift-F10, without a pointer.
+    const kb = ev instanceof PointerEvent ? !ev.pointerType : ev.button === 0 && ev.detail === 0;
+    const t = kb ? document.activeElement : ev.target;
     if ((ev.shiftKey && !kb) || !(t instanceof Element)) return;
     if (!kb && performance.now() - PEN.at < 600) return;   // a pen's barrel pans (F-A31): the viewport's guard takes the native menu
     const xt = t.closest('.xterm'), TL = xt && Object.values(live).find(L => L?.term?.element === xt);
@@ -252,23 +281,28 @@ export function registerActions(): void {
         }) });
     }
     let title = term ? 'Terminal' : ef ? 'Edwin' : 'Actions';
-    if (tg?.sel) { title = 'Selection'; for (const c of CMDS) if ((c.l.startsWith('Selection') || c.l.endsWith('the selection')) && (!c.when || c.when())) items.push({ ...c, k: 'selection' }); }
-    else if (n) { title = 'Actions of ' + n.name; items.push(...actionsFor(n)); }
-    else if (tg?.edge) {
-      const e = tg.edge, done = () => { renderEdges(); updateAllTitles(); dirty(); }; title = 'Edge (' + e.type + ')';
-      for (const ty of ['spawn', 'pipe', 'ref'] as EdgeType[]) if (ty !== e.type) items.push({ k: 'edge', l: 'Make it a ' + ty + ' edge', run: () => { e.type = ty; done(); } });
-      items.push({ k: 'edge', l: 'Delete the edge', run: () => { S.edges = S.edges.filter(x => x !== e); done(); } });
+    if (tg?.sel) {
+      title = 'Selection';
+      for (const c of viewCommands.items()) if (c.name && SELECTION_COMMANDS.includes(c.name) && (c.name !== 'wb-compact' || PICKED.size))
+        items.push({ ...c, k: 'selection', l: c.name === 'wb-compact' ? 'Compact the selection' : c.l });
+    } else if (n) {
+      activate(n.id); title = 'Actions of ' + n.name; items.push(...actionsFor(n));
+    } else if (tg?.edge) {
+      const { id, type } = tg.edge; title = 'Edge (' + type + ')';
+      for (const ty of ['spawn', 'pipe', 'ref'] as const) if (ty !== type)
+        items.push({ k: 'edge', l: 'Make it a ' + ty + ' edge', name: `wb-edge-type-${ty}`, argument: id });
+      items.push({ k: 'edge', l: 'Delete the edge', name: 'wb-edge-delete', argument: id });
     } else if (tg?.shape) {
-      const s = tg.shape; title = 'Shape';
-      items.push({ k: 'shape', l: 'Edit the text…', run: () => editShapeText(s) }, { k: 'shape', l: 'Remove', run: () => removeShape(s.id) });
+      const { id } = tg.shape; title = 'Shape';
+      items.push({ k: 'shape', l: 'Edit the text…', name: 'wb-shape-edit-text', argument: id },
+        { k: 'shape', l: 'Remove', name: 'wb-shape-remove', argument: id });
     } else if (tg?.canvas) {
-      const r = viewport.getBoundingClientRect(), w = tg.inside && !kb ? s2w(at.x - r.left, at.y - r.top) : null;
-      const mk = (l: string, fn: () => void): PaletteItem => ({ k: 'new', l: l.replace('…', '') + (w ? ' here' : '') + (l.endsWith('…') ? '…' : ''), run: () => {
-        PLACE.at = w; fn(); if (!$$('.overlay').some(o => !o.hidden)) PLACE.at = null;   // kept only while a picker or prompt is still asking
-      } });
+      const r = viewport.getBoundingClientRect(), place = tg.inside && !kb ? s2w(at.x - r.left, at.y - r.top) : null;
       title = 'Canvas';
-      items.push(mk('New page', () => newPage()), mk('New shell', () => $('#add-shell')!.click()), mk('New folder', () => $('#add-frame')!.click()),
-        mk('New sketch', () => newSketch()), mk('New browser window…', () => $('#add-web')!.click()), { k: 'command', l: 'Fit everything', run: () => fitAll() });
+      for (const [name, label] of [['wb-new-page-here', 'New page'], ['wb-new-shell', 'New shell'], ['wb-new-folder', 'New folder'],
+        ['wb-new-sketch', 'New sketch'], ['wb-new-web', 'New browser window…']] as const)
+        items.push({ k: 'new', name, place, l: place ? label.replace(/…?$/, ' here$&') : label });
+      items.push({ k: 'command', l: 'Fit everything', name: 'wb-fit' });
     }
     if (!items.length) return;   // nothing here to offer (a side pane, another view): the browser's menu
     ev.preventDefault(); ev.stopPropagation();   // stopping it also keeps xterm from moving its textarea under the pointer
@@ -276,7 +310,6 @@ export function registerActions(): void {
       for (const id of pointers.keys()) try { viewport.releasePointerCapture(id); } catch {}
       pointers.clear(); clearPinch(); viewport.classList.remove('panning'); GLIDE.ok = false;
     }
-    if (n) activate(n.id);
     if (tg?.shape) { selectShape(tg.shape.id); renderShapes(); }
     openPicker(title, items, at);
   }, true);
