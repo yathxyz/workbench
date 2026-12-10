@@ -99,7 +99,7 @@ await section('Journal occurrence identities across ACP reconnects', async () =>
     await p.evaluate(() => window.__canvas.setView('canvas'));
     info = { ...info, host: 'another-fixture-host' }; journal = first; reset = false;
     rpc!.send(JSON.stringify({ t: 'session', session: info }));
-    await p.waitForFunction(({ sid, host }) => window.__canvas.SESS[sid]?.host === host, info);
+    await p.waitForFunction(({ sid, host }) => window.__canvas.SESS[sid]?.host === host, { sid, host: info.host });
     await open(); const remote = await closed();
     check('An identically numbered journal on another host does not inherit the original host’s fold',
       remote.some(h => h.endsWith('First reader')), remote);

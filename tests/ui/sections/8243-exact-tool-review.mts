@@ -60,7 +60,7 @@ await section('Reviews use the exact captured file, tool occurrence and journal 
   try {
     await p.goto(ORIGIN); await p.bringToFront();
     await p.waitForFunction(sid => window.__canvas?.BOOTED && window.__canvas.FR.online && window.__canvas.SESS[sid]?.alive, sid, { timeout: 30000 });
-    await p.evaluate(({ sid, host, createdAt }) => window.__canvas.openView('agents', { kind: 'session', sid, source: host, epoch: createdAt }), info);
+    await p.evaluate(({ sid, source, epoch }) => window.__canvas.openView('agents', { kind: 'session', sid, source, epoch }), { sid, source: info.host, epoch });
     await p.waitForFunction(() => window.__canvas.live.$agents?.backend?.replayed);
     event({ e: 'spawn', via: 'start', pid: 1 });
     tool('dots', ['sub/../report.md', cwd + '/nested/../report.md'], 'Parent-component examples');
