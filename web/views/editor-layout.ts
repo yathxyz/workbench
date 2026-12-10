@@ -1,6 +1,6 @@
 import { clamp, el, uid } from '../core/dom';
 import { nodeList } from '../core/state';
-import { cmd, openPicker } from '../shell/palette';
+import { openPicker } from '../shell/palette';
 import { commandButton, layoutCommand, sizeControl, type SizeControl } from './layout-commands';
 import { LayoutGroup, layoutTabKinds } from './layout-group';
 import { LayoutPanel } from './layout-panel';
@@ -38,12 +38,12 @@ class EditorLayout implements BoardView {
     const { signal } = this.mountLife = new AbortController();
     const tools = el('div', 'layout-tools'), main = el('div', 'layout-main'), groups = el('div', 'layout-groups');
     const side = this.sidebarElement = el('nav', 'layout-sidebar'); side.setAttribute('aria-label', 'Files');
-    const select = layoutCommand(ctx, 'select-tab', 'Go to tab number', n => this.group.select(n - 1), undefined, 'Tab number: ');
-    this.splits = new LayoutSplits(groups, pick => new LayoutGroup(ctx, () => this.scheduleSave(), (_, index) => {
-      pick(); select(index + 1);
-    }), () => { this.updateSplitSize(); this.scheduleSave(); });
+    layoutCommand(ctx, 'select-tab', 'Go to tab number', n => this.group.select(n - 1), undefined, 'Tab number: ');
+    this.splits = new LayoutSplits(groups, pick => new LayoutGroup(ctx, () => this.scheduleSave(), pick), () => {
+      this.updateSplitSize(); this.scheduleSave();
+    });
     main.append(side, groups); root.append(tools, main);
-    this.sidebar = createLayoutSidebar(side, target => { void ctx.open(this.id, target).catch(() => {}); }, () => this.save());
+    this.sidebar = createLayoutSidebar(ctx, side, target => { void ctx.open(this.id, target).catch(() => {}); }, () => this.save());
     const toggle = layoutCommand(ctx, 'toggle-sidebar', 'Toggle files sidebar', () => {
       this.openSidebar = !this.openSidebar; this.applySidebar(); this.save();
     }, 'C-c l s');
@@ -75,7 +75,6 @@ class EditorLayout implements BoardView {
     root.append(this.panel.element);
     document.addEventListener('visibilitychange', () => { if (document.hidden && !root.hidden) this.save(); }, { signal });
     addEventListener('pagehide', () => { if (!root.hidden || this.saveTimer !== undefined) this.save(); }, { signal });
-    cmd('View: Editor layout', () => ctx.open(this.id));
   }
   private updateSplitSize() {
     const fraction = this.splits.fraction();

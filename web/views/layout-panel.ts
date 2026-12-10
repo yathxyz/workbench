@@ -26,7 +26,6 @@ export class LayoutPanel {
   private height = 220;
   private readonly ctx: ViewContext;
   private readonly changed: () => void;
-  private readonly pick: (number: number) => void;
 
   constructor(ctx: ViewContext, tools: HTMLElement, changed: () => void, focusGroup: () => void) {
     this.ctx = ctx; this.changed = changed;
@@ -44,7 +43,7 @@ export class LayoutPanel {
         s: [s.sid, s.host, s.state].join(' · '), run: () => ctx.open('editor-layout', { kind: 'session', source: s.host, sid: s.sid, epoch: s.createdAt }),
       })));
     });
-    this.pick = layoutCommand(ctx, 'select-session-tab', 'Go to session tab number', n => {
+    layoutCommand(ctx, 'select-session-tab', 'Go to session tab number', n => {
       if (!Number.isInteger(n) || !this.tabs[n - 1]) throw new Error('No such session tab');
       this.select(this.tabs[n - 1]);
     }, undefined, 'Session tab number: ');
@@ -65,7 +64,7 @@ export class LayoutPanel {
     body.id = uid('layout-session-'); tab.id = body.id + '-label'; tab.setAttribute('aria-controls', body.id);
     body.setAttribute('role', 'tabpanel'); body.setAttribute('aria-labelledby', tab.id); body.hidden = body.inert = true;
     tab.setAttribute('aria-selected', 'false');
-    const item: PanelTab = { ref, tab, body }; tab.onclick = () => this.pick(this.tabs.indexOf(item) + 1);
+    const item: PanelTab = { ref, tab, body }; tab.onclick = () => this.select(item);
     this.tabs.push(item); this.bar.append(tab); this.element.append(body); return item;
   }
   private visible(t: PanelTab) { return this.shown && this.expanded && this.active === t && !t.body.hidden && !this.element.hidden; }
