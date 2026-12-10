@@ -5,7 +5,7 @@ import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
 import { followFile } from './file-links';
 import { viewById, type ViewContext } from './registry';
-import { VIEW, viewFocusIntent } from './switch';
+import { VIEW, viewFocusIntent, viewNavigation } from './switch';
 
 // ------------------------------------------------------------------ flashcards: a review view over cards from notes
 // Cards are blocks in notes (card:: basic|reverse|cloze|type|pen; back::; deck::), read through the daemon's index.
@@ -78,6 +78,9 @@ export function showReview() {
   rvResumeClock();
   void renderReview(true);
 }
+export function openReviewTarget(t: JsonObject): Promise<void> {
+  return renderReview(true, false, t.id as string);
+}
 export function hideReview() {
   ++renderGeneration;
   rvPauseClock();
@@ -121,10 +124,19 @@ function rvCloze(c: RvCard, show: boolean): DocumentFragment {
   while ((m = re.exec(c.text!))) { frag.append(c.text!.slice(last, m.index)); const s = el('span'); if (+m[1] === c.cloze) { s.className = show ? 'cloze' : 'blank'; s.textContent = m[2]; } else s.textContent = m[2]; frag.append(s); last = re.lastIndex; }
   frag.append(c.text!.slice(last)); return frag;
 }
-export async function renderReview(preserve = false, reload = false) {
-  const generation = ++renderGeneration, focus = viewFocusIntent;
+async function renderReview(preserve = false, reload = false, deck?: string) {
+  const generation = ++renderGeneration, focus = viewFocusIntent, nav = viewNavigation;
   await rvLoad(reload);
-  if (generation !== renderGeneration || VIEW !== 'review' || !viewById('review')) return;
+  if (generation !== renderGeneration || nav !== viewNavigation || VIEW !== 'review' || !viewById('review')) return;
+  let missingDeck = false;
+  if (deck !== undefined) {
+    const select = $<HTMLSelectElement>('#rv-deck')!;
+    missingDeck = !Array.prototype.some.call(select.options, (option: HTMLOptionElement) => option.value === deck);
+    if (!missingDeck && deck !== RV.deck) {
+      select.value = RV.deck = deck;
+      rvClearEntry();
+    }
+  }
   const q = rvQueue();
   $('#rv-due')!.textContent = q.dueNow.length as unknown as string; $('#rv-new')!.textContent = q.list.filter(x => !x.st && !x.skip).length as unknown as string;
   $('#rv-learnt')!.textContent = q.list.filter(x => x.st && x.st.s >= 21).length as unknown as string; $('#rv-done')!.textContent = RV.done as unknown as string;
@@ -151,6 +163,7 @@ export async function renderReview(preserve = false, reload = false) {
   }
   rvSide(c);
   rvResumeClock();
+  if (missingDeck) throw new Error('No review deck named ' + deck);
   if (c && RV.mode === 'type' && !RV.revealed && focus === viewFocusIntent && document.activeElement === $('#v-review')) {
     $('#rv-typein')!.focus({ preventScroll: true });
   }
@@ -214,11 +227,6 @@ function rvSetMode(m: RvMode, auto?: boolean) {
 function rvResizeInk() { const cv = $('#rv-ink') as HTMLCanvasElement; const r = cv.getBoundingClientRect(); if (!r.width) return; const dpr = devicePixelRatio || 1; cv.width = r.width * dpr; cv.height = r.height * dpr; cv.getContext('2d')!.setTransform(dpr, 0, 0, dpr, 0, 0); rvRedraw(); }
 function rvRedraw() { const cv = $('#rv-ink') as HTMLCanvasElement, g = cv.getContext('2d')!; g.clearRect(0, 0, cv.width, cv.height); g.lineCap = g.lineJoin = 'round'; g.strokeStyle = cssVar('--accent') || '#0031a9'; for (const s of RV.ink) { g.beginPath(); s.forEach((p, i) => { g.lineWidth = 2 + p.p * 3; i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); }); g.stroke(); } }
 function rvClearInk() { RV.ink = []; rvRedraw(); }
-function rvSetDeck(value: string) {
-  const select = $<HTMLSelectElement>('#rv-deck')!;
-  if (![...select.options].some(option => option.value === value)) return toast('No review deck named ' + value);
-  select.value = RV.deck = value; rvClearEntry(); void renderReview();
-}
 function rvSetRetention(value: number) {
   const slider = $<HTMLInputElement>('#rv-ret')!;
   slider.valueAsNumber = value;
@@ -229,7 +237,7 @@ function rvSetRetention(value: number) {
   }
   rvSide(RV.cur);
 }
-export function mountReview({ commands, signal, onDispose }: ViewContext) {
+export function mountReview({ commands, signal, onDispose, open }: ViewContext) {
   const typein = $<HTMLInputElement>('#rv-typein')!;
   const command = (name: `wb-review-${string}`, doc: string, action: () => void | Promise<void>, ...keys: string[]) => {
     commands.register(name, `Review: ${doc}`, action, undefined, undefined, 'review');
@@ -281,7 +289,7 @@ export function mountReview({ commands, signal, onDispose }: ViewContext) {
   button('#rv-open', 'wb-review-open-source', 'open the source of the current card', () => {
     if (RV.cur && !SAMPLE_CARDS.includes(RV.cur)) void followFile(RV.cur.file, RV.cur.line);
   }, 'o');
-  commands.register('wb-review-deck', 'Review: select a deck', rvSetDeck, { string: 'Review deck: ', initial: () => RV.deck }, undefined, 'review');
+  commands.register('wb-review-deck', 'Review: select a deck', id => open('review', { kind: 'deck', id }), { string: 'Review deck: ', initial: () => RV.deck }, undefined, 'review');
   $<HTMLSelectElement>('#rv-deck')!.addEventListener('change', e => runCommand('wb-review-deck', (e.currentTarget as HTMLSelectElement).value), { signal });
   commands.register('wb-review-retention', 'Review: set desired retention', rvSetRetention, 'Desired retention: ', undefined, 'review');
   $<HTMLInputElement>('#rv-ret')!.addEventListener('input', e => runCommand('wb-review-retention', (e.currentTarget as HTMLInputElement).valueAsNumber), { signal });

@@ -65,7 +65,7 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
 
 const views = new Map<string, { view: BoardView; pane: HTMLElement; life: AbortController }>();
 export const viewById = (id: string) => views.get(id)?.view;
-export const viewIds = () => Array.from(views.values(), ({ view }) => view.id);
+export const mapViews = <T>(select: (view: BoardView) => T): T[] => Array.from(views.values(), ({ view }) => select(view));
 
 // Put keyboard navigation at the destination without forcing its first input.
 export function focusView(id: ViewName, force = false): void {

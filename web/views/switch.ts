@@ -20,10 +20,10 @@ import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './edito
 import { editorLayout, layoutTargets } from './editor-layout';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
 import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
-import { mountOutline, renderOutline } from './outline';
-import { hideReview, mountReview, showReview } from './review';
+import { mountOutline, openOutlineTarget, renderOutline } from './outline';
+import { hideReview, mountReview, openReviewTarget, showReview } from './review';
 import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget } from './tasks';
-import { boardView, disposeViews, focusView, mountView, unmountView, viewById, viewIds, type BoardView } from './registry';
+import { boardView, disposeViews, focusView, mountView, unmountView, viewById, type BoardView } from './registry';
 import { targetKind } from './targets';
 
 // ------------------------------------------------------------------ views: one board, several ways to look at it
@@ -50,7 +50,7 @@ type StaticViewName = Exclude<ViewName, `artifact:${string}`>;
 const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
   canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch'],
   'editor-layout': layoutTargets,
-  outline: [], tasks: ['brain'], review: [], agents: ['session', 'observed', 'agent-row'],
+  outline: ['node'], tasks: ['brain'], review: ['deck'], agents: ['session', 'observed', 'agent-row'],
 };
 const ARTIFACT_VIEW = 'artifact:';
 
@@ -250,9 +250,9 @@ export function registerViews(): void {
     } }),
     boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: VIEW_TARGETS.editor, receive: openEditorTarget }),
     editorLayout,
-    boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline }),
+    boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline, enterOnTarget: false, targets: VIEW_TARGETS.outline, receive: openOutlineTarget }),
     boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, receive: openTaskTarget }),
-    boardView('review', 'Review', { mount: mountReview, enter: showReview, leave: hideReview }),
+    boardView('review', 'Review', { mount: mountReview, enter: showReview, leave: hideReview, enterOnTarget: false, targets: VIEW_TARGETS.review, receive: openReviewTarget }),
     boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: VIEW_TARGETS.agents, receive: openSessionTarget }),
   ]) {
     mountView(view, $(view.id === 'canvas' ? '#viewport' : '#v-' + view.id)!, openView, keys[view.id as StaticViewName]);

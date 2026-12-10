@@ -847,6 +847,8 @@ interface EdwinLisp {
   intern(name: string): { name: string };
   Sym: new (...a: never[]) => { name: string };
   Pair: new (...a: never[]) => { car: unknown; cdr: unknown };
+  cons(car: unknown, cdr: unknown): unknown;
+  listOf(values: readonly unknown[]): unknown;
   NIL: object;
   signal(kind: string, message: string): never;
   evalText(text: string): unknown;

@@ -2,8 +2,8 @@
   description = "Workbench: a browser canvas over PTYs and ACP agents";
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-  # Edwin supplies the local board command runtime and the daemon used by the tests. Editing hosts
-  # serve their own daemon-matched edwin-web through services.workbench.edit.
+  # Edwin supplies the local board command runtime and the packaged test daemon. Editing hosts
+  # still serve their own daemon-matched edwin-web through services.workbench.edit.
   inputs.edwin = {
     url = "github:yathxyz/edwin";
     inputs.nixpkgs.follows = "nixpkgs";
@@ -18,7 +18,7 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      inherit (edwin.packages.${system}) edwind edwin-web;
+      inherit (pkgs.callPackage ./nix/edwin.nix { inherit edwin system; }) edwind edwin-web;
       workbench = pkgs.callPackage ./nix/package.nix { inherit edwind; };
       vendor = pkgs.callPackage ./nix/vendor.nix { };
       workbench-web = pkgs.callPackage ./nix/web.nix {

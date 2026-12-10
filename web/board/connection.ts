@@ -203,9 +203,15 @@ export function copyText(text: string): void {
   try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
 }
 let askCb: ((v: string) => void) | null = null, askCancel: (() => void) | undefined, askOwner: HTMLElement | null = null;
+let askChoices: readonly string[] | undefined;
 function finishAsk(): void {
   const box = $('#ask')!, restore = box.contains(document.activeElement);
   box.hidden = true; askCb = null; askCancel = undefined;
+  if (askChoices) {
+    askChoices = undefined;
+    $('#ask-in')!.removeAttribute('list');
+    $('#ask-options')!.replaceChildren();
+  }
   const owner = askOwner; askOwner = null;
   if (restore && owner?.isConnected && !owner.closest('[hidden], [inert]')) owner.focus({ preventScroll: true });
   if (box.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
@@ -214,11 +220,15 @@ export function cancelAsk(): void {
   if (!askCb) return;
   const cancel = askCancel; finishAsk(); cancel?.();
 }
-export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw?: boolean; cancel?: () => void }): void {
+export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw?: boolean; cancel?: () => void; choices?: readonly string[] }): void {
   cancelAsk();
   askOwner = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || '';
   askCancel = options?.cancel;
+  if ((askChoices = options?.choices)) {
+    $('#ask-options')!.replaceChildren(...askChoices.map(id => new Option(id, id)));
+    i.setAttribute('list', 'ask-options');
+  }
   askCb = input => { const v = options?.raw ? input : input.trim(); if (v || options?.cancel) cb(v); };
   $('#ask')!.hidden = false; i.focus(); i.select();
 }
@@ -235,7 +245,17 @@ export function registerConnection(): void {
   });
   $('#ask-form')!.addEventListener('submit', e => {
     e.preventDefault();
-    const value = $<HTMLInputElement>('#ask-in')!.value, cb = askCb;
+    const input = $<HTMLInputElement>('#ask-in')!, cb = askCb;
+    let value = input.value;
+    if (askChoices && !askChoices.includes(value)) {
+      const matches = askChoices.filter(s => s.startsWith(value));
+      if (matches.length !== 1) {
+        input.setCustomValidity('Choose a listed value or enter a unique prefix.');
+        input.reportValidity(); input.setCustomValidity('');
+        return;
+      }
+      value = matches[0];
+    }
     finishAsk(); cb?.(value); PLACE.at = null;
   });
 }

@@ -129,7 +129,10 @@ await section('Local commands precede the editable socket and daemon init rebind
     await writeFile(board, JSON.stringify({ v: 5, nodes: { [art.id]: art }, cam: { x: 0, y: 0, z: 1 }, edges: [] }));
     if (await control('board ' + board) !== 'board') throw Error('Could not install board fixture');
     await writeFile(init, `(when (and (bound? 'wb-global-map) (bound? 'wb-view-artifact:cold-boot))
-  (define-key wb-global-map "M-2" 'wb-view-graph))\n`);
+  (define-command (my-artifact-in-graph)
+    "Show the cold-boot fixture in Graph." (interactive)
+    (wb-open-view "graph" '((kind . "node") (id . "cold-boot"))))
+  (define-key wb-global-map "M-2" 'my-artifact-in-graph))\n`);
     await p.addInitScript(() => {
       window.WebSocket = new Proxy(window.WebSocket, { construct(socket, args, subtype) {
         if (new URL(args[0], location.href).pathname === '/edit' && !Reflect.has(window, '__commandsBeforeEdit')) {
@@ -145,10 +148,11 @@ await section('Local commands precede the editable socket and daemon init rebind
     if (await control('start edit') !== 'started') throw Error('Could not start edwind');
     await p.waitForFunction(() => {
       const { L } = window, global = L.get('wb-global-map') as EdwinKeymap;
-      return window.__canvas.FR.online && global.map.get('M-2') === L.intern('wb-view-graph');
+      return window.__canvas.FR.online && global.map.get('M-2') === L.intern('my-artifact-in-graph');
     });
     await switchByKey(p, 'Alt+Digit1', 'canvas');
     await switchByKey(p, 'Alt+Digit2', 'graph');
+    await p.getByText('Cold boot artifact', { exact: true }).and(p.locator('#g-card .gc-head b')).waitFor();
     check('The original host runtime handles the shipped key offline, then the daemon init changes it in place', !packageRuntime
       && await p.evaluate(ed => Reflect.get(window, '__commandsBeforeEdit') === true && ed === window.Ed && ed === window.__canvas.FR.Ed, original));
   }));

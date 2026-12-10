@@ -1760,6 +1760,10 @@ The covered canvas stays mounted but cannot receive keyboard or pointer input. S
 The selected view and view-specific preferences are local to the device; a board update from another window does not switch views.
 A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-view "tasks" '((kind . "brain") (id . "…")))` or `(wb-open-view "graph")`.
 Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.
+`(wb-views)` returns an association list of registered view IDs and titles, including artifacts; `(cdr (assoc "graph" (wb-views)))` returns `"Graph"`.
+`M-x wb-open-view` completes those IDs, including on surfaces without a text frame.
+Malformed target alists signal `user-error`: only strings, finite numbers, booleans, lists and alists cross, with at most 16 nested levels, 512 list entries and 16,384 UTF-16 code units of text.
+Opening an artifact from Scheme does not grant capabilities or answer a pending prompt.
 Targets are data descriptors, not Scheme forms to evaluate: an editor file uses `path`, a page or buffer uses `id`, and a hub session uses `sid` with optional source and incarnation (`epoch`).
 Opening the active view delivers the new target to its existing mount; an unknown destination or unsupported target reports an error.
 Editor layout (`editor-layout`) opens a file from its Files sidebar in an Edwin frame, without creating a canvas card.

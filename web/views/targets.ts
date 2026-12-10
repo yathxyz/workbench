@@ -2,7 +2,7 @@
 const fields: Record<string, readonly string[]> = {
   file: ['path', 'line?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
   brain: ['id'], session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
-  node: ['id'], artifact: ['id'], address: ['addr', 'select?'],
+  node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
 };
 
 export function targetKind(target: JsonObject): string {

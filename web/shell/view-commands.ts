@@ -2,7 +2,7 @@ import { ask } from '../board/connection';
 import { toast } from './chrome';
 import { installKeyHelp } from './describe';
 import { callCommand, keymap } from './host-keys';
-import { viewById, viewIds, type BoardView } from '../views/registry';
+import { mapViews, viewById, type BoardView } from '../views/registry';
 import { openView, VIEW, viewNavigation } from '../views/switch';
 
 export type CommandName = `wb-${string}`;
@@ -26,7 +26,7 @@ const available = new Map<string, Available>(); // presentation predicates, not 
 function readArgument(Ed: EdwinApi, prompt: string, initial = '', choices?: () => string[]): Promise<string> {
   if (document.activeElement?.closest('.edwin-frame')) return Ed.readMini(prompt, initial, choices ?? (() => []), { require: !!choices });
   const { promise, resolve, reject } = Promise.withResolvers<string>();
-  ask(prompt, initial, resolve, { raw: true, cancel: () => reject(new Error('Command cancelled')) });
+  ask(prompt, initial, resolve, { raw: true, choices: choices?.(), cancel: () => reject(new Error('Command cancelled')) });
   return promise;
 }
 
@@ -268,7 +268,11 @@ export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
   installKeyHelp(L, Ed);
   Ed.defineKey(keymap('global'), 'C-h k', L.intern('describe-key'));
   Ed.defineKey(keymap('global'), 'C-h c', L.intern('describe-key-briefly'));
-  L.CMD('wb-open-view', async () => [await readArgument(Ed, 'Open Workbench view: ', '', viewIds)], 'VIEW [TARGET]',
+  L.D('wb-views', '', 'Return the registered Workbench views as an alist of (ID . TITLE) string pairs.', args => {
+    if (args.length) return L.signal('user-error', 'wb-views expects no arguments');
+    return L.listOf(mapViews(({ id, title }) => L.cons(id, title)));
+  });
+  L.CMD('wb-open-view', async () => [await readArgument(Ed, 'Open Workbench view: ', '', () => mapViews(v => v.id))], 'VIEW [TARGET]',
     'Ask this Workbench tab to open VIEW, optionally on a TARGET alist. Return #t when dispatched; the board reports navigation errors.', args => {
       const [view, target] = args;
       if (args.length < 1 || args.length > 2 || typeof view !== 'string' || !view || view.length > 1024) return L.signal('user-error', 'wb-open-view expects a view name and optionally a target alist');
