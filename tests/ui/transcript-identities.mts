@@ -53,6 +53,7 @@ export async function transcriptIdentities(parent: Page) {
     await p.keyboard.press('Control+c'); await p.keyboard.press('Tab');
   };
   try {
+    await p.clock.install();
     await routeSocket(p, /\/rpc$/, ws => {
       rpc = ws; const s = ws.connectToServer();
       s.onMessage(m => { const f: HubMsg = JSON.parse(String(m)); ws.send(f.t === 'sessions' ? JSON.stringify({ ...f, sessions }) : m); });
@@ -152,11 +153,17 @@ export async function transcriptIdentities(parent: Page) {
     // Keep the reader mounted across omission and same-epoch return. A choice made while
     // the session is absent belongs to a fresh cache entry, not the evicted map.
     await open(18); await toggle('Thinking:\n  survives');
-    rpc!.send(JSON.stringify({ t: 'sessions', sessions: [] }));
-    await p.waitForFunction(id => !window.__canvas.SESS[id], sessions[18].sid);
-    await toggle('Tool:');
-    rpc!.send(JSON.stringify({ t: 'sessions', sessions }));
-    await p.waitForFunction(id => !!window.__canvas.SESS[id], sessions[18].sid);
+    // Snapshot admission is synchronous; Agents removes an omitted row on its
+    // next scheduled reconciliation. Exercise the real key in between, without
+    // relying on two Playwright round trips beating the browser's timer.
+    await p.clock.pauseAt(new Date(await p.evaluate(() => Date.now()) + 5000));
+    try {
+      rpc!.send(JSON.stringify({ t: 'sessions', sessions: [] }));
+      if (!await until(() => p.evaluate(id => !window.__canvas.SESS[id], sessions[18].sid))) throw new Error('Missing empty snapshot');
+      await toggle('Tool:');
+      rpc!.send(JSON.stringify({ t: 'sessions', sessions }));
+      if (!await until(() => p.evaluate(id => !!window.__canvas.SESS[id], sessions[18].sid))) throw new Error('Missing replacement snapshot');
+    } finally { await p.clock.resume(); }
     await open(17); await open(18);
     const fresh = await headers();
     check('N81: pruning a mounted reader drops its old choices and retains a fresh choice made before the sid returns',
