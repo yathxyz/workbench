@@ -1,5 +1,6 @@
 import { copyText } from '../board/connection';
 import { PtyBackend } from '../cards/terminal';
+import { clipboardHeld } from '../core/dom';
 import { FR, live } from '../core/state';
 import { viewFocusIntent, viewNavigation } from '../views/switch';
 import { toast } from './chrome';
@@ -70,6 +71,7 @@ function currentEditor(target: EditorTarget): boolean {
 }
 
 function requireTarget<K extends ClipboardTarget['kind']>(kind: K): Extract<ClipboardTarget, { kind: K }> {
+  if (clipboardHeld()) throw new Error('The foreground prompt owns the clipboard.');
   const target = picked === undefined ? clipboardTargetAt(leaderTarget()) : picked;
   if (target?.kind !== kind) throw new Error(kind === 'terminal' ? 'Focus a terminal first.' : 'Focus an Edwin editor first.');
   return target as Extract<ClipboardTarget, { kind: K }>;
@@ -136,7 +138,7 @@ function selectEditor(target: EditorTarget) {
 }
 
 function mayFinishPaste(navigation: number, intent: number): boolean {
-  return viewNavigation === navigation && viewFocusIntent === intent && document.hasFocus() && !document.querySelector('dialog:modal, .overlay:not([hidden])');
+  return viewNavigation === navigation && viewFocusIntent === intent && document.hasFocus() && !clipboardHeld();
 }
 
 async function readClipboard(): Promise<string> {

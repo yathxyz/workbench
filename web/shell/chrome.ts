@@ -3,7 +3,7 @@ import { badgeOf, mountTerm, termTheme } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
 import { setTool, shellDefault } from '../canvas/input';
 import { artMount } from '../cards/artifact';
-import { $, $$, el } from '../core/dom';
+import { $, $$, clipboardHeld, el } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from '../core/state';
 import { graphColors, graphDraw, refreshGraphSelectionKey } from '../views/graph';
 import { VIEW } from '../views/switch';
@@ -128,6 +128,7 @@ export function registerChrome(): void {
     $('#ex-close')!.focus({ preventScroll: true });
   });
   cmd('wb-export-copy', 'Copy exported JSON Canvas', async () => {
+    if (exportBox.hidden || clipboardHeld(exportBox)) return;
     try { await navigator.clipboard.writeText(exportText.value); toast('Copied JSON Canvas'); }
     catch { exportText.select(); toast('Press Ctrl-C to copy'); }
   }, () => !exportBox.hidden);

@@ -12,6 +12,15 @@ export const visibleControls = (text: string): string => text.replace(/[\\\u0000
 export function isolatedText(text: string, dir = 'auto'): HTMLElement {
   const field = el('bdi', null, visibleControls(text)); field.dir = dir; return field;
 }
+// Clipboard events are separate from keydown. A host prompt owns them even when its
+// focused control is a button; don't read, write or mutate a background selection.
+export function clipboardHeld(owner?: HTMLElement): boolean {
+  if ($('dialog:modal') || $$('.overlay:not([hidden])').some(box => box !== owner)) return true;
+  for (const panel of document.querySelectorAll<HTMLElement>('.ag-perm')) {
+    if (!panel.closest('[inert]') && panel.checkVisibility({ visibilityProperty: true })) return true;
+  }
+  return false;
+}
 export function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string | number>): SVGElementTagNameMap[K] { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs || {}) e.setAttribute(k, attrs![k] as string); return e; }
 export const uid: (p: string) => string = p => p + Math.random().toString(36).slice(2, 9);
 export const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));

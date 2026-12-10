@@ -7,7 +7,7 @@ import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, ACP_FOLD_CHOICES, AcpBackend, acpButton } from '../cards/agent';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
-import { $, el } from '../core/dom';
+import { $, clipboardHeld, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
 import { frWarnBeforeUnload } from '../pages/edwin';
 import { toast } from '../shell/chrome';
@@ -198,6 +198,7 @@ export function bootScreen(e: BootError): void {
   }
 }
 export function copyText(text: string): void {
+  if (clipboardHeld()) return;
   const ok = () => toast('Copied: ' + text);
   try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
 }

@@ -3,7 +3,7 @@ import { pathD, renderInk, strokeOpts, strokeWorldPts } from '../canvas/ink';
 import { setTool } from '../canvas/input';
 import { newAt } from '../canvas/nodes';
 import { SEL } from '../canvas/selection';
-import { $, el, V } from '../core/dom';
+import { $, clipboardHeld, el, V } from '../core/dom';
 import { S } from '../core/state';
 import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
@@ -86,6 +86,7 @@ export async function sketchPng(list: Stroke[], k = 2): Promise<Blob | null> {
   return new Promise(res => cv.toBlob(res, 'image/png'));
 }
 export async function sketchCopy(as: 'png' | 'svg', n?: BoardNode | null) {
+  if (clipboardHeld()) return;
   const list = sketchInk(n), what = n ? n.name : list.length + (list.length === 1 ? ' stroke' : ' strokes');
   if (!list.length) return toast(n ? 'Nothing drawn on this card yet.' : 'Select some ink first (the area tool).');
   try {

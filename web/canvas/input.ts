@@ -9,7 +9,7 @@ import { addNode, newAt } from './nodes';
 import { marquee, pickClear, pickToggle, PICKED, removeUndo, REMOVE_UNDO, SEL, sketchFromSelection } from './selection';
 import { renderShapes, selectShape, selShape, SHAPE_TOOLS, startShape } from './shapes';
 import { newSketch, newWeb } from '../cards/create';
-import { $, $$, clamp, MOTION, reduceMotion, store } from '../core/dom';
+import { $, $$, clamp, clipboardHeld, MOTION, reduceMotion, store } from '../core/dom';
 import { clean, live, nodeList, penSeen, S, setBoard, setInkColor, setPenSeen, setToolName, tool, viewport,
   world } from '../core/state';
 import { focusEnd, openToday } from '../pages/links';
@@ -197,7 +197,7 @@ export function registerInput(): void {
   }, true);
   for (const t of ['mousedown', 'mouseup', 'auxclick', 'click'] as const) viewport.addEventListener(t, ev => { if (ev.button === 1) { ev.preventDefault(); ev.stopPropagation(); MID.at = performance.now(); } }, true);
   viewport.addEventListener('contextmenu', ev => { if (performance.now() - PEN.at < 600) ev.preventDefault(); }, true);   // a right-button barrel opens no menu
-  window.addEventListener('paste', ev => { if (performance.now() - MID.at < 600) { ev.preventDefault(); ev.stopPropagation(); } }, true);
+  window.addEventListener('paste', ev => { if (performance.now() - MID.at < 600 && !clipboardHeld()) { ev.preventDefault(); ev.stopPropagation(); } }, true);
   viewport.addEventListener('pointerdown', ev => {
     if (pointers.has(ev.pointerId) || barrel(ev)) return;   // the pan above holds it: a barrel never inks
     const pen = ev.pointerType === 'pen';

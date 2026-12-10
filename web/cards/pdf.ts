@@ -9,7 +9,7 @@ import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { artMount, artPublish, DEFAULT_CAPS } from './artifact';
 import { newWeb, normUrl } from './create';
 import { IMG_MAX, imgSize, imgStore, pastePoint, uniqueName } from './images';
-import { clamp, el, HDR, reduceMotion, uid } from '../core/dom';
+import { clamp, clipboardHeld, el, HDR, reduceMotion, uid } from '../core/dom';
 import { childrenOf, live, S, viewport } from '../core/state';
 import { fsBase } from '../places/filesystem';
 import { activeNode } from '../shell/actions';
@@ -505,11 +505,13 @@ export function pdfFromPath(path: string, at: BoardPoint | null = null, extra: P
 export const isPdfFile = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
 export async function pdfsOnCanvas(files: Iterable<File>, at = pastePoint()): Promise<PdfNode[]> {
   const made: PdfNode[] = [], failed: string[] = [];
+  if (clipboardHeld()) return made;
   for (const [i, f] of [...files].filter(isPdfFile).entries()) {
     try {
       if (f.size > IMG_MAX) throw new Error(`too large (${Math.round(f.size / 1048576)} MB, the limit is 32 MB); a file on the host opens at any size`);
       const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/pdf' }, body: f });
       const j = await r.json().catch(() => ({}));
+      if (clipboardHeld()) return made;
       if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
       if (j.type !== 'application/pdf') throw new Error('not a PDF');
       if (VIEW !== 'canvas') setView('canvas');

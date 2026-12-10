@@ -9,7 +9,7 @@ import { frameTouch, frameTouchDrop } from '../canvas/input';
 import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { dbDocument, dbFits, dbJsonSize, dbWritePath } from './artifact-db-json';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
-import { $, clamp, el, store, uid, visibleControls } from '../core/dom';
+import { $, clamp, clipboardHeld, el, store, uid, visibleControls } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
@@ -1178,8 +1178,10 @@ export function registerArtifact(): void {
     artifactSourcePage(n);
   }));
   viewCommands.register('wb-artifact-paste', 'Artifact: paste HTML from the clipboard as a new artifact', async () => {
+    if (clipboardHeld()) return;
     try {
       const t = await navigator.clipboard.readText();
+      if (clipboardHeld()) return;
       if (!t.trim()) return toast('Clipboard is empty.');
       askName('Artifact name', 'pasted', name => newArtifact(name, t));
     } catch { toast('Clipboard read is not allowed here. Use "New artifact from HTML…" and paste into the page.'); }
