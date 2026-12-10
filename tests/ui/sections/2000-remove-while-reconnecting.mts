@@ -3,9 +3,9 @@ import { dpage, forgetFixtureSession, netBack, netCut, newTerm, ptyOf, sessions,
 
 await section('remove while reconnecting', async () => {
   const P = await dpage();
-  let id: string | undefined;
+  let fixture: string | undefined;
   try {
-    id = await newTerm(P, 'keep shell');
+    const id = fixture = await newTerm(P, 'keep shell');
     const original = await until(async () => (await sessions()).find(s => s.sid === id && s.alive));
     if (!original) throw new Error('test shell did not start');
     netCut();
@@ -22,6 +22,6 @@ await section('remove while reconnecting', async () => {
     await settled(P);
   } finally {
     netBack();
-    try { if (id) await forgetFixtureSession(id); } finally { await P.close(); }
+    try { if (fixture) await forgetFixtureSession(fixture); } finally { await P.close(); }
   }
 });

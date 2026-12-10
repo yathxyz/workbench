@@ -177,7 +177,7 @@ export function removeCards(nodes: BoardNode[]): () => void {
   const liveParent = (id: string) => gone.get(id)?.in;
   // A desk or overlay can be showing a different folder from the one on the Board.
   const hidden = snap || manual;
-  const hiddenParents = [];
+  const hiddenParents: { n: BoardNode; old: string; up: string | null }[] = [];
   const overlayParents: OverlayParent[] = [];
   for (const n of remaining) {
     const id = n.id;
