@@ -763,7 +763,7 @@ interface EdwinApi {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
     close(b: EdwinBuffer): void;
-    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { ctx: object }): Promise<any>; // any: each edwind command answers its own shape
+    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { buf?: string; ctx: object }): Promise<any>; // any: each edwind command answers its own shape
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
     save(b: EdwinBuffer): Promise<{ error?: { condition: string; report: string } }>;
