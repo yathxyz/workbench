@@ -103,10 +103,18 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
       return transcript?.includes('echo: ' + text) ? transcript : '';
     }, text), 5000);
     const head = unseen!.acp!.headSeq;
+    check('Revealing the panel from the toolbar does not by itself mark the result read', seen().length === 0);
+    await height.press('End');
+    const transcript = active.getByRole('region', { name: 'Agent transcript' });
+    await transcript.getByRole('textbox', { name: 'Agent transcript keyboard input' }).focus();
+    await p.keyboard.press('Control+c'); await p.keyboard.press('f');
+    await p.keyboard.press('z'); await p.keyboard.press('z');
+    await transcript.locator('.ln').filter({ hasText: 'echo: ' + text }).waitFor();
     const marked = await until(async () => (await find())?.acp?.seenSeq === head, 5000);
-    check('Only the revealed result is seen; its prompt and response each appear once',
+    check('Reading the revealed result marks it seen; its prompt and response each appear once',
       marked && seen().length === 1 && prompts().length === 1 &&
       painted?.split('Prompt: ' + text).length === 2 && painted?.split('echo: ' + text).length === 2, painted);
+    await height.press('Home'); await height.press('PageUp'); await height.press('PageUp');
 
     await open('agents');
     check('Agents can still open the same session and keeps its own draft', await agentsDraft.inputValue() === 'Separate Agents draft');

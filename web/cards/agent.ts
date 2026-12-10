@@ -157,7 +157,8 @@ export class AcpTranscript {
         const visible = clamp(line, next, next + rows - 1);
         this.scrollPaused = visible === line && pt >= tail;
         frame.setPoint(visible === line ? pt : Ed.vLineStart(buf, visible));
-      }
+      } else return;
+      ACP_READERS.get(buf)?.scheduleSeen();
     };
     root.addEventListener('wheel', e => {
       if (!view(e) || !e.deltaY) return;
@@ -191,9 +192,19 @@ export class AcpTranscript {
       if (name === 'evil-goto-line' || name === 'end-of-buffer') this.scrollPaused = false;
     }
     this.readFolds();
+    ACP_READERS.get(this.buf)?.scheduleSeen();
   }
   get canFold() { return !!(FR.Ed!.setBufferFolds && FR.Ed!.getBufferFolds); }
   get painting() { return !!(this.remainder || this.replacement); }
+  showsResult(item: AcpItem) {
+    const r = this.ranges.get(item), { frame, buf } = this, w = frame.sel;
+    if (!r?.length || frame.buffer !== buf || this.scrollPaused || !w.view.clientHeight) return false;
+    // The final blank lines are tail sentinels, not the result. Check the last
+    // content line of this item against Edwin's actual, virtualized viewport.
+    const start = this.start(r.index), pos = start + Math.max(0, r.length - 2);
+    const Ed = FR.Ed!, row = Ed.vLineNo(buf, pos) - Ed.vLineNo(buf, w.start);
+    return row >= 0 && row < Ed.windowRows(w) && frame.lineTop(pos) != null;
+  }
   private start(index: number) {
     let sum = 0;
     for (; index > 0; index &= index - 1) sum += this.sums[index];
@@ -330,7 +341,9 @@ export class AcpTranscript {
   navigate(action: AcpNavigationAction, desired?: boolean, nativeOpen?: string) {
     this.place = undefined;
     const frame = this.frame, backend = ACP_READERS.get(this.buf)!;
-    if (action === 'follow') { this.scrollPaused = false; frame.setPoint(Math.max(0, this.buf.rope.length - 1)); return; }
+    if (action === 'follow') {
+      this.scrollPaused = false; frame.setPoint(Math.max(0, this.buf.rope.length - 1)); backend.scheduleSeen(); return;
+    }
     const tools = action.endsWith('tool');
     if (action === 'fold' || action === 'fold-all' || tools) {
       // Before the scheduled first/reset paint, point and preferences can still belong to
@@ -753,7 +766,8 @@ export class AcpBackend implements CardBackend {
   }
   refresh() {   // sessChanged: /rpc may carry a fresher summary of the same incarnation
     const s = SESS[this.n.id]; if (s && s.createdAt === this.epoch && this.matchesViewer(s)) this.sum = s;
-    this.schedule(); this.maybeSeen();
+    this.schedule();
+    if (!this.L.viewerVisible) this.maybeSeen();
   }
   send(m: AcpClientMsg, ctx?: AcpReqCtx, early?: boolean): boolean {   // early: also before this connection's hello, for requests the epoch guards
     const viewer = this.viewer;
@@ -962,16 +976,34 @@ export class AcpBackend implements CardBackend {
     if (this.disposed || this.parked) return;
     this.mountTranscript(); this.schedule();
   }
-  maybeSeen() {   // seen only when the user can see the result (§3.4.6)
+  private unreadResult() {
     const s = this.sum, a = s?.acp;
-    if (!a || (s.state !== 'done' && s.state !== 'error') || a.headSeq <= a.seenSeq || this.seenSent >= a.headSeq) return;
-    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (a && (s.state === 'done' || s.state === 'error') && a.headSeq > a.seenSeq && a.headSeq > this.seenSent) return a.headSeq;
+  }
+  scheduleSeen() {
+    if (this.L.viewerVisible && this.unreadResult() !== undefined) this.schedule(true);
+  }
+  private resultVisible() {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.k === 'sep' || item.k === 'status') continue;
+      if (this.transcript) return this.transcript.showsResult(item);
+      if (!item.el) return false;
+      const log = this.L.logEl, bottom = item.el.getBoundingClientRect().bottom, box = log.getBoundingClientRect();
+      return bottom > box.top && bottom <= box.bottom;
+    }
+    return false;
+  }
+  maybeSeen() {   // seen only when the user can see the result (§3.4.6)
+    const head = this.unreadResult();
+    if (head === undefined || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     if (this.L.viewerVisible) {
-      if (this.parked || !this.replayed || this.seq < a.headSeq || this.changed.size || this.transcript?.painting) return;
+      if (this.parked || this.editor || !this.L.el.contains(document.activeElement) ||
+          !this.replayed || this.seq < head || this.changed.size || this.transcript?.painting || !this.resultVisible()) return;
     } else if (this.agents
       ? VIEW !== 'agents' || live.$agents !== this.L || this.L.el.hidden || !this.L.el.getClientRects().length
       : VIEW !== 'canvas' || activeId !== this.n.id) return;
-    if (this.send({ t: 'seen', seq: a.headSeq })) this.seenSent = a.headSeq;
+    if (this.send({ t: 'seen', seq: head })) this.seenSent = head;
   }
   text(max = 40): string {   // the transcript's last lines as plain text: read_node, snapshots, the navigator
     const out: string[] = [];
@@ -1151,11 +1183,12 @@ export class AcpBackend implements CardBackend {
       this.changed.clear();
       if (stick) log.scrollTop = log.scrollHeight;
     }
+    if (this.controlsDirty) {
+      this.controlsDirty = false;
+      this.renderPlan(); this.renderPending(); this.paint();
+      if (live.$agents === L) meshRender();
+    }
     if (L.viewerVisible) this.maybeSeen();
-    if (!this.controlsDirty) return;
-    this.controlsDirty = false;
-    this.renderPlan(); this.renderPending(); this.paint();
-    if (live.$agents === L) meshRender();
   }
   syncStatus() {
     if (!this.agents) return;   // canvas cards keep their existing DOM plan and mode picker
@@ -1572,8 +1605,15 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
     + '<button type="button" class="ag-edit" title="Edit prompt in Edwin (C-c C-e)" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
   L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
   const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, saved);
+  if (L.viewerVisible) {
+    const check = () => b.scheduleSeen();
+    L.el!.addEventListener('focusin', check);
+    L.logEl.addEventListener('scroll', check, { passive: true });
+    L.ro = new ResizeObserver(check);
+    L.ro.observe($('.ag-transcript', L.body)!);
     $('.ag-retry', L.body)!.onclick = () => b.retrySubmission();
     $('.ag-discard', L.body)!.onclick = () => b.discardSubmission();
+  }
   $('.ag-in', L.body)!.addEventListener('submit', e => { e.preventDefault(); b.submit(); });
   L.ta.addEventListener('input', () => { if (!b.parked) b.draftEdited(); });
   L.ta.addEventListener('keydown', e => { if (b.composerKey(e)) return; if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); b.submit(); } });
