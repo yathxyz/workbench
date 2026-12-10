@@ -50,3 +50,9 @@ Survey baseline: `a0977fd`. Paths below are relative to `web/` unless noted. “
 - `cards/agent.ts`: permission/remember, elicitation accept/decline/cancel/open URL and Login remain bound to the displayed request, live session incarnation and explicit host interaction; no generic command to answer them.
 - `cards/terminal.ts`, `canvas/cards.ts`, `views/sessions.ts`: xterm owns bytes and live protocol replies; only the declared escape gesture/dock chord is handed off. Agent text frames own their keys too. Never reinterpret unbound terminal/editor keys as board actions.
 - Delete `keys.js` build/SW entry, the TS checker over its own duplicate tables, and debug entry points to old dispatch functions. Test against the maps the shipped page actually runs.
+
+## Using the shipped maps
+
+`C-h k` describes a sequence without running it. In an Edwin frame this is Edwin's native help; elsewhere it describes the focused Workbench maps. Open the palette with `Ctrl-K`; start the query with `>` to search commands.
+The leader followed by `V` opens the destination prefix (`wb-views-map`). The view switcher reads the same map. The leader followed by `:` accepts a Workbench command name without `wb-`, then Return (`wb-extended-map`).
+For example, `(when (featurep 'wb-keys) (define-key wb-ranger-map "g t" 'wb-view-tasks))` in `init.scm` makes `g t` open Tasks from Navigator. This does not change `g t` in a terminal, an artifact, or an Edwin text buffer.
