@@ -1,5 +1,4 @@
 import { dirty } from '../board/persistence';
-import { updateTitle } from '../canvas/cards';
 import { pathD, renderInk, strokeOpts, strokeWorldPts } from '../canvas/ink';
 import { setTool } from '../canvas/input';
 import { newAt } from '../canvas/nodes';
@@ -7,6 +6,7 @@ import { SEL } from '../canvas/selection';
 import { $, el, V } from '../core/dom';
 import { S } from '../core/state';
 import { toast } from '../shell/chrome';
+import { runCommand } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ node kinds around terminals: browser, artifacts, sketch
 // Browser window: a page in a frame. Sites that send X-Frame-Options or a frame-ancestors CSP stay blank; ↗ opens them outside.
@@ -24,17 +24,17 @@ export function newWeb(url: string) {
   return newAt('web', { url: u, name, w: 720, h: 520 });
 }
 export function mountWeb(n: WebNode, L: LiveEntry) {
-  const bar = el('div', 'web-bar'); const inp = el('input'); inp.type = 'text'; inp.value = n.url || ''; inp.placeholder = 'https://'; inp.spellcheck = false;
-  const go = el('button'); go.textContent = 'Go'; const out = el('button'); out.textContent = '↗'; out.title = 'Open in a browser tab';
+  const bar = el('form', 'web-bar'); const inp = el('input'); inp.type = 'text'; inp.value = n.url || ''; inp.placeholder = 'https://'; inp.spellcheck = false;
+  const go = el('button'); go.type = 'submit'; go.textContent = 'Go';
+  const out = el('button'); out.type = 'button'; out.textContent = '↗'; out.title = 'Open in a browser tab';
   bar.append(inp, go, out);
   const f = el('iframe', 'web-frame'); f.title = n.name; f.setAttribute('referrerpolicy', 'no-referrer');
   f.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-modals');
   const note = el('div', 'web-note'); note.textContent = 'Blank? That site refuses to be framed; ↗ opens it in a tab.';
   L.body!.append(bar, f, note); L.frame = f; L.urlInput = inp; L.note = note;
-  inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { n.url = normUrl(inp.value); inp.value = n.url; dirty(); webGo(n, L); updateTitle(n); } });
   inp.addEventListener('pointerdown', e => e.stopPropagation());
-  go.onclick = e => { e.stopPropagation(); n.url = normUrl(inp.value); inp.value = n.url; dirty(); webGo(n, L); updateTitle(n); };
-  out.onclick = e => { e.stopPropagation(); if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); };
+  bar.onsubmit = e => { e.preventDefault(); e.stopPropagation(); runCommand('wb-web-go', n.id); };
+  out.onclick = e => { e.stopPropagation(); runCommand('wb-web-open', n.id); };
   webGo(n, L);
 }
 export function webGo(n: WebNode, L: LiveEntry) {

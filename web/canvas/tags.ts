@@ -6,7 +6,8 @@ import { adopt } from './selection';
 import { $, el } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S } from '../core/state';
 import { toast } from '../shell/chrome';
-import { askName, cmd } from '../shell/palette';
+import { askName } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { renderRanger } from '../views/navigator';
 import { VIEW } from '../views/switch';
 
@@ -27,7 +28,7 @@ function cleanTags(v: unknown): string[] { return [...new Set(String(Array.isArr
 export function renderTags(n: BoardNode, L: LiveEntry) {
   const box = L?.hdr && $('.tags', L.hdr); if (!box) return;
   const auto = new Set(autoTags(n)); box.replaceChildren();
-  for (const t of tagsOf(n)) { if (n.kind === 'frame' && t === 'aggregator') continue; const sp = el('span', auto.has(t) ? 'auto' : ''); sp.textContent = '#' + t; sp.title = (auto.has(t) ? 'from the node itself · ' : '') + 'click to filter by #' + t; sp.onclick = ev => { ev.stopPropagation(); tagFilter(TAG_FILTER === t ? '' : t); }; box.append(sp); }
+  for (const t of tagsOf(n)) { if (n.kind === 'frame' && t === 'aggregator') continue; const sp = el('span', auto.has(t) ? 'auto' : ''); sp.textContent = '#' + t; sp.title = (auto.has(t) ? 'from the node itself · ' : '') + 'click to filter by #' + t; sp.onclick = ev => { ev.stopPropagation(); runCommand('wb-tag-filter', TAG_FILTER === t ? '' : t); }; box.append(sp); }
   if (L.el) L.el.classList.toggle('dim', !!TAG_FILTER && !tagsOf(n).includes(TAG_FILTER));
 }
 export function retag(n: BoardNode) { const L = live[n.id]; if (L) renderTags(n, L); renderTree(); }
@@ -68,15 +69,19 @@ export function tagFilter(tag: string) {
   if (!TAG_FILTER) { chip?.remove(); renderTree(); return; }
   if (!chip) { chip = el('div'); chip.id = 'tag-chip'; document.body.append(chip); }
   const n = nodeList().filter(x => tagsOf(x).includes(TAG_FILTER)).length;
-  chip.innerHTML = ''; chip.append(`#${TAG_FILTER} · ${n} node${n === 1 ? '' : 's'}`); const x = el('button', 'mini', '✕'); x.title = 'Clear the filter (Esc)'; x.onclick = () => tagFilter(''); chip.append(x);
+  chip.innerHTML = ''; chip.append(`#${TAG_FILTER} · ${n} node${n === 1 ? '' : 's'}`); const x = el('button', 'mini', '✕'); x.title = 'Clear the filter'; x.onclick = () => runCommand('wb-tag-clear'); chip.append(x);
   renderTree();
 }
 
 export function registerTags(): void {
-  cmd('Tag the active node… (#)', () => tagPrompt(activeId && S.nodes[activeId]), '#');
-  cmd('Filter nodes by tag…', () => askName('Tag to show (empty clears)', TAG_FILTER ? '#' + TAG_FILTER : '#', v => tagFilter(v)));
-  cmd('Clear the tag filter', () => tagFilter(''), '', () => !!TAG_FILTER);
-  cmd('Tags: make the active node an aggregator (a folder of its own)', () => { const n = activeId && S.nodes[activeId]; if (n) setTags(n, ['aggregator']); }, '', () => !!activeId);
+  viewCommands.register('wb-tag-filter', 'Filter nodes by tag…', tag => {
+    if (tag === undefined) askName('Tag to show (empty clears)', TAG_FILTER ? '#' + TAG_FILTER : '#', v => tagFilter(v));
+    else tagFilter(tag);
+  }, { optional: 'string' });
+  viewCommands.register('wb-tag-clear', 'Clear the tag filter', () => tagFilter(''), undefined, () => !!TAG_FILTER);
+  viewCommands.register('wb-tag-aggregate', 'Tags: make the active node an aggregator (a folder of its own)', () => {
+    const n = activeId && S.nodes[activeId]; if (n) setTags(n, ['aggregator']);
+  }, undefined, () => !!activeId);
   AGENT_TOOLS.push(
     { name: 'tag_node', description: 'Add tags to a node (or remove them with remove: true). Tags: agent, aggregator (makes the node a container with its own folder), or any word.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, tags: { type: 'string', description: 'space-separated' }, remove: { type: 'boolean' } }, required: ['path', 'tags'] },
       run: ({ path, tags, remove }: { path: string; tags: string; remove?: boolean }) => { const n = findNode(path); if (!n) throw new Error('no node at ' + path); return pathOf(n.id) + ': ' + (setTags(n, tags, { remove: !!remove }).map(t => '#' + t).join(' ') || 'no tags'); } },

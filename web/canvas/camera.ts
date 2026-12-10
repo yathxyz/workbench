@@ -11,6 +11,7 @@ import { frSchedule, frSnapText } from '../pages/edwin';
 import { roText } from '../pages/readonly';
 import { pagePoint, pageState } from '../pages/text-doc';
 import { FOCUS, focusHide } from '../places/focus';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { hashCancelRestore } from '../views/navigator';
 import { TREE_W } from '../views/tasks';
 
@@ -188,7 +189,8 @@ export function registerCamera(): void {
 }
 
 export function registerCamera2(): void {
-  $('#st-copy')!.onclick = () => copyText($('#st-buf-text')!.textContent);
+  viewCommands.register('wb-copy-buffer-address', 'Copy the displayed buffer address', () => { copyText($('#st-buf-text')!.textContent); }, undefined, () => !$('#st-copy')!.hidden);
+  $('#st-copy')!.onclick = () => runCommand('wb-copy-buffer-address');
   viewport.addEventListener('pointermove', e => {
     if (addrRaf) return;
     addrRaf = requestAnimationFrame(() => {

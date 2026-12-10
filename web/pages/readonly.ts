@@ -2,13 +2,14 @@ import { dirty } from '../board/persistence';
 import { cam, scheduleBufAddr } from '../canvas/camera';
 import { type MountedLive } from '../canvas/cards';
 import { scheduleLineInk } from '../canvas/ink';
-import { blockCardsChanged, htmlBlocks, tearOutBlock } from '../cards/artifact';
+import { blockCardsChanged, htmlBlocks } from '../cards/artifact';
 import { $, clamp, el, svgEl, uid } from '../core/dom';
 import { focusedBuf, FR, live, S, setFocusedBuffer } from '../core/state';
 import { relocate } from './address';
 import { FR_CAP, type FrOp } from './edwin';
 import { scheduleCrossRefresh } from './links';
 import { pageAnchors } from './text-doc';
+import { runCommand } from '../shell/view-commands';
 import { ED } from '../views/editor';
 
 // ------------------------------------------------------------------ read-only pages (no edwind)
@@ -94,7 +95,7 @@ function roOverlays(id: string) {
   if (!n.buf) for (const blk of htmlBlocks(t)) {
     const top = roLineTop(n, blk.head); if (top == null) continue;
     const s = el('span', 'fr-tear', '⇱ card'); s.title = 'Tear this block out onto the canvas as a live card'; s.style.top = top + 'px';
-    s.addEventListener('mousedown', (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); tearOutBlock(n, blk.head); });
+    s.addEventListener('mousedown', (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); runCommand('wb-page-tear-out', JSON.stringify([n.id, blk.head])); });
     chips.push(s);
   }
   L.chips.replaceChildren(...chips);

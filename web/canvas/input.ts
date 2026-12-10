@@ -6,20 +6,19 @@ import { activate, deactivate, rename } from './cards';
 import { startInk } from './ink';
 import { LABEL_H } from './layout';
 import { addNode, newAt } from './nodes';
-import { marquee, pickClear, PICKED } from './selection';
+import { marquee, pickClear, pickToggle, PICKED, removeUndo, REMOVE_UNDO, SEL, sketchFromSelection } from './selection';
 import { renderShapes, selectShape, selShape, SHAPE_TOOLS, startShape } from './shapes';
-import { newAgentCard } from '../cards/agent';
-import { newArtifact } from '../cards/artifact';
 import { newSketch, newWeb } from '../cards/create';
 import { $, $$, clamp, MOTION, reduceMotion, store } from '../core/dom';
-import { live, nodeList, penSeen, S, setBoard, setInkColor, setPenSeen, setToolName, tool, viewport,
+import { clean, live, nodeList, penSeen, S, setBoard, setInkColor, setPenSeen, setToolName, tool, viewport,
   world } from '../core/state';
 import { focusEnd, openToday } from '../pages/links';
 import { pageSetText } from '../pages/text-doc';
 import { FOCUS } from '../places/focus';
 import { WS, wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
-import { askName, clearPalettePick, openPalette, openPicker } from '../shell/palette';
+import { askName, onCanvas, openPicker } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshClose } from '../views/agents';
 import { setView, VIEW } from '../views/switch';
 
@@ -277,22 +276,36 @@ export function registerInput(): void {
     const n = addNode({ kind: 'buffer', name: 'note' + count, x: Math.round(w.x - 20), y: Math.round(w.y - 20), w: 420, h: 260, text: '# note' + count + '\n\n- ' });
     setTimeout(() => focusEnd(n), 30);
   });
-  $$('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool!));
-  $$('.sw').forEach(b => b.onclick = () => { setInkColor(b.dataset.color!); $$('.sw').forEach(x => x.classList.toggle('on', x === b)); if (tool === 'select') setTool('pen'); });
-  $('#add-artifact')!.onclick = () => newArtifact('artifact' + (nodeList().filter(n => n.kind === 'artifact').length + 1));
-  $('#add-web')!.onclick = () => askName('Address', 'https://', u => newWeb(u));
-  $('#add-acp')!.onclick = () => newAgentCard();
-  $('#add-sketch')!.onclick = () => newSketch();
-  $('#open-today')!.onclick = () => openToday();
-  $('#add-shell')!.onclick = () => pickShell(shell => newAt('term', { backend: 'pty', env: {}, ...(shell ? { shell } : {}) }));
-  $('#add-frame')!.onclick = () => {
-    if (VIEW !== 'canvas') setView('canvas');
+  for (const b of $$('[data-tool]')) b.onclick = () => runCommand(`wb-tool-${b.dataset.tool}`);
+  for (const c of ['ink', 'red', 'blue']) {
+    const name = `wb-ink-color-${c}` as const;
+    viewCommands.register(name, `Ink colour: ${c}`, onCanvas(() => {
+      setInkColor(c); $$('.sw').forEach(b => b.classList.toggle('on', b.dataset.color === c)); if (tool === 'select') setTool('pen');
+    }));
+    $(`.sw[data-color="${c}"]`)!.onclick = () => runCommand(name);
+  }
+  viewCommands.register('wb-new-web', 'New browser window…', onCanvas(() => askName('Address', 'https://', u => newWeb(u))));
+  viewCommands.register('wb-new-sketch', 'New sketch (write on it with the pen)', onCanvas(() => newSketch()));
+  viewCommands.register('wb-open-today', 'Open today’s journal', () => { openToday(); });
+  viewCommands.register('wb-new-shell', 'New shell', onCanvas(() => pickShell(shell => newAt('term', { backend: 'pty', env: {}, ...(shell ? { shell } : {}) }))));
+  viewCommands.register('wb-new-folder', 'Make a new folder and edit its name in place', onCanvas(() => {
     const n = newAt('frame', { mode: 'free', shape: 'folder' });
-    setTimeout(() => rename(n, $('.fname', live[n.id].el)!), 400);
-  };
-  $('#open-palette')!.onclick = () => { clearPalettePick(); openPalette(''); };
-  $('#open-help')!.onclick = () => { $('#help')!.hidden = false; };
-  $('#help-close')!.onclick = () => { $('#help')!.hidden = true; };
+    setTimeout(() => { const name = live[n.id] && $('.fname', live[n.id].el); if (name) rename(n, name); }, 400);
+  }));
+  viewCommands.register('wb-new-folder-named', 'New folder…', () => askName('New folder name', '', name => {
+    if (VIEW !== 'canvas') setView('canvas');
+    newAt('frame', { mode: 'free', shape: 'folder', name: clean(name) });
+  }));
+  viewCommands.register('wb-selection-sketch', 'Selection → sketch card', onCanvas(() => sketchFromSelection()), undefined, () => SEL.strokes.size > 0);
+  viewCommands.register('wb-selection-clear', 'Clear the selection', pickClear, undefined, () => PICKED.size > 0 || SEL.strokes.size > 0 || SEL.shapes.size > 0);
+  viewCommands.register('wb-selection-undo-remove', 'Undo the last removal', () => { removeUndo(); }, undefined, () => !!REMOVE_UNDO);
+  viewCommands.register('wb-selection-all', 'Select all items in the view', onCanvas(() => {
+    for (const n of nodeList()) if (!stashed(n) && !n.in) pickToggle(n.id, true);
+  }));
+  for (const [id, name] of [
+    ['add-artifact', 'wb-artifact-new'], ['add-web', 'wb-new-web'], ['add-acp', 'wb-agent-new'], ['add-sketch', 'wb-new-sketch'],
+    ['open-today', 'wb-open-today'], ['add-shell', 'wb-new-shell'], ['add-frame', 'wb-new-folder'],
+  ] as const) $(`#${id}`)!.onclick = () => runCommand(name);
   $('#reset-board')!.onclick = ev => confirmDel(ev.currentTarget as HTMLElement, () => {
     fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: boardWriteHeaders(), body: '{"v":0}' }).then(r => {
       if (r.status === 412) return boardChanged(null);

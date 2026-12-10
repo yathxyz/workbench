@@ -1,33 +1,35 @@
 import { confirmDel, copyText, SESS } from '../board/connection';
 import { DESK, dirty } from '../board/persistence';
 import { cam, lastLod } from './camera';
-import { renderEdges, renderLinks } from './edges';
+import { registerEdges, renderEdges, renderLinks } from './edges';
 import { renderInk } from './ink';
-import { byOrder, DECK, descendants, evWorld, FICON, FSHAPES, growFolder, kidsOf, KIND_GLYPH, PAD, relayout,
-  relayoutInner, restack, SEP, separate, setMode, stashed, tileFolder } from './layout';
-import { anchorAtCursor, confirmSessionKill, jumpNode, jumpRef, pipeFrom, refFrom, removeNode, spawnChild } from './nodes';
-import { adopt, clearDrop, dropInto, hoverDrop, jumpFolder, pickToggle, renderDeck, startFolderDrag } from './selection';
+import { byOrder, DECK, descendants, evWorld, FICON, foldTarget, FSHAPES, fullPath, growFolder, kidsOf, KIND_GLYPH, PAD,
+  relayout, relayoutInner, restack, SEP, separate, setMode, stashed, tileFolder } from './layout';
+import { anchorAtCursor, confirmSessionKill, jumpBuffer, jumpNode, jumpRef, pipeFrom, refFrom, removeNode, spawnChild } from './nodes';
+import { adopt, clearDrop, dropInto, hoverDrop, jumpFolder, pickToggle, renderDeck, SEL, startFolderDrag } from './selection';
 import { renderTags, TAG_FILTER, tagsOf } from './tags';
-import { agentLabel, mountAcp } from '../cards/agent';
-import { artifactPermissions, artifactSourcePage, artifactVersions, artMount, jumpBlock, mountArtifact } from '../cards/artifact';
-import { mountSketch, mountWeb, sketchClear, sketchCopy, webGo, webUrlOk } from '../cards/create';
+import { agentLabel, mountAcp, registerAcpCommands } from '../cards/agent';
+import { artifactPermissions, mountArtifact } from '../cards/artifact';
+import { mountSketch, mountWeb, normUrl, sketchClear, sketchCopy, webGo, webUrlOk } from '../cards/create';
 import { imageCopy, imageNatural, imageOpen, mountImage } from '../cards/images';
-import { mountPdf, pdfFindAsk, pdfQuote, pdfQuoteJump, pdfUrl, peekGo } from '../cards/pdf';
+import { mountPdf, pdfQuoteJump, pdfUrl, peekGo } from '../cards/pdf';
 import { PtyBackend, shellName } from '../cards/terminal';
 import { $, $$, clamp, cssVar, el, GRID, MONO, svgEl, uid, V } from '../core/dom';
-import { activeId, edgesSvg, FR, framesEl, live, nextZ, nodeList, nodesEl, pathOf, S, setActiveId, topZ } from '../core/state';
+import { activeId, clean, edgesSvg, FR, frameList, framesEl, live, nextZ, nodeList, nodesEl, pathOf, S, setActiveId, topZ } from '../core/state';
 import { bufferAddress, colName, fmtAddr } from '../pages/address';
 import { frMountPage, frSchedule } from '../pages/edwin';
 import { roMountPage } from '../pages/readonly';
 import { pagePoint, pageState } from '../pages/text-doc';
 import { columnsShow, deskColumnOf, deskColumnsAfter } from '../places/desks';
-import { fsExpand, ghostOpen, HOSTCONN, hostOf, hostRes, hostRetry, mountGhost, setModeCascade } from '../places/filesystem';
+import { fsExpand, ghostOpen, HOSTCONN, hostRes, mountGhost } from '../places/filesystem';
 import { FOCUS } from '../places/focus';
 import { WS, wsEnter, wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
+import { askName, openPicker } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edOpen } from '../views/editor';
 import { hashCancelRestore, lineFrom } from '../views/navigator';
-import { openView, pageText, VIEW } from '../views/switch';
+import { pageText, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ mounting
 export function termTheme() {   // Modus tinted terminal colours, from the --ansi-* tokens in style.css
@@ -38,6 +40,13 @@ export function termTheme() {   // Modus tinted terminal colours, from the --ans
 }
 export function mount(n: BoardNode) { if (n.kind === 'frame') mountFrame(n); else mountNode(n); }
 
+type CardCommandName = `wb-${string}`;
+function wireCardButton(b: HTMLElement, name: CardCommandName, id: string) {
+  b.dataset.command = name;
+  b.dataset.commandArg = id;
+  b.onclick = ev => { ev.stopPropagation(); runCommand(name, id); };
+}
+
 function mountFrame(n: FrameNode) {
   const e = el('div', 'frame'); e.dataset.id = n.id;
   e.innerHTML = '<div class="flabel"><span class="ftab"><span class="fico"></span><span class="fname"></span><span class="fcount"></span><span class="fhost"></span><button class="hb fre" title="This host is unreachable: click to reconnect its shells">↻</button><button class="hb fls" title="List this directory: its entries appear as ghost cards; open one to make it real">☰</button></span>'
@@ -47,7 +56,7 @@ function mountFrame(n: FrameNode) {
     + '<button class="hb" data-m="tile" title="Tile: items fill the folder like panes in a tiling window manager; resize the folder to resize them">⊞</button>'
     + '<button class="hb" data-m="stack" title="Stack: collapse everything into a deck of cards">❐</button></span>'
     + '<button class="hb fshape" title="Change the shape: folder, box, round">◐</button>'
-    + '<button class="hb fws" title="Workspace: make this folder the desktop (Enter); inside one, this leaves it (Esc)">⌂</button>'
+    + '<button class="hb fws" title="Workspace: enter this folder or step out of it">⌂</button>'
     + '<button class="hb fdel" title="Delete folder (click twice); its items move up one level">✕</button></div>'
     + '<div class="fgrid"></div><div class="fcols"></div><div class="frows"></div><div class="deck" hidden></div><div class="rse" title="Drag: width"></div><div class="rsb" title="Drag: height"></div><div class="rs" title="Drag to resize the folder. Packed: items re-flow and shrink to fit; small enough and they stack. Tiled: panes retile."></div>';
   const ink = svgEl('svg', { class: 'ink' }); e.append(ink);
@@ -56,20 +65,26 @@ function mountFrame(n: FrameNode) {
   placeFrame(n);
   const label = $('.flabel', e)!, name = $('.fname', e)!;
   $('.fdel', e)!.onclick = ev => { ev.stopPropagation(); confirmDel(ev.currentTarget as HTMLElement, () => removeNode(n.id)); };
-  $$('.fmodes button', e).forEach(b => { b.title += ' Shift-click: cascade it to every nested folder.'; b.onclick = ev => { ev.stopPropagation(); ev.shiftKey ? setModeCascade(n, b.dataset.m as FrameMode) : setMode(n, b.dataset.m as FrameMode); }; });
-  $('.fre', e)!.onclick = ev => { ev.stopPropagation(); const h = hostOf(n); if (h?.url) hostRetry(h.url, true); };
-  $('.fls', e)!.onclick = ev => { ev.stopPropagation(); fsExpand(n); };
-  $('.fws', e)!.onclick = ev => { ev.stopPropagation(); WS.cur === n.id ? wsLeave() : wsEnter(n); };
-  $('.fshape', e)!.onclick = ev => { ev.stopPropagation(); n.shape = FSHAPES[(FSHAPES.indexOf(n.shape || 'folder') + 1) % FSHAPES.length]; placeFrame(n); dirty(); };
-  name.ondblclick = ev => { ev.stopPropagation(); rename(n, name); };
-  $('.fico', e)!.ondblclick = ev => { ev.stopPropagation(); wsEnter(n); }; $('.fico', e)!.title = 'Double-click: enter this folder as a workspace (Enter / Esc)';
+  $$('.fmodes button', e).forEach(b => {
+    const command = `wb-folder-${b.dataset.m}` as const;
+    b.title += ' Shift-click: cascade it to every nested folder.';
+    b.dataset.command = command;
+    b.dataset.commandArg = n.id;
+    b.onclick = ev => { ev.stopPropagation(); runCommand(ev.shiftKey ? `${command}*` : command, n.id); };
+  });
+  wireCardButton($('.fre', e)!, 'wb-host-reconnect', n.id);
+  wireCardButton($('.fls', e)!, 'wb-folder-list', n.id);
+  wireCardButton($('.fws', e)!, 'wb-workspace-toggle', n.id);
+  wireCardButton($('.fshape', e)!, 'wb-folder-shape', n.id);
+  name.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-card-rename-inline', n.id); };
+  $('.fico', e)!.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-card-enter', n.id); }; $('.fico', e)!.title = 'Double-click: enter this folder as a workspace';
   label.addEventListener('pointerdown', ev => {
     if (ev.button !== 0 || (ev.target as Element).closest('button') || name.isContentEditable) return;
     if (ev.shiftKey) { ev.stopPropagation(); ev.preventDefault(); pickToggle(n.id); return; }
     startFolderDrag(ev, label, n);
   });
   e.addEventListener('dblclick', ev => {
-    if (n.mode === 'stack' && (ev.target as Element).closest('.deck') && !(ev.target as Element).closest('.deck-row')) { ev.stopPropagation(); setMode(n, n.prevMode || 'free'); }
+    if (n.mode === 'stack' && (ev.target as Element).closest('.deck') && !(ev.target as Element).closest('.deck-row')) { ev.stopPropagation(); runCommand('wb-folder-spread', n.id); }
   });
   for (const [sel, axis] of [['.rs', 'xy'], ['.rse', 'x'], ['.rsb', 'y']] as const) resizeWith($(sel, e), n, 160, 2 * PAD + 60, () => frameResized(n), axis, () => frameResizeEnd(n));
   renderInk(n.id);
@@ -108,20 +123,19 @@ export function renderTree() {
     const r = el('div', 'tp-row' + (isF ? ' tp-f' : '') + (n.id === activeId ? ' on' : '') + (stashed(n) ? ' tp-stashed' : ''));
     r.style.setProperty('--d', d as unknown as string); r.draggable = true; r.dataset.id = n.id; r.setAttribute('role', 'treeitem');
     const tw = el('button', 'tp-tw'); tw.textContent = isF && kids.length ? (closed[n.id] ? '▸' : '▾') : '';
-    tw.onclick = ev => { ev.stopPropagation(); closed[n.id] = !closed[n.id]; renderTree(); dirty(); };
     const ic = el('span', 'tp-ic'); ic.textContent = owner ? (KIND_GLYPH[owner.kind] || '·') + FICON[(n as FrameNode).mode || 'free'] : isF ? FICON[n.mode || 'free'] : KIND_GLYPH[n.kind] || '·';
     const nm = el('span', 'tp-nm'); nm.textContent = owner ? owner.name : n.name;
     const mt = el('span', 'tp-mt'); mt.textContent = (isF ? (n.mode === 'stack' ? (n.packed ? `package of ${kids.length}` : `deck of ${kids.length}`) : String(kids.length || '')) : badgeOf(n)) + tagsOf(owner || n).filter(t => t !== 'aggregator' || !isF).map(t => ' #' + t).join('');
     if (TAG_FILTER && !tagsOf(n).includes(TAG_FILTER)) r.classList.add('dim');
     r.append(tw, ic, nm, mt);
-    r.onclick = () => (owner ? jumpNode(owner) : isF ? jumpFolder(n) : jumpNode(n));
+    if (owner) r.dataset.jump = owner.id;
     rows.push(r);
     if (n.kind === 'buffer' && (n.id === activeId || (VIEW === 'editor' && ED.node === n))) {   // the focused page's heading tree
       const lines = pageText(n).split('\n'), stack: number[] = [];
       lines.forEach((ln, i) => { const m = ln.match(/^(#{1,6}) (.*)$/); if (!m) return; const lv = m[1].length; while (stack.length && stack[stack.length - 1] >= lv) stack.pop(); const depth = stack.length; stack.push(lv);
         const h = el('div', 'tp-row tp-h'); h.style.setProperty('--d', d + 1 + depth as unknown as string); h.dataset.id = n.id; h.dataset.line = i + 1 as unknown as string;
         const ic = el('span', 'tp-ic', '§'), nm = el('span', 'tp-nm', m[2].replace(/\s*\^[\w-]+$/, '')), mt = el('span', 'tp-mt', 'h' + lv); h.append(el('span', 'tp-tw'), ic, nm, mt);
-        h.onclick = ev => { ev.stopPropagation(); edOpen(n, lineFrom(n, i + 1)); }; rows.push(h); });
+        rows.push(h); });
     }
     if (isF && !closed[n.id]) kids.forEach(k => row(k, d + 1));
   };
@@ -151,52 +165,58 @@ function mountNode(n: BoardNode): MountedLive {
   e.style.zIndex = nextZ() as unknown as string;
   const L: MountedLive = live[n.id] = { el: e, hdr, body, lod, ink };
   const btns = $('.btns', hdr)!;
-  const B = (label: string, title: string, fn: (b: HTMLButtonElement) => unknown) => { const b = el('button', 'hb'); b.textContent = label; b.title = title; b.onclick = ev => { ev.stopPropagation(); fn(b); }; btns.append(b); return b; };
+  const button = (label: string, title: string) => { const b = el('button', 'hb', label); b.title = title; btns.append(b); return b; };
+  const B = (label: string, title: string, command: CardCommandName) => { const b = button(label, title); wireCardButton(b, command, n.id); return b; };
   if (n.kind === 'term' && n.backend === 'pty') {
-    B('⑂', 'Branch: spawn a child that inherits this node’s context', () => spawnChild(n));
-    B('⇢', 'Send the selected output along pipe edges', () => pipeFrom(n));
-    B('❝', 'Pin the selected output as a reference card', () => refFrom(n));
+    B('⑂', 'Branch: spawn a child that inherits this node’s context', 'wb-card-branch');
+    B('⇢', 'Send the selected output along pipe edges', 'wb-card-pipe');
+    B('❝', 'Pin the selected output as a reference card', 'wb-card-reference');
   } else if (n.kind === 'buffer') {
-    B('⚓', 'Drop a named anchor at the cursor', () => anchorAtCursor(n));
-    B('⧉', 'Copy a ((block ref)) to the cursor position', () => { const st = pageState(n); if (st) copyText('((' + fmtAddr(bufferAddress(n, st, pagePoint(n))) + '))'); });
-    B('⇢', 'Send the selection (or current line) along pipe edges', () => pipeFrom(n));
-    B('❝', 'Pin the selection as a reference card', () => refFrom(n));
+    B('⚓', 'Drop a named anchor at the cursor', 'wb-page-anchor');
+    B('⧉', 'Copy a ((block ref)) to the cursor position', 'wb-page-copy-reference');
+    B('⇢', 'Send the selection (or current line) along pipe edges', 'wb-card-pipe');
+    B('❝', 'Pin the selection as a reference card', 'wb-card-reference');
   } else if (n.kind === 'ref') {
-    B('↗', 'Jump to the source', () => jumpRef(n));
+    B('↗', 'Jump to the source', 'wb-reference-source');
   } else if (n.kind === 'acp') {
-    B('⑂', 'New session: same agent, same folder (a new conversation, not a fork)', () => spawnChild(n));
-    B('⇢', 'Send the selected text along pipe edges', () => pipeFrom(n));
-    L.revive = B('↻', 'Revive: restart the agent and resume this conversation', () => L.backend?.revive!());
+    B('⑂', 'New session: same agent, same folder (a new conversation, not a fork)', 'wb-card-branch');
+    B('⇢', 'Send the selected text along pipe edges', 'wb-card-pipe');
+    L.revive = B('↻', 'Revive: restart the agent and resume this conversation', 'wb-agent-revive');
     L.revive.hidden = true;
   } else if (n.kind === 'artifact') {
-    B('↻', 'Reload the page', () => artMount(n, live[n.id]));
-    B('↗', 'Open as view', () => openView('artifact', { kind: 'artifact', id: n.id }).catch(() => {}));
-    if (n.block) B('✎', 'Jump to the html block this card shows', () => jumpBlock(n));
-    else { B('✎', 'Edit the source as a page; publish it back from the palette', () => artifactSourcePage(n)); B('⧉', 'Versions', () => artifactVersions(n)); }
-    B('⚙', 'Permissions: what this page may use', () => artifactPermissions(n));
-    if (n.file) B('⌁', 'File-backed: ' + n.file + ' (reloads when the file changes)', () => toast('Backed by ' + n.file));
+    B('↻', 'Reload the page', 'wb-artifact-reload');
+    B('↗', 'Open as view', 'wb-artifact-open');
+    if (n.block) B('✎', 'Jump to the html block this card shows', 'wb-artifact-jump-block');
+    else { B('✎', 'Edit the source as a page; publish it back from the palette', 'wb-artifact-edit-source'); B('⧉', 'Versions', 'wb-artifact-versions'); }
+    const permissions = button('⚙', 'Permissions: what this page may use'); permissions.dataset.nativeOnly = '';
+    permissions.onclick = ev => { ev.stopPropagation(); if (ev.isTrusted) artifactPermissions(n); };
+    if (n.file) {
+      const source = button('⌁', 'File-backed: ' + n.file + ' (reloads when the file changes)'); source.dataset.nativeOnly = '';
+      source.onclick = ev => { ev.stopPropagation(); toast('Backed by ' + n.file); };
+    }
   } else if (n.kind === 'web') {
-    B('↻', 'Reload', () => webGo(n, live[n.id]));
-    B('↗', 'Open in a browser tab', () => { if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); else toast('Only http and https URLs open in a tab.'); });
+    B('↻', 'Reload', 'wb-web-reload');
+    B('↗', 'Open in a browser tab', 'wb-web-open');
   } else if (n.kind === 'sketch') {
-    B('PNG', 'Copy as PNG: the ink on the clipboard (transparent, 2×), for Krita or another program', () => sketchCopy('png', n));
-    B('SVG', 'Copy as SVG: the ink on the clipboard as vector paths, for Krita, Inkscape or another program', () => sketchCopy('svg', n));
-    B('⌫', 'Clear the ink on this card', () => sketchClear(n));
+    B('PNG', 'Copy as PNG: the ink on the clipboard (transparent, 2×), for Krita or another program', 'wb-ink-copy-png');
+    B('SVG', 'Copy as SVG: the ink on the clipboard as vector paths, for Krita, Inkscape or another program', 'wb-ink-copy-svg');
+    B('⌫', 'Clear the ink on this card', 'wb-sketch-clear');
   } else if (n.kind === 'image') {
-    B('↗', 'Open the image in a browser tab', () => imageOpen(n));
-    B('⧉', 'Copy the image to the clipboard, for another program (PNG)', () => imageCopy(n));
-    B('1:1', 'Natural size: the card shows the image at its own size', () => imageNatural(n));
-    if (n.at) B('⤴', 'Go to the place in the PDF this peek shows', () => peekGo(n));
+    B('↗', 'Open the image in a browser tab', 'wb-image-open');
+    B('⧉', 'Copy the image to the clipboard, for another program (PNG)', 'wb-image-copy');
+    B('1:1', 'Natural size: the card shows the image at its own size', 'wb-image-natural-size');
+    if (n.at) B('⤴', 'Go to the place in the PDF this peek shows', 'wb-peek-source');
   } else if (n.kind === 'pdf') {
-    B('❝', 'Quote the selected text as a card that finds it again (q)', () => pdfQuote(n));
-    B('⇢', 'Send the selected text along pipe edges', () => pipeFrom(n));
-    B('⌕', 'Find in the PDF (/)', () => pdfFindAsk(n));
-    B('↗', 'Open the PDF in a browser tab (downloads it)', () => { const u = pdfUrl(n); if (u && !u.startsWith('data:')) window.open(u, '_blank', 'noopener'); else toast('This PDF is embedded in the board.'); });
+    B('❝', 'Quote the selected text as a card that finds it again', 'wb-pdf-quote');
+    B('⇢', 'Send the selected text along pipe edges', 'wb-card-pipe');
+    B('⌕', 'Find in the PDF', 'wb-pdf-find');
+    B('↗', 'Open the PDF in a browser tab (downloads it)', 'wb-pdf-open');
   } else if (n.kind === 'ghost') {
-    B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open', () => ghostOpen(n));
+    B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open', 'wb-ghost-open');
   }
-  if (n.kind === 'acp' || n.kind === 'term' && n.backend === 'pty') B('■', 'Kill session', () => confirmSessionKill(n, L)).classList.add('session-kill');
-  B('✕', 'Delete (click twice)', b => confirmDel(b, () => removeNode(n.id))).classList.add('hdel');
+  if (n.kind === 'acp' || n.kind === 'term' && n.backend === 'pty') B('■', 'Kill session', 'wb-session-kill').classList.add('session-kill');
+  const del = button('✕', 'Delete (click twice)'); del.classList.add('hdel');
+  del.onclick = ev => { ev.stopPropagation(); confirmDel(del, () => removeNode(n.id)); };
   place(n); updateTitle(n);
   if (n.kind === 'term') mountTerm(n, L);
   else if (n.kind === 'buffer') mountBuffer(n, L);
@@ -243,19 +263,21 @@ export function updateTitle(n: BoardNode) {
   $('b', L.lod)!.textContent = p;
 }
 export const updateAllTitles = () => nodeList().forEach(updateTitle);
+let renameEdit: { n: BoardNode; nameEl: HTMLElement; old: string } | null = null;
+function finishRename(commit: boolean) {
+  if (!renameEdit) return;
+  const { n, nameEl, old } = renameEdit; renameEdit = null;
+  nameEl.onblur = null; delete nameEl.dataset.keymap; nameEl.contentEditable = 'false';
+  const v = nameEl.textContent.replace(/[\/›#@]/g, '-').trim();
+  n.name = commit && v ? v : old;
+  if (n.kind === 'frame') placeFrame(n); else updateAllTitles();
+  renderTree(); dirty();
+}
 export function rename(n: BoardNode, nameEl: HTMLElement) {
-  const old = n.name;
-  nameEl.contentEditable = 'true'; nameEl.focus();
+  nameEl.contentEditable = 'true'; nameEl.dataset.keymap = 'card-title'; nameEl.focus();
+  renameEdit = { n, nameEl, old: n.name };
+  nameEl.onblur = () => finishRename(true);
   const r = document.createRange(); r.selectNodeContents(nameEl); const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(r);
-  const done = (commit: boolean) => {
-    nameEl.contentEditable = 'false'; nameEl.onkeydown = nameEl.onblur = null;
-    const v = nameEl.textContent.replace(/[\/›#@]/g, '-').trim();
-    n.name = commit && v ? v : old;
-    if (n.kind === 'frame') placeFrame(n); else updateAllTitles();
-    renderTree(); dirty();
-  };
-  nameEl.onkeydown = ev => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); done(true); } if (ev.key === 'Escape') done(false); };
-  nameEl.onblur = () => done(true);
 }
 
 export function mountTerm(n: TermNode, L: LiveEntry, viewerEpoch?: number) {
@@ -281,7 +303,7 @@ function mountBuffer(n: PageNode, L: MountedLive) {
 }
 function mountRef(n: RefNode, L: MountedLive) {
   const src = el('div', 'ref-src'); src.textContent = '↗ ' + (n.srcLabel || 'source'); src.title = 'Jump to the source';
-  src.onclick = () => jumpRef(n);
+  src.onclick = () => runCommand('wb-reference-source', n.id);
   const pre = el('pre'); pre.textContent = n.text || '';
   L.body.append(src, pre);
 }
@@ -371,8 +393,8 @@ function wireNode(n: BoardNode, L: MountedLive, port: HTMLElement, rs: HTMLEleme
   });
   L.hdr.addEventListener('dblclick', ev => {
     if ((ev.target as HTMLElement).closest('button')) return;
-    if ((ev.target as HTMLElement).classList.contains('name')) { rename(n, ev.target as HTMLElement); return; }
-    jumpNode(n, 1);
+    if ((ev.target as HTMLElement).classList.contains('name')) { runCommand('wb-card-rename-inline', n.id); return; }
+    runCommand('wb-zoom-card', n.id);
   });
   for (const [h, axis] of [[rs, 'xy'], [$('.rse', L.el), 'x'], [$('.rsb', L.el), 'y']] as [HTMLElement | null, string][]) resizeWith(h, n, 200, 110, () => nodeResized(n), axis);
   port.addEventListener('pointerdown', ev => {
@@ -394,10 +416,109 @@ function wireNode(n: BoardNode, L: MountedLive, port: HTMLElement, rs: HTMLEleme
   });
 }
 
+function registerCardCommands() {
+  const optionalId = { optional: 'string' } as const;
+  const target = (id?: string) => S.nodes[id ?? activeId!];
+  const card = <K extends NodeKind>(name: CardCommandName, doc: string, kinds: readonly K[], f: (n: NodeOfKind<K>) => void | Promise<void>) =>
+    viewCommands.register(name, doc, id => {
+      const n = target(id);
+      if (n && kinds.includes(n.kind as K)) return f(n as NodeOfKind<K>);
+    }, optionalId, () => kinds.includes(target()?.kind as K));
+  const folder = (name: CardCommandName, doc: string, f: (n: FrameNode) => void | Promise<void>) =>
+    viewCommands.register(name, doc, id => {
+      const n = id === undefined ? foldTarget() : target(id);
+      if (n?.kind === 'frame') return f(n);
+    }, optionalId, () => !!foldTarget());
+
+  folder('wb-folder-list', 'Filesystem: list the active directory as ghost entries', async n => { await fsExpand(n); });
+  folder('wb-folder-shape', 'Folder: change shape', n => { n.shape = FSHAPES[(FSHAPES.indexOf(n.shape || 'folder') + 1) % FSHAPES.length]; placeFrame(n); dirty(); });
+  folder('wb-folder-spread', 'Folder: spread a stacked deck', n => { if (n.mode === 'stack') setMode(n, n.prevMode || 'free'); });
+  folder('wb-workspace-toggle', 'Workspace: enter the folder or step out of it', n => { if (WS.cur === n.id) wsLeave(); else wsEnter(n); });
+  viewCommands.register('wb-card-rename-inline', 'Edit a card or folder name in place', id => {
+    const n = target(id), L = n && live[n.id], label = L && $(n.kind === 'frame' ? '.fname' : '.name', L.el);
+    if (label) rename(n, label);
+  }, optionalId, () => !!target());
+  viewCommands.register('wb-card-rename-accept', 'Accept the inline card name', () => finishRename(true), undefined, () => !!renameEdit);
+  viewCommands.register('wb-card-rename-cancel', 'Cancel the inline card name', () => finishRename(false), undefined, () => !!renameEdit);
+  viewCommands.bind('card-title', 'RET', 'wb-card-rename-accept');
+  viewCommands.bind('card-title', 'ESC', 'wb-card-rename-cancel');
+  viewCommands.register('wb-card-rename', 'Rename the active item…', id => {
+    const n = target(id); if (!n) return;
+    askName('Rename ' + n.name, n.name, v => { n.name = clean(v); n.kind === 'frame' ? placeFrame(n) : updateAllTitles(); renderTree(); dirty(); });
+  }, optionalId, () => !!target());
+  viewCommands.register('wb-card-move', 'Move the active item to a folder…', id => {
+    const n = target(id); if (!n) return;
+    openPicker(`Move ${n.name} to…`, [{ k: 'canvas', l: '(loose on the canvas)', run: () => { adopt(n, null, null); } },
+      ...frameList().map(f => ({ k: 'folder', l: fullPath(f) + '/', s: f.mode || 'free', run: () => { adopt(n, f, null); } }))]);
+  }, optionalId, () => !!target());
+  viewCommands.register('wb-card-jump', 'Jump to a card or folder', id => {
+    const n = target(id); if (n) n.kind === 'frame' ? jumpFolder(n) : jumpNode(n);
+  }, optionalId, () => !!target());
+  folder('wb-tree-disclosure', 'Expand or collapse a folder in the tree', n => {
+    const closed = S.treeClosed || (S.treeClosed = {}); closed[n.id] = !closed[n.id]; renderTree(); dirty();
+  });
+  const pagePosition = (name: CardCommandName, doc: string, go: (n: PageNode, pos: number) => void) =>
+    viewCommands.register(name, doc, value => {
+      if (value === undefined) return;
+      const [id, pos] = JSON.parse(value) as unknown[];
+      const n = typeof id === 'string' && S.nodes[id];
+      if (n && n.kind === 'buffer' && typeof pos === 'number' && Number.isSafeInteger(pos) && pos >= 0) go(n, pos);
+    }, optionalId, () => false);
+  pagePosition('wb-page-jump-position', 'Jump to a position on a page', jumpBuffer);
+  pagePosition('wb-editor-jump-heading', 'Open a page heading in the editor', (n, line) => edOpen(n, lineFrom(n, line)));
+  viewCommands.register('wb-tree-close', 'Close the folder tree', () => toggleTree(false));
+
+  card('wb-card-branch', 'Branch the active shell or agent', ['term', 'acp'], n => { spawnChild(n); });
+  card('wb-card-pipe', 'Send the selection along pipe edges', ['term', 'buffer', 'acp', 'pdf'], pipeFrom);
+  card('wb-card-reference', 'Pin the selection as a reference card', ['term', 'buffer'], refFrom);
+  card('wb-session-kill', 'End the active card’s session (the card stays)', ['term', 'acp'], n => {
+    const L = live[n.id]; if (L) confirmSessionKill(n, L);
+  });
+  card('wb-page-anchor', 'Drop a named anchor at the cursor', ['buffer'], anchorAtCursor);
+  card('wb-page-copy-reference', 'Copy a block reference to the cursor position', ['buffer'], n => {
+    const st = pageState(n); if (st) copyText('((' + fmtAddr(bufferAddress(n, st, pagePoint(n))) + '))');
+  });
+  card('wb-reference-source', 'Jump to the source of a reference card', ['ref'], jumpRef);
+  card('wb-ghost-open', 'Open a ghost card', ['ghost'], n => { ghostOpen(n); });
+  card('wb-web-go', 'Go to the address typed in a web card', ['web'], n => {
+    const L = live[n.id], inp = L?.urlInput; if (!inp) return;
+    n.url = inp.value = normUrl(inp.value); dirty(); webGo(n, L); updateTitle(n);
+  });
+  card('wb-web-reload', 'Reload a web card', ['web'], n => webGo(n, live[n.id]));
+  card('wb-web-open', 'Open a web card in a browser tab', ['web'], n => {
+    if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); else toast('Only http and https URLs open in a tab.');
+  });
+  card('wb-sketch-clear', 'Clear the ink on a sketch card', ['sketch'], sketchClear);
+  for (const format of ['png', 'svg'] as const) {
+    viewCommands.register(`wb-ink-copy-${format}`, `Ink: copy as ${format.toUpperCase()} (the selected strokes, or the active sketch card)`, async id => {
+      const n = target(id);
+      if (id === undefined && SEL.strokes.size) await sketchCopy(format);
+      else if (n?.kind === 'sketch') await sketchCopy(format, n);
+    }, optionalId, () => SEL.strokes.size > 0 || target()?.kind === 'sketch');
+  }
+  card('wb-image-open', 'Open an image in a browser tab', ['image'], imageOpen);
+  card('wb-image-copy', 'Copy an image to the clipboard', ['image'], async n => { await imageCopy(n); });
+  card('wb-image-natural-size', 'Resize an image card to its natural size', ['image'], imageNatural);
+  card('wb-peek-source', 'Go to the place in the PDF shown in a peek', ['image'], peekGo);
+  card('wb-pdf-open', 'Open the original PDF in a browser tab', ['pdf'], n => {
+    const u = pdfUrl(n); if (u && !u.startsWith('data:')) window.open(u, '_blank', 'noopener'); else toast('This PDF is embedded in the board.');
+  });
+}
+
 export function registerCards(): void {
+  registerEdges();
+  registerAcpCommands();
+  registerCardCommands();
   (() => {
     const list = $('#tp-list')!; let dragId: string | null = null, over: HTMLElement | null = null;
     const target = (e: DragEvent) => (e.target as Element).closest<HTMLElement>('.tp-f, .tp-root');
+    list.addEventListener('click', ev => {
+      const t = ev.target as Element, r = t.closest<HTMLElement>('.tp-row'); if (!r?.dataset.id) return;
+      const id = r.dataset.id;
+      if (r.dataset.line) runCommand('wb-editor-jump-heading', JSON.stringify([id, Number(r.dataset.line)]));
+      else if (t.closest('.tp-tw')) runCommand('wb-tree-disclosure', id);
+      else runCommand('wb-card-jump', r.dataset.jump || id);
+    });
     list.addEventListener('dragstart', e => { const r = (e.target as Element).closest<HTMLElement>('.tp-row'); dragId = r?.dataset.id || null; if (dragId) { e.dataTransfer!.setData('text/plain', S.nodes[dragId].name); e.dataTransfer!.effectAllowed = 'move'; } });
     list.addEventListener('dragover', e => {
       const t = target(e); if (!dragId || !t) return;
@@ -415,9 +536,9 @@ export function registerCards(): void {
     });
     list.addEventListener('dragend', () => { over?.classList.remove('drop'); over = null; dragId = null; });
   })();
-  $('#toggle-tree')!.onclick = () => toggleTree();
-  $('#tp-close')!.onclick = () => toggleTree(false);
-  $('#tp-new')!.onclick = () => $('#add-frame')!.click();
+  $('#toggle-tree')!.onclick = () => runCommand('wb-tree-toggle');
+  $('#tp-close')!.onclick = () => runCommand('wb-tree-close');
+  $('#tp-new')!.onclick = () => runCommand('wb-new-folder');
   document.addEventListener('pointerdown', () => { PDOWN.on = true; PDOWN.then = null; }, true);
   for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => { PDOWN.on = false; const f = PDOWN.then; PDOWN.then = null; if (f) setTimeout(f, 0); }, true);
 }

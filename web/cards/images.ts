@@ -17,6 +17,8 @@ import { deskColumnsAfter } from '../places/desks';
 import { activeNode } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { keyContext } from '../shell/keyboard';
+import { onCanvas } from '../shell/palette';
+import { viewCommands } from '../shell/view-commands';
 import { setView, VIEW } from '../views/switch';
 
 // ================================================================ images and the clipboard on the canvas (F-A32)
@@ -307,6 +309,11 @@ export function imageFromFile() {
 }
 
 export function registerImages(): void {
+  viewCommands.register('wb-image-from-file', 'New image from a file…', onCanvas(imageFromFile));
+  viewCommands.register('wb-canvas-paste', 'Paste onto the canvas: an image, text or copied cards', async () => {
+    if (VIEW !== 'canvas') setView('canvas');
+    await pasteFromClipboard();
+  });
   viewport.addEventListener('pointermove', e => { POINTER.x = e.clientX; POINTER.y = e.clientY; POINTER.in = true; }, { passive: true });
   viewport.addEventListener('pointerleave', () => { POINTER.in = false; });
   // drop image and PDF files on the canvas; any other file is refused here, not opened by the browser in place of the board

@@ -66,6 +66,8 @@ await section('Local artifact permission decisions', async () => {
       await p.evaluate(id => { const C = window.__canvas; C.jumpNode(C.S.nodes[id], 1); }, id);
       await p.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click({ timeout: 5000 });
     };
+    await owner.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).evaluate(b => (b as HTMLButtonElement).click());
+    check('A synthetic click cannot open the artifact permission management picker', await owner.locator('#palette').isHidden());
     await picker(owner, id); // this displayed ✓ action must not become Allow after a peer revokes it
     await picker(peer, id);
     await peer.locator('#pal-list .pi').filter({ hasText: /^✓ db:/ }).click({ timeout: 5000 }).catch(() => peer.keyboard.press('Escape'));

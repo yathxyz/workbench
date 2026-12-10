@@ -6,7 +6,7 @@ import { renderLinks } from './edges';
 import { renderInk, scheduleLineInk, strokeWorldPts } from './ink';
 import { ancestors, byOrder, containerAt, depthOf, descendants, evWorld, FICON, fullPath, GAP, kidsOf, KIND_GLYPH,
   LABEL_H, moveTree, PAD, placeAny, relayout, renumber, restack, SEP, separate, setMode, settle, stashed } from './layout';
-import { addNode, jumpNode, removeNode } from './nodes';
+import { addNode, removeNode } from './nodes';
 import { arrowEnds, removeShape, renderShapes, shapeHidden } from './shapes';
 import { $, el, HDR } from '../core/dom';
 import { frameList, live, S, shapesSvg, viewport } from '../core/state';
@@ -14,6 +14,7 @@ import { deskColumnsAfter, deskReveal } from '../places/desks';
 import { fsDrop, hostKey, hostOf } from '../places/filesystem';
 import { PERSP, perspCur } from '../places/perspectives';
 import { toast } from '../shell/chrome';
+import { runCommand } from '../shell/view-commands';
 import { tagDrop } from '../views/navigator';
 import { setView, VIEW } from '../views/switch';
 
@@ -260,7 +261,7 @@ function pullCard(ev: PointerEvent, row: HTMLElement, deck: FrameNode, k: BoardN
   const up = (e: PointerEvent) => {
     row.removeEventListener('pointermove', mv); row.removeEventListener('pointerup', up); row.removeEventListener('pointercancel', up);
     clearDrop();
-    if (!ghost) { k.kind === 'frame' ? jumpFolder(k) : jumpNode(k); return; }
+    if (!ghost) { runCommand('wb-card-jump', k.id); return; }
     ghost.remove();
     const w = evWorld(e);
     if (w.x >= deck.x && w.x <= deck.x + deck.w && w.y >= deck.y - LABEL_H && w.y <= deck.y + deck.h) return;

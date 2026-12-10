@@ -6,6 +6,7 @@ import { svgEl, V } from '../core/dom';
 import { edgesSvg, S } from '../core/state';
 import { deskOff } from '../places/desks';
 import { PERSP } from '../places/perspectives';
+import { runCommand, viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ edges
 function edgeGeom(a: BoardNode, b: BoardNode): [BoardPoint, BoardPoint, BoardPoint, BoardPoint] {
@@ -59,9 +60,7 @@ export function renderEdges() {
     lg.addEventListener('pointerdown', ev => ev.stopPropagation());
     lg.addEventListener('click', ev => {
       ev.stopPropagation();
-      if (ev.shiftKey) S.edges = S.edges.filter(x => x !== e);
-      else e.type = ({ spawn: 'pipe', pipe: 'ref', ref: 'spawn' } as Record<string, EdgeType>)[e.type];
-      renderEdges(); updateAllTitles(); dirty();
+      runCommand(ev.shiftKey ? 'wb-edge-delete' : 'wb-edge-cycle', e.id);
     });
   }
   // put back only what changed when the list keeps its order (a drag), else rebuild it
@@ -70,3 +69,19 @@ export function renderEdges() {
   else edgesSvg.replaceChildren(...out);
 }
 export function renderLinks() { renderEdges(); renderShapes(); }
+
+export function registerEdges() {
+  const selection = { optional: 'string' } as const;
+  const change = (id: string | undefined, type: EdgeType | 'cycle' | 'delete') => {
+    const i = S.edges.findIndex(e => e.id === id); if (i < 0) return;
+    const e = S.edges[i];
+    if (type === 'delete') S.edges.splice(i, 1);
+    else e.type = type === 'cycle' ? e.type === 'spawn' ? 'pipe' : e.type === 'pipe' ? 'ref' : 'spawn' : type;
+    renderEdges(); updateAllTitles(); dirty();
+  };
+  viewCommands.register('wb-edge-delete', 'Delete the connection under the pointer', id => change(id, 'delete'), selection, () => false);
+  viewCommands.register('wb-edge-cycle', 'Cycle the type of the connection under the pointer', id => change(id, 'cycle'), selection, () => false);
+  for (const type of ['spawn', 'pipe', 'ref'] as const) {
+    viewCommands.register(`wb-edge-type-${type}`, `Make the connection a ${type} edge`, id => change(id, type), selection, () => false);
+  }
+}

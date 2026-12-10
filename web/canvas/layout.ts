@@ -10,7 +10,8 @@ import { activeId, frameList, framesEl, live, nodesEl, S, viewport, world } from
 import { deskOff, ovlOff } from '../places/desks';
 import { WS } from '../places/workspace';
 import { toast } from '../shell/chrome';
-import { cmd, onCanvas } from '../shell/palette';
+import { onCanvas } from '../shell/palette';
+import { viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ folders: containers on the canvas
 // A folder is a frame that owns items through `in`. Membership is explicit, not geometric: an item belongs to the
@@ -298,8 +299,6 @@ export function registerLayout(): void {
 }
 
 export function registerLayout2(): void {
-  cmd('Fold: package the active folder / unfold it', onCanvas(() => foldToggle()), '@fold.toggle');
-  cmd('Layout: push apart everything that overlaps', onCanvas(() => { layoutSnap('push apart'); settle(); const n = separateAll(); restack(); renderLinks(); renderTree(); dirty(); toast(n ? 'Pushed overlapping items apart. Ctrl-Z undoes.' : 'Nothing overlaps.'); }));
-  cmd('Layout: keep a boundary between items (no overlap)', () => { S.noOverlap = S.noOverlap === false ? true : false; dirty(); toast(S.noOverlap === false ? 'Items may overlap again.' : 'Items keep a boundary: the others move aside on drop, resize, unfold and new items.'); if (S.noOverlap !== false) { SEP.keep = null; for (const f of frameList()) if (!f.in) relayout(f); separate(null, null); restack(); renderLinks(); dirty(); } }, '', null);
-  cmd('Fold: package the other folders on this level (focus) / unfold all', onCanvas(() => foldCycle()), '@fold.cycle');
+  viewCommands.register('wb-layout-separate', 'Layout: push apart everything that overlaps', onCanvas(() => { layoutSnap('push apart'); settle(); const n = separateAll(); restack(); renderLinks(); renderTree(); dirty(); toast(n ? 'Pushed overlapping items apart. Ctrl-Z undoes.' : 'Nothing overlaps.'); }));
+  viewCommands.register('wb-layout-toggle-boundary', 'Layout: keep a boundary between items (no overlap)', () => { S.noOverlap = S.noOverlap === false ? true : false; dirty(); toast(S.noOverlap === false ? 'Items may overlap again.' : 'Items keep a boundary: the others move aside on drop, resize, unfold and new items.'); if (S.noOverlap !== false) { SEP.keep = null; for (const f of frameList()) if (!f.in) relayout(f); separate(null, null); restack(); renderLinks(); dirty(); } });
 }
