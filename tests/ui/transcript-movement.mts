@@ -264,9 +264,11 @@ async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof s
   const actions: { id: string; name: string }[] = [];
   let captured: OpenView;
   const open = `open-${sample}`;
+  const phases = ['EventDispatch', 'FunctionCall', 'UpdateLayoutTree', 'Layout', 'PrePaint', 'Paint'] as const;
+  const capture = new Set<string>(['RunTask', ...phases]);
   cdp.on('Tracing.dataCollected', ({ value }) => {
     for (const { name, pid, tid, ts, dur, ph } of value) {
-      if (typeof name !== 'string' || !(name.startsWith('t20k:') || name === 'Paint' || name === 'RunTask')) continue;
+      if (typeof name !== 'string' || !(name.startsWith('t20k:') || capture.has(name))) continue;
       if (typeof pid === 'number' && typeof tid === 'number' && typeof ts === 'number' && typeof ph === 'string') {
         trace.push({ name, pid, tid, ts, ph, dur: typeof dur === 'number' ? dur : undefined });
       }
@@ -316,13 +318,27 @@ async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof s
     assert.ok(overlaps.length, 'missing renderer-main RunTask intervals');
     return { max: Math.max(...overlaps.map(e => e.dur!)) / 1000, over16ms: overlaps.filter(e => e.dur! > 16000).length };
   };
+  // Clip trace intervals to this input's own fence. Attribute overlapping intervals
+  // of the same kind once; different kinds (e.g. JS inside input dispatch) can overlap.
+  const occupied = (rows: TraceEvent[], from: number, to: number) => {
+    let end = from, duration = 0;
+    for (const e of rows) {
+      if (e.ts >= to) break;
+      const start = Math.max(end, e.ts), until = Math.min(e.ts + (e.dur ?? 0), to);
+      if (until > start) { duration += until - start; end = until; }
+    }
+    return duration / 1000;
+  };
+  const timed = phases.map(phase => main.filter(e => e.name === phase && e.ph === 'X'));
   const start = at(open, 'start'), request = at(open, 'request'), replay = at(open, 'replayed');
   return { data: captured, requestToReplayMs: elapsed(request, replay), clickToReplayMs: elapsed(start, replay),
     clickToContentPaintMs: elapsed(start, firstPaint), clickToFullPaintMs: elapsed(start, fullPaint),
     firstPaintTasks: cycle(start, firstPaint), fullPaintTasks: cycle(start, fullPaint), keys: actions.map(({ id, name }) => {
       const from = at(id, 'start'), dom = at(id, 'motion-dom'), painted = after(id, 'motion-dom');
+      const end = painted ?? dom;
+      const profile = Object.fromEntries(phases.map((phase, i) => [phase, round(occupied(timed[i], from, end))]));
       return { name, finalKeyToVisibleDomMs: elapsed(from, dom), finalKeyToPaintMs: painted === undefined ? null : elapsed(from, painted),
-        tasks: cycle(from, painted ?? dom) };
+        rendererOccupiedMs: round(occupied(tasks, from, end)), profile, tasks: cycle(from, end) };
     }) };
 }
 
