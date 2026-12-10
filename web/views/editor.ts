@@ -7,6 +7,7 @@ import { findPage, openPage } from '../pages/links';
 import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
 import { runCommand } from '../shell/view-commands';
+import { hideEditorBacklinks } from './editor-backlinks';
 import { focusView, type ViewContext } from './registry';
 import { isJournal, openView, pages, pageText, sortPages, VIEW, viewFocusIntent, viewNavigation } from './switch';
 
@@ -30,6 +31,7 @@ export function edOpen(n: BoardNode | null | undefined, pos?: number) {
   if (n?.kind === 'buffer') void openView('editor', pos == null ? { kind: 'page', id: n.id } : { kind: 'page', id: n.id, pos }).catch(() => {});
 }
 export function edHide() {
+  hideEditorBacklinks();
   if (bound) {
     if (ED.frame?.buffer === bound) position = ED.frame.point();
     // Edwin may show another buffer in the window; resume the requested file or buffer.

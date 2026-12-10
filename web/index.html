@@ -99,7 +99,12 @@
     <div id="ed-list"></div>
   </nav>
   <div class="ed-main">
-    <div class="ed-head"><span id="ed-crumb"></span><button class="tb" id="ed-canvas" title="Show this spot on the canvas">Show on canvas</button></div>
+    <div class="ed-head">
+      <span id="ed-crumb"></span>
+      <button class="tb" id="ed-brain-backlinks" aria-expanded="false" aria-controls="ed-brain-links">Brain backlinks</button>
+      <button class="tb" id="ed-canvas" title="Show this spot on the canvas">Show on canvas</button>
+    </div>
+    <section id="ed-brain-links" aria-label="Brain backlinks at point" hidden></section>
     <div id="ed-host"></div>
   </div>
   <aside class="ed-info">

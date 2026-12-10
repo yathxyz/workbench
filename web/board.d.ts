@@ -872,5 +872,5 @@ interface Window {
   };
   Ed: EdwinApi;
   L: EdwinLisp;
-  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null };
+  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null; idAtPoint?(buffer: EdwinBuffer): string | null };
 }
