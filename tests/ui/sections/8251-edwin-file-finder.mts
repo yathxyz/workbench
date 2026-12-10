@@ -62,7 +62,10 @@ await section('Edwin grep and recent Store files without cards', async () => {
     check('A Store hit shows literal saved text at its UTF-16 point, not the existing edwind file',
       await dialog.locator('pre').textContent() === storedText && !await dialog.locator('img').count() &&
       await dialog.locator('mark').evaluate(m => m.previousSibling?.textContent?.length) === storePoint);
-    await dialog.getByRole('button', { name: 'Close' }).click();
+    await page.evaluate(() => window.__canvas.openView('outline'));
+    check('Leaving the Store preview for Outline releases the modal and its saved text',
+      !await dialog.isVisible() && !await page.locator('dialog:modal').count() && await page.locator('#v-outline').isVisible());
+    if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Close' }).click();
     await grep(); await diskRow.click();
     await page.waitForFunction(({ file, diskPoint }) => window.Ed.E.frames.some(f => !f.root.closest('[hidden], [inert]') &&
       f.buffer.id === file && f.point() === diskPoint), { file, diskPoint });
@@ -108,5 +111,91 @@ await section('Edwin grep and recent Store files without cards', async () => {
     await input.fill('cap-b:1000:1');
     check('The chooser keeps the first 2000 hits across files, not 2000 per file', boundary && !await rows.count() &&
       (await input.getAttribute('placeholder'))?.includes('first 2000'));
+    await input.press('Escape');
+
+    // Interpose at the old visit-id boundary, after the chooser's identity check.
+    // If the visit is object-bound there is no second path lookup to race.
+    const source = `${path.basename(dir)}/source.md`, moved = `${path.basename(dir)}/moved.md`, reuse = `${path.basename(dir)}/reuse.md`;
+    fs.writeFileSync(path.join(H.notesDir, source), 'original\nexactIdentityProbe');
+    fs.writeFileSync(path.join(H.notesDir, reuse), 'a replacement does not contain the match');
+    const original = await page.evaluateHandle(async source => window.Ed.sync.open(source), source);
+    await grep('exactIdentityProbe');
+    await page.evaluate(({ source, moved, reuse }) => {
+      const { sync } = window.Ed, call = sync.call;
+      sync.call = async req => {
+        if (req.cmd === 'visit-id' && req.args[0] === source) {
+          sync.call = call;
+          for (const [from, to] of [[source, moved], [reuse, source]]) {
+            const r = await call({ cmd: 'rename-file', args: [from, to], ctx: {} });
+            if (r.error) throw new Error(r.error.report);
+          }
+        }
+        return call(req);
+      };
+    }, { source, moved, reuse });
+    await rows.filter({ hasText: source }).click();
+    await page.waitForFunction(source => window.Ed.E.frames.some(f => f.buffer.id === source && f.root.closest('.layout-text') && f.point() === 9), source);
+    check('A live grep hit visits the selected replica, never the replacement at its old path',
+      await original.evaluate(b => window.Ed.E.frames.some(f => f.buffer === b && f.point() === 9 && !f.root.closest('[hidden], [inert]'))));
+
+    // Park, then discard the tab's runtime: a restored file address is not
+    // proof that the file at that address still owns the stored match offset.
+    await page.evaluate(() => window.__canvas.openView('outline'));
+    await page.reload(); await page.waitForFunction(() => window.__perf?.frame?.online);
+    if (!fs.existsSync(path.join(H.notesDir, moved))) {
+      await page.evaluate(async ({ source, moved, reuse }) => {
+        for (const [from, to] of [[source, moved], [reuse, source]]) {
+          const r = await window.Ed.sync.call({ cmd: 'rename-file', args: [from, to], ctx: {} });
+          if (r.error) throw new Error(r.error.report);
+        }
+      }, { source, moved, reuse });
+    }
+    await page.evaluate(() => window.__canvas.openView('editor-layout'));
+    const restored = page.locator('#v-editor-layout [role=tabpanel]:not([hidden]) .edwin-frame');
+    await restored.waitFor();
+    check('Restoring a checked tab does not apply the old search point to the replacement file',
+      await restored.evaluate(root => {
+        const f = window.Ed.E.frames.find(f => f.root === root)!;
+        return f.buffer.text === 'a replacement does not contain the match' && f.point() === 0;
+      }));
+
+    const changing = `${path.basename(dir)}/changing.md`, before = 'some prefix\nstaleVersionProbe';
+    fs.writeFileSync(path.join(H.notesDir, changing), before);
+    await page.evaluate(async changing => {
+      await window.__canvas.openView('editor', { kind: 'scratch', id: 'alternate' });
+      await window.Ed.sync.open(changing);
+    }, changing);
+    await grep('staleVersionProbe');
+    await page.evaluate(changing => {
+      const { Ed } = window, make = Ed.makeFrame;
+      Ed.makeFrame = (...args) => {
+        const f = make(...args);
+        if (f.buffer.id === changing) {
+          Ed.makeFrame = make;
+          // A real edit between frame creation and delivery of its promise.
+          queueMicrotask(() => { f.buffer.text = 'inserted before the match\n' + f.buffer.text; });
+        }
+        return f;
+      };
+    }, changing);
+    await rows.filter({ hasText: changing }).click();
+    await page.waitForFunction(({ changing, pos }) => /changed/i.test(document.querySelector('#ed-host .fr-off')?.textContent ?? '') ||
+      window.Ed.E.frames.some(f => f.buffer.id === changing && f.point() === pos), { changing, pos: before.indexOf('staleVersionProbe') });
+    check('An edit after attaching the Editor frame refuses the obsolete offset instead of setting point',
+      await page.locator('#ed-host .fr-off').isVisible() && !await page.locator('#ed-host .edwin-frame').count());
+
+    // The source window can be the last holder of the selected replica. Here
+    // Edwin switched buffers inside the scratch presentation being retired.
+    const sole = `${path.basename(dir)}/sole.md`;
+    fs.writeFileSync(path.join(H.notesDir, sole), 'holder\npinHandoffProbe');
+    const shown = await page.evaluateHandle(async sole => {
+      await window.__canvas.openView('editor', { kind: 'scratch', id: 'alternate' });
+      const b = await window.Ed.sync.open(sole), f = window.Ed.E.frames.find(f => f.root.closest('#ed-host'))!;
+      window.L.call('set-window-buffer', [f.sel, b]); return b;
+    }, sole);
+    await grep('pinHandoffProbe'); await rows.filter({ hasText: sole }).click();
+    await page.waitForFunction(sole => window.Ed.E.frames.some(f => f.root.closest('#ed-host') && f.buffer.id === sole && f.point() === 7), sole);
+    check('Retiring the source Editor frame does not close and recreate the selected file replica',
+      await shown.evaluate(b => window.Ed.E.frames.some(f => f.root.closest('#ed-host') && f.buffer === b && f.point() === 7)));
   } finally { try { await p?.close(); } finally { fs.rmSync(dir, { recursive: true, force: true }); } }
 });

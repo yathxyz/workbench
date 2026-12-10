@@ -2,6 +2,7 @@ import { el, uid } from '../core/dom';
 import { S } from '../core/state';
 import { FrParkedViewPosition, type TextRef } from '../pages/edwin';
 import { toast } from '../shell/chrome';
+import { checkedFile, stillAtSearchPoint, type SearchPoint } from './checked-file';
 import { LayoutArtifact } from './layout-artifact';
 import { LayoutText, moveTextRef, sameText, textLabel, textRef } from './layout-text';
 import type { ViewContext } from './registry';
@@ -11,7 +12,7 @@ import { targetKind } from './targets';
 export const layoutTabKinds = ['file', 'page', 'buffer', 'scratch', 'artifact'] as const;
 type Target = TextRef | { kind: 'artifact'; id: string };
 type SavedTab = { target: Target; pos?: number; line?: number; start?: number };
-interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; parked?: FrParkedViewPosition; artifact?: LayoutArtifact }
+interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; parked?: FrParkedViewPosition; searchPoint?: SearchPoint; artifact?: LayoutArtifact }
 const TAB_LIMIT = 64;
 const NO_TABS = 'No open tabs. Choose a file or open a scratch tab.';
 const label = (ref: Target) => ref.kind === 'artifact' ? S.nodes[ref.id]?.name ?? ref.id : textLabel(ref);
@@ -21,7 +22,8 @@ export const recordValue = (x: JsonValue | undefined): x is JsonObject => !!x &&
 const offset = (v: JsonValue | undefined) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
 const relabel = (tab: Tab) => { const name = label(tab.state.target); if (tab.button.textContent !== name) tab.button.textContent = name; };
 const clearParked = (tab: Tab) => { tab.parked?.release(); tab.parked = undefined; };
-const savedTab = ({ state, parked }: Tab): SavedTab => parked ? { ...state, pos: parked.pos, start: parked.start } : state;
+const savedTab = ({ state, parked, searchPoint }: Tab): SavedTab => searchPoint ? { target: state.target }
+  : parked ? { ...state, pos: parked.pos, start: parked.start } : state;
 
 export class LayoutGroup {
   readonly element = el('section', 'layout-group');
@@ -41,6 +43,7 @@ export class LayoutGroup {
   private capture(tab: Tab) {
     if (tab.text?.frame) {
       clearParked(tab);
+      if (tab.searchPoint && !stillAtSearchPoint(tab.searchPoint, tab.text.frame)) tab.searchPoint = undefined;
       tab.state = tab.text.snapshot(); relabel(tab);
     }
   }
@@ -86,8 +89,12 @@ export class LayoutGroup {
         clearParked(tab); tab.state = { target, pos, line };
       }
       const text = tab.text;
-      await text.open(text.frame && !relocate ? {} : tab.parked ?? tab.state, focus);
-      if (tab.text === text) this.capture(tab);
+      const hit = requested && checkedFile(requested);
+      const point = await text.open(text.frame && !relocate ? {} : tab.parked ?? tab.state, focus, hit, relocate ? undefined : tab.searchPoint);
+      if (tab.text === text) {
+        if (hit) tab.searchPoint = point;
+        this.capture(tab);
+      }
     }
   }
   async open(request: JsonObject, focus = true) {

@@ -2,6 +2,7 @@ import { el } from '../core/dom';
 import { S } from '../core/state';
 import { frBufNow, frRestoreViewStart, frViewTextRef, frWatchViewFrame, type TextRef } from '../pages/edwin';
 import { roText } from '../pages/readonly';
+import type { CheckedFile, SearchPoint } from './checked-file';
 import type { ViewContext } from './registry';
 import { VIEW, viewFocusIntent, viewNavigation } from './switch';
 
@@ -65,7 +66,7 @@ export class LayoutText {
       const pre = this.element.querySelector('pre'); if (pre) pre.textContent = roText(page);
     }
   }
-  async open(position: TextPosition, focus: boolean) {
+  async open(position: TextPosition, focus: boolean, hit?: CheckedFile, parkedHit?: SearchPoint) {
     const origin = document.activeElement, intent = viewFocusIntent, nav = viewNavigation;
     const shouldFocus = (frame: EdwinFrame) => focus && VIEW === 'editor-layout' && !frame.root.closest('[hidden], [inert]');
     const setPosition = (f: EdwinFrame, { pos, line, start }: TextPosition) => {
@@ -73,10 +74,11 @@ export class LayoutText {
       else if (pos !== undefined) f.setPoint(pos);
       if (start !== undefined) frRestoreViewStart(f, start);
     };
-    if (this.frame) {
-      setPosition(this.frame, position);
+    if (this.frame && (!hit || this.frame.buffer === hit.buffer)) {
+      const point = hit?.jump(this.frame);
+      if (!hit) setPosition(this.frame, position);
       if (shouldFocus(this.frame)) this.frame.focus();
-      return;
+      return point;
     }
     this.close();
     const { target, pos, start } = this.state;
@@ -86,8 +88,9 @@ export class LayoutText {
     const { signal } = this.controller = new AbortController();
     const host = el('div', 'layout-text'); this.element.replaceChildren(el('div', 'layout-notice', 'Opening…'), host);
     try {
-      const { frame, buffer } = await this.ctx.frame(host, target, signal);
+      const { frame, buffer } = await this.ctx.frame(host, target, signal, hit ? { checked: hit } : undefined);
       if (signal.aborted) return;
+      const point = hit?.jump(frame);
       this.frame = frame;
       const opened = { target: this.state.target, id: buffer.id };
       this.opened = { target: frViewTextRef(buffer, opened), id: opened.id };
@@ -98,13 +101,15 @@ export class LayoutText {
       // The page ID can return while its previous file or buffer does not.
       const restore = this.savedPageBuf === undefined || frBufNow(this.savedPageBuf) === buffer.id;
       this.savedPageBuf = undefined;
-      setPosition(frame, { pos: requestedPos ?? (restore ? pos : undefined), line,
+      if (!hit && (!parkedHit || parkedHit.owner.deref() === buffer)) setPosition(frame, { pos: requestedPos ?? (restore ? pos : undefined), line,
         start: requestedStart ?? (restore && !suppliedPoint ? start : undefined) });
       frWatchViewFrame(frame, signal, this.changed);
       this.changed?.();
       if (shouldFocus(frame) && intent === viewFocusIntent && nav === viewNavigation && document.activeElement === origin) frame.focus();
+      return point;
     } catch (e) {
       if (signal.aborted) return;
+      if (hit) this.close();
       const notice = el('div', 'layout-notice', e instanceof Error ? e.message : String(e));
       if (this.page) this.element.replaceChildren(notice, el('pre', 'ro-text', roText(this.page)));
       else { this.element.replaceChildren(notice); throw e; }

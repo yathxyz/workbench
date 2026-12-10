@@ -20,6 +20,7 @@ import { failViewCommands, runCommand, viewCommands } from '../shell/view-comman
 import { meshBack } from '../views/agents';
 import { edRetry } from '../views/editor';
 import { fileView, followFile } from '../views/file-links';
+import type { CheckedFile } from '../views/checked-file';
 import { installImageReports } from '../views/image-reports';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
 import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
@@ -590,10 +591,17 @@ export class FrParkedViewPosition {
 
 // Views pin the canonical id before awaiting an open (including a late rename). Cards pin their
 // live entry's buffer. Only the last release closes the subscription, after any local edits drain.
-const frViewPins = new Set<{ id: string }>(), frDraining = new WeakSet<EdwinBuffer>();
-function frPinned(id: string) { for (const pin of frViewPins) if (pin.id === id) return true; return false; }
-function frCloseUnused(b: EdwinBuffer) {
-  if (!b.shared || FR.claimed.has(b.id) || frHeld(b.id) || frPinned(b.id)) return;
+const frViewPins = new Set<{ id: string } | { buffer: EdwinBuffer }>(), frDraining = new WeakSet<EdwinBuffer>();
+function frPinned(id: string, buffer?: EdwinBuffer) {
+  for (const pin of frViewPins) if ('buffer' in pin ? pin.buffer === buffer : pin.id === id) return true;
+  return false;
+}
+export function frPinBuffer(buffer: EdwinBuffer) {
+  const pin = { buffer }; frViewPins.add(pin);
+  return () => { frViewPins.delete(pin); frCloseUnused(buffer); };
+}
+export function frCloseUnused(b: EdwinBuffer) {
+  if (!b.shared || FR.claimed.has(b.id) || frHeld(b.id) || frPinned(b.id, b)) return;
   for (const id in live) {
     const L = live[id];
     if (L.buf === b) return;
@@ -784,7 +792,7 @@ export function frAdopt(n: PageNode): Promise<string | null> {
     for (let i = 1; i < 200 && !chosen; i++) {
       const id = `notes/${base}${i > 1 ? '-' + i : ''}.md`;
       const replica = Ed.sync.buffers.get(id);
-      if (FR.claimed.has(id) || frPinned(id) || replica?.inflight || replica?.queue?.length || nodeList().some(m => m.kind === 'buffer' && m.buf === id)) continue;
+      if (FR.claimed.has(id) || frPinned(id, replica) || replica?.inflight || replica?.queue?.length || nodeList().some(m => m.kind === 'buffer' && m.buf === id)) continue;
       FR.claimed.add(id);
       b = null;
       try {
@@ -905,7 +913,7 @@ export async function frOpenToday() {
 // Explicit canvas placement: edwind names the file's buffer or refuses it
 // (missing, not UTF-8 text, or read-only). A positive line moves point.
 // Only the first connection attempt is waited for (3 s at most); once it was made or failed, edwind down falls back at once.
-async function frVisitId(file: string): Promise<string> {
+export async function frVisitId(file: string): Promise<string> {
   if (FR.on && !FR.tried && !FR.failed) await Promise.race([frWhenReady(), new Promise(r => setTimeout(r, 3000))]);
   const r = FR.online ? await FR.Ed!.sync.call({ cmd: 'visit-id', args: [file], ctx: {} }) : null;
   const id = r && !r.error && r.value && !r.value.readOnly ? r.value.buf : null;
@@ -945,7 +953,7 @@ export function frMoved(from: unknown, to: unknown, dir: boolean) {
   let changed = false;
   for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) { n.buf = map(n.buf); changed = true; }
   for (const a of Object.values(FR.localAnchors)) a.buf = map(a.buf);
-  for (const pin of frViewPins) pin.id = map(pin.id);
+  for (const pin of frViewPins) if ('id' in pin) pin.id = map(pin.id);
   for (const listener of frMoveListeners) listener(map);
   if (changed) dirty();
 }
@@ -1110,14 +1118,15 @@ function frDropViewFrame(Ed: EdwinApi, frame?: EdwinFrame) {
 // A view frame is a presentation, not a canvas card. File visits never create a file.
 // Shared buffer ids refer to existing replicas or canonical server buffer ids.
 interface ViewFrame { frame: EdwinFrame; buffer: EdwinBuffer }
-export async function frViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<ViewFrame> {
+interface ViewFrameOptions { checked?: CheckedFile }
+export async function frViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal, options?: ViewFrameOptions): Promise<ViewFrame> {
   life.throwIfAborted();
   const cancelled = Promise.withResolvers<never>(), cancel = () => cancelled.reject(life.reason);
   life.addEventListener('abort', cancel, { once: true });
-  try { return await Promise.race([frOpenViewFrame(at, ref, life), cancelled.promise]); }
+  try { return await Promise.race([frOpenViewFrame(at, ref, life, options), cancelled.promise]); }
   finally { life.removeEventListener('abort', cancel); }
 }
-async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<ViewFrame> {
+async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal, options?: ViewFrameOptions): Promise<ViewFrame> {
   if (!FR.on) throw new Error('Page editing needs edwind');
   if (ref.kind === 'scratch') {
     const Ed = FR.ready ? FR.Ed! : await frBoot();
@@ -1148,7 +1157,10 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
   if (ref.kind === 'page' && n?.kind !== 'buffer') throw new Error(`Unknown page: ${ref.id}`);
   const page = n?.kind === 'buffer' ? n : null;
   let id: string;
-  if (page) {
+  if (options?.checked) {
+    options.checked.check();
+    id = options.checked.buffer.id;
+  } else if (page) {
     if (!page.buf && !frDown()) await frUnlessDown(frAdopt(page));
     if (!page.buf) throw new Error(frDown() ? 'edwind is not connected' : 'This page could not be moved to edwind');
     id = frBufNow(page.buf);
@@ -1167,7 +1179,8 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
   };
   life.addEventListener('abort', release, { once: true });
   try {
-    if (page) {
+    if (options?.checked) { options.checked.check(); b = options.checked.buffer; }
+    else if (page) {
       b = await frWhenWritable(page);
       if (!b) throw new Error(frDown() ? 'edwind is not connected' : FR.hold.has(page.id) ? 'This page takes no edit until the board is saved' : 'Could not open this page in Edwin');
       if (S.nodes[page.id] !== page || !page.buf || frBufNow(page.buf) !== frBufNow(id)) throw new Error(`Page binding changed: ${page.id}`);
