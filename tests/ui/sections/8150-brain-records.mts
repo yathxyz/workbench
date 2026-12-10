@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import type { Page, Request } from 'playwright-core';
+import type { BrowserContext, Page, Request } from 'playwright-core';
 import { RECORD_PROBE_URL, RECORD_QUERY } from '../brain.mts';
-import { H, ORIGIN, newDaemonPage } from '../daemon.mts';
+import { H, ORIGIN } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
-import { check, section, watchErrors } from '../shared.mts';
+import { check, section, state, watchErrors } from '../shared.mts';
 
 const missing = '0194a000-0000-7000-8000-00000000815f';
 const view = (p: Page) => p.locator('#v-records');
@@ -18,15 +18,17 @@ const booted = (p: Page) => p.waitForFunction(() => window.__canvas?.BOOTED && w
 
 await section('Brain Records: search, explicit follows and device-local navigation', () => withRecordService(async f => {
   const { record, related, hidden, imported } = f;
-  const pages: Page[] = [], brainRequests: { request: Request; recordsAPI: string }[] = [], popups: Page[] = [];
+  const devices: BrowserContext[] = [], brainRequests: { request: Request; recordsAPI: string }[] = [], popups: Page[] = [];
   const probes: string[] = [], frameBrain: string[] = [];
   const recordsAPI = ORIGIN + '/api/brain/records';
   try {
     async function device(base = ORIGIN, shared?: Page) {
-      const p = shared ? await shared.context().newPage() : await newDaemonPage({ isolated: true });
-      pages.push(p); p.setDefaultTimeout(5000);
-      if (shared) watchErrors(p);
-      else await p.context().route(`${new URL(RECORD_PROBE_URL).origin}/**`, route => { probes.push(route.request().url()); return route.abort(); });
+      const context = shared?.context() ?? await state.browser.newContext({ serviceWorkers: 'block' });
+      if (!shared) {
+        devices.push(context);
+        await context.route(`${new URL(RECORD_PROBE_URL).origin}/**`, route => { probes.push(route.request().url()); return route.abort(); });
+      }
+      const p = await context.newPage(); p.setDefaultTimeout(5000); watchErrors(p);
       p.on('popup', popup => popups.push(popup));
       p.on('request', request => {
         if (new URL(request.url()).pathname.includes('/api/brain/') || request.url().startsWith(f.url + '/'))
@@ -199,6 +201,6 @@ await section('Brain Records: search, explicit follows and device-local navigati
       !frameBrain.length && !probes.length && !popups.length && !f.writes.length && !f.noteWrites.length && !f.misses.length,
       { frameBrain, probes, popups: popups.length, misses: f.misses });
   } finally {
-    for (const p of pages.reverse()) await p.close(); // Close the alias before its owning context.
+    await Promise.all(devices.map(context => context.close()));
   }
 }));
