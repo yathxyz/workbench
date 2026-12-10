@@ -727,14 +727,23 @@ async fn open_in_out_exit_are_relayed() {
     // forget = (session === undefined)
     send_json(&mut ws, json!({"t": "kill"})).await;
     send_json(&mut ws, json!({"t": "kill", "session": false})).await;
-    send_json(&mut ws, json!({"t": "kill", "session": true, "epoch": EPOCH})).await;
+    send_json(
+        &mut ws,
+        json!({"t": "kill", "session": true, "epoch": EPOCH}),
+    )
+    .await;
     let kills = hub
         .wait_count(3, |r| matches!(r, HubRequest::PtyKill { .. }))
         .await;
     let forgets: Vec<(String, bool)> = kills
         .into_iter()
         .map(|(_, r)| match r {
-            HubRequest::PtyKill { sid, forget, epoch: Some(EPOCH), .. } => (sid, forget),
+            HubRequest::PtyKill {
+                sid,
+                forget,
+                epoch: Some(EPOCH),
+                ..
+            } => (sid, forget),
             _ => unreachable!(),
         })
         .collect();
