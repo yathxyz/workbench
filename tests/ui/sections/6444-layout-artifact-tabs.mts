@@ -47,7 +47,15 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
     await p.frameLocator(`${card} iframe`).locator('#probe').waitFor();
     const cardFrame = (await (await p.$(`${card} iframe`))!.contentFrame())!;
     const consent = cardFrame.evaluate(async () => (await wb.use('permissions')).request(['open', 'downloads']));
-    for (let i = 0; i < 2; i++) { await p.click('#grant-review'); await p.click('#grant-allow'); }
+    for (let i = 0; i < 2; i++) {
+      await p.click('#grant-review');
+      if (!i) {
+        const scope = await p.locator('#grant .pal-hint').innerText();
+        check('Before granting, the owner sees all three presentations that share permission',
+          /card/i.test(scope) && /full-size view/i.test(scope) && /editor tabs/i.test(scope), scope);
+      }
+      await p.click('#grant-allow');
+    }
     await consent;
     await p.evaluate(() => window.__canvas.openView('editor-layout'));
     const frame = await pickSource();
