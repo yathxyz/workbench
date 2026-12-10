@@ -115,13 +115,15 @@ export class LayoutPanel {
     if (typeof value.height === 'number' && Number.isFinite(value.height)) this.height = Math.round(clamp(value.height, MIN_HEIGHT, MAX_HEIGHT));
     this.expanded = value.open === true; this.applyHeight();
     if (!Array.isArray(value.tabs)) return;
-    for (const t of value.tabs.slice(0, TAB_LIMIT)) {
+    for (let i = 0, end = Math.min(value.tabs.length, TAB_LIMIT); i < end; i++) {
+      const t = value.tabs[i];
       if (!recordValue(t) || typeof t.sid !== 'string' || typeof t.source !== 'string' || typeof t.epoch !== 'number') continue;
       const ref = { sid: t.sid, source: t.source, epoch: t.epoch };
       try { targetKind({ kind: 'session', ...ref }); } catch { continue; }
-      if (!this.tabs.some(tab => same(tab.ref, ref))) this.append(ref);
+      const item = this.tabs.find(tab => same(tab.ref, ref)) ?? this.append(ref);
+      // Only a valid selected raw entry can attach a viewer.
+      if (value.selected === i) this.active = item;
     }
-    this.active = this.tabs[typeof value.selected === 'number' && Number.isInteger(value.selected) ? clamp(value.selected, 0, this.tabs.length - 1) : 0];
   }
   show() { if (!this.shown) { this.shown = true; this.render(); } }
   hide() { this.shown = false; this.render(); }

@@ -1,4 +1,4 @@
-import { clamp, el, uid } from '../core/dom';
+import { el, uid } from '../core/dom';
 import { S } from '../core/state';
 import { FrParkedViewPosition, type TextRef } from '../pages/edwin';
 import { LayoutArtifact } from './layout-artifact';
@@ -12,6 +12,7 @@ type Target = TextRef | { kind: 'artifact'; id: string };
 type SavedTab = { target: Target; pos?: number; line?: number; start?: number };
 interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; parked?: FrParkedViewPosition; artifact?: LayoutArtifact }
 const TAB_LIMIT = 64;
+const NO_TABS = 'No open tabs. Choose a file or open a scratch tab.';
 const label = (ref: Target) => ref.kind === 'artifact' ? S.nodes[ref.id]?.name ?? ref.id : textLabel(ref);
 const targetOf = (t: JsonObject): Target => t.kind === 'artifact' ? { kind: 'artifact', id: t.id as string } : textRef(t);
 const same = (a: Target, b: Target) => a.kind === 'artifact' ? b.kind === 'artifact' && a.id === b.id : b.kind !== 'artifact' && sameText(a, b);
@@ -24,7 +25,7 @@ const savedTab = ({ state, parked }: Tab): SavedTab => parked ? { ...state, pos:
 export class LayoutGroup {
   readonly element = el('section', 'layout-group');
   private readonly bar = el('div', 'layout-tabs');
-  private readonly empty = el('div', 'layout-notice', 'No open tabs. Choose a file or open a scratch tab.');
+  private readonly empty = el('div', 'layout-notice', NO_TABS);
   private readonly tabs: Tab[] = [];
   private current?: Tab;
   private readonly ctx: ViewContext;
@@ -98,7 +99,9 @@ export class LayoutGroup {
   }
   cycle(delta: number) {
     if (!this.tabs.length) return;
-    return this.select((this.tabs.indexOf(this.current!) + delta + this.tabs.length) % this.tabs.length);
+    const index = this.current ? (this.tabs.indexOf(this.current) + delta + this.tabs.length) % this.tabs.length
+      : delta < 0 ? this.tabs.length - 1 : 0;
+    return this.select(index);
   }
   closeTab() {
     const tab = this.current; if (!tab) return;
@@ -108,6 +111,7 @@ export class LayoutGroup {
     tab.text?.close(); tab.artifact?.close(); tab.panel.remove(); tab.button.remove(); this.current = undefined;
     this.changed();
     if (this.tabs.length) return this.select(Math.min(index, this.tabs.length - 1));
+    this.empty.textContent = NO_TABS;
     this.empty.hidden = false; this.element.focus({ preventScroll: true });
   }
   snapshot(): JsonObject {
@@ -129,7 +133,8 @@ export class LayoutGroup {
       if (seed) this.current = this.append({ target: { kind: 'scratch', id: 'scratch' } });
       return;
     }
-    for (const raw of value.tabs.slice(0, TAB_LIMIT)) {
+    for (let i = 0, end = Math.min(value.tabs.length, TAB_LIMIT); i < end; i++) {
+      const raw = value.tabs[i];
       if (!recordValue(raw)) continue;
       const target = raw.target;
       if (!recordValue(target) || !layoutTabKinds.some(k => k === target.kind)) continue;
@@ -139,9 +144,18 @@ export class LayoutGroup {
           targetKind(address);
         } else targetKind(target);
       } catch { continue; }
-      this.append({ target: targetOf(target), pos: offset(raw.pos), line: offset(raw.line) || undefined, start: offset(raw.start) });
+      const ref = targetOf(target), selected = value.selected === i;
+      const existing = this.tabs.find(tab => same(tab.state.target, ref));
+      if (existing && !selected) continue;
+      const state = { target: ref, pos: offset(raw.pos), line: offset(raw.line) || undefined, start: offset(raw.start) };
+      const tab = existing ?? this.append(state);
+      if (selected) {
+        if (existing) existing.state = state;
+        this.current = tab;
+      }
     }
-    this.current = this.tabs[clamp(offset(value.selected) ?? 0, 0, this.tabs.length - 1)];
+    // A corrupt selection never opens a different retained tab.
+    if (!this.current && this.tabs.length) this.empty.textContent = 'No tab selected. Choose a tab, a file, or open a scratch tab.';
   }
   followMove(map: (id: string) => string) {
     let changed = false;
