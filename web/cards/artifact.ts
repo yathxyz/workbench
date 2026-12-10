@@ -16,7 +16,8 @@ import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageEdit, pagePoint, pageSetText, pageState, pageTextFull } from '../pages/text-doc';
 import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
 import { toast } from '../shell/chrome';
-import { askName, cmd, openPicker } from '../shell/palette';
+import { askName, openPicker } from '../shell/palette';
+import { viewCommands } from '../shell/view-commands';
 import type { BoardView, ViewContext } from '../views/registry';
 import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setView, validateArtifactViewRequest, VIEW } from '../views/switch';
 
@@ -547,6 +548,8 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   }
   const m = raw, calls = conn.live;
   if (m.t === 'cancel') { calls.get(m.id)?.cancel({ code: 'cancelled', message: 'Call cancelled' }); return; }
+  // This message claims no key or command. It can only give the keyboard
+  // back to the host, where the owner chooses what (if anything) to run.
   if (m.t === 'leader') {
     const f = L.frame as HTMLIFrameElement | null;
     if (!LEADER.on && f && document.hasFocus() && document.activeElement === f && visiblePane(p) && revisionOf(n) === conn.revision) {
@@ -831,6 +834,7 @@ async function hostPermissions(n: ArtifactNode, caller: ArtRequester, method: st
   return out;
 }
 export function artifactPermissions(n: ArtifactNode) {
+  // This host-owned picker directly grants or withdraws authority; do not publish it as an executable command.
   const revision = revisionOf(n);
   if (!revision) return toast('Wait for the artifact revision to finish loading.');
   const generation = sources.get(n)!.generation;
@@ -1139,15 +1143,37 @@ export function registerArtifact(): void {
       inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
       run: async ({ path }: { path: string }) => { const n = findNode(path); if (!n || n.kind !== 'artifact') throw new Error('no artifact at ' + path); return (await artSource(n)).slice(0, 60000); } },
   );
-  cmd('New artifact (hello page)', () => newArtifact('artifact' + (nodeList().filter(n => n.kind === 'artifact').length + 1)));
-  cmd('New artifact from a file… (any agent writes the HTML, the node reloads)', () => askName('HTML file path', INFO?.notes ? INFO.notes + '/' : '~/', f => newArtifactFromFile(f)));
-  cmd('New artifact from HTML…', () => askName('Artifact name', '', name => { const n = newArtifact(name, '<title>' + name + '</title>\n<h1>' + name + '</h1>'); setTimeout(() => n.then?.(a => artifactSourcePage(a)), 300); }));
-  cmd('Artifact: edit the source page', () => artifactSourcePage(S.nodes[activeId!] as ArtifactNode), '', () => S.nodes[activeId!]?.kind === 'artifact' && !(S.nodes[activeId!] as ArtifactNode).block);
-  cmd('Artifact: publish from this page', () => publishFromPage(S.nodes[activeId!] as PageNode), '', () => S.nodes[activeId!]?.kind === 'buffer' && /\.html$/.test(S.nodes[activeId!].name));
-  cmd('Artifact: reload', () => artMount(S.nodes[activeId!] as ArtifactNode, live[activeId!]), '', () => S.nodes[activeId!]?.kind === 'artifact');
-  cmd('Artifact: versions…', () => artifactVersions(S.nodes[activeId!] as ArtifactNode), '', () => S.nodes[activeId!]?.kind === 'artifact' && !(S.nodes[activeId!] as ArtifactNode).block);
-  cmd('Artifact: permissions…', () => artifactPermissions(S.nodes[activeId!] as ArtifactNode), '', () => S.nodes[activeId!]?.kind === 'artifact');
-  cmd('Artifact: paste HTML from the clipboard as a new artifact', async () => { try { const t = await navigator.clipboard.readText(); if (!t.trim()) return toast('Clipboard is empty.'); askName('Artifact name', 'pasted', name => newArtifact(name, t)); } catch { toast('Clipboard read is not allowed here. Use "New artifact from HTML…" and paste into the page.'); } });
+  viewCommands.register('wb-artifact-new', 'New artifact (hello page)', async () => {
+    await newArtifact('artifact' + (nodeList().filter(n => n.kind === 'artifact').length + 1));
+  });
+  viewCommands.register('wb-artifact-new-from-file', 'New artifact from a file… (any agent writes the HTML, the node reloads)',
+    () => askName('HTML file path', INFO?.notes ? INFO.notes + '/' : '~/', f => newArtifactFromFile(f)));
+  viewCommands.register('wb-artifact-new-from-html', 'New artifact from HTML…', () => askName('Artifact name', '', async name => {
+    const n = await newArtifact(name, '<title>' + name + '</title>\n<h1>' + name + '</h1>');
+    artifactSourcePage(n);
+  }));
+  viewCommands.register('wb-artifact-paste', 'Artifact: paste HTML from the clipboard as a new artifact', async () => {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (!t.trim()) return toast('Clipboard is empty.');
+      askName('Artifact name', 'pasted', name => newArtifact(name, t));
+    } catch { toast('Clipboard read is not allowed here. Use "New artifact from HTML…" and paste into the page.'); }
+  });
+  const arg = { optional: 'string' } as const;
+  const register = (name: `wb-artifact-${string}`, title: string, act: (n: ArtifactNode) => void | Promise<void>, when = (_n: ArtifactNode) => true) =>
+    viewCommands.register(name, title, (id?: string) => {
+      const n = S.nodes[(id ?? activeId)!];
+      if (n?.kind === 'artifact' && when(n)) return act(n);
+    }, arg, () => { const n = S.nodes[activeId!]; return n?.kind === 'artifact' && when(n); });
+  register('wb-artifact-reload', 'Artifact: reload', n => artMount(n, live[n.id]));
+  register('wb-artifact-open', 'Artifact: open as a view', async n => { await openView('artifact', { kind: 'artifact', id: n.id }); });
+  register('wb-artifact-edit-source', 'Artifact: edit the source page', artifactSourcePage, n => !n.block);
+  register('wb-artifact-versions', 'Artifact: versions…', artifactVersions, n => !n.block);
+  register('wb-artifact-jump-block', 'Artifact: jump to its html block', jumpBlock, n => !!n.block);
+  viewCommands.register('wb-artifact-publish', 'Artifact: publish from this page', (id?: string) => {
+    const n = S.nodes[(id ?? activeId)!];
+    if (n?.kind === 'buffer' && /\.html$/.test(n.name)) return publishFromPage(n);
+  }, arg, () => { const n = S.nodes[activeId!]; return n?.kind === 'buffer' && /\.html$/.test(n.name); });
   AGENT_TOOLS.push(
     { name: 'tear_out_block', description: 'Put a ```html block of a page on the canvas as a live card. The card shows the block in a sandboxed frame (window.wb.use offers sample and db) and reloads whenever the block changes, so edit the block with write_page to change the card. block is the id from the info string (```html {#chart}) or the 1-based position among the page\'s html blocks; a block without an id gets one.',
       inputSchema: { type: 'object', properties: { page: { type: 'string', description: 'page path' }, block: { type: 'string' } }, required: ['page'] },
@@ -1160,6 +1186,19 @@ export function registerArtifact(): void {
         return `created ${pathOf(n.id)}, showing ${pathOf(p.id)}#${n.block!.id}`;
       } },
   );
-  cmd('Page: tear out the html block at the cursor as a card', () => { const n = S.nodes[activeId!] as PageNode; tearOutBlock(n, pagePoint(n)); }, '', () => S.nodes[activeId!]?.kind === 'buffer' && !!pageState(S.nodes[activeId!]));
-  cmd('Artifact: jump to its html block', () => jumpBlock(S.nodes[activeId!] as ArtifactNode), '', () => !!(S.nodes[activeId!] as ArtifactNode | undefined)?.block);
+  viewCommands.register('wb-page-tear-out', 'Page: tear out the html block at the cursor as a card', (descriptor?: string) => {
+    if (descriptor === undefined) {
+      const n = S.nodes[activeId!];
+      if (n?.kind === 'buffer') tearOutBlock(n, pagePoint(n));
+      return;
+    }
+    if (descriptor.length > 4096) throw new Error('Invalid page and block offset');
+    const pair: unknown = JSON.parse(descriptor);
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' ||
+        typeof pair[1] !== 'number' || !Number.isSafeInteger(pair[1]) || pair[1] < 0) {
+      throw new Error('Expected [page ID, block offset]');
+    }
+    const n = S.nodes[pair[0]];
+    if (n?.kind === 'buffer') tearOutBlock(n, pair[1]);
+  }, arg, () => { const n = S.nodes[activeId!]; return n?.kind === 'buffer' && !!pageState(n); });
 }
