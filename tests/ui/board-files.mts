@@ -4,8 +4,8 @@ import type { Page } from 'playwright-core';
 import { api, newTerm, typeIn } from './daemon.mts';
 import { check } from './shared.mts';
 
-// Exercise the directory relation against the same HOME as the PTY and edwind. All files and links are private to the harness.
-export async function boardFiles(p: Page) {
+// Seed the harness HOME before the board can cache a directory listing.
+export async function seedBoardFiles(): Promise<string> {
   const { path: home } = await (await api('/api/ls?path=~')).json() as { path: string };
   const root = path.join(home, 'files'), project = path.join(root, 'project');
   fs.mkdirSync(project, { recursive: true });
@@ -14,6 +14,12 @@ export async function boardFiles(p: Page) {
   fs.linkSync(path.join(project, 'README.md'), path.join(root, 'readme-hard'));
   fs.symlinkSync('project', path.join(root, 'notes'));
   fs.symlinkSync('project/README.md', path.join(root, 'readme-link'));
+  return project;
+}
+
+// Exercise the directory relation against the same HOME as the PTY and edwind.
+export async function boardFiles(p: Page, project: string) {
+  const root = path.dirname(project);
   const sid = await newTerm(p, 'files-shell'), sh = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   await typeIn(p, sid, `cd ${sh(root)}\r`);
   await p.waitForFunction(({ sid, root }) => window.__canvas.S.nodes[sid]?._cwdLive === root, { sid, root });
@@ -80,5 +86,4 @@ export async function boardFiles(p: Page) {
   const mountRow = mount && await p.waitForFunction(name => window.__canvas.rgEntries('fs:/').some((e: RgEntry) => e.name === name && e.meta === 'mount'), mount.name);
   check('a mounted directory has a badge as a ghost, a folder and a navigator entry', mount?.mounted && /⛁/.test(mount.badge) && !!mountRow, JSON.stringify(mount));
   await p.evaluate(sid => { const c = window.__canvas; c.perspSet('manual', true); c.removeNode(sid); }, sid);
-  return { project };
 }

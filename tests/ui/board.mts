@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { check, serveWebFixture, shot, sleep, state, until, watchErrors, webFixtureHost } from './shared.mts';
 import { H, api, dpage, newTerm, settled } from './daemon.mts';
-import { boardFiles } from './board-files.mts';
+import { boardFiles, seedBoardFiles } from './board-files.mts';
 
 const { browser } = state;
+const project = await seedBoardFiles();
 const p = await dpage();
 p.setDefaultTimeout(30_000);
 await p.waitForFunction(() => window.__perf?.frame?.online);
@@ -675,12 +676,14 @@ st = await p.evaluate(() => { const C = window.__canvas, S = C.S; const kid = C.
   return { derived, manualGone, dim, chip, persp, refused, back, inOk, posOk, noDerived, kid }; });
 check('process perspective derives a folder per spawning shell, nested as the spawn tree', st.persp === 'process' && st.manualGone && st.chip && st.dim > 0 && st.derived.some((d: { owner?: string; derived?: string; kids: string }) => d.owner === 'ops' && d.derived === 'process' && d.kids === 'build,logs,ops') && st.derived.some((d: { owner?: string; derived?: string; kids: string }) => d.owner === 'labsh' && d.kids === ['labsh', st.kid].sort().join()), JSON.stringify(st));
 check('a drop into a derived folder is refused; back to manual restores folders, membership and positions exactly', st.refused && st.back && st.inOk && st.posOk && st.noDerived, JSON.stringify(st));
-const { project } = await boardFiles(p);
+await boardFiles(p, project);
 // ---- addresses, one navigator over every relation, the hash, the tag perspective
 // Use a note with known indexed headings and an explicit block anchor, independent of the seed pages' filenames.
 await appendNote('nav-index.md', '---\ntitle: nav-index\n---\n# Navigation\n\n## Rollout\n\n- Code freeze ^freeze\n\n## Ideas\n');
-await p.waitForFunction(async () => { const c = window.__canvas; await c.notesLoad(true); return c.addrToKey('note:nav-index#Rollout') && c.addrToKey('note:^freeze'); });
-await p.waitForFunction(() => window.__canvas.rgEntries('fs:~').length > 0);
+await p.waitForFunction(async () => { const c = window.__canvas; await c.notesLoad(true); return c.addrToKey('note:nav-index#Rollout') && c.addrToKey('note:^freeze'); })
+  .catch(cause => { throw new Error('Navigator did not resolve nav-index.md’s Rollout heading and freeze anchor', { cause }); });
+await p.waitForFunction(() => window.__canvas.rgEntries('fs:~').some((entry: RgEntry) => entry.name === 'files' && entry.dir))
+  .catch(cause => { throw new Error('Navigator did not list the seeded files directory under fs:~', { cause }); });
 const cdShell = await newTerm(p, 'cdsh');
 st = await p.evaluate(async ({ y, ym, project }) => { const C = window.__canvas, S = C.S; await C.notesLoad(true);
   const addrs = ['fCW', 'fMach', 'build'].map(id => C.addrOf(S.nodes[id]));
