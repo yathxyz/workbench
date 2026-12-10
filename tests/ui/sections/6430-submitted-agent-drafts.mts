@@ -49,6 +49,7 @@ await section('Agents retains unacknowledged submissions across detach and recon
     check('Detach keeps the local submitted text and does not resend or clear it for a different identical prompt in replay',
       await draft.inputValue() === text && prompts().length === 1, await draft.inputValue());
 
+    await p.getByRole('button', { name: 'Discard draft', exact: true }).click();
     const rejected = await submit('Retain when rejected');
     g.socks.at(-1)!.ws.send(JSON.stringify({ t: 'error', rid: rejected.rid, code: 'busy', error: 'a turn is running' }));
     if (!await acpIdle(p, '$agents', 3500)) throw new Error('Rejected draft did not become editable');
@@ -63,7 +64,7 @@ await section('Agents retains unacknowledged submissions across detach and recon
     g.release();
     if (!await acpIdle(p, '$agents', 5000)) throw new Error('Did not replay submitted prompt');
     check('A definite journal echo received on reopen clears the submitted text without resending',
-      awaitingEcho === 'Clear only for my replayed echo' && await draft.inputValue() === '' && prompts().length === 3,
+      awaitingEcho === '' && await draft.inputValue() === '' && prompts().length === 3,
       { awaitingEcho, replayed: await draft.inputValue() });
 
     g.hold = true;
@@ -73,6 +74,7 @@ await section('Agents retains unacknowledged submissions across detach and recon
     const reconnect = p.getByRole('button', { name: 'Reconnect', exact: true });
     await reconnect.waitFor();
     const afterClose = await draft.inputValue();
+    await p.getByRole('button', { name: 'Discard draft', exact: true }).click();
     await draft.fill('Newer draft'); g.release(); await reconnect.click();
     if (!await acpIdle(p, '$agents', 5000)) throw new Error('Did not reconnect');
     await hide(); await opened();

@@ -119,8 +119,12 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
       painted?.split('Prompt: ' + text).length === 2 && painted?.split('echo: ' + text).length === 2, painted);
     await height.press('Home'); await height.press('PageUp'); await height.press('PageUp');
 
+    holdReply = true;
     await open('agents');
-    check('Agents can still open the same session and keeps its own draft', await agentsDraft.inputValue() === 'Separate Agents draft');
+    const beforeHello = await agentsDraft.inputValue();
+    holdReply = false; release(incoming);
+    check('Agents keeps its own draft and restores it only after the new attachment attests',
+      beforeHello === '' && !!await until(async () => await agentsDraft.inputValue() === 'Separate Agents draft', 5000));
     await open('editor-layout'); await ready();
     check('Switching views leaves the panel’s acknowledged composer empty', await draft.inputValue() === '');
 
