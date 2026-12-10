@@ -1,5 +1,5 @@
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
-import { check, section } from '../shared.mts';
+import { check, section, until } from '../shared.mts';
 
 await section('Edwin reports present native buffers, not names or saved copies', async () => {
   const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
@@ -36,11 +36,31 @@ await section('Edwin reports present native buffers, not names or saved copies',
     await choose('Registers'); await row(token).waitFor();
     check('The real named register retains its letter, type and literal contents', /c\s+"z\s+Register sample 8252/.test(await row(token).innerText()) &&
       await row(token).locator('a,button,input').count() === 0);
+    const updated = 'Replacement register 8252';
+    const split = await p.evaluateHandle(value => {
+      const { Ed, L } = window, f = Ed.E.frame!, buffer = f.buffer;
+      L.call('split-window-below');
+      const other = Ed.leaves(f.wroot).find(w => w !== f.sel)!;
+      L.call('evil-set-register', ['z', value]);
+      return { other, buffer, version: buffer.ver };
+    }, updated);
+    await choose('Registers');
+    check('Refreshing cannot rewrite the report in a second Edwin window, even in the same frame',
+      await split.evaluate(({ other, buffer, version }) => window.Ed.leaves(window.Ed.E.frame!.wroot).includes(other) &&
+        other.buffer === buffer && buffer.ver === version) && await row(token).isVisible());
+    await p.evaluate(() => window.L.call('delete-other-windows'));
+    await choose('Registers');
+    check('Refreshing Registers in its own presentation replaces the old value with the current register',
+      await until(() => row(updated).isVisible(), 2000) && !await row(token).count());
     await choose('Help'); await row('Native variable help 8252').waitFor();
     check('Opening Help reuses the actual native describe-variable result, not a rebuilt or default help topic',
       await source.evaluate(({ help }) => window.Ed.E.current === help && window.Ed.E.frame?.buffer === help));
     await choose('Buffers'); await row('report-subject-8252').waitFor();
     check('The buffer list is the local image inventory with sizes and modes', /\d+\s+Fundamental/i.test(await row('report-subject-8252').innerText()));
+    await p.evaluate(() => { window.L.call('get-buffer-create', ['new-inventory-entry-8252']); });
+    await choose('Buffers');
+    check('Refreshing Buffers in its own presentation shows changes to the local image inventory',
+      await until(() => row('new-inventory-entry-8252').isVisible(), 2000));
     await choose('Messages'); await row('Image log 8252').waitFor();
     await choose('Help'); await row('Native variable help 8252').waitFor();
     await p.keyboard.press('q'); await reader.waitFor({ state: 'detached' });
@@ -56,12 +76,42 @@ await section('Edwin reports present native buffers, not names or saved copies',
       const f = window.__canvas.ED.frame; return f?.buffer === buffer && f.point() === point;
     }));
 
+    const draft = await p.evaluateHandle(() => {
+      const { L } = window;
+      L.evalText('(with-current-buffer "*Registers*" (rename-buffer "Archived register report 8252"))');
+      const b = L.call('get-buffer-create', ['*Registers*']) as EdwinBuffer & { readOnly: boolean };
+      b.text = 'Private register draft 8252'; b.mode = 'special-mode'; b.readOnly = true; return b;
+    });
+    await command('wb-image-registers');
+    await p.locator('#toast').filter({ hasText: '*Registers* is not the recognized Edwin report' }).waitFor();
+    check('A name-based producer refuses an occupied output slot even when its earlier report is still live',
+      await draft.evaluate(b => b.text === 'Private register draft 8252' && window.Ed.E.frame?.buffer !== b) &&
+      await p.locator('body').getAttribute('data-view') === 'editor');
+
+    const log = await p.evaluateHandle(() => {
+      const { L } = window, b = L.call('get-buffer', ['*Messages*']) as EdwinBuffer;
+      L.evalText('(with-current-buffer "*Messages*" (rename-buffer "Retained messages 8252"))');
+      return b;
+    });
+    await command('wb-image-messages');
+    check('Messages opens the original renamed message log by identity',
+      await until(() => row('Image log 8252').isVisible(), 2000) && await log.evaluate(b => window.Ed.E.frame?.buffer === b));
+    await command('wb-image-buffers');
+    check('A renamed message log remains available as the subject of a native producer',
+      await until(() => row('Retained messages 8252').isVisible(), 2000));
+
     const privateText = 'Unrelated private draft named like native help';
     const collision = await source.evaluateHandle(({ help }, text) => {
-      const { L } = window; L.call('kill-buffer', [help]);
+      const { L } = window; L.call('%with-current-buffer', [help, () => L.call('rename-buffer', ['Retained help 8252'])]);
       const fake = L.call('get-buffer-create', ['*Help*']) as EdwinBuffer & { readOnly: boolean };
       fake.text = text; fake.mode = 'special-mode'; fake.readOnly = true; return fake;
     }, privateText);
+    await command('wb-image-help');
+    check('Help preserves the native topic in its renamed buffer even when a private draft holds the old name',
+      await until(() => row('Native variable help 8252').isVisible(), 2000) &&
+      await source.evaluate(({ help }) => window.Ed.E.frame?.buffer === help) && await collision.evaluate((b, text) => b.text === text, privateText));
+    await p.evaluate(() => window.__canvas.openView('editor'));
+    await source.evaluate(({ help }) => { window.L.call('kill-buffer', [help]); });
     await command('wb-image-help'); await p.locator('#toast').filter({ hasText: 'not the recognized Edwin report' }).waitFor();
     check('A same-named read-only special buffer is neither displayed nor overwritten',
       await collision.evaluate((b, text) => b.text === text && window.Ed.E.current !== b, privateText) &&
