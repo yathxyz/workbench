@@ -1,5 +1,5 @@
 // N81 cost probes: bash tests/run-front-bench.sh ui/transcript-cost.mts [--folds-only | --large-only | --bulk-only]
-// The timed inputs enter the real reader socket; no fixture journal or benchmark traffic goes to the hub.
+// Timed journal inputs enter the reader reducer directly; no benchmark traffic goes to the hub.
 import fs from 'node:fs';
 import os from 'node:os';
 import type { Page } from 'playwright-core';
@@ -17,7 +17,7 @@ async function foldCosts(page: Page) {
     }
     type Body<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'> : never;
     function send(body: Body) {
-      b.ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ t: 'ev', ev: { ...body, seq: b.seq + 1, ts: 1700000000000 } }) }));
+      b.fold({ ...body, seq: b.seq + 1, ts: 1700000000000 });
     }
     const update = (u: JsonObject) => send({ e: 'update', update: u });
     const text = (s: string) => ({ type: 'text', text: s });
@@ -145,8 +145,7 @@ export async function largeReplacement(page: Page, trace = false) {
     // Keep both revisions reading the same visible prompt/header, rather than letting the old
     // editor scroll the empty EOF sentry to the top of the window with no output row in view.
     const raf = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    b.ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ t: 'ev', ev: { e: 'prompt', seq: b.seq + 1,
-      ts: 1700000000000, prompt: [{ type: 'text', text: 'N81 large output' }] } }) }));
+    b.fold({ e: 'prompt', seq: b.seq + 1, ts: 1700000000000, prompt: [{ type: 'text', text: 'N81 large output' }] });
     await raf(); reader.frame.setPoint(0); await raf(); await raf();
     const lines = 32768, bytes = 4 * 1024 * 1024, base = buf.rope.length - 1;
     const head = 'Tool: read [completed] N81 replacement\n  Output:\n  ';
@@ -178,7 +177,7 @@ export async function largeReplacement(page: Page, trace = false) {
         };
         try {
           performance.mark('n81-body-start-' + i);
-          b.ws.dispatchEvent(new MessageEvent('message', { data: frames[i] }));
+          b.fold(JSON.parse(frames[i]).ev);
           const end = performance.now() + 60000;
           do {
             await raf();

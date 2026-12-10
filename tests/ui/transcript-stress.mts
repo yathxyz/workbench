@@ -1,4 +1,4 @@
-// N81: a warm Agents view, a newly mounted reader, and the shipped socket handler, reducer and Edwin display.
+// N81: a warm Agents view, a newly mounted reader, and the shipped journal reducer and Edwin display.
 // Run alone: bash tests/run-front-bench.sh ui/transcript-stress.mts
 // Real 20,000-line network replay and navigation: bash tests/run-front-bench.sh ui/transcript-stress.mts --movement
 // Outside Nix, use the same command with WB_WEB_ROOT, WB_EDWIN_WEB_ROOT and WB_PLAYWRIGHT (absolute index.mjs)
@@ -8,7 +8,7 @@ import type { Page } from 'playwright-core';
 
 // Both the N81 check and the before/after benchmark use this fixture unchanged. The caller supplies a disposable,
 // idle Agents session. No stress event is sent to the hub. Reopening times the real viewer creation and attach;
-// deterministic batches enter its normal JSON socket handler after the small real journal has replayed.
+// deterministic batches decode into its reducer after the small real journal has replayed.
 export async function measureTranscript(page: Page, legacyEdwin = false) {
   const base: number = await page.evaluate(() => window.__canvas.live.$agents.backend.seq);
   const full = await measureReader(page, 640, base, legacyEdwin);
@@ -61,14 +61,13 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
         obs.observe(root, { subtree: true, childList: true, characterData: true }); check();
       });
     }
-    const send = (ws: WebSocket, data: string) => ws.dispatchEvent(new MessageEvent('message', { data }));
     C.setView('canvas'); await raf(); await raf();
     return {
       async replay() {
         mark('open'); C.meshOpen(sid);
         const b = C.live.$agents.backend;
         if (b === old || !b.transcript) throw new Error('N81: reopening did not mount a new reader');
-        const root: HTMLElement = b.transcript.frame.root, ws: WebSocket = b.ws;
+        const root: HTMLElement = b.transcript.frame.root;
         const deadline = performance.now() + 15000;
         while (!b.replayed && performance.now() < deadline) await raf();
         if (!b.replayed || b.seq > base) throw new Error('N81: disposable session was not idle');
@@ -86,12 +85,12 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
           }
         };
         // Bound the driver too: never fabricate a 5,121-event JavaScript task. This omits network throughput;
-        // every message still goes through the production JSON parser and scheduler.
+        // each frame still includes JSON decoding and the production journal reducer and scheduler.
         const mc = new MessageChannel(); let i = 0;
         try {
           mc.port1.onmessage = () => {
             const stop = Math.min(frames.length, i + 32);
-            while (i < stop) send(ws, frames[i++]);
+            while (i < stop) b.fold(JSON.parse(frames[i++]).ev);
             if (i < frames.length) mc.port2.postMessage(0);
           };
           mc.port2.postMessage(0);
@@ -116,11 +115,11 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
         return folds.length;
       },
       async stream() {
-        const b = C.live.$agents.backend, root = b.transcript.frame.root as HTMLElement, ws = b.ws as WebSocket;
+        const b = C.live.$agents.backend, root = b.transcript.frame.root as HTMLElement;
         let enqueueMs = 0;
         for (let i = 0; i < stream.length; ++i) {
           const dom = watch(root, 'N81: chunk-' + i + '!', 'chunk-dom-' + i);
-          mark('chunk-' + i); const start = performance.now(); send(ws, stream[i]); enqueueMs += performance.now() - start;
+          mark('chunk-' + i); const start = performance.now(); b.fold(JSON.parse(stream[i]).ev); enqueueMs += performance.now() - start;
           await dom; await raf(); // a rendering opportunity before dispatching the next chunk
         }
         await raf();

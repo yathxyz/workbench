@@ -1,6 +1,7 @@
 import type { Locator, WebSocketRoute } from 'playwright-core';
 import { acpShow, acpView } from '../acp.mts';
 import { H, newDaemonPage, ORIGIN } from '../daemon.mts';
+import { routeSocket } from '../native-socket.mts';
 import { check, section, TMP, until } from '../shared.mts';
 
 type Body<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'> : never;
@@ -24,7 +25,7 @@ await section('Native ACP request controls', async () => {
   await p.route('**/api/board', r => r.request().method() === 'GET'
     ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"request-fixtures"' } })
     : r.fulfill({ status: 204 }));
-  await p.routeWebSocket(/\/rpc$/, ws => {
+  await routeSocket(p, /\/rpc$/, ws => {
     const real = ws.connectToServer();
     real.onMessage(raw => {
       const m = JSON.parse(String(raw)) as HubMsg;
@@ -32,7 +33,7 @@ await section('Native ACP request controls', async () => {
       else ws.send(raw);
     });
   });
-  await p.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(p, /\/acp$/, ws => {
     const fixture: Fixture = { ws, sequence: 0, frames: [] };
     ws.onMessage(raw => {
       const m: AcpClientMsg = JSON.parse(String(raw));

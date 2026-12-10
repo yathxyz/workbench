@@ -911,7 +911,7 @@ export class AcpBackend implements CardBackend {
       this.opened = true;
     };
     ws.onmessage = ev => {
-      if (ev.currentTarget !== ws || ws !== this.ws || !this.opened) return;
+      if (!ev.isTrusted || ev.currentTarget !== ws || ws !== this.ws || !this.opened) return;
       let m: AcpServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
       this.#onMessage(m, ws);
     };
@@ -1001,7 +1001,7 @@ export class AcpBackend implements CardBackend {
       return this.schedule();
     }
     if (ctx?.t === 'kill' && this.restarting) {
-      if (m.code === 'not_found') return this.renew();   // already forgotten: start the new session straight away
+      if (m.code === 'not_found') return this.#renew();   // already forgotten: start the new session straight away
       this.restarting = false;
     }
     if (m.code === 'stale') toast(name + ': this request belongs to an ended session');
@@ -1033,7 +1033,7 @@ export class AcpBackend implements CardBackend {
   }
   onClose(ev: CloseEvent) {
     if (this.disposed) return;
-    if (this.restarting && ev.code === 1000) return this.renew();   // the kill-forget finished: a new session (F-A3)
+    if (this.restarting && ev.code === 1000) return this.#renew();   // the kill-forget finished: a new session (F-A3)
     this.interruptPromptQueue();
     this.restarting = false; this.replayed = false;
     // §3.5.4: 1000/1008/1009 are final and keep the card's state; 1013 waits for the hub; the rest back off.
@@ -1075,7 +1075,7 @@ export class AcpBackend implements CardBackend {
     if (!this.L.viewerVisible) this.maybeSeen();
   }
   send(m: AcpClientMsg, ctx?: AcpReqCtx): boolean {
-    if (m.t === 'permission' || m.t === 'elicitation' || m.t === 'authenticate' || m.t === 'prompt') return false;
+    if (m.t === 'permission' || m.t === 'elicitation' || m.t === 'authenticate' || m.t === 'prompt' || m.t === 'kill') return false;
     return this.#send(m, ctx);
   }
   #send(m: AcpClientMsg, ctx?: AcpReqCtx): boolean {
@@ -1507,16 +1507,16 @@ export class AcpBackend implements CardBackend {
     nativeConfirm({
       title: 'Start a new session?', confirm: 'Start new session',
       message: this.n.name + (alive ? ' · this ends the current process and starts a new session.' : ' · this replaces the previous session and transcript.'),
-    }, () => {
-      if (viewNavigation !== navigation || S.nodes[this.n.id] !== this.n || live[this.n.id]?.backend !== this ||
-        this.ws !== ws || this.connectedEpoch() !== epoch || this.processVersion !== process || !!this.sum?.alive !== alive)
-        return toast('The session changed. Request a new session again.');
-      if (!this.send({ t: 'kill', forget: true, epoch }, { t: 'kill' })) return;
-      this.interruptPromptQueue();
-      this.restarting = true; this.ended = epoch; this.schedule();
+    } : { title: 'Kill session?', confirm: 'Kill session', message: this.n.name + ' · this ends the running process.' }, () => {
+      if (!mounted() || navigation !== viewNavigation || this.ws !== ws || epoch !== targetEpoch() ||
+          this.processVersion !== process || !!this.sum?.alive !== alive || !this.replayed || this.#ending)
+        return toast(forget ? 'The session changed. Request a new session again.' : 'The session changed. Request termination again.');
+      if (!this.#send({ t: 'kill', forget, epoch }, { t: forget ? 'kill' : 'end' })) return;
+      if (forget) { this.restarting = true; this.ended = epoch; } else this.#ending = true;
+      this.interruptPromptQueue(); this.schedule();
     });
   }
-  renew() {
+  #renew() {
     const old = this.ws; this.ws = null; try { old?.close(); } catch {}
     this.retireComposer();
     this.retiredDraft = undefined; this.epoch = null; this.sessionHost = undefined;

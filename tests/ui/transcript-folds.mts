@@ -9,7 +9,7 @@ export async function foldRegressions(page: Page) {
     const text = (s: string) => ({ type: 'text', text: s });
     let seq = b.seq;
     type Body<E> = E extends JournalEvent ? Omit<E, 'ts' | 'seq'> : never;
-    const send = (body: Body<JournalEvent>) => b.ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ t: 'ev', ev: { ...body, seq: ++seq, ts: seq } }) }));
+    const send = (body: Body<JournalEvent>) => b.fold({ ...body, seq: ++seq, ts: seq });
     const prompt = (s: string) => send({ e: 'prompt', prompt: [text(s)] });
     const msg = (s: string, id = 'probe-tail') => send({ e: 'update', update: { sessionUpdate: 'agent_message_chunk', messageId: id, content: text(s) } });
     const tool = (s: string) => send({ e: 'update', update: { sessionUpdate: 'tool_call', title: s, toolCallId: s, rawOutput: s + '\noutput' } });

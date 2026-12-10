@@ -392,7 +392,7 @@ interface CardBackend {
   resize?(cols: number, rows: number): void;
   dispose?(): void;
   refresh?(): void;
-  end?(session?: boolean): void;
+  end?(): void;
   endEpoch?(): number | undefined;   // a live incarnation this presentation may end
   readonly processVersion?: string | number;  // changes when this presentation observes a process replacement
   wake?(): void;
