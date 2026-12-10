@@ -511,7 +511,6 @@ export class FrParkedViewPosition {
 // Views pin the canonical id before awaiting an open (including a late rename). Cards pin their
 // live entry's buffer. Only the last release closes the subscription, after any local edits drain.
 const frViewPins = new Set<{ id: string }>(), frDraining = new WeakSet<EdwinBuffer>();
-const frDisplayedCloses = new WeakSet<EdwinBuffer>();
 function frPinned(id: string) { for (const pin of frViewPins) if (pin.id === id) return true; return false; }
 function frCloseUnused(b: EdwinBuffer) {
   if (!b.shared || FR.claimed.has(b.id) || frHeld(b.id) || frPinned(b.id)) return;
@@ -526,9 +525,9 @@ function frCloseUnused(b: EdwinBuffer) {
   }
   const Ed = FR.Ed!;
   if (Ed.sync.buffers.get(b.id) !== b) return;
-  if (Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === b))) { frDisplayedCloses.add(b); return; }
+  if (Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === b))) return;
   if (b.inflight || b.queue?.length) { frDraining.add(b); return; }
-  frDisplayedCloses.delete(b); frDraining.delete(b);
+  frDraining.delete(b);
   for (const n of nodeList()) if (n.kind === 'buffer' && n.buf === b.id && FR.snapMine.has(n.id)) frCacheSnap(n);
   const parked = frParkedViewPositions.get(b);
   if (parked) for (const pos of parked.keys()) pos.release();
@@ -954,28 +953,42 @@ export function frRestoreViewStart(frame: EdwinFrame, start: number) {
 }
 
 export function frWatchViewFrame(frame: EdwinFrame, life: AbortSignal, changed?: () => void) {
+  const Ed = FR.Ed!;
+  const displayed = new Set<EdwinBuffer>();
+  const collectDisplayed = () => {
+    for (const { buffer } of Ed.leaves(frame.wroot)) if (buffer.shared) displayed.add(buffer);
+  };
+  collectDisplayed();
   let queued = false;
   const observer: ViewFrameObserver = {
     buffer: frame.buffer, id: frame.buffer.id, pos: frame.point(), start: frame.sel.start,
     notify() {
-      if (queued || life.aborted) return;
-      if (observer.buffer === frame.buffer && observer.id === frame.buffer.id &&
-          observer.pos === frame.point() && observer.start === frame.sel.start) return;
+      if (life.aborted) return;
+      // Remember buffers in all inner windows, even when the selection is unchanged.
+      collectDisplayed();
+      if (queued) return;
       queued = true;
       queueMicrotask(() => {
         queued = false;
         if (life.aborted) return;
+        const windows = Ed.leaves(frame.wroot);
+        for (const w of windows) displayed.delete(w.buffer);
+        for (const b of displayed) frCloseUnused(b);
+        displayed.clear();
+        for (const { buffer } of windows) if (buffer.shared) displayed.add(buffer);
         const { buffer } = frame, pos = frame.point(), start = frame.sel.start;
-        const previous = observer.buffer;
-        if (previous === buffer && observer.id === buffer.id && observer.pos === pos && observer.start === start) return;
+        if (observer.buffer === buffer && observer.id === buffer.id && observer.pos === pos && observer.start === start) return;
         observer.buffer = buffer; observer.id = buffer.id; observer.pos = pos; observer.start = start;
-        if (previous !== buffer && frDisplayedCloses.has(previous)) frCloseUnused(previous);
         changed?.();
       });
     },
   };
   frViewObservers.set(frame, observer);
-  life.addEventListener('abort', () => frViewObservers.delete(frame), { once: true });
+  life.addEventListener('abort', () => {
+    frViewObservers.delete(frame);
+    // The frame release checked its remaining windows; a vacancy may still be queued.
+    for (const b of displayed) frCloseUnused(b);
+  }, { once: true });
 }
 
 function frFollowViewMove(Ed: EdwinApi, from: string, to: string) {
@@ -999,7 +1012,7 @@ function frDropViewFrame(Ed: EdwinApi, frame?: EdwinFrame) {
   if (!frame) return;
   const windows = Ed.leaves(frame.wroot);
   frame.destroy();
-  for (const { buffer } of windows) if (frDisplayedCloses.has(buffer)) frCloseUnused(buffer);
+  for (const { buffer } of windows) frCloseUnused(buffer);
 }
 // A view frame is a presentation, not a canvas card. File visits never create a file.
 // Shared buffer ids refer to existing replicas or canonical server buffer ids.
@@ -1028,7 +1041,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
     const release = () => {
       frDropViewFrame(Ed, frame);
       if (frOwnedScratch.has(buf) && !buf.modified && !buf.rope.length && Ed.E.buffers.includes(buf) && !Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === buf))) {
-        frScratch.delete(ref.id); frScratchIds.delete(buf); L.call('kill-buffer', [buf]);
+        L.call('kill-buffer', [buf]);
       }
     };
     try { frame = Ed.makeFrame(at, { buffer: buf, kind: 'card', fontSize: 14 }); }
