@@ -1,4 +1,4 @@
-import { check, section } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('The clipboard belongs to the foreground modal, not the board', async () => {
@@ -8,8 +8,8 @@ await section('The clipboard belongs to the foreground modal, not the board', as
     const artifact = await p.evaluate(async (): Promise<string> => (await window.__canvas.newArtifact('Clipboard fixture', '<p>Clipboard fixture</p>', { db: {} })).id);
     ids.push(artifact);
     const card = `.node[data-id="${artifact}"]`;
-    await p.frameLocator(`${card} iframe`).getByText('Clipboard fixture').waitFor();
-    const frame = (await (await p.$(`${card} iframe`))!.contentFrame())!;
+    await artifactContent(p.locator(`${card} iframe`)).getByText('Clipboard fixture').waitFor();
+    const frame = await artifactFrame(p.locator(`${card} iframe`));
     const note = await p.evaluate(() => {
       const C = window.__canvas, n = C.addNode({kind: 'ref', name: 'Selected note', text: 'Host clipboard text', x: 90, y: 120, w: 240, h: 140});
       C.pickClear(); C.pickToggle(n.id, true); return n.id;

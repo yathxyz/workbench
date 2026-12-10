@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { check, section } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact keyboard handoff belongs to the focused layout group', async () => {
@@ -9,7 +9,7 @@ await section('Artifact keyboard handoff belongs to the focused layout group', a
   const groups = root.getByRole('region', { name: 'Editor group' });
   const left = groups.nth(0), right = groups.nth(1);
   const leftFrame = left.locator('iframe'), rightFrame = right.locator('iframe');
-  const textbox = (frame: typeof leftFrame) => frame.contentFrame().getByRole('textbox', { name: 'Handoff field' });
+  const textbox = (frame: typeof leftFrame) => artifactContent(frame).getByRole('textbox', { name: 'Handoff field' });
   const leader = p.locator('#which-key'), review = p.locator('#navigation-review');
   const rightActive = () => right.getAttribute('data-active');
   let id: string | undefined;
@@ -23,14 +23,14 @@ await section('Artifact keyboard handoff belongs to the focused layout group', a
     });
     const card = p.locator(`.node[data-id="${id}"] iframe`);
     await textbox(card).waitFor();
-    const allow = (await (await card.elementHandle())!.contentFrame())!.evaluate(async () =>
+    const allow = (await artifactFrame(card)).evaluate(async () =>
       (await wb.use('permissions')).request('open'));
     await p.click('#grant-review'); await p.click('#grant-allow'); await allow;
     await p.evaluate(id => window.__canvas.openView('editor-layout', { kind: 'artifact', id }), id);
     await textbox(leftFrame).waitFor();
     await root.getByRole('button', { name: 'Split right', exact: true }).click();
     await textbox(rightFrame).waitFor();
-    const frame = (await (await rightFrame.elementHandle())!.contentFrame())!;
+    const frame = await artifactFrame(rightFrame);
 
     await textbox(rightFrame).focus();
     assert.ok(await rightFrame.evaluate(el => !document.hidden && document.hasFocus() && document.activeElement === el));

@@ -29,7 +29,7 @@ export const HOSTCONN: Record<string, HostConn & { rpc?: Rpc }> = {};         //
 export const hostKey = (h: HostBinding): string | null => h ? h.url : '';
 function urlHost(h: Partial<Host>): Host | null {
   const u = h.url && URL.parse(h.url);
-  if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return null;
+  if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || /[?#]/.test(u.href)) return null;
   const url = u.href.replace(/\/$/, '');
   return { name: h.name || url, url, token: h.token || '' };
 }

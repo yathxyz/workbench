@@ -1,4 +1,4 @@
-import { boardScope } from '../board/persistence';
+import { boardBrowserKey, boardScope } from '../board/persistence';
 import { store } from '../core/dom';
 import { AcpBackend, type AcpComposerDraft } from './agent';
 import { PtyBackend } from './terminal';
@@ -16,7 +16,7 @@ const adoptedDrafts = new Map<string, AcpComposerDraft>();
 const ADOPTED_DRAFT_LIMIT = 16, ADOPTED_DRAFT_LENGTH = 256 * 1024;   // UTF-16 code units per draft
 
 function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
-  if (boardScope && Number.isSafeInteger(a.epoch) && a.epoch >= 0) return JSON.stringify([boardScope, a.host, sid, a.epoch]);
+  if (boardScope && Number.isSafeInteger(a.epoch) && a.epoch >= 0) return boardBrowserKey('adopted-draft:') + JSON.stringify([a.host, sid, a.epoch]);
 }
 
 export function rememberAdoptedDraft(n: BoardNode, L?: LiveEntry): void {
@@ -48,7 +48,7 @@ export interface DetachedPty {
 
 // Recovery survives reload on this device, not in the board record. Never store host credentials.
 const detachedLimit = 32, routeLimit = 2048;
-const detachedKey = () => 'wb-detached-pty-' + boardScope;
+const detachedKey = () => boardBrowserKey('detached-pty');
 function validDetachedPty(value: unknown): value is DetachedPty {
   if (!value || typeof value !== 'object') return false;
   const { url, sid, epoch } = value as Partial<DetachedPty>;

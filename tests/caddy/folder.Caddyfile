@@ -6,6 +6,25 @@
 		header_up Origin ${folder_origin}
 		header_up -X-Token
 		header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_FOLDER}
+		header_down X-WB-Fixture-Upstream folder
+	}
+}
+
+# The same-origin test uses a real HTTP hop into the existing folder relay, without
+# consuming or rewriting the browser's Cookie. Only the two fixture reads are routed.
+(same_origin_folder) {
+	@sameOriginRead {
+		method GET
+		path ${folder_mount}/api/ls ${folder_mount}/api/cat
+	}
+	handle @sameOriginRead {
+		route {
+			@missingOrigin not header Origin *
+			request_header @missingOrigin Origin ${origin}
+			reverse_proxy unix/${folder_socket} {
+				header_up Host ${folder_host}
+			}
+		}
 	}
 }
 
@@ -21,6 +40,7 @@ ${folder_origin} {
 		path /api/ls /api/cat
 		header X-Token ${folder_token}
 	}
+	@sentinel header_regexp Cookie "(^|; *)wb-prefix-sentinel=present(;|$$)"
 	@sockets {
 		method GET
 		path /rpc /pty
@@ -38,7 +58,11 @@ ${folder_origin} {
 				header @preflight Access-Control-Allow-Methods GET
 				respond @preflight 204
 				handle @files {
-					import folder_backend
+					route {
+						header X-WB-Fixture-Cookie absent
+						header @sentinel X-WB-Fixture-Cookie present
+						import folder_backend
+					}
 				}
 				handle @sockets {
 					import folder_backend

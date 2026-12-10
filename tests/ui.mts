@@ -28,6 +28,7 @@ if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=test
 // warm-cache section its own harness rather than changing the fresh-install and adoption fixtures.
 const sections = sectionFiles(new URL('./ui/sections/', import.meta.url));
 const warm = new URL('./ui/sections/0001-warm-shell-views.mts', import.meta.url);
+const mountedBoardState = new URL('./ui/sections/0105-mounted-board-state.mts', import.meta.url);
 function numbered(number: string) {
   const file = /^\d{4}$/.test(number) && sections.find(file => file.pathname.split('/').at(-1)?.startsWith(number + '-'));
   if (!file) { console.error(`Unknown UI section: ${number}`); process.exit(2); }
@@ -35,7 +36,8 @@ function numbered(number: string) {
 }
 const selected = process.argv.slice(3).map(numbered);
 const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as typeof import('playwright-core');
-const browser = state.browser = await chromium.launch();
+// The artifact-policy fixture's positive ICE control uses only loopback UDP.
+const browser = state.browser = await chromium.launch({ args: ['--allow-loopback-in-peer-connection'] });
 process.on('uncaughtException', e => { console.log('UNCAUGHT', e); process.exit(2); });   // the harness stops when our end of its stdin closes
 const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
 const prefixed = process.env.WB_UI_PREFIX === '1', prefixArgs = ['--api', '--prefix'];
@@ -43,6 +45,7 @@ const phases = prefixed && !selected.length ? [
   ['mounted warm-cache', prefixArgs, [warm]],
   ['mounted core', prefixArgs, [
     ...['0100', '0200', '1100', '4500', '4600', '6402', '6411', '6424', '6432'].map(numbered),
+    mountedBoardState,
     new URL('./ui/prefix.mts', import.meta.url),
   ]],
 ] as const : selected.length ? [
@@ -51,7 +54,7 @@ const phases = prefixed && !selected.length ? [
   ['read-only', ['--no-edit'], [new URL('./ui/harness-listeners.mts', import.meta.url), new URL('./ui/read-only.mts', import.meta.url)]],
   ['board', [], [new URL('./ui/board.mts', import.meta.url)]],
   ['warm-cache', ['--api'], [warm]],
-  ['sections', ['--api'], sections.filter(file => file.href !== warm.href)],
+  ['sections', ['--api'], sections.filter(file => file.href !== warm.href && file.href !== mountedBoardState.href)],
 ] as const;
 for (const [phase, args, files] of phases) {
   const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
@@ -69,7 +72,7 @@ for (const [phase, args, files] of phases) {
 await browser.close();
 // serviceWorkers: 'block' is an init script that touches navigator.serviceWorker in every frame; in a sandboxed web or
 // artifact frame without allow-same-origin that read throws. The error is Playwright's, not the page's.
-const realErrors = errors.filter(e => !/favicon|net::ERR|Failed to load resource|WebSocket connection to|Refused to (connect|frame|load)|Content Security Policy|manifest|sw\.js|ERR_FILE_NOT_FOUND|Failed to read the 'serviceWorker' property from 'Navigator'/.test(e));
+const realErrors = errors.filter(e => !/favicon|net::ERR|Failed to load resource|WebSocket connection to|Refused to (connect|frame|load)|Content Security Policy|Unrecognized Content-Security-Policy directive 'webrtc'|manifest|sw\.js|ERR_FILE_NOT_FOUND|Failed to read the 'serviceWorker' property from 'Navigator'/.test(e));
 check('no page errors', realErrors.length === 0, realErrors.slice(0, 6).join('\n'));
 console.log('FAILS:', fails); console.log('SKIPS:', skips);
 if (fails.length) console.log(hlog.slice(-1500));

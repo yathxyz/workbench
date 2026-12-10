@@ -16,8 +16,12 @@ await section('Mounted serving board and independently routed folder', async () 
   const bound = (url: string) => new URL(url).searchParams.get('token') === folder.token;
   const read = folder.base + '/api/ls?path=~';
   const token = { 'X-Token': folder.token };
-  const [outside, foreign, denied, crossOrigin, listing] = await Promise.all([
+  const [outside, near, servingInfo, nearFolder, nearSameOrigin, foreign, denied, crossOrigin, listing] = await Promise.all([
     fetch(H.caddy + '/api/info'),
+    fetch(ORIGIN + '-sibling/api/info'),
+    api('/api/info'),
+    fetch(folder.base + '-sibling/api/ls?path=~', { headers: { Origin: H.caddy, ...token } }),
+    fetch(folder.sameOriginBase + '-sibling/api/ls?path=~', { headers: { Origin: H.caddy, ...token } }),
     api('/api/info', { headers: { Origin: folder.origin } }),
     fetch(read, { headers: { Origin: H.caddy, 'X-Token': 'not-the-folder-token' } }),
     fetch(read, { headers: { Origin: folder.origin, ...token } }),
@@ -26,6 +30,12 @@ await section('Mounted serving board and independently routed folder', async () 
   const files = listing.ok && await listing.json();
   check('The proxy serves only the application mount and preserves the serving daemon’s Origin check',
     outside.status === 404 && foreign.status === 403, [outside.status, foreign.status]);
+  check('Near-prefix siblings are not forwarded to either mounted backend',
+    near.status === 404 && !near.headers.has('X-WB-Fixture-Upstream') &&
+    nearFolder.status === 404 && !nearFolder.headers.has('X-WB-Fixture-Upstream') &&
+    nearSameOrigin.status === 404 && !nearSameOrigin.headers.has('X-WB-Fixture-Upstream') &&
+    servingInfo.headers.get('X-WB-Fixture-Upstream') === 'serving' &&
+    listing.headers.get('X-WB-Fixture-Upstream') === 'folder', [near.status, nearFolder.status, nearSameOrigin.status]);
   check('The folder relay requires both the board origin and its own token',
     denied.status === 403 && crossOrigin.status === 403 && listing.ok && files.host === folder.host && files.host !== H.host &&
     files.path === folder.home && files.entries.some((e: { name: string }) => e.name === 'folder.txt'),
@@ -60,6 +70,10 @@ await section('Mounted serving board and independently routed folder', async () 
       window.__canvas.addNode({ kind: 'frame', mode: 'free', name: 'Routed fixture folder', host,
         x: 120, y: 120, w: 440, h: 300, in: null });
     }, { name: 'prefix-folder', url: folder.base, token: folder.token });
+    await p.evaluate(host => {
+      window.__canvas.addNode({ kind: 'frame', mode: 'free', name: 'Same-origin fixture folder', host,
+        x: 620, y: 120, w: 440, h: 300, in: null });
+    }, { name: 'same-origin-folder', url: folder.sameOriginBase, token: folder.token });
     if (!await settled(p)) throw new Error('Folder binding did not save');
     await p.reload(); await booted();
 
@@ -71,7 +85,7 @@ await section('Mounted serving board and independently routed folder', async () 
       at(req.url(), base, path) && req.headers()['x-token'] === credential);
     check('Navigator lists and previews each daemon’s files at its own mount with the right credentials',
       ['/api/ls', '/api/cat'].every(path => hasRead(ORIGIN, path) && hasRead(folder.base, path, folder.token)) &&
-      requests.every(req => new URL(req.url()).origin !== H.caddy || (!req.headers()['x-token'] && !new URL(req.url()).searchParams.has('token'))));
+      requests.every(req => !new URL(req.url()).href.startsWith(ORIGIN + '/') || (!req.headers()['x-token'] && !new URL(req.url()).searchParams.has('token'))));
 
     await p.locator('#v-ranger').focus();
     await p.keyboard.press('Shift+S');
@@ -88,5 +102,24 @@ await section('Mounted serving board and independently routed folder', async () 
     check('The serving RPC, Edwin and PTY do not inherit credentials from the authenticated folder sockets',
       await until(() => routedRpc.has(sid)) && ['/rpc', '/edit', '/pty'].every(path => sockets.some(ws => at(ws.url, ORIGIN, path))) &&
       sockets.every(ws => new URL(ws.url).host !== new URL(H.caddy).host || !new URL(ws.url).searchParams.has('token')));
+
+    // The serving proxy forwards the cookie intact to the folder relay. First prove that
+    // a default same-origin fetch sends it all the way there; then exercise the actual navigator.
+    await p.context().addCookies([{ name: 'wb-prefix-sentinel', value: 'present', domain: new URL(H.caddy).hostname,
+      path: new URL(folder.sameOriginBase).pathname + '/' }]);
+    const control = await p.evaluate(async ({ base, token }) => {
+      const res = await fetch(base + '/api/ls?path=~', { headers: { 'X-Token': token } });
+      return { status: res.status, cookie: res.headers.get('X-WB-Fixture-Cookie') };
+    }, { base: folder.sameOriginBase, token: folder.token });
+    check('Default same-origin credentials carry the sentinel to the folder relay', control.status === 200 && control.cookie === 'present', control);
+    const ls = p.waitForResponse(r => at(r.url(), folder.sameOriginBase, '/api/ls'));
+    const cat = p.waitForResponse(r => at(r.url(), folder.sameOriginBase, '/api/cat'));
+    const [listed, previewed] = await Promise.all([ls, cat, (async () => {
+      if (!await go('fs:@same-origin-folder~')) throw new Error('Cannot open same-origin folder home');
+      await preview('folder.txt', 'Routed folder fixture');
+    })()]);
+    check('Same-origin bound Navigator reads reach the folder backend with its token but without the ambient cookie',
+      [listed, previewed].every(r => r.ok() && r.headers()['x-wb-fixture-upstream'] === 'folder' &&
+        r.headers()['x-wb-fixture-cookie'] === 'absent' && r.request().headers()['x-token'] === folder.token));
   } finally { await p.close(); }
 });

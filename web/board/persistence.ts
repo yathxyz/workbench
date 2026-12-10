@@ -6,7 +6,7 @@ import { renderInk } from '../canvas/ink';
 import { depthOf, relayout, restack } from '../canvas/layout';
 import { clearRemoval } from '../canvas/removal';
 import { clearLayoutUndo } from '../canvas/selection';
-import { dbFlush, HOSTS, refreshBlockCards } from '../cards/artifact';
+import { dbFlush, refreshBlockCards } from '../cards/artifact';
 import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
 import { rememberAdoptedDraft, rememberDetachedPty, restoredAttachment } from '../cards/session-undo';
@@ -36,11 +36,21 @@ export let ADOPTING = false;   // applying another tab's board: nothing in it is
 export function dirty() { if (!S || ADOPTING) return; clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; save(); }, 500); }
 // Resolve once at boot, not during a reconnect to a potentially different server.
 export let boardScope = '';
-export function bindBoardScope(scope: string | null) { boardScope = scope || ''; }
-const camKey = () => 'wb-cam-' + boardScope;
+let browserBoardPrefix = '', atRoot = false;
+export function bindBoardScope(scope: string | null) {
+  boardScope = scope || '';
+  const mount = appPath('/');
+  atRoot = mount === '/';
+  browserBoardPrefix = 'wb-board:v1:' + JSON.stringify([mount, boardScope]) + ':';
+}
+// Browser storage and desk channels are origin-local already. Don't send this key to the daemon.
+export const boardBrowserKey = (name: string): string => browserBoardPrefix + name;
+// Only passive preferences keep pre-split keys, and only at the root mount.
+const preferenceKey = (name: 'cam' | 'recent-commands') => atRoot ? `wb-${name}-${boardScope}` : boardBrowserKey(name);
+const camKey = () => preferenceKey('cam');
 export function camLoad(): Cam | null { if (!boardScope) return null; try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
 export function dirtyCam() { if (!boardScope) return; clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
-const recentCommandKey = () => 'wb-recent-commands-' + boardScope;
+const recentCommandKey = () => preferenceKey('recent-commands');
 const RECENT_COMMAND_LIMIT = 5;
 export function recentCommandNames(): string[] {
   const names: string[] = [];
@@ -68,7 +78,7 @@ export function rememberCommand(name: string): void {
 // perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
 // opens the board as it was made.
 const VIEW_KEYS = ['view', 'ws', 'focusTabs', 'persp', 'manual', 'edPage'];
-export const viewKey = () => 'wb-view-' + boardScope;
+export const viewKey = () => boardBrowserKey('view');
 export function viewLoad(): Partial<BoardViewState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
 let viewSaveDeferred = false;
 export function viewSave() {
@@ -91,7 +101,7 @@ export const WIN = { id: Math.random().toString(36).slice(2, 10), since: Date.no
   others(slot: number): boolean { return !!this.who(slot); },
   who(slot: number): string | null { if (!slot) return null; for (const [id, w] of this.seen) if (w.desk === slot) return id; return null; },
   post(m: DeskWinPost): void { try { this.ch?.postMessage({ ...m, win: this.id, since: this.since }); } catch {} } };
-const winKey = () => 'wb-desk-' + boardScope;
+const winKey = () => boardBrowserKey('desk-window');
 export function winLoad(): Partial<BoardWinState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
 function winSave() {
   try { sessionStorage.setItem(winKey(), JSON.stringify({ desk: DESK.cur, prevDesk: DESK.prev })); } catch {}
@@ -425,7 +435,7 @@ function unmountQuiet(id: string): void {   // the card went in another tab: dro
   focusClose(id);
   const L = live[id]; if (!L) return;
   clearTimeout(L.fitT);
-  pdfClose(L); L.backend?.dispose?.(); L.ro?.disconnect(); L.term?.dispose(); if (L.frame?.contentWindow) HOSTS.delete(L.frame.contentWindow);
+  pdfClose(L); L.backend?.dispose?.(); L.ro?.disconnect(); L.term?.dispose();
   if (FR.on) frUnmount(id);
   L.el.remove(); delete live[id];
 }

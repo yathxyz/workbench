@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Frame, Page } from 'playwright-core';
-import { check, section, until, watchErrors } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, until, watchErrors } from '../shared.mts';
 import { H, ORIGIN, ctx, dpage, settled } from '../daemon.mts';
 
 const openReview = async (p: Page, f: Frame, cap: string) => {
@@ -13,9 +13,9 @@ const openReview = async (p: Page, f: Frame, cap: string) => {
 const permission = (f: Frame, cap: string) => f.evaluate(async name => (await wb.use('permissions')).state(name), cap);
 const cardFrame = async (p: Page, id: string, marker: string) => {
   const sel = `.node[data-id="${id}"] .art-frame`;
-  await p.frameLocator(sel).locator(marker).waitFor({ state: 'attached' });
+  await artifactContent(p.locator(sel)).locator(marker).waitFor({ state: 'attached' });
   await p.waitForFunction(id => window.__canvas.live[id]?.hello, id);
-  return (await (await p.$(sel))!.contentFrame())!;
+  return artifactFrame(p.locator(sel));
 };
 
 await section('Artifact consent tracks edits before presentation refresh', async () => {

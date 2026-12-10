@@ -99,6 +99,7 @@ from string import Template
 
 CADDY_DIR = Path(__file__).resolve().parent / "caddy"
 APP_MOUNT = "/checks/workbench"
+APP_MOUNT_ALIAS = "/checks/workbench-copy"
 FOLDER_MOUNT = "/checks/folder"
 SYSTEM_BASH = "/run/current-system/sw/bin/bash"
 
@@ -236,6 +237,7 @@ class Harness:
         self.caddy_addr = self.caddy_bind.getsockname() if self.caddy_bind else (self.web_addr[0], forwarded_port)
         self.public_origin = "http://%s:%d" % self.caddy_addr
         self.mount = APP_MOUNT if forwarded_folder_port is not None else ""
+        self.mount_alias = APP_MOUNT_ALIAS if self.mount else ""
         self.caddy_config_dir = self.root / "caddy"
 
         for d in ("run/hub", "run/web", "run/edit", "state", "caddy", "config/edwin"):
@@ -429,11 +431,13 @@ class Harness:
     def start_caddy(self):
         for mode in ("live", "expired", "loginpage"):
             src = CADDY_DIR / f"{mode}.Caddyfile"
-            mount = (f"@outside not path {self.mount}/*\n\t\trespond @outside 404\n\t\t"
-                     f"uri strip_prefix {self.mount}") if self.mount else ""
+            mount = (f"@outside not path {self.mount}/* {self.mount_alias}/*\n\t\trespond @outside 404\n\t\t"
+                     f"@appMount path {self.mount}/*\n\t\turi @appMount strip_prefix {self.mount}\n\t\t"
+                     f"@appAlias path {self.mount_alias}/*\n\t\turi @appAlias strip_prefix {self.mount_alias}") if self.mount else ""
             (self.caddy_config_dir / src.name).write_text(Template(src.read_text()).substitute(
                 origin=self.public_origin, upstream=self.web_config["listen"], mount=mount,
-                folder_import="import folder.Caddyfile" if self.folder else ""))
+                folder_import="import folder.Caddyfile" if self.folder else "",
+                same_origin_folder="import same_origin_folder" if self.folder else ""))
         env = self.caddy_env()
         env["CADDY_UPSTREAM_SECRET_WORKBENCH"] = self.secret
         if self.folder:
@@ -442,7 +446,7 @@ class Harness:
             (self.caddy_config_dir / src.name).write_text(Template(src.read_text()).substitute(
                 origin=self.public_origin, folder_origin=self.folder.public_origin, folder_mount=FOLDER_MOUNT,
                 folder_upstream=self.folder.web_config["listen"], folder_token=self.folder_token,
-                folder_socket=self.folder.caddy_sock))
+                folder_socket=self.folder.caddy_sock, folder_host=self.folder.public_origin.removeprefix("http://")))
         argv = [self.bin("caddy"), "run", "--config", str(self.caddy_config_dir / "live.Caddyfile"), "--adapter", "caddyfile"]
         # The Caddyfiles name their sockets relative to the working directory: self.root.
         self.caddy = self.spawn("caddy", argv, env, cwd=self.root)
@@ -545,6 +549,7 @@ class Harness:
             "webPid": self.web.pid,
             "caddy": self.public_origin,
             "mount": self.mount,
+            "mountAlias": self.mount_alias,
             "caddyConfigDir": str(self.caddy_config_dir),
             "caddySocket": self.caddy_sock,
             "hubSocket": self.hub_sock,
@@ -557,8 +562,8 @@ class Harness:
             "host": self.host,
             "boardFile": str(self.board_file),
             **({"folder": {"origin": self.folder.public_origin, "base": self.folder.public_origin + FOLDER_MOUNT,
-                           "socket": self.folder.caddy_sock, "token": self.folder_token, "host": self.folder.host,
-                           "home": str(self.folder.home)}}
+                           "sameOriginBase": self.public_origin + FOLDER_MOUNT, "socket": self.folder.caddy_sock,
+                           "token": self.folder_token, "host": self.folder.host, "home": str(self.folder.home)}}
                if self.folder else {}),
             **({"api": "http://" + self.web_config["api"]["listen"], "apiTokenFiles": self.api_tokens,
                 "apiHosts": self.api_hosts} if self.api_tokens else {}),

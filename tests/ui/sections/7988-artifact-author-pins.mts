@@ -1,29 +1,31 @@
 import { createHash } from 'node:crypto';
 import { check, section } from '../shared.mts';
-import { dpage, pageText, settled } from '../daemon.mts';
+import { api, dpage, newDaemonPage, ORIGIN, pageText, settled } from '../daemon.mts';
 
 await section('Publish an artifact from a source page with reviewed pins', async () => {
   const p = await dpage(true, { isolated: true });
   p.setDefaultTimeout(5000);
-  const cdn = 'https://cdn.jsdelivr.net/npm/author-pins-fixture@1.2.3/';
-  const js = cdn + 'author.js', css = cdn + 'author.css';
+  const packageUrl = 'https://cdn.jsdelivr.net/npm/author-pins-fixture@';
+  const cdn = packageUrl + '1.2.3/';
+  const js = cdn + 'author.js', css = cdn + 'author.css', exact = packageUrl + '1.2.3-rc.1+build.7/author.js';
   const script = 'document.documentElement.dataset.authorPinRuns = Number(document.documentElement.dataset.authorPinRuns || 0) + 1;';
   const stylesheet = '#author-pin-fixture { color: rgb(5, 17, 91); }';
   const sri = (text: string) => 'sha384-' + createHash('sha384').update(text).digest('base64');
-  const source = `<!doctype html><html lang="en"><head><script src="${js}"></script><link rel="stylesheet" href="${css}"></head><body>` +
-    `<script src="${js}"></script><p id="author-pin-fixture">New page</p></body></html>`;
+  const source = `<script src="${js}"></script><link rel="stylesheet" href="${css}">` +
+    `<script src="${js}"></script><p id="author-pin-fixture">New page</p>`;
   let artifactId: string | undefined, sourceId: string | undefined;
   let redirect = false, rejectDownloads = false;
   const requests: { url: string; method: string; headers: Record<string, string> }[] = [];
   try {
     await p.context().addCookies([{ name: 'author-fixture', value: 'local', url: cdn, secure: true, sameSite: 'None' }]);
-    await p.route(cdn + '**', async route => {
+    await p.route(packageUrl + '**', async route => {
       const request = route.request(), url = request.url();
       requests.push({ url, method: request.method(), headers: await request.allHeaders() });
-      if (rejectDownloads || (url !== js && url !== css)) return route.abort();
+      if (rejectDownloads) return route.abort();
       const headers = { 'access-control-allow-origin': '*', 'set-cookie': 'author-side-effect=unexpected; Path=/; Secure; SameSite=None' };
       if (redirect && url === js) return route.fulfill({ status: 302, headers: { ...headers, location: cdn + 'redirect.js' } });
-      await route.fulfill({ headers, contentType: url === js ? 'text/javascript' : 'text/css', body: url === js ? script : stylesheet });
+      if (url !== js && url !== css && url !== exact) return route.abort();
+      await route.fulfill({ headers, contentType: url === css ? 'text/css' : 'text/javascript; charset=utf-8', body: url === css ? stylesheet : script });
     });
 
     const original = await p.evaluate(async () => {
@@ -32,7 +34,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
     });
     artifactId = original.id;
     const card = p.locator(`.node[data-id="${artifactId}"]`);
-    const frame = card.frameLocator('iframe');
+    const frame = card.frameLocator('iframe').frameLocator('iframe.art-content');
     await frame.locator('#unmodified-artifact').waitFor({ state: 'attached' });
     await card.locator('[data-command="wb-artifact-edit-source"]').click();
     await p.waitForFunction(id => Object.values<BoardNode>(window.__canvas.S.nodes).some(n => n.kind === 'buffer' && n.artifactOf === id), artifactId);
@@ -123,13 +125,85 @@ await section('Publish an artifact from a source page with reviewed pins', async
       await content.evaluate(el => getComputedStyle(el).color) === 'rgb(5, 17, 91)' && await pageText(p, pageId) === edited);
 
     since = requests.length;
-    await edit(pinned.replace('Edited while reviewing', 'Reused reviewed HTML'));
+    await edit(pinned.replace('Edited while reviewing', 'Reused reviewed HTML').replace('</body>',
+      `<template id="outer-pin"><template><link rel="stylesheet" href="${css}" integrity="${sri(stylesheet)}"></template></template></body>`));
     await publish();
     await content.filter({ hasText: 'Reused reviewed HTML' }).waitFor({ state: 'attached' });
     check('Reusing the pinned markup never refreshes its hashes or downloads again', requests.length === since && await dialog.isHidden());
+    const nested = await frame.locator('#outer-pin').evaluate(el => {
+      const inner = (el as HTMLTemplateElement).content.querySelector('template')!.content;
+      return { text: inner.querySelector('style')?.textContent, hasLink: !!inner.querySelector('link') };
+    });
+    check('Styles in nested inert templates are materialized from verified bytes', nested.text === stylesheet && !nested.hasLink, nested);
     check('Only anonymous, referrer-free reads reached the CDN and none accepted cookies', requests.every(({ method, headers }) =>
       method === 'GET' && !headers.cookie && !headers.authorization && !headers.referer) &&
       !(await p.context().cookies(cdn)).some(cookie => cookie.name === 'author-side-effect'), requests);
+    check('Reviewing pins on a fragment keeps the fragment viewport and body defaults',
+      !/^\s*<!doctype\b/i.test(pinned) && await frame.locator('meta[name="viewport"]').count() === 1 &&
+      await frame.locator('body').evaluate(el => getComputedStyle(el).margin) === '0px');
+
+    const current = await (await api('/api/artifact/' + artifactId)).json();
+    check('The immutable revision carries the MIME and base64 bytes for both approved digests',
+      current.content.dependencies?.[sri(script)]?.mime === 'text/javascript' &&
+      current.content.dependencies[sri(script)].data === Buffer.from(script).toString('base64') &&
+      current.content.dependencies?.[sri(stylesheet)]?.mime === 'text/css' &&
+      current.content.dependencies[sri(stylesheet)].data === Buffer.from(stylesheet).toString('base64'));
+    if (!await settled(p)) throw new Error('Artifact revision was not saved before the cold-device check');
+    const cold = await newDaemonPage({ isolated: true });
+    try {
+      const hits: string[] = [];
+      await cold.context().route('https://cdn.jsdelivr.net/**', route => {
+        hits.push(route.request().url());
+        return route.abort();
+      });
+      await cold.goto(ORIGIN + '/');
+      const rendered = cold.frameLocator(`.node[data-id="${artifactId}"] iframe`).frameLocator('iframe.art-content');
+      const ready = await rendered.locator('html[data-author-pin-runs="2"]').waitFor({ state: 'attached', timeout: 5000 }).then(() => true, () => false);
+      check('A cold device renders the approved bytes with no CDN request', ready && hits.length === 0 &&
+        await rendered.locator('#author-pin-fixture').evaluate(el => getComputedStyle(el).color) === 'rgb(5, 17, 91)', hits);
+
+      if (ready) for (const diagnostic of ['MIME', 'integrity mismatch'] as const) {
+        const path = `**/api/artifact/${artifactId}`;
+        await cold.route(path, async route => {
+          const response = await route.fetch();
+          const json = await response.json();
+          const entry = json.content.dependencies[sri(script)];
+          if (diagnostic === 'MIME') entry.mime = 'text/css';
+          else entry.data = Buffer.from('/* different bytes */').toString('base64');
+          await route.fulfill({ response, json });
+        });
+        await cold.evaluate(id => { const C = window.__canvas; return C.artMount(C.S.nodes[id!], C.live[id!]); }, artifactId);
+        const notice = cold.locator(`.node[data-id="${artifactId}"] .art-notice`);
+        check(`Incorrect stored dependency ${diagnostic} is refused, without a CDN fallback`,
+          await notice.isVisible() && (await notice.textContent())?.includes(diagnostic) && !hits.length &&
+          await cold.locator(`.node[data-id="${artifactId}"] iframe`).getAttribute('srcdoc') === null);
+        await cold.unroute(path);
+      }
+    } finally { await cold.close(); }
+
+    rejectDownloads = false;
+    since = requests.length;
+    let approvedExact = false;
+    await p.route(`**/api/artifact/${artifactId}`, route =>
+      route.request().method() === 'PUT' && !approvedExact ? route.abort() : route.continue());
+    await edit(`<!doctype html><html lang="en"><head><script src="${exact}"></script>` +
+      `<link rel="stylesheet" href="${css}" integrity="${sri(stylesheet)}"></head>` +
+      `<body><p id="exact-version">Exact prerelease and build</p></body></html>`);
+    await publish();
+    const offered = await fetch.waitFor({ timeout: 3500 }).then(() => true, () => false);
+    if (offered) {
+      await fetch.click();
+      await approve.waitFor();
+      approvedExact = true;
+      await approve.click();
+      await frame.locator('#exact-version').waitFor({ state: 'attached' });
+    }
+    check('An exact npm prerelease with build metadata is offered, fetched literally and published',
+      offered && requested(since).join(' ') === exact && await frame.locator('html[data-author-pin-runs="1"]').count() === 1 &&
+      await frame.locator('html').getAttribute('lang') === 'en' &&
+      await (await api('/api/artifact/' + artifactId)).json().then(j =>
+        /^<!doctype html>/i.test(j.content.html) && j.content.dependencies?.[sri(stylesheet)]?.mime === 'text/css'),
+      requested(since));
   } finally {
     try {
       await p.context().setOffline(false);

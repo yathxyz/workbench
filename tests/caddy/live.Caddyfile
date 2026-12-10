@@ -8,17 +8,19 @@
 	persist_config off
 }
 
+${folder_import}
+
 ${origin} {
 	bind unix/caddy.sock|0600
 	route {
 		@oauth path /oauth2/*
 		respond @oauth "signed in" 200
+		${same_origin_folder}
 		${mount}
 		reverse_proxy ${upstream} {
 			header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_WORKBENCH}
+			header_down X-WB-Fixture-Upstream serving
 			stream_close_delay 5m
 		}
 	}
 }
-
-${folder_import}

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { check, section, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, until } from '../shared.mts';
 import { api, boardFile, dpage, settled } from '../daemon.mts';
 
 await section('Artifact DB JSON writes', async () => {
@@ -9,8 +9,8 @@ await section('Artifact DB JSON writes', async () => {
     id = await P.evaluate(async () => (await window.__canvas.newArtifact('JSON writes', '<p id="json-db">JSON writes</p>', { db: {} })).id);
     const selector = `.node[data-id="${id}"] .art-frame`;
     await P.waitForFunction(id => window.__canvas.live[id]?.hello, id!);
-    await P.frameLocator(selector).locator('#json-db').waitFor({ state: 'attached' });
-    const frame = (await (await P.$(selector))!.contentFrame())!;
+    await artifactContent(P.locator(selector)).locator('#json-db').waitFor({ state: 'attached' });
+    const frame = await artifactFrame(P.locator(selector));
     const path = 'notes/current';
     const benign = { _id: 'current', label: 'révision', entries: [{ enabled: true, _dbT: 'document data' }, null] };
     await Promise.all([

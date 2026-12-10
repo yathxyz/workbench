@@ -1,25 +1,32 @@
 import { appPath } from '../core/urls';
 
 // There is deliberately no CDN, data: or blob: source for script or style in the frame.
-export const ARTIFACT_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; img-src data: blob:; media-src data: blob:; font-src data: blob:";
-export const ARTIFACT_PIN_LIMIT = 8;
-const ASSET_BYTES = 1 << 20, INLINE_CHARS = 16 << 20, CACHE_ENTRIES = 32, HELD_ENTRIES = 16, FETCHES = 16;
+export const ARTIFACT_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; webrtc 'block'; base-uri 'none'; form-action 'none'; img-src data: blob:; media-src data: blob:; font-src data: blob:";
+const PIN_LIMIT = 8, ASSET_BYTES = 1 << 20, INLINE_CHARS = 16 << 20, CACHE_ENTRIES = 32, FETCHES = 16;
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
-const exactVersion = '(?:0|[1-9][0-9]*)';
-const cdnPath = new RegExp(`^https://cdn\\.jsdelivr\\.net/npm/(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@${exactVersion}\\.${exactVersion}\\.${exactVersion}(?:/[A-Za-z0-9_-][A-Za-z0-9._~+@-]*)+$`);
-export const artifactCdnUrl = (url: string): boolean => url.length <= 2048 && url === url.trim() && cdnPath.test(url);
-// One canonical SRI token, no options or weaker or alternate digests.
-export const artifactIntegrity = (s: string): boolean =>
-  s === s.trim() && /^(?:sha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=|sha384-[A-Za-z0-9+/]{64}|sha512-[A-Za-z0-9+/]{85}[AQgw]==)$/.test(s);
-
-function checkPin(url: string, integrity: string): void {
-  if (!artifactCdnUrl(url)) throw new Error(`Artifact dependency not on the CDN allow-list: ${url || '(empty URL)'}.`);
-  if (!artifactIntegrity(integrity)) throw new Error(`Artifact dependency needs exact SHA-256, SHA-384 or SHA-512 integrity: ${url}.`);
+const cdnPath = /^https:\/\/cdn\.jsdelivr\.net\/npm\/(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@([0-9A-Za-z.+-]+)(?:\/[A-Za-z0-9_-][A-Za-z0-9._~+@-]*)+$/;
+const exactVersion = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+function artifactCdnUrl(url: string): boolean {
+  if (url.length > 2048 || url !== url.trim()) return false;
+  const version = cdnPath.exec(url)?.[1];
+  if (!version || version.length > 256) return false;
+  const match = exactVersion.exec(version);
+  return !!match && match.slice(1, 4).every(n => Number.isSafeInteger(Number(n))) &&
+    !match[4]?.split('.').some(id => /^0[0-9]+$/.test(id));
 }
+
+// One canonical SRI token, no options or weaker or alternate digests.
+function requireIntegrity(url: string, integrity: string): void {
+  if (integrity !== integrity.trim() || !/^(?:sha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=|sha384-[A-Za-z0-9+/]{64}|sha512-[A-Za-z0-9+/]{85}[AQgw]==)$/.test(integrity)) {
+    throw new Error(`Artifact dependency needs exact SHA-256, SHA-384 or SHA-512 integrity: ${url}.`);
+  }
+}
+
+export const artifactIsStandalone = (html: string): boolean => /^\s*<!doctype\b/i.test(html);
 
 // HTML fragment parsing in an inert *template contents owner document*, not a DOMParser
 // document (which can load resources). None of these nodes is ever adopted into the host.
-export function readArtifactHtml(source: string): HTMLHtmlElement {
+function readArtifactHtml(source: string): HTMLHtmlElement {
   const doc = document.createElement('template').content.ownerDocument;
   const root = doc.createElement('html');
   root.innerHTML = source;
@@ -39,8 +46,9 @@ export function readArtifactHtml(source: string): HTMLHtmlElement {
   return root;
 }
 
-export function artifactExternalSource(el: Element): { kind: 'script' | 'style'; attr: 'src' | 'href'; url: string } | undefined {
-  if (el.namespaceURI !== HTML_NS || el.closest('noscript')) return;
+type Kind = 'script' | 'style';
+function artifactExternalSource(el: Element): { kind: Kind; attr: 'src' | 'href'; url: string } | undefined {
+  if (el.namespaceURI !== HTML_NS) return;
   if (el.localName === 'script' && el.hasAttribute('src')) return { kind: 'script', attr: 'src', url: el.getAttribute('src')! };
   if (el.localName === 'link' && /(?:^|[\t\n\f\r ])stylesheet(?:$|[\t\n\f\r ])/i.test(el.getAttribute('rel') || '') && el.hasAttribute('href')) {
     return { kind: 'style', attr: 'href', url: el.getAttribute('href')! };
@@ -48,11 +56,19 @@ export function artifactExternalSource(el: Element): { kind: 'script' | 'style';
 }
 
 type Bytes = Uint8Array<ArrayBuffer>;
-type CachedPin = { key: string; bytes: Bytes; at: number };
+type Asset = { bytes: Bytes; mime: string };
+export type ArtifactDependencies = Record<string, { mime: string; data: string }>;
+type CachedPin = Asset & { key: string; at: number };
 const storedPin = (url: string, integrity: string) => `${url} ${integrity}`;
-const cache = new Map<string, Bytes>(), retained = new Map<string, number>();
-const loading = new Map<string, Promise<Bytes>>(), fetching = new Map<string, Promise<Bytes>>();
-const proposeBytes = new WeakMap<ArtifactPinProposal, Bytes>();
+const cache = new Map<string, Asset>();
+const loading = new Map<string, Promise<Asset>>(), fetching = new Map<string, Promise<Asset>>();
+const jsMime = {
+  'application/ecmascript': true, 'application/javascript': true, 'application/x-ecmascript': true, 'application/x-javascript': true,
+  'text/ecmascript': true, 'text/javascript': true, 'text/javascript1.0': true, 'text/javascript1.1': true, 'text/javascript1.2': true,
+  'text/javascript1.3': true, 'text/javascript1.4': true, 'text/javascript1.5': true, 'text/jscript': true, 'text/livescript': true,
+  'text/x-ecmascript': true, 'text/x-javascript': true,
+};
+const mimeEssence = (type: string) => type.split(';', 1)[0].trim().toLowerCase();
 let cacheDb: Promise<IDBDatabase | undefined> | undefined;
 
 function pinDb(): Promise<IDBDatabase | undefined> {
@@ -69,47 +85,43 @@ function pinDb(): Promise<IDBDatabase | undefined> {
   return promise;
 }
 
-async function diskRead(key: string): Promise<Bytes | undefined> {
+async function diskRead(key: string): Promise<Asset | undefined> {
   const db = await pinDb();
   if (!db) return;
-  const { promise, resolve } = Promise.withResolvers<Bytes | undefined>();
+  const { promise, resolve } = Promise.withResolvers<Asset | undefined>();
   try {
     const read = db.transaction('pins').objectStore('pins').get(key);
     read.onsuccess = () => {
-      const bytes: unknown = (read.result as CachedPin | undefined)?.bytes;
-      resolve(bytes instanceof Uint8Array && bytes.byteLength <= ASSET_BYTES ? bytes as Bytes : undefined);
+      const { mime, bytes } = (read.result as Partial<CachedPin> | undefined) ?? {};
+      resolve(typeof mime === 'string' && (mime === 'text/css' || Object.hasOwn(jsMime, mime)) &&
+        bytes instanceof Uint8Array && bytes.byteLength <= ASSET_BYTES ? { mime, bytes } : undefined);
     };
     read.onerror = () => resolve(undefined);
   } catch { resolve(undefined); }
   return promise;
 }
 
-async function diskWrite(entries: ReadonlyMap<string, Bytes>): Promise<void> {
+async function diskWrite(key: string, asset: Asset): Promise<void> {
   const db = await pinDb();
   if (!db) return;
   const { promise, resolve } = Promise.withResolvers<void>();
   try {
     const tx = db.transaction('pins', 'readwrite'), store = tx.objectStore('pins');
     tx.oncomplete = tx.onabort = () => resolve();
-    const at = Date.now();
-    for (const [key, bytes] of entries) store.put({ key, bytes, at } satisfies CachedPin);
-    // Bound cross-tab writes in the same transaction. Old entries first, never evict
-    // the entries in this write even when concurrent pins have the same timestamp.
+    store.put({ key, ...asset, at: Date.now() } satisfies CachedPin);
+    // Bound cross-tab writes and never evict the entry in this transaction.
     const keys = store.index('at').getAllKeys();
     keys.onsuccess = () => {
       let excess = keys.result.length - CACHE_ENTRIES;
-      for (const key of keys.result) if (excess > 0 && !entries.has(key as string)) { store.delete(key); excess--; }
+      for (const old of keys.result) if (excess > 0 && old !== key) { store.delete(old); excess--; }
     };
   } catch { resolve(); }
   await promise;
 }
 
-function remember(key: string, bytes: Bytes): void {
-  cache.delete(key); cache.set(key, bytes);
-  for (const old of cache.keys()) {
-    if (cache.size <= CACHE_ENTRIES) break;
-    if (!retained.has(old)) cache.delete(old);
-  }
+function remember(key: string, asset: Asset): void {
+  cache.delete(key); cache.set(key, asset);
+  if (cache.size > CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
 }
 
 function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -131,7 +143,7 @@ async function fingerprint(url: string, bytes: Bytes, algorithm: '256' | '384' |
   return `sha${algorithm}-` + btoa(String.fromCharCode(...digest));
 }
 
-function fetchAsset(url: string): Promise<Bytes> {
+function fetchAsset(url: string): Promise<Asset> {
   const existing = fetching.get(url);
   if (existing) return existing;
   if (fetching.size >= FETCHES) throw new Error(`Too many artifact dependencies are loading: ${url}.`);
@@ -139,9 +151,14 @@ function fetchAsset(url: string): Promise<Bytes> {
     const signal = AbortSignal.timeout(8000);
     try {
       const r = await fetch(url, { signal, mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store' });
-      if (!r.ok || !r.body || r.url !== url) {
+      if (r.status !== 200 || !r.body || r.url !== url) {
         void r.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${r.status}`);
+      }
+      const mime = mimeEssence(r.headers.get('Content-Type') || '');
+      if (mime !== 'text/css' && !Object.hasOwn(jsMime, mime)) {
+        void r.body.cancel().catch(() => {});
+        throw new Error(`unsupported MIME type ${mime || '(missing)'}`);
       }
       if (Number(r.headers.get('Content-Length')) > ASSET_BYTES) {
         void r.body.cancel().catch(() => {});
@@ -162,7 +179,7 @@ function fetchAsset(url: string): Promise<Bytes> {
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-      return bytes;
+      return { bytes, mime };
     } catch (e) {
       throw new Error(`Could not fetch artifact dependency ${url} (${e instanceof Error ? e.message : String(e)}).`);
     }
@@ -171,64 +188,68 @@ function fetchAsset(url: string): Promise<Bytes> {
   return flight;
 }
 
-export interface ArtifactPinProposal { readonly url: string; readonly integrity: string }
-export async function artifactPin(url: string, signal?: AbortSignal): Promise<ArtifactPinProposal> {
-  if (!artifactCdnUrl(url)) throw new Error(`Artifact dependency not on the CDN allow-list: ${url}.`);
-  secureCrypto(url); signal?.throwIfAborted();
-  const bytes = await withSignal(fetchAsset(url), signal);
-  const integrity = await fingerprint(url, bytes, '384');
-  signal?.throwIfAborted();
-  const proposal = Object.freeze({ url, integrity });
-  proposeBytes.set(proposal, bytes);
-  return proposal;
+export interface ArtifactPinProposal { readonly url: string; readonly integrity: string; readonly asset: Asset }
+export async function artifactPin(url: string, signal: AbortSignal): Promise<ArtifactPinProposal> {
+  secureCrypto(url); signal.throwIfAborted();
+  const asset = await withSignal(fetchAsset(url), signal);
+  const integrity = await fingerprint(url, asset.bytes, '384');
+  signal.throwIfAborted();
+  return { url, integrity, asset };
 }
 
-export async function artifactRememberPins(proposals: readonly ArtifactPinProposal[], retain: AbortSignal): Promise<void> {
-  retain.throwIfAborted();
-  const entries = new Map<string, Bytes>();
-  for (const p of proposals) {
-    const bytes = proposeBytes.get(p);
-    if (!bytes) throw new Error(`No prepared artifact dependency: ${p.url}.`);
-    entries.set(storedPin(p.url, p.integrity), bytes);
+const digestAlgorithm = (integrity: string) => integrity.slice(3, 6) as '256' | '384' | '512';
+async function verifyDigest(url: string, integrity: string, bytes: Bytes): Promise<void> {
+  if (await fingerprint(url, bytes, digestAlgorithm(integrity)) !== integrity) {
+    throw new Error(`Artifact dependency integrity mismatch: ${url}.`);
   }
-  if (retained.size + Array.from(entries.keys()).filter(key => !retained.has(key)).length > HELD_ENTRIES) {
-    throw new Error(`Too many artifact dependencies awaiting publish: ${proposals[0].url}.`);
-  }
-  for (const [key, bytes] of entries) {
-    retained.set(key, (retained.get(key) || 0) + 1);
-    remember(key, bytes);
-  }
-  retain.addEventListener('abort', () => {
-    for (const key of entries.keys()) { const left = retained.get(key)! - 1; if (left) retained.set(key, left); else retained.delete(key); }
-  }, { once: true });
-  await diskWrite(entries);
 }
 
-export async function artifactPinnedText(url: string, integrity: string, signal?: AbortSignal): Promise<string> {
-  checkPin(url, integrity);
+async function legacyAsset(url: string, integrity: string, signal?: AbortSignal, staged?: Asset): Promise<Asset> {
   secureCrypto(url); signal?.throwIfAborted();
-  const key = storedPin(url, integrity);
-  let bytes = cache.get(key);
-  if (bytes) remember(key, bytes);
-  else {
-    let load = loading.get(key);
-    if (!load) {
-      if (loading.size >= FETCHES) throw new Error(`Too many artifact dependencies are loading: ${url}.`);
-      load = (async () => {
-        const algorithm = integrity.slice(3, 6) as '256' | '384' | '512';
-        const recorded = await diskRead(key);
-        if (recorded && await fingerprint(url, recorded, algorithm) === integrity) { remember(key, recorded); return recorded; }
-        const approved = cache.get(key);
-        if (approved) return approved;
-        const downloaded = await fetchAsset(url);
-        if (await fingerprint(url, downloaded, algorithm) !== integrity) throw new Error(`Artifact dependency integrity mismatch: ${url}.`);
-        remember(key, downloaded);
-        await diskWrite(new Map([[key, downloaded]]));
-        return downloaded;
-      })().finally(() => loading.delete(key));
-      loading.set(key, load);
-    }
-    bytes = await withSignal(load, signal);
+  const key = storedPin(url, integrity), existing = cache.get(key);
+  if (existing) { remember(key, existing); return existing; }
+  // Preserve a previously verified hand-written pin even if the response
+  // just fetched for another reference to this URL has changed.
+  if (staged) {
+    const recorded = await withSignal(diskRead(key), signal);
+    if (recorded && await fingerprint(url, recorded.bytes, digestAlgorithm(integrity)) === integrity) return recorded;
+    await verifyDigest(url, integrity, staged.bytes);
+    return staged;
+  }
+  let load = loading.get(key);
+  if (!load) {
+    if (loading.size >= FETCHES) throw new Error(`Too many artifact dependencies are loading: ${url}.`);
+    load = (async () => {
+      const recorded = await diskRead(key);
+      if (recorded && await fingerprint(url, recorded.bytes, digestAlgorithm(integrity)) === integrity) {
+        remember(key, recorded); return recorded;
+      }
+      const downloaded = await fetchAsset(url);
+      await verifyDigest(url, integrity, downloaded.bytes);
+      remember(key, downloaded);
+      await diskWrite(key, downloaded);
+      return downloaded;
+    })().finally(() => loading.delete(key));
+    loading.set(key, load);
+  }
+  return withSignal(load, signal);
+}
+
+async function revisionAsset(url: string, integrity: string, record: ArtifactDependencies[string]): Promise<Asset> {
+  const { data, mime } = record ?? {};
+  let bytes: Bytes;
+  try {
+    if (typeof data !== 'string' || data.length > Math.ceil(ASSET_BYTES / 3) * 4 || /[\t\n\f\r ]/.test(data)) throw new Error();
+    bytes = Uint8Array.fromBase64(data, { lastChunkHandling: 'strict' });
+    if (bytes.byteLength > ASSET_BYTES) throw new Error();
+  } catch { throw new Error(`Invalid stored artifact dependency bytes: ${url}.`); }
+  await verifyDigest(url, integrity, bytes);
+  return { bytes, mime };
+}
+
+function dependencyText(url: string, { bytes, mime }: Asset, elements: AssetUse[]): string {
+  if (elements.some(({ kind }) => kind === 'script' ? !Object.hasOwn(jsMime, mime) : mime !== 'text/css')) {
+    throw new Error(`Unexpected artifact dependency MIME type ${mime || '(missing)'}: ${url}.`);
   }
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { throw new Error(`Artifact dependency is not UTF-8: ${url}.`); }
@@ -268,13 +289,13 @@ function checkStyleImports(text: string, where: string): void {
   }
 }
 
-function inlineAsset(el: Element, kind: 'script' | 'style', text: string): void {
+function inlineAsset(el: Element, kind: Kind, text: string, loaderNeeded: boolean): void {
   const doc = el.ownerDocument;
   const inline = doc.createElement(kind);
   for (const attr of el.attributes) {
     if (!['href', 'src', 'rel', 'integrity', 'crossorigin', 'referrerpolicy', 'fetchpriority'].includes(attr.name)) inline.setAttributeNode(attr.cloneNode() as Attr);
   }
-  if (kind === 'script' ? !/<!--|<\/script|[\r\0]/i.test(text) : !/<\/style|[\r\0]/i.test(text)) {
+  if (!loaderNeeded) {
     inline.textContent = text;
     el.replaceWith(inline);
     return;
@@ -288,65 +309,154 @@ function inlineAsset(el: Element, kind: 'script' | 'style', text: string): void 
   el.replaceWith(loader);
 }
 
-/** Inspect the entire document before contacting even a qualified CDN. */
-export async function prepareArtifactHtml(html: string, files: ArtifactFiles | undefined, signal: AbortSignal): Promise<HTMLHtmlElement> {
+type AssetUse = { el: Element; kind: Kind; module: boolean; template: boolean };
+type Pin = { url: string; integrity: string | null; elements: AssetUse[] };
+type Admission = {
+  root: HTMLHtmlElement;
+  pins: Map<string, Pin>;
+  locals: Map<string, { url: string; text: string; integrity: string | null; elements: AssetUse[] }>;
+  urls: { el: Element; attr: string; path: string; text: string }[];
+};
+
+/** Inert parsing and declaration checks precede any network access. */
+export function inspectArtifactHtml(html: string, files: ArtifactFiles | undefined, offerPins = false): Admission {
+  if (!html.isWellFormed()) throw new Error('Artifact HTML is not well-formed Unicode.');
+  if (files) for (const [path, { text }] of Object.entries(files)) {
+    if (!text.isWellFormed()) throw new Error(`Artifact file is not well-formed Unicode: ${path}.`);
+  }
   const root = readArtifactHtml(html);
-  const dependencies = new Map<string, { url: string; integrity: string; elements: { el: Element; kind: 'script' | 'style' }[] }>();
-  let chars = 0;
-  const debit = (text: string, url: string) => {
-    chars += text.length;
-    if (chars > INLINE_CHARS) throw new Error(`Artifact inline resource limit exceeded at ${url}.`);
-  };
-  for (const el of root.querySelectorAll('script, link, style')) {
-    if (el.localName === 'style' && !el.closest('noscript')) checkStyleImports(el.textContent ?? '', 'an inline stylesheet');
+  const pins: Admission['pins'] = new Map(), locals: Admission['locals'] = new Map();
+  const urls: Admission['urls'] = [];
+  const selector = 'script, link, style, template' + (files ? ', [src], [href]' : '');
+  const stack = [root.querySelectorAll(selector).values()];
+  while (stack.length) {
+    const { value: el, done } = stack.at(-1)!.next();
+    if (done) { stack.pop(); continue; }
+    if (el.closest('noscript')) continue;
+    if (el.localName === 'template' && el.namespaceURI === HTML_NS) {
+      if (el.hasAttribute('shadowrootmode')) throw new Error('Declarative shadow templates are not supported in artifacts.');
+      stack.push((el as HTMLTemplateElement).content.querySelectorAll(selector).values());
+    }
+    if (el.localName === 'style') checkStyleImports(el.textContent ?? '', 'an inline stylesheet');
+    if (el.localName === 'script' && el.namespaceURI !== HTML_NS) {
+      const url = el.getAttribute('href') ?? el.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+      if (url !== null) throw new Error(`External SVG script is not supported: ${url}.`);
+    }
     const external = artifactExternalSource(el);
     if (!external) {
-      if (el.localName === 'script' && el.namespaceURI !== HTML_NS && !el.closest('noscript')) {
-        const url = el.getAttribute('href') ?? el.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-        if (url !== null) throw new Error(`External SVG script is not supported: ${url}.`);
+      if (files) for (const attr of ['src', 'href']) {
+        const url = el.getAttribute(attr);
+        const local = url && packageFile(files, url);
+        if (local) urls.push({ el, attr, ...local });
       }
       continue;
     }
-    const { url, kind } = external, integrity = el.getAttribute('integrity') ?? '';
+    const { url, kind } = external, integrity = el.getAttribute('integrity');
+    const type = el.getAttribute('type')?.trim().toLowerCase() ||
+      (kind === 'script' && !el.hasAttribute('type') && el.getAttribute('language') ? 'text/' + el.getAttribute('language')!.toLowerCase() : '');
+    const module = kind === 'script' && type === 'module';
+    if (kind === 'script') {
+      for (const attr of ['async', 'defer', 'nomodule']) if (el.hasAttribute(attr)) {
+        throw new Error(`Artifact external scripts do not support ${attr}: ${url}.`);
+      }
+      if (type && !module && !Object.hasOwn(jsMime, type)) throw new Error(`Unsupported artifact script type ${type}: ${url}.`);
+    } else if ((type && type !== 'text/css') || /(?:^|[\t\n\f\r ])alternate(?:$|[\t\n\f\r ])/i.test(el.getAttribute('rel') || '') || el.hasAttribute('disabled')) {
+      throw new Error(`Unsupported artifact stylesheet declaration: ${url}.`);
+    }
+    if (integrity !== null) requireIntegrity(url, integrity);
+    const use = { el, kind, module, template: stack.length > 1 };
     const local = packageFile(files, url);
     if (local) {
-      if (kind === 'style') checkStyleImports(local.text, url);
-      debit(local.text, url);
-      inlineAsset(el, kind, local.text);
+      const key = storedPin(local.path, integrity ?? '');
+      const existing = locals.get(key);
+      if (existing) existing.elements.push(use);
+      else locals.set(key, { url, text: local.text, integrity, elements: [use] });
       continue;
     }
-    checkPin(url, integrity);
-    const key = storedPin(url, integrity), dependency = dependencies.get(key);
-    if (dependency) dependency.elements.push({ el, kind });
+    if (!artifactCdnUrl(url)) throw new Error(`Artifact dependency not on the CDN allow-list: ${url || '(empty URL)'}.`);
+    if (integrity === null && !offerPins) requireIntegrity(url, '');
+    const key = storedPin(url, integrity ?? ''), existing = pins.get(key);
+    if (existing) existing.elements.push(use);
     else {
-      if (dependencies.size >= ARTIFACT_PIN_LIMIT) throw new Error(`Too many artifact dependencies: ${url}.`);
-      dependencies.set(key, { url, integrity, elements: [{ el, kind }] });
+      if (pins.size >= PIN_LIMIT) throw new Error(`Too many artifact dependencies: ${url}.`);
+      pins.set(key, { url, integrity, elements: [use] });
     }
   }
-  await Promise.all(Array.from(dependencies.values(), async ({ url, integrity, elements }) => {
-    const text = await artifactPinnedText(url, integrity, signal);
+  return { root, pins, locals, urls };
+}
+
+type ResolvePins = { stored?: ArtifactDependencies; allowFetch: boolean; proposals?: readonly ArtifactPinProposal[] };
+async function admit(scan: Admission, signal: AbortSignal | undefined, { stored, allowFetch, proposals }: ResolvePins, dependencies?: ArtifactDependencies) {
+  signal?.throwIfAborted();
+  let chars = 0;
+  const debit = (length: number, url: string) => {
+    chars += length;
+    if (chars > INLINE_CHARS) throw new Error(`Artifact inline resource limit exceeded at ${url}.`);
+  };
+  const useAsset = (url: string, text: string, elements: AssetUse[]) => {
     if (elements.some(e => e.kind === 'style')) checkStyleImports(text, url);
-    for (const { el, kind } of elements) {
-      debit(text, url);
-      inlineAsset(el, kind, text);
+    for (const { el, kind, template, module } of elements) {
+      const loaderNeeded = (kind === 'script' ? /<!--|<\/script|[\r\0]/i : /<\/style|[\r\0]/i).test(text);
+      if (loaderNeeded && (template || module)) throw new Error(`Artifact dependency cannot be inlined in a template or module: ${url}.`);
+      debit(text.length, url);
+      if (!dependencies) inlineAsset(el, kind, text, loaderNeeded);
+    }
+  };
+  for (const { url, text, integrity, elements } of scan.locals.values()) {
+    signal?.throwIfAborted();
+    if (integrity !== null) await verifyDigest(url, integrity, new TextEncoder().encode(text));
+    useAsset(url, text, elements);
+  }
+  if (scan.urls.length) {
+    const urls = new Map<string, string | number>();
+    for (const { el, attr, path, text } of scan.urls) {
+      let data = urls.get(path);
+      if (data === undefined) {
+        const ext = path.split('.').pop()!.toLowerCase();
+        const prefix = `data:${Object.hasOwn(assetMime, ext) ? assetMime[ext] : 'text/plain'};base64,`;
+        const bytes = new TextEncoder().encode(text);
+        urls.set(path, data = dependencies ? prefix.length + Math.ceil(bytes.length / 3) * 4 : prefix + bytes.toBase64());
+      }
+      debit(typeof data === 'string' ? data.length : data, path);
+      if (typeof data === 'string') el.setAttribute(attr, data);
+    }
+  }
+  if (!scan.pins.size) return;
+  const staged = proposals && new Map(proposals.map(pin => [pin.url, pin]));
+  const persisted = new Map<string, Promise<Asset>>();
+  await Promise.all(Array.from(scan.pins.values(), async ({ url, integrity, elements }) => {
+    if (integrity === null) throw new Error(`Artifact dependency needs integrity: ${url}.`);
+    const proposal = staged?.get(url);
+    let asset: Asset, record: ArtifactDependencies[string] | undefined;
+    if (stored && Object.hasOwn(stored, integrity)) {
+      record = stored[integrity];
+      let verified = persisted.get(integrity);
+      if (!verified) persisted.set(integrity, verified = revisionAsset(url, integrity, record));
+      asset = await verified;
+    } else if (proposal?.integrity === integrity) asset = proposal.asset;
+    else {
+      if (!allowFetch) throw new Error(`No stored bytes for artifact dependency: ${url}.`);
+      asset = await legacyAsset(url, integrity, signal, proposal?.asset);
+    }
+    signal?.throwIfAborted();
+    useAsset(url, dependencyText(url, asset, elements), elements);
+    if (dependencies) {
+      const prior = dependencies[integrity];
+      if (prior) {
+        if (prior.mime !== asset.mime) throw new Error(`Conflicting MIME types for artifact dependency: ${url}.`);
+      } else dependencies[integrity] = record ?? { mime: asset.mime, data: asset.bytes.toBase64() };
     }
   }));
-  if (files) {
-    const urls = new Map<string, string>();
-    for (const el of root.querySelectorAll('[src],[href]')) for (const attr of ['src', 'href']) {
-      const url = el.getAttribute(attr);
-      const local = url && packageFile(files, url);
-      if (!local) continue;
-      let data = urls.get(local.path);
-      if (!data) {
-        const u = new TextEncoder().encode(local.text);
-        let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
-        const ext = local.path.split('.').pop()!.toLowerCase();
-        urls.set(local.path, data = `data:${Object.hasOwn(assetMime, ext) ? assetMime[ext] : 'text/plain'};base64,${btoa(s)}`);
-      }
-      debit(data, url);
-      el.setAttribute(attr, data);
-    }
-  }
-  return root;
+}
+
+export async function prepareArtifactHtml(html: string, files: ArtifactFiles | undefined, stored: ArtifactDependencies | undefined, signal: AbortSignal): Promise<HTMLHtmlElement> {
+  const scan = inspectArtifactHtml(html, files);
+  await admit(scan, signal, { stored, allowFetch: stored === undefined });
+  return scan.root;
+}
+
+export async function admitArtifactPublication(scan: Admission, signal: AbortSignal | undefined, pins: ResolvePins): Promise<ArtifactDependencies> {
+  const dependencies: ArtifactDependencies = {};
+  await admit(scan, signal, pins, dependencies);
+  return dependencies;
 }

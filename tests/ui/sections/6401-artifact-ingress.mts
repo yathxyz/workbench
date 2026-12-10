@@ -1,4 +1,4 @@
-import { check, section, sleep } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, sleep } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact ingress and consent', async () => {
@@ -7,7 +7,9 @@ await section('Artifact ingress and consent', async () => {
   try {
     id = await P.evaluate(async () => (await window.__canvas.newArtifact('Ingress', '<p id="ingress">Ingress</p>',
       { db: {}, open: {}, room: {}, sample: {} })).id);
-    const card = (await (await P.$(`.node[data-id="${id}"] .art-frame`))!.contentFrame())!;
+    const cardOuter = P.locator(`.node[data-id="${id}"] .art-frame`);
+    await artifactContent(cardOuter).locator('#ingress').waitFor();
+    const card = await artifactFrame(cardOuter);
     const cancelCard = await card.evaluateHandle(async () => {
       const db = await wb.use('db'), perms = await wb.use('permissions');
       const stop = db.doc('notes/card').onSnapshot(() => {});
@@ -25,9 +27,9 @@ await section('Artifact ingress and consent', async () => {
     check('Invalid argument types and excess nesting fail immediately behind a pending grant', rejected, JSON.stringify(early));
     if (!rejected) return;
     await P.locator(`.node[data-id="${id}"] button[title="Open as view"]`).click();
-    const viewSelector = `.artifact-view[data-artifact="${id}"] iframe`;
-    await P.frameLocator(viewSelector).locator('#ingress').waitFor();
-    const view = (await (await P.$(viewSelector))!.contentFrame())!;
+    const viewOuter = P.locator(`.artifact-view[data-artifact="${id}"] iframe`);
+    await artifactContent(viewOuter).locator('#ingress').waitFor();
+    const view = await artifactFrame(viewOuter);
     await P.locator('#grant-review:enabled').waitFor();
     await P.click('#grant-review');
     const destination = await Promise.race([view.evaluate(async () =>

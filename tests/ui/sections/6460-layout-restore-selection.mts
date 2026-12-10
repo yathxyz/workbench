@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dpage, H, newDaemonPage, ORIGIN, ptyOf, sessions, settled } from '../daemon.mts';
-import { check, section, until } from '../shared.mts';
+import { artifactContent, check, section, until } from '../shared.mts';
 
 await section('Cold layout restore maps the raw selected tab rather than the filtered index', async () => {
   const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
@@ -44,7 +44,7 @@ await section('Cold layout restore maps the raw selected tab rather than the fil
       (await names(3)).join(',') === `${file},Other saved text`, await names(3));
     await groups.nth(1).getByRole('tab', { name: 'Parked artifact' }).click();
     check('Retained tabs can still be opened explicitly after a rejected selection',
-      !!await until(() => groups.nth(1).frameLocator('iframe').getByText('Artifact script ran').isVisible(), 3500));
+      !!await until(() => artifactContent(groups.nth(1).locator('iframe')).getByText('Artifact script ran').isVisible(), 3500));
   } finally {
     try {
       if (id) await p.evaluate(id => window.__canvas.removeNode(id), id);

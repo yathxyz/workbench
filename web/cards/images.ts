@@ -1,4 +1,4 @@
-import { boardScope, dirty } from '../board/persistence';
+import { boardBrowserKey, boardScope, dirty } from '../board/persistence';
 import { s2w } from '../canvas/camera';
 import { activate, dragWith, place } from '../canvas/cards';
 import { hashSeed, renderEdges, renderLinks } from '../canvas/edges';
@@ -147,8 +147,8 @@ const WB_MIME = 'application/x-workbench-items';
 const COPY_FIELDS: { image: string[]; sketch: string[]; web: string[]; ref: string[]; buffer: string[] } & Partial<Record<NodeKind, string[]>> = { image: ['blob', 'src', 'mime', 'iw', 'ih', 'at'], sketch: [], web: ['url'], ref: ['text', 'src', 'srcLabel'], buffer: ['text'],
   pdf: ['path', 'blob', 'src', 'pos', 'pages'] };
 // The last copy, by its text side, for the clipboards that carry no board items: the async clipboard (the palette's paste)
-// and the system clipboard after an image copy. Only a tab of the same board may infer richer content from plain text.
-const clipKey = () => 'wb-clip:v2:' + boardScope;
+// and the system clipboard after an image copy. Only a tab of the same mounted board may infer richer content from plain text.
+const clipKey = () => boardBrowserKey('clipboard');
 function clipRemember(text: string, items: ClipItems): void { if (text && boardScope) store.set(clipKey(), JSON.stringify({ text, items })); }
 export function clipRecall(text: string): ClipItems | null { if (!text || !boardScope) return null; try { const c = JSON.parse(store.get(clipKey())!); return c && c.text === text ? c.items : null; } catch { return null; } }
 function canvasClipOk(): boolean {

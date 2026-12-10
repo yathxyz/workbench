@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
+import { createSocket } from 'node:dgram';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { Frame } from 'playwright-core';
-import { check, section, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, sleep, state, until } from '../shared.mts';
 import { api, dpage, settled } from '../daemon.mts';
 
 const cdn = 'https://cdn.jsdelivr.net/npm/artifact-policy-fixture';
@@ -31,11 +35,11 @@ await section('Artifact frame pins and closed network', async () => {
       return { id: n.id, head: n.head! };
     }, mark);
     node = artifact.id; revision = artifact.head;
-    const card = p.locator(`.node[data-id="${node}"]`), frameSel = `.node[data-id="${node}"] iframe`;
+    const card = p.locator(`.node[data-id="${node}"]`), outer = card.locator('iframe.art-frame');
     const frame = async () => {
-      await p.frameLocator(frameSel).locator('#policy-mark').waitFor({ state: 'attached', timeout: 5000 });
+      await artifactContent(outer).locator('#policy-mark').waitFor({ state: 'attached', timeout: 5000 });
       await p.waitForFunction(id => window.__canvas.live[id]?.hello, artifact.id, { timeout: 5000 });
-      return (await (await p.$(frameSel))!.contentFrame())!;
+      return artifactFrame(outer);
     };
     const publish = async (html: string) => {
       const r = await api('/api/artifact/' + node, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, ifMatch: revision }) });
@@ -54,6 +58,10 @@ await section('Artifact frame pins and closed network', async () => {
 
     await publish(report(scriptUrl, sri(script)));
     const first = await frame();
+    check('Artifact browsing context does not delegate popup authority',
+      !(await (await first.frameElement()).getAttribute('sandbox'))?.split(/\s+/).includes('allow-popups'));
+    const mediaPolicy = await first.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+    check('The artifact sends an explicit browser WebRTC deny policy', mediaPolicy?.split(';').some(v => v.trim() === "webrtc 'block'"), mediaPolicy);
     const m = await measured(first);
     check('Strong exact pins materialize JS and CSS inline; only the host requests those resources',
       m.result === '</script>' && m.color === 'rgb(17, 81, 149)' && m.lang === 'en' && !m.external && requests.length === 2 &&
@@ -130,6 +138,171 @@ await section('Artifact frame pins and closed network', async () => {
     await p.unroute('**/bridge.js');
     await publish(report(scriptUrl, sri(script)));
     check('A later artifact mount retries the serving bridge', (await measured(await frame())).result === '</script>');
+  } finally {
+    if (node) await p.evaluate(id => window.__canvas.removeNode(id!), node).catch(() => {});
+    await p.close();
+  }
+});
+
+await section('Trusted artifact embedding and native link consent', async () => {
+  const p = await dpage(true, { isolated: true });
+  p.setDefaultTimeout(5000);
+  const requests: { path?: string; referer?: string }[] = [];
+  const destination = createServer((req, res) => {
+    requests.push({ path: req.url, referer: req.headers.referer });
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end('<title>Loopback guide</title><p>Guide contents</p>');
+  });
+  let node: string | undefined;
+  try {
+    destination.listen(0, '127.0.0.1');
+    await once(destination, 'listening');
+    const origin = `http://127.0.0.1:${(destination.address() as AddressInfo).port}`;
+    const path = '/guide?chapter=one%20two&literal=%3Cnote%3E';
+    const href = origin + path + '#details';
+    const readHere = origin + '/read-here';
+    const html = `<a id="local" href="#notes">Go to notes</a>
+      <a id="guide" href="${href.replace('&', '&amp;')}" target="_blank"><span>Read the guide</span></a>
+      <p id="notes">Notes</p><button id="read-here">Read here</button>
+      <script>document.getElementById('read-here').onclick = () => location.assign(${JSON.stringify(readHere)});</script>`;
+    node = await p.evaluate(async html => {
+      const n = await window.__canvas.newArtifact('Guide reader \u202e', html, {});
+      await window.__canvas.openView('artifact', { kind: 'artifact', id: n.id });
+      return n.id;
+    }, html);
+    const outer = p.locator(`.artifact-view[data-artifact="${node}"] iframe.art-frame`);
+    const content = artifactContent(outer), link = content.getByText('Read the guide');
+    await link.waitFor();
+    const frame = await artifactFrame(outer);
+    const policy = await outer.contentFrame().locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+    const opaque = await frame.evaluate(() => {
+      try { void parent.document; return false; } catch (e) { return e instanceof DOMException && e.name === 'SecurityError' && self.origin === 'null'; }
+    });
+    const sandbox = (await content.owner().getAttribute('sandbox'))?.split(/\s+/);
+    const contained = policy?.split(';').some(v => v.trim() === "frame-src 'none'") && opaque && !!sandbox?.includes('allow-scripts') &&
+      !sandbox.some(v => v.startsWith('allow-popups') || v.startsWith('allow-top-navigation') || v === 'allow-same-origin');
+    check('A trusted parent constrains the opaque artifact document, not the web-card shell', contained, { policy, opaque, sandbox });
+    if (!contained) return;
+
+    await frame.evaluate(async () => { await (await wb.use('permissions')).state('open'); });
+    const review = p.getByRole('button', { name: 'Link request', exact: true });
+    const dialog = p.getByRole('dialog', { name: 'Open the requested link?' });
+    const deny = dialog.getByRole('button', { name: 'Deny', exact: true });
+    const accept = dialog.getByRole('button', { name: 'Open in new tab', exact: true });
+    const untouched = () => requests.length === 0 && p.context().pages().length === 1;
+    await content.getByText('Go to notes').click();
+    check('Same-document links still work without involving the host',
+      new URL(await frame.evaluate(() => location.href)).hash === '#notes' && await review.isHidden());
+
+    await link.click();
+    await review.waitFor();
+    check('An external link with a popup target only offers a fixed native review; it does not take host focus or reach the destination',
+      await dialog.isHidden() && untouched() && await outer.evaluate(el => document.activeElement === el));
+    await review.evaluate(el => (el as HTMLButtonElement).click());
+    check('Synthetic activation of Link request cannot open consent', await dialog.isHidden());
+    await review.click();
+    const fullAddress = dialog.locator('#artifact-link-address');
+    check('The review starts on Deny and shows the full isolated address and escaped artifact name',
+      await deny.evaluate(el => document.activeElement === el) &&
+      await fullAddress.evaluate(el => getComputedStyle(el).unicodeBidi === 'isolate') &&
+      await fullAddress.textContent() === href && await dialog.locator('#artifact-link-name').textContent() === 'Guide reader \\u202E');
+    await accept.evaluate(el => (el as HTMLButtonElement).click());
+    check('A synthetic click cannot approve an external link', await dialog.isVisible() && untouched());
+    await p.keyboard.press('Enter');
+    check('The focused Deny dismisses the request without opening anything', await review.isHidden() && await dialog.isHidden() && untouched());
+
+    await content.locator('#guide').press('Enter');
+    await review.waitFor();
+    await p.evaluate(() => window.__canvas.openView('canvas'));
+    check('Leaving the originating view dismisses its link without unloading its artifact', await review.isHidden() && !frame.isDetached() && untouched());
+
+    await p.evaluate(id => window.__canvas.openView('artifact', { kind: 'artifact', id }), node);
+    await link.click({ button: 'middle' });
+    await review.waitFor(); await review.click();
+    const [opened] = await Promise.all([p.context().waitForEvent('page', { timeout: 5000 }), accept.click()]);
+    try {
+      await opened.getByText('Guide contents').waitFor();
+      check('Only trusted confirmation opens the reviewed HTTP(S) URL in a new tab without opener or referrer',
+        opened.url() === href && await opened.evaluate(() => opener === null) &&
+        requests.filter(r => r.path !== '/favicon.ico').length === 1 && requests[0]?.path === path && !requests[0].referer, requests);
+    } finally { await opened.close(); }
+    await p.bringToFront();
+
+    // An ordinary page navigation from authored script is independent of the bridge's link listener.
+    // Exercise only once the trusted embedding protection above is known to be installed.
+    await outer.contentFrame().locator('body').evaluate(() => {
+      document.addEventListener('securitypolicyviolation', event => { document.body.dataset.blocked = event.effectiveDirective; });
+    });
+    await content.getByRole('button', { name: 'Read here' }).click();
+    const blocked = await until(() => outer.contentFrame().locator('body').getAttribute('data-blocked').then(v => v === 'frame-src'), 2000, 25);
+    check('The trusted parent blocks native artifact document navigation before the loopback destination receives it',
+      blocked && !requests.some(r => r.path === '/read-here'), requests);
+  } finally {
+    if (node) await p.evaluate(id => window.__canvas.removeNode(id!), node).catch(() => {});
+    await p.close();
+    await new Promise<void>(resolve => destination.close(() => resolve()));
+  }
+});
+
+async function observeStun() {
+  const socket = createSocket('udp4'), observed = { packets: 0 };
+  socket.on('message', data => {
+    if (data.length >= 20 && data.readUInt16BE() === 1 && data.readUInt32BE(4) === 0x2112a442) observed.packets++;
+  });
+  socket.bind(0, '127.0.0.1');
+  await once(socket, 'listening');
+  return { socket, observed, port: socket.address().port };
+}
+
+async function iceOffer(port: number) {
+  const rtc = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${port}` }] });
+  try {
+    rtc.createDataChannel('local diagnostic');
+    await rtc.setLocalDescription(await rtc.createOffer());
+    return rtc;
+  } catch (error) { rtc.close(); throw error; }
+}
+
+await section('Browser WebRTC policy: controlled loopback observation', async () => {
+  const p = await dpage(true, { isolated: true });
+  const version = state.browser.version();
+  let ignoresDirective = false, node: string | undefined;
+  p.on('console', message => { if (/unrecognized.*directive.*\bwebrtc\b/i.test(message.text())) ignoresDirective = true; });
+  try {
+    node = await p.evaluate(async mark => (await window.__canvas.newArtifact('Local media policy diagnostic', mark, {})).id, mark);
+    const outer = p.locator(`.node[data-id="${node}"] .art-frame`);
+    await artifactContent(outer).locator('#policy-mark').waitFor({ state: 'attached', timeout: 5000 });
+    const frame = await artifactFrame(outer);
+    const embedding = await outer.contentFrame().locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+    const media = await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+    if (!embedding?.includes("frame-src 'none'") || !media?.includes("webrtc 'block'")) {
+      check('Loopback observation requires the installed browser policies', false, { embedding, media });
+      return;
+    }
+
+    const control = await observeStun();
+    try {
+      const peer = await p.evaluateHandle(iceOffer, control.port);
+      try { await until(() => control.observed.packets > 0, 2500, 25); }
+      finally { await peer.evaluate(rtc => rtc.close()); await peer.dispose(); }
+    } finally { control.socket.close(); }
+    check(`Chromium ${version}: the unrestricted control sends STUN to the loopback observer`, control.observed.packets > 0, control.observed);
+    if (!control.observed.packets) return;
+
+    const confined = await observeStun();
+    try {
+      let policyError = false;
+      const peer = await frame.evaluateHandle(iceOffer, confined.port).catch(error => {
+        if (!/\b(?:SecurityError|NotAllowedError)\b/.test(String(error))) throw error;
+        policyError = true;
+      });
+      try { await sleep(2500); }
+      finally { if (peer) { await peer.evaluate(rtc => rtc.close()); await peer.dispose(); } }
+      const data = { browser: version, controlStun: control.observed.packets, artifactStun: confined.observed.packets, ignoresDirective, policyError };
+      console.log('WebRTC loopback observation:', data);
+      if (ignoresDirective) console.log(`Chromium ${version} does not recognize CSP webrtc; no WebRTC egress guarantee on that build.`);
+      else check('The installed browser WebRTC policy sends no loopback STUN', confined.observed.packets === 0, data);
+    } finally { confined.socket.close(); }
   } finally {
     if (node) await p.evaluate(id => window.__canvas.removeNode(id!), node).catch(() => {});
     await p.close();

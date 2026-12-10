@@ -12,8 +12,8 @@ export const EXIT_HUB = 'the Workbench hub restarted';   // app.js EXIT_TEXT.hub
 
 // After the forwarder handshake the harness reports its info, then one {event, what} per control on stdin.
 /* The harness's info line (harness.py info()) and its answers to control lines. */
-interface UiFolderDaemon { origin: string; base: string; socket: string; token: string; host: string; home: string }
-interface UiHarnessInfo { web: string; caddy: string; mount: string; folder?: UiFolderDaemon; caddySocket: string; caddyConfigDir: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string }; apiHosts: { near: string; far: string } }
+interface UiFolderDaemon { origin: string; base: string; sameOriginBase: string; socket: string; token: string; host: string; home: string }
+interface UiHarnessInfo { web: string; caddy: string; mount: string; mountAlias: string; folder?: UiFolderDaemon; caddySocket: string; caddyConfigDir: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string }; apiHosts: { near: string; far: string } }
 interface UiHarnessEvent { event: string; what: string }
 const hEvents: UiHarnessEvent[] = [];
 let harness: ChildProcessWithoutNullStreams;

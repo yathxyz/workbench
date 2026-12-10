@@ -4,6 +4,7 @@ import { cam } from '../canvas/camera';
 import { setTool } from '../canvas/input';
 import { jumpBuffer, jumpNode } from '../canvas/nodes';
 import { makeArtifactView, syncArtifactPresentations } from '../cards/artifact';
+import { dismissArtifactLink } from '../cards/artifact-link';
 import { pdfQuoteJump } from '../cards/pdf';
 import { $, el, isolatedText } from '../core/dom';
 import { FR, live, nodeList, S, tool } from '../core/state';
@@ -175,6 +176,7 @@ function showView(next: BoardView, targeted: boolean) {
   if (changed || targeted) { cancelKeySurface(); advanceViewNavigation(); }
   if (changed) {
     navigation?.dismiss();
+    dismissArtifactLink();
     hashCancelRestore();
     if (next.id !== 'ranger' && next.id !== 'canvas') hashLeaveAddress();
   }

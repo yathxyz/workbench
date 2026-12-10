@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, Frame, FrameLocator, Locator, Page } from 'playwright-core';
 
 // Types only: the globals the checks set in the page, and the artifact runtime's `wb` inside artifact frames.
 declare global { interface Window { __got: number; __cm: boolean[]; __rcCam: Cam; __pastes: number; __xss?: number; __n56: Element | null; __n62menus: number; __n32?: number; __xss31?: number } }
@@ -16,6 +16,14 @@ export const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-ui-'));
 export const webFixtureHost = `${path.basename(TMP).toLowerCase()}.invalid`;
 export const serveWebFixture = (p: Page, url: string) => p.context().route(url, route =>
   route.fulfill({ contentType: 'text/html', body: '<title>Web card fixture</title>' }));
+
+// The shell owns the outer .art-frame; only its nested .art-content runs the artifact.
+export function artifactContent(outer: Locator): FrameLocator {
+  return outer.contentFrame().frameLocator('iframe.art-content');
+}
+export async function artifactFrame(outer: Locator): Promise<Frame> {
+  return (await (await artifactContent(outer).owner().elementHandle({ timeout: 5000 })).contentFrame())!;
+}
 
 // Values passed from earlier checks, in run order.
 class UiState {

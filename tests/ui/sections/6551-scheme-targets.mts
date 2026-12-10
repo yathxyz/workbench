@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { H, dpage, settled } from '../daemon.mts';
-import { check, section, until } from '../shared.mts';
+import { artifactContent, check, section, until } from '../shared.mts';
 
 function fixtureNotes() {
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'scheme-targets-'));
@@ -193,7 +193,7 @@ document.querySelector('#write').onclick = async () => {
     await p.waitForFunction(id => !!window.__canvas.live[id]?.frame, source);
     await fromFrame(p, source)('artifact', { kind: 'artifact', id });
     const iframe = `.artifact-view[data-artifact="${id}"] iframe`;
-    const artifact = p.frameLocator(iframe), result = artifact.locator('#result');
+    const artifact = artifactContent(p.locator(iframe)), result = artifact.locator('#result');
     await result.waitFor();
     const authority = await result.evaluate(async () => {
       let parentBlocked = false;
@@ -202,7 +202,7 @@ document.querySelector('#write').onclick = async () => {
     });
     check('Scheme opens the published artifact in an isolated frame with DB still ungranted',
       authority.origin === 'null' && authority.parentBlocked && authority.db === 'prompt' &&
-      !(await p.locator(iframe).getAttribute('sandbox'))?.includes('allow-same-origin'), authority);
+      !(await artifact.owner().getAttribute('sandbox'))?.includes('allow-same-origin'), authority);
 
     let writes = 0;
     p.on('request', r => { if (r.method() === 'PUT' && new URL(r.url()).pathname === '/api/db/' + id) writes++; });

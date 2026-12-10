@@ -1,4 +1,4 @@
-import { check, section } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact navigation receipts and pending lifetime', async () => {
@@ -7,8 +7,8 @@ await section('Artifact navigation receipts and pending lifetime', async () => {
   try {
     const frameFor = async (id: string) => {
       const selector = `.node[data-id="${id}"] iframe`;
-      await P.frameLocator(selector).locator('p').waitFor();
-      return (await (await P.$(selector))!.contentFrame())!;
+      await artifactContent(P.locator(selector)).locator('p').waitFor();
+      return artifactFrame(P.locator(selector));
     };
     const review = P.locator('#navigation-review'), dialog = P.locator('#navigation-dialog');
     const submit = async (frame: Awaited<ReturnType<typeof frameFor>>, view = 'editor') => frame.evaluate(async view =>

@@ -1,4 +1,4 @@
-import { boardScope, changed, clearSaveTimer, dirty, save, saveT } from '../board/persistence';
+import { boardBrowserKey, boardScope, changed, clearSaveTimer, dirty, save, saveT } from '../board/persistence';
 import { statusRender } from '../board/shell-tools';
 import { cam, lastLod, scheduleBufAddr, showBufAddr } from '../canvas/camera';
 import { activate } from '../canvas/cards';
@@ -254,7 +254,7 @@ export function frBoot(): Promise<EdwinApi> {
       frMoved(buf, to, false);
       frFollowViewMove(Ed, buf, to);
     });
-    const recoveryKey = frRecoveryKey = boardScope ? 'wb-edit-pending-' + boardScope : null;
+    const recoveryKey = frRecoveryKey = boardScope ? boardBrowserKey('edit-pending') : null;
     const mount = appPath('/'), cidKey = mount === '/' ? 'wb-edit-cid' : 'wb-edit-cid:' + mount;
     const recovery = recoveryKey && frSession.get(recoveryKey);
     let pending: unknown; if (recovery) try { pending = JSON.parse(recovery); } catch {}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright-core';
-import { api, dpage } from '../daemon.mts';
+import { dpage } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
 const layout = '#v-editor-layout', maxStateLength = 2 * 1024 * 1024;
@@ -8,19 +8,13 @@ const openLayout = (p: Page) => p.evaluate(() => window.__canvas.openView('edito
 const openCanvas = (p: Page) => p.evaluate(async () => {
   try { await window.__canvas.openView('canvas'); } catch (e) { return String(e); }
 });
-async function layoutKey() {
-  const response = await api('/api/board');
-  const scope = response.headers.get('x-workbench-board-scope');
-  await response.body?.cancel();
-  assert.ok(scope);
-  return `wb-view-${scope}:v1:editor-layout`;
-}
+const layoutKey = (p: Page) => p.evaluate(() => `${window.__canvas.viewKey()}:v1:editor-layout`);
 const seed = (p: Page, key: string, raw: string) => p.evaluate(({ key, raw }) => localStorage.setItem(key, raw), { key, raw });
 
 await section('Editor layout rejects oversized raw state without parsing it', async () => {
-  const key = await layoutKey();
   const p = await dpage(true, { isolated: true });
   try {
+    const key = await layoutKey(p);
     const parsedLength = await p.evaluate(async ({ key, maxStateLength }) => {
       const raw = '{"sidebarOpen":false,"sidebar":{"extra":' + '['.repeat(20000) + '0' + ']'.repeat(20000) + '}}' +
         ' '.repeat(maxStateLength);
@@ -39,10 +33,10 @@ await section('Editor layout rejects oversized raw state without parsing it', as
 });
 
 await section('Closed Files sidebar storage retains only its location', async () => {
-  const key = await layoutKey();
   const p = await dpage(true, { isolated: true });
   const sidebar = { origin: 'fs:~', directory: 'root' };
   try {
+    const key = await layoutKey(p);
     await seed(p, key, JSON.stringify({ sidebarOpen: false, sidebar: { ...sidebar, extra: { deep: ['not a location'] } } }));
     await openLayout(p);
     const files = p.locator(layout).getByRole('button', { name: 'Files', exact: true });
@@ -61,9 +55,9 @@ await section('Closed Files sidebar storage retains only its location', async ()
 });
 
 await section('A compact but deeply nested closed sidebar cannot block a view switch', async () => {
-  const key = await layoutKey();
   const p = await dpage(true, { isolated: true });
   try {
+    const key = await layoutKey(p);
     await seed(p, key, '{"sidebarOpen":false,"sidebar":{"origin":"fs:~","directory":"root","extra":' +
       '['.repeat(20000) + '0' + ']'.repeat(20000) + '}}');
     await openLayout(p);
@@ -73,7 +67,6 @@ await section('A compact but deeply nested closed sidebar cannot block a view sw
 });
 
 await section('A large supported layout restores; an un-restorable update does not replace it', async () => {
-  const key = await layoutKey();
   const p = await dpage(true, { isolated: true });
   try {
     const groups = Array.from({ length: 5 }, (_, g) => ({ group: { selected: 0,
@@ -88,6 +81,7 @@ await section('A large supported layout restores; an un-restorable update does n
       target.id += 'x'.repeat(n); padding -= n;
     }
     assert.equal(padding, 0);
+    const key = await layoutKey(p);
     await seed(p, key, JSON.stringify(value));
     await openLayout(p);
     const panes = p.locator(layout + ' .layout-group');

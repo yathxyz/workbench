@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { Frame } from 'playwright-core';
-import { check, section } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Editor layout artifact tabs use the opaque artifact bridge', async () => {
@@ -24,12 +24,12 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
     const card = `.node[data-id="${source}"]`, layout = '#v-editor-layout', root = p.locator(layout);
     const sourcePane = `${layout} .layout-artifact[data-artifact="${source}"]`;
     const targetPane = `${layout} .layout-artifact[data-artifact="${target}"]`;
-    const sourceFrame = `${sourcePane} iframe`, probe = p.frameLocator(sourceFrame).locator('#probe');
+    const sourceFrame = `${sourcePane} iframe`, probe = artifactContent(p.locator(sourceFrame)).locator('#probe');
     const pickSource = async () => {
       await root.getByRole('button', { name: 'Open artifact…', exact: true }).click();
       await p.locator('#pal-list .pi').filter({ hasText: 'Tab source' }).click();
       await probe.waitFor();
-      return (await (await p.$(sourceFrame))!.contentFrame())!;
+      return artifactFrame(p.locator(sourceFrame));
     };
     const sourceTab = root.getByRole('tab', { name: 'Tab source', exact: true });
     const targetTab = root.getByRole('tab', { name: 'Tab destination', exact: true });
@@ -44,8 +44,8 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
       return permissions.state('open');
     });
 
-    await p.frameLocator(`${card} iframe`).locator('#probe').waitFor();
-    const cardFrame = (await (await p.$(`${card} iframe`))!.contentFrame())!;
+    await artifactContent(p.locator(`${card} iframe`)).locator('#probe').waitFor();
+    const cardFrame = await artifactFrame(p.locator(`${card} iframe`));
     const consent = cardFrame.evaluate(async () => (await wb.use('permissions')).request(['open', 'downloads']));
     for (let i = 0; i < 2; i++) {
       await p.click('#grant-review');
@@ -80,7 +80,7 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
     await review.click();
     check('The host review identifies the artifact tab destination', (await p.locator('#navigation-target').innerText()).includes(target));
     await p.click('#navigation-open');
-    await p.frameLocator(`${targetPane} iframe`).locator('#destination').waitFor();
+    await artifactContent(p.locator(`${targetPane} iframe`)).locator('#destination').waitFor();
 
     const denied = await submit(frame, scratch);
     const deniedDownload = await frame.evaluate(async () => (await wb.use('downloads')).save({ filename: 'hidden.txt', data: 'hidden' })
@@ -125,8 +125,8 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
       const tool = window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'publish_artifact');
       await tool.run({ id, html: '<p id="new-revision">A different revision</p>', capabilities: { open: {} } });
     }, source);
-    await p.frameLocator(sourceFrame).locator('#new-revision').waitFor();
-    const newFrame = (await (await p.$(sourceFrame))!.contentFrame())!;
+    await artifactContent(p.locator(sourceFrame)).locator('#new-revision').waitFor();
+    const newFrame = await artifactFrame(p.locator(sourceFrame));
     check('Publishing remounts the tab without inheriting the old revision decision', await tryLeader(newFrame) === 'prompt');
     await Promise.all([
       p.waitForEvent('framedetached', f => f === newFrame),

@@ -1,5 +1,5 @@
 import { ORIGIN, newDaemonPage } from '../daemon.mts';
-import { check, section } from '../shared.mts';
+import { artifactContent, check, section } from '../shared.mts';
 
 await section('Key sequences and replay stay with their originating surface and view', async () => {
   const p = await newDaemonPage({ isolated: true });
@@ -87,7 +87,7 @@ await section('Key sequences and replay stay with their originating surface and 
     await p.keyboard.press('Escape'); await show('canvas');
 
     const frame = p.locator(`.node[data-id="${fixture.artifact}"] iframe`);
-    const input = frame.contentFrame().getByRole('textbox', { name: 'Artifact draft' });
+    const input = artifactContent(frame).getByRole('textbox', { name: 'Artifact draft' });
     await input.focus(); await leader(); await menu.waitFor();
     await input.focus(); await leader();
     await input.evaluate(async () => (await wb.use('permissions')).state('open'));

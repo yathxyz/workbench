@@ -1,5 +1,5 @@
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
-import { check, section } from '../shared.mts';
+import { artifactContent, check, section } from '../shared.mts';
 
 await section('Host and artifact leaders exclude IME/dead/AltGr input, and native paste follows the platform and logical key', async () => {
   const p = await newDaemonPage({ isolated: true });
@@ -59,7 +59,7 @@ await section('Host and artifact leaders exclude IME/dead/AltGr input, and nativ
       });
       const which = p.locator('#which-key'), host = p.locator('#host-physical-keys');
       const frame = p.locator(`.node[data-id="${id}"] iframe`);
-      const artifact = frame.contentFrame().getByRole('textbox', { name: 'Artifact entry' });
+      const artifact = artifactContent(frame).getByRole('textbox', { name: 'Artifact entry' });
       const bridgeSettled = () => artifact.evaluate(async () => (await wb.use('permissions')).state('open'));
       await artifact.waitFor(); await bridgeSettled();
 

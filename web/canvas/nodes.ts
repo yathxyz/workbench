@@ -3,12 +3,11 @@ import { DESK, dirty, OVL, viewSave } from '../board/persistence';
 import { animateTo, cam, camTarget, cancelCardFlight, lastLod, leaveFocus, pushHistory, s2w, w2s } from './camera';
 import { activate, deactivate, mount, mountRestored, renderTree, updateAllTitles } from './cards';
 import { extractEdges, flowPipe, renderEdges, renderLinks } from './edges';
-import { frameTouchDrop } from './input';
 import { containerAt, depthOf, placeAny, relayout, restack, SEP, separate } from './layout';
 import { ignoreRemoval, rememberRemoval } from './removal';
 import { pickChip, PICKED, reveal, SEL } from './selection';
 import { detachArrowEnds, extractOrdered } from './shapes';
-import { blockCardsChanged, HOSTS } from '../cards/artifact';
+import { blockCardsChanged } from '../cards/artifact';
 import { pdfClose, pdfJumpQuote, pdfSel } from '../cards/pdf';
 import { captureCardSession, restoreCardSession } from '../cards/session-undo';
 import { quietPty, shellName } from '../cards/terminal';
@@ -76,7 +75,6 @@ function unmountCard(n: BoardNode) {
   L.ro?.disconnect();
   clearTimeout(L.fitT);
   L.term?.dispose();
-  if (L.frame?.contentWindow) { HOSTS.delete(L.frame.contentWindow); frameTouchDrop(id); }
   if (FR.on) frUnmount(id);
   cardGhost(L.el);
   L.el.remove();

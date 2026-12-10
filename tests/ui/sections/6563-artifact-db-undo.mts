@@ -1,6 +1,6 @@
 import type { Page } from 'playwright-core';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
-import { check, section, until } from '../shared.mts';
+import { artifactContent, check, section, until } from '../shared.mts';
 
 const id = 'n_artifact_db_undo', dbUrl = `/api/db/${id}`, revision = 'synthetic-db-revision';
 const cardSelector = `.node[data-id="${id}"]`;
@@ -33,7 +33,7 @@ async function open(p: Page, initial: Board, server: ArtifactNode['db']) {
   });
   await p.goto(ORIGIN + '/');
   await p.waitForFunction(() => window.__canvas?.BOOTED && window.L?.get('wb-canvas-map'));
-  await p.frameLocator(`${cardSelector} iframe`).locator('#read[data-ready]').waitFor();
+  await artifactContent(p.locator(`${cardSelector} iframe`)).locator('#read[data-ready]').waitFor();
   await p.locator(`${cardSelector} button[title="Permissions: what this page may use"]`).click();
   await p.getByRole('dialog', { name: 'Artifact permissions', exact: true }).getByRole('button', { name: 'Allow db', exact: true }).click();
   return writes;
@@ -45,10 +45,10 @@ async function remove(p: Page) {
 async function undo(p: Page) {
   await p.locator('#viewport').focus();
   await p.keyboard.press('Control+z');
-  await p.frameLocator(`${cardSelector} iframe`).locator('#read').waitFor({ state: 'attached' });
+  await artifactContent(p.locator(`${cardSelector} iframe`)).locator('#read').waitFor({ state: 'attached' });
 }
 async function read(p: Page) {
-  const frame = p.frameLocator(`${cardSelector} iframe`), result = frame.locator('#result');
+  const frame = artifactContent(p.locator(`${cardSelector} iframe`)), result = frame.locator('#result');
   await frame.locator('#read').press('Enter');
   await result.filter({ hasText: /\S/ }).waitFor({ state: 'attached' });
   return result.textContent();
@@ -62,7 +62,7 @@ await section('Artifact removal undo preserves and flushes an authoritative empt
     const now = new Date();
     await p.clock.install({ time: now });
     await p.clock.pauseAt(new Date(+now + 1000));
-    const frame = p.frameLocator(`${cardSelector} iframe`);
+    const frame = artifactContent(p.locator(`${cardSelector} iframe`));
     await frame.locator('#delete').press('Enter');
     await frame.locator('#result').filter({ hasText: 'Deleted' }).waitFor({ state: 'attached' });
     await remove(p);
