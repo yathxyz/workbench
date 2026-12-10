@@ -2,6 +2,7 @@ import { SESS, watchSessions } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
 import { AcpBackend, type AcpComposerDraft, mountAcp } from '../cards/agent';
+import { PtyBackend } from '../cards/terminal';
 import { el } from '../core/dom';
 
 export const OBS: Record<string, ObservedSession> = Object.create(null);
@@ -41,7 +42,8 @@ function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef
       const draft = live.backend.composerDraft();
       if (draft.text) store.set(key, draft);
     }
-    if (node.kind === 'term' && node._attach) live.backend?.kill?.(); else live.backend?.dispose?.();
+    if (node.kind === 'term' && node._attach && live.backend instanceof PtyBackend) live.backend.closeObservedHelper();
+    else live.backend?.dispose?.();
     live.ro?.disconnect(); clearTimeout(live.fitT); host.remove();
     // xterm queues its initial viewport sync even when disposed immediately.
     if (live.term) setTimeout(() => live.term!.dispose(), 0);

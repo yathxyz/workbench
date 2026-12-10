@@ -34,6 +34,7 @@ export class LayoutText {
   private pageBuf?: string;
   private page?: PageNode;
   private state: TextState;
+  private savedPageBuf?: string;
   private readonly ctx: ViewContext;
   private readonly changed?: () => void;
   readonly ref: TextRef;
@@ -56,11 +57,12 @@ export class LayoutText {
     const { target } = this.snapshot();
     if (target.kind !== 'page') return;
     const n = S.nodes[target.id];
-    if (n !== this.page || (n?.kind === 'buffer' && frBufNow(n.buf ?? '') !== frBufNow(this.pageBuf ?? ''))) {
-      this.close(); this.state = { target };
+    const page = n?.kind === 'buffer' ? n : undefined;
+    if (page !== this.page || frBufNow(page?.buf ?? '') !== frBufNow(this.pageBuf ?? '')) {
+      this.close();
       void this.open({}, false).catch(() => {});
-    } else if (n?.kind === 'buffer' && !this.frame) {
-      const pre = this.element.querySelector('pre'); if (pre) pre.textContent = roText(n);
+    } else if (page && !this.frame) {
+      const pre = this.element.querySelector('pre'); if (pre) pre.textContent = roText(page);
     }
   }
   async open(position: TextPosition, focus: boolean) {
@@ -93,7 +95,11 @@ export class LayoutText {
       host.previousElementSibling?.remove();
       const { pos: requestedPos, line, start: requestedStart } = position;
       const suppliedPoint = requestedPos !== undefined || line !== undefined;
-      setPosition(frame, { pos: requestedPos ?? pos, line, start: requestedStart ?? (suppliedPoint ? undefined : start) });
+      // The page ID can return while its previous file or buffer does not.
+      const restore = this.savedPageBuf === undefined || frBufNow(this.savedPageBuf) === buffer.id;
+      this.savedPageBuf = undefined;
+      setPosition(frame, { pos: requestedPos ?? (restore ? pos : undefined), line,
+        start: requestedStart ?? (restore && !suppliedPoint ? start : undefined) });
       frWatchViewFrame(frame, signal, this.changed);
       this.changed?.();
       if (shouldFocus(frame) && intent === viewFocusIntent && nav === viewNavigation && document.activeElement === origin) frame.focus();
@@ -106,6 +112,7 @@ export class LayoutText {
   }
   close() {
     this.state = this.snapshot();
+    if (this.frame) this.savedPageBuf = this.state.target.kind === 'page' ? this.frame.buffer.id : undefined;
     this.controller?.abort(); this.controller = undefined; this.frame = undefined;
     this.opened = undefined; this.page = undefined; this.pageBuf = undefined;
     this.element.replaceChildren();

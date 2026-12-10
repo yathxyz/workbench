@@ -19,13 +19,13 @@ const RO_OFF = 'Page editing needs edwind';
 export const RO_FILE = 'the full text of a file page needs edwind';
 export const roText = (n: PageNode): string => (n.buf ? n.snap ?? '' : n.text || '');
 export const roNotice = (n: PageNode): string => RO_OFF + (n.buf ? ` · ${n.buf}` : '');
-export function roMountPage(n: PageNode, L: MountedLive) {
+export function roMountPage(n: PageNode, L: MountedLive, keepAnchors = false) {
   L.snap = el('pre', 'ro-text'); L.off = el('div', 'fr-off ro-off', roNotice(n)); L.chips = el('div', 'fr-anchors');
   L.body.append(L.snap, L.off, L.chips);
   L.backlinks = el('div', 'backlinks'); L.body.append(L.backlinks);
   L.inkLines = svgEl('svg', { class: 'ink-lines' }); L.body.append(L.inkLines);
-  const t = n.text || '';
-  if (!n.buf) for (const a of n.anchors || []) a.pos = relocate(t, a);
+  // Fresh mounts can relocate persisted marks; undo remounts already live positions.
+  if (!keepAnchors && !n.buf) for (const a of n.anchors || []) a.pos = relocate(n.text || '', a);
   L.snap.addEventListener('scroll', () => { scheduleLineInk(n.id); roOverlays(n.id); }, { passive: true });
   // a resize rewraps the text: line-anchored ink, labelled anchors and tear-out controls move with the lines
   L.ro = new ResizeObserver(() => { scheduleLineInk(n.id); roOverlays(n.id); }); L.ro.observe(L.snap);

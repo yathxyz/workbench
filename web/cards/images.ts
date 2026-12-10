@@ -5,9 +5,10 @@ import { activate, dragWith, place } from '../canvas/cards';
 import { hashSeed, renderEdges, renderLinks } from '../canvas/edges';
 import { renderInk, strokeWorldPts } from '../canvas/ink';
 import { relayout } from '../canvas/layout';
-import { addNode, type AddNodeArg, removeNode, viewCenterWorld } from '../canvas/nodes';
-import { clearDrop, dropInto, hoverDrop, pickChip, pickClear, PICKED, pickToggle, renderPicked, SEL } from '../canvas/selection';
-import { addShape, arrowEnds, removeShape, renderShapes, SHAPE_TOOLS } from '../canvas/shapes';
+import { addNode, type AddNodeArg, viewCenterWorld } from '../canvas/nodes';
+import { ignoreRemoval } from '../canvas/removal';
+import { clearDrop, dropInto, hoverDrop, pickChip, pickClear, PICKED, pickToggle, removeItems, renderPicked, SEL } from '../canvas/selection';
+import { addShape, arrowEnds, renderShapes, SHAPE_TOOLS } from '../canvas/shapes';
 import { webUrlOk } from './create';
 import { isPdfFile, pdfsOnCanvas, pdfUrl } from './pdf';
 import { clamp, clipboardHeld, el, HDR, store, uid } from '../core/dom';
@@ -196,7 +197,7 @@ function clipNote(skipped: BoardNode[]): string {
   return ` Not copied: ${skipped.length} (${kinds.join(', ')}).`;
 }
 function clipCopy(ev: ClipboardEvent, cut: boolean) {
-  if (!canvasClipOk() || !ev.clipboardData) return;
+  if (!canvasClipOk() || !ev.clipboardData || (cut && ignoreRemoval())) return;
   const sel = getSelection(); if (sel && !sel.isCollapsed && String(sel).trim()) return;   // selected text copies as text
   const got = copyItems(); if (!got) return;
   ev.preventDefault();
@@ -206,11 +207,9 @@ function clipCopy(ev: ClipboardEvent, cut: boolean) {
   ev.clipboardData.setData('text/plain', got.text); clipRemember(got.text, it);
   const parts: string[] = []; if (it.cards.length) parts.push(it.cards.length + (it.cards.length === 1 ? ' card' : ' cards')); if (it.strokes.length) parts.push(it.strokes.length + ' strokes'); if (it.shapes.length) parts.push(it.shapes.length + (it.shapes.length === 1 ? ' shape' : ' shapes'));
   if (cut) {
-    const gone = new Set(it.strokes.map(x => x.id)), owners = new Set(S.strokes.filter(x => gone.has(x.id)).map(x => x.owner || null));
-    S.strokes = S.strokes.filter(x => !gone.has(x.id)); owners.forEach(o => renderInk(o));
-    for (const s of it.shapes) removeShape(s.id);
-    for (const id of got.ids) if (S.nodes[id]) removeNode(id);
-    pickClear(); dirty();
+    const strokes = new Set(it.strokes.map(x => x.id)), shapes = new Set(it.shapes.map(x => x.id));
+    removeItems(got.ids.map(id => S.nodes[id]), S.strokes.filter(x => strokes.has(x.id)), S.shapes.filter(x => shapes.has(x.id)), parts.join(', '));
+    pickClear();
   }
   // one image with nothing drawn on it also goes on the system clipboard as the image, for another program
   const one = it.cards.length === 1 && !it.strokes.length && !it.shapes.length && it.cards[0].kind === 'image' ? it.cards[0] : null;

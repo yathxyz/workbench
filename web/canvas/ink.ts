@@ -2,8 +2,9 @@ import { dirty } from '../board/persistence';
 import { cam, lastLod, s2w, w2s } from './camera';
 import { barrel, grabPan } from './input';
 import { vpRect } from './layout';
+import { ignoreRemoval, rememberRemoval } from './removal';
 import { inkHidden, SEL } from './selection';
-import { arrowEnds, removeShape, shapeHidden } from './shapes';
+import { arrowEnds, geometryRemoval, shapeHidden, type GeometryRemoval } from './shapes';
 import { clamp, HDR, svgEl, uid, V } from '../core/dom';
 import { FR, inkColor, inkLive, inkWorld, live, S, viewport } from '../core/state';
 import { frameAt, nodeAt } from '../pages/address';
@@ -90,7 +91,7 @@ export function commitStroke(pts: [number, number, number][], sim: boolean, size
   }
   S.strokes.push(s); renderInk(s.owner); dirty();
 }
-function eraseAt(clientX: number, clientY: number) {
+function eraseAt(clientX: number, clientY: number, tx: GeometryRemoval) {
   const r = vpRect(), w = s2w(clientX - r.left, clientY - r.top), thr = 9 / cam().z;
   const shapeHit = S.shapes.filter(s => {   // only what is shown: a desk or a closed deck hides the rest
     if (shapeHidden(s)) return false;
@@ -98,21 +99,29 @@ function eraseAt(clientX: number, clientY: number) {
     const { x1, y1, x2, y2 } = arrowEnds(s), dx = x2 - x1, dy = y2 - y1, t = clamp(((w.x - x1) * dx + (w.y - y1) * dy) / (dx * dx + dy * dy || 1), 0, 1);
     return Math.hypot(x1 + t * dx - w.x, y1 + t * dy - w.y) < thr;
   });
-  if (shapeHit.length) { shapeHit.forEach(s => removeShape(s.id)); }
-  const hit = S.strokes.filter(s => !inkHidden(s) && strokeWorldPts(s).some(([x, y]) => Math.hypot(x - w.x, y - w.y) < thr + s.size / 2));
-  if (!hit.length) return;
-  S.strokes = S.strokes.filter(s => !hit.includes(s));
-  new Set(hit.map(s => s.owner)).forEach(o => renderInk(o || null));
-  dirty();
+  const strokeHit = S.strokes.filter(s => !inkHidden(s) && strokeWorldPts(s).some(([x, y]) => Math.hypot(x - w.x, y - w.y) < thr + s.size / 2));
+  if (!shapeHit.length && !strokeHit.length) return false;
+  tx.remove(strokeHit, shapeHit); return true;
 }
 export function startInk(ev: PointerEvent, erasing: boolean | number) {
+  if (erasing && ignoreRemoval()) return;
   const pid = ev.pointerId;
   viewport.setPointerCapture(pid);
   const r = viewport.getBoundingClientRect();
   if (erasing) {
-    eraseAt(ev.clientX, ev.clientY);
-    const mv = (e: PointerEvent) => { if (e.pointerId !== pid) return; if (barrel(e)) { up(e); grabPan(e); } else eraseAt(e.clientX, e.clientY); };
-    const up = (e: PointerEvent) => { if (e.pointerId !== pid) return; viewport.removeEventListener('pointermove', mv); viewport.removeEventListener('pointerup', up); viewport.removeEventListener('pointercancel', up); };
+    const tx = geometryRemoval(), board = S, strokes = S.strokes, shapes = S.shapes;
+    const sameBoard = () => S === board && S.strokes === strokes && S.shapes === shapes;
+    let erased = eraseAt(ev.clientX, ev.clientY, tx);
+    const mv = (e: PointerEvent) => {
+      if (e.pointerId !== pid) return;
+      if (barrel(e)) { up(e); grabPan(e); }
+      else if (sameBoard() && eraseAt(e.clientX, e.clientY, tx)) erased = true;
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== pid) return;
+      viewport.removeEventListener('pointermove', mv); viewport.removeEventListener('pointerup', up); viewport.removeEventListener('pointercancel', up);
+      if (erased && sameBoard()) rememberRemoval('erased ink and shapes', tx.restore);
+    };
     viewport.addEventListener('pointermove', mv); viewport.addEventListener('pointerup', up); viewport.addEventListener('pointercancel', up);
     return;
   }

@@ -1,8 +1,8 @@
-import { ask } from '../board/connection';
+import { ask, type AskChoices } from '../board/connection';
 import { toast } from './chrome';
 import { installKeyHelp } from './describe';
 import { callCommand, keymap } from './host-keys';
-import { viewById, viewIds, type BoardView } from '../views/registry';
+import { mapViews, viewById, watchViews, type BoardView } from '../views/registry';
 import { openView, VIEW, viewNavigation } from '../views/switch';
 
 export type CommandName = `wb-${string}`;
@@ -23,10 +23,10 @@ const definitions = new Map<CommandName, (r: Runtime) => void>();
 const bindings = new Set<(r: Runtime) => void>();
 const available = new Map<string, Available>(); // presentation predicates, not authorization
 
-function readArgument(Ed: EdwinApi, prompt: string, initial = '', choices?: () => string[]): Promise<string> {
-  if (document.activeElement?.closest('.edwin-frame')) return Ed.readMini(prompt, initial, choices ?? (() => []), { require: !!choices });
+function readArgument(Ed: EdwinApi, prompt: string, initial = '', choices?: AskChoices): Promise<string> {
+  if (document.activeElement?.closest('.edwin-frame')) return Ed.readMini(prompt, initial, choices?.read ?? (() => []), { require: !!choices });
   const { promise, resolve, reject } = Promise.withResolvers<string>();
-  ask(prompt, initial, resolve, { raw: true, cancel: () => reject(new Error('Command cancelled')) });
+  ask(prompt, initial, resolve, { raw: true, choices, cancel: () => reject(new Error('Command cancelled')) });
   return promise;
 }
 
@@ -263,11 +263,17 @@ function decodeTarget(L: EdwinLisp, target: unknown): JsonObject {
   return record(target, 0);
 }
 
+const viewIds: AskChoices = { read: () => mapViews(v => v.id), watch: watchViews };
+
 export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
   if (image?.L === L) return;
   installKeyHelp(L, Ed);
   Ed.defineKey(keymap('global'), 'C-h k', L.intern('describe-key'));
   Ed.defineKey(keymap('global'), 'C-h c', L.intern('describe-key-briefly'));
+  L.D('wb-views', '', 'Return the registered Workbench views as an alist of (ID . TITLE) string pairs.', args => {
+    if (args.length) return L.signal('user-error', 'wb-views expects no arguments');
+    return L.listOf(mapViews(({ id, title }) => L.cons(id, title)));
+  });
   L.CMD('wb-open-view', async () => [await readArgument(Ed, 'Open Workbench view: ', '', viewIds)], 'VIEW [TARGET]',
     'Ask this Workbench tab to open VIEW, optionally on a TARGET alist. Return #t when dispatched; the board reports navigation errors.', args => {
       const [view, target] = args;

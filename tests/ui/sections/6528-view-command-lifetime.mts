@@ -44,7 +44,7 @@ await section('Holding D cannot request Navigator deletion', async () => {
     check('Auto-repeat does not remove a Navigator card or ask for approval', await hasFirst(p) && !await p.locator('dialog:modal').count());
     if (!await hasFirst(p)) return;
     await p.keyboard.press('Shift+D');
-    check('Ignoring auto-repeat leaves the prefix intact for a separate press', await p.locator('dialog:modal').count() === 1 && await hasFirst(p));
+    check('Ignoring auto-repeat leaves the prefix intact for a separate press', !await hasFirst(p) && !await p.locator('dialog:modal').count());
   } finally { await p.close(); }
 });
 
@@ -66,56 +66,25 @@ await section('Named Navigator commands cannot act on a hidden selection', async
   } finally { await p.close(); }
 });
 
-await section('Navigator deletion needs independent approval of the still-current selection', async () => {
+await section('Navigator deletion and undo belong to this board', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
-  const dialog = p.locator('dialog:modal'), approve = dialog.getByRole('button', { name: /delete/i });
   const askDelete = async () => { await p.keyboard.press('Shift+D'); await p.keyboard.press('Shift+D'); };
   try {
     await board(p); await open(p, 'ranger');
     const first = p.locator('#rg-cur [data-key="first"]');
     await first.click(); await askDelete();
-    const native = await dialog.count() === 1;
-    check('Separate D presses request a native confirmation without removing the card', native && await hasFirst(p));
-    if (!native) return;
-    check('The dialog names the intended card and initially focuses Cancel', await dialog.getByText('First fixture', { exact: false }).isVisible() &&
-      await dialog.getByRole('button', { name: 'Cancel' }).evaluate(e => document.activeElement === e));
-    await p.keyboard.press('Escape');
-    check('Escape cancels without removing the card', await hasFirst(p) && !await dialog.count());
-    await first.click(); await p.keyboard.press('Control+k');
-    await p.locator('#pal-in').fill('>wb-ranger-delete');
-    await p.keyboard.down('Enter'); await dialog.waitFor();
-    await approve.focus(); await p.keyboard.down('Enter'); await p.keyboard.up('Enter');
-    check('Held palette Return cannot activate the native affirmative button', await hasFirst(p) && await dialog.isVisible());
-    await p.keyboard.press('Escape');
-    await first.click(); await askDelete(); await dialog.waitFor();
-    await open(p, 'graph'); await open(p, 'ranger');
-    if (await approve.isVisible()) await approve.click();
-    check('Leaving and returning invalidates pending Navigator approval', await hasFirst(p));
-    await first.click(); await askDelete(); await dialog.waitFor();
-    await p.evaluate(() => window.__canvas.rgGo('root', 'second'));
-    if (await approve.isVisible()) await approve.click();
-    check('Retargeting invalidates approval instead of removing either Navigator row', await hasFirst(p) && await p.locator('#rg-cur [data-key="second"]').isVisible());
-    await first.click(); await askDelete(); await dialog.waitFor();
-    await p.evaluate(() => {
-      const C = window.__canvas, snapshot: Board = JSON.parse(C.serialize());
-      snapshot.nodes.first = { ...snapshot.nodes.first, kind: 'ref', name: 'Replacement fixture', text: 'replacement' } as RefNode;
-      C.boardAdopt(snapshot);
-    });
-    if (await approve.isVisible()) await approve.click();
-    check('Approval of a card does not apply to a replacement with the same id', await first.getByText('Replacement fixture').isVisible());
-    await first.click(); await askDelete(); await dialog.waitFor(); await approve.click();
-    await first.waitFor({ state: 'detached' });
-    check('Trusted approval deletes only the specified card', !await hasFirst(p) && await p.locator('#rg-cur [data-key="second"]').isVisible());
-    const second = p.locator('#rg-cur [data-key="second"]');
-    await second.click(); await askDelete(); await dialog.waitFor();
+    check('Separate D presses remove only the selected card without a confirmation', !await hasFirst(p) && await p.locator('#rg-cur [data-key="second"]').isVisible() && !await p.locator('dialog:modal').count());
+    await p.keyboard.press('Control+z');
+    check('Navigator undo puts the original row back', await first.getByText('First fixture').isVisible());
+    await first.click(); await askDelete();
     await p.route('**/api/board', r => r.request().method() === 'GET'
       ? r.fulfill({ json: null, headers: { etag: '"empty"', 'x-workbench-board-scope': 'replacement-mailbox' } })
       : r.fallback());
     await p.evaluate(() => window.__canvas.boardChanged(null));
     await p.waitForFunction(() => window.__canvas.SAVE.paused === 'conflict' && window.__canvas.SAVE.theirs === null);
-    if (await approve.isVisible()) await approve.click();
-    check('An approval cannot remove a card after the served board mailbox changes', await second.isVisible());
+    await p.keyboard.press('Control+z');
+    check('A change of mailbox refuses the previous board’s undo', !await hasFirst(p));
   } finally { await p.close(); }
 });
 
@@ -159,21 +128,19 @@ await section('Graph and canvas actions cannot change hidden view state', async 
   } finally { await p.close(); }
 });
 
-await section('The Canvas remove command confirms deletion of a selected card', async () => {
+await section('Canvas Delete does not chain onto a new selection', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
   try {
     await board(p);
     await p.evaluate(() => window.__canvas.pickToggle('first', true));
-    await p.locator('#viewport').focus(); await p.keyboard.press('Delete');
-    const dialog = p.locator('dialog:modal'), native = await dialog.count() === 1;
-    check('Ordinary Canvas cards are not undoable and require confirmation before selection removal', native && await hasFirst(p));
-    if (!native) return;
-    await p.keyboard.press('Escape');
-    check('Cancelling selection removal preserves the card', await hasFirst(p));
-    await nameCommand(p, 'wb-selection-remove');
-    await dialog.getByRole('button', { name: /delete|remove/i }).last().click();
-    check('Approving selection removal deletes the selected card', !await hasFirst(p));
+    await p.locator('#viewport').focus(); await p.keyboard.down('Delete');
+    check('Removing the selected card does not open a confirmation', !await hasFirst(p) && !await p.locator('dialog:modal').count());
+    await p.evaluate(() => window.__canvas.pickToggle('second', true));
+    await p.keyboard.down('Delete'); await p.keyboard.up('Delete');
+    check('Holding Delete does not remove a newly selected card', await p.evaluate(() => !!window.__canvas.S.nodes.second));
+    await p.keyboard.press('Control+z');
+    check('Ctrl-Z restores the removed card', await hasFirst(p));
   } finally { await p.close(); }
 });
 
@@ -248,7 +215,7 @@ await section('Tasks Save belongs to its open form even when Brain goes offline'
   } finally { await p.close(); }
 });
 
-await section('Unrecoverable Canvas geometry deletions need separate approval', async () => {
+await section('Named geometry and desk removal share one undo operation', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
   const dialog = p.locator('dialog:modal');
@@ -262,27 +229,15 @@ await section('Unrecoverable Canvas geometry deletions need separate approval', 
       const request = () => p.evaluate(async ({ command, target }) => { await window.L.call(command, [target]); }, { command, target });
       const exists = () => p.evaluate(({ list, removed }) => (window.__canvas.S as Board)[list].some(e => e.id === removed), { list, removed });
       await request();
-      const native = await dialog.isVisible();
-      check(`${command} requests a native confirmation before removing anything`, native && await exists());
-      if (!native) continue;
-      await p.keyboard.press('Escape');
-      check(`Cancelling ${command} leaves its target intact`, await exists());
-      if (command === 'wb-shape-remove') {
-        await p.locator('.shape[data-id="test-shape"]').click();
-        await p.locator('#viewport').focus(); await p.keyboard.press('Delete');
-        check('Delete on a singly selected shape uses the same approval boundary', await dialog.isVisible() && await exists());
-      } else await request();
-      await dialog.getByRole('button', { name: /delete|clear/i }).click();
-      check(`Approving ${command} removes the indicated target`, !await exists());
+      check(`${command} removes the target without a dialog`, !await exists() && !await dialog.isVisible());
+      await p.keyboard.press('Control+z');
+      check(`Canvas undo restores the ${list} entry`, await exists());
     }
     await p.locator('#st-desk [data-slot="1"]').click();
     await nameCommand(p, 'wb-desk-delete');
     const desk = p.locator('#st-desk [data-slot="1"]');
-    const native = await dialog.isVisible();
-    check('Deleting a desk confirms loss of its arrangement without removing its cards', native && await desk.isVisible() && await hasFirst(p));
-    if (native) {
-      await dialog.getByRole('button', { name: /delete desk/i }).click();
-      check('Approved desk deletion retains its cards on the Board', !await desk.count() && await hasFirst(p));
-    }
+    check('Removing the desk leaves its cards on the board', !await desk.count() && await hasFirst(p) && !await dialog.isVisible());
+    await nameCommand(p, 'wb-selection-undo-remove');
+    check('The restored desk appears in the pager', await desk.isVisible());
   } finally { await p.close(); }
 });

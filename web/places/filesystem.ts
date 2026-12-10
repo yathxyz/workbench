@@ -61,7 +61,7 @@ export function hostOf(n: BoardNode | null | undefined): HostBinding {
   }
   return null;
 }
-export function processHost(n: BoardNode): HostBinding { return n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n); }
+export function processHost(n: BoardNode, configuredOnly = false): HostBinding { return n.hostUrl ? hostByUrl(n.hostUrl, configuredOnly) : hostOf(n); }
 // Host names can change or collide. `!!` is distinct from the old alias
 // spellings (plain names and `!` + base64url), and neither the id nor its URL includes the token.
 export function fsHostId(h: { url: string | null }): string {
@@ -78,11 +78,11 @@ function* resolvedHosts(): Generator<Host> {
   if (manual) for (const id in manual) { const h = hostRes(manual[id].host); if (h) yield h; }
   for (const id in S.nodes) { const n = S.nodes[id]; if (n.kind === 'frame' && n.host) { const h = hostRes(n.host); if (h) yield h; } }
 }
-export function hostByUrl(url: string): NonNullable<HostBinding> {
+export function hostByUrl(url: string, configuredOnly = false): NonNullable<HostBinding> {
   const target = urlHost({ url });
   if (!target) return { name: url, url: null };
   for (const h of resolvedHosts()) if (h.url === target.url) return h;
-  return target;
+  return configuredOnly ? { name: url, url: null } : target;
 }
 export function hostByName(name: string): Host | null {
   const alias = name.startsWith('!') ? decodeHostId(name.slice(1)) : name;

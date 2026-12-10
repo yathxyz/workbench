@@ -1,8 +1,4 @@
-import { boardScope, SAVE } from '../board/persistence';
 import { el } from '../core/dom';
-import { S } from '../core/state';
-import { viewNavigation } from '../views/switch';
-import { toast } from './chrome';
 import { keyEvent } from './host-keys';
 
 interface Confirmation {
@@ -38,17 +34,4 @@ export function nativeConfirm({ title, message, confirm }: Confirmation, approve
   document.body.append(dialog);
   dialog.showModal();
   return true;
-}
-
-// Approval belongs to this board and this visit, in addition to the caller's target.
-export function confirmBoardRemoval(options: Confirmation, current: () => boolean, remove: () => void): void {
-  const board = S, scope = boardScope, navigation = viewNavigation;
-  nativeConfirm(options, () => {
-    if (S !== board || boardScope !== scope || viewNavigation !== navigation ||
-      SAVE.paused === 'conflict' && SAVE.theirs === null || !current()) {
-      toast('The items changed. Request deletion again.');
-      return;
-    }
-    remove();
-  });
 }

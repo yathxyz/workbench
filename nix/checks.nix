@@ -1,6 +1,6 @@
 # `package` tests the workspace in release; `debug-tests` also exercises the hub's debug-only hooks.
 # The harness registers wb-fake-acp (the package's `fake` output) as its `stub` agent, so every check that
-# starts it has that output on PATH; edwind and edwin-web (WB_EDWIN_WEB_ROOT) are the edwin input's.
+# starts it has that output on PATH; edwind and edwin-web (WB_EDWIN_WEB_ROOT) include the Workbench patch.
 {
   pkgs,
   self,
@@ -174,6 +174,7 @@ in
     "6529"
     "6530"
     "6532"
+    "6550"
   ];
 
   # tsc --strict over the TypeScript: the page (web/tsconfig.json and tsconfig.sw.json) and the suites

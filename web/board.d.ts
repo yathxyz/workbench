@@ -80,7 +80,7 @@ interface BoardNodeBase {
   order?: number;                      // position among its folder's items
   tags?: string[];
   hostUrl?: string;                    // the host it runs on ('' or absent: the serving daemon)
-  adopted?: boolean;                   // borrowed session: closing the card leaves it running
+  adopted?: boolean;                   // borrowed session, not one started by this card
   prePack?: BoardSize;                 // its size before a pack folder resized it
   preTile?: { w: number; h: number; dx?: number; dy?: number };
   tile?: TileSlot | null;
@@ -102,6 +102,7 @@ interface TermNode extends BoardNodeBase {
   _attach?: string;                    // transient Agents pane spawn; never a board card
   _fg?: string;                        // live foreground command, never saved
   _cwdLive?: string;                   // live cwd reported by the PTY, never saved
+  sessionAttachment?: BoardSessionAttachment | null;
 }
 /* A page (kind 'buffer'): its file in edwind (buf), edited in Edwin frames; a page not yet migrated, or on a board without edwind, keeps its Markdown in text. */
 interface PageNode extends BoardNodeBase {
@@ -109,6 +110,7 @@ interface PageNode extends BoardNodeBase {
   text?: string;
   anchors?: PageAnchor[];
   buf?: string;                        // its edwind buffer id, e.g. notes/x.md
+  reopenExisting?: true;               // undo restores the card, not a missing file
   artifactOf?: string;                 // the artifact card it is the source of
 }
 /* A named position in a page. */
@@ -125,6 +127,13 @@ interface AcpNode extends BoardNodeBase {
   kind: 'acp';
   agent: string;
   cwd: string;
+  sessionAttachment?: BoardSessionAttachment | null;
+}
+/* An undone removal binds the card to this incarnation; null means none was identified. */
+interface BoardSessionAttachment {
+  epoch: number;
+  host: string;                        // ACP source or serving host (empty for a routed PTY)
+  hostUrl?: string;                    // identity check only; never used to open a transport
 }
 /* A folder (kind 'frame'): holds items through their `in`; derived folders come from a perspective. */
 interface FrameNode extends BoardNodeBase {
@@ -381,12 +390,10 @@ interface BoardTextLine { from: number; to: number; text: string; number: number
 interface CardBackend {
   input(d: string): void;
   resize?(cols: number, rows: number): void;
-  kill?(): void;
   dispose?(): void;
   refresh?(): void;
   end?(session?: boolean): void;
   endEpoch?(): number | undefined;   // a live incarnation this presentation may end
-  readonly killEpoch?: number;      // last known incarnation owned by this card
   readonly processVersion?: string | number;  // changes when this presentation observes a process replacement
   wake?(): void;
   reconnect?(): void;
@@ -411,7 +418,7 @@ interface CardBackend {
 }
 /* Something WAKE (line 314) pokes when the hub or network comes back: a backend or a socket. */
 interface Wakeable { wake(): void; waitHub?: boolean }
-/* The reconnect state a socket wrapper (PtyBackend, AcpBackend, Reap line 1302, Rpc line 4960) keeps. */
+/* The reconnect state a socket wrapper keeps. */
 interface ReconnectState { ws: WebSocket | null; tries: number; timer: number | null | undefined; waitHub?: boolean }
 
 // ---- hosts and connection state
@@ -841,6 +848,8 @@ interface EdwinLisp {
   intern(name: string): { name: string };
   Sym: new (...a: never[]) => { name: string };
   Pair: new (...a: never[]) => { car: unknown; cdr: unknown };
+  cons(car: unknown, cdr: unknown): unknown;
+  listOf(values: readonly unknown[]): unknown;
   NIL: object;
   signal(kind: string, message: string): never;
   evalText(text: string): unknown;

@@ -1,4 +1,4 @@
-import { ORIGIN, newDaemonPage } from '../daemon.mts';
+import { ORIGIN, forgetFixtureSession, newDaemonPage } from '../daemon.mts';
 import { check, section, TMP } from '../shared.mts';
 
 await section('The foreground surface owns keys while board transients are visible', async () => {
@@ -69,6 +69,6 @@ await section('The foreground surface owns keys while board transients are visib
     check('Moving to a draft leaves Hints and types the label as text', await draft.inputValue() === 'j' && await hints.isHidden());
   } finally {
     try { if (agent) await p.evaluate(id => window.__canvas.removeNode(id), agent); }
-    finally { await p.close(); }
+    finally { try { if (agent) await forgetFixtureSession(agent); } finally { await p.close(); } }
   }
 });

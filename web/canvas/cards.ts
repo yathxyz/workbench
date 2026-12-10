@@ -5,7 +5,7 @@ import { registerEdges, renderEdges, renderLinks } from './edges';
 import { renderInk } from './ink';
 import { byOrder, DECK, descendants, evWorld, FICON, foldTarget, FSHAPES, fullPath, growFolder, kidsOf, KIND_GLYPH, PAD,
   relayout, relayoutInner, restack, SEP, separate, setMode, stashed, tileFolder } from './layout';
-import { anchorAtCursor, confirmSessionKill, jumpBuffer, jumpNode, jumpRef, pipeFrom, refFrom, requestRemoveNode, spawnChild } from './nodes';
+import { anchorAtCursor, confirmSessionKill, jumpBuffer, jumpNode, jumpRef, pipeFrom, refFrom, removeCard, spawnChild } from './nodes';
 import { adopt, clearDrop, dropInto, hoverDrop, jumpFolder, pickToggle, renderDeck, SEL, startFolderDrag } from './selection';
 import { renderTags, TAG_FILTER, tagsOf } from './tags';
 import { agentLabel, mountAcp, registerAcpCommands } from '../cards/agent';
@@ -39,11 +39,17 @@ export function termTheme() {   // Modus tinted terminal colours, from the --ans
   return t;
 }
 export function mount(n: BoardNode) { if (n.kind === 'frame') mountFrame(n); else mountNode(n); }
+export function mountRestored(n: BoardNode) {
+  if (n.kind !== 'buffer') return mount(n);
+  if (n.buf) n.reopenExisting = true;
+  mountNode(n, true);
+}
 
 type CardCommandName = `wb-${string}`;
 function wireCardButton(b: HTMLElement, name: CardCommandName, id: string) {
   b.dataset.command = name;
   b.dataset.commandArg = id;
+  if (name === 'wb-card-remove') b.onpointerdown = ev => { ev.stopPropagation(); ev.preventDefault(); };
   b.onclick = ev => { ev.stopPropagation(); runCommand(name, id); };
 }
 
@@ -64,7 +70,7 @@ function mountFrame(n: FrameNode) {
   const L = live[n.id] = { el: e, ink };
   placeFrame(n);
   const label = $('.flabel', e)!, name = $('.fname', e)!;
-  $('.fdel', e)!.onclick = ev => { ev.stopPropagation(); requestRemoveNode(n); };
+  wireCardButton($('.fdel', e)!, 'wb-card-remove', n.id);
   $$('.fmodes button', e).forEach(b => {
     const command = `wb-folder-${b.dataset.m}` as const;
     b.title += ' Shift-click: cascade it to every nested folder.';
@@ -156,7 +162,7 @@ export function toggleTree(open?: boolean) {
 }
 
 export type MountedLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; lod: HTMLElement; ink: SVGSVGElement };
-function mountNode(n: BoardNode): MountedLive {
+function mountNode(n: BoardNode, keepAnchors = false): MountedLive {
   const e = el('div', 'node k-' + n.kind); e.dataset.id = n.id;
   const hdr = Object.assign(el('div', 'hdr'), { innerHTML: '<i class="dot"></i><span class="path"><span class="anc"></span><b class="name"></b></span><span class="badge"></span><span class="tags"></span><span class="btns"></span>' });
   const body = el('div', 'body'), lod = Object.assign(el('div', 'lod'), { innerHTML: '<b></b><pre></pre>' }), ink = svgEl('svg', { class: 'ink' });
@@ -218,11 +224,10 @@ function mountNode(n: BoardNode): MountedLive {
     B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open', 'wb-ghost-open');
   }
   if (n.kind === 'acp' || n.kind === 'term' && n.backend === 'pty') B('■', 'Kill session', 'wb-session-kill').classList.add('session-kill');
-  const del = button('✕', 'Delete'); del.classList.add('hdel');
-  del.onclick = ev => { ev.stopPropagation(); requestRemoveNode(n); };
+  B('✕', 'Delete', 'wb-card-remove').classList.add('hdel');
   place(n); updateTitle(n);
   if (n.kind === 'term') mountTerm(n, L);
-  else if (n.kind === 'buffer') mountBuffer(n, L);
+  else if (n.kind === 'buffer') mountBuffer(n, L, keepAnchors);
   else if (n.kind === 'ref') mountRef(n, L);
   else if (n.kind === 'acp') mountAcp(n, L);
   else if (n.kind === 'artifact') mountArtifact(n, L);
@@ -300,9 +305,9 @@ export function mountTerm(n: TermNode, L: LiveEntry, viewerEpoch?: number) {
   L.backend = new PtyBackend(n, term, L, viewerEpoch);
 }
 
-function mountBuffer(n: PageNode, L: MountedLive) {
+function mountBuffer(n: PageNode, L: MountedLive, keepAnchors: boolean) {
   if (FR.on) return frMountPage(n, L);   // an Edwin frame on the page's shared buffer (F-A27)
-  roMountPage(n, L);   // no edwind: the page's text, read-only
+  roMountPage(n, L, keepAnchors);   // no edwind: the page's text, read-only
 }
 function mountRef(n: RefNode, L: MountedLive) {
   const src = el('div', 'ref-src'); src.textContent = '↗ ' + (n.srcLabel || 'source'); src.title = 'Jump to the source';
@@ -458,6 +463,9 @@ function registerCardCommands() {
   viewCommands.register('wb-card-jump', 'Jump to a card or folder', id => {
     const n = target(id); if (n) n.kind === 'frame' ? jumpFolder(n) : jumpNode(n);
   }, optionalId, () => !!target());
+  viewCommands.register('wb-card-remove', 'Remove a card or folder (undoable)', id => {
+    const n = target(id); if (n) removeCard(n);
+  }, optionalId, () => !!target(), 'canvas');
   folder('wb-tree-disclosure', 'Expand or collapse a folder in the tree', n => {
     const closed = S.treeClosed || (S.treeClosed = {}); closed[n.id] = !closed[n.id]; renderTree(); dirty();
   });
@@ -492,7 +500,7 @@ function registerCardCommands() {
   card('wb-web-open', 'Open a web card in a browser tab', ['web'], n => {
     if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); else toast('Only http and https URLs open in a tab.');
   });
-  viewCommands.register('wb-sketch-clear', 'Request to clear the ink on a sketch card', id => {
+  viewCommands.register('wb-sketch-clear', 'Clear the ink on a sketch card', id => {
     const n = target(id); if (n?.kind === 'sketch') sketchClear(n);
   }, optionalId, () => target()?.kind === 'sketch', 'canvas');
   for (const format of ['png', 'svg'] as const) {

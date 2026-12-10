@@ -34,6 +34,12 @@ export const netBack = () => { FWD.down = false; };
 export const api = (p: string, init: RequestInit & { headers?: Record<string, string> } = {}) => fetch(ORIGIN + p, { ...init, headers: { Origin: ORIGIN, ...init.headers } });
 export const boardFile = (): Board | undefined => { const f = fs.readdirSync(H.boardsDir).find(x => x.endsWith('.json')); return f && JSON.parse(fs.readFileSync(path.join(H.boardsDir, f), 'utf8')); };
 export const sessions = async (): Promise<SessionSummary[]> => (await (await api('/api/sessions')).json()).sessions || [];
+// Test-owned processes outlive their cards; tear them down explicitly between sections.
+export async function forgetFixtureSession(sid: string): Promise<void> {
+  const token = fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim();
+  const res = await fetch(`${H.api}/v1/sessions/${encodeURIComponent(sid)}?forget=true`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+  if (!res.ok && res.status !== 404) throw new Error(`Could not forget test session ${sid}: ${res.status}`);
+}
 
 type UiPtyOpen = Extract<PtyClientMsg, { t: 'open' }>; type UiAcpOpen = Extract<AcpClientMsg, { t: 'open' }>;
 /* A request of the daemon phase (REQ), and a socket's first open and hello, with an /acp socket's frames (WSL). */

@@ -57,6 +57,9 @@ await section('N52', async () => {
           `(wb-open-view "canvas" (list (cons 'id (current-buffer))))`,
           `(wb-open-view "canvas" (list (cons 'id (lambda () "secret"))))`,
           `(wb-open-view "canvas" (list (cons 'items (make-list 600 #t))))`,
+          `(wb-open-view "graph" (list '(kind . "node") (cons 'id (make-string 17000 #\\a))))`,
+          `(wb-open-view "canvas" (list (cons 'items ${'(list '.repeat(17)}#t${')'.repeat(17)})))`,
+          `(wb-views "graph")`,
           `(let ((xs (list 1))) (set-cdr! xs xs) (wb-open-view "canvas" (list (cons 'items xs))))`,
         ];
         const notRefused = bad.filter(src => {

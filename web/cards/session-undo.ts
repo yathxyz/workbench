@@ -1,0 +1,124 @@
+import { boardScope } from '../board/persistence';
+import { store } from '../core/dom';
+import { AcpBackend, type AcpComposerDraft } from './agent';
+import { PtyBackend } from './terminal';
+
+export interface RemovedCardSession {
+  attachment: BoardSessionAttachment | null;
+  draft?: AcpComposerDraft;
+}
+
+// The attachment is saved with the restored card. Prompt drafts are not board data.
+const drafts = new WeakMap<AcpNode, AcpComposerDraft>();
+
+// Adoption can discard the node object; keep only a small, tab-local cache.
+const adoptedDrafts = new Map<string, AcpComposerDraft>();
+const ADOPTED_DRAFT_LIMIT = 16, ADOPTED_DRAFT_LENGTH = 256 * 1024;   // UTF-16 code units per draft
+
+function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
+  if (boardScope && Number.isSafeInteger(a.epoch) && a.epoch >= 0) return JSON.stringify([boardScope, a.host, sid, a.epoch]);
+}
+
+export function rememberAdoptedDraft(n: BoardNode, L?: LiveEntry): void {
+  const b = L?.backend;
+  if (n.kind !== 'acp' || !(b instanceof AcpBackend)) return;
+  const a = b.removalAttachment(), key = a && draftKey(n.id, a);
+  if (!key) return;
+  const draft = b.composerDraft();
+  if (!draft.text) return;
+  adoptedDrafts.delete(key);
+  if (draft.text.length > ADOPTED_DRAFT_LENGTH) return;
+  if (adoptedDrafts.size === ADOPTED_DRAFT_LIMIT) adoptedDrafts.delete(adoptedDrafts.keys().next().value!);
+  adoptedDrafts.set(key, draft);
+}
+
+export function takeAdoptedDraft(sid: string, a: BoardSessionAttachment): AcpComposerDraft | undefined {
+  const key = draftKey(sid, a);
+  if (!key) return;
+  const draft = adoptedDrafts.get(key);
+  adoptedDrafts.delete(key);
+  return draft;
+}
+
+export interface DetachedPty {
+  readonly url: string;
+  readonly sid: string;
+  readonly epoch: number;
+}
+
+// Recovery survives reload on this device, not in the board record. Never store host credentials.
+const detachedLimit = 32, routeLimit = 2048;
+const detachedKey = () => 'wb-detached-pty-' + boardScope;
+function validDetachedPty(value: unknown): value is DetachedPty {
+  if (!value || typeof value !== 'object') return false;
+  const { url, sid, epoch } = value as Partial<DetachedPty>;
+  if (typeof sid !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(sid) ||
+      sid === 'dock' || sid.startsWith('ed-') || sid.startsWith('attach_') ||
+      typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0 ||
+      typeof url !== 'string' || url.length > routeLimit) return false;
+  const u = URL.parse(url);
+  return !!u && (u.protocol === 'https:' || u.protocol === 'http:') &&
+    !u.username && !u.password && !u.search && !u.hash && u.href.replace(/\/$/, '') === url;
+}
+
+export function detachedPtys(): DetachedPty[] {
+  const entries: DetachedPty[] = [];
+  const raw = boardScope && store.get(detachedKey());
+  if (!raw || raw.length > detachedLimit * (routeLimit + 128)) return entries;
+  try {
+    const saved: unknown = JSON.parse(raw);
+    if (Array.isArray(saved)) for (let i = 0; i < Math.min(detachedLimit, saved.length); i++) {
+      const e: unknown = saved[i];
+      if (validDetachedPty(e)) entries.push({ url: e.url, sid: e.sid, epoch: e.epoch });
+    }
+  } catch {}
+  return entries;
+}
+
+export function rememberDetachedPty(b?: CardBackend): void {
+  const entry = b instanceof PtyBackend ? b.detachedRoute : undefined;
+  if (!boardScope || !validDetachedPty(entry)) return;
+  const entries = detachedPtys();
+  const i = entries.findIndex(e => e.url === entry.url && e.sid === entry.sid);
+  if (i !== -1) entries.splice(i, 1);
+  entries.unshift(entry);
+  if (entries.length > detachedLimit) entries.pop();
+  store.set(detachedKey(), JSON.stringify(entries));
+}
+
+export function forgetDetachedPty(url: string, sid: string, epoch: number): void {
+  if (!boardScope) return;
+  const entries = detachedPtys();
+  const i = entries.findIndex(e => e.url === url && e.sid === sid && e.epoch === epoch);
+  if (i !== -1) { entries.splice(i, 1); store.set(detachedKey(), JSON.stringify(entries)); }
+}
+
+export function restoredAttachment(n: TermNode | AcpNode): BoardSessionAttachment | null | undefined {
+  const a = n.sessionAttachment;
+  if (a === undefined) return;
+  return a && Number.isSafeInteger(a.epoch) && a.epoch >= 0 && typeof a.host === 'string' ? a : null;
+}
+
+export function captureCardSession(n: BoardNode, L?: LiveEntry): RemovedCardSession | undefined {
+  if (n.kind !== 'term' && n.kind !== 'acp') return;
+  const b = L?.backend;
+  if (b instanceof AcpBackend) return { attachment: b.removalAttachment(), draft: b.composerDraft() };
+  if (b instanceof PtyBackend) {
+    rememberDetachedPty(b);
+    return { attachment: b.removalAttachment() };
+  }
+  return { attachment: restoredAttachment(n) ?? null };
+}
+
+export function restoreCardSession(n: BoardNode, saved?: RemovedCardSession): void {
+  if (n.kind !== 'term' && n.kind !== 'acp') return;
+  n._spawn = false;
+  n.sessionAttachment = saved?.attachment ?? null;
+  if (n.kind === 'acp' && saved?.draft?.text) drafts.set(n, saved.draft);
+}
+
+export function takeRestoredDraft(n: AcpNode): AcpComposerDraft | undefined {
+  const draft = drafts.get(n);
+  drafts.delete(n);
+  return draft;
+}

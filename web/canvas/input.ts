@@ -4,8 +4,9 @@ import { anim, animateTo, applyCam, cam, camStop, camTarget, GLIDE, LOD, lodSett
 import { activate, deactivate, rename } from './cards';
 import { startInk } from './ink';
 import { LABEL_H, stashed } from './layout';
-import { addNode, captureSessionCleanup, newAt } from './nodes';
-import { marquee, pickClear, pickToggle, PICKED, removeUndo, REMOVE_UNDO, SEL, sketchFromSelection } from './selection';
+import { addNode, newAt } from './nodes';
+import { canUndoRemoval, removeUndo } from './removal';
+import { marquee, pickClear, pickToggle, PICKED, SEL, sketchFromSelection } from './selection';
 import { renderShapes, selectShape, selShape, SHAPE_TOOLS, startShape } from './shapes';
 import { newSketch, newWeb } from '../cards/create';
 import { $, $$, clamp, clipboardHeld, MOTION, reduceMotion, store } from '../core/dom';
@@ -19,7 +20,6 @@ import { toast } from '../shell/chrome';
 import { nativeConfirm } from '../shell/confirm';
 import { askName, onCanvas, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { meshClose } from '../views/agents';
 import { setView, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ viewport input: ink, pan, pinch, wheel
@@ -298,7 +298,7 @@ export function registerInput(): void {
   }));
   viewCommands.register('wb-selection-sketch', 'Selection → sketch card', onCanvas(() => sketchFromSelection()), undefined, () => SEL.strokes.size > 0);
   viewCommands.register('wb-selection-clear', 'Clear the selection', pickClear, undefined, () => PICKED.size > 0 || SEL.strokes.size > 0 || SEL.shapes.size > 0);
-  viewCommands.register('wb-selection-undo-remove', 'Undo the last removal', () => { removeUndo(); }, undefined, () => !!REMOVE_UNDO);
+  viewCommands.register('wb-selection-undo-remove', 'Undo the last removal', () => { removeUndo(); }, undefined, canUndoRemoval);
   viewCommands.register('wb-selection-all', 'Select all items in the view', onCanvas(() => {
     for (const n of nodeList()) if (!stashed(n) && !n.in) pickToggle(n.id, true);
   }));
@@ -312,18 +312,14 @@ export function registerInput(): void {
 
 function requestReset(): void {
   const board = S;
-  const sessions = Object.keys(live).filter(id => id === 'dock' || S.nodes[id]).map(captureSessionCleanup).filter(x => x !== undefined);
   nativeConfirm({
     title: 'Reset board?', confirm: 'Reset board',
-    message: 'This removes all cards and ends sessions owned by the board. Adopted sessions keep running.' +
-      (sessions.some(s => s.owned && !s.identified) ? ' A disconnected session without a known identity is left running.' : ''),
+    message: 'This removes all cards and cannot be undone. Running sessions are left alone.',
   }, () => {
-    if (S !== board || sessions.some(s => !s.current())) return toast('The board changed. Request reset again.');
+    if (S !== board) return toast('The board changed. Request reset again.');
     fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: boardWriteHeaders(), body: '{"v":0}' }).then(r => {
       if (r.status === 412) return boardChanged(null);
       if (r.status !== 204) throw new Error();
-      meshClose();
-      if (S === board) for (const session of sessions) if (session.current()) session.cleanup();
       setBoard(null!); clearTimeout(saveT);
       SAVE.leaving = true;
       location.reload();

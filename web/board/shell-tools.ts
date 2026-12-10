@@ -2,13 +2,15 @@ import { ask, SESS } from './connection';
 import { INFO } from './rpc';
 import { AGENT_TOOLS, findNode, n0, pulse, str } from './tools';
 import { termLines } from '../canvas/camera';
-import { addNode, confirmSessionKill } from '../canvas/nodes';
+import { addNode, confirmSessionKill, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { tagFilter, tagsOf } from '../canvas/tags';
 import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
+import { detachedPtys, type DetachedPty } from '../cards/session-undo';
 import { $, el, uid } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { freeSpot } from '../pages/links';
 import { attnBad, attnNext, deskAttnTick, deskPager, deskQueryTick } from '../places/desks';
-import { allHosts, fsHostId, hFetch, hostByName, HOSTCONN, processHost } from '../places/filesystem';
+import { allHosts, fsHostId, hFetch, hostByName, hostByUrl, HOSTCONN, processHost } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
@@ -43,6 +45,19 @@ function availableOrphan(s: SessionSummary | undefined): s is SessionSummary {
   // Dock, viewer attachments and edwind's own PTYs must never become cards.
   return !!s?.alive && !S.nodes[s.sid] && s.sid !== 'dock' && !s.sid.startsWith('ed-') && !(s.kind === 'pty' && s.sid.startsWith('attach_'));
 }
+const routedOrphanPrefix = 'orphan:routed:';
+const routedOrphanKey = (e: DetachedPty) => routedOrphanPrefix + JSON.stringify([e.url, e.sid, e.epoch]);
+const routedSidOccupied = (sid: string) => !!S.nodes[sid] || !!S.manual?.frames?.[sid] || !!live[sid];
+function adoptRoutedOrphan(e: DetachedPty): void {
+  if (routedSidOccupied(e.sid)) return toast('A card already uses that session id.');
+  const host = hostByUrl(e.url, true);
+  if (!host.url) return toast('This shell’s route is no longer configured on the board.');
+  const c = viewCenterWorld(), w = 560, h = 320;
+  const n = addNode({ id: e.sid, kind: 'term', backend: 'pty', name: 'shell @' + host.name, env: {},
+    ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, in: null, hostUrl: host.url,
+    sessionAttachment: { host: '', hostUrl: e.url, epoch: e.epoch }, adopted: true, _spawn: false });
+  jumpNode(n);
+}
 // the status line: counts that are each a click to the matching place; the Attention query lists the same items
 export function attnItems(): RgEntry[] {
   const items: RgEntry[] = [];
@@ -59,7 +74,11 @@ export function attnItems(): RgEntry[] {
   }
   const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: () => runCommand('wb-revive-all-agents') });   // F-A14
   if (S) for (const s of Object.values(SESS)) if (availableOrphan(s))
-    items.push({ key: 'orphan:' + s.sid, name: (s.kind === 'acp' ? agentLabel(s.acp?.agent) : s.pty?.fg?.comm || 'shell') + ' running without a card', kind: 'iattn', attn: 'bad', dir: false, meta: s.cwd || '', go: () => runCommand('wb-adopt-orphan', s.sid) });
+    items.push({ key: 'orphan:' + s.sid, name: (s.kind === 'acp' ? agentLabel(s.acp?.agent) : s.pty?.fg?.comm || 'shell') + ' running without a card', kind: 'iattn', attn: 'bad', dir: false, meta: s.cwd || '', go: () => runCommand('wb-adopt-orphan', 'orphan:' + s.sid) });
+  for (const e of detachedPtys()) if (!routedSidOccupied(e.sid)) {
+    const key = routedOrphanKey(e);
+    items.push({ key, name: `Detached routed shell ${e.sid}`, kind: 'iattn', attn: 'bad', dir: false, meta: e.url, go: () => runCommand('wb-adopt-orphan', key) });
+  }
   for (const r of meshFlat().filter(obsWaits))   // F-A47: a session some harness reports; an agent card that waits is listed above. In a card, the card is the place
     items.push({ key: 'obs:' + r.id, name: meshName(r) + ' ' + meshWants(r.state), kind: 'iattn', attn: 'bad', dir: false, meta: '@' + r.host + ' · ' + meshDoing(r), ...(r.card ? { n: r.card } : { go: () => meshOpen(r.id) }) });
   const due = RV.loaded ? rvQueue().dueNow.length : 0; if (due) items.push({ key: 'attn:review', name: due + ' card' + (due === 1 ? '' : 's') + ' due', kind: 'iattn', attn: '', dir: false, meta: 'review', go: () => runCommand('wb-view-review') });
@@ -153,9 +172,17 @@ export function registerShellTools(): void {
   cmd('wb-show-agent-cards', 'Agents: filter the canvas to agent cards', () => { setView('canvas'); tagFilter('agent'); });
   cmd('wb-show-mesh-attention', 'Agents: show the first mesh session that needs attention', () => { meshOpen(meshFlat().find(meshBad)?.id); }, () => !!INFO?.mesh);
   cmd('wb-show-attention', 'Attention: what needs a look (addresses)', () => setView('ranger', { kind: 'address', addr: 'attn:' }));
-  viewCommands.register('wb-adopt-orphan', 'Add a card for an already running session without one.', sid => {
-    if (sid === undefined) { ask('Running session id', '', id => runCommand('wb-adopt-orphan', id)); return; }
-    const s = SESS[sid];
+  viewCommands.register('wb-adopt-orphan', 'Add a card for a detached session. Use Attention to select a routed shell.', id => {
+    if (id === undefined) { ask('Running session id (for routed shells, use Attention)', '', id => runCommand('wb-adopt-orphan', id)); return; }
+    if (id.startsWith(routedOrphanPrefix)) {
+      const e = detachedPtys().find(e => routedOrphanKey(e) === id);
+      if (e) adoptRoutedOrphan(e);
+      else toast('No detached routed shell for that selection.');
+      return;
+    }
+    const local = id.startsWith('orphan:');
+    if (!local && detachedPtys().some(e => e.sid === id)) return toast('Choose the host-qualified shell in Attention.');
+    const s = SESS[local ? id.slice('orphan:'.length) : id];
     if (availableOrphan(s)) adoptOrphan(s);
     else toast('No running session without a card for that id.');
   }, { optional: 'string' });

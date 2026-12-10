@@ -329,7 +329,7 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
     return { card: c(document.querySelector(`.node[data-id="${n}"] .hdr .name`)!.getBoundingClientRect()), folder: c(document.querySelector(`.frame[data-id="${f}"] .fname`)!.getBoundingClientRect()),
       bg: { x: Math.round(card.left + 20), y: Math.round(card.bottom + 120) }, inside: { x: Math.round(fr.left + 60), y: Math.round(fr.top + 80) } };
   }, ids);
-  const r = {} as { card: N65Menu; folder: N65Menu; bg: N65Menu; inside: N65Menu; shift: N65Menu; input: N65Menu; made: { dx: number; dy: number } | null; confirmation: { kept: boolean; palette: boolean }; deleted: boolean };
+  const r = {} as { card: N65Menu; folder: N65Menu; bg: N65Menu; inside: N65Menu; shift: N65Menu; input: N65Menu; made: { dx: number; dy: number } | null; deleted: boolean; restored: boolean };
   r.card = await rc(pts.card); await close();
   r.folder = await rc(pts.folder); await close();
   r.bg = await rc(pts.bg); await close();
@@ -342,17 +342,17 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   const ip = await p.evaluate(() => { const b = document.getElementById('rc-in')!.getBoundingClientRect(); return { x: Math.round(b.left + 10), y: Math.round(b.top + b.height / 2) }; });
   r.input = await rc(ip);
   await rc(pts.card); await pick('Delete');
-  r.confirmation = await p.evaluate(n => ({ kept: !!window.__canvas.S.nodes[n], palette: !document.getElementById('palette')!.hidden }), ids.n);
-  await p.locator('dialog.host-confirm:modal').getByRole('button', { name: 'Delete card', exact: true }).click();
-  r.deleted = await p.evaluate(n => !window.__canvas.S.nodes[n], ids.n);
-  await p.evaluate(({ f }) => { const C = window.__canvas; for (const k of C.kidsOf(f)) C.removeNode(k.id); C.removeNode(f); Object.assign(C.S.cam, window.__rcCam); C.applyCam(); }, ids);
+  r.deleted = await p.evaluate(n => !window.__canvas.S.nodes[n] && !document.querySelector('dialog:modal'), ids.n);
+  await p.evaluate(() => window.L.evalText('(wb-selection-undo-remove)'));
+  r.restored = await p.evaluate(n => !!window.__canvas.S.nodes[n], ids.n);
+  await p.evaluate(({ f, n }) => { const C = window.__canvas; C.removeNode(n); for (const k of C.kidsOf(f)) C.removeNode(k.id); C.removeNode(f); Object.assign(C.S.cam, window.__rcCam); C.applyCam(); }, ids);
   const has = (o: N65Menu, ...ls: string[]) => o.open && o.at && ls.every(l => o.labels.includes(l));
   const native = (o: N65Menu, before: number) => !o.open && o.cm.length === before + 1 && o.cm.at(-1) === false;
-  check('N65: right-click opens the palette at the pointer: a card\'s actions with Delete, a folder\'s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete asks for native confirmation',
+  check('N65: right-click opens the palette at the pointer: a card’s actions with Delete, a folder’s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete is undoable',
     has(r.card, 'Delete', 'Tag…', 'Arrange: move and resize with the keys') && r.card.active === ids.n && Math.abs(r.card.x - pts.card.x) < 24 && Math.abs(r.card.y - pts.card.y) < 24
       && has(r.folder, 'Free', 'Workspace', 'Delete the folder (its items move up one level)') && !r.folder.labels.some(l => /unreachable|List this directory|click twice/.test(l)) && r.folder.active === ids.f
       && has(r.bg, 'New page here', 'New shell here', 'New folder here', 'Fit everything') && has(r.inside, 'New page here')
-      && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.confirmation.kept && !r.confirmation.palette && r.deleted,
+      && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.deleted && r.restored,
     JSON.stringify({ pts, ...r }));
 }
 // N66 (F-A34): closing the menu gives the keys back to the shell; the menu key follows the keys (the dock's terminal),
@@ -777,7 +777,9 @@ st = await p.evaluate(() => { const C = window.__canvas, S = C.S;
   C.pickClear(); C.pickInRect({ x: 11900, y: 11900 }, { x: 12700, y: 12400 });   // everything: the page, the sketch card, the shape
   r.all = { nodes: C.PICKED.size, shapes: C.SEL.shapes.size };
   C.removeSelection(); r.after = { page: !!S.nodes[pg.id], sketch: !!(n && S.nodes[n.id]), strokes: S.strokes.filter((s: Stroke) => s.id.startsWith('tst')).length, shape: S.shapes.some((s: Shape) => s.id === sh.id), chip: !document.querySelector<HTMLElement>('#pick-chip')!.hidden };
-  r.undo = C.removeUndo() && S.shapes.some((s: Shape) => s.id === sh.id); C.SEL.shapes.add(sh.id); C.removeSelection(); r.again = !S.shapes.some((s: Shape) => s.id === sh.id);
+  r.undo = C.removeUndo() && !!S.nodes[pg.id] && !!S.nodes[n.id] && S.strokes.filter((s: Stroke) => s.owner === n.id).length === 3 && S.shapes.some((s: Shape) => s.id === sh.id);
+  C.SEL.shapes.add(sh.id); C.removeSelection(); r.again = !S.shapes.some((s: Shape) => s.id === sh.id);
+  C.removeNode(pg.id); C.removeNode(n.id);
   C.setTool?.('area'); r.cursorClass = document.querySelector('#viewport')!.classList.contains('tool-area'); C.setTool?.('select');
   return r; });
 check('area selection: a rectangle picks the ink and the shape inside it (not the card outside) and shows the chip; Sketch card turns the ink into a sketch card owning the strokes; a bigger rectangle takes cards too and Delete removes all; Ctrl-Z brings the shape back and Delete takes it again; the ⬚ tool exists', st.strokes === 3 && st.shapes === 1 && st.nodes === 0 && st.chip && st.pickedPaths === 3 && st.tool && st.sketchBtn && st.sk && st.sk.kind === 'sketch' && st.sk.owned === 3 && st.sk.inside && st.sk.picked && st.sk.strokesLeft === 0 && st.all.nodes === 2 && st.all.shapes === 1 && !st.after.page && !st.after.sketch && st.after.strokes === 0 && !st.after.shape && !st.after.chip && st.undo && st.again && st.cursorClass, JSON.stringify(st));

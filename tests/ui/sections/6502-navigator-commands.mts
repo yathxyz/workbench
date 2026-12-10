@@ -69,8 +69,7 @@ await section('Navigator commands and native Ranger prefixes', async () => {
     await press('y', 'p');
     check('y p copies the selected node path', !!await until(async () => /^(?:Copied: )?Alpha$/.test(await p.locator('#toast').innerText()), 1200, 25));
     await press('Shift+D', 'Shift+D');
-    await p.locator('dialog:modal').getByRole('button', { name: /delete/i }).click();
-    check('D D followed by native approval removes the selected item', await p.evaluate(() => !window.__canvas.S.nodes.a));
+    check('D D removes the selected item without a confirmation', await p.evaluate(() => !window.__canvas.S.nodes.a) && !await p.locator('dialog:modal').count());
     await press('m', 'Shift+A', 'g', 'r');
     const root = await dir();
     await press("'", 'Shift+A');

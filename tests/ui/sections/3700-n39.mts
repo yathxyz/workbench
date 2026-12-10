@@ -1,5 +1,6 @@
 import { check, skip, state, until } from '../shared.mts';
 import { ACWD, acpView, stubSection } from '../acp.mts';
+import { forgetFixtureSession } from '../daemon.mts';
 
 // N39 needs an agent that only SIGKILL ends: `stuck` = wb-fake-acp --scenario kill-stubborn, which ignores EOF and SIGTERM
 // and never ends a prompt (the keyword stub has no such prompt). The name shares no fuzzy match with `stub` (acpNew).
@@ -22,4 +23,5 @@ await stubSection('N39', async () => {
   const seen = await AP.evaluate(() => [...new Set(window.__n39)]);
   check('N39: Start new session on a card whose agent ignores SIGTERM shows ending…, then a fresh transcript, never ended elsewhere', !!turn && seen.some(t => /ending…/.test(t)) && !seen.some(t => /· ended |ended elsewhere/.test(t)) && !!fresh && fresh.asst === 0, JSON.stringify({ turn: !!turn, seen: seen.slice(0, 12), fresh: fresh && fresh.items }));
   await AP.evaluate((id: string) => window.__canvas.removeNode(id), id);
+  await forgetFixtureSession(id);
 });
