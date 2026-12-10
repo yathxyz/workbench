@@ -21,6 +21,7 @@ import { edRetry } from '../views/editor';
 import { fileView, followFile } from '../views/file-links';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
 import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
+import { validBrainTaskId } from '../views/targets';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
@@ -206,7 +207,7 @@ export function frBoot(): Promise<EdwinApi> {
     let commandError: unknown;
     Ed.hooks.beforeUserInit = () => {
       try {
-        if (editing) frFileLinkCommand();
+        if (editing) frLinkCommand();
         frKeymaps();
         if (editing) installAcpEditorHooks();
       } catch (e) { commandError = e; throw e; }
@@ -357,25 +358,32 @@ function frDisplay({ buf }: { buf?: unknown }): boolean {
   return true;
 }
 
-// Edwin's Markdown RET delegates inline links to the Org command. Use its
-// link-at-point parser, keeping URL, brain and other non-file targets native.
-function frFileLinkCommand() {
+// Markdown's inline links also run this Org command. Leave generic brain:
+// links native: their UUIDs do not distinguish tasks from other Brain records.
+function frLinkCommand() {
   const L = FR.L!, Ed = FR.Ed!, org = window.Org;
   const nativeOpen = L.get('org-open-at-point');
-  L.CMD('org-open-at-point', '', '', 'Open the link at point.', () => {
+  L.CMD('org-open-at-point', '', '', 'Open the link at point. task: links open a task by its full Brain ID.', () => {
     const frame = Ed.E.frame;
     if (!frame) return L.apply(nativeOpen);
-    const link = org.linkAt(frame.buffer, frame.point());
-    const file = link && frFileLink(link.target, frame.buffer);
+    const target = org.linkAt(frame.buffer, frame.point())?.target.trim();
+    const nav = viewNavigation;
+    if (target?.startsWith('task:')) {
+      const id = target.slice('task:'.length);
+      if (!validBrainTaskId(id)) return L.signal('user-error', 'A task: link requires the full Brain task ID.');
+      queueMicrotask(() => { if (nav === viewNavigation) void openView('tasks', { kind: 'brain', id }).catch(() => {}); });
+      return false;
+    }
+    const file = target && frFileLink(target, frame.buffer);
     if (!file) return L.apply(nativeOpen);
-    const origin = VIEW, nav = viewNavigation;
+    const origin = VIEW;
     queueMicrotask(() => { if (nav === viewNavigation) void followFile(file.path, file.line, origin); });
     return false;
   });
 }
 
-function frFileLink(target: string, from?: EdwinBuffer) {
-  const raw = target.trim(), explicit = raw.startsWith('file:');
+function frFileLink(raw: string, from?: EdwinBuffer) {
+  const explicit = raw.startsWith('file:');
   const [, name, search, numeric] = /^(.*?)(?:::(.*)|(?:#L|:)(\d+))?$/.exec(explicit ? raw.slice(5) : raw)!;
   if (!explicit && (/^[a-z][\w+.-]*:/i.test(name) || !/^(?:~?\/|\.\.?\/)|\.[a-z][a-z\d]{0,11}$/i.test(name))) return null;
   if (!name) return null;

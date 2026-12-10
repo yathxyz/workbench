@@ -22,7 +22,7 @@ import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mount
 import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
 import { mountOutline, openOutlineTarget, renderOutline } from './outline';
 import { hideReview, mountReview, openReviewTarget, showReview } from './review';
-import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget } from './tasks';
+import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget, prepareTaskTarget } from './tasks';
 import { boardView, disposeViews, focusView, mountView, unmountView, viewById, type BoardView } from './registry';
 import { targetKind } from './targets';
 
@@ -32,7 +32,8 @@ import { targetKind } from './targets';
 export let VIEW: ViewName = 'canvas';
 // Both switching presentations and retargeting within one supersede deferred focus.
 export let viewNavigation = 0;
-export const advanceViewNavigation = () => ++viewNavigation;
+let preparing: AbortController | undefined;
+export const advanceViewNavigation = () => { preparing?.abort(); return ++viewNavigation; };
 // User focus choices can supersede a deferred focus without changing views or targets.
 export let viewFocusIntent = 0;
 export const advanceViewFocusIntent = () => ++viewFocusIntent;
@@ -50,7 +51,7 @@ type StaticViewName = Exclude<ViewName, `artifact:${string}`>;
 const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
   canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch'],
   'editor-layout': layoutTargets,
-  outline: ['node'], tasks: ['brain'], review: ['deck'], agents: ['session', 'observed', 'agent-row'],
+  outline: ['node'], tasks: ['brain', 'agenda', 'task-capture'], review: ['deck'], agents: ['session', 'observed', 'agent-row'],
 };
 const ARTIFACT_VIEW = 'artifact:';
 
@@ -144,11 +145,25 @@ export function openFromArtifact(open: typeof openView, id: string, target: Json
 }
 
 export async function openView(id: string, target?: JsonObject): Promise<void> {
+  preparing?.abort();
   try {
     const { view: next, kind } = resolveViewRequest(id, target);
+    let deliver: (() => void | Promise<void>) | undefined;
+    if (kind && next.prepare) {
+      const request = preparing = new AbortController();
+      try {
+        const pending = next.prepare(target!, request.signal);
+        if (pending) deliver = await pending;
+        if (request.signal.aborted) return;
+      } catch (e) {
+        if (request.signal.aborted) return;
+        throw e;
+      } finally { if (preparing === request) preparing = undefined; }
+    }
     if (kind) hashCancelRestore();
     showView(next, !!kind);
-    if (kind) await next.receive!(target!);
+    if (deliver) await deliver();
+    else if (kind) await next.receive!(target!);
   } catch (e) {
     toast(isolatedText(e instanceof Error ? e.message : String(e)), 6000);
     throw e;
@@ -250,8 +265,8 @@ export function registerViews(): void {
     } }),
     boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: VIEW_TARGETS.editor, receive: openEditorTarget }),
     editorLayout,
-    boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline, enterOnTarget: false, targets: VIEW_TARGETS.outline, receive: openOutlineTarget }),
-    boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, receive: openTaskTarget }),
+    boardView('outline', 'Outline', { mount: mountOutline, enter: () => renderOutline(), enterOnTarget: false, targets: VIEW_TARGETS.outline, receive: openOutlineTarget }),
+    boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, prepare: prepareTaskTarget, receive: openTaskTarget }),
     boardView('review', 'Review', { mount: mountReview, enter: showReview, leave: hideReview, enterOnTarget: false, targets: VIEW_TARGETS.review, receive: openReviewTarget }),
     boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: VIEW_TARGETS.agents, receive: openSessionTarget }),
   ]) {

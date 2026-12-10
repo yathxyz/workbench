@@ -159,6 +159,11 @@
     <div id="tk-arrangements" role="group" aria-label="Task arrangement" hidden>
       <button type="button" data-task-view="columns" title="Show brain tasks in columns">Columns</button>
       <button type="button" data-task-view="agenda" title="Show brain tasks in the agenda">Agenda</button>
+      <button type="button" data-task-view="open-tasks-by-state" title="Show open Brain tasks by state">Open tasks</button>
+    </div>
+    <div id="tk-agenda-nav" hidden>
+      <h3 id="tk-agenda-title"></h3>
+      <button type="button" id="tk-agenda-today">Return to today</button>
     </div>
     <div id="tk-status" role="status"></div>
     <button id="tk-retry" type="button" title="Retry loading brain tasks" hidden>Retry</button>
@@ -179,6 +184,7 @@
     <h3 id="tk-brain-detail-title"></h3>
     <p class="tk-detail-meta"></p>
     <pre class="tk-body"></pre>
+    <p class="tk-source" hidden>Source: <button class="tk-ref" type="button"><bdi></bdi></button><span class="tk-source-unavailable" hidden><bdi></bdi> · unavailable on this board</span></p>
     <div class="tk-actions">
       <button id="tk-brain-edit" type="button">Edit…</button>
       <form method="dialog"><button>Close</button></form>
@@ -190,6 +196,7 @@
       <p class="tk-form-message" role="status" hidden></p>
       <label>Title <input name="title" required autocomplete="off"></label>
       <label>Body <textarea name="body" rows="6"></textarea></label>
+      <p class="tk-source" hidden>Source: <button class="tk-ref" type="button"><bdi></bdi></button><span class="tk-source-unavailable" hidden><bdi></bdi> · unavailable on this board</span></p>
       <div class="tk-fields">
         <label><span id="tk-edit-state-label">State</span><select name="state" aria-labelledby="tk-edit-state-label"></select></label>
         <label><span id="tk-edit-priority-label">Priority</span><select name="priority" aria-labelledby="tk-edit-priority-label"><option value="">None</option><option>A</option><option>B</option><option>C</option></select></label>

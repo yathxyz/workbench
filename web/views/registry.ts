@@ -22,17 +22,21 @@ export interface BoardView {
   mount(element: HTMLElement, context: ViewContext): void;
   show(targeted?: boolean): void;
   readonly targets?: readonly string[];
+  // Resolve a target that may not be visible to this service before leaving
+  // the source view. The returned delivery runs only if this open still owns navigation.
+  prepare?(target: JsonObject, signal: AbortSignal): Promise<() => void | Promise<void>> | undefined;
   receive?(target: JsonObject): void | Promise<void>;
   hide(): void;
   dispose(): void;
 }
 
 interface Panel {
-  enter(): void;
+  enter(targeted: boolean): void;
   mount?(context: ViewContext): void;
   leave?(): void;
   refresh?(): void;
   targets?: readonly string[];
+  prepare?: BoardView['prepare'];
   receive?(target: JsonObject): void | Promise<void>;
   // The target itself chooses the editor buffer; don't start a competing default open.
   enterOnTarget?: boolean;
@@ -42,7 +46,7 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
   let pane: HTMLElement;
   let shown = false;
   return {
-    id, title, targets: panel.targets, receive: panel.receive,
+    id, title, targets: panel.targets, prepare: panel.prepare, receive: panel.receive,
     mount(element, context) {
       pane = element;
       panel.mount?.(context);
@@ -52,7 +56,7 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
       const wasShown = shown;
       shown = true;
       if (targeted && (wasShown || panel.enterOnTarget === false)) return;
-      if (wasShown && panel.refresh) panel.refresh(); else panel.enter();
+      if (wasShown && panel.refresh) panel.refresh(); else panel.enter(targeted);
     },
     hide() {
       if (id === 'canvas') pane.inert = true; else pane.hidden = true;
