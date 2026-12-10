@@ -35,7 +35,13 @@ const CTRL_TEXT_EDITING = /^C-(?:a|z|y|S-z)$/;
 const TEXT_CHARACTER = /^(?:SPC|S-SPC|.)$/u;
 type KeyInterior = 'term' | 'edwin' | 'frame' | 'pdf' | 'text' | 'control' | null;
 
-export function keyInterior(a: Element | null = document.activeElement): KeyInterior {
+function activeKeyTarget() {
+  const active = document.activeElement as HTMLElement | null;
+  // A native dialog can already be closed while the browser is still restoring its old focus.
+  return active?.closest('[hidden], dialog:not([open])') ? document.body : active;
+}
+
+export function keyInterior(a: Element | null = activeKeyTarget()): KeyInterior {
   if (!a || a === document.body || a === document.documentElement || a === viewport) return null;
   if (a.closest('.xterm')) return 'term';
   if (a.closest('.edwin-frame')) return 'edwin';
@@ -75,7 +81,7 @@ function nativeFocusOwnsKey(key: string, { interior, active, transient }: KeyOwn
 }
 
 export function keyContext(): KeyOwner {
-  const active = document.activeElement as HTMLElement | null, interior = keyInterior(active);
+  const active = activeKeyTarget(), interior = keyInterior(active);
   const modal = $('dialog:modal'), foreground = modal || active?.closest('.overlay:not([hidden])') || $('.overlay:not([hidden])');
   const transient = foreground ? (foreground.id === 'palette' ? 'palette' : 'dialog')
     : interior && interior !== 'control' ? null

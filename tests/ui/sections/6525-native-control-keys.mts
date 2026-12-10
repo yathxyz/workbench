@@ -124,5 +124,23 @@ await section('Native controls and browser shortcuts own their keys before the W
     await search.press('Control+Enter');
     check('A field-specific map cannot steal typing but can intentionally bind Ctrl-Return',
       typed === 'j' && native && await help.isVisible());
+
+    await p.keyboard.press('Escape');
+    await p.evaluate(() => {
+      window.__canvas.openView('canvas');
+      window.L.evalText(`(define-key wb-canvas-map "j" 'wb-toolbar-draw)`);
+      // Keep the dismissed dialog's field focusable, as during an exit transition, without
+      // depending on the browser's timing between closing a modal and restoring focus.
+      const dialog = document.createElement('dialog');
+      dialog.style.cssText = 'display:block; opacity:0; pointer-events:none';
+      dialog.innerHTML = '<input id="dismissed-native-field">';
+      document.body.append(dialog);
+    });
+    const dismissed = p.locator('#dismissed-native-field');
+    await dismissed.focus();
+    const departed = await focused('#dismissed-native-field'), before = await tools.isVisible();
+    await p.keyboard.press('j');
+    check('An old focus target inside a closed dialog cannot steer or consume the next host key',
+      departed && await tools.isVisible() !== before && await dismissed.inputValue() === '');
   } finally { await p.close(); }
 });
