@@ -5,14 +5,11 @@ import { jumpNode } from '../canvas/nodes';
 import { findFolder } from '../canvas/selection';
 import { $, $$, clamp, el } from '../core/dom';
 import { pathOf, S } from '../core/state';
-import { attnBad, attnNext, deskAlso, deskAt, deskAttention, deskDelete, deskFree, deskGo, deskHolds, deskLayout,
-  deskList, deskName, deskNew, deskOpenFolder, deskPin, deskPinned, deskPlace, deskPromote, deskQuery, deskQueryAsk,
-  deskQueryParse, deskQuerySet, deskRename, deskRevert, deskSaveState, deskSend, deskSticky, deskTargets, isSticky,
-  ovlHas, tileRects } from './desks';
-import { ovlSend, ovlToggle, ringOpen } from './ring';
+import { attnBad, deskAt, deskAttention, deskFree, deskGo, deskHolds, deskList, deskName, deskPinned, deskPlace, deskQuery,
+  deskQueryParse, deskQuerySet, deskSend, deskTargets, isSticky, ovlHas, tileRects } from './desks';
 import { toast } from '../shell/chrome';
-import { KC } from '../shell/keymap';
-import { askName, cmd } from '../shell/palette';
+import { askName } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { setView, VIEW } from '../views/switch';
 
 // ---- the overview (leader g): every desk as a far-zoom drawing (folders as frames, cards as named boxes), the Board first
@@ -64,7 +61,7 @@ export function ovwRender() {
         if (it.w * k > 40 && it.h * k > 12) b.textContent = it.n.name || ''; b.title = it.n.name || ''; map.append(b);
       }
     }
-    p.append(t, map); p.onclick = () => { OVW.sel = i; ovwGo(); }; grid.append(p);
+    p.append(t, map); p.onclick = () => { OVW.sel = i; runCommand('wb-overview-go'); }; grid.append(p);
   });
   box.replaceChildren(head, grid);
 }
@@ -109,28 +106,8 @@ export function deskDescribe(): string {
 const deskArg = (v: unknown): number => { const k = typeof v === 'number' ? v : /^\s*\d\s*$/.test(String(v ?? '')) ? +(v as string) : NaN; if (!(Number.isInteger(k) && k >= 0 && k <= 9)) throw new Error('desk must be a digit 0-9 (0 is the Board, 9 the attention desk)'); return k; };
 
 export function registerOverview(): void {
-  cmd('Desk: overview of every desk', () => ovwOpen(), '@overview');
-  cmd('Desk: recent places (desks, focus tabs, views)', () => ringOpen(), '@ring');
-  cmd('Desk: the attention desk (cards that need a look)', () => deskGo(9), '@desk.9');
-  cmd('Attention: next item that needs a look (across desks)', () => attnNext(), '@attn.next');
-  cmd('Desk: promote the selection to the Board (its place on this desk)', () => deskPromote(), '@desk.promote', () => !!DESK.cur);
-  cmd('Desk: sticky (the selected cards on every desk) on or off', () => deskSticky(), '@desk.sticky');
-  cmd('Desk: layout: free, tile, columns (cycles)', () => deskLayout(), '@desk.layout', () => !!DESK.cur);
-  cmd('Desk: open the active folder as a desk', () => deskOpenFolder(), '@desk.open');
-  cmd('Scratch overlay: show or hide', () => ovlToggle(), '@overlay');
-  cmd('Scratch overlay: put the selected cards in (again: take them out)', () => ovlSend(), '@overlay.send');
-  cmd('Desk: go to…', () => askName('Desk number: 0 Board' + deskList().map(d => '  ·  ' + deskName(d)).join(''), '', v => deskGo(+String(v).trim())));
-  cmd('Desk: previous', () => KC['desk.prev'](), '@desk.prev');
-  cmd('Desk: send the selection to…', () => askName('Send to desk number (0 takes it off this desk)', '', v => deskSend(+String(v).trim())));
-  cmd('Desk: new desk with the selection', () => deskNew(), '@desk.new');
-  cmd('Desk: query desk: new, or change the shown one\'s query', () => deskQueryAsk(), '@desk.query');
-  cmd('Desk: rename this desk', () => deskRename(), '@desk.rename', () => !!DESK.cur);
-  cmd('Desk: pin or unpin this desk', () => deskPin(), '@desk.pin', () => !!DESK.cur);
-  cmd('Desk: take the selection off this desk', () => deskSend(0), '@desk.off', () => !!DESK.cur);
-  cmd('Desk: which desks hold the active item', () => deskAlso(), '@desk.which');
-  cmd('Desk: delete this desk', () => deskDelete(), '@desk.delete', () => !!DESK.cur);
-  cmd('Desk: revert to its saved state (pinned desks)', () => deskRevert(), '@desk.revert', () => !!DESK.cur);
-  cmd('Desk: make this its saved state (pinned desks)', () => deskSaveState(), '@desk.keep', () => !!DESK.cur);
+  viewCommands.register('wb-desk-go', 'Desk: go to…', () => askName('Desk number: 0 Board' + deskList().map(d => '  ·  ' + deskName(d)).join(''), '', v => deskGo(+String(v).trim())));
+  viewCommands.register('wb-desk-send', 'Desk: send the selection to…', () => askName('Send to desk number (0 takes it off this desk)', '', v => deskSend(+String(v).trim())));
   AGENT_TOOLS.push(
     { name: 'list_desks', description: 'List the desks (§10.8): 0 the Board, 1-8 named arrangements of some cards, 9 the cards that need a look. Each line gives the desk, its item count, pinned or this device only, its layout (free, tile, columns), and whether it is shown; the item paths follow, indented.', inputSchema: { type: 'object', properties: {} },
       run: () => deskDescribe() },

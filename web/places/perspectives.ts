@@ -3,20 +3,21 @@ import { AGENT_TOOLS, n0 } from '../board/tools';
 import { applyCam, cam } from '../canvas/camera';
 import { mount, renderTree, updateAllTitles } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
-import { foldTarget, LABEL_H, PAD, placeAny, relayout, renumber, restack, separateAll } from '../canvas/layout';
+import { LABEL_H, PAD, placeAny, relayout, renumber, restack, separateAll } from '../canvas/layout';
 import { addNode } from '../canvas/nodes';
 import { adopt, clearLayoutUndo } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
 import { $, el, uid } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, S, TODAY } from '../core/state';
 import { deskBoardOf, deskGo, deskPager, deskPlace } from './desks';
-import { fsCommonDir, fsExpand, fsFrameFor, fsIdent, type FsIdent, hostFrames, hostRes } from './filesystem';
+import { fsCommonDir, fsFrameFor, fsIdent, type FsIdent, hostFrames, hostRes } from './filesystem';
 import { FOCUS, focusHide } from './focus';
 import { ovlHide, ovlNodes, ringNote } from './ring';
 import { WS, wsApply } from './workspace';
 import { leaderName, LEADERS } from '../shell/actions';
 import { toast } from '../shell/chrome';
-import { askName, cmd } from '../shell/palette';
+import { askName } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { journalOpen, journalPerspBuild, journalStep, linkEntities, linkPerspBuild, linkPerspFrom, linkTargets,
   renderRanger } from '../views/navigator';
 import { VIEW } from '../views/switch';
@@ -154,21 +155,16 @@ export function perspChip() {
   let chip = $('#persp-chip'); const p = perspCur();
   if (p === 'manual') { chip?.remove(); return; }
   if (!chip) { chip = el('div'); chip.id = 'persp-chip'; document.body.append(chip); }
-  chip.replaceChildren('perspective: ' + p); const x = el('button', 'mini', '✕'); x.title = 'Back to the manual perspective (folders as you made them)'; x.onclick = () => perspSet('manual'); chip.append(x);
+  chip.replaceChildren('perspective: ' + p); const x = el('button', 'mini', '✕'); x.title = 'Back to the manual perspective (folders as you made them)'; x.onclick = () => runCommand('wb-persp-manual'); chip.append(x);
 }
 
 export function registerPerspectives(): void {
-  cmd('Perspective: manual (folders as you made them)', () => perspSet('manual'), 'Ctrl-Space v m', () => perspCur() !== 'manual');
-  cmd('Perspective: process (a shell and what it spawned)', () => perspSet('process'), 'Ctrl-Space v p', () => perspCur() !== 'process');
-  cmd('Perspective: filesystem (directories on each host)', () => perspSet('fs'), 'Ctrl-Space v f', () => perspCur() !== 'fs');
-  cmd('Perspective: tags (one folder per tag, copies under the others)', () => perspSet('tag'), 'Ctrl-Space v t', () => perspCur() !== 'tag');
-  cmd('Perspective: journal (year › month › day)', () => perspSet('journal'), 'Ctrl-Space v j', () => perspCur() !== 'journal');
-  cmd('Perspective: links from a page (the MOC view)…', () => askName('Root page or note', PERSP.linkRoot || (n0()?.kind === 'buffer' ? n0()!.name : ''), v => linkPerspFrom(v.trim())), 'Ctrl-Space v l');
-  cmd('Journal: today', () => journalOpen(TODAY), '', () => true);
-  cmd('Journal: next day (]d in the navigator)', () => journalStep(1), '', () => true);
-  cmd('Journal: previous day ([d in the navigator)', () => journalStep(-1), '', () => true);
-  cmd('Perspective: rebuild the derived folders', () => perspRebuild(), '', () => perspCur() !== 'manual');
-  cmd('Filesystem: list the active directory as ghost entries', () => { const f = foldTarget(); if (f?.derived === 'fs') fsExpand(f); else toast('Pick a directory folder in the filesystem perspective (Ctrl-Space v f).'); }, '', () => perspCur() === 'fs');
+  viewCommands.register('wb-persp-link-from', 'Perspective: links from a page (the MOC view)…', () =>
+    askName('Root page or note', PERSP.linkRoot || (n0()?.kind === 'buffer' ? n0()!.name : ''), v => linkPerspFrom(v.trim())));
+  viewCommands.register('wb-journal-today', 'Journal: today', () => { journalOpen(TODAY); });
+  viewCommands.register('wb-journal-next-day', 'Journal: next day', () => { journalStep(1); });
+  viewCommands.register('wb-journal-previous-day', 'Journal: previous day', () => { journalStep(-1); });
+  viewCommands.register('wb-persp-rebuild', 'Perspective: rebuild the derived folders', perspRebuild, undefined, () => perspCur() !== 'manual');
   AGENT_TOOLS.push({ name: 'set_perspective', description: 'Switch the board perspective: manual (stored folders), process (spawn tree), fs (directories on each host), tag (one folder per tag), journal, link.', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
     run: ({ name }: { name: PerspName }) => { if (!PERSP_NAMES[name]) throw new Error('perspective must be manual, process, fs, tag, journal or link'); perspSet(name, true); return 'perspective: ' + perspCur(); } });
 }

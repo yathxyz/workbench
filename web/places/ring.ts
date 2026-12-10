@@ -11,6 +11,7 @@ import { FOCUS, focusHide, focusShow } from './focus';
 import { PERSP_NAMES, perspCur, perspSet } from './perspectives';
 import { leaderName, LEADERS } from '../shell/actions';
 import { toast } from '../shell/chrome';
+import { runCommand } from '../shell/view-commands';
 import { viewById } from '../views/registry';
 import { setView, VIEW } from '../views/switch';
 
@@ -52,7 +53,7 @@ export function ringOpen() {
 function ringRender() {
   let box = $('#ring') as HTMLElement | null; if (!RING.on) { box?.remove(); return; }
   if (!box) { box = el('div'); box.id = 'ring'; document.body.append(box); }
-  box.replaceChildren(...RING.list.map((k, i) => { const b = el('div', 'rg-item' + (i === RING.sel ? ' sel' : '') + (i === 0 ? ' now' : '')); const n = el('b'); n.textContent = i ? String(i) : '·'; b.append(n, placeLabel(k)); b.onclick = () => { RING.sel = i; ringDone(true); }; return b; }));
+  box.replaceChildren(...RING.list.map((k, i) => { const b = el('div', 'rg-item' + (i === RING.sel ? ' sel' : '') + (i === 0 ? ' now' : '')); const n = el('b'); n.textContent = i ? String(i) : '·'; b.append(n, placeLabel(k)); b.onclick = () => { RING.sel = i; runCommand('wb-ring-go'); }; return b; }));
 }
 export function ringStep(d: number) { RING.sel = (RING.sel + d + RING.list.length) % RING.list.length; ringRender(); }
 export function ringDone(go: boolean) { const k = RING.list[RING.sel]; RING.on = false; ringRender(); if (go && k && RING.sel) ringGo(k); }

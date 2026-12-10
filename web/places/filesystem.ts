@@ -4,8 +4,8 @@ import { INFO, Rpc, RPC } from '../board/rpc';
 import { AGENT_TOOLS } from '../board/tools';
 import { activate, mount, placeFrame, renderTree, updateTitle } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
-import { ancestors, depthOf, descendants, FICON, fullPath, kidsOf, LABEL_H, PAD, relayout, renumber, restack, SEP,
-  setMode } from '../canvas/layout';
+import { ancestors, depthOf, descendants, FICON, foldTarget, fullPath, kidsOf, LABEL_H, PAD, relayout, renumber, restack,
+  SEP, setMode } from '../canvas/layout';
 import { addNode, jumpNode } from '../canvas/nodes';
 import { adopt, findFolder, layoutSnap } from '../canvas/selection';
 import { artMount } from '../cards/artifact';
@@ -14,9 +14,8 @@ import { FR, frameList, live, nodeList, S } from '../core/state';
 import { frMoved } from '../pages/edwin';
 import { PERSP, perspCur } from './perspectives';
 import { WS } from './workspace';
-import { folderMode } from '../shell/actions';
 import { toast } from '../shell/chrome';
-import { cmd } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { followFile } from '../views/file-links';
 import { journalOpen, noteById, noteOpen, RG } from '../views/navigator';
 
@@ -185,14 +184,15 @@ export function fsFrameFor(host: string, dir: string, near?: BoardPoint | null):
   PERSP.building = was; return f;
 }
 export function mountGhost(n: GhostNode, L: LiveEntry): void {
-  L.body!.classList.add('ghost-body');
-  if (n.journalDay && !n.noteId) { L.body!.textContent = '▦ ' + n.name; L.body!.title = 'No entry for ' + n.journalDay + ' yet. Double-click or ↗ creates it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.noteId && !n.alias) { L.body!.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'A note in the index, not on the board. Double-click or ↗ to open.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.linkTitle && !n.alias) { L.body!.textContent = '[[' + n.name + ']]  ' + (n.meta || 'no page yet'); L.body!.title = 'Linked, but no page or note has this title. Double-click or ↗ creates the page.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.alias) { const r = S.nodes[n.alias]; L.body!.textContent = '≡ ' + (r?.name || n.name) + '  (' + (n.meta || 'also here') + ')'; L.body!.title = 'A copy: the real node sits under its first tag. Double-click or ↗ jumps to it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  L.body!.textContent = (n.hardlink ? '⧉ ' : n.mount ? '⛁ ' : n.dir ? '▸ ' : '· ') + n.name + (n.link ? '  →  ' + n.link : n.hardlink ? '  (also ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || 'elsewhere') + ')' : n.nlink! > 1 ? '  ×' + n.nlink : n.mount ? '  mount' : '');
-  L.body!.title = n.path + (n.link ? ' → ' + n.link : n.hardlink ? ' is the same file as ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || '?') + ' (one inode, two names)' : n.nlink! > 1 ? ' has ' + n.nlink + ' names (hard links)' : n.mount ? ' is a mount point' : '') + '. Double-click or ↗ to open.';
-  L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); };
+  const body = L.body!;
+  body.classList.add('ghost-body');
+  body.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-ghost-open', n.id); };
+  if (n.journalDay && !n.noteId) { body.textContent = '▦ ' + n.name; body.title = 'No entry for ' + n.journalDay + ' yet. Double-click or ↗ creates it.'; return; }
+  if (n.noteId && !n.alias) { body.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); body.title = 'A note in the index, not on the board. Double-click or ↗ to open.'; return; }
+  if (n.linkTitle && !n.alias) { body.textContent = '[[' + n.name + ']]  ' + (n.meta || 'no page yet'); body.title = 'Linked, but no page or note has this title. Double-click or ↗ creates the page.'; return; }
+  if (n.alias) { const r = S.nodes[n.alias]; body.textContent = '≡ ' + (r?.name || n.name) + '  (' + (n.meta || 'also here') + ')'; body.title = 'A copy: the real node sits under its first tag. Double-click or ↗ jumps to it.'; return; }
+  body.textContent = (n.hardlink ? '⧉ ' : n.mount ? '⛁ ' : n.dir ? '▸ ' : '· ') + n.name + (n.link ? '  →  ' + n.link : n.hardlink ? '  (also ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || 'elsewhere') + ')' : n.nlink! > 1 ? '  ×' + n.nlink : n.mount ? '  mount' : '');
+  body.title = n.path + (n.link ? ' → ' + n.link : n.hardlink ? ' is the same file as ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || '?') : n.nlink! > 1 ? ' has ' + n.nlink + ' names (hard links)' : n.mount ? ' is a mount point' : '') + '. Double-click or ↗ to open.';
 }
 function removeGhost(n: BoardNode): void { const L = live[n.id]; if (L) { L.el!.remove(); delete live[n.id]; } delete S.nodes[n.id]; PERSP.edges = PERSP.edges.filter(e => e.from !== n.id && e.to !== n.id); }
 export async function fsExpand(f: FrameNode | null | undefined): Promise<number> {
@@ -266,7 +266,11 @@ export async function fsMv(hn: Host | null, src: string, dst: string) {
 }
 
 export function registerFilesystem(): void {
-  for (const [m, key] of [['free', 'E'], ['pack', 'B'], ['tile', 'T'], ['stack', 'S']] as [FrameMode, string][]) cmd(`Folder: ${m}, cascading to the nested folders`, () => folderMode(m, true), '@folder.' + m + '*');
+  viewCommands.register('wb-host-reconnect', 'Reconnect to a host', id => {
+    const frame = id === undefined ? foldTarget() : S.nodes[id];
+    const url = frame ? hostOf(frame)?.url : id && URL.parse(id)?.origin;
+    if (url) hostRetry(url, true);
+  }, { optional: 'string' }, () => !!hostOf(foldTarget())?.url);
   AGENT_TOOLS.push({ name: 'folder_mode', description: 'Set a folder\'s mode: free, pack, tile or stack. cascade applies it to the nested folders too. tile on a tiled folder steps to the next aspect ratio (screen, 16:9, 3:2, 4:3, 1:1, 3:4, 9:16).', inputSchema: { type: 'object', properties: { path: { type: 'string' }, mode: { type: 'string' }, cascade: { type: 'boolean' } }, required: ['path', 'mode'] },
     run: ({ path, mode, cascade }: { path: string; mode: FrameMode; cascade?: boolean }) => { const f = findFolder(path); if (!f) throw new Error('no folder at ' + path); if (!FICON[mode]) throw new Error('mode must be free, pack, tile or stack'); cascade ? setModeCascade(f, mode, true) : setMode(f, mode, true); return `${fullPath(f)}: ${mode}${cascade ? ' (cascaded)' : ''}`; } });
 }

@@ -20,6 +20,7 @@ import { WS, wsApply } from './workspace';
 import { activeFolderOf, leaderName, LEADERS } from '../shell/actions';
 import { MODE, toast } from '../shell/chrome';
 import { askName } from '../shell/palette';
+import { runCommand } from '../shell/view-commands';
 import { addrOf, hashCancelRestore, renderRanger } from '../views/navigator';
 import { setView, VIEW } from '../views/switch';
 
@@ -293,13 +294,15 @@ export function deskPager() {
   for (const d of [null, ...(pv ? ['persp' as const] : []), ...ds, ...(bad.size || DESK.cur === 9 ? [deskAt(9) || { slot: 9, name: '!', smart: 'attn', members: {} } satisfies Desk] : [])]) {
     if (d === 'persp') {
       const b = el('button', 'dk persp' + (pv === here ? ' on' : ''), 'v ' + pv!.slice(6));
-      b.title = `Perspective ${PERSP_NAMES[pv!.slice(6) as PerspName]}: a place beside the Board, which it leaves as you made it`; b.dataset.slot = pv!; b.onclick = () => perspSet(pv!.slice(6) as PerspName, true); st.append(b); continue;
+      const perspective = pv!.slice(6) as PerspName;
+      b.title = `Perspective ${PERSP_NAMES[perspective]}: a place beside the Board, which it leaves as you made it`;
+      b.dataset.slot = pv!; b.onclick = () => runCommand(`wb-persp-${perspective}`, 'quiet'); st.append(b); continue;
     }
     const slot = d ? d.slot : 0, away = WIN.others(slot), b = el('button', 'dk' + (slot === here ? ' on' : '') + (d && !d.smart && !deskPinned(d) ? ' scratch' : '') + (d?.smart ? ' attn' : '') + (away ? ' away' : ''), d?.smart ? '9 !' : d ? deskName(d) : '0');
     const k = slot === 9 ? bad.size : [...bad].filter(id => deskHolds(d, S.nodes[id])).length;
     if (k) b.dataset.bad = k as any;   // any: the DOM keeps the count as its string
     b.title = (d?.smart ? `Desk 9: the attention desk, ${bad.size} card(s) that need a look, tiled` : d ? `Desk ${deskName(d)}: ${Object.keys(d.members).length} item(s)${deskPinned(d) ? ', pinned in the board' : ', this device only'}${d.layout ? ', ' + d.layout : ''}` : 'Desk 0: the Board') + (k && slot !== 9 ? `; ${k} need a look` : '') + (away ? '; shown in another window (going there swaps)' : '');
-    b.dataset.slot = slot as any; b.onclick = () => deskGo(slot); st.append(b);   // any: the DOM keeps the slot as its string
+    b.dataset.slot = String(slot); b.onclick = () => runCommand(`wb-desk-${slot}`); st.append(b);
   }
 }
 // boot: the desk this device was on, its scratch desks and cameras
