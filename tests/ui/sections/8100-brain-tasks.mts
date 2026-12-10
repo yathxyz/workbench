@@ -65,16 +65,22 @@ await section('Brain Tasks', async () => {
       const viewport = p.viewportSize()!;
       async function fit(width: number) {
         await p.setViewportSize({ width, height: viewport.height });
-        return row(p, f.long.title).evaluate(e => {
-          const text = document.createRange(); text.selectNodeContents(e);
+        // A refresh replaces the cards. Resolve the live title and measure its
+        // line boxes in one browser turn, after the requested resize has landed.
+        const sample = await p.waitForFunction(({ id, title, width }) => {
+          if (innerWidth !== width) return;
           const board = document.querySelector<HTMLElement>('#tk-brain')!;
+          const e = board.querySelector(`[data-task-id="${CSS.escape(id)}"] .tk-t`);
+          if (!e?.getClientRects().length || e.textContent !== title) return;
+          const text = document.createRange(); text.selectNodeContents(e);
           return {
             width: document.querySelector('#v-tasks')!.clientWidth,
             columns: getComputedStyle(board).gridTemplateColumns.split(' ').length,
             wrapped: text.getClientRects().length >= 2,
             fit: [...board.querySelectorAll<HTMLElement>('.tk-col')].every(c => c.scrollWidth <= c.clientWidth + 1),
           };
-        });
+        }, { width, id: f.long.id, title: f.long.title });
+        return (await sample.jsonValue())!;
       }
       try {
         const wide = await fit(1500), medium = await fit(1500 - wide.width + 760), narrow = await fit(500);
