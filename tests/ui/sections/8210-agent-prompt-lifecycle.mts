@@ -77,7 +77,7 @@ await section('Workbench local prompt drafts and explicit ACP queue', async () =
         if (m.t === 'prompt') { sent.push(m); return; }
         if (m.t !== 'open' || m.id !== sid || m.epoch !== undefined && m.epoch !== info.createdAt) return;
         sockets.push({ ws, epoch: info.createdAt });
-        ws.send(JSON.stringify({ t: 'hello', status: 'attached', info, head: journal.length, from: m.since + 1, reset: false }));
+        ws.send(JSON.stringify({ t: 'hello', status: 'attached', acpIncarnationActions: true, info, head: journal.length, from: m.since + 1, reset: false }));
         for (const ev of journal.slice(m.since)) ws.send(JSON.stringify({ t: 'ev', ev }));
         ws.send(JSON.stringify({ t: 'replayed', head: journal.length, truncated: false }));
       });

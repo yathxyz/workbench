@@ -208,6 +208,7 @@ flake.nix flake.lock   (inputs: nixpkgs, edwin = github:yathxyz/edwin)
    - `acpWorktree:true` advertises local ACP worktree management and is sent only when `git` is configured (§3.7.2); absent or false means unsupported.
    - `acpTask:true` advertises support for both `SpawnAcp.task` and `acp.set_task`; absent or false means unsupported.
    - `sessionActionEpoch:true` advertises the action preconditions in §3.2.7; do not send them to a hub that omits it or reports false, since older hubs ignore unknown fields.
+   - `acpIncarnationActions:true` extends epoch enforcement to `acp.revive` and `acp.authenticate`; `sessionActionEpoch` alone does not cover them.
 2. The client answers within `HELLO_TIMEOUT` with `{"t":"hello","proto":1,"client":"wb-web/0.1.0"}`, or it is closed.
 3. A `proto` mismatch gives `err{code:"proto"}`, then close.
 4. **Additive rule:** `proto` stays 1 while changes are additive. Receivers ignore unknown fields and unknown events. An unknown request gets `err{code:"unknown_type"}` and the connection stays open.
@@ -988,15 +989,15 @@ Client to server. An optional `rid` (any non-null JSON value) is echoed verbatim
 | `set_mode` | `modeId, epoch?` | `acp.set_mode`; the Workbench viewer supplies the reviewed incarnation |
 | `set_config_option` | `epoch, configId, value: string\|boolean` | `acp.set_config_option` |
 | `seen` | `seq` | `acp.seen` |
-| `revive` | `epoch?` | `acp.revive`; the viewer binds the request to its stopped session |
-| `authenticate` | `methodId, epoch?` | `acp.authenticate`; the native login control supplies the reviewed incarnation |
+| `revive` | `epoch?` | `acp.revive`; reader revive requires a guarded request |
+| `authenticate` | `methodId, epoch?` | `acp.authenticate`; native login uses the guarded form when supported |
 | `kill` | `forget, epoch?` | `acp.kill` with the supplied epoch. With `forget`, the web closes 1000 after the (late) `ok`. |
 
 Server to client:
 
 | t | Fields |
 |---|---|
-| `hello` | `status: "new"\|"attached", info: AcpInfo, head, from, reset, configErrors?: ConfigError[]`. Opener-only errors are top-level, omitted when empty, not part of `info`. |
+| `hello` | `status: "new"\|"attached", acpIncarnationActions: boolean, info: AcpInfo, head, from, reset, configErrors?: ConfigError[]`. Opener-only errors are top-level, omitted when empty, not part of `info`. |
 | `ev` | `ev: JournalEvent` |
 | `replayed` | `head, truncated` |
 | `info` | `info: AcpInfo`. `info.session` is **omitted when unchanged** since the last one sent on this socket. |
@@ -1008,6 +1009,11 @@ Server to client:
 The relay carries config options in `info` and journal `ev` messages and accepts `set_config_option` for a future page. A configured open receives its `hello` only after the hub's initial batch ends or terminates; its `info` already contains the resulting full option list. F-A49 adds no page controls or other `web/` changes.
 
 A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwise the relay sends `error{code:"bad_request", message:"hub does not support session configuration"}` and closes 1008 without forwarding the open. Missing or empty config remains usable with an older hub.
+
+**Mixed releases.** The relay checks the hello from **the hub connection that will carry the request**. A guarded `revive` or `authenticate` needs `acpIncarnationActions:true`; the earlier `sessionActionEpoch` bit covers guarded prompt, cancel, mode and kill, not these two operations. With an unsupported guard the relay returns `bad_request` with the browser’s `rid`, forwards nothing, and keeps the socket open.
+
+The browser enables draft recovery, queues and reader controls for stop, settings and revive only after its own `/acp` hello confirms incarnation support. An older relay omits that confirmation; a new relay with the pre-change hub reports false. Neither a version string nor `/rpc` supplies it. With that hub ordinary keyed Send and confirmed Start new session keep their existing epoch checks. Explicit card revive, native login, Stop and mode selection remain available as legacy SID-only operations, not as guarded reader actions.
+
 **Errors and closes:**
 - **Before `open`:** a malformed message, a message that is not `open`, or an id that sanitises to empty gets `error{code:"bad_request"}`, then close 1008. No `open` within `CARD_OPEN_DEADLINE` also closes 1008.
 - **After `open`:** a malformed message gets `error{code:"bad_request"}` and is not relayed; a second `open` gets `error` "open was already sent". In both cases the socket stays.

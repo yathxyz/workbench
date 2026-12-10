@@ -824,6 +824,8 @@ export class AcpBackend implements CardBackend {
   private submission?: PromptBody & { id: string; target?: PromptTarget };
   private promptSource?: PromptSource;
   private draftTarget?: PromptTarget;
+  #attestedSocket?: WebSocket;
+  get incarnationActions() { return this.#attestedSocket?.readyState === WebSocket.OPEN && this.#attestedSocket === this.ws; }
   private retiredDraft?: AcpComposerDraft; // detached from the UI; belongs only to the old endpoint
   private outbox: readonly PromptEntry[] = [];
   private outboxPaint?: readonly PromptEntry[];
@@ -903,6 +905,8 @@ export class AcpBackend implements CardBackend {
     }
     clearTimeout(this.timer); WAKE.delete(this);
     this.waitHub = false; this.final = false; this.opened = false; this.helloSeen = false; this.replayed = false;   // per connection (F-A4)
+    this.promptPreview?.remove(); this.promptPreview = undefined;
+    this.outboxRoot?.remove(); this.outboxRoot = this.outboxPaint = undefined;
     const n = this.n, ws = this.ws = new WebSocket(hWs(null, '/acp'));
     ws.onopen = () => {
       if (this.disposed || ws !== this.ws || ws.readyState !== 1) return;
@@ -935,6 +939,7 @@ export class AcpBackend implements CardBackend {
       const info = m.info || {} as AcpInfo;
       if (m.status === 'new' && this.n.adopted) { delete this.n.adopted; dirty(); }
       this.helloSeen = true; this.tries = 0; this.spawn = false; this.missing = false; this.gone = false; this.failed = null;
+      this.#attestedSocket = m.acpIncarnationActions === true ? ws : undefined;
       this.L.el.classList.remove('net-wait');
       if (m.reset) this.clear();   // F-A1: transcript, pending and cursor, before the replay
       this.replayed = false; this.replayFrom = m.from;
@@ -1145,7 +1150,7 @@ export class AcpBackend implements CardBackend {
     return { text: this.editor?.buf.text ?? this.L.ta.value, source: this.promptSource };
   }
   hasPromptDraft() { return this.presented && !!(this.draftTarget ?? this.promptTarget()) && hasPrompt(this.promptBody()); }
-  hasPromptEntries() { return this.presented && this.outbox.length > 0; }
+  hasPromptEntries() { return this.incarnationActions && this.presented && this.outbox.length > 0; }
   composePrompt() {
     if (!this.presented) return;
     if (frPromptAvailable()) this.editPrompt();
@@ -1174,10 +1179,11 @@ export class AcpBackend implements CardBackend {
   }
   keepPrompt() {
     const target = this.draftTarget ?? this.promptTarget();
-    if (!target || !this.hasPromptDraft() || this.composerLocked) return;
+    if (!this.incarnationActions || !target || !this.hasPromptDraft() || this.composerLocked) return;
     this.storeComposer(target, 'draft'); this.L.ta.focus();
   }
   recallPrompt(blocks: readonly JsonValue[]) {
+    if (!this.incarnationActions) return;
     const target = this.promptTarget(), source = recallPromptSource(blocks);
     if (!this.presented || !target || !source || this.composerLocked) return;
     this.storeComposer(this.draftTarget ?? target, 'draft');
@@ -1186,7 +1192,7 @@ export class AcpBackend implements CardBackend {
   }
   previewPrompt(entry?: PromptEntry) {
     const target = entry?.target ?? this.draftTarget ?? this.promptTarget(), body = entry?.body ?? this.promptBody();
-    if (!this.presented || !target || !hasPrompt(body) || entry && !this.outbox.includes(entry)) return;
+    if (!this.presented || !target || !hasPrompt(body) || entry && (!this.incarnationActions || !this.outbox.includes(entry))) return;
     this.promptPreview?.remove();
     this.promptPreview = showPromptPreview($('.ag-transcript', this.L.body)!, body, target, () => {
       this.promptPreview = undefined;
@@ -1214,16 +1220,19 @@ export class AcpBackend implements CardBackend {
   }
   private paintPromptControls() {
     const body = this.L.body, hasDraft = this.hasPromptDraft();
+    $('.ag-incarnation-notice', body)!.hidden = this.incarnationActions;
     $('.ag-prompt-actions', body)!.hidden = !hasDraft && !this.outbox.length;
     $('.ag-prompt-preview-button', body)!.hidden = !hasDraft;
-    $('.ag-prompt-keep', body)!.hidden = !hasDraft || this.composerLocked;
+    $('.ag-prompt-keep', body)!.hidden = !this.incarnationActions || !hasDraft || this.composerLocked;
     const canQueue = this.canQueuePrompt();
     $<HTMLButtonElement>('.ag-prompt-queue', body)!.disabled = !canQueue;
     const editQueue = this.editor && $<HTMLButtonElement>('.ag-edit-queue', this.editor.root);
     if (editQueue) editQueue.disabled = !canQueue;
-    $('.ag-prompt-open', body)!.hidden = !this.outbox.length;
+    $('.ag-prompt-open', body)!.hidden = !this.hasPromptEntries();
     const root = this.outboxRoot;
     if (!root) return;
+    root.hidden = !this.incarnationActions;
+    if (root.hidden) return;
     $('.ag-prompt-resume', root)!.hidden = !this.canResumePrompts() || this.promptQueueArmed;
     $('.ag-prompt-pause', root)!.hidden = !this.promptQueueArmed;
     const target = this.promptTarget();
@@ -1238,7 +1247,7 @@ export class AcpBackend implements CardBackend {
       if (entry.reason) row.append(el('div', '', entry.reason));
       if (samePromptTarget(target, entry.target) && (entry.state === 'draft' || entry.state === 'queued'))
         actions.append(promptButton('Open draft', () => {
-          if (!this.presented || this.composerLocked || !this.outbox.includes(entry) || !samePromptTarget(entry.target, this.promptTarget())) return;
+          if (!this.hasPromptEntries() || this.outboxRoot !== root || this.composerLocked || !this.outbox.includes(entry) || !samePromptTarget(entry.target, this.promptTarget())) return;
           this.pausePromptQueue(); this.storeComposer(this.draftTarget ?? entry.target, 'draft'); this.replacePromptEntry(entry);
           this.restoreComposer({ ...entry.body, target: entry.target });
           root.remove(); this.outboxRoot = undefined; this.outboxPaint = undefined;
@@ -1257,9 +1266,9 @@ export class AcpBackend implements CardBackend {
     return this.outbox.find(p => p.state === 'queued' && samePromptTarget(p.target, target));
   }
   get promptQueueArmed() { return this.queueNavigation !== undefined; }
-  canResumePrompts() { return this.presented && !this.dead && !this.restarting && !this.sum?.fault && this.replayed && this.ws?.readyState === 1 && !!this.nextQueuedPrompt(); }
+  canResumePrompts() { return this.incarnationActions && this.presented && !this.dead && !this.restarting && !this.sum?.fault && this.replayed && !!this.nextQueuedPrompt(); }
   canQueuePrompt() {
-    return this.hasPromptDraft() && !this.submission && !this.dead && !this.restarting && !this.#ending && !this.#exited && !this.sum?.fault &&
+    return this.incarnationActions && this.hasPromptDraft() && !this.submission && !this.dead && !this.restarting && !this.#ending && !this.#exited && !this.sum?.fault &&
       samePromptTarget(this.draftTarget ?? this.promptTarget(), this.promptTarget());
   }
   queuePrompt() {
@@ -1292,7 +1301,7 @@ export class AcpBackend implements CardBackend {
   private advancePromptQueue() {
     if (!this.promptQueueArmed) return;
     const next = this.nextQueuedPrompt();
-    if (this.queueNavigation !== viewNavigation || document.hidden || !this.presented || this.dead || this.restarting || this.sum?.fault) {
+    if (!this.incarnationActions || this.queueNavigation !== viewNavigation || document.hidden || !this.presented || this.dead || this.restarting || this.sum?.fault) {
       this.pausePromptQueue(); return;
     }
     if (!next) {
@@ -1441,14 +1450,15 @@ export class AcpBackend implements CardBackend {
   cancel() { const epoch = this.endEpoch(); if (epoch !== undefined && this.sum?.acp?.activity === 'turn') this.send({ t: 'cancel', epoch }); }
   setMode(modeId: string) {
     const epoch = this.endEpoch();
-    if (epoch !== undefined && this.send({ t: 'set_mode', modeId, epoch }, { t: 'set_mode' })) this.modeWanted = modeId;
+    if (epoch !== undefined && this.send({ t: 'set_mode', modeId, epoch: this.incarnationActions ? epoch : undefined }, { t: 'set_mode' })) this.modeWanted = modeId;
     else toast(this.n.name + ': not connected');
     this.schedule();
   }
-  revive() {
+  revive(fromReader = false) {
+    if (fromReader && !this.incarnationActions) return;
     const epoch = this.connectedEpoch();
     if (!this.sum?.acp?.revivable || this.sum.alive || epoch === undefined) return;
-    if (!this.send({ t: 'revive', epoch }, { t: 'revive' })) toast(this.n.name + ': not connected');
+    if (!this.send({ t: 'revive', epoch: this.incarnationActions ? epoch : undefined }, { t: 'revive' })) toast(this.n.name + ': not connected');
   }
   #currentAnswerRoute(): AcpAnswerRoute | undefined {
     const route = this.#answerRoute, s = SESS[this.n.id];
@@ -1862,7 +1872,7 @@ export class AcpBackend implements CardBackend {
       const sp = this.stateSpec();
       if (this.presented && !this.#authSent && sp?.auth && sp.key === stateKey) return this.#currentAnswerRoute();
     }, ({ epoch }) => {
-      if (this.#send({ t: 'authenticate', methodId: id, epoch }, { t: 'authenticate' })) {
+      if (this.#send({ t: 'authenticate', methodId: id, epoch: this.incarnationActions ? epoch : undefined }, { t: 'authenticate' })) {
         this.#authSent = true; this.schedule();
       }
     }, e => this.#holdActionLayout(e));
@@ -2346,6 +2356,7 @@ export function registerAcpCommands() {
   }, undefined, () => !!INFO?.agents?.length);
   register('wb-agent-restart', 'Agent: start a new session in the active card (ends the current one)', b => b.restart(), b => !b.agents);
   register('wb-agent-revive', 'Revive the agent session', b => b.revive(), b => !!b.sum?.acp?.revivable && !b.sum.alive);
+  register('wb-agent-reader-revive', 'Revive the session shown in the reader', b => b.revive(true), b => b.incarnationActions && !!b.sum?.acp?.revivable && !b.sum.alive);
   register('wb-agent-reconnect', 'Reconnect the agent viewer', b => b.reconnect(), b => !!b.failed);
   register('wb-agent-send', 'Send the agent prompt', b => b.submit(), b => b.promptable());
   register('wb-agent-read-transcript', 'Read the session journal in Edwin', b => {
@@ -2376,6 +2387,7 @@ export function registerAcpCommands() {
   }
   viewCommands.bind('agent-prompt-mode', 'C-c C-p', 'wb-agent-prompt-preview');
   register('wb-agent-stop', 'Stop the agent’s current turn', b => b.cancel(), b => b.sum?.acp?.activity === 'turn');
+  register('wb-agent-reader-stop', 'Stop the turn shown in the reader', b => b.cancel(true), b => b.incarnationActions && b.sum?.acp?.activity === 'turn');
   register('wb-agent-discard-draft', 'Discard the unconfirmed agent draft', b => b.discardSubmission(), b => b.canDiscardDraft);
   // Only Shift makes Enter a newline. Keep the existing modified-send aliases in Edwin too.
   for (const prefix of ['', 'C-', 'M-', 'C-M-']) {
@@ -2384,10 +2396,10 @@ export function registerAcpCommands() {
   }
   viewCommands.bind('agent-composer', 'C-c C-e', 'wb-agent-edit-prompt');
 
-  register('wb-agent-set-mode', 'Review the offered agent modes…', b => reviewAgentSetting(b, true), b => acpModes(b.session).length > 1);
-  register('wb-agent-config', 'Review the offered agent configuration…', b => reviewAgentSetting(b, false), b => !!b.session.configOptions);
+  register('wb-agent-set-mode', 'Review the offered agent modes…', b => reviewAgentSetting(b, true), b => b.incarnationActions && acpModes(b.session).length > 1);
+  register('wb-agent-config', 'Review the offered agent configuration…', b => reviewAgentSetting(b, false), b => b.incarnationActions && !!b.session.configOptions);
   for (const [key, name] of [
-    ['C-c m', 'wb-agent-set-mode'], ['C-c o', 'wb-agent-config'], ['C-c k', 'wb-agent-stop'], ['C-c v', 'wb-agent-revive'],
+    ['C-c m', 'wb-agent-set-mode'], ['C-c o', 'wb-agent-config'], ['C-c k', 'wb-agent-reader-stop'], ['C-c v', 'wb-agent-reader-revive'],
   ] as const) viewCommands.bind('agent-transcript-mode', key, name);
 
   viewCommands.register('wb-agent-reveal-output', 'Reveal the selected agent output', (id?: string) => {
@@ -2431,6 +2443,7 @@ export function adoptOrphan(s: SessionSummary) {
 export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeViewerDraft?: () => AcpComposerDraft | undefined) {
   L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
     + '<form class="ag-in"><textarea rows="2"></textarea>'
+    + '<small class="ag-incarnation-notice" role="status">Draft recovery, prompt queues and reader controls for stop, settings and revive are disabled: this hub connection has not confirmed it can guard the selected session.</small>'
     + '<div class="ag-submission" hidden><span role="status">Previous submission is unconfirmed.</span>'
     + '<div class="ag-row"><button type="button" class="ag-retry">Send again — Earlier prompt may already have been delivered</button><button type="button" class="ag-discard">Discard draft</button></div></div>'
     + '<div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'

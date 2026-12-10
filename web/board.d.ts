@@ -584,7 +584,7 @@ type AcpClientMsg = { rid?: number } & (
 );
 /* Hub to browser on /acp. */
 type AcpServerMsg =
-  | { t: 'hello'; status: 'new' | 'attached'; info: AcpInfo; head: number; from: number; reset: boolean }
+  | { t: 'hello'; status: 'new' | 'attached'; acpIncarnationActions?: boolean; info: AcpInfo; head: number; from: number; reset: boolean }
   | { t: 'ev'; ev: JournalEvent }
   | { t: 'replayed'; head: number; truncated: boolean }
   | { t: 'info'; info: AcpInfo }

@@ -47,7 +47,7 @@ await section('Remote removal undo restores only this tab’s draft and only for
   const hello = (c: Attachment, source = host, createdAt = epoch, history = false) => {
     const info: AcpInfo = { sid, kind: 'acp', host: source, createdAt, updatedAt: createdAt, alive: true, viewers: 2, cwd: '/tmp', fault: null,
       state: 'idle', acp: { agent: 'stub', agentSessionId: null, revivable: false, activity: 'none', pending: [], last: null, headSeq: 0, seenSeq: 0, title: null, modeId: null } };
-    say(c, { t: 'hello', status: 'attached', info, head: 0, from: 1, reset: false });
+    say(c, { t: 'hello', status: 'attached', acpIncarnationActions: true, info, head: 0, from: 1, reset: false });
     if (!history) say(c, { t: 'replayed', head: 0, truncated: false });
   };
   const editorCommand = (name: string, args: string[] = []) => a.evaluate(async ({ name, args }) => { await window.L.call(name, args); }, { name, args });

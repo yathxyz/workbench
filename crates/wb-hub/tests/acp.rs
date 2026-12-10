@@ -1266,6 +1266,12 @@ fn hub_basic_turn_journal_facts_and_reset() {
 }
 
 #[test]
+fn incarnation_actions_advertised_on_the_session_socket() {
+    let hub = Hub::start();
+    assert_eq!(hub.connect().hello["acpIncarnationActions"], true);
+}
+
+#[test]
 fn hub_noise_goes_to_stderr_log_and_setup_succeeds() {
     let mut hub = Hub::with_scenarios(&["noise"]);
     let mut c = hub.connect();

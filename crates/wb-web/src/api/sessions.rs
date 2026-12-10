@@ -1022,6 +1022,7 @@ mod tests {
             acp_worktree: true,
             acp_task: true,
             session_action_epoch: true,
+            acp_incarnation_actions: true,
             prompt_receipts: true,
             hosts: hosts
                 .iter()

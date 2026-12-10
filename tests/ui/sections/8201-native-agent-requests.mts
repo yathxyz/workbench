@@ -39,7 +39,7 @@ await section('Native ACP request controls', async () => {
       const m: AcpClientMsg = JSON.parse(String(raw));
       if (m.t !== 'open') { fixture.frames.push(m); return; }
       fixtures.set(m.id, fixture);
-      ws.send(JSON.stringify({ t: 'hello', status: 'attached', head: 0, from: 1, reset: false,
+      ws.send(JSON.stringify({ t: 'hello', status: 'attached', acpIncarnationActions: true, head: 0, from: 1, reset: false,
         info: { ...summary(m.id), ...(m.id === login ? { session: { authMethods } } : {}) } }));
       ws.send(JSON.stringify({ t: 'replayed', head: 0, truncated: false }));
     });

@@ -26,13 +26,15 @@ function choices(b: AcpBackend, mode: boolean): Choice[] {
 // A supplied mode/configuration can change the agent's approval policy. A command may
 // present the choices, but only activation of this modal's native Apply can send one.
 export function reviewAgentSetting(b: AcpBackend, mode: boolean, proposed?: string): void {
-  const epoch = b.endEpoch(), version = b.processVersion, nav = viewNavigation;
-  if (epoch === undefined || !b.presented || document.querySelector('dialog:modal')) return;
+  const epoch = b.endEpoch(), version = b.processVersion, nav = viewNavigation, ws = b.ws;
+  const legacyModeControl = mode && proposed !== undefined && !b.incarnationActions;
+  if ((!b.incarnationActions && !legacyModeControl) || epoch === undefined || !b.presented || document.querySelector('dialog:modal')) return;
   const offered = choices(b, mode);
   if (!offered.length) return toast('This agent offers no ' + (mode ? 'modes.' : 'configuration choices.'));
   const d = el('dialog', 'tk-dialog host-confirm'), heading = el('h3', '', mode ? 'Change agent mode' : 'Change agent setting');
   d.setAttribute('aria-label', heading.textContent!);
   const session = el('p'); session.append('Session: ', isolatedText(b.n.id), ' · ', isolatedText(b.sum!.host), ` · ${epoch}`);
+  if (legacyModeControl) session.append(' · Legacy mode selection: the hub does not confirm the session identity.');
   const select = el('select'); select.setAttribute('aria-label', 'Offered setting and value');
   for (const r of offered) {
     const o = el('option', '', `${visibleControls(r.label)} (${visibleControls(r.id)}) — ${visibleControls(r.name)} (${visibleControls(String(r.value))})${r.selected ? ' · current' : ''}`);
@@ -45,7 +47,7 @@ export function reviewAgentSetting(b: AcpBackend, mode: boolean, proposed?: stri
   apply.onclick = e => {
     if (!e.isTrusted || !d.matches(':modal') || (e.detail === 0 && document.activeElement !== apply)) return;
     const selected = offered[select.selectedIndex]; close();
-    if (!b.presented || nav !== viewNavigation || b.endEpoch() !== epoch || b.processVersion !== version ||
+    if (!b.presented || nav !== viewNavigation || b.ws !== ws || b.endEpoch() !== epoch || b.processVersion !== version ||
         !choices(b, mode).some(c => c.id === selected.id && c.value === selected.value && c.name === selected.name && c.label === selected.label && c.selected === selected.selected))
       return toast('Session or setting changed. Review the current choices.');
     if (mode) b.setMode(String(selected.value));

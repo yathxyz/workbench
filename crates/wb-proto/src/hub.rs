@@ -346,6 +346,11 @@ pub enum HubMessage {
         /// Guarded session actions check the caller's epoch before acting.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         session_action_epoch: bool,
+        /// Extends epoch preconditions to ACP revive and authenticate. Hubs
+        /// predating this bit may advertise session_action_epoch but ignore
+        /// the epoch on these two commands.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        acp_incarnation_actions: bool,
         /// Durable keyed ACP prompt submissions and receipt lookup.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         prompt_receipts: bool,

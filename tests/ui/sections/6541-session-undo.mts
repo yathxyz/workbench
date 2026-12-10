@@ -38,7 +38,7 @@ await section('Undo removal keeps the original session and local drafts', async 
   const acpHello = (a: Attachment, host: string) => {
     const info: AcpInfo = { sid: a.open.id, kind: 'acp', host, createdAt: 51, updatedAt: 51, alive: true, viewers: 1, cwd: '/tmp', fault: null,
       state: 'idle', acp: { agent: 'stub', agentSessionId: null, revivable: false, activity: 'none', pending: [], last: null, headSeq: 0, seenSeq: 0, title: null, modeId: null } };
-    say(a, { t: 'hello', status: 'attached', info, head: 0, from: 1, reset: false });
+    say(a, { t: 'hello', status: 'attached', acpIncarnationActions: true, info, head: 0, from: 1, reset: false });
     say(a, { t: 'replayed', head: 0, truncated: false });
   };
   const booted = () => p.waitForFunction(() => window.__canvas?.BOOTED && window.__canvas.FR.ready, undefined, { timeout: 30000 });

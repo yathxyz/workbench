@@ -188,6 +188,7 @@ fn hello(ctx: &Ctx) -> HubMessage {
         acp_worktree: ctx.cfg.git.is_some(),
         acp_task: true,
         session_action_epoch: true,
+        acp_incarnation_actions: true,
         prompt_receipts: true,
         hosts: ctx
             .cfg

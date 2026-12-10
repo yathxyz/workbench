@@ -88,10 +88,14 @@ enum Browser {
     #[serde(rename = "seen")]
     Seen { seq: u64 },
     #[serde(rename = "revive")]
-    Revive { epoch: Option<u64> },
+    Revive {
+        #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
+        epoch: Option<u64>,
+    },
     #[serde(rename = "authenticate")]
     Authenticate {
         method_id: String,
+        #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
         epoch: Option<u64>,
     },
     #[serde(rename = "kill")]
@@ -167,6 +171,9 @@ async fn run(app: AppState, mut ws: WebSocket) {
     let mut relay = Relay {
         hub,
         acp_config: info.acp_config,
+        acp_incarnation_actions: info.acp_incarnation_actions,
+        session_action_epoch: info.session_action_epoch,
+        prompt_receipts: info.prompt_receipts,
         app: app.clone(),
         next_rid: 0,
         sid: None,
@@ -226,6 +233,9 @@ struct Relay {
     app: AppState,
     hub: HubConn,
     acp_config: bool,
+    acp_incarnation_actions: bool,
+    session_action_epoch: bool,
+    prompt_receipts: bool,
     next_rid: u64,
     /// The session named by `open`, from the moment the open is sent; only its events
     /// reach the browser.
@@ -384,6 +394,30 @@ impl Relay {
                 }
             }
         };
+        let unsupported = match req {
+            HubRequest::AcpRevive { epoch: Some(_), .. }
+            | HubRequest::AcpAuthenticate { epoch: Some(_), .. }
+                if !self.acp_incarnation_actions =>
+            {
+                Some("hub does not support epoch-guarded revive or authenticate")
+            }
+            HubRequest::AcpPrompt { epoch: Some(_), .. }
+            | HubRequest::AcpCancel { epoch: Some(_), .. }
+            | HubRequest::AcpSetMode { epoch: Some(_), .. }
+            | HubRequest::AcpKill { epoch: Some(_), .. }
+                if !self.session_action_epoch =>
+            {
+                Some("hub does not support session action epochs")
+            }
+            HubRequest::AcpSubmitPrompt { .. } if !self.prompt_receipts => {
+                Some("hub does not support prompt receipts")
+            }
+            _ => None,
+        };
+        if let Some(reason) = unsupported {
+            let e = error(reason, ErrorCode::BadRequest, browser_rid);
+            return send_json(ws, &e).await.map_err(|_| End::Gone);
+        }
         // Re-serialising can grow a browser value (`1e15` comes out as
         // `1000000000000000.0`), so the line is measured: one longer than the hub reads
         // (MAX_LINE, its `\n` aside) is refused here rather than ending the connection.
@@ -535,6 +569,7 @@ impl Relay {
         let mut hello = json!({
             "t": "hello",
             "status": if reply.new { "new" } else { "attached" },
+            "acpIncarnationActions": self.acp_incarnation_actions && self.session_action_epoch && self.prompt_receipts,
             "info": info(self.app.session_summary(&reply.summary), reply.session, &mut self.session),
             "head": reply.head,
             "from": reply.from,
