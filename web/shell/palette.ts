@@ -1,5 +1,5 @@
 import { ask, cancelAsk } from '../board/connection';
-import { dirty } from '../board/persistence';
+import { dirty, recentCommandNames, rememberCommand } from '../board/persistence';
 import { animateTo, cam, camTarget, leaveFocus, pushHistory } from '../canvas/camera';
 import { folderPath, fullPath, kidsOf, stashed } from '../canvas/layout';
 import { jumpBuffer, jumpNode, PLACE } from '../canvas/nodes';
@@ -75,9 +75,9 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
   for (const [name, v] of Object.entries(S.views)) cands.push({ k: 'view', l: name, s: `saved view · ${Math.round(v.z * 100)}%`, run: onCanvas(() => { leaveFocus(); pushHistory(); animateTo(v); }) });
   if (!ql) {
     const recent: PaletteItem[] = [];
-    for (const id of S.recentCmds || []) {
-      const item = commands.find(c => c.name === id || c.l === id);
-      if (item && !recent.some(c => c.name === item.name)) recent.push({ ...item, s: 'recent' });
+    if (commands.length) for (const name of recentCommandNames()) {
+      const item = commands.find(c => c.name === name);
+      if (item) recent.push({ ...item, s: 'recent' });
     }
     return [...recent, ...cands.slice(0, 30)];
   }
@@ -178,10 +178,7 @@ async function runItem(it: PaletteItem) {
   try {
     if (name) {
       await withClipboardTarget(clipboard, () => viewCommands.run(name, argument));
-      if (!picking) {
-        const r = S.recentCmds = (S.recentCmds || []).filter(t => t !== name && t !== it.l);
-        r.unshift(name); r.length = Math.min(r.length, 5); dirty();
-      }
+      if (!picking) rememberCommand(name);
     } else await it.run?.();
   } catch (e) { toast(e instanceof Error ? e.message : String(e), 6000); }
   finally {

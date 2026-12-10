@@ -52,7 +52,6 @@ await section('The palette uses its live map and command identities', async () =
     check('A composing Enter is not captured or accepted', native && await input.isVisible() && await selected.getAttribute('data-command') === second);
     await p.keyboard.press('Enter');
     await input.waitFor({ state: 'hidden' });
-    await p.waitForFunction(name => window.__canvas.S.recentCmds?.[0] === name, second);
     await p.evaluate(name => {
       window.L.CMD(name!, '', '', 'Theme renamed in Edwin', () => false);
     }, second);

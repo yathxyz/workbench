@@ -54,7 +54,6 @@ interface Board {
   theme?: BoardTheme;
   view?: ViewName;
   edPage?: string;                     // the page the editor view shows
-  recentCmds?: string[];
   rgBookmarks?: Record<string, string>; // navigator bookmarks: letter -> key
   noOverlap?: boolean;
   leader?: LeaderName;

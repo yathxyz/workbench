@@ -31,11 +31,12 @@ import { setView, VIEW } from '../views/switch';
 export const LEADER: { on: boolean; pass: boolean; owner: KeyOwner | null; artifact: HTMLIFrameElement | null; prefix: EdwinKeymap | null } =
   { on: false, pass: false, owner: null, artifact: null, prefix: null };
 export const LEADERS: Record<LeaderName, { label: string; key: string }> = { 'C-SPC': { label: 'Ctrl-Space', key: 'C-SPC' }, 'C-M-SPC': { label: 'Ctrl-Alt-Space', key: 'C-M-SPC' }, 'F1': { label: 'F1', key: '<f1>' } };
-export function leaderName(): LeaderName { return S?.leader && LEADERS[S.leader] ? S.leader : 'C-SPC'; }
+const isLeaderName = (name: unknown): name is LeaderName => typeof name === 'string' && Object.hasOwn(LEADERS, name);
+export function leaderName(): LeaderName { const name = S?.leader; return isLeaderName(name) ? name : 'C-SPC'; }
 export const leaderKeyName = () => LEADERS[leaderName()].key;
 export function isLeader(e: KeyboardEvent): boolean { return keyName(e) === leaderKeyName(); }
 export function setLeader(k: LeaderName) {
-  if (!LEADERS[k]) return;
+  if (!isLeaderName(k)) return;
   leaderClose(); S.leader = k; dirty(); keysToFrames();
   if (FR.Ed) { FR.Ed.setLeaderKey(leaderKeyName()); frLeaderBind(); }
   refreshKeyLabels();
