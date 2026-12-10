@@ -21,6 +21,7 @@ import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './edito
 import { mountEditorBacklinks } from './editor-backlinks';
 import { editorLayout, layoutTargets } from './editor-layout';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
+import { imageView } from './image-reports';
 import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
 import { mountOutline, openOutlineTarget, renderOutline } from './outline';
 import { mountProcessList, prepareProcessList } from './process-list';
@@ -56,6 +57,7 @@ const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
   canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch', 'process-list'],
   'editor-layout': layoutTargets,
   records: recordTargets,
+  image: [],
   outline: ['node'], tasks: ['brain', 'agenda', 'task-capture'], review: ['deck'], agents: ['session', 'observed', 'agent-row'],
 };
 const ARTIFACT_VIEW = 'artifact:';
@@ -261,7 +263,7 @@ function openCanvasTarget(t: JsonObject): void {
 
 export function registerViews(): void {
   viewCommands.register('wb-view-select', 'Switch view', pickView);
-  const keys: Record<StaticViewName, string> = { canvas: '1', ranger: '2', graph: '3', editor: '4', outline: '5', tasks: '6', review: '7', agents: '8', 'editor-layout': 'l', records: 'r' };
+  const keys: Record<StaticViewName, string> = { canvas: '1', ranger: '2', graph: '3', editor: '4', outline: '5', tasks: '6', review: '7', agents: '8', 'editor-layout': 'l', records: 'r', image: 'i' };
   for (const view of [
     boardView('canvas', 'Canvas', { enter: showCanvas, leave: cancelCanvasFit, targets: VIEW_TARGETS.canvas, receive: openCanvasTarget }),
     boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, leave: hideNavigator, targets: VIEW_TARGETS.ranger, receive: openNavigatorTarget }),
@@ -273,6 +275,7 @@ export function registerViews(): void {
     boardView('editor', 'Editor', { mount(ctx) { mountEditor(ctx); mountProcessList(ctx); mountEditorBacklinks(ctx); }, enter: edEnsure, leave: edHide, enterOnTarget: false,
       targets: VIEW_TARGETS.editor, prepare: prepareProcessList, receive: openEditorTarget }),
     editorLayout,
+    imageView,
     boardView('outline', 'Outline', { mount: mountOutline, enter: () => renderOutline(), enterOnTarget: false, targets: VIEW_TARGETS.outline, receive: openOutlineTarget }),
     boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, prepare: prepareTaskTarget, receive: openTaskTarget }),
     recordsView,

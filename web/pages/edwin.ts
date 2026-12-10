@@ -22,6 +22,7 @@ import { failViewCommands, runCommand, viewCommands } from '../shell/view-comman
 import { meshBack } from '../views/agents';
 import { edRetry } from '../views/editor';
 import { fileView, followFile } from '../views/file-links';
+import { installImageReports } from '../views/image-reports';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
 import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 import { validBrainId, validOrgId } from '../views/targets';
@@ -314,6 +315,7 @@ export function frBoot(): Promise<EdwinApi> {
       try {
         if (editing) frLinkCommand();
         frKeymaps();
+        installImageReports(Ed, L);
         installAcpEditorHooks();
       } catch (e) { commandError = e; throw e; }
     };
