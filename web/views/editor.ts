@@ -8,7 +8,7 @@ import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
 import { runCommand } from '../shell/view-commands';
 import { focusView, type ViewContext } from './registry';
-import { isJournal, openView, pages, pageText, sortPages, VIEW, viewNavigation } from './switch';
+import { isJournal, openView, pages, pageText, sortPages, VIEW, viewFocusIntent, viewNavigation } from './switch';
 
 // The Editor is a view onto text, not its owner. On a page it shares the canvas card's
 // replica, so anchors, ink and backlinks follow its edits. Without Edwin it shows the page snapshot.
@@ -92,8 +92,10 @@ async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = tr
   $('.ed-info')!.hidden = !n;
   renderEdList();
   const host = $('#ed-host')!;
-  if (focus && document.activeElement === document.body) focusView('editor');
-  const nav = viewNavigation, origin = document.activeElement;
+  // Claim the destination before waiting. The switcher that launched Editor can
+  // receive focus again in the meantime, this time for the user's next command.
+  if (focus) focusView('editor');
+  const nav = viewNavigation, intent = viewFocusIntent, origin = document.activeElement;
   const readonly = (notice: string) => {
     ED.pre = el('pre', 'ro-text ed-ro', roText(n!));
     host.replaceChildren(ED.pre, el('div', 'fr-off', notice));
@@ -112,7 +114,7 @@ async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = tr
     else if (pos != null) frame.setPoint(Math.min(pos, buffer.text.length));
     if (focus) requestAnimationFrame(() => {
       if (!signal.aborted && nav === viewNavigation && VIEW === 'editor' &&
-          (document.activeElement === origin || document.activeElement === $('#v-editor'))) frame.focus();
+          intent === viewFocusIntent && document.activeElement === origin) frame.focus();
     });
     edInfo();
   } catch (e) {
