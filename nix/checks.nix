@@ -162,6 +162,18 @@ in
     "6515"
     "6516"
     "6517"
+    "6520"
+    "6521"
+    "6522"
+    "6523"
+    "6524"
+    "6525"
+    "6526"
+    "6527"
+    "6528"
+    "6529"
+    "6530"
+    "6532"
   ];
 
   # tsc --strict over the TypeScript: the page (web/tsconfig.json and tsconfig.sw.json) and the suites
