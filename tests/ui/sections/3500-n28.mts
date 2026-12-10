@@ -27,7 +27,7 @@ await stubSection('N28', async () => {
   await AP.evaluate(({ id, epoch }) => window.__canvas.openView('agents', { kind: 'session', sid: id, source: window.__canvas.SESS[id].host, epoch }), { id, epoch });
   const after = await acpIdle(AP, '$agents');
   check('N28: explicitly opening the replacement starts its own journal at sequence one without the old assistant turns',
-    after?.epoch === epoch && after.items.includes('note:agent started') && after.items.includes('note:session ready') &&
+    !!after && after.epoch === epoch && after.items.includes('note:agent started') && after.items.includes('note:session ready') &&
     !after.items.some(s => s.startsWith('asst:')) && before.items.some(s => s.startsWith('asst:')), { epoch: after?.epoch, items: after?.items });
   await AP.evaluate(async id => { await window.__canvas.openView('canvas'); window.__canvas.removeNode(id); }, id);
   await forgetFixtureSession(id);
