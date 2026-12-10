@@ -6,14 +6,16 @@ import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { $, $$, clamp, el } from '../core/dom';
 import { activeId, FR, live, nodeList, S } from '../core/state';
-import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, frPromptKeymap, frTranscriptKeymap } from '../pages/edwin';
+import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, registerAcpEditorCommands } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
 import { hWs } from '../places/filesystem';
 import { toast } from '../shell/chrome';
+import { passKey } from '../shell/host-keys';
 import { askName, openPicker } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
-import { VIEW } from '../views/switch';
+import { setView, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
@@ -35,8 +37,8 @@ interface AcpElicitPending { kind: 'elicitation'; request: JsonObject; toolCall?
 type AcpPending = (AcpPermPending | AcpElicitPending) & { item?: AcpNoteItem };
 /* What a request sent with a rid was, so its error can be reported (AcpBackend.rids). */
 interface AcpReqCtx { t: 'prompt' | 'set_mode' | 'revive' | 'authenticate' | 'kill' | 'end' | 'permission' | 'elicitation'; req?: number; epoch?: number | null; submissionId?: string }
-/* The state panel over the composer (stateSpec, acpStatePanel): a message, a hint and buttons [label, handler, class]. */
-type AcpStateAct = [string, () => void, string];
+// The state panel labels ordinary commands; agent-supplied logins remain explicit controls.
+type AcpStateAct = [string, 'wb-agent-restart' | 'wb-agent-reconnect', string];
 interface AcpStateSpec { key: string; text: string; hint?: string; auth?: boolean; acts?: AcpStateAct[] }
 /* A tool call's diff content (lineDiff) and one of its locations, as the agent sent them. */
 interface AcpDiffContent { type?: JsonValue; path?: JsonValue; oldText?: JsonValue; newText?: JsonValue }
@@ -45,8 +47,10 @@ interface AcpToolLocation { path?: JsonValue; line?: JsonValue }
 type AcpLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; logEl: HTMLElement; ta: HTMLTextAreaElement };
 interface AcpEditor { buf: EdwinBuffer; frame: EdwinFrame; root: HTMLElement }
 export interface AcpComposerDraft { text: string; submissionId?: string }
-export const ACP_COMPOSERS = new Set<AcpBackend>(), ACP_DRAFTS = new WeakMap<EdwinBuffer, AcpBackend>();
+export const ACP_COMPOSERS = new Map<string, AcpBackend>(), ACP_DRAFTS = new WeakMap<EdwinBuffer, AcpBackend>();
 export const ACP_READERS = new WeakMap<EdwinBuffer, AcpBackend>();
+let presentationSerial = 0, disclosureSerial = 0;
+const disclosures = new WeakMap<HTMLButtonElement, HTMLPreElement | string>();
 const PROMPT_MAX = 8388608;   // bytes of UTF-8 in one prompt's blocks (F-A17)
 const ACP_STATES = new Set<SessionState | undefined>(['idle', 'running', 'waiting_permission', 'waiting_input', 'done', 'error', 'exited', 'detached']);
 export const ACP_BAD = new Set<SessionState | undefined>(['waiting_permission', 'waiting_input', 'error']);
@@ -629,11 +633,12 @@ export class AcpBackend implements CardBackend {
   editor: AcpEditor | null = null;
   transcript: AcpTranscript | null = null;
   transcriptTried = false;
-  editPrefix = 0;
+  readonly commandTarget: string;
   private readonly viewer?: SessionRef;
   get agents(): boolean { return this.viewer !== undefined; }
   constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, saved?: AcpComposerDraft) {
     this.viewer = viewer;
+    this.commandTarget = `agent-presentation:${++presentationSerial}`;
     this.n = n; this.L = L; this.spawn = !this.agents && !!n._spawn; delete n._spawn;
     this.seq = 0; this.epoch = viewer?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
     this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();
@@ -642,7 +647,8 @@ export class AcpBackend implements CardBackend {
       L.ta.value = saved.text;
       if (saved.submissionId) this.submission = { id: saved.submissionId, text: saved.text };
     }
-    ACP_COMPOSERS.add(this); this.editorAvailability();
+    this.L.el.dataset.acpPresentation = this.commandTarget;
+    ACP_COMPOSERS.set(this.commandTarget, this); this.editorAvailability();
     this.mountTranscript();
     this.connect();
   }
@@ -650,6 +656,7 @@ export class AcpBackend implements CardBackend {
   get parked() { return this.L.viewerVisible?.() === false; }
   private get heldSubmission() { return this.L.viewerVisible ? this.submission : undefined; }
   private get composerLocked() { return this.sending || !!this.heldSubmission; }
+  get canDiscardDraft() { return !this.parked && !this.disposed && !this.sending && !!this.heldSubmission; }
   state(): SessionState | '' { return this.gone || this.missing ? 'exited' : ACP_STATES.has(this.sum?.state) ? this.sum!.state : ''; }
   stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
   promptable(): boolean { return !this.parked && !this.dead && !this.sum!.fault && this.sum!.acp?.activity === 'none' && !this.sending && this.replayed && this.ws?.readyState === 1; }
@@ -807,7 +814,7 @@ export class AcpBackend implements CardBackend {
     try { this.sendPrompt(submission.text, submission.id); } catch (e) { toast(e.message); }
   }
   discardSubmission() {
-    if (this.parked || this.disposed || this.sending || !this.heldSubmission) return;
+    if (!this.canDiscardDraft) return;
     this.L.ta.value = '';
     this.draftEdited();
   }
@@ -832,7 +839,6 @@ export class AcpBackend implements CardBackend {
       frame = Ed.makeFrame(host, { buffer: buf, kind: 'card', fontSize: FR_FONT });
       $('.ed-input', host)!.setAttribute('aria-label', 'Agent transcript keyboard input');
       reader = new AcpTranscript(this.n.id, buf, frame, !this.L.viewerVisible);
-      frTranscriptKeymap(reader.canFold);
     } catch (e) {
       this.destroyTranscript(buf, frame ?? Ed.E.frames.find(f => f.root === host) ?? null);
       console.warn('agent transcript: Edwin frame not loaded', e);
@@ -860,27 +866,21 @@ export class AcpBackend implements CardBackend {
     reader.frame.root.replaceWith(this.L.logEl);
     this.changed = new Set(this.items);
   }
-  composerKey(e: KeyboardEvent): boolean {
-    if (this.parked || !frPromptAvailable() || e.isComposing) { this.editPrefix = 0; return false; }
-    if (e.key === 'Control') return false;   // releasing Ctrl between the two chords keeps the prefix
-    const ctrl = e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey, key = e.key.toLowerCase(), now = performance.now();
-    if (ctrl && key === 'c') { this.editPrefix = now; return false; }   // a lone C-c still copies
-    const open = ctrl && key === 'e' && this.editPrefix > 0 && now - this.editPrefix < 1500;
-    this.editPrefix = 0;
-    if (!open) return false;
-    e.preventDefault(); e.stopPropagation(); this.editPrompt(); return true;
-  }
   editPrompt() {
     if (this.parked) return;
     if (this.editor) { this.editor.frame.focus(); return; }
     if (!frPromptAvailable() || this.disposed || this.L.ta.disabled || this.composerLocked) return;
     const Ed = FR.Ed!, L = FR.L!, root = el('div', 'ag-editor'), head = el('div', 'ag-editor-head'), host = el('div', 'ag-editor-host');
-    const send = el('button', '', 'Send · C-c C-c'), back = el('button', '', 'Back · C-c C-k');
-    send.type = back.type = 'button'; send.onclick = () => this.finishPrompt(true); back.onclick = () => this.finishPrompt(false);
+    const send = el('button', '', 'Send'), back = el('button', '', 'Back');
+    send.type = back.type = 'button';
+    const finish = (name: 'wb-agent-prompt-send' | 'wb-agent-prompt-back') => {
+      const editor = this.editor;
+      if (!this.parked && editor?.root === root) Ed.withFrame(editor.frame, () => runCommand(name));
+    };
+    send.onclick = () => finish('wb-agent-prompt-send'); back.onclick = () => finish('wb-agent-prompt-back');
     head.append(el('span', '', 'Prompt · local, unsaved'), send, back); root.append(head, host);
     let buf: EdwinBuffer | null = null, frame: EdwinFrame | null = null;
     try {
-      frPromptKeymap();
       buf = L.call('get-buffer-create', [L.call('generate-new-buffer-name', [' *agent-prompt*'])]) as EdwinBuffer;
       buf.mode = 'wb-agent-prompt-mode'; buf.text = this.L.ta.value; buf.pt = buf.text.length; buf.modified = false;
       $('.ag-transcript', this.L.body)!.append(root);
@@ -965,7 +965,7 @@ export class AcpBackend implements CardBackend {
   }
   stop() {
     this.disposed = true;
-    ACP_COMPOSERS.delete(this); clearTimeout(this.timer); WAKE.delete(this); cancelAnimationFrame(this.raf!);
+    ACP_COMPOSERS.delete(this.commandTarget); clearTimeout(this.timer); WAKE.delete(this); cancelAnimationFrame(this.raf!);
     try { this.finishPrompt(false, false); } finally {
       const reader = this.transcript;
       if (reader) { this.transcript = null; this.destroyTranscript(reader.buf, reader.frame); reader.frame.root.remove(); }
@@ -1231,12 +1231,12 @@ export class AcpBackend implements CardBackend {
     }
   }
   stateSpec(): AcpStateSpec | null {
-    const s = this.sum, a = s?.acp, renew: AcpStateAct = ['Start new session', () => this.restart(), 'go'];
+    const s = this.sum, a = s?.acp, renew: AcpStateAct = ['Start new session', 'wb-agent-restart', 'go'];
     const restart = this.agents ? {} : { hint: 'Start new session runs ' + agentLabel(this.n.agent) + ' in ' + (vtext(this.n.cwd) || '(no folder)') + '.', acts: [renew] };
     if (this.restarting) return { key: 'ending', text: 'Ending the session…' };
     if (this.gone) return { key: 'gone', text: 'This session was ended elsewhere.', ...restart };
     if (this.missing) return { key: 'missing ' + this.failed, text: this.failed ? 'Could not open the session: ' + this.failed : this.agents ? 'No session found.' : 'No session for this card.', ...restart };
-    if (this.failed) return { key: 'failed ' + this.failed, text: this.failed[0].toUpperCase() + this.failed.slice(1) + '.', acts: [['Reconnect', () => this.reconnect(), 'go']] };
+    if (this.failed) return { key: 'failed ' + this.failed, text: this.failed[0].toUpperCase() + this.failed.slice(1) + '.', acts: [['Reconnect', 'wb-agent-reconnect', 'go']] };
     if (!s) return null;
     if (s.fault) {
       const ended = !s.alive && !a?.revivable;   // F-A16, e.g. a quarantined load_failed session
@@ -1254,7 +1254,7 @@ export class AcpBackend implements CardBackend {
     if (diff) d.append(lineDiff(diff as AcpDiffContent));
     else if (tc.rawInput != null) { const j = JSON.stringify(tc.rawInput, null, 1) || ''; d.append(el('pre', 'raw', j.length > 2048 ? j.slice(0, 2048) + '…' : j)); }
     const row = el('div', 'acts');
-    for (const o of p.options) {   // no keyboard shortcut: a stray Enter must not approve a tool
+    for (const o of p.options) {   // a pending permission's explicit native button, never a command or shortcut
       const kind = vtext(o?.kind), always = kind === 'allow_always' || kind === 'reject_always';
       const b = el('button', kind.startsWith('allow') ? 'go' : '', vtext(o?.name || o?.optionId) + (always ? ' · remembered by ' + agentLabel(this.n.agent) : ''));
       b.type = 'button'; b.dataset.kind = kind;
@@ -1265,6 +1265,8 @@ export class AcpBackend implements CardBackend {
     d.append(row); return d;
   }
   elicitPanel(req: number, p: AcpElicitPending): HTMLElement {
+    // An answer belongs to this exact request and session epoch. Keep form approval and URL opening
+    // on their native controls, not on a Scheme command that could act on a different pending request.
     const q = p.request, ep = this.epoch, answer = (r: JsonObject) => this.answerElicitation(req, r, p, ep), btn = (label: string, cls: string, fn: () => void) => { const b = el('button', cls, label); b.type = 'button'; b.onclick = fn; return b; };
     const decline = btn('Decline', '', () => answer({ action: 'decline' })), cancel = btn('Cancel', '', () => answer({ action: 'cancel' })), row = el('div', 'acts');
     if (q.mode === 'url') {   // F-A19: the full origin, never auto-opened, only https:
@@ -1300,7 +1302,7 @@ export class AcpBackend implements CardBackend {
       ($('.ag-retry', L.body) as HTMLButtonElement).disabled = !available;
     }
     $('.ag-row .stop', L.body)!.hidden = !(s?.alive && a?.activity === 'turn');
-    const modes = (Array.isArray(this.session.modes?.availableModes) ? this.session.modes.availableModes : []).filter(m => m && m.id != null);
+    const modes = acpModes(this.session);
     sel.hidden = modes.length < 2;
     const mk = JSON.stringify(modes.map(m => [m.id, m.name]));
     if (sel.dataset.key !== mk) { sel.dataset.key = mk; sel.replaceChildren(...modes.map(m => { const o = el('option', '', vtext(m.name || m.id)); o.value = vtext(m.id); o.title = vtext(m.description); return o; })); }
@@ -1436,9 +1438,8 @@ function toolContent(item: JsonValue): HTMLElement {
   if (c?.type === 'terminal') return el('div', 'ag-note', t);
   const lines = t.split('\n').length, pre = el('pre', lines > 20 ? 'clip' : '', t);
   if (lines <= 20) return pre;
-  const box = el('div'), more = el('button', 'more', 'show all ' + lines + ' lines');
-  more.type = 'button'; more.onclick = () => { pre.classList.remove('clip'); more.remove(); };
-  box.append(pre, more); return box;
+  const box = el('div');
+  box.append(pre, acpDisclosure('show all ' + lines + ' lines', pre)); return box;
 }
 function acpStatePanel(box: HTMLElement, sp: AcpStateSpec | null, b: AcpBackend) {
   box.hidden = !sp; box.replaceChildren(); if (!sp) return;
@@ -1451,7 +1452,14 @@ function acpStatePanel(box: HTMLElement, sp: AcpStateSpec | null, b: AcpBackend)
     }
   }
   if (sp.hint) box.append(el('div', 'hint', sp.hint));
-  if (sp.acts) { const row = el('div', 'acts'); for (const [label, fn, cls] of sp.acts) { const x = el('button', cls || '', label); x.type = 'button'; x.onclick = fn; row.append(x); } box.append(row); }
+  if (sp.acts) {
+    const row = el('div', 'acts');
+    for (const [label, command, cls] of sp.acts) {
+      const x = el('button', cls, label); x.type = 'button';
+      x.onclick = () => runCommand(command, b.commandTarget); row.append(x);
+    }
+    box.append(row);
+  }
 }
 // A tool call's diff content (30 §1.2): common prefix and suffix trimmed, an LCS over the middle when it is small enough,
 // 3 lines of context around each change.
@@ -1490,8 +1498,7 @@ export function lineDiff(d: AcpDiffContent): HTMLElement {
   box.append(el('div', 'dp', title));
   if (large != null) {
     box.append(el('div', 'gap', lines[0][1]));
-    const t = el('button', 'more', 'show new text'); t.type = 'button'; t.onclick = () => t.replaceWith(el('pre', '', large));
-    box.append(t);
+    box.append(acpDisclosure('show new text', large));
   } else {
     const pre = el('pre');
     for (const [cls, text] of lines) pre.append(el('div', cls, text));
@@ -1569,6 +1576,82 @@ export function elicitForm(schema: any): { el: HTMLElement; check: () => AcpForm
   };
   return { el: box, check };
 }
+
+function acpDisclosure(label: string, content: HTMLPreElement | string): HTMLButtonElement {
+  const button = el('button', 'more', label);
+  button.type = 'button'; button.id = `agent-output:${++disclosureSerial}`;
+  disclosures.set(button, content);
+  button.onclick = () => runCommand('wb-agent-reveal-output', button.id);
+  return button;
+}
+
+function acpTarget(target?: string): AcpBackend | undefined {
+  const focused = document.activeElement?.closest<HTMLElement>('[data-acp-presentation]')?.dataset.acpPresentation;
+  const id = target ?? focused ?? (VIEW === 'agents' ? live.$agents?.el?.dataset.acpPresentation : VIEW === 'canvas' ? activeId : undefined);
+  const b = id ? ACP_COMPOSERS.get(id) ?? live[id]?.backend : undefined;
+  return b instanceof AcpBackend && !b.disposed && !b.parked ? b : undefined;
+}
+
+function acpModes(session: AcpSessionInfo) {
+  const modes = session.modes?.availableModes;
+  return Array.isArray(modes) ? modes.filter(m => m && m.id != null) : [];
+}
+
+export function registerAcpCommands() {
+  const arg = { optional: 'string' } as const;
+  const register = (name: `wb-agent-${string}`, title: string, act: (b: AcpBackend) => void, when = (_b: AcpBackend) => true) =>
+    viewCommands.register(name, title, (id?: string) => {
+      const b = acpTarget(id);
+      if (b) act(b);
+    }, arg, () => { const b = acpTarget(); return !!b && when(b); });
+  viewCommands.register('wb-agent-new', 'New agent card…', () => {
+    if (VIEW !== 'canvas') setView('canvas');
+    newAgentCard();
+  }, undefined, () => !!INFO?.agents?.length);
+  register('wb-agent-restart', 'Agent: start a new session in the active card (ends the current one)', b => b.restart(), b => !b.agents);
+  register('wb-agent-revive', 'Revive the agent session', b => b.revive(), b => !!b.sum?.acp?.revivable && !b.sum.alive);
+  register('wb-agent-reconnect', 'Reconnect the agent viewer', b => b.reconnect(), b => !!b.failed);
+  register('wb-agent-send', 'Send the agent prompt', b => b.submit(), b => b.promptable());
+  register('wb-agent-edit-prompt', 'Edit the agent prompt in Edwin', b => {
+    if (frPromptAvailable()) b.editPrompt();
+    else passKey(); // with no draft editor available, keep the textarea’s native key
+  }, frPromptAvailable);
+  register('wb-agent-stop', 'Stop the agent’s current turn', b => b.cancel(), b => b.sum?.acp?.activity === 'turn');
+  register('wb-agent-discard-draft', 'Discard the unconfirmed agent draft', b => b.discardSubmission(), b => b.canDiscardDraft);
+  // Only Shift makes Enter a newline. Keep the existing modified-send aliases in Edwin too.
+  for (const prefix of ['', 'C-', 'M-', 'C-M-']) {
+    viewCommands.bind('agent-composer', `${prefix}RET`, 'wb-agent-send');
+    viewCommands.bind('agent-composer', `${prefix}<super-ret>`, 'wb-agent-send');
+  }
+  viewCommands.bind('agent-composer', 'C-c C-e', 'wb-agent-edit-prompt');
+
+  viewCommands.register('wb-agent-set-mode', 'Set agent mode…', (choice?: string) => {
+    if (choice !== undefined) {
+      const pair: unknown = JSON.parse(choice);
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') {
+        throw new Error('Expected [agent presentation ID, mode ID]');
+      }
+      const b = acpTarget(pair[0]);
+      if (b && acpModes(b.session).some(m => vtext(m.id) === pair[1])) b.setMode(pair[1]);
+      return;
+    }
+    const b = acpTarget();
+    if (b) openPicker('Agent mode', acpModes(b.session).map(m => ({
+      l: vtext(m.name || m.id), s: vtext(m.description),
+      name: 'wb-agent-set-mode', argument: JSON.stringify([b.commandTarget, vtext(m.id)]),
+    })));
+  }, arg, () => { const b = acpTarget(); return !!b && acpModes(b.session).length > 1; });
+
+  viewCommands.register('wb-agent-reveal-output', 'Reveal the selected agent output', (id?: string) => {
+    const button = id === undefined ? document.activeElement : document.getElementById(id);
+    if (!(button instanceof HTMLButtonElement)) return;
+    const content = disclosures.get(button);
+    if (typeof content === 'string') button.replaceWith(el('pre', '', content));
+    else if (content) { content.classList.remove('clip'); button.remove(); }
+  }, arg, () => document.activeElement instanceof HTMLButtonElement && disclosures.has(document.activeElement));
+  registerAcpEditorCommands();
+}
+
 export function newAgentCard() {
   const ag = INFO?.agents || [];
   if (!ag.length) return toast('No agents are configured on this server.');
@@ -1602,7 +1685,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
     + (L.viewerVisible ? '<div class="ag-submission" hidden><span role="status">Previous submission is unconfirmed.</span>'
       + '<div class="ag-row"><button type="button" class="ag-retry">Retry submission</button><button type="button" class="ag-discard">Discard draft</button></div></div>' : '')
     + '<div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
-    + '<button type="button" class="ag-edit" title="Edit prompt in Edwin (C-c C-e)" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
+    + '<button type="button" class="ag-edit" title="Edit prompt in Edwin" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
   L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
   const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, saved);
   if (L.viewerVisible) {
@@ -1611,13 +1694,14 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
     L.logEl.addEventListener('scroll', check, { passive: true });
     L.ro = new ResizeObserver(check);
     L.ro.observe($('.ag-transcript', L.body)!);
+    // Retry must be an explicit opt-in and reuse the exact held submission, never a new command invocation.
     $('.ag-retry', L.body)!.onclick = () => b.retrySubmission();
-    $('.ag-discard', L.body)!.onclick = () => b.discardSubmission();
+    $('.ag-discard', L.body)!.onclick = () => runCommand('wb-agent-discard-draft', b.commandTarget);
   }
-  $('.ag-in', L.body)!.addEventListener('submit', e => { e.preventDefault(); b.submit(); });
+  $('.ag-in', L.body)!.addEventListener('submit', e => { e.preventDefault(); runCommand('wb-agent-send', b.commandTarget); });
   L.ta.addEventListener('input', () => { if (!b.parked) b.draftEdited(); });
-  L.ta.addEventListener('keydown', e => { if (b.composerKey(e)) return; if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); b.submit(); } });
-  $('.ag-edit', L.body)!.onclick = () => b.editPrompt();
-  $('.ag-row .stop', L.body)!.onclick = () => b.cancel();
-  ($('.ag-mode', L.body) as HTMLSelectElement).onchange = e => b.setMode((e.target as HTMLSelectElement).value);
+  $('.ag-edit', L.body)!.onclick = () => runCommand('wb-agent-edit-prompt', b.commandTarget);
+  $('.ag-row .stop', L.body)!.onclick = () => runCommand('wb-agent-stop', b.commandTarget);
+  ($('.ag-mode', L.body) as HTMLSelectElement).onchange = e =>
+    runCommand('wb-agent-set-mode', JSON.stringify([b.commandTarget, (e.target as HTMLSelectElement).value]));
 }

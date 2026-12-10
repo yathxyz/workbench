@@ -6,7 +6,7 @@ import { scheduleLineInk } from '../canvas/ink';
 import { stashed } from '../canvas/layout';
 import { addNode, type AddNodeArg, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/agent';
-import { blockCardsChanged, type HtmlBlock, htmlBlocks, tearOutBlock } from '../cards/artifact';
+import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
 import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
 import { relocate } from './address';
@@ -15,6 +15,7 @@ import { FOCUS } from '../places/focus';
 import { leaderKeyName } from '../shell/actions';
 import { boardLinkNames, toast } from '../shell/chrome';
 import { frKeymaps } from '../shell/keymap';
+import { failViewCommands, runCommand, viewCommands } from '../shell/view-commands';
 import { meshBack } from '../views/agents';
 import { edRetry } from '../views/editor';
 import { fileView, followFile } from '../views/file-links';
@@ -23,9 +24,9 @@ import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation 
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
-// under notesDir (n.buf). One frame runtime per tab, loaded from /edwin/src/ at boot, one WebSocket to /edit carrying
-// every frame's replica (sync.js). With it false nothing below runs and pages are read-only (roMountPage). Frames are
-// lazy (R9.4, R9.5): a frame exists only while its card is within the viewport plus one viewport of margin above the
+// under notesDir (n.buf). One runtime per tab: editing hosts supply it at /edwin/, with one WebSocket to /edit for
+// all replicas (sync.js). Without editing, the supplied local runtime runs only board commands and pages use roMountPage.
+// Frames are lazy (R9.4, R9.5): a frame exists only while its card is within the viewport plus a viewport of margin above the
 // far-zoom line (or focused), at most FR_CAP per tab (least recently drawn unfocused first); otherwise the card shows the 12-line
 // snapshot from the replica text (Q8). A replica off screen for FR_CLOSE_MS is closed. Pages without buf are migrated to notes/<slug>.md through the replica (R8.17, Q3).
 /* A page card's live entry: its frame field holds an Edwin frame, never an iframe. */
@@ -35,27 +36,13 @@ export type TextRef = { kind: 'file'; path: string; fileId?: string } | { kind: 
 /* One replica edit: [position, deleted text, inserted text]. */
 export type FrOp = [number, string, string];
 export const FR_CAP = 24, FR_FONT = 13, FR_CLOSE_MS = 5 * 60 * 1000, FR_HOLD_MS = 10000, FR_OFF_TEXT = 'Editing is off: edwind is not running';
-// What the runtime says a page loads (edwin-web's manifest.json): the scripts in order, then the Scheme sources, both
-// relative to /edwin/. A manifest of another api is a runtime this board cannot load.
+// The runtime manifest lists scripts in order, then Scheme sources, relative to its asset root.
 interface FrManifest { api: number; files: string[]; scm: string[] }
+interface FrAssets { base: string; sources: Record<string, string>; files: string[] }
 const FR_API = 1;
 // Agent drafts never open a replica or a file: only a local runtime buffer, killed with its overlay.
 export const frPromptAvailable = (): boolean => FR.on && FR.ready && FR.online && !FR.failed;
-let frPromptKeys = false;
-export function frPromptKeymap() {
-  if (frPromptKeys) return;
-  const Ed = FR.Ed!, L = FR.L!, map = new Ed.Keymap('wb-agent-prompt-mode-map');
-  for (const [key, send] of [['C-c C-c', true], ['C-c C-k', false]] as const) {
-    const name = send ? 'wb-agent-prompt-send' : 'wb-agent-prompt-back';
-    L.CMD(name, '', '', send ? 'Send this agent prompt.' : 'Keep this agent prompt unsent.', () => {
-      const buf = L.call('current-buffer') as EdwinBuffer, b = ACP_DRAFTS.get(buf), editor = b?.editor;
-      if (b && editor) setTimeout(() => { if (b.editor === editor) b.finishPrompt(send); });
-      return false;
-    });
-    L.call('define-key', [map, key, L.intern(name)]);
-  }
-  L.set('wb-agent-prompt-mode-map', map); frPromptKeys = true;
-}
+const currentAcpBuffer = () => FR.L!.call('current-buffer') as EdwinBuffer;
 const ACP_NAVIGATION = [
   ['previous-turn', 'C-c p', 'Previous turn', '↑ Turn'],
   ['next-turn', 'C-c n', 'Next turn', '↓ Turn'],
@@ -67,53 +54,69 @@ const ACP_NAVIGATION_WITH_FOLDS = [...ACP_NAVIGATION,
   ['fold', 'C-c TAB', 'Toggle fold at point', 'Fold'],
   ['fold-all', 'C-c a', 'Toggle all folds', 'Fold all'],
 ] as const;
+const ACP_FOLD_DEFAULTS = [
+  ['z a', 'toggle-fold', 'Toggle the fold at point', 'fold', undefined, 'evil-toggle-fold'],
+  ['TAB', 'cycle-fold', 'Cycle the fold at point', 'fold', undefined, 'org-cycle'],
+  ['z c', 'close-fold', 'Close the fold at point', 'fold', true, undefined],
+  ['z o', 'open-fold', 'Open the fold at point', 'fold', false, 'evil-open-fold'],
+  ['z O', 'open-fold-recursively', 'Open the fold at point recursively', 'fold', false, 'evil-open-fold-rec'],
+  ['z M', 'close-all-folds', 'Close all folds', 'fold-all', true, undefined],
+  ['z R', 'open-all-folds', 'Open all folds', 'fold-all', false, undefined],
+] as const;
 export type AcpNavigationAction = (typeof ACP_NAVIGATION_WITH_FOLDS)[number][0];
+
+function currentAcpReader() {
+  const b = ACP_READERS.get(currentAcpBuffer());
+  return b && !b.parked && !b.disposed ? b : undefined;
+}
+
+export function registerAcpEditorCommands() {
+  for (const [key, send] of [['C-c C-c', true], ['C-c C-k', false]] as const) {
+    const name = send ? 'wb-agent-prompt-send' : 'wb-agent-prompt-back';
+    viewCommands.register(name, send ? 'Send this edited agent prompt' : 'Keep this edited agent prompt unsent', () => {
+      const b = ACP_DRAFTS.get(currentAcpBuffer()), editor = b?.editor;
+      if (b && editor && !b.parked && !b.disposed) setTimeout(() => { if (b.editor === editor) b.finishPrompt(send); });
+    }, undefined, () => !!FR.L && ACP_DRAFTS.has(currentAcpBuffer()));
+    viewCommands.bind('agent-prompt-mode', key, name);
+  }
+  viewCommands.register('wb-agent-transcript-edit-prompt', 'Edit an unsent prompt for this agent', () => {
+    const b = currentAcpReader();
+    if (b) setTimeout(() => b.editPrompt());
+  }, undefined, () => !!FR.L && !!currentAcpReader());
+  viewCommands.bind('agent-transcript-mode', 'C-c C-e', 'wb-agent-transcript-edit-prompt');
+  for (const [action, key, label] of ACP_NAVIGATION_WITH_FOLDS) {
+    const name = `wb-agent-transcript-${action}` as const;
+    viewCommands.register(name, label, () => currentAcpReader()?.transcript?.navigate(action),
+      undefined, () => !!FR.L && !!currentAcpReader());
+    viewCommands.bind('agent-transcript-mode', key, name);
+  }
+  for (const [, suffix, label, action, desired, native] of ACP_FOLD_DEFAULTS) {
+    viewCommands.register(`wb-agent-transcript-${suffix}`, label, () => currentAcpReader()?.transcript?.navigate(action, desired, native),
+      undefined, () => !!FR.L && !!currentAcpReader()?.transcript?.canFold);
+  }
+}
 
 export function acpReaderActions(reader: AcpTranscript): HTMLElement {
   const bar = el('div', 'ex-btns ag-reader-actions');
   bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', 'Transcript navigation');
-  for (const [action, key, label, short] of reader.canFold ? ACP_NAVIGATION_WITH_FOLDS : ACP_NAVIGATION) {
+  for (const [action, , label, short] of reader.canFold ? ACP_NAVIGATION_WITH_FOLDS : ACP_NAVIGATION) {
     const b = el('button', 'tb', short);
-    b.type = 'button'; b.title = `${label} (${key})`; b.setAttribute('aria-label', label);
+    b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
     b.onpointerdown = e => e.preventDefault();   // navigate without blurring a draft or summoning a keyboard
-    b.onclick = () => reader.navigate(action);
+    b.onclick = () => FR.Ed!.withFrame(reader.frame, () => runCommand(`wb-agent-transcript-${action}`));
     bar.append(b);
   }
   return bar;
 }
-let frTranscriptKeys = false;
-export function frTranscriptKeymap(canFold: boolean) {
-  if (frTranscriptKeys) return;
-  const Ed = FR.Ed!, L = FR.L!, map = new Ed.Keymap('wb-agent-transcript-mode-map'), name = 'wb-agent-transcript-edit-prompt';
-  L.CMD(name, '', '', 'Edit an unsent prompt for this agent.', () => {
-    const b = ACP_READERS.get(L.call('current-buffer') as EdwinBuffer);
-    if (b) setTimeout(() => b.editPrompt());
-    return false;
-  });
-  L.call('define-key', [map, 'C-c C-e', L.intern(name)]);
-  for (const [action, key, label] of canFold ? ACP_NAVIGATION_WITH_FOLDS : ACP_NAVIGATION) {
-    const cmd = 'wb-agent-transcript-' + action;
-    L.CMD(cmd, '', '', label + '.', () => {
-      ACP_READERS.get(L.call('current-buffer') as EdwinBuffer)?.transcript?.navigate(action);
-      return false;
-    });
-    L.call('define-key', [map, key, L.intern(cmd)]);
-  }
-  L.set('wb-agent-transcript-mode-map', map);
-  if (canFold) {
-    // Open items (and a parent that contains a closed child) cannot be listed in a disjoint
-    // closed-range catalogue. Resolve those against journal headings, never agent-supplied text.
-    for (const [keys, action, desired, native] of [
-      ['z a', 'fold', undefined, 'evil-toggle-fold'], ['TAB', 'fold', undefined, 'org-cycle'],
-      ['z c', 'fold', true], ['z o', 'fold', false, 'evil-open-fold'], ['z O', 'fold', false, 'evil-open-fold-rec'],
-      ['z M', 'fold-all', true], ['z R', 'fold-all', false],
-    ] as const) {
-      const cmd = 'wb-agent-transcript-fold-key-' + keys.replace(' ', '-');
-      L.CMD(cmd, '', '', 'Change transcript fold visibility.', () => {
-        ACP_READERS.get(L.call('current-buffer') as EdwinBuffer)?.transcript?.navigate(action, desired, native);
-        return false;
-      });
-      for (const state of ['normal', 'motion']) L.call('evil-define-key', [L.intern(state), L.intern('wb-agent-transcript-mode'), keys, L.intern(cmd)]);
+export function installAcpEditorHooks() {
+  const Ed = FR.Ed!, L = FR.L!;
+  if (Ed.setBufferFolds && Ed.getBufferFolds) {
+    // Both native Evil states need the journal-aware commands, including on open items
+    // that do not appear in the runtime’s disjoint list of closed ranges.
+    for (const [key, suffix] of ACP_FOLD_DEFAULTS) {
+      for (const state of ['normal', 'motion']) {
+        L.call('evil-define-key', [L.intern(state), L.intern('wb-agent-transcript-mode'), key, L.intern(`wb-agent-transcript-${suffix}`)]);
+      }
     }
   }
   for (const cmd of ['save-buffer', 'write-file']) L.call('advice-add', [L.intern(cmd), L.intern(':before'), () => {
@@ -135,7 +138,6 @@ export function frTranscriptKeymap(canFold: boolean) {
       if (reader.transcript?.frame.buffer !== b) reader.schedule();
     }
   };
-  frTranscriptKeys = true;
 }
 // This browser profile's device id (R9.16), made once; the per-tab client id lives in sessionStorage so a reload keeps it (R7.16).
 function deviceId() { let d = store.get('wb-device'); if (!d) { d = uid('d'); store.set('wb-device', d); } return d; }
@@ -146,7 +148,16 @@ const frSession = {
 };
 let frRecoveryKey: string | null = null;
 let frEpochCheckpoint: boolean | undefined;
-function frLoadScript(src: string): Promise<unknown> { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('could not load ' + src)); document.head.append(s); }); }
+function frLoadScript(src: string): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const script = document.createElement('script');
+  script.src = src;
+  script.async = false;  // classic scripts download in parallel and execute in manifest order
+  script.onload = () => resolve();
+  script.onerror = () => reject(new Error('could not load ' + src));
+  document.head.append(script);
+  return promise;
+}
 class FrameSocket extends WebSocket {
   override send(data: Parameters<WebSocket['send']>[0]): void {
     // Edwin's open flag is cleared by onclose, after the native socket may have begun closing.
@@ -156,26 +167,66 @@ class FrameSocket extends WebSocket {
   }
 }
 const frTransport = (): WebSocket => new FrameSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/edit');
-// Boot (R9.1, R9.17, R4.11): the runtime files and the shipped Scheme sources /edwin/manifest.json lists, then Ed.bootServed
-// with this device's id and this tab's cid; the user's init.scm and the image come from edwind, never from localStorage.
-// The runtime is usable (FR.ready) as soon as bootServed has booted the core and started the client; replicas open when
-// the socket is online, so an edwind that is down leaves the cards on their snapshots with the R9.18 notice.
+async function frAssets(base: string): Promise<FrAssets> {
+  async function get(file: string) {
+    const r = await fetch(base + file, { cache: 'no-cache' });
+    if (!r.ok) throw new Error(`${base}${file}: HTTP ${r.status}`);
+    return r;
+  }
+  const man = await (await get('manifest.json')).json() as FrManifest;
+  if (man.api !== FR_API || !Array.isArray(man.files) || !Array.isArray(man.scm)) throw new Error(`${base}manifest.json: not a runtime of api ${FR_API} (api ${man.api})`);
+  const sources: Record<string, string> = {};
+  await Promise.all(man.scm.map(async f => { sources[f.slice(f.lastIndexOf('/') + 1)] = await (await get(f)).text(); }));
+  return { base, sources, files: man.files };
+}
+
+function frRuntimeFailed(e: unknown) {
+  FR.failed = e; frDownNow(); frOffRender();
+  const message = FR.on ? 'Page editor runtime did not load' : 'Workbench command runtime did not load';
+  console.warn(message, e); toast(`${message}: ${e instanceof Error ? e.message : e}`, 8000);
+}
+
+// The command loop is local. On an editing host bootServed also starts the replica client and later
+// applies the daemon's user init to the same runtime; no part of command registration waits for /edit.
 export function frBoot(): Promise<EdwinApi> {
   if (FR.booting) return FR.booting;
   FR.booting = (async () => {
     performance.mark('fr-boot-start');
-    const mr = await fetch('/edwin/manifest.json', { cache: 'no-cache' });
-    if (!mr.ok) throw new Error(`/edwin/manifest.json: HTTP ${mr.status}`);
-    const man = await mr.json() as FrManifest;
-    if (man.api !== FR_API || !Array.isArray(man.files) || !Array.isArray(man.scm)) throw new Error(`/edwin/manifest.json: not a runtime of api ${FR_API} (api ${man.api})`);
-    for (const f of man.files) await frLoadScript('/edwin/' + f);
-    const sources: Record<string, string> = {};
-    await Promise.all(man.scm.map(async f => { const r = await fetch('/edwin/' + f, { cache: 'no-cache' }); if (!r.ok) throw new Error(`/edwin/${f}: HTTP ${r.status}`); sources[f.slice(f.lastIndexOf('/') + 1)] = await r.text(); }));
-    const Ed = FR.Ed = window.Ed; FR.L = window.L;
+    let runtime: FrAssets | undefined;
+    if (FR.on) {
+      try { runtime = await frAssets('/edwin/'); }
+      catch (e) { frRuntimeFailed(e); }
+    }
+    const editing = runtime !== undefined;
+    const { base, files, sources } = runtime ?? await frAssets('/vendor/edwin/');
+    // Choose the image before installing any globals. A partial script load must not boot a second image.
+    await Promise.all(files.map(f => frLoadScript(base + f)));
+    const Ed = FR.Ed = window.Ed, L = FR.L = window.L;
     Ed.setLeaderKey(leaderKeyName());
+    let commandError: unknown;
+    Ed.hooks.beforeUserInit = () => {
+      try {
+        if (editing) frFileLinkCommand();
+        frKeymaps();
+        if (editing) installAcpEditorHooks();
+      } catch (e) { commandError = e; throw e; }
+    };
+    if (!editing) {
+      const local = new Map<string, string>();
+      window.EdHost.sources = sources;
+      window.EdHost.storage = {
+        get: key => local.get(key) ?? null,
+        set: (key, value) => { local.set(key, value); return true; },
+        remove: key => { local.delete(key); },
+        keys: () => [...local.keys()],
+      };
+      L.D('%image-server?', '', 'This command runtime is not an Edwin image server.', () => false);
+      Ed.boot({ served: true });
+      if (commandError) throw commandError;
+      return Ed;
+    }
     Ed.hooks.openPage = name => frOpenPage(name);
     Ed.hooks.leaveFrame = f => frLeave(f);
-    Ed.hooks.beforeUserInit = () => { frFileLinkCommand(); frKeymaps(); };
     Ed.hooks.linkNames = boardLinkNames;
     Ed.onFrameEvent(frEvent);
     const applied = Ed.hooks.applied;   // sync.js's (local batches out, remote batches in): block cards follow every edit to a page's replica
@@ -200,26 +251,28 @@ export function frBoot(): Promise<EdwinApi> {
       frMoved(buf, to, false);
       frFollowViewMove(Ed, buf, to);
     });
-    // Board boot binds the scope synchronously, before the manifest fetch can resume frBoot.
     const recoveryKey = frRecoveryKey = boardScope ? 'wb-edit-pending-' + boardScope : null;
     const recovery = recoveryKey && frSession.get(recoveryKey);
     let pending: unknown; if (recovery) try { pending = JSON.parse(recovery); } catch {}
     frSession.del('wb-edit-pending'); // A legacy record has no verifiable board identity.
     const booted = Ed.bootServed({ sources, transport: frTransport, device: deviceId(), cid: frSession.get('wb-edit-cid') || undefined, pending: Array.isArray(pending) && pending.length ? pending : undefined });
+    booted.then(() => {
+      if (recoveryKey && recovery) frSession.del(recoveryKey);
+      frStateChanged(Ed.sync.state); frDropSourceBuffers();
+    }, e => { console.warn('edwin boot', e); });
+    if (commandError) throw commandError;
+    // bootServed starts sync before yielding. If it failed earlier, propagate that rejection.
+    if (!Ed.sync.cid) await booted;
     frSession.set('wb-edit-cid', Ed.sync.cid);
-    FR.L!.call('add-hook!', [FR.L!.intern('kill-buffer-hook'), frForgetScratch]);
+    L.call('add-hook!', [L.intern('kill-buffer-hook'), frForgetScratch]);
     frWireWindows();
     frWireViewFrames(Ed);
     FR.ready = true; performance.mark('fr-boot-ready'); performance.measure('fr-boot', 'fr-boot-start', 'fr-boot-ready');
     frStateChanged(Ed.sync.state);
     frSchedule();
-    booted.then(() => {
-      if (recoveryKey && recovery) frSession.del(recoveryKey);
-      frStateChanged(Ed.sync.state); frDropSourceBuffers();
-    }, e => { console.warn('edwin boot', e); });
     return Ed;
   })();
-  FR.booting.catch(e => { FR.failed = e; frDownNow(); frOffRender(); console.warn('edwin frames: runtime not loaded', e); toast('Page editor runtime did not load: ' + (e?.message || e), 8000); });
+  FR.booting.catch(e => { failViewCommands(e); frRuntimeFailed(e); });
   return FR.booting;
 }
 // Resolves once the runtime is booted and the socket has had its first welcome (opens need it).
@@ -253,7 +306,7 @@ function frStateChanged(s: string) {
   if (FR.online) { const w = FR.waiters.splice(0); for (const r of w) r(); edRetry(); }
   else if (FR.tried) frDownNow();
   frOffRender();
-  for (const b of ACP_COMPOSERS) { b.editorAvailability(); b.mountTranscript(); }
+  for (const b of ACP_COMPOSERS.values()) { b.editorAvailability(); b.mountTranscript(); }
   document.body.classList.toggle('edit-off', FR.ready && !FR.online);
   statusRender();
 }
@@ -657,7 +710,10 @@ function frOverlays(id: string) {
     for (const blk of L._blocks.blocks as HtmlBlock[]) {
       const top = L.frame.lineTop(blk.head); if (top == null) continue;
       const s = el('span', 'fr-tear', '⇱ card'); s.title = 'Tear this block out onto the canvas as a live card'; s.style.top = top + 'px';
-      s.addEventListener('mousedown', (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); tearOutBlock(n, blk.head); });
+      s.addEventListener('mousedown', (e: MouseEvent) => {
+        e.preventDefault(); e.stopPropagation();
+        runCommand('wb-page-tear-out', JSON.stringify([n.id, blk.head]));
+      });
       chips.push(s);
     }
   }
@@ -1029,6 +1085,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
   if (ref.kind === 'scratch') {
     const Ed = FR.ready ? FR.Ed! : await frBoot();
     life.throwIfAborted();
+    if (!FR.ready) throw new Error('The page editor runtime did not load');
     const L = FR.L!;
     let b = frScratch.get(ref.id)?.deref();
     if (!b || !Ed.E.buffers.includes(b)) {

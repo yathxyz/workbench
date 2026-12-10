@@ -92,7 +92,7 @@ await section('Editor layout acknowledges a borrowed ACP result only when it can
     await painted('echo: Covered reply', covered);
     check('A result painted behind the prompt editor stays unread',
       await editor.isVisible() && !await visible('echo: Covered reply') && (await find())!.seenSeq < covered);
-    await editor.getByRole('button', { name: 'Back · C-c C-k' }).click();
+    await editor.getByRole('button', { name: 'Back', exact: true }).click();
     await readTail('Reading the uncovered result acknowledges it', 'echo: Covered reply', covered);
 
     const history = Array.from({ length: 90 }, (_, i) => `Past row ${i}`).concat('Baseline tail').join('\n');
