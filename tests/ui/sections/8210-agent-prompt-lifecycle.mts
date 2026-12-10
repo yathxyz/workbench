@@ -161,11 +161,12 @@ await section('Workbench local prompt drafts and explicit ACP queue', async () =
     journal.length = 0;
     info = { ...info, createdAt: epoch + 1 }; sessionState('idle');
     await p.waitForFunction(({ sid, epoch }) => window.__canvas.SESS[sid]?.createdAt === epoch + 1, { sid, epoch });
-    await open(epoch + 1); await button('Drafts and queue').click();
-    const prior = row('old incarnation text');
-    await button('Preview draft', prior).click();
-    check('Session reuse leaves prior uncertain data preview-only, still tied to its exact retired epoch',
-      (await preview()).target.epoch === epoch && lost.epoch === epoch && sent.length === 4 && !await button('Open draft', prior).count() && !await draft().inputValue());
+    await open(epoch + 1); await button('Send').waitFor();
+    const retained = button('Drafts and queue');
+    if (await retained.isVisible()) await retained.click();
+    check('A replacement panel has no draft, queue row, or preview from the retired incarnation',
+      !await retained.isVisible() && !await tab.getByText('old incarnation text').count() &&
+      !await button('Preview draft').count() && !await draft().inputValue() && lost.epoch === epoch && sent.length === 4);
 
     await p.evaluate(({ sid, cwd }) => {
       const C = window.__canvas; C.openView('canvas');

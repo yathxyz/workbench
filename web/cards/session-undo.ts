@@ -39,10 +39,12 @@ function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
 export function rememberAdoptedDraft(n: BoardNode, L?: LiveEntry): void {
   const b = L?.backend;
   if (n.kind !== 'acp' || !(b instanceof AcpBackend)) return;
-  const a = b.removalAttachment(), key = a && draftKey(n.id, a);
-  if (!key) return;
-  const draft = b.composerDraft();
-  if (!hasComposerDraft(draft)) return;
+  cacheCardDraft(n.id, b.removalAttachment(), b.composerDraft());
+}
+
+function cacheCardDraft(sid: string, a: BoardSessionAttachment | null, draft: AcpComposerDraft): void {
+  const key = a && draftKey(sid, a);
+  if (!key || !hasComposerDraft(draft)) return;
   adoptedDrafts.delete(key);
   if (!fitsDraftCache(draft)) return;
   if (adoptedDrafts.size === ADOPTED_DRAFT_LIMIT) adoptedDrafts.delete(adoptedDrafts.keys().next().value!);
@@ -119,7 +121,11 @@ export function restoredAttachment(n: TermNode | AcpNode): BoardSessionAttachmen
 export function captureCardSession(n: BoardNode, L?: LiveEntry): RemovedCardSession | undefined {
   if (n.kind !== 'term' && n.kind !== 'acp') return;
   const b = L?.backend;
-  if (b instanceof AcpBackend) return { attachment: b.removalAttachment(), draft: b.composerDraft() };
+  if (b instanceof AcpBackend) {
+    const attachment = b.removalAttachment(), draft = b.composerDraft();
+    cacheCardDraft(n.id, attachment, draft);
+    return { attachment, draft };
+  }
   if (b instanceof PtyBackend) {
     rememberDetachedPty(b);
     return { attachment: b.removalAttachment() };

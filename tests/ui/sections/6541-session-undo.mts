@@ -111,8 +111,8 @@ await section('Undo removal keeps the original session and local drafts', async 
     acpHello(otherHost, 'other-source');
     await p.waitForFunction(id => window.__canvas.live[id].backend.gone, agent);
     await composer.press('Enter');
-    check('The same agent id and epoch on a different host cannot receive the restored draft',
-      !!await until(() => otherHost.closed, ms) && await composer.inputValue() === draft && !action(agent).length);
+    check('The same agent id and epoch on a different host cannot show or receive the restored draft',
+      !!await until(() => otherHost.closed, ms) && !await composer.inputValue() && !action(agent).length);
 
     for (const kind of ['term', 'acp'] as const) {
       const id = 'undo-pending-' + kind;

@@ -747,6 +747,7 @@ export class AcpBackend implements CardBackend {
   private submission?: PromptBody & { id: string; target?: PromptTarget };
   private promptSource?: PromptSource;
   private draftTarget?: PromptTarget;
+  private retiredDraft?: AcpComposerDraft; // detached from the UI; belongs only to the old endpoint
   private outbox: readonly PromptEntry[] = [];
   private outboxPaint?: readonly PromptEntry[];
   private outboxEpoch?: number;
@@ -777,7 +778,7 @@ export class AcpBackend implements CardBackend {
   #authSeq?: number;
   #authSent = false;
   get agents(): boolean { return this.viewer !== undefined; }
-  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, saved?: AcpComposerDraft) {
+  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, private readonly takeViewerDraft?: () => AcpComposerDraft | undefined) {
     this.viewer = viewer;
     this.commandTarget = `agent-presentation:${++presentationSerial}`;
     this.attachment = restoredAttachment(n);
@@ -785,7 +786,6 @@ export class AcpBackend implements CardBackend {
     this.seq = 0; this.epoch = viewer?.epoch ?? this.attachment?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
     this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();
     this.panels = new Map(); this.seenSent = 0;
-    if (saved) this.restoreComposer(saved);
     this.L.el.dataset.acpPresentation = this.commandTarget;
     ACP_COMPOSERS.set(this.commandTarget, this); this.editorAvailability();
     this.mountTranscript();
@@ -808,11 +808,15 @@ export class AcpBackend implements CardBackend {
   modeNow(): string { return this.modeSeen ?? (this.sum?.acp?.modeId || this.session.modes?.currentModeId || ''); }   // the agent's latest word wins
   mode(): string { return this.modeWanted ?? this.modeNow(); }
   private matchesViewer(s?: SessionSummary): boolean {
-    return !this.viewer || s?.createdAt === this.viewer.epoch && s.host === this.viewer.source;
+    return !this.viewer || s?.kind === 'acp' && s.sid === this.viewer.sid && s.createdAt === this.viewer.epoch && s.host === this.viewer.source;
   }
   private matchesAttachment(s: SessionSummary | undefined): boolean {
     const a = this.attachment;
     return a === undefined || a !== null && s?.kind === 'acp' && s.sid === this.n.id && s.createdAt === a.epoch && s.host === a.host;
+  }
+  private matchesEndpoint(s: SessionSummary): boolean {
+    return this.matchesViewer(s) && this.matchesAttachment(s) && (this.sessionHost === undefined ||
+      s.kind === 'acp' && s.sid === this.n.id && s.createdAt === this.epoch && s.host === this.sessionHost);
   }
   connect() {
     if (this.disposed) return;
@@ -847,8 +851,8 @@ export class AcpBackend implements CardBackend {
     if (summary && !this.matchesViewer(m.info) || (summary || this.L.viewerVisible) && !this.matchesViewer(SESS[this.n.id])) {
       this.goneElsewhere(); return;
     }
-    if (this.attachment && (summary && (!this.matchesAttachment(m.info) || m.t === 'hello' && m.status === 'new') ||
-      SESS[this.n.id] && !this.matchesAttachment(SESS[this.n.id]))) {
+    if (summary && (!this.matchesEndpoint(m.info) || this.attachment && m.t === 'hello' && m.status === 'new') ||
+      SESS[this.n.id] && !this.matchesEndpoint(SESS[this.n.id])) {
       this.goneElsewhere(); return;
     }
     if (!this.helloSeen && m.t !== 'hello' && m.t !== 'error' && m.t !== 'gone') return;
@@ -860,18 +864,16 @@ export class AcpBackend implements CardBackend {
       if (m.reset) this.clear();   // F-A1: transcript, pending and cursor, before the replay
       this.replayed = false; this.replayFrom = m.from;
       if (!this.seq) this.replacingJournal = true; // fresh attach or reset, not a since-cursor catch-up
-      if (info.createdAt !== this.epoch || this.sessionHost !== undefined && info.host !== this.sessionHost) {
-        this.seenSent = 0; this.retireComposer();
-      }
+      if (info.createdAt !== this.epoch) this.seenSent = 0;
       this.queueTurn = false;
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
-      if (!this.agents && this.attachment && this.sessionHost === undefined) {
-        // The restored attachment has passed the hello's host and epoch check.
-        // A local undo or an edit made while connecting takes precedence.
-        const draft = takeAdoptedDraft(this.n.id, this.attachment);
-        if (draft && !hasPrompt(this.promptBody()) && !this.editor) this.restoreComposer(draft);
-      }
       this.sessionHost = info.host;
+      // Do not claim or display a detached draft before validating its endpoint.
+      if (!hasPrompt(this.promptBody()) && !this.editor && !this.outbox.length) {
+        const adopted = this.attachment && takeAdoptedDraft(this.n.id, this.attachment);
+        const draft = this.agents ? this.takeViewerDraft?.() : takeRestoredDraft(this.n) ?? adopted;
+        if (draft) this.restoreComposer(draft);
+      }
       if (m.from > this.seq + 1) this.add({ k: 'note', text: '… earlier messages not shown (replay truncated)' });
       const previous = this.#answerRoute, route = this.#answerRoute = { ws, epoch: info.createdAt, host: info.host };
       const sameJournal = !m.reset && previous?.epoch === route.epoch && previous.host === route.host;
@@ -974,8 +976,8 @@ export class AcpBackend implements CardBackend {
     if (!this.L.viewerVisible && epoch != null && ACP_FOLD_CHOICES.get(this.n.id)?.epoch === epoch) ACP_FOLD_CHOICES.delete(this.n.id);
     if (this.disposed || this.restarting || this.gone) return;
     if (epoch != null && (epoch === this.ended || (this.epoch != null && epoch !== this.epoch))) return;   // F-A3: our own restart's old epoch
+    this.retireComposer();
     this.gone = true; this.final = true; clearTimeout(this.timer); WAKE.delete(this); this.L.el.classList.remove('net-wait');
-    this.interruptPromptQueue();
     try { this.ws?.close(); } catch {}
     this.sending = false;
     this.schedule();
@@ -987,7 +989,7 @@ export class AcpBackend implements CardBackend {
   }
   refresh() {   // sessChanged: /rpc may carry a fresher summary of the same incarnation
     const s = SESS[this.n.id];
-    if (this.attachment && s && !this.matchesAttachment(s)) { this.goneElsewhere(); return; }
+    if (s && !this.matchesEndpoint(s)) { this.goneElsewhere(); return; }
     if (s && s.createdAt === this.epoch && this.matchesViewer(s) && (this.attachment === undefined || this.helloSeen)) this.sum = s;
     this.schedule();
     if (!this.L.viewerVisible) this.maybeSeen();
@@ -1045,6 +1047,7 @@ export class AcpBackend implements CardBackend {
     this.draftEdited();
   }
   private promptTarget(): PromptTarget | undefined {
+    if (this.gone) return;
     if (this.viewer) return this.viewer;
     const source = this.sessionHost ?? this.attachment?.host;
     if (source !== undefined && this.epoch != null) return { sid: this.n.id, source, epoch: this.epoch };
@@ -1078,8 +1081,11 @@ export class AcpBackend implements CardBackend {
   }
   private retireComposer() {
     this.interruptPromptQueue();
-    const target = this.draftTarget ?? this.submission?.target ?? this.promptTarget();
-    if (target) this.storeComposer(target, 'draft');
+    this.retiredDraft = this.composerDraft();
+    this.finishPrompt(false, false);
+    this.promptPreview?.remove(); this.promptPreview = undefined;
+    this.outboxRoot?.remove(); this.outboxRoot = this.outboxPaint = undefined;
+    this.outbox = []; this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.draftEdited();
   }
   keepPrompt() {
     const target = this.draftTarget ?? this.promptTarget();
@@ -1141,7 +1147,7 @@ export class AcpBackend implements CardBackend {
     const rows = this.outbox.map(entry => {
       const row = el('div', 'ag-prompt-entry'), actions = el('div', 'ag-row');
       const state = entry.state === 'pending' ? 'Awaiting confirmation' : entry.state === 'uncertain' ? 'Possibly sent · will not resend'
-        : !samePromptTarget(target, entry.target) ? 'Previous session · will not send' : entry.state === 'queued' ? 'Queued' : 'Draft';
+        : entry.state === 'queued' ? 'Queued' : 'Draft';
       const destination = el('div'); destination.append(isolatedText(promptTargetLabel(entry.target)));
       row.append(el('b', '', state), destination, el('div', 'ag-msg', entry.body.text.slice(0, 100) || '(resource prompt)'));
       if (entry.reason) row.append(el('div', '', entry.reason));
@@ -1308,6 +1314,7 @@ export class AcpBackend implements CardBackend {
     if (!this.disposed) { if (send) this.submit(); if (focus) this.L.ta.focus(); this.schedule(); }
   }
   private restoreComposer(draft: AcpComposerDraft) {
+    if (!samePromptTarget(draft.target, this.promptTarget())) return;
     this.L.ta.value = draft.text;
     this.promptSource = draft.source; this.draftTarget = draft.target;
     if (draft.outbox?.length) {
@@ -1316,6 +1323,7 @@ export class AcpBackend implements CardBackend {
     if (draft.submissionId) this.submission = { id: draft.submissionId, text: draft.text, source: draft.source, target: draft.target };
   }
   composerDraft(): AcpComposerDraft {
+    if (this.retiredDraft) return this.retiredDraft;
     const body = this.promptBody(), submission = this.submission;
     const submissionId = submission?.text === body.text ? submission.id : undefined;
     const target = this.draftTarget ?? submission?.target ?? this.promptTarget();
@@ -1418,6 +1426,7 @@ export class AcpBackend implements CardBackend {
   renew() {
     const old = this.ws; this.ws = null; try { old?.close(); } catch {}
     this.retireComposer();
+    this.retiredDraft = undefined; this.epoch = null; this.sessionHost = undefined;
     this.restarting = false; this.missing = false; this.gone = false; this.failed = null; this.sum = null; this.session = {};
     this.clear(); this.spawn = true; this.tries = 0; this.connect();
   }
@@ -1442,6 +1451,8 @@ export class AcpBackend implements CardBackend {
   }
   reveal() {
     if (this.disposed || this.parked) return;
+    const listed = SESS[this.n.id];
+    if (listed ? !this.matchesEndpoint(listed) : this.agents) return this.goneElsewhere();
     this.mountTranscript(); this.schedule();
   }
   private unreadResult() {
@@ -2307,11 +2318,12 @@ export function adoptOrphan(s: SessionSummary) {
   if (String(s.sid).startsWith('ed-')) return toast('That session belongs to the editing server (edwind); it has no card.');   // R9.22
   if (S.nodes[s.sid]) return jumpNode(S.nodes[s.sid]);
   const acp = s.kind === 'acp', c = viewCenterWorld(), w = 560, h = acp ? 520 : 320;
-  const base = acp ? { kind: 'acp' as const, agent: s.acp?.agent || '', cwd: s.cwd || '' } : { kind: 'term' as const, backend: 'pty' as const, env: {}, ...(s.cwd ? { cwd: s.cwd } : {}) };
+  const base = acp ? { kind: 'acp' as const, agent: s.acp?.agent || '', cwd: s.cwd || '', sessionAttachment: { host: s.host, epoch: s.createdAt } }
+    : { kind: 'term' as const, backend: 'pty' as const, env: {}, ...(s.cwd ? { cwd: s.cwd } : {}) };
   const n = addNode({ id: s.sid, name: (acp ? 'agent' : 'shell') + (nodeList().length + 1), ...base, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, adopted: true, _spawn: false });
   jumpNode(n);
 }
-export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: AcpComposerDraft) {
+export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeViewerDraft?: () => AcpComposerDraft | undefined) {
   L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
     + '<form class="ag-in"><textarea rows="2"></textarea>'
     + '<div class="ag-submission" hidden><span role="status">Previous submission is unconfirmed.</span>'
@@ -2328,7 +2340,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
     ['Drafts and queue', 'wb-agent-prompt-open', 'ag-prompt-open'],
   ]) promptActions.append(promptButton(label, () => { void runCommand(command, b.commandTarget); }, cls));
   L.ta.after(promptActions);
-  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, saved ?? takeRestoredDraft(n));
+  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, takeViewerDraft);
   if (L.viewerVisible) {
     const check = () => b.scheduleSeen();
     L.el!.addEventListener('focusin', check);
