@@ -1,9 +1,35 @@
 // The public address vocabulary. Values describe data, never actions or live objects.
 const fields: Record<string, readonly string[]> = {
-  file: ['path', 'line?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
-  brain: ['id'], session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
+  file: ['path', 'line?', 'pos?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
+  brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos'],
+  session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
   node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
 };
+
+export function validBrainTaskId(id: unknown): id is string {
+  return typeof id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+}
+
+export function validAgendaDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^(?!0000)\d{4}-\d\d-\d\d$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(+date) && date.toISOString().slice(0, 10) === value;
+}
+
+export function validAgendaRange(from: string, days: number): boolean {
+  return validAgendaDate(from) && Number.isInteger(days) && days >= 1 && days <= 31 &&
+    new Date(Date.parse(from) + (days - 1) * 86400000).getUTCFullYear() <= 9999;
+}
+
+// These fields also occur in stored task prose. Revalidate them before offering
+// a return link: they describe a location here, never a service URL or credential.
+export function validTaskSource(t: JsonObject): boolean {
+  if (!Object.hasOwn(t, 'pos') || typeof t.pos !== 'number' || !Number.isSafeInteger(t.pos) || t.pos < 0 ||
+      Object.hasOwn(t, 'path') === Object.hasOwn(t, 'page')) return false;
+  const address = t.path ?? t.page;
+  return typeof address === 'string' && address.length > 0 && address.length <= 8192 &&
+    !/[\u0000-\u001f\u007f]/.test(address) && !/^(?:\s*[a-z][\w+.-]*:|[\\/]{2})/i.test(address);
+}
 
 export function targetKind(target: JsonObject): string {
   if (!target || typeof target !== 'object' ||
@@ -16,10 +42,21 @@ export function targetKind(target: JsonObject): string {
     if (key === 'kind') continue;
     if (key.endsWith('?') || (!schema.includes(key) && !schema.includes(key + '?'))) throw new Error(`Unexpected ${target.kind} field: ${key}`);
     const value = target[key];
-    const valid = key === 'epoch' || key === 'pos' || key === 'line' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' ? 1 : 0)
-      : typeof value === 'string' && value.length > 0 && value.length <= 8192 && !value.includes('\0');
+    const valid = key === 'days' ? typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
+      : key === 'epoch' || key === 'pos' || key === 'line' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' ? 1 : 0)
+      : typeof value === 'string' && (value.length > 0 || key === 'text') && value.length <= 8192 && !value.includes('\0');
     if (!valid) throw new Error(`Invalid ${target.kind} field: ${key}`);
   }
   for (const key of schema) if (!key.endsWith('?') && !Object.hasOwn(target, key)) throw new Error(`Missing ${target.kind} field: ${key}`);
+  if (target.kind === 'agenda') {
+    if (target.arrangement !== 'columns' && target.arrangement !== 'week' && target.arrangement !== 'open-tasks-by-state')
+      throw new Error('Unknown task arrangement');
+    if (target.from !== undefined && !validAgendaRange(target.from as string, (target.days ?? 7) as number))
+      throw new Error('Invalid agenda date range');
+  }
+  if (target.kind === 'task-capture' && !validTaskSource(target))
+    throw new Error('Task capture needs one local file path or page ID and a position');
+  if (target.kind === 'file' && target.line !== undefined && target.pos !== undefined)
+    throw new Error('A file target takes a line or a position, not both');
   return target.kind;
 }

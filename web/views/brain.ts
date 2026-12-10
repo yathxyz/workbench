@@ -14,21 +14,21 @@ export class BrainHttpError extends Error {
   readonly code: string; readonly status: number;
   constructor(message: string, code: string, status: number) { super(message); this.code = code; this.status = status; }
 }
-async function request<T>(path: string, method = 'GET', body?: BrainFields & { expect_revision?: number }): Promise<T> {
-  const r = await hFetch(null, '/api/brain/' + path, { method, ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
+async function request<T>(path: string, method = 'GET', body?: BrainFields & { expect_revision?: number }, signal?: AbortSignal): Promise<T> {
+  const r = await hFetch(null, '/api/brain/' + path, { method, signal, ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
   const value = await r.json().catch(() => null);
   if (!r.ok || !value) throw new BrainHttpError(value?.error || 'brain is unavailable', value?.code || '', r.status);
   return value;
 }
 export const brainClient = {
-  async tasks({ q, tag, state }: BrainFilter) {
+  async tasks({ q, tag, state }: BrainFilter, signal?: AbortSignal) {
     const limit = 100, params = new URLSearchParams({ state: state || 'all', limit: String(limit) });
     if (q) params.set('q', q);
     if (tag) params.set('tag', tag);
     const tasks = new Map<string, BrainTask>();   // Pages can overlap if the order changes mid-read.
     for (let offset = 0; ; offset += limit) {
       params.set('offset', String(offset));
-      const page = (await request<{ tasks: BrainTask[] }>('tasks?' + params)).tasks;
+      const page = (await request<{ tasks: BrainTask[] }>('tasks?' + params, 'GET', undefined, signal)).tasks;
       const previousSize = tasks.size;
       for (const task of page) tasks.set(task.id, task);
       const truncated = page.length > 0 && tasks.size === previousSize;

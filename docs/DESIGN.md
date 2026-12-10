@@ -1767,6 +1767,8 @@ Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a bro
 Malformed target alists signal `user-error`: only strings, finite numbers, booleans, lists and alists cross, with at most 16 nested levels, 512 list entries and 16,384 UTF-16 code units of text.
 Opening an artifact from Scheme does not grant capabilities or answer a pending prompt.
 Targets are data descriptors, not Scheme forms to evaluate: an editor file uses `path`, a page or buffer uses `id`, and a hub session uses `sid` with optional source and incarnation (`epoch`).
+Tasks accepts a full Brain task ID, an agenda arrangement and date range, or selected text with a file/page source position; the exact targets are specified in [F-A54](amendments/F-A54.md).
+An exact task lookup must succeed under the serving Workbench Brain identity before the originating view is left.
 Opening the active view delivers the new target to its existing mount; an unknown destination or unsupported target reports an error.
 Editor layout (`editor-layout`) opens a file from its Files sidebar in an Edwin frame, without creating a canvas card.
 File links use the originating text view when it displays files and otherwise open in Editor layout; adding a file to the canvas is a separate action.
@@ -1879,7 +1881,7 @@ The leader menu, palette shortcuts and view switcher read Edwin's bindings, not 
 See [the surface inventory](key-system.md) for focus ownership and host exceptions.
 
 **Tasks (Alt-6).** `j` / `k` or Down / Up select, and Enter opens the selected task.
-`a` switches between Columns and Agenda; `r` refreshes the view.
+`a` switches between Columns and Agenda, `o` shows open tasks by state, Left and Right move by agenda day, and `r` refreshes the view.
 `t` / `T` cycle forward / back through the four columns, and `e` edits the full keyword, title, body, priority, scheduled date, deadline and tag changes.
 `n` focuses one-line capture; `N` opens capture fields; `/` filters by brain's search expression, tag and state.
 Capture parses only an explicit ` -- ` suffix made up of `#tag`, `due:YYYY-MM-DD` and `scheduled:YYYY-MM-DD`; a malformed suffix opens the fields without writing.

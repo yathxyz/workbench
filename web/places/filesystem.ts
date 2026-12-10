@@ -97,7 +97,7 @@ export function fsHost(id: string): Host | null {
 export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of resolvedHosts()) if (!m.has(h.url)) m.set(h.url, h); return [...m.values()]; }
 export function hFetch(h: Host | null | undefined, path: string, opts: RequestInit = {}): Promise<Response> {
   if (h) return fetch(h.url + path, { ...opts, headers: { 'X-Token': h.token || '', ...(opts.headers || {}) } });
-  return fetch(path, opts).catch(e => { netKick(); throw e; });   // same-origin cookies authenticate; a throw feeds the connection state
+  return fetch(path, opts).catch(e => { if (!opts.signal?.aborted) netKick(); throw e; });   // caller cancellation is not a connection failure
 }
 export function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`; }
 export function rpcFor(h: Host | null | undefined) { if (!h) return RPC; const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); return c.rpc || (c.rpc = new Rpc(h)); }
