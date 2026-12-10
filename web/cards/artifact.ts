@@ -346,7 +346,7 @@ export function makeArtifactView(n: ArtifactNode): { view: BoardView; element: H
       checkNode(n); element.hidden = false;
       pane ??= mountArtifactPane(n, element, context.open, () => VIEW === `artifact:${n.id}`);
     },
-    hide() { element.hidden = true; },
+    hide() { element.hidden = true; pane?.hide(); },
     dispose() { pane?.close(); pane = undefined; element.remove(); },
   };
   return { view, element };
