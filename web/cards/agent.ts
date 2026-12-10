@@ -16,6 +16,7 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
 import { setView, VIEW, viewNavigation } from '../views/switch';
+import { restoredAttachment, takeRestoredDraft } from './session-undo';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
@@ -635,12 +636,15 @@ export class AcpBackend implements CardBackend {
   transcriptTried = false;
   readonly commandTarget: string;
   private readonly viewer?: SessionRef;
+  private readonly attachment?: BoardSessionAttachment | null;
+  private sessionHost?: string;
   get agents(): boolean { return this.viewer !== undefined; }
   constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, saved?: AcpComposerDraft) {
     this.viewer = viewer;
     this.commandTarget = `agent-presentation:${++presentationSerial}`;
-    this.n = n; this.L = L; this.spawn = !this.agents && !!n._spawn; delete n._spawn;
-    this.seq = 0; this.epoch = viewer?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
+    this.attachment = restoredAttachment(n);
+    this.n = n; this.L = L; this.spawn = !this.agents && this.attachment === undefined && !!n._spawn; delete n._spawn;
+    this.seq = 0; this.epoch = viewer?.epoch ?? this.attachment?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
     this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();
     this.panels = new Map(); this.seenSent = 0;
     if (saved) {
@@ -665,9 +669,16 @@ export class AcpBackend implements CardBackend {
   private matchesViewer(s?: SessionSummary): boolean {
     return !this.viewer || s?.createdAt === this.viewer.epoch && s.host === this.viewer.source;
   }
+  private matchesAttachment(s: SessionSummary | undefined): boolean {
+    const a = this.attachment;
+    return a === undefined || a !== null && s?.kind === 'acp' && s.sid === this.n.id && s.createdAt === a.epoch && s.host === a.host;
+  }
   connect() {
     if (this.disposed) return;
     if (this.L.viewerVisible && !this.matchesViewer(SESS[this.n.id])) return this.goneElsewhere();
+    if (this.attachment === null) {
+      this.final = this.missing = true; this.schedule(); return;
+    }
     clearTimeout(this.timer); WAKE.delete(this);
     this.waitHub = false; this.final = false; this.opened = false; this.helloSeen = false; this.replayed = false;   // per connection (F-A4)
     const n = this.n, ws = this.ws = new WebSocket(hWs(null, '/acp'));
@@ -687,6 +698,11 @@ export class AcpBackend implements CardBackend {
     if (summary && !this.matchesViewer(m.info) || (summary || this.L.viewerVisible) && !this.matchesViewer(SESS[this.n.id])) {
       this.goneElsewhere(); return;
     }
+    if (this.attachment && (summary && (!this.matchesAttachment(m.info) || m.t === 'hello' && m.status === 'new') ||
+      SESS[this.n.id] && !this.matchesAttachment(SESS[this.n.id]))) {
+      this.goneElsewhere(); return;
+    }
+    if (this.attachment && !this.helloSeen && !summary && m.t !== 'error' && m.t !== 'gone') return;
     if (m.t === 'hello') {
       const info = m.info || {} as AcpInfo;
       if (m.status === 'new' && this.n.adopted) { delete this.n.adopted; dirty(); }
@@ -697,6 +713,7 @@ export class AcpBackend implements CardBackend {
       if (!this.seq) this.replacingJournal = true; // fresh attach or reset, not a since-cursor catch-up
       if (info.createdAt !== this.epoch) { this.seenSent = 0; this.draftEdited(); }
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
+      this.sessionHost = info.host;
       if (m.from > this.seq + 1) this.add({ k: 'note', text: '… earlier messages not shown (replay truncated)' });
       // An answer may have been lost with the old socket: what the hub still holds can be answered again, the rest is gone
       const held = new Set((Array.isArray(info.acp?.pending) ? info.acp.pending : []).map(x => Number(x?.req)));
@@ -715,6 +732,7 @@ export class AcpBackend implements CardBackend {
     const ctx = m.rid != null ? this.rids.get(m.rid) : null, name = this.n.name, why = vtext(m.error) || vtext(m.code);
     if (ctx) this.rids.delete(m.rid!);
     if (!this.helloSeen && !ctx) {   // a failed open: the web closes 1000 and nothing reconnects (F-A4)
+      if (this.attachment && (m.code === 'stale' || m.code === 'not_found')) return this.goneElsewhere();
       this.final = true;
       if (m.code === 'not_found' || this.spawn) this.missing = true;   // a spawning open that failed left no session either
       this.failed = m.code === 'not_found' ? null : why;
@@ -772,13 +790,17 @@ export class AcpBackend implements CardBackend {
     this.sum = sum; if (!this.L.viewerVisible) sessPut(sum); this.schedule();
   }
   refresh() {   // sessChanged: /rpc may carry a fresher summary of the same incarnation
-    const s = SESS[this.n.id]; if (s && s.createdAt === this.epoch && this.matchesViewer(s)) this.sum = s;
+    const s = SESS[this.n.id];
+    if (this.attachment && s && !this.matchesAttachment(s)) { this.goneElsewhere(); return; }
+    if (s && s.createdAt === this.epoch && this.matchesViewer(s) && (this.attachment === undefined || this.helloSeen)) this.sum = s;
     this.schedule();
     if (!this.L.viewerVisible) this.maybeSeen();
   }
   send(m: AcpClientMsg, ctx?: AcpReqCtx, early?: boolean): boolean {   // early: also before this connection's hello, for requests the epoch guards
     const viewer = this.viewer;
-    if (this.parked || viewer && (this.disposed || this.gone || !this.helloSeen || this.epoch !== viewer.epoch || !this.matchesViewer(SESS[this.n.id]))) return false;
+    if (this.disposed || this.parked || viewer && (this.gone || !this.helloSeen || this.epoch !== viewer.epoch || !this.matchesViewer(SESS[this.n.id]))) return false;
+    const s = SESS[this.n.id];
+    if (this.attachment !== undefined && (this.gone || !this.helloSeen || s && !this.matchesAttachment(s))) return false;
     if (!this.opened || this.ws?.readyState !== 1 || !(early || this.helloSeen)) return false;
     if (ctx) { m.rid = ++this.rid; this.rids.set(m.rid, ctx); if (this.rids.size > 100) this.rids.delete(this.rids.keys().next().value!); }
     this.ws!.send(JSON.stringify(m)); return true;
@@ -791,7 +813,7 @@ export class AcpBackend implements CardBackend {
     }
     const blocks: JsonObject[] = [{ type: 'text', text }];
     if (new TextEncoder().encode(JSON.stringify(blocks)).length > PROMPT_MAX) throw new Error(this.n.name + ': the prompt is over 8 MiB');
-    const epoch = this.viewer?.epoch ?? (submissionId ? this.epoch! : undefined);
+    const epoch = this.viewer?.epoch ?? this.attachment?.epoch ?? (submissionId ? this.epoch! : undefined);
     if (!this.send({ t: 'prompt', blocks, epoch, submissionId },
       { t: 'prompt', submissionId })) throw new Error(this.n.name + ' is not connected');
   }
@@ -914,7 +936,7 @@ export class AcpBackend implements CardBackend {
     this.submission = undefined; this.sending = false; this.schedule();
   }
   input(d: string) {   // duck typing: a trailing \r prompts (or throws); anything else drafts into the composer
-    if (this.parked || this.heldSubmission) return;
+    if (this.disposed || this.parked || this.heldSubmission) return;
     if (!d.endsWith('\r')) { this.draftEdited(); this.L.ta.value += d; return; }
     this.sendPrompt(d.slice(0, -1));
   }
@@ -937,18 +959,21 @@ export class AcpBackend implements CardBackend {
   }
   answerPermission(req: number, optionId: string, p: AcpPending, ep: number | null) { this.answer(req, 'permission', { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } }, p, ep); }
   answerElicitation(req: number, response: JsonObject, p: AcpPending, ep: number | null) { this.answer(req, 'elicitation', { response }, p, ep); }
-  get killEpoch(): number | undefined { return this.epoch ?? SESS[this.n.id]?.createdAt; }
+  removalAttachment(): BoardSessionAttachment | null {
+    if (this.attachment !== undefined) return this.attachment;
+    return this.epoch != null && typeof this.sessionHost === 'string' ? { epoch: this.epoch, host: this.sessionHost } : null;
+  }
   private processSerial = 0;
   get processVersion(): number { return this.processSerial; }
   private connectedEpoch(): number | undefined {
     const s = SESS[this.n.id], ep = this.epoch;
     if (ep != null && !this.disposed && !this.gone && !this.missing && !this.parked && !this.restarting &&
-      this.helloSeen && this.ws?.readyState === 1 && (!s || s.createdAt === ep) && this.matchesViewer(s)) return ep;
+      this.helloSeen && this.ws?.readyState === 1 && (!s || s.createdAt === ep && this.matchesAttachment(s)) && this.matchesViewer(s)) return ep;
   }
   endEpoch(): number | undefined { return this.sum?.alive ? this.connectedEpoch() : undefined; }
   // Start new session: forget this one, wait for the close 1000, then spawn.
   restart() {
-    if (this.agents || this.restarting || this.disposed) return;
+    if (this.agents || this.attachment !== undefined || this.restarting || this.disposed) return;
     if (this.gone || this.missing) return this.renew();
     const epoch = this.connectedEpoch(), process = this.processVersion, navigation = viewNavigation, alive = !!this.sum?.alive;
     if (epoch === undefined) return toast(this.n.name + ': not connected; reconnect first');
@@ -972,41 +997,16 @@ export class AcpBackend implements CardBackend {
     const epoch = this.endEpoch();
     if (epoch !== undefined) this.send({ t: 'kill', forget: false, epoch }, { t: 'end' });
   }
-  // The card goes: forget the session. Without an open socket the kill waits for the server (as for PTY cards).
-  kill() {
-    if (this.agents) return this.dispose();
-    if (this.disposed) return;
-    const ws = this.ws, epoch = this.killEpoch, ended = this.gone || this.missing;
-    if (!ended && this.opened && ws?.readyState === 1 && (epoch !== undefined || this.spawn)) {
-      this.stop();
-      if (epoch !== undefined && !this.spawn) {
-        ws.send(JSON.stringify({ t: 'kill', forget: true, epoch }));
-        setTimeout(() => ws.close(), 5000);   // close 1000 normally follows the kill acknowledgement
-      } else {
-        // The spawn has gone out but its identity is not known yet. Reap only what this open created.
-        ws.onmessage = ev => {
-          let m: AcpServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
-          if (m.t !== 'hello') return;
-          ws.onmessage = null;
-          if (m.status === 'new') ws.send(JSON.stringify({ t: 'kill', forget: true, epoch: m.info.createdAt }));
-          setTimeout(() => ws.close(), 5000);
-        };
-      }
-      return;
-    }
-    this.dispose();
-    if (!ended && epoch !== undefined) new Reap('/acp', { t: 'open', id: this.n.id, since: this.seq, epoch },
-      { t: 'kill', forget: true, epoch }, (m: Extract<AcpServerMsg, { t: 'hello' }>) => m.info?.createdAt === epoch);
-  }
-  stop() {
+  // Closing a card or session viewer only detaches its socket.
+  dispose() {
     this.disposed = true;
+    try { this.ws?.close(); } catch {}
     ACP_COMPOSERS.delete(this.commandTarget); clearTimeout(this.timer); WAKE.delete(this); cancelAnimationFrame(this.raf!);
     try { this.finishPrompt(false, false); } finally {
       const reader = this.transcript;
       if (reader) { this.transcript = null; this.destroyTranscript(reader.buf, reader.frame); reader.frame.root.remove(); }
     }
   }
-  dispose() { this.stop(); try { this.ws?.close(); } catch {} }   // the card went in another tab: close here, the session is not ours to end
   reveal() {
     if (this.disposed || this.parked) return;
     this.mountTranscript(); this.schedule();
@@ -1267,10 +1267,10 @@ export class AcpBackend implements CardBackend {
   }
   stateSpec(): AcpStateSpec | null {
     const s = this.sum, a = s?.acp, renew: AcpStateAct = ['Start new session', 'wb-agent-restart', 'go'];
-    const restart = this.agents ? {} : { hint: 'Start new session runs ' + agentLabel(this.n.agent) + ' in ' + (vtext(this.n.cwd) || '(no folder)') + '.', acts: [renew] };
+    const restart = this.agents || this.attachment !== undefined ? {} : { hint: 'Start new session runs ' + agentLabel(this.n.agent) + ' in ' + (vtext(this.n.cwd) || '(no folder)') + '.', acts: [renew] };
     if (this.restarting) return { key: 'ending', text: 'Ending the session…' };
     if (this.gone) return { key: 'gone', text: 'This session was ended elsewhere.', ...restart };
-    if (this.missing) return { key: 'missing ' + this.failed, text: this.failed ? 'Could not open the session: ' + this.failed : this.agents ? 'No session found.' : 'No session for this card.', ...restart };
+    if (this.missing) return { key: 'missing ' + this.failed, text: this.failed ? 'Could not open the session: ' + this.failed : this.attachment === null ? 'No confirmed session to reattach.' : this.agents ? 'No session found.' : 'No session for this card.', ...restart };
     if (this.failed) return { key: 'failed ' + this.failed, text: this.failed[0].toUpperCase() + this.failed.slice(1) + '.', acts: [['Reconnect', 'wb-agent-reconnect', 'go']] };
     if (!s) return null;
     if (s.fault) {
@@ -1325,8 +1325,8 @@ export class AcpBackend implements CardBackend {
   paint() {
     const L = this.L, s = this.sum, a = s?.acp, ta = L.ta, go = $('.ag-row .go', L.body) as HTMLButtonElement, sel = $('.ag-mode', L.body) as HTMLSelectElement;   // .ag-row: the state panel has a .go too
     const off = this.restarting || this.gone || this.missing || !s || !s.alive || a?.activity === 'setup';
-    ta.disabled = off; ta.readOnly = this.composerLocked || !!this.editor; this.editorAvailability();
-    ta.placeholder = this.agents && (this.gone || this.missing || s && !s.alive) ? 'Session unavailable' : this.restarting ? 'Ending the session…' : this.gone || this.missing ? 'No session: Start new session, or ⑂ for a new card'
+    ta.disabled = off && this.attachment === undefined; ta.readOnly = this.composerLocked || !!this.editor; this.editorAvailability();
+    ta.placeholder = (this.agents || this.attachment !== undefined) && (this.gone || this.missing || s && !s.alive) ? 'Session unavailable' : this.restarting ? 'Ending the session…' : this.gone || this.missing ? 'No session: Start new session, or ⑂ for a new card'
       : !s ? 'Connecting…' : !s.alive ? (a?.revivable ? 'Detached: ↻ revive to continue' : 'Ended: Start new session, or ⑂ for a new card')
       : a?.activity === 'setup' ? 'Starting…' : 'Message ' + agentLabel(this.n.agent) + ' (Enter sends, Shift+Enter is a new line)';
     const available = !off && this.promptable();
@@ -1351,36 +1351,6 @@ export class AcpBackend implements CardBackend {
     else badge.textContent = this.stateText();
     badge.className = 'badge' + (st ? ' st-' + st : '');
   }
-}
-// The kill of a card removed while its socket was down (§3.5.1): attach without spawning once the server is back, then end
-// the session, but only when `mine(hello)` says it is still the one the card had. It lives in this page only, so a reload
-// before the server returns leaves the session running.
-/* A message Reap sends: the open of /acp or /pty, then the kill. */
-type ReapMsg = { t: string; [k: string]: unknown };
-/* The hello of either socket, which `mine` checks. */
-type ReapHello = Extract<AcpServerMsg | PtyServerMsg, { t: 'hello' }>;
-export class Reap<H extends ReapHello = ReapHello> implements Wakeable {
-  declare path: string; declare open: ReapMsg; declare kill: ReapMsg; declare mine: (hello: H) => boolean; declare h: Host | null; declare tries: number;
-  declare ws: WebSocket; declare timer: number | undefined; declare waitHub: boolean; declare done?: boolean;
-  constructor(path: string, open: ReapMsg, kill: ReapMsg, mine: (hello: H) => boolean = () => true, h: Host | null = null) { Object.assign(this, { path, open, kill, mine, h, tries: 0 }); this.connect(); }
-  connect() {
-    clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
-    const ws = this.ws = new WebSocket(hWs(this.h, this.path));
-    ws.onopen = () => ws.send(JSON.stringify(this.open));
-    ws.onmessage = ev => {
-      let m: AcpServerMsg | PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.t === 'hello') { this.done = true; if (this.mine(m as H)) ws.send(JSON.stringify(this.kill)); setTimeout(() => ws.close(), 50); }
-      else if (m.t === 'error' || m.t === 'gone') { this.done = true; ws.close(); }   // no session left to end
-    };
-    ws.onclose = ev => {
-      if (this.done || [1000, 1008, 1009].includes(ev.code)) return;
-      WAKE.add(this);
-      if (ev.code === 1013) { this.waitHub = true; this.timer = setTimeout(() => this.wake(), 30000); return; }
-      netKick();
-      if (NET.state !== 'signed_out' && NET.state !== 'forbidden') this.timer = setTimeout(() => this.connect(), backoff(this.tries++));
-    };
-  }
-  wake() { if (this.ws?.readyState > 1) { this.tries = 0; this.connect(); } }
 }
 function acpItemEl(it: AcpItem): HTMLElement {
   if (it.k === 'thought') { const d = el('details', 'ag-thought'); d.append(el('summary', '', 'thinking'), el('div', 'ag-msg')); return d; }
@@ -1722,7 +1692,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
     + '<div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
     + '<button type="button" class="ag-edit" title="Edit prompt in Edwin" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
   L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
-  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, saved);
+  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, saved ?? takeRestoredDraft(n));
   if (L.viewerVisible) {
     const check = () => b.scheduleSeen();
     L.el!.addEventListener('focusin', check);

@@ -17,7 +17,7 @@ export default async function run({
   const borrowed = await D.evaluate((ids: string[]) => ids.every(id => window.__canvas.S.nodes[id]?.adopted === true), [sid, externalPty]);
   const adopted = await closeCard(sid), adoptedPty = await closeCard(externalPty);
   check('N78: after reload, closing adopted ACP and PTY cards removes only their cards and leaves their sessions running',
-    borrowed && adopted.confirming && adopted.kept && adopted.removed && adoptedPty.confirming && adoptedPty.kept && adoptedPty.removed && await isAlive(sid) && await isAlive(externalPty)
+    borrowed && !adopted.confirming && adopted.removed && !adoptedPty.confirming && adoptedPty.removed && await isAlive(sid) && await isAlive(externalPty)
     && acpSent(D, sid, 'kill').length === 0 && await nodes() === before, JSON.stringify({ borrowed, adopted, adoptedPty, kills: acpSent(D, sid, 'kill') }));
   await open(sid); await liveIdle();
   await D.locator('#mesh-detail .mesh-kill').click();
@@ -38,9 +38,9 @@ export default async function run({
   await D.locator(`.node[data-id="${sid}"] .ag-state`).getByRole('button', { name: 'Start new session', exact: true }).click();
   const freshAgent = await acpIdle(D, sid);
   const agentClaimed = await D.evaluate((id: string) => !window.__canvas.S.nodes[id].adopted, sid);
-  const replacedAgent = await closeCard(sid), replacedAgentEnded = await until(async () => !await isAlive(sid), 15000);
-  check('N78: starting a replacement session from an adopted agent card clears its borrowed mark and restores kill-on-close',
-    !!freshAgent && agentClaimed && replacedAgent.removed && !!replacedAgentEnded, JSON.stringify({ freshAgent: !!freshAgent, agentClaimed, replacedAgent, replacedAgentEnded }));
+  const replacedAgent = await closeCard(sid), replacedAgentLive = await isAlive(sid);
+  check('N78: starting a replacement from an adopted agent card clears its borrowed mark; removing the new owner leaves the process running',
+    !!freshAgent && agentClaimed && replacedAgent.removed && !replacedAgent.confirming && replacedAgentLive, JSON.stringify({ freshAgent: !!freshAgent, agentClaimed, replacedAgent, replacedAgentLive }));
   await open(ids['n78-hubpty']); await D.getByRole('button', { name: 'Add its card', exact: true }).click();
   await until(() => ptyOf(D, externalPty).some(w => w.hello && !w.closed));
   await showCard(externalPty);
@@ -59,9 +59,9 @@ export default async function run({
   await typeIn(D, externalPty, '\r');
   const freshShell = await until(async () => await isAlive(externalPty!) && await D.evaluate((id: string) => !window.__canvas.S.nodes[id].adopted, externalPty!), 15000);
   const shellClaimed = await D.evaluate((id: string) => !window.__canvas.S.nodes[id].adopted, externalPty);
-  const replacedShell = await closeCard(externalPty), replacedShellEnded = await until(async () => !await isAlive(externalPty!), 15000);
-  check('N78: starting a replacement session from an adopted shell card clears its borrowed mark and restores kill-on-close',
-    !!freshShell && shellClaimed && replacedShell.removed && !!replacedShellEnded, JSON.stringify({ freshShell, shellClaimed, replacedShell, replacedShellEnded }));
+  const replacedShell = await closeCard(externalPty), replacedShellLive = await isAlive(externalPty);
+  check('N78: starting a replacement from an adopted shell card clears its borrowed mark; removing the new owner leaves the process running',
+    !!freshShell && shellClaimed && replacedShell.removed && !replacedShell.confirming && replacedShellLive, JSON.stringify({ freshShell, shellClaimed, replacedShell, replacedShellLive }));
   await D.evaluate(() => window.__canvas.setView('canvas'));
   const owned = resources.owned = await acpNew(D); if (!owned) throw new Error('N78 page-started canvas agent did not appear');
   await acpIdle(D, owned);
@@ -81,8 +81,8 @@ export default async function run({
   const started = await isAlive(owned) && await isAlive(ownedPty);
   const ownedAfterReload = await D.evaluate((ids: string[]) => ids.every(id => !window.__canvas.S.nodes[id].adopted), [owned, ownedPty]);
   const closedOwned = await closeCard(owned), closedOwnedPty = await closeCard(ownedPty);
-  const endedOwned = await until(async () => !await isAlive(owned!) && !await isAlive(ownedPty!), 15000);
-  check('N78: after reload, closing ACP and PTY cards created by this page still ends their sessions',
-    started && ownedAfterReload && closedOwned.confirming && closedOwned.kept && closedOwned.removed && closedOwnedPty.confirming && closedOwnedPty.kept && closedOwnedPty.removed
-    && !!endedOwned && acpSent(D, owned, 'kill').length > 0, JSON.stringify({ started, ownedAfterReload, closedOwned, closedOwnedPty, endedOwned, kills: acpSent(D, owned, 'kill') }));
+  const keptOwned = await isAlive(owned) && await isAlive(ownedPty);
+  check('N78: after reload, closing owned ACP and PTY cards removes only the cards, without a confirmation or a process kill',
+    started && ownedAfterReload && !closedOwned.confirming && closedOwned.removed && !closedOwnedPty.confirming && closedOwnedPty.removed
+    && keptOwned && acpSent(D, owned, 'kill').length === 0, JSON.stringify({ started, ownedAfterReload, closedOwned, closedOwnedPty, keptOwned, kills: acpSent(D, owned, 'kill') }));
 }

@@ -14,7 +14,8 @@ import { ASPECTS, aspectSize, containerAt, FLIP, foldCycle, foldToggle, footprin
   tileFolder, unfold } from '../canvas/layout';
 import { addNode, jumpNode, jumpRef, pipeFrom, removeNode, selectionOf, spawnChild } from '../canvas/nodes';
 import { adopt, findFolder, jumpFolder, pickChip, pickClear, PICKED, pickInRect, pickToggle, removeSelection,
-  removeUndo, SEL, sketchFromSelection } from '../canvas/selection';
+  SEL, sketchFromSelection } from '../canvas/selection';
+import { removeUndo } from '../canvas/removal';
 import { addShape } from '../canvas/shapes';
 import { retag, setTags, TAG_FILTER, tagFilter, tagsOf } from '../canvas/tags';
 import { AcpBackend, elicitForm, lineDiff, newAgentCard } from '../cards/agent';

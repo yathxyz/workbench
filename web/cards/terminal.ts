@@ -4,7 +4,7 @@ import { INFO } from '../board/rpc';
 import { activity } from '../canvas/camera';
 import { updateTitle } from '../canvas/cards';
 import { retag } from '../canvas/tags';
-import { Reap } from './agent';
+import { restoredAttachment } from './session-undo';
 import { activeId, live, pathOf, S } from '../core/state';
 import { cwdMoved, hostAuto, hostDown, hostUp, hWs, processHost, rpcFor } from '../places/filesystem';
 import { meshRender } from '../views/agents';
@@ -44,6 +44,7 @@ export class PtyBackend implements CardBackend, Wakeable {
   declare respawning?: boolean; declare shellOffer?: boolean;
   declare attachError?: string;
   readonly viewerEpoch?: number;
+  private readonly attachment?: BoardSessionAttachment | null;
   private spawning = false;    // this socket has sent a spawn but has not seen its hello
   private outputEpoch = 0;
   private queuedEpoch = 0;
@@ -53,7 +54,9 @@ export class PtyBackend implements CardBackend, Wakeable {
   private sentRows: number;
   constructor(n: TermNode, term: XtermTerminal, L: LiveEntry, viewerEpoch?: number) {
     this.viewerEpoch = this.epoch = viewerEpoch;
-    this.n = n; this.t = term; this.L = L; this.spawn = viewerEpoch === undefined && !!n._spawn; delete n._spawn; this.tries = 0;
+    this.attachment = restoredAttachment(n);
+    this.n = n; this.t = term; this.L = L;
+    this.spawn = viewerEpoch === undefined && this.attachment === undefined && !!n._spawn; delete n._spawn; this.tries = 0;
     this.sentCols = term.cols; this.sentRows = term.rows;
     const { _inputHandler: handler, coreService } = (term as unknown as XtermCore)._core;
     if (viewerEpoch !== undefined || n._attach) {
@@ -91,16 +94,21 @@ export class PtyBackend implements CardBackend, Wakeable {
     if (d) this.t.write(d);
   }
   private canAct(): boolean {
-    if (this.viewerEpoch === undefined) return true;
+    if (this.disposed || this.dead || !this.helloSeen) return false;
+    if (this.viewerEpoch === undefined) {
+      const attachment = this.attachment, current = attachment && this.reportedSession;
+      return !current || current.alive && current.createdAt === attachment?.epoch;
+    }
     const s = SESS[this.n.id];
-    return !this.disposed && !this.dead && this.helloSeen && s?.createdAt === this.viewerEpoch && s.alive;
+    return s?.createdAt === this.viewerEpoch && s.alive;
   }
   private get inputHidden(): boolean {
     return this.L.viewerVisible?.() === false || !!this.n._attach && (VIEW !== 'agents' || !this.L.el.isConnected);
   }
   openMsg(): string {
-    if (this.viewerEpoch !== undefined) {
-      const m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: this.n.id, cols: this.t.cols, rows: this.t.rows, spawn: false, expectedEpoch: this.viewerEpoch, resume: this.resume };
+    const expectedEpoch = this.viewerEpoch ?? this.attachment?.epoch;
+    if (expectedEpoch !== undefined) {
+      const m: Extract<PtyClientMsg, { t: 'open' }> = { t: 'open', id: this.n.id, cols: this.t.cols, rows: this.t.rows, spawn: false, expectedEpoch, resume: this.resume };
       return JSON.stringify(m);
     }
     // A hidden reconnect must not advertise a new size from a detached terminal.
@@ -115,6 +123,10 @@ export class PtyBackend implements CardBackend, Wakeable {
     if (this.disposed) return;
     clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
     const h = this.host = this.viewerEpoch === undefined ? processHost(this.n) : null;
+    if (this.attachment === null || this.attachment &&
+        (h?.url === null || this.attachment.hostUrl !== h?.url || this.attachment.host !== (h ? '' : INFO?.host))) {
+      this.goneElsewhere(); return;
+    }
     if (h?.url === null) {
       this.final = true; this.dead = true;
       this.write(`\r\n\x1b[33m[Unknown host @${plain(h.name)}: check the folder binding, then press Enter to retry.]\x1b[0m\r\n`);
@@ -131,7 +143,8 @@ export class PtyBackend implements CardBackend, Wakeable {
       if (this.disposed || ws !== this.ws) return;
       let m: PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
       if (m.t === 'hello') {
-        if (this.viewerEpoch !== undefined && m.epoch !== this.viewerEpoch) {
+        const expectedEpoch = this.viewerEpoch ?? this.attachment?.epoch;
+        if (expectedEpoch !== undefined && (m.epoch !== expectedEpoch || this.attachment && m.new)) {
           ws.onmessage = null; this.goneElsewhere(); return;
         }
         this.dead = false; this.exitReason = null; this.helloSeen = true; this.spawning = false; this.tries = 0; this.epoch = m.epoch;
@@ -157,15 +170,15 @@ export class PtyBackend implements CardBackend, Wakeable {
           const reason = m.reason === 'hub_restart' ? 'the Workbench hub restarted' : m.reason === 'spawn_failed' ? 'could not start the attachment' : m.reason === 'killed' ? 'the viewer was killed' : `the process exited${how}`;
           return this.attachFailed(reason);
         }
-        if (this.viewerEpoch !== undefined) { this.write(`\r\n[Session ended${how}]\r\n`); return; }
+        if (this.viewerEpoch !== undefined || this.attachment) { this.write(`\r\n[Session ended${how}]\r\n`); return; }
         this.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
       } else if (m.t === 'gone') this.goneElsewhere(m.epoch);
       else if (m.t === 'error') {
-        if (this.viewerEpoch !== undefined && m.code === 'stale') { this.goneElsewhere(); return; }
+        if ((this.viewerEpoch !== undefined || this.attachment) && (m.code === 'stale' || m.code === 'not_found')) { this.goneElsewhere(); return; }
         if (!this.helloSeen) this.final = true;   // a failed open: the server closes 1000, nothing to reconnect to (F-A4)
         this.dead = true;
         if (this.n._attach) return this.attachFailed(m.error || 'could not open the terminal');
-        if (this.viewerEpoch !== undefined) { this.write('\r\n[Session unavailable: ' + plain(m.error) + ']\r\n'); return; }
+        if (this.viewerEpoch !== undefined || this.attachment) { this.write('\r\n[Session unavailable: ' + plain(m.error) + ']\r\n'); return; }
         if (m.code === 'not_found') {
           const env = Object.keys(this.n.env || {});   // a board's env changes what starts too (PROMPT_COMMAND, BASH_ENV)
           this.lost = true; this.write(`\r\n\x1b[33m[No session: press Enter to start ${plain(this.n.cmd || shellName(this.n) || 'a shell')}${env.length ? ' with env ' + plain(env.join(' ')) : ''}]\x1b[0m\r\n`);
@@ -176,9 +189,10 @@ export class PtyBackend implements CardBackend, Wakeable {
     };
     ws.onclose = ev => {
       if (this.disposed || ws !== this.ws) return;
+      if (this.attachment && this.final) return;
       if (h) {
         hostDown(h);
-        if (hostAuto(this.n)) { this.tries = (this.tries || 0) + 1; setTimeout(() => this.connect(), Math.min(15000, 1200 * 2 ** Math.min(this.tries, 4))); }
+        if (hostAuto(this.n)) { this.tries = (this.tries || 0) + 1; this.timer = setTimeout(() => this.connect(), Math.min(15000, 1200 * 2 ** Math.min(this.tries, 4))); }
         else { this.parked = true; this.write(`\r\n\x1b[2m[@${plain(h.name)} is unreachable. ↻ on the folder tab, or entering the workspace, reconnects.]\x1b[0m\r\n`); }
         return;
       }
@@ -187,7 +201,7 @@ export class PtyBackend implements CardBackend, Wakeable {
         this.final = true;
         const reason = ev.code === 1009 ? 'message too big' : ev.code === 1008 ? 'protocol error' : 'connection closed';
         if (this.n._attach) { if (!this.attachError) this.attachFailed(reason); }
-        else if (this.viewerEpoch !== undefined) { if (!this.dead) this.write('\r\n[Session connection closed]\r\n'); }
+        else if (this.viewerEpoch !== undefined || this.attachment) { if (!this.dead) this.write('\r\n[Session connection closed]\r\n'); }
         else if (ev.code === 1008 || ev.code === 1009) this.write(`\r\n\x1b[31m[connection closed: ${reason} (${ev.code}): press Enter to reopen]\x1b[0m\r\n`);
         else if (!this.dead) this.write('\r\n\x1b[2m[connection closed: press Enter to start a new shell]\x1b[0m\r\n');
         this.dead = true; this.L?.el.classList.remove('net-wait');
@@ -207,18 +221,20 @@ export class PtyBackend implements CardBackend, Wakeable {
   reconnect(): void { if (this.parked && !this.disposed) { this.tries = 0; this.connect(); } }
   // /rpc or /pty `gone`: the session was ended in another tab or by wb; never reconnect or respawn on our own (ROB-19)
   goneElsewhere(epoch?: number | null): void {
-    if (epoch != null && this.epoch != null && epoch !== this.epoch) return;
+    const knownEpoch = this.epoch ?? this.attachment?.epoch;
+    if (epoch != null && knownEpoch != null && epoch !== knownEpoch) return;
     if (this.final) return;
     this.final = true; this.dead = true; clearTimeout(this.timer); WAKE.delete(this); this.L?.el.classList.remove('net-wait');
     if (this.n._attach) this.attachFailed('the viewer was ended elsewhere');
-    else if (this.viewerEpoch !== undefined) this.write('\r\n[This session ended or was replaced.]\r\n');
+    else if (this.attachment === null) this.write('\r\n[No confirmed session to reattach.]\r\n');
+    else if (this.viewerEpoch !== undefined || this.attachment) this.write('\r\n[This session ended or was replaced.]\r\n');
     else this.write('\r\n\x1b[2m[this session was ended elsewhere: press Enter to start a new one]\x1b[0m\r\n');
     try { this.ws?.close(); } catch {}
   }
   offerDefault(): void { this.shellOffer = true; this.write(`\r\n\x1b[33m[the shell ${shellName(this.n)} is not available here: press Enter to start ${plain(INFO!.defaultShell)}]\x1b[0m\r\n`); }
   // Enter on an ended or not-found card: an explicit spawn with the card's shell, or the default one the card offered
   respawn(): void {
-    if (this.viewerEpoch !== undefined) return;
+    if (this.disposed || this.viewerEpoch !== undefined || this.attachment !== undefined) return;
     if (!this.shellOffer && shellName(this.n) && INFO?.shells && INFO.defaultShell && !INFO.shells.includes(this.n.shell!)) return this.offerDefault();
     if (this.shellOffer) { this.shellOffer = false; this.n.shell = INFO!.defaultShell; updateTitle(this.n); dirty(); }
     this.dead = false; this.helloSeen = false; this.respawning = true; this.spawn = true;
@@ -229,7 +245,7 @@ export class PtyBackend implements CardBackend, Wakeable {
     ws.send(this.openMsg()); this.spawning = this.spawn; this.spawn = false;
   }
   private send(d: string): void {
-    if (this.disposed || this.dead || !this.helloSeen || this.ws?.readyState !== 1 || !this.canAct()) return;
+    if (this.ws?.readyState !== 1 || !this.canAct()) return;
     for (let i = 0; i < d.length;) {
       let j = Math.min(d.length, i + IN_CHUNK);
       if (j < d.length && /[\ud800-\udbff]/.test(d[j - 1])) j--;   // never split a surrogate pair
@@ -237,7 +253,7 @@ export class PtyBackend implements CardBackend, Wakeable {
     }
   }
   input(d: string): void {
-    if (this.inputHidden) return;
+    if (this.disposed || this.inputHidden) return;
     if (this.host?.url === null) { if (d === '\r') this.connect(); return; }
     if (this.dead) { if (!this.n._attach && d === '\r') this.respawn(); return; }
     this.send(d);
@@ -255,32 +271,62 @@ export class PtyBackend implements CardBackend, Wakeable {
     return !this.host && s?.host === INFO?.host && s?.kind === 'pty' ? s : undefined;
   }
   get processVersion(): string { return `${this.outputEpoch}/${this.reportedSession?.pty?.pid ?? ''}`; }
-  get killEpoch(): number | undefined { return this.epoch ?? this.reportedSession?.createdAt; }
+  removalAttachment(): BoardSessionAttachment | null {
+    if (this.attachment !== undefined) return this.attachment;
+    const host = this.host ? '' : INFO?.host;
+    if (this.epoch == null || host == null || this.host?.url === null) return null;
+    return { epoch: this.epoch, host, hostUrl: this.host?.url };
+  }
   endEpoch(): number | undefined {
     const reported = this.reportedSession;
-    if (this.viewerEpoch === undefined && !this.disposed && !this.dead && this.helloSeen && this.ws?.readyState === 1 &&
+    if (this.viewerEpoch === undefined && this.attachment === undefined && !this.disposed && !this.dead && this.helloSeen && this.ws?.readyState === 1 &&
       (!reported || reported.alive && reported.createdAt === this.epoch)) return this.epoch;
   }
-  // The card goes, and its session with it. An offline owner may reap only the incarnation it knew.
-  kill(): void {
-    if (this.viewerEpoch !== undefined || this.host?.url === null) return this.dispose();
-    const ws = this.ws, epoch = this.killEpoch;
-    if (ws?.readyState === 1 && (this.helloSeen && epoch !== undefined || this.spawning)) {
-      const m: PtyClientMsg = { t: 'kill', epoch: this.spawning && !this.helloSeen ? undefined : epoch };
-      this.disposed = true; clearTimeout(this.timer); WAKE.delete(this);
-      ws.send(JSON.stringify(m)); setTimeout(() => ws.close(), 50);
+  // An observed viewer owns a separately spawned, browser-unique helper PTY, never the observed process.
+  closeObservedHelper(): void {
+    const ws = this.ws, epoch = this.epoch;
+    if (ws?.readyState === 1 && (this.helloSeen || this.spawning)) {
+      const m: PtyClientMsg = { t: 'kill', epoch: this.helloSeen ? epoch : undefined };
+      ws.send(JSON.stringify(m));
+      this.dispose();
     } else {
       this.dispose();
-      // Observed viewers own a distinct, locally generated helper ID, even if its hello was lost.
-      if (epoch !== undefined || this.n._attach && !this.spawn) new Reap('/pty', { t: 'open', id: this.n.id, spawn: false }, { t: 'kill', epoch },
-        (m: Extract<PtyServerMsg, { t: 'hello' }>) => epoch === undefined || m.epoch === epoch, this.host);
+      if (epoch !== undefined || !this.spawn) reapObservedHelper(this.n.id, epoch);
     }
   }
-  // the card went in another tab: close here, the session is not ours to end
+  // Closing a board card or a borrowed session viewer only detaches its socket.
   dispose(): void { this.disposed = true; clearTimeout(this.timer); WAKE.delete(this); try { this.ws?.close(); } catch {} }
   // end the process but keep the card (session: true keeps the session record): it shows the exit and Enter starts anew
   end(session?: boolean): void {
     const epoch = this.endEpoch();
     if (epoch !== undefined) this.ws!.send(JSON.stringify({ t: 'kill', session, epoch }));
   }
+}
+
+// An observed viewer disconnected before close may leave its unique helper behind.
+function reapObservedHelper(id: string, epoch?: number) {
+  let timer: number | undefined, tries = 0;
+  const retry: Wakeable = { wake() { tries = 0; connect(); } };
+  const connect = () => {
+    clearTimeout(timer); WAKE.delete(retry); retry.waitHub = false;
+    const ws = new WebSocket(hWs(null, '/pty'));
+    let done = false;
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'open', id, spawn: false }));
+    ws.onmessage = ev => {
+      let m: PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.t === 'hello') {
+        done = true;
+        if (epoch === undefined || m.epoch === epoch) ws.send(JSON.stringify({ t: 'kill', epoch: m.epoch }));
+        ws.close();
+      } else if (m.t === 'error' || m.t === 'gone') { done = true; ws.close(); }
+    };
+    ws.onclose = ev => {
+      if (done || [1000, 1008, 1009].includes(ev.code)) return;
+      WAKE.add(retry);
+      if (ev.code === 1013) { retry.waitHub = true; timer = setTimeout(retry.wake, 30000); return; }
+      netKick();
+      if (NET.state !== 'signed_out' && NET.state !== 'forbidden') timer = setTimeout(connect, backoff(tries++));
+    };
+  };
+  connect();
 }

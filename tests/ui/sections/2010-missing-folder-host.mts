@@ -30,9 +30,10 @@ await section('A shell needs the host bound to its folder', async () => {
       try { await logs.run({ path: 'blocked-shell' }); } catch (e) { return e.message; }
     }, bad);
     assert.match(error || '', /absent-host/);
-    const ids = await p.evaluate(id => {
+    const ids = await p.evaluate(async id => {
       const c = window.__canvas, parent = c.S.nodes[id].in;
-      c.removeNode(id); // a blocked shell must not attach to reap a session on the serving host either
+      await window.L.call('wb-card-remove', [id]);
+      await window.L.call('wb-selection-undo-remove');
       const shell = { kind: 'term', backend: 'pty', x: 50, y: 50, w: 520, h: 280 };
       const remote = c.addNode({ ...shell, name: 'explicit-url', in: parent, hostUrl: location.origin }).id;
       const local = c.addNode({ ...shell, name: 'unbound', in: null }).id;
@@ -42,6 +43,7 @@ await section('A shell needs the host bound to its folder', async () => {
     assert.equal(opens.find(o => o.id === ids.local)!.url, ORIGIN.replace(/^http/, 'ws') + '/pty');
     assert.ok(new URL(opens.find(o => o.id === ids.remote)!.url).searchParams.has('token'), 'the explicit URL overrides the missing inherited binding');
     assert.ok(!captures.some(url => url.includes('/' + bad + '/')), 'no local scrollback lookup');
-    check('An unresolved inherited host is reported without a PTY open or reap; unbound and explicit-URL shells still open', !opens.some(o => o.id === bad), opens);
+    check('Removing and restoring an unresolved-host shell never falls back to the serving host',
+      await p.evaluate(id => !!window.__canvas.S.nodes[id], bad) && !opens.some(o => o.id === bad), opens);
   } finally { await p.close(); }
 });

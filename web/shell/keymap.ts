@@ -5,7 +5,8 @@ import { toggleTree } from '../canvas/cards';
 import { setTool } from '../canvas/input';
 import { foldCycle, foldToggle, tileAspectCycle } from '../canvas/layout';
 import { jumpNode } from '../canvas/nodes';
-import { compact, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, REMOVE_UNDO, requestRemoveSelection, removeUndo, SEL } from '../canvas/selection';
+import { canUndoRemoval, removeUndo } from '../canvas/removal';
+import { compact, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, removeSelection, SEL } from '../canvas/selection';
 import { requestRemoveShape, selShape } from '../canvas/shapes';
 import { TAG_FILTER, tagFilter, tagPrompt } from '../canvas/tags';
 import { camBack, camFwd, S, tool, VH, VW } from '../core/state';
@@ -168,13 +169,13 @@ export function registerKeymap(): void {
   bind('leader', '#', 'wb-tag');
   canvasCommand('wb-selection-remove', 'Remove the selection', () => {
     if (keyEvent()?.repeat) return;
-    if (PICKED.size || SEL.strokes.size || SEL.shapes.size) requestRemoveSelection();
+    if (PICKED.size || SEL.strokes.size || SEL.shapes.size) removeSelection();
     else if (selShape) requestRemoveShape();
     else passKey();
   }, 'DEL', '<deletechar>');
   canvasCommand('wb-undo-layout', 'Undo a layout change or removal', () => {
     if (LAYOUT_UNDO) layoutUndo();
-    else if (REMOVE_UNDO) removeUndo();
+    else if (canUndoRemoval()) removeUndo();
     else passKey();
   }, 'C-z', '<super-z>');
   // ClipboardEvents and native editing own copy, cut and paste, not a second set of key handlers.
@@ -199,7 +200,7 @@ export function registerKeymap(): void {
   command('wb-desk-pin', 'Pin or unpin this desk', deskPin, 'leader-d', 'p');
   command('wb-desk-off', 'Take the selection off this desk', () => deskSend(0), 'leader-d', 'x');
   command('wb-desk-which', 'Show the desks holding the selected item', deskAlso, 'leader-d', 'i');
-  command('wb-desk-delete', 'Request deletion of this desk without removing its cards', () => deskDelete(true), 'leader-d', 'k');
+  command('wb-desk-delete', 'Remove this desk without removing its cards', deskDelete, 'leader-d', 'k');
   command('wb-desk-promote', 'Promote the selection to the Board', deskPromote, 'leader-d', 'b');
   command('wb-desk-sticky', 'Toggle the selected cards on every desk', deskSticky, 'leader-d', 's');
   command('wb-desk-layout', 'Cycle the desk layout: free, tile, columns', deskLayout, 'leader-d', 't');

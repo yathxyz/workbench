@@ -6,7 +6,6 @@ import { activate, nodeResized } from '../canvas/cards';
 import { renderEdges, renderLinks } from '../canvas/edges';
 import { clearPinch, newPage, PEN, pointers } from '../canvas/input';
 import { LABEL_H, moveTree, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
-import { requestRemoveNode } from '../canvas/nodes';
 import { adopt, layoutSnap, layoutUndo, PICKED, SEL } from '../canvas/selection';
 import { renderShapes, selectShape } from '../canvas/shapes';
 import { HOSTS } from '../cards/artifact';
@@ -187,8 +186,8 @@ function buttonItems(btns: HTMLButtonElement[]): PaletteItem[] {
   }
   return items;
 }
-// A card's or folder's actions: its header buttons and commands. The ✕ buttons stay out;
-// Delete requests the same native confirmation as the header.
+// A card's or folder's actions: its header buttons and commands. The ✕ button is listed below
+// with a different label for a folder, to explain what happens to its contents.
 function actionsFor(n: BoardNode): PaletteItem[] {
   const L = live[n.id], st = (c: string) => !!L?.el!.classList.contains(c);
   const btns = L ? ($$('button', (L.hdr || $('.flabel', L.el))!) as HTMLButtonElement[]).filter(b => !b.matches('.hdel, .fdel') && !(b.matches('.fre') && !st('hdown')) && !(b.matches('.fls') && !st('d-fs'))) : [];
@@ -197,7 +196,7 @@ function actionsFor(n: BoardNode): PaletteItem[] {
   items.push({ k: 'card', l: 'Tag…', name: 'wb-tag', argument: n.id }, { k: 'card', l: 'Arrange: move and resize with the keys', name: 'wb-arrange' });
   for (const c of viewCommands.items()) if (c.name && CARD_COMMANDS.includes(c.name) && !items.some(it => it.name === c.name))
     items.push({ ...c, k: 'card', argument: n.id });
-  items.push({ k: 'card', l: n.kind === 'frame' ? 'Delete the folder (its items move up one level)' : 'Delete', run: () => requestRemoveNode(n) });
+  items.push({ k: 'card', l: n.kind === 'frame' ? 'Delete the folder (its items move up one level)' : 'Delete', name: 'wb-card-remove', argument: n.id });
   return items;
 }
 export function cardActions() {

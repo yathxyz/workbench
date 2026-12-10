@@ -958,17 +958,19 @@ Server to client:
   - the web does not validate the name. An unknown one gets `bad_request` from the hub, which reaches the browser as `error` and a close 1000 (see Failed open);
   - with `spawn` false, the `spawn` field is omitted.
 - `resume` passes through.
-- `expectedEpoch` requests a borrowed attachment. Its acknowledged epoch guards the socket's input and resize, and the web ignores `kill` on that attachment.
+- `expectedEpoch` requests a guarded attachment. Its acknowledged epoch guards the socket's input and resize, and the web ignores `kill` on that attachment.
 - A second `open` on the same socket first detaches the previous sid.
 - `input_overflow` becomes a local `out` notice, never `error`. An `internal` error ("session reloaded") for the attached sid closes the socket with 1011. Any other asynchronous hub error is logged and not shown.
 
 **Frontend spawn rule.** `spawn:true` is sent only:
 - on the first open of a card created in this page by a user action or a `wb create_node` call;
-- on Enter on an ended or not-found card.
+- on Enter on an ended or not-found card that has not been restored by undo.
 
 Every page-load open and every reconnect sends `spawn:false` with `resume`. The frontend clears its spawn flag as soon as an open is sent, so a reconnect never spawns: a card whose first open meets 1013 or a lost hub reconnects with `spawn:false`, gets `not_found`, and asks for Enter again.
 
-**Failed open.** A failed open sends `error{error, code}` and then closes 1000 (§3.5.4). The frontend does not auto-reconnect after a 1000 close: the card shows ended or not found, and Enter re-opens with `spawn: true`.
+**Failed open.** A failed open sends `error{error, code}` and then closes 1000 (§3.5.4). The frontend does not auto-reconnect after a 1000 close. An ordinary card shows ended or not found, and Enter re-opens with `spawn: true`.
+
+**Card removal and undo.** Removing a card detaches its socket. Undo attaches only to the card's known host and session epoch (`expectedEpoch`), without spawning. If that identity is unknown or no longer available, the card stays disconnected; opening a new shell is a separate action. The guard survives a page reload. End the process of a guarded attachment separately via the session CLI or API.
 
 #### 3.5.2 `/acp`, one socket per `acp` card
 
@@ -1019,7 +1021,7 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 - **Cursor:** skip an `ev` with `seq <= this.seq`, otherwise apply it and set `this.seq = ev.seq`.
 - **Reset:** `hello.reset:true` clears the transcript, the pending map **and `this.seq = 0`** before the replay.
 - **Epoch:** the card's epoch is `info.createdAt` from `hello`. It is sent on `open` (reconnects), `permission`, `elicitation` and `kill`.
-- **Spawn fields:** `agent`/`cwd` are sent only for a card created in this page, or after **Start new session**. On a page load the card opens without them. `not_found` shows "No session" with Start new session.
+- **Spawn fields:** `agent`/`cwd` are sent only for a card created in this page, or after **Start new session**. On a page load the card opens without them. On an ordinary card, `not_found` shows "No session" with Start new session.
 - **Start new session:**
   1. Confirm replacing the session in a native dialog, then send `kill{forget:true, epoch}` and show "ending…". If no session exists, start a new one directly.
   2. On close 1000 after `ok`, open a new socket with `since:0, agent, cwd`.
@@ -1027,9 +1029,9 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 - **Duck typing:**
   - `dead = !info.alive`;
   - `input(d)` with a trailing `\r` → `prompt`;
-  - `kill()` → `kill{forget:true, epoch}`;
-  - `end()` → `kill{forget:false, epoch}`.
-- **Node fields persisted:** only `{agent, cwd}`.
+  - closing a card detaches without stopping or forgetting the process;
+  - explicit, confirmed `end()` → `kill{forget:false, epoch}`.
+- **Undo removal:** restore the original host and epoch (retained on reload), attach without spawn, and recover the local draft without sending it. An unknown or unavailable attachment stays disconnected.
 
 #### 3.5.3 `/rpc`
 **Kept:** `sample`, `limits`, `tool_result`, `tool_error`, `cancel`, `cmd_result`, and on the server side `text`, `tool`, `done`, `error`, `ok`, `cmd`. wb-web does not run `sample` itself: it forwards `sample`, `tool_result`, `tool_error` and `cancel` to edwind over its `edit.sock` connection as `sample{sid, tab, …}` and the like, with `sid` a stream id unique in the web process and `tab` the socket's id, and maps edwind's `sample.text`, `sample.tool`, `sample.done` and `sample.error` back to the tab's `id` (edwind spec §12.2). `limits` is `call sample-limits`. A `sample` while edwind is down or reports no model backend is answered `error{id, code: "sampling_disabled"}`, and `limits` with `value: null`. When a socket closes with streams open, wb-web sends `cancel{sid}` for each (R12.8).

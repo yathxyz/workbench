@@ -8,8 +8,9 @@ import { renderLinks } from '../canvas/edges';
 import { shellDefault } from '../canvas/input';
 import { pdfFromPath } from '../cards/pdf';
 import { FICON, folderPath, fullPath, kidsOf, PAD, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
-import { addNode, jumpNode, requestRemoveNodes, viewCenterWorld } from '../canvas/nodes';
-import { adopt, findFolder, jumpFolder } from '../canvas/selection';
+import { addNode, jumpNode, viewCenterWorld } from '../canvas/nodes';
+import { ignoreRemoval } from '../canvas/removal';
+import { adopt, findFolder, jumpFolder, removeItems } from '../canvas/selection';
 import { setTags, tagsOf } from '../canvas/tags';
 import { $, clamp, el, uid } from '../core/dom';
 import { activeId, BOOTED, clean, live, nodeList, pathOf, S, TODAY } from '../core/state';
@@ -21,7 +22,6 @@ import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
 import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
-import { keyEvent } from '../shell/host-keys';
 import { askName, fuzzy } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edOpen } from './editor';
@@ -329,23 +329,13 @@ function rgBookmark(register: string, save: boolean) {
   }
 }
 
-function rgRequestDelete() {
-  if (keyEvent()?.repeat) return;
-  const origin = navigation, keys = rgTargets();
-  const nodes = keys.map(key => S.nodes[key]).filter(Boolean);
+function rgDelete() {
+  if (ignoreRemoval()) return;
+  const nodes = rgTargets().map(key => S.nodes[key]).filter(Boolean);
   if (!nodes.length) return toast('Select a board item first.');
-  requestRemoveNodes(nodes, {
-    title: nodes.length === 1 ? 'Delete Navigator item?' : `Delete ${nodes.length} Navigator items?`,
-    message: nodes.map(n => n.kind === 'frame' ? `${n.name} (its items move up one level)` : n.name).join(', '),
-    valid: () => {
-      if (VIEW !== 'ranger' || origin !== navigation) return false;
-      const now = rgTargets();
-      return now.length === keys.length && now.every((key, i) => key === keys[i]);
-    },
-  }, () => {
-    RG.marks.clear(); renderRanger();
-    toast(`Deleted ${nodes.length} item(s)`);
-  });
+  const label = nodes.length === 1 ? nodes[0].name : `${nodes.length} items`;
+  removeItems(nodes, [], [], label);
+  RG.marks.clear(); renderRanger(); toast(`Removed ${label}. Undo brings it back.`);
 }
 function registerNavigatorCommands({ commands }: ViewContext) {
   const command = (id: string, doc: string, action: () => void | Promise<void>, ...keys: string[]) => {
@@ -393,7 +383,8 @@ function registerNavigatorCommands({ commands }: ViewContext) {
   command('copy-path', 'Navigator: copy the selected path', () => {
     const e = rgCur().e; if (e) copyText(e.n ? (e.n.kind === 'frame' ? fullPath(e.n) + '/' : pathOf(e.n.id)) : e.key.slice(3));
   }, 'y p');
-  command('delete', 'Navigator: request deletion of marked or selected board items', rgRequestDelete, 'D D');
+  command('delete', 'Navigator: remove marked or selected board items', rgDelete, 'D D');
+  for (const key of ['C-z', '<super-z>']) commands.bind('ranger', key, 'wb-selection-undo-remove');
   command('rename', 'Navigator: rename the selected item', rgRename, 'r');
   command('new-folder', 'Navigator: create a folder here', () => rgCreate(true), '+');
   command('new-page', 'Navigator: create a page here', () => rgCreate(false), 'n');

@@ -50,7 +50,7 @@ await section('Native confirmation for ending processes', async () => {
     check('Native activation of Cancel does not end the process', !await dialog.count() && kills.length === 0);
     await p.evaluate(() => window.L.call('wb-help'));
     await p.locator('#reset-board').press('Enter');
-    check('Reset asks for native confirmation before it sends its write or ends an owned session',
+    check('Non-undoable board reset asks for native confirmation without ending any session',
       await dialog.getByRole('button', { name: 'Reset board', exact: true }).isVisible() && resetWrites === 0 && kills.length === 0);
     await p.keyboard.press('Escape');
     check('Cancelling reset leaves the board and the process alone', !await dialog.count() && resetWrites === 0 && kills.length === 0);
@@ -73,19 +73,12 @@ await section('Native confirmation for ending processes', async () => {
     await accept.press('Space');
     check('Trusted activation ends only the confirmed incarnation and keeps the card',
       !!await until(() => kills.length === 1) && JSON.stringify(kills) === '[{"t":"kill","session":true,"epoch":42}]' && await card.count() === 1, kills);
-    await card.locator('.hdel').click();
-    const remove = dialog.getByRole('button', { name: 'Delete card', exact: true });
-    check('Owned shell deletion also requires a native approval that identifies the consequence', await remove.isVisible() && await dialog.getByText(/ends/i).isVisible() && kills.length === 1);
-    await p.keyboard.press('Escape');
-    check('Cancelling owned shell deletion keeps the card and process', await card.count() === 1 && kills.length === 1);
-    await card.locator('.hdr .name').click({ button: 'right' });
-    await p.locator('#pal-list .pi').filter({ has: p.locator('.l', { hasText: /^Delete$/ }) }).click();
-    check('The card menu requests native approval instead of a second palette action',
-      await remove.isVisible() && !await p.isVisible('#palette') && await card.count() === 1 && kills.length === 1);
-    await remove.click();
-    const ended = !!await until(() => kills.length === 2);
-    check('Approving owned shell deletion ends that process and removes the card',
-      ended && JSON.stringify(kills[1]) === '{"t":"kill","epoch":42}' && !await card.count(),
-      { kills, card: await card.count(), toast: await p.locator('#toast').textContent() });
+    await p.evaluate(() => window.L.call('wb-help'));
+    await p.locator('#reset-board').press('Enter');
+    await Promise.all([
+      p.waitForEvent('framenavigated', frame => frame === p.mainFrame()),
+      dialog.getByRole('button', { name: 'Reset board', exact: true }).click(),
+    ]);
+    check('Confirming reset clears the board without sending another kill', resetWrites === 1 && kills.length === 1);
   } finally { await p.close(); }
 });

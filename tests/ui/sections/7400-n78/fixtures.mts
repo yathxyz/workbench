@@ -65,10 +65,8 @@ export async function openFixture() {
     await showCard(id, P);
     const close = P.locator(`.node[data-id="${id}"] .hdel`);
     const dialog = P.locator('dialog.host-confirm:modal');
-    await close.click(); const confirming = await dialog.count() === 1;
-    const kept = await P.evaluate((id: string) => !!window.__canvas.S.nodes[id], id);
-    await dialog.getByRole('button', { name: 'Delete card', exact: true }).click();
-    return { confirming, kept, removed: !await P.locator(`.node[data-id="${id}"]`).count() };
+    await close.click();
+    return { confirming: await dialog.count() !== 0, removed: !await P.locator(`.node[data-id="${id}"]`).count() };
   };
   const remoteCard = async (add: boolean) => {
     await settled(owner); await syncBoard(D, owner);

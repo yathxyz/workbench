@@ -1,19 +1,20 @@
 import fs from 'node:fs';
 import { check, section, until } from '../shared.mts';
-import { H, dpage, newTerm, settled } from '../daemon.mts';
+import { H, dpage, forgetFixtureSession, newTerm, settled } from '../daemon.mts';
 
 // N77 (F-A47): the mesh in the page (harness --api). Sessions that harnesses report from two hosts list in the Agents
 // view by project with the one waiting first, count in the status line and in the Attention list, and stand in the
 // graph under their host and project; one that runs in a shell card of this board is tied to that card.
 await section('N77', async () => {
   const D = await dpage();
+  let shell: string | undefined;
   try {
     await settled(D);
     const far = H.apiHosts.far;
     const token = (who: 'near' | 'far') => fs.readFileSync(H.apiTokenFiles[who], 'utf8').trim();
     const report = async (who: 'near' | 'far', payload: Record<string, unknown>, more: Record<string, unknown> = {}) =>
       (await fetch(H.api + '/v1/events', { method: 'POST', headers: { Authorization: 'Bearer ' + token(who), 'Content-Type': 'application/json' }, body: JSON.stringify({ harness: 'pi', payload, ...more }) })).status;
-    const shell = await newTerm(D, 'n77');
+    shell = await newTerm(D, 'n77');
     const before = await D.evaluate(() => { const C = window.__canvas; return { mesh: C.INFO.mesh, agents: !!document.querySelector('#v-agents'), toggle: document.querySelector<HTMLElement>('#g-mesh')!.closest('label')!.hidden, obs: Object.keys(C.OBS).length, view: C.S.view }; });
     const sent = [
       await report('far', { session_id: 'a1', kind: 'prompt', cwd: '/srv/alpha', text: 'fix the parser' }),
@@ -85,5 +86,7 @@ await section('N77', async () => {
       JSON.stringify({ updated, rows: await D.locator('#mesh-list .mesh-row').count() }));
     await D.evaluate(({ shell, before }: { shell: string; before: { view: string } }) => { const C = window.__canvas; document.querySelector<HTMLInputElement>('#mesh-ended')!.click(); C.setView(before.view || 'canvas'); C.removeNode(shell); }, { shell, before });
     await settled(D);
-  } finally { await D.close(); }
+  } finally {
+    try { if (shell) await forgetFixtureSession(shell); } finally { await D.close(); }
+  }
 });

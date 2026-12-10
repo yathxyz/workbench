@@ -8,6 +8,7 @@ import { renderLinks } from '../canvas/edges';
 import { ancestors, depthOf, descendants, GAP, LABEL_H, moveTree, placeAny, relayout, relayoutInner, restack, SEP,
   separate, stashed } from '../canvas/layout';
 import { jumpNode } from '../canvas/nodes';
+import { ignoreRemoval, rememberRemoval } from '../canvas/removal';
 import { clearLayoutUndo, pickChip, pickClear, PICKED } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
 import { $, clamp, el } from '../core/dom';
@@ -19,7 +20,6 @@ import { ovlHide, placeOk, RING_MAX, ringNote } from './ring';
 import { WS, wsApply } from './workspace';
 import { activeFolderOf, leaderName, LEADERS } from '../shell/actions';
 import { MODE, toast } from '../shell/chrome';
-import { confirmBoardRemoval } from '../shell/confirm';
 import { askName } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
 import { addrOf, hashCancelRestore, renderRanger } from '../views/navigator';
@@ -110,6 +110,24 @@ export function deskShapeFrame(sh: Shape): BoardNode | null {
   return best;
 }
 export function deskShapeDelta(sh: Shape): [number, number] | null { const f = DESK.snap && deskShapeFrame(sh), p = f && DESK.snap!.pos[f.id]; return p && (p[0] !== f!.x || p[1] !== f!.y) ? [p[0] - f!.x, p[1] - f!.y] : null; }
+// A shape absent during a desk switch missed deskUnapply/deskApply. Give it the same Board place and folder offset.
+export function deskRestoreShape(sh: Shape, delta?: [number, number] | null): void {
+  if (DESK.snap) DESK.shapeOld.add(sh.id);
+  if (sh.type === 'arrow') return;
+  if (delta) { sh.x += delta[0]; sh.y += delta[1]; }
+  const snap = DESK.snap; if (!snap) return;
+  if (!sh.in) {
+    let best: BoardNode | undefined, depth = -1;
+    for (const id of DESK.mem) {
+      const f = S.nodes[id], p = snap.pos[id]; if (f?.kind !== 'frame' || !p) continue;
+      if (sh.x < p[0] || sh.y < p[1] - LABEL_H || sh.x + sh.w > p[0] + p[2] || sh.y + sh.h > p[1] + p[3]) continue;
+      const d = boardAncestors(f).length; if (d >= depth) { best = f; depth = d; }
+    }
+    if (best) DESK.shapeIn.set(sh.id, best.id);
+  }
+  const offset = deskShapeDelta(sh);
+  if (offset) { sh.x -= offset[0]; sh.y -= offset[1]; }
+}
 export function deskApply(d: Desk) {
   const snap: PerspSnapshot = { in: {}, pos: {}, order: {} };
   for (const n of Object.values(S.nodes)) { snap.in[n.id] = n.in || null; snap.pos[n.id] = [n.x, n.y, n.w, n.h]; if ('order' in n) snap.order[n.id] = n.order!; }
@@ -279,17 +297,24 @@ export function deskRevert() {
   deskGo(d.slot, true); DESK.prev = prev; viewSave();
   toast(`Desk ${deskName(d)} reverted to its saved state: ${Object.keys(d.members).length} item(s).`);
 }
-export function deskDelete(request = false) {
+export function deskDelete() {
+  if (ignoreRemoval()) return;
   const d = deskAt(DESK.cur); if (!d) return toast('The Board cannot be deleted.'); if (d.smart) return toast(SMART_NO);
-  const remove = () => {
-    deskGo(0, true);
-    S.desks = (S.desks || []).filter(x => x !== d); DESK.scratch = DESK.scratch.filter(x => x !== d); delete DESK.cams[d.slot];
-    deskRefresh(); toast(`Desk ${deskName(d)} deleted. Its cards are still on the Board.`);
-  };
-  if (request) confirmBoardRemoval({
-    title: 'Delete desk?', message: `Delete ${deskName(d)} and its arrangement. Its cards stay on the Board.`, confirm: 'Delete desk',
-  }, () => deskAt(DESK.cur) === d, remove);
-  else remove();
+  const slot = d.slot, pinned = deskPinned(d), camera = { ...(FOCUS.saved || cam()) };
+  deskGo(0, true);   // records the current rectangles before returning to the Board
+  if (pinned) S.desks = S.desks!.filter(x => x !== d); else DESK.scratch = DESK.scratch.filter(x => x !== d);
+  delete DESK.cams[slot];
+  deskRefresh();
+  rememberRemoval('desk ' + deskName(d), () => {
+    const next = deskAt(slot) ? deskFree() : slot;
+    if (!next) { toast('There is no free slot to restore this desk.'); return false; }
+    d.slot = next;
+    if (d.name === String(slot)) d.name = String(next);
+    (pinned ? (S.desks ||= []) : DESK.scratch).push(d);
+    DESK.cams[next] = camera;
+    deskRefresh(true); viewSave();
+  });
+  toast(`Desk ${deskName(d)} removed. Its cards are still on the Board. Undo restores the desk.`);
 }
 export function deskAlso() {   // which desks hold the active item
   const n = activeId && S.nodes[activeId]; if (!n) return toast('Pick a card or folder first.');

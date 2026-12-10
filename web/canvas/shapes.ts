@@ -1,13 +1,16 @@
 import { DESK, dirty } from '../board/persistence';
 import { cam, s2w, w2s } from './camera';
 import { hashSeed } from './edges';
+import { renderInk } from './ink';
 import { setTool } from './input';
 import { stashed } from './layout';
+import { ignoreRemoval, rememberRemoval } from './removal';
+import { pickChip, SEL } from './selection';
 import { clamp, svgEl, uid, V } from '../core/dom';
 import { inkColor, S, shapesSvg, tool, viewport } from '../core/state';
 import { nodeAt } from '../pages/address';
-import { deskOff, deskShapeFrame } from '../places/desks';
-import { confirmBoardRemoval } from '../shell/confirm';
+import { deskOff, deskRestoreShape, deskShapeDelta, deskShapeFrame } from '../places/desks';
+import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ sketch shapes (Excalidraw-style)
@@ -27,7 +30,7 @@ function addLabel(g: SVGElement, text: string, cx: number, cy: number, fs: numbe
 }
 function drawShape(s: Shape): SVGElement {
   const rs = rsShapes || (rsShapes = V.rough.svg(shapesSvg));
-  const g = svgEl('g', { class: `shape c-${s.color}${selShape === s.id ? ' sel' : ''}` }); g.dataset.id = s.id;
+  const g = svgEl('g', { class: `shape c-${s.color}${selShape === s.id ? ' sel' : ''}${SEL.shapes.has(s.id) ? ' picked' : ''}` }); g.dataset.id = s.id;
   const o = { seed: s.seed, roughness: 1.1, bowing: 1, stroke: 'currentColor', strokeWidth: 1.8 };
   if (s.type === 'arrow') {
     const { x1, y1, x2, y2 } = arrowEnds(s), ang = Math.atan2(y2 - y1, x2 - x1), L = 16;
@@ -70,23 +73,116 @@ export function addShape(s: ShapeInit): Shape {
   if (s.type === 'text') fitText(s);
   S.shapes.push(s as Shape); renderShapes(); dirty(); return s as Shape;
 }
-export function removeShape(id: string) {
-  for (const a of S.shapes) {   // arrows bound to the removed element keep their last position
-    if (a.type !== 'arrow') continue;
-    const e = arrowEnds(a);
-    if (a.a?.id === id) { a.x1 = e.x1; a.y1 = e.y1; delete a.a; }
-    if (a.b?.id === id) { a.x2 = e.x2; a.y2 = e.y2; delete a.b; }
+// Keep ordered runs and their neighbours, not a copy of the list. An inverse does not replace later additions.
+export function extractOrdered<T>(list: T[], remove: ReadonlySet<T>): (list: T[], allow?: (record: T) => boolean) => void {
+  const runs: { at: number; before: T | undefined; after: T | undefined; items: T[] }[] = [];
+  let kept = 0, i = 0;
+  while (i < list.length) {
+    const item = list[i];
+    if (!remove.has(item)) { list[kept++] = item; i++; continue; }
+    const at = i, items = [item];
+    while (++i < list.length && remove.has(list[i])) items.push(list[i]);
+    runs.push({ at, before: list[kept - 1], after: list[i], items });
   }
-  S.shapes = S.shapes.filter(s => s.id !== id); if (selShape === id) selShape = null;
-  renderShapes(); dirty();
+  list.length = kept;
+  return (list, allow) => {
+    for (const { at, before, after, items } of runs) {
+      const next = after === undefined ? -1 : list.indexOf(after);
+      const prev = next < 0 && before !== undefined ? list.indexOf(before) : -1;
+      const back = allow ? items.filter(allow) : items;
+      list.splice(next >= 0 ? next : prev >= 0 ? prev + 1 : at, 0, ...back);
+    }
+  };
+}
+
+// Leave each detached end at its live position. Undo must not clobber another edit to that end.
+type AllowBinding = (id: string) => boolean;
+export function detachArrowEnds(ids: ReadonlySet<string>, removedShapes?: ReadonlySet<Shape>): (allow?: AllowBinding) => void {
+  const restore: ((allow?: AllowBinding) => void)[] = [];
+  for (const a of S.shapes) {
+    if (a.type !== 'arrow' || removedShapes?.has(a)) continue;
+    const { a: start, b: end, x1, y1, x2, y2 } = a;
+    const head = start && ids.has(start.id) ? start : null, tail = end && ids.has(end.id) ? end : null;
+    if (!(head || tail)) continue;
+    const ends = arrowEnds(a);
+    if (head) {
+      restore.push(allow => {
+        if (a.a === undefined && a.x1 === ends.x1 && a.y1 === ends.y1 && S.shapes.includes(a) && allow?.(head.id) !== false) Object.assign(a, { a: head, x1, y1 });
+      });
+      a.x1 = ends.x1; a.y1 = ends.y1; delete a.a;
+    }
+    if (tail) {
+      restore.push(allow => {
+        if (a.b === undefined && a.x2 === ends.x2 && a.y2 === ends.y2 && S.shapes.includes(a) && allow?.(tail.id) !== false) Object.assign(a, { b: tail, x2, y2 });
+      });
+      a.x2 = ends.x2; a.y2 = ends.y2; delete a.b;
+    }
+  }
+  return allow => { for (const putBack of restore) putBack(allow); };
+}
+
+export type GeometryRemoval = { remove: (strokes: Stroke[], shapes: Shape[]) => void; restore: () => void };
+
+// An eraser can remove several batches. Reverse them before painting, so an arrow erased after its anchor is rebound too.
+export function geometryRemoval(): GeometryRemoval {
+  const batches: (() => void)[] = [], touched = new Set<string | null>();
+  let drewShapes = false;
+  const remove = (strokes: Stroke[], shapes: Shape[]) => {
+    if (strokes.length) {
+      const reinsert = extractOrdered(S.strokes, new Set(strokes)), owners = new Set<string | null>();
+      let anchors: [PageNode, PageAnchor][] | undefined;
+      for (const st of strokes) {
+        owners.add(st.owner); SEL.strokes.delete(st.id);
+        const page = st.aid && st.owner ? S.nodes[st.owner] : undefined;
+        if (page?.kind === 'buffer' && !page.buf) {
+          const anchor = page.anchors?.find(a => a.id === st.aid);
+          if (anchor) (anchors ??= []).push([page, anchor]);
+        }
+      }
+      for (const owner of owners) { touched.add(owner); renderInk(owner); }
+      batches.push(() => {
+        // A save may prune an unlabelled read-only anchor while its last stroke is absent.
+        if (anchors) for (const [page, a] of anchors) {
+          if (S.nodes[page.id] === page && !page.buf && !page.anchors?.some(x => x.id === a.id)) (page.anchors ??= []).push(a);
+        }
+        reinsert(S.strokes, s => !s.owner || !!S.nodes[s.owner]);
+      });
+    }
+    if (shapes.length) {
+      const removed = new Set(shapes), ids = new Set<string>(), snap = DESK.snap;
+      for (const sh of shapes) ids.add(sh.id);
+      const rebind = detachArrowEnds(ids, removed);
+      let positions: Map<Shape, [number, number]> | undefined;
+      if (snap) for (const sh of shapes) { const delta = deskShapeDelta(sh); if (delta) (positions ??= new Map()).set(sh, delta); }
+      const reinsert = extractOrdered(S.shapes, removed);
+      for (const sh of shapes) { SEL.shapes.delete(sh.id); if (selShape === sh.id) selShape = null; }
+      renderShapes(); drewShapes = true;
+      batches.push(() => {
+        if (snap !== DESK.snap) for (const sh of shapes) deskRestoreShape(sh, positions?.get(sh));
+        reinsert(S.shapes);
+        rebind();
+      });
+    }
+    if (strokes.length || shapes.length) pickChip();
+  };
+  const restore = () => {
+    for (let i = batches.length - 1; i >= 0; i--) batches[i]();
+    for (const owner of touched) renderInk(owner);
+    if (drewShapes) renderShapes();
+  };
+  return { remove, restore };
+}
+
+export function removeGeometry(strokes: Stroke[], shapes: Shape[]): () => void {
+  const tx = geometryRemoval(); tx.remove(strokes, shapes); return tx.restore;
 }
 
 export function requestRemoveShape(id?: string): void {
+  if (ignoreRemoval()) return;
   const shape = S.shapes.find(s => s.id === (id ?? selShape));
   if (!shape) return;
-  confirmBoardRemoval({ title: 'Delete shape?', message: shape.text || `Remove this ${shape.type} from the board.`, confirm: 'Delete shape' },
-    () => S.shapes.includes(shape) && (id !== undefined || selShape === shape.id),
-    () => removeShape(shape.id));
+  rememberRemoval('shape', removeGeometry([], [shape]));
+  toast('Removed shape. Undo brings it back.');
 }
 function bindTarget(x: number, y: number, except?: string): BoardNode | Shape | null {
   const n = nodeAt(x, y); if (n && n.id !== except) return n;
@@ -127,8 +223,14 @@ export function editShapeText(s: Shape) {
   Object.assign(ta.style, { left: r.left + p.x + 'px', top: r.top + p.y + 'px', width: Math.max(180, (s.w || 180) * z) + 'px', height: Math.max(44, (s.type === 'text' ? s.h : Math.min(s.h || 60, 90)) * z) + 'px', fontSize: clamp(20 * z, 13, 32) + 'px' });
   ta.value = s.text || ''; document.body.append(ta); ta.focus(); ta.select();
   ta.addEventListener('blur', () => {
-    ta.remove(); s.text = ta.value.trim();
-    if (s.type === 'text') { if (!s.text) return removeShape(s.id); fitText(s); }
+    ta.remove();
+    if (!S.shapes.includes(s)) return;
+    const text = ta.value.trim();
+    if (s.type === 'text' && !text) {
+      if (s.text) requestRemoveShape(s.id); else { removeGeometry([], [s]); dirty(); }   // cancel an unfinished label
+      return;
+    }
+    s.text = text; if (s.type === 'text') fitText(s);
     renderShapes(); dirty();
   }, { once: true });
 }
@@ -138,7 +240,7 @@ export function registerShapes(): void {
   viewCommands.register('wb-shape-edit-text', 'Edit the text of a shape', id => {
     const n = S.shapes.find(s => s.id === (id ?? selShape)); if (n) editShapeText(n);
   }, shapeId, () => !!selShape, 'canvas');
-  viewCommands.register('wb-shape-remove', 'Request deletion of a shape', requestRemoveShape, shapeId, () => !!selShape, 'canvas');
+  viewCommands.register('wb-shape-remove', 'Remove a shape', requestRemoveShape, shapeId, () => !!selShape, 'canvas');
   viewCommands.register('wb-shape-label-commit', 'Finish editing the shape label', () => {
     const text = document.activeElement;
     if (text instanceof HTMLTextAreaElement && text.matches('.text-edit')) text.blur();

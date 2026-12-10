@@ -1,5 +1,5 @@
 import { check, skip, sleep, state, until } from '../shared.mts';
-import { hubCtl } from '../daemon.mts';
+import { forgetFixtureSession, hubCtl } from '../daemon.mts';
 import { acpClick, acpIdle, acpNew, acpSay, acpSent, acpShow, acpView, stubSection } from '../acp.mts';
 
 let N38: string | null = null;
@@ -22,8 +22,9 @@ await stubSection('N38', async () => {
 });
 await stubSection('N37', async () => {
   const { AP, AID } = state;
-  const ids = [AID, N38].filter(Boolean) as string[];
-  if (ids.length < 2) return check('N37: two stub cards to revive', false, 'N38 made no second card');
+  const b = N38;
+  if (!AID || !b) return check('N37: two stub cards to revive', false, 'N38 made no second card');
+  const ids = [AID, b];
   if (!await hubCtl('stop')) return skip('N37', 'the harness did not acknowledge "stop hub"');
   await sleep(1000); await hubCtl('start');
   const ready = await until(() => AP.evaluate((ids: string[]) => {
@@ -34,5 +35,6 @@ await stubSection('N37', async () => {
   if (ready) await AP.click('#toast button');
   const back = await until(async () => { for (const id of ids) { const v = await acpView(AP, id); if (!v?.alive || !v.promptable) return null; } return true; }, 30000);
   check('N37: after a hub restart the toast offers Revive all agents, Attention says 2 agents detached, and the button revives both cards', !!ready && /hub restarted/.test(ready.toast) && ready.line === '2 agents detached' && !!back && ids.every(id => acpSent(AP, id, 'revive').length >= 1), JSON.stringify({ ready, back, views: await Promise.all(ids.map(id => acpView(AP, id).then(v => v && { st: v.st, alive: v.alive }))) }));
-  if (N38) await AP.evaluate((id: string) => window.__canvas.removeNode(id), N38);
+  await AP.evaluate((id: string) => window.__canvas.removeNode(id), b);
+  await forgetFixtureSession(b);
 });

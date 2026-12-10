@@ -6,8 +6,9 @@ import { renderLinks } from './edges';
 import { renderInk, scheduleLineInk, strokeWorldPts } from './ink';
 import { ancestors, byOrder, containerAt, depthOf, descendants, evWorld, FICON, fullPath, GAP, kidsOf, KIND_GLYPH,
   LABEL_H, moveTree, PAD, placeAny, relayout, renumber, restack, SEP, separate, setMode, settle, stashed } from './layout';
-import { addNode, removeNode, requestRemoveNodes } from './nodes';
-import { arrowEnds, removeShape, renderShapes, shapeHidden } from './shapes';
+import { addNode, removeCards } from './nodes';
+import { clearRemoval, ignoreRemoval, rememberRemoval } from './removal';
+import { arrowEnds, removeGeometry, renderShapes, shapeHidden } from './shapes';
 import { $, el, HDR } from '../core/dom';
 import { frameList, live, S, shapesSvg, viewport } from '../core/state';
 import { deskColumnsAfter, deskReveal } from '../places/desks';
@@ -64,41 +65,27 @@ export function pickInRect(a: BoardPoint, b: BoardPoint) {
   }
   renderPicked(); pickChip();
 }
-export let REMOVE_UNDO: { strokes: Stroke[]; shapes: Shape[] } | null = null;
-export function requestRemoveSelection() { removeSelection(true); }
-export function removeSelection(confirmCards = false) {
-  const nodes = [...PICKED].map(id => S.nodes[id]).filter(Boolean).sort((p, q) => depthOf(q) - depthOf(p));
+// Clipboard cuts, Navigator DD and Canvas Delete are each one inverse, even for mixed selections.
+export function removeItems(nodes: BoardNode[], strokes: Stroke[], shapes: Shape[], label: string): void {
+  if (ignoreRemoval()) return;
+  const geometry = (strokes.length || shapes.length) ? removeGeometry(strokes, shapes) : undefined;
+  const cards = nodes.length ? removeCards(nodes) : undefined;
+  if (!cards && !geometry) return;
+  rememberRemoval(label, () => {
+    if (nodes.some(n => Object.hasOwn(S.nodes, n.id))) {
+      toast('Cannot restore the selection: a card ID is already in use.'); return false;
+    }
+    cards?.(); geometry?.();
+  });
+}
+export function removeSelection() {
+  if (ignoreRemoval()) return;
+  const nodes = [...PICKED].map(id => S.nodes[id]).filter(Boolean);
   const strokes = S.strokes.filter(x => SEL.strokes.has(x.id)), shapes = S.shapes.filter(x => SEL.shapes.has(x.id));
-  if (!nodes.length && !strokes.length && !shapes.length) { toast('Nothing selected. Drag the ⬚ tool (S) over what to remove.'); return; }
-  if (confirmCards && nodes.length) {
-    requestRemoveNodes(nodes, { title: 'Delete selected cards?', confirm: 'Delete selection', valid: () =>
-      VIEW === 'canvas' && PICKED.size === nodes.length &&
-      nodes.every(n => PICKED.has(n.id)) &&
-      SEL.strokes.size === strokes.length && strokes.every(x => SEL.strokes.has(x.id) && S.strokes.includes(x)) &&
-      SEL.shapes.size === shapes.length && shapes.every(x => SEL.shapes.has(x.id) && S.shapes.includes(x)),
-    },
-      () => finishRemoveSelection(nodes.length, strokes, shapes));
-    return;
-  }
-  for (const n of nodes) removeNode(n.id);   // deepest first: items before their folder
-  finishRemoveSelection(nodes.length, strokes, shapes);
-}
-function finishRemoveSelection(cards: number, strokes: Stroke[], shapes: Shape[]) {
-  REMOVE_UNDO = { strokes, shapes: shapes.map(x => ({ ...x })) };
-  const owners = new Set(strokes.map(x => x.owner || null));
-  const removed = new Set(strokes.map(x => x.id));
-  S.strokes = S.strokes.filter(x => !removed.has(x.id)); owners.forEach(o => renderInk(o));
-  for (const sh of shapes) removeShape(sh.id);
-  pickClear(); dirty();
-  const parts = []; if (cards) parts.push(cards + (cards === 1 ? ' card' : ' cards')); if (strokes.length) parts.push(strokes.length + ' strokes'); if (shapes.length) parts.push(shapes.length + ' shapes');
-  toast(`Removed ${parts.join(', ')}.${strokes.length || shapes.length ? ' Ctrl-Z brings the ink and shapes back.' : ''}`);
-}
-export function removeUndo() {
-  const u = REMOVE_UNDO; if (!u) return false; REMOVE_UNDO = null;
-  const back = u.strokes.filter(x => !x.owner || S.nodes[x.owner]);   // ink whose card went with it stays gone
-  S.strokes.push(...back); new Set(back.map(x => x.owner || null)).forEach(o => renderInk(o));
-  for (const sh of u.shapes) if (!S.shapes.some(x => x.id === sh.id)) S.shapes.push(sh);
-  renderShapes(); dirty(); toast(`Restored ${back.length} strokes and ${u.shapes.length} shapes.`); return true;
+  const label = [[nodes.length, 'card'], [strokes.length, 'stroke'], [shapes.length, 'shape']]
+    .filter(([n]) => n).map(([n, kind]) => `${n} ${kind}${n === 1 ? '' : 's'}`).join(', ');
+  if (!label) { toast('Nothing selected. Drag the ⬚ tool (S) over what to remove.'); return; }
+  removeItems(nodes, strokes, shapes, label); pickClear(); toast(`Removed ${label}. Undo brings it back.`);
 }
 // the selected ink becomes a sketch card: it then has an address, tags and arrows, and moves as one
 export function sketchFromSelection() {
@@ -134,6 +121,7 @@ type LayoutUndoSnap = { label: string; nodes: Record<string, { x: number; y: num
 export let LAYOUT_UNDO: LayoutUndoSnap | null = null;
 export function clearLayoutUndo(): void { LAYOUT_UNDO = null; }
 export function layoutSnap(label: string) {
+  clearRemoval();
   const nodes: LayoutUndoSnap['nodes'] = {}; for (const n of Object.values(S.nodes)) nodes[n.id] = { x: n.x, y: n.y, w: n.w, h: n.h, preTile: n.preTile && { ...n.preTile } };
   LAYOUT_UNDO = { label, nodes, shapes: S.shapes.map(sh => ({ sh, x: sh.x!, y: sh.y! })) };
 }

@@ -4,9 +4,11 @@ import { badgeOf, mount, place, placeFrame, renderTree, updateAllTitles } from '
 import { renderLinks } from '../canvas/edges';
 import { renderInk } from '../canvas/ink';
 import { depthOf, relayout, restack } from '../canvas/layout';
+import { clearRemoval } from '../canvas/removal';
 import { dbFlush, HOSTS, refreshBlockCards } from '../cards/artifact';
 import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
+import { restoredAttachment } from '../cards/session-undo';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
 import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
@@ -337,9 +339,16 @@ export function cleanBoard(b: Board, scratch?: Desk[]) {
   if (b.sticky) b.sticky = b.sticky.filter(id => !gone.has(id));
   return gone;
 }
+function sessionAttachmentChanged(a: BoardNode, b: BoardNode): boolean {
+  if ((a.kind !== 'term' && a.kind !== 'acp') || (b.kind !== 'term' && b.kind !== 'acp')) return false;
+  const x = restoredAttachment(a), y = restoredAttachment(b);
+  return x == null || y == null ? x !== y : x.epoch !== y.epoch || x.host !== y.host || x.hostUrl !== y.hostUrl;
+}
+
 // A clean tab takes another tab's board in place: nodes, links and ink. The camera and the view stay this device's: a tab
 // inside a perspective goes back to the manual layout, takes the board, and builds its perspective again over it.
 export function boardAdopt(b: Board): void {
+  clearRemoval();
   ADOPTING = true;
   try {
     const p = perspCur(); if (p !== 'manual') { perspClear(); S.persp = 'manual'; }
@@ -353,7 +362,10 @@ export function boardAdopt(b: Board): void {
       viewSaveDeferred = true;
     }
     const cur = S.nodes; let roChanged = false, edStale = false, edRebound = false;
-    for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind || b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend) { unmountQuiet(id); delete cur[id]; }
+    for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind ||
+      b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend || sessionAttachmentChanged(cur[id], b.nodes[id])) {
+      unmountQuiet(id); delete cur[id];
+    }
     for (const [id, nn] of Object.entries(b.nodes || {})) {
       const o = cur[id];
       if (!o) { cur[id] = nn; continue; }

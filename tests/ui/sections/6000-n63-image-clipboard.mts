@@ -72,6 +72,9 @@ await section('N63', async () => {
       C.pickClear(); C.SEL.shapes.add(label.id); (document.activeElement as HTMLElement | null)?.blur?.();
       const ct = new DataTransfer(); document.body.dispatchEvent(new ClipboardEvent('cut', { clipboardData: ct, bubbles: true, cancelable: true }));
       out.cut = { gone: !S.shapes.some((s: Shape) => s.id === label.id), text: ct.getData('text/plain') };
+      C.removeUndo();
+      out.cut.restored = S.shapes.some((s: Shape) => s.id === label.id && s.text === label.text && s.x === label.x && s.y === label.y);
+      C.SEL.shapes.add(label.id); C.removeSelection();
       // an arrow between two copied cards comes along unpicked; a pasted shape leaves the folder it was in (Codex on #17)
       let bound: { copied: boolean; rebound: boolean; loose: boolean } | null = null;
       if (web && pg) {
@@ -103,6 +106,7 @@ await section('N63', async () => {
     check('N63: the board file keeps the hash, not the bytes; an SVG is redrawn as a 20 × 10 PNG; wb-web refuses SVG bytes (415); a dropped image is an image card too',
       board.includes(st.a?.blob) && !board.includes('data:image') && st.svg?.mime === 'image/png' && st.svg.iw === 20 && st.svg.ih === 10 && svg.status === 415
       && !!st.drop, JSON.stringify({ svg: st.svg, status: svg.status, drop: st.drop }));
+    check('Undo after Cut restores the original label at its original position', st.cut.gone && st.cut.restored);
     check('N63: Ctrl-C on a picked image card puts the board\'s items and its /blob/ URL on the clipboard; pasting them makes a second card on the same bytes, and so does a paste holding another PNG with the copied text (the system clipboard after an image copy); text pastes as a label, a URL as a web card, lines as a page; cut removes the label and carries its text; an arrow between two copied cards comes along unpicked and a pasted shape leaves its folder',
       st.copy.taken && st.copy.items && st.copy.text.endsWith('/blob/' + st.a.blob) && st.dup?.same && st.dup.other && st.recall?.same && st.recall.iw === 40 && st.recall.stored && st.label && st.text.web && pageOk && st.cut.gone && st.cut.text === 'n62 label' && st.bound?.copied && st.bound.rebound && st.bound.loose, JSON.stringify({ copy: st.copy, dup: st.dup, recall: st.recall, label: st.label, text: st.text, pageOk, cut: st.cut, bound: st.bound }));
     await D.evaluate((ids: string[]) => { for (const id of ids) if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); window.__canvas.pickClear(); }, st.made);

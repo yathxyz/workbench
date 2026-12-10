@@ -1,12 +1,12 @@
 import { dirty } from '../board/persistence';
 import { updateAllTitles } from './cards';
 import { visibleOf } from './layout';
-import { renderShapes } from './shapes';
+import { ignoreRemoval, rememberRemoval } from './removal';
+import { extractOrdered, renderShapes } from './shapes';
 import { svgEl, V } from '../core/dom';
 import { edgesSvg, S } from '../core/state';
 import { deskOff } from '../places/desks';
 import { PERSP } from '../places/perspectives';
-import { confirmBoardRemoval } from '../shell/confirm';
 import { runCommand, viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ edges
@@ -55,7 +55,7 @@ export function renderEdges() {
     const w = e.type.length * 7 + 14;
     lg.append(svgEl('rect', { x: -w / 2, y: -10, width: w, height: 20 }));
     const tx = svgEl('text', { 'text-anchor': 'middle', y: 4 }); tx.textContent = e.type; lg.append(tx);
-    const title = svgEl('title'); title.textContent = e.persp ? 'symlink on the host (follows the filesystem)' : 'Click to change type · Shift-click to request deletion'; lg.append(title);
+    const title = svgEl('title'); title.textContent = e.persp ? 'symlink on the host (follows the filesystem)' : 'Click to change type · Shift-click to remove'; lg.append(title);
     els.push(lg); edgeDrawn.set(e, { key, els }); out.push(...els);
     if (e.persp) continue;
     lg.addEventListener('pointerdown', ev => ev.stopPropagation());
@@ -78,13 +78,12 @@ export function registerEdges() {
     e.type = type === 'cycle' ? e.type === 'spawn' ? 'pipe' : e.type === 'pipe' ? 'ref' : 'spawn' : type;
     renderEdges(); updateAllTitles(); dirty();
   };
-  viewCommands.register('wb-edge-delete', 'Request deletion of the connection under the pointer', id => {
-    const edge = S.edges.find(e => e.id === id); if (!edge) return;
-    const from = S.nodes[edge.from], to = S.nodes[edge.to], type = edge.type;
-    confirmBoardRemoval({ title: 'Delete connection?', message: `${from?.name ?? edge.from} → ${to?.name ?? edge.to}`, confirm: 'Delete connection' },
-      () => S.edges.includes(edge) && edge.type === type && S.nodes[edge.from] === from && S.nodes[edge.to] === to, () => {
-        S.edges.splice(S.edges.indexOf(edge), 1); renderEdges(); updateAllTitles(); dirty();
-      });
+  viewCommands.register('wb-edge-delete', 'Remove the connection under the pointer', id => {
+    if (ignoreRemoval()) return;
+    const edge = S.edges.find(e => e.id === id); if (!edge || edge.persp) return;
+    const reinsert = extractOrdered(S.edges, new Set([edge]));
+    renderEdges(); updateAllTitles();
+    rememberRemoval('connection', () => { reinsert(S.edges); renderEdges(); updateAllTitles(); });
   }, selection, () => false, 'canvas');
   viewCommands.register('wb-edge-cycle', 'Cycle the type of the connection under the pointer', id => change(id, 'cycle'), selection, () => false, 'canvas');
   for (const type of ['spawn', 'pipe', 'ref'] as const) {
