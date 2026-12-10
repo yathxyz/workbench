@@ -318,14 +318,18 @@ function registerBrainCommands({ commands }: ViewContext) {
   command('advance-state', 'Tasks: move the selected task to the next state', () => brainSelected(t => brainTaskCycle(t, false)), 't');
   command('retreat-state', 'Tasks: move the selected task to the previous state', () => brainSelected(t => brainTaskCycle(t, true)), 'T');
   command('filter', 'Tasks: open the filter form', brainOpenFilter, '/');
-  command('filter-apply', 'Tasks: apply the filter form', () => {
+  commands.register('wb-tasks-filter-apply', 'Tasks: apply the filter form', () => {
     if (brainFilter.open) brainApplyFilter({ q: brainField(brainFilterForm, 'q').value.trim(), tag: brainField(brainFilterForm, 'tag').value.trim(), state: brainField(brainFilterForm, 'state').value });
-  });
-  command('filter-clear', 'Tasks: clear the filters', () => brainApplyFilter(brainEmptyFilter()));
+  }, undefined, () => brainFilter.open);
+  commands.register('wb-tasks-filter-clear', 'Tasks: clear the filters', () => {
+    if (inTasks()) brainApplyFilter(brainEmptyFilter());
+  }, undefined, inTasks);
   command('quick', 'Tasks: focus quick capture', () => brainQuick.focus(), 'n');
   command('new', 'Tasks: open the new task form', () => brainTaskEdit(null), 'N');
   command('capture', 'Tasks: submit quick capture', brainSubmitQuick);
-  command('save', 'Tasks: save the task form', brainSubmitEditor);
+  // An open draft still owns its submit action when Brain goes offline. The
+  // save routine reports that nothing was sent, rather than swallowing Save.
+  commands.register('wb-tasks-save', 'Tasks: save the task form', brainSubmitEditor, undefined, () => brainEditor.open);
   commands.register('wb-tasks-quick-exit', 'Tasks: leave quick capture', () => brainQuick.blur(), undefined, () => document.activeElement === brainQuick);
   commands.bind('tasks-quick', 'ESC', 'wb-tasks-quick-exit');
 }
