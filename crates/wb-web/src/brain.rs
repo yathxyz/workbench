@@ -1,5 +1,5 @@
-//! The browser's task-only interface to Brain. The upstream origin and
-//! credential are server-side; only the fields needed by the view cross it.
+//! The browser's narrow interface to Brain. The upstream origin and
+//! credential are server-side; only the fields needed by the views cross it.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -26,6 +26,8 @@ use crate::AppState;
 use crate::config::BrainConfig;
 use crate::http::{ApiError, ApiQuery, Body, Param};
 
+mod records;
+
 const TASKS: &str = "v1/tasks";
 const AGENDA: &str = "v1/agenda";
 const CHANGES: &str = "v1/changes";
@@ -45,6 +47,7 @@ pub fn routes() -> Router<AppState> {
         .route("/brain/tasks/{id}", patch(update))
         .route("/brain/agenda", get(agenda))
         .route("/brain/changes", get(changes))
+        .merge(records::routes())
 }
 
 #[derive(Deserialize)]
@@ -156,12 +159,12 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-fn write_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
+fn write_body<T: DeserializeOwned>(body: &[u8], message: &'static str) -> Result<T, Error> {
     // Serde also accepts structs as positional arrays; these routes accept named fields only.
     if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err(Error::BadRequest("bad task body"));
+        return Err(Error::BadRequest(message));
     }
-    serde_json::from_slice(body).map_err(|_| Error::BadRequest("bad task body"))
+    serde_json::from_slice(body).map_err(|_| Error::BadRequest(message))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -283,6 +286,9 @@ enum Error {
     NotConfigured,
     Unavailable,
     BadRequest(&'static str),
+    RecordNotFound,
+    NoteConflict,
+    FixedRefusal(StatusCode, &'static str),
     Refused(StatusCode, String),
 }
 
@@ -301,6 +307,18 @@ impl IntoResponse for Error {
             Self::BadRequest(message) => {
                 ApiError::new(StatusCode::BAD_REQUEST, message).into_response()
             }
+            Self::RecordNotFound => {
+                ApiError::new(StatusCode::NOT_FOUND, "Brain record not found").into_response()
+            }
+            Self::NoteConflict => (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "code": "brain_note_conflict",
+                    "error": "Brain note changed since it was opened",
+                })),
+            )
+                .into_response(),
+            Self::FixedRefusal(status, message) => ApiError::new(status, message).into_response(),
             Self::Refused(status, error) => {
                 (status, Json(json!({ "error": error }))).into_response()
             }
@@ -418,7 +436,7 @@ impl Brain {
         let token = self.token().await?;
         let token = token.trim();
         // reqwest marks this header sensitive. Neither its errors nor headers escape.
-        let mut response = request
+        let response = request
             .bearer_auth(token)
             .send()
             .await
@@ -432,16 +450,7 @@ impl Brain {
             // In particular do not forward or follow redirects.
             return Err(Error::Unavailable);
         };
-        if response.content_length().is_some_and(|n| n > max as u64) {
-            return Err(Error::Unavailable);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
-            if chunk.len() > max - bytes.len() {
-                return Err(Error::Unavailable);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = response_bytes(response, max).await?;
         if status.is_success() {
             let value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
             return Ok((status, value));
@@ -535,6 +544,20 @@ impl Brain {
     }
 }
 
+async fn response_bytes(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>, Error> {
+    if response.content_length().is_some_and(|n| n > max as u64) {
+        return Err(Error::Unavailable);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+        if chunk.len() > max - bytes.len() {
+            return Err(Error::Unavailable);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 #[derive(Deserialize)]
 struct FeedStart {
     cursor: String,
@@ -592,7 +615,7 @@ async fn create(
     Body(body): Body,
 ) -> Reply<Task> {
     let brain = configured(&app)?;
-    let input: Create = write_body(&body)?;
+    let input: Create = write_body(&body, "bad task body")?;
     brain
         .reply(brain.request(Method::POST, brain.url(TASKS))?.json(&input))
         .await
@@ -606,7 +629,7 @@ async fn update(
 ) -> Reply<Task> {
     let brain = configured(&app)?;
     let id = Uuid::parse_str(&id).map_err(|_| Error::BadRequest("bad task id"))?;
-    let input: Update = write_body(&body)?;
+    let input: Update = write_body(&body, "bad task body")?;
     let mut url = brain.url(TASKS);
     url.path_segments_mut()
         .expect("Brain base URL is HTTP(S)")

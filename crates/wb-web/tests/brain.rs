@@ -310,3 +310,332 @@ async fn brain_feed_is_shared_rereads_tokens_and_ends_on_shutdown() {
     assert!(web.wait_exit().await.success());
     assert!(!web.log().contains("shutdown grace"));
 }
+
+const HELD_ID: &str = "0194a000-0000-7000-8000-000000000022";
+const PROJECTED_ID: &str = "0194a000-0000-7000-8000-000000000023";
+const HIDDEN_ID: &str = "0194a000-0000-7000-8000-000000000024";
+const DELETED_ID: &str = "0194a000-0000-7000-8000-000000000025";
+const UNKNOWN_ID: &str = "0194a000-0000-7000-8000-000000000026";
+const ORG_ID: &str = "plan+é";
+const UPDATED: &str = "2026-12-01T10:00:00+00:00";
+const MARKUP: &str = "<img onerror=alert(1)> [[id:another]]";
+
+fn node(id: &str, kind: &str, title: &str) -> Value {
+    json!({
+        "id": id, "kind": kind, "title": title, "tags": ["work"], "trust": "owner",
+        "updated_at": UPDATED, "body": MARKUP, "revision": 4,
+        "props": {"private": "do not send props"}, "deleted_at": null,
+        "identifiers": [{"scheme": "org-id", "value": ORG_ID, "content_hash": "not returned"}],
+        "created_in": "private session", "links": [],
+    })
+}
+
+fn titles() -> Value {
+    let mut rows = vec![
+        // A title snapshot cannot distinguish these two notes.
+        json!({"id": PROJECTED_ID, "path": null}),
+        json!({"id": HELD_ID, "path": null}),
+        json!({"id": HIDDEN_ID, "path": null}),
+    ];
+    rows.extend((3..200).map(
+        |i| json!({"id": format!("0194a000-0000-7000-8000-{i:012x}"), "path": "/private/file.org"}),
+    ));
+    json!({"results": rows})
+}
+
+async fn records_upstream(req: Request) -> Response {
+    assert_eq!(
+        req.headers()[header::AUTHORIZATION],
+        format!("Bearer {FIRST}")
+    );
+    let method = req.method().as_str();
+    let path = req.uri().path();
+    let query = req.uri().query();
+    let refusal = || {
+        json!({
+            "error": format!("hidden title and {FIRST}"),
+            "current": node(HELD_ID, "note", "Private revision"),
+        })
+    };
+    match (method, path) {
+        ("GET", "/v1/changes") => {
+            return (StatusCode::FORBIDDEN, Json(refusal())).into_response();
+        }
+        ("GET", "/v1/search") => {
+            return match query {
+                Some("q=kind%3Amemory+tag%3Awork+%22caf%C3%A9+%26+tea%22&limit=50") => {
+                    Json(json!({"results": [{
+                        "id": ID, "kind": "memory", "title": "Café", "tags": ["work"],
+                        "trust": "owner", "updated_at": UPDATED, "snippet": MARKUP,
+                        "rank": 0.3, "props": {"not": "returned"}
+                    }]}))
+                    .into_response()
+                }
+                Some("q=*&limit=50") => Json(json!({"results": []})).into_response(),
+                Some("q=permission&limit=50") => {
+                    (StatusCode::FORBIDDEN, Json(refusal())).into_response()
+                }
+                Some("q=unavailable&limit=50") => {
+                    (StatusCode::BAD_GATEWAY, Json(refusal())).into_response()
+                }
+                Some("q=large&limit=50") => "x".repeat((1 << 20) + 1).into_response(),
+                other => panic!("unexpected search query: {other:?}"),
+            };
+        }
+        ("GET", "/v1/titles") => {
+            assert_eq!(query, Some("kind=note&limit=200"));
+            return Json(titles()).into_response();
+        }
+        // The resolver must distinguish an Org identifier from a node UUID.
+        ("GET", "/v1/nodes/org-id:plan+%C3%A9") => {
+            assert_eq!(query, None);
+            return Json(node(ID, "memory", "Café")).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/org-id:{ID}") => {
+            return Json(node(ID, "memory", "False match")).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/{ID}") => {
+            assert_eq!(query, None);
+            let mut record = node(ID, "memory", "Café");
+            record["links"] = json!([
+                {"id": HELD_ID, "kind": "note", "title": "Named note",
+                 "rel": "relates", "forward": true, "edge_id": "not returned"},
+                {"id": PROJECTED_ID, "kind": "note", "title": null,
+                 "rel": "related_by", "forward": false},
+            ]);
+            return Json(record).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/{ID}/history") => {
+            assert_eq!(query, None);
+            return Json(json!({"revisions": [
+                {"revision": 4, "title": "After concurrent update", "trust": "owner", "written_at": UPDATED},
+                {"revision": 3, "title": "Before", "trust": "agent", "written_at": UPDATED,
+                 "body": "do not send historical bodies", "props": {"not": "returned"}},
+            ]})).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/{HELD_ID}") => {
+            let mut record = node(HELD_ID, "note", "Held");
+            record["body"] = Value::Null;
+            return Json(record).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/{HELD_ID}/history") => {
+            return (StatusCode::FORBIDDEN, Json(refusal())).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/{PROJECTED_ID}") => {
+            let mut record = node(PROJECTED_ID, "note", "Projected");
+            record["props"] = json!({"sources": null});
+            return Json(record).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/{DELETED_ID}") => {
+            let mut record = node(DELETED_ID, "note", "Deleted");
+            record["deleted_at"] = json!(UPDATED);
+            return Json(record).into_response();
+        }
+        ("GET", path)
+            if [HIDDEN_ID, UNKNOWN_ID]
+                .iter()
+                .any(|id| path == format!("/v1/nodes/{id}")) =>
+        {
+            return (StatusCode::NOT_FOUND, Json(refusal())).into_response();
+        }
+        ("PATCH", path) if path == format!("/v1/nodes/{HELD_ID}") => {}
+        (method, path) => panic!("unexpected record request: {method} {path}"),
+    }
+
+    assert_eq!(query, None);
+    let bytes = axum::body::to_bytes(req.into_body(), 1024).await.unwrap();
+    let write = serde_json::from_slice::<Value>(&bytes).unwrap();
+    if write == json!({"body": "race", "expect_revision": 4}) {
+        return (StatusCode::CONFLICT, Json(refusal())).into_response();
+    }
+    assert_eq!(write, json!({"body": MARKUP, "expect_revision": 4}));
+    let mut saved = node(HELD_ID, "note", "Held");
+    saved["revision"] = json!(5);
+    Json(saved).into_response()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn brain_record_reads_use_configured_search_and_resolve_only_visible_details() {
+    let addr =
+        listen(Router::new().nest("/tools/brain", Router::new().fallback(records_upstream))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = configured(dir.path(), addr, "/tools/brain");
+    let response = web
+        .req(
+            "GET",
+            "/api/brain/records?q=kind%3Amemory%20tag%3Awork%20%22caf%C3%A9%20%26%20tea%22",
+        )
+        .send()
+        .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        response.json(),
+        json!({"records": [{
+        "id": ID, "kind": "memory", "title": "Café", "tags": ["work"],
+        "trust": "owner", "updated_at": UPDATED, "snippet": MARKUP,
+    }], "truncated": false})
+    );
+    assert_eq!(
+        web.req("GET", "/api/brain/records?q=%20")
+            .send()
+            .await
+            .json(),
+        json!({"records": [], "truncated": false})
+    );
+
+    let detail = web
+        .req("GET", &format!("/api/brain/records/{ID}"))
+        .send()
+        .await;
+    assert_eq!(detail.status, 200);
+    assert_eq!(
+        detail.json(),
+        json!({
+            "id": ID, "kind": "memory", "title": "Café", "tags": ["work"], "trust": "owner",
+            "updated_at": UPDATED, "body": MARKUP, "revision": 4, "held": false,
+            "links": [
+                {"id": HELD_ID, "kind": "note", "title": "Named note", "rel": "relates", "forward": true},
+                {"id": PROJECTED_ID, "kind": "note", "title": null, "rel": "related_by", "forward": false},
+            ],
+            "history": [{"revision": 3, "title": "Before", "trust": "agent", "written_at": UPDATED}],
+        })
+    );
+    let org = web
+        .req("GET", "/api/brain/records/by-org-id?value=plan%2B%C3%A9")
+        .send()
+        .await;
+    assert_eq!(org.status, 200);
+    assert_eq!(org.json()["id"], ID);
+    assert_eq!(org.json()["history"][0]["revision"], 3);
+
+    for path in [
+        format!("/api/brain/records/{HIDDEN_ID}"),
+        format!("/api/brain/records/{UNKNOWN_ID}"),
+        format!("/api/brain/records/{DELETED_ID}"),
+        format!("/api/brain/records/by-org-id?value={ID}"),
+    ] {
+        let response = web.req("GET", &path).send().await;
+        assert_eq!(response.status, 404, "{path}");
+        assert_eq!(response.json(), json!({"error": "Brain record not found"}));
+    }
+    for path in [
+        "/api/brain/records?scope=private".to_owned(),
+        "/api/brain/records?q=one&q=two".to_owned(),
+        format!("/api/brain/records?q={}", "%C3%A9".repeat(201)),
+        "/api/brain/records/00000001".to_owned(),
+        "/api/brain/records/by-org-id?value=%252F".to_owned(),
+        "/api/brain/records/by-org-id?value=one+two".to_owned(),
+    ] {
+        assert_eq!(web.req("GET", &path).send().await.status, 400, "{path}");
+    }
+    for q in ["unavailable", "large"] {
+        let response = web
+            .req("GET", &format!("/api/brain/records?q={q}"))
+            .send()
+            .await;
+        assert_eq!(response.status, 503, "{q}");
+        assert_eq!(
+            response.json(),
+            json!({"error": "Brain is unavailable", "code": "brain_unavailable"})
+        );
+    }
+    let denied = web
+        .req("GET", "/api/brain/records?q=permission")
+        .send()
+        .await;
+    assert_eq!(denied.status, 403);
+    assert_eq!(denied.json(), json!({"error": "Brain access denied"}));
+    assert!(!web.log().contains(FIRST));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_current_held_notes_can_be_saved_by_body_and_revision() {
+    let addr = listen(Router::new().fallback(records_upstream)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = configured(dir.path(), addr, "");
+
+    let list = web.req("GET", "/api/brain/held-notes").send().await;
+    assert_eq!(list.status, 200);
+    assert_eq!(
+        list.json(),
+        json!({"records": [{
+        "id": HELD_ID, "kind": "note", "title": "Held", "tags": ["work"],
+        "trust": "owner", "updated_at": UPDATED,
+    }], "truncated": true})
+    );
+
+    let get = web
+        .req("GET", &format!("/api/brain/records/{HELD_ID}"))
+        .send()
+        .await;
+    assert_eq!(get.status, 200);
+    assert_eq!(get.json()["body"], "");
+    assert_eq!(get.json()["held"], true);
+    assert_eq!(get.json()["history"], Value::Null);
+
+    let held = format!("/api/brain/held-notes/{HELD_ID}");
+    let write = json!({"body": MARKUP, "expect_revision": 4}).to_string();
+    for id in [ID, PROJECTED_ID, HIDDEN_ID, DELETED_ID] {
+        let response = web
+            .req("PATCH", &format!("/api/brain/held-notes/{id}"))
+            .body(write.as_str())
+            .send()
+            .await;
+        assert_eq!(response.status, 404, "{id}");
+        assert_eq!(response.json(), json!({"error": "Brain record not found"}));
+    }
+    for body in [
+        r#"{"body":"never"}"#,
+        r#"{"body":null,"expect_revision":4}"#,
+        r#"{"body":"never","expect_revision":2147483648}"#,
+        r#"{"body":"never","expect_revision":4,"title":"overwrite"}"#,
+        r#"["never",4]"#,
+    ] {
+        assert_eq!(
+            web.req("PATCH", &held).body(body).send().await.status,
+            400,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        web.req("PATCH", &format!("{held}?token=never"))
+            .body(write.as_str())
+            .send()
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        web.req("PATCH", &held)
+            .without("X-Workbench-Proxy-Secret")
+            .body(write.as_str())
+            .send()
+            .await
+            .status,
+        403
+    );
+    for body in [
+        r#"{"body":"not written","expect_revision":3}"#,
+        r#"{"body":"race","expect_revision":4}"#,
+    ] {
+        let response = web.req("PATCH", &held).body(body).send().await;
+        assert_eq!(response.status, 409);
+        assert_eq!(
+            response.json(),
+            json!({
+                "code": "brain_note_conflict", "error": "Brain note changed since it was opened",
+            })
+        );
+    }
+    let saved = web.req("PATCH", &held).body(write.as_str()).send().await;
+    assert_eq!(saved.status, 200);
+    assert_eq!(
+        saved.json(),
+        json!({
+            "id": HELD_ID, "kind": "note", "title": "Held", "tags": ["work"],
+            "trust": "owner", "updated_at": UPDATED, "body": MARKUP, "held": true,
+            "revision": 5, "links": [], "history": null,
+        })
+    );
+}
