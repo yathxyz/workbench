@@ -949,7 +949,7 @@ export class AcpBackend implements CardBackend {
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
       this.sessionHost = info.host;
       // Do not claim or display a detached draft before validating its endpoint.
-      if (!hasPrompt(this.promptBody()) && !this.editor && !this.outbox.length) {
+      if (this.incarnationActions && !hasPrompt(this.promptBody()) && !this.editor && !this.outbox.length) {
         const adopted = this.attachment && takeAdoptedDraft(this.n.id, this.attachment);
         const draft = this.agents ? this.takeViewerDraft?.() : takeRestoredDraft(this.n) ?? adopted;
         if (draft) this.restoreComposer(draft);
@@ -1447,7 +1447,11 @@ export class AcpBackend implements CardBackend {
     this.L.ta.value = '';
     if (editor) { editor.buf.text = ''; editor.frame.setPoint(0); }
   }
-  cancel() { const epoch = this.endEpoch(); if (epoch !== undefined && this.sum?.acp?.activity === 'turn') this.send({ t: 'cancel', epoch }); }
+  cancel(fromReader = false) {
+    if (fromReader && !this.incarnationActions) return;
+    const epoch = this.endEpoch();
+    if (epoch !== undefined && this.sum?.acp?.activity === 'turn') this.send({ t: 'cancel', epoch: this.incarnationActions ? epoch : undefined });
+  }
   setMode(modeId: string) {
     const epoch = this.endEpoch();
     if (epoch !== undefined && this.send({ t: 'set_mode', modeId, epoch: this.incarnationActions ? epoch : undefined }, { t: 'set_mode' })) this.modeWanted = modeId;
@@ -1511,10 +1515,20 @@ export class AcpBackend implements CardBackend {
   // Start new session: forget this one, wait for the close 1000, then spawn.
   restart() {
     if (this.agents || this.attachment !== undefined || this.restarting || this.disposed) return;
-    if (this.gone || this.missing) return this.renew();
-    const epoch = this.connectedEpoch(), process = this.processVersion, navigation = viewNavigation, alive = !!this.sum?.alive, ws = this.ws;
-    if (epoch === undefined) return toast(this.n.name + ': not connected; reconnect first');
-    nativeConfirm({
+    if (this.gone || this.missing) return this.#renew();
+    this.#confirmKill(true);
+  }
+  end(current?: () => boolean): boolean { return this.#confirmKill(false, current); }
+  #confirmKill(forget: boolean, current?: () => boolean): boolean {
+    const mounted = () => this.L.backend === this && (this.agents
+      ? this.L.viewerVisible ? !this.parked : VIEW === 'agents' && live.$agents === this.L
+      : VIEW === 'canvas' && live[this.n.id] === this.L && S.nodes[this.n.id] === this.n) && (!current || current());
+    const targetEpoch = () => forget ? this.connectedEpoch() : this.endEpoch();
+    const epoch = targetEpoch(), process = this.processVersion, navigation = viewNavigation, alive = !!this.sum?.alive, ws = this.ws;
+    if (epoch === undefined || !this.replayed || this.#ending || !mounted()) {
+      toast(forget ? this.n.name + ': not connected; reconnect first' : 'No live session.'); return false;
+    }
+    return nativeConfirm(forget ? {
       title: 'Start a new session?', confirm: 'Start new session',
       message: this.n.name + (alive ? ' · this ends the current process and starts a new session.' : ' · this replaces the previous session and transcript.'),
     } : { title: 'Kill session?', confirm: 'Kill session', message: this.n.name + ' · this ends the running process.' }, () => {
@@ -1532,12 +1546,6 @@ export class AcpBackend implements CardBackend {
     this.retiredDraft = undefined; this.epoch = null; this.sessionHost = undefined;
     this.restarting = false; this.missing = false; this.gone = false; this.failed = null; this.sum = null; this.session = {};
     this.clear(); this.spawn = true; this.tries = 0; this.connect();
-  }
-  end() {
-    const epoch = this.endEpoch();
-    if (epoch !== undefined && this.send({ t: 'kill', forget: false, epoch }, { t: 'end' })) {
-      this.#ending = true; this.interruptPromptQueue(); this.schedule();
-    }
   }
   // Closing a card or session viewer only detaches its socket.
   dispose() {
@@ -1760,16 +1768,7 @@ export class AcpBackend implements CardBackend {
     for (const f of ['content', 'locations', 'rawInput', 'rawOutput'] as const) if (u[f] != null && it[f] !== u[f]) {
       it[f] = u[f]; it.bodyVersion = (it.bodyVersion ?? 0) + 1;
     }
-    if (Array.isArray(u.content)) for (const c of u.content) {
-      const diff = c as AcpDiffContent | null;
-      if (diff?.type !== 'diff' || typeof diff.path !== 'string' || !diff.path ||
-          diff.oldText != null && typeof diff.oldText !== 'string' || diff.newText != null && typeof diff.newText !== 'string') continue;
-      const versions = it.diffs ??= [];
-      // Repeated snapshots/permission payloads are not new revisions. Compare the
-      // original strings, and retain the original block and effective locations by reference.
-      if (!versions.some(v => v.diff.path === diff.path && (v.diff.oldText ?? null) === (diff.oldText ?? null) &&
-          (v.diff.newText ?? null) === (diff.newText ?? null))) versions.push({ seq: this.seq, diff, locations: it.locations });
-    }
+    this.diffHistory.record(it, this.seq, prevContent, prevLocations);
     this.changed.add(it);
   }
   private controlsDirty = true;
