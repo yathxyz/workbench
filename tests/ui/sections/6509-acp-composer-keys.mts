@@ -1,6 +1,6 @@
 import { check, section, TMP, until } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
-import { acpSent } from '../acp.mts';
+import { acpEvs, acpSent, toastOf } from '../acp.mts';
 
 await section('ACP composer keys are Edwin bindings, without taking native text input', async () => {
   const p = await dpage(true, { isolated: true });
@@ -20,6 +20,18 @@ await section('ACP composer keys are Edwin bindings, without taking native text 
     const chord = async (second: string) => {
       await p.keyboard.press('Control+c');
       await p.keyboard.press(second);
+    };
+    const send = async (key: string) => {
+      const before = acpSent(p, id, 'prompt').length;
+      const lastTurn = acpEvs(p, id, 'turn_end').at(-1)?.seq ?? 0;
+      await draft.press(key);
+      const prompt = await until(() => acpSent(p, id, 'prompt')[before], 3500);
+      if (!prompt) throw new Error(`Composer ${key} did not send: ${await toastOf(p)}`);
+      if (!await until(() => acpEvs(p, id, 'turn_end', lastTurn).length > 0, 3500)) {
+        throw new Error(`The ACP turn sent by ${key} did not finish`);
+      }
+      await p.waitForFunction(id => window.__canvas.live[id].backend.promptable(), id);
+      return prompt;
     };
     await card.locator('.ag-row button[type=submit]:enabled').waitFor();
     await draft.fill('Composer');
@@ -44,19 +56,15 @@ await section('ACP composer keys are Edwin bindings, without taking native text 
     await chord('Control+b'); await editor.waitFor();
     await card.locator('.ag-editor').getByRole('button', { name: 'Back', exact: true }).click();
     await editor.waitFor({ state: 'detached' });
-    await draft.press('Enter');
-    const sent = await until(() => acpSent(p, id, 'prompt')[0], 3500);
+    const sent = await send('Enter');
     check('The Scheme-rebound edit preserves the draft; composer Enter sends it once with a submission ID',
       sent?.blocks?.[0]?.text === 'Composer\ndraft' && !!sent.submissionId && acpSent(p, id, 'prompt').length === 1);
     for (const shortcut of ['Control+Enter', 'Alt+Enter', 'Meta+Enter', 'Control+Alt+Enter',
       'Control+Meta+Enter', 'Alt+Meta+Enter', 'Control+Alt+Meta+Enter']) {
-      await card.locator('.ag-row button[type=submit]:enabled').waitFor();
-      const before = acpSent(p, id, 'prompt').length;
       const value = shortcut === 'Control+Enter' || shortcut === 'Alt+Enter'
         ? `tool request via ${shortcut}` : `Prompt sent by ${shortcut}`;
       await draft.fill(value);
-      await draft.press(shortcut);
-      const prompt = await until(() => acpSent(p, id, 'prompt')[before], 3500);
+      const prompt = await send(shortcut);
       check(`Composer ${shortcut} sends without treating the shortcut as text`,
         prompt?.blocks?.[0]?.text === value && !!prompt.submissionId);
     }
@@ -77,6 +85,7 @@ await section('ACP composer keys are Edwin bindings, without taking native text 
     const points = await p.evaluate(() => {
       const text: string = window.__canvas.live.$agents.backend.transcript.buf.text;
       const tools = [...text.matchAll(/^Tool: edit \[completed\] Edit notes\.txt$/gm)].map(m => m.index);
+      if (tools.length !== 2) throw new Error(`Expected two complete tool headings, got ${tools.length}`);
       return {
         last: text.lastIndexOf('Prompt: Prompt sent by Control+Alt+Meta+Enter'),
         previous: text.lastIndexOf('Prompt: Prompt sent by Alt+Meta+Enter'),
