@@ -33,12 +33,23 @@ function urlHost(h: Partial<Host>): Host | null {
   const url = u.href.replace(/\/$/, '');
   return { name: h.name || url, url, token: h.token || '' };
 }
+function* configuredHosts(): Generator<Host> {
+  for (const binding of HOSTLIST) { const h = urlHost(binding); if (h) yield h; }
+}
+function uniqueHost(hosts: Iterable<Host>, name: string): Host | null {
+  let match: Host | null = null;
+  for (const h of hosts) if (h.name === name) {
+    if (match && match.url !== h.url) return null;
+    match ??= h;
+  }
+  return match;
+}
 export function hostRes(h: FolderHost | null | undefined): Host | null {
   if (!h) return null;
-  const named = h.name && HOSTLIST.find(x => x.name === h.name);
-  if (named) return urlHost(named);
+  if (!h.url) return h.name ? uniqueHost(configuredHosts(), h.name) : null;
   const target = urlHost(h);
-  if (target) for (const binding of HOSTLIST) { const known = urlHost(binding); if (known?.url === target.url) return known; }
+  if (target) for (const known of configuredHosts()) if (known.url === target.url)
+    return h.name && h.name !== known.name ? { ...known, name: h.name } : known;
   return target;
 }
 export function hostOf(n: BoardNode | null | undefined): HostBinding {
@@ -52,13 +63,17 @@ export function hostOf(n: BoardNode | null | undefined): HostBinding {
   return null;
 }
 export function processHost(n: BoardNode): HostBinding { return n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n); }
-// Simple aliases keep their spelling. Other names (including full URLs) must survive both
-// @key:path and fs:@key/path, plus the URL hash's decoding step.
-export function fsHostId(h: Pick<Host, 'name'>): string {
-  return /^[\w.-]+$/.test(h.name) ? h.name : '!' + new TextEncoder().encode(h.name).toBase64({ alphabet: 'base64url', omitPadding: true });
+// Host names can change or collide. `!!` is distinct from the old alias
+// spellings (plain names and `!` + base64url), and neither the id nor its URL includes the token.
+export function fsHostId(h: { url: string | null }): string {
+  return '!!' + (h.url ? new TextEncoder().encode(h.url).toBase64({ alphabet: 'base64url', omitPadding: true }) : '');
+}
+function decodeHostId(id: string): string | null {
+  try { return new TextDecoder().decode(Uint8Array.fromBase64(id, { alphabet: 'base64url' })); }
+  catch { return null; }
 }
 function* resolvedHosts(): Generator<Host> {
-  for (const binding of HOSTLIST) { const h = urlHost(binding); if (h) yield h; }
+  yield* configuredHosts();
   // Manual folders remain the source of bindings when a perspective takes them off the canvas.
   const manual = S.manual?.frames;
   if (manual) for (const id in manual) { const h = hostRes(manual[id].host); if (h) yield h; }
@@ -71,7 +86,13 @@ export function hostByUrl(url: string): NonNullable<HostBinding> {
   return target;
 }
 export function hostByName(name: string): Host | null {
-  for (const h of resolvedHosts()) if ((!name.startsWith('!') && h.name === name) || fsHostId(h) === name) return h;
+  const alias = name.startsWith('!') ? decodeHostId(name.slice(1)) : name;
+  return alias ? uniqueHost(resolvedHosts(), alias) : null;
+}
+export function fsHost(id: string): Host | null {
+  if (!id.startsWith('!!')) return hostByName(id);
+  const url = decodeHostId(id.slice(2));
+  if (url) for (const h of resolvedHosts()) if (h.url === url) return h;
   return null;
 }
 export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of resolvedHosts()) if (!m.has(h.url)) m.set(h.url, h); return [...m.values()]; }
@@ -81,10 +102,15 @@ export function hFetch(h: Host | null | undefined, path: string, opts: RequestIn
 }
 export function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`; }
 export function rpcFor(h: Host | null | undefined) { if (!h) return RPC; const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); return c.rpc || (c.rpc = new Rpc(h)); }
-export function fsSplit(raw: string): { h: HostBinding; p: string } {
-  if (!raw.startsWith('@')) return { h: null, p: raw };
-  const i = raw.indexOf(':'), name = i < 0 ? raw.slice(1) : raw.slice(1, i);
-  return { h: hostByName(name) || { name, url: null }, p: i < 0 ? '~' : raw.slice(i + 1) || '~' };
+export interface FsPath { h: HostBinding; p: string; key: string; source?: string }
+export function fsSplit(raw: string): FsPath {
+  if (!raw.startsWith('@')) return { h: null, p: raw, key: raw };
+  const i = raw.indexOf(':'), id = i < 0 ? raw.slice(1) : raw.slice(1, i);
+  const p = i < 0 ? '~' : raw.slice(i + 1) || '~';
+  const h = fsHost(id);
+  if (!h) return { h: { name: id, url: null }, p, key: raw };
+  const source = fsHostId(h);
+  return { h, p, source, key: '@' + source + ':' + p };
 }
 export function hostFrames(url: string): FrameNode[] { return frameList().filter(f => f.host && hostRes(f.host)?.url === url); }
 export function hostDown(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (!c.down) { c.down = true; c.since = Date.now(); for (const f of hostFrames(h.url)) placeFrame(f); } }

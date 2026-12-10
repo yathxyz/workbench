@@ -1,15 +1,15 @@
 import { boardScope, viewKey } from '../board/persistence';
 import { store } from '../core/dom';
 import { frViewFrame } from '../pages/edwin';
-import { hFetch, hostByName } from '../places/filesystem';
+import { fsHost, hFetch } from '../places/filesystem';
 import { viewCommands } from '../shell/view-commands';
 import { sessionClient } from './sessions';
 import { brainClient } from './brain';
 import type { ViewContext } from './registry';
 
 const files: ViewContext['files'] = async (path, source) => {
-  const host = source ? hostByName(source) : null;
-  if (source && !host) throw new Error('Unknown file source: ' + source);
+  const host = source === undefined ? null : fsHost(source);
+  if (source !== undefined && !host) throw new Error('Unknown file source: ' + source);
   const r = await hFetch(host, '/api/ls?path=' + encodeURIComponent(path));
   if (!r.ok) throw new Error(`Cannot list ${path}: HTTP ${r.status}`);
   return r.json();

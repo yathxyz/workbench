@@ -7,6 +7,7 @@ import { WS } from '../places/workspace';
 import { FS_PREFIX, keyToAddr, RG, rgDirectory, rgEntries, rgParent } from './navigator';
 
 const fsKey = (path: string, host: HostBinding) => FS_PREFIX + (host ? '@' + fsHostId(host) + ':' : '') + path;
+const splitPlace = (key: string) => key.startsWith(FS_PREFIX) ? fsSplit(key.slice(FS_PREFIX.length)) : null;
 
 function nodeDirectory(n: BoardNode): string | null {
   const node = n.kind === 'frame' && n.derived === 'process' && n.owner ? S.nodes[n.owner] || n : n;
@@ -72,11 +73,11 @@ export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) 
     changed();
   }
 
-  function identify(key: string) {
+  function identify(key: string, fs = splitPlace(key)) {
     parent = key === 'root' ? null : rgParent(key);
     up.disabled = !parent || parent === 'root';
     places.disabled = key === 'root';
-    const { h, p } = key.startsWith(FS_PREFIX) ? fsSplit(key.slice(FS_PREFIX.length)) : { h: null, p: key === 'root' ? 'Places' : keyToAddr(key) };
+    const { h, p } = fs ?? { h: null, p: key === 'root' ? 'Places' : keyToAddr(key) };
     path.replaceChildren(isolatedText(h ? `@${h.name} ${p}` : p));
     return h;
   }
@@ -97,10 +98,11 @@ export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) 
   }
 
   function render() {
-    const key = directory, request = ++generation;
-    const host = identify(key);
+    const fs = splitPlace(directory), request = ++generation;
+    const key = directory = fs ? FS_PREFIX + fs.key : directory;
+    const host = identify(key, fs);
     entries.replaceChildren(); status.replaceChildren();
-    if (!key.startsWith(FS_PREFIX)) {
+    if (!fs) {
       if (key !== 'root' && S.nodes[key]?.kind !== 'frame') { status.textContent = 'This place is no longer available.'; return; }
       for (const e of rgEntries(key)) {
         if (e.fsroot) row(e.name, true, () => navigate(e.key));

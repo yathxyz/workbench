@@ -16,7 +16,7 @@ import { activeId, BOOTED, clean, live, nodeList, pathOf, S, TODAY } from '../co
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
-import { allHosts, fsHostId, fsHostKey, fsSplit, ghostOpen, hFetch, hostByName, hostByUrl, hostKey } from '../places/filesystem';
+import { allHosts, fsHost, fsHostId, fsHostKey, fsSplit, ghostOpen, hFetch, hostByUrl, hostKey, type FsPath } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
 import { WS, wsApply, wsEnter } from '../places/workspace';
@@ -57,27 +57,32 @@ function rgSort(list: RgEntry[]): RgEntry[] {
 export function rgEntries(key: string): RgEntry[] {
   if (key === 'root') {
     const roots = Object.values(S.nodes).filter(n => !n.in || !S.nodes[n.in]).map(rgEntryOf);
+    const hosts = allHosts(), names = new Map<string, number>();
+    for (const h of hosts) names.set(h.name, (names.get(h.name) || 0) + 1);
     return [...rgSort(roots), { key: FS_PREFIX + rgHome(), name: '~ files', kind: 'fsdir', dir: true, fsroot: true },
-      ...allHosts().map(h => ({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' files', kind: 'fsdir', dir: true, fsroot: true, host: h })),
+      ...hosts.map(h => ({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' files' +
+        (names.get(h.name)! > 1 ? ' (' + h.url + ')' : ''), kind: 'fsdir', dir: true, fsroot: true, host: h })),
       ...rgPerspRoots()];
   }
   if (isFs(key)) return rgFsList(key.slice(FS_PREFIX.length));
   if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelList(key);
   return S.nodes[key] ? rgSort(kidsOf(key).map(rgEntryOf)) : [];
 }
-function getListing(path: string, retry = false): Listing {
-  const { h, p: rel } = fsSplit(path);
+export function rgDirectory(path: string, retry = false): Listing {
+  return getListing(fsSplit(path), retry);
+}
+function getListing({ h, p: rel, source, key }: FsPath, retry = false): Listing {
   if (h?.url === null) return { status: 'unknown', message: 'Unknown host @' + h.name };
-  const cached = listings.get(path);
+  const cached = listings.get(key);
   if (cached && !(retry && cached.status === 'failed')) return cached;
 
-  const source = h ? fsHostId(h) : undefined, pre = source ? '@' + source + ':' : '';
+  const pre = source ? '@' + source + ':' : '';
   const settle = (result: ListingResult) => {
-    listings.set(path, result);
+    listings.set(key, result);
     if (result.status === 'ready') {
       const alias = listings.get(result.dir);
       if (!alias || alias.status === 'failed') listings.set(result.dir, result);
-      if (RG.dir === FS_PREFIX + path) applyListing(result);
+      if (RG.dir === FS_PREFIX + key) applyListing(result);
     }
     renderRanger();
     return result;
@@ -86,15 +91,14 @@ function getListing(path: string, retry = false): Listing {
     const base = FS_PREFIX + pre + j.path.replace(/\/$/, '') + '/';
     const entries = j.entries.map(e => ({ key: base + e.name, name: e.name, kind: e.dir ? 'fsdir' : 'file', dir: e.dir, size: e.size, mtime: e.mtime, link: e.link, host: h, meta: e.mount ? 'mount' : e.nlink! > 1 ? 'hardlink ×' + e.nlink : e.link ? '→ ' + e.link : undefined, ino: e.ino, dev: e.dev, nlink: e.nlink, mount: e.mount }));
     if (rel === '~' && !h && !RG.home) RG.home = j.path;
-    return { status: 'ready', dir: rel === '~' ? pre + j.path : path, entries };
+    return { status: 'ready', dir: rel === '~' ? pre + j.path : key, entries };
   }).then(settle, e => settle({ status: 'failed', message: e instanceof Error ? e.message : String(e) }));
   const pending: Listing = { status: 'pending', ready };
-  listings.set(path, pending);
+  listings.set(key, pending);
   return pending;
 }
-export { getListing as rgDirectory };
 export function rgFsList(path: string): RgEntry[] {
-  const listing = getListing(path);
+  const listing = rgDirectory(path);
   return listing.status === 'ready' ? listing.entries : [];
 }
 export function rgParent(key: string): string | null {
@@ -136,12 +140,12 @@ export const lineFrom = (n: BoardNode, line: number) => { const st = pageState(n
 function rgEmpty(key: string, filter = ''): HTMLElement {
   const box = el('div', 'rg-empty');
   if (isFs(key)) {
-    const path = key.slice(FS_PREFIX.length), listing = getListing(path);
+    const path = key.slice(FS_PREFIX.length), listing = rgDirectory(path);
     if (listing.status === 'pending') { box.textContent = 'loading…'; return box; }
     if (listing.status === 'unknown') { box.textContent = listing.message; return box; }
     if (listing.status === 'failed') {
       const button = el('button', null, 'Retry'); button.type = 'button';
-      button.onclick = () => { getListing(path, true); renderRanger(); };
+      button.onclick = () => { rgDirectory(path, true); renderRanger(); };
       box.append(listing.message + ' ', button);
       return box;
     }
@@ -166,8 +170,7 @@ export function rgPreview(e: RgEntry | undefined) {
     const meta = el('div', 'rg-meta'); meta.textContent = [badgeOf(n), folderPath(n) ? 'in ' + folderPath(n) + '/' : 'loose on the canvas', (n as TermNode).cwd && n.kind === 'term' ? 'cwd ' + n.cwd : ''].filter(Boolean).join(' · ');
     box.append(meta, pre); return;
   }
-  const path = e.key.slice(FS_PREFIX.length);
-  const fp = fsSplit(path);
+  const fp = fsSplit(e.key.slice(FS_PREFIX.length)), path = fp.key;
   if (fp.h?.url === null) { pre.textContent = 'Unknown host @' + fp.h.name; box.append(pre); return; }
   if (!filePreviews.has(path)) { filePreviews.set(path, null); hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { filePreviews.set(path, j.text); if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { filePreviews.set(path, '(cannot read)'); }); }
   pre.textContent = filePreviews.get(path) ?? 'loading…'; box.append(pre);
@@ -210,9 +213,11 @@ export function hideNavigator(): void { ++navigation; selection = undefined; }
 function visitDirectory(key: string, wanted?: RowSelection): Listing | undefined {
   ++navigation;
   hashCancelRestore();
+  const fs = isFs(key) ? fsSplit(key.slice(FS_PREFIX.length)) : null;
+  if (fs) key = FS_PREFIX + fs.key;
   RG.dir = key; RG.filter = ''; RG.filtering = false;
   selection = wanted;
-  const listing = isFs(key) ? getListing(key.slice(FS_PREFIX.length), true) : undefined;
+  const listing = fs ? getListing(fs, true) : undefined;
   if (listing?.status === 'ready') applyListing(listing);
   else if (!listing && wanted) applySelection(rgEntries(key));
   renderRanger();
@@ -297,7 +302,7 @@ export function rgKey(e: KeyboardEvent): boolean {
     case 'PageUp': return sel(i - half * 2), true;
     case 'h': case 'ArrowLeft': case 'Backspace': { const p = rgParent(RG.dir); if (p) rgGo(p, RG.dir); return true; }
     case 'l': case 'ArrowRight': case 'Enter':
-      if (!cur && isFs(RG.dir) && getListing(RG.dir.slice(FS_PREFIX.length)).status === 'failed') rgGo(RG.dir);
+      if (!cur && isFs(RG.dir) && rgDirectory(RG.dir.slice(FS_PREFIX.length)).status === 'failed') rgGo(RG.dir);
       else rgOpen(cur);
       return true;
     case 'o': rgOpen(cur, true); return true;
@@ -360,7 +365,7 @@ export function addrToKey(addr: string): string | null {
 }
 function addrKey(a: BoardAddr): string | null {
   if (a.kind === 'board') { const p = a.path.replace(/^\/+|\/+$/g, ''); if (!p) return 'root'; const f = findFolder(p); if (f) return f.id; const n = boardAt(p); return n ? n.id : null; }
-  if (a.kind === 'fs') { const h = a.host ? hostByName(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
+  if (a.kind === 'fs') { const h = a.host ? fsHost(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
   if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
   if (a.kind === 'journal') { let p = a.path.replace(/^\/+|\/+$/g, ''); if (p === 'today') p = TODAY.replace(/-/g, '/'); else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) p = p.replace(/-/g, '/'); return 'journal:' + p; }
   if (a.kind === 'link') return 'link:' + a.path.replace(/^\/+|\/+$/g, '');
@@ -691,7 +696,7 @@ export function registerNavigator2(): void {
         const r = resolveAddr(addr); if (r.error) throw new Error(r.error);
         let entries = r.entries;
         if (isFs(r.key)) {
-          const listing = getListing(r.key.slice(FS_PREFIX.length), true);
+          const listing = rgDirectory(r.key.slice(FS_PREFIX.length), true);
           const result = listing.status === 'pending' ? await listing.ready : listing;
           if (result.status !== 'ready') throw new Error(result.message);
           entries = result.entries;
@@ -703,6 +708,6 @@ export function registerNavigator2(): void {
     { name: 'node_addr', description: 'The address of a node (by board path), or of the active node when path is empty.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
       run: ({ path }: { path?: string } = {}) => { const n = path ? (findNode(path) || findFolder(path)) : activeId && S.nodes[activeId]; if (!n) throw new Error('no node at ' + (path || '(active)')); return addrOf(n); } },
     { name: 'cd_shell', description: 'Send cd to a shell so that it moves to a directory given as an fs: address (fs:/srv or fs:@host/srv). shell: the shell\'s board path; empty = the active shell.', inputSchema: { type: 'object', properties: { addr: { type: 'string' }, shell: { type: 'string' } }, required: ['addr'] },
-      run: ({ addr, shell }: { addr: string; shell?: string }) => { const a = parseAddr(addr); if (!a || a.kind !== 'fs') throw new Error('addr must be fs:[@host]/dir'); const n = shell ? findNode(shell) : activeId && S.nodes[activeId]; if (!n || n.kind !== 'term') throw new Error('no shell at ' + (shell || '(active)')); const h = a.host ? hostByName(a.host) : null; if (a.host && !h) throw new Error('unknown host @' + a.host); if (hostKey(h) !== fsHostKey(n)) throw new Error('that directory is on another host than the shell'); const d = a.path || '~'; const b = live[n.id]?.backend; if (!b) throw new Error('shell not live'); b.input(` cd '${d.replace(/'/g, "'\\''")}'\r`); return `${pathOf(n.id)}: cd ${d}`; } },
+      run: ({ addr, shell }: { addr: string; shell?: string }) => { const a = parseAddr(addr); if (!a || a.kind !== 'fs') throw new Error('addr must be fs:[@host]/dir'); const n = shell ? findNode(shell) : activeId && S.nodes[activeId]; if (!n || n.kind !== 'term') throw new Error('no shell at ' + (shell || '(active)')); const h = a.host ? fsHost(a.host) : null; if (a.host && !h) throw new Error('unknown host @' + a.host); if (hostKey(h) !== fsHostKey(n)) throw new Error('that directory is on another host than the shell'); const d = a.path || '~'; const b = live[n.id]?.backend; if (!b) throw new Error('shell not live'); b.input(` cd '${d.replace(/'/g, "'\\''")}'\r`); return `${pathOf(n.id)}: cd ${d}`; } },
   );
 }

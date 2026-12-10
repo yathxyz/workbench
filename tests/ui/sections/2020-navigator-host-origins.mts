@@ -31,7 +31,12 @@ await section('The navigator addresses the selected daemon', async () => {
       const entries: RgEntry[] = c.rgEntries('root');
       return urls.map((url, i) => ({ key: entries.find(e => e.host?.url === url)!.key, id: ids[i] }));
     }, urls);
-    assert.equal(roots.at(-1)!.key, 'fs:@configured-alias:~');
+    const legacy = await p.evaluate(url => {
+      const c = window.__canvas;
+      const encoded = new TextEncoder().encode(url).toBase64({ alphabet: 'base64url', omitPadding: true });
+      return [c.addrToKey('fs:@configured-alias~'), c.addrToKey('fs:@!' + encoded + '~')];
+    }, urls[0]);
+    assert.deepEqual(legacy, [roots.at(-1)!.key, roots[0].key]);
     for (const [i, { key }] of roots.entries()) {
       assert.ok(await p.evaluate(key => { const c = window.__canvas; return c.goAddr(c.keyToAddr(key)); }, key));
       // Both the listing and the automatic file preview must reach the selected server, not
