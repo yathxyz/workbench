@@ -35,7 +35,7 @@ await section('A real PTY and an opaque artifact own their typing, except for le
     if (!await until(async () => (await termText(p, terminalId)).includes('PTY is ready'), 5000)) throw new Error('PTY never reached its real read');
     await terminal.focus(); await p.keyboard.press('u'); await p.keyboard.press('Enter');
     const received = await until(async () => (await termText(p, terminalId)).includes('PTY result <u>'), 5000);
-    check('The literal matching key reaches the PTY, and the mirrored host command never runs',
+    check('The literal matching key reaches the PTY, and the host command never runs',
       received && await view.getAttribute('data-view') === 'canvas' && await leader.isHidden());
 
     const frame = p.locator(`.node[data-id="${artifactId}"] iframe`);
@@ -47,6 +47,11 @@ await section('A real PTY and an opaque artifact own their typing, except for le
     await p.keyboard.press(leaderKey); await leader.waitFor();
     check('The configured leader opens the host menu without running a command',
       await view.getAttribute('data-view') === 'canvas' && await frame.evaluate(el => document.activeElement !== el));
+    await textbox.focus(); await p.keyboard.press(leaderKey);
+    await textbox.evaluate(async () => (await wb.use('permissions')).state('open'));
+    check('Refocusing the iframe does not rearm the handoff while the host menu is still open',
+      await leader.isVisible() && await frame.evaluate(el => document.activeElement === el));
+    await p.locator('#view-name').focus();
     await p.keyboard.press('u');
     await p.locator('body[data-view="graph"]').waitFor();
     check('Only the next host key runs the leader’s command', await leader.isHidden());

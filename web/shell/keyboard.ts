@@ -5,7 +5,7 @@ import { viewport } from '../core/state';
 import { FOCUS } from '../places/focus';
 import { OVW, ovwType } from '../places/overview';
 import { WS } from '../places/workspace';
-import { ARR, HINTS, hintsType, LEADER, leaderClose, leaderKey, leaderKeyName, leaderOpen } from './actions';
+import { ARR, HINTS, hintsType, LEADER, leaderKey, leaderKeyName, leaderOpen } from './actions';
 import { readDescriptionKey } from './describe';
 import { invoke, keyEvent, keyName, leaderMap, passKey } from './host-keys';
 import { advanceViewFocusIntent, VIEW } from '../views/switch';
@@ -133,6 +133,8 @@ export function registerKeyboard(): void {
     } else if (ctx.transient === 'ring' || ctx.transient === 'arrange') keep(e);
   }, true);
   window.addEventListener('keyup', e => { if ((e.code || e.key) === heldPan) releasePan(); });
-  window.addEventListener('blur', () => { composing = false; pending = ''; releasePan(); if (LEADER.on) leaderClose(); });
+  // Focusing a sandbox also blurs this window. That is not dismissal of the
+  // visible leader menu and must not rearm the iframe's one-shot handoff.
+  window.addEventListener('blur', () => { composing = false; pending = ''; releasePan(); });
   document.addEventListener('visibilitychange', releasePan);
 }

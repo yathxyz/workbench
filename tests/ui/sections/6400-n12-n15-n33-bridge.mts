@@ -116,7 +116,9 @@ await section('N12-N15, N33', async () => {
       await av.locator('#third').click();
       await P.keyboard.press('Control+Space'); await P.locator('#which-key').waitFor();
       check('Leader handoff from the active artifact view blurs only its frame', await P.evaluate(() => document.activeElement?.tagName !== 'IFRAME'));
-      await av.locator('#third').click(); await P.keyboard.press('Control+Space');
+      await av.locator('#third').click();
+      check('Returning focus to the sandbox does not dismiss the host leader menu', await P.locator('#which-key').isVisible());
+      await P.keyboard.press('Control+Space');
       await av.evaluate(async () => (await wb.use('permissions')).state('open')); // wait out preceding messages on this port
       check('Handoff while the menu is open does not blur the iframe a second time', await P.evaluate(() => document.activeElement?.tagName === 'IFRAME'));
       await P.locator('#view-name').focus(); await P.keyboard.press('Escape');
