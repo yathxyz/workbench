@@ -21,22 +21,25 @@ import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
 import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
-import { askName, cmd, fuzzy } from '../shell/palette';
+import { keyEvent } from '../shell/host-keys';
+import { askName, fuzzy } from '../shell/palette';
+import { runCommand } from '../shell/view-commands';
 import { ED, edOpen } from './editor';
 import { followFile } from './file-links';
-import type { ViewContext } from './registry';
+import { focusView, type ViewContext } from './registry';
 import { isJournal, pages, pageText, setView, VIEW, viewNavigation } from './switch';
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
 // Workspace folders and items, plus the files on each host.
 // Keys follow ranger: h j k l, gg G, / filter, space mark, dd cut, pp paste, yp copy path, r rename, S shell here.
-/* The navigator's state: directory, selection, filter, marks, cut list, key sequence, home and bookmarks. */
+/* The navigator's state: directory, selection, filter, marks, cut list, home and bookmarks. */
 interface RgState {
   dir: string; sel: Record<string, number>; filter: string; filtering?: boolean; marks: Set<string>; clip: { keys: string[] } | null;
-  seq: string; home?: string | null; bm: Record<string, string>;
+  home?: string | null; bm: Record<string, string>;
 }
-export const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', home: null, bm: {} };
+export const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, home: null, bm: {} };
 let navigatorContext: ViewContext;
+let filterInput: HTMLInputElement;
 interface ListedDirectory { status: 'ready'; dir: string; entries: RgEntry[] }
 type ListingResult = ListedDirectory | { status: 'failed' | 'unknown'; message: string };
 type Listing = ListingResult | { status: 'pending'; ready: Promise<ListingResult> };
@@ -120,7 +123,7 @@ function rgLabel(key: string): string {
 const rgList = () => { const all = rgEntries(RG.dir), f = RG.filter.toLowerCase(); return f ? all.filter(e => fuzzy(f, e.name)) : all; };
 function rgCur() { const l = rgList(); const i = clamp(RG.sel[RG.dir] ?? 0, 0, Math.max(0, l.length - 1)); RG.sel[RG.dir] = i; return { list: l, i, e: l[i] }; }
 const RG_GLYPH: Record<string, string> = { frame: '▸', fsdir: '▸', file: '·', buffer: '¶', term: '$', acp: '✦', ref: '❝', artifact: '◧', persp: '⊳', itag: '#', inote: '¶', iblock: '§', ijournal: '▸', ghost: '◌', iattn: '!' };
-function rgRow(e: RgEntry, on: boolean, cur?: boolean): HTMLElement {
+function rgRow(e: RgEntry, on: boolean): HTMLElement {
   const r = el('div', 'rg-row' + (on ? ' on' : '') + (e.dir ? ' dir' : '') + (RG.marks.has(e.key) ? ' marked' : '') + (RG.clip?.keys.includes(e.key) ? ' cut' : '') + (e.n && stashed(e.n) ? ' dim' : ''));
   r.innerHTML = '<span class="g"></span><span class="nm"></span><span class="mt"></span>';
   $('.g', r)!.textContent = e.n?.kind === 'frame' ? FICON[e.n.mode || 'free'] : RG_GLYPH[e.kind] || '·';
@@ -145,7 +148,7 @@ function rgEmpty(key: string, filter = ''): HTMLElement {
     if (listing.status === 'unknown') { box.textContent = listing.message; return box; }
     if (listing.status === 'failed') {
       const button = el('button', null, 'Retry'); button.type = 'button';
-      button.onclick = () => { rgDirectory(path, true); renderRanger(); };
+      button.onclick = () => runCommand('wb-ranger-retry', key);
       box.append(listing.message + ' ', button);
       return box;
     }
@@ -180,7 +183,7 @@ export function renderRanger() {
   const { list, i, e } = rgCur(), par = rgParent(RG.dir);
   const pc = $('#rg-parent')!; pc.replaceChildren();
   if (par) { const pl = rgEntries(par); pc.append(...pl.map(x => rgRow(x, x.key === RG.dir))); }
-  const cc = $('#rg-cur')!; cc.replaceChildren(...list.map((x, j) => rgRow(x, j === i, true)));
+  const cc = $('#rg-cur')!; cc.replaceChildren(...list.map((x, j) => rgRow(x, j === i)));
   if (!list.length) cc.append(rgEmpty(RG.dir, RG.filter));
   cc.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); pc.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   rgPreview(e);
@@ -190,9 +193,9 @@ export function renderRanger() {
   if (e?.n && tagsOf(e.n).length) info.push(tagsOf(e.n).map(t => '#' + t).join(' '));
   info.push(`${list.length ? i + 1 : 0}/${list.length}`);
   if (RG.marks.size) info.push(`${RG.marks.size} marked`);
-  if (RG.clip) info.push(`${RG.clip.keys.length} cut — pp pastes`);
-  if (RG.filtering || RG.filter) info.push(`filter: ${RG.filter}${RG.filtering ? '▏' : ''}`);
-  if (RG.seq) info.push(RG.seq + '…');
+  if (RG.clip) info.push(`${RG.clip.keys.length} cut`);
+  if (RG.filter && !RG.filtering) info.push(`filter: ${RG.filter}`);
+  filterInput.hidden = !RG.filtering;
   $('#rg-info')!.textContent = info.join('   ');
 }
 function applySelection(entries: RgEntry[]) {
@@ -209,7 +212,7 @@ function applyListing(result: ListedDirectory) {
     applySelection(canonical.entries);
   } else applySelection(result.entries);
 }
-export function hideNavigator(): void { ++navigation; selection = undefined; }
+export function hideNavigator(): void { ++navigation; selection = undefined; RG.filtering = false; }
 function visitDirectory(key: string, wanted?: RowSelection): Listing | undefined {
   ++navigation;
   hashCancelRestore();
@@ -261,65 +264,157 @@ function rgSelect(j: number): void {
   if (j !== RG.sel[RG.dir]) hashCancelRestore();
   RG.sel[RG.dir] = j; renderRanger();
 }
-export function rgKey(e: KeyboardEvent): boolean {
-  const k = e.key, { list, i, e: cur } = rgCur();
-  if (RG.filtering) {
-    if (k === 'Escape') { RG.filter = ''; RG.filtering = false; }
-    else if (k === 'Enter') RG.filtering = false;
-    else if (k === 'Backspace') RG.filter = RG.filter.slice(0, -1);
-    else if (k.length === 1) { RG.filter += k; RG.sel[RG.dir] = 0; }
-    else return false;
-    renderRanger(); return true;
+function rgMove(delta: number) {
+  const { list, i } = rgCur();
+  rgSelect(clamp(i + delta, 0, Math.max(0, list.length - 1)));
+}
+function rgOpenSelected(key?: string) {
+  const { list, e } = rgCur();
+  if (key !== undefined) { void rgOpen(list.find(row => row.key === key)); return; }
+  if (!e && isFs(RG.dir) && rgDirectory(RG.dir.slice(FS_PREFIX.length)).status === 'failed') {
+    runCommand('wb-ranger-retry', RG.dir);
+  } else void rgOpen(e);
+}
+function rgCut() {
+  const keys = rgTargets().filter(x => !isFs(x) && S.nodes[x]);
+  if (keys.length) { RG.clip = { keys }; RG.marks.clear(); toast(`${keys.length} item(s) cut. Go to a folder to paste.`); }
+  renderRanger();
+}
+function rgPaste() {
+  if (!RG.clip) return toast('Nothing cut. Cut the selection first.');
+  if (isFs(RG.dir)) return toast('Workspace items go into folders, not file directories.');
+  const t = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode;
+  for (const key of RG.clip.keys) { const n = S.nodes[key]; if (n && n !== t) adopt(n, t, null, true); }
+  toast(`Moved ${RG.clip.keys.length} item(s) to ${t ? fullPath(t) + '/' : 'the canvas'}`);
+  RG.clip = null; renderRanger();
+}
+function rgRename() {
+  const n = rgCur().e?.n;
+  if (n) askName('Rename ' + n.name, n.name, v => {
+    n.name = clean(v); n.kind === 'frame' ? placeFrame(n) : updateAllTitles(); renderTree(); renderRanger(); dirty();
+  });
+}
+function rgCreate(folder: boolean) {
+  if (isFs(RG.dir)) return;
+  askName(folder ? 'New folder name' : 'New page name', '', v => {
+    const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode;
+    let n: BoardNode;
+    if (folder) {
+      const c = viewCenterWorld();
+      n = addNode({ kind: 'frame', name: clean(v), ...freeSpot(c.x - 300, c.y - 160, 600, 320), w: 600, h: 320, mode: 'free', shape: 'folder', in: undefined });
+    } else n = openPage(v, null, true);
+    if (par && n.in !== par.id) adopt(n, par, null, true);
+    setView('ranger', { kind: 'address', addr: keyToAddr(RG.dir), select: n.id });
+  });
+}
+function rgStartFilter() {
+  ++navigation; selection = undefined;
+  RG.filtering = true; RG.filter = filterInput.value = '';
+  renderRanger(); filterInput.focus();
+}
+function rgFinishFilter(keep: boolean) {
+  if (!keep) RG.filter = '';
+  const focused = document.activeElement === filterInput;
+  RG.filtering = false; renderRanger();
+  if (focused && VIEW === 'ranger') focusView('ranger', true);
+}
+function rgBookmark(register: string, save: boolean) {
+  if ([...register].length !== 1) return toast('A Navigator bookmark register is one character.');
+  if (save) {
+    RG.bm[register] = RG.dir; S.rgBookmarks = RG.bm; dirty();
+    toast(`Bookmark ${register} → ${rgLabel(RG.dir)}`);
+  } else {
+    const dir = RG.bm[register];
+    if (dir) rgGo(dir); else toast('No bookmark ' + register);
   }
-  const seq = RG.seq + k; RG.seq = '';
-  const sel = (j: number) => rgSelect(clamp(j, 0, Math.max(0, list.length - 1)));
-  const half = Math.max(1, Math.floor(($('#rg-cur')!.clientHeight / 30) / 2));
-  if (seq === 'gg') return sel(0), true;
-  if (seq === 'gh') return rgGo(FS_PREFIX + rgHome()), true;
-  if (seq === 'gw' || seq === 'gr') return rgGo('root'), true;
-  if (seq === 'ga') return askAddress(keyToAddr(RG.dir)), true;
-  if (seq === 'dd') { const keys = rgTargets().filter(x => !isFs(x) && S.nodes[x]); if (keys.length) { RG.clip = { keys }; RG.marks.clear(); toast(`${keys.length} item(s) cut. Go to a folder and press pp.`); } return renderRanger(), true; }
-  if (seq === 'pp') {
-    if (!RG.clip) return toast('Nothing cut. Mark with space, then dd.'), true;
-    if (isFs(RG.dir)) return toast('Workspace items go into folders, not file directories.'), true;
-    const t = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode;
-    for (const key of RG.clip.keys) { const n = S.nodes[key]; if (n && n !== t) adopt(n, t, null, true); }
-    toast(`Moved ${RG.clip.keys.length} item(s) to ${t ? fullPath(t) + '/' : 'the canvas'}`); RG.clip = null; return renderRanger(), true;
+}
+function registerNavigatorCommands({ commands }: ViewContext) {
+  const inNavigator = () => VIEW === 'ranger';
+  const command = (id: string, doc: string, action: () => void | Promise<void>, ...keys: string[]) => {
+    const name = `wb-ranger-${id}` as const;
+    commands.register(name, doc, action, undefined, inNavigator);
+    for (const key of keys) commands.bind('ranger', key, name);
+  };
+  commands.register('wb-address', 'Go to address…', () => askAddress(currentAddr()));
+  commands.bind('ranger', 'g a', 'wb-address');
+  commands.register('wb-copy-active-address', 'Copy the address of the active node', () => {
+    const n = activeId && S.nodes[activeId];
+    if (n) { copyText(addrOf(n)); toast(addrOf(n)); } else toast('Pick a node first.');
+  });
+  command('next', 'Navigator: next entry', () => rgMove(1), 'j', '<down>');
+  command('previous', 'Navigator: previous entry', () => rgMove(-1), 'k', '<up>');
+  command('first', 'Navigator: first entry', () => rgSelect(0), 'g g', '<home>');
+  command('last', 'Navigator: last entry', () => rgMove(Infinity), 'G', '<end>');
+  const screen = () => Math.max(1, Math.floor($('#rg-cur')!.clientHeight / 60)) * 2;
+  command('page-down', 'Navigator: scroll down a page', () => rgMove(screen()), '<next>');
+  command('page-up', 'Navigator: scroll up a page', () => rgMove(-screen()), '<prior>');
+  commands.register('wb-ranger-parent', 'Navigator: parent directory', key => {
+    const parent = rgParent(RG.dir); if (parent) rgGo(parent, key ?? RG.dir);
+  }, { optional: 'string' }, inNavigator);
+  for (const key of ['h', '<left>', 'DEL']) commands.bind('ranger', key, 'wb-ranger-parent');
+  commands.register('wb-ranger-open-preview', 'Navigator: enter the preview directory', key => {
+    const entry = rgCur().e; if (entry?.dir) rgGo(entry.key, key);
+  }, { optional: 'string' }, inNavigator);
+  commands.register('wb-ranger-open', 'Navigator: open the selected entry', rgOpenSelected, { optional: 'string' }, inNavigator);
+  for (const key of ['l', '<right>', 'RET']) commands.bind('ranger', key, 'wb-ranger-open');
+  commands.register('wb-ranger-retry', 'Navigator: retry the directory listing', (dir = RG.dir) => {
+    if (isFs(dir)) { rgDirectory(dir.slice(FS_PREFIX.length), true); renderRanger(); }
+  }, { optional: 'string' }, inNavigator);
+  command('open-canvas', 'Navigator: open the selected entry on the canvas', () => { void rgOpen(rgCur().e, true); }, 'o');
+  command('edit', 'Navigator: open the selected page in the editor', () => { const n = rgCur().e?.n; if (n?.kind === 'buffer') edOpen(n); }, 'e');
+  command('home', 'Navigator: home files', () => rgGo(FS_PREFIX + rgHome()), 'g h');
+  command('root', 'Navigator: workspace root', () => rgGo('root'), 'g w', 'g r');
+  command('filter', 'Navigator: filter entries', rgStartFilter, '/');
+  commands.register('wb-ranger-filter-apply', 'Navigator: keep the current filter', () => rgFinishFilter(true), undefined, () => !!RG.filtering && inNavigator());
+  commands.register('wb-ranger-filter-cancel', 'Navigator: cancel filtering', () => rgFinishFilter(false), undefined, () => !!RG.filtering && inNavigator());
+  commands.bind('ranger-filter', 'RET', 'wb-ranger-filter-apply');
+  commands.bind('ranger-filter', 'ESC', 'wb-ranger-filter-cancel');
+  command('clear', 'Navigator: clear marks, cut entries and filter', () => { RG.marks.clear(); RG.clip = null; rgFinishFilter(false); }, 'ESC');
+  const toggleMark = (key: string) => { if (!RG.marks.delete(key)) RG.marks.add(key); };
+  command('mark', 'Navigator: toggle the mark and select the next entry', () => {
+    const { e, i, list } = rgCur(); if (e) toggleMark(e.key); rgSelect(Math.min(i + 1, Math.max(0, list.length - 1)));
+  }, 'SPC');
+  command('invert-marks', 'Navigator: invert marks for the visible entries', () => { for (const row of rgList()) toggleMark(row.key); renderRanger(); }, 'v');
+  command('cut', 'Navigator: cut marked or selected board items', rgCut, 'd d');
+  command('paste', 'Navigator: paste cut board items here', rgPaste, 'p p');
+  command('copy-path', 'Navigator: copy the selected path', () => {
+    const e = rgCur().e; if (e) copyText(e.n ? (e.n.kind === 'frame' ? fullPath(e.n) + '/' : pathOf(e.n.id)) : e.key.slice(3));
+  }, 'y p');
+  command('delete', 'Navigator: delete marked or selected board items', () => {
+    const keys = rgTargets().filter(x => S.nodes[x]); keys.forEach(removeNode); RG.marks.clear();
+    toast(`Deleted ${keys.length} item(s)`); renderRanger();
+  }, 'D D');
+  command('rename', 'Navigator: rename the selected item', rgRename, 'r');
+  command('new-folder', 'Navigator: create a folder here', () => rgCreate(true), '+');
+  command('new-page', 'Navigator: create a page here', () => rgCreate(false), 'n');
+  command('shell', 'Navigator: open a shell here', rgShellHere, 'S');
+  for (const [mode, ...keys] of [['free', '1'], ['pack', '2'], ['tile', '3', '5'], ['stack', '4']] as const) {
+    command(`folder-${mode}`, `Navigator: set the selected folder to ${mode}`, () => {
+      const n = rgCur().e?.n; if (n?.kind === 'frame') { setMode(n, mode); renderRanger(); }
+    }, ...keys);
   }
-  if (seq === 'yp') { if (cur) copyText(cur.n ? (cur.n.kind === 'frame' ? fullPath(cur.n) + '/' : pathOf(cur.n.id)) : cur.key.slice(3)); return true; }
-  if (seq === 'DD') { const keys = rgTargets().filter(x => S.nodes[x]); keys.forEach(removeNode); RG.marks.clear(); toast(`Deleted ${keys.length} item(s)`); return renderRanger(), true; }
-  if (seq[0] === 'm' && seq.length === 2) { RG.bm[seq[1]] = RG.dir; S.rgBookmarks = RG.bm; dirty(); toast(`Bookmark ${seq[1]} → ${rgLabel(RG.dir)}`); return true; }
-  if (seq[0] === "'" && seq.length === 2) { const d = RG.bm[seq[1]]; if (d) rgGo(d); else toast('No bookmark ' + seq[1]); return true; }
-  if (seq === ']d') return journalStep(1), true;
-  if (seq === '[d') return journalStep(-1), true;
-  if (['g', 'd', 'p', 'y', 'D', 'm', "'", ']', '['].includes(k) && seq.length === 1) { RG.seq = k; renderRanger(); return true; }
-  switch (k) {
-    case 'j': case 'ArrowDown': return sel(i + 1), true;
-    case 'k': case 'ArrowUp': return sel(i - 1), true;
-    case 'G': case 'End': return sel(list.length - 1), true;
-    case 'Home': return sel(0), true;
-    case 'PageDown': return sel(i + half * 2), true;
-    case 'PageUp': return sel(i - half * 2), true;
-    case 'h': case 'ArrowLeft': case 'Backspace': { const p = rgParent(RG.dir); if (p) rgGo(p, RG.dir); return true; }
-    case 'l': case 'ArrowRight': case 'Enter':
-      if (!cur && isFs(RG.dir) && rgDirectory(RG.dir.slice(FS_PREFIX.length)).status === 'failed') rgGo(RG.dir);
-      else rgOpen(cur);
-      return true;
-    case 'o': rgOpen(cur, true); return true;
-    case 'e': if (cur?.n?.kind === 'buffer') edOpen(cur.n); return true;
-    case '/': ++navigation; selection = undefined; RG.filtering = true; RG.filter = ''; renderRanger(); return true;
-    case ' ': if (cur) { RG.marks.has(cur.key) ? RG.marks.delete(cur.key) : RG.marks.add(cur.key); } return sel(i + 1), true;
-    case 'v': list.forEach(x => (RG.marks.has(x.key) ? RG.marks.delete(x.key) : RG.marks.add(x.key))); return renderRanger(), true;
-    case 'Escape': RG.marks.clear(); RG.clip = null; RG.filter = ''; return renderRanger(), true;
-    case 'r': if (cur?.n) askName('Rename ' + cur.n.name, cur.n.name, v => { cur.n!.name = clean(v); cur.n!.kind === 'frame' ? placeFrame(cur.n) : updateAllTitles(); renderTree(); renderRanger(); dirty(); }); return true;
-    case '+': if (!isFs(RG.dir)) askName('New folder name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const c = viewCenterWorld(); const f = addNode({ kind: 'frame', name: clean(v), ...freeSpot(c.x - 300, c.y - 160, 600, 320), w: 600, h: 320, mode: 'free', shape: 'folder', in: undefined }); if (par) adopt(f, par, null, true); setView('ranger', { kind: 'address', addr: keyToAddr(RG.dir), select: f.id }); }); return true;
-    case 'n': if (!isFs(RG.dir)) askName('New page name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const p = openPage(v, null, true); if (par && p.in !== par.id) adopt(p, par, null, true); setView('ranger', { kind: 'address', addr: keyToAddr(RG.dir), select: p.id }); }); return true;
-    case 'S': rgShellHere(); return true;
-    case '1': case '2': case '3': case '4': case '5': if (cur?.n?.kind === 'frame') { setMode(cur.n, ['free', 'pack', 'tile', 'stack'][+k - 1] as FrameMode || 'tile'); renderRanger(); } return true;
-    case 'f': if (cur?.n) { cur.n.kind === 'frame' ? wsEnter(cur.n) : focusOpen(cur.n); } return true;
-    case '?': $('#help')!.hidden = false; return true;
+  command('focus', 'Navigator: enter the selected workspace or focus the card', () => {
+    const n = rgCur().e?.n; if (n) n.kind === 'frame' ? wsEnter(n) : focusOpen(n);
+  }, 'f');
+  commands.bind('ranger', '] d', 'wb-journal-next-day');
+  commands.bind('ranger', '[ d', 'wb-journal-previous-day');
+  for (const [prefix, action, verb] of [['m', 'set', 'Set'], ["'", 'jump', 'Jump to']] as const) {
+    const save = action === 'set', name = `wb-ranger-bookmark-${action}` as const;
+    commands.register(name, `Navigator: ${verb.toLowerCase()} a bookmark`, register => rgBookmark(register, save), {
+      string: 'Bookmark register: ',
+      argument: () => {
+        const key = keyEvent()?.key;
+        return key && [...key].length === 1 ? key : undefined;
+      },
+    }, inNavigator);
+    commands.bind('ranger', `${prefix} RET`, name);
+    // Edwin chooses a command for each leaf. The actual character is its argument,
+    // and the prompt also accepts registers that aren't on a printable ASCII key.
+    for (let code = 32; code <= 126; code++) {
+      const register = String.fromCharCode(code), key = code === 32 ? 'SPC' : register;
+      commands.bind('ranger', `${prefix} ${key}`, name);
+    }
   }
-  return false;
 }
 
 // ------------------------------------------------------------------ the path grammar and one navigator over every relation
@@ -680,15 +775,40 @@ export function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: Fra
 
 export function mountNavigator(context: ViewContext): void {
   navigatorContext = context;
-  $('#rg-cur')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const l = rgList(), j = l.findIndex(x => x.key === r.dataset.key); if (j >= 0) { rgSelect(j); if (MODE.v === 'phone' && l[j].kind === 'iattn' && l[j].n) rgOpen(l[j]); } });   // F-A13: on a phone one tap opens an Attention card
-  $('#rg-cur')!.addEventListener('dblclick', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row'); if (r) rgOpen(rgCur().e); });
-  $('#rg-parent')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const p = rgParent(RG.dir); if (p) rgGo(p, r.dataset.key); });
-  $('#rg-prev')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; const cur = rgCur().e; if (r && cur?.dir) rgGo(cur.key, r.dataset.key); });
+  filterInput = el('input');
+  filterInput.id = 'rg-filter'; filterInput.hidden = true; filterInput.type = 'text';
+  filterInput.autocomplete = 'off'; filterInput.spellcheck = false;
+  filterInput.setAttribute('aria-label', 'Filter Navigator entries');
+  $('.rg-bar')!.prepend(filterInput);
+  filterInput.addEventListener('input', e => {
+    RG.filter = filterInput.value;
+    if (!(e as InputEvent).inputType?.startsWith('delete')) RG.sel[RG.dir] = 0;
+    renderRanger();
+  });
+  registerNavigatorCommands(context);
+  $('#rg-cur')!.addEventListener('click', (e: MouseEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>('.rg-row');
+    if (!row) return;
+    const list = rgList(), j = list.findIndex(x => x.key === row.dataset.key);
+    if (j < 0) return;
+    rgSelect(j);
+    if (MODE.v === 'phone' && list[j].kind === 'iattn' && list[j].n) runCommand('wb-ranger-open', list[j].key);
+  });   // on a phone one tap opens an Attention card
+  $('#rg-cur')!.addEventListener('dblclick', (e: MouseEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>('.rg-row');
+    if (row) runCommand('wb-ranger-open', row.dataset.key);
+  });
+  $('#rg-parent')!.addEventListener('click', (e: MouseEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>('.rg-row');
+    if (row) runCommand('wb-ranger-parent', row.dataset.key);
+  });
+  $('#rg-prev')!.addEventListener('click', (e: MouseEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>('.rg-row');
+    if (row) runCommand('wb-ranger-open-preview', row.dataset.key);
+  });
 }
 
 export function registerNavigator2(): void {
-  cmd('Go to address…', () => askAddress(currentAddr()), 'Ctrl-Space a · ga in the navigator');
-  cmd('Copy the address of the active node', () => { const n = activeId && S.nodes[activeId]; if (n) { copyText(addrOf(n)); toast(addrOf(n)); } else toast('Pick a node first.'); });
   AGENT_TOOLS.push(
     { name: 'list_addr', description: 'List what an address holds: board:/folder, fs:@host/dir, note:Title (its headings), tag:x, journal:2026/10, link:Page, attn:. Returns one entry per line with its own address.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
       run: async ({ addr }: { addr: string }) => {
