@@ -314,6 +314,9 @@ code, kbd { font-family: var(--mono); font-size: .92em; }
 .ag-tool .res { display: block; color: var(--muted); opacity: .85; white-space: pre-wrap; max-height: 5.6em; overflow: hidden; }
 .ag-note { align-self: center; font-size: 12px; color: var(--muted); text-align: center; max-width: 90%; }
 .ag-in { flex: none; border-top: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; background: var(--panel); }
+/* The Edwin draft replaces the textarea; don't spend a second composer’s height
+   underneath it in a short session panel. The separate request controls stay visible. */
+.ag-transcript:has(> .ag-editor > .ag-editor-host) ~ .ag-in { display: none; }
 .ag-in textarea { width: 100%; box-sizing: border-box; resize: none; font: 13px var(--ui); padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--buf-bg); color: var(--fg); }
 .ag-row { display: flex; gap: 6px; align-items: center; }
 .ag-row .seg { display: flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; margin-right: auto; }

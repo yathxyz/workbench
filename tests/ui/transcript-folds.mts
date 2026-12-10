@@ -74,17 +74,17 @@ export async function foldRegressions(page: Page) {
   check('N81: a native open before an async command completes survives an intervening paint', results.pending === 'B', results.pending);
   check('N81: a phone fold on B preserves a pending native open on A', results.pendingPhone);
   check('N81: rejected fold publications warn once, preserve the reader and retry on the next paint', results.recovered);
-  // Deliver hello, the first items, the command and the first paint in one browser task.
-  // A remount gives each arm a real new frame; a later socket task cannot race the assertion.
+  // Use the real attach handshake. Feed the fold reducer and run the command in
+  // the hello callback, before the next paint or any following socket task.
   for (const close of [true, false]) {
-    const early = await page.evaluate(close => {
+    const early = await page.evaluate(async close => {
       const c = window.__canvas, sid = c.live.$agents.backend.n.id;
       c.setView('canvas'); c.meshOpen(sid);
       const b = c.live.$agents.backend, r = b.transcript, buf: EdwinBuffer = r.buf;
-      const receive = (m: AcpServerMsg) => b.ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(m) }));
-      receive({ t: 'hello', info: c.SESS[sid], status: 'attached', reset: false, head: 2, from: 1 });
-      receive({ t: 'ev', ev: { e: 'prompt', seq: 1, ts: 1000, prompt: [{ type: 'text', text: 'early turn' }] } });
-      receive({ t: 'ev', ev: { e: 'update', seq: 2, ts: 1001, update: { sessionUpdate: 'tool_call', toolCallId: 'early', rawOutput: 'early body' } } });
+      await new Promise<void>(resolve => b.ws.addEventListener('message', () => resolve(), { once: true }));
+      if (!b.helloSeen) throw new Error('Expected hello on the newly attached reader');
+      b.fold({ e: 'prompt', seq: b.seq + 1, ts: 1000, prompt: [{ type: 'text', text: 'early turn' }] });
+      b.fold({ e: 'update', seq: b.seq + 1, ts: 1001, update: { sessionUpdate: 'tool_call', toolCallId: 'early', rawOutput: 'early body' } });
       const empty = !buf.text.includes('early turn');
       r.navigate('fold-all', close); b.render();
       return { empty, text: buf.text, folds: window.Ed.getBufferFolds!(buf).map(f => buf.text.slice(0, f.s)) };

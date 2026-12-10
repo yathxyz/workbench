@@ -1,5 +1,5 @@
 import type { Page, WebSocketRoute } from 'playwright-core';
-import { check } from './shared.mts';
+import { check, until } from './shared.mts';
 
 // A separate page: the fixture replaces only its /acp journal and the session feed on its local /rpc.
 // No fixture session, prompt, or key is sent to the hub; read closed ranges from Edwin itself.
@@ -22,6 +22,13 @@ export async function transcriptIdentities(parent: Page) {
     send({ t: 'hello', info: current, status: 'attached', reset, head, from });
     for (const ev of evs) send({ t: 'ev', ev });
     if (done) send({ t: 'replayed', truncated: from > 1, head });
+  };
+  let replacement: (() => void) | undefined;
+  const reset = async (evs: JournalEvent[], done = true, head = evs.at(-1)!.seq, from = evs[0].seq) => {
+    // A reset is the hello on a new socket, never a second hello on a live connection.
+    replacement = () => replay(evs, true, done, head, from);
+    await acp.close({ code: 1011 });
+    if (!await until(() => !replacement)) throw new Error('No reconnect for fixture reset: ' + current.sid);
   };
   const drain = (last: string) => p.waitForFunction(({ last, sid }) => {
     const b = window.__canvas.live.$agents?.backend;
@@ -51,7 +58,11 @@ export async function transcriptIdentities(parent: Page) {
     });
     await p.routeWebSocket(/\/acp$/, ws => ws.onMessage(m => {
       const f: AcpClientMsg = JSON.parse(String(m));
-      if (f.t === 'open' && f.id === current?.sid) { acp = ws; replay(journal, false); }
+      if (f.t === 'open' && f.id === current?.sid) {
+        acp = ws;
+        const resume = replacement; replacement = undefined;
+        if (resume) resume(); else replay(journal, false);
+      }
     }));
     await p.goto(parent.url());
     await p.waitForFunction(sid => window.__canvas?.BOOTED && window.__canvas.FR.online && window.__canvas.SESS[sid], sessions[0].sid);
@@ -63,7 +74,7 @@ export async function transcriptIdentities(parent: Page) {
 
     // Same bytes/timestamps from the retained journal, except a replacement prompt at the discarded seq.
     // First allow the truncation note and the thought to paint; arrival of replayed, not this paint, is authoritative.
-    replay([journal[1]], true, false, 5); await drain('replay truncated');
+    await reset([journal[1]], false, 5); await drain('replay truncated');
     const truncated = await headers();
     check('N81: a retained thought with a messageId stays open when replay omits its prompt', !truncated.some(s => s.includes('survives')), truncated);
     send({ t: 'ev', ev: prompt(3, 'replacement') }); send({ t: 'ev', ev: journal[3] });
@@ -72,7 +83,7 @@ export async function transcriptIdentities(parent: Page) {
     check('N81: a different prompt at reused seq and timestamp does not inherit the old turn fold', !replaced.some(s => s.startsWith('Prompt: replacement\n')) && replaced.some(s => s.includes('other turn')), replaced);
     check('N81: an override not yet seen on the first reset paint survives for the late tool', !replaced.some(s => s.startsWith('Tool:')), replaced);
     // After a completed replacement replay, discarded choices are gone even if a later reset restores those records.
-    replay(journal, true); await drain('Prompt: discarded');
+    await reset(journal); await drain('Prompt: discarded');
     const restored = await headers();
     check('N81: completed reset prunes the discarded choice, not the retained sibling', !restored.some(s => s.startsWith('Prompt: discarded\n') || s.includes('survives')), restored);
 
@@ -80,14 +91,14 @@ export async function transcriptIdentities(parent: Page) {
     // event with the last seq and ts, and describe its first covered seq only in hello.from.
     send({ t: 'ev', ev: thought(6, 'joined ', 'live') }); await drain('joined '); await toggle('Thinking:\n  joined ');
     send({ t: 'ev', ev: thought(7, 'chunks', 'live') }); await drain('joined chunks');
-    replay([thought(7, 'joined chunks', 'live')], true, true, 7, 6); await drain('replay truncated');
+    await reset([thought(7, 'joined chunks', 'live')], true, 7, 6); await drain('replay truncated');
     const coalesced = await headers();
     check('N81: a coalesced retained thought matches the same individually received live chunks', !coalesced.some(s => s.includes('joined chunks')), coalesced);
-    replay([thought(7, 'different body', 'live')], true, true, 7, 6); await drain('different body');
+    await reset([thought(7, 'different body', 'live')], true, 7, 6); await drain('different body');
     // Explicitly open this new thought too, then reuse *all* its identifiers, including its covered
     // sequence interval and terminal timestamp. Only the journal payload distinguishes the replacement.
     await toggle('Thinking:\n  different body');
-    replay([thought(7, 'reused identity', 'live')], true, true, 7, 6); await drain('reused identity');
+    await reset([thought(7, 'reused identity', 'live')], true, 7, 6); await drain('reused identity');
     const reused = await headers();
     check('N81: the same thought id and journal position do not transfer a fold to a different payload', reused.some(s => s.includes('reused identity')), reused);
 
@@ -95,7 +106,7 @@ export async function transcriptIdentities(parent: Page) {
     // chunk. A common prefix alone is not evidence that the replacement contains that event.
     send({ t: 'ev', ev: thought(8, 'draft', 'prefix') }); await drain('Thinking:\n  draft\n');
     await toggle('Thinking:\n  draft');
-    replay([{ ...thought(9, 'draft replacement', 'prefix'), ts: 9009 }], true, true, 9, 8);
+    await reset([{ ...thought(9, 'draft replacement', 'prefix'), ts: 9009 }], true, 9, 8);
     await drain('draft replacement');
     const prefix = await headers();
     check('N81: an unrelated coalesced thought sharing only the live prefix starts folded',
@@ -105,7 +116,7 @@ export async function transcriptIdentities(parent: Page) {
     // both sides can actually prove that timestamp, unlike the coalesced run's start time.
     send({ t: 'ev', ev: thought(10, 'same ', 'stamps') }); send({ t: 'ev', ev: thought(11, 'bytes', 'stamps') });
     await drain('same bytes'); await toggle('Thinking:\n  same bytes');
-    replay([{ ...thought(11, 'same bytes', 'stamps'), ts: 9011 }, { seq: 12, ts: 9012, e: 'notice', level: 'info', text: 'after changed stamp' }], true, true, 12, 10);
+    await reset([{ ...thought(11, 'same bytes', 'stamps'), ts: 9011 }, { seq: 12, ts: 9012, e: 'notice', level: 'info', text: 'after changed stamp' }], true, 12, 10);
     await drain('after changed stamp');
     const stamp = await headers();
     check('N81: equal live and coalesced payloads with different terminal timestamps do not share a choice',
@@ -114,9 +125,9 @@ export async function transcriptIdentities(parent: Page) {
     // messageId alone cannot tell a retained continuation from a different thought in a
     // discarded turn. A truncation inside the thought, rather than before it, starts folded.
     const continuation = thought(4, 'retained suffix', 'split');
-    replay([prompt(1, 'split run'), thought(2, 'missing prefix / ', 'split'), { seq: 3, ts: 2003, e: 'notice', level: 'info', text: 'gap' }, continuation], true);
+    await reset([prompt(1, 'split run'), thought(2, 'missing prefix / ', 'split'), { seq: 3, ts: 2003, e: 'notice', level: 'info', text: 'gap' }, continuation]);
     await drain('missing prefix / retained suffix'); await toggle('Thinking:\n  missing prefix');
-    replay([continuation], true); await drain('Thinking:\n  retained suffix');
+    await reset([continuation]); await drain('Thinking:\n  retained suffix');
     const split = await headers();
     check('N81: truncating inside an open thought resets the retained continuation to folded',
       split.some(s => s.includes('retained suffix')), split);
