@@ -150,3 +150,17 @@ await section('Card undo keeps separate Board, desk and scratch-overlay position
       onBoard.nodes[overlay.id]?.w === overlay.w && onBoard.nodes[overlay.id]?.h === overlay.h);
   } finally { await p.close(); }
 });
+
+await section('Layout undo cannot overwrite an adopted move', async () => {
+  const p = await newDaemonPage({ isolated: true });
+  try {
+    await open(p, board({ left: page('left', 100, 160), right: page('right', 970, 440) }));
+    await p.evaluate(() => window.L.call('wb-compact'));
+    const arrived = await snapshot(p);
+    arrived.nodes.right.x = 746; arrived.nodes.right.y = 391;
+    await p.evaluate(data => window.__canvas.boardAdopt(data), arrived);
+    await p.locator('#viewport').focus(); await p.keyboard.press('Control+z');
+    const node = (await snapshot(p)).nodes.right;
+    check('Ctrl-Z leaves the collaborator’s adopted position intact', node.x === 746 && node.y === 391, [node.x, node.y]);
+  } finally { await p.close(); }
+});

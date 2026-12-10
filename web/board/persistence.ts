@@ -5,6 +5,7 @@ import { renderLinks } from '../canvas/edges';
 import { renderInk } from '../canvas/ink';
 import { depthOf, relayout, restack } from '../canvas/layout';
 import { clearRemoval } from '../canvas/removal';
+import { clearLayoutUndo } from '../canvas/selection';
 import { dbFlush, HOSTS, refreshBlockCards } from '../cards/artifact';
 import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
@@ -350,6 +351,7 @@ function sessionAttachmentChanged(a: BoardNode, b: BoardNode): boolean {
 // inside a perspective goes back to the manual layout, takes the board, and builds its perspective again over it.
 export function boardAdopt(b: Board): void {
   clearRemoval();
+  clearLayoutUndo();
   ADOPTING = true;
   try {
     const p = perspCur(); if (p !== 'manual') { perspClear(); S.persp = 'manual'; }
