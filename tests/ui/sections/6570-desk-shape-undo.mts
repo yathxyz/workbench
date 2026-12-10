@@ -3,7 +3,7 @@ import type { Page } from 'playwright-core';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
-const folder: FrameNode = { id: 'folder', kind: 'frame', mode: 'free', name: 'Folder', x: 110, y: 145, w: 340, h: 280 };
+const folder: FrameNode = { id: 'folder', kind: 'frame', mode: 'free', shape: 'folder', name: 'Folder', x: 110, y: 145, w: 340, h: 280 };
 const shapes: Shape[] = [
   { id: 'loose', type: 'rect', seed: 1, color: 'ink', x: 165, y: 230, w: 55, h: 60 },
   { id: 'attached', type: 'ellipse', seed: 2, color: 'blue', in: 'folder', x: 280, y: 300, w: 45, h: 55 },

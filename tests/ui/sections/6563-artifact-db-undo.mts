@@ -89,7 +89,8 @@ for (const transition of ['undo', 'adoption'] as const) {
       await p.addInitScript(dbUrl => {
         if (window !== window.top) return;
         const { promise, resolve } = Promise.withResolvers<void>();
-        const state = window.__undoDbRead = { parsed: false, release: resolve };
+        const state: Window['__undoDbRead'] = { parsed: false, release: resolve };
+        window.__undoDbRead = state;
         const fetcher = window.fetch;
         let first = true;
         window.fetch = (...args) => {
