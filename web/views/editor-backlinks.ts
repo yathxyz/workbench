@@ -5,15 +5,16 @@ import { keymap } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
 import { ED } from './editor';
 import type { ViewContext } from './registry';
-import { VIEW } from './switch';
+import { currentVisit, VIEW } from './switch';
 import { validBrainId, validOrgId } from './targets';
 
 // Follow only the explicitly chosen Editor frame and file. Changing the note
 // at point is a lookup; changing views or opening a file is not.
+const ROW_LIMIT = 50;
 let stop: (() => void) | undefined;
 export const hideEditorBacklinks = () => stop?.();
 
-const noteBuffer = (b?: EdwinBuffer) => b?.shared && typeof b.meta.file === 'string' &&
+const noteBuffer = (b?: EdwinBuffer): b is EdwinBuffer => !!b && b.shared && typeof b.meta.file === 'string' &&
   (b.mode === 'org-mode' || b.mode === 'markdown-mode');
 
 export function installEditorNoteKeys(ed: EdwinApi): void {
@@ -32,47 +33,79 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
     if (stop) { stop(); return; }
     const ed = FR.Ed, frame = ED.frame, buffer = frame?.buffer;
     if (!ed || !frame || !noteBuffer(buffer) || !window.Org?.idAtPoint) throw new Error('Open an Org or Markdown file in Editor to follow its Brain backlinks.');
-    const at = () => VIEW === 'editor' && ED.frame === frame && frame.buffer === buffer ?
-      ed.withFrame(frame, () => window.Org.idAtPoint!(frame.buffer)) : null;
+    if (!ed.onSelectedBufferChange) throw new Error('Following Brain backlinks needs an Edwin image with buffer-change notifications.');
+    const watch = new AbortController(), { signal } = watch, visit = currentVisit();
+    const file = buffer.id, path = buffer.meta.file;
+    const here = () => VIEW === 'editor' && ED.frame === frame && frame.buffer === buffer &&
+      buffer.id === file && buffer.meta.file === path && noteBuffer(buffer);
+    const at = () => here() ? ed.withFrame(frame, () => window.Org.idAtPoint!(frame.buffer)) : null;
     let last: string | null | undefined, request: AbortController | undefined, timer: number;
-    const update = async () => {
-      if (frame !== ED.frame || frame.buffer !== buffer) { hideEditorBacklinks(); return; }
+    // Both the buttons and the reply belong to this particular read. A new
+    // snapshot (even for the same heading) invalidates all older buttons.
+    const update = async (refresh = false, picked?: { source: string; target: string }) => {
+      if (signal.aborted) return;
+      if (!here()) { hideEditorBacklinks(); return; }
+      if (document.hidden) {
+        request?.abort(); last = undefined; panel.replaceChildren(); return;
+      }
       const id = at();
-      if (id === last) return;
+      if (!refresh && id === last) return;
       last = id; request?.abort();
       if (!validOrgId(id)) { panel.textContent = 'No valid Org identifier at point.'; return; }
       const life = request = new AbortController();
-      const current = () => !life.signal.aborted && at() === id;
+      const current = () => !life.signal.aborted && !document.hidden && at() === id;
       panel.textContent = 'Looking up backlinks…';
       try {
         const record = await ctx.brain.recordByOrgId(id, life.signal);
         if (!current()) { if (!life.signal.aborted) last = undefined; return; }
+        const source = record.id;
+        if (picked?.source === source && record.links.some(link => !link.forward && link.id === picked.target)) {
+          // Records prepares an exact, clearance-checked read of the target
+          // before switching. Starting that visit also retracts our old panel.
+          await ctx.open('records', { kind: 'brain', id: picked.target });
+          return;
+        }
         const header = el('strong', null, 'Brain backlinks: ');
-        header.append(isolatedText(record.title || record.id));
+        header.append(isolatedText(record.title || source));
         panel.replaceChildren(header);
+        let count = 0;
         for (const link of record.links) {
-          if (link.forward || !validBrainId(link.id)) continue;
-          const row = el('button', 'tb'); row.type = 'button'; row.append(isolatedText(link.title || link.id));
-          row.onclick = () => { if (current()) void ctx.open('records', { kind: 'brain', id: link.id }).catch(() => {}); };
+          const target = link.id;
+          if (link.forward || !validBrainId(target)) continue;
+          if (count === ROW_LIMIT) { panel.append(el('span', null, `Showing the first ${ROW_LIMIT} incoming links.`)); break; }
+          ++count;
+          const row = el('button', 'tb'); row.type = 'button'; row.append(isolatedText(link.title || target));
+          row.onclick = () => { if (current()) void update(true, { source, target }); };
           panel.append(row);
         }
-        if (!header.nextElementSibling) panel.append(el('span', null, 'No incoming links.'));
-      } catch (e) {
-        if (current()) panel.textContent = `Brain backlinks: ${e instanceof Error ? e.message : e}`;
+        if (!count) panel.append(el('span', null, 'No incoming links.'));
+      } catch {
+        if (current()) panel.textContent = 'Brain backlinks are unavailable.';
         else if (!life.signal.aborted) last = undefined;
       }
     };
-    const watch = new AbortController();
-    const schedule = () => { clearTimeout(timer); timer = window.setTimeout(update, 160); };
-    // Edwin's setPoint schedules redisplay but need not emit a command event.
-    frWatchViewFrame(frame, watch.signal, schedule);
+    const schedule = () => {
+      if (!here()) { hideEditorBacklinks(); return; }
+      clearTimeout(timer); timer = window.setTimeout(update, 160);
+    };
+    // Debounce point motion only. A buffer round-trip may never be painted.
+    const unselect = ed.onSelectedBufferChange(frame, hideEditorBacklinks);
+    frWatchViewFrame(frame, signal, schedule);
     const unwatch = ed.onFrameEvent(event => {
       if (event.frame === frame && event.type === 'edited') schedule();
     });
+    const refresh = () => void update(true);
+    // Brain's change feed is task-only; token visibility can change silently.
+    const expiry = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh, { signal });
+    window.addEventListener('online', refresh, { signal });
+    window.addEventListener('offline', refresh, { signal });
     stop = () => {
-      stop = undefined; watch.abort(); unwatch(); clearTimeout(timer); request?.abort();
+      stop = undefined; unselect(); unwatch(); watch.abort();
+      clearTimeout(timer); clearInterval(expiry); request?.abort();
       panel.hidden = true; panel.replaceChildren(); button.setAttribute('aria-expanded', 'false');
     };
+    visit.addEventListener('abort', stop, { signal });
     panel.hidden = false; button.setAttribute('aria-expanded', 'true');
     return update();
   };
