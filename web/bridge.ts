@@ -257,8 +257,13 @@
   // handoff to the host menu; it never sends a key sequence or command name.
   const leaderOf = (e: KeyboardEvent) => e.key === 'F1' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey ? '<f1>'
     : (e.code === 'Space' || e.key === ' ') && e.ctrlKey && !e.metaKey && !e.shiftKey ? (e.altKey ? 'C-M-SPC' : 'C-SPC') : null;
+  let composing = false;
+  window.addEventListener('compositionstart', () => { composing = true; }, true);
+  window.addEventListener('compositionend', () => { composing = false; }, true);
+  window.addEventListener('blur', () => { composing = false; });
   window.addEventListener('keydown', e => {
-    if (e.isComposing) return;
+    if (composing || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph') ||
+        !e.key || e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified') return;
     const want = keys && keys.leader;
     if (want && leaderOf(e) === want) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) send({ t: 'leader' }); }
   }, true);
