@@ -67,6 +67,21 @@ const views = new Map<string, { view: BoardView; pane: HTMLElement; life: AbortC
 export const viewById = (id: string) => views.get(id)?.view;
 export const mapViews = <T>(select: (view: BoardView) => T): T[] => Array.from(views.values(), ({ view }) => select(view));
 
+const viewWatchers = new Set<{ refresh: () => void }>();
+let viewNotifyQueued = false;
+export function watchViews(refresh: () => void, life: AbortSignal): void {
+  if (life.aborted) return;
+  const watcher = { refresh };
+  viewWatchers.add(watcher);
+  life.addEventListener('abort', () => viewWatchers.delete(watcher), { once: true });
+  refresh();
+}
+function notifyViews(): void {
+  if (viewNotifyQueued || !viewWatchers.size) return;
+  viewNotifyQueued = true;
+  queueMicrotask(() => { viewNotifyQueued = false; for (const { refresh } of viewWatchers) refresh(); });
+}
+
 // Put keyboard navigation at the destination without forcing its first input.
 export function focusView(id: ViewName, force = false): void {
   const pane = views.get(id)!.pane;
@@ -86,12 +101,14 @@ export function mountView(view: BoardView, element: HTMLElement, open: ViewConte
     throw error;
   }
   views.set(view.id, { view, pane: element, life });
+  notifyViews();
 }
 
 export function unmountView(id: string): void {
   const mounted = views.get(id);
   if (!mounted) return;
   views.delete(id);
+  notifyViews();
   if (id === VIEW) advanceViewNavigation();
   try { mounted.view.dispose(); }
   finally { mounted.life.abort(); }
