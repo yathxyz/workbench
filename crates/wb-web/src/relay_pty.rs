@@ -121,8 +121,8 @@ struct Relay {
     default_shell: String,
     hub: HubConn,
     next_rid: u64,
-    /// The attached sid; only its events reach the browser.
-    cur: Option<String>,
+    /// Only events for the attached sid reach the browser.
+    cur: Option<Attached>,
     /// The latest open waiting for its reply.
     pending: Option<PendingOpen>,
     /// Opens replaced by a later open before their reply; each is detached (or
@@ -130,9 +130,15 @@ struct Relay {
     superseded: HashMap<u64, PendingOpen>,
 }
 
+struct Attached {
+    sid: String,
+    expected_epoch: Option<u64>,
+}
+
 struct PendingOpen {
     rid: u64,
     sid: String,
+    expected_epoch: Option<u64>,
     deadline: Instant,
     /// `Some(forget)` remembers a kill received before this open answered.
     kill: Option<bool>,
@@ -172,35 +178,50 @@ impl Relay {
                 self.open(app, ws, &m).await
             }
             Some("in") => {
-                let (Some(sid), Some(d)) = (self.cur.clone(), m.get("d").and_then(Value::as_str))
+                let (Some(attached), Some(d)) =
+                    (self.cur.as_ref(), m.get("d").and_then(Value::as_str))
                 else {
                     return Ok(());
                 };
                 for piece in split_utf8(d, PTY_INPUT_FRAME) {
                     let input = HubRequest::PtyInput {
-                        sid: sid.clone(),
+                        sid: attached.sid.clone(),
                         d: piece.to_owned(),
+                        epoch: attached.expected_epoch,
                     };
-                    self.send(&input).await?;
+                    self.hub.send(&input).await.map_err(|_| HUB_LOST)?;
                 }
                 Ok(())
             }
             Some("resize") => {
-                let (Some(sid), Some(cols), Some(rows)) =
-                    (self.cur.clone(), dim(&m, "cols"), dim(&m, "rows"))
+                let (Some(attached), Some(cols), Some(rows)) =
+                    (self.cur.as_ref(), dim(&m, "cols"), dim(&m, "rows"))
                 else {
                     return Ok(());
                 };
-                self.send(&HubRequest::PtyResize { sid, cols, rows }).await
+                self.send(&HubRequest::PtyResize {
+                    sid: attached.sid.clone(),
+                    cols,
+                    rows,
+                    epoch: attached.expected_epoch,
+                })
+                .await
             }
             Some("kill") => {
                 // `session` absent (undefined in the browser) means forget.
                 let forget = !m.contains_key("session");
                 if let Some(open) = &mut self.pending {
-                    open.kill = Some(open.kill.unwrap_or(false) || forget);
+                    if open.expected_epoch.is_none() {
+                        open.kill = Some(open.kill.unwrap_or(false) || forget);
+                    }
                     return Ok(());
                 }
-                let Some(sid) = self.cur.clone() else {
+                let Some(sid) = self
+                    .cur
+                    .as_ref()
+                    .filter(|a| a.expected_epoch.is_none())
+                    .map(|a| a.sid.clone())
+                else {
                     return Ok(());
                 };
                 let rid = self.rid();
@@ -229,6 +250,16 @@ impl Relay {
                 .map_err(|_| End::Gone)?;
             return Err(End::Close(close::POLICY, "bad id"));
         }
+        let expected_epoch = m.get("expectedEpoch").and_then(Value::as_u64);
+        if m.contains_key("expectedEpoch") && (expected_epoch.is_none() || spawn_requested(m)) {
+            send_json(
+                ws,
+                &json!({"t": "error", "error": "expectedEpoch must be an integer and cannot be combined with spawn", "code": ErrorCode::BadRequest}),
+            )
+            .await
+            .map_err(|_| End::Gone)?;
+            return Err(End::Close(close::POLICY, "bad expectedEpoch"));
+        }
         let spawn = if spawn_requested(m) {
             match self.spawn(app, m) {
                 Ok(spawn) => Some(spawn),
@@ -244,7 +275,8 @@ impl Relay {
         };
         if let Some(old) = self.cur.take() {
             let rid = self.rid();
-            self.send(&HubRequest::PtyDetach { rid, sid: old }).await?;
+            self.send(&HubRequest::PtyDetach { rid, sid: old.sid })
+                .await?;
         }
         if let Some(old) = self.pending.take() {
             self.superseded.insert(old.rid, old);
@@ -257,6 +289,7 @@ impl Relay {
             cols: dim(m, "cols").unwrap_or(80),
             rows: dim(m, "rows").unwrap_or(24),
             spawn,
+            expected_epoch,
             resume: m
                 .get("resume")
                 .and_then(|r| serde_json::from_value::<Resume>(r.clone()).ok()),
@@ -265,6 +298,7 @@ impl Relay {
         self.pending = Some(PendingOpen {
             rid,
             sid,
+            expected_epoch,
             deadline: Instant::now() + REPLY_TIMEOUT,
             kill: None,
         });
@@ -325,11 +359,11 @@ impl Relay {
     }
 
     fn is_cur(&self, sid: &str) -> bool {
-        self.cur.as_deref() == Some(sid)
+        self.cur.as_ref().is_some_and(|a| a.sid == sid)
     }
 
     async fn hub_msg(&mut self, ws: &mut WebSocket, msg: HubMessage) -> Result<(), End> {
-        let sid = self.cur.as_deref();
+        let sid = self.cur.as_ref().map(|a| a.sid.as_str());
         let frame = |msg: &HubMessage| match msg {
             HubMessage::PtyOut { sid: s, d, out } if Some(s.as_str()) == sid => {
                 Some(json!({"t": "out", "d": d, "out": out}))
@@ -345,8 +379,8 @@ impl Relay {
         }
         let out = match msg {
             HubMessage::Ok { rid, result } => {
-                if let Some((sid, reply)) = self.open_ok(rid, result).await? {
-                    return self.opened(ws, sid, reply).await;
+                if let Some((attached, reply)) = self.open_ok(rid, result).await? {
+                    return self.opened(ws, attached, reply).await;
                 }
                 return Ok(());
             }
@@ -415,10 +449,16 @@ impl Relay {
         &mut self,
         rid: u64,
         result: Map<String, Value>,
-    ) -> Result<Option<(String, PtyOpenReply)>, End> {
+    ) -> Result<Option<(Attached, PtyOpenReply)>, End> {
         if let Some(open) = self.pending.take_if(|p| p.rid == rid) {
             let reply: PtyOpenReply = serde_json::from_value(Value::Object(result))
                 .map_err(|_| End::Close(close::HUB_LOST, "bad hub reply"))?;
+            if open
+                .expected_epoch
+                .is_some_and(|epoch| reply.epoch != epoch || reply.new)
+            {
+                return Err(End::Close(close::FINAL, "wrong session returned by hub"));
+            }
             if let Some(forget) = open.kill {
                 let rid = self.rid();
                 self.send(&HubRequest::PtyKill {
@@ -429,7 +469,13 @@ impl Relay {
                 })
                 .await?;
             }
-            return Ok(Some((open.sid, reply)));
+            return Ok(Some((
+                Attached {
+                    sid: open.sid,
+                    expected_epoch: open.expected_epoch,
+                },
+                reply,
+            )));
         }
         if let Some(open) = self.superseded.remove(&rid) {
             // A later open of the same sid keeps it attached; old cleanup must not
@@ -495,8 +541,8 @@ impl Relay {
             };
             match msg {
                 HubMessage::Ok { rid, result } => {
-                    if let Some((sid, _)) = self.open_ok(rid, result).await? {
-                        self.cur = Some(sid);
+                    if let Some((attached, _)) = self.open_ok(rid, result).await? {
+                        self.cur = Some(attached);
                     }
                 }
                 HubMessage::Err {
@@ -517,10 +563,10 @@ impl Relay {
     async fn opened(
         &mut self,
         ws: &mut WebSocket,
-        sid: String,
+        attached: Attached,
         reply: PtyOpenReply,
     ) -> Result<(), End> {
-        self.cur = Some(sid);
+        self.cur = Some(attached);
         let mut hello = json!({
             "t": "hello",
             "new": reply.new,

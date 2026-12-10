@@ -355,7 +355,11 @@ impl Conn {
                 rows,
                 spawn,
                 resume,
-            } => self.open(rid, sid, cols, rows, spawn, resume).await,
+                expected_epoch,
+            } => {
+                self.open(rid, sid, (cols, rows), spawn, resume, expected_epoch)
+                    .await
+            }
             HubRequest::PtyDetach { rid, sid } => {
                 let conn = self.id;
                 self.to_session(rid, sid, None, |reply, _| Cmd::Detach {
@@ -364,14 +368,25 @@ impl Conn {
                 })
                 .await;
             }
-            HubRequest::PtyInput { sid, d } => self.input(sid, d).await,
-            HubRequest::PtyResize { sid, cols, rows } => {
+            HubRequest::PtyInput { sid, d, epoch } => self.input(sid, d, epoch).await,
+            HubRequest::PtyResize {
+                sid,
+                cols,
+                rows,
+                epoch,
+            } => {
                 if !valid_sid(&sid) {
                     return self.error(None, None, ErrorCode::BadRequest, "invalid sid".into());
                 }
-                if let Some(tx) = self.ctx.registry.sender::<Cmd>(&sid) {
-                    let _ = tx.send(Cmd::Resize { cols, rows }).await;
-                }
+                self.pty_action(
+                    &sid,
+                    Cmd::Resize {
+                        cols,
+                        rows,
+                        authority: epoch.map(|epoch| (epoch, self.id)),
+                    },
+                )
+                .await;
             }
             HubRequest::PtyKill {
                 rid,
@@ -555,13 +570,21 @@ impl Conn {
         &mut self,
         rid: u64,
         sid: String,
-        cols: u32,
-        rows: u32,
+        (cols, rows): (u32, u32),
         spawn: Option<SpawnPty>,
         resume: Option<Resume>,
+        expected_epoch: Option<u64>,
     ) {
         if !valid_sid(&sid) {
             return self.error(Some(rid), None, ErrorCode::BadRequest, "invalid sid".into());
+        }
+        if expected_epoch.is_some() && spawn.is_some() {
+            return self.error(
+                Some(rid),
+                None,
+                ErrorCode::BadRequest,
+                "expectedEpoch cannot be combined with spawn".into(),
+            );
         }
         if let Some(Err(msg)) = spawn.as_ref().map(check_spawn) {
             return self.error(Some(rid), None, ErrorCode::BadRequest, msg);
@@ -573,8 +596,9 @@ impl Conn {
             viewer: self.viewer(),
             cols,
             rows,
-            spawn,
+            spawn: spawn.map(Box::new),
             resume,
+            expected_epoch,
             reply: self.reply(rid).await,
         };
         self.opened.insert(sid.clone());
@@ -658,7 +682,7 @@ impl Conn {
         }
     }
 
-    async fn input(&self, sid: String, d: String) {
+    async fn input(&self, sid: String, d: String, epoch: Option<u64>) {
         if !valid_sid(&sid) {
             return self.error(None, None, ErrorCode::BadRequest, "invalid sid".into());
         }
@@ -666,9 +690,22 @@ impl Conn {
             let msg = format!("pty.input is limited to {PTY_INPUT_FRAME} bytes");
             return self.error(None, Some(sid), ErrorCode::BadRequest, msg);
         }
-        if let Some(tx) = self.ctx.registry.sender::<Cmd>(&sid) {
-            let from = self.outq.clone();
-            let _ = tx.send(Cmd::Input { d, from }).await;
+        self.pty_action(
+            &sid,
+            Cmd::Input {
+                d,
+                from: self.outq.clone(),
+                authority: epoch.map(|epoch| (epoch, self.id)),
+            },
+        )
+        .await;
+    }
+
+    async fn pty_action(&self, sid: &str, cmd: Cmd) {
+        if cmd.expected_epoch().is_some() {
+            self.ctx.registry.deliver(sid, cmd).await;
+        } else if let Some(tx) = self.ctx.registry.sender::<Cmd>(sid) {
+            let _ = tx.send(cmd).await;
         }
     }
 

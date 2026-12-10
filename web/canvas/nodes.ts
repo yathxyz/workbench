@@ -21,6 +21,7 @@ import { PERSP } from '../places/perspectives';
 import { toast } from '../shell/chrome';
 import { openPicker } from '../shell/palette';
 import { edOpen, edSyncPage } from '../views/editor';
+import { editorLayout } from '../views/editor-layout';
 import { advanceViewNavigation, pageText, registerArtifactView, setView, syncArtifactViews, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ node operations
@@ -77,7 +78,7 @@ export function removeNode(id: string) {
   S.edges = S.edges.filter(e => e.from !== id && e.to !== id);
   S.strokes = S.strokes.filter(s => s.owner !== id);
   if (parent) relayout(parent, true);
-  if (gone?.kind === 'buffer') { edSyncPage(); blockCardsChanged(gone); }
+  if (gone?.kind === 'buffer') { edSyncPage(); editorLayout.syncBoard(); blockCardsChanged(gone); }
   restack(); renderEdges(); updateAllTitles(); renderTree(); dirty();
 }
 export function confirmSessionKill(n: BoardNode, L: LiveEntry): void {

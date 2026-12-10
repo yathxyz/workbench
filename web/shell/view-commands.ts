@@ -2,14 +2,18 @@ import { viewIds } from '../views/registry';
 import { openView } from '../views/switch';
 
 type CommandName = `wb-${string}`;
-type Handler = () => void | Promise<void>;
-const pending = new Map<CommandName, { doc: string; handler: Handler }>();
+type Handler = (...args: number[]) => void | Promise<void>;
+const pending = new Map<CommandName, { doc: string; handler: Handler; numberPrompt?: string }>();
 let runtime: EdwinLisp | undefined;
 
-function publish(L: EdwinLisp, name: CommandName, doc: string, handler: Handler) {
+function publish(L: EdwinLisp, name: CommandName, doc: string, handler: Handler, numberPrompt?: string) {
   if (L.get(name) !== undefined) throw new Error('Duplicate command: ' + name);
-  L.CMD(name, '', '', doc, args => {
-    if (args.length) L.signal('user-error', name + ' takes no arguments');
+  L.CMD(name, numberPrompt ? 'n' + numberPrompt : '', numberPrompt ? 'NUMBER' : '', doc, args => {
+    if (numberPrompt) {
+      if (args.length !== 1 || typeof args[0] !== 'number' || !Number.isFinite(args[0])) return L.signal('user-error', name + ' needs one finite number');
+      return handler(args[0]) ?? false;
+    }
+    if (args.length) return L.signal('user-error', name + ' takes no arguments');
     return handler() ?? false;
   });
 }
@@ -17,17 +21,19 @@ function publish(L: EdwinLisp, name: CommandName, doc: string, handler: Handler)
 // Views mount before Edwin boots. Queue definitions, not invocations; once published,
 // always resolve the command in Edwin so init.scm can replace it.
 export const viewCommands = {
-  register(name: CommandName, doc: string, handler: Handler): void {
-    if (runtime) publish(runtime, name, doc, handler);
+  get ready() { return runtime !== undefined; },
+  register(name: CommandName, doc: string, handler: Handler, numberPrompt?: string): void {
+    if (runtime) publish(runtime, name, doc, handler, numberPrompt);
     else {
       if (pending.has(name)) throw new Error('Duplicate command: ' + name);
-      pending.set(name, { doc, handler });
+      pending.set(name, { doc, handler, numberPrompt });
     }
   },
-  async run(name: CommandName): Promise<void> {
+  async run(name: CommandName, value?: number): Promise<void> {
     if (!runtime) throw new Error('Edwin commands are not ready');
     runtime.resetOps();
-    await runtime.call('call-interactively', [runtime.intern(name)]);
+    if (value === undefined) await runtime.call('call-interactively', [runtime.intern(name)]);
+    else await runtime.call(name, [value]);
   },
 };
 
@@ -86,6 +92,6 @@ export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
       void openView(view, data).catch(() => {});
       return true;
     });
-  for (const [name, { doc, handler }] of pending) publish(L, name, doc, handler);
+  for (const [name, { doc, handler, numberPrompt }] of pending) publish(L, name, doc, handler, numberPrompt);
   pending.clear(); runtime = L;
 }

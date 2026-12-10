@@ -17,6 +17,7 @@ import { openPicker, palSearch } from '../shell/palette';
 import { meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
 import { viewContext } from './context';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
+import { editorLayout, layoutTargets } from './editor-layout';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
 import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
 import { mountOutline, renderOutline } from './outline';
@@ -48,6 +49,7 @@ export function setView(id: string, target?: JsonObject): void {
 type StaticViewName = Exclude<ViewName, `artifact:${string}`>;
 const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
   canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch'],
+  'editor-layout': layoutTargets,
   outline: [], tasks: ['brain'], review: [], agents: ['session', 'observed', 'agent-row'],
 };
 const ARTIFACT_VIEW = 'artifact:';
@@ -196,6 +198,7 @@ export function registerArtifactView(n: ArtifactNode): void {
   document.body.append(element);
   mountView(view, element, viewContext(view.id, openView));
   artifacts.set(n.id, n);
+  editorLayout.syncBoard();
 }
 
 // Board adoption updates surviving nodes in place. A removed/replaced node
@@ -211,6 +214,7 @@ export function syncArtifactViews(): void {
   for (const n of nodeList()) if (n.kind === 'artifact') registerArtifactView(n);
   const active = viewById(VIEW);
   if (active && VIEW.startsWith('artifact:')) $('#view-name')!.textContent = active.title;
+  editorLayout.syncBoard();
 }
 
 export function pickView(): void {
@@ -240,6 +244,7 @@ export function registerViews(): void {
       graphSelect(id); graphCenter(id);
     } }),
     boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: VIEW_TARGETS.editor, receive: openEditorTarget }),
+    editorLayout,
     boardView('outline', 'Outline', { mount: mountOutline, enter: renderOutline }),
     boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, receive: openTaskTarget }),
     boardView('review', 'Review', { mount: mountReview, enter: showReview, leave: hideReview }),

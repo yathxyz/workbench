@@ -6,24 +6,26 @@ import { fitAll, termLines } from '../canvas/camera';
 import { badgeOf, deactivate, mount, placeFrame, renderTree, updateAllTitles } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
 import { shellDefault } from '../canvas/input';
+import { pdfFromPath } from '../cards/pdf';
 import { FICON, folderPath, fullPath, kidsOf, PAD, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
 import { addNode, jumpNode, removeNode, viewCenterWorld } from '../canvas/nodes';
 import { adopt, findFolder, jumpFolder } from '../canvas/selection';
 import { setTags, tagsOf } from '../canvas/tags';
 import { $, clamp, el, uid } from '../core/dom';
-import { activeId, BOOTED, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { activeId, BOOTED, clean, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
-import { allHosts, fsHostId, fsHostKey, fsSplit, hFetch, hostByName, hostByUrl, hostKey } from '../places/filesystem';
+import { allHosts, fsHost, fsHostId, fsHostKey, fsSplit, ghostOpen, hFetch, hostByUrl, hostKey, type FsPath } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
 import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
 import { askName, cmd, fuzzy } from '../shell/palette';
 import { ED, edOpen } from './editor';
+import { followFile } from './file-links';
 import type { ViewContext } from './registry';
-import { isJournal, pages, pageText, setView, VIEW } from './switch';
+import { isJournal, pages, pageText, setView, VIEW, viewNavigation } from './switch';
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
 // Workspace folders and items, plus the files on each host.
@@ -55,27 +57,32 @@ function rgSort(list: RgEntry[]): RgEntry[] {
 export function rgEntries(key: string): RgEntry[] {
   if (key === 'root') {
     const roots = Object.values(S.nodes).filter(n => !n.in || !S.nodes[n.in]).map(rgEntryOf);
+    const hosts = allHosts(), names = new Map<string, number>();
+    for (const h of hosts) names.set(h.name, (names.get(h.name) || 0) + 1);
     return [...rgSort(roots), { key: FS_PREFIX + rgHome(), name: '~ files', kind: 'fsdir', dir: true, fsroot: true },
-      ...allHosts().map(h => ({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' files', kind: 'fsdir', dir: true, fsroot: true, host: h })),
+      ...hosts.map(h => ({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' files' +
+        (names.get(h.name)! > 1 ? ' (' + h.url + ')' : ''), kind: 'fsdir', dir: true, fsroot: true, host: h })),
       ...rgPerspRoots()];
   }
   if (isFs(key)) return rgFsList(key.slice(FS_PREFIX.length));
   if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelList(key);
   return S.nodes[key] ? rgSort(kidsOf(key).map(rgEntryOf)) : [];
 }
-function getListing(path: string, retry = false): Listing {
-  const { h, p: rel } = fsSplit(path);
+export function rgDirectory(path: string, retry = false): Listing {
+  return getListing(fsSplit(path), retry);
+}
+function getListing({ h, p: rel, source, key }: FsPath, retry = false): Listing {
   if (h?.url === null) return { status: 'unknown', message: 'Unknown host @' + h.name };
-  const cached = listings.get(path);
+  const cached = listings.get(key);
   if (cached && !(retry && cached.status === 'failed')) return cached;
 
-  const source = h ? fsHostId(h) : undefined, pre = source ? '@' + source + ':' : '';
+  const pre = source ? '@' + source + ':' : '';
   const settle = (result: ListingResult) => {
-    listings.set(path, result);
+    listings.set(key, result);
     if (result.status === 'ready') {
       const alias = listings.get(result.dir);
       if (!alias || alias.status === 'failed') listings.set(result.dir, result);
-      if (RG.dir === FS_PREFIX + path) applyListing(result);
+      if (RG.dir === FS_PREFIX + key) applyListing(result);
     }
     renderRanger();
     return result;
@@ -84,14 +91,14 @@ function getListing(path: string, retry = false): Listing {
     const base = FS_PREFIX + pre + j.path.replace(/\/$/, '') + '/';
     const entries = j.entries.map(e => ({ key: base + e.name, name: e.name, kind: e.dir ? 'fsdir' : 'file', dir: e.dir, size: e.size, mtime: e.mtime, link: e.link, host: h, meta: e.mount ? 'mount' : e.nlink! > 1 ? 'hardlink ×' + e.nlink : e.link ? '→ ' + e.link : undefined, ino: e.ino, dev: e.dev, nlink: e.nlink, mount: e.mount }));
     if (rel === '~' && !h && !RG.home) RG.home = j.path;
-    return { status: 'ready', dir: rel === '~' ? pre + j.path : path, entries };
+    return { status: 'ready', dir: rel === '~' ? pre + j.path : key, entries };
   }).then(settle, e => settle({ status: 'failed', message: e instanceof Error ? e.message : String(e) }));
   const pending: Listing = { status: 'pending', ready };
-  listings.set(path, pending);
+  listings.set(key, pending);
   return pending;
 }
 export function rgFsList(path: string): RgEntry[] {
-  const listing = getListing(path);
+  const listing = rgDirectory(path);
   return listing.status === 'ready' ? listing.entries : [];
 }
 export function rgParent(key: string): string | null {
@@ -133,12 +140,12 @@ export const lineFrom = (n: BoardNode, line: number) => { const st = pageState(n
 function rgEmpty(key: string, filter = ''): HTMLElement {
   const box = el('div', 'rg-empty');
   if (isFs(key)) {
-    const path = key.slice(FS_PREFIX.length), listing = getListing(path);
+    const path = key.slice(FS_PREFIX.length), listing = rgDirectory(path);
     if (listing.status === 'pending') { box.textContent = 'loading…'; return box; }
     if (listing.status === 'unknown') { box.textContent = listing.message; return box; }
     if (listing.status === 'failed') {
       const button = el('button', null, 'Retry'); button.type = 'button';
-      button.onclick = () => { getListing(path, true); renderRanger(); };
+      button.onclick = () => { rgDirectory(path, true); renderRanger(); };
       box.append(listing.message + ' ', button);
       return box;
     }
@@ -163,8 +170,7 @@ export function rgPreview(e: RgEntry | undefined) {
     const meta = el('div', 'rg-meta'); meta.textContent = [badgeOf(n), folderPath(n) ? 'in ' + folderPath(n) + '/' : 'loose on the canvas', (n as TermNode).cwd && n.kind === 'term' ? 'cwd ' + n.cwd : ''].filter(Boolean).join(' · ');
     box.append(meta, pre); return;
   }
-  const path = e.key.slice(FS_PREFIX.length);
-  const fp = fsSplit(path);
+  const fp = fsSplit(e.key.slice(FS_PREFIX.length)), path = fp.key;
   if (fp.h?.url === null) { pre.textContent = 'Unknown host @' + fp.h.name; box.append(pre); return; }
   if (!filePreviews.has(path)) { filePreviews.set(path, null); hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { filePreviews.set(path, j.text); if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { filePreviews.set(path, '(cannot read)'); }); }
   pre.textContent = filePreviews.get(path) ?? 'loading…'; box.append(pre);
@@ -207,9 +213,11 @@ export function hideNavigator(): void { ++navigation; selection = undefined; }
 function visitDirectory(key: string, wanted?: RowSelection): Listing | undefined {
   ++navigation;
   hashCancelRestore();
+  const fs = isFs(key) ? fsSplit(key.slice(FS_PREFIX.length)) : null;
+  if (fs) key = FS_PREFIX + fs.key;
   RG.dir = key; RG.filter = ''; RG.filtering = false;
   selection = wanted;
-  const listing = isFs(key) ? getListing(key.slice(FS_PREFIX.length), true) : undefined;
+  const listing = fs ? getListing(fs, true) : undefined;
   if (listing?.status === 'ready') applyListing(listing);
   else if (!listing && wanted) applySelection(rgEntries(key));
   renderRanger();
@@ -223,14 +231,20 @@ function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
   if (e.dir && !canvas) return rgGo(e.key);
   if (e.n?.kind === 'frame') return jumpFolder(e.n);
   if (e.n && e.kind === 'iattn' && MODE.v === 'phone') return focusOpen(e.n);   // F-A13: a full-screen card, not a pan of the canvas viewer
+  if (!canvas && e.n?.kind === 'ghost' && !e.n.dir && (e.n.path || e.n.noteId)) return ghostOpen(e.n);
   if (e.n) return e.n.kind === 'buffer' && !canvas ? edOpen(e.n) : jumpNode(e.n);
-  if (e.note) return noteOpen(e.note);
+  if (e.note) return canvas ? rgFileOnCanvas(e.note.path, e.note.line) : noteOpen(e.note);
   if (e.go) return e.go();
   if (e.kind === 'file') {
     const { h, p } = fsSplit(e.key.slice(FS_PREFIX.length));
     if (h) toast('No Edwin connection to @' + h.name);
-    else void navigatorContext.open('editor', { kind: 'file', path: p }).catch(() => {});
+    else return canvas ? rgFileOnCanvas(p) : followFile(p);
   }
+}
+function rgFileOnCanvas(path: string, line?: number) {
+  if (/\.pdf$/i.test(path)) return pdfFromPath(path);
+  const c = viewCenterWorld();
+  return frFileOpen(path, freeSpot(c.x - 210, c.y - 150, 420, 300), line);
 }
 const rgTargets = () => { const { e } = rgCur(); return RG.marks.size ? [...RG.marks] : e ? [e.key] : []; };
 function rgShellHere() {
@@ -288,7 +302,7 @@ export function rgKey(e: KeyboardEvent): boolean {
     case 'PageUp': return sel(i - half * 2), true;
     case 'h': case 'ArrowLeft': case 'Backspace': { const p = rgParent(RG.dir); if (p) rgGo(p, RG.dir); return true; }
     case 'l': case 'ArrowRight': case 'Enter':
-      if (!cur && isFs(RG.dir) && getListing(RG.dir.slice(FS_PREFIX.length)).status === 'failed') rgGo(RG.dir);
+      if (!cur && isFs(RG.dir) && rgDirectory(RG.dir.slice(FS_PREFIX.length)).status === 'failed') rgGo(RG.dir);
       else rgOpen(cur);
       return true;
     case 'o': rgOpen(cur, true); return true;
@@ -351,7 +365,7 @@ export function addrToKey(addr: string): string | null {
 }
 function addrKey(a: BoardAddr): string | null {
   if (a.kind === 'board') { const p = a.path.replace(/^\/+|\/+$/g, ''); if (!p) return 'root'; const f = findFolder(p); if (f) return f.id; const n = boardAt(p); return n ? n.id : null; }
-  if (a.kind === 'fs') { const h = a.host ? hostByName(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
+  if (a.kind === 'fs') { const h = a.host ? fsHost(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
   if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
   if (a.kind === 'journal') { let p = a.path.replace(/^\/+|\/+$/g, ''); if (p === 'today') p = TODAY.replace(/-/g, '/'); else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) p = p.replace(/-/g, '/'); return 'journal:' + p; }
   if (a.kind === 'link') return 'link:' + a.path.replace(/^\/+|\/+$/g, '');
@@ -394,14 +408,15 @@ export async function notesLoad(force?: boolean): Promise<NoteRow[]> {
 const noteFiles = () => NOTES.rows.filter(r => r.kind === 'file');
 export const noteById = (id: string): NoteRow | null => NOTES.rows.find(r => r.id === id) || null;
 function noteAddrPath(r: NoteRow): string { const f = r.kind === 'file' ? r : (NOTES.byPath[r.path] || []).find(x => x.kind === 'file'); const t = (f || r).title.replace(/[#]/g, ''); if (r.kind === 'file') return t; const an = String(r.id).match(/#\^([\w-]+)$/); return t + '#' + r.title.replace(/[#]/g, '') + (an ? '#^' + an[1] : ''); }
-function noteByAddrPath(p: string): NoteRow | null {
+export function noteByAddrPath(p: string): NoteRow | null {
   const am = p.match(/^#?\^([\w-]+)$/); if (am) return NOTES.rows.find(x => String(x.id).endsWith('#^' + am[1])) || null;   // an anchor alone finds its block anywhere
   const segs = p.split('#'), title = segs[0], anchor = segs.length > 1 && /^\^/.test(segs[segs.length - 1]) ? segs.pop() : undefined, heading = segs.length > 1 ? segs[segs.length - 1] : undefined;
   const f = noteFiles().find(r => r.title.toLowerCase() === title.toLowerCase()) || noteFiles().find(r => r.path.replace(/\.(md|org)$/, '').toLowerCase() === title.toLowerCase());
-  if (!f) return null; if (!heading) return f;
+  if (!f) return null;
+  if (!anchor && !heading) return f;
   const rows = NOTES.byPath[f.path] || [];
   if (anchor) { const an = anchor.replace(/^\^/, ''); const r = rows.find(x => String(x.id).endsWith('#^' + an)); if (r) return r; }
-  return rows.find(x => x.kind !== 'file' && x.title.toLowerCase() === heading.toLowerCase()) || null;
+  return heading ? rows.find(x => x.kind !== 'file' && x.title.toLowerCase() === heading.toLowerCase()) || null : null;
 }
 export const LINKS: { g: NotesLinkGraph | null; at: number; p: Promise<NotesLinkGraph | null> | null } = { g: null, at: 0, p: null };
 // A 503 (edwind down or not configured) leaves no index graph; board pages still link among themselves.
@@ -508,9 +523,14 @@ export async function journalOpen(day: string, quiet?: boolean) {
   if (day === 'today') day = TODAY;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { toast('A day is YYYY-MM-DD.'); return null; }
   const p = findPage(day); if (p) { if (VIEW === 'ranger') rgGo(journalKey(day)); else edOpen(p); return p; }
+  const origin = VIEW, nav = viewNavigation;
+  const show = (r: NoteRow) => {
+    if (nav !== viewNavigation) return;
+    if (origin === 'ranger') rgGo(journalKey(day)); else void noteOpen(r, origin);
+  };
   await notesLoad(); const x = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day);
-  if (x) { if (VIEW === 'ranger') rgGo(journalKey(day)); else noteOpen(x.r); return x.r; }
-  try { const r = await hFetch(null, '/api/journal', { method: 'POST', body: JSON.stringify({ day }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); await notesLoad(true); const y = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day); if (!quiet) toast((j.created ? 'Created ' : 'Opened ') + j.path); if (VIEW === 'ranger') rgGo(journalKey(day)); else if (y) noteOpen(y.r); return y ? y.r : null; } catch (e) { toast('Journal: ' + e.message); return null; }
+  if (x) { show(x.r); return x.r; }
+  try { const r = await hFetch(null, '/api/journal', { method: 'POST', body: JSON.stringify({ day }), headers: { 'Content-Type': 'application/json' } }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); await notesLoad(true); const y = journalRows().find(x => x.y + '-' + x.mo + '-' + x.d === day); if (!quiet) toast((j.created ? 'Created ' : 'Opened ') + j.path); if (y) show(y.r); return y ? y.r : null; } catch (e) { toast('Journal: ' + e.message); return null; }
 }
 export function journalStep(delta: number) {
   const cur = journalCurrentDay(), days = journalDays().map(d => d.day);
@@ -548,9 +568,8 @@ export function linkPerspBuild(related: Set<string>): void {
 }
 function ghostIn(f: FrameNode, props: Partial<GhostNode> & { name: string }): GhostNode { const g: GhostNode = { id: uid('n'), kind: 'ghost', ghost: true, in: f.id, order: 1e9, x: f.x + PAD, y: f.y + PAD, w: 300, h: 54, ...props }; S.nodes[g.id] = g; mount(g); renumber(f); relayout(f); return g; }
 export function linkPerspFrom(title: string): void { const e = title && linkEntity(title); if (!e) { toast('No page or note named ' + title); return; } PERSP.linkRoot = e.title; if (perspCur() === 'link') { perspClear(); perspBuild('link'); restack(); renderTree(); renderLinks(); dirty(); toast('Links from ' + e.title); } else perspSet('link'); }
-export function noteOpen(r: { path: string; line: number }) {
-  if (!FR.on) { toast('Notes open as pages, which need edwind.'); return null; }
-  const c = viewCenterWorld(); return frFileOpen(r.path, freeSpot(c.x - 210, c.y - 150, 420, 300), r.line > 1 ? r.line : 0);   // a page when edwind edits it
+export function noteOpen(r: { path: string; line?: number }, origin = VIEW) {
+  return followFile(r.path, r.line, origin);
 }
 function showResolution(r: AddrResolution) {
   if (r.key !== 'root' && r.n?.kind !== 'frame' && !r.entries.length && !isFs(r.key) && !/^(attn|tag|note|journal|link):$/.test(r.key)) rgGo(rgParent(r.key) || 'root', r.key);
@@ -677,7 +696,7 @@ export function registerNavigator2(): void {
         const r = resolveAddr(addr); if (r.error) throw new Error(r.error);
         let entries = r.entries;
         if (isFs(r.key)) {
-          const listing = getListing(r.key.slice(FS_PREFIX.length), true);
+          const listing = rgDirectory(r.key.slice(FS_PREFIX.length), true);
           const result = listing.status === 'pending' ? await listing.ready : listing;
           if (result.status !== 'ready') throw new Error(result.message);
           entries = result.entries;
@@ -689,6 +708,6 @@ export function registerNavigator2(): void {
     { name: 'node_addr', description: 'The address of a node (by board path), or of the active node when path is empty.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
       run: ({ path }: { path?: string } = {}) => { const n = path ? (findNode(path) || findFolder(path)) : activeId && S.nodes[activeId]; if (!n) throw new Error('no node at ' + (path || '(active)')); return addrOf(n); } },
     { name: 'cd_shell', description: 'Send cd to a shell so that it moves to a directory given as an fs: address (fs:/srv or fs:@host/srv). shell: the shell\'s board path; empty = the active shell.', inputSchema: { type: 'object', properties: { addr: { type: 'string' }, shell: { type: 'string' } }, required: ['addr'] },
-      run: ({ addr, shell }: { addr: string; shell?: string }) => { const a = parseAddr(addr); if (!a || a.kind !== 'fs') throw new Error('addr must be fs:[@host]/dir'); const n = shell ? findNode(shell) : activeId && S.nodes[activeId]; if (!n || n.kind !== 'term') throw new Error('no shell at ' + (shell || '(active)')); const h = a.host ? hostByName(a.host) : null; if (a.host && !h) throw new Error('unknown host @' + a.host); if (hostKey(h) !== fsHostKey(n)) throw new Error('that directory is on another host than the shell'); const d = a.path || '~'; const b = live[n.id]?.backend; if (!b) throw new Error('shell not live'); b.input(` cd '${d.replace(/'/g, "'\\''")}'\r`); return `${pathOf(n.id)}: cd ${d}`; } },
+      run: ({ addr, shell }: { addr: string; shell?: string }) => { const a = parseAddr(addr); if (!a || a.kind !== 'fs') throw new Error('addr must be fs:[@host]/dir'); const n = shell ? findNode(shell) : activeId && S.nodes[activeId]; if (!n || n.kind !== 'term') throw new Error('no shell at ' + (shell || '(active)')); const h = a.host ? fsHost(a.host) : null; if (a.host && !h) throw new Error('unknown host @' + a.host); if (hostKey(h) !== fsHostKey(n)) throw new Error('that directory is on another host than the shell'); const d = a.path || '~'; const b = live[n.id]?.backend; if (!b) throw new Error('shell not live'); b.input(` cd '${d.replace(/'/g, "'\\''")}'\r`); return `${pathOf(n.id)}: cd ${d}`; } },
   );
 }

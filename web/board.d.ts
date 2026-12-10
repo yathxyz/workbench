@@ -65,7 +65,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents' | `artifact:${string}`;
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'outline' | 'tasks' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
@@ -285,6 +285,7 @@ interface LiveEntry {
   fit?: XtermFitAddon;
   ro?: ResizeObserver;
   backend?: CardBackend;
+  viewerVisible?: () => boolean;        // mounted borrowed viewer; not proof of session identity
   frame?: HTMLIFrameElement | EdwinFrame | null; // an iframe on artifact and web cards, an Edwin frame on pages
   // artifact bridge
   port?: MessagePort | null;
@@ -543,7 +544,7 @@ type JournalEvent = { seq: number; ts: number } & (
 
 /* Browser to daemon on /pty. */
 type PtyClientMsg =
-  | { t: 'open'; id: string; cmd?: string; attach?: string; parent?: string | null; cwd?: string; cols: number; rows: number; env?: Record<string, string>; spawn?: boolean; shell?: string; resume?: { stream: number; out: number } }
+  | { t: 'open'; id: string; cmd?: string; attach?: string; parent?: string | null; cwd?: string; cols: number; rows: number; env?: Record<string, string>; spawn?: boolean; shell?: string; expectedEpoch?: number; resume?: { stream: number; out: number } }
   | { t: 'in'; d: string }
   | { t: 'resize'; cols: number; rows: number }
   | { t: 'kill'; session?: boolean };   // no session: forget the card, keep nothing
@@ -712,13 +713,21 @@ interface ClipItems { v: 1; cards: CopiedCard[]; strokes: Stroke[]; shapes: Shap
 
 // ---- Edwin, the page editor runtime (window.Ed, window.L; FR line 5764)
 
+interface EdwinMarker {
+  readonly buffer: EdwinBuffer | null;
+  readonly pos: number | null;
+  release(): void;
+}
+
 /* An Edwin buffer: text, point and mark, and its sync state. */
 interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
   pt: number; mark: number | null; markActive: boolean;
-  rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number };
+  rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
+  marker(pos: number, type: 'before' | 'after'): EdwinMarker;
   undo: unknown[]; redo: unknown[]; pendingUndo: unknown;
   shared: boolean; sver: number; ver: number; modified: boolean;
+  brainNote?: unknown;
   meta: { anchors?: PageAnchor[]; [k: string]: unknown };
   inflight?: unknown; queue?: unknown[]; sync?: { gCount?: number };
 }
@@ -727,19 +736,22 @@ interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
 /* An Edwin frame mounted in a page card (contentWindow and src are never set: they tell it from an iframe). */
 interface EdwinFrame {
   buffer: EdwinBuffer; focused: boolean; root: HTMLElement; wroot: unknown; sel: EdwinWindow;
+  recenter: string | null;
   destroy(): void; point(): number; setPoint(p: number): void; lineTop(pos: number): number | null;
+  showBuffer(b: EdwinBuffer): EdwinBuffer;
   posFromPoint(x: number, y: number): number | null;
   focus(): void; blur(): void;
   contentWindow?: never; src?: never;
 }
+interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
-  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null };
+  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
     close(b: EdwinBuffer): void;
-    call(req: { cmd: string; args: unknown[]; ctx: object }): Promise<any>; // any: each edwind command answers its own shape
+    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { ctx: object }): Promise<any>; // any: each edwind command answers its own shape
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
     save(b: EdwinBuffer): Promise<{ error?: { condition: string; report: string } }>;
@@ -752,10 +764,12 @@ interface EdwinApi {
     linkNames?: () => { name: string; ann: string }[];
     applied?: (b: EdwinBuffer, ops: unknown[], origin: string) => unknown;
     wireWindow?: (w: EdwinWindow) => void;
-    renderOverlay?: () => void;
+    renderOverlay?: (f?: EdwinFrame) => void;
+    keepWindowStart?: (w: EdwinWindow, selected: boolean) => boolean;
     postCommand?: (cmd: unknown, b: EdwinBuffer, failed: boolean) => void;
     syncBufferState?: (msg: { t: string; buf?: string }) => void;
     beforeUserInit?: () => void;   // run by Ed.boot between the shipped Scheme files and the user's init.scm
+    stateMaps?: (buffer: EdwinBuffer) => EdwinKeymap[];
   };
   Keymap: new (name?: string | null) => EdwinKeymap;
   message(text: string): void;
@@ -763,7 +777,7 @@ interface EdwinApi {
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
   bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
   setLeaderKey(name: string): void;
-  onFrameEvent(fn: (...args: any[]) => void): void; // any: frame events carry per-event payloads
+  onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
@@ -775,6 +789,7 @@ interface EdwinApi {
   vLineStart(buf: EdwinBuffer, shownLine: number): number;
   windowRows(w: EdwinWindow): number;
   selectFrame(f: EdwinFrame): void;
+  scheduleRender(): void;
   selectWindow(w: EdwinWindow): void;
   windowAt(x: number, y: number): EdwinWindow | null;
   feedKey(key: string): void;
@@ -804,6 +819,7 @@ interface EdwinKeymap { name: string | null; map: Map<string, unknown>; parent: 
 /* Edwin's Scheme bridge (window.L). */
 interface EdwinLisp {
   call(name: string, args?: unknown[]): any; // any: Scheme procedures return their own shapes
+  apply(proc: unknown, args?: unknown[]): unknown;
   get(name: string): unknown;
   set(name: string, v: unknown): unknown;
   intern(name: string): { name: string };
@@ -817,4 +833,8 @@ interface EdwinLisp {
 }
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */
-interface Window { Ed: EdwinApi; L: EdwinLisp }
+interface Window {
+  Ed: EdwinApi;
+  L: EdwinLisp;
+  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null };
+}

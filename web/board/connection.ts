@@ -9,6 +9,7 @@ import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
 import { $, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
+import { frWarnBeforeUnload } from '../pages/edwin';
 import { toast } from '../shell/chrome';
 import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits } from '../views/agents';
 import { renderRanger } from '../views/navigator';
@@ -70,6 +71,21 @@ function barRender() {
 }
 // Session facts from /rpc: sessions replaces, session upserts, gone deletes and leaves a tombstone (§3.5.3).
 export const SESS: Record<string, SessionSummary> = {}, TOMBS = new Set<string>();
+const sessWatchers = new Set<{ refresh: () => void }>();
+let sessNotifyQueued = false;
+export function watchSessions(refresh: () => void, life: AbortSignal): void {
+  if (life.aborted) return;
+  const watcher = { refresh };
+  sessWatchers.add(watcher);
+  life.addEventListener('abort', () => sessWatchers.delete(watcher), { once: true });
+  refresh();
+}
+function notifySessions() {
+  if (sessNotifyQueued || !sessWatchers.size) return;
+  sessNotifyQueued = true;
+  // A full snapshot replaces the listing atomically for viewers, including an empty snapshot.
+  queueMicrotask(() => { sessNotifyQueued = false; for (const { refresh } of sessWatchers) refresh(); });
+}
 function sessChanged(sid: string): void { if (S?.nodes[sid]) { updateTitle(S.nodes[sid]); live[sid]?.backend?.refresh?.(); } if (MESH_PANE.node?.id === sid) live.$agents?.backend?.refresh?.(); clearTimeout((sessChanged as SessTimerFn).t); (sessChanged as SessTimerFn).t = setTimeout(sessShown, 250); }
 // The Folders tree, the outline and the navigator show each agent card's state (30 §1.6): redraw them only when one
 // changed, since a running card's info arrives every 500 ms and a redraw replaces the rows under the pointer.
@@ -88,6 +104,7 @@ export function sessPut(x: SessionSummary | undefined, was = x && SESS[x.sid]?.s
   const choices = ACP_FOLD_CHOICES.get(x.sid);
   if (choices && choices.epoch !== x.createdAt) ACP_FOLD_CHOICES.delete(x.sid);
   SESS[x.sid] = x; sessChanged(x.sid); attnSignal(x.sid, was, x.state);
+  notifySessions();
   // Without a card that signal has no name: the harness's own record of the session has one (F-A47).
   const o = x.kind === 'acp' && ACP_BAD.has(x.state) && !S?.nodes[x.sid] ? Object.values(OBS).find(o => obsSess(o) === x) : undefined;
   if (o) attnSignal(o.id, was, x.state, meshName(o));
@@ -104,12 +121,13 @@ export const RPC_EVENTS: RpcEventHandlers = {
       if (b instanceof AcpBackend && b.n.id === sid) b.transcript?.forgetChoices();
     }
     statusRender(); meshChanged(); // a reconnect can replace the last surviving session with an empty list
+    notifySessions();
   },
   session: m => sessPut(m.session),
   gone: m => {
     TOMBS.add(m.sid + ' ' + m.epoch);
     if (ACP_FOLD_CHOICES.get(m.sid)?.epoch === m.epoch) ACP_FOLD_CHOICES.delete(m.sid);
-    if (SESS[m.sid]?.createdAt === m.epoch) delete SESS[m.sid];
+    if (SESS[m.sid]?.createdAt === m.epoch) { delete SESS[m.sid]; notifySessions(); }
     live[m.sid]?.backend?.goneElsewhere?.(m.epoch); if (MESH_PANE.node?.id === m.sid) live.$agents?.backend?.goneElsewhere?.(m.epoch); sessChanged(m.sid);
     const attach = live.$agentsAttach?.backend;
     if (attach instanceof PtyBackend && attach.n.id === m.sid) attach.goneElsewhere(m.epoch);
@@ -198,6 +216,10 @@ export function registerConnection(): void {
   addEventListener('online', () => { wakeAll(); netKick(); });
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
-  addEventListener('beforeunload', e => { if (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
+  addEventListener('beforeunload', e => {
+    if (frWarnBeforeUnload() || (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
+      e.preventDefault(); e.returnValue = '';
+    }
+  });
   $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value; $('#ask')!.hidden = true; const cb = askCb; askCb = null; cb?.(v); PLACE.at = null; });
 }

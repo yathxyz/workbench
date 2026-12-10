@@ -471,7 +471,7 @@ export function registerTasks(): void {
       return pathOf(pdfFromPath(str(file)).id);
     },
   }, {
-    name: 'open_file', description: 'Open a file on this host in an Edwin frame, or focus its existing frame. Use an absolute path or ~/ for the home directory. An optional line moves point to that line (from 1). Answers the file and line.',
+    name: 'open_file', description: 'Open a file on this host as an Edwin page card on the canvas, or focus its existing card. Use an absolute path or ~/ for the home directory. An optional line moves point to that line (from 1). Answers the file and line.',
     inputSchema: { type: 'object', properties: { file: { type: 'string' }, line: { type: 'integer', minimum: 1 } }, required: ['file'] },
     run: async ({ file, line }: { file: string; line?: number }) => {
       if (typeof file !== 'string' || !/^(\/|~(?:\/|$))/.test(file)) throw new Error('file must be an absolute path or start with ~/');

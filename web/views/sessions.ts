@@ -1,4 +1,4 @@
-import { SESS } from '../board/connection';
+import { SESS, watchSessions } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
 import { AcpBackend, type AcpComposerDraft, mountAcp } from '../cards/agent';
@@ -6,27 +6,40 @@ import { el } from '../core/dom';
 
 export const OBS: Record<string, ObservedSession> = Object.create(null);
 export type SessionRef = { sid: string; epoch: number; source: string };
-export type SessionViewer = { node: TermNode | AcpNode; live: LiveEntry; detach(): void };
+export type SessionViewer = { node: TermNode | AcpNode; live: LiveEntry; detach(): void; reveal(): void };
 
-// Detached composer text belongs to this page, not the board or the hub.
-const drafts = new Map<string, { epoch: number; draft: AcpComposerDraft }>();
+// Detached drafts belong to this page and their bound incarnation, even
+// while a session snapshot temporarily omits it.
+const drafts = new Map<string, AcpComposerDraft>();
+const panelDrafts = new Map<string, AcpComposerDraft>();
 
 // Mount the control, not a canvas card. Only the explicit observed-terminal
 // action owns a helper process; a hub session is always borrowed.
-function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef): SessionViewer {
+function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef, visible?: () => boolean): SessionViewer {
   const host = el('div', 'mesh-live k-' + node.kind), hdr = el('div', 'hdr'), body = el('div', 'body');
   hdr.append(el('i', 'dot'), el('span', 'badge')); host.append(hdr, body); at.append(host);
-  const live: LiveEntry = { el: host, hdr, body };
-  const key = ref && node.kind === 'acp' ? JSON.stringify([ref.source, ref.sid]) : '';
+  const live: LiveEntry = { el: host, hdr, body, viewerVisible: visible };
+  const key = ref && node.kind === 'acp' ? JSON.stringify([ref.source, ref.sid, ref.epoch]) : '';
+  const store = visible ? panelDrafts : drafts;
   if (node.kind === 'acp') {
-    const saved = drafts.get(key);
-    mountAcp(node, live, ref, saved && saved.epoch === ref?.epoch ? saved.draft : undefined);
-    drafts.delete(key);
+    mountAcp(node, live, ref, store.get(key));
+    store.delete(key);
   } else mountTerm(node, live, ref?.epoch);
-  return { node, live, detach() {
+  const reveal = () => {
+    if (visible?.() === false) return;
+    if (live.backend instanceof AcpBackend) live.backend.reveal();
+    else live.fitNow?.();
+  };
+  const focusLife = visible && node.kind === 'acp' ? new AbortController() : undefined;
+  if (focusLife) {
+    addEventListener('focus', reveal, { signal: focusLife.signal });
+    document.addEventListener('visibilitychange', reveal, { signal: focusLife.signal });
+  }
+  return { node, live, reveal, detach() {
+    focusLife?.abort();
     if (key && live.backend instanceof AcpBackend) {
       const draft = live.backend.composerDraft();
-      if (draft.text) drafts.set(key, { epoch: ref!.epoch, draft });
+      if (draft.text) store.set(key, draft);
     }
     if (node.kind === 'term' && node._attach) live.backend?.kill?.(); else live.backend?.dispose?.();
     live.ro?.disconnect(); clearTimeout(live.fitT); host.remove();
@@ -55,11 +68,12 @@ export const sessionClient = {
   list: () => listings,
   canAttach,
   resolve,
-  attach(at: HTMLElement, ref: SessionRef, name?: string): SessionViewer {
+  watch: watchSessions,
+  attach(at: HTMLElement, ref: SessionRef, name?: string, visible?: () => boolean): SessionViewer {
     const s = resolve(ref.sid, ref.epoch, ref.source);
     if (!canAttach(s)) throw new Error('No session viewer on ' + s.host);
     const base = { id: s.sid, name: name ?? s.acp?.title ?? s.sid, x: 0, y: 0, w: 560, h: 520 };
     return mountViewer(at, s.kind === 'acp' ? { ...base, kind: 'acp', agent: s.acp?.agent || '', cwd: s.cwd || '' }
-      : { ...base, kind: 'term', backend: 'pty', env: {} }, ref);
+      : { ...base, kind: 'term', backend: 'pty', env: {} }, ref, visible);
   },
 };

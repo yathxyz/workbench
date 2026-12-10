@@ -69,8 +69,8 @@ interface AcpReplayPlace {
   point?: AcpReplayAnchor; mark?: AcpReplayAnchor; start?: AcpReplayAnchor;
   expectedPoint: number; expectedMark: number | null;
 }
-// Only the Agents detail pane has a foldable reader. Its most recent 16 non-default sessions (including
-// the mounted one, if any) survive remount. No journal item, reader or editor is retained by this cache.
+// The Agents detail pane keeps its most recent 16 non-default sessions (including the mounted one).
+// Panel readers keep their own folds on the mounted reader, never in the Agents cache.
 const ACP_FOLD_LIMIT = 16;
 type AcpOverrides = Map<string, true | AcpFirstChunk>;
 export const ACP_FOLD_CHOICES = new Map<string, { epoch: number; items: AcpOverrides }>();
@@ -127,8 +127,9 @@ export class AcpTranscript {
   readonly frame: EdwinFrame;
   private readonly sid: string;
   private scrollPaused = false;
-  constructor(sid: string, buf: EdwinBuffer, frame: EdwinFrame) {
-    this.sid = sid; this.buf = buf; this.frame = frame;
+  private readonly persistChoices: boolean;
+  constructor(sid: string, buf: EdwinBuffer, frame: EdwinFrame, persistChoices: boolean) {
+    this.sid = sid; this.buf = buf; this.frame = frame; this.persistChoices = persistChoices;
     this.wireScroll();
   }
   // Edwin virtualizes lines, not scrollTop. Its wheel moves point only in the selected frame,
@@ -156,7 +157,8 @@ export class AcpTranscript {
         const visible = clamp(line, next, next + rows - 1);
         this.scrollPaused = visible === line && pt >= tail;
         frame.setPoint(visible === line ? pt : Ed.vLineStart(buf, visible));
-      }
+      } else return;
+      ACP_READERS.get(buf)?.scheduleSeen();
     };
     root.addEventListener('wheel', e => {
       if (!view(e) || !e.deltaY) return;
@@ -190,9 +192,19 @@ export class AcpTranscript {
       if (name === 'evil-goto-line' || name === 'end-of-buffer') this.scrollPaused = false;
     }
     this.readFolds();
+    ACP_READERS.get(this.buf)?.scheduleSeen();
   }
   get canFold() { return !!(FR.Ed!.setBufferFolds && FR.Ed!.getBufferFolds); }
   get painting() { return !!(this.remainder || this.replacement); }
+  showsResult(item: AcpItem) {
+    const r = this.ranges.get(item), { frame, buf } = this, w = frame.sel;
+    if (!r?.length || frame.buffer !== buf || this.scrollPaused || !w.view.clientHeight) return false;
+    // The final blank lines are tail sentinels, not the result. Check the last
+    // content line of this item against Edwin's actual, virtualized viewport.
+    const start = this.start(r.index), pos = start + Math.max(0, r.length - 2);
+    const Ed = FR.Ed!, row = Ed.vLineNo(buf, pos) - Ed.vLineNo(buf, w.start);
+    return row >= 0 && row < Ed.windowRows(w) && frame.lineTop(pos) != null;
+  }
   private start(index: number) {
     let sum = 0;
     for (; index > 0; index &= index - 1) sum += this.sums[index];
@@ -236,8 +248,8 @@ export class AcpTranscript {
     } else {
       if (!this.preferences) {
         this.preferences = new Map();
-        const s = SESS[this.sid];
-        if (this.epoch !== null && (!s || s.createdAt === this.epoch) && !ACP_READERS.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
+        const s = this.persistChoices ? SESS[this.sid] : undefined;
+        if (this.persistChoices && this.epoch !== null && (!s || s.createdAt === this.epoch) && !ACP_READERS.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
           ACP_FOLD_CHOICES.set(this.sid, { epoch: this.epoch, items: this.preferences });
           if (ACP_FOLD_CHOICES.size > ACP_FOLD_LIMIT) ACP_FOLD_CHOICES.delete(ACP_FOLD_CHOICES.keys().next().value!);
         }
@@ -247,7 +259,7 @@ export class AcpTranscript {
   }
   private dropEmptyChoices() {
     if (!this.preferences || this.preferences.size) return;
-    if (ACP_FOLD_CHOICES.get(this.sid)?.items === this.preferences) ACP_FOLD_CHOICES.delete(this.sid);
+    if (this.persistChoices && ACP_FOLD_CHOICES.get(this.sid)?.items === this.preferences) ACP_FOLD_CHOICES.delete(this.sid);
     this.preferences = undefined;
   }
   forgetChoices() {
@@ -329,7 +341,9 @@ export class AcpTranscript {
   navigate(action: AcpNavigationAction, desired?: boolean, nativeOpen?: string) {
     this.place = undefined;
     const frame = this.frame, backend = ACP_READERS.get(this.buf)!;
-    if (action === 'follow') { this.scrollPaused = false; frame.setPoint(Math.max(0, this.buf.rope.length - 1)); return; }
+    if (action === 'follow') {
+      this.scrollPaused = false; frame.setPoint(Math.max(0, this.buf.rope.length - 1)); backend.scheduleSeen(); return;
+    }
     const tools = action.endsWith('tool');
     if (action === 'fold' || action === 'fold-all' || tools) {
       // Before the scheduled first/reset paint, point and preferences can still belong to
@@ -416,7 +430,7 @@ export class AcpTranscript {
     // Read before an epoch switch or the first splice: the splice invalidates every owner range.
     if (reset || dirty.size || this.painting) this.readFolds(false);
     if (epoch !== this.epoch) {
-      const saved = ACP_FOLD_CHOICES.get(this.sid);
+      const saved = this.persistChoices ? ACP_FOLD_CHOICES.get(this.sid) : undefined;
       this.preferences = saved?.epoch === epoch ? saved.items : undefined;
       if (saved && this.preferences) { ACP_FOLD_CHOICES.delete(this.sid); ACP_FOLD_CHOICES.set(this.sid, saved); }
       this.place = undefined; this.epoch = epoch;
@@ -633,10 +647,12 @@ export class AcpBackend implements CardBackend {
     this.connect();
   }
   get dead() { return this.gone || this.missing || !this.sum?.alive; }
-  get parked() { return false; }
+  get parked() { return this.L.viewerVisible?.() === false; }
+  private get heldSubmission() { return this.L.viewerVisible ? this.submission : undefined; }
+  private get composerLocked() { return this.sending || !!this.heldSubmission; }
   state(): SessionState | '' { return this.gone || this.missing ? 'exited' : ACP_STATES.has(this.sum?.state) ? this.sum!.state : ''; }
   stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
-  promptable(): boolean { return !this.dead && !this.sum!.fault && this.sum!.acp?.activity === 'none' && !this.sending && this.replayed && this.ws?.readyState === 1; }
+  promptable(): boolean { return !this.parked && !this.dead && !this.sum!.fault && this.sum!.acp?.activity === 'none' && !this.sending && this.replayed && this.ws?.readyState === 1; }
   modeNow(): string { return this.modeSeen ?? (this.sum?.acp?.modeId || this.session.modes?.currentModeId || ''); }   // the agent's latest word wins
   mode(): string { return this.modeWanted ?? this.modeNow(); }
   private matchesViewer(s?: SessionSummary): boolean {
@@ -644,11 +660,13 @@ export class AcpBackend implements CardBackend {
   }
   connect() {
     if (this.disposed) return;
+    if (this.L.viewerVisible && !this.matchesViewer(SESS[this.n.id])) return this.goneElsewhere();
     clearTimeout(this.timer); WAKE.delete(this);
     this.waitHub = false; this.final = false; this.opened = false; this.helloSeen = false; this.replayed = false;   // per connection (F-A4)
     const n = this.n, ws = this.ws = new WebSocket(hWs(null, '/acp'));
     ws.onopen = () => {
       if (this.disposed || ws !== this.ws || ws.readyState !== 1) return;
+      if (this.L.viewerVisible && !this.matchesViewer(SESS[n.id])) return this.goneElsewhere();
       ws.send(JSON.stringify({ t: 'open', id: n.id, since: this.seq, ...(this.spawn ? { agent: n.agent, cwd: n.cwd } : this.epoch != null ? { epoch: this.epoch } : {}) }));
       this.opened = true;
     };
@@ -658,7 +676,8 @@ export class AcpBackend implements CardBackend {
   }
   onMessage(m: AcpServerMsg) {
     if (this.disposed || this.agents && this.gone) return;
-    if ((m.t === 'hello' || m.t === 'info') && (!this.matchesViewer(m.info) || !this.matchesViewer(SESS[this.n.id]))) {
+    const summary = m.t === 'hello' || m.t === 'info';
+    if (summary && !this.matchesViewer(m.info) || (summary || this.L.viewerVisible) && !this.matchesViewer(SESS[this.n.id])) {
       this.goneElsewhere(); return;
     }
     if (m.t === 'hello') {
@@ -679,7 +698,7 @@ export class AcpBackend implements CardBackend {
     } else if (m.t === 'ev') this.fold(m.ev);
     else if (m.t === 'replayed') {
       this.seq = Math.max(this.seq, m.head || 0); this.replayed = true; this.unheld.clear(); this.syncStatus();
-      this.sending = false; this.schedule(); // no echo yet: make the text editable but still recognize its ID
+      this.sending = false; this.schedule(); // replay ending without an echo does not resolve a submission
     }
     else if (m.t === 'info') this.setInfo(m.info || {} as AcpInfo);
     else if (m.t === 'error') this.onError(m);
@@ -704,7 +723,10 @@ export class AcpBackend implements CardBackend {
     else this.add({ k: 'note', cls: 'err', text: why });
     const p = ctx?.req != null && ctx.epoch === this.epoch ? this.pending.get(ctx.req) : null;
     if (p) { if (m.code === 'stale' || m.code === 'already_resolved') this.retireRequest(ctx!.req!); else p.sent = false; }
-    if (ctx?.t === 'prompt' && ctx.submissionId === this.submission?.id) this.sending = false;
+    if (ctx?.t === 'prompt' && ctx.submissionId === this.submission?.id) {
+      if (this.heldSubmission && m.code === 'receipt_unavailable') this.sending = false;
+      else this.draftEdited();
+    }
     if (ctx?.t === 'set_mode') this.modeWanted = null;
     this.schedule();
   }
@@ -726,10 +748,10 @@ export class AcpBackend implements CardBackend {
     if (NET.state !== 'signed_out' && NET.state !== 'forbidden') this.timer = setTimeout(() => this.connect(), backoff(this.tries++));
   }
   wake() { if (!this.disposed && !this.final && this.ws?.readyState! > 1) { this.tries = 0; this.connect(); } }
-  reconnect() { if (!this.disposed && this.ws?.readyState! > 1) { this.tries = 0; this.failed = null; this.connect(); } }
+  reconnect() { if (!this.parked && !this.disposed && this.ws?.readyState! > 1) { this.tries = 0; this.failed = null; this.connect(); } }
   // /rpc or /acp `gone`: the session was forgotten in another tab or by wb; never respawn on our own (ROB-19)
   goneElsewhere(epoch?: number | null) {
-    if (epoch != null && ACP_FOLD_CHOICES.get(this.n.id)?.epoch === epoch) ACP_FOLD_CHOICES.delete(this.n.id);
+    if (!this.L.viewerVisible && epoch != null && ACP_FOLD_CHOICES.get(this.n.id)?.epoch === epoch) ACP_FOLD_CHOICES.delete(this.n.id);
     if (this.disposed || this.restarting || this.gone) return;
     if (epoch != null && (epoch === this.ended || (this.epoch != null && epoch !== this.epoch))) return;   // F-A3: our own restart's old epoch
     this.gone = true; this.final = true; clearTimeout(this.timer); WAKE.delete(this); this.L.el.classList.remove('net-wait');
@@ -740,42 +762,62 @@ export class AcpBackend implements CardBackend {
   setInfo(info: AcpInfo) {
     const { session, ...sum } = info;
     if (session) this.session = session;
-    this.sum = sum; sessPut(sum); this.schedule();
+    this.sum = sum; if (!this.L.viewerVisible) sessPut(sum); this.schedule();
   }
   refresh() {   // sessChanged: /rpc may carry a fresher summary of the same incarnation
     const s = SESS[this.n.id]; if (s && s.createdAt === this.epoch && this.matchesViewer(s)) this.sum = s;
-    this.schedule(); this.maybeSeen();
+    this.schedule();
+    if (!this.L.viewerVisible) this.maybeSeen();
   }
   send(m: AcpClientMsg, ctx?: AcpReqCtx, early?: boolean): boolean {   // early: also before this connection's hello, for requests the epoch guards
-    if (this.agents && (this.disposed || this.gone || !this.helloSeen || !this.matchesViewer(SESS[this.n.id]))) return false;
+    const viewer = this.viewer;
+    if (this.parked || viewer && (this.disposed || this.gone || !this.helloSeen || this.epoch !== viewer.epoch || !this.matchesViewer(SESS[this.n.id]))) return false;
     if (!this.opened || this.ws?.readyState !== 1 || !(early || this.helloSeen)) return false;
     if (ctx) { m.rid = ++this.rid; this.rids.set(m.rid, ctx); if (this.rids.size > 100) this.rids.delete(this.rids.keys().next().value!); }
     this.ws!.send(JSON.stringify(m)); return true;
   }
-  prompt(text: string, composer?: boolean) {
-    const blocks: JsonObject[] = [{ type: 'text', text }];
-    if (new TextEncoder().encode(JSON.stringify(blocks)).length > PROMPT_MAX) throw new Error(this.n.name + ': the prompt is over 8 MiB');
+  private sendPrompt(text: string, submissionId?: string) {
+    if (this.parked) throw new Error(this.n.name + ': the session viewer is hidden');
     if (!this.promptable()) {
       const s = this.sum!;
       throw new Error(this.n.name + (this.dead ? ' is not running' : s.fault ? ' has a fault: ' + vtext(s.fault.message) : s.acp?.activity !== 'none' || this.sending ? ' is busy' : ' is not connected'));
     }
-    // Only the composer needs a replayable acknowledgement. The ID is opaque and
-    // generated even on plain HTTP, where the browser may not expose randomUUID.
-    const submissionId = composer ? crypto.randomUUID?.() ??
-      Array.from(crypto.getRandomValues(new Uint32Array(4)), x => x.toString(16).padStart(8, '0')).join('') : undefined;
-    if (!this.send({ t: 'prompt', blocks, ...(submissionId ? { submissionId, epoch: this.epoch! } : {}) },
+    const blocks: JsonObject[] = [{ type: 'text', text }];
+    if (new TextEncoder().encode(JSON.stringify(blocks)).length > PROMPT_MAX) throw new Error(this.n.name + ': the prompt is over 8 MiB');
+    const epoch = this.viewer?.epoch ?? (submissionId ? this.epoch! : undefined);
+    if (!this.send({ t: 'prompt', blocks, epoch, submissionId },
       { t: 'prompt', submissionId })) throw new Error(this.n.name + ' is not connected');
-    if (submissionId) { this.submission = { id: submissionId, text }; this.sending = true; }
+  }
+  submit() {
+    const text = this.L.ta.value;
+    if (this.parked || !text.trim() || this.composerLocked || this.editor) return;
+    // Only the composer needs a replayable acknowledgement. Plain HTTP may not expose randomUUID.
+    const id = crypto.randomUUID?.() ??
+      Array.from(crypto.getRandomValues(new Uint32Array(4)), x => x.toString(16).padStart(8, '0')).join('');
+    try { this.sendPrompt(text, id); } catch (e) { toast(e.message); return; }
+    this.submission = { id, text };
+    this.sending = this.L.ta.readOnly = true;
     this.schedule();
   }
-  submit() { const text = this.L.ta.value; if (!text.trim() || this.sending || this.editor) return; try { this.prompt(text, true); } catch (e) { toast(e.message); } }
+  retrySubmission() {
+    const submission = this.heldSubmission;
+    if (!submission || !this.promptable()) return;
+    // The hub deduplicates this exact submission. If it already accepted it,
+    // the retry won't produce another journal echo; keep the draft unconfirmed.
+    try { this.sendPrompt(submission.text, submission.id); } catch (e) { toast(e.message); }
+  }
+  discardSubmission() {
+    if (this.parked || this.disposed || this.sending || !this.heldSubmission) return;
+    this.L.ta.value = '';
+    this.draftEdited();
+  }
   editorAvailability() {
     const b = $('.ag-edit', this.L.body) as HTMLButtonElement | null; if (!b) return;
     b.hidden = !frPromptAvailable();
-    b.disabled = !!this.disposed || this.L.ta.disabled || this.sending || !!this.editor;
+    b.disabled = this.parked || !!this.disposed || this.L.ta.disabled || this.composerLocked || !!this.editor;
   }
   mountTranscript() {
-    if (!this.agents || this.transcriptTried || this.disposed || !frPromptAvailable()) return;
+    if (!this.agents || this.transcriptTried || this.disposed || this.parked || !frPromptAvailable()) return;
     this.transcriptTried = true;   // decide on the first ready transition, never after the user leaves a control
     if (this.L.el.contains(document.activeElement) || this.editor
         || [...this.pending.values()].some(p => p.kind === 'elicitation' && p.request.mode !== 'url')) return;
@@ -789,7 +831,7 @@ export class AcpBackend implements CardBackend {
       host.setAttribute('role', 'region'); host.setAttribute('aria-label', 'Agent transcript');
       frame = Ed.makeFrame(host, { buffer: buf, kind: 'card', fontSize: FR_FONT });
       $('.ed-input', host)!.setAttribute('aria-label', 'Agent transcript keyboard input');
-      reader = new AcpTranscript(this.n.id, buf, frame);
+      reader = new AcpTranscript(this.n.id, buf, frame, !this.L.viewerVisible);
       frTranscriptKeymap(reader.canFold);
     } catch (e) {
       this.destroyTranscript(buf, frame ?? Ed.E.frames.find(f => f.root === host) ?? null);
@@ -819,7 +861,7 @@ export class AcpBackend implements CardBackend {
     this.changed = new Set(this.items);
   }
   composerKey(e: KeyboardEvent): boolean {
-    if (!frPromptAvailable() || e.isComposing) { this.editPrefix = 0; return false; }
+    if (this.parked || !frPromptAvailable() || e.isComposing) { this.editPrefix = 0; return false; }
     if (e.key === 'Control') return false;   // releasing Ctrl between the two chords keeps the prefix
     const ctrl = e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey, key = e.key.toLowerCase(), now = performance.now();
     if (ctrl && key === 'c') { this.editPrefix = now; return false; }   // a lone C-c still copies
@@ -829,8 +871,9 @@ export class AcpBackend implements CardBackend {
     e.preventDefault(); e.stopPropagation(); this.editPrompt(); return true;
   }
   editPrompt() {
+    if (this.parked) return;
     if (this.editor) { this.editor.frame.focus(); return; }
-    if (!frPromptAvailable() || this.disposed || this.L.ta.disabled || this.sending) return;
+    if (!frPromptAvailable() || this.disposed || this.L.ta.disabled || this.composerLocked) return;
     const Ed = FR.Ed!, L = FR.L!, root = el('div', 'ag-editor'), head = el('div', 'ag-editor-head'), host = el('div', 'ag-editor-host');
     const send = el('button', '', 'Send · C-c C-c'), back = el('button', '', 'Back · C-c C-k');
     send.type = back.type = 'button'; send.onclick = () => this.finishPrompt(true); back.onclick = () => this.finishPrompt(false);
@@ -852,11 +895,11 @@ export class AcpBackend implements CardBackend {
     }
   }
   finishPrompt(send: boolean, focus = true) {
-    const ed = this.editor; if (!ed) return;
+    const ed = this.editor; if (!ed || !this.disposed && this.parked) return;
     this.editor = null; ACP_DRAFTS.delete(ed.buf);
     const text = ed.buf.text;
     if (ed.buf.modified || text !== this.L.ta.value) this.draftEdited();
-    this.L.ta.value = text; this.L.ta.readOnly = this.sending;
+    this.L.ta.value = text; this.L.ta.readOnly = this.composerLocked;
     try { ed.frame.destroy(); } finally {
       try { FR.L!.call('kill-buffer', [ed.buf]); } finally { ed.root.remove(); this.editorAvailability(); }
     }
@@ -871,8 +914,9 @@ export class AcpBackend implements CardBackend {
     this.submission = undefined; this.sending = false; this.schedule();
   }
   input(d: string) {   // duck typing: a trailing \r prompts (or throws); anything else drafts into the composer
+    if (this.parked || this.heldSubmission) return;
     if (!d.endsWith('\r')) { this.draftEdited(); this.L.ta.value += d; return; }
-    this.prompt(d.slice(0, -1));
+    this.sendPrompt(d.slice(0, -1));
   }
   private echoed(text: string) {
     this.draftEdited();
@@ -928,14 +972,38 @@ export class AcpBackend implements CardBackend {
     }
   }
   dispose() { this.stop(); try { this.ws?.close(); } catch {} }   // the card went in another tab: close here, the session is not ours to end
-  maybeSeen() {   // seen only when the user can see the result (§3.4.6)
+  reveal() {
+    if (this.disposed || this.parked) return;
+    this.mountTranscript(); this.schedule();
+  }
+  private unreadResult() {
     const s = this.sum, a = s?.acp;
-    if (!a || (s.state !== 'done' && s.state !== 'error') || a.headSeq <= a.seenSeq || this.seenSent >= a.headSeq) return;
-    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    if (this.agents
+    if (a && (s.state === 'done' || s.state === 'error') && a.headSeq > a.seenSeq && a.headSeq > this.seenSent) return a.headSeq;
+  }
+  scheduleSeen() {
+    if (this.L.viewerVisible && this.unreadResult() !== undefined) this.schedule(true);
+  }
+  private resultVisible() {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.k === 'sep' || item.k === 'status') continue;
+      if (this.transcript) return this.transcript.showsResult(item);
+      if (!item.el) return false;
+      const log = this.L.logEl, bottom = item.el.getBoundingClientRect().bottom, box = log.getBoundingClientRect();
+      return bottom > box.top && bottom <= box.bottom;
+    }
+    return false;
+  }
+  maybeSeen() {   // seen only when the user can see the result (§3.4.6)
+    const head = this.unreadResult();
+    if (head === undefined || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (this.L.viewerVisible) {
+      if (this.parked || this.editor || !this.L.el.contains(document.activeElement) ||
+          !this.replayed || this.seq < head || this.changed.size || this.transcript?.painting || !this.resultVisible()) return;
+    } else if (this.agents
       ? VIEW !== 'agents' || live.$agents !== this.L || this.L.el.hidden || !this.L.el.getClientRects().length
       : VIEW !== 'canvas' || activeId !== this.n.id) return;
-    if (this.send({ t: 'seen', seq: a.headSeq })) this.seenSent = a.headSeq;
+    if (this.send({ t: 'seen', seq: head })) this.seenSent = head;
   }
   text(max = 40): string {   // the transcript's last lines as plain text: read_node, snapshots, the navigator
     const out: string[] = [];
@@ -1091,10 +1159,10 @@ export class AcpBackend implements CardBackend {
   private controlsDirty = true;
   schedule(textOnly = false) {
     if (!textOnly) this.controlsDirty = true;
-    if (!this.raf && !this.disposed) this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); });
+    if (!this.raf && !this.disposed && !this.parked) this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); });
   }
   render() {
-    const L = this.L, log = L.logEl; if (this.disposed || !log) return;
+    const L = this.L, log = L.logEl; if (this.disposed || this.parked || !log) return;
     const reader = this.transcript;
     if (reader) {
       if (reader.frame.buffer !== reader.buf || !FR.Ed!.E.buffers.includes(reader.buf)) this.fallbackTranscript(reader);
@@ -1115,10 +1183,12 @@ export class AcpBackend implements CardBackend {
       this.changed.clear();
       if (stick) log.scrollTop = log.scrollHeight;
     }
-    if (!this.controlsDirty) return;
-    this.controlsDirty = false;
-    this.renderPlan(); this.renderPending(); this.paint();
-    if (live.$agents === L) meshRender();
+    if (this.controlsDirty) {
+      this.controlsDirty = false;
+      this.renderPlan(); this.renderPending(); this.paint();
+      if (live.$agents === L) meshRender();
+    }
+    if (L.viewerVisible) this.maybeSeen();
   }
   syncStatus() {
     if (!this.agents) return;   // canvas cards keep their existing DOM plan and mode picker
@@ -1200,7 +1270,9 @@ export class AcpBackend implements CardBackend {
     if (q.mode === 'url') {   // F-A19: the full origin, never auto-opened, only https:
       const d = el('div', 'ag-url'), code = el('code', 'u');
       let u: URL | null = null; try { u = new URL(vtext(q.url)); } catch {}
-      const ok = u?.protocol === 'https:' && !!u.host, open = btn(ok ? 'Open ' + u!.host : 'Open', 'go open', () => { window.open(u!.href, '_blank', 'noopener,noreferrer'); answer({ action: 'accept' }); });
+      const ok = u?.protocol === 'https:' && !!u.host, open = btn(ok ? 'Open ' + u!.host : 'Open', 'go open', () => {
+        if (!this.parked) { window.open(u!.href, '_blank', 'noopener,noreferrer'); answer({ action: 'accept' }); }
+      });
       if (ok) { code.append('https://', el('b', '', u!.host), u!.pathname + u!.search + u!.hash); open.title = 'Opens ' + u!.origin + ' in a new tab'; }
       else { code.textContent = vtext(q.url); open.disabled = true; open.title = 'Only https: addresses open from an agent card'; }
       d.append(el('div', 'msg', vtext(q.message)), ok ? el('div', 'org', 'Origin: ' + u!.origin) : el('div', 'warn', 'Not an https: address: it cannot be opened from here.'), code);
@@ -1216,12 +1288,17 @@ export class AcpBackend implements CardBackend {
   paint() {
     const L = this.L, s = this.sum, a = s?.acp, ta = L.ta, go = $('.ag-row .go', L.body) as HTMLButtonElement, sel = $('.ag-mode', L.body) as HTMLSelectElement;   // .ag-row: the state panel has a .go too
     const off = this.restarting || this.gone || this.missing || !s || !s.alive || a?.activity === 'setup';
-    ta.disabled = off; ta.readOnly = this.sending || !!this.editor; this.editorAvailability();
+    ta.disabled = off; ta.readOnly = this.composerLocked || !!this.editor; this.editorAvailability();
     ta.placeholder = this.agents && (this.gone || this.missing || s && !s.alive) ? 'Session unavailable' : this.restarting ? 'Ending the session…' : this.gone || this.missing ? 'No session: Start new session, or ⑂ for a new card'
       : !s ? 'Connecting…' : !s.alive ? (a?.revivable ? 'Detached: ↻ revive to continue' : 'Ended: Start new session, or ⑂ for a new card')
       : a?.activity === 'setup' ? 'Starting…' : 'Message ' + agentLabel(this.n.agent) + ' (Enter sends, Shift+Enter is a new line)';
-    go.disabled = off || !this.promptable() || !!this.editor;
+    const available = !off && this.promptable();
+    go.disabled = !available || this.composerLocked || !!this.editor;
     go.textContent = this.sending ? 'Sending…' : 'Send';
+    if (L.viewerVisible) {
+      $('.ag-submission', L.body)!.hidden = this.sending || !this.heldSubmission;
+      ($('.ag-retry', L.body) as HTMLButtonElement).disabled = !available;
+    }
     $('.ag-row .stop', L.body)!.hidden = !(s?.alive && a?.activity === 'turn');
     const modes = (Array.isArray(this.session.modes?.availableModes) ? this.session.modes.availableModes : []).filter(m => m && m.id != null);
     sel.hidden = modes.length < 2;
@@ -1521,12 +1598,24 @@ export function adoptOrphan(s: SessionSummary) {
 }
 export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: AcpComposerDraft) {
   L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
-    + '<form class="ag-in"><textarea rows="2"></textarea><div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
+    + '<form class="ag-in"><textarea rows="2"></textarea>'
+    + (L.viewerVisible ? '<div class="ag-submission" hidden><span role="status">Previous submission is unconfirmed.</span>'
+      + '<div class="ag-row"><button type="button" class="ag-retry">Retry submission</button><button type="button" class="ag-discard">Discard draft</button></div></div>' : '')
+    + '<div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
     + '<button type="button" class="ag-edit" title="Edit prompt in Edwin (C-c C-e)" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
   L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
   const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, saved);
+  if (L.viewerVisible) {
+    const check = () => b.scheduleSeen();
+    L.el!.addEventListener('focusin', check);
+    L.logEl.addEventListener('scroll', check, { passive: true });
+    L.ro = new ResizeObserver(check);
+    L.ro.observe($('.ag-transcript', L.body)!);
+    $('.ag-retry', L.body)!.onclick = () => b.retrySubmission();
+    $('.ag-discard', L.body)!.onclick = () => b.discardSubmission();
+  }
   $('.ag-in', L.body)!.addEventListener('submit', e => { e.preventDefault(); b.submit(); });
-  L.ta.addEventListener('input', () => b.draftEdited());
+  L.ta.addEventListener('input', () => { if (!b.parked) b.draftEdited(); });
   L.ta.addEventListener('keydown', e => { if (b.composerKey(e)) return; if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); b.submit(); } });
   $('.ag-edit', L.body)!.onclick = () => b.editPrompt();
   $('.ag-row .stop', L.body)!.onclick = () => b.cancel();

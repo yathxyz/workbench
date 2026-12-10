@@ -83,6 +83,9 @@ code, kbd { font-family: var(--mono); font-size: .92em; }
   background-color: var(--bg);
   background-image: radial-gradient(var(--dot) 1.1px, transparent 1.3px);
 }
+/* Inert blocks input; suppress the entire canvas paint layer too, without
+   changing geometry for its still-mounted terminal and editor frames. */
+#viewport[inert] { opacity: 0; }
 #viewport.panning { cursor: grabbing; }
 #viewport.touching .node iframe { pointer-events: none; }   /* while a finger is on the canvas, a second one on a framed card still reaches it (F-A26) */
 #viewport.tool-pen, #viewport.tool-pen .hdr { cursor: crosshair; }
@@ -445,6 +448,43 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .g-card pre { margin: 0; font: 12px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; max-height: 11em; overflow: hidden; }
 .gc-links { display: flex; flex-wrap: wrap; gap: 5px; }
 .g-card .ex-btns { justify-content: flex-start; }
+
+/* Editor layout: desktop panes shrink independently; the board stays behind this view. */
+#v-editor-layout:not([hidden]) { display: flex; flex-direction: column; }
+.layout-tools, .layout-tabs { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.layout-tools { flex: none; overflow-x: auto; white-space: nowrap; }
+.layout-tools > * { flex: none; }
+.layout-main { display: flex; flex: 1; min-height: 0; }
+.layout-sidebar { width: min(var(--layout-side, 220px), 45%); flex: none; overflow: auto; background: var(--panel-2); border-right: 1px solid var(--line); }
+.layout-sidebar-title { margin: 0; padding: 8px; font-size: 13px; }
+.layout-sidebar-controls { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 6px; }
+.layout-sidebar-controls button, .layout-sidebar-status button { padding: 3px 6px; }
+.layout-sidebar-path, .layout-sidebar-status:not(:empty) { padding: 6px 8px; color: var(--muted); overflow-wrap: anywhere; }
+.layout-sidebar-path { border-block: 1px solid var(--line); font: 12px var(--mono); }
+.layout-sidebar-list { list-style: none; margin: 0; padding: 4px; }
+.layout-sidebar-entry { width: 100%; padding: 5px 8px; border: 0; border-radius: var(--radius); background: transparent; text-align: start; overflow-wrap: anywhere; }
+.layout-sidebar-entry[data-kind=directory] { font-weight: 600; }
+.layout-sidebar-entry:enabled:hover { background: var(--panel); }
+.layout-sidebar-entry:disabled { color: var(--muted); }
+.layout-groups { flex: 1; min-width: 0; min-height: 0; display: grid; }
+.layout-group, .layout-content, .layout-tab-panel:not([hidden]) { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.layout-group { background: var(--buf-bg); overflow: hidden; }
+.layout-groups[data-split] > .layout-group { border: 1px solid var(--line); }
+.layout-groups[data-split] > .layout-group[data-active=true] { border-color: var(--accent); }
+.layout-tabs { min-width: 0; overflow-x: auto; gap: 2px; padding: 2px 4px; background: var(--panel-2); }
+.layout-tabs:empty { display: none; }
+.layout-tab { flex: 0 0 auto; max-width: 30ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 12px var(--mono); color: var(--muted); border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 6px 10px; cursor: pointer; }
+.layout-tab[aria-selected=true] { border-color: var(--accent); color: var(--fg); background: var(--buf-bg); }
+.layout-content { position: relative; overflow: hidden; }
+.layout-text { flex: 1; min-height: 0; overflow: hidden; }
+.layout-notice { padding: .8em; color: var(--muted); overflow-wrap: anywhere; }
+.layout-tools input[type=range] { width: 5em; vertical-align: middle; }
+.layout-panel:not([hidden]) { display: flex; flex-direction: column; flex: none; height: min(var(--panel-height), 65%); min-height: 0; border-top: 1px solid var(--line); background: var(--buf-bg); }
+.layout-panel-controls { display: flex; align-items: center; gap: 6px; padding: 3px 8px; overflow-x: auto; white-space: nowrap; border-bottom: 1px solid var(--line); background: var(--panel); }
+.layout-panel-controls > :not(.layout-tabs) { flex-shrink: 0; }
+.layout-panel-controls .layout-tabs { border: 0; }
+.layout-panel-controls input[type=range] { width: 5em; vertical-align: middle; }
+.layout-session:not([hidden]) { min-height: 0; flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 
 /* editor */
 #v-editor { display: grid; grid-template-columns: 210px minmax(0, 1fr) 250px; }

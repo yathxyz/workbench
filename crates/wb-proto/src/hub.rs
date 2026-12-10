@@ -64,16 +64,43 @@ pub enum HubRequest {
         spawn: Option<SpawnPty>,
         #[serde(skip_serializing_if = "Option::is_none")]
         resume: Option<Resume>,
+        /// Observe this incarnation without spawning, resizing, or nudging it on open.
+        #[serde(
+            default,
+            rename = "expectedEpoch",
+            deserialize_with = "crate::policy::deserialize_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expected_epoch: Option<u64>,
     },
     /// Stop events for `sid` on this connection. Reply: `{}`.
     #[serde(rename = "pty.detach")]
     PtyDetach { rid: u64, sid: String },
     /// Input for the PTY, at most `PTY_INPUT_FRAME` bytes. No reply.
     #[serde(rename = "pty.input")]
-    PtyInput { sid: String, d: String },
+    PtyInput {
+        sid: String,
+        d: String,
+        #[serde(
+            default,
+            deserialize_with = "crate::policy::deserialize_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        epoch: Option<u64>,
+    },
     /// New terminal size; the hub clamps it to cols 2..=1000, rows 1..=500. No reply.
     #[serde(rename = "pty.resize")]
-    PtyResize { sid: String, cols: u32, rows: u32 },
+    PtyResize {
+        sid: String,
+        cols: u32,
+        rows: u32,
+        #[serde(
+            default,
+            deserialize_with = "crate::policy::deserialize_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        epoch: Option<u64>,
+    },
     /// End the PTY session; with `forget`, also delete it. Reply: `{}`.
     #[serde(rename = "pty.kill")]
     PtyKill {

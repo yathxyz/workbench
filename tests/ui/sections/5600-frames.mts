@@ -167,27 +167,21 @@ await section('frames', async () => {
   await A2.evaluate((ids: string[]) => { for (const id of ids) window.__canvas.removeNode(id); }, (await frame79()).map(f => f.id));
   await settled(A2); await settled(B2);
 
-  // (j) notes and files open as Edwin pages (noteOpen, ghostOpen); the frame starts at the note's line. A file edwind
-  // will not edit (here: not UTF-8 text) opens nothing: no card, and a toast says why.
+  // Place the page explicitly: the move/rebind checks below need a persistent
+  // board card, not a document that was only visited in a view.
   fs.writeFileSync(noteFile('open-me.md'), '# open me\n\nsecond body line\nthird');
-  fs.writeFileSync(noteFile('ghost-me.md'), '# ghost me\n');
   await A2.bringToFront();
-  const opened = await A2.evaluate(async () => { const n = await window.__canvas.noteOpen({ path: 'open-me.md', line: 3 }); return n && { id: n.id, kind: n.kind, buf: n.buf || null }; });
-  const openPt = opened && await until(() => A2.evaluate((id: string) => { const L = window.__canvas.live[id]; return L?.frame?.focused ? L.frame.point() : null; }, opened.id), 10000);
-  await leave(A2);
-  const ghost = await A2.evaluate((abs: string) => window.__canvas.addNode({ kind: 'ghost', ghost: true, name: 'ghost-me.md', path: abs, in: undefined, x: 12000, y: 14500, w: 220, h: 54 }).id, noteFile('ghost-me.md'));
-  const fromGhost = await A2.evaluate(async (id: string) => { const C = window.__canvas, n = await C.ghostOpen(C.S.nodes[id]); return n && { id: n.id, kind: n.kind, buf: n.buf || null, ghostGone: !C.S.nodes[id] }; }, ghost);
-  await leave(A2);
-  const bin = await A2.evaluate(async () => { const before = Object.keys(window.__canvas.S.nodes).length; const n = await window.__canvas.noteOpen({ path: 'bin.md' }); return { opened: !!n, added: Object.keys(window.__canvas.S.nodes).length - before, toast: document.querySelector('#toast')?.textContent || '' }; });
-  check('frames: a note and a file ghost open as Edwin page cards on their files, the frame at the note\'s line; a file edwind will not edit (not UTF-8) opens no card and says why',
-    opened?.kind === 'buffer' && opened.buf === 'open-me.md' && openPt === '# open me\n\n'.length && fromGhost?.kind === 'buffer' && fromGhost.buf === 'ghost-me.md' && fromGhost.ghostGone && !bin.opened && bin.added === 0 && /bin\.md does not open as a page/.test(bin.toast),
-    JSON.stringify({ opened, openPt, fromGhost, bin }));
+  const movedPage = await A2.evaluate(async () => {
+    const n = await window.__canvas.frFileOpen('open-me.md', { x: 12000, y: 14500 });
+    if (!n) throw new Error('Could not place the move fixture on the canvas');
+    return n.id;
+  });
 
   // (k) a page whose file moves through POST /api/mv (edwind's rename-file) keeps editing the same text: the node and the
   // served board take the new id, tab B's open replica follows, typing lands in the moved file, and neither tab shows
   // the conflict bar
-  if (opened?.id) {
-    const mvPage = opened.id;
+  {
+    const mvPage = movedPage;
     await enterPage(A2, mvPage); await appendAt(A2); await A2.keyboard.type(' before-move'); await leave(A2);
     await until(async () => (await frSync(A2, mvPage)) === '', 10000);
     await until(() => B2.evaluate((id: string) => !!window.__canvas.S.nodes[id] || null, mvPage), 15000);
@@ -217,11 +211,14 @@ await section('frames', async () => {
     check('frames: a board from a tab that did not follow a move (the page on the old id) is taken and made to follow it again, without the conflict bar',
       put.status === 204 && !!healed && healedA === 'moved/open-me.md' && barsHeal.every(b => b.hidden || b.key !== 'conflict'), JSON.stringify({ put: put.status, healed, healedA, barsHeal }));
   }
-  await A2.evaluate((ids: (string | undefined)[]) => { for (const id of ids) if (id && window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, [opened?.id, fromGhost?.id]);
+  await A2.evaluate((id: string) => window.__canvas.removeNode(id), movedPage);
   await settled(A2); await settled(B2);
 
   const viewFile = 'fr-hidden-view.md';
   fs.writeFileSync(noteFile(viewFile), 'before');
+  // Keep the second tab's observed page inside the canvas LOD range under Editor;
+  // the move fixture above visits a different part of the board.
+  await show(B2, two); await B2.waitForFunction(id => !!window.__canvas.live[id]?.frame, two);
   const sharedView = await B2.evaluate(async path => {
     const C = window.__canvas;
     await C.openView('editor', { kind: 'file', path });
@@ -240,9 +237,6 @@ await section('frames', async () => {
   const offB = await until(async () => /⚠ offline/.test(await frSync(B2, two) || ''), 10000);
   await A2.keyboard.type(' while-down');
   st = { stopped, offA, offB, notice: await frOff(A2, two), noticeB: await frOff(B2, two), text: await pageText(A2, two), sync: await frSync(A2, two), body: await A2.evaluate(() => document.body.classList.contains('edit-off')), status: (await (await api('/api/status')).json()).edit, info: (await (await api('/api/info')).json()) };
-  // A note opened while edwind is down says so at once (no wait for a connection that was up before) and opens nothing.
-  const downOpen = await A2.evaluate(async () => { const t0 = performance.now(); const n = await window.__canvas.noteOpen({ path: 'ghost-me.md' }); return { opened: !!n, ms: performance.now() - t0, toast: document.querySelector('#toast')?.textContent || '' }; });
-  check('frames: with edwind down a note opens nothing at once and the toast says edwind is not running', !downOpen.opened && downOpen.ms < 1000 && /edwind is not running/.test(downOpen.toast), JSON.stringify(downOpen));
   await A2.evaluate(() => dispatchEvent(new Event('focus'))); await sleep(300);
   await refuse79({ file: abs79 }, /edwind is not running/);
   check('frames: with edwind down the page card shows the notice that editing is off, the mode line says offline and typing still goes into the page (unacked)', st.stopped?.event === 'stopped' && st.offA && st.offB && st.notice?.shown && !st.notice.hidden && st.notice.text === 'Editing is off: edwind is not running' && st.noticeB?.shown && /while-down$/.test(st.text) && /•/.test(st.sync) && /⚠ offline/.test(st.sync) && st.body && !st.status?.up && st.info.edit === true && st.info.editUp === false, JSON.stringify({ ...st, text: st.text.slice(-30), info: { edit: st.info.edit, editUp: st.info.editUp } }));

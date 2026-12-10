@@ -63,22 +63,24 @@ export async function openEditorTarget(t: JsonObject): Promise<void> {
   const ref = t as TextRef, n = ref.kind === 'page' ? S.nodes[ref.id] : null;
   if (ref.kind === 'page' && n?.kind !== 'buffer') throw new Error(`Unknown page: ${ref.id}`);
   const page = n?.kind === 'buffer' ? n : null, pos = t.pos as number | undefined, frame = ED.frame;
+  const line = ref.kind === 'file' ? t.line as number | undefined : undefined;
   if (frame && bound && page === ED.node && (ref.kind === 'file' ? current?.kind === 'file' && current.path === ref.path
     : current?.kind === ref.kind && (ref.kind === 'buffer' ? frBufNow(current.id) === frBufNow(ref.id) : current.id === ref.id))) {
     if (frame.buffer !== bound && FR.Ed!.E.buffers.includes(bound)) FR.L!.call('set-window-buffer', [frame.sel, bound]);
     if (frame.buffer === bound) {
-      if (pos != null) frame.setPoint(Math.min(pos, bound.text.length));
+      if (line != null) frame.setPoint(bound.rope.lineStart(line));
+      else if (pos != null) frame.setPoint(Math.min(pos, bound.text.length));
       frame.focus();
       return;
     }
   }
-  return edLoad(ref, page, pos);
+  return edLoad(ref, page, pos, true, line);
 }
 export function edRetry() {
   const n = ED.node;
   if (n && S.nodes[n.id] === n && ED.pre && VIEW === 'editor' && FR.online && !FR.hold.has(n.id)) void edLoad({ kind: 'page', id: n.id }, n, position, edOwnsFocus()).catch(() => {});
 }
-async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = true) {
+async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = true, line?: number) {
   edHide();
   const { signal } = life = new AbortController();
   ED.node = n; current = ref; position = pos;
@@ -105,7 +107,8 @@ async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = tr
     if (signal.aborted) return;
     ED.frame = frame; bound = buffer;
     root.previousElementSibling?.remove();
-    if (pos != null) frame.setPoint(Math.min(pos, buffer.text.length));
+    if (line != null) frame.setPoint(buffer.rope.lineStart(line));
+    else if (pos != null) frame.setPoint(Math.min(pos, buffer.text.length));
     if (focus) requestAnimationFrame(() => {
       if (!signal.aborted && nav === viewNavigation && VIEW === 'editor' &&
           (document.activeElement === origin || document.activeElement === $('#v-editor'))) frame.focus();

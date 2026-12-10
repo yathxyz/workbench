@@ -314,10 +314,10 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `list` | `stream?: bool` | `{sessions: Summary[]}` | snapshot of every known session, in sid order; see below |
 | `watch` | `stream?: bool` | `{sessions: Summary[]}` | snapshot and subscription; then `session` on every Summary change and `gone` on forget |
 | `session.kill` | `sid, epoch, forget` | `{}` | End the matching incarnation, whether PTY or ACP; the hub selects its kind and checks `createdAt` in the same registry lookup. `forget` has the same semantics as the corresponding kind-specific kill below. |
-| `pty.open` | `sid, cols, rows, spawn?: SpawnPty, resume?: {stream, out}` | `{new, pid?, cwd, exit?, epoch, stream, out, resumed, replay?}` | rules below |
+| `pty.open` | `sid, cols, rows, spawn?: SpawnPty, resume?: {stream, out}, expectedEpoch?: u64` | `{new, pid?, cwd, exit?, epoch, stream, out, resumed, replay?}` | rules below |
 | `pty.detach` | `sid` | `{}` | |
-| `pty.input` | `sid, d` | – | `d` ≤ 1 MiB. Written completely and in order. If queued input would exceed 8 MiB, the whole message is dropped and the connection gets `err{sid, code:"input_overflow"}`. Input to a dead session is dropped silently. |
-| `pty.resize` | `sid, cols, rows` | – | `TIOCSWINSZ` plus the VT resize (§3.4.3). Clamped to cols 2..=1000 and rows 1..=500. Last writer wins. |
+| `pty.input` | `sid, d, epoch?` | – | `d` ≤ 1 MiB. Written completely and in order. If queued input would exceed 8 MiB, the whole message is dropped and the connection gets `err{sid, code:"input_overflow"}`. Input to a dead session is dropped silently. |
+| `pty.resize` | `sid, cols, rows, epoch?` | – | `TIOCSWINSZ` plus the VT resize (§3.4.3). Clamped to cols 2..=1000 and rows 1..=500. Last writer wins. |
 | `pty.kill` | `sid, forget, epoch?` | `{}` | SIGHUP to the captured members of the PTY's session, SIGKILL survivors from that set after 3 s, close the master. **`forget:false`:** ok when the kill starts. **`forget:true`:** ok only after the exit, the file deletion and the registry removal. Every attached connection, and every watcher, gets `gone`. |
 | `pty.capture` | `sid, lines?` (default 200, max 1000) | `{text}` | plain text from the VT state, each row right-trimmed and blank rows after the last text left out; works on dead sessions |
 | `acp.open` | `sid, since, epoch?, spawn?: SpawnAcp` | `{new, summary, session, head, from, reset, configErrors?: ConfigError[]}` | then the replay as `acp.ev`, then `acp.replayed`, then live events. With a non-empty spawn config, the initiating reply waits for the hub-owned batch or its termination. Rules below. |
@@ -440,6 +440,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
   A refusal while journaling initial events rolls the worktree back before releasing the sid; a policy-only write fault leaves an accepted, faulted session with its worktree record.
 
 **`pty.open` rules.** Principle: **a request without `spawn` never starts a process**.
+- **Borrowed open (`expectedEpoch`):** cannot be combined with `spawn`. Requires the matching session incarnation (`stale` if the sid was reused); does not apply the requested size or nudge a live full-screen process. Input and resize with `epoch` are dropped unless the connection is attached to that incarnation.
 - **Alive:** attach, whether or not `spawn` is present. An alive session is never respawned.
   - With `resume` matching the current `stream`, and the ring still holding `out`: reply `resumed:true`, with `replay` = the ring bytes after `out`.
   - Otherwise: `resumed:false`, with `replay` = the vt100 snapshot.
@@ -637,10 +638,10 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
   It is capped at `SNAPSHOT_MAX`: the scrollback budget halves, down to none, until it fits. Corpse parsers are loaded lazily from `.snap`.
 - **Size policy:**
   - `pty.resize` is last-writer-wins. The frontend sends it only from a visible, focused tab for the active card (§3.5.1).
-  - `pty.open` applies its size only when the opener is the session's sole viewer.
+  - A normal `pty.open` applies its size only when the opener is the session's sole viewer. A borrowed open has no geometry effects.
   - **VT shrink rule:** before reducing rows, when the cursor row is at or below the new row count, feed the parser (not the PTY) `CSI n S` then `CSI n A`, with n = cursor_row − new_rows + 1. The top rows then move to scrollback, as xterm.js does. After that, `set_size`.
   - Known residual: vt100 clears soft-wrap flags on every `set_size`.
-- **Resize nudge** (alt-screen attaches only): `TIOCSWINSZ` rows−1, then after 50 ms the *currently desired* size. A `pty.resize` that arrives during the nudge cancels the restore.
+- **Resize nudge** (normal alt-screen attaches only): `TIOCSWINSZ` rows−1, then after 50 ms the *currently desired* size. A `pty.resize` that arrives during the nudge cancels the restore.
 - **Liveness:**
   - `alive` runs from spawn to `wait()`.
   - `fg` comes from `tcgetpgrp(master)` every 2 s, with `leader = (pgid == child pid)`.
@@ -934,9 +935,9 @@ Client to server. Frames that are not JSON objects, and unknown `t`, are ignored
 
 | t | Fields | Notes |
 |---|---|---|
-| `open` | `id, cmd, parent, cwd, cols, rows, env, shell?, attach?, spawn: bool, resume?: {stream, out}` | Only the JSON value `true` spawns: `false`, `null`, `"true"`, `1` and an absent `spawn` only attach (M0 treats absent as true, §10). The web ignores `cmd`/`env`/`cwd`/`parent`/`shell`/`attach` unless `spawn` is true. With `spawn:true`, `attach` names an observed record and excludes `cmd` (§3.8.3). `tmux` is ignored. A malformed `resume` is dropped. `cols` and `rows` default to 80 and 24. |
+| `open` | `id, cmd, parent, cwd, cols, rows, env, shell?, attach?, spawn: bool, resume?: {stream, out}, expectedEpoch?: u64` | Only the JSON value `true` spawns: `false`, `null`, `"true"`, `1` and an absent `spawn` only attach (M0 treats absent as true, §10). The web ignores `cmd`/`env`/`cwd`/`parent`/`shell`/`attach` unless `spawn` is true. With `spawn:true`, `attach` names an observed record and excludes `cmd` (§3.8.3). `tmux` is ignored. A malformed `resume` is dropped. `cols` and `rows` default to 80 and 24. |
 | `in` | `d` | split by the web at 1 MiB char boundaries |
-| `resize` | `cols, rows` | sent only when the page is visible and focused and this card is the active card |
+| `resize` | `cols, rows` | sent only when the page is visible and focused and the card is active or the visible terminal has focus |
 | `kill` | `session: true\|false\|absent` | `forget = (session === undefined)` |
 
 Server to client:
@@ -957,6 +958,7 @@ Server to client:
   - the web does not validate the name. An unknown one gets `bad_request` from the hub, which reaches the browser as `error` and a close 1000 (see Failed open);
   - with `spawn` false, the `spawn` field is omitted.
 - `resume` passes through.
+- `expectedEpoch` requests a borrowed attachment. Its acknowledged epoch guards the socket's input and resize, and the web ignores `kill` on that attachment.
 - A second `open` on the same socket first detaches the previous sid.
 - `input_overflow` becomes a local `out` notice, never `error`. An `internal` error ("session reloaded") for the attached sid closes the socket with 1011. Any other asynchronous hub error is logged and not shown.
 
@@ -1758,6 +1760,20 @@ A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-vi
 Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.
 Targets are data descriptors, not Scheme forms to evaluate: an editor file uses `path`, a page or buffer uses `id`, and a hub session uses `sid` with optional source and incarnation (`epoch`).
 Opening the active view delivers the new target to its existing mount; an unknown destination or unsupported target reports an error.
+Editor layout (`editor-layout`) opens a file from its Files sidebar in an Edwin frame, without creating a canvas card.
+File links use the originating text view when it displays files and otherwise open in Editor layout; adding a file to the canvas is a separate action.
+Sidebar visibility and width belong to this board on this device, not to the shared board file.
+Editor layout tabs hold either an Edwin frame or an artifact pane; choosing an already-open target selects its tab in the current group.
+The device remembers tab order, selection and text positions, not buffer contents; open windows do not adopt one another's layout changes.
+Inside a layout text frame, `C-x t 2` opens a scratch tab, `C-x t 0` closes the tab, and `C-x t o` and `C-x t O` select the next and previous tabs.
+`C-c l s` toggles Files; these are Edwin bindings in `wb-editor-layout-map`, not browser shortcuts.
+`C-c l 3` and `C-c l 2` show the current tab in a second group beside or below the first; `C-c l o` visits the next group and `C-c l 0` closes the current group.
+Inside a frame, `C-x 2`, `C-x 3`, `C-x o` and `C-x 0` operate on Edwin windows, not layout groups.
+Split size adjusts the active group's nearest divider; each group's point and viewport are independent even when its text is shared.
+`C-c l p` toggles Sessions, a bottom panel for existing hub terminals and agent sessions; it never creates a shell or starts an agent.
+The panel remembers its height and selected session incarnation on this device; when that session ends or is replaced, the tab becomes unavailable rather than following the reused name.
+Hiding a viewer disconnects user input, not the process; a live terminal can still answer protocol queries, while hidden viewers cannot resize a terminal or mark output read.
+Editor remains the page-oriented view for Today, page search, and linked and unlinked references; these are not tools in Editor layout.
 A full-size artifact uses the same opaque sandbox and grants as its card.
 See [Artifact security](ARTIFACT-SECURITY.md) for the bridge's authority, consent, navigation and storage rules and their known limits.
 A permission decision covers one artifact id, content revision and capability; replacing the content requires a new decision.

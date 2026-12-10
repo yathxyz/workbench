@@ -9,15 +9,15 @@ import { ancestors, depthOf, descendants, FICON, fullPath, kidsOf, LABEL_H, PAD,
 import { addNode, jumpNode } from '../canvas/nodes';
 import { adopt, findFolder, layoutSnap } from '../canvas/selection';
 import { artMount } from '../cards/artifact';
-import { uniqueName } from '../cards/images';
 import { uid } from '../core/dom';
 import { FR, frameList, live, nodeList, S } from '../core/state';
-import { frFileOpen, frMoved } from '../pages/edwin';
+import { frMoved } from '../pages/edwin';
 import { PERSP, perspCur } from './perspectives';
 import { WS } from './workspace';
 import { folderMode } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
+import { followFile } from '../views/file-links';
 import { journalOpen, noteById, noteOpen, RG } from '../views/navigator';
 
 // ------------------------------------------------------------------ hosts, perspectives, cascading folder modes
@@ -33,12 +33,23 @@ function urlHost(h: Partial<Host>): Host | null {
   const url = u.href.replace(/\/$/, '');
   return { name: h.name || url, url, token: h.token || '' };
 }
+function* configuredHosts(): Generator<Host> {
+  for (const binding of HOSTLIST) { const h = urlHost(binding); if (h) yield h; }
+}
+function uniqueHost(hosts: Iterable<Host>, name: string): Host | null {
+  let match: Host | null = null;
+  for (const h of hosts) if (h.name === name) {
+    if (match && match.url !== h.url) return null;
+    match ??= h;
+  }
+  return match;
+}
 export function hostRes(h: FolderHost | null | undefined): Host | null {
   if (!h) return null;
-  const named = h.name && HOSTLIST.find(x => x.name === h.name);
-  if (named) return urlHost(named);
+  if (!h.url) return h.name ? uniqueHost(configuredHosts(), h.name) : null;
   const target = urlHost(h);
-  if (target) for (const binding of HOSTLIST) { const known = urlHost(binding); if (known?.url === target.url) return known; }
+  if (target) for (const known of configuredHosts()) if (known.url === target.url)
+    return h.name && h.name !== known.name ? { ...known, name: h.name } : known;
   return target;
 }
 export function hostOf(n: BoardNode | null | undefined): HostBinding {
@@ -52,13 +63,17 @@ export function hostOf(n: BoardNode | null | undefined): HostBinding {
   return null;
 }
 export function processHost(n: BoardNode): HostBinding { return n.hostUrl ? hostByUrl(n.hostUrl) : hostOf(n); }
-// Simple aliases keep their spelling. Other names (including full URLs) must survive both
-// @key:path and fs:@key/path, plus the URL hash's decoding step.
-export function fsHostId(h: Pick<Host, 'name'>): string {
-  return /^[\w.-]+$/.test(h.name) ? h.name : '!' + new TextEncoder().encode(h.name).toBase64({ alphabet: 'base64url', omitPadding: true });
+// Host names can change or collide. `!!` is distinct from the old alias
+// spellings (plain names and `!` + base64url), and neither the id nor its URL includes the token.
+export function fsHostId(h: { url: string | null }): string {
+  return '!!' + (h.url ? new TextEncoder().encode(h.url).toBase64({ alphabet: 'base64url', omitPadding: true }) : '');
+}
+function decodeHostId(id: string): string | null {
+  try { return new TextDecoder().decode(Uint8Array.fromBase64(id, { alphabet: 'base64url' })); }
+  catch { return null; }
 }
 function* resolvedHosts(): Generator<Host> {
-  for (const binding of HOSTLIST) { const h = urlHost(binding); if (h) yield h; }
+  yield* configuredHosts();
   // Manual folders remain the source of bindings when a perspective takes them off the canvas.
   const manual = S.manual?.frames;
   if (manual) for (const id in manual) { const h = hostRes(manual[id].host); if (h) yield h; }
@@ -71,7 +86,13 @@ export function hostByUrl(url: string): NonNullable<HostBinding> {
   return target;
 }
 export function hostByName(name: string): Host | null {
-  for (const h of resolvedHosts()) if ((!name.startsWith('!') && h.name === name) || fsHostId(h) === name) return h;
+  const alias = name.startsWith('!') ? decodeHostId(name.slice(1)) : name;
+  return alias ? uniqueHost(resolvedHosts(), alias) : null;
+}
+export function fsHost(id: string): Host | null {
+  if (!id.startsWith('!!')) return hostByName(id);
+  const url = decodeHostId(id.slice(2));
+  if (url) for (const h of resolvedHosts()) if (h.url === url) return h;
   return null;
 }
 export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of resolvedHosts()) if (!m.has(h.url)) m.set(h.url, h); return [...m.values()]; }
@@ -81,10 +102,15 @@ export function hFetch(h: Host | null | undefined, path: string, opts: RequestIn
 }
 export function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`; }
 export function rpcFor(h: Host | null | undefined) { if (!h) return RPC; const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); return c.rpc || (c.rpc = new Rpc(h)); }
-export function fsSplit(raw: string): { h: HostBinding; p: string } {
-  if (!raw.startsWith('@')) return { h: null, p: raw };
-  const i = raw.indexOf(':'), name = i < 0 ? raw.slice(1) : raw.slice(1, i);
-  return { h: hostByName(name) || { name, url: null }, p: i < 0 ? '~' : raw.slice(i + 1) || '~' };
+export interface FsPath { h: HostBinding; p: string; key: string; source?: string }
+export function fsSplit(raw: string): FsPath {
+  if (!raw.startsWith('@')) return { h: null, p: raw, key: raw };
+  const i = raw.indexOf(':'), id = i < 0 ? raw.slice(1) : raw.slice(1, i);
+  const p = i < 0 ? '~' : raw.slice(i + 1) || '~';
+  const h = fsHost(id);
+  if (!h) return { h: { name: id, url: null }, p, key: raw };
+  const source = fsHostId(h);
+  return { h, p, source, key: '@' + source + ':' + p };
 }
 export function hostFrames(url: string): FrameNode[] { return frameList().filter(f => f.host && hostRes(f.host)?.url === url); }
 export function hostDown(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (!c.down) { c.down = true; c.since = Date.now(); for (const f of hostFrames(h.url)) placeFrame(f); } }
@@ -161,7 +187,7 @@ export function fsFrameFor(host: string, dir: string, near?: BoardPoint | null):
 export function mountGhost(n: GhostNode, L: LiveEntry): void {
   L.body!.classList.add('ghost-body');
   if (n.journalDay && !n.noteId) { L.body!.textContent = '▦ ' + n.name; L.body!.title = 'No entry for ' + n.journalDay + ' yet. Double-click or ↗ creates it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
-  if (n.noteId && !n.alias) { L.body!.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'A note in the index, not on the board. Double-click or ↗ opens it' + (FR.on ? ' as a page.' : ' once edwind runs.'); L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
+  if (n.noteId && !n.alias) { L.body!.textContent = '¶ ' + n.name + (n.meta ? '  ' + n.meta : ''); L.body!.title = 'A note in the index, not on the board. Double-click or ↗ to open.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   if (n.linkTitle && !n.alias) { L.body!.textContent = '[[' + n.name + ']]  ' + (n.meta || 'no page yet'); L.body!.title = 'Linked, but no page or note has this title. Double-click or ↗ creates the page.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   if (n.alias) { const r = S.nodes[n.alias]; L.body!.textContent = '≡ ' + (r?.name || n.name) + '  (' + (n.meta || 'also here') + ')'; L.body!.title = 'A copy: the real node sits under its first tag. Double-click or ↗ jumps to it.'; L.body!.ondblclick = ev => { ev.stopPropagation(); ghostOpen(n); }; return; }
   L.body!.textContent = (n.hardlink ? '⧉ ' : n.mount ? '⛁ ' : n.dir ? '▸ ' : '· ') + n.name + (n.link ? '  →  ' + n.link : n.hardlink ? '  (also ' + ((S.nodes[n.hardlink] as GhostNode | undefined)?.path || 'elsewhere') + ')' : n.nlink! > 1 ? '  ×' + n.nlink : n.mount ? '  mount' : '');
@@ -185,7 +211,7 @@ export async function fsExpand(f: FrameNode | null | undefined): Promise<number>
   }
   f.fsListed = true;
   SEP.keep = f; relayout(f, true); SEP.keep = null; restack(); renderTree(); perspEdgesRebuild(); renderLinks(); dirty();
-  toast(k ? `${f.fsPath}: ${k} entr${k === 1 ? 'y' : 'ies'} as ghost cards${entries.length > 150 ? ' (first 150)' : ''}. Open one to make it real.` : `${f.fsPath}: nothing new to list.`);
+  toast(k ? `${f.fsPath}: ${k} entr${k === 1 ? 'y' : 'ies'} as ghost cards${entries.length > 150 ? ' (first 150)' : ''}.` : `${f.fsPath}: nothing new to list.`);
   return k;
 }
 export function ghostOpen(n: BoardNode | null | undefined) {
@@ -196,12 +222,8 @@ export function ghostOpen(n: BoardNode | null | undefined) {
   if (n.linkTitle) { const f = n.in && S.nodes[n.in] as FrameNode; const p = addNode({ kind: 'buffer', name: n.linkTitle, text: '# ' + n.linkTitle + '\n\n- ', in: f ? f.id : undefined, x: n.x, y: n.y, w: 420, h: 300 }); removeGhost(n); if (f) { renumber(f); relayout(f, true); } restack(); renderTree(); dirty(); return p; }
   const f = n.in && S.nodes[n.in] as FrameNode, host = n.host || '', target = n.link ? fsNorm(n.link, fsDirname(n.path!)) : n.path!;
   if (n.dir) { const d = fsFrameFor(host, n.link ? target : n.path!, n); if (n.mount) { d.mount = true; placeFrame(d); } removeGhost(n); if (f) relayout(f, true); restack(); renderTree(); renderLinks(); dirty(); fsExpand(d); activate(d.id); return d; }
-  const place = { in: f ? f.id : undefined, x: n.x, y: n.y };
-  const done = (real: BoardNode | null | undefined) => { if (!real) return null; removeGhost(n); if (f) { renumber(f); relayout(f, true); } restack(); renderTree(); perspEdgesRebuild(); renderLinks(); dirty(); return real; };
-  if (!host && /\.pdf$/i.test(target)) return done(addNode({ kind: 'pdf', name: uniqueName(n.name.replace(/\.pdf$/i, ''), 'pdf'), path: target, ...place, w: 520, h: 680 }));   // a PDF reads as a pdf card (F-A40)
-  // A file on this host opens as a page when edwind edits it (frFileOpen); the /edit socket reaches this host's edwind only.
-  if (!FR.on || host) { toast(host ? 'Files on another host do not open here.' : 'Files open as pages, which need edwind.'); return null; }
-  return frFileOpen(target, { ...place, w: 460, h: 320 }, 0).then(done);
+  if (host) { toast('Files on another host do not open here.'); return null; }
+  return followFile(target);
 }
 export function perspEdgesRebuild(): void {
   PERSP.edges = []; if (perspCur() !== 'fs') return;
