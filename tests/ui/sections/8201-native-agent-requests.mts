@@ -1,6 +1,6 @@
 import type { Locator, WebSocketRoute } from 'playwright-core';
 import { acpShow, acpView } from '../acp.mts';
-import { newDaemonPage, ORIGIN } from '../daemon.mts';
+import { H, newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
 
 type Body<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'> : never;
@@ -9,13 +9,14 @@ interface Fixture { ws: WebSocketRoute; sequence: number; frames: AcpClientMsg[]
 await section('Native ACP request controls', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
-  const a = 'n_requests_a', b = 'n_requests_b', login = 'n_requests_login', epoch = 15800;
+  const a = 'n_requests_a', b = 'n_requests_b', login = 'n_requests_login', epoch = Date.now();
   const fixtures = new Map<string, Fixture>();
   const summary = (sid: string): SessionSummary => ({
-    sid, kind: 'acp', host: 'request-fixture', createdAt: epoch, updatedAt: epoch, alive: true, viewers: 1, cwd: TMP,
-    fault: null, state: 'idle', acp: { agent: 'stub', agentSessionId: null, activity: 'none', revivable: true,
+    sid, kind: 'acp', host: H.host, createdAt: epoch, updatedAt: epoch, alive: true, viewers: 1, cwd: TMP,
+    fault: null, state: 'idle', acp: { agent: 'stub', agentSessionId: sid === login ? null : `${sid}_agent`, activity: 'none', revivable: true,
       pending: [], headSeq: 0, seenSeq: 0, title: null, modeId: null, last: null },
   });
+  const sessions = [a, b, login].map(summary);
   const authMethods = [
     { id: 'login', name: 'Local sign in\u202e', description: 'Finish with the local test provider' },
     { id: 'terminal', name: 'Agent login', type: 'terminal', description: 'Needs a terminal' },
@@ -23,6 +24,14 @@ await section('Native ACP request controls', async () => {
   await p.route('**/api/board', r => r.request().method() === 'GET'
     ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"request-fixtures"' } })
     : r.fulfill({ status: 204 }));
+  await p.routeWebSocket(/\/rpc$/, ws => {
+    const real = ws.connectToServer();
+    real.onMessage(raw => {
+      const m = JSON.parse(String(raw)) as HubMsg;
+      if (m.t === 'sessions') ws.send(JSON.stringify({ ...m, sessions: [...m.sessions, ...sessions] }));
+      else ws.send(raw);
+    });
+  });
   await p.routeWebSocket(/\/acp$/, ws => {
     const fixture: Fixture = { ws, sequence: 0, frames: [] };
     ws.onMessage(raw => {
@@ -47,6 +56,10 @@ await section('Native ACP request controls', async () => {
   });
   const choose = (req: Locator, kind: string) => req.locator(`button[data-kind="${kind}"]`);
   const focused = (target: Locator) => target.evaluate(e => e === document.activeElement);
+  const press = async (target: Locator, key: 'Enter' | 'Space') => {
+    await target.scrollIntoViewIfNeeded();
+    await target.press(key);
+  };
   const synthesize = (target: Locator) => target.evaluate((button: HTMLButtonElement) => {
     button.focus();
     button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, isPrimary: true }));
@@ -57,15 +70,17 @@ await section('Native ACP request controls', async () => {
   const mount = async (id: string) => {
     await p.evaluate(({ id, cwd }) => {
       const C = window.__canvas; C.setView('canvas');
-      C.addNode({ id, kind: 'acp', agent: 'stub', name: id, cwd, x: 180, y: 140, w: 640, h: 580, _spawn: false });
+      C.addNode({ id, kind: 'acp', agent: 'stub', name: id, cwd, x: id === 'n_requests_b' ? 180 : 1200, y: 140, w: 640, h: 580, _spawn: false });
     }, { id, cwd: TMP });
     await acpShow(p, id);
     if (!await until(async () => fixtures.has(id) && (await acpView(p, id))?.promptable)) throw new Error('No synthetic session ' + id);
   };
   try {
     await p.goto(ORIGIN); await p.bringToFront();
-    await p.waitForFunction(() => window.__canvas?.BOOTED && window.__canvas.FR.ready, undefined, { timeout: 30000 });
-    await p.evaluate(s => { const C = window.__canvas; C.SESS[s.sid] = s; C.meshOpen(s.sid); }, summary(a));
+    await p.waitForFunction(sids => window.__canvas?.BOOTED && window.__canvas.FR.online &&
+      sids.every(sid => window.__canvas.SESS[sid]?.alive), [a, b, login], { timeout: 30000 });
+    await p.evaluate(({ sid, host, createdAt }) => window.__canvas.openView('agents',
+      { kind: 'session', sid, source: host, epoch: createdAt }), sessions[0]);
     const pane = p.locator('#mesh-detail'), reader = pane.locator('.ag-reader .ed-input');
     await reader.waitFor();
     if (!await until(async () => fixtures.has(a) && (await acpView(p, '$agents'))?.promptable)) throw new Error('No synthetic Agents viewer');
@@ -96,7 +111,7 @@ await section('Native ACP request controls', async () => {
     await reader.focus(); await p.keyboard.press('Control+c'); await p.keyboard.press('r');
     const moved = await focused(heading);
     await p.keyboard.press('Enter');
-    await p.evaluate(() => window.L.call('wb-agents-focus-request'));
+    await p.locator('#mesh-list').focus(); await p.keyboard.press('i');
     check('Request navigation focuses only the neutral heading, never an answer or a preselected option', moved && await focused(heading) && !messages(a, 'permission').length);
     await synthesize(yes);
     await p.evaluate(({ a, req, epoch }) => {
@@ -115,6 +130,7 @@ await section('Native ACP request controls', async () => {
     await p.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2); await p.mouse.down();
     const next = event(a, permission('Arrived during an older pointer press'));
     await p.waitForFunction(next => window.__canvas.live.$agents.backend.seq >= next, next);
+    await p.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     const during = await no.boundingBox();
     const retained = await focused(no);
     await p.mouse.up();
@@ -124,7 +140,7 @@ await section('Native ACP request controls', async () => {
       messages(a, 'permission').length === 1 && rejected?.req === req && rejected.epoch === epoch &&
       JSON.stringify(rejected.outcome) === '{"outcome":"selected","optionId":"reject"}', rejected);
     event(a, { e: 'permission_resolved', req, by: 'user', outcome: { outcome: 'selected', optionId: 'reject' } });
-    await pane.locator(`.ag-perm[data-request="${next}"]`).getByRole('button', { name: 'Cancel request' }).press('Enter');
+    await press(pane.locator(`.ag-perm[data-request="${next}"]`).getByRole('button', { name: 'Cancel request' }), 'Enter');
     const cancelled = await until(() => messages(a, 'permission')[1]);
     check('A permission can also be cancelled natively without selecting an agent option', cancelled?.req === next &&
       JSON.stringify(cancelled.outcome) === '{"outcome":"cancelled"}', cancelled);
@@ -140,7 +156,7 @@ await section('Native ACP request controls', async () => {
     await form.locator('[data-key="word"] input').fill('answer');
     await synthesize(accept);
     const withheld = !messages(a, 'elicitation').length;
-    await accept.press('Space');
+    await press(accept, 'Space');
     const admin = await until(() => messages(a, 'elicitation')[0]);
     check('Native form activation sends exactly the validated fields, including a literal __proto__ key', required && withheld && admin?.req === q &&
       JSON.stringify(admin.response) === '{"action":"accept","content":{"__proto__":"literal key","word":"answer"}}', admin);
@@ -151,7 +167,7 @@ await section('Native ACP request controls', async () => {
     const blocked = pane.locator(`.ag-url[data-request="${bad}"]`);
     check('An HTTPS URL with embedded credentials is visible as text but cannot be opened', await blocked.locator('code').textContent() === 'https://good.invalid@other.invalid/' &&
       await blocked.locator('button.open').isDisabled() && !await blocked.locator('a').count());
-    await blocked.getByRole('button', { name: 'Decline' }).press('Enter');
+    await press(blocked.getByRole('button', { name: 'Decline' }), 'Enter');
     const decline = await until(() => messages(a, 'elicitation')[1]);
     check('A blocked URL remains natively declinable without opening anything', decline?.req === bad && JSON.stringify(decline.response) === '{"action":"decline"}' &&
       !await p.evaluate(() => window.__opened.length), decline);
@@ -162,7 +178,7 @@ await section('Native ACP request controls', async () => {
     const web = pane.locator(`.ag-url[data-request="${ur}"]`), open = web.locator('button.open');
     await synthesize(open);
     const nothingOpened = await p.evaluate(() => !window.__opened.length);
-    await open.press('Enter');
+    await press(open, 'Enter');
     const urlAccept = await until(() => messages(a, 'elicitation')[2]);
     check('A safe native URL approval shows the entire origin and opens just the shown URL without an opener', nothingOpened &&
       (await web.locator('.org').textContent())?.includes('https://approval.invalid:8443') && urlAccept?.req === ur &&
@@ -170,7 +186,7 @@ await section('Native ACP request controls', async () => {
     event(a, { e: 'elicitation_resolved', req: ur, by: 'user', response: { action: 'accept' } });
 
     const stale = urlRequest(), staleOpen = pane.locator(`.ag-url[data-request="${stale}"] button.open`);
-    await staleOpen.focus(); await p.keyboard.down('Space');
+    await staleOpen.scrollIntoViewIfNeeded(); await staleOpen.focus(); await p.keyboard.down('Space');
     await fixtures.get(a)!.ws.close({ code: 1000 });
     if (!await until(() => staleOpen.isDisabled())) throw new Error('Disconnected URL was not disabled');
     await p.keyboard.up('Space');
@@ -180,7 +196,7 @@ await section('Native ACP request controls', async () => {
     await mount(b);
     const duplicate = event(b, permission('Same request ID on a different session', 'different'));
     const bPanel = card(b).locator(`.ag-perm[data-request="${duplicate}"]`);
-    await choose(bPanel, 'allow_once').press('Enter');
+    await press(choose(bPanel, 'allow_once'), 'Enter');
     const own = await until(() => messages(b, 'permission')[0]);
     check('The same numeric request ID and epoch on an unrelated socket can answer only its own offered option', duplicate === req &&
       own?.req === req && own.epoch === epoch && JSON.stringify(own.outcome) === '{"outcome":"selected","optionId":"different"}' &&
@@ -203,7 +219,7 @@ await section('Native ACP request controls', async () => {
     const state = card(login).locator('.ag-state'), authenticate = state.getByRole('button', { name: /^Log in:/ });
     await synthesize(authenticate);
     const authHeld = !messages(login, 'authenticate').length;
-    await authenticate.press('Enter');
+    await press(authenticate, 'Enter');
     const auth = await until(() => messages(login, 'authenticate')[0]);
     check('Only the offered agent-handled login is actionable and only trusted activation starts it', authHeld && auth?.methodId === 'login' && auth.epoch === epoch &&
       (await state.textContent())?.includes('Local sign in\\u202E') && (await state.textContent())?.includes('Log in from a shell card') &&

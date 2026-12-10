@@ -119,7 +119,8 @@ await section('Agent tool files, diff versions and explicit transcript URLs requ
   };
   const panel = p.locator('#v-editor-layout .layout-session:not([hidden])').getByRole('region', { name: 'Agent transcript', exact: true });
   const panelFor = async (info: AcpInfo) => {
-    await p.evaluate(({ sid, host, createdAt }) => window.__canvas.openView('editor-layout', { kind: 'session', sid, source: host, epoch: createdAt }), info);
+    const { sid, host: source, createdAt: epoch } = info;
+    await p.evaluate(target => window.__canvas.openView('editor-layout', target), { kind: 'session', sid, source, epoch });
     await ready(panel);
   };
   const review = async (reader: Locator) => {

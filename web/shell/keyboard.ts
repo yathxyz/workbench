@@ -224,7 +224,10 @@ export function registerKeyboard(): void {
     const composer = ctx.interior === 'text' && ctx.active!.matches(COMPOSER);
     const clipboard = clipboardOwnsKey(e);
     const copyPrefix = clipboard && k === 'C-c' && composer && !leading;
-    if (browserOwnsKey(k) || (k === '<f1>' && !leader) || (clipboard && !copyPrefix) || nativeFocusOwnsKey(k, ctx, leading)) {
+    // Let a live composer prefix resolve a plain second key before treating it as text.
+    // An unbound continuation still falls back to native typing below.
+    const composerContinuation = composer && !!pending;
+    if (browserOwnsKey(k) || (k === '<f1>' && !leader) || (clipboard && !copyPrefix) || nativeFocusOwnsKey(k, ctx, leading || composerContinuation)) {
       cancelKeySequences(); return;
     }
     // Edwin's interactive key reader (describe-key, global-set-key, …) must see the

@@ -320,6 +320,7 @@ export function frBoot(): Promise<EdwinApi> {
     Ed.hooks.applied = (b, ops, origin) => {
       const r = applied?.(b, ops, origin);
       if (b.shared && origin === 'local') frEpochCheckpoint = undefined;
+      if (origin === 'local') ACP_DRAFTS.get(b)?.schedule();
       frBufEdited(b, origin); return r;
     };
     const syncState = Ed.hooks.syncBufferState;

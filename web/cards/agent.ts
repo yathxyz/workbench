@@ -2239,7 +2239,6 @@ export function registerAcpCommands() {
     else toast('The transcript reader is unavailable.');
   }, b => !b.editor);
   viewCommands.bind('agent-composer', 'C-c t', 'wb-agent-read-transcript');
-  viewCommands.bind('agents', 'C-c t', 'wb-agent-read-transcript');
   register('wb-agent-edit-prompt', 'Edit the agent prompt in Edwin', b => {
     if (frPromptAvailable()) b.editPrompt();
     else passKey(); // with no draft editor available, keep the textarea’s native key

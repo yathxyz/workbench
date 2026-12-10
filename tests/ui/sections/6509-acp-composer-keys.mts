@@ -34,6 +34,8 @@ await section('ACP composer keys are Edwin bindings, without taking native text 
       return prompt;
     };
     await card.locator('.ag-row button[type=submit]:enabled').waitFor();
+    await draft.focus(); await chord('x');
+    check('An unmatched plain continuation still types into the composer', await draft.inputValue() === 'x');
     await draft.fill('Composer');
     await p.keyboard.press('End'); await p.keyboard.press('Shift+Enter'); await p.keyboard.type('draft');
     await draft.evaluate(el => {

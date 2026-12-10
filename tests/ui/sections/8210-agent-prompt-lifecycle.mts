@@ -104,7 +104,10 @@ await section('Workbench local prompt drafts and explicit ACP queue', async () =
     check('Recall and preview preserve exact ordered journal blocks and destination', same(recalled, { target: { sid, source: host, epoch }, blocks }) && !sent.length, recalled);
     await draft().fill('edit first queue');
     await promptKey('q');
-    await draft().fill('second queue'); await button('Queue prompt').click();
+    await promptKey('a'); await editor.waitFor();
+    await p.keyboard.type('second queue');
+    await tab.locator('.ag-edit-queue').click();
+    await editor.waitFor({ state: 'hidden' });
     await button('Drafts and queue').click();
     const first = row('edit first queue');
     await button('Preview draft', first).click();

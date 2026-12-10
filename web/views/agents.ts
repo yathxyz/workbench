@@ -523,7 +523,7 @@ export function mountAgents(ctx: ViewContext): void {
     const b = meshViewer()?.backend;
     return b instanceof AcpBackend && b.canFocusRequest;
   }, 'agents');
-  commands.bind('agents', 'C-c r', 'wb-agents-focus-request');
+  commands.bind('agents', 'i', 'wb-agents-focus-request');
   command('wb-agents-refresh', 'Refresh the session list and reconnect a disconnected viewer', () => {
     const b = live.$agents?.backend;
     if (b instanceof AcpBackend) b.reconnect();
