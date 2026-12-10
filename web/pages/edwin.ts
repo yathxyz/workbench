@@ -68,6 +68,9 @@ const ACP_FOLD_DEFAULTS = [
   ['z R', 'open-all-folds', 'Open all folds', 'fold-all', false, undefined],
 ] as const;
 export type AcpNavigationAction = (typeof ACP_NAVIGATION_WITH_FOLDS)[number][0];
+// Toolbar invocation selects this reader in Edwin for the duration of the command
+// without moving DOM focus out of a composer. Only navigation accepts this context.
+let navigationReader: AcpTranscript | undefined;
 
 function currentAcpReader() {
   const b = ACP_READERS.get(currentAcpBuffer()), reader = b?.transcript;
@@ -93,7 +96,10 @@ export function registerAcpEditorCommands() {
   viewCommands.bind('agent-transcript-mode', 'C-c r', 'wb-agent-transcript-focus-request');
   for (const [action, key, label] of ACP_NAVIGATION_WITH_FOLDS) {
     const name = `wb-agent-transcript-${action}` as const;
-    viewCommands.register(name, label, () => currentAcpReader()?.transcript?.navigate(action),
+    viewCommands.register(name, label, () => {
+      const reader = navigationReader ?? currentAcpReader()?.transcript;
+      if (reader?.mounted) reader.navigate(action);
+    },
       undefined, () => !!FR.L && !!currentAcpReader());
     viewCommands.bind('agent-transcript-mode', key, name);
   }
@@ -127,7 +133,14 @@ export function acpReaderActions(reader: AcpTranscript): HTMLElement {
     const b = el('button', 'tb', short);
     b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
     b.onpointerdown = e => e.preventDefault();   // navigate without blurring a draft or summoning a keyboard
-    b.onclick = () => { if (reader.mounted) reader.navigate(action); };
+    b.onclick = () => {
+      if (!reader.mounted) return;
+      const prior = navigationReader;
+      try {
+        navigationReader = reader;
+        FR.Ed!.withFrame(reader.frame, () => runCommand(`wb-agent-transcript-${action}`));
+      } finally { navigationReader = prior; }
+    };
     bar.append(b);
   }
   return bar;

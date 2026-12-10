@@ -270,7 +270,10 @@ export class AcpTranscript {
     if (item?.k === 'user') return item.promptBlocks;
   }
   copyTurn() {
-    if (!this.journalAtPoint() || clipboardHeld()) return;
+    const b = this.journalAtPoint();
+    if (!b || clipboardHeld()) return;
+    if (!b.replayed || this.painting || b.changed.size || this.ranges.size < b.items.length)
+      return toast('The transcript is still being drawn. Copy the turn again when ready.');
     const i = this.bound(this.turns, this.frame.point(), true) - 1, turn = this.turns[i];
     if (!turn) return toast('There is no turn at point.');
     const end = this.start(this.turns[i + 1]?.index ?? this.ranges.size);
@@ -1751,7 +1754,7 @@ export class AcpBackend implements CardBackend {
   }
   renderPlan() {
     const box = $('.ag-plan', this.L.body)!;
-    if (this.transcript) { box.hidden = true; this.planKey = undefined; return; }
+    if (this.transcript && this.agents) { box.hidden = true; this.planKey = undefined; return; }
     const es = acpPlanEntries(this.session), key = JSON.stringify(es);
     if (key === this.planKey) return; this.planKey = key;
     box.hidden = !es.length;

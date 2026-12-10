@@ -20,6 +20,7 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     { seq: 6, ts: epoch + 6, e: 'prompt', prompt: [{ type: 'text', text: 'second turn' }] },
     { seq: 7, ts: epoch + 7, e: 'update', update: { sessionUpdate: 'agent_message_chunk', messageId: 'second', content: { type: 'text', text: `${second}\n~~~text\nunclosed code` } } },
     { seq: 8, ts: epoch + 8, e: 'update', update: { sessionUpdate: 'agent_message_chunk', messageId: 'not-a-closer', content: { type: 'text', text: '~~~\nseparate journal record' } } },
+    { seq: 9, ts: epoch + 9, e: 'update', update: { sessionUpdate: 'plan', entries: [{ content: 'Compare the synthetic samples', status: 'in_progress' }] } },
   ];
   const head = events.length;
   const summary = (sid: string): SessionSummary => ({ sid, kind: 'acp', host: H.host, createdAt: epoch, updatedAt: epoch, alive: true, viewers: 0, cwd: TMP, fault: null,
@@ -73,11 +74,30 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     await p.waitForFunction(sid => window.__canvas?.BOOTED && window.__canvas.FR.online && window.__canvas.SESS[sid], sid);
     const viewer = p.locator('#mesh-detail').getByRole('region', { name: 'Agent transcript' });
     await p.evaluate(sid => window.__canvas.meshOpen(sid), sid);
+    const calls = await p.evaluateHandle(() => {
+      const { L } = window, frames: string[] = [];
+      L.call('advice-add', [L.intern('wb-agent-transcript-next-turn'), L.intern(':before'), () => {
+        frames.push((L.call('current-buffer') as EdwinBuffer).name);
+      }]);
+      return frames;
+    });
     await selectReader(viewer);
     await chord('n');
     check('Next turn skips a forged prompt in assistant text', await until(async () => (await row(viewer)) === 'Prompt: second turn'));
     await chord('p');
     check('Previous turn returns to the journal prompt', await until(async () => (await row(viewer)) === 'Prompt: first turn'));
+    const viewport = p.viewportSize()!;
+    await p.setViewportSize({ width: 530, height: 900 });
+    await p.evaluate(() => { if (document.body.classList.contains('side-open')) window.__canvas.toggleDockTerm(); });
+    const meshDraft = p.locator('#mesh-detail .ag-in textarea');
+    await meshDraft.focus(); await p.locator('#mesh-detail').getByRole('button', { name: 'Next turn', exact: true }).click();
+    const invoked = await calls.jsonValue();
+    check('Next turn toolbar and key invoke the same advised reader command without focusing away from the composer',
+      invoked.length === 2 && invoked[0] === invoked[1] && await row(viewer) === 'Prompt: second turn' &&
+      await meshDraft.evaluate(el => document.activeElement === el), invoked);
+    await calls.dispose();
+    await p.setViewportSize(viewport);
+    await viewer.locator('.ed-input').focus(); await top();
     await chord(']');
     check('Next tool lands on its journal heading', await until(async () => (await row(viewer)).startsWith('Tool:')));
     const toolBody = viewer.locator('.text .ln').filter({ hasText: 'concealed tool body' });
@@ -141,8 +161,12 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     const card = p.locator(`.node[data-id="${sid}"]`), cardReader = card.getByRole('region', { name: 'Agent transcript' }), composer = card.locator('.ag-in textarea');
     await card.locator('.ag-log').getByText(second, { exact: false }).waitFor();
     check('A canvas agent card retains the plain journal before explicit Read', await cardReader.count() === 0);
+    const plan = card.locator('.ag-plan').getByText(/Compare the synthetic samples/);
+    await plan.waitFor();
     await composer.focus(); await chord('t');
     await selectReader(cardReader);
+    check('A visible canvas plan stays available after switching to the Edwin transcript',
+      await plan.isVisible() || await cardReader.locator('.ln').filter({ hasText: 'Compare the synthetic samples' }).count() > 0);
     await chord('n');
     check('The explicit card reader uses the same structural turn navigation', await until(async () => (await row(cardReader)) === 'Prompt: second turn'));
     await chord('s'); await p.keyboard.type('const data'); await key('Enter');
@@ -186,5 +210,28 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     await chord('n');
     check('After leaving a searching view, the editor-layout panel navigates its own journal',
       viewMatch && await until(async () => (await row(panel)) === 'Prompt: second turn'));
+
+    await p.evaluate(sid => window.__canvas.meshOpen(sid), sid);
+    await selectReader(viewer);
+    await p.evaluate(() => navigator.clipboard.writeText('unchanged until drawn'));
+    const pending = await viewer.evaluate(async () => {
+      const b = window.__canvas.live.$agents.backend;
+      const r = b.transcript;
+      const fold = (text: string) => b.fold({ e: 'prompt', seq: b.seq + 1, ts: b.seq + 1, prompt: [{ type: 'text', text }] });
+      fold('Backlogged turn');
+      b.fold({ e: 'update', seq: b.seq + 1, ts: b.seq + 1, update: { sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'a long line\n'.repeat(12000) + 'complete turn tail' } } });
+      fold('Following turn');
+      b.render();
+      const pos = r.buf.text.indexOf('Prompt: Backlogged turn');
+      if (pos < 0 || !r.painting) throw new Error('Expected to copy during a partial paint');
+      r.frame.setPoint(pos); await window.L.call('wb-agent-transcript-copy-turn');
+      return document.querySelector('#toast')?.textContent;
+    });
+    if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Copy turn', exact: true }).click();
+    const copied = await clipboard();
+    check('Copy Turn never reports a completed copy of an incomplete projection',
+      copied.includes('complete turn tail') || copied === 'unchanged until drawn' && /still|wait/i.test(pending ?? ''),
+      { chars: copied.length, message: pending });
   } finally { await p.close(); }
 });
