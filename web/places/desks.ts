@@ -175,6 +175,22 @@ export function deskRefresh(quiet?: boolean) {
   if (VIEW === 'ranger') renderRanger();
   if (!quiet) { viewSave(); dirty(); }
 }
+
+// Only an automatic prune after this capture can resurrect an emptied scratch desk.
+const scratchPrunes = new WeakMap<Desk, Cam>();
+export function captureScratchDeskRestore(d: Desk) {
+  const slot = d.slot, before = scratchPrunes.get(d);
+  const camera = slot === DESK.cur ? FOCUS.saved ?? { ...cam() } : DESK.cams[slot];
+  return () => {
+    const pruned = scratchPrunes.get(d);
+    if (!pruned || pruned === before || d.slot !== slot || deskAt(slot)) return false;
+    scratchPrunes.delete(d);
+    DESK.scratch.push(d);
+    DESK.cams[slot] ??= camera ?? pruned;
+    return true;
+  };
+}
+
 export function deskGo(slot: number, quiet?: boolean) {
   if (slot !== 0 && slot !== 9 && !isDeskSlot(slot)) return;
   if (slot === DESK.cur && perspCur() === 'manual') { if (!quiet) toast('Already on desk ' + deskName(deskAt(slot)) + '.'); return; }
@@ -185,12 +201,17 @@ export function deskGo(slot: number, quiet?: boolean) {
   if (FOCUS.cur) focusHide();
   if (WS.cur) { WS.cur = null; WS.last = null; wsApply(false); }
   const from = DESK.cur, fromD = deskAt(from), fromPlace = deskPlace();
-  DESK.cams[fromPlace] = { ...cam() };
+  const departureCam = DESK.cams[fromPlace] = { ...cam() };
   if (perspCur() !== 'manual') perspSwitch('manual');   // a perspective is left for the Board, which it never rewrote
   ovlHide();
   clearLayoutUndo(); pickClear();
   deskUnapply();
-  if (fromD && !fromD.smart && !deskPinned(fromD) && !Object.keys(fromD.members).length) { DESK.scratch = DESK.scratch.filter(x => x !== fromD); delete DESK.cams[from]; }   // i3: an empty desk goes when left
+  if (fromD && !fromD.smart && !deskPinned(fromD) && !Object.keys(fromD.members).length) {
+    // An empty scratch desk goes when left; a card removal can still hold its identity.
+    scratchPrunes.set(fromD, departureCam);
+    DESK.scratch = DESK.scratch.filter(x => x !== fromD);
+    delete DESK.cams[from];
+  }
   if (slot && slot !== 9 && !d) { d = { slot, name: String(slot), members: {} }; DESK.scratch.push(d); made = true; }
   DESK.prev = fromPlace;
   const away = !WIN.swapping && WIN.who(slot);   // shown in another window: that window takes the place this one leaves

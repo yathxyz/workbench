@@ -19,7 +19,7 @@ import { frAnchorAdd, frBufNow, frBufOf, frEdit, frFocus, frUnmount, frWhenWrita
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roAnchorAdd, roScrollTo, roSelection, roText } from '../pages/readonly';
 import { pageAnchors, pageEdit, pagePoint, pageState, TextDoc } from '../pages/text-doc';
-import { deskAt, deskJoin, deskList, deskOff, deskPager, isSticky } from '../places/desks';
+import { captureScratchDeskRestore, deskAt, deskJoin, deskList, deskOff, deskPager, isSticky } from '../places/desks';
 import { FOCUS, focusClose, focusRestoreTabs } from '../places/focus';
 import { manualNodes, PERSP } from '../places/perspectives';
 import { WS, wsApply } from '../places/workspace';
@@ -147,13 +147,20 @@ export function removeCards(nodes: BoardNode[]): () => void {
   });
   for (const n of nodes) quietPty(live[n.id]);
   const desks = [...deskList(), ...(DESK.smart ? [DESK.smart] : [])], shownDesk = deskAt(DESK.cur);
-  const memberships = desks.flatMap(d => cards.flatMap(({ n: { id }, underOverlay: r }) => {
-    const member = d.members[id], record = d.saved, saved = record?.members[id];
-    const mem: BoardRect | null | undefined = d === shownDesk && DESK.mem.has(id) ? [r.x, r.y, r.w, r.h] : member;
-    delete d.members[id];
-    if (record) delete record.members[id];
-    return mem === undefined && saved === undefined ? [] : [{ d, id, mem, record, saved }];
-  }));
+  const memberships = desks.flatMap(d => {
+    const record = d.saved;
+    const members = cards.flatMap(({ n: { id }, underOverlay: r }) => {
+      const mem: BoardRect | null | undefined = d === shownDesk && DESK.mem.has(id) ? [r.x, r.y, r.w, r.h] : d.members[id];
+      const saved = record?.members[id];
+      delete d.members[id];
+      if (record) delete record.members[id];
+      return mem === undefined && saved === undefined ? [] : [{ id, mem, saved }];
+    });
+    if (!members.length) return [];
+    const revive = DESK.scratch.includes(d) && !Object.keys(d.members).length && members.some(m => m.mem !== undefined)
+      ? captureScratchDeskRestore(d) : null;
+    return [{ d, members, record, revive }];
+  });
   const restoreTabs = FOCUS.tabs.some(id => ids.has(id)) ? extractOrdered([...FOCUS.tabs], ids) : null;
   const restoreSticky = S.sticky && extractOrdered(S.sticky, ids);
   if (!S.sticky?.length) delete S.sticky;
@@ -241,14 +248,17 @@ export function removeCards(nodes: BoardNode[]): () => void {
       (manual === S.manual || n.kind !== 'ghost' && !(n.kind === 'frame' && n.derived))).map(({ n }) => n.id));
     if (!restored.size) return;
     for (const n of nodes) if (restored.has(n.id)) S.nodes[n.id] = n;
-    const currentDesks = new Set([...deskList(), DESK.smart]), currentDesk = deskAt(DESK.cur);
-    for (const { d, id, mem, record, saved } of memberships) {
-      if (!restored.has(id) || !currentDesks.has(d)) continue;
-      if (mem !== undefined && !Object.hasOwn(d.members, id)) {
-        d.members[id] = mem;
-        if (d === currentDesk) DESK.mem.add(id);
+    const currentDesk = deskAt(DESK.cur);
+    for (const { d, members, record, revive } of memberships) {
+      if (deskAt(d.slot) !== d && !(revive && members.some(m => m.mem !== undefined && restored.has(m.id)) && revive())) continue;
+      for (const { id, mem, saved } of members) {
+        if (!restored.has(id)) continue;
+        if (mem !== undefined && !Object.hasOwn(d.members, id)) {
+          d.members[id] = mem;
+          if (d === currentDesk) DESK.mem.add(id);
+        }
+        if (saved !== undefined && record && d.saved === record && !Object.hasOwn(record.members, id)) record.members[id] = saved;
       }
-      if (saved !== undefined && record && d.saved === record && !Object.hasOwn(record.members, id)) record.members[id] = saved;
     }
     if (restoreSticky) {
       const sticky = S.sticky || (S.sticky = []);
