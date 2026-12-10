@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TMP, check, section, skip, state, until, watchErrors } from '../shared.mts';
@@ -30,7 +31,7 @@ await section('N77/N78 hierarchy', async () => {
     const parent = name === 'deep' ? ids.cross : name === 'waiting' ? ids.deep : name === 'quiet' ? ids.root : name === 'missing' ? 'o_missing_hierarchy_parent' : undefined;
     if (parent) o.parent = parent;
   };
-  await P.routeWebSocket(/\/rpc$/, ws => {
+  await routeSocket(P, /\/rpc$/, ws => {
     const server = ws.connectToServer();
     server.onMessage(message => {
       const m = JSON.parse(message as string) as HubMsg;

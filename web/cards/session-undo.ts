@@ -1,6 +1,7 @@
 import { boardBrowserKey, boardScope } from '../board/persistence';
 import { store } from '../core/dom';
-import { AcpBackend, type AcpComposerDraft } from './agent';
+import { AcpBackend } from './agent';
+import { type AcpComposerDraft, hasComposerDraft } from './agent-prompts';
 import { PtyBackend } from './terminal';
 
 export interface RemovedCardSession {
@@ -15,6 +16,22 @@ const drafts = new WeakMap<AcpNode, AcpComposerDraft>();
 const adoptedDrafts = new Map<string, AcpComposerDraft>();
 const ADOPTED_DRAFT_LIMIT = 16, ADOPTED_DRAFT_LENGTH = 256 * 1024;   // UTF-16 code units per draft
 
+// Bound the entire recoverable snapshot, not just its editable text. Stop at
+// the budget without serializing an agent-supplied image/resource or a queue.
+function fitsDraftCache(draft: AcpComposerDraft): boolean {
+  let left = ADOPTED_DRAFT_LENGTH;
+  const fits = (value: unknown, depth: number): boolean => {
+    if (--left < 0 || depth > 64) return false;
+    if (typeof value === 'string') return (left -= value.length) >= 0;
+    if (Array.isArray(value)) return value.every(v => fits(v, depth + 1));
+    if (value && typeof value === 'object') {
+      for (const k in value) if (Object.hasOwn(value, k) && ((left -= k.length) < 0 || !fits((value as Record<string, unknown>)[k], depth + 1))) return false;
+    }
+    return true;
+  };
+  return fits(draft, 0);
+}
+
 function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
   if (boardScope && Number.isSafeInteger(a.epoch) && a.epoch >= 0) return boardBrowserKey('adopted-draft:') + JSON.stringify([a.host, sid, a.epoch]);
 }
@@ -22,12 +39,14 @@ function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
 export function rememberAdoptedDraft(n: BoardNode, L?: LiveEntry): void {
   const b = L?.backend;
   if (n.kind !== 'acp' || !(b instanceof AcpBackend)) return;
-  const a = b.removalAttachment(), key = a && draftKey(n.id, a);
-  if (!key) return;
-  const draft = b.composerDraft();
-  if (!draft.text) return;
+  cacheCardDraft(n.id, b.removalAttachment(), b.composerDraft());
+}
+
+function cacheCardDraft(sid: string, a: BoardSessionAttachment | null, draft: AcpComposerDraft): void {
+  const key = a && draftKey(sid, a);
+  if (!key || !hasComposerDraft(draft)) return;
   adoptedDrafts.delete(key);
-  if (draft.text.length > ADOPTED_DRAFT_LENGTH) return;
+  if (!fitsDraftCache(draft)) return;
   if (adoptedDrafts.size === ADOPTED_DRAFT_LIMIT) adoptedDrafts.delete(adoptedDrafts.keys().next().value!);
   adoptedDrafts.set(key, draft);
 }
@@ -102,7 +121,11 @@ export function restoredAttachment(n: TermNode | AcpNode): BoardSessionAttachmen
 export function captureCardSession(n: BoardNode, L?: LiveEntry): RemovedCardSession | undefined {
   if (n.kind !== 'term' && n.kind !== 'acp') return;
   const b = L?.backend;
-  if (b instanceof AcpBackend) return { attachment: b.removalAttachment(), draft: b.composerDraft() };
+  if (b instanceof AcpBackend) {
+    const attachment = b.removalAttachment(), draft = b.composerDraft();
+    cacheCardDraft(n.id, attachment, draft);
+    return { attachment, draft };
+  }
   if (b instanceof PtyBackend) {
     rememberDetachedPty(b);
     return { attachment: b.removalAttachment() };
@@ -114,7 +137,7 @@ export function restoreCardSession(n: BoardNode, saved?: RemovedCardSession): vo
   if (n.kind !== 'term' && n.kind !== 'acp') return;
   n._spawn = false;
   n.sessionAttachment = saved?.attachment ?? null;
-  if (n.kind === 'acp' && saved?.draft?.text) drafts.set(n, saved.draft);
+  if (n.kind === 'acp' && hasComposerDraft(saved?.draft)) drafts.set(n, saved.draft);
 }
 
 export function takeRestoredDraft(n: AcpNode): AcpComposerDraft | undefined {

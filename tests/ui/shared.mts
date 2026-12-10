@@ -54,7 +54,10 @@ export const watchErrors = (p: import('playwright-core').Page): void => {
 };
 
 // One failing step must not hide the checks after it (30 §10.1).
-export async function section<T>(name: string, f: () => T) { try { return await f(); } catch (e) { check(name + ' (threw)', false, String(e?.message || e).split('\n')[0]); } }
+export async function section<T>(name: string, f: () => T) {
+  try { return await f(); }
+  catch (e) { check(name + ' (threw)', false, e instanceof Error ? e.stack : String(e)); }
+}
 
 export function sectionFiles(directory: URL): URL[] {
   const entries = fs.readdirSync(directory, { withFileTypes: true });

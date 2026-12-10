@@ -188,6 +188,7 @@ fn hello(ctx: &Ctx) -> HubMessage {
         acp_worktree: ctx.cfg.git.is_some(),
         acp_task: true,
         session_action_epoch: true,
+        acp_incarnation_actions: true,
         prompt_receipts: true,
         hosts: ctx
             .cfg
@@ -540,12 +541,18 @@ impl Conn {
                     .await;
             }
             HubRequest::AcpSeen { rid, sid, seq } => self.act(rid, sid, None, Act::Seen(seq)).await,
-            HubRequest::AcpRevive { rid, sid } => self.act(rid, sid, None, Act::Revive).await,
+            HubRequest::AcpRevive { rid, sid, epoch } => {
+                self.act(rid, sid, epoch, Act::Revive).await
+            }
             HubRequest::AcpAuthenticate {
                 rid,
                 sid,
                 method_id,
-            } => self.act(rid, sid, None, Act::Authenticate(method_id)).await,
+                epoch,
+            } => {
+                self.act(rid, sid, epoch, Act::Authenticate(method_id))
+                    .await
+            }
             HubRequest::AcpKill {
                 rid,
                 sid,

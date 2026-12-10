@@ -516,6 +516,20 @@ export function mountAgents(ctx: ViewContext): void {
   command('wb-agents-back', 'Go back to the session list', meshBack, 'ESC');
   command('wb-agents-source', 'Switch between Transcript and Terminal', meshSwitchSource, 't');
   command('wb-agents-group', 'Group sessions by task or repository', meshToggleGrouping, 'g');
+  commands.register('wb-agents-focus-request', 'Agents: Inspect the current request', () => {
+    const b = meshViewer()?.backend;
+    if (b instanceof AcpBackend) b.focusRequest();
+  }, undefined, () => {
+    const b = meshViewer()?.backend;
+    return b instanceof AcpBackend && b.canFocusRequest;
+  }, 'agents');
+  commands.bind('agents', 'i', 'wb-agents-focus-request');
+  command('wb-agents-refresh', 'Refresh the session list and reconnect a disconnected viewer', () => {
+    const b = live.$agents?.backend;
+    if (b instanceof AcpBackend) b.reconnect();
+    meshRender();
+  }, 'r');
+  commands.bind('agents', 'e', 'wb-agents-toggle-ended');
   commands.register('wb-mesh-reset-width', 'Agents: reset session list width', () => setMeshW(undefined, true), undefined, undefined, 'agents');
   for (const [key, name, label, delta] of [
     ['<left>', 'wb-mesh-list-narrower', 'narrower', -16], ['<right>', 'wb-mesh-list-wider', 'wider', 16],

@@ -1,5 +1,5 @@
 import { check, state, until } from '../shared.mts';
-import { acpEvs, acpIdle, acpSay, acpView, stubSection } from '../acp.mts';
+import { acpClick, acpEvs, acpIdle, acpSay, acpView, stubSection } from '../acp.mts';
 
 /* The requested schema of a form elicitation, as N20 fills it. */
 interface AcpFormSchema { required?: string[]; properties?: Record<string, AcpFormProp> }
@@ -28,9 +28,10 @@ await stubSection('N20', async () => {
     for (const k of need) { const sel = box.querySelector(`.fld[data-key="${CSS.escape(k)}"] select`); if (sel) { sel.selectedIndex = -1; fire(sel); } }
     const before = acc.disabled;
     for (const [k, p] of props) if (need.has(k)) fill(k, p);
-    const after = acc.disabled; acc.click();
+    const after = acc.disabled;
     return { before, after, want, kinds, need: [...need] };
   }, { id, schema: ev?.request?.requestedSchema || {} });
+  await acpClick(AP, id, '.ag-form .acts button.go');
   const res = await until(() => acpEvs(AP, id, 'elicitation_resolved', s0)[0], 10000);
   const sorted = (o: Record<string, unknown> | null | undefined) => JSON.stringify(Object.keys(o || {}).sort().map(k => [k, o![k]]));
   // The hub journals the response it forwards verbatim (10 §11.3 `elicitation`), so the journal shows what the stub got.

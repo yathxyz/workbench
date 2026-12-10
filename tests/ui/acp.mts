@@ -3,6 +3,7 @@ import path from 'node:path';
 import type * as TailPw from 'playwright-core';
 import { section, skip, sleep, state, TMP, until, watchErrors } from './shared.mts';
 import { ctx, ORIGIN, WSL } from './daemon.mts';
+import { routeSocket } from './native-socket.mts';
 
 export type TailPage = TailPw.Page;
 /* The journal events of one kind, e.g. AcpEvOf<'turn_end'>. */
@@ -57,7 +58,11 @@ export const acpView = (p: TailPage, id: string) => p.evaluate(async (id: string
     mode: L.body.querySelector('.ag-mode').value, modes: [...L.body.querySelectorAll('.ag-mode option')].map(o => o.value) };
 }, id);
 export const toastOf = (p: TailPage) => p.evaluate(() => document.querySelector('#toast')?.textContent || '');
-export const acpClick = (p: TailPage, id: string, sel: string) => p.evaluate(({ id, sel }: { id: string; sel: string }) => { const b = window.__canvas.live[id].body.querySelector(sel); b?.click(); return !!b; }, { id, sel });
+export const acpClick = async (p: TailPage, id: string, sel: string) => {
+  await p.bringToFront();
+  await acpShow(p, id);
+  await p.locator(`.node[data-id="${id}"]`).locator(sel).first().click({ timeout: 5000 });
+};
 export const acpIdle = (p: TailPage, id: string, ms = 20000) => until(async () => { const v = await acpView(p, id); return v?.promptable && (v.st === 'idle' || v.st === 'done') ? v : null; }, ms);
 export async function acpNew(p: TailPage) {   // through newAgentCard (30 §1.1): the picker only when there is more than one agent, then the folder
   const before = await p.evaluate(() => Object.keys(window.__canvas.S.nodes));
@@ -81,9 +86,9 @@ export async function acpSay(p: TailPage, id: string, text: string) {   // the c
 export async function gatedPage() {
   const P = await ctx.newPage(); watchErrors(P);
   const g = { hold: false, refuse: false, drop: () => false, rpcDrop: () => false, sent: [], recv: [], socks: [] } as Omit<AcpGate, 'release' | 'kick'> as AcpGate;
-  await P.routeWebSocket(/\/rpc$/, ws => { const server = ws.connectToServer(); server.onMessage(m => { if (!g.rpcDrop(JSON.parse(m as string))) ws.send(m); }); });
+  await routeSocket(P, /\/rpc$/, ws => { const server = ws.connectToServer(); server.onMessage(m => { if (!g.rpcDrop(JSON.parse(m as string))) ws.send(m); }); });
   const code = (c: number | undefined) => ([1005, 1006, 1015].includes(c as number) ? 1011 : c || 1000);   // codes a close frame cannot carry
-  await P.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(P, /\/acp$/, ws => {
     if (g.refuse) return void ws.close({ code: 1011 });
     const server = ws.connectToServer(), s: AcpGateSock = { ws, server, buf: [] }; g.socks.push(s);
     const parse = (m: string | Buffer) => { try { return JSON.parse(m as string); } catch { return null; } };

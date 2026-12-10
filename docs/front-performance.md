@@ -223,6 +223,14 @@ Each key phase: 30 actual keydowns per run; wait for a changed canvas transform 
 
 A final combined-stack rerun of the Agents workload still produced 0 / 0 warm writes and 0 / 24 single-wave writes on both devices. Renderer task time was 408 ms (phone) / 161 ms (desktop); report p95 was 746 / 700 ms. A separate throttled terminal trace with screenshots completed; traced times are excluded above.
 
+## Agent transcript: 20,000-line movement profile
+
+One Chromium 153 headless run on `7e85294`, 1500×950: three cold opens of a synthetic 1,000-turn, 6,003-event journal and 24 samples of each of 13 real keyboard movements (`transcript-stress.mts --movement --opens=3 --keys=24`).
+From final key to renderer paint, the 312 movements took **13.279 / 15.458 / 15.721 ms** at p50/p95/p99; one exceeded 16 ms.
+That sample was native `k` back to a tool: DOM selection at 2.315 ms, paint at **16.084 ms**, main-thread tasks occupied 4.109 ms of the interval, including 1.536 ms of layout and 0.508 ms of paint.
+The other 11.975 ms were outside main-thread tasks; no single slow Workbench handler or renderer task explained the miss. No movement optimization or 16 ms guarantee.
+Opening is not a single-frame operation: first content paint took 49.803–53.578 ms and full paint took 733.992–867.678 ms. These are renderer paints, not physical display times.
+
 ## Verification
 
 The browser workloads exercised real terminal input, concurrent output, navigator order, live agent reports, and six attached pages. The relay workload verified delivery to every client before recording burst latency.

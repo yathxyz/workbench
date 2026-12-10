@@ -106,7 +106,7 @@ export function sessShown(): void {
 export function sessPut(x: SessionSummary | undefined, was = x && SESS[x.sid]?.state): void {
   if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;
   const choices = ACP_FOLD_CHOICES.get(x.sid);
-  if (choices && choices.epoch !== x.createdAt) ACP_FOLD_CHOICES.delete(x.sid);
+  if (choices && (choices.epoch !== x.createdAt || choices.host !== x.host)) ACP_FOLD_CHOICES.delete(x.sid);
   SESS[x.sid] = x; sessChanged(x.sid); attnSignal(x.sid, was, x.state);
   notifySessions();
   // Without a card that signal has no name: the harness's own record of the session has one (F-A47).

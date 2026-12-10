@@ -1,7 +1,8 @@
 import { SESS, watchSessions } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
-import { AcpBackend, type AcpComposerDraft, mountAcp } from '../cards/agent';
+import { AcpBackend, mountAcp } from '../cards/agent';
+import { type AcpComposerDraft, hasComposerDraft } from '../cards/agent-prompts';
 import { PtyBackend } from '../cards/terminal';
 import { el, randomId } from '../core/dom';
 
@@ -23,8 +24,9 @@ function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef
   const key = ref && node.kind === 'acp' ? JSON.stringify([ref.source, ref.sid, ref.epoch]) : '';
   const store = visible ? panelDrafts : drafts;
   if (node.kind === 'acp') {
-    mountAcp(node, live, ref, store.get(key));
-    store.delete(key);
+    mountAcp(node, live, ref, () => {
+      const saved = store.get(key); store.delete(key); return saved;
+    });
   } else mountTerm(node, live, ref?.epoch);
   const reveal = () => {
     if (visible?.() === false) return;
@@ -36,11 +38,14 @@ function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef
     addEventListener('focus', reveal, { signal: focusLife.signal });
     document.addEventListener('visibilitychange', reveal, { signal: focusLife.signal });
   }
-  return { node, live, reveal, detach() {
+  return { node, live, reveal() {
+    if (live.backend instanceof AcpBackend) live.backend.pausePromptQueue();
+    reveal();
+  }, detach() {
     focusLife?.abort();
     if (key && live.backend instanceof AcpBackend) {
       const draft = live.backend.composerDraft();
-      if (draft.text) store.set(key, draft);
+      if (hasComposerDraft(draft)) store.set(key, draft);
     }
     if (node.kind === 'term' && node._attach && live.backend instanceof PtyBackend) live.backend.closeObservedHelper();
     else live.backend?.dispose?.();

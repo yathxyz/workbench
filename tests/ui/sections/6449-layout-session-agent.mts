@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import { H, ORIGIN, newDaemonPage, puts, sessions, settled } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
@@ -35,7 +36,7 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
   const opens = () => sent.filter((m): m is Extract<AcpClientMsg, { t: 'open' }> => m.t === 'open');
   const prompts = () => sent.filter(m => m.t === 'prompt');
   const seen = () => sent.filter(m => m.t === 'seen');
-  await p.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(p, /\/acp$/, ws => {
     const server = ws.connectToServer();
     let ours = false;
     ws.onMessage(frame => {
@@ -118,8 +119,12 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
       painted?.split('Prompt: ' + text).length === 2 && painted?.split('echo: ' + text).length === 2, painted);
     await height.press('Home'); await height.press('PageUp'); await height.press('PageUp');
 
+    holdReply = true;
     await open('agents');
-    check('Agents can still open the same session and keeps its own draft', await agentsDraft.inputValue() === 'Separate Agents draft');
+    const beforeHello = await agentsDraft.inputValue();
+    holdReply = false; release(incoming);
+    check('Agents keeps its own draft and restores it only after the new attachment attests',
+      beforeHello === '' && !!await until(async () => await agentsDraft.inputValue() === 'Separate Agents draft', 5000));
     await open('editor-layout'); await ready();
     check('Switching views leaves the panel’s acknowledged composer empty', await draft.inputValue() === '');
 

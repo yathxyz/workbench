@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import type { WebSocketRoute } from 'playwright-core';
 import { newDaemonPage, ORIGIN, settled, termText, typeIn } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
@@ -18,7 +19,7 @@ await section('Undo removal keeps the original session and local drafts', async 
     return route.fulfill({ status: 204, headers });
   });
   const trace: Attachment[] = [];
-  await p.routeWebSocket(/\/(pty|acp)$/, ws => {
+  await routeSocket(p, /\/(pty|acp)$/, ws => {
     let a: Attachment | undefined;
     ws.onMessage(raw => {
       const msg: Client = JSON.parse(String(raw));
@@ -37,7 +38,7 @@ await section('Undo removal keeps the original session and local drafts', async 
   const acpHello = (a: Attachment, host: string) => {
     const info: AcpInfo = { sid: a.open.id, kind: 'acp', host, createdAt: 51, updatedAt: 51, alive: true, viewers: 1, cwd: '/tmp', fault: null,
       state: 'idle', acp: { agent: 'stub', agentSessionId: null, revivable: false, activity: 'none', pending: [], last: null, headSeq: 0, seenSeq: 0, title: null, modeId: null } };
-    say(a, { t: 'hello', status: 'attached', info, head: 0, from: 1, reset: false });
+    say(a, { t: 'hello', status: 'attached', acpIncarnationActions: true, info, head: 0, from: 1, reset: false });
     say(a, { t: 'replayed', head: 0, truncated: false });
   };
   const booted = () => p.waitForFunction(() => window.__canvas?.BOOTED && window.__canvas.FR.ready, undefined, { timeout: 30000 });
@@ -111,8 +112,8 @@ await section('Undo removal keeps the original session and local drafts', async 
     acpHello(otherHost, 'other-source');
     await p.waitForFunction(id => window.__canvas.live[id].backend.gone, agent);
     await composer.press('Enter');
-    check('The same agent id and epoch on a different host cannot receive the restored draft',
-      !!await until(() => otherHost.closed, ms) && await composer.inputValue() === draft && !action(agent).length);
+    check('The same agent id and epoch on a different host cannot show or receive the restored draft',
+      !!await until(() => otherHost.closed, ms) && !await composer.inputValue() && !action(agent).length);
 
     for (const kind of ['term', 'acp'] as const) {
       const id = 'undo-pending-' + kind;

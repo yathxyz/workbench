@@ -1,5 +1,6 @@
-// N81: a warm Agents view, a newly mounted reader, and the shipped socket handler, reducer and Edwin display.
+// N81: a warm Agents view, a newly mounted reader, and the shipped journal reducer and Edwin display.
 // Run alone: bash tests/run-front-bench.sh ui/transcript-stress.mts
+// Real 20,000-line network replay and navigation: bash tests/run-front-bench.sh ui/transcript-stress.mts --movement
 // Outside Nix, use the same command with WB_WEB_ROOT, WB_EDWIN_WEB_ROOT and WB_PLAYWRIGHT (absolute index.mjs)
 // set, Node 24+, python3, caddy, wb-{hub,web,fake-acp}, edwind, bash, unshare and ip on PATH, and the matching
 // Playwright Chromium installed in PLAYWRIGHT_BROWSERS_PATH. The wrapper uses a temporary HOME and private loopback.
@@ -7,7 +8,7 @@ import type { Page } from 'playwright-core';
 
 // Both the N81 check and the before/after benchmark use this fixture unchanged. The caller supplies a disposable,
 // idle Agents session. No stress event is sent to the hub. Reopening times the real viewer creation and attach;
-// deterministic batches enter its normal JSON socket handler after the small real journal has replayed.
+// deterministic batches decode into its reducer after the small real journal has replayed.
 export async function measureTranscript(page: Page, legacyEdwin = false) {
   const base: number = await page.evaluate(() => window.__canvas.live.$agents.backend.seq);
   const full = await measureReader(page, 640, base, legacyEdwin);
@@ -60,14 +61,13 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
         obs.observe(root, { subtree: true, childList: true, characterData: true }); check();
       });
     }
-    const send = (ws: WebSocket, data: string) => ws.dispatchEvent(new MessageEvent('message', { data }));
     C.setView('canvas'); await raf(); await raf();
     return {
       async replay() {
         mark('open'); C.meshOpen(sid);
         const b = C.live.$agents.backend;
         if (b === old || !b.transcript) throw new Error('N81: reopening did not mount a new reader');
-        const root: HTMLElement = b.transcript.frame.root, ws: WebSocket = b.ws;
+        const root: HTMLElement = b.transcript.frame.root;
         const deadline = performance.now() + 15000;
         while (!b.replayed && performance.now() < deadline) await raf();
         if (!b.replayed || b.seq > base) throw new Error('N81: disposable session was not idle');
@@ -85,12 +85,12 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
           }
         };
         // Bound the driver too: never fabricate a 5,121-event JavaScript task. This omits network throughput;
-        // every message still goes through the production JSON parser and scheduler.
+        // each frame still includes JSON decoding and the production journal reducer and scheduler.
         const mc = new MessageChannel(); let i = 0;
         try {
           mc.port1.onmessage = () => {
             const stop = Math.min(frames.length, i + 32);
-            while (i < stop) send(ws, frames[i++]);
+            while (i < stop) b.fold(JSON.parse(frames[i++]).ev);
             if (i < frames.length) mc.port2.postMessage(0);
           };
           mc.port2.postMessage(0);
@@ -115,11 +115,11 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
         return folds.length;
       },
       async stream() {
-        const b = C.live.$agents.backend, root = b.transcript.frame.root as HTMLElement, ws = b.ws as WebSocket;
+        const b = C.live.$agents.backend, root = b.transcript.frame.root as HTMLElement;
         let enqueueMs = 0;
         for (let i = 0; i < stream.length; ++i) {
           const dom = watch(root, 'N81: chunk-' + i + '!', 'chunk-dom-' + i);
-          mark('chunk-' + i); const start = performance.now(); send(ws, stream[i]); enqueueMs += performance.now() - start;
+          mark('chunk-' + i); const start = performance.now(); b.fold(JSON.parse(stream[i]).ev); enqueueMs += performance.now() - start;
           await dom; await raf(); // a rendering opportunity before dispatching the next chunk
         }
         await raf();
@@ -183,21 +183,34 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
 }
 
 // The stand-alone run has no dependency on earlier UI check state and never opens an existing user's session.
-if (import.meta.main) {
+if (import.meta.main) await main();
+async function main() {
   const { spawn } = await import('node:child_process'), fs = await import('node:fs');
   // This entrypoint uses the UI suite's forwarder, not harness.py's WB_HARNESS_TCP guard.
   const devices = fs.readFileSync('/proc/self/net/dev', 'utf8').trimEnd().split('\n').slice(2);
   if (devices.length !== 1 || !/^\s*lo:/.test(devices[0])) throw new Error('Use tests/run-front-bench.sh (private loopback required)');
   const { HARNESS, ROOT, TMP, state } = await import('./shared.mts');
   const { startDaemon, dpage } = await import('./daemon.mts');
-  if (!ROOT || !HARNESS) throw new Error('Set WB_HARNESS and pass a built web root');
+  const webRoot = ROOT?.startsWith('--') ? process.env.WB_WEB_ROOT : ROOT;
+  if (!webRoot || !HARNESS) throw new Error('Set WB_HARNESS and pass a built web root');
   const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as typeof import('playwright-core');
   state.browser = await chromium.launch();
   const { WB_HARNESS_TCP, ...env } = process.env;
-  const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT, '--api'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', webRoot, '--api'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let fwd;
   try {
     fwd = await startDaemon(child);
+    if (process.argv.includes('--movement')) {
+      const count = (name: string, fallback: number) => {
+        const arg = process.argv.find(s => s.startsWith(`--${name}=`));
+        const n = arg ? Number(arg.split('=')[1]) : fallback;
+        if (!Number.isSafeInteger(n) || n < 1) throw new Error(`--${name} must be a positive sample count`);
+        return n;
+      };
+      const { measureTranscriptMovement } = await import('./transcript-movement.mts');
+      console.log(JSON.stringify(await measureTranscriptMovement(count('opens', 12), count('keys', 24))));
+      return;
+    }
     const { H } = await import('./daemon.mts'), sid = 'n81_stress';
     const response = await fetch(H.api + '/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json',
       Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim() }, body: JSON.stringify({ sid, agent: 'stub', cwd: TMP }) });

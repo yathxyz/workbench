@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import { H, newDaemonPage, ORIGIN, sessions } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
@@ -10,7 +11,7 @@ await section('The borrowed composer retains epoch-bound drafts and unresolved s
   const draft = active.locator('.ag-in > textarea'), close = panel.getByRole('button', { name: 'Close session tab', exact: true });
   const send = active.getByRole('button', { name: 'Send', exact: true });
   const discard = active.getByRole('button', { name: 'Discard draft', exact: true });
-  const retry = active.getByRole('button', { name: 'Retry submission', exact: true });
+  const retry = active.getByRole('button', { name: /send again.*earlier prompt may already have been delivered/i });
   const notice = active.getByText('Previous submission is unconfirmed.', { exact: true });
   const ready = () => active.locator('.ag-row button[type=submit]:enabled').waitFor();
   const find = async () => (await sessions()).find(s => s.sid === sid);
@@ -30,7 +31,7 @@ await section('The borrowed composer retains epoch-bound drafts and unresolved s
   // Model a temporary omission by filtering a genuine snapshot, then restore
   // the exact report. The /acp stream and the session itself remain real.
   let snapshot: Extract<HubMsg, { t: 'sessions' }> | undefined, publish: ((msg: HubMsg) => void) | undefined, omitted = false;
-  await p.routeWebSocket(/\/rpc$/, ws => {
+  await routeSocket(p, /\/rpc$/, ws => {
     const real = ws.connectToServer();
     publish = msg => ws.send(JSON.stringify(msg));
     real.onMessage(frame => {
@@ -43,7 +44,7 @@ await section('The borrowed composer retains epoch-bound drafts and unresolved s
   const prompts: Prompt[] = [], echoes: Extract<JournalEvent, { e: 'prompt' }>[] = [];
   let holdEcho = false, dropPrompt = false, replayAfter = 0;
   const replays: Extract<AcpServerMsg, { t: 'replayed' }>[] = [];
-  await p.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(p, /\/acp$/, ws => {
     const real = ws.connectToServer();
     let ours = false;
     real.onMessage(frame => {

@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import { H, newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
@@ -33,7 +34,7 @@ await section('Editor layout releases dead parked viewers and disposes its mount
   const released = (editor: Awaited<ReturnType<typeof open>>) => editor.evaluate(el =>
     !el.isConnected && !window.Ed.E.frames.some(f => f.root === el));
   const sent: AcpClientMsg[] = [], recv: { sid: string; m: AcpServerMsg }[] = [];
-  await p.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(p, /\/acp$/, ws => {
     const server = ws.connectToServer();
     let sid = '';
     ws.onMessage(wire => {
