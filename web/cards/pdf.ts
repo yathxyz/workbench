@@ -11,6 +11,7 @@ import { newWeb, normUrl } from './create';
 import { IMG_MAX, imgSize, imgStore, pastePoint, uniqueName } from './images';
 import { clamp, clipboardHeld, el, HDR, reduceMotion, uid } from '../core/dom';
 import { childrenOf, live, S, viewport } from '../core/state';
+import { appPath, appUrl } from '../core/urls';
 import { fsBase } from '../places/filesystem';
 import { activeNode } from '../shell/actions';
 import { toast } from '../shell/chrome';
@@ -34,14 +35,14 @@ const PDF_PAD = 10, PDF_LIVE = 6, PDF_LIVE_ALL = 18, PDF_MAXPX = 4096, PDF_CTX =
 const PDFJS: { p: Promise<PdfJsLib> | null; tick: number; t: number | null } = { p: null, tick: 0, t: null };
 function pdfLib(): Promise<PdfJsLib> {
   if (!PDFJS.p) {
-    const url = new URL('vendor/pdfjs/pdf.min.mjs', location.href).href;
-    PDFJS.p = (import(url) as Promise<PdfJsLib>).then(m => { m.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.mjs', location.href).href; return m; });
+    const url = appUrl('/vendor/pdfjs/pdf.min.mjs');
+    PDFJS.p = (import(url) as Promise<PdfJsLib>).then(m => { m.GlobalWorkerOptions.workerSrc = appUrl('/vendor/pdfjs/pdf.worker.min.mjs'); return m; });
     PDFJS.p.catch(() => { PDFJS.p = null; });
   }
   return PDFJS.p;
 }
-export const pdfUrl = (n: PdfNode): string => typeof n.blob === 'string' && /^[0-9a-f]{64}$/.test(n.blob) ? '/blob/' + n.blob
-  : typeof n.path === 'string' && n.path ? '/api/raw?path=' + encodeURIComponent(n.path)
+export const pdfUrl = (n: PdfNode): string => typeof n.blob === 'string' && /^[0-9a-f]{64}$/.test(n.blob) ? appPath('/blob/' + n.blob)
+  : typeof n.path === 'string' && n.path ? appPath('/api/raw?path=' + encodeURIComponent(n.path))
   : typeof n.src === 'string' && /^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/.test(n.src) ? n.src : '';
 const pdfs = (): PdfNode[] => Object.values(S.nodes).filter((n): n is PdfNode => n.kind === 'pdf' && !!live[n.id]?.pdf);
 export function mountPdf(n: PdfNode, L: LiveEntry) {
@@ -73,7 +74,7 @@ async function pdfOpen(n: PdfNode, L: LiveEntry): Promise<PdfJsDocument | null> 
     const lib = await pdfLib().catch(() => { throw new Error('pdf.js is not in this build of Workbench'); });
     if (live[n.id] !== L) return null;
     const src = url.startsWith('data:') ? { data: Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), c => c.charCodeAt(0)) } : { url };
-    const task = L.pdf!.task = lib.getDocument({ ...src, enableXfa: false, cMapUrl: new URL('vendor/pdfjs/cmaps/', location.href).href, cMapPacked: true });
+    const task = L.pdf!.task = lib.getDocument({ ...src, enableXfa: false, cMapUrl: appUrl('/vendor/pdfjs/cmaps/'), cMapPacked: true });
     doc = await task.promise;
     if (live[n.id] !== L) return null;
     first = await doc.getPage(1);
@@ -509,7 +510,7 @@ export async function pdfsOnCanvas(files: Iterable<File>, at = pastePoint()): Pr
   for (const [i, f] of [...files].filter(isPdfFile).entries()) {
     try {
       if (f.size > IMG_MAX) throw new Error(`too large (${Math.round(f.size / 1048576)} MB, the limit is 32 MB); a file on the host opens at any size`);
-      const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/pdf' }, body: f });
+      const r = await fetch(appPath('/api/blob'), { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/pdf' }, body: f });
       const j = await r.json().catch(() => ({}));
       if (clipboardHeld()) return made;
       if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
@@ -530,10 +531,10 @@ export function pdfFromDevice() {
 // File-backed artifact: the HTML file is the source of truth; any agent (claude code, oh-my-pi, a script) writes it and the node republishes and reloads.
 export async function artFromFile(n: ArtifactNode, signal?: AbortSignal): Promise<boolean> {
   const path = n.file!;
-  const st = await (await fetch(`/api/stat?path=${encodeURIComponent(path)}`, { signal })).json();
+  const st = await (await fetch(appPath(`/api/stat?path=${encodeURIComponent(path)}`), { signal })).json();
   if (!st.exists) throw new Error('no such file');
   if (st.mtime === n.fileMtime && n.head) return false;
-  const r = await fetch(`/api/cat?path=${encodeURIComponent(path)}&limit=6000000`, { signal }), j = await r.json();   // /api/cat answers {path, text, size}
+  const r = await fetch(appPath(`/api/cat?path=${encodeURIComponent(path)}&limit=6000000`), { signal }), j = await r.json();   // /api/cat answers {path, text, size}
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   if (j.text === '(binary file)') throw new Error('not a text file');
   const before = n.head;
@@ -551,7 +552,7 @@ export function artWatch(n: ArtifactNode) {
     if (checking) return;
     checking = true;
     try {
-      const r = await fetch(`/api/stat?path=${encodeURIComponent(path)}`);
+      const r = await fetch(appPath(`/api/stat?path=${encodeURIComponent(path)}`));
       if (!r.ok) return;
       const st = await r.json();
       if (S.nodes[n.id] !== n || n.file !== path) return;

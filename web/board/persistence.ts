@@ -13,6 +13,7 @@ import { rememberAdoptedDraft, rememberDetachedPty, restoredAttachment } from '.
 import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
+import { appPath } from '../core/urls';
 import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
@@ -144,7 +145,7 @@ export function save(): void {
   const json = serialize();
   if (!overwriteTag && json === SAVE.lastJson) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
   SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
-  fetch('/api/board', { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
+  fetch(appPath('/api/board'), { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
     .then(async r => {
       if (r.status === 204) {
         setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.pending = SAVE.again;

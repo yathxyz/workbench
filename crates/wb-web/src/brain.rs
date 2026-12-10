@@ -26,9 +26,9 @@ use crate::AppState;
 use crate::config::BrainConfig;
 use crate::http::{ApiError, ApiQuery, Body, Param};
 
-const TASKS: &str = "/v1/tasks";
-const AGENDA: &str = "/v1/agenda";
-const CHANGES: &str = "/v1/changes";
+const TASKS: &str = "v1/tasks";
+const AGENDA: &str = "v1/agenda";
+const CHANGES: &str = "v1/changes";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_TIMEOUT: Duration = Duration::from_secs(60); // Brain waits at most 50 seconds.
@@ -310,7 +310,7 @@ impl IntoResponse for Error {
 
 pub struct Brain {
     client: Option<reqwest::Client>,
-    origin: reqwest::Url,
+    base: reqwest::Url,
     token_file: PathBuf,
     signal: watch::Sender<Signal>,
 }
@@ -350,15 +350,18 @@ impl Brain {
         };
         Self {
             client: builder.build().ok(),
-            origin: config.url.clone(),
+            base: config.url.clone(),
             token_file: config.token_file.clone(),
             signal: watch::channel(Signal::Unavailable).0,
         }
     }
 
     fn url(&self, path: &str) -> reqwest::Url {
-        let mut url = self.origin.clone();
-        url.set_path(path);
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("Brain base URL is HTTP(S)")
+            .pop_if_empty()
+            .extend(path.split('/'));
         url
     }
 
@@ -606,7 +609,7 @@ async fn update(
     let input: Update = write_body(&body)?;
     let mut url = brain.url(TASKS);
     url.path_segments_mut()
-        .expect("Brain origin is HTTP(S)")
+        .expect("Brain base URL is HTTP(S)")
         .push(id.hyphenated().encode_lower(&mut Uuid::encode_buffer()));
     brain
         .reply(brain.request(Method::PATCH, url)?.json(&input))

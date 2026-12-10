@@ -140,6 +140,34 @@ async fn an_authenticated_upgrade_to_an_unknown_path_is_404() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_strips_the_mount_without_changing_the_public_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Web::start_with(&dir.path().join("hub.sock"), |cfg| {
+        cfg["publicOrigin"] = json!("https://[2001:0db8:0:0:0:0:0:42]:8443");
+    });
+    let host = "[2001:db8::42]:8443";
+    let origin = "https://[2001:db8::42]:8443";
+    let html = web.req("GET", "/index.html").set("Host", host).send().await;
+    assert_eq!(html.status, 200);
+    assert_eq!(html.body, INDEX.as_bytes());
+    web.ws_with("/rpc", &[("host", Some(host)), ("origin", Some(origin))])
+        .await
+        .unwrap();
+    let full_path = upgrade(&web, "/tools/workbench/rpc")
+        .set("Host", host)
+        .set("Origin", origin)
+        .send()
+        .await;
+    assert_eq!(full_path.status, 404, "the proxy must strip the mount");
+    let path_as_origin = upgrade(&web, "/rpc")
+        .set("Host", host)
+        .set("Origin", &format!("{origin}/tools/workbench/"))
+        .send()
+        .await;
+    assert_eq!(path_as_origin.status, 403, "Origin must be an origin");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tokens_are_ignored_and_never_logged() {
     let hub = FakeHub::start();
     let web = Web::start(&hub.path);

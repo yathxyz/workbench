@@ -26,6 +26,9 @@ interface but lo (the nix build sandbox, `unshare -rn`), where no other user can
 WB_HARNESS_LOOPBACK can select another IPv4 loopback address. With --forwarder, stdout
 first names that address as {"loopback": ...}; the browser runner listens there on port 0
 and sends its bound port on stdin before the harness configures the public origin.
+With --prefix, the runner also reserves a second port on that address and sends both
+ports, serving /checks/workbench/ and the independent folder daemon at /checks/folder/.
+The info line keeps caddy as the origin and separately reports mount and folder.
 
 Shells: bash from $BASH, else /run/current-system/sw/bin/bash when it exists, else PATH; and
 sh (/bin/sh) as a second shell for tests.
@@ -95,6 +98,8 @@ from pathlib import Path
 from string import Template
 
 CADDY_DIR = Path(__file__).resolve().parent / "caddy"
+APP_MOUNT = "/checks/workbench"
+FOLDER_MOUNT = "/checks/folder"
 SYSTEM_BASH = "/run/current-system/sw/bin/bash"
 
 # Copied by value into the hub's environment when set, and listed in child.passEnv.
@@ -187,7 +192,7 @@ def can_connect_unix(path):
 
 class Harness:
     def __init__(self, web_root, bin_dir=None, dogfood=False, tcp=False, board=None, api=False, edit=True,
-                 forwarded_port=None):
+                 forwarded_port=None, forwarded_folder_port=None):
         ip = loopback()
         self.web_root = str(Path(web_root).resolve())
         self.bin_dir = bin_dir
@@ -230,6 +235,7 @@ class Harness:
         self.caddy_bind = reserve_loopback(ip) if forwarded_port is None else None
         self.caddy_addr = self.caddy_bind.getsockname() if self.caddy_bind else (self.web_addr[0], forwarded_port)
         self.public_origin = "http://%s:%d" % self.caddy_addr
+        self.mount = APP_MOUNT if forwarded_folder_port is not None else ""
         self.caddy_config_dir = self.root / "caddy"
 
         for d in ("run/hub", "run/web", "run/edit", "state", "caddy", "config/edwin"):
@@ -313,6 +319,12 @@ class Harness:
         self.hub_json = self.write_json("hub.json", self.hub_config)
         self.web_json = self.write_json("web.json", self.web_config)
         self.edit_json = self.write_json("edit.json", self.edit_config)
+        self.folder = (Harness(web_root, bin_dir, edit=False, forwarded_port=forwarded_folder_port)
+                       if forwarded_folder_port is not None else None)
+        if self.folder:
+            self.folder_token = secrets.token_hex(32)
+            (self.home / "serving.txt").write_text("Serving board fixture\n")
+            (self.folder.home / "folder.txt").write_text("Routed folder fixture\n")
 
     def write_json(self, name, obj):
         path = self.root / name
@@ -415,11 +427,22 @@ class Harness:
         return env
 
     def start_caddy(self):
-        for src in CADDY_DIR.glob("*.Caddyfile"):
+        for mode in ("live", "expired", "loginpage"):
+            src = CADDY_DIR / f"{mode}.Caddyfile"
+            mount = (f"@outside not path {self.mount}/*\n\t\trespond @outside 404\n\t\t"
+                     f"uri strip_prefix {self.mount}") if self.mount else ""
             (self.caddy_config_dir / src.name).write_text(Template(src.read_text()).substitute(
-                origin=self.public_origin, upstream=self.web_config["listen"]))
+                origin=self.public_origin, upstream=self.web_config["listen"], mount=mount,
+                folder_import="import folder.Caddyfile" if self.folder else ""))
         env = self.caddy_env()
         env["CADDY_UPSTREAM_SECRET_WORKBENCH"] = self.secret
+        if self.folder:
+            env["CADDY_UPSTREAM_SECRET_FOLDER"] = self.folder.secret
+            src = CADDY_DIR / "folder.Caddyfile"
+            (self.caddy_config_dir / src.name).write_text(Template(src.read_text()).substitute(
+                origin=self.public_origin, folder_origin=self.folder.public_origin, folder_mount=FOLDER_MOUNT,
+                folder_upstream=self.folder.web_config["listen"], folder_token=self.folder_token,
+                folder_socket=self.folder.caddy_sock))
         argv = [self.bin("caddy"), "run", "--config", str(self.caddy_config_dir / "live.Caddyfile"), "--adapter", "caddyfile"]
         # The Caddyfiles name their sockets relative to the working directory: self.root.
         self.caddy = self.spawn("caddy", argv, env, cwd=self.root)
@@ -447,17 +470,23 @@ class Harness:
 
         threading.Thread(target=serve, daemon=True).start()
 
+    def start_services(self, *services):
+        for name in services:
+            if name == "edit" and "editSocket" not in self.web_config:
+                continue
+            try:
+                getattr(self, f"start_{name}")()
+            except RuntimeError as e:
+                raise RuntimeError(f"{e}\n--- {name}.log ---\n{self.log_tail(name)}") from None
+
     def start(self):
         if self.tcp and not private_netns():
             raise RuntimeError("WB_HARNESS_TCP needs a network namespace with only lo (the nix sandbox, "
                                "unshare -rn): elsewhere other users could reach the secret-injecting proxy")
-        for name, step in (("hub", self.start_hub), ("edit", self.start_edit), ("web", self.start_web), ("caddy", self.start_caddy)):
-            if name == "edit" and "editSocket" not in self.web_config:
-                continue
-            try:
-                step()
-            except RuntimeError as e:
-                raise RuntimeError(f"{e}\n--- {name}.log ---\n{self.log_tail(name)}") from None
+        self.start_services("hub", "edit", "web")
+        if self.folder:
+            self.folder.start_services("hub", "web")
+        self.start_services("caddy")
         if self.tcp:
             self.start_tcp()
         return self
@@ -506,6 +535,8 @@ class Harness:
             self.api_bind.close()
         if self.caddy_bind:
             self.caddy_bind.close()
+        if self.folder:
+            self.folder.stop()
         shutil.rmtree(self.root, ignore_errors=True)
 
     def info(self):
@@ -513,6 +544,7 @@ class Harness:
             "web": "http://" + self.web_config["listen"],
             "webPid": self.web.pid,
             "caddy": self.public_origin,
+            "mount": self.mount,
             "caddyConfigDir": str(self.caddy_config_dir),
             "caddySocket": self.caddy_sock,
             "hubSocket": self.hub_sock,
@@ -524,6 +556,10 @@ class Harness:
             "notesDir": str(self.notes_dir),
             "host": self.host,
             "boardFile": str(self.board_file),
+            **({"folder": {"origin": self.folder.public_origin, "base": self.folder.public_origin + FOLDER_MOUNT,
+                           "socket": self.folder.caddy_sock, "token": self.folder_token, "host": self.folder.host,
+                           "home": str(self.folder.home)}}
+               if self.folder else {}),
             **({"api": "http://" + self.web_config["api"]["listen"], "apiTokenFiles": self.api_tokens,
                 "apiHosts": self.api_hosts} if self.api_tokens else {}),
         }
@@ -575,19 +611,25 @@ def main():
     p.add_argument("--no-edit", action="store_true", help="omit editSocket and run without edwind")
     p.add_argument("--api", action="store_true", help="enable the loopback mesh API; its address and token files are in the info line")
     p.add_argument("--forwarder", action="store_true", help="use the browser runner's same-uid loopback forwarder")
+    p.add_argument("--prefix", action="store_true", help="mount the board and a second independent folder daemon under paths")
     a = p.parse_args()
     if not a.web_root:
         p.error("--web-root or $WB_WEB_ROOT is required")
     tcp = os.environ.get("WB_HARNESS_TCP") == "1"
-    forwarded_port = None
+    forwarded_port = forwarded_folder_port = None
+    if a.prefix and not a.forwarder:
+        p.error("--prefix requires --forwarder")
     if a.forwarder:
         if tcp or a.dogfood:
             p.error("--forwarder needs test mode without WB_HARNESS_TCP")
         try:
-            print(json.dumps({"loopback": loopback()}), flush=True)
-            forwarded_port = int(sys.stdin.buffer.readline())
-            if not 0 < forwarded_port <= 65535:
-                raise ValueError("invalid forwarder port")
+            print(json.dumps({"loopback": loopback(), "folder": a.prefix}), flush=True)
+            ports = [int(port) for port in sys.stdin.buffer.readline().split()]
+            if len(ports) != (2 if a.prefix else 1) or not all(0 < port <= 65535 for port in ports):
+                raise ValueError("invalid forwarder ports")
+            forwarded_port = ports[0]
+            if a.prefix:
+                forwarded_folder_port = ports[1]
         except ValueError as e:
             p.error(str(e))
 
@@ -603,7 +645,7 @@ def main():
 
     try:
         h = Harness(a.web_root, a.bin_dir, a.dogfood, tcp=tcp, board=a.board, api=a.api, edit=not a.no_edit,
-                    forwarded_port=forwarded_port)
+                    forwarded_port=forwarded_port, forwarded_folder_port=forwarded_folder_port)
     except (RuntimeError, OSError, ValueError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 1
@@ -706,7 +748,11 @@ def main():
                     print(f"harness: {e}\n{h.log_tail('web')}", file=sys.stderr)
                     status = 1
                     return status
-            for name, key, proc in (("wb-hub", "hub", h.hub), ("edwind", "edit", h.edit), ("wb-web", "web", h.web), ("caddy", "caddy", h.caddy)):
+            services = [("wb-hub", "hub", h.hub), ("edwind", "edit", h.edit),
+                        ("wb-web", "web", h.web), ("caddy", "caddy", h.caddy)]
+            if h.folder:
+                services.extend((("folder wb-hub", None, h.folder.hub), ("folder wb-web", None, h.folder.web)))
+            for name, key, proc in services:
                 if proc is None or stopped.get(key):
                     continue
                 if proc.poll() is not None:

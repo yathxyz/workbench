@@ -1,6 +1,7 @@
 import { SAMPLE_OFF } from '../board/rpc';
 import { AGENT_TOOLS, getSample, str } from '../board/tools';
 import { $, $$, clamp, cssVar, el } from '../core/dom';
+import { appPath } from '../core/urls';
 import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
 import { followFile } from './file-links';
@@ -98,7 +99,7 @@ function rvLoad(force = false) {
 async function rvFetch() {
   let cards = SAMPLE_CARDS, log: RvLogLine[] = [], source: string;
   try {
-    const [c, r] = await Promise.all([fetch('/api/cards').then(x => x.json()), fetch('/api/reviews').then(x => x.json())]);
+    const [c, r] = await Promise.all([fetch(appPath('/api/cards')).then(x => x.json()), fetch(appPath('/api/reviews')).then(x => x.json())]);
     if (c.error) source = `sample deck (${c.error})`;
     else if (c.cards?.length) { cards = c.cards.filter((x: RvCard) => x.status !== 'retired').map((x: RvCard) => ({ ...x, src: x.src || `${x.title}\n${Object.entries(x.props || {}).map(([k, v]) => `${k.toLowerCase()}:: ${v}`).join('\n')}\n${x.body || ''}`.trim() })); source = c.root; }
     else source = `sample deck (no cards under ${c.root}${c.exists ? '' : ', which does not exist'})`;
@@ -204,7 +205,7 @@ function rvDiff(typed: string, truth: string) {
   if (rvNorm(typed) === rvNorm(truth)) { const s = el('span', 'ok'); s.textContent = ' ✓ exact (accents ignored)'; d.append(s); }
 }
 async function rvAppend(lines: RvLogLine[]) {
-  try { await fetch('/api/reviews', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: lines }) }); } catch { toast('Could not write the review log; the daemon is unreachable.'); }
+  try { await fetch(appPath('/api/reviews'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: lines }) }); } catch { toast('Could not write the review log; the daemon is unreachable.'); }
   RV.log.push(...lines);
 }
 export async function rvGrade(g: number) {
@@ -311,7 +312,7 @@ export function registerReview(): void {
       run: async ({ front, back, deck, kind, extra, source, path }: { front: string; back?: string; deck?: string; kind?: string; extra?: string; source?: string; path?: string }) => {
         const anchor = Math.random().toString(36).slice(2, 8);
         const block = `## ${str(front)} ^${anchor}\ncard:: ${kind || 'basic'}${deck ? `\ndeck:: ${deck}` : ''}${back ? `\nback:: ${str(back)}` : ''}${extra ? `\n${str(extra)}` : ''}${source ? `\nSource: ${source}` : ''}\n`;
-        const r = await fetch('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: path || 'roam/inbox/cards.md', text: block, by: 'assistant' }) }); const j = await r.json(); RV.loaded = false; return `written to ${j.path} as ^${anchor}`;
+        const r = await fetch(appPath('/api/notes/append'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: path || 'roam/inbox/cards.md', text: block, by: 'assistant' }) }); const j = await r.json(); RV.loaded = false; return `written to ${j.path} as ^${anchor}`;
       } },
   );
 }

@@ -3,15 +3,17 @@ import fs from 'node:fs';
 import type net from 'node:net';
 import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
-import { state, until, watchErrors } from './shared.mts';
+import { check, state, until, watchErrors } from './shared.mts';
 import { forwardCaddy } from './forwarder.mts';
 
+// Test base URL without a trailing slash. The actual origin used for Host/Origin checks is H.caddy.
 export let ORIGIN: string;
 export const EXIT_HUB = 'the Workbench hub restarted';   // app.js EXIT_TEXT.hub_restart
 
 // After the forwarder handshake the harness reports its info, then one {event, what} per control on stdin.
 /* The harness's info line (harness.py info()) and its answers to control lines. */
-interface UiHarnessInfo { web: string; caddy: string; caddySocket: string; caddyConfigDir: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string }; apiHosts: { near: string; far: string } }
+interface UiFolderDaemon { origin: string; base: string; socket: string; token: string; host: string; home: string }
+interface UiHarnessInfo { web: string; caddy: string; mount: string; folder?: UiFolderDaemon; caddySocket: string; caddyConfigDir: string; hubSocket: string; webSocket: string; editSocket: string | null; caddyAdmin: string; stateDir: string; boardsDir: string; notesDir: string; host: string; boardFile: string; api: string; apiTokenFiles: { near: string; far: string }; apiHosts: { near: string; far: string } }
 interface UiHarnessEvent { event: string; what: string }
 const hEvents: UiHarnessEvent[] = [];
 let harness: ChildProcessWithoutNullStreams;
@@ -31,7 +33,7 @@ const FWD = { down: false, socks: new Set<net.Socket>() };
 
 export const netCut = () => { FWD.down = true; for (const s of FWD.socks) s.destroy(); FWD.socks.clear(); };
 export const netBack = () => { FWD.down = false; };
-export const api = (p: string, init: RequestInit & { headers?: Record<string, string> } = {}) => fetch(ORIGIN + p, { ...init, headers: { Origin: ORIGIN, ...init.headers } });
+export const api = (p: string, init: RequestInit & { headers?: Record<string, string> } = {}) => fetch(ORIGIN + p, { ...init, headers: { Origin: H.caddy, ...init.headers } });
 export const boardFile = (): Board | undefined => { const f = fs.readdirSync(H.boardsDir).find(x => x.endsWith('.json')); return f && JSON.parse(fs.readFileSync(path.join(H.boardsDir, f), 'utf8')); };
 export const sessions = async (): Promise<SessionSummary[]> => (await (await api('/api/sessions')).json()).sessions || [];
 // Test-owned processes outlive their cards; tear them down explicitly between sections.
@@ -59,7 +61,7 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
   const { fwd, info, lines } = await forwardCaddy<UiHarnessInfo>(child, () => hlog, FWD);
   H = info;
   lines.on('line', line => hEvents.push(JSON.parse(line)));
-  ORIGIN = H.caddy;
+  ORIGIN = H.caddy + H.mount;
 
   ctx = await state.browser.newContext(daemonPageOptions);
   ctx.on('request', recordRequest);
@@ -94,6 +96,23 @@ export async function dpage(boot = true, options?: DaemonPageOptions): Promise<P
   if (boot) await until(() => p.evaluate(() => window.__canvas?.BOOTED));
   if (boot) await until(() => p.evaluate(() => window.__perf?.frame?.ready), 30000);   // the Scheme boot blocks the tab's main thread
   return p;
+}
+
+export async function checkEdwinConsole(path = '/edwin/') {
+  const p = await newDaemonPage({ isolated: true });
+  try {
+    const response = await p.goto(ORIGIN + path);
+    const online = await until(() => p.evaluate(() => window.__edwin?.state === 'online'), 30000);
+    const surface = await p.evaluate(() => {
+      const state = document.querySelector<HTMLElement>('#status .st');
+      const frames = document.querySelectorAll('.edwin-frame[data-kind="console"]');
+      return state?.dataset.state === 'online' && state.textContent === 'online' && frames.length === 1 &&
+        !!frames[0].querySelector('nav.ed-menubar > *') && !!frames[0].querySelector('.ln') && window.__edwin?.frame?.buffer?.name === '*scratch*';
+    });
+    const edit = ORIGIN.replace(/^http/, 'ws') + '/edit';
+    check(`The console at ${path} comes online over the mounted edit socket and shows the scratch frame`,
+      response?.ok() && online && surface && WSL.some(ws => ws.p === p && ws.url === edit));
+  } finally { await p.close(); }
 }
 export const ptyOf = (p: import('playwright-core').Page, id?: string | null, since = 0) => WSL.filter(w => w.p === p && w.url.endsWith('/pty') && w.t >= since && (!id || w.open?.id === id));
 export const termText = (p: import('playwright-core').Page, id: string) => p.evaluate((id): string => { const b = window.__canvas.live[id]?.term?.buffer.active; if (!b) return ''; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\n'); }, id);

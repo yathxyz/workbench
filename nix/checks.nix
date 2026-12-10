@@ -63,7 +63,7 @@ let
     '';
   };
   uiCheck =
-    name: sections:
+    name: sections: prefix:
     pkgs.runCommand name
       {
         nativeBuildInputs = [
@@ -80,6 +80,7 @@ let
         WB_HARNESS = "${tests}/harness.py";
         WB_WEB_ROOT = "${workbench-web}";
         WB_EDWIN_WEB_ROOT = "${edwin-web}";
+        WB_UI_PREFIX = if prefix then "1" else "0";
         # Chromium and its headless shell; the default launch uses the headless shell.
         PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers.override {
           withFirefox = false;
@@ -175,7 +176,7 @@ in
     "6530"
     "6532"
     "6550"
-  ];
+  ] false;
 
   # tsc --strict over the TypeScript: the page (web/tsconfig.json and tsconfig.sw.json) and the suites
   # (tests/tsconfig.json). Node and tools/strip.mts only strip the types; this checks them. The page's library
@@ -243,7 +244,10 @@ in
   # WB_HARNESS and imports Playwright from WB_PLAYWRIGHT. The browser reaches the harness's Caddy
   # through ui.mts's forwarder at the harness's publicOrigin, which accepts only this build's uid.
   # Read-only pages run without an edit socket; editing checks use Edwin frames and edwind from PATH.
-  ui = uiCheck "workbench-ui" [ ];
+  ui = uiCheck "workbench-ui" [ ] false;
+
+  # A separate, focused pass exercises the same UI behind a path-stripping reverse proxy.
+  ui-prefix = uiCheck "workbench-ui-prefix" [ ] true;
 
   # lib.adapterCheck against the stub, so the probe and its plumbing run here too; the real
   # adapters run in the consumer's flake.
@@ -312,6 +316,7 @@ in
       badOidcUrl = [ "services.workbench.api.oidc.introspectionUrl" ];
       expect = {
         valid = [ ];
+        ipv6Upstream = [ ];
         configuredRoot = [ ];
         worker = [ ];
         workerIsOwner = badWorker;
@@ -352,11 +357,15 @@ in
         oidcFragment = badOidcUrl;
         brain = [ ];
         brainMissingToken = [ "services.workbench.brain.url and brain.tokenFile must be set together" ];
-        brainBadOrigin = [ "services.workbench.brain.url must be an HTTP(S) origin" ];
+        brainBadOrigin = [ "services.workbench.brain.url must be an absolute HTTP(S) base URL" ];
         brainRelativeToken = [ "services.workbench.brain.tokenFile must be an absolute path string" ];
       };
       systems = lib.mapAttrs (_: evaluate) {
         valid = { };
+        ipv6Upstream.services.workbench = {
+          listenAddress = lib.mkForce "::1";
+          firewall.enable = false;
+        };
         configuredRoot.services.workbench.worktreeRoot = "/srv/.worktrees/";
         worker.services.workbench = {
           agentUser = "wb-agent";
@@ -464,7 +473,7 @@ in
         oidcUserinfo.services.workbench.api.oidc = oidc // { introspectionUrl = "https://user@id.example/introspect"; };
         oidcFragment.services.workbench.api.oidc = oidc // { introspectionUrl = "https://id.example/introspect#fragment"; };
         brain.services.workbench.brain = {
-          url = "https://brain.example.org";
+          url = "https://brain.example.org/services/brain/";
           tokenFile = "/run/secrets/workbench-brain";
         };
         brainMissingToken.services.workbench.brain.url = "https://brain.example.org";
@@ -538,8 +547,9 @@ in
           jq -e '.worktreeRoot == "/srv/.worktrees/"' ${hubJson systems.configuredRoot}
           jq -e '.agentWorker == {root: "/var/lib/wb-agent/work", socket: "/run/workbench-worker/agent.sock"}' ${hubJson systems.worker}
           jq -e '.acpJournalBytes == 67108864' ${hubJson systems.worker}
+          jq -e '.listen == "[::1]:8090"' ${webJson systems.ipv6Upstream}
           jq -e 'has("brain") | not' ${webJson systems.valid}
-          jq -e '.brain == {url:"https://brain.example.org", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
+          jq -e '.brain == {url:"https://brain.example.org/services/brain/", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
           jq -e 'has("api") | not' ${webJson systems.valid}
           jq -e '(.api | has("oidc") | not) and (.api.clients.owner.tokenFile == "/run/credentials/workbench-web.service/api-owner")' ${webJson systems.api}
           jq -e --argjson oidc ${lib.escapeShellArg (builtins.toJSON oidc)} '.api == {listen:"192.0.2.2:8091", clients:{}, oidc:$oidc}' ${webJson systems.oidcOnly}

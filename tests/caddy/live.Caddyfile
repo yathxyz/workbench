@@ -10,13 +10,15 @@
 
 ${origin} {
 	bind unix/caddy.sock|0600
-	handle /oauth2/* {
-		respond "signed in" 200
-	}
-	handle {
+	route {
+		@oauth path /oauth2/*
+		respond @oauth "signed in" 200
+		${mount}
 		reverse_proxy ${upstream} {
 			header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_WORKBENCH}
 			stream_close_delay 5m
 		}
 	}
 }
+
+${folder_import}

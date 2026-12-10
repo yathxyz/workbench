@@ -5,7 +5,7 @@ await section('Warm shell and view transitions', async () => {
   const ctx = await state.browser.newContext({ serviceWorkers: 'allow', viewport: { width: 1500, height: 950 } });
   try {
     const p = await ctx.newPage(); watchErrors(p);
-    const root = new URL('/', ORIGIN).href, app = new URL('app.js', root).href;
+    const root = ORIGIN + '/', app = new URL('app.js', root).href;
     const cold = await p.goto(root);
     await p.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
     check('The initial navigation uses the network and the app installs its own controlling worker',
@@ -34,7 +34,7 @@ await section('Warm shell and view transitions', async () => {
         check(`Warm shell: Alt-${i + 2} shows only ${title}`, await switcher.innerText() === title && await pane.count() === 1 && await pane.getAttribute('aria-label') === title);
         if (title === 'Tasks') {
           const status = p.getByText('brain is not configured.', { exact: true }); await status.waitFor();
-          const [refresh] = await Promise.all([p.waitForResponse(r => new URL(r.url()).pathname === '/api/brain/tasks'), switcher.press('Alt+Digit6')]);
+          const [refresh] = await Promise.all([p.waitForResponse(r => r.url() === ORIGIN + '/api/brain/tasks'), switcher.press('Alt+Digit6')]);
           check('Reselecting Tasks fetches a fresh task list without leaving the view',
             !refresh.fromServiceWorker() && (await refresh.json()).code === 'brain_not_configured' && await status.isVisible());
         }

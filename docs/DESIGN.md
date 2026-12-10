@@ -1907,6 +1907,13 @@ Like the Details disclosure, grouping is local to this page and resets on reload
 The flake builds the workspace with `buildRustPackage` (`cargoLock.lockFile`), builds the JavaScript vendor bundle with `importNpmLock`, and ships a NixOS module with hub and web services.
 The optional local agent identity adds a socket and a service template (§3.7.2).
 
+The public entry point can be `/`, a mounted directory ending in `/`, or that directory's `index.html`.
+For a prefix deployment, redirect the bare mount to its directory form and strip the prefix on the proxy before forwarding **all** requests, including WebSocket upgrades.
+Keep `publicOrigin` an origin (scheme, host and optional port, no path), preserve the browser's Host and Origin, and set the proxy secret at the trusted proxy as at the root.
+The proxy owns sign-in, session cookies and their path; it must authenticate the entire mount.
+Mount paths separate app routing, not mutually untrusted applications: use distinct origins for different security principals.
+An explicitly bound folder uses its own configured HTTP(S) base including its own prefix; it never becomes the source of board authority.
+
 | # | Design point | File |
 |---|---|---|
 | N-1 | Slice: `MemoryMax=20G`, `CPUWeight=100`, `TasksMax=8192`, all `mkDefault` so a host overrides them with a plain value, and **no `MemoryHigh`**. The VM test sets `MemoryMax` to a plain `"400M"` (a plain value beats the module's default) and its specialisation uses `mkForce "500M"`; `mkForce` on both is rejected by the unit option type. It also sets `vm.panic_on_oom = 0`, because the test instrumentation's default of 2 would panic the VM at the cgroup OOM step. | `nix/module.nix`, `nix/vm.nix` |

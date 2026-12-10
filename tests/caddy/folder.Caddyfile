@@ -1,0 +1,51 @@
+# The routed browser protocol is distinct from wb-web's proxy auth. Admit only
+# the serving test origin and the folder token, then speak to the other wb-web
+# using its own proxy credentials. No board or asset routes are shared.
+(folder_backend) {
+	reverse_proxy ${folder_upstream} {
+		header_up Origin ${folder_origin}
+		header_up -X-Token
+		header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_FOLDER}
+	}
+}
+
+${folder_origin} {
+	bind unix/${folder_socket}|0600
+	@allowedOrigin header Origin ${origin}
+	@preflight {
+		method OPTIONS
+		path /api/ls /api/cat
+	}
+	@files {
+		method GET
+		path /api/ls /api/cat
+		header X-Token ${folder_token}
+	}
+	@sockets {
+		method GET
+		path /rpc /pty
+		header Upgrade websocket
+		query token=${folder_token}
+	}
+	route {
+		@outside not path ${folder_mount}/*
+		respond @outside 404
+		uri strip_prefix ${folder_mount}
+		handle @allowedOrigin {
+			route {
+				header Access-Control-Allow-Origin ${origin}
+				header @preflight Access-Control-Allow-Headers X-Token
+				header @preflight Access-Control-Allow-Methods GET
+				respond @preflight 204
+				handle @files {
+					import folder_backend
+				}
+				handle @sockets {
+					import folder_backend
+				}
+				respond 403
+			}
+		}
+		respond 403
+	}
+}

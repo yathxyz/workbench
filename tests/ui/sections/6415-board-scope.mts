@@ -18,13 +18,23 @@ await section('Device view state belongs to one board', async () => {
     });
     const load = async () => { await page.goto(ORIGIN + '/'); await page.waitForFunction(() => window.__canvas?.BOOTED); };
     const graph = page.locator('#g-all');
-    await load(); await page.evaluate(() => window.__canvas.openView('graph'));
+    await load();
+    const text = await page.evaluate(() => {
+      const c = window.__canvas, node = c.addNode({ kind: 'ref', name: 'Source', text: 'Board-only selection', x: 10, y: 10, w: 240, h: 120 });
+      c.pickClear(); c.pickToggle(node.id, true);
+      const data = new DataTransfer();
+      document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+      return data.getData('text/plain');
+    });
+    check('A plain-text copy can recover richer clipboard items on its own board', text === 'Board-only selection' && await page.evaluate(t => !!window.__canvas.clipRecall(t), text));
+    await page.evaluate(() => window.__canvas.openView('graph'));
     const orig = await graph.isChecked(); await graph.setChecked(!orig);
     // Force an ordinary save: the next GET has a different revision of the same board.
     const saved = page.waitForResponse(r => r.url().endsWith('/api/board') && r.request().method() === 'PUT');
     await page.evaluate(() => { const c = window.__canvas; c.S.views.remember = { x: 1, y: 2, z: 1 }; c.dirty(); }); await saved;
     serving = 1; await load();
     check('Another board on the same origin and host does not inherit the active view', await page.locator('body').getAttribute('data-view') === 'canvas');
+    check('A different board under the same origin and host does not reinterpret matching clipboard text', await page.evaluate(t => window.__canvas.clipRecall(t) === null, text));
     await page.evaluate(() => window.__canvas.openView('graph'));
     check('Another board has its own Graph filters', await graph.isChecked() === orig);
     await page.evaluate(() => window.__canvas.openView('canvas'));

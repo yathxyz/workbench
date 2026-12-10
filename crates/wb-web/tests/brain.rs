@@ -25,11 +25,11 @@ async fn listen(router: Router) -> SocketAddr {
     addr
 }
 
-fn configured(dir: &Path, addr: SocketAddr) -> Web {
+fn configured(dir: &Path, addr: SocketAddr, prefix: &str) -> Web {
     let key = dir.join("key");
     std::fs::write(&key, format!("{FIRST}\n")).unwrap();
     Web::start_with(&dir.join("no-hub"), |cfg| {
-        cfg["brain"] = json!({"url": format!("http://{addr}"), "tokenFile": key});
+        cfg["brain"] = json!({"url": format!("http://{addr}{prefix}"), "tokenFile": key});
     })
 }
 
@@ -61,7 +61,7 @@ async fn upstream(req: Request) -> Response {
             Some("q=redirect") => {
                 return (
                     StatusCode::TEMPORARY_REDIRECT,
-                    [(header::LOCATION, "/redirect-target")],
+                    [(header::LOCATION, "/tools/brain/redirect-target")],
                 )
                     .into_response();
             }
@@ -102,9 +102,9 @@ async fn upstream(req: Request) -> Response {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn brain_proxies_only_the_task_route_contract() {
-    let addr = listen(Router::new().fallback(upstream)).await;
+    let addr = listen(Router::new().nest("/tools/brain", Router::new().fallback(upstream))).await;
     let dir = tempfile::tempdir().unwrap();
-    let web = configured(dir.path(), addr);
+    let web = configured(dir.path(), addr, "/tools/brain");
     let response = web
         .req(
             "GET",
@@ -256,7 +256,7 @@ async fn brain_feed_is_shared_rereads_tokens_and_ends_on_shutdown() {
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let mut web = configured(dir.path(), addr);
+    let mut web = configured(dir.path(), addr, "");
     let (query, token, reply) = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
     assert_eq!(query, "after=9007199254740993&kind=task&wait=50");
     assert_eq!(token, format!("Bearer {FIRST}"));

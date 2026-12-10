@@ -16,6 +16,7 @@
 // Add a UI check in ui/sections/ as NNNN-short-name.mts. Pick any unused four-digit
 // prefix after its dependencies and before 9000; 9000 and up are for final checks.
 // Pass numbered sections after the web root to run just those sections on a fresh editable board.
+// WB_UI_PREFIX=1 runs the focused mounted deployment; add section numbers to select others for debugging.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -27,17 +28,25 @@ if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=test
 // warm-cache section its own harness rather than changing the fresh-install and adoption fixtures.
 const sections = sectionFiles(new URL('./ui/sections/', import.meta.url));
 const warm = new URL('./ui/sections/0001-warm-shell-views.mts', import.meta.url);
-const selected = process.argv.slice(3).map(number => {
+function numbered(number: string) {
   const file = /^\d{4}$/.test(number) && sections.find(file => file.pathname.split('/').at(-1)?.startsWith(number + '-'));
   if (!file) { console.error(`Unknown UI section: ${number}`); process.exit(2); }
   return file;
-});
+}
+const selected = process.argv.slice(3).map(numbered);
 const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as typeof import('playwright-core');
 const browser = state.browser = await chromium.launch();
 process.on('uncaughtException', e => { console.log('UNCAUGHT', e); process.exit(2); });   // the harness stops when our end of its stdin closes
 const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
-const phases = selected.length ? [
-  ['selected sections', ['--api'], selected],
+const prefixed = process.env.WB_UI_PREFIX === '1', prefixArgs = ['--api', '--prefix'];
+const phases = prefixed && !selected.length ? [
+  ['mounted warm-cache', prefixArgs, [warm]],
+  ['mounted core', prefixArgs, [
+    ...['0100', '0200', '1100', '4500', '4600', '6402', '6411', '6424', '6432'].map(numbered),
+    new URL('./ui/prefix.mts', import.meta.url),
+  ]],
+] as const : selected.length ? [
+  ['selected sections', prefixed ? prefixArgs : ['--api'], selected],
 ] as const : [
   ['read-only', ['--no-edit'], [new URL('./ui/harness-listeners.mts', import.meta.url), new URL('./ui/read-only.mts', import.meta.url)]],
   ['board', [], [new URL('./ui/board.mts', import.meta.url)]],

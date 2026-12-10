@@ -9,6 +9,7 @@ import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
 import { $, clipboardHeld, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
+import { appPath } from '../core/urls';
 import { frWarnBeforeUnload } from '../pages/edwin';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
@@ -21,12 +22,14 @@ import { VIEW } from '../views/switch';
 export const backoff: (n: number) => number = n => { const d = Math.min(30000, 500 * 2 ** Math.min(n, 6)); return d / 2 + Math.random() * d / 2; };   // equal jitter
 export const NET: NetState = { state: 'up', hub: null, tries: 0, probing: null, since: 0, timer: null };
 export const WAKE = new Set<Wakeable>();   // parked until the network or the hub is back: PTY backends and the RPC socket, each with .wake()
-const SIGN_IN = '/oauth2/sign_in?rd=%2Ficon.svg';   // signs in in a new tab and lands on a harmless static file
+// A top-level visit to a protected read lets the proxy choose how to sign in.
+const INFO_PATH = appPath('/api/info');
+const signIn = () => window.open(INFO_PATH, '_blank', 'noopener');
 export const hhmm: (t: number) => string = t => new Date(t).toTimeString().slice(0, 5);
 export function netKick(): Promise<void> | undefined { if (!INFO) return; return NET.probing || (NET.probing = netProbe().finally(() => { NET.probing = null; })); }
 async function netProbe(): Promise<void> {
   let r: Response;
-  try { r = await fetch('/api/info', { redirect: 'manual', cache: 'no-store' }); } catch { return netSet(navigator.onLine === false ? 'offline' : 'down'); }
+  try { r = await fetch(INFO_PATH, { redirect: 'manual', cache: 'no-store' }); } catch { return netSet(navigator.onLine === false ? 'offline' : 'down'); }
   if (r.type === 'opaqueredirect' || r.status === 401) return netSet('signed_out');
   if (r.status === 403) return netSet('forbidden');
   let info: DaemonInfo | null = null; if (r.ok) try { info = await r.json(); } catch {}
@@ -53,7 +56,7 @@ export function netSet(s: NetState['state']): void {
 }
 export function authBar() {
   const since = changed() ? 'changes since ' + hhmm(NET.since) + ' are not saved yet' : 'nothing is lost yet';
-  bar('auth', 'Signed out: ' + since + '.', [['Sign in', SIGN_IN], ['Reload (unsaved changes are lost)', () => { SAVE.leaving = true; location.reload(); }]]);
+  bar('auth', 'Signed out: ' + since + '.', [['Sign in', INFO_PATH], ['Reload (unsaved changes are lost)', () => { SAVE.leaving = true; location.reload(); }]]);
 }
 function wakeAll() { for (const w of [...WAKE]) w.wake(); }
 // One persistent strip; only the highest-priority key shows. A string action starting with / is a link.
@@ -163,13 +166,13 @@ function netChip(): void {
     NET.hub?.stale ? ['⟳', 'dim', 'hub update pending; restart workbench-hub when convenient (ends all sessions)'] : [null];
   c.hidden = !text; if (!text) return;
   c.textContent = text; c.className = 'stc ' + cls; c.title = title;
-  c.onclick = s === 'signed_out' ? () => window.open(SIGN_IN, '_blank', 'noopener') : null;
+  c.onclick = s === 'signed_out' ? signIn : null;
 }
 // Boot fetches (30 §2.2): a manual redirect is how an expired sign-in shows up.
 export const BOARD_SCOPE_HEADER = 'X-Workbench-Board-Scope';
 export interface BootFetched<T> { body: T; etag: string | null; scope: string | null }
 export async function bootFetch<T = unknown>(path: string): Promise<BootFetched<T>> {   // throws {kind, status?}
-  let r: Response; try { r = await fetch(path, { redirect: 'manual', cache: 'no-store' }); } catch { throw { kind: 'net' }; }
+  let r: Response; try { r = await fetch(appPath(path), { redirect: 'manual', cache: 'no-store' }); } catch { throw { kind: 'net' }; }
   if (r.type === 'opaqueredirect' || r.status === 401) throw { kind: 'signed_out' };
   if (r.status === 403) throw { kind: 'forbidden' };
   if (!r.ok) throw { kind: 'http', status: r.status };
@@ -182,7 +185,7 @@ export function bootScreen(e: BootError): void {
   const m = $('#boot-msg')!, retry = () => { clearInterval(bootTimer); m.hidden = true; boot(); };
   const auto = e.kind === 'net' || (e.kind === 'http' && e.status! >= 500);
   const [title, text, acts]: [string, string, [string, () => void][]] =
-    e.kind === 'signed_out' ? ['Signed out', 'Sign in again to open the board.', [['Sign in', () => location.reload()]]] :
+    e.kind === 'signed_out' ? ['Signed out', 'Sign in, then retry to open the board.', [['Sign in', signIn], ['Retry', retry]]] :
     e.kind === 'forbidden' ? ['No access', 'This account has no access to Workbench (403).', [['Retry', retry]]] :
     e.kind === 'not_json' ? ['Not a board', 'The server answered with something that is not a board. Nothing was changed.', [['Retry', retry]]] :
     e.kind === 'format' ? ['Unknown board', `Board format not recognised (v=${e.v}); nothing was changed.`, [['Retry', retry]]] :

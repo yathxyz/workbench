@@ -1,0 +1,92 @@
+import type { Request } from 'playwright-core';
+import { H, ORIGIN, WSL, api, checkEdwinConsole, newDaemonPage, newTerm, sessions, settled, termText, typeIn } from './daemon.mts';
+import { check, section, until } from './shared.mts';
+
+await section('Mounted Edwin console', async () => {
+  for (const path of ['/edwin/', '/edwin/index.html']) await checkEdwinConsole(path);
+});
+
+await section('Mounted serving board and independently routed folder', async () => {
+  const folder = H.folder;
+  if (!H.mount || !folder) throw new Error('Expected two mounted daemons');
+  const at = (url: string, base: string, path: string) => {
+    const u = new URL(url);
+    return u.origin.replace(/^ws/, 'http') + u.pathname === base + path;
+  };
+  const bound = (url: string) => new URL(url).searchParams.get('token') === folder.token;
+  const read = folder.base + '/api/ls?path=~';
+  const token = { 'X-Token': folder.token };
+  const [outside, foreign, denied, crossOrigin, listing] = await Promise.all([
+    fetch(H.caddy + '/api/info'),
+    api('/api/info', { headers: { Origin: folder.origin } }),
+    fetch(read, { headers: { Origin: H.caddy, 'X-Token': 'not-the-folder-token' } }),
+    fetch(read, { headers: { Origin: folder.origin, ...token } }),
+    fetch(read, { headers: { Origin: H.caddy, ...token } }),
+  ]);
+  const files = listing.ok && await listing.json();
+  check('The proxy serves only the application mount and preserves the serving daemon’s Origin check',
+    outside.status === 404 && foreign.status === 403, [outside.status, foreign.status]);
+  check('The folder relay requires both the board origin and its own token',
+    denied.status === 403 && crossOrigin.status === 403 && listing.ok && files.host === folder.host && files.host !== H.host &&
+    files.path === folder.home && files.entries.some((e: { name: string }) => e.name === 'folder.txt'),
+    [denied.status, crossOrigin.status, listing.status]);
+
+  const p = await newDaemonPage({ isolated: true });
+  p.setDefaultTimeout(10000);
+  const routedRpc = new Set<string>(), requests: Request[] = [];
+  p.on('request', req => { if (req.method() === 'GET') requests.push(req); });
+  p.on('websocket', ws => {
+    if (!at(ws.url(), folder.base, '/rpc') || !bound(ws.url())) return;
+    ws.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return;
+      const message: HubMsg = JSON.parse(payload);
+      if (message.t === 'session') routedRpc.add(message.session.sid);
+      if (message.t === 'sessions') for (const session of message.sessions) routedRpc.add(session.sid);
+    });
+  });
+  const preview = async (file: string, text: string) => {
+    await p.locator('#rg-cur').getByText(file, { exact: true }).click();
+    await p.waitForFunction(text => document.querySelector('#rg-prev pre')?.textContent?.trim() === text, text);
+  };
+  const go = (addr: string) => p.evaluate(addr => window.__canvas.goAddr(addr), addr);
+  const booted = () => p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online, undefined, { timeout: 30000 });
+  try {
+    const main = await p.goto(ORIGIN + '/index.html');
+    await booted();
+    check('The mounted index.html boots its serving board', main?.ok() && at(p.url(), ORIGIN, '/index.html') &&
+      await p.evaluate(host => window.__canvas.INFO?.host === host, H.host));
+    const localSid = await newTerm(p, 'Serving fixture shell');
+    await p.evaluate(host => {
+      window.__canvas.addNode({ kind: 'frame', mode: 'free', name: 'Routed fixture folder', host,
+        x: 120, y: 120, w: 440, h: 300, in: null });
+    }, { name: 'prefix-folder', url: folder.base, token: folder.token });
+    if (!await settled(p)) throw new Error('Folder binding did not save');
+    await p.reload(); await booted();
+
+    if (!await go('fs:~')) throw new Error('Cannot open serving home');
+    await preview('serving.txt', 'Serving board fixture');
+    if (!await go('fs:@prefix-folder~')) throw new Error('Cannot open configured folder home');
+    await preview('folder.txt', 'Routed folder fixture');
+    const hasRead = (base: string, path: string, credential?: string) => requests.some(req =>
+      at(req.url(), base, path) && req.headers()['x-token'] === credential);
+    check('Navigator lists and previews each daemon’s files at its own mount with the right credentials',
+      ['/api/ls', '/api/cat'].every(path => hasRead(ORIGIN, path) && hasRead(folder.base, path, folder.token)) &&
+      requests.every(req => new URL(req.url()).origin !== H.caddy || (!req.headers()['x-token'] && !new URL(req.url()).searchParams.has('token'))));
+
+    await p.locator('#v-ranger').focus();
+    await p.keyboard.press('Shift+S');
+    const routed = await until(() => WSL.find(ws => ws.p === p && ws.open && ws.hello && at(ws.url, folder.base, '/pty') && bound(ws.url)));
+    if (!routed?.open) throw new Error('The configured folder PTY did not open');
+    const sid = routed.open.id;
+    await typeIn(p, sid, 'pwd\r');
+    const pwd = await until(async () => (await termText(p, sid)).split('\n').includes(folder.home));
+    const serving = await sessions();
+    check('Shell here starts a real routed shell on the folder daemon; the board keeps only its own PTYs',
+      routed.open.spawn === true && routed.hello?.cwd === folder.home && pwd &&
+      serving.some(s => s.sid === localSid && s.alive) && !serving.some(s => s.sid === sid));
+    const sockets = WSL.filter(ws => ws.p === p);
+    check('The serving RPC, Edwin and PTY do not inherit credentials from the authenticated folder sockets',
+      await until(() => routedRpc.has(sid)) && ['/rpc', '/edit', '/pty'].every(path => sockets.some(ws => at(ws.url, ORIGIN, path))) &&
+      sockets.every(ws => new URL(ws.url).host !== new URL(H.caddy).host || !new URL(ws.url).searchParams.has('token')));
+  } finally { await p.close(); }
+});

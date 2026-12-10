@@ -3,7 +3,7 @@
 //! Unknown keys are refused: a misspelt auth key must stop startup, never be ignored.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -139,19 +139,20 @@ pub struct BrainConfig {
 
 fn brain_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<reqwest::Url, D::Error> {
     const MESSAGE: &str =
-        "brain.url must be an HTTP(S) origin without credentials, query, or fragment";
+        "brain.url must be an absolute HTTP(S) base URL without credentials, query, or fragment";
     let value = String::deserialize(deserializer)?;
-    // Check the spelling as well as the parsed URL: WHATWG URL parsing normalizes
-    // away some inputs, including empty userinfo and dot segments.
-    let authority = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-        .map(|rest| rest.strip_suffix('/').unwrap_or(rest));
-    if authority.is_none_or(|value| {
-        value.is_empty()
-            || value.contains(['/', '\\', '@', '?', '#'])
-            || value.chars().any(|c| c.is_whitespace() || c.is_control())
-    }) {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return Err(serde::de::Error::custom(MESSAGE));
+    };
+    // Check before parsing: WHATWG URL parsing can normalize away empty userinfo
+    // or repair a missing authority.
+    let authority = rest.split('/').next().unwrap_or("");
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || authority.is_empty()
+        || authority.contains('@')
+        || value.contains(['\\', '?', '#'])
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(serde::de::Error::custom(MESSAGE));
     }
     reqwest::Url::parse(&value).map_err(|_| serde::de::Error::custom(MESSAGE))
@@ -370,30 +371,20 @@ fn parse_origin(origin: &str) -> Result<(String, String)> {
     let authority = rest.strip_suffix('/').unwrap_or(rest);
     ensure!(
         !authority.is_empty()
-            && authority
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b)),
+            && !authority.contains(['/', '\\', '@', '?', '#', '%'])
+            && !authority.chars().any(|c| c.is_whitespace() || c.is_control()),
         bad("expected only a host and an optional port, with no path, query, fragment or user")
     );
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(bracketed) => {
-            let (ip, after) = bracketed.split_once(']').ok_or_else(|| bad("unclosed ["))?;
-            ensure!(ip.parse::<Ipv6Addr>().is_ok(), bad("bad IPv6 address"));
-            let port = match after {
-                "" => None,
-                _ => Some(after.strip_prefix(':').ok_or_else(|| bad("bad port"))?),
-            };
-            (ip, port)
+    let port = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (_, after) = bracketed.split_once(']').ok_or_else(|| bad("unclosed ["))?;
+        if after.is_empty() {
+            None
+        } else {
+            Some(after.strip_prefix(':').ok_or_else(|| bad("bad port"))?)
         }
-        None => match authority.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (authority, None),
-        },
+    } else {
+        authority.split_once(':').map(|(_, port)| port)
     };
-    ensure!(
-        !host.is_empty() && !host.contains(['[', ']']),
-        bad("bad host")
-    );
     if let Some(port) = port {
         let n = port
             .parse::<u16>()
@@ -405,8 +396,12 @@ fn parse_origin(origin: &str) -> Result<(String, String)> {
             bad("remove the default port; browsers never send it")
         );
     }
-    let authority = authority.to_ascii_lowercase();
-    Ok((format!("{scheme}://{authority}"), authority))
+    // Compare requests strictly against the browser's spelling, not alternative
+    // spellings in configuration (e.g. expanded IPv6 or an international name).
+    let url = reqwest::Url::parse(origin).map_err(|_| bad("bad host"))?;
+    let origin = url.origin().ascii_serialization();
+    let host = origin[scheme.len() + 3..].to_owned();
+    Ok((origin, host))
 }
 
 /// A secret is 64 lowercase hex characters; trailing whitespace is ignored. `what` names
@@ -652,6 +647,16 @@ mod tests {
                 "127.0.0.1:8443",
             ),
             ("http://[::1]:8080", "http://[::1]:8080", "[::1]:8080"),
+            (
+                "https://[2001:0DB8:0:0:0:0:0:1]:8443",
+                "https://[2001:db8::1]:8443",
+                "[2001:db8::1]:8443",
+            ),
+            (
+                "https://bücher.example",
+                "https://xn--bcher-kva.example",
+                "xn--bcher-kva.example",
+            ),
         ];
         for (input, origin, host) in ok {
             assert_eq!(

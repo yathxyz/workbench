@@ -23,6 +23,8 @@ export function clipboardHeld(owner?: HTMLElement): boolean {
 }
 export function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string | number>): SVGElementTagNameMap[K] { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs || {}) e.setAttribute(k, attrs![k] as string); return e; }
 export const uid: (p: string) => string = p => p + Math.random().toString(36).slice(2, 9);
+// Process/operation IDs need entropy, not the secure-context-only randomUUID API.
+export const randomId = (): string => crypto.getRandomValues(new Uint8Array(16)).toHex();
 export const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 export const cssVar: (n: string) => string = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 export const store = {
