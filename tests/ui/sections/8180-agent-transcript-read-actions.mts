@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import type { Locator } from 'playwright-core';
 import { H, newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
@@ -56,14 +57,14 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
     await p.route('**/api/board', r => r.request().method() === 'GET'
       ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"transcript-read-8180"' } })
       : r.fulfill({ status: 204 }));
-    await p.routeWebSocket(/\/rpc$/, ws => {
+    await routeSocket(p, /\/rpc$/, ws => {
       const server = ws.connectToServer();
       server.onMessage(raw => {
         const message = JSON.parse(String(raw)) as HubMsg;
         ws.send(message.t === 'sessions' ? JSON.stringify({ ...message, sessions: [info, alternate] }) : raw);
       });
     });
-    await p.routeWebSocket(/\/acp$/, ws => ws.onMessage(raw => {
+    await routeSocket(p, /\/acp$/, ws => ws.onMessage(raw => {
       const message = JSON.parse(String(raw)) as AcpClientMsg;
       if (message.t !== 'open') { sent.push(message); return; }
       if (message.id !== sid && message.id !== other) return;

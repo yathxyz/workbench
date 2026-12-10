@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
 
@@ -9,7 +10,7 @@ await section('Native controls and browser shortcuts own their keys before the W
       ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"native-keys"' } })
       : r.fulfill({ status: 204 }));
     const decisions: JsonValue[] = [];
-    await p.routeWebSocket(/\/acp$/, ws => {
+    await routeSocket(p, /\/acp$/, ws => {
       const send = (...messages: object[]) => messages.forEach(m => ws.send(JSON.stringify(m)));
       ws.onMessage(raw => {
         const m: AcpClientMsg = JSON.parse(String(raw));

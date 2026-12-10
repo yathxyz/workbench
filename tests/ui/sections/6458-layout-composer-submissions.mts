@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import { H, newDaemonPage, ORIGIN, sessions } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
@@ -30,7 +31,7 @@ await section('The borrowed composer retains epoch-bound drafts and unresolved s
   // Model a temporary omission by filtering a genuine snapshot, then restore
   // the exact report. The /acp stream and the session itself remain real.
   let snapshot: Extract<HubMsg, { t: 'sessions' }> | undefined, publish: ((msg: HubMsg) => void) | undefined, omitted = false;
-  await p.routeWebSocket(/\/rpc$/, ws => {
+  await routeSocket(p, /\/rpc$/, ws => {
     const real = ws.connectToServer();
     publish = msg => ws.send(JSON.stringify(msg));
     real.onMessage(frame => {
@@ -43,7 +44,7 @@ await section('The borrowed composer retains epoch-bound drafts and unresolved s
   const prompts: Prompt[] = [], echoes: Extract<JournalEvent, { e: 'prompt' }>[] = [];
   let holdEcho = false, dropPrompt = false, replayAfter = 0;
   const replays: Extract<AcpServerMsg, { t: 'replayed' }>[] = [];
-  await p.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(p, /\/acp$/, ws => {
     const real = ws.connectToServer();
     let ours = false;
     real.onMessage(frame => {

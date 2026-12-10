@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import { H, ORIGIN, newDaemonPage, puts, sessions, settled } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
@@ -35,7 +36,7 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
   const opens = () => sent.filter((m): m is Extract<AcpClientMsg, { t: 'open' }> => m.t === 'open');
   const prompts = () => sent.filter(m => m.t === 'prompt');
   const seen = () => sent.filter(m => m.t === 'seen');
-  await p.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(p, /\/acp$/, ws => {
     const server = ws.connectToServer();
     let ours = false;
     ws.onMessage(frame => {

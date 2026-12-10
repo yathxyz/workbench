@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import type { Locator, WebSocketRoute } from 'playwright-core';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
@@ -64,12 +65,12 @@ await section('Workbench local prompt drafts and explicit ACP queue', async () =
     await p.route('**/api/board', r => r.request().method() === 'GET'
       ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"agent-prompts-8210"', 'x-workbench-board-scope': 'agent-prompts-8210' } })
       : r.fulfill({ status: 204 }));
-    await p.routeWebSocket(/\/rpc$/, ws => {
+    await routeSocket(p, /\/rpc$/, ws => {
       const server = ws.connectToServer();
       publish = () => ws.send(JSON.stringify({ t: 'sessions', sessions: [info] }));
       server.onMessage(raw => JSON.parse(String(raw)).t === 'sessions' ? publish() : ws.send(raw));
     });
-    await p.routeWebSocket(/\/acp$/, ws => {
+    await routeSocket(p, /\/acp$/, ws => {
       ws.onClose(() => { const i = sockets.findIndex(s => s.ws === ws); if (i !== -1) sockets.splice(i, 1); });
       ws.onMessage(raw => {
         const m = JSON.parse(String(raw)) as AcpClientMsg;

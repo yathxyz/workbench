@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Locator, WebSocketRoute } from 'playwright-core';
@@ -55,7 +56,7 @@ await section('Agent tool files, diff versions and explicit transcript URLs requ
       ? route.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers })
       : route.fulfill({ status: 204, headers });
   });
-  await p.routeWebSocket(/\/rpc$/, ws => {
+  await routeSocket(p, /\/rpc$/, ws => {
     rpc = ws;
     const real = ws.connectToServer();
     real.onMessage(raw => {
@@ -64,7 +65,7 @@ await section('Agent tool files, diff versions and explicit transcript URLs requ
       else ws.send(raw);
     });
   });
-  await p.routeWebSocket(/\/acp$/, ws => ws.onMessage(raw => {
+  await routeSocket(p, /\/acp$/, ws => ws.onMessage(raw => {
     const m = JSON.parse(String(raw)) as AcpClientMsg;
     if (m.t !== 'open') return;
     const info = sessions.get(m.id);
@@ -74,7 +75,7 @@ await section('Agent tool files, diff versions and explicit transcript URLs requ
     seed.forEach((body, i) => send(ws, { t: 'ev', ev: { ...body, seq: i + 1, ts: epoch + i } }));
     send(ws, { t: 'replayed', head: seed.length, truncated: false });
   }));
-  await p.routeWebSocket(/\/edit$/, ws => {
+  await routeSocket(p, /\/edit$/, ws => {
     const real = ws.connectToServer();
     ws.onMessage(raw => {
       const m = JSON.parse(String(raw));

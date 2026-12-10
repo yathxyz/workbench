@@ -1,3 +1,4 @@
+import { routeSocket } from '../../native-socket.mts';
 import type * as TailPw from 'playwright-core';
 import { check, section, until, watchErrors } from '../../shared.mts';
 import { ctx, ORIGIN } from '../../daemon.mts';
@@ -10,7 +11,7 @@ export default async function run({ sid, ids, edwin, composer, reader, log }: N7
     let edit: { socket: TailPw.WebSocketRoute; release(): void } | undefined;
     let holdWelcome = edwin, online = true;
     try {
-      await P.routeWebSocket(/\/edit$/, socket => {
+      await routeSocket(P, /\/edit$/, socket => {
         if (!online) { socket.close({ code: 1011 }); return; }
         const server = socket.connectToServer(), held: (string | Buffer)[] = [];
         // Client frames still go straight to edwind. Hold only replies, including welcome,

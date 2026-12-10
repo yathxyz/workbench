@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import type { Page, WebSocketRoute } from 'playwright-core';
 import { ORIGIN, settled } from '../daemon.mts';
 import { check, section, state, until, watchErrors } from '../shared.mts';
@@ -24,7 +25,7 @@ await section('Remote removal undo restores only this tab’s draft and only for
       return get ? r.fulfill({ json: board, headers }) : r.fulfill({ status: 204, headers });
     });
     const connections: Attachment[] = [];
-    await p.routeWebSocket(/\/acp$/, socket => socket.onMessage(raw => {
+    await routeSocket(p, /\/acp$/, socket => socket.onMessage(raw => {
       const msg: AcpClientMsg = JSON.parse(String(raw));
       if (msg.t === 'open') connections.push({ socket, open: msg, commands: [] });
       else connections.find(c => c.socket === socket)?.commands.push(msg);

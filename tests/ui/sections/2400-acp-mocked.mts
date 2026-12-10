@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import type * as TailPw from 'playwright-core';
 import { check, section, sleep, until, watchErrors } from '../shared.mts';
 import { ctx, ORIGIN, settled } from '../daemon.mts';
@@ -20,7 +21,7 @@ interface AcpMockOpts {
 await section('acp mocked', async () => {
   const P = await ctx.newPage(); watchErrors(P);
   const socks: AcpMockSock[] = []; let script: (s: AcpMockOpen, n: number) => void = () => {};
-  await P.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(P, /\/acp$/, ws => {
     const s: AcpMockSock = { ws, sent: [] }; socks.push(s);
     ws.onMessage(m => { let o: AcpMockSent; try { o = JSON.parse(m as string); } catch { return; } s.sent.push(o); if (o.t === 'open' && !s.open) { s.open = o; script(s as AcpMockOpen, socks.filter(x => x.open?.id === o.id).length); } else s.on?.(o); });
   });

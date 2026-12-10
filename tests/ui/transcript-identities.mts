@@ -1,3 +1,4 @@
+import { routeSocket } from './native-socket.mts';
 import type { Page, WebSocketRoute } from 'playwright-core';
 import { check, until } from './shared.mts';
 
@@ -52,11 +53,11 @@ export async function transcriptIdentities(parent: Page) {
     await p.keyboard.press('Control+c'); await p.keyboard.press('Tab');
   };
   try {
-    await p.routeWebSocket(/\/rpc$/, ws => {
+    await routeSocket(p, /\/rpc$/, ws => {
       rpc = ws; const s = ws.connectToServer();
       s.onMessage(m => { const f: HubMsg = JSON.parse(String(m)); ws.send(f.t === 'sessions' ? JSON.stringify({ ...f, sessions }) : m); });
     });
-    await p.routeWebSocket(/\/acp$/, ws => ws.onMessage(m => {
+    await routeSocket(p, /\/acp$/, ws => ws.onMessage(m => {
       const f: AcpClientMsg = JSON.parse(String(m));
       if (f.t === 'open' && f.id === current?.sid) {
         acp = ws;
