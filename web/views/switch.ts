@@ -14,6 +14,7 @@ import { ringNote } from '../places/ring';
 import { LEADER } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { openPicker, palSearch } from '../shell/palette';
+import { registerViewDestination, viewChoices, viewCommands } from '../shell/view-commands';
 import { meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
 import { viewContext } from './context';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
@@ -55,12 +56,13 @@ const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
 const ARTIFACT_VIEW = 'artifact:';
 
 // Before consent, validate only the public address grammar, not the live registry.
+const artifactId = (id: string) => /^[\w-]{1,64}$/.test(id); // wb-web's artifact storage key
 export function validateArtifactViewRequest(id: string, target?: JsonObject): void {
   const kind = target === undefined ? undefined : targetKind(target);
   if (id === 'artifact' || id.startsWith(ARTIFACT_VIEW)) {
     if (id === 'artifact' ? kind !== 'artifact' : kind !== undefined) throw new Error('Invalid artifact view target');
     const nodeId = id === 'artifact' ? target!.id as string : id.slice(ARTIFACT_VIEW.length);
-    if (!/^[\w-]{1,64}$/.test(nodeId)) throw new Error('Invalid artifact id');
+    if (!artifactId(nodeId)) throw new Error('Invalid artifact id');
   } else {
     if (!Object.hasOwn(VIEW_TARGETS, id)) throw new Error('Invalid view id');
     if (kind && !VIEW_TARGETS[id as StaticViewName].includes(kind)) throw new Error('Unsupported target kind for this view');
@@ -190,14 +192,18 @@ function showCanvas() {
   requestAnimationFrame(() => { for (const n of nodeList()) live[n.id]?.fitNow?.(); });
 }
 
-const artifacts = new Map<string, ArtifactNode>();
+const artifacts = new Map<string, { node: ArtifactNode; removeCommand(): void }>();
 
 export function registerArtifactView(n: ArtifactNode): void {
-  if (artifacts.get(n.id) === n) return;
+  // Only ids accepted by the artifact store can become executable destinations.
+  // This also bounds the depth of a dynamically declared keyboard prefix.
+  if (!artifactId(n.id)) return;
+  if (artifacts.get(n.id)?.node === n) return;
   const { view, element } = makeArtifactView(n);
   document.body.append(element);
   mountView(view, element, viewContext(view.id, openView));
-  artifacts.set(n.id, n);
+  const key = 'a ' + [...n.id].join(' ') + ' RET';
+  artifacts.set(n.id, { node: n, removeCommand: registerViewDestination(view.id, key) });
   editorLayout.syncBoard();
 }
 
@@ -205,10 +211,11 @@ export function registerArtifactView(n: ArtifactNode): void {
 // cannot lend its sandbox, outstanding calls or grants to its successor.
 export function syncArtifactViews(): void {
   syncArtifactPresentations();
-  for (const [id, n] of artifacts) if (S.nodes[id] !== n) {
+  for (const [id, { node, removeCommand }] of artifacts) if (S.nodes[id] !== node) {
     const key = 'artifact:' + id;
     if (VIEW === key) setView('canvas');
     unmountView(key);
+    removeCommand();
     artifacts.delete(id);
   }
   for (const n of nodeList()) if (n.kind === 'artifact') registerArtifactView(n);
@@ -218,9 +225,7 @@ export function syncArtifactViews(): void {
 }
 
 export function pickView(): void {
-  openPicker('Switch view', viewIds().map(id => ({
-    k: 'view', l: viewById(id)!.title, s: id, run: () => setView(id),
-  })));
+  openPicker('Switch view', viewChoices());
 }
 
 function openCanvasTarget(t: JsonObject): void {
@@ -235,6 +240,8 @@ function openCanvasTarget(t: JsonObject): void {
 }
 
 export function registerViews(): void {
+  viewCommands.register('wb-view-select', 'Switch view', pickView);
+  const keys: Record<StaticViewName, string> = { canvas: '1', ranger: '2', graph: '3', editor: '4', outline: '5', tasks: '6', review: '7', agents: '8', 'editor-layout': 'l' };
   for (const view of [
     boardView('canvas', 'Canvas', { enter: showCanvas, targets: VIEW_TARGETS.canvas, receive: openCanvasTarget }),
     boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, leave: hideNavigator, targets: VIEW_TARGETS.ranger, receive: openNavigatorTarget }),
@@ -251,8 +258,8 @@ export function registerViews(): void {
     boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: VIEW_TARGETS.agents, receive: openSessionTarget }),
   ]) {
     const context = viewContext(view.id, openView);
-    context.commands.register(`wb-view-${view.id}`, `Open the ${view.title} view.`, () => context.open(view.id));
     mountView(view, $(view.id === 'canvas' ? '#viewport' : '#v-' + view.id)!, context);
+    registerViewDestination(view.id, keys[view.id as StaticViewName]);
   }
 
   AGENT_TOOLS.push({
@@ -264,7 +271,7 @@ export function registerViews(): void {
         await openView(view, { kind: 'page', id: n.id }); return 'editor showing ' + n.name;
       }
       if (typeof target === 'string') {
-        if (view === 'canvas') { await openView(view); const hit = palSearch(target)[0]; if (!hit) throw new Error('No match: ' + target); hit.run(); }
+        if (view === 'canvas') { await openView(view); const hit = palSearch(target, false)[0]; if (!hit?.run) throw new Error('No match: ' + target); await hit.run(); }
         else if (view === 'graph') { const n = findNode(target); if (!n) throw new Error('Unknown node: ' + target); await openView(view, { kind: 'node', id: n.id }); }
         else throw new Error(view + ' needs a plain target object');
       } else await openView(view, target);
