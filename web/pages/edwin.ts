@@ -1,4 +1,4 @@
-import { changed, clearSaveTimer, dirty, save, SAVE, saveT } from '../board/persistence';
+import { boardScope, changed, clearSaveTimer, dirty, save, saveT } from '../board/persistence';
 import { statusRender } from '../board/shell-tools';
 import { cam, lastLod, scheduleBufAddr, showBufAddr } from '../canvas/camera';
 import { activate } from '../canvas/cards';
@@ -139,7 +139,13 @@ export function frTranscriptKeymap(canFold: boolean) {
 }
 // This browser profile's device id (R9.16), made once; the per-tab client id lives in sessionStorage so a reload keeps it (R7.16).
 function deviceId() { let d = store.get('wb-device'); if (!d) { d = uid('d'); store.set('wb-device', d); } return d; }
-const frSession = { get(k: string): string | null { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k: string, v: string) { try { sessionStorage.setItem(k, v); } catch {} }, del(k: string) { try { sessionStorage.removeItem(k); } catch {} } };
+const frSession = {
+  get(k: string): string | null { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set(k: string, v: string): boolean { try { sessionStorage.setItem(k, v); return true; } catch { return false; } },
+  del(k: string) { try { sessionStorage.removeItem(k); } catch {} },
+};
+let frRecoveryKey: string | null = null;
+let frEpochCheckpoint: boolean | undefined;
 function frLoadScript(src: string): Promise<unknown> { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('could not load ' + src)); document.head.append(s); }); }
 class FrameSocket extends WebSocket {
   override send(data: Parameters<WebSocket['send']>[0]): void {
@@ -173,10 +179,15 @@ export function frBoot(): Promise<EdwinApi> {
     Ed.hooks.linkNames = boardLinkNames;
     Ed.onFrameEvent(frEvent);
     const applied = Ed.hooks.applied;   // sync.js's (local batches out, remote batches in): block cards follow every edit to a page's replica
-    Ed.hooks.applied = (b, ops, origin) => { const r = applied ? applied(b, ops, origin) : undefined; frBufEdited(b, origin); return r; };
+    Ed.hooks.applied = (b, ops, origin) => {
+      const r = applied?.(b, ops, origin);
+      if (b.shared && origin === 'local') frEpochCheckpoint = undefined;
+      frBufEdited(b, origin); return r;
+    };
     const syncState = Ed.hooks.syncBufferState;
     Ed.hooks.syncBufferState = msg => {
       syncState?.(msg);
+      if (msg.t === 'closed') frEpochCheckpoint = undefined;
       if (msg.buf && msg.t === 'ack') {
         const b = Ed.sync.buffers.get(msg.buf);
         if (b && frDraining.has(b)) frCloseUnused(b);
@@ -189,15 +200,23 @@ export function frBoot(): Promise<EdwinApi> {
       frMoved(buf, to, false);
       frFollowViewMove(Ed, buf, to);
     });
-    let pending: unknown = null; try { pending = JSON.parse(frSession.get('wb-edit-pending') || 'null'); } catch {} frSession.del('wb-edit-pending');
+    // Board boot binds the scope synchronously, before the manifest fetch can resume frBoot.
+    const recoveryKey = frRecoveryKey = boardScope ? 'wb-edit-pending-' + boardScope : null;
+    const recovery = recoveryKey && frSession.get(recoveryKey);
+    let pending: unknown; if (recovery) try { pending = JSON.parse(recovery); } catch {}
+    frSession.del('wb-edit-pending'); // A legacy record has no verifiable board identity.
     const booted = Ed.bootServed({ sources, transport: frTransport, device: deviceId(), cid: frSession.get('wb-edit-cid') || undefined, pending: Array.isArray(pending) && pending.length ? pending : undefined });
     frSession.set('wb-edit-cid', Ed.sync.cid);
+    FR.L!.call('add-hook!', [FR.L!.intern('kill-buffer-hook'), frForgetScratch]);
     frWireWindows();
     frWireViewFrames(Ed);
     FR.ready = true; performance.mark('fr-boot-ready'); performance.measure('fr-boot', 'fr-boot-start', 'fr-boot-ready');
     frStateChanged(Ed.sync.state);
     frSchedule();
-    booted.then(() => { frStateChanged(Ed.sync.state); frDropSourceBuffers(); }, e => { console.warn('edwin boot', e); });
+    booted.then(() => {
+      if (recoveryKey && recovery) frSession.del(recoveryKey);
+      frStateChanged(Ed.sync.state); frDropSourceBuffers();
+    }, e => { console.warn('edwin boot', e); });
     return Ed;
   })();
   FR.booting.catch(e => { FR.failed = e; frDownNow(); frOffRender(); console.warn('edwin frames: runtime not loaded', e); toast('Page editor runtime did not load: ' + (e?.message || e), 8000); });
@@ -238,13 +257,38 @@ function frStateChanged(s: string) {
   document.body.classList.toggle('edit-off', FR.ready && !FR.online);
   statusRender();
 }
-// R7.19: the image was reset or compacted; the tab starts a fresh frame runtime. The core keeps its state in globals, so
-// the fresh runtime is a page reload; the unsent edits ride through sessionStorage into bootServed's pending.
+function frCheckpoint(): boolean {
+  if (!FR.ready) return true;
+  const sync = FR.Ed!.sync, key = frRecoveryKey;
+  // Without a board identity we can warn, but must not serialize a recoverable record.
+  if (!key) {
+    for (const b of sync.buffers.values()) if (b.inflight || b.queue?.length) return false;
+    return true;
+  }
+  const pending = sync.exportPending();
+  if (pending.length) return frSession.set(key, JSON.stringify(pending));
+  // If the user canceled an earlier unload and the daemon has since acknowledged its edits.
+  frSession.del(key); return true;
+}
+
+export function frWarnBeforeUnload(): boolean {
+  const safe = frEpochCheckpoint ?? frCheckpoint();
+  frEpochCheckpoint = undefined; // A canceled reload must check the live state next time.
+  if (!safe) return true;
+  for (const ref of frScratch.values()) {
+    const b = ref.deref();
+    if (b?.modified && !b.shared) return true;
+  }
+  return false;
+}
+
+// R7.19: Edwin stops consuming daemon messages after an epoch change. Checkpoint immediately;
+// ordinary unload reuses it unless there was another local edit or a buffer was closed.
 function frEpoch() {
-  frSession.set('wb-edit-pending', JSON.stringify(FR.Ed!.sync.exportPending()));
+  frEpochCheckpoint = frCheckpoint();
   toast('The editor image changed: reloading');
   if (changed()) save();
-  SAVE.leaving = true; setTimeout(() => location.reload(), 600);
+  setTimeout(() => location.reload(), 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),
 // not a persistent canvas card.
@@ -840,6 +884,15 @@ export function frBufNow(id: string): string {
 const frScratch = new Map<string, WeakRef<EdwinBuffer>>();
 const frScratchIds = new WeakMap<EdwinBuffer, string>();
 const frOwnedScratch = new WeakSet<EdwinBuffer>();
+
+function frForgetScratch() {
+  const b = FR.L!.call('current-buffer') as EdwinBuffer, id = frScratchIds.get(b);
+  if (id !== undefined) {
+    if (frScratch.get(id)?.deref() === b) frScratch.delete(id);
+    frScratchIds.delete(b);
+  }
+  return false;
+}
 
 export function frViewTextRef(b: EdwinBuffer, opened?: { target: TextRef; id: string }): TextRef {
   if (b.shared) {

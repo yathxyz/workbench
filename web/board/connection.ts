@@ -9,6 +9,7 @@ import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
 import { $, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
+import { frWarnBeforeUnload } from '../pages/edwin';
 import { toast } from '../shell/chrome';
 import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits } from '../views/agents';
 import { renderRanger } from '../views/navigator';
@@ -215,6 +216,10 @@ export function registerConnection(): void {
   addEventListener('online', () => { wakeAll(); netKick(); });
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
-  addEventListener('beforeunload', e => { if (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
+  addEventListener('beforeunload', e => {
+    if (frWarnBeforeUnload() || (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
+      e.preventDefault(); e.returnValue = '';
+    }
+  });
   $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value; $('#ask')!.hidden = true; const cb = askCb; askCb = null; cb?.(v); PLACE.at = null; });
 }
