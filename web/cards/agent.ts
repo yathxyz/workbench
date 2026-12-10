@@ -2317,7 +2317,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
     + '<div class="ag-submission" hidden><span role="status">Previous submission is unconfirmed.</span>'
     + '<div class="ag-row"><button type="button" class="ag-retry">Retry submission</button><button type="button" class="ag-discard">Discard draft</button></div></div>'
     + '<div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
-    + '<button type="button" class="ag-read" title="Read the session journal in Edwin">Read</button><button type="button" class="ag-edit" title="Edit prompt in Edwin" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
+    + '<button type="button" class="ag-read" title="Read the session journal in Edwin">Read</button><button type="button" class="ag-edit" title="Edit prompt in Edwin" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go" disabled>Send</button></div></form>';
   L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
   const promptActions = el('div', 'ag-row ag-prompt-actions');
   promptActions.hidden = true;
