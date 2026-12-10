@@ -45,6 +45,7 @@ type CardCommandName = `wb-${string}`;
 function wireCardButton(b: HTMLElement, name: CardCommandName, id: string) {
   b.dataset.command = name;
   b.dataset.commandArg = id;
+  if (name === 'wb-card-remove') b.onpointerdown = ev => { ev.stopPropagation(); ev.preventDefault(); };
   b.onclick = ev => { ev.stopPropagation(); runCommand(name, id); };
 }
 

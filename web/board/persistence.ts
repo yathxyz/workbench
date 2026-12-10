@@ -9,6 +9,7 @@ import { dbFlush, HOSTS, refreshBlockCards } from '../cards/artifact';
 import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
 import { restoredAttachment } from '../cards/session-undo';
+import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
 import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
@@ -362,9 +363,11 @@ export function boardAdopt(b: Board): void {
       viewSaveDeferred = true;
     }
     const cur = S.nodes; let roChanged = false, edStale = false, edRebound = false;
+    const unmounting: string[] = [];
     for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind ||
       b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend || sessionAttachmentChanged(cur[id], b.nodes[id])) {
-      unmountQuiet(id); delete cur[id];
+      quietPty(live[id]);
+      unmounting.push(id);
     }
     for (const [id, nn] of Object.entries(b.nodes || {})) {
       const o = cur[id];
@@ -413,6 +416,7 @@ function unmountQuiet(id: string): void {   // the card went in another tab: dro
   cancelCardFlight(id);
   focusClose(id);
   const L = live[id]; if (!L) return;
+  clearTimeout(L.fitT);
   pdfClose(L); L.backend?.dispose?.(); L.ro?.disconnect(); L.term?.dispose(); if (L.frame?.contentWindow) HOSTS.delete(L.frame.contentWindow);
   if (FR.on) frUnmount(id);
   L.el.remove(); delete live[id];

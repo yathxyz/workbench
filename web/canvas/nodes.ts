@@ -11,7 +11,7 @@ import { detachArrowEnds, extractOrdered } from './shapes';
 import { blockCardsChanged, HOSTS } from '../cards/artifact';
 import { pdfClose, pdfJumpQuote, pdfSel } from '../cards/pdf';
 import { captureCardSession, restoreCardSession } from '../cards/session-undo';
-import { shellName } from '../cards/terminal';
+import { quietPty, shellName } from '../cards/terminal';
 import { clamp, el, MOTION, reduceMotion, uid } from '../core/dom';
 import { activeId, BOOTED, childrenOf, clean, focusedBuf, FR, live, nodesEl, pathOf, S, setFocusedBuffer, VH, VW } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
@@ -139,6 +139,7 @@ export function removeCards(nodes: BoardNode[]): () => void {
     track(n.id); track(shown.in); track(underOverlay.in); track(base.in);
     return { n, shown, underOverlay, overlaid: !!overlayRect, base, z: live[n.id]?.el.style.zIndex, session: captureCardSession(n, live[n.id]) };
   });
+  for (const n of nodes) quietPty(live[n.id]);
   const desks = [...deskList(), ...(DESK.smart ? [DESK.smart] : [])], shownDesk = deskAt(DESK.cur);
   const memberships = desks.flatMap(d => cards.flatMap(({ n: { id }, underOverlay: r }) => {
     const member = d.members[id], record = d.saved, saved = record?.members[id];

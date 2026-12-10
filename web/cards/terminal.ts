@@ -295,12 +295,17 @@ export class PtyBackend implements CardBackend, Wakeable {
     }
   }
   // Closing a board card or a borrowed session viewer only detaches its socket.
-  dispose(): void { this.disposed = true; clearTimeout(this.timer); WAKE.delete(this); try { this.ws?.close(); } catch {} }
+  dispose(): void { if (this.disposed) return; this.disposed = true; clearTimeout(this.timer); WAKE.delete(this); try { this.ws?.close(); } catch {} }
   // end the process but keep the card (session: true keeps the session record): it shows the exit and Enter starts anew
   end(session?: boolean): void {
     const epoch = this.endEpoch();
     if (epoch !== undefined) this.ws!.send(JSON.stringify({ t: 'kill', session, epoch }));
   }
+}
+
+// Keep xterm mounted until unmount, but detach its socket before focus teardown can fit or blur it.
+export function quietPty(L?: LiveEntry): void {
+  if (L?.backend instanceof PtyBackend) L.backend.dispose();
 }
 
 // An observed viewer disconnected before close may leave its unique helper behind.
