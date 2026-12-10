@@ -16,6 +16,7 @@ await section('Task navigation validates frame-local data before leaving the sou
         return window.Ed.withFrame(f, () => { L.resetOps(); return L.evalText(`(wb-open-view "tasks" ${fields})`); });
       } catch (e) { return e.kind; }
     }, fields);
+    const captureTags = (value: string) => `'((kind . "task-capture") (text . "") (page . "page-a") (pos . 0) (tags . ${value}))`;
     for (const [label, fields, why] of [
       ['invalid calendar date', `'((kind . "agenda") (arrangement . "week") (from . "2027-02-29"))`, 'date range'],
       ['range overflow', `'((kind . "agenda") (arrangement . "week") (from . "9999-12-31") (days . 2))`, 'date range'],
@@ -29,6 +30,13 @@ await section('Task navigation validates frame-local data before leaving the sou
       ['no source position', `'((kind . "task-capture") (text . "draft") (page . "page-a"))`, 'Missing'],
       ['negative position', `'((kind . "task-capture") (text . "draft") (page . "page-a") (pos . -1))`, 'field: pos'],
       ['oversized capture', `'((kind . "task-capture") (text . "${'x'.repeat(8193)}") (page . "page-a") (pos . 0))`, 'field: text'],
+      ['tags as a scalar', captureTags('"lab"'), 'field: tags'],
+      ['nested tag value', captureTags('("lab" ("dispatch"))'), 'field: tags'],
+      ['non-text tag', captureTags('("lab" #t)'), 'field: tags'],
+      ['multiple tags in one item', captureTags('("alpha,beta")'), 'field: tags'],
+      ['overlong tag', captureTags(`("${'é'.repeat(65)}")`), 'field: tags'],
+      ['too many defaults', captureTags(`(${' "lab"'.repeat(33)})`), 'field: tags'],
+      ['arbitrary capture defaults', `'((kind . "task-capture") (text . "") (page . "page-a") (pos . 0) (defaults . ((state . "done"))))`, 'Unexpected'],
       ['service override', `'((kind . "brain") (id . "0194a000-0000-7000-8000-000000008140") (url . "https://other.example.invalid"))`, 'Unexpected'],
       ['credential field', `'((kind . "brain") (id . "0194a000-0000-7000-8000-000000008140") (token . "not-a-credential"))`, 'Unexpected'],
     ]) {
@@ -38,6 +46,9 @@ await section('Task navigation validates frame-local data before leaving the sou
     }
     const badValue = await call('(list (cons \'kind "task-capture") (cons \'text (lambda () #t)))');
     check('Scheme objects cannot be smuggled in a task target', badValue === 'user-error');
+    const exceedsTransport = await call(`'((kind . "task-capture") (text . "${'x'.repeat(8192)}") (path . "${'a'.repeat(8157)}") (pos . 0) (tags "dispatch"))`);
+    check('Tag defaults do not extend the whole Scheme target text budget', exceedsTransport === 'user-error' &&
+      await p.locator('body').getAttribute('data-view') === 'editor');
     check('Rejected descriptors neither contact Brain nor contact a supplied service', !requests.length, requests);
 
     const waiting = Promise.withResolvers<void>();
