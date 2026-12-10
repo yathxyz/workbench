@@ -1,5 +1,5 @@
-import { backoff, bar, barClear, netKick, netSet } from '../board/connection';
-import { boardScope, dirty, SAVE, syncBuffers } from '../board/persistence';
+import { backoff, bar, barClear, NET, netKick, netSet } from '../board/connection';
+import { boardScope, dirty, SAVE } from '../board/persistence';
 import { INFO, SAMPLE_OFF } from '../board/rpc';
 import { AGENT_TOOLS, findNode, getSample, pulse, str } from '../board/tools';
 import { activity } from '../canvas/camera';
@@ -7,10 +7,13 @@ import { updateTitle } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
 import { frameTouch, frameTouchDrop } from '../canvas/input';
 import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
+import { approveArtifactPins } from './artifact-author';
 import { dbDocument, dbFits, dbJsonSize, dbWritePath } from './artifact-db-json';
+import { ARTIFACT_CSP, prepareArtifactHtml, type ArtifactFiles } from './artifact-policy';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, clipboardHeld, el, store, uid, visibleControls } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
+import { appPath } from '../core/urls';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageEdit, pagePoint, pageSetText, pageState, pageTextFull } from '../pages/text-doc';
@@ -31,16 +34,18 @@ export const ARTIFACT_KEYBOARD_HANDOFF = 'wb-artifact-keyboard-handoff';
 let BRIDGE_SRC: string | null = null;
 async function bridgeSrc(): Promise<string> {
   if (BRIDGE_SRC) return BRIDGE_SRC;
-  try { BRIDGE_SRC = await (await fetch('bridge.js')).text(); } catch { BRIDGE_SRC = ''; }
+  try { BRIDGE_SRC = await (await fetch(appPath('/bridge.js'))).text(); } catch { BRIDGE_SRC = ''; }
   return BRIDGE_SRC;
 }
 const ART_SKELETON = '<style>:root{color-scheme:light;box-sizing:border-box}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>';
-function wrapFragment(fragment: string, bridge: string, theme?: string): string {
-  const b = `<script>${bridge.replace(/<\/script/g, '<\\/script')}<\/script>`;
-  // Standalone HTML files may omit <head>. Inject before their scripts in either form.
-  const prelude = fragment.match(/^\s*<!doctype\b[^>]*>(?:\s*<html\b[^>]*>)?(?:\s*<head\b[^>]*>)?/i);
-  if (prelude) return prelude[0] + b + fragment.slice(prelude[0].length);
-  return `<!doctype html><html${theme ? ` data-theme="${theme}"` : ''}><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1">${ART_SKELETON}${b}</head><body>\n${fragment}\n</body></html>`;
+function wrapFragment(root: HTMLHtmlElement, bridge: string, standalone: boolean, theme: string): string {
+  // Keep the policy in the first actual head, even when source started with comments or malformed markup.
+  const head = root.querySelector<HTMLHeadElement>(':scope > head') ?? root.ownerDocument.createElement('head');
+  if (root.firstChild !== head) root.prepend(head);
+  if (!standalone && !root.hasAttribute('data-theme')) root.dataset.theme = theme;
+  const defaults = standalone ? '' : `<meta name="viewport" content="width=device-width,initial-scale=1">${ART_SKELETON}`;
+  head.insertAdjacentHTML('afterbegin', `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}"><meta charset="utf-8">${defaults}<script>${bridge.replace(/<\/script/gi, '<\\/script')}</script>`);
+  return '<!doctype html>' + root.outerHTML;
 }
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; inView: () => boolean; window?: Window; revision?: string }
@@ -144,7 +149,7 @@ async function publishArtifact(n: ArtifactNode, { html, files }: ArtPublishInput
   source.generation++; cancelGrants(n); revokeCalls(n);
   try {
     publisher?.check();
-    const r = await fetch(`/api/artifact/${n.id}`, { method: 'PUT', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
+    const r = await fetch(appPath(`/api/artifact/${n.id}`), { method: 'PUT', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, files, capabilities, ifMatch: n.head ?? null }) });
     const j = await r.json();
     checkNode(n, signal);
     publisher?.check();
@@ -163,7 +168,7 @@ async function publishArtifact(n: ArtifactNode, { html, files }: ArtPublishInput
 }
 async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
   if (n.block) return blockOf(n)?.code || '';
-  const r = await fetch(`/api/artifact/${n.id}${sha ? '?v=' + sha : ''}`); const j = await r.json();
+  const r = await fetch(appPath(`/api/artifact/${n.id}${sha ? '?v=' + sha : ''}`)); const j = await r.json();
   const c = j.content; if (!c) return n.html || '';
   return c.kind === 'page' ? c.html : (c.files['index.html']?.text || '');   // the source, as the page wrote it
 }
@@ -173,9 +178,9 @@ async function artSource(n: ArtifactNode, sha?: string): Promise<string> {
 export async function artHead(n: ArtifactNode, signal?: AbortSignal): Promise<string | null> {
   return (await readHead(n, signal))?.html ?? null;
 }
-type ArtContent = { html: string; revision: string };
+type ArtContent = { html: string; revision: string; files?: ArtifactFiles };
 async function readHead(n: ArtifactNode, signal?: AbortSignal): Promise<ArtContent | null> {
-  const r = await fetch(`/api/artifact/${n.id}`, { cache: 'no-store', signal }); const j = await r.json();
+  const r = await fetch(appPath(`/api/artifact/${n.id}`), { cache: 'no-store', signal }); const j = await r.json();
   checkNode(n, signal);
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   const head = j.meta?.head ?? null, caps = j.meta?.capabilities;
@@ -191,17 +196,8 @@ async function readHead(n: ArtifactNode, signal?: AbortSignal): Promise<ArtConte
     dirty();
   }
   const c = j.content; if (!c || !head) return null;
-  return { html: c.kind === 'page' ? c.html : artInline(c.files), revision: head };
-}
-// A files artifact in one srcdoc document: there is no origin to serve its other files from, so a quoted src or href
-// naming one of them (relative, `./` allowed) becomes a data: URL of that file.
-const ART_MIME: Record<string, string> = { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json', html: 'text/html', txt: 'text/plain' };
-function artInline(files: Record<string, { text: string }>): string {
-  const b64 = (t: string) => { const u = new TextEncoder().encode(t); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
-  return (files['index.html']?.text ?? '').replace(/\b(src|href)=(["'])([^"']+)\2/gi, (m, attr: string, q: string, url: string) => {
-    const p = url.replace(/^\.\//, ''), f = p !== 'index.html' && files[p]; if (!f) return m;
-    return `${attr}=${q}data:${ART_MIME[p.split('.').pop()!.toLowerCase()] || 'text/plain'};base64,${b64(f.text)}${q}`;
-  });
+  return c.kind === 'page' ? { html: c.html, revision: head }
+    : { html: c.files['index.html']?.text ?? '', files: c.files, revision: head };
 }
 function closePane(p: ArtPane) {
   const { n, L } = p;
@@ -288,11 +284,13 @@ async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
   s.stamp = sourceStamp(n);
   for (const p of s.panes) resetPane(p);
   try {
-    const { html, revision } = await loadSource(n, s.card, ctl.signal), bridge = await bridgeSrc();
+    const { html, revision, files } = await loadSource(n, s.card, ctl.signal);
+    checkNode(n, ctl.signal);
+    const [root, bridge] = await Promise.all([prepareArtifactHtml(html, files, ctl.signal), bridgeSrc()]);
     checkNode(n, ctl.signal);
     if (n.block ? blockOf(n)?.code !== html : n.head !== revision) return;
+    s.doc = wrapFragment(root, bridge, /^\s*<!doctype\b/i.test(html), artTheme());
     s.revision = revision;
-    s.doc = wrapFragment(html, bridge, artTheme());
   } catch (e) {
     if (ctl.signal.aborted || S.nodes[n.id] !== n) return;
     s.notice = e?.message || String(e);
@@ -931,7 +929,7 @@ async function dbPut(n: ArtifactNode, d: ArtDbEdit) {
   if (SAVE.paused) { SAVE.dbQueue.add(n); return; }
   dbSuspend(n); d.pending = false; d.writing = true;
   try {
-    const r = await fetch(`/api/db/${n.id}`, { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d.store) });
+    const r = await fetch(appPath(`/api/db/${n.id}`), { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d.store) });
     if (r.type === 'opaqueredirect' || r.status === 401) {
       d.pending = true;
       if (current()) { SAVE.dbQueue.add(n); netSet('signed_out'); }
@@ -958,7 +956,7 @@ export function dbLoad(n: ArtifactNode) {
   const owner = { board: S, scope: boardScope, store: n.db };
   s.dbRead?.abort();
   const read = s.dbRead = new AbortController();
-  fetch(`/api/db/${n.id}`, { cache: 'no-store', signal: read.signal }).then(r => r.ok ? r.json() : null).then(j => {
+  fetch(appPath(`/api/db/${n.id}`), { cache: 'no-store', signal: read.signal }).then(r => r.ok ? r.json() : null).then(j => {
     if (read.signal.aborted || sources.get(n) !== s || !dbOwns(n, owner) || !dbMounted(n, s) || !j?.docs) return;
     const paths = Object.keys(j.docs);
     if (!paths.length) return;
@@ -1088,10 +1086,41 @@ export function artifactSourcePage(n: ArtifactNode) {
   });
 }
 async function publishFromPage(p: PageNode) {
-  const n = S.nodes[p.artifactOf!] as ArtifactNode | undefined || nodeList().find(x => x.kind === 'artifact' && x.name + '.html' === p.name) as ArtifactNode | undefined; if (!n) return toast('This page is not the source of an artifact.');
-  syncBuffers();
-  try { const r = await artPublish(n, { html: await pageTextFull(p) }); toast(`${n.name}: version ${r.version.slice(0, 8)} published`); updateTitle(n); artMount(n, live[n.id]); }
-  catch (e) { toast('Publish failed: ' + (e.message || e)); }
+  const linked = p.artifactOf && S.nodes[p.artifactOf];
+  const n = linked && linked.kind === 'artifact' ? linked
+    : nodeList().find((node): node is ArtifactNode => node.kind === 'artifact' && node.name + '.html' === p.name);
+  if (!n || n.block) return toast('This page is not the source of a publishable artifact.');
+  const source = sources.get(n);
+  if (!source) return toast('The artifact is not mounted.');
+  const board = S, scope = boardScope, head = n.head, generation = source.generation;
+  const { name, id } = n, { name: pageName, buf: file, artifactOf } = p;
+  const online = () => {
+    if (!navigator.onLine || NET.state !== 'up') throw new Error('Workbench is not online. Retry publication when connected.');
+  };
+  const retain = new AbortController();
+  try {
+    online();
+    const text = await pageTextFull(p);
+    const buf = file ? frBufOf(p) : null, version = buf?.ver;
+    const check = () => {
+      online();
+      if (S !== board || boardScope !== scope || S.nodes[p.id] !== p || p.name !== pageName || p.buf !== file ||
+          p.artifactOf !== artifactOf || sources.get(n) !== source || source.generation !== generation || source.publishing ||
+          S.nodes[id] !== n || n.name !== name || n.head !== head ||
+          (file ? !buf || frBufOf(p) !== buf || buf.ver !== version || buf.text !== text : (p.text || '') !== text)) {
+        throw new Error('The source page or artifact changed. Run “Artifact: publish from this page” again.');
+      }
+    };
+    check();
+    const html = await approveArtifactPins(text, name, id, check, retain.signal);
+    if (html === undefined) return;
+    check();
+    const r = await artPublish(n, { html });
+    toast(`${n.name}: version ${r.version.slice(0, 8)} published`);
+    updateTitle(n);
+    await artMount(n, live[id]); // Keep approved bytes available until the new document is prepared.
+  } catch (e) { toast('Publish failed: ' + (e?.message || e)); }
+  finally { retain.abort(); }
 }
 export async function artifactVersions(n: ArtifactNode) {
   const list = (n.versions || []).slice().reverse();

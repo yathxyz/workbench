@@ -3,6 +3,17 @@
 An artifact card, its full-size view, and each open editor tab run the same stored artifact in separate opaque sandboxed frames.
 None can read the parent document; all use the same capability bridge. An editor tab does not start its frame until first selected.
 
+## Executable content
+
+- Script and style bodies may be inline, including files stored in the artifact's own version. For an external dependency, use a literal `<script src="…" integrity="…">` or `<link rel="stylesheet" href="…" integrity="…">`.
+- The sole allowed CDN is `https://cdn.jsdelivr.net`. Use `/npm/package@1.2.3/path/to/file` (scoped packages also work) and one canonical SHA-256, SHA-384 or SHA-512 SRI digest of the bytes. Tags, ranges, query strings, redirects and bare package URLs are not pins.
+- Workbench inspects the document without running it. On a cache miss the **host browser**, not the frame or daemon, fetches the exact URL with CORS, without cookies, a referrer or redirects, and compares the digest. A missing or invalid pin, unreadable file or mismatch stops the document before it runs; the host names the offending URL.
+- Admission allows at most eight distinct pins per document and 1 MiB per fetched resource. Verified bytes stay in a bounded cache separate from the shell and board.
+- Verified UTF-8 bytes enter the frame **inline**. Its CSP permits inline script and style, no external script or stylesheet origins (not even the CDN), and `connect-src 'none'`. Libraries must be self-contained: runtime script tags, module imports and stylesheet imports cannot fetch other dependencies. Workbench capabilities still go through their individual grants.
+- A URL or integrity edit changes the stored artifact content. The new revision does not inherit the previous revision's decisions; cached bytes are not authority.
+- **Artifact: publish from this page** offers to fetch missing pins. **Fetch pins** reads each distinct, eligible URL once; review the exact URL and SHA-384 digest, then explicitly approve publication or deny it. The review offers the pinned HTML for reuse and does not overwrite the source editor. Existing hashes are never refreshed or replaced for you. Dismissal, offline status or a stale source cannot approve the reviewed publication.
+- Pinned dependency verification requires HTTPS or a browser-trusted local context. With the CDN offline, a pin already cached on this device can still run when the artifact itself is available; a cold or evicted pin cannot. Workbench rechecks persistent cached bytes against the declared hash. Offline publication is not queued.
+
 ## Authority and consent
 
 - A grant belongs to this device, this board, one immutable artifact ID, one content revision and one declared capability. The card, view and tabs share that decision, not their ports. Board JSON is not authority: grants found in a loaded or adopted board are discarded, not imported.
@@ -27,8 +38,8 @@ None can read the parent document; all use the same capability bridge. An editor
 
 ## Known limits
 
-- External scripts are not pinned: an artifact revision does not cover changes to those scripts.
+- Integrity identifies bytes; it does not vouch for a library. A cold read discloses a request for the pinned URL to the CDN. Artifact pins do not pin the application shell, and API responses and entire boards are not cached for offline use.
 - The visibility check does not account for occlusion or clipping.
 - Request timing can still be observed through `busy` at admission.
-- Host work before admission is not fully bounded, including inline file expansion and block reparsing.
+- Host work before admission is not fully bounded: parsing the source document and reparsing its owning block still cost work even if loading is refused.
 - Artifact documents are still stored inside the size-limited board file; per-artifact limits do not reserve space for other board edits.
