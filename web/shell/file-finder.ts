@@ -1,9 +1,9 @@
 import { el } from '../core/dom';
 import { frFinderBuffer } from '../pages/edwin';
-import { fileView } from '../views/file-links';
+import { openCheckedFile } from '../views/checked-file';
 import { presentImageBuffer } from '../views/image-reports';
 import type { ViewContext } from '../views/registry';
-import { viewNavigation } from '../views/switch';
+import { currentVisit } from '../views/switch';
 import { openPicker } from './palette';
 
 // A name in Ed.Store is not a path on edwind. A live buffer is identified by
@@ -40,7 +40,7 @@ export function mountFileFinder(ctx: ViewContext): void {
   let request = 0, preview: HTMLDialogElement | undefined;
   const limit = 2000;
   ctx.onDispose(() => preview?.close());
-  function readStore(key: string, text: string, point?: number) {
+  function readStore(key: string, text: string, nav: AbortSignal, point?: number) {
     // Served find-file would open (even create) a server file at this name.
     // Instead show the actual Store value literally; don't manufacture a
     // visiting buffer, run find-file-hook, or record a fictitious recent visit.
@@ -56,21 +56,25 @@ export function mountFileFinder(ctx: ViewContext): void {
       pre.append(text.slice(0, point), mark, text.slice(end));
     }
     const close = el('button', 'tb', 'Close'); close.autofocus = true; close.onclick = () => dialog.close();
-    dialog.addEventListener('close', () => { dialog.remove(); if (preview === dialog) preview = undefined; }, { once: true });
+    const leave = () => dialog.close();
+    nav.addEventListener('abort', leave, { once: true });
+    dialog.addEventListener('close', () => {
+      nav.removeEventListener('abort', leave); dialog.remove(); if (preview === dialog) preview = undefined;
+    }, { once: true });
     dialog.append(el('h3', null, title), el('p', null, 'Read-only · this Edwin image’s saved text, not the server filesystem.'), pre, close);
     document.body.append(dialog); dialog.showModal(); mark?.scrollIntoView({ block: 'center' });
   }
 
-  async function visit(t: Target, nav: number, point?: number, snapshot?: string) {
+  async function visit(t: Target, nav: AbortSignal, point?: number, snapshot?: string) {
     ctx.signal.throwIfAborted();
-    if (nav !== viewNavigation) throw new Error('The view changed. Choose again.');
+    if (nav.aborted) throw new Error('The view changed. Choose again.');
     const Ed = window.Ed;
     if (t.kind === 'live') {
       const b = t.buffer;
       if (!Ed.E.buffers.includes(b) || b.id !== t.id || b.file !== t.file || !frFinderBuffer(b))
         throw new Error('This Edwin buffer closed or changed identity. Choose again.');
       if (point !== undefined && b.ver !== t.version) throw new Error('The buffer changed since this search. Search again.');
-      if (b.shared) return ctx.open(fileView(), { kind: 'file', path: t.id, ...(point === undefined ? {} : { pos: point }) });
+      if (b.shared) return openCheckedFile(ctx, b, t.version, point);
       if (await presentImageBuffer(ctx, b, point) && t.file) Ed.hooks.visited?.(b, t.file, false);
       return;
     }
@@ -78,12 +82,12 @@ export function mountFileFinder(ctx: ViewContext): void {
     if (text === null) throw new Error(`No longer in the Edwin Store: ${t.key}`);
     if ((snapshot !== undefined && text !== snapshot) || Ed.E.buffers.some(b => !b.shared && b.file === t.key))
       throw new Error('The Store file changed or is now visiting a buffer. Choose again.');
-    readStore(t.key, text, point);
+    readStore(t.key, text, nav, point);
   }
 
   ctx.commands.register('wb-consult-recent-file', 'Choose an Edwin Store file in recent visit order', () => {
     ++request;
-    const Ed = window.Ed, { files, visiting } = corpus(Ed), items: PaletteItem[] = [], nav = viewNavigation;
+    const Ed = window.Ed, { files, visiting } = corpus(Ed), items: PaletteItem[] = [], nav = currentVisit();
     if (!Ed.hooks.recentFiles) throw new Error('This Edwin image does not supply recent files.');
     // recentFiles() includes unvisited Store keys after the most recent ones.
     for (const key of Ed.hooks.recentFiles()) {
@@ -97,7 +101,7 @@ export function mountFileFinder(ctx: ViewContext): void {
   });
 
   ctx.commands.register('wb-consult-grep', 'Search Edwin file buffers, Workbench scratches and saved Edwin Store files', async (raw: string) => {
-    const re = pattern(raw), ticket = ++request, nav = viewNavigation, Ed = window.Ed, pool = window.EdPool;
+    const re = pattern(raw), ticket = ++request, nav = currentVisit(), Ed = window.Ed, pool = window.EdPool;
     const targets: Target[] = [], { files, visiting } = corpus(Ed, targets);
     for (const key of files) if (!visiting.has(key)) targets.push({ kind: 'store', key });
     type Job = { id: string } | { text: string };
@@ -125,7 +129,7 @@ export function mountFileFinder(ctx: ViewContext): void {
         buffersFor: it => 'id' in it ? sources.get(it.id)! : [], chunk: 1, priority: 'ui', fallback: 'local', timeout: pool.JOB_LIMIT,
         args: { source: re.source, flags: re.flags, max: limit - choices.length },
       });
-      if (ctx.signal.aborted || ticket !== request || nav !== viewNavigation || document.querySelector('dialog:modal, .overlay:not([hidden])')) return;
+      if (ctx.signal.aborted || ticket !== request || nav.aborted || document.querySelector('dialog:modal, .overlay:not([hidden])')) return;
       for (let j = 0; j < batch.length && choices.length < limit; ++j) {
         const t = batch[j], { hits } = matches[j]; if (!hits.length) continue;
         const input = inputs[j], stored = 'text' in input ? input.text : undefined;
