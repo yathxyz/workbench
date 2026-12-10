@@ -22,6 +22,7 @@ import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
 import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
+import { keyEvent } from '../shell/host-keys';
 import { askName, fuzzy } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edOpen } from './editor';
