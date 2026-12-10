@@ -6,6 +6,7 @@ import { frBufNow, frDown, type TextRef } from '../pages/edwin';
 import { findPage, openPage } from '../pages/links';
 import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
+import { runCommand } from '../shell/view-commands';
 import { focusView, type ViewContext } from './registry';
 import { isJournal, openView, pages, pageText, sortPages, VIEW, viewNavigation } from './switch';
 
@@ -186,14 +187,22 @@ export function edInfo() {
   }, 120);
 }
 
+export function askEditorPage(): void {
+  ask('New page name', '', name => edOpen(openPage(name, ED.node, true)));
+}
+
 export function mountEditor(ctx: ViewContext): void {
   context = ctx;
   $('#ed-filter')!.addEventListener('input', renderEdList);
-  $('#ed-new')!.onclick = () => ask('New page name', '', name => edOpen(openPage(name, ED.node, true)));
-  $('#ed-today')!.onclick = () => edOpen(openPage(TODAY, null, true));
-  $('#ed-canvas')!.onclick = () => {
-    if (!ED.node) return;
+  const inEditor = () => VIEW === 'editor';
+  ctx.commands.register('wb-editor-show-on-canvas', 'Editor: Show this spot on the canvas', () => {
+    if (!inEditor() || !ED.node) return;
     const frame = ED.frame, pos = frame && frame.buffer === bound ? frame.point() : position ?? 0;
-    void context.open('canvas', { kind: 'page', id: ED.node.id, pos }).catch(() => {});
-  };
+    return ctx.open('canvas', { kind: 'page', id: ED.node.id, pos });
+  }, undefined, () => inEditor() && ED.node !== null);
+  for (const [id, command] of [
+    ['ed-new', 'wb-new-page'], ['ed-today', 'wb-open-today'], ['ed-canvas', 'wb-editor-show-on-canvas'],
+  ] as const) {
+    const b = $('#' + id)!; b.dataset.command = command; b.onclick = () => runCommand(command);
+  }
 }

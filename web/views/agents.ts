@@ -7,8 +7,7 @@ import { webUrlOk } from '../cards/create';
 import { PtyBackend } from '../cards/terminal';
 import { $, clamp, el } from '../core/dom';
 import { live, S } from '../core/state';
-import { KC } from '../shell/keymap';
-import { cmd } from '../shell/palette';
+import { runCommand } from '../shell/view-commands';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
@@ -23,7 +22,7 @@ let openedTarget: SessionTarget | undefined;
 const viewers: Partial<Record<'$agents' | '$agentsAttach', SessionViewer>> = {};
 export const MESH: { open: string | null; ended: boolean; facts: boolean; collapsed: Set<string>; graph: string; topo: string; t: number } = { open: null, ended: false, facts: false, collapsed: new Set(), graph: '', topo: '', t: 0 };
 const MESH_ROWS = new Map<string, HTMLElement>(), MESH_GROUPS = new Map<string | null, HTMLElement>();
-export const meshByTask = $<HTMLInputElement>('#mesh-by-task')!;
+const meshByTask = $<HTMLInputElement>('#mesh-by-task')!;
 export const MESH_PANE: { row: string | null; hubKey: string; actions: string; node: TermNode | AcpNode | null; attach: string; committed: boolean; terminal: boolean; rows: string[] } =
   { row: null, hubKey: '', actions: '', node: null, attach: '', committed: false, terminal: false, rows: [] };
 // The hub session an observed one runs in: its WB_SESSION, believed only from the host that session is on.
@@ -106,18 +105,14 @@ function meshRowEl(r: MeshRow): HTMLElement {
   details.append(el('span', 'mesh-repo'), el('span', 'mesh-worktree'), el('span', 'mesh-branch'));
   sub.append(details, el('span', 'mesh-harness'), ' · ', el('span', 'mesh-model'), el('span', 'mesh-doing'));
   main.append(el('b'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
+  toggle.dataset.command = 'wb-agents-toggle-descendants'; toggle.dataset.commandArg = r.id;
   toggle.onclick = e => {
     e.stopPropagation();
-    if (MESH.collapsed.has(r.id)) MESH.collapsed.delete(r.id);
-    else {
-      MESH.collapsed.add(r.id);
-      const current = meshFlat().find(x => x.id === r.id);
-      if (current && meshFlat(current.kids).some(x => x.id === MESH.open)) { openedTarget = undefined; MESH.open = r.id; }
-    }
-    meshRender();
+    runCommand('wb-agents-toggle-descendants', r.id);
   };
   go.title = 'Show its card on the canvas';
-  go.onclick = e => { e.stopPropagation(); if (row.dataset.card) void context.open('canvas', { kind: 'node', id: row.dataset.card }).catch(() => {}); };
+  go.dataset.command = 'wb-agents-show-on-canvas'; go.dataset.commandArg = r.id;
+  go.onclick = e => { e.stopPropagation(); runCommand('wb-agents-show-on-canvas', r.id); };
   row.onclick = () => meshSelect(r.id, true);
   return row;
 }
@@ -250,6 +245,48 @@ function meshAttachReason(r: MeshRow): string {
   if (!INFO?.attach) return 'Terminal attachment is not configured.';
   return '';
 }
+const meshClaude = (r: MeshRow) => r.obs?.harness === 'claude' || r.obs?.attach?.kind === 'claude';
+
+function meshActionRow(id = MESH_PANE.row ?? undefined): MeshRow | undefined {
+  if (VIEW === 'agents' && id) return meshFlat(meshRows(id)).find(r => r.id === id);
+}
+
+function meshToggleDescendants(id?: string): void {
+  const row = meshActionRow(id);
+  if (!row?.kids.length) return;
+  if (!MESH.collapsed.delete(row.id)) {
+    MESH.collapsed.add(row.id);
+    if (meshFlat(row.kids).some(r => r.id === MESH.open)) { openedTarget = undefined; MESH.open = row.id; }
+  }
+  meshRender();
+}
+
+export function meshToggleGrouping(): void {
+  if (VIEW !== 'agents') return;
+  meshByTask.checked = !meshByTask.checked;
+  MESH_GROUPS.clear(); meshRender();
+}
+
+export function meshSwitchSource(): void {
+  const row = meshActionRow();
+  if (row?.sess?.kind !== 'acp' || !viewers.$agents || (!MESH_PANE.terminal && meshAttachReason(row))) return;
+  const focused = document.activeElement?.matches('#mesh-detail .mesh-switch');
+  meshSetTerminal(!MESH_PANE.terminal);
+  if (focused) $('#mesh-detail .mesh-switch')?.focus();
+}
+
+function meshOpenManualTerminal(): void {
+  const row = meshActionRow();
+  if (!row || meshAttachReason(row) || (row.sess && context.sessions.canAttach(row.sess)) || meshClaude(row) || MESH_PANE.terminal) return;
+  meshSetTerminal(true); meshFocus();
+}
+
+function meshRetryTerminal(): void {
+  const backend = live.$agentsAttach?.backend;
+  if (VIEW !== 'agents' || !(backend instanceof PtyBackend) || !backend.attachError) return;
+  meshUnmount('$agentsAttach'); MESH_PANE.attach = ''; meshRender(); meshFocus();
+}
+
 function meshReconcile(r: MeshRow): void {
   const hub = r.sess && context.sessions.canAttach(r.sess) ? r.sess : null;
   const hubKey = hub ? JSON.stringify([hub.host, hub.sid, hub.kind, hub.createdAt]) : '';
@@ -258,7 +295,7 @@ function meshReconcile(r: MeshRow): void {
     if (hub) MESH_PANE.terminal = false;
   }
   if (hub && !viewers.$agents) meshMount(r);
-  const claude = r.obs?.harness === 'claude' || r.obs?.attach?.kind === 'claude';
+  const claude = meshClaude(r);
   const reason = meshAttachReason(r), canAttach = !reason && hub?.kind !== 'pty';
   const terminal = hub?.kind !== 'pty' && (MESH_PANE.terminal || !hub && MESH_PANE.committed && claude);
   const attach = terminal && canAttach ? JSON.stringify(r.obs!.attach) : '';
@@ -291,27 +328,21 @@ function meshReconcile(r: MeshRow): void {
   meshFactsMode();
 }
 function meshActions(r: MeshRow, reachable: boolean, switchTo: string, manual: boolean, retry: boolean, hint: string): void {
-  const box = $('#mesh-detail')!, acts = $('.ex-btns', box)!, sid = r.sess?.sid;
+  const box = $('#mesh-detail')!, acts = $('.ex-btns', box)!;
   acts.replaceChildren(); $('.mesh-hint', box)?.remove();
-  const B = (label: string, fn: () => unknown) => { const b = el('button', 'tb', label); b.onclick = fn; acts.append(b); return b; };
-  if (r.card) B('Show on canvas', () => context.open('canvas', { kind: 'node', id: r.card!.id }).catch(() => {}));
-  else if (sid) B('Add its card', async () => {
-    const s = r.sess!;
-    if (context.sessions.list().hub[sid]?.createdAt !== s.createdAt) return;
-    await context.open('canvas'); adoptOrphan(s);
-  });
-  B('Copy id', () => copyText(r.obs?.key || r.id));
-  if (reachable && r.live) B('Kill session', () => { const n = MESH_PANE.node, L = live.$agents; if (n && L) confirmSessionKill(n, L); }).classList.add('mesh-kill');
+  const B = (label: string, command: `wb-agents-${string}`) => {
+    const b = el('button', 'tb', label); b.dataset.command = command; b.onclick = () => runCommand(command); acts.append(b); return b;
+  };
+  if (r.card) B('Show on canvas', 'wb-agents-show-on-canvas');
+  else if (r.sess) B('Add its card', 'wb-agents-add-card');
+  B('Copy id', 'wb-agents-copy-id');
+  if (reachable && r.live) B('Kill session', 'wb-agents-kill-session').classList.add('mesh-kill');
   if (switchTo) {
-    const button = B(switchTo, () => {
-      const focused = document.activeElement === button;
-      meshSetTerminal(switchTo === 'Terminal');
-      if (focused) $('.mesh-switch', acts)?.focus();
-    });
-    button.classList.add('mesh-switch'); button.title = 'Switch between Transcript and Terminal (t)';
+    const button = B(switchTo, 'wb-agents-source');
+    button.classList.add('mesh-switch'); button.title = 'Switch between Transcript and Terminal';
   }
-  if (manual) B('Open terminal', () => { meshSetTerminal(true); meshFocus(); });
-  if (retry) B('Retry', () => { meshUnmount('$agentsAttach'); MESH_PANE.attach = ''; meshRender(); meshFocus(); });
+  if (manual) B('Open terminal', 'wb-agents-open-terminal');
+  if (retry) B('Retry', 'wb-agents-retry-terminal');
   if (hint) $('.mesh-head', box)!.append(el('div', 'mesh-hint', hint));
 }
 function meshSetTerminal(terminal: boolean): void {
@@ -321,8 +352,11 @@ function meshDetail(r: MeshRow): void {
   meshClose(); MESH_PANE.row = r.id;
   const box = $('#mesh-detail')!, head = el('div', 'mesh-head'), back = el('button', 'tb mesh-back', '← Sessions'), toggle = el('button', 'tb mesh-disclose', 'Details'), info = el('div', 'mesh-info');
   info.id = 'mesh-info'; toggle.setAttribute('aria-controls', info.id);
-  toggle.onclick = () => { MESH.facts = !MESH.facts; meshFactsMode(); meshViewer()?.fitNow?.(); };
-  back.onclick = meshBack; head.append(el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
+  toggle.dataset.command = 'wb-agents-toggle-details';
+  back.dataset.command = 'wb-agents-back';
+  toggle.onclick = () => runCommand('wb-agents-toggle-details');
+  back.onclick = () => runCommand('wb-agents-back');
+  head.append(el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
 }
 function targetRow(r: MeshRow, t: SessionTarget): boolean {
   if (t.kind === 'observed') return r.obs?.id === t.id;
@@ -468,11 +502,42 @@ export function meshText(r: MeshRow): string { const o = r.obs; return [meshDoin
 export function mountAgents(ctx: ViewContext): void {
   context = ctx;
   addEventListener('pagehide', meshClose);
-  $('#mesh-detail')!.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && (e.target as Element).matches('.ag-in textarea')) { e.preventDefault(); meshBack(); }
-  });
-  $('#mesh-ended')!.onchange = e => { MESH.ended = (e.target as HTMLInputElement).checked; meshRender(); };
-  meshByTask.onchange = () => { MESH_GROUPS.clear(); meshRender(); };
+  const ended = $<HTMLInputElement>('#mesh-ended')!;
+  const inAgents = () => VIEW === 'agents';
+  const hasRow = () => inAgents() && MESH_PANE.row !== null;
+  const rowId = { optional: 'string' } as const;
+  ctx.commands.bind('agents-composer', 'ESC', 'wb-agents-back');
+  ctx.commands.register('wb-agents-toggle-ended', 'Agents: Toggle ended sessions', () => {
+    if (inAgents()) { ended.checked = MESH.ended = !MESH.ended; meshRender(); }
+  }, undefined, inAgents);
+  ctx.commands.register('wb-agents-toggle-details', 'Agents: Toggle session details', () => {
+    const viewer = inAgents() && meshViewer();
+    if (viewer) { MESH.facts = !MESH.facts; meshFactsMode(); viewer.fitNow?.(); }
+  }, undefined, hasRow);
+  ctx.commands.register('wb-agents-toggle-descendants', 'Agents: Expand or collapse descendants', meshToggleDescendants, rowId, hasRow);
+  ctx.commands.register('wb-agents-show-on-canvas', 'Agents: Show its card on the canvas', id => {
+    const card = meshActionRow(id)?.card;
+    if (card) return ctx.open('canvas', { kind: 'node', id: card.id });
+  }, rowId, hasRow);
+  ctx.commands.register('wb-agents-add-card', 'Agents: Add the session’s card', async () => {
+    const row = meshActionRow();
+    if (!row?.sess || row.card) return;
+    const session = row.sess;
+    await ctx.open('canvas');
+    if (ctx.sessions.list().hub[session.sid]?.createdAt === session.createdAt) adoptOrphan(session);
+  }, undefined, hasRow);
+  ctx.commands.register('wb-agents-copy-id', 'Agents: Copy session ID', () => {
+    const row = meshActionRow();
+    if (row) copyText(row.obs?.key || row.id);
+  }, undefined, hasRow);
+  ctx.commands.register('wb-agents-kill-session', 'Agents: Kill session (confirm)', () => {
+    const n = MESH_PANE.node, viewer = live.$agents;
+    if (n && viewer && meshActionRow()?.live) confirmSessionKill(n, viewer);
+  }, undefined, hasRow);
+  ctx.commands.register('wb-agents-open-terminal', 'Agents: Open terminal', meshOpenManualTerminal, undefined, hasRow);
+  ctx.commands.register('wb-agents-retry-terminal', 'Agents: Retry terminal attachment', meshRetryTerminal, undefined, hasRow);
+  ended.dataset.command = 'wb-agents-toggle-ended'; meshByTask.dataset.command = 'wb-agents-group';
+  ended.onchange = () => { ended.checked = MESH.ended; runCommand('wb-agents-toggle-ended'); };
+  meshByTask.onchange = () => { meshByTask.checked = !meshByTask.checked; runCommand('wb-agents-group'); };
   setInterval(() => meshRender(), 30000);   // the ages
-  cmd('Agents: every session', () => KC['view.agents'](), '@view.agents');
 }
