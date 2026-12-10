@@ -45,7 +45,7 @@ function wrapFragment(fragment: string, bridge: string, theme?: string): string 
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; inView: () => boolean; window?: Window; revision?: string }
 // One read of the source per node; each presentation gets its own opaque document and port.
-interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; revision?: string; publishing: number; notice: string; load?: AbortController; ready?: Promise<void>; generation: number }
+interface ArtSource { card: LiveEntry; panes: Set<ArtPane>; stamp: string; doc: string | null; revision?: string; publishing: number; notice: string; load?: AbortController; dbRead?: AbortController; ready?: Promise<void>; generation: number }
 const sources = new Map<ArtifactNode, ArtSource>();
 const publishers = new WeakMap<ArtifactNode, ActiveArtCall>();
 export const HOSTS = new Map<MessageEventSource | null, ArtPane>();
@@ -303,7 +303,7 @@ async function reloadArtifact(n: ArtifactNode, s: ArtSource) {
 export function mountArtifact(n: ArtifactNode, L: LiveEntry) {
   n.capabilities ||= { ...DEFAULT_CAPS }; n.db ||= { docs: {} };
   const s: ArtSource = { card: L, panes: new Set([{ n, L, open: openView, inView: () => VIEW === 'canvas' }]), publishing: 0, generation: 0, stamp: '', doc: null, notice: '' };
-  sources.set(n, s); dbLoad(n); artMount(n, L);
+  sources.set(n, s); dbResume(n); artMount(n, L);
   if (n.file) artWatch(n);
 }
 export interface ArtifactPresentation {
@@ -355,9 +355,13 @@ export function syncArtifactPresentations() {
   for (const [n, s] of sources) {
     if (S.nodes[n.id] !== n || live[n.id] !== s.card) {
       invalidateSource(n, s); for (const p of s.panes) closePane(p);
-      clearInterval(n._poll); clearTimeout(n._dbT); SAVE.dbQueue.delete(n); sources.delete(n);
-    } else if (s.stamp !== sourceStamp(n)) { if (n.file) artWatch(n); artMount(n, s.card); }
-    else revokeCalls(n);
+      s.dbRead?.abort(); dbSuspend(n);
+      clearInterval(n._poll); sources.delete(n);
+    } else {
+      dbEdit(n);   // adoption can replace the store in place
+      if (s.stamp !== sourceStamp(n)) { if (n.file) artWatch(n); artMount(n, s.card); }
+      else revokeCalls(n);
+    }
   }
   showGrant();
 }
@@ -887,28 +891,87 @@ interface ArtDbWatch {
   authorized: () => boolean; push: (event: string, data: unknown) => void; fail: () => void;
 }
 const DB_WATCH = new WeakMap<ArtifactNode, Set<ArtDbWatch>>();
-function dbSave(n: ArtifactNode) { dirty(); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), 400); }
-function dbPut(n: ArtifactNode) {   // deferred while saving is paused (signed out, conflict); errors show and retry
-  if (S.nodes[n.id] !== n) return;
-  if (SAVE.paused) return void SAVE.dbQueue.add(n);
-  fetch(`/api/db/${n.id}`, { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(n.db) })
-    .then(r => {
-      if (S.nodes[n.id] !== n) return;
-      if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.dbQueue.add(n); return netSet('signed_out'); }
+interface ArtDbOwner { board: Board; scope: string; store: ArtifactNode['db'] }
+interface ArtDbEdit extends ArtDbOwner { pending: boolean; writing: boolean }
+// A local edit makes even an empty store authoritative. Only the same node and
+// store on the same board may resume work after a remount.
+const DB_EDITS = new WeakMap<ArtifactNode, ArtDbEdit>();
+const dbOwns = (n: ArtifactNode, d: ArtDbOwner) => S === d.board && boardScope === d.scope && n.db === d.store;
+const dbMounted = (n: ArtifactNode, s = sources.get(n)) => !!s && S?.nodes[n.id] === n && live[n.id] === s.card;
+function dbSuspend(n: ArtifactNode) {
+  clearTimeout(n._dbT); n._dbT = undefined; SAVE.dbQueue.delete(n);
+}
+function dbEdit(n: ArtifactNode) {
+  const d = DB_EDITS.get(n);
+  if (!d || dbOwns(n, d)) return d;
+  dbSuspend(n); n._dbErr = 0; DB_EDITS.delete(n);
+}
+function dbSchedule(n: ArtifactNode, d: ArtDbEdit, delay = 400) {
+  clearTimeout(n._dbT);
+  n._dbT = setTimeout(() => { n._dbT = undefined; void dbPut(n, d); }, delay);
+}
+function dbResume(n: ArtifactNode) {
+  const d = dbEdit(n);
+  if (!d) dbLoad(n);
+  else if (d.pending) dbSchedule(n, d);
+}
+function dbSave(n: ArtifactNode) {
+  dirty();
+  let d = dbEdit(n);
+  if (!d) {
+    sources.get(n)?.dbRead?.abort();
+    d = { board: S, scope: boardScope, store: n.db, pending: false, writing: false };
+    DB_EDITS.set(n, d);
+  }
+  d.pending = true; dbSchedule(n, d);
+}
+async function dbPut(n: ArtifactNode, d: ArtDbEdit) {
+  const current = () => dbOwns(n, d) && DB_EDITS.get(n) === d && dbMounted(n);
+  if (!d.pending || d.writing || !current()) return;
+  if (SAVE.paused) { SAVE.dbQueue.add(n); return; }
+  dbSuspend(n); d.pending = false; d.writing = true;
+  try {
+    const r = await fetch(`/api/db/${n.id}`, { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d.store) });
+    if (r.type === 'opaqueredirect' || r.status === 401) {
+      d.pending = true;
+      if (current()) { SAVE.dbQueue.add(n); netSet('signed_out'); }
+    } else {
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      n._dbErr = 0; if (!SAVE.err) barClear('save');
-    })
-    .catch(e => { if (S.nodes[n.id] !== n) return; bar('save', 'Data for ' + n.name + ' not saved: ' + e.message + '. Retrying…'); clearTimeout(n._dbT as number); n._dbT = setTimeout(() => dbPut(n), backoff(n._dbErr = (n._dbErr as number || 0) + 1)); netKick(); });
+      if (current()) { n._dbErr = 0; if (!SAVE.err) barClear('save'); }
+    }
+  } catch (e) {
+    d.pending = true;
+    if (current()) {
+      bar('save', 'Data for ' + n.name + ' not saved: ' + e.message + '. Retrying…');
+      dbSchedule(n, d, backoff(n._dbErr = (n._dbErr || 0) + 1)); netKick();
+    }
+  } finally {
+    d.writing = false;
+    // A newer edit may have become due while the previous snapshot was in flight.
+    if (d.pending && current() && n._dbT === undefined && !SAVE.dbQueue.has(n)) dbSchedule(n, d);
+  }
 }
 // The db wb-web holds, for a node whose board copy has none (a board saved before it, or restored from a backup).
 export function dbLoad(n: ArtifactNode) {
-  if (Object.keys(n.db.docs).length) return;
-  fetch(`/api/db/${n.id}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
-    if (S.nodes[n.id] !== n || !j?.docs || Object.keys(n.db.docs).length || !Object.keys(j.docs).length) return;
-    n.db = { docs: j.docs }; dirty(); for (const p of Object.keys(j.docs)) dbNotify(n, p);
-  }).catch(() => {});
+  const s = sources.get(n);
+  if (!s || !dbMounted(n, s) || dbEdit(n) || Object.keys(n.db.docs).length) return;
+  const owner = { board: S, scope: boardScope, store: n.db };
+  s.dbRead?.abort();
+  const read = s.dbRead = new AbortController();
+  fetch(`/api/db/${n.id}`, { cache: 'no-store', signal: read.signal }).then(r => r.ok ? r.json() : null).then(j => {
+    if (read.signal.aborted || sources.get(n) !== s || !dbOwns(n, owner) || !dbMounted(n, s) || !j?.docs) return;
+    const paths = Object.keys(j.docs);
+    if (!paths.length) return;
+    n.db = { docs: j.docs }; dirty(); for (const p of paths) dbNotify(n, p);
+  }).catch(() => {}).finally(() => { if (s.dbRead === read) s.dbRead = undefined; });
 }
-export function dbFlush() { const q = [...SAVE.dbQueue]; SAVE.dbQueue.clear(); q.forEach(dbPut); }
+export function dbFlush() {
+  if (SAVE.paused) return;
+  for (const n of SAVE.dbQueue) {
+    SAVE.dbQueue.delete(n);
+    const d = dbEdit(n); if (d) void dbPut(n, d);
+  }
+}
 const dbOwn = (d: unknown, k: string): unknown => d != null && Object.hasOwn(d as object, k) ? (d as Record<string, unknown>)[k] : undefined;
 const dbGetField = (d: unknown, f: string): any => f.split('.').reduce(dbOwn, d);   // any: a field of a document the page wrote, compared with < and >
 function dbQuery(n: ArtifactNode, path: string, q: ArtDbQuery | undefined) {
