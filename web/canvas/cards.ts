@@ -79,9 +79,10 @@ function mountFrame(n: FrameNode) {
   name.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-card-rename-inline', n.id); };
   $('.fico', e)!.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-card-enter', n.id); }; $('.fico', e)!.title = 'Double-click: enter this folder as a workspace';
   label.addEventListener('pointerdown', ev => {
-    if (ev.button !== 0 || (ev.target as Element).closest('button') || name.isContentEditable) return;
+    const t = ev.target as HTMLElement;
+    if (ev.button !== 0 || t.closest('button') || name.isContentEditable) return;
     if (ev.shiftKey) { ev.stopPropagation(); ev.preventDefault(); pickToggle(n.id); return; }
-    startFolderDrag(ev, label, n);
+    startFolderDrag(ev, t === name || t.classList.contains('fico') ? t : label, n);
   });
   e.addEventListener('dblclick', ev => {
     if (n.mode === 'stack' && (ev.target as Element).closest('.deck') && !(ev.target as Element).closest('.deck-row')) { ev.stopPropagation(); runCommand('wb-folder-spread', n.id); }
@@ -380,11 +381,12 @@ export function activate(id: string) {
 function wireNode(n: BoardNode, L: MountedLive, port: HTMLElement, rs: HTMLElement) {
   L.el.addEventListener('pointerdown', () => activate(n.id));
   L.hdr.addEventListener('pointerdown', ev => {
-    if (ev.button !== 0 || (ev.target as HTMLElement).closest('button') || (ev.target as HTMLElement).isContentEditable) return;
+    const t = ev.target as HTMLElement;
+    if (ev.button !== 0 || t.closest('button, .tags span') || t.isContentEditable) return;
     ev.preventDefault();
     if (ev.shiftKey) { ev.stopPropagation(); pickToggle(n.id); return; }
     const moved = { x: n.x, y: n.y };
-    dragWith(ev, L.hdr, [n], e => { place(n); renderLinks(); hoverDrop(e, n); }, e => { if (n.x !== moved.x || n.y !== moved.y) { dropInto(n, e); deskColumnsAfter(n); } else clearDrop(); });
+    dragWith(ev, t.classList.contains('name') ? t : L.hdr, [n], e => { place(n); renderLinks(); hoverDrop(e, n); }, e => { if (n.x !== moved.x || n.y !== moved.y) { dropInto(n, e); deskColumnsAfter(n); } else clearDrop(); });
   });
   L.lod.addEventListener('pointerdown', ev => {  // far out, the snapshot card is the handle
     if (ev.button !== 0) return; ev.preventDefault(); activate(n.id);

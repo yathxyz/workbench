@@ -5,7 +5,7 @@ import { folderPath, fullPath, kidsOf, stashed } from '../canvas/layout';
 import { jumpBuffer, jumpNode, PLACE } from '../canvas/nodes';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { $, $$, clamp, el, GRID } from '../core/dom';
-import { frameList, live, nodeList, S } from '../core/state';
+import { frameList, live, nodeList, pathOf, S } from '../core/state';
 import { bufferAddress, colIndex, fmtAddr, resolveBufferAddress } from '../pages/address';
 import { openPage } from '../pages/links';
 import { pageAnchors, pageState } from '../pages/text-doc';

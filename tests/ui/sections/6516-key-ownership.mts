@@ -3,6 +3,7 @@ import { check, section, until } from '../shared.mts';
 
 await section('Live key ownership', async () => {
   const p = await newDaemonPage({ isolated: true });
+  p.setDefaultTimeout(5000);
   try {
     // Changes to the current view and tree are saved. Keep the fixture out of the shared board.
     await p.route('**/api/board', route => route.request().method() === 'GET'
@@ -119,5 +120,24 @@ await section('Live key ownership', async () => {
       check(`Moving the leader to ${key} releases ${previous} and the new gesture can open Help`, oldReleased && await which.isHidden());
       previous = key;
     }
+
+    await p.keyboard.press('Alt+2');
+    await p.locator('#v-ranger').waitFor();
+    const bookmarks = await p.evaluateHandle(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const hits: string[] = [];
+      for (const action of ['set', 'jump']) {
+        window.L.CMD(`wb-ranger-bookmark-${action}`, '', '', 'Record a physical register chord', () => { hits.push(action); return false; });
+      }
+      return hits;
+    });
+    const leaves = Array.from({ length: 95 }, (_, i) => String.fromCharCode(i + 32));
+    for (const prefix of ['m', "'"]) for (const leaf of leaves) {
+      await p.keyboard.press(prefix);
+      await p.keyboard.press(leaf === ' ' ? 'Space' : leaf === '+' ? 'Shift+Equal' : leaf);
+    }
+    const actual = await bookmarks.jsonValue();
+    check('All printable ASCII register leaves physically reach their Set or Jump command',
+      actual.length === leaves.length * 2 && actual.every((action, i) => action === (i < leaves.length ? 'set' : 'jump')), actual);
   } finally { await p.close(); }
 });

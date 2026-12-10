@@ -44,11 +44,11 @@ await section('Canvas controls use the same commands as keys and Scheme', async 
     const created = await p.evaluate(before => Object.keys(window.__canvas.S.nodes).find(id => !before.includes(id)), before);
     check('The tree adds a folder through the same command as the toolbar', !!created);
     const rename = p.locator(`.frame[data-id="${created}"] .fname`);
-    await rename.locator('xpath=self::*[@contenteditable="true"]').waitFor();
+    await p.locator(`.frame[data-id="${created}"] .fname[contenteditable=true]`).waitFor();
     await rename.fill('Inline command folder'); await rename.press('Enter');
     const savedName = () => p.evaluate(id => id && window.__canvas.S.nodes[id]?.name, created);
     check('Return accepts the inline folder name', await rename.getAttribute('contenteditable') === 'false' && await savedName() === 'Inline command folder');
-    await p.evaluate(id => window.L.call('wb-card-rename-inline', [id]), created);
+    await rename.dblclick();
     await rename.fill('Not submitted'); await rename.press('Escape');
     check('Escape cancels the inline edit without changing the saved folder name', await rename.textContent() === 'Inline command folder' &&
       await savedName() === 'Inline command folder');
@@ -58,9 +58,14 @@ await section('Canvas controls use the same commands as keys and Scheme', async 
     const label = p.getByRole('textbox', { name: 'Shape label' });
     for (const [key, draft] of [['Escape', 'First draft'], ['Control+Enter', 'Second draft'], ['Meta+Enter', 'Third draft']]) {
       await p.evaluate(id => window.L.call('wb-shape-edit-text', [id]), shape);
-      await label.fill(draft); await label.press(key);
+      await label.fill(draft);
+      if (key === 'Escape') {
+        await label.press('End'); await label.press('Enter'); await p.keyboard.type('more');
+        check('Plain Return stays in the shape editor as text', await label.inputValue() === `${draft}\nmore`);
+      }
+      await label.press(key);
       const saved = await p.evaluate(id => window.__canvas.S.shapes.find((s: Shape) => s.id === id)?.text, shape);
-      check(`${key} closes the shape label and saves its text`, await label.count() === 0 && saved === draft);
+      check(`${key} closes the shape label and saves its text`, await label.count() === 0 && saved === (key === 'Escape' ? `${draft}\nmore` : draft));
     }
 
     const draw = p.locator('#dock-draw');

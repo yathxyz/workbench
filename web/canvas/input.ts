@@ -4,7 +4,7 @@ import { INFO } from '../board/rpc';
 import { anim, animateTo, applyCam, cam, camStop, camTarget, GLIDE, LOD, lodSettle, pushHistory, s2w, WHEEL, zoomAt } from './camera';
 import { activate, deactivate, rename } from './cards';
 import { startInk } from './ink';
-import { LABEL_H } from './layout';
+import { LABEL_H, stashed } from './layout';
 import { addNode, newAt } from './nodes';
 import { marquee, pickClear, pickToggle, PICKED, removeUndo, REMOVE_UNDO, SEL, sketchFromSelection } from './selection';
 import { renderShapes, selectShape, selShape, SHAPE_TOOLS, startShape } from './shapes';
@@ -55,7 +55,7 @@ function glide(ev: PointerEvent) {   // the pan's speed over its last 100 ms car
   };
   GLIDE.raf = requestAnimationFrame(step);
 }
-const isChrome = (t: EventTarget | null) => (t as Element).closest('.hdr button, .port, .rs, .flabel, .elabel, .deck');
+const isChrome = (t: EventTarget | null) => (t as Element).closest('.hdr button, .hdr .tags span, .port, .rs, .flabel, .elabel, .deck');
 // middle-drag and Alt-drag pan from anywhere, also over a terminal or editor body, and never paste (Linux primary selection)
 const MID = { at: -Infinity };   // not 0: performance.now() starts at 0, and a paste in the first 600 ms was swallowed
 // F-A31: a pen's barrel button (middle or right; the eraser end is button 5) pans like the middle button, hovering or

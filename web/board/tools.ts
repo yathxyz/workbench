@@ -149,6 +149,6 @@ export function registerTools(): void {
       } },
     { name: 'move_view', description: 'Move the user\'s view to show something: a node path, a folder path, a folder cell like machines/B2, a page address, an anchor like plans#freeze, or text to search.',
       inputSchema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] },
-      run: ({ target }: { target: string }) => { const r = palSearch(str(target))[0]; if (!r) throw new Error('nothing matches ' + target); r.run(); return 'showing ' + r.l; } },
+      run: async ({ target }: { target: string }) => { const r = palSearch(str(target), false)[0]; if (!r?.run) throw new Error('nothing matches ' + target); await r.run(); return 'showing ' + r.l; } },
   );
 }

@@ -28,7 +28,15 @@ function cleanTags(v: unknown): string[] { return [...new Set(String(Array.isArr
 export function renderTags(n: BoardNode, L: LiveEntry) {
   const box = L?.hdr && $('.tags', L.hdr); if (!box) return;
   const auto = new Set(autoTags(n)); box.replaceChildren();
-  for (const t of tagsOf(n)) { if (n.kind === 'frame' && t === 'aggregator') continue; const sp = el('span', auto.has(t) ? 'auto' : ''); sp.textContent = '#' + t; sp.title = (auto.has(t) ? 'from the node itself · ' : '') + 'click to filter by #' + t; sp.onclick = ev => { ev.stopPropagation(); runCommand('wb-tag-filter', TAG_FILTER === t ? '' : t); }; box.append(sp); }
+  box.onclick = ev => {
+    const tag = (ev.target as HTMLElement).dataset.tag;
+    if (tag) { ev.stopPropagation(); runCommand('wb-tag-filter', TAG_FILTER === tag ? '' : tag); }
+  };
+  for (const t of tagsOf(n)) {
+    if (n.kind === 'frame' && t === 'aggregator') continue;
+    const sp = el('span', auto.has(t) ? 'auto' : ''); sp.textContent = '#' + t; sp.dataset.tag = t;
+    sp.title = (auto.has(t) ? 'from the node itself · ' : '') + 'click to filter by #' + t; box.append(sp);
+  }
   if (L.el) L.el.classList.toggle('dim', !!TAG_FILTER && !tagsOf(n).includes(TAG_FILTER));
 }
 export function retag(n: BoardNode) { const L = live[n.id]; if (L) renderTags(n, L); renderTree(); }

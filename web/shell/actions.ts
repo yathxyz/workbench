@@ -249,7 +249,7 @@ export function registerActions(): void {
     const n = id === undefined ? activeNode() : S.nodes[id];
     if (n && n.kind !== 'frame') hintsOpen('pipe', n.id);
   }, { optional: 'string' }, () => !!activeNode() && activeNode()?.kind !== 'frame');
-  window.addEventListener('contextmenu', ev => {
+  window.addEventListener('contextmenu', (ev: MouseEvent) => {
     if ($('dialog:modal')) return;
     // The browser emits a contextmenu for Menu and Shift-F10, without a pointer.
     const kb = ev instanceof PointerEvent ? !ev.pointerType : ev.button === 0 && ev.detail === 0;
