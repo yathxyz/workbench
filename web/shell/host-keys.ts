@@ -107,6 +107,15 @@ export const fromLeader = () => input?.target !== undefined;
 export const leaderTarget = () => input?.target ?? document.activeElement as HTMLElement | null;
 export function passKey() { if (input) input.pass = true; }
 
+// Host commands have no implicit text frame: Ed.runCommand would take an undo snapshot
+// of the last selected buffer. Use the same Scheme procedure for keys, buttons and M-x,
+// keeping an argument-free local call synchronous for clipboard/fullscreen activation.
+export function callCommand(L: EdwinLisp, binding: unknown, proc: NonNullable<ReturnType<EdwinLisp['fnOrNull']>>, value?: string | number): unknown {
+  L.resetOps();
+  if (value !== undefined) return L.apply(binding, [value]);
+  return proc.interactive === '' && proc.where !== 'server' ? L.apply(binding, []) : L.call('call-interactively', [binding]);
+}
+
 export function invoke(binding: unknown, event: KeyboardEvent, target?: HTMLElement | null): boolean {
   const { L } = window;
   const proc = procedure(binding);
@@ -115,8 +124,7 @@ export function invoke(binding: unknown, event: KeyboardEvent, target?: HTMLElem
   input = current;
   const report = (e: unknown) => toast('Edwin: ' + (e instanceof Error ? e.message : String(e)));
   try {
-    L.resetOps();
-    const result = proc.interactive === '' && proc.where !== 'server' ? L.apply(binding, []) : L.call('call-interactively', [binding]);
+    const result = callCommand(L, binding, proc);
     if (result instanceof Promise) void result.catch(report);
   } catch (e) { report(e); } finally { input = previous; }
   return !current.pass;

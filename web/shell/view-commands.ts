@@ -1,7 +1,7 @@
 import { ask } from '../board/connection';
 import { toast } from './chrome';
 import { installKeyHelp } from './describe';
-import { keymap } from './host-keys';
+import { callCommand, keymap } from './host-keys';
 import { viewById, viewIds } from '../views/registry';
 import { openView } from '../views/switch';
 
@@ -77,11 +77,7 @@ export const viewCommands = {
     const { L } = image ?? await installed.promise;
     const cmd = L.intern(name), f = L.fnOrNull(cmd);
     if (!f || f.interactive === undefined) throw new Error('Not an Edwin command: ' + name);
-    L.resetOps();
-    // Do not yield browser activation between a click/key and a no-arg action.
-    if (value !== undefined) await L.call(name, [value]);
-    else if (f.interactive === '' && f.where !== 'server') await L.apply(cmd, []);
-    else await L.call('call-interactively', [cmd]);
+    await callCommand(L, cmd, f, value);
   },
   items(): PaletteItem[] {
     if (!image) return [];
@@ -156,7 +152,7 @@ export function viewChoices(): PaletteItem[] {
       if (typeof id === 'string' && !viewById(id)) continue;
       const l = typeof id === 'string' ? viewById(id)!.title : fn.doc || name;
       if (def instanceof L.Sym) choices.set(fn, { k: 'view', name, l, s: typeof id === 'string' ? id : '' });
-      else choices.set(fn, { k: 'view', l, run: () => L.call('call-interactively', [def]) });
+      else choices.set(fn, { k: 'view', l, run: () => callCommand(L, def, fn) });
     }
   }
   walk(keymap('views'));
