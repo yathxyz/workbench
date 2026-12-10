@@ -189,10 +189,18 @@ await section('Hidden observed terminal replies only to live protocol queries', 
     const textarea = p.locator('#mesh-detail .xterm-helper-textarea');
     await textarea.focus();
     if (!await until(() => inputs(first.packets).includes('\x1b[I'), 1500)) throw new Error('Visible focus report missing');
-    const lastSize = first.packets.findLast(m => m.t === 'resize') ?? openOf(first.packets)!;
+    const boundary = 'fixture: last visible input'; // intercepted PTY; no process receives input
     const helper = await p.evaluateHandle(() => window.__canvas.live.$agentsAttach);
-    const from = first.packets.length;
-    await p.evaluate(() => window.__canvas.openView('canvas'));
+    // Mark the boundary on the same ordered wire, in the same browser turn as
+    // hide. A visible fit can still be in transit at the Playwright observer.
+    await helper.evaluate((l, boundary) => {
+      l.fitNow!();
+      l.backend!.input(boundary);
+      return window.__canvas.openView('canvas');
+    }, boundary);
+    const from = await until(() => first.packets.findIndex(m => m.t === 'in' && m.d === boundary) + 1, 3500);
+    if (!from) throw new Error('Visible helper boundary missing');
+    const lastSize = first.packets.slice(0, from).findLast(m => m.t === 'resize') ?? openOf(first.packets)!;
     await helper.evaluate(l => {
       l.term!.paste('hidden draft'); l.backend!.input('hidden input');
       const { cols, rows } = l.term!;
