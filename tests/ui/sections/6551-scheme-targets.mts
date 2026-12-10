@@ -110,6 +110,14 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
       await entry.waitFor();
       check(repeated ? 'Repeating the Outline target reopens its reclosed group' : 'Scheme Outline reveals and focuses a page inside a closed nested group',
         await entry.evaluate(e => e === document.activeElement));
+      if (!repeated) {
+        const other = group.getByRole('button', { name: /A different reference/ });
+        await other.waitFor();
+        await p.evaluate(id => window.__canvas.removeNode(id), fixture.other);
+        await other.waitFor({ state: 'detached' });
+        check('Refreshing Outline after an unrelated removal keeps the requested entry current and focused',
+          await entry.evaluate(e => e === document.activeElement && e.getAttribute('aria-current') === 'true'));
+      }
     }
 
     const deck = { kind: 'deck', id: 'chemistry' }, answer = p.locator('#rv-typein');
