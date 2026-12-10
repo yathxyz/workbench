@@ -35,14 +35,14 @@ await section('Artifact consent text', async () => {
     await P.click('#navigation-cancel');
     await P.evaluate(() => window.__canvas.openView('canvas'));
     await P.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click();
-    const label = await P.locator('#pal-in').getAttribute('placeholder');
-    check('The host permission picker identifies the artifact without non-printing text',
-      !!label?.includes(id) && !!label?.includes(n.head!) && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/u.test(label), label);
+    const management = await fields('#artifact-permission-subject');
+    check('Permission management isolates the printable artifact name, immutable ID and revision from each action',
+      isolated([escapedName, id, n.head!], management) && await separate('#artifact-permission-list', 'open Workbench views on data'), management);
+    await P.getByRole('dialog', { name: 'Artifact permissions', exact: true }).getByRole('button', { name: 'Close', exact: true }).click();
     const unknown = `unknown-${name}`;
     const error = await P.evaluate(view => window.__canvas.openView(view).catch((e: Error) => e.message), unknown);
     check('Host navigation errors visibly escape the text without changing the trusted caller’s error',
       error === `Unknown view: ${unknown}` && isolated([`Unknown view: unknown-${escapedName}`], await fields('#toast')));
-    await P.keyboard.press('Escape');
   } finally {
     try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await settled(P); }
     finally { await P.close(); }

@@ -833,21 +833,46 @@ async function hostPermissions(n: ArtifactNode, caller: ArtRequester, method: st
   }
   return out;
 }
-export function artifactPermissions(n: ArtifactNode) {
-  // This host-owned picker directly grants or withdraws authority; do not publish it as an executable command.
+export function artifactPermissions(n: ArtifactNode, event: MouseEvent) {
+  event.stopPropagation();
+  if (!event.isTrusted) return;
+  const box = $<HTMLDialogElement>('#artifact-permissions')!;
+  if (box.open) return;
   const revision = revisionOf(n);
   if (!revision) return toast('Wait for the artifact revision to finish loading.');
-  const generation = sources.get(n)!.generation;
-  const items = CAPS_ALL.filter(c => c !== 'permissions' && declared(n, c)).map(c => {
-    const version = decisionVersion(n, revision, c);
-    return { l: `${version === 'granted' ? '✓' : version ? '✕' : '·'} ${c}: ${CAP_TEXT[c] || c}`, run: () => {
-      if (sources.get(n)?.generation !== generation || revisionOf(n) !== revision || !declared(n, c) || decisionVersion(n, revision, c) !== version) return;
-      const allow = version !== 'granted';
-      if (!decide(n, revision, c, allow, version)) return toast('Could not save this device’s permission decision');
-      showGrant(); toast(`Artifact ${visibleControls(n.id)}: ${c} ${allow ? 'granted' : 'denied'}`);
-    } };
-  });
-  openPicker(`Permissions for artifact ${visibleControls(n.id)} (revision ${visibleControls(revision)}): card, view and tabs`, items);
+  const source = sources.get(n)!, generation = source.generation, scope = boardScope;
+  $('#artifact-permission-name', box)!.textContent = visibleControls(n.name);
+  $('#artifact-permission-id', box)!.textContent = visibleControls(n.id);
+  $('#artifact-permission-revision', box)!.textContent = visibleControls(revision);
+  const list = $('#artifact-permission-list', box)!;
+  list.replaceChildren();
+  for (const cap of CAPS_ALL) {
+    if (cap === 'permissions' || !declared(n, cap)) continue;
+    const version = decisionVersion(n, revision, cap), allow = version !== 'granted';
+    const status = version === 'unavailable' ? 'Unavailable' : version === 'granted' ? 'Granted' : version ? 'Denied' : 'Not decided';
+    const text = el('div');
+    text.append(el('strong', null, CAP_TEXT[cap]), el('div', 'muted', status));
+    const button = el('button', 'tb', `${allow ? 'Allow' : 'Revoke'} ${cap}`);
+    button.type = 'button'; button.disabled = version === 'unavailable';
+    button.onclick = e => {
+      if (!e.isTrusted || !box.matches(':modal')) return;
+      box.close();
+      // The control represents a particular action as displayed, never a toggle
+      // that could reverse a decision made in another tab while this was open.
+      if (sources.get(n) !== source || source.generation !== generation || revisionOf(n) !== revision || !declared(n, cap) ||
+          boardScope !== scope || decisionVersion(n, revision, cap) !== version) {
+        return toast('The artifact or its permission decision changed. Reopen Permissions to review it.');
+      }
+      if (!decide(n, revision, cap, allow, version)) return toast('Could not save this device’s permission decision');
+      showGrant(); toast(`Artifact ${visibleControls(n.id)}: ${cap} ${allow ? 'granted' : 'revoked'}`);
+    };
+    const row = el('li');
+    row.append(text, button); list.append(row);
+  }
+  $('#artifact-permission-empty', box)!.hidden = !!list.childElementCount;
+  box.onclose = () => { if (!box.open) list.replaceChildren(); };
+  (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
+  box.showModal();
 }
 // db: slash paths; even segments are documents. The host evaluates queries and pushes snapshots to watchers
 // after each write. wb-web persists the documents in its per-artifact store.

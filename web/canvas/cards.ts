@@ -190,7 +190,9 @@ function mountNode(n: BoardNode): MountedLive {
     if (n.block) B('✎', 'Jump to the html block this card shows', 'wb-artifact-jump-block');
     else { B('✎', 'Edit the source as a page; publish it back from the palette', 'wb-artifact-edit-source'); B('⧉', 'Versions', 'wb-artifact-versions'); }
     const permissions = button('⚙', 'Permissions: what this page may use'); permissions.dataset.nativeOnly = '';
-    permissions.onclick = ev => { ev.stopPropagation(); if (ev.isTrusted) artifactPermissions(n); };
+    permissions.setAttribute('aria-label', 'Manage artifact permissions');
+    permissions.setAttribute('aria-haspopup', 'dialog');
+    permissions.onclick = ev => artifactPermissions(n, ev);
     if (n.file) {
       const source = button('⌁', 'File-backed: ' + n.file + ' (reloads when the file changes)'); source.dataset.nativeOnly = '';
       source.onclick = ev => { ev.stopPropagation(); toast('Backed by ' + n.file); };

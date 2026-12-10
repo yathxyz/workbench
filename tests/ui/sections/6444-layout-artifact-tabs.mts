@@ -102,7 +102,7 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
 
     await p.evaluate(() => window.__canvas.openView('canvas'));
     await p.locator(`${card} button[title="Permissions: what this page may use"]`).click();
-    await p.locator('#pal-list .pi').filter({ hasText: 'open:' }).click();
+    await p.getByRole('dialog', { name: 'Artifact permissions', exact: true }).getByRole('button', { name: 'Revoke open', exact: true }).click();
     await p.evaluate(() => window.__canvas.openView('editor-layout'));
     await sourceTab.click();
     const revoked = await tryLeader(frame);

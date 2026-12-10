@@ -269,6 +269,20 @@
   <div class="ex-btns"><button class="tb" id="grant-deny" autofocus>Deny</button><button class="tb" id="grant-allow">Allow</button></div>
   <div class="pal-hint">This decision applies on this device to the card, full-size view, and editor tabs for this revision. Change it with ⚙ on the card.</div>
 </dialog>
+<dialog id="artifact-permissions" class="tk-dialog" aria-labelledby="artifact-permission-title" aria-describedby="artifact-permission-subject">
+  <div class="art-permission-title">
+    <h3 id="artifact-permission-title">Artifact permissions</h3>
+    <form method="dialog"><button class="tb" autofocus>Close</button></form>
+  </div>
+  <div id="artifact-permission-subject" dir="ltr">
+    <p>Artifact name: <bdi id="artifact-permission-name" dir="auto"></bdi></p>
+    <p>Artifact ID: <bdi id="artifact-permission-id" dir="ltr"></bdi></p>
+    <p>Revision: <bdi id="artifact-permission-revision" dir="ltr"></bdi></p>
+  </div>
+  <p class="muted">Decisions apply on this device to the card, full-size view, and editor tabs for this revision.</p>
+  <ul id="artifact-permission-list" role="list"></ul>
+  <p id="artifact-permission-empty" hidden>No permissions to manage for this revision.</p>
+</dialog>
 <dialog id="navigation-dialog" class="tk-dialog" aria-labelledby="navigation-title" aria-describedby="navigation-target">
   <h3 id="navigation-title">Open the requested view?</h3>
   <div id="navigation-target" dir="ltr"></div>
