@@ -19,7 +19,7 @@ const reportIds = Object.keys(reports) as Report[];
 const known = new Map<Report, { ref: WeakRef<EdwinBuffer>; version: number; textSource?: WeakRef<EdwinBuffer> }>();
 const producers = new Map<string, { builtin: unknown; advised: unknown }>();
 let pane: HTMLElement, host: HTMLElement, hint: HTMLElement, frame: EdwinFrame | undefined, request = 0;
-let displayed: EdwinBuffer | undefined;
+let displayed: EdwinBuffer | undefined, presentationWindow: EdwinWindow | undefined;
 
 // A frame left selected behind a different view (especially an agent draft) is
 // not the subject of :marks. A palette in Editor can unambiguously use its frame.
@@ -35,9 +35,12 @@ function remember(id: Report, b: EdwinBuffer, source?: EdwinBuffer) {
   known.set(id, { ref: new WeakRef(b), version: b.ver, textSource: source && new WeakRef(source) });
 }
 function slot(id: Report) { return window.Ed.E.buffers.find(b => b.name === reports[id][1]); }
-function authenticated(id: Report, b: EdwinBuffer) {
+function liveReport(id: Report) {
   const last = known.get(id);
-  return last?.ref.deref() === b && !b.shared && readonly(b) && (id === 'messages' || b.mode === 'special-mode' && b.ver === last.version);
+  if (!last) return;
+  const b = last.ref.deref();
+  if (b && !b.shared && readonly(b) && (id === 'messages' || b.mode === 'special-mode' && b.ver === last.version) &&
+      window.Ed.E.buffers.includes(b)) return b;
 }
 
 /** Called in Edwin's beforeUserInit hook: boot has made the real message log,
@@ -65,7 +68,7 @@ export function installImageReports(Ed: EdwinApi, L: EdwinLisp) {
       L.call('advice-add', [L.intern(name), L.intern(':around'), ([next, ...args]: unknown[]) => {
         const before = slot(id), owner = id === 'marks' ? textFrame() : undefined;
         const source = owner?.buffer === Ed.E.current ? owner?.buffer : undefined;
-        const eligible = L.get(name) === advised && (!before || authenticated(id, before));
+        const eligible = L.get(name) === advised && (!before || before === liveReport(id));
         const result = L.apply(next, args);
         if (!eligible) return result;
         const record = (value: unknown, expected = before) => {
@@ -88,26 +91,30 @@ export function installImageReports(Ed: EdwinApi, L: EdwinLisp) {
 function reportBuffer(id: Report) {
   if ($('dialog:modal, .overlay:not([hidden])')) throw new Error('Close the foreground prompt before opening a report.');
   const Ed = window.Ed, { L } = window, [title, name, cmd] = reports[id];
-  const before = slot(id), source = textFrame()?.buffer;
-  if (before && !authenticated(id, before)) throw new Error(`${name} is not the recognized Edwin report.`);
-  if (id === 'messages') {
-    if (before) return before;
-    throw new Error('The original Edwin message log is no longer open.');
-  }
-  if (id === 'help' && before) return before; // Keep the user's last actual help topic.
-  if (id === 'marks' && !source) {
+  const existing = liveReport(id);
+  // Neither presentation needs a producer. The user can rename the original
+  // log or last help topic, and an unrelated buffer may now have its old name.
+  if (existing && (id === 'messages' || id === 'help')) return existing;
+  if (id === 'messages') throw new Error('The original Edwin message log is no longer open.');
+  const source = textFrame()?.buffer;
+  if (id === 'marks' && (!source || source === existing)) {
     const last = known.get(id)?.textSource?.deref();
-    if (VIEW === 'image' && before && last && Ed.E.buffers.includes(last)) return before;
+    if (VIEW === 'image' && existing && last && Ed.E.buffers.includes(last)) return existing;
     throw new Error('Run wb-image-marks from a visible Edwin text frame.');
   }
   if (id === 'registers' && !source && VIEW !== 'image') throw new Error('Open Edwin reports or a visible Edwin text frame to inspect registers.');
-  // Refreshes must not rewrite a report already displayed in another window.
-  if (before && Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === before))) {
+  // A refresh may write into our presentation, but never into any other
+  // Edwin window (including a user-created split within the presentation).
+  const own = existing === displayed && frame?.sel === presentationWindow ? presentationWindow : undefined;
+  if (existing && Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w !== own && w.buffer === existing))) {
     if (id === 'marks' && known.get(id)?.textSource?.deref() !== source) throw new Error('Another frame is showing marks for a different buffer.');
-    return before;
+    return existing;
   }
-  const messages = slot('messages');
-  if (!messages || !authenticated('messages', messages)) throw new Error('The original Edwin message log is no longer open.');
+  // Only a native producer needs its conventional output name to be safe.
+  const before = slot(id);
+  if (before && before !== existing) throw new Error(`${name} is not the recognized Edwin report.`);
+  const messages = liveReport('messages');
+  if (!messages) throw new Error('The original Edwin message log is no longer open.');
   const proc = producers.get(cmd);
   if (!proc || L.get(cmd) !== proc.advised) throw new Error(`The built-in ${title} producer is not available in this Edwin image.`);
   // These four pinned native producers are synchronous; they select or split a
@@ -126,11 +133,11 @@ function reportBuffer(id: Report) {
     });
   } finally {
     if (selected) Ed.selectFrame(selected);
-    temp.destroy(); subject.pt = point; Ed.E.current = original;
+    temp.destroy(); subject.pt = Math.min(point, subject.rope.length); Ed.E.current = original;
   }
 }
 
-function dropFrame() { frame?.destroy(); frame = undefined; displayed = undefined; host.replaceChildren(); }
+function dropFrame() { frame?.destroy(); frame = undefined; presentationWindow = undefined; displayed = undefined; host.replaceChildren(); }
 
 /** Host-only handoff. No caller-supplied name, serialized buffer id or scheme
  * object reference can resolve a local buffer through wb-open-view. */
@@ -145,6 +152,7 @@ export async function presentImageBuffer(ctx: ViewContext, buffer: EdwinBuffer, 
   const focus = document.activeElement === origin;
   if (frame?.buffer !== buffer) {
     dropFrame(); frame = Ed.makeFrame(host, { buffer, kind: 'card', fontSize: FR_FONT });
+    presentationWindow = frame.sel;
   }
   displayed = buffer;
   hint.hidden = true;
