@@ -1038,7 +1038,7 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 
 **Changed:** `cmd` goes to the leader only (§3.3).
 
-**New, client to server:** `active{ago}`, where `ago` is ms since this tab was last visible and focused (0 when it is now). It is sent on every (re)open, on `focus`, and on `visibilitychange` to visible.
+**New, client to server:** `active{ago}`, where `ago` is ms since this tab was last visible and focused (0 when it is now). It is sent on the serving `/rpc` connection on every (re)open, on `focus`, and on `visibilitychange` to visible. Only that connection can dispatch board commands; routing a terminal or file listing to another daemon does not delegate control of the board.
 
 **New, server to client:**
 - `hub{status: "up"|"down"|"incompatible", version?, build?, startedAt?, stale?}`. Only an `up` hub adds the other fields;

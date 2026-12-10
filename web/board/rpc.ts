@@ -7,7 +7,7 @@ import { hWs } from '../places/filesystem';
 // one WebSocket; the key lives in the daemon's environment.
 export let INFO: DaemonInfo | null = null;
 export function setDaemonInfo(value: typeof INFO): void { INFO = value; }
-// F-A11: every /rpc tells its server how long ago this tab was last visible and focused, `active{ago}`, on each (re)open,
+// F-A11: the serving /rpc tells its server how long ago this tab was last visible and focused, `active{ago}`, on each (re)open,
 // on focus and on visibilitychange to visible, so `wb` reaches the tab used last (§3.3, §3.5.3). A tab that never was
 // visible and focused sends nothing and ranks below every tab that did.
 // A message on /rpc as the page reads it: replies to its own calls carry their id.
@@ -37,17 +37,23 @@ export class Rpc implements Wakeable {
     Rpc.ALL.add(this); this.connect();
   }
   static ago() { const s = Rpc.SEEN!; return Rpc.ON ? 0 : Math.max(0, Math.round(Math.max(Date.now() - s.wall, performance.now() - s.mono))); }
-  active() { Rpc.look(); if (Rpc.SEEN != null) this.send({ t: 'active', ago: Rpc.ago() }); }
+  active() { if (this === RPC) { Rpc.look(); if (Rpc.SEEN != null) this.send({ t: 'active', ago: Rpc.ago() }); } }
   connect() {
     clearTimeout(this.timer); WAKE.delete(this);
     const ws = this.ws = new WebSocket(hWs(this.h, '/rpc'));
     ws.onopen = () => { this.tries = 0; this.active(); if (!this.h && this.opened) netKick(); this.opened = true; };   // a reopen re-reads /api/info: hubSeen spots a restart
     ws.onmessage = ev => {
-      if (this.ws !== ws) return;
+      // Only the socket selected by boot serves this board. A folder binding is a
+      // transport to another host, even if its URL happens to match our origin.
+      if (this.ws !== ws || this !== RPC) return;
       let m: RpcInMsg; try { m = JSON.parse(ev.data); } catch { return; }
-      if (!this.h && RPC_EVENTS[m.t] && m.id == null) return (RPC_EVENTS[m.t] as (m: RpcInMsg) => void)(m);
-      if (m.t === 'cmd') return this.runCmd(m);
-      const c = this.calls.get(m.id!); if (c) c.on(m as RpcReply);
+      if (!m || typeof m !== 'object') return;
+      if (m.id == null) {
+        if (Object.hasOwn(RPC_EVENTS, m.t)) (RPC_EVENTS[m.t] as (msg: RpcInMsg) => void)(m);
+        return;
+      }
+      if (m.t === 'cmd') return this.runCmd(m, ws);
+      const c = this.calls.get(m.id); if (c?.ws === ws) c.on(m as RpcReply);
     };
     ws.onclose = () => {
       for (const c of this.calls.values()) if (c.ws === ws) c.on({ t: 'error', code: 'upstream_error', message: 'the server connection closed' });
@@ -83,9 +89,9 @@ export class Rpc implements Wakeable {
     check?.();
     ws.send(payload);
   }
-  async runCmd(m: Extract<HubMsg, { t: 'cmd' }>) {
-    try { const t = AGENT_TOOLS.find(x => x.name === m.tool); if (!t) throw new Error('unknown tool ' + m.tool + ' (wb tools lists them)'); const r = await t.run(m.input || {}, {}); this.send({ t: 'cmd_result', id: m.id, result: typeof r === 'string' ? r : JSON.stringify(r) }); }
-    catch (e) { this.send({ t: 'cmd_result', id: m.id, error: e?.message || String(e) }); }
+  private async runCmd(m: Extract<HubMsg, { t: 'cmd' }>, ws: WebSocket) {
+    try { const t = AGENT_TOOLS.find(x => x.name === m.tool); if (!t) throw new Error('unknown tool ' + m.tool + ' (wb tools lists them)'); const r = await t.run(m.input || {}, {}); this.send({ t: 'cmd_result', id: m.id, result: typeof r === 'string' ? r : JSON.stringify(r) }, ws); }
+    catch (e) { this.send({ t: 'cmd_result', id: m.id, error: e?.message || String(e) }, ws); }
   }
   async limits({ signal, check }: RpcAdmission = {}): Promise<RpcLimits | null> {
     const ready = await this.ready(signal); signal?.throwIfAborted(); check?.();
