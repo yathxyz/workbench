@@ -15,15 +15,25 @@ const files: ViewContext['files'] = async (path, source) => {
   return r.json();
 };
 
+// Bound both sides of device-local persistence in UTF-16 code units.
+const MAX_VIEW_STATE_LENGTH = 2 * 1024 * 1024;
+
 export function viewContext(id: string, open: ViewContext['open']): ViewContext {
   // Resolve the key on access: views mount before /api/info selects the board.
   const key = () => `${viewKey()}:v1:${id}`;
   return { frame: frViewFrame, files, sessions: sessionClient, brain: brainClient, commands: viewCommands, open, state: {
     read() {
       if (!boardScope) return null;
-      try { const v = JSON.parse(store.get(key()) || 'null'); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; }
+      const raw = store.get(key());
+      if (!raw || raw.length > MAX_VIEW_STATE_LENGTH) return null;
+      try { const v = JSON.parse(raw); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; }
       catch { return null; }
     },
-    write(value) { if (boardScope) store.set(key(), JSON.stringify(value)); },
+    write(value) {
+      if (!boardScope) return;
+      const raw = JSON.stringify(value);
+      // Keep the last snapshot rather than storing one read() will reject.
+      if (raw.length <= MAX_VIEW_STATE_LENGTH) store.set(key(), raw);
+    },
   } };
 }

@@ -4,7 +4,7 @@ import { cmd, openPicker } from '../shell/palette';
 import { commandButton, layoutCommand, sizeControl, type SizeControl } from './layout-commands';
 import { LayoutGroup, layoutTabKinds } from './layout-group';
 import { LayoutPanel } from './layout-panel';
-import { createLayoutSidebar, type LayoutSidebar } from './layout-sidebar';
+import { createLayoutSidebar, readLayoutSidebar, type LayoutSidebar, type SavedSidebar } from './layout-sidebar';
 import { LayoutSplits } from './layout-splits';
 import type { BoardView, ViewContext } from './registry';
 
@@ -29,7 +29,7 @@ class EditorLayout implements BoardView {
   private entered = false;
   private openSidebar = true;
   private sidebarWidth = 224;
-  private savedSidebar?: JsonObject;
+  private savedSidebar?: SavedSidebar;
   private saveTimer?: number;
   private mountLife!: AbortController;
 
@@ -96,13 +96,13 @@ class EditorLayout implements BoardView {
   }
   private save() {
     window.clearTimeout(this.saveTimer); this.saveTimer = undefined;
-    if (this.entered) this.ctx.state.write({ sidebar: this.savedSidebar ?? this.sidebar.snapshot(), sidebarOpen: this.openSidebar,
+    if (this.entered) this.ctx.state.write({ sidebar: this.savedSidebar ?? this.sidebar.snapshot() ?? null, sidebarOpen: this.openSidebar,
       sidebarWidth: this.sidebarWidth, splits: this.splits.snapshot(), panel: this.panel.snapshot() });
   }
   show(targeted = false) {
     if (!this.root.hidden) return;
     if (!this.entered) {
-      const s = this.ctx.state.read(); this.savedSidebar = s?.sidebar && typeof s.sidebar === 'object' && !Array.isArray(s.sidebar) ? s.sidebar : undefined;
+      const s = this.ctx.state.read(); this.savedSidebar = readLayoutSidebar(s?.sidebar);
       if (typeof s?.sidebarWidth === 'number') this.sidebarWidth = clamp(s.sidebarWidth, 140, 600);
       if (typeof s?.sidebarOpen === 'boolean') this.openSidebar = s.sidebarOpen;
       this.splits.restore(s?.splits, s?.group, !targeted);

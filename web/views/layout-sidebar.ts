@@ -34,10 +34,22 @@ function button(label: string, action: () => void): HTMLButtonElement {
   return b;
 }
 
+export type SavedSidebar = { origin: string; directory: string };
+const boundedKey = (key?: JsonValue): key is string => typeof key === 'string' && key.length > 0 && key.length <= 8192 && !key.includes('\0');
+
+function sidebarState(origin?: JsonValue, directory?: JsonValue): SavedSidebar | undefined {
+  if (boundedKey(origin) && boundedKey(directory) &&
+      (directory.startsWith(FS_PREFIX) || /^[\w-]{1,64}$/.test(directory))) return { origin, directory };
+}
+
+export function readLayoutSidebar(value?: JsonValue): SavedSidebar | undefined {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return sidebarState(value.origin, value.directory);
+}
+
 export interface LayoutSidebar {
-  show(saved?: JsonObject): void;
+  show(saved?: SavedSidebar): void;
   hide(): void;
-  snapshot(): JsonObject;
+  snapshot(): SavedSidebar | undefined;
 }
 
 export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) => void, changed: () => void): LayoutSidebar {
@@ -138,7 +150,7 @@ export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) 
   }
 
   return {
-    show(saved?: JsonObject): void {
+    show(saved?: SavedSidebar): void {
       // Reopening the sidebar isn't a new place, even if a Navigator alias has since resolved.
       const place = origin && RING.list[0] === 'view:editor-layout' ? origin : currentPlace();
       if (shown && place === origin) return;
@@ -152,6 +164,6 @@ export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) 
       render();
     },
     hide(): void { shown = false; ++generation; },
-    snapshot(): JsonObject { return { origin, directory }; },
+    snapshot(): SavedSidebar | undefined { return sidebarState(origin, directory); },
   };
 }
