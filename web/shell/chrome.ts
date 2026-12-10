@@ -1,13 +1,17 @@
-import { dirty } from '../board/persistence';
+import { dirty, syncBuffers, toJsonCanvas } from '../board/persistence';
 import { badgeOf, mountTerm, termTheme } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
 import { setTool, shellDefault } from '../canvas/input';
 import { artMount } from '../cards/artifact';
-import { $, el } from '../core/dom';
+import { $, $$, el } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from '../core/state';
 import { graphColors, graphDraw } from '../views/graph';
-import { pickView, VIEW } from '../views/switch';
+import { VIEW } from '../views/switch';
 import { toggleSide } from '../views/tasks';
+import { leaderKeyName } from './actions';
+import { keymapNames, label, leaderMap, rows, shortcuts } from './host-keys';
+import { cmd, palItems, refreshPaletteKeys } from './palette';
+import { runCommand } from './view-commands';
 
 // ------------------------------------------------------------------ toast, ask, copy
 let toastT: number | null = null;
@@ -64,10 +68,74 @@ export const MODE: { v: DeviceMode } = { v: 'desktop' };
 function setDeviceMode(v: DeviceMode) { if (MODE.v === v) return; MODE.v = v; document.body.dataset.mode = v; if (v !== 'desktop' && VIEW === 'canvas' && !S?.modeToastShown) { toast(v === 'phone' ? 'Phone mode: navigator, pages, review and the assistant. The canvas is a viewer here.' : 'Tablet mode: a pen draws anywhere.', 5000); if (S) S.modeToastShown = true; } }
 export function detectMode() { setDeviceMode(penSeen ? 'tablet' : (innerWidth < 700 ? 'phone' : 'desktop')); }
 
+function renderHelpKeys(): void {
+  const box = $('#help-bindings')!;
+  const open = new Set($$<HTMLElement>('details[open]', box).map(d => d.dataset.map));
+  if (!box.childElementCount) open.add('global');
+  box.replaceChildren();
+  for (const map of keymapNames()) {
+    const bindings = rows(map);
+    if (!bindings.length) continue;
+    const group = el('details'), list = el('dl');
+    group.dataset.map = map; group.open = open.has(map);
+    for (const row of bindings) {
+      const key = el('dt'); key.append(el('kbd', null, row.keys));
+      list.append(key, el('dd', null, row.label));
+    }
+    const leader = map === 'leader' && leaderMap() ? ` · ${label(leaderKeyName())}` : '';
+    group.append(el('summary', null, `wb-${map}-map${leader}`), list);
+    box.append(group);
+  }
+}
+
+export function refreshKeyLabels(): void {
+  const tips = $$('[data-key-tip]'), names = tips.map(elt => elt.dataset.keyTip!);
+  if (!$('#palette')!.hidden) for (const it of palItems) if (it.name) names.push(it.name);
+  const keyOf = shortcuts(names);
+  for (const elt of tips) {
+    const keys = keyOf.get(elt.dataset.keyTip!);
+    elt.title = elt.dataset.tip + (keys ? ` (${keys})` : '');
+  }
+  const keys = rows('global').filter(r => r.cmd === 'wb-palette-open');
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const shortcut = keys.find(r => r.key.startsWith(mac ? '<super-' : 'C-')) ?? keys[0];
+  const badge = $('.k-pal')!;
+  badge.hidden = !shortcut; badge.textContent = shortcut?.keys || '';
+  const cancel = rows('dialog').find(r => r.cmd === 'wb-overlay-close')?.keys;
+  $('#ask-close-key')!.textContent = cancel ? ` · ${cancel} to cancel` : '';
+  refreshPaletteKeys(keyOf);
+  if (!$('#help')!.hidden) renderHelpKeys();
+}
+
+export function openHelp(): void {
+  renderHelpKeys();
+  $('#help')!.hidden = false;
+  $('#help-close')!.focus({ preventScroll: true });
+}
+
 export function registerChrome(): void {
-  $('#toggle-draw')!.onclick = () => toggleDock('draw');
-  $('#toggle-new')!.onclick = () => toggleDock('new');
-  $('#view-name')!.onclick = pickView;
+  cmd('wb-toolbar-draw', 'Show or hide drawing tools', () => toggleDock('draw'));
+  cmd('wb-toolbar-new', 'Show or hide the add bar', () => toggleDock('new'));
+  for (const [mode, title] of [['light', 'Modus Operandi (light)'], ['dark', 'Modus Vivendi (dark)'], ['auto', 'follow the system']] as const)
+    cmd(`wb-theme-${mode}`, `Theme: ${title}`, () => setTheme(mode));
+
+  const exportBox = $('#export-box')!, exportText = $<HTMLTextAreaElement>('#ex-text')!;
+  cmd('wb-export-canvas', 'Export as JSON Canvas', async () => {
+    syncBuffers(); exportText.value = await toJsonCanvas(); exportBox.hidden = false;
+    $('#ex-close')!.focus({ preventScroll: true });
+  });
+  cmd('wb-export-copy', 'Copy exported JSON Canvas', async () => {
+    try { await navigator.clipboard.writeText(exportText.value); toast('Copied JSON Canvas'); }
+    catch { exportText.select(); toast('Press Ctrl-C to copy'); }
+  }, () => !exportBox.hidden);
+  cmd('wb-export-download', 'Download exported JSON Canvas', () => {
+    const link = el('a'), url = URL.createObjectURL(new Blob([exportText.value], { type: 'application/json' }));
+    link.href = url; link.download = 'board.canvas'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }, () => !exportBox.hidden);
+
+  for (const button of $$<HTMLButtonElement>('[data-chrome-command]'))
+    button.onclick = () => runCommand(button.dataset.chromeCommand!);
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (!S?.theme || S.theme === 'auto') setTheme('auto'); });
 }
 
