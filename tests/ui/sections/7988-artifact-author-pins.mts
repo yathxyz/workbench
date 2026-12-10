@@ -39,6 +39,8 @@ await section('Publish an artifact from a source page with reviewed pins', async
     const pageId = await p.evaluate(id => Object.values<BoardNode>(window.__canvas.S.nodes).find(n => n.kind === 'buffer' && n.artifactOf === id)!.id, artifactId);
     sourceId = pageId;
     await p.waitForFunction(id => window.__canvas.activeId === id && window.__canvas.pageText(id).includes('Original page'), pageId);
+    await p.waitForFunction(id => !window.__canvas.FR.on || !!window.__canvas.S.nodes[id].buf, pageId);
+    if (!await settled(p)) throw new Error('Artifact source page did not finish its board migration');
     const edit = async (text: string) => {
       if (!await p.evaluate(({ pageId, text }) => window.__canvas.pageSetText(window.__canvas.S.nodes[pageId], text), { pageId, text })) {
         throw new Error('Could not edit the source-page fixture');

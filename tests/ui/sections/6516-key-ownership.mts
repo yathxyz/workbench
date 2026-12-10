@@ -114,9 +114,9 @@ await section('Live key ownership', async () => {
       await p.evaluate(command => window.L.call(command), command);
       await p.keyboard.press(previous);
       const oldReleased = await which.isHidden();
-      await p.keyboard.press(key); await which.waitFor();
-      await p.keyboard.press('Shift+Slash'); await help.waitFor();
-      await p.keyboard.press('Escape'); await help.waitFor({ state: 'hidden' });
+      await p.keyboard.press(key); await which.waitFor().catch(() => { throw new Error(`${key} did not open the leader menu`); });
+      await p.keyboard.press('Shift+Slash'); await help.waitFor().catch(() => { throw new Error(`Help did not open from ${key}`); });
+      await p.keyboard.press('Escape'); await help.waitFor({ state: 'hidden' }).catch(() => { throw new Error(`Help did not close after ${key}`); });
       check(`Moving the leader to ${key} releases ${previous} and the new gesture can open Help`, oldReleased && await which.isHidden());
       previous = key;
     }

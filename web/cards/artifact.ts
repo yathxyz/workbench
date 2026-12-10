@@ -1098,7 +1098,7 @@ async function publishFromPage(p: PageNode) {
   const source = sources.get(n);
   if (!source) return toast('The artifact is not mounted.');
   const board = S, scope = boardScope, head = n.head, generation = source.generation;
-  const { name, id } = n, { name: pageName, buf: file, artifactOf } = p;
+  const { name, id } = n, { name: pageName, artifactOf } = p;
   const online = () => {
     if (NET.state !== 'up') throw new Error('Workbench is not online. Retry publication when connected.');
   };
@@ -1108,7 +1108,9 @@ async function publishFromPage(p: PageNode) {
     if (!navigator.onLine || NET.state !== 'up') await netKick();
     online();
     const text = await pageTextFull(p);
-    const buf = file ? frBufOf(p) : null, version = buf?.ver;
+    // Capture the source buffer actually read. An initial page migration can finish
+    // during the connectivity probe; the destination still has to match its original head.
+    const file = p.buf, buf = file ? frBufOf(p) : null, version = buf?.ver;
     const check = () => {
       online();
       if (S !== board || boardScope !== scope || S.nodes[p.id] !== p || p.name !== pageName || p.buf !== file ||
