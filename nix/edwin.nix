@@ -12,7 +12,16 @@ let
   src = applyPatches {
     name = "edwin-workbench-source";
     inherit (upstream.edwind) src;
-    patches = [ ./edwin-workbench.patch ];
+    patches = [
+      ./edwin-workbench.patch
+    ];
+  };
+  # Selection notifications live in the browser; they do not change the
+  # daemon protocol, installed source or build identity.
+  webSrc = applyPatches {
+    name = "edwin-workbench-web-source";
+    inherit src;
+    patches = [ ./edwin-backlinks.patch ];
   };
   # The hash of the source actually installed, in both the wrapper and passthru (edwind R15.14).
   build = builtins.substring 11 32 (toString src);
@@ -26,7 +35,7 @@ in
 
   edwin-web = upstream.edwin-web.overrideAttrs (old: {
     buildCommand = old.buildCommand + ''
-      ${nodejs}/bin/node ${edwin}/tools/strip.mts "$out/src" ${src}/src/editor-prims.ts
+      ${nodejs}/bin/node ${edwin}/tools/strip.mts "$out/src" ${webSrc}/src/editor-prims.ts ${webSrc}/src/editor-core.ts
       # The standalone console sits one directory below the Workbench mount. Keep
       # daemon-specific pending edits and CID scoped to that mount, not the origin.
       chmod u+w "$out/index.html"

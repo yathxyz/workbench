@@ -1,0 +1,58 @@
+diff --git a/src/core.d.ts b/src/core.d.ts
+--- a/src/core.d.ts
++++ b/src/core.d.ts
+@@ -1444,6 +1444,7 @@
+   selectFrame(f: EdFrame): EdFrame;
+   deleteFrame(f: EdFrame): boolean;
+   onFrameEvent(fn: (ev: EdFrameEvent) => void): () => void;
++  onSelectedBufferChange(frame: EdFrame, changed: () => void): () => void;
+   frameEvent(type: string, frame: EdFrame | null, buffer?: EdBuffer | null): void;
+   frameScale(f: EdFrame): number;
+   withFrame<T>(f: EdFrameState | null, fn: () => T): T;
+diff --git a/src/editor-core.ts b/src/editor-core.ts
+--- a/src/editor-core.ts
++++ b/src/editor-core.ts
+@@ -188,7 +188,18 @@
+ for (const [k, f] of [['root', 'wroot'], ['sel', 'sel'], ['winHistory', 'winHistory'], ['winFuture', 'winFuture'], ['mini', 'mini'], ['minibuf', 'minibuf'],
+   ['miniFlash', 'miniFlash'], ['echo', 'echo'], ['prompt', 'prompt'], ['focused', 'focused'], ['restoreScroll', 'restoreScroll'], ['recenter', 'recenter']] as [string, keyof EdFrameState][])
+   Object.defineProperty(E, k, { get() { return FS()[f]; }, set(v) { (FS() as Record<keyof EdFrameState, unknown>)[f] = v; }, enumerable: true, configurable: true });
+-Object.defineProperty(E, 'win', { get() { return E.sel ? E.sel.buffer : null; }, set(b) { if (E.sel) E.sel.buffer = b; } });
++/* A selection can depart and return in one command, before redisplay. Watch the
++   selected buffer of the requested frame, not the global current buffer. */
++const bufferObservers = new Set<() => void>();
++function onSelectedBufferChange(frame: EdFrame, changed: () => void) {
++  let last = frame.buffer;
++  const check = () => { if (frame.buffer !== last) { last = frame.buffer; changed(); } };
++  bufferObservers.add(check);
++  return () => { bufferObservers.delete(check); };
++}
++function selectedBufferChanged() { for (const check of bufferObservers) { try { check(); } catch (e) { console.error(e); } } }
++Object.defineProperty(E, 'win', { get() { return E.sel ? E.sel.buffer : null; },
++  set(b) { if (E.sel) { E.sel.buffer = b; selectedBufferChanged(); } } });
+ function leaves(node: EdWindowNode | null, out?: EdWindow[]): EdWindow[] { out = out || []; if (!node) return out; if (node instanceof Window) out.push(node); else for (const c of (node as EdSplit).children) leaves(c, out); return out; }
+ function windowList() { return leaves(E.root); }
+ /* Every window of every frame, the implicit tree included. */
+@@ -205,6 +216,7 @@
+   E.sel = w;
+   if (!keepPoint && w.buffer) w.buffer.pt = Math.min(w.pt, w.buffer.rope.length);
+   E.current = E.mini ? E.minibuf : w.buffer; E.restoreScroll = true;
++  selectedBufferChanged();
+ }
+ function setWindowBuffer(b: EdBuffer, w?: EdWindow | null) {
+   w = w || E.sel!;
+@@ -216,6 +228,7 @@
+   if (i > 0) { E.buffers.splice(i, 1); E.buffers.unshift(b); }
+   w.buffer = b; w.pt = b.pt;
+   if (w === E.sel) { E.current = E.mini ? E.minibuf : b; E.restoreScroll = true; }
++  selectedBufferChanged();
+ }
+ function otherBuffer() { return E.buffers.find(b => b !== E.win && !b.name.startsWith(' ') && !windowList().some(w => w.buffer === b)) || E.buffers.find(b => b !== E.win && !b.name.startsWith(' ')) || E.win!; }
+ function replaceNode(oldNode: EdWindowNode, newNode: EdWindowNode) {
+@@ -2575,6 +2588,7 @@
+ globalThis.Ed = {
+   E, hooks, host, Frame, FrameState, makeFrame, selectFrame, deleteFrame, onFrameEvent, frameEvent, frameScale, withFrame, allWindows, allMinibufs, renderFrame, rectAt, scheduleRender, FRAME_CSS,
++  onSelectedBufferChange,
+   Marker, shiftMarkers, editText, applyOps, withOrigin, runHookSafely, removeHookEverywhere,
+   setBufferFolds, getBufferFolds,
+   applyBackgroundEdit,
+   localized, localize, makeLocal, localValue, defaultValue, setDefault, minorModes, minorOn, modeParents, modeChain, lighters, LEX_SOURCE, Store, Buffer, Keymap, PREFIX, C, SENTINEL, getBuffer, getBufferCreate, toBuffer, setWindowBuffer, otherBuffer, checkRO,

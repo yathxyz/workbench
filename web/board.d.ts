@@ -805,6 +805,7 @@ interface EdwinApi {
   bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
   setLeaderKey(name: string): void;
   onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
+  onSelectedBufferChange?(frame: EdwinFrame, changed: () => void): () => void;
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
