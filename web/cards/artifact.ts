@@ -26,6 +26,7 @@ import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setVie
 const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room', 'open'];
 const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data' };
 export const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
+export const ARTIFACT_KEYBOARD_HANDOFF = 'wb-artifact-keyboard-handoff';
 let BRIDGE_SRC: string | null = null;
 async function bridgeSrc(): Promise<string> {
   if (BRIDGE_SRC) return BRIDGE_SRC;
@@ -548,7 +549,10 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   if (m.t === 'cancel') { calls.get(m.id)?.cancel({ code: 'cancelled', message: 'Call cancelled' }); return; }
   if (m.t === 'leader') {
     const f = L.frame as HTMLIFrameElement | null;
-    if (!LEADER.on && f && document.activeElement === f && visiblePane(p) && revisionOf(n) === conn.revision) { f.blur(); leaderOpen(); }
+    if (!LEADER.on && f && document.hasFocus() && document.activeElement === f && visiblePane(p) && revisionOf(n) === conn.revision) {
+      f.dispatchEvent(new Event(ARTIFACT_KEYBOARD_HANDOFF, { bubbles: true }));
+      f.blur(); leaderOpen();
+    }
     return;
   }
   if (m.t === 'touch') {

@@ -1,3 +1,4 @@
+import { ARTIFACT_KEYBOARD_HANDOFF } from '../cards/artifact';
 import { clamp } from '../core/dom';
 import { frWatchMoves } from '../pages/edwin';
 import { recordValue, type LayoutGroup } from './layout-group';
@@ -38,6 +39,11 @@ export class LayoutSplits {
       if (e.target instanceof HTMLIFrameElement) this.deferFrame();
       else this.stopFollowingFrame();
       this.pickTarget(e.target);
+    }, { signal });
+    // The accepted handoff can blur the iframe before the next focus sample.
+    // Save its group synchronously while that frame is still the active element.
+    root.addEventListener(ARTIFACT_KEYBOARD_HANDOFF, e => {
+      if (this.visible() && e.target === document.activeElement) this.pickTarget(e.target);
     }, { signal });
     window.addEventListener('blur', this.deferFrame, { signal });
     document.addEventListener('visibilitychange', this.deferFrame, { signal });
