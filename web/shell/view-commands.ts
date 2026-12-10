@@ -2,8 +2,8 @@ import { ask } from '../board/connection';
 import { toast } from './chrome';
 import { installKeyHelp } from './describe';
 import { callCommand, keymap } from './host-keys';
-import { viewById, viewIds } from '../views/registry';
-import { openView } from '../views/switch';
+import { viewById, viewIds, type BoardView } from '../views/registry';
+import { openView, VIEW, viewNavigation } from '../views/switch';
 
 export type CommandName = `wb-${string}`;
 type TextArgument = { string: string; initial?: () => string; argument?: () => string | undefined };
@@ -11,6 +11,7 @@ type Spec = string | TextArgument | { optional: 'number' | 'string' };
 type Handler = (() => unknown) | ((arg: number) => unknown) | ((arg: string) => unknown);
 type Available = () => unknown;
 type Runtime = { Ed: EdwinApi; L: EdwinLisp };
+type Dispose = () => void;
 let image: Runtime | undefined;
 const installed = Promise.withResolvers<Runtime>();
 // A failed script/manifest fetch can precede the first click. Report it to later
@@ -29,23 +30,35 @@ function readArgument(Ed: EdwinApi, prompt: string, initial = '', choices?: () =
   return promise;
 }
 
-function register(name: CommandName, doc: string, handler: () => unknown, spec?: undefined, when?: Available): void;
-function register(name: CommandName, doc: string, handler: (arg: number) => unknown, spec: string, when?: Available): void;
-function register(name: CommandName, doc: string, handler: (arg: string) => unknown, spec: TextArgument, when?: Available): void;
-function register(name: CommandName, doc: string, handler: (arg?: string) => unknown, spec: { optional: 'string' }, when?: Available): void;
-function register(name: CommandName, doc: string, handler: (arg?: number) => unknown, spec: { optional: 'number' }, when?: Available): void;
-function register(name: CommandName, doc: string, handler: Handler, spec?: Spec, when?: Available): void {
-  function publish({ Ed, L }: Runtime) {
+function register(name: CommandName, doc: string, handler: () => unknown, spec?: undefined, when?: Available, scope?: ViewName): Dispose;
+function register(name: CommandName, doc: string, handler: (arg: number) => unknown, spec: string, when?: Available, scope?: ViewName): Dispose;
+function register(name: CommandName, doc: string, handler: (arg: string) => unknown, spec: TextArgument, when?: Available, scope?: ViewName): Dispose;
+function register(name: CommandName, doc: string, handler: (arg?: string) => unknown, spec: { optional: 'string' }, when?: Available, scope?: ViewName): Dispose;
+function register(name: CommandName, doc: string, handler: (arg?: number) => unknown, spec: { optional: 'number' }, when?: Available, scope?: ViewName): Dispose;
+function register(name: CommandName, doc: string, handler: Handler, spec?: Spec, when?: Available, scope?: ViewName): Dispose {
+  let remove: Dispose | undefined, live = true;
+  const inScope = () => scope === undefined || (VIEW === scope && !!viewById(scope));
+  const checkScope = (origin = viewNavigation) => {
+    if (!live) throw new Error('Command is no longer mounted: ' + name);
+    if (scope !== undefined && (!inScope() || origin !== viewNavigation))
+      throw new Error(`Open ${viewById(scope)?.title ?? scope} to use this command.`);
+  };
+  function publish(runtime: Runtime) {
+    const { Ed, L } = runtime;
     if (L.get(name) !== undefined) throw new Error('Duplicate command: ' + name);
     const text = typeof spec === 'object' && 'string' in spec ? spec : null;
     const optional = typeof spec === 'object' && 'optional' in spec;
     const kind = optional ? spec.optional : text ? 'string' : spec ? 'number' : null;
-    const interactive = text ? async () => [text.argument?.() ?? await readArgument(Ed, text.string, text.initial?.())]
-      : typeof spec === 'string' ? async () => {
-        const answer = (await readArgument(Ed, spec)).trim();
-        return [answer === '' ? NaN : Number(answer)];
-      } : '';
+    const prompt = text?.string ?? (typeof spec === 'string' ? spec : undefined);
+    const interactive = prompt === undefined ? '' : async () => {
+      checkScope();
+      const origin = viewNavigation;
+      const input = text?.argument?.() ?? await readArgument(Ed, prompt, text?.initial?.());
+      checkScope(origin);
+      return [text ? input : input.trim() === '' ? NaN : Number(input)];
+    };
     L.CMD(name, interactive, kind ? (optional ? `[${kind.toUpperCase()}]` : kind.toUpperCase()) : '', doc, args => {
+      checkScope();
       let result: unknown;
       if ((!kind || optional) && !args.length) result = (handler as () => unknown)();
       else if (args.length === 1 && kind === 'number' && typeof args[0] === 'number' && Number.isFinite(args[0])) result = (handler as (n: number) => unknown)(args[0]);
@@ -53,16 +66,27 @@ function register(name: CommandName, doc: string, handler: Handler, spec?: Spec,
       else return L.signal('user-error', `${name}: expected ${kind ? (optional ? 'optional ' : '') + kind : 'no arguments'}`);
       return result instanceof Promise ? result.then(() => false) : false;
     });
-    if (when) available.set(name, when);
+    if (scope !== undefined || when) available.set(name, () => inScope() && (when ? when() : true));
     // Click-only commands have a typeable default too. RET distinguishes a name
     // from a longer name beginning with it. Natural shorter defaults coexist.
-    Ed.defineKey(keymap('extended'), extendedKeys(name), L.intern(name));
+    const command = L.get(name);
+    const unbind = bindDefault(runtime, 'extended', extendedKeys(name), name);
+    remove = () => {
+      unbind?.(); available.delete(name);
+      if (L.get(name) === command) L.set(name, undefined);
+    };
   }
   if (image) publish(image);
   else {
     if (definitions.has(name)) throw new Error('Duplicate command: ' + name);
     definitions.set(name, publish);
   }
+  return () => {
+    if (!live) return;
+    live = false;
+    if (definitions.get(name) === publish) definitions.delete(name);
+    remove?.(); remove = undefined;
+  };
 }
 const extendedKeys = (name: string) => [...name.slice(3), 'RET'].join(' ');
 
@@ -95,40 +119,69 @@ function commandLabel(name: string): string {
   return name.startsWith('wb-') ? L.fnOrNull(sym)?.doc || name : name;
 }
 
-// Remove only our own binding. A user may have redefined this key (or a prefix).
-// Drop empty private prefix maps as well: artifact destinations can come and go.
-function unbind(r: Runtime, map: EdwinKeymap, sequence: string, binding: unknown) {
-  const parts = r.Ed.kbd(sequence).split(' ');
-  const parents: [EdwinKeymap, string][] = [];
-  for (const k of parts.slice(0, -1)) {
-    const next = map.map.get(k);
-    if (!(next instanceof r.Ed.Keymap)) return;
-    parents.push([map, k]); map = next;
+// Binding removal uses the original map and leaf. Scheme may have replaced
+// either the live map or a prefix, or put a different command on the key.
+const defaultPrefixes = new WeakSet<EdwinKeymap>();
+function bindDefault({ Ed, L }: Runtime, mapName: string, keys: string, name: CommandName): Dispose | undefined {
+  let map = keymap(mapName);
+  const parts = Ed.kbd(keys).split(' '), leaf = parts.pop()!;
+  const parents: [EdwinKeymap, string, EdwinKeymap][] = [];
+  for (const key of parts) {
+    let child = map.map.get(key);
+    if (!(child instanceof Ed.Keymap)) {
+      if (Ed.lookupIn(map, [key]) !== undefined) return;
+      child = new Ed.Keymap();
+      defaultPrefixes.add(child);
+      map.map.set(key, child);
+    }
+    parents.push([map, key, child]);
+    map = child;
   }
-  const k = parts.at(-1)!;
-  if (map.map.get(k) !== binding) return;
-  map.map.delete(k);
-  while (parents.length && !map.name && !map.parent && !map.map.size) {
-    const [parent, key] = parents.pop()!; parent.map.delete(key); map = parent;
-  }
+  if (Ed.lookupIn(map, [leaf]) !== undefined) return;
+  const binding = L.intern(name);
+  map.map.set(leaf, binding);
+  return () => {
+    if (map.map.get(leaf) === binding) map.map.delete(leaf);
+    for (let i = parents.length - 1; i >= 0; i--) {
+      const [parent, key, child] = parents[i];
+      if (!defaultPrefixes.has(child) || child.parent || child.map.size || parent.map.get(key) !== child) break;
+      parent.map.delete(key);
+    }
+  };
 }
 
-export function registerViewDestination(id: ViewName, keys: string): () => void {
-  const name = `wb-view-${id}` as const;
-  register(name, 'View: ' + viewById(id)!.title, () => openView(id));
-  const install = ({ Ed, L }: Runtime) => {
-    const cmd = L.intern(name);
-    L.put(cmd, 'wb-view-id', id);
-    Ed.defineKey(keymap('views'), keys, cmd);
-  };
+function scheduleBinding(publish: (r: Runtime) => Dispose | undefined): Dispose {
+  let unbind: Dispose | undefined;
+  const install = (r: Runtime) => { unbind = publish(r); };
   if (image) install(image); else bindings.add(install);
-  return () => {
-    if (!image) { definitions.delete(name); bindings.delete(install); return; }
-    const { L } = image, cmd = L.intern(name);
-    unbind(image, keymap('views'), keys, cmd);
-    unbind(image, keymap('extended'), extendedKeys(name), cmd);
-    if (L.prop(cmd, 'wb-view-id') === id) L.set(name, undefined);
-  };
+  return () => { bindings.delete(install); unbind?.(); unbind = undefined; };
+}
+
+export interface ViewCommandScope {
+  register: typeof register;
+  bind(map: string, keys: string, name: CommandName): void;
+}
+
+export function scopedViewCommands(own: (dispose: Dispose) => void): ViewCommandScope {
+  // Forward register's overloads unchanged while giving every declaration an owner.
+  const registerOwned = ((...args: Parameters<typeof register>) => {
+    const dispose = register(...args);
+    own(dispose);
+    return dispose;
+  }) as typeof register;
+  return { register: registerOwned, bind(map: string, keys: string, name: CommandName): void {
+    own(scheduleBinding(r => bindDefault(r, map, keys, name)));
+  } };
+}
+
+export function registerViewDestination({ id, title }: BoardView, keys: string): Dispose {
+  const name = `wb-view-${id}` as const;
+  const remove = register(name, 'View: ' + title, () => openView(id));
+  const unbind = scheduleBinding(r => {
+    r.L.put(r.L.intern(name), 'wb-view-id', id);
+    return bindDefault(r, 'views', keys, name);
+  });
+  return () => { unbind(); remove(); };
 }
 
 // The switcher is a projection of the live map, including a user's replacements.

@@ -14,9 +14,8 @@ import { ringNote } from '../places/ring';
 import { toast } from '../shell/chrome';
 import { cancelKeySurface } from '../shell/keyboard';
 import { openPicker, palSearch } from '../shell/palette';
-import { registerViewDestination, viewChoices, viewCommands } from '../shell/view-commands';
-import { meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
-import { viewContext } from './context';
+import { viewChoices, viewCommands } from '../shell/view-commands';
+import { meshClose, meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
 import { editorLayout, layoutTargets } from './editor-layout';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
@@ -185,24 +184,28 @@ export function refreshViews() {
   else if (VIEW === 'ranger') renderRanger();
 }
 
+let canvasFitFrame = 0;
+const cancelCanvasFit = () => cancelAnimationFrame(canvasFitFrame);
+
 function showCanvas() {
   $('#st-zoom')!.textContent = Math.round(cam().z * 100) + '%';
   $('#st-addr')!.textContent = '–';
-  requestAnimationFrame(() => { for (const n of nodeList()) live[n.id]?.fitNow?.(); });
+  cancelCanvasFit();
+  canvasFitFrame = requestAnimationFrame(() => { for (const n of nodeList()) live[n.id]?.fitNow?.(); });
 }
 
-const artifacts = new Map<string, { node: ArtifactNode; removeCommand(): void }>();
+const artifacts = new Map<string, ArtifactNode>();
 
 export function registerArtifactView(n: ArtifactNode): void {
   // Only ids accepted by the artifact store can become executable destinations.
   // This also bounds the depth of a dynamically declared keyboard prefix.
   if (!artifactId(n.id)) return;
-  if (artifacts.get(n.id)?.node === n) return;
+  if (artifacts.get(n.id) === n) return;
   const { view, element } = makeArtifactView(n);
   document.body.append(element);
-  mountView(view, element, viewContext(view.id, openView));
   const key = 'a ' + [...n.id].join(' ') + ' RET';
-  artifacts.set(n.id, { node: n, removeCommand: registerViewDestination(view.id, key) });
+  mountView(view, element, openView, key);
+  artifacts.set(n.id, n);
   editorLayout.syncBoard();
 }
 
@@ -210,11 +213,10 @@ export function registerArtifactView(n: ArtifactNode): void {
 // cannot lend its sandbox, outstanding calls or grants to its successor.
 export function syncArtifactViews(): void {
   syncArtifactPresentations();
-  for (const [id, { node, removeCommand }] of artifacts) if (S.nodes[id] !== node) {
+  for (const [id, node] of artifacts) if (S.nodes[id] !== node) {
     const key = 'artifact:' + id;
     if (VIEW === key) setView('canvas');
     unmountView(key);
-    removeCommand();
     artifacts.delete(id);
   }
   for (const n of nodeList()) if (n.kind === 'artifact') registerArtifactView(n);
@@ -239,7 +241,7 @@ export function registerViews(): void {
   viewCommands.register('wb-view-select', 'Switch view', pickView);
   const keys: Record<StaticViewName, string> = { canvas: '1', ranger: '2', graph: '3', editor: '4', outline: '5', tasks: '6', review: '7', agents: '8', 'editor-layout': 'l' };
   for (const view of [
-    boardView('canvas', 'Canvas', { enter: showCanvas, targets: VIEW_TARGETS.canvas, receive: openCanvasTarget }),
+    boardView('canvas', 'Canvas', { enter: showCanvas, leave: cancelCanvasFit, targets: VIEW_TARGETS.canvas, receive: openCanvasTarget }),
     boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, leave: hideNavigator, targets: VIEW_TARGETS.ranger, receive: openNavigatorTarget }),
     boardView('graph', 'Graph', { mount: mountGraph, enter: graphStart, leave: graphStop, targets: VIEW_TARGETS.graph, receive(t) {
       const id = t.id as string;
@@ -253,9 +255,7 @@ export function registerViews(): void {
     boardView('review', 'Review', { mount: mountReview, enter: showReview, leave: hideReview }),
     boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: VIEW_TARGETS.agents, receive: openSessionTarget }),
   ]) {
-    const context = viewContext(view.id, openView);
-    mountView(view, $(view.id === 'canvas' ? '#viewport' : '#v-' + view.id)!, context);
-    registerViewDestination(view.id, keys[view.id as StaticViewName]);
+    mountView(view, $(view.id === 'canvas' ? '#viewport' : '#v-' + view.id)!, openView, keys[view.id as StaticViewName]);
   }
 
   AGENT_TOOLS.push({
@@ -274,5 +274,9 @@ export function registerViews(): void {
       return 'showing ' + view;
     },
   });
-  addEventListener('pagehide', e => { if (!e.persisted) disposeViews(); });
+  addEventListener('pagehide', e => {
+    if (e.persisted) return;
+    meshClose(); // Page-owned terminal helper; unmounting Agents only parks it.
+    disposeViews();
+  });
 }
