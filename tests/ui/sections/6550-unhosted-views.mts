@@ -12,7 +12,7 @@ await section('Workbench view procedures in the standalone Edwin console', async
     await p.waitForFunction(() => window.__edwin?.state === 'online');
     const results = await p.evaluate(forms => forms.map(form => {
       const L = window.L;
-      try { L.resetOps(); L.ev(L.read(form)); return null; }
+      try { L.resetOps(); L.evalText(form); return null; }
       catch (e) { return { kind: e?.kind, message: e?.message }; }
     }), forms);
     for (const [i, result] of results.entries()) check(`Console: ${forms[i]} requires a Workbench frame`, frameRequired(result?.kind, result?.message), result);

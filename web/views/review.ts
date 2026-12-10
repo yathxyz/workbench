@@ -124,7 +124,7 @@ function rvCloze(c: RvCard, show: boolean): DocumentFragment {
   while ((m = re.exec(c.text!))) { frag.append(c.text!.slice(last, m.index)); const s = el('span'); if (+m[1] === c.cloze) { s.className = show ? 'cloze' : 'blank'; s.textContent = m[2]; } else s.textContent = m[2]; frag.append(s); last = re.lastIndex; }
   frag.append(c.text!.slice(last)); return frag;
 }
-async function renderReview(preserve = false, reload = false, deck?: string) {
+export async function renderReview(preserve = false, reload = false, deck?: string) {
   const generation = ++renderGeneration, focus = viewFocusIntent, nav = viewNavigation;
   await rvLoad(reload);
   if (generation !== renderGeneration || nav !== viewNavigation || VIEW !== 'review' || !viewById('review')) return;
