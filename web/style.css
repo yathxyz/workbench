@@ -448,6 +448,10 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .gc-links { display: flex; flex-wrap: wrap; gap: 5px; }
 .g-card .ex-btns { justify-content: flex-start; }
 
+#v-image:not([hidden]) { display: flex; flex-direction: column; }
+#v-image > p { padding-inline: 12px; }
+.image-reports-frame { flex: 1; min-height: 0; }
+
 /* Editor layout: desktop panes shrink independently; the board stays behind this view. */
 #v-editor-layout:not([hidden]) { display: flex; flex-direction: column; }
 .layout-tools, .layout-tabs { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--panel); }

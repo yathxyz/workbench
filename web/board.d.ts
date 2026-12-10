@@ -64,7 +64,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'outline' | 'tasks' | 'records' | 'review' | 'agents' | `artifact:${string}`;
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'image' | 'outline' | 'tasks' | 'records' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
