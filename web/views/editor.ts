@@ -10,7 +10,7 @@ import { runCommand } from '../shell/view-commands';
 import { mountEditorNotes, type BindEditorNotes } from './editor-notes';
 import { hideEditorBacklinks } from './editor-backlinks';
 import { focusView, type ViewContext } from './registry';
-import { isJournal, openView, pages, pageText, sortPages, VIEW, viewFocusIntent, viewNavigation } from './switch';
+import { beginVisit, isJournal, openView, pages, pageText, sortPages, VIEW, viewFocusIntent, viewNavigation } from './switch';
 
 // The Editor is a view onto text, not its owner. On a page it shares the canvas card's
 // replica, so anchors, ink and backlinks follow its edits. Without Edwin it shows the page snapshot.
@@ -200,10 +200,11 @@ export function askEditorPage(): void {
 }
 
 export async function openEditorJournal(): Promise<void> {
-  const nav = viewNavigation, ctx = context, frame = ED.frame, buffer = frame?.buffer;
-  const day = FR.L!.call('journal-day-string');
-  const r = await FR.Ed!.sync.call({ cmd: 'notes-journal', args: [{ day }], ctx: {} });
-  if (ctx.signal.aborted || nav !== viewNavigation || (frame && frame.buffer !== buffer)) return;
+  if (!FR.on || !FR.online || !FR.Ed || !FR.L) throw new Error('Editor journal unavailable: edwind is not connected.');
+  const visit = beginVisit(), ctx = context, frame = ED.frame, buffer = frame?.buffer;
+  const day = FR.L.call('journal-day-string');
+  const r = await FR.Ed.sync.call({ cmd: 'notes-journal', args: [{ day }], ctx: {} });
+  if (visit.aborted || ctx.signal.aborted || (frame && frame.buffer !== buffer)) return;
   if (r.error) throw new Error(r.error.report || r.error.condition);
   const path = r.value?.path;
   if (path !== `journal/${day}.md` && path !== `journal/${day}.org`) throw new Error('edwind did not return the journal file.');

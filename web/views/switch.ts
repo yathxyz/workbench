@@ -38,8 +38,13 @@ import { targetKind } from './targets';
 export let VIEW: ViewName = 'canvas';
 // Both switching presentations and retargeting within one supersede deferred focus.
 export let viewNavigation = 0;
-let preparing: AbortController | undefined;
-export const advanceViewNavigation = () => { preparing?.abort(); return ++viewNavigation; };
+// A visit starts when the owner asks, not when its asynchronous lookup finishes.
+// Only allocate a controller for work that needs to observe the next visit.
+let visit: AbortController | undefined;
+export const currentVisit = () => (visit ??= new AbortController()).signal;
+function endVisit() { const previous = visit; visit = undefined; previous?.abort(); }
+export function beginVisit() { endVisit(); return currentVisit(); }
+export const advanceViewNavigation = () => { endVisit(); return ++viewNavigation; };
 // User focus choices can supersede a deferred focus without changing views or targets.
 export let viewFocusIntent = 0;
 export const advanceViewFocusIntent = () => ++viewFocusIntent;
@@ -153,20 +158,20 @@ export function openFromArtifact(open: typeof openView, id: string, target: Json
 }
 
 export async function openView(id: string, target?: JsonObject): Promise<void> {
-  preparing?.abort();
+  endVisit();
   try {
     const { view: next, kind } = resolveViewRequest(id, target);
     let deliver: (() => void | Promise<void>) | undefined;
     if (kind && next.prepare) {
-      const request = preparing = new AbortController();
+      const request = currentVisit();
       try {
-        const pending = next.prepare(target!, request.signal);
+        const pending = next.prepare(target!, request);
         if (pending) deliver = await pending;
-        if (request.signal.aborted) return;
+        if (request.aborted) return;
       } catch (e) {
-        if (request.signal.aborted) return;
+        if (request.aborted) return;
         throw e;
-      } finally { if (preparing === request) preparing = undefined; }
+      }
       if (!deliver && !next.receive) throw new Error(`${next.title} could not resolve the target`);
     }
     if (kind) hashCancelRestore();
@@ -181,7 +186,7 @@ export async function openView(id: string, target?: JsonObject): Promise<void> {
 
 function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
-  if (changed || targeted) { cancelKeySurface(); advanceViewNavigation(); }
+  if (changed || targeted) { cancelKeySurface(); ++viewNavigation; }
   if (changed) {
     navigation?.dismiss();
     dismissArtifactLink();

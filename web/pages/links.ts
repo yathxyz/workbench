@@ -47,8 +47,8 @@ export function focusEnd(n: BoardNode) {
   else roScrollTo(n, pageText(n).length);
 }
 export function openToday() {
-  if (FR.on) return VIEW === 'editor' ? openEditorJournal() : frOpenToday();
-  if (VIEW === 'editor') return edOpen(openPage(TODAY, null, true));
+  if (VIEW === 'editor') return openEditorJournal();
+  if (FR.on) return frOpenToday();
   const n = findPage(TODAY);
   if (n) return jumpNode(n, 1, () => focusEnd(n));
   openPage(TODAY);
