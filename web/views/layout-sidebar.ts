@@ -157,9 +157,9 @@ export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) 
       const place = origin && RING.list[0] === 'view:editor-layout' ? origin : currentPlace();
       if (shown && place === origin) return;
       if (place !== origin) {
-        const key = saved?.directory;
-        directory = saved?.origin === place && typeof key === 'string' && key.length <= 8192 && !key.includes('\0') &&
-          (key.startsWith(FS_PREFIX) || /^[\w-]{1,64}$/.test(key)) ? key : place;
+        const old = saved && splitPlace(saved.origin);
+        const savedOrigin = old ? FS_PREFIX + old.key : saved?.origin;
+        directory = saved && savedOrigin === place ? saved.directory : place;
         origin = place;
       }
       shown = true;
