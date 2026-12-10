@@ -1,6 +1,7 @@
 // The public address vocabulary. Values describe data, never actions or live objects.
 const fields: Record<string, readonly string[]> = {
   file: ['path', 'line?', 'pos?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
+  'process-list': [],
   brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos', 'tags?'],
   'brain-search': ['q'], 'org-id': ['id'], 'held-note': ['id'], 'held-notes': [],
   session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
