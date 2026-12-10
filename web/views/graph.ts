@@ -9,6 +9,8 @@ import { frameList, nodeList, pathOf, S } from '../core/state';
 import { findPage, openPage } from '../pages/links';
 import { focusOpen } from '../places/focus';
 import { wsEnter } from '../places/workspace';
+import { browserOwnsKey } from '../shell/keyboard';
+import { label } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
 import { meshFlat, meshName, meshOpen, meshRows, meshText } from './agents';
 import { edOpen } from './editor';
@@ -204,6 +206,22 @@ function gHit(sx: number, sy: number) {
   for (const g of G.N.values()) { const p = G.pos.get(g.id)!, d = Math.hypot(p.x - w.x, p.y - w.y); if (d < gRadius(g) + 6 / G.cam.z && d < bd) { bd = d; best = g.id; } }
   return best;
 }
+export function refreshGraphSelectionKey(): void {
+  if (VIEW !== 'graph') return;
+  const field = $('#g-card:not([hidden]) .gc-key');
+  if (!field) return;
+  const { Ed, L } = window;
+  if (!Ed || !L) return;
+  const maps = [L.get('wb-graph-map'), L.get('wb-global-map')].filter((m): m is EdwinKeymap => m instanceof Ed.Keymap);
+  for (const name of ['wb-graph-clear-selection', 'wb-esc']) {
+    const cmd = L.intern(name), proc = L.fnOrNull(cmd);
+    if (!proc) continue;
+    const key = Ed.whereIs(cmd, maps).find(k => !k.split(' ').some(browserOwnsKey) && L.fnOrNull(Ed.lookupWith(maps, k)) === proc);
+    if (key) { field.textContent = label(key) + ', '; return; }
+  }
+  field.textContent = '';
+}
+
 export function graphSelect(id: string | null) {
   const card = $('#g-card')!, g = id ? G.N.get(id) : undefined;   // a card's button can outlive the node it names (F-A47)
   G.sel = g ? id : null;
@@ -234,8 +252,10 @@ export function graphSelect(id: string | null) {
   if (g.ref) B('Show on canvas', g.kind === 'buffer' ? 'wb-graph-show-on-canvas' : 'wb-graph-open');
   if (g.ref?.kind === 'frame') B('Enter as workspace', 'wb-graph-enter-workspace');
   else if (g.ref) B('Open as tab', 'wb-graph-open-focus-tab');
-  const hint = el('div', 'gc-hint', 'Neighbours of ' + g.label + ' are bright; the rest is dimmed. Click ✕ or empty space to show all.');
+  const hint = el('div', 'gc-hint', 'Neighbours of ' + g.label + ' are bright; the rest is dimmed. ');
+  hint.append(el('span', 'gc-key'), '✕ or a click on empty space will show all.');
   card.append(head, pre, ...(nb.length ? [links] : []), acts, hint);
+  refreshGraphSelectionKey();
   graphKick();
 }
 export function graphCenter(id: string) {

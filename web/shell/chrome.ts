@@ -5,7 +5,7 @@ import { setTool, shellDefault } from '../canvas/input';
 import { artMount } from '../cards/artifact';
 import { $, $$, el } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from '../core/state';
-import { graphColors, graphDraw } from '../views/graph';
+import { graphColors, graphDraw, refreshGraphSelectionKey } from '../views/graph';
 import { VIEW } from '../views/switch';
 import { toggleSide } from '../views/tasks';
 import { leaderKeyName } from './actions';
@@ -105,6 +105,7 @@ export function refreshKeyLabels(): void {
   badge.hidden = !badgeText; badge.textContent = badgeText || '';
   const cancel = rows('dialog').find(r => r.cmd === 'wb-overlay-close')?.keys;
   $('#ask-close-key')!.textContent = cancel ? ` · ${cancel} to cancel` : '';
+  refreshGraphSelectionKey();
   refreshPaletteKeys(keyOf);
   if (!$('#help')!.hidden) renderHelpKeys();
 }

@@ -21,6 +21,11 @@ await section('Graph search, editor and outline controls use live Workbench comm
     await query.press('Enter'); await card.waitFor({ state: 'hidden' });
     await query.press('Control+Enter'); await selected();
     check('Scheme can move Graph search activation without changing the query', await query.inputValue() === target.label);
+    await p.evaluate(() => window.L.evalText(`(define-key wb-graph-map "x" 'wb-graph-clear-selection)`));
+    await p.waitForFunction(() => document.querySelector('.gc-hint .gc-key')?.textContent === 'x, ');
+    await graph.focus(); await p.keyboard.press('x'); await card.waitFor({ state: 'hidden' });
+    await query.press('Control+Enter'); await selected();
+    check('The graph selection hint follows the same rebound command that cleared the selection', await card.isVisible());
 
     await graph.focus(); await p.keyboard.press('Enter');
     await p.locator('#v-editor').waitFor();
