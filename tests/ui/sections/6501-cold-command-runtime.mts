@@ -63,6 +63,23 @@ for (const edit of [false, true]) await section(`Local Edwin without /edwin/ (ed
       && runtime.edit === edit && runtime.failed === edit && !runtime.ready && !runtime.online && runtime.same
       && await p.locator('.edwin-frame').count() === 0, { http, editSockets, runtime });
     if (edit) return;
+    // This fixture has board-write permission, but no editor service. Those are independent.
+    const saved = await p.evaluate(async () => {
+      const C = window.__canvas, at = { x: 900, y: 1200, w: 300, h: 220 };
+      await C.openView('canvas');
+      window.L.call('wb-view-save', ['No daemon']);
+      const inline = C.addNode({ ...at, kind: 'buffer', name: 'Inline', text: 'first' });
+      const file = C.addNode({ ...at, kind: 'buffer', name: 'File snapshot', buf: 'notes/file.md', snap: 'snapshot' });
+      const folders = Object.values<BoardNode>(C.S.nodes).filter(n => n.kind === 'frame').length;
+      window.L.call('wb-new-folder');
+      return { inline: inline.id, file: file.id, edited: await C.pageSetText(inline, 'second'), fileEdited: await C.pageSetText(file, 'second'), folders };
+    });
+    await p.keyboard.press('Escape');
+    await settled(p);
+    const stored = await (await p.request.get(origin + '/api/board')).json();
+    check('Without edwind, board writes and inline text edits persist but a file snapshot is not editable',
+      !!stored.views['No daemon'] && Object.values<BoardNode>(stored.nodes).filter(n => n.kind === 'frame').length === saved.folders + 1 &&
+      saved.edited && stored.nodes[saved.inline]?.text === 'second' && !saved.fileEdited && stored.nodes[saved.file]?.snap === 'snapshot', saved);
     await p.evaluate(() => {
       const C = window.__canvas;
       C.addNode({ kind: 'frame', mode: 'free', name: 'Runtime test host', x: 2500, y: 1200, w: 240, h: 160, host: { name: 'runtime-test-host', url: location.origin, token: '' } });
