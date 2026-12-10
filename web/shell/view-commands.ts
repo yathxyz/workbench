@@ -127,8 +127,10 @@ function bindDefault({ Ed, L }: Runtime, mapName: string, keys: string, name: Co
   const parts = Ed.kbd(keys).split(' '), leaf = parts.pop()!;
   const parents: [EdwinKeymap, string, EdwinKeymap][] = [];
   for (const key of parts) {
-    let child = map.map.get(key);
-    if (!(child instanceof Ed.Keymap)) {
+    const binding = map.map.get(key);
+    let child: EdwinKeymap;
+    if (binding instanceof Ed.Keymap) child = binding;
+    else {
       if (Ed.lookupIn(map, [key]) !== undefined) return;
       child = new Ed.Keymap();
       defaultPrefixes.add(child);
