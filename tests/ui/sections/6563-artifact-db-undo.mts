@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import type { Page } from 'playwright-core';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { artifactContent, check, section, until } from '../shared.mts';
 
-const id = 'n_artifact_db_undo', dbUrl = `/api/db/${id}`, revision = 'synthetic-db-revision';
+const id = 'n_artifact_db_undo', dbUrl = `/api/db/${id}`;
 const cardSelector = `.node[data-id="${id}"]`;
 const onlyDoc = { 'notes/last': { title: 'The last document' } };
 const html = `<button id="delete">Delete document</button><button id="read">Read document</button><output id="result"></output>
@@ -13,6 +14,7 @@ const html = `<button id="delete">Delete document</button><button id="read">Read
   db.then(() => document.querySelector('#read').dataset.ready = 'true');
   document.querySelector('#read').onclick = async () => { result.textContent = (await (await doc()).get()).data()?.title ?? 'Missing'; };
 </script>`;
+const revision = createHash('sha256').update(JSON.stringify({ kind: 'page', html })).digest('hex');
 
 function board(docs: ArtifactNode['db']['docs']): Board {
   const art: ArtifactNode = { id, kind: 'artifact', name: 'DB fixture', x: 100, y: 120, w: 440, h: 320,

@@ -53,19 +53,24 @@ await section('One board scope at two same-origin mounts', async () => {
     // On the old build only run the benign camera contract, not the consent workflow below.
     if (moved === before || restored !== before) return;
     const otherMoved = await moveCamera(other, -29);
-    await Promise.all([owner.reload(), other.reload()]);
-    await Promise.all([booted(owner), booted(other)]);
+    // Load the entry URL, not a saved navigation hash (which intentionally repositions the camera).
+    await Promise.all([owner.goto('about:blank'), other.goto('about:blank')]);
+    await Promise.all([boot(owner, ORIGIN), boot(other, otherBase, '/index.html')]);
+    const [ownCam, otherCam] = await Promise.all([camera(owner), camera(other)]);
     check('Each mount restores its own camera after both have changed',
-      (await camera(owner)) === moved && (await camera(other)) === otherMoved);
+      ownCam === moved && otherCam === otherMoved, { moved, ownCam, otherMoved, otherCam });
+
+    await boot(peer, ORIGIN, '/index.html');
+    const peerCam = await camera(peer);
+    check('The mounted directory and its index.html share camera state', peerCam === moved, { moved, peerCam });
 
     const write = owner.waitForRequest(r => r.url() === ORIGIN + '/api/board' && r.method() === 'PUT');
     id = await owner.evaluate(async (): Promise<string> => (await window.__canvas.newArtifact(
       'Mount state fixture', '<p id="mount-state-fixture">Mount state fixture</p>', { db: {} })).id);
     assert.ok(await settled(owner));
     check('Board writes send the original server scope rather than the browser namespace', (await write).headers()[scopeHeader] === scope);
-    await Promise.all([boot(peer, ORIGIN, '/index.html'), other.reload()]);
-    await booted(other);
-    check('The mounted directory and its index.html share camera state', (await camera(peer)) === moved);
+    await Promise.all([peer.reload(), other.reload()]);
+    await Promise.all([booted(peer), booted(other)]);
 
     const frame = async (p: Page) => {
       const artifact = await artifactFrame(p.locator(`.node[data-id="${id}"] .art-frame`));
