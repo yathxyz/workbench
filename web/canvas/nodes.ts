@@ -19,7 +19,7 @@ import { deskJoin, deskList, ovlHas } from '../places/desks';
 import { focusClose } from '../places/focus';
 import { PERSP } from '../places/perspectives';
 import { toast } from '../shell/chrome';
-import { openPicker } from '../shell/palette';
+import { confirmBoardRemoval, nativeConfirm } from '../shell/confirm';
 import { edOpen, edSyncPage } from '../views/editor';
 import { editorLayout } from '../views/editor-layout';
 import { advanceViewNavigation, pageText, registerArtifactView, setView, syncArtifactViews, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
@@ -81,13 +81,53 @@ export function removeNode(id: string) {
   if (gone?.kind === 'buffer') { edSyncPage(); editorLayout.syncBoard(); blockCardsChanged(gone); }
   restack(); renderEdges(); updateAllTitles(); renderTree(); dirty();
 }
-export function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
-  const backend = L.backend;
-  if (!backend?.end) return toast('No live session.');
-  openPicker('Kill session?', [
-    { k: 'session', l: 'Cancel', run: () => {} },
-    { k: 'session', l: 'Kill session', s: n.name + ' · this ends the running process', run: () => { if (L.backend === backend && (live[n.id] === L || live.$agents === L)) backend.end!(true); } },
-  ]);
+// Closing an owned card forgets its session; closing an adopted card just detaches.
+// Compare the remembered incarnation even when the owner is temporarily offline.
+export function captureSessionCleanup(id: string) {
+  const n = S.nodes[id], L = live[id], backend = L?.backend;
+  if (!backend?.kill) return;
+  const adopted = !!n?.adopted, epoch = backend.killEpoch, process = backend.processVersion, url = backend.host?.url, ws = backend.ws;
+  return {
+    name: n?.name ?? 'Dock shell', owned: !adopted,
+    identified: epoch !== undefined,
+    current: () => S.nodes[id] === n && !!n?.adopted === adopted && live[id] === L &&
+      L.backend === backend && (adopted || backend.killEpoch === epoch && backend.processVersion === process &&
+        backend.host?.url === url && (epoch !== undefined || backend.ws === ws)),
+    cleanup: () => { if (adopted) backend.dispose?.(); else backend.kill!(); },
+  };
+}
+export function requestRemoveNodes(nodes: BoardNode[], options: { title: string; message?: string; confirm?: string; valid?: () => boolean }, after?: () => void): void {
+  const sessions = nodes.map(n => captureSessionCleanup(n.id)).filter(x => x !== undefined);
+  const owned = sessions.filter(x => x.owned);
+  const message = options.message ?? nodes.map(n => n.name).join(', ');
+  confirmBoardRemoval({
+    title: options.title, confirm: options.confirm ?? 'Delete',
+    message: message + (owned.length ? ` This also ends sessions owned by: ${owned.map(x => x.name).join(', ')}.` : '') +
+      (owned.some(x => !x.identified) ? ' A disconnected session without a known identity is left running.' : ''),
+  }, () => options.valid?.() !== false && nodes.every(n => S.nodes[n.id] === n) && sessions.every(s => s.current()), () => {
+    for (const n of nodes) removeNode(n.id);
+    after?.();
+  });
+}
+export function requestRemoveNode(n: BoardNode): void {
+  const folder = n.kind === 'frame';
+  requestRemoveNodes([n], {
+    title: folder ? 'Delete folder?' : 'Delete card?',
+    message: folder ? `${n.name} · its items move up one level.` : `${n.name} · this removes the card.`,
+    confirm: folder ? 'Delete folder' : 'Delete card',
+  });
+}
+export function confirmSessionKill(n: BoardNode, L: LiveEntry, current = () => live[n.id] === L && S.nodes[n.id] === n): boolean {
+  const backend = L.backend, epoch = backend?.endEpoch?.(), process = backend?.processVersion, url = backend?.host?.url, navigation = viewNavigation;
+  if (!backend?.end || epoch === undefined || !current()) { toast('No live session.'); return false; }
+  return nativeConfirm({
+    title: 'Kill session?', message: n.name + ' · this ends the running process.', confirm: 'Kill session',
+  }, () => {
+    if (viewNavigation !== navigation || !current() || L.backend !== backend || backend.host?.url !== url ||
+      backend.endEpoch?.() !== epoch || backend.processVersion !== process)
+      return toast('The session changed. Request termination again.');
+    backend.end!(true);
+  });
 }
 type SpawnChildInit = Pick<BoardNodeBase, 'id' | 'name' | 'x' | 'y' | 'w' | 'h' | 'in' | 'spawnFrom'> & { kind: NodeKind } & Partial<Pick<TermNode, 'backend' | 'cmd' | 'cwd' | 'env' | 'shell'> & Pick<AcpNode, 'agent'>>;
 export function spawnChild(n: BoardNode, name?: string): SpawnChildInit {

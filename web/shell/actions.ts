@@ -6,7 +6,7 @@ import { activate, nodeResized } from '../canvas/cards';
 import { renderEdges, renderLinks } from '../canvas/edges';
 import { clearPinch, newPage, PEN, pointers } from '../canvas/input';
 import { LABEL_H, moveTree, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
-import { removeNode } from '../canvas/nodes';
+import { requestRemoveNode } from '../canvas/nodes';
 import { adopt, layoutSnap, layoutUndo, PICKED, SEL } from '../canvas/selection';
 import { renderShapes, selectShape } from '../canvas/shapes';
 import { HOSTS } from '../cards/artifact';
@@ -22,7 +22,7 @@ import { refreshKeyLabels, toast } from './chrome';
 import { editorClipboardTarget, registerClipboardActions, terminalClipboardTarget } from './clipboard-actions';
 import { keyInterior } from './keyboard';
 import { frLeaderBind, invoke, keyName, label, leaderMap, passLeaderToEdwin, rows } from './host-keys';
-import { closeOverlays, cmd, onCanvas, openPicker, palItems, renderPalette, setPaletteSelection } from './palette';
+import { cmd, onCanvas, openPicker } from './palette';
 import { runCommand, viewCommands } from './view-commands';
 import { G } from '../views/graph';
 import { setView, VIEW } from '../views/switch';
@@ -159,9 +159,8 @@ function buttonItems(btns: HTMLButtonElement[]): PaletteItem[] {
   }
   return items;
 }
-// A card's or folder's actions: its header buttons and commands. A folder's reconnect and list buttons show only in the
-// .hdown and .d-fs states (CSS). The ✕ buttons stay out (they only arm); Delete here takes two picks, as ✕ takes two
-// clicks, because removing a card cannot be undone; only a session started from this page's card is ended.
+// A card's or folder's actions: its header buttons and commands. The ✕ buttons stay out;
+// Delete requests the same native confirmation as the header.
 function actionsFor(n: BoardNode): PaletteItem[] {
   const L = live[n.id], st = (c: string) => !!L?.el!.classList.contains(c);
   const btns = L ? ($$('button', (L.hdr || $('.flabel', L.el))!) as HTMLButtonElement[]).filter(b => !b.matches('.hdel, .fdel') && !(b.matches('.fre') && !st('hdown')) && !(b.matches('.fls') && !st('d-fs'))) : [];
@@ -170,13 +169,7 @@ function actionsFor(n: BoardNode): PaletteItem[] {
   items.push({ k: 'card', l: 'Tag…', name: 'wb-tag', argument: n.id }, { k: 'card', l: 'Arrange: move and resize with the keys', name: 'wb-arrange' });
   for (const c of viewCommands.items()) if (c.name && CARD_COMMANDS.includes(c.name) && !items.some(it => it.name === c.name))
     items.push({ ...c, k: 'card', argument: n.id });
-  const del: PaletteItem & { armed?: boolean } = { k: 'card', l: n.kind === 'frame' ? 'Delete the folder (its items move up one level)' : 'Delete', keepOpen: true, run: () => {
-    if (del.armed) { closeOverlays(); removeNode(n.id); return; }
-    del.armed = true; del.l += ': pick again to confirm';
-    const i = $('#pal-in') as HTMLInputElement; renderPalette(); i.focus();
-    setPaletteSelection(palItems.findIndex(x => x.l === del.l));
-  } };
-  items.push(del);
+  items.push({ k: 'card', l: n.kind === 'frame' ? 'Delete the folder (its items move up one level)' : 'Delete', run: () => requestRemoveNode(n) });
   return items;
 }
 export function cardActions() {

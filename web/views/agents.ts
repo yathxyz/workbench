@@ -336,7 +336,8 @@ function meshActions(r: MeshRow, reachable: boolean, switchTo: string, manual: b
   if (r.card) B('Show on canvas', 'wb-agents-show-on-canvas');
   else if (r.sess) B('Add its card', 'wb-agents-add-card');
   B('Copy id', 'wb-agents-copy-id');
-  if (reachable && r.live) B('Kill session', 'wb-agents-kill-session').classList.add('mesh-kill');
+  // An epoch-bound PTY viewer is deliberately read/write, not an owner that can kill.
+  if (reachable && r.live && r.sess?.kind === 'acp') B('Kill session', 'wb-agents-kill-session').classList.add('mesh-kill');
   if (switchTo) {
     const button = B(switchTo, 'wb-agents-source');
     button.classList.add('mesh-switch'); button.title = 'Switch between Transcript and Terminal';

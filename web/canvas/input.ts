@@ -1,11 +1,10 @@
-import { confirmDel } from '../board/connection';
 import { boardChanged, boardWriteHeaders, SAVE, saveT } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { anim, animateTo, applyCam, cam, camStop, camTarget, GLIDE, LOD, lodSettle, pushHistory, s2w, WHEEL, zoomAt } from './camera';
 import { activate, deactivate, rename } from './cards';
 import { startInk } from './ink';
 import { LABEL_H, stashed } from './layout';
-import { addNode, newAt } from './nodes';
+import { addNode, captureSessionCleanup, newAt } from './nodes';
 import { marquee, pickClear, pickToggle, PICKED, removeUndo, REMOVE_UNDO, SEL, sketchFromSelection } from './selection';
 import { renderShapes, selectShape, selShape, SHAPE_TOOLS, startShape } from './shapes';
 import { newSketch, newWeb } from '../cards/create';
@@ -17,6 +16,7 @@ import { pageSetText } from '../pages/text-doc';
 import { FOCUS } from '../places/focus';
 import { WS, wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
+import { nativeConfirm } from '../shell/confirm';
 import { askName, onCanvas, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshClose } from '../views/agents';
@@ -306,12 +306,24 @@ export function registerInput(): void {
     ['add-artifact', 'wb-artifact-new'], ['add-web', 'wb-new-web'], ['add-acp', 'wb-agent-new'], ['add-sketch', 'wb-new-sketch'],
     ['open-today', 'wb-open-today'], ['add-shell', 'wb-new-shell'], ['add-frame', 'wb-new-folder'],
   ] as const) $(`#${id}`)!.onclick = () => runCommand(name);
-  $('#reset-board')!.onclick = ev => confirmDel(ev.currentTarget as HTMLElement, () => {
+  viewCommands.register('wb-board-reset', 'Request board reset…', requestReset);
+  $('#reset-board')!.onclick = () => runCommand('wb-board-reset');
+}
+
+function requestReset(): void {
+  const board = S;
+  const sessions = Object.keys(live).filter(id => id === 'dock' || S.nodes[id]).map(captureSessionCleanup).filter(x => x !== undefined);
+  nativeConfirm({
+    title: 'Reset board?', confirm: 'Reset board',
+    message: 'This removes all cards and ends sessions owned by the board. Adopted sessions keep running.' +
+      (sessions.some(s => s.owned && !s.identified) ? ' A disconnected session without a known identity is left running.' : ''),
+  }, () => {
+    if (S !== board || sessions.some(s => !s.current())) return toast('The board changed. Request reset again.');
     fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: boardWriteHeaders(), body: '{"v":0}' }).then(r => {
       if (r.status === 412) return boardChanged(null);
       if (r.status !== 204) throw new Error();
       meshClose();
-      for (const id in live) { if (id !== 'dock' && S.nodes[id]?.adopted) live[id].backend?.dispose?.(); else live[id].backend?.kill?.(); }
+      if (S === board) for (const session of sessions) if (session.current()) session.cleanup();
       setBoard(null!); clearTimeout(saveT);
       SAVE.leaving = true;
       location.reload();

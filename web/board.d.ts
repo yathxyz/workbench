@@ -386,6 +386,9 @@ interface CardBackend {
   dispose?(): void;
   refresh?(): void;
   end?(session?: boolean): void;
+  endEpoch?(): number | undefined;   // a live incarnation this presentation may end
+  readonly killEpoch?: number;      // last known incarnation owned by this card
+  readonly processVersion?: string | number;  // changes when this presentation observes a process replacement
   wake?(): void;
   reconnect?(): void;
   goneElsewhere?(epoch: number): void;
@@ -547,7 +550,7 @@ type PtyClientMsg =
   | { t: 'open'; id: string; cmd?: string; attach?: string; parent?: string | null; cwd?: string; cols: number; rows: number; env?: Record<string, string>; spawn?: boolean; shell?: string; expectedEpoch?: number; resume?: { stream: number; out: number } }
   | { t: 'in'; d: string }
   | { t: 'resize'; cols: number; rows: number }
-  | { t: 'kill'; session?: boolean };   // no session: forget the card, keep nothing
+  | { t: 'kill'; session?: boolean; epoch?: number };   // no session: forget the card, keep nothing
 /* Daemon to browser on /pty. */
 type PtyServerMsg =
   | { t: 'hello'; new: boolean; resumed: boolean; stream?: number; out?: number; epoch: number; cwd?: string; replay?: string }
@@ -570,7 +573,7 @@ type AcpClientMsg = { rid?: number } & (
   | { t: 'seen'; seq: number }
   | { t: 'revive' }
   | { t: 'authenticate'; methodId: string }
-  | { t: 'kill'; forget: boolean }
+  | { t: 'kill'; forget: boolean; epoch?: number }
 );
 /* Hub to browser on /acp. */
 type AcpServerMsg =

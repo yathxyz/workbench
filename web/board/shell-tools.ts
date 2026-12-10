@@ -2,7 +2,7 @@ import { ask, SESS } from './connection';
 import { INFO } from './rpc';
 import { AGENT_TOOLS, findNode, n0, pulse, str } from './tools';
 import { termLines } from '../canvas/camera';
-import { addNode } from '../canvas/nodes';
+import { addNode, confirmSessionKill } from '../canvas/nodes';
 import { tagFilter, tagsOf } from '../canvas/tags';
 import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
 import { $, el, uid } from '../core/dom';
@@ -130,8 +130,13 @@ export function registerShellTools(): void {
       run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (!L?.backend) throw new Error(r.addr + ' is not running'); L.backend.input('\x03'); return 'interrupted ' + r.addr; } },
     { name: 'shell_logs', description: 'The last lines of a shell: the server\'s scrollback for a PTY, else the terminal buffer. path: board path, or empty for the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, lines: { type: 'number' } } },
       run: async ({ path, lines = 200 }: { path?: string; lines?: number } = {}) => shellLogs(shellRef(path), Math.max(1, Math.min(+lines || 200, 5000))) },
-    { name: 'shell_kill', description: 'End a shell\'s process. The card stays and shows the exit. path: board path, or the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
-      run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (L?.backend?.end) L.backend.end(true); else throw new Error(r.addr + ' is not running'); return 'killed ' + r.addr; } }
+    { name: 'shell_kill', description: 'Ask the user to confirm ending a shell. The card stays. path: board path, or the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+      run: async ({ path }: { path?: string } = {}) => {
+        const r = shellRef(path), L = live[r.n.id];
+        if (L?.backend?.endEpoch?.() === undefined) throw new Error(r.addr + ' is not running');
+        if (!confirmSessionKill(r.n, L)) throw new Error('Could not open confirmation for ' + r.addr);
+        return 'requested confirmation to end ' + r.addr;
+      } }
   );
   cmd('wb-shell-interrupt', 'Shell: interrupt the active shell', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, () => n0()?.kind === 'term');
   cmd('wb-shell-scrollback', 'Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); let target: ShellTarget; try { target = shellRef(''); } catch (e) { return toast(e.message); } const text = await shellLogs(target, 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, () => n0()?.kind === 'term');

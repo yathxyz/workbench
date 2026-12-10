@@ -938,7 +938,7 @@ Client to server. Frames that are not JSON objects, and unknown `t`, are ignored
 | `open` | `id, cmd, parent, cwd, cols, rows, env, shell?, attach?, spawn: bool, resume?: {stream, out}, expectedEpoch?: u64` | Only the JSON value `true` spawns: `false`, `null`, `"true"`, `1` and an absent `spawn` only attach (M0 treats absent as true, §10). The web ignores `cmd`/`env`/`cwd`/`parent`/`shell`/`attach` unless `spawn` is true. With `spawn:true`, `attach` names an observed record and excludes `cmd` (§3.8.3). `tmux` is ignored. A malformed `resume` is dropped. `cols` and `rows` default to 80 and 24. |
 | `in` | `d` | split by the web at 1 MiB char boundaries |
 | `resize` | `cols, rows` | sent only when the page is visible and focused and the card is active or the visible terminal has focus |
-| `kill` | `session: true\|false\|absent` | `forget = (session === undefined)` |
+| `kill` | `session: true\|false\|absent, epoch?: u64` | `forget = (session === undefined)`; an attached owner kills only the epoch acknowledged by its open. |
 
 Server to client:
 
@@ -986,7 +986,7 @@ Client to server. An optional `rid` (any non-null JSON value) is echoed verbatim
 | `seen` | `seq` | `acp.seen` |
 | `revive` | – | `acp.revive` |
 | `authenticate` | `methodId` | `acp.authenticate` |
-| `kill` | `forget` | `acp.kill`. With `forget`, the web closes 1000 after the (late) `ok`. |
+| `kill` | `forget, epoch?` | `acp.kill` with the supplied epoch. With `forget`, the web closes 1000 after the (late) `ok`. |
 
 Server to client:
 
@@ -1018,17 +1018,17 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 **Card rules:**
 - **Cursor:** skip an `ev` with `seq <= this.seq`, otherwise apply it and set `this.seq = ev.seq`.
 - **Reset:** `hello.reset:true` clears the transcript, the pending map **and `this.seq = 0`** before the replay.
-- **Epoch:** the card's epoch is `info.createdAt` from `hello`. It is sent on `open` (reconnects), `permission` and `elicitation`.
+- **Epoch:** the card's epoch is `info.createdAt` from `hello`. It is sent on `open` (reconnects), `permission`, `elicitation` and `kill`.
 - **Spawn fields:** `agent`/`cwd` are sent only for a card created in this page, or after **Start new session**. On a page load the card opens without them. `not_found` shows "No session" with Start new session.
 - **Start new session:**
-  1. Send `kill{forget:true}` and show "ending…".
+  1. Confirm replacing the session in a native dialog, then send `kill{forget:true, epoch}` and show "ending…". If no session exists, start a new one directly.
   2. On close 1000 after `ok`, open a new socket with `since:0, agent, cwd`.
   3. The `gone` for the old epoch is ignored.
 - **Duck typing:**
   - `dead = !info.alive`;
   - `input(d)` with a trailing `\r` → `prompt`;
-  - `kill()` → `kill{forget:true}`;
-  - `end()` → `kill{forget:false}`.
+  - `kill()` → `kill{forget:true, epoch}`;
+  - `end()` → `kill{forget:false, epoch}`.
 - **Node fields persisted:** only `{agent, cwd}`.
 
 #### 3.5.3 `/rpc`

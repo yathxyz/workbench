@@ -222,11 +222,6 @@ export function ask(label: string, value: string | null | undefined, cb: (v: str
   askCb = input => { const v = options?.raw ? input : input.trim(); if (v || options?.cancel) cb(v); };
   $('#ask')!.hidden = false; i.focus(); i.select();
 }
-export function confirmDel(btn: HTMLElement, fn: () => void): void {
-  if (btn.classList.contains('armed')) { fn(); return; }
-  btn.classList.add('armed'); btn.title = 'Click again to delete';
-  setTimeout(() => btn.classList.remove('armed'), 2200);
-}
 
 export function registerConnection(): void {
   viewCommands.register('wb-retry-connection', 'Retry the Workbench connection.', async () => { await netKick(); }, undefined, () => NET.state !== 'up');

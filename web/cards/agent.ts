@@ -10,12 +10,13 @@ import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable,
 import { freeSpot } from '../pages/links';
 import { hWs } from '../places/filesystem';
 import { toast } from '../shell/chrome';
+import { nativeConfirm } from '../shell/confirm';
 import { passKey } from '../shell/host-keys';
 import { askName, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
-import { setView, VIEW } from '../views/switch';
+import { setView, VIEW, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
@@ -937,31 +938,66 @@ export class AcpBackend implements CardBackend {
   }
   answerPermission(req: number, optionId: string, p: AcpPending, ep: number | null) { this.answer(req, 'permission', { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } }, p, ep); }
   answerElicitation(req: number, response: JsonObject, p: AcpPending, ep: number | null) { this.answer(req, 'elicitation', { response }, p, ep); }
-  // Start new session (F-A3): forget this one, wait for the close 1000, then open a new one with the spawn fields
+  get killEpoch(): number | undefined { return this.epoch ?? SESS[this.n.id]?.createdAt; }
+  private processSerial = 0;
+  get processVersion(): number { return this.processSerial; }
+  private connectedEpoch(): number | undefined {
+    const s = SESS[this.n.id], ep = this.epoch;
+    if (ep != null && !this.disposed && !this.gone && !this.missing && !this.parked && !this.restarting &&
+      this.helloSeen && this.ws?.readyState === 1 && (!s || s.createdAt === ep) && this.matchesViewer(s)) return ep;
+  }
+  endEpoch(): number | undefined { return this.sum?.alive ? this.connectedEpoch() : undefined; }
+  // Start new session: forget this one, wait for the close 1000, then spawn.
   restart() {
     if (this.agents || this.restarting || this.disposed) return;
     if (this.gone || this.missing) return this.renew();
-    if (!this.send({ t: 'kill', forget: true }, { t: 'kill' })) return toast(this.n.name + ': not connected; reconnect first');
-    this.restarting = true; this.ended = this.epoch; this.schedule();
+    const epoch = this.connectedEpoch(), process = this.processVersion, navigation = viewNavigation, alive = !!this.sum?.alive;
+    if (epoch === undefined) return toast(this.n.name + ': not connected; reconnect first');
+    nativeConfirm({
+      title: 'Start a new session?', confirm: 'Start new session',
+      message: this.n.name + (alive ? ' · this ends the current process and starts a new session.' : ' · this replaces the previous session and transcript.'),
+    }, () => {
+      if (viewNavigation !== navigation || S.nodes[this.n.id] !== this.n || live[this.n.id]?.backend !== this ||
+        this.connectedEpoch() !== epoch || this.processVersion !== process || !!this.sum?.alive !== alive)
+        return toast('The session changed. Request a new session again.');
+      if (!this.send({ t: 'kill', forget: true, epoch }, { t: 'kill' })) return;
+      this.restarting = true; this.ended = epoch; this.schedule();
+    });
   }
   renew() {
     const old = this.ws; this.ws = null; try { old?.close(); } catch {}
     this.restarting = false; this.missing = false; this.gone = false; this.failed = null; this.sum = null; this.session = {}; this.draftEdited();
     this.clear(); this.spawn = true; this.tries = 0; this.connect();
   }
-  end() { this.send({ t: 'kill', forget: false }, { t: 'end' }); }   // the card stays, detached and revivable
+  end() {
+    const epoch = this.endEpoch();
+    if (epoch !== undefined) this.send({ t: 'kill', forget: false, epoch }, { t: 'end' });
+  }
   // The card goes: forget the session. Without an open socket the kill waits for the server (as for PTY cards).
   kill() {
     if (this.agents) return this.dispose();
     if (this.disposed) return;
-    const ws = this.ws, epoch = this.epoch, ended = this.gone || this.missing;
-    if (!ended && this.opened && ws?.readyState === 1) {
-      this.stop(); ws.send(JSON.stringify({ t: 'kill', forget: true }));
-      setTimeout(() => { try { ws.close(); } catch {} }, 5000);   // the web closes 1000 after the ok; the hub has the kill either way
+    const ws = this.ws, epoch = this.killEpoch, ended = this.gone || this.missing;
+    if (!ended && this.opened && ws?.readyState === 1 && (epoch !== undefined || this.spawn)) {
+      this.stop();
+      if (epoch !== undefined && !this.spawn) {
+        ws.send(JSON.stringify({ t: 'kill', forget: true, epoch }));
+        setTimeout(() => ws.close(), 5000);   // close 1000 normally follows the kill acknowledgement
+      } else {
+        // The spawn has gone out but its identity is not known yet. Reap only what this open created.
+        ws.onmessage = ev => {
+          let m: AcpServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
+          if (m.t !== 'hello') return;
+          ws.onmessage = null;
+          if (m.status === 'new') ws.send(JSON.stringify({ t: 'kill', forget: true, epoch: m.info.createdAt }));
+          setTimeout(() => ws.close(), 5000);
+        };
+      }
       return;
     }
     this.dispose();
-    if (!ended) new Reap('/acp', { t: 'open', id: this.n.id, since: this.seq }, { t: 'kill', forget: true }, (m: Extract<AcpServerMsg, { t: 'hello' }>) => epoch == null || m.info?.createdAt === epoch);
+    if (!ended && epoch !== undefined) new Reap('/acp', { t: 'open', id: this.n.id, since: this.seq, epoch },
+      { t: 'kill', forget: true, epoch }, (m: Extract<AcpServerMsg, { t: 'hello' }>) => m.info?.createdAt === epoch);
   }
   stop() {
     this.disposed = true;
@@ -1100,7 +1136,7 @@ export class AcpBackend implements CardBackend {
         if (it) { this.waiting.delete(id); it.text = it.host + ': completed'; this.changed.add(it); } else this.add({ k: 'note', text: 'completed' });
         break;
       }
-      case 'spawn': this.authNeeded = false; this.add({ k: 'note', text: ev.via === 'revive' ? 'agent restarted to revive the session' : 'agent started' }); break;
+      case 'spawn': this.processSerial++; this.authNeeded = false; this.add({ k: 'note', text: ev.via === 'revive' ? 'agent restarted to revive the session' : 'agent started' }); break;
       case 'session': {
         const mode = (ev.modes as JsonObject | null)?.currentModeId;
         this.session.configOptions = ev.configOptions;
@@ -1116,7 +1152,7 @@ export class AcpBackend implements CardBackend {
         break;
       case 'config': this.session.configOptions = ev.configOptions; this.syncStatus(); break;
       case 'notice': this.add({ k: 'note', cls: ev.level === 'error' ? 'err' : ev.level === 'warn' ? 'warn' : '', text: vtext(ev.text) }); break;
-      case 'exit': this.add({ k: 'note', text: 'agent exited' + (ev.reason ? ' (' + vtext(ev.reason) + ')' : '') }); break;
+      case 'exit': this.processSerial++; this.add({ k: 'note', text: 'agent exited' + (ev.reason ? ' (' + vtext(ev.reason) + ')' : '') }); break;
     }
   }
   update(u: JsonObject, from: number, ts: number, sessionId?: string) {

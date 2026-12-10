@@ -1,11 +1,11 @@
-import { confirmDel, copyText, SESS } from '../board/connection';
+import { copyText, SESS } from '../board/connection';
 import { DESK, dirty } from '../board/persistence';
 import { cam, lastLod } from './camera';
 import { registerEdges, renderEdges, renderLinks } from './edges';
 import { renderInk } from './ink';
 import { byOrder, DECK, descendants, evWorld, FICON, foldTarget, FSHAPES, fullPath, growFolder, kidsOf, KIND_GLYPH, PAD,
   relayout, relayoutInner, restack, SEP, separate, setMode, stashed, tileFolder } from './layout';
-import { anchorAtCursor, confirmSessionKill, jumpBuffer, jumpNode, jumpRef, pipeFrom, refFrom, removeNode, spawnChild } from './nodes';
+import { anchorAtCursor, confirmSessionKill, jumpBuffer, jumpNode, jumpRef, pipeFrom, refFrom, requestRemoveNode, spawnChild } from './nodes';
 import { adopt, clearDrop, dropInto, hoverDrop, jumpFolder, pickToggle, renderDeck, SEL, startFolderDrag } from './selection';
 import { renderTags, TAG_FILTER, tagsOf } from './tags';
 import { agentLabel, mountAcp, registerAcpCommands } from '../cards/agent';
@@ -57,14 +57,14 @@ function mountFrame(n: FrameNode) {
     + '<button class="hb" data-m="stack" title="Stack: collapse everything into a deck of cards">❐</button></span>'
     + '<button class="hb fshape" title="Change the shape: folder, box, round">◐</button>'
     + '<button class="hb fws" title="Workspace: enter this folder or step out of it">⌂</button>'
-    + '<button class="hb fdel" title="Delete folder (click twice); its items move up one level">✕</button></div>'
+    + '<button class="hb fdel" title="Delete folder; its items move up one level">✕</button></div>'
     + '<div class="fgrid"></div><div class="fcols"></div><div class="frows"></div><div class="deck" hidden></div><div class="rse" title="Drag: width"></div><div class="rsb" title="Drag: height"></div><div class="rs" title="Drag to resize the folder. Packed: items re-flow and shrink to fit; small enough and they stack. Tiled: panes retile."></div>';
   const ink = svgEl('svg', { class: 'ink' }); e.append(ink);
   framesEl.append(e);
   const L = live[n.id] = { el: e, ink };
   placeFrame(n);
   const label = $('.flabel', e)!, name = $('.fname', e)!;
-  $('.fdel', e)!.onclick = ev => { ev.stopPropagation(); confirmDel(ev.currentTarget as HTMLElement, () => removeNode(n.id)); };
+  $('.fdel', e)!.onclick = ev => { ev.stopPropagation(); requestRemoveNode(n); };
   $$('.fmodes button', e).forEach(b => {
     const command = `wb-folder-${b.dataset.m}` as const;
     b.title += ' Shift-click: cascade it to every nested folder.';
@@ -218,8 +218,8 @@ function mountNode(n: BoardNode): MountedLive {
     B('↗', n.alias ? 'Jump to the real node' : n.dir ? 'Open: this directory becomes a folder' : 'Open', 'wb-ghost-open');
   }
   if (n.kind === 'acp' || n.kind === 'term' && n.backend === 'pty') B('■', 'Kill session', 'wb-session-kill').classList.add('session-kill');
-  const del = button('✕', 'Delete (click twice)'); del.classList.add('hdel');
-  del.onclick = ev => { ev.stopPropagation(); confirmDel(del, () => removeNode(n.id)); };
+  const del = button('✕', 'Delete'); del.classList.add('hdel');
+  del.onclick = ev => { ev.stopPropagation(); requestRemoveNode(n); };
   place(n); updateTitle(n);
   if (n.kind === 'term') mountTerm(n, L);
   else if (n.kind === 'buffer') mountBuffer(n, L);
@@ -475,7 +475,7 @@ function registerCardCommands() {
   card('wb-card-branch', 'Branch the active shell or agent', ['term', 'acp'], n => { spawnChild(n); });
   card('wb-card-pipe', 'Send the selection along pipe edges', ['term', 'buffer', 'acp', 'pdf'], pipeFrom);
   card('wb-card-reference', 'Pin the selection as a reference card', ['term', 'buffer'], refFrom);
-  card('wb-session-kill', 'End the active card’s session (the card stays)', ['term', 'acp'], n => {
+  card('wb-session-kill', 'Request to end the active card’s session (the card stays)', ['term', 'acp'], n => {
     const L = live[n.id]; if (L) confirmSessionKill(n, L);
   });
   card('wb-page-anchor', 'Drop a named anchor at the cursor', ['buffer'], anchorAtCursor);

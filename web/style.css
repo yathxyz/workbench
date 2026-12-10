@@ -424,7 +424,6 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .side-wrap .body { flex: 1; min-height: 0; position: relative; inset: auto; }
 .side-wrap .ag-in { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 8px); }
 .side-wrap .ag-in textarea { min-height: 64px; }
-.hb.armed { color: var(--ink-red); background: var(--accent-soft); }
 @media (max-width: 760px) { #side { width: 100%; } }
 
 /* graph */

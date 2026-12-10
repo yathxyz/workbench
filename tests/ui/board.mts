@@ -329,7 +329,7 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
     return { card: c(document.querySelector(`.node[data-id="${n}"] .hdr .name`)!.getBoundingClientRect()), folder: c(document.querySelector(`.frame[data-id="${f}"] .fname`)!.getBoundingClientRect()),
       bg: { x: Math.round(card.left + 20), y: Math.round(card.bottom + 120) }, inside: { x: Math.round(fr.left + 60), y: Math.round(fr.top + 80) } };
   }, ids);
-  const r = {} as { card: N65Menu; folder: N65Menu; bg: N65Menu; inside: N65Menu; shift: N65Menu; input: N65Menu; made: { dx: number; dy: number } | null; armed: { kept: boolean; open: boolean; sel: string | null | undefined }; deleted: boolean };
+  const r = {} as { card: N65Menu; folder: N65Menu; bg: N65Menu; inside: N65Menu; shift: N65Menu; input: N65Menu; made: { dx: number; dy: number } | null; confirmation: { kept: boolean; palette: boolean }; deleted: boolean };
   r.card = await rc(pts.card); await close();
   r.folder = await rc(pts.folder); await close();
   r.bg = await rc(pts.bg); await close();
@@ -341,19 +341,18 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   await p.evaluate(n => { const i = document.createElement('input'); i.id = 'rc-in'; i.style.cssText = 'position:relative;z-index:9'; window.__canvas.live[n].body.append(i); }, ids.n);
   const ip = await p.evaluate(() => { const b = document.getElementById('rc-in')!.getBoundingClientRect(); return { x: Math.round(b.left + 10), y: Math.round(b.top + b.height / 2) }; });
   r.input = await rc(ip);
-  await rc(pts.card); await pick('Delete'); await sleep(200);   // the first pick only asks again
-  r.armed = await p.evaluate(n => ({ kept: !!window.__canvas.S.nodes[n], open: !document.getElementById('palette')!.hidden,
-    sel: document.querySelector('#pal-list .pi.sel .l')?.textContent }), ids.n);
-  await pick('Delete: pick again to confirm'); await sleep(200);
+  await rc(pts.card); await pick('Delete');
+  r.confirmation = await p.evaluate(n => ({ kept: !!window.__canvas.S.nodes[n], palette: !document.getElementById('palette')!.hidden }), ids.n);
+  await p.locator('dialog.host-confirm:modal').getByRole('button', { name: 'Delete card', exact: true }).click();
   r.deleted = await p.evaluate(n => !window.__canvas.S.nodes[n], ids.n);
   await p.evaluate(({ f }) => { const C = window.__canvas; for (const k of C.kidsOf(f)) C.removeNode(k.id); C.removeNode(f); Object.assign(C.S.cam, window.__rcCam); C.applyCam(); }, ids);
   const has = (o: N65Menu, ...ls: string[]) => o.open && o.at && ls.every(l => o.labels.includes(l));
   const native = (o: N65Menu, before: number) => !o.open && o.cm.length === before + 1 && o.cm.at(-1) === false;
-  check('N65: right-click opens the palette at the pointer: a card\'s actions with Delete, a folder\'s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete removes the card on its second pick',
+  check('N65: right-click opens the palette at the pointer: a card\'s actions with Delete, a folder\'s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete asks for native confirmation',
     has(r.card, 'Delete', 'Tag…', 'Arrange: move and resize with the keys') && r.card.active === ids.n && Math.abs(r.card.x - pts.card.x) < 24 && Math.abs(r.card.y - pts.card.y) < 24
       && has(r.folder, 'Free', 'Workspace', 'Delete the folder (its items move up one level)') && !r.folder.labels.some(l => /unreachable|List this directory|click twice/.test(l)) && r.folder.active === ids.f
       && has(r.bg, 'New page here', 'New shell here', 'New folder here', 'Fit everything') && has(r.inside, 'New page here')
-      && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.armed.kept && r.armed.open && r.armed.sel === 'Delete: pick again to confirm' && r.deleted,
+      && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.confirmation.kept && !r.confirmation.palette && r.deleted,
     JSON.stringify({ pts, ...r }));
 }
 // N66 (F-A34): closing the menu gives the keys back to the shell; the menu key follows the keys (the dock's terminal),
