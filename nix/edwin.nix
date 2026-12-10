@@ -14,6 +14,7 @@ let
     inherit (upstream.edwind) src;
     patches = [
       ./edwin-workbench.patch
+      ./edwin-process-report.patch
     ];
   };
   # Selection notifications live in the browser; they do not change the

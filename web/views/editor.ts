@@ -10,6 +10,7 @@ import { runCommand } from '../shell/view-commands';
 import { checkedFile, stillAtSearchPoint, type SearchPoint } from './checked-file';
 import { mountEditorNotes, type BindEditorNotes } from './editor-notes';
 import { hideEditorBacklinks } from './editor-backlinks';
+import { processReportFrame, type ProcessSource } from './process-list';
 import { focusView, type ViewContext } from './registry';
 import { beginVisit, isJournal, openView, pages, pageText, sortPages, VIEW, viewFocusIntent, viewNavigation } from './switch';
 
@@ -17,7 +18,7 @@ import { beginVisit, isJournal, openView, pages, pageText, sortPages, VIEW, view
 // replica, so anchors, ink and backlinks follow its edits. Without Edwin it shows the page snapshot.
 interface EdViewState { node: PageNode | null; frame?: EdwinFrame | null; pre?: HTMLElement | null }
 export const ED: EdViewState = { node: null };
-let context: ViewContext, current: TextRef | null = null, life: AbortController | null = null, position: number | undefined;
+let context: ViewContext, current: TextRef | ProcessSource | null = null, life: AbortController | null = null, position: number | undefined;
 let bound: EdwinBuffer | null = null;
 let searchPoint: SearchPoint | undefined;
 let bindNotesFrame: BindEditorNotes;
@@ -90,19 +91,20 @@ export async function openEditorTarget(t: JsonObject): Promise<void> {
   }
   return edLoad(ref, page, pos, true, line);
 }
+export function openEditorProcessReport(ref: ProcessSource) { return edLoad(ref, null); }
 export function edRetry() {
   const n = ED.node;
   if (n && S.nodes[n.id] === n && ED.pre && VIEW === 'editor' && FR.online && !FR.hold.has(n.id)) void edLoad({ kind: 'page', id: n.id }, n, position, edOwnsFocus()).catch(() => {});
 }
-async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = true, line?: number) {
+async function edLoad(ref: TextRef | ProcessSource, n: PageNode | null, pos?: number, focus = true, line?: number) {
   const checked = checkedFile(ref), resumePoint = ref === current ? searchPoint : undefined;
   edHide();
   const { signal } = life = new AbortController();
   // A refused or superseded selection must never resume as an unchecked id.
-  ED.node = n; current = checked ? null : ref;
+  ED.node = n; current = checked ? null : ref.kind === 'process-list' ? { kind: 'process-list' } : ref;
   position = pos; searchPoint = resumePoint;
   if (n) context.state.write({ page: n.id });
-  const label = n ? pathOf(n.id) : ref.kind === 'file' ? ref.path : ref.id;
+  const label = n ? pathOf(n.id) : ref.kind === 'file' ? ref.path : ref.kind === 'process-list' ? 'Edwin processes' : ref.id;
   $('#ed-crumb')!.textContent = label;
   $('#ed-canvas')!.hidden = !n;
   $('.ed-info')!.hidden = !n;
@@ -122,7 +124,8 @@ async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = tr
   const root = el('div', 'fr-ed');
   host.replaceChildren(el('div', 'fr-snap', n && !n.buf ? 'Moving this page to edwind…' : 'Opening…'), root);
   try {
-    const { frame, buffer } = await context.frame(root, ref, signal, checked ? { checked } : undefined);
+    const { frame, buffer } = ref.kind === 'process-list' ? await processReportFrame(root, ref, signal)
+      : await context.frame(root, ref, signal, checked ? { checked } : undefined);
     if (signal.aborted) return;
     if (checked) { searchPoint = checked.jump(frame); current = ref; }
     ED.frame = frame; bound = buffer;
