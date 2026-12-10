@@ -733,6 +733,7 @@ interface EdwinMarker {
 /* An Edwin buffer: text, point and mark, and its sync state. */
 interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
+  file: string | null;
   pt: number; mark: number | null; markActive: boolean;
   rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
   marker(pos: number, type: 'before' | 'after'): EdwinMarker;
@@ -757,6 +758,7 @@ interface EdwinFrame {
 interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
+  Store: { list(): string[]; get(name: string): string | null; set(name: string, value: string): boolean; del(name: string): void };
   E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
@@ -770,6 +772,8 @@ interface EdwinApi {
     buffers: Map<string, EdwinBuffer>; state: string; cid: string; pendingUndo: unknown;
   };
   hooks: {
+    recentFiles?: () => string[];
+    visited?: (buffer: EdwinBuffer, file: string, fresh: boolean) => void;
     openPage?: (name: string) => unknown;
     leaveFrame?: (f: EdwinFrame) => unknown;
     linkNames?: () => { name: string; ann: string }[];
@@ -871,6 +875,10 @@ interface Window {
     storage: { get(key: string): string | null; set(key: string, value: string): boolean; remove(key: string): void; keys(): string[] };
   };
   Ed: EdwinApi;
+  EdPool: {
+    JOB_LIMIT: number;
+    map<Item, Result>(name: string, items: Item[], options: { buffersFor(item: Item): EdwinBuffer[]; args: unknown; chunk: number; priority: 'ui'; fallback: 'local'; timeout: number }): Promise<Result[]>;
+  };
   L: EdwinLisp;
   Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null; idAtPoint?(buffer: EdwinBuffer): string | null };
 }

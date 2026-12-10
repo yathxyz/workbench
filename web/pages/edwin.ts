@@ -966,6 +966,17 @@ const frScratch = new Map<string, WeakRef<EdwinBuffer>>();
 const frScratchIds = new WeakMap<EdwinBuffer, string>();
 const frOwnedScratch = new WeakSet<EdwinBuffer>();
 
+// Only known text owners may enter cross-buffer completion. In particular a
+// renamed prompt, held-note editor or image report is not a user scratch.
+export function frFinderBuffer(b: EdwinBuffer, storeFiles?: ReadonlySet<string>): boolean {
+  if (b.name.startsWith(' ')) return false;
+  if (b.shared) return b.sver >= 0 && !b.id.startsWith('name:') && typeof b.meta?.file === 'string' &&
+    FR.Ed?.sync.buffers.get(b.id) === b && !FR.claimed.has(b.id) && !frHeld(b.id);
+  if (!b.file) return frOwnedScratch.has(b);
+  return !b.brainNote && !ACP_DRAFTS.has(b) && !ACP_READERS.has(b) &&
+    (storeFiles ? storeFiles.has(b.file) : FR.Ed!.Store.get(b.file) !== null);
+}
+
 function frForgetScratch() {
   const b = FR.L!.call('current-buffer') as EdwinBuffer, id = frScratchIds.get(b);
   if (id !== undefined) {

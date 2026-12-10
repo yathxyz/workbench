@@ -13,6 +13,7 @@ import { openPage } from '../pages/links';
 import { roText } from '../pages/readonly';
 import { ringNote } from '../places/ring';
 import { toast } from '../shell/chrome';
+import { mountFileFinder } from '../shell/file-finder';
 import { cancelKeySurface } from '../shell/keyboard';
 import { openPicker, palSearch } from '../shell/palette';
 import { viewChoices, viewCommands } from '../shell/view-commands';
@@ -272,7 +273,9 @@ export function registerViews(): void {
       if (!G.N.has(id)) throw new Error('No visible graph node: ' + id);
       graphSelect(id); graphCenter(id);
     } }),
-    boardView('editor', 'Editor', { mount(ctx) { mountEditor(ctx); mountProcessList(ctx); mountEditorBacklinks(ctx); }, enter: edEnsure, leave: edHide, enterOnTarget: false,
+    boardView('editor', 'Editor', { mount(ctx) {
+      mountEditor(ctx); mountProcessList(ctx); mountEditorBacklinks(ctx); mountFileFinder(ctx);
+    }, enter: edEnsure, leave: edHide, enterOnTarget: false,
       targets: VIEW_TARGETS.editor, prepare: prepareProcessList, receive: openEditorTarget }),
     editorLayout,
     imageView,
