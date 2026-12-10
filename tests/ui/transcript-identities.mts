@@ -1,3 +1,4 @@
+import { newDaemonPage } from './daemon.mts';
 import { routeSocket } from './native-socket.mts';
 import type { Page, WebSocketRoute } from 'playwright-core';
 import { check, until } from './shared.mts';
@@ -5,7 +6,8 @@ import { check, until } from './shared.mts';
 // A separate page: the fixture replaces only its /acp journal and the session feed on its local /rpc.
 // No fixture session, prompt, or key is sent to the hub; read closed ranges from Edwin itself.
 export async function transcriptIdentities(parent: Page) {
-  const p = await parent.context().newPage();
+  // Playwright installs the clock (including performance.mark) on the whole context.
+  const p = await newDaemonPage({ isolated: true });
   const sessions: SessionSummary[] = Array.from({ length: 19 }, (_, i) => ({
     sid: 'n81_ids_' + i, kind: 'acp', host: 'local', createdAt: 1000 + i, updatedAt: 1000 + i,
     alive: true, viewers: 0, cwd: '/', fault: null, state: 'idle', acp: { agent: 'stub', agentSessionId: 'id' + i,
