@@ -20,6 +20,8 @@ interface AcpMockOpts {
 // agent. `script(s, n)` answers the n-th open of a card; `s.on` takes the frames after it.
 await section('acp mocked', async () => {
   const P = await ctx.newPage(); watchErrors(P);
+  let rpc: TailPw.WebSocketRoute;
+  await routeSocket(P, /\/rpc$/, ws => { ws.connectToServer(); rpc = ws; });
   const socks: AcpMockSock[] = []; let script: (s: AcpMockOpen, n: number) => void = () => {};
   await routeSocket(P, /\/acp$/, ws => {
     const s: AcpMockSock = { ws, sent: [] }; socks.push(s);
@@ -48,14 +50,12 @@ await section('acp mocked', async () => {
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m1);
 
     // F-A5 and F-A1: a prompt lost with its socket stays in the composer; the reconnect sends since and epoch; reset clears
-    let echo = false;
     script = (s, n) => {
       if (n === 1) { send(s, hello(s.open.id, 1000, 2), ev(1, 'spawn', { pid: 1, via: 'new' }), ev(2, 'session', { via: 'new', sessionId: 'a' }), { t: 'replayed', head: 2, truncated: false }); s.on = o => { if (o.t === 'prompt') s.ws.close({ code: 1011 }); }; }
       else if (n === 2) {
         send(s, hello(s.open.id, 1000, 3), ev(3, 'update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'still here' }, messageId: 'x' } }), { t: 'replayed', head: 3, truncated: false });
-        s.on = o => { if (o.t === 'prompt') { echo = true; send(s, ev(4, 'prompt', { prompt: o.blocks, submissionId: o.submissionId })); setTimeout(() => s.ws.close({ code: 1011 }), 300); } };
       } else if (n === 3) {
-        send(s, hello(s.open.id, 2000, 2, { reset: true }), ev(1, 'spawn', { pid: 2, via: 'new' }), ev(2, 'permission', { toolCall: { toolCallId: 't1', title: 'Edit a file', kind: 'edit' }, options: [{ optionId: 'y', name: 'Allow', kind: 'allow_once' }, { optionId: 'n', name: 'Reject', kind: 'reject_once' }] }), { t: 'replayed', head: 2, truncated: false });
+        send(s, hello(s.open.id, 1000, 2, { reset: true }), ev(1, 'spawn', { pid: 2, via: 'new' }), ev(2, 'permission', { toolCall: { toolCallId: 't1', title: 'Read fixture', kind: 'read' }, options: [{ optionId: 'n', name: 'Reject', kind: 'reject_once' }] }), { t: 'replayed', head: 2, truncated: false });
         s.on = o => { if (o.t === 'permission') send(s, { t: 'error', error: 'stale', code: 'stale', rid: o.rid }); if (o.t === 'kill' && o.forget) setTimeout(() => s.ws.close({ code: 1000 }), 300); };
       } else send(s, hello(s.open.id, 3000, 1, { state: 'done', seen: 0 }), ev(1, 'spawn', { pid: 3, via: 'new' }), { t: 'replayed', head: 1, truncated: false });
     };
@@ -63,17 +63,32 @@ await section('acp mocked', async () => {
     const TEXT = 'mocked prompt';
     await acpSay(P, m2, TEXT);
     const back = await until(async () => { const v = await acpView(P, m2); return opensOf(m2).length === 2 && v!.promptable && v!.asst === 1 ? v : null; }, 10000), o2b = opensOf(m2)[1]?.open;
-    check('F-A5 (mocked): a prompt whose socket dropped before the echo is back in the composer, editable, after the reconnect; the reconnect sends since and epoch',
-      !!back && back.ta === TEXT && !back.ro && back.go === 'Send' && o2b?.since === 2 && o2b.epoch === 1000 && !('agent' in o2b), JSON.stringify({ back: back && { ta: back.ta, ro: back.ro, go: back.go }, o2b }));
-    await acpSay(P, m2, TEXT);
-    const cleared = await until(async () => { const v = await acpView(P, m2); return echo && v!.ta === '' && !v!.ro ? v : null; }, 5000);
-    check('F-A5 (mocked): the echo of this tab\'s prompt empties the composer', !!cleared, JSON.stringify(await acpView(P, m2)));
-    const reset = await until(async () => { const v = await acpView(P, m2); return opensOf(m2).length === 3 && v!.epoch === 2000 && v!.perm === 1 ? v : null; }, 10000), o3 = opensOf(m2)[2]?.open;
-    check('F-A1 (mocked): a hello with reset clears the transcript and the replay from seq 1 rebuilds it, with the pending permission', !!reset && o3?.since === 4 && o3.epoch === 1000 && reset.asst === 0 && !reset.items.some(x => x.startsWith('user:')) && reset.seq === 2, JSON.stringify({ o3, items: reset?.items, seq: reset?.seq }));
-    await acpClick(P, m2, '.ag-perm button[data-kind="allow_once"]');
+    const card = P.locator(`.node[data-id="${m2}"]`), ordinary = card.locator('button[type=submit]'), ta = card.locator('.ag-in textarea');
+    const retry = card.getByRole('button', { name: /send again.*earlier prompt may already have been delivered/i });
+    const prompts = () => opensOf(m2).flatMap(s => s.sent.filter(m => m.t === 'prompt'));
+    await ta.press('End'); await ta.press('x'); await ta.press('Enter');
+    check('F-A5 (mocked): after reconnect without an echo, ordinary edits and Enter cannot resubmit the held prompt',
+      !!back && back.ro && await ta.inputValue() === TEXT && await ordinary.isDisabled() && await retry.isVisible() && prompts().length === 1 &&
+      o2b?.since === 2 && o2b.epoch === 1000 && !('agent' in o2b), { back, o2b, prompts: prompts() });
+    await retry.click();
+    const first = prompts()[0], resentPrompt = await until(() => prompts()[1], 5000);
+    check('F-A5 (mocked): only the warned resend repeats the original key, epoch and exact prompt',
+      !!first.submissionId && resentPrompt?.submissionId === first.submissionId && resentPrompt.epoch === first.epoch &&
+      JSON.stringify(first.blocks) === JSON.stringify([{ type: 'text', text: TEXT }]) && JSON.stringify(resentPrompt.blocks) === JSON.stringify(first.blocks));
+    const reconnected = opensOf(m2)[1];
+    send(reconnected, ev(4, 'prompt', { prompt: first.blocks, submissionId: 'other-tab-key' }));
+    await until(async () => (await acpView(P, m2))?.seq === 4, 5000);
+    check('F-A5 (mocked): identical text under a different submission key does not resolve the draft', await ta.inputValue() === TEXT && await ordinary.isDisabled());
+    send(reconnected, ev(5, 'prompt', { prompt: first.blocks, submissionId: first.submissionId }));
+    const cleared = await until(async () => { const v = await acpView(P, m2); return v?.seq === 5 && !v.ta && !v.ro; }, 5000);
+    check('F-A5 (mocked): the matching echo empties and unlocks the composer without further dispatch', cleared && prompts().length === 2);
+    await reconnected.ws.close({ code: 1011 });
+    const reset = await until(async () => { const v = await acpView(P, m2); return opensOf(m2).length === 3 && v!.epoch === 1000 && v!.perm === 1 ? v : null; }, 10000), o3 = opensOf(m2)[2]?.open;
+    check('F-A1 (mocked): a same-incarnation reset clears the transcript and rebuilds from seq 1, with the pending permission', !!reset && o3?.since === 5 && o3.epoch === 1000 && reset.asst === 0 && !reset.items.some(x => x.startsWith('user:')) && reset.seq === 2, JSON.stringify({ o3, items: reset?.items, seq: reset?.seq }));
+    await acpClick(P, m2, '.ag-perm button[data-kind="reject_once"]');
     const answer = await until(() => opensOf(m2)[2].sent.find(m => m.t === 'permission'), 5000);   // the route hears it a little later
     const stale = await until(async () => /belongs to an ended session/.test(await toastOf(P)) && (await acpView(P, m2))!.perm === 0, 5000);
-    check('F-A2 (mocked): an answer carries the epoch and the option; stale toasts "this request belongs to an ended session" and drops the panel', answer?.req === 2 && answer.epoch === 2000 && answer.outcome?.outcome === 'selected' && answer.outcome.optionId === 'y' && answer.rid != null && stale, JSON.stringify({ answer, toast: await toastOf(P) }));
+    check('F-A2 (mocked): an answer carries the epoch and the option; stale toasts "this request belongs to an ended session" and drops the panel', answer?.req === 2 && answer.epoch === 1000 && answer.outcome?.outcome === 'selected' && answer.outcome.optionId === 'n' && answer.rid != null && stale, JSON.stringify({ answer, toast: await toastOf(P) }));
     // F-A3: Start new session waits for the close 1000, never shows ended, and opens fresh; seen goes for a done state
     await P.evaluate((id: string) => {
       const C = window.__canvas, L = C.live[id], b = L.hdr.querySelector('.badge'); window.__m3 = [];
@@ -87,12 +102,12 @@ await section('acp mocked', async () => {
     const fresh = await until(async () => { const v = await acpView(P, m2); return v!.epoch === 3000 ? v : null; }, 10000), o4 = opensOf(m2)[3]?.open, badges = await P.evaluate(() => [...new Set(window.__m3)]);
     const kill = opensOf(m2)[2].sent.find(m => m.t === 'kill'), seen = await until(() => opensOf(m2)[3]?.sent.find(m => m.t === 'seen'), 5000);
     check('F-A3 (mocked): Start new session sends kill forget, shows ending…, waits for the close, then opens with agent and cwd from since 0 and a fresh transcript',
-      kill?.forget === true && kill.epoch === 2000 && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
+      kill?.forget === true && kill.epoch === 1000 && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
     check('§3.4.6 (mocked): a done card that is active in a visible, focused page sends seen with the head seq', seen?.seq === 1, JSON.stringify(opensOf(m2)[3]?.sent));
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m2);
 
     // ROB-2: a panel left from an ended incarnation never answers the new one's request, even one with the same req
-    const permEv = (seq: number, title: string) => ev(seq, 'permission', { toolCall: { toolCallId: 't' + seq, title, kind: 'execute' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] });
+    const permEv = (seq: number, title: string) => ev(seq, 'permission', { toolCall: { toolCallId: 't' + seq, title, kind: 'read' }, options: [{ optionId: 'n', name: 'Reject', kind: 'reject_once' }] });
     const mocked = (name: string) => P.evaluate(([name, cwd]: string[]) => window.__canvas.addNode({ kind: 'acp', name, agent: 'stub', cwd, x: 3000, y: 3400, w: 560, h: 420, _spawn: false }).id, [name, ACWD]);
     script = (s, n) => {
       if (n === 1) send(s, hello(s.open.id, 4000, 2), ev(1, 'spawn', { pid: 4, via: 'new' }), permEv(2, 'Old tool'), { t: 'replayed', head: 2, truncated: false });
@@ -100,16 +115,20 @@ await section('acp mocked', async () => {
     };
     const m3 = await mocked('m3');
     await until(async () => (await acpView(P, m3))?.perm === 1, 5000);
-    await P.evaluate((id: string) => { window.__oldAllow = window.__canvas.live[id].body.querySelector('.ag-perm button[data-kind="allow_once"]'); }, m3);
+    const oldChoice = await P.locator(`.node[data-id="${m3}"] .ag-perm button[data-kind="reject_once"]`).elementHandle();
     opensOf(m3)[0].ws.close({ code: 1011 });
-    const fresh3 = await until(async () => { const v = await acpView(P, m3); return v!.epoch === 5000 && v!.perm === 1 ? v : null; }, 10000);
-    const oldGone = await P.evaluate(() => { window.__oldAllow.click(); return !window.__oldAllow.isConnected; });
-    await sleep(300);
-    const leaked = opensOf(m3)[1]?.sent.filter(m => m.t === 'permission') || [];
-    await acpClick(P, m3, '.ag-perm button[data-kind="allow_once"]');
-    const own = await until(() => opensOf(m3)[1]?.sent.find(m => m.t === 'permission'), 5000);
-    check('ROB-2 (mocked): after a hello with reset, a click on the old incarnation\'s panel sends nothing; the new panel answers with the new epoch',
-      !!fresh3 && oldGone && !leaked.length && own?.req === 2 && own.epoch === 5000, JSON.stringify({ fresh: !!fresh3, oldGone, leaked, own }));
+    const unavailable = await until(async () => { const v = await acpView(P, m3); return opensOf(m3).length === 2 && v?.st === 'exited' && !v.promptable; }, 10000);
+    check('ROB-2 (mocked): a replacement hello cannot rearm the old choice or bind the existing card to a new request',
+      unavailable && await oldChoice!.evaluate(b => !b.isConnected || (b as HTMLButtonElement).disabled) &&
+      !(await P.locator(`.node[data-id="${m3}"]`).getByText('New tool', { exact: true }).count()) && !opensOf(m3)[1].sent.some(m => m.t === 'permission'));
+    rpc!.send(JSON.stringify({ t: 'session', session: info(m3, 5000, 2) }));
+    await P.waitForFunction(id => window.__canvas.SESS[id]?.createdAt === 5000, m3);
+    await P.evaluate(async id => { window.__canvas.removeNode(id); await window.L.call('wb-adopt-orphan', [id]); }, m3);
+    await acpClick(P, m3, '.ag-perm button[data-kind="reject_once"]');
+    const own = await until(() => opensOf(m3)[2]?.sent.find(m => m.t === 'permission'), 5000);
+    check('ROB-2 (mocked): only an explicit attachment to the listed replacement can answer its request',
+      opensOf(m3)[2]?.open?.epoch === 5000 && own?.req === 2 && own.epoch === 5000 && own.outcome?.optionId === 'n', own);
+    await oldChoice!.dispose();
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m3);
 
     // §3.4.7: an answer lost with its socket can be given again after the reconnect; a request the hub no longer holds goes
@@ -119,11 +138,11 @@ await section('acp mocked', async () => {
     };
     const m4 = await mocked('m4');
     await until(async () => (await acpView(P, m4))?.perm === 2, 5000);
-    await acpClick(P, m4, '.ag-perm button[data-kind="allow_once"]');
+    await acpClick(P, m4, '.ag-perm button[data-kind="reject_once"]');
     const lost = await until(() => opensOf(m4)[0].sent.find(m => m.t === 'permission'), 5000);
     const panelOf = () => P.evaluate((id: string) => [...window.__canvas.live[id].body.querySelectorAll('.ag-perm')].map(p => p.querySelector('.tt').textContent + (p.classList.contains('sent') ? ' (sent)' : '')), m4);
     const again = await until(async () => { const ps = await panelOf(); return opensOf(m4).length === 2 && ps.length === 1 && ps[0] === 'First tool' ? ps : null; }, 10000);
-    await acpClick(P, m4, '.ag-perm button[data-kind="allow_once"]');
+    await acpClick(P, m4, '.ag-perm button[data-kind="reject_once"]');
     const resent = await until(() => opensOf(m4)[1]?.sent.find(m => m.t === 'permission'), 5000);
     check('§3.4.7 (mocked): an answer lost with its socket can be given again after the reconnect, and a request the hub no longer holds goes',
       lost?.req === 2 && !!again && resent?.req === 2 && resent.epoch === 6000, JSON.stringify({ lost: lost?.req, panels: await panelOf(), opens: opensOf(m4).length, resent }));
