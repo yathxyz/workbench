@@ -45,7 +45,7 @@ await section('Editor journal and indexed unlinked mentions', async () => {
     await visit(note); await button.click();
     const missing = mentions.getByRole('button', { name: `${gone}:1`, exact: true });
     await missing.waitFor(); fs.unlinkSync(path.join(H.notesDir, gone)); await missing.click();
-    await p.locator('#ed-host .fr-off', { hasText: /file not found/i }).waitFor();
+    await mentions.getByRole('status').filter({ hasText: /file not found/i }).waitFor();
     check('A vanished indexed result is refused, not recreated', !fs.existsSync(path.join(H.notesDir, gone)) && await nodes() === before);
 
     await visit(note);
@@ -73,4 +73,81 @@ await section('Editor journal and indexed unlinked mentions', async () => {
     check('Editor Today visits the canonical dated file, even when it has no card', fs.existsSync(path.join(H.notesDir, journal)) &&
       await p.locator('#ed-crumb').textContent() === journal && await nodes() === before);
   } finally { await p.close(); fs.rmSync(dir, { recursive: true, force: true }); for (const file of created) fs.rmSync(file, { force: true }); }
+});
+
+await section('Indexed mention selection and wire limits', async () => {
+  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const dir = fs.mkdtempSync(path.join(H.notesDir, 'mention-bounds-')), scope = path.basename(dir);
+  const note = `${scope}/beacon.md`, source = `${scope}/log.md`, title = `Beacon-${scope}`;
+  const line = `${'a'.repeat(800)} ${title} ${'z'.repeat(800)}`, lines = Array.from({ length: 85 }, (_, i) => `${line} ${i}`);
+  lines[1] = `Observed ${title}.`; lines[2] = `Also ${title}.`;
+  const dialog = p.getByRole('dialog', { name: 'Indexed unlinked mentions' });
+  try {
+    fs.writeFileSync(path.join(dir, 'beacon.md'), `---\ntitle: ${title}\n---\n`);
+    fs.writeFileSync(path.join(dir, 'log.md'), lines.join('\n'));
+    await p.waitForFunction(() => window.__perf?.frame?.online);
+    await p.evaluate(async note => {
+      const r = await window.Ed.sync.call({ cmd: 'notes-rebuild', args: [], ctx: {} });
+      if (r.error) throw new Error(r.error.report);
+      await window.__canvas.openView('editor', { kind: 'file', path: note });
+    }, note);
+    const wire = await p.evaluate(async note => {
+      const sync = window.Ed.sync, call = sync.call;
+      let bytes = 0, hits = 0;
+      sync.call = async req => {
+        const reply = await call(req);
+        if ('form' in req && req.buf === note) {
+          bytes += new TextEncoder().encode(reply.value).length;
+          hits += window.L.call('read', [reply.value])[1].length;
+        }
+        return reply;
+      };
+      try { await window.L.call('wb-editor-unlinked-mentions'); return { bytes, hits }; }
+      finally { sync.call = call; }
+    }, note);
+    const choice = dialog.getByRole('button', { name: `${source}:2`, exact: true }); await choice.waitFor();
+    const rows = dialog.locator('li'), example = (await rows.first().textContent())!, notice = await dialog.getByRole('status').textContent();
+    check('The serialized mention reply bounds the row count and excerpt size, shows the match and reports truncation',
+      wire.hits === 50 && wire.bytes > 0 && wire.bytes < 45_000 && await rows.count() === 50 && example.includes(title) && example.length < 450 &&
+      /first 50|limited to 50/i.test(notice!) && await rows.first().getByRole('button').isDisabled(),
+      { wire, exampleLength: example.length, notice });
+
+    // The title still matches, in the same column, but this is no longer the selected line.
+    const replacement = path.join(dir, 'replacement');
+    lines[1] = lines[1].slice(0, -1) + '!'; fs.writeFileSync(replacement, lines.join('\n'));
+    fs.renameSync(replacement, path.join(dir, 'log.md'));
+    const before = await p.evaluate(() => JSON.stringify(Object.keys(window.__canvas.S.nodes).sort()));
+    await choice.click();
+    await p.waitForFunction(source => window.__canvas.ED.frame?.buffer.id === source ||
+      /changed|stale/i.test(document.querySelector('dialog[open] [role=status]')?.textContent ?? ''), source);
+    const refused = await p.evaluate(() => ({ selected: window.__canvas.ED.frame?.buffer.id,
+      notice: document.querySelector('dialog[open] [role=status]')?.textContent,
+      nodes: JSON.stringify(Object.keys(window.__canvas.S.nodes).sort()) }));
+    check('A same-path replacement whose selected line changed is refused without placing a card',
+      refused.selected === note && /changed|stale/i.test(refused.notice ?? '') && refused.nodes === before, refused);
+
+    await p.evaluate(async note => {
+      await window.__canvas.openView('editor', { kind: 'file', path: note });
+      await window.L.call('wb-editor-unlinked-mentions');
+    }, note);
+    // Commit a real edit at frame delivery, after any preflight that read the shared replica.
+    // Restoring makeFrame inside the probe makes this a one-shot, scoped to this file.
+    await p.evaluate(source => {
+      const Ed = window.Ed, make = Ed.makeFrame;
+      Ed.makeFrame = (host, opts) => {
+        const f = make(host, opts);
+        if (opts.buffer.id === source) {
+          Ed.makeFrame = make;
+          Ed.applyOps(opts.buffer, [[0, '', 'New line at handoff\n']], 'local');
+        }
+        return f;
+      };
+    }, source);
+    await dialog.getByRole('button', { name: `${source}:3`, exact: true }).click();
+    await p.waitForFunction(source => window.__canvas.ED.frame?.buffer.id === source ||
+      /changed/i.test(document.querySelector('#ed-host .fr-off')?.textContent ?? ''), source);
+    check('Editing the verified replica during frame delivery cannot apply the obsolete mention position',
+      await p.evaluate(source => window.__canvas.ED.frame?.buffer.id !== source &&
+        /changed/i.test(document.querySelector('#ed-host .fr-off')?.textContent ?? ''), source));
+  } finally { await p.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
