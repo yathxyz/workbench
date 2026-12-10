@@ -94,7 +94,15 @@ await section('Editor layout acknowledges a borrowed ACP result only when it can
     await painted('echo: Covered reply', covered);
     check('A result painted behind the prompt editor stays unread',
       await editor.isVisible() && !await visible('echo: Covered reply') && (await find())!.seenSeq < covered);
-    await editor.getByRole('button', { name: 'Back', exact: true }).click();
+    const back = editor.getByRole('button', { name: 'Back', exact: true });
+    // The command closes its calling Edwin frame on the next turn. Give focus
+    // to the file after the trusted click but before that callback runs.
+    await back.evaluate(b => b.addEventListener('click', () =>
+      document.querySelector<HTMLElement>('#v-editor-layout .layout-group .ed-input')!.focus(), { once: true }));
+    await back.click();
+    await editor.waitFor({ state: 'detached' });
+    check('Closing the prompt editor does not take subsequent typing away from a newly focused file',
+      await fileInput.evaluate(e => e === document.activeElement));
     await readTail('Reading the uncovered result acknowledges it', 'echo: Covered reply', covered);
 
     const history = Array.from({ length: 90 }, (_, i) => `Past row ${i}`).concat('Baseline tail').join('\n');

@@ -919,6 +919,9 @@ export class AcpBackend implements CardBackend {
   }
   finishPrompt(send: boolean, focus = true) {
     const ed = this.editor; if (!ed || !this.disposed && this.parked) return;
+    // Send/Back defers destruction until Edwin has finished its command.
+    // Hand the keyboard back only if the closing editor still owns it.
+    const returnFocus = focus && ed.root.contains(document.activeElement);
     this.editor = null; ACP_DRAFTS.delete(ed.buf);
     const text = ed.buf.text;
     if (ed.buf.modified || text !== this.L.ta.value) this.draftEdited();
@@ -926,7 +929,7 @@ export class AcpBackend implements CardBackend {
     try { ed.frame.destroy(); } finally {
       try { FR.L!.call('kill-buffer', [ed.buf]); } finally { ed.root.remove(); this.editorAvailability(); }
     }
-    if (!this.disposed) { if (send) this.submit(); if (focus) this.L.ta.focus(); this.schedule(); }
+    if (!this.disposed) { if (send) this.submit(); if (returnFocus) this.L.ta.focus(); this.schedule(); }
   }
   private restoreComposer(draft: AcpComposerDraft) {
     this.L.ta.value = draft.text;
