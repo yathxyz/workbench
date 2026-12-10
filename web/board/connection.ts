@@ -201,12 +201,21 @@ export function copyText(text: string): void {
   const ok = () => toast('Copied: ' + text);
   try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
 }
-let askCb: ((v: string) => void) | null = null, askCancel: (() => void) | undefined;
+let askCb: ((v: string) => void) | null = null, askCancel: (() => void) | undefined, askOwner: HTMLElement | null = null;
+function finishAsk(): void {
+  const box = $('#ask')!, restore = box.contains(document.activeElement);
+  box.hidden = true; askCb = null; askCancel = undefined;
+  const owner = askOwner; askOwner = null;
+  if (restore && owner?.isConnected && !owner.closest('[hidden], [inert]')) owner.focus({ preventScroll: true });
+  if (box.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+}
 export function cancelAsk(): void {
-  const cancel = askCancel; askCb = null; askCancel = undefined; cancel?.();
+  if (!askCb) return;
+  const cancel = askCancel; finishAsk(); cancel?.();
 }
 export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw?: boolean; cancel?: () => void }): void {
   cancelAsk();
+  askOwner = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || '';
   askCancel = options?.cancel;
   askCb = input => { const v = options?.raw ? input : input.trim(); if (v || options?.cancel) cb(v); };
@@ -228,5 +237,9 @@ export function registerConnection(): void {
       e.preventDefault(); e.returnValue = '';
     }
   });
-  $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value; $('#ask')!.hidden = true; const cb = askCb; askCb = null; askCancel = undefined; cb?.(v); PLACE.at = null; });
+  $('#ask-form')!.addEventListener('submit', e => {
+    e.preventDefault();
+    const value = $<HTMLInputElement>('#ask-in')!.value, cb = askCb;
+    finishAsk(); cb?.(value); PLACE.at = null;
+  });
 }

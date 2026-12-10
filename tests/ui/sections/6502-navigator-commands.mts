@@ -79,13 +79,18 @@ await section('Navigator commands and native Ranger prefixes', async () => {
         await p.evaluate(register => window.__canvas.S.rgBookmarks?.[register], register) === 'dst');
     }
     const prompt = p.locator('#ask-in');
-    await press('m', 'Enter'); await prompt.fill('λ'); await press('Enter');
-    await press('g', 'r', "'", 'Enter'); await prompt.fill('λ'); await press('Enter');
+    const showRegister = async (prefix: string, operation: string) => {
+      await press(prefix, 'Enter');
+      try { await prompt.waitFor({ state: 'visible' }); }
+      catch (e) { throw new Error(`Cannot open the register prompt to ${operation}`, { cause: e }); }
+    };
+    await showRegister('m', 'set Unicode'); await prompt.fill('λ'); await prompt.press('Enter');
+    await press('g', 'r'); await showRegister("'", 'jump to Unicode'); await prompt.fill('λ'); await prompt.press('Enter');
     check('Prompted registers can contain a Unicode character', await dir() === 'dst' && await p.evaluate(() => window.__canvas.S.rgBookmarks?.['λ']) === 'dst');
-    await press('m', 'Enter', 'Enter');
-    check('An empty register is rejected instead of stored', await p.locator('#toast').innerText() === 'A Navigator bookmark register is one character.' &&
+    await showRegister('m', 'submit empty'); await prompt.press('Enter');
+    check('An empty register is rejected instead of stored', !!await until(async () => await p.locator('#toast').innerText() === 'A Navigator bookmark register is one character.', 1000, 25) &&
       await p.evaluate(() => !window.__canvas.S.rgBookmarks?.['']));
-    await press('m', 'Enter'); await prompt.fill('q'); await press('Escape');
+    await showRegister('m', 'cancel'); await prompt.fill('q'); await prompt.press('Escape');
     check('Cancelling a register prompt does not set that bookmark', await prompt.isHidden() && await p.evaluate(() => !window.__canvas.S.rgBookmarks?.q));
     for (const [up, down] of [['h', 'Enter'], ['ArrowLeft', 'ArrowRight'], ['Backspace', 'l']]) {
       await press(up); const parent = await dir();
