@@ -347,21 +347,10 @@ async function quoteAfterFind(p: Page, id: string, resize = false) {
 async function quoteWhileLoadFails(p: Page) {
   const path = '/n50-delayed-missing.pdf';
   const match = (url: URL) => url.pathname === '/api/raw' && url.searchParams.get('path') === path;
-  const release = Promise.withResolvers<void>();
-  await p.route(match, async route => { await release.promise; await route.fulfill({ status: 404, body: 'missing PDF' }); });
-  let ids: { id: string; ref: string } | undefined;
+  await p.route(match, route => route.fulfill({ status: 404, body: 'missing PDF' }));
   try {
-    const requested = p.waitForRequest(r => match(new URL(r.url())), { timeout: 5000 });
-    ids = await p.evaluate(({ path, quote }) => {
+    const result = await p.evaluate(async ({ path, quote }) => {
       const C = window.__canvas;
-      const n = C.addNode({ kind: 'pdf', name: 'n50-missing', path, x: 18000, y: 14000, w: 510, h: 320 });
-      const r = C.addNode({ kind: 'ref', name: 'n50-reference', ...quote, src: { node: n.id, page: 1 }, x: 0, y: 0, w: 300, h: 180 });
-      return { id: n.id, ref: r.id };
-    }, { path, quote });
-    await requested;
-    await p.exposeFunction('n50FailPdf', () => release.resolve());
-    const result = await p.evaluate(async ({ id, ref }) => {
-      const C = window.__canvas, L = C.live[id], P: PdfLive = L.pdf;
       async function wait<T>(stage: string, promise: Promise<T>): Promise<T> {
         let timer: number;
         try {
@@ -370,29 +359,71 @@ async function quoteWhileLoadFails(p: Page) {
           })]);
         } finally { clearTimeout(timer!); }
       }
-      await wait('activating the reference', new Promise<void>(done => C.jumpNode(C.S.nodes[ref], 1, done)));
-      const button = (C.live[ref].el as HTMLElement).querySelector<HTMLButtonElement>('button[title="Jump to the source"]')!;
-      const load = P.load!, entered = Promise.withResolvers<void>();
-      Object.defineProperty(P, 'load', { configurable: true, get: () => { entered.resolve(); return load; } });
+      const n = C.addNode({ kind: 'pdf', name: 'n50-missing', path, x: 18000, y: 14000, w: 510, h: 320 });
+      const r = C.addNode({ kind: 'ref', name: 'n50-reference', ...quote, src: { node: n.id, page: 1 }, x: 0, y: 0, w: 300, h: 180 });
+      const { id } = n, ref = r.id, L = C.live[id], P: PdfLive = L.pdf;
+      const load = P.load!, entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>(), fetch = window.fetch;
+      const NativeWorker = window.Worker, held: (() => void)[] = [], waiting = Promise.withResolvers<void>();
+      const errors: string[] = [], events = new AbortController();
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      let reading = false;
+      // Install before pdf.js attaches its message handlers. Once its fetch starts, hold
+      // subsequent worker messages: the HTTP error will land before the worker reads headers.
+      window.Worker = class extends NativeWorker {
+        constructor(...args: ConstructorParameters<typeof Worker>) {
+          super(...args);
+          if (!String(args[0]).endsWith('/pdf.worker.min.mjs')) return;
+          window.Worker = NativeWorker;
+          this.addEventListener('message', e => {
+            if (!reading) return;
+            e.stopImmediatePropagation(); waiting.resolve();
+            held.push(() => this.dispatchEvent(new MessageEvent('message', { data: e.data })));
+          }, { capture: true, signal: events.signal });
+        }
+      };
+      window.fetch = (...args) => {
+        if (new URL(String(args[0]), location.href).searchParams.get('path') !== path) return fetch(...args);
+        window.fetch = fetch;
+        reading = true;
+        response.resolve(release.promise.then(() => fetch(...args)));
+        return response.promise;
+      };
+      // Playwright reports some pdf.js exceptions by name alone; keep the browser's reason.
+      const rejected = (e: PromiseRejectionEvent) => errors.push(String(e.reason));
+      window.addEventListener('unhandledrejection', rejected);
       try {
+        await wait('activating the reference', new Promise<void>(done => C.jumpNode(C.S.nodes[ref], 1, done)));
+        const button = (C.live[ref].el as HTMLElement).querySelector<HTMLButtonElement>('button[title="Jump to the source"]')!;
+        Object.defineProperty(P, 'load', { configurable: true, get: () => { entered.resolve(); return load; } });
         button.focus();
         if (document.activeElement !== button || P.doc || P.err) throw new Error('reference must own focus while the PDF is still loading');
         button.click();
         await wait('quote waiting for the file', entered.promise);
-        const fail = Reflect.get(window, 'n50FailPdf') as () => Promise<void>;
-        await wait('releasing the failing response', fail());
+        await wait('holding the worker read', waiting.promise);
+        release.resolve();
+        const status = (await wait('receiving the missing file', response.promise)).status;
+        await wait('draining the failed fetch before the worker reads', frame().then(frame));
+        events.abort();
+        for (const deliver of held.splice(0)) deliver();
         await wait('settling the failed load', load);
-        await wait('finishing the quote continuation', new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-        const mounted = C.live[id] === L && P.scroll.isConnected, failed = !P.doc && !!P.err;
+        await wait('finishing the quote continuation', frame());
+        const mounted = C.live[id] === L && P.scroll.isConnected;
+        const failed = !P.doc && !L.note.hidden && P.err === `Cannot open ${path}: the file is missing or not a PDF.` && L.note.textContent === P.err;
         const reader = document.activeElement === P.scroll, reference = document.activeElement === button;
-        return { ok: mounted && failed && reader, mounted, failed, reader, reference, active: C.activeId === id };
-      } finally { Object.defineProperty(P, 'load', { configurable: true, writable: true, value: load }); }
-    }, ids);
-    check('N50: jumping to a PDF that fails to load still focuses its mounted reader', result.ok, JSON.stringify(result));
+        return { mounted, failed, reader, reference, status, errors, message: P.err };
+      } finally {
+        release.resolve(); events.abort(); window.fetch = fetch; window.Worker = NativeWorker;
+        for (const deliver of held) deliver();
+        window.removeEventListener('unhandledrejection', rejected);
+        Object.defineProperty(P, 'load', { configurable: true, writable: true, value: load });
+        C.removeNode(ref); C.removeNode(id);
+      }
+    }, { path, quote });
+    check('N50: jumping to a PDF that fails to load still focuses its mounted reader', result.mounted && result.failed && result.reader, JSON.stringify(result));
+    check('N50: a missing PDF reports the HTTP error on its card, not as an unhandled rejection', result.status === 404 && result.failed && !result.errors.length, JSON.stringify(result));
   } finally {
-    release.resolve();
     await p.unroute(match);
-    if (ids) await p.evaluate(({ id, ref }) => { const C = window.__canvas; C.removeNode(ref); C.removeNode(id); }, ids);
   }
 }
 
