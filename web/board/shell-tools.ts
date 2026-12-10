@@ -1,17 +1,18 @@
-import { SESS } from './connection';
+import { ask, SESS } from './connection';
 import { INFO } from './rpc';
 import { AGENT_TOOLS, findNode, n0, pulse, str } from './tools';
 import { termLines } from '../canvas/camera';
-import { addNode, confirmSessionKill } from '../canvas/nodes';
+import { addNode } from '../canvas/nodes';
 import { tagFilter, tagsOf } from '../canvas/tags';
 import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
 import { $, el, uid } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { attnBad, attnNext, deskAttnTick, deskPager, deskQueryTick } from '../places/desks';
-import { allHosts, fsHostId, hFetch, hostByName, HOSTCONN, hostRetry, processHost } from '../places/filesystem';
+import { allHosts, fsHostId, hFetch, hostByName, HOSTCONN, processHost } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits } from '../views/agents';
 import { addrOf, backlinksOfTitle, FS_PREFIX, journalOpen, journalStep, linkEntity, linksLoad, linkTargets, notesLoad } from '../views/navigator';
 import { RV, rvQueue } from '../views/review';
@@ -37,10 +38,15 @@ interface HostStatusReply {
   sessions?: { alive?: number };
   units: { error?: string; active: number; total: number; failed: number; failedNames?: string[] };
 }
+
+function availableOrphan(s: SessionSummary | undefined): s is SessionSummary {
+  // Dock, viewer attachments and edwind's own PTYs must never become cards.
+  return !!s?.alive && !S.nodes[s.sid] && s.sid !== 'dock' && !s.sid.startsWith('ed-') && !(s.kind === 'pty' && s.sid.startsWith('attach_'));
+}
 // the status line: counts that are each a click to the matching place; the Attention query lists the same items
 export function attnItems(): RgEntry[] {
   const items: RgEntry[] = [];
-  for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => { hostRetry(h.url, true); } });
+  for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => runCommand('wb-host-reconnect', h.url) });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.dead && live[n.id].backend!.exitReason !== 'hub_restart') items.push({ key: n.id, name: n.name + ' ended', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'shell exited' });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.parked) items.push({ key: n.id, name: n.name + ' parked', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'host unreachable' });
   for (const n of nodeList()) {   // agent cards, from the session feed (§3.4.6)
@@ -51,12 +57,12 @@ export function attnItems(): RgEntry[] {
     else if (s.state === 'error') items.push({ ...it, name: n.name + ' failed', attn: 'bad', meta: s.fault?.message || a?.last?.error?.message || a?.last?.outcome || '' });
     else if (s.state === 'done') items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
   }
-  const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: reviveAll });   // F-A14
-  if (S) for (const s of Object.values(SESS)) if (s.alive && !S.nodes[s.sid] && s.sid !== 'dock' && !String(s.sid).startsWith('ed-') && !(s.kind === 'pty' && s.sid.startsWith('attach_')))   // dock, attach terminals and edwind's PTYs are not cards
-    items.push({ key: 'orphan:' + s.sid, name: (s.kind === 'acp' ? agentLabel(s.acp?.agent) : s.pty?.fg?.comm || 'shell') + ' running without a card', kind: 'iattn', attn: 'bad', dir: false, meta: s.cwd || '', go: () => adoptOrphan(s) });
+  const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: () => runCommand('wb-revive-all-agents') });   // F-A14
+  if (S) for (const s of Object.values(SESS)) if (availableOrphan(s))
+    items.push({ key: 'orphan:' + s.sid, name: (s.kind === 'acp' ? agentLabel(s.acp?.agent) : s.pty?.fg?.comm || 'shell') + ' running without a card', kind: 'iattn', attn: 'bad', dir: false, meta: s.cwd || '', go: () => runCommand('wb-adopt-orphan', s.sid) });
   for (const r of meshFlat().filter(obsWaits))   // F-A47: a session some harness reports; an agent card that waits is listed above. In a card, the card is the place
     items.push({ key: 'obs:' + r.id, name: meshName(r) + ' ' + meshWants(r.state), kind: 'iattn', attn: 'bad', dir: false, meta: '@' + r.host + ' · ' + meshDoing(r), ...(r.card ? { n: r.card } : { go: () => meshOpen(r.id) }) });
-  const due = RV.loaded ? rvQueue().dueNow.length : 0; if (due) items.push({ key: 'attn:review', name: due + ' card' + (due === 1 ? '' : 's') + ' due', kind: 'iattn', dir: false, meta: 'review', go: () => setView('review') });
+  const due = RV.loaded ? rvQueue().dueNow.length : 0; if (due) items.push({ key: 'attn:review', name: due + ' card' + (due === 1 ? '' : 's') + ' due', kind: 'iattn', attn: '', dir: false, meta: 'review', go: () => runCommand('wb-view-review') });
   return items;
 }
 export function attnList(): RgEntry[] { return attnItems(); }
@@ -101,16 +107,18 @@ export function statusCounts(): StatusCounts {
 export function statusRender(): void {
   const box = $('#st-host'); if (!box) return;
   const c = statusCounts(); box.replaceChildren();
-  const add = (text: string, title: string, cls: string, fn: () => unknown) => { const b = el('button', 'stc' + (cls ? ' ' + cls : ''), text); b.title = title; b.onclick = fn; box.append(b); };
-  if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => setView('ranger', { kind: 'address', addr: 'board:/' }));
+  const add = (text: string, title: string, cls: string, fn: (e: MouseEvent) => void) => { const b = el('button', 'stc' + (cls ? ' ' + cls : ''), text); b.title = title; b.onclick = fn; box.append(b); };
+  if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => runCommand('wb-show-hosts'));
   add('✦ ' + c.agents + (c.waiting ? ' · ' + c.waiting + ' waiting' : ''), c.agents + ' agent card(s) and shell(s) running an agent' + (c.waiting ? ', ' + c.waiting + ' waiting for you. Click: the next waiting card (F-A15).' : '. Click: filter the canvas by #agent.'), c.waiting ? 'bad' : '', () => {
-    if (c.waiting) { notifyAsk(); attnNext(n => n.kind === 'acp' && ACP_BAD.has(SESS[n.id]?.state)); } else { setView('canvas'); tagFilter('agent'); }
+    if (c.waiting) { notifyAsk(); runCommand('wb-next-waiting-agent'); } else runCommand('wb-show-agent-cards');
   });
-  if (INFO?.mesh) add('mesh ' + c.mesh + (c.meshWaiting ? ' · ' + c.meshWaiting + ' waiting' : ''), c.mesh + ' agent session(s) on the hosts of the mesh' + (c.meshWaiting ? ', ' + c.meshWaiting + ' waiting for you' : '') + '. Click: the Agents view (F-A48).', c.meshWaiting ? 'bad' : '', () => meshOpen(meshFlat().find(meshBad)?.id));
-  if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => setView('review'));
+  if (INFO?.mesh) add('mesh ' + c.mesh + (c.meshWaiting ? ' · ' + c.meshWaiting + ' waiting' : ''), c.mesh + ' agent session(s) on the hosts of the mesh' + (c.meshWaiting ? ', ' + c.meshWaiting + ' waiting for you' : '') + '. Click: the Agents view (F-A48).', c.meshWaiting ? 'bad' : '', () => runCommand('wb-show-mesh-attention'));
+  if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => runCommand('wb-view-review'));
   deskAttnTick(); deskQueryTick(); deskPager();
   const a = attnCount(), cards = attnBad().size;   // F-A15: with cards that need a look the chip steps through them; else it opens the list
-  add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', ((e: MouseEvent) => { if (cards && !e.shiftKey) { notifyAsk(); attnNext(); } else setView('ranger', { kind: 'address', addr: 'attn:' }); }) as () => unknown);
+  add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', e => {
+    if (cards && !e.shiftKey) { notifyAsk(); runCommand('wb-attn-next'); } else runCommand('wb-show-attention');
+  });
 }
 function statusTick(): void { if (S) statusRender(); }
 
@@ -125,15 +133,28 @@ export function registerShellTools(): void {
     { name: 'shell_kill', description: 'End a shell\'s process. The card stays and shows the exit. path: board path, or the active shell.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
       run: async ({ path }: { path?: string } = {}) => { const r = shellRef(path); const L = live[r.n.id]; if (L?.backend?.end) L.backend.end(true); else throw new Error(r.addr + ' is not running'); return 'killed ' + r.addr; } }
   );
-  cmd('Shell: interrupt the active shell (Ctrl-C)', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
-  cmd('Shell: kill the active shell\'s process', () => { try { const r = shellRef(''); const L = live[r.n.id]; if (L?.backend?.end) confirmSessionKill(r.n, L); else toast('This shell is not running.'); } catch (e) { toast(e.message); } }, '', () => n0()?.kind === 'term');
-  cmd('Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); let target: ShellTarget; try { target = shellRef(''); } catch (e) { return toast(e.message); } const text = await shellLogs(target, 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, '', () => n0()?.kind === 'term');
+  cmd('wb-shell-interrupt', 'Shell: interrupt the active shell', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, () => n0()?.kind === 'term');
+  cmd('wb-shell-scrollback', 'Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); let target: ShellTarget; try { target = shellRef(''); } catch (e) { return toast(e.message); } const text = await shellLogs(target, 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, () => n0()?.kind === 'term');
   navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.t === 'focus') attnFocus(String(e.data.sid)); });
-  cmd('Attention: notify me when a card needs a look while this tab is hidden', () => { if (typeof Notification === 'undefined') return toast('This browser has no notifications.'); Notification.requestPermission().then(p => toast('Notifications: ' + p)); });
-  cmd('Agents: revive all detached agents', () => reviveAll(), '', () => agentsDetached().length > 0);
+  cmd('wb-request-notifications', 'Attention: notify me when a card needs a look while this tab is hidden', async () => {
+    if (typeof Notification === 'undefined') return toast('This browser has no notifications.');
+    try { toast('Notifications: ' + await Notification.requestPermission()); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e)); }
+  });
+  cmd('wb-revive-all-agents', 'Agents: revive all detached agents', reviveAll, () => agentsDetached().length > 0);
   setInterval(statusTick, 20000);
   setTimeout(statusTick, 1500);
-  cmd('Attention: what needs a look (addresses)', () => setView('ranger', { kind: 'address', addr: 'attn:' }));
+  cmd('wb-show-hosts', 'Navigator: list the hosts', () => setView('ranger', { kind: 'address', addr: 'board:/' }));
+  cmd('wb-next-waiting-agent', 'Attention: next waiting agent card', () => attnNext(n => n.kind === 'acp' && ACP_BAD.has(SESS[n.id]?.state)));
+  cmd('wb-show-agent-cards', 'Agents: filter the canvas to agent cards', () => { setView('canvas'); tagFilter('agent'); });
+  cmd('wb-show-mesh-attention', 'Agents: show the first mesh session that needs attention', () => { meshOpen(meshFlat().find(meshBad)?.id); }, () => !!INFO?.mesh);
+  cmd('wb-show-attention', 'Attention: what needs a look (addresses)', () => setView('ranger', { kind: 'address', addr: 'attn:' }));
+  viewCommands.register('wb-adopt-orphan', 'Add a card for an already running session without one.', sid => {
+    if (sid === undefined) { ask('Running session id', '', id => runCommand('wb-adopt-orphan', id)); return; }
+    const s = SESS[sid];
+    if (availableOrphan(s)) adoptOrphan(s);
+    else toast('No running session without a card for that id.');
+  }, { optional: 'string' });
   AGENT_TOOLS.push(
     { name: 'backlinks', description: 'Pages and notes that link to a title ([[Title]]): one line each with page:line and the linking text. Also the count of links out.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
       run: async ({ title }: { title: string }) => { await notesLoad(); await linksLoad(true); const e = linkEntity(title); const bl = backlinksOfTitle(e ? e.title : title); return [(e ? e.title : title) + ': ← ' + bl.length + ' in' + (e ? ', → ' + linkTargets(e).length + ' out' : ' (no page or note with this title)'), ...bl.map(b => `${b.title}:${b.line} · ${b.text.slice(0, 120)}`)].join('\n'); } },

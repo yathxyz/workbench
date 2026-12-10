@@ -19,6 +19,7 @@ import { manualNodes, manualNodesOf, perspBuild, perspChip, perspClear, perspCur
 import { ovlHide, ringRecord } from '../places/ring';
 import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, RG } from '../views/navigator';
 import { syncArtifactViews } from '../views/switch';
@@ -160,7 +161,13 @@ function conflictBar(tag: string) {
 function blockedBoard(text: string, retry = false) {
   SAVE.paused = 'conflict';
   SAVE.theirs = null;
-  bar('conflict', text, retry ? [['Retry', () => void verifyBoard()], ['Reload', reloadBoard]] : [['Reload', reloadBoard]]);
+  bar('conflict', text, retry ? [['Retry', () => runCommand('wb-recheck-board')], ['Reload', reloadBoard]] : [['Reload', reloadBoard]]);
+}
+
+export function registerBoardRecovery(): void {
+  viewCommands.register('wb-recheck-board', 'Recheck the board served here before recovering local edits.', async () => {
+    if (SAVE.paused === 'conflict' && SAVE.theirs === null) await verifyBoard();
+  }, undefined, () => SAVE.paused === 'conflict' && SAVE.theirs === null && !verifying);
 }
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
@@ -389,13 +396,4 @@ export async function toJsonCanvas(): Promise<string> {
   }
   for (const e of S.edges) edges.push({ id: e.id, fromNode: e.from, toNode: e.to, label: e.type, color: ({ spawn: '2', pipe: '5', ref: '6' } as Record<string, string | undefined>)[e.type] });
   return JSON.stringify({ nodes, edges }, null, 2);
-}
-
-export function registerPersistence(): void {
-  $('#ex-close')!.onclick = () => { $('#export-box')!.hidden = true; };
-  $('#ex-copy')!.onclick = () => { const t = $('#ex-text') as HTMLTextAreaElement; try { navigator.clipboard.writeText(t.value).then(() => toast('Copied JSON Canvas'), () => { t.select(); toast('Press Ctrl-C to copy'); }); } catch { t.select(); } };
-  $('#ex-dl')!.onclick = () => {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([($('#ex-text') as HTMLTextAreaElement).value], { type: 'application/json' }));
-    a.download = 'board.canvas'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  };
 }
