@@ -92,7 +92,7 @@ enum Browser {
     #[serde(rename = "authenticate")]
     Authenticate { method_id: String },
     #[serde(rename = "kill")]
-    Kill { forget: bool },
+    Kill { forget: bool, epoch: Option<u64> },
 }
 
 /// Splits a browser frame into its `rid` (any non-null JSON value, echoed verbatim on
@@ -372,14 +372,14 @@ impl Relay {
                 sid,
                 method_id,
             },
-            Browser::Kill { forget } => {
+            Browser::Kill { forget, epoch } => {
                 if forget {
                     pending = Pending::Forget;
                 }
                 HubRequest::AcpKill {
                     rid,
                     sid,
-                    epoch: None,
+                    epoch,
                     forget,
                 }
             }

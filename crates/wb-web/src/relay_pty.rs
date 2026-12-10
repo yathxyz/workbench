@@ -132,6 +132,7 @@ struct Relay {
 
 struct Attached {
     sid: String,
+    epoch: u64,
     expected_epoch: Option<u64>,
 }
 
@@ -210,25 +211,27 @@ impl Relay {
             Some("kill") => {
                 // `session` absent (undefined in the browser) means forget.
                 let forget = !m.contains_key("session");
+                let epoch = m.get("epoch").and_then(Value::as_u64);
+                if m.contains_key("epoch") && epoch.is_none() {
+                    return Ok(());
+                }
                 if let Some(open) = &mut self.pending {
-                    if open.expected_epoch.is_none() {
+                    if open.expected_epoch.is_none() && epoch.is_none() {
                         open.kill = Some(open.kill.unwrap_or(false) || forget);
                     }
                     return Ok(());
                 }
-                let Some(sid) = self
-                    .cur
-                    .as_ref()
-                    .filter(|a| a.expected_epoch.is_none())
-                    .map(|a| a.sid.clone())
-                else {
+                let Some(attached) = self.cur.as_ref().filter(|a| {
+                    a.expected_epoch.is_none() && epoch.is_none_or(|epoch| a.epoch == epoch)
+                }) else {
                     return Ok(());
                 };
+                let (sid, epoch) = (attached.sid.clone(), Some(attached.epoch));
                 let rid = self.rid();
                 self.send(&HubRequest::PtyKill {
                     rid,
                     sid,
-                    epoch: None,
+                    epoch,
                     forget,
                 })
                 .await
@@ -464,7 +467,7 @@ impl Relay {
                 self.send(&HubRequest::PtyKill {
                     rid,
                     sid: open.sid.clone(),
-                    epoch: None,
+                    epoch: Some(reply.epoch),
                     forget,
                 })
                 .await?;
@@ -472,6 +475,7 @@ impl Relay {
             return Ok(Some((
                 Attached {
                     sid: open.sid,
+                    epoch: reply.epoch,
                     expected_epoch: open.expected_epoch,
                 },
                 reply,
@@ -487,7 +491,12 @@ impl Relay {
                     Some(forget) => HubRequest::PtyKill {
                         rid,
                         sid: open.sid,
-                        epoch: None,
+                        epoch: Some(
+                            result
+                                .get("epoch")
+                                .and_then(Value::as_u64)
+                                .ok_or(End::Close(close::HUB_LOST, "bad hub reply"))?,
+                        ),
                         forget,
                     },
                     None => HubRequest::PtyDetach { rid, sid: open.sid },

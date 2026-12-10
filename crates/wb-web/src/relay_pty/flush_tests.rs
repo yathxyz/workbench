@@ -10,7 +10,8 @@ use crate::hub::ready_tests::{Browser, buffered};
 async fn failed_flush_keeps_superseded_open_reply_for_pending_kill() {
     // B was opening when killed, then A superseded it and became current.
     let rid_b = 1;
-    let (hub, mut wire, first) = buffered(&line::encode(&HubMessage::ok(rid_b, &json!({})))).await;
+    let (hub, mut wire, first) =
+        buffered(&line::encode(&HubMessage::ok(rid_b, &json!({"epoch": 2})))).await;
     wire.shutdown().await.unwrap(); // lost lookahead yields EOF, not a timeout
     let deadline = Instant::now() + REPLY_TIMEOUT;
     let mut relay = Relay {
@@ -19,6 +20,7 @@ async fn failed_flush_keeps_superseded_open_reply_for_pending_kill() {
         next_rid: 2,
         cur: Some(Attached {
             sid: "A".into(),
+            epoch: 1,
             expected_epoch: None,
         }),
         pending: None,
@@ -63,7 +65,7 @@ async fn failed_flush_keeps_superseded_open_reply_for_pending_kill() {
         HubRequest::PtyKill {
             rid: 3,
             sid: "B".into(),
-            epoch: None,
+            epoch: Some(2),
             forget: true,
         }
     );
@@ -82,6 +84,7 @@ async fn failed_flush_leaves_a_non_kill_reply_parked_after_cleanup() {
             next_rid: 3,
             cur: Some(Attached {
                 sid: "A".into(),
+                epoch: 1,
                 expected_epoch: None,
             }),
             pending: None,
@@ -127,7 +130,8 @@ async fn failed_flush_leaves_a_non_kill_reply_parked_after_cleanup() {
 #[tokio::test(start_paused = true)]
 async fn reply_deadline_dispatches_parked_kill_after_successful_flush() {
     let rid_b = 1;
-    let (hub, mut wire, first) = buffered(&line::encode(&HubMessage::ok(rid_b, &json!({})))).await;
+    let (hub, mut wire, first) =
+        buffered(&line::encode(&HubMessage::ok(rid_b, &json!({"epoch": 2})))).await;
     let deadline = Instant::now() + REPLY_TIMEOUT;
     let mut relay = Relay {
         hub,
@@ -135,6 +139,7 @@ async fn reply_deadline_dispatches_parked_kill_after_successful_flush() {
         next_rid: 2,
         cur: Some(Attached {
             sid: "A".into(),
+            epoch: 1,
             expected_epoch: None,
         }),
         pending: None,
@@ -185,7 +190,7 @@ async fn reply_deadline_dispatches_parked_kill_after_successful_flush() {
         HubRequest::PtyKill {
             rid: 3,
             sid: "B".into(),
-            epoch: None,
+            epoch: Some(2),
             forget: true,
         }
     );

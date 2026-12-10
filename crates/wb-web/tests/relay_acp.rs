@@ -482,7 +482,7 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
         json!({"t": "seen", "seq": 9}),
         json!({"t": "revive", "rid": 4}),
         json!({"t": "authenticate", "methodId": "login"}),
-        json!({"t": "kill", "forget": false}),
+        json!({"t": "kill", "forget": false, "epoch": EPOCH}),
     ] {
         send_json(&mut ws, msg).await;
     }
@@ -537,7 +537,7 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
         HubRequest::AcpKill {
             rid: rid_of(&reqs[9]),
             sid: sid(),
-            epoch: None,
+            epoch: Some(EPOCH),
             forget: false,
         },
     ];
