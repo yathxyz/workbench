@@ -87,10 +87,18 @@ await section('A large supported layout restores; an un-restorable update does n
     const panes = p.locator(layout + ' .layout-group');
     check('A large valid record restores every group and tab',
       await panes.count() === 5 && await panes.getByRole('tab').count() === 260);
-    await p.evaluate(id => window.__canvas.openView('editor-layout', { kind: 'artifact', id }), 'a'.repeat(8192));
-    const error = await openCanvas(p);
-    const writtenLength = await p.evaluate(key => localStorage.getItem(key)?.length, key);
+    // Hide flushes the restorable layout, including positions captured by frames
+    // that finished opening. That snapshot, not the original seed, must survive.
+    assert.equal(await openCanvas(p), undefined);
+    const update = await p.evaluate(async ({ key, maxStateLength }) => {
+      const before = localStorage.getItem(key)!, id = 'a'.repeat(8192);
+      await window.__canvas.openView('editor-layout', { kind: 'artifact', id });
+      const selected = document.querySelector('#v-editor-layout [role=tab][aria-selected=true]')?.textContent;
+      await window.__canvas.openView('canvas');
+      return { nearLimit: before.length <= maxStateLength && before.length + id.length > maxStateLength,
+        added: selected === id, unchanged: localStorage.getItem(key) === before };
+    }, { key, maxStateLength });
     check('An update above the restore limit leaves the last restorable snapshot in place',
-      !error && writtenLength === maxStateLength - 2048, { writtenLength, error });
+      update.nearLimit && update.added && update.unchanged, update);
   } finally { await p.close(); }
 });
