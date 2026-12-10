@@ -109,24 +109,25 @@ export function deskShapeFrame(sh: Shape): BoardNode | null {
   for (const f of frameList()) if (!stashed(f) && shapeInside(sh, f)) { const d = depthOf(f); if (d > bd) { bd = d; best = f; } }
   return best;
 }
-export function deskShapeDelta(sh: Shape): [number, number] | null { const f = DESK.snap && deskShapeFrame(sh), p = f && DESK.snap!.pos[f.id]; return p && (p[0] !== f!.x || p[1] !== f!.y) ? [p[0] - f!.x, p[1] - f!.y] : null; }
-// A shape absent during a desk switch missed deskUnapply/deskApply. Give it the same Board place and folder offset.
-export function deskRestoreShape(sh: Shape, delta?: [number, number] | null, withFolder = true): void {
-  if (DESK.snap) DESK.shapeOld.add(sh.id);
-  if (sh.type === 'arrow') return;
-  if (delta) { sh.x += delta[0]; sh.y += delta[1]; }
+export function deskShapeDelta(sh: Shape, folder = DESK.snap && deskShapeFrame(sh)): [number, number] | null {
+  const p = folder && DESK.snap?.pos[folder.id];
+  return folder && p && (p[0] !== folder.x || p[1] !== folder.y) ? [p[0] - folder.x, p[1] - folder.y] : null;
+}
+// Project a shape from Board coordinates into the current desk. On a new desk, infer the folder from the Board layout.
+export function deskRestoreShape(sh: Shape, folder?: BoardNode | null): void {
   const snap = DESK.snap; if (!snap) return;
+  DESK.shapeOld.add(sh.id);
+  if (sh.type === 'arrow') return;
   DESK.shapeIn.delete(sh.id);
-  if (!withFolder) return;
-  if (!sh.in) {
-    let best: BoardNode | undefined, depth = -1;
+  if (!sh.in && folder === undefined) {
+    let depth = -1;
     for (const id of DESK.mem) {
       const f = S.nodes[id], p = snap.pos[id]; if (f?.kind !== 'frame' || !p) continue;
       if (sh.x < p[0] || sh.y < p[1] - LABEL_H || sh.x + sh.w > p[0] + p[2] || sh.y + sh.h > p[1] + p[3]) continue;
-      const d = boardAncestors(f).length; if (d >= depth) { best = f; depth = d; }
+      const d = boardAncestors(f).length; if (d >= depth) { folder = f; depth = d; }
     }
-    if (best) DESK.shapeIn.set(sh.id, best.id);
   }
+  if (!sh.in && folder) DESK.shapeIn.set(sh.id, folder.id);
   const offset = deskShapeDelta(sh);
   if (offset) { sh.x -= offset[0]; sh.y -= offset[1]; }
 }

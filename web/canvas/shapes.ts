@@ -167,8 +167,11 @@ export function geometryRemoval(): GeometryRemoval {
       for (const sh of shapes) ids.add(sh.id);
       const rebind = detachArrowEnds(ids, removed);
       const captured = new Map(shapes.map(sh => {
-        const id = sh.in || (snap && (DESK.shapeIn.get(sh.id) ?? deskShapeFrame(sh)?.id));
-        return [sh, { id, owner: id ? nodeOwner(id) : undefined, delta: snap && deskShapeDelta(sh), validate: captureBindings(sh) }] as const;
+        const frame = snap && deskShapeFrame(sh);
+        const id = sh.in || (snap && (DESK.shapeIn.get(sh.id) ?? frame?.id));
+        const delta = frame && deskShapeDelta(sh, frame);
+        const board = sh.type === 'arrow' ? null : { x: sh.x + (delta?.[0] ?? 0), y: sh.y + (delta?.[1] ?? 0) };
+        return [sh, { id, owner: id ? nodeOwner(id) : undefined, board, validate: captureBindings(sh) }] as const;
       }));
       const reinsert = extractOrdered(S.shapes, removed);
       for (const sh of shapes) { SEL.shapes.delete(sh.id); if (selShape === sh.id) selShape = null; }
@@ -176,10 +179,11 @@ export function geometryRemoval(): GeometryRemoval {
       batches.push((claim, bindings) => {
         reinsert(S.shapes, sh => {
           if (!claim(sh.id)) return false;
-          const { id, owner, delta, validate } = captured.get(sh)!;
-          const lost = !!id && (!owner || nodeOwner(id) !== owner);
+          const { id, owner, board, validate } = captured.get(sh)!;
+          const lost = !!id && (!owner || nodeOwner(id) !== owner), sameDesk = snap === DESK.snap;
           if (lost) delete sh.in;
-          if (lost || snap !== DESK.snap) deskRestoreShape(sh, delta, !lost);
+          if (board) { sh.x = board.x; sh.y = board.y; }
+          if (DESK.snap && (!sameDesk || (board && (owner || lost)))) deskRestoreShape(sh, lost ? null : sameDesk ? owner : undefined);
           if (validate) bindings.push(validate);
           return true;
         });
