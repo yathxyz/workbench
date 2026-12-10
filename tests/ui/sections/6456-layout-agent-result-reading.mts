@@ -39,8 +39,10 @@ await section('Editor layout acknowledges a borrowed ACP result only when it can
     const before = (await find())!.headSeq;
     await api(`/sessions/${sid}/prompt`, 'POST', { text });
     const done = await until(async () => {
-      const session = (await sessions()).find(s => s.sid === sid);
-      return session?.state === 'done' && session.acp!.headSeq > before && session.acp;
+      const acp = await find();
+      // A focused reader can acknowledge the result before the next poll.
+      // "done" means *unread* completion, not that the turn finished.
+      return acp?.last?.outcome === 'end_turn' && acp.last.seq > before && acp;
     }, 5000);
     assert.ok(done, 'The daemon did not finish the prompt');
     return done.headSeq;
