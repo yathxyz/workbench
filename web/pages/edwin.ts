@@ -888,23 +888,22 @@ export function frAdopt(n: PageNode): Promise<string | null> {
       const replica = Ed.sync.buffers.get(id);
       if (FR.claimed.has(id) || frPinned(id) || replica?.inflight || replica?.queue?.length || nodeList().some(m => m.kind === 'buffer' && m.buf === id)) continue;
       FR.claimed.add(id);
+      b = null;
       try {
-        b = await frOpenCreate(id);
-        // Another tab's board save may have adopted the page while this one waited.
+        let text = n.text || '';
+        // Fill before subscribing: another caller can see the new daemon text
+        // before its journal commit has reached replicas of the empty buffer.
+        // A matching receipt is not an invitation to insert the text locally.
+        const r = await Ed.sync.call({ cmd: 'notes-fill', args: [{ path: id, text }], ctx: {} });
         if (adopted()) return n.buf || null;
-        if (b.id !== id) continue;   // a file renamed from this name: edwind sent the open on to it, which stays as it is
-        let text = n.text || ''; let cur = b.text;
-        if (cur === '' && text) {
-          // edwind fills the file only while it is empty, in one step: two tabs migrating this page at once fill it once.
-          const r = await Ed.sync.call({ cmd: 'notes-fill', args: [{ path: id, text }], ctx: {} });
-          if (adopted()) return n.buf || null;
-          if (r.error) throw new Error(`${id} could not be filled: ${r.error.report}`);
-          cur = b.text;
-        }
-        if (cur !== '' && cur !== text) continue;   // R8.18: another text, next suffix
+        if (r.error) throw new Error(`${id} could not be filled: ${r.error.report}`);
+        if (r.value?.path !== id || !r.value.same) continue;   // renamed or occupied: try the next suffix
+        b = await Ed.sync.open(id, { create: !text });
+        if (adopted()) return n.buf || null;
+        if (b.id !== id || b.text !== text) continue;
         // The node keeps its text until the file has it on disk (even if empty: a new buffer has no file yet).
         // Re-save a modified replica from a failed first save, or text the node took during this migration.
-        let saved = !(cur === '' || b.modified), failed: unknown[] = [];
+        let saved = !!text && !b.modified, failed: unknown[] = [];
         const added = new Set((b.meta.anchors as PageAnchor[]).map(a => a.id));
         for (let round = 0; ; round++) {
           const before = b.text;
