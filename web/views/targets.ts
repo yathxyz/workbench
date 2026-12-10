@@ -1,7 +1,7 @@
 // The public address vocabulary. Values describe data, never actions or live objects.
 const fields: Record<string, readonly string[]> = {
   file: ['path', 'line?', 'pos?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
-  brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos'],
+  brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos', 'tags?'],
   'brain-search': ['q'], 'org-id': ['id'], 'held-note': ['id'], 'held-notes': [],
   session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
   node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
@@ -31,6 +31,20 @@ export function validAgendaRange(from: string, days: number): boolean {
     new Date(Date.parse(from) + (days - 1) * 86400000).getUTCFullYear() <= 9999;
 }
 
+// One literal tag, using the same vocabulary as quick capture's #tag.
+export function validBrainTag(tag: unknown): tag is string {
+  return typeof tag === 'string' && /^(?![+.-])[^\s"(),:\p{C}]{1,64}$/u.test(tag);
+}
+
+function validCaptureTags(tags: unknown): boolean {
+  if (!Array.isArray(tags) || tags.length > 32) return false;
+  let index = 0;
+  for (const key in tags) if (Object.hasOwn(tags, key)) {
+    if (key !== String(index++) || !validBrainTag(tags[key])) return false;
+  }
+  return index === tags.length;
+}
+
 // These fields also occur in stored task prose. Revalidate them before offering
 // a return link: they describe a location here, never a service URL or credential.
 export function validTaskSource(t: JsonObject): boolean {
@@ -55,6 +69,7 @@ export function targetKind(target: JsonObject): string {
     const valid = key === 'days' ? typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
       : key === 'epoch' || key === 'pos' || key === 'line' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' ? 1 : 0)
       : key === 'q' ? validBrainQuery(value)
+      : key === 'tags' ? validCaptureTags(value)
       : typeof value === 'string' && (value.length > 0 || key === 'text') && value.length <= 8192 && !value.includes('\0');
     if (!valid) throw new Error(`Invalid ${target.kind} field: ${key}`);
   }
