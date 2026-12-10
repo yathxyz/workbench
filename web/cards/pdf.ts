@@ -14,7 +14,8 @@ import { childrenOf, live, S, viewport } from '../core/state';
 import { fsBase } from '../places/filesystem';
 import { activeNode } from '../shell/actions';
 import { toast } from '../shell/chrome';
-import { type KeyCmdFn } from '../shell/keymap';
+import { askName, onCanvas } from '../shell/palette';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { setView, VIEW } from '../views/switch';
 
 // ================================================================ PDFs on the canvas (F-A40)
@@ -245,8 +246,12 @@ async function pdfLinks(n: PdfNode, P: PdfLive, p: PdfPageLive, page: PdfJsPage)
     if (a.subtype !== 'Link' || !(a.dest || (a.url && /^https?:\/\//i.test(a.url)))) continue;
     const [x1, y1] = vp.convertToViewportPoint(a.rect[0], a.rect[1]), [x2, y2] = vp.convertToViewportPoint(a.rect[2], a.rect[3]), l = el('a', 'pdf-link');
     Object.assign(l.style, { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' });
-    if (a.dest) { l.title = 'Peek: show this place in a card beside the PDF'; l.onclick = e => { e.preventDefault(); pdfPeek(n, a.dest, p.i); }; }
-    else { l.title = a.url!; l.onclick = e => { e.preventDefault(); window.open(a.url!, '_blank', 'noopener'); }; }
+    if (a.dest) {
+      l.title = 'Peek: show this place in a card beside the PDF';
+      l.onclick = e => { e.preventDefault(); runCommand('wb-pdf-peek', JSON.stringify([n.id, p.i, a.dest])); };
+    } else {
+      l.title = l.href = a.url!; l.target = '_blank'; l.rel = 'noopener';
+    }
     box.append(l);
   }
   p.el.append(box);
@@ -458,22 +463,38 @@ export function peekGo(n: ImageNode) {
   const p = n.at && S.nodes[n.at.node] as PdfNode | undefined; if (!p || p.kind !== 'pdf') return toast('The PDF this peek came from is gone.');
   jumpNode(p, 1, () => { const P = live[p.id]?.pdf, pg = P?.pages[n.at!.page - 1]; pdfGo(p, n.at!.page - 1, pg ? n.at!.y / pg.ph : 0); P?.scroll.focus({ preventScroll: true }); });
 }
-// the keys of a pdf card (keys.ts map `pdf`): the card that has the keyboard, else the selected one
-function pdfKeyCard(): PdfNode | null {
-  const a = document.activeElement?.closest('.node') as HTMLElement | null, n = (a && S.nodes[a.dataset.id!]) || activeNode();
+// Prefer the PDF holding the keyboard, unless a control named a particular card.
+function pdfKeyCard(id?: string): PdfNode | null {
+  const a = document.activeElement?.closest<HTMLElement>('.node'),
+    n = id === undefined ? (a?.dataset.id && S.nodes[a.dataset.id]) || activeNode() : S.nodes[id];
   return n?.kind === 'pdf' ? n : null;
 }
-function pdfKey(f: (n: PdfNode, P: PdfLive) => unknown) { return () => { const n = pdfKeyCard(), P = n && live[n.id]?.pdf; if (!n || !P) return false; f(n, P); }; }
-const pdfStep = (top: number) => pdfKey((_, P) => { P.scroll.scrollBy({ top }); pdfUnclampOnScroll(P); });
-export const PDF_KC: Record<string, KeyCmdFn> = {
-  'pdf.down': pdfStep(60), 'pdf.up': pdfStep(-60),
-  'pdf.screen': pdfKey((n, P) => P.scroll.scrollBy({ top: P.scroll.clientHeight * 0.9, behavior: reduceMotion ? 'auto' : 'smooth' })),
-  'pdf.screenBack': pdfKey((n, P) => P.scroll.scrollBy({ top: -P.scroll.clientHeight * 0.9, behavior: reduceMotion ? 'auto' : 'smooth' })),
-  'pdf.next': pdfKey(n => pdfGo(n, pdfWhere(n).page)), 'pdf.prev': pdfKey(n => { const w = pdfWhere(n); pdfGo(n, w.y > 0.05 ? w.page - 1 : w.page - 2); }),
-  'pdf.first': pdfKey(n => pdfGo(n, 0)), 'pdf.last': pdfKey((n, P) => pdfGo(n, P.pages.length - 1)),
-  'pdf.quote': pdfKey(n => pdfQuote(n)), 'pdf.find': pdfKey(n => pdfFindAsk(n)),
-  'pdf.goto': pdfKey((n, P) => ask(`Go to page (1–${P.pages.length})`, '', v => { const k = parseInt(v, 10); if (k >= 1) pdfGo(n, k - 1); })),
-};
+function registerPdfKeys() {
+  const step = (P: PdfLive, top: number) => { P.scroll.scrollBy({ top }); pdfUnclampOnScroll(P); };
+  const screen = (P: PdfLive, dir: 1 | -1) => P.scroll.scrollBy({ top: dir * P.scroll.clientHeight * 0.9, behavior: reduceMotion ? 'auto' : 'smooth' });
+  const commands: [`wb-pdf-${string}`, string, string[], (n: PdfNode, P: PdfLive) => void | Promise<void>][] = [
+    ['wb-pdf-down', 'PDF: scroll down', ['j', '<down>'], (_, P) => step(P, 60)],
+    ['wb-pdf-up', 'PDF: scroll up', ['k', '<up>'], (_, P) => step(P, -60)],
+    ['wb-pdf-screen', 'PDF: scroll down a screen', ['SPC', '<next>'], (_, P) => screen(P, 1)],
+    ['wb-pdf-screen-back', 'PDF: scroll up a screen', ['S-SPC', '<prior>'], (_, P) => screen(P, -1)],
+    ['wb-pdf-next', 'PDF: next page', ['n'], n => pdfGo(n, pdfWhere(n).page)],
+    ['wb-pdf-prev', 'PDF: previous page', ['p'], n => { const w = pdfWhere(n); pdfGo(n, w.y > 0.05 ? w.page - 1 : w.page - 2); }],
+    ['wb-pdf-first', 'PDF: first page', ['g', '<home>'], n => pdfGo(n, 0)],
+    ['wb-pdf-last', 'PDF: last page', ['G', '<end>'], (n, P) => pdfGo(n, P.pages.length - 1)],
+    ['wb-pdf-quote', 'PDF: quote the selection', ['q'], async n => { await pdfQuote(n); }],
+    ['wb-pdf-find', 'PDF: find in the active PDF…', ['/'], pdfFindAsk],
+    ['wb-pdf-goto', 'PDF: go to a page number', ['#'], (n, P) =>
+      ask(`Go to page (1–${P.pages.length})`, '', v => { const k = parseInt(v, 10); if (k >= 1) pdfGo(n, k - 1); })],
+  ];
+  for (const [name, doc, keys, command] of commands) {
+    viewCommands.register(name, doc, id => {
+      const n = pdfKeyCard(id), P = n && live[n.id]?.pdf;
+      if (n && P) return command(n, P);
+    }, { optional: 'string' }, () => !!pdfKeyCard());
+    for (const key of keys) viewCommands.bind('pdf', key, name);
+  }
+}
+
 // a PDF onto the board: a file on this host (`path`), or bytes from this device into the blob store
 export function pdfFromPath(path: string, at: BoardPoint | null = null, extra: Partial<PdfNode> = {}): PdfNode {
   if (VIEW !== 'canvas') setView('canvas');
@@ -550,6 +571,15 @@ export async function newArtifactFromFile(file: string) {
 }
 
 export function registerPdf(): void {
+  registerPdfKeys();
+  viewCommands.register('wb-pdf-from-device', 'Open a PDF from this device…', onCanvas(pdfFromDevice));
+  viewCommands.register('wb-pdf-from-host', 'Open a PDF on the host…', () => askName('Path of the PDF on the host', '', p => pdfFromPath(p.trim())));
+  viewCommands.register('wb-pdf-peek', 'Show an internal PDF link’s destination in a new card', async value => {
+    if (value === undefined) return;
+    const [id, from, dest] = JSON.parse(value) as unknown[];
+    const n = typeof id === 'string' && S.nodes[id];
+    if (n && n.kind === 'pdf' && typeof from === 'number' && Number.isSafeInteger(from) && from >= 0) await pdfPeek(n, dest, from);
+  }, { optional: 'string' }, () => false);
   // start watching file-backed artifacts that were on the board at load, and new ones as they mount
   AGENT_TOOLS.push(
     { name: 'open_web', description: 'Open a web page as a browser-window node on the canvas.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] }, run: ({ url }: { url: string }) => { if (!normUrl(url)) throw new Error('only http and https URLs open in a web node'); const n = newWeb(url); return `opened ${n.name}`; } },

@@ -78,7 +78,8 @@ await section('N73', async () => {
       out.pos = await until(() => n.pos?.page === 2 ? { ...n.pos, badge: C.badgeOf(n) } : null, 30);
       // keys: the pages take j/k/G…; G goes to the last page, g to the first
       L().scroll.focus();
-      out.keys = { interior: C.keyContext().interior, j: window.WBKeys.resolve(C.keyContext(), 'j')[0]?.cmd, q: window.WBKeys.resolve(C.keyContext(), 'q')[0]?.cmd };
+      const LISP = window.L, map = LISP.get('wb-pdf-map');
+      out.keys = { interior: C.keyContext().interior, j: LISP.cmdName(LISP.call('lookup-key', [map, 'j'])), q: LISP.cmdName(LISP.call('lookup-key', [map, 'q'])) };
       document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', bubbles: true, cancelable: true }));
       out.keys.g = await until(() => C.pdfWhere(n).page === 1 && L().scroll.scrollTop === 0 ? 1 : 0, 30) || C.pdfWhere(n).page;   // a smooth scroll
       document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'G', code: 'KeyG', shiftKey: true, bubbles: true, cancelable: true }));
@@ -248,7 +249,7 @@ await section('N73', async () => {
     check('N73: removing a flight target locally or in an adopted board cancels its camera flight and completion',
       st.flights.every((f: { pending: boolean; stopped: boolean; landed: boolean }) => f.pending && f.stopped && !f.landed), JSON.stringify(st.flights));
     check('N73: a link to page 2 opens a peek, an image card of that place in the blob store with ⤴ back; the reading position is saved in the card; on the pages j and q are the pdf keymap\'s, g and G go to the first and last page',
-      st.peek?.page === 2 && st.peek.blob && st.peek.edge && st.peek.btn && st.pos?.page === 2 && st.pos.badge === 'p. 2 / 2' && st.keys.interior === 'pdf' && st.keys.j === 'pdf.down' && st.keys.q === 'pdf.quote' && st.keys.g === 1 && st.keys.G === 2,
+      st.peek?.page === 2 && st.peek.blob && st.peek.edge && st.peek.btn && st.pos?.page === 2 && st.pos.badge === 'p. 2 / 2' && st.keys.interior === 'pdf' && st.keys.j === 'wb-pdf-down' && st.keys.q === 'wb-pdf-quote' && st.keys.g === 1 && st.keys.G === 2,
       JSON.stringify({ peek: st.peek, pos: st.pos, keys: st.keys }));
     check('N73: a PDF dropped on the canvas is a pdf card on its sha256 in the blob store, and it opens; a removed card lets go of its document',
       /^[0-9a-f]{64}$/.test(st.dropped?.blob || '') && !st.dropped.path && st.dropped.pages === 2 && st.dropped.url === '/blob/' + st.dropped.blob && st.closed, JSON.stringify({ dropped: st.dropped, closed: st.closed }));
