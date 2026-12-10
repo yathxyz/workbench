@@ -11,6 +11,7 @@ import { PLACE, removeNode } from '../canvas/nodes';
 import { adopt, layoutSnap, layoutUndo, PICKED, SEL } from '../canvas/selection';
 import { editShapeText, removeShape, renderShapes, selectShape } from '../canvas/shapes';
 import { tagPrompt } from '../canvas/tags';
+import { HOSTS } from '../cards/artifact';
 import { newSketch } from '../cards/create';
 import { $, $$, clamp, el, uid } from '../core/dom';
 import { activeId, FR, live, pathOf, S, VH, viewport, VW } from '../core/state';
@@ -35,7 +36,7 @@ export const leaderKeyName = () => LEADERS[leaderName()].key;
 export function isLeader(e: KeyboardEvent): boolean { return WBKeys.keyName(e) === leaderKeyName(); }
 export function setLeader(k: LeaderName) { if (!LEADERS[k]) return; S.leader = k; dirty(); keysToFrames(); if (FR.Ed) { FR.Ed.setLeaderKey(leaderKeyName()); frLeaderBind(); } toast('Leader key: ' + LEADERS[k].label + ' (press it twice to send it to the terminal or editor).'); }
 // Open artifacts watch for the leader themselves (bridge.js); tell them when it changes.
-function keysToFrames() { for (const L of Object.values(live)) if (L?.port) try { L.port.postMessage({ t: 'keys', keys: { leader: leaderKeyName() } }); } catch {} }
+function keysToFrames() { for (const { L } of HOSTS.values()) L.port?.postMessage({ t: 'keys', keys: { leader: leaderKeyName() } }); }
 export function folderMode(m: FrameMode, cascade?: boolean) { const n = activeId && S.nodes[activeId]; const f = n && (n.kind === 'frame' ? n : n.in && S.nodes[n.in] as FrameNode); if (f) cascade ? setModeCascade(f, m) : setMode(f, m); else toast('Pick a folder or something inside one.'); }
 export function toggleFullscreen() { const no = () => toast('Fullscreen is not available here.'); try { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())?.catch(no); } catch { no(); } }   // it rejects without a user gesture, or in a frame that does not allow it
 export function leaderOpen(prefix?: string) {

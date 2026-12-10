@@ -16,7 +16,7 @@ export async function boardFiles(p: Page) {
   fs.symlinkSync('project/README.md', path.join(root, 'readme-link'));
   const sid = await newTerm(p, 'files-shell'), sh = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   await typeIn(p, sid, `cd ${sh(root)}\r`);
-  await p.waitForFunction(({ sid, root }) => window.__canvas.S.nodes[sid]?.cwdLive === root, { sid, root });
+  await p.waitForFunction(({ sid, root }) => window.__canvas.S.nodes[sid]?._cwdLive === root, { sid, root });
   const st = await p.evaluate(async ({ sid, root, project }) => {
     const c = window.__canvas, s = c.S;
     c.perspSet('fs', true);
@@ -40,7 +40,7 @@ export async function boardFiles(p: Page) {
     return r;
   }, st);
   check('filesystem perspective: symlinks connect to their target; two names of an inode carry a count, a second-name badge and a hardlink edge', edges.symlink && edges.hardlink && /×2/.test(st.hardBadge) && edges.detail.includes(path.join(root, 'readme-hard')), JSON.stringify(edges));
-  await p.waitForFunction(({ sid, project }) => { const c = window.__canvas, n = c.S.nodes[sid]; return n.cwdLive === project && c.S.nodes[n.in]?.fsPath === project; }, { sid, project });
+  await p.waitForFunction(({ sid, project }) => { const c = window.__canvas, n = c.S.nodes[sid]; return n._cwdLive === project && c.S.nodes[n.in]?.fsPath === project; }, { sid, project });
   check('dropping a shell changes its real cwd; a file drop asks before moving anything', (await p.textContent('#ask-label'))?.startsWith(`Move ${root}/memo.txt into ${project}?`) && fs.existsSync(path.join(root, 'memo.txt')));
   await p.fill('#ask-in', 'yes'); await p.keyboard.press('Enter');
   await p.waitForFunction(({ memo, project }) => window.__canvas.S.nodes[memo]?.in === project, st);

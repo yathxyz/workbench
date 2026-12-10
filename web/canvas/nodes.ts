@@ -12,7 +12,7 @@ import { shellName } from '../cards/terminal';
 import { clamp, el, MOTION, reduceMotion, uid } from '../core/dom';
 import { BOOTED, childrenOf, clean, FR, live, nodesEl, pathOf, S, VH, VW } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
-import { frAnchorAdd, frBufOf, frEdit, frFocus, frUnmount, frWhenWritable } from '../pages/edwin';
+import { frAnchorAdd, frBufNow, frBufOf, frEdit, frFocus, frUnmount, frWhenWritable } from '../pages/edwin';
 import { RO_FILE, roAnchorAdd, roScrollTo, roSelection, roText } from '../pages/readonly';
 import { pageAnchors, pageEdit, pagePoint, pageState, TextDoc } from '../pages/text-doc';
 import { deskJoin, deskList, ovlHas } from '../places/desks';
@@ -20,8 +20,8 @@ import { focusClose } from '../places/focus';
 import { PERSP } from '../places/perspectives';
 import { toast } from '../shell/chrome';
 import { openPicker } from '../shell/palette';
-import { edOpen } from '../views/editor';
-import { pageText, setView, VIEW } from '../views/switch';
+import { edOpen, edSyncPage } from '../views/editor';
+import { advanceViewNavigation, pageText, registerArtifactView, setView, syncArtifactViews, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ node operations
 export function viewCenterWorld() { return s2w(VW() / 2, VH() / 2); }
@@ -35,6 +35,7 @@ export function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
   if (n._spawn !== false) n._spawn = true;   // made in this page: its first open may spawn (SEC-2), unless adopted; `_` keys are never saved
   deskJoin(n as BoardNode);
   S.nodes[n.id] = n as BoardNode; mount(n as BoardNode);
+  if (n.kind === 'artifact') registerArtifactView(n as ArtifactNode);
   const ne = live[n.id]?.el;   // R5: a card made now scales and fades in (not the cards a perspective builds)
   if (ne && n.kind !== 'frame' && BOOTED && !PERSP.building && !reduceMotion) { ne.classList.add('entering'); ne.addEventListener('animationend', () => ne.classList.remove('entering'), { once: true }); }
   SEP.keep = n as BoardNode; if (n.in) relayout(S.nodes[n.in] as FrameNode, true); else separate(null, n as BoardNode); SEP.keep = null;
@@ -71,11 +72,12 @@ export function removeNode(id: string) {
   const L = live[id];
   if (L) { pdfClose(L); if (gone?.adopted) L.backend?.dispose?.(); else L.backend?.kill?.(); L.ro?.disconnect(); clearTimeout(L.fitT); L.term?.dispose(); if (L.frame?.contentWindow) { HOSTS.delete(L.frame.contentWindow); frameTouchDrop(id); } if (FR.on) frUnmount(id); cardGhost(L.el!); L.el!.remove(); delete live[id]; }
   delete S.nodes[id]; DESK.mem.delete(id); for (const d of [...deskList(), DESK.smart].filter(Boolean) as Desk[]) { delete d.members[id]; if (d.saved) delete d.saved.members[id]; }
+  if (gone?.kind === 'artifact') syncArtifactViews();
   if (S.sticky) { S.sticky = S.sticky.filter(x => x !== id); if (!S.sticky.length) delete S.sticky; } if (ovlHas({ id })) { OVL.ids = OVL.ids.filter(x => x !== id); delete OVL.saved[id]; viewSave(); }
   S.edges = S.edges.filter(e => e.from !== id && e.to !== id);
   S.strokes = S.strokes.filter(s => s.owner !== id);
   if (parent) relayout(parent, true);
-  if (gone?.kind === 'buffer') blockCardsChanged(gone);
+  if (gone?.kind === 'buffer') { edSyncPage(); blockCardsChanged(gone); }
   restack(); renderEdges(); updateAllTitles(); renderTree(); dirty();
 }
 export function confirmSessionKill(n: BoardNode, L: LiveEntry): void {
@@ -176,16 +178,21 @@ export function anchorAtCursor(n: PageNode) {
 // ------------------------------------------------------------------ jumping
 export function jumpNode(n: BoardNode, maxZ = 1, done?: () => unknown) {
   if (VIEW !== 'canvas') setView('canvas');
+  advanceViewNavigation();
   leaveFocus();
   reveal(n); pushHistory(); activate(n.id);
   animateTo(camTarget(n.x, n.y, n.w, n.h, maxZ), done, n.id);
 }
 export function jumpBuffer(n: PageNode, pos: number) {
   if (VIEW === 'editor') return edOpen(n, pos);
+  const buf = n.buf, intent = viewFocusIntent;
   jumpNode(n, 1, () => {
+    if (VIEW !== 'canvas' || nav !== viewNavigation || intent !== viewFocusIntent ||
+        S.nodes[n.id] !== n || (buf && (!n.buf || frBufNow(buf) !== frBufNow(n.buf)))) return;
     if (FR.on) { if (n.buf) frFocus(n, (f, b) => f.setPoint(Math.min(pos, b.text.length))); return; }
     roScrollTo(n, pos);
   });
+  const nav = viewNavigation;
 }
 export function jumpRef(r: RefNode, onQuoteSettled?: () => void) {
   const n = S.nodes[r.src?.node]; if (!n) return toast('The source node is gone.');

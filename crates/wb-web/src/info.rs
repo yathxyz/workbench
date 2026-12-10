@@ -69,6 +69,7 @@ async fn info(State(app): State<AppState>) -> Json<Value> {
     };
     Json(json!({
         "host": app.cfg.host,
+        "board": crate::board::board_path(&app),
         "home": std::env::var("HOME").ok(),
         "edit": app.cfg.edit_socket.is_some(),
         "mesh": app.observed.is_some(),

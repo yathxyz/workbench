@@ -1,4 +1,4 @@
-import { copyText } from '../board/connection';
+import { ask, copyText } from '../board/connection';
 import { ADOPTING, dirty } from '../board/persistence';
 import { attnCount, attnList } from '../board/shell-tools';
 import { AGENT_TOOLS, findNode, n0 } from '../board/tools';
@@ -11,7 +11,7 @@ import { addNode, jumpNode, removeNode, viewCenterWorld } from '../canvas/nodes'
 import { adopt, findFolder, jumpFolder } from '../canvas/selection';
 import { setTags, tagsOf } from '../canvas/tags';
 import { $, clamp, el, uid } from '../core/dom';
-import { activeId, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { activeId, BOOTED, clean, FR, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
@@ -22,18 +22,27 @@ import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
 import { askName, cmd, fuzzy } from '../shell/palette';
 import { ED, edOpen } from './editor';
+import type { ViewContext } from './registry';
 import { isJournal, pages, pageText, setView, VIEW } from './switch';
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
 // Workspace folders and items, plus the files on each host.
 // Keys follow ranger: h j k l, gg G, / filter, space mark, dd cut, pp paste, yp copy path, r rename, S shell here.
-/* The navigator's state: the directory shown, the selection in each, the filter, marks, the cut list, a pending key
-   sequence, a cache of listings and previews (null while loading), the home directory and the bookmarks. */
+/* The navigator's state: directory, selection, filter, marks, cut list, key sequence, home and bookmarks. */
 interface RgState {
   dir: string; sel: Record<string, number>; filter: string; filtering?: boolean; marks: Set<string>; clip: { keys: string[] } | null;
-  seq: string; fs: Record<string, RgEntry[] | string | null>; home?: string | null; bm: Record<string, string>;
+  seq: string; home?: string | null; bm: Record<string, string>;
 }
-export const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', fs: {}, home: null, bm: {} };
+export const RG: RgState = { dir: 'root', sel: {}, filter: '', marks: new Set(), clip: null, seq: '', home: null, bm: {} };
+let navigatorContext: ViewContext;
+interface ListedDirectory { status: 'ready'; dir: string; entries: RgEntry[] }
+type ListingResult = ListedDirectory | { status: 'failed' | 'unknown'; message: string };
+type Listing = ListingResult | { status: 'pending'; ready: Promise<ListingResult> };
+const listings = new Map<string, Listing>();
+const filePreviews = new Map<string, string | null>();
+interface RowSelection { matches(entry: RgEntry): boolean; found?: boolean }
+let selection: RowSelection | undefined;
+let navigation = 0;
 export const FS_PREFIX = 'fs:';
 const rgHome = () => RG.home || '~';
 const isFs = (k: string) => k.startsWith(FS_PREFIX);
@@ -54,26 +63,45 @@ export function rgEntries(key: string): RgEntry[] {
   if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelList(key);
   return S.nodes[key] ? rgSort(kidsOf(key).map(rgEntryOf)) : [];
 }
-export function rgFsList(path: string): RgEntry[] {
+function getListing(path: string, retry = false): Listing {
   const { h, p: rel } = fsSplit(path);
-  if (h?.url === null) return [];   // a stale bookmark must never list the serving host
-  const c = RG.fs[path];
-  if (c === undefined) {
-    RG.fs[path] = null;
-    const pre = h ? '@' + fsHostId(h) + ':' : '';
-    hFetch(h, '/api/ls?path=' + encodeURIComponent(rel)).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(j => {
-      if (rel === '~' && !h && !RG.home) RG.home = j.path;
-      RG.fs[path] = j.entries.map((e: LsEntry) => ({ key: FS_PREFIX + pre + j.path.replace(/\/$/, '') + '/' + e.name, name: e.name, kind: e.dir ? 'fsdir' : 'file', dir: e.dir, size: e.size, mtime: e.mtime, link: e.link, host: h, meta: e.mount ? 'mount' : e.nlink! > 1 ? 'hardlink ×' + e.nlink : e.link ? '→ ' + e.link : undefined, ino: e.ino, dev: e.dev, nlink: e.nlink, mount: e.mount }));
-      if (rel === '~') { RG.fs[pre + j.path] = RG.fs[path]; if (RG.dir === FS_PREFIX + pre + '~') RG.dir = FS_PREFIX + pre + j.path; }
-      renderRanger();
-    }).catch(() => { RG.fs[path] = []; renderRanger(); });
-  }
-  return RG.fs[path] as RgEntry[] | null || [];
+  if (h?.url === null) return { status: 'unknown', message: 'Unknown host @' + h.name };
+  const cached = listings.get(path);
+  if (cached && !(retry && cached.status === 'failed')) return cached;
+
+  const source = h ? fsHostId(h) : undefined, pre = source ? '@' + source + ':' : '';
+  const settle = (result: ListingResult) => {
+    listings.set(path, result);
+    if (result.status === 'ready') {
+      const alias = listings.get(result.dir);
+      if (!alias || alias.status === 'failed') listings.set(result.dir, result);
+      if (RG.dir === FS_PREFIX + path) applyListing(result);
+    }
+    renderRanger();
+    return result;
+  };
+  const ready = navigatorContext.files(rel, source).then((j): ListedDirectory => {
+    const base = FS_PREFIX + pre + j.path.replace(/\/$/, '') + '/';
+    const entries = j.entries.map(e => ({ key: base + e.name, name: e.name, kind: e.dir ? 'fsdir' : 'file', dir: e.dir, size: e.size, mtime: e.mtime, link: e.link, host: h, meta: e.mount ? 'mount' : e.nlink! > 1 ? 'hardlink ×' + e.nlink : e.link ? '→ ' + e.link : undefined, ino: e.ino, dev: e.dev, nlink: e.nlink, mount: e.mount }));
+    if (rel === '~' && !h && !RG.home) RG.home = j.path;
+    return { status: 'ready', dir: rel === '~' ? pre + j.path : path, entries };
+  }).then(settle, e => settle({ status: 'failed', message: e instanceof Error ? e.message : String(e) }));
+  const pending: Listing = { status: 'pending', ready };
+  listings.set(path, pending);
+  return pending;
+}
+export function rgFsList(path: string): RgEntry[] {
+  const listing = getListing(path);
+  return listing.status === 'ready' ? listing.entries : [];
 }
 export function rgParent(key: string): string | null {
   if (key === 'root') return null;
   if (/^(tag|note|journal|link|attn):/.test(key)) return rgRelParent(key);
-  if (isFs(key)) { const raw = key.slice(FS_PREFIX.length), m = raw.match(/^(@[^:]+:)?([\s\S]*)$/)!, pre = m[1] || '', p = m[2]; if (p === '/' || p === '~') return 'root'; const up = p.replace(/\/[^/]+\/?$/, '') || '/'; return FS_PREFIX + pre + up; }
+  if (isFs(key)) {
+    const raw = key.slice(FS_PREFIX.length), [, pre = '', p] = raw.match(/^(@[^:]+:)?([\s\S]*)$/)!;
+    const i = p.replace(/\/+$/, '').lastIndexOf('/');
+    return i < 0 ? 'root' : FS_PREFIX + pre + (p.slice(0, i) || '/');
+  }
   const n = S.nodes[key]; return n?.in && S.nodes[n.in] ? n.in : 'root';
 }
 function rgLabel(key: string): string {
@@ -102,10 +130,26 @@ function rgBacklinks(box: HTMLElement, title: string) {
   for (const b of bl.slice(0, 40)) { const r = el('div', 'rg-row rg-bl'); r.innerHTML = '<span class="rg-nm"></span><span class="rg-meta2"></span>'; $('.rg-nm', r)!.textContent = b.title + ':' + b.line; $('.rg-meta2', r)!.textContent = b.text.slice(0, 80); r.onclick = () => b.page ? edOpen(b.page, lineFrom(b.page, b.line)) : b.note ? noteOpen({ ...b.note, line: b.line }) : null; box.append(r); }
 }
 export const lineFrom = (n: BoardNode, line: number) => { const st = pageState(n); if (!st) return undefined; const doc = st.doc; return doc.line(clamp(line, 1, doc.lines)).from; };
+function rgEmpty(key: string, filter = ''): HTMLElement {
+  const box = el('div', 'rg-empty');
+  if (isFs(key)) {
+    const path = key.slice(FS_PREFIX.length), listing = getListing(path);
+    if (listing.status === 'pending') { box.textContent = 'loading…'; return box; }
+    if (listing.status === 'unknown') { box.textContent = listing.message; return box; }
+    if (listing.status === 'failed') {
+      const button = el('button', null, 'Retry'); button.type = 'button';
+      button.onclick = () => { getListing(path, true); renderRanger(); };
+      box.append(listing.message + ' ', button);
+      return box;
+    }
+  }
+  box.textContent = filter ? 'no match for “' + filter + '”' : 'empty';
+  return box;
+}
 export function rgPreview(e: RgEntry | undefined) {
   const box = $('#rg-prev')!; box.replaceChildren();
   if (!e) return;
-  if (e.dir) { const l = rgEntries(e.key); box.append(...l.slice(0, 200).map(x => rgRow(x, false))); if (!l.length) box.append(el('div', 'rg-empty', isFs(e.key) && RG.fs[e.key.slice(3)] === null ? 'loading…' : 'empty')); return; }
+  if (e.dir) { const l = rgEntries(e.key); box.append(...l.slice(0, 200).map(x => rgRow(x, false))); if (!l.length) box.append(rgEmpty(e.key)); return; }
   const pre = el('pre', 'rg-text');
   if (e.note) { const meta = el('div', 'rg-meta'); meta.textContent = [keyToAddr(e.key), e.note.path + (e.note.line > 1 ? ':' + e.note.line : ''), (e.note.tags || []).map(t => '#' + t).join(' ')].filter(Boolean).join(' · '); pre.textContent = e.note.body || '(empty)'; box.append(meta, pre); if (e.note.kind === 'file') rgBacklinks(box, e.note.title); return; }
   const ln = typeof e.link === 'object' ? e.link : null;   // a link view's entry; a symlink's link is its target, a string, and it previews as a file
@@ -120,11 +164,10 @@ export function rgPreview(e: RgEntry | undefined) {
     box.append(meta, pre); return;
   }
   const path = e.key.slice(FS_PREFIX.length);
-  const k = 'cat:' + path;
   const fp = fsSplit(path);
   if (fp.h?.url === null) { pre.textContent = 'Unknown host @' + fp.h.name; box.append(pre); return; }
-  if (RG.fs[k] === undefined) { RG.fs[k] = null; hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { RG.fs[k] = j.text; if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { RG.fs[k] = '(cannot read)'; }); }
-  pre.textContent = RG.fs[k] as string | null ?? 'loading…'; box.append(pre);
+  if (!filePreviews.has(path)) { filePreviews.set(path, null); hFetch(fp.h, '/api/cat?path=' + encodeURIComponent(fp.p)).then(r => r.json()).then(j => { filePreviews.set(path, j.text); if (rgCur().e?.key === e.key) rgPreview(e); }).catch(() => { filePreviews.set(path, '(cannot read)'); }); }
+  pre.textContent = filePreviews.get(path) ?? 'loading…'; box.append(pre);
 }
 export function renderRanger() {
   if (VIEW !== 'ranger' || !S) return;
@@ -132,10 +175,7 @@ export function renderRanger() {
   const pc = $('#rg-parent')!; pc.replaceChildren();
   if (par) { const pl = rgEntries(par); pc.append(...pl.map(x => rgRow(x, x.key === RG.dir))); }
   const cc = $('#rg-cur')!; cc.replaceChildren(...list.map((x, j) => rgRow(x, j === i, true)));
-  if (!list.length) {
-    const h = isFs(RG.dir) ? fsSplit(RG.dir.slice(FS_PREFIX.length)).h : null;
-    cc.append(el('div', 'rg-empty', h?.url === null ? 'Unknown host @' + h.name : RG.filter ? 'no match for “' + RG.filter + '”' : 'empty'));
-  }
+  if (!list.length) cc.append(rgEmpty(RG.dir, RG.filter));
   cc.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); pc.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   rgPreview(e);
   $('#rg-path')!.textContent = rgLabel(RG.dir) + (e ? (RG.dir === 'root' ? ' › ' : '/') + e.name : '');
@@ -149,11 +189,34 @@ export function renderRanger() {
   if (RG.seq) info.push(RG.seq + '…');
   $('#rg-info')!.textContent = info.join('   ');
 }
-export function rgGo(key: string, selKey?: string) {
+function applySelection(entries: RgEntry[]) {
+  if (!selection) return;
+  const i = entries.findIndex(selection.matches);
+  selection.found = i >= 0;
+  selection = undefined;
+  if (i >= 0) RG.sel[RG.dir] = i;
+}
+function applyListing(result: ListedDirectory) {
+  const canonical = listings.get(result.dir);
+  if (canonical?.status === 'ready') {
+    RG.dir = FS_PREFIX + result.dir;
+    applySelection(canonical.entries);
+  } else applySelection(result.entries);
+}
+export function hideNavigator(): void { ++navigation; selection = undefined; }
+function visitDirectory(key: string, wanted?: RowSelection): Listing | undefined {
+  ++navigation;
   hashCancelRestore();
   RG.dir = key; RG.filter = ''; RG.filtering = false;
-  if (selKey) { const j = rgEntries(key).findIndex(x => x.key === selKey); if (j >= 0) RG.sel[key] = j; }
+  selection = wanted;
+  const listing = isFs(key) ? getListing(key.slice(FS_PREFIX.length), true) : undefined;
+  if (listing?.status === 'ready') applyListing(listing);
+  else if (!listing && wanted) applySelection(rgEntries(key));
   renderRanger();
+  return listing;
+}
+export function rgGo(key: string, selKey?: string) {
+  visitDirectory(key, selKey ? { matches: e => e.key === selKey } : undefined);
 }
 function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
   if (!e) return;
@@ -163,7 +226,11 @@ function rgOpen(e: RgEntry | undefined, canvas?: boolean) {
   if (e.n) return e.n.kind === 'buffer' && !canvas ? edOpen(e.n) : jumpNode(e.n);
   if (e.note) return noteOpen(e.note);
   if (e.go) return e.go();
-  toast('Files show in the preview. S opens a shell in this directory.');
+  if (e.kind === 'file') {
+    const { h, p } = fsSplit(e.key.slice(FS_PREFIX.length));
+    if (h) toast('No Edwin connection to @' + h.name);
+    else void navigatorContext.open('editor', { kind: 'file', path: p }).catch(() => {});
+  }
 }
 const rgTargets = () => { const { e } = rgCur(); return RG.marks.size ? [...RG.marks] : e ? [e.key] : []; };
 function rgShellHere() {
@@ -176,6 +243,7 @@ function rgShellHere() {
   jumpNode(n, 1, () => live[n.id]?.term?.focus());
 }
 function rgSelect(j: number): void {
+  ++navigation; selection = undefined;
   if (j !== RG.sel[RG.dir]) hashCancelRestore();
   RG.sel[RG.dir] = j; renderRanger();
 }
@@ -195,7 +263,7 @@ export function rgKey(e: KeyboardEvent): boolean {
   if (seq === 'gg') return sel(0), true;
   if (seq === 'gh') return rgGo(FS_PREFIX + rgHome()), true;
   if (seq === 'gw' || seq === 'gr') return rgGo('root'), true;
-  if (seq === 'ga') return askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', keyToAddr(RG.dir), v => goAddr(v)), true;
+  if (seq === 'ga') return askAddress(keyToAddr(RG.dir)), true;
   if (seq === 'dd') { const keys = rgTargets().filter(x => !isFs(x) && S.nodes[x]); if (keys.length) { RG.clip = { keys }; RG.marks.clear(); toast(`${keys.length} item(s) cut. Go to a folder and press pp.`); } return renderRanger(), true; }
   if (seq === 'pp') {
     if (!RG.clip) return toast('Nothing cut. Mark with space, then dd.'), true;
@@ -219,16 +287,19 @@ export function rgKey(e: KeyboardEvent): boolean {
     case 'PageDown': return sel(i + half * 2), true;
     case 'PageUp': return sel(i - half * 2), true;
     case 'h': case 'ArrowLeft': case 'Backspace': { const p = rgParent(RG.dir); if (p) rgGo(p, RG.dir); return true; }
-    case 'l': case 'ArrowRight': case 'Enter': rgOpen(cur); return true;
+    case 'l': case 'ArrowRight': case 'Enter':
+      if (!cur && isFs(RG.dir) && getListing(RG.dir.slice(FS_PREFIX.length)).status === 'failed') rgGo(RG.dir);
+      else rgOpen(cur);
+      return true;
     case 'o': rgOpen(cur, true); return true;
     case 'e': if (cur?.n?.kind === 'buffer') edOpen(cur.n); return true;
-    case '/': RG.filtering = true; RG.filter = ''; renderRanger(); return true;
+    case '/': ++navigation; selection = undefined; RG.filtering = true; RG.filter = ''; renderRanger(); return true;
     case ' ': if (cur) { RG.marks.has(cur.key) ? RG.marks.delete(cur.key) : RG.marks.add(cur.key); } return sel(i + 1), true;
     case 'v': list.forEach(x => (RG.marks.has(x.key) ? RG.marks.delete(x.key) : RG.marks.add(x.key))); return renderRanger(), true;
     case 'Escape': RG.marks.clear(); RG.clip = null; RG.filter = ''; return renderRanger(), true;
     case 'r': if (cur?.n) askName('Rename ' + cur.n.name, cur.n.name, v => { cur.n!.name = clean(v); cur.n!.kind === 'frame' ? placeFrame(cur.n) : updateAllTitles(); renderTree(); renderRanger(); dirty(); }); return true;
-    case '+': if (!isFs(RG.dir)) askName('New folder name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const c = viewCenterWorld(); const f = addNode({ kind: 'frame', name: clean(v), ...freeSpot(c.x - 300, c.y - 160, 600, 320), w: 600, h: 320, mode: 'free', shape: 'folder', in: undefined }); if (par) adopt(f, par, null, true); setView('ranger'); rgGo(RG.dir, f.id); }); return true;
-    case 'n': if (!isFs(RG.dir)) askName('New page name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const p = openPage(v, null, true); if (par && p.in !== par.id) adopt(p, par, null, true); setView('ranger'); rgGo(RG.dir, p.id); }); return true;
+    case '+': if (!isFs(RG.dir)) askName('New folder name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const c = viewCenterWorld(); const f = addNode({ kind: 'frame', name: clean(v), ...freeSpot(c.x - 300, c.y - 160, 600, 320), w: 600, h: 320, mode: 'free', shape: 'folder', in: undefined }); if (par) adopt(f, par, null, true); setView('ranger', { kind: 'address', addr: keyToAddr(RG.dir), select: f.id }); }); return true;
+    case 'n': if (!isFs(RG.dir)) askName('New page name', '', v => { const par = RG.dir === 'root' ? null : S.nodes[RG.dir] as FrameNode; const p = openPage(v, null, true); if (par && p.in !== par.id) adopt(p, par, null, true); setView('ranger', { kind: 'address', addr: keyToAddr(RG.dir), select: p.id }); }); return true;
     case 'S': rgShellHere(); return true;
     case '1': case '2': case '3': case '4': case '5': if (cur?.n?.kind === 'frame') { setMode(cur.n, ['free', 'pack', 'tile', 'stack'][+k - 1] as FrameMode || 'tile'); renderRanger(); } return true;
     case 'f': if (cur?.n) { cur.n.kind === 'frame' ? wsEnter(cur.n) : focusOpen(cur.n); } return true;
@@ -246,8 +317,8 @@ const ADDR_KINDS = ['board', 'fs', 'note', 'tag', 'journal', 'link', 'attn'];
 /* What resolveAddr finds at an address: the navigator key with its node, entries and canonical address; or only an error. */
 interface AddrResolution { error?: string; key: string; n: BoardNode | null; entries: RgEntry[]; addr: string }
 export function parseAddr(a: string | null | undefined): BoardAddr | null {
-  const m = String(a || '').trim().match(/^([a-z]+):([\s\S]*)$/); if (!m || !ADDR_KINDS.includes(m[1])) return null;
-  let rest = m[2], host = null;
+  const m = String(a || '').match(/^\s*([a-z]+):([\s\S]*)$/); if (!m || !ADDR_KINDS.includes(m[1])) return null;
+  let rest = m[1] === 'fs' ? m[2] : m[2].trimEnd(), host = null;
   if (m[1] === 'fs' && rest.startsWith('@')) { const hm = rest.match(/^@([^/~]+)([\s\S]*)$/); if (!hm) return null; host = hm[1]; rest = hm[2]; }
   return { kind: m[1], host, path: rest };
 }
@@ -275,7 +346,10 @@ export function keyToAddr(key: string): string {
   return S.nodes[key] ? addrOf(S.nodes[key]) : key;
 }
 export function addrToKey(addr: string): string | null {
-  const a = parseAddr(addr); if (!a) return null;
+  const a = parseAddr(addr);
+  return a && addrKey(a);
+}
+function addrKey(a: BoardAddr): string | null {
   if (a.kind === 'board') { const p = a.path.replace(/^\/+|\/+$/g, ''); if (!p) return 'root'; const f = findFolder(p); if (f) return f.id; const n = boardAt(p); return n ? n.id : null; }
   if (a.kind === 'fs') { const h = a.host ? hostByName(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
   if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
@@ -287,7 +361,7 @@ export function addrToKey(addr: string): string | null {
 export function boardAt(p: string): BoardNode | null { const parts = p.split('/'), name = parts.pop()!.toLowerCase(), dir = parts.join('/').toLowerCase(); return nodeList().find(n => n.name.toLowerCase() === name && folderPath(n).toLowerCase() === dir) || nodeList().find(n => n.name.toLowerCase() === name) || null; }
 export function resolveAddr(addr: string): AddrResolution {
   const a = parseAddr(addr); if (!a) return { error: 'not an address: ' + addr + ' (relation:path; relations ' + ADDR_KINDS.join(', ') + ')' } as AddrResolution;
-  const key = addrToKey(addr); if (key == null) return { error: 'nothing at ' + addr } as AddrResolution;
+  const key = addrKey(a); if (key == null) return { error: 'nothing at ' + addr } as AddrResolution;
   const n = S.nodes[key] || null;
   return { key, n, entries: rgEntries(key), addr: keyToAddr(key) };
 }
@@ -478,6 +552,39 @@ export function noteOpen(r: { path: string; line: number }) {
   if (!FR.on) { toast('Notes open as pages, which need edwind.'); return null; }
   const c = viewCenterWorld(); return frFileOpen(r.path, freeSpot(c.x - 210, c.y - 150, 420, 300), r.line > 1 ? r.line : 0);   // a page when edwind edits it
 }
+function showResolution(r: AddrResolution) {
+  if (r.key !== 'root' && r.n?.kind !== 'frame' && !r.entries.length && !isFs(r.key) && !/^(attn|tag|note|journal|link):$/.test(r.key)) rgGo(rgParent(r.key) || 'root', r.key);
+  else rgGo(r.key);
+}
+
+async function visitSelection(key: string, wanted: RowSelection, missing: string): Promise<void> {
+  const listing = visitDirectory(key, wanted);
+  const here = navigation;
+  const result = listing?.status === 'pending' ? await listing.ready : listing;
+  if (VIEW !== 'ranger' || here !== navigation) return;
+  if (result && result.status !== 'ready') throw new Error(result.message);
+  if (!wanted.found) throw new Error(missing);
+}
+
+export async function openNavigatorTarget(t: JsonObject): Promise<void> {
+  if (t.kind === 'file') {
+    const path = t.path as string;
+    if (!/^(\/|~\/)/.test(path)) throw new Error('Navigator files require an absolute path or ~/');
+    const dir = path.slice(0, path.lastIndexOf('/')) || '/';
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    return visitSelection(FS_PREFIX + dir, { matches: e => e.name === name }, 'No file at ' + path);
+  }
+  const r = resolveAddr(t.addr as string);
+  if (r.error) throw new Error(r.error);
+  const select = t.select as string | undefined;
+  if (select) return visitSelection(r.key, { matches: e => e.key === select }, `No entry ${select} at ${r.addr}`);
+  showResolution(r);
+}
+
+function askAddress(value: string) {
+  ask('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', value, goAddr, { raw: true });
+}
+
 // go to an address: board nodes on the canvas, everything else in the navigator
 export function goAddr(addr: string, push = true): boolean {
   hashCancelRestore();
@@ -493,32 +600,53 @@ export function goAddr(addr: string, push = true): boolean {
       if (WS.cur) { WS.last = WS.cur; WS.cur = null; wsApply(); }
     }
   }
-  else { if (VIEW !== 'ranger') setView('ranger'); const e = r.entries; if (!r.entries.length && !isFs(r.key) && !/^(tag|note|journal|link):$/.test(r.key)) { const par = rgParent(r.key); rgGo(par || 'root', r.key); } else rgGo(r.key); void e; }
+  else setView('ranger', { kind: 'address', addr: r.addr });
   if (push) hashSync(r.addr, true);
   return true;
 }
-const HASH = { busy: false, last: '', pending: '' };
+const HASH = { last: '', pending: '' };
+function readHash(): string {
+  try { return decodeURIComponent(location.hash.slice(1)); } catch { return ''; }
+}
 export function hashCancelRestore(): void { if (!ADOPTING) HASH.pending = ''; }
+// A hidden canvas selection isn't an address for Graph, Tasks or an artifact.
+// Keep explicit incoming links at boot; drop the old surface's hash on navigation.
+export function hashLeaveAddress(): void {
+  if (!BOOTED || !location.hash) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  HASH.last = '';
+}
 export function hashRestore(kind: 'note' | 'board'): void {
   const addr = HASH.pending; if (!addr.startsWith(kind + ':')) return;
   HASH.pending = '';
-  if (decodeURIComponent(location.hash.slice(1)) === addr && (kind !== 'board' || addrToKey(addr))) goAddr(addr, false);
+  if (readHash() === addr && (kind !== 'board' || addrToKey(addr))) goAddr(addr, false);
 }
 export function currentAddr(): string { if (VIEW === 'ranger') return keyToAddr(RG.dir); const n = activeId && S.nodes[activeId]; return n ? addrOf(n) : (WS.cur && S.nodes[WS.cur] ? addrOf(S.nodes[WS.cur]) : 'board:/'); }
 export function hashSync(addr?: string | null, push?: boolean): void {
-  addr = addr || currentAddr(); if (!addr || addr === HASH.last) return;
-  HASH.last = addr; HASH.busy = true;
-  try { if (push) history.pushState(null, '', '#' + addr); else history.replaceState(null, '', '#' + addr); } catch {}
-  setTimeout(() => { HASH.busy = false; }, 0);
+  // An explicit navigation must win even if it returns to the last address we wrote.
+  addr = addr || currentAddr(); if (!addr || (addr === HASH.last && (!push || addr === readHash()))) return;
+  try {
+    // Keep relation and path separators readable in links, but never leave a raw '%' or '#'.
+    const url = '#' + encodeURI(addr).replace(/#/g, '%23');
+    if (push) history.pushState(null, '', url); else history.replaceState(null, '', url);
+    HASH.last = addr;
+  } catch {}
 }
 export function hashInit(): void {
-  const start = decodeURIComponent(location.hash.slice(1)), a = parseAddr(start);
+  const start = readHash(), a = parseAddr(start);
+  if (a) HASH.last = start;
   if (a?.kind === 'note' && a.path && !NOTES.at) {
     HASH.pending = start; notesReady().then(() => hashRestore('note'), hashCancelRestore);
   } else if (a && !goAddr(start, false) && a.kind === 'board') HASH.pending = start;
   if (HASH.pending) setTimeout(hashCancelRestore, 5000);   // only boot can arm a restore
-  addEventListener('hashchange', e => { hashCancelRestore(); if (HASH.busy) return; const a = decodeURIComponent(new URL(e.newURL).hash.slice(1)); if (a && parseAddr(a) && a !== HASH.last) { HASH.last = a; goAddr(a, false); } });
-  setInterval(() => { if (!HASH.pending && !HASH.busy && !document.hidden) hashSync(); }, 1500);
+  addEventListener('hashchange', e => {
+    if (e.newURL !== location.href) return; // A later navigation already superseded this event.
+    hashCancelRestore();
+    const addr = readHash();
+    if (!parseAddr(addr)) { HASH.last = ''; return; }
+    if (addr !== HASH.last) { HASH.last = addr; goAddr(addr, false); }
+  });
+  setInterval(() => { if ((VIEW === 'canvas' || VIEW === 'ranger') && !HASH.pending && !document.hidden) hashSync(); }, 1500);
 }
 // ---- dropping into a tag folder tags the node; dragging between tag folders retags it; out of a tag folder removes the tag
 export function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: FrameNode | null | undefined): void {
@@ -531,7 +659,8 @@ export function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: Fra
   perspRebuild();
 }
 
-export function registerNavigator(): void {
+export function mountNavigator(context: ViewContext): void {
+  navigatorContext = context;
   $('#rg-cur')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const l = rgList(), j = l.findIndex(x => x.key === r.dataset.key); if (j >= 0) { rgSelect(j); if (MODE.v === 'phone' && l[j].kind === 'iattn' && l[j].n) rgOpen(l[j]); } });   // F-A13: on a phone one tap opens an Attention card
   $('#rg-cur')!.addEventListener('dblclick', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row'); if (r) rgOpen(rgCur().e); });
   $('#rg-parent')!.addEventListener('click', (e: MouseEvent) => { const r = (e.target as Element).closest('.rg-row') as HTMLElement | null; if (!r) return; const p = rgParent(RG.dir); if (p) rgGo(p, r.dataset.key); });
@@ -539,11 +668,22 @@ export function registerNavigator(): void {
 }
 
 export function registerNavigator2(): void {
-  cmd('Go to address…', () => askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', currentAddr(), v => goAddr(v)), 'Ctrl-Space a · ga in the navigator');
+  cmd('Go to address…', () => askAddress(currentAddr()), 'Ctrl-Space a · ga in the navigator');
   cmd('Copy the address of the active node', () => { const n = activeId && S.nodes[activeId]; if (n) { copyText(addrOf(n)); toast(addrOf(n)); } else toast('Pick a node first.'); });
   AGENT_TOOLS.push(
     { name: 'list_addr', description: 'List what an address holds: board:/folder, fs:@host/dir, note:Title (its headings), tag:x, journal:2026/10, link:Page, attn:. Returns one entry per line with its own address.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
-      run: async ({ addr }: { addr: string }) => { if (/^(note|tag|journal):/.test(addr)) await notesLoad(); const r = resolveAddr(addr); if (r.error) throw new Error(r.error); if (isFs(r.key)) { rgEntries(r.key); await new Promise(res => setTimeout(res, 700)); } const es = rgEntries(r.key); return es.map(e => `${keyToAddr(e.key)}${e.dir ? '/' : ''}${e.n ? ' · ' + (e.n.kind === 'frame' ? 'folder' : e.n.kind) : e.note ? ' · ' + e.note.kind : e.kind === 'file' ? ' · file' : ''}${e.meta ? ' · ' + e.meta : ''}`).join('\n') || '(empty)'; } },
+      run: async ({ addr }: { addr: string }) => {
+        if (/^(note|tag|journal):/.test(addr)) await notesLoad();
+        const r = resolveAddr(addr); if (r.error) throw new Error(r.error);
+        let entries = r.entries;
+        if (isFs(r.key)) {
+          const listing = getListing(r.key.slice(FS_PREFIX.length), true);
+          const result = listing.status === 'pending' ? await listing.ready : listing;
+          if (result.status !== 'ready') throw new Error(result.message);
+          entries = result.entries;
+        }
+        return entries.map(e => `${keyToAddr(e.key)}${e.dir ? '/' : ''}${e.n ? ' · ' + (e.n.kind === 'frame' ? 'folder' : e.n.kind) : e.note ? ' · ' + e.note.kind : e.kind === 'file' ? ' · file' : ''}${e.meta ? ' · ' + e.meta : ''}`).join('\n') || '(empty)';
+      } },
     { name: 'open_addr', description: 'Go to an address: a board node is shown on the canvas, anything else opens in the navigator.', inputSchema: { type: 'object', properties: { addr: { type: 'string' } }, required: ['addr'] },
       run: async ({ addr }: { addr: string }) => { if (/^(note|tag|journal):/.test(addr)) await notesLoad(); const r = resolveAddr(addr); if (r.error) throw new Error(r.error); goAddr(addr); return 'at ' + r.addr; } },
     { name: 'node_addr', description: 'The address of a node (by board path), or of the active node when path is empty.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } },

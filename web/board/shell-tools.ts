@@ -13,8 +13,7 @@ import { focusOpen } from '../places/focus';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
 import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits } from '../views/agents';
-import { addrOf, backlinksOfTitle, FS_PREFIX, journalOpen, journalStep, linkEntity, linksLoad, linkTargets, notesLoad,
-  rgGo } from '../views/navigator';
+import { addrOf, backlinksOfTitle, FS_PREFIX, journalOpen, journalStep, linkEntity, linksLoad, linkTargets, notesLoad } from '../views/navigator';
 import { RV, rvQueue } from '../views/review';
 import { setView } from '../views/switch';
 
@@ -103,7 +102,7 @@ export function statusRender(): void {
   const box = $('#st-host'); if (!box) return;
   const c = statusCounts(); box.replaceChildren();
   const add = (text: string, title: string, cls: string, fn: () => unknown) => { const b = el('button', 'stc' + (cls ? ' ' + cls : ''), text); b.title = title; b.onclick = fn; box.append(b); };
-  if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => { setView('ranger'); rgGo('root'); });
+  if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => setView('ranger', { kind: 'address', addr: 'board:/' }));
   add('✦ ' + c.agents + (c.waiting ? ' · ' + c.waiting + ' waiting' : ''), c.agents + ' agent card(s) and shell(s) running an agent' + (c.waiting ? ', ' + c.waiting + ' waiting for you. Click: the next waiting card (F-A15).' : '. Click: filter the canvas by #agent.'), c.waiting ? 'bad' : '', () => {
     if (c.waiting) { notifyAsk(); attnNext(n => n.kind === 'acp' && ACP_BAD.has(SESS[n.id]?.state)); } else { setView('canvas'); tagFilter('agent'); }
   });
@@ -111,7 +110,7 @@ export function statusRender(): void {
   if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => setView('review'));
   deskAttnTick(); deskQueryTick(); deskPager();
   const a = attnCount(), cards = attnBad().size;   // F-A15: with cards that need a look the chip steps through them; else it opens the list
-  add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', ((e: MouseEvent) => { if (cards && !e.shiftKey) { notifyAsk(); attnNext(); } else { setView('ranger'); rgGo('attn:'); } }) as () => unknown);
+  add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', ((e: MouseEvent) => { if (cards && !e.shiftKey) { notifyAsk(); attnNext(); } else setView('ranger', { kind: 'address', addr: 'attn:' }); }) as () => unknown);
 }
 function statusTick(): void { if (S) statusRender(); }
 
@@ -134,7 +133,7 @@ export function registerShellTools(): void {
   cmd('Agents: revive all detached agents', () => reviveAll(), '', () => agentsDetached().length > 0);
   setInterval(statusTick, 20000);
   setTimeout(statusTick, 1500);
-  cmd('Attention: what needs a look (addresses)', () => { setView('ranger'); rgGo('attn:'); }, '', () => true);
+  cmd('Attention: what needs a look (addresses)', () => setView('ranger', { kind: 'address', addr: 'attn:' }));
   AGENT_TOOLS.push(
     { name: 'backlinks', description: 'Pages and notes that link to a title ([[Title]]): one line each with page:line and the linking text. Also the count of links out.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
       run: async ({ title }: { title: string }) => { await notesLoad(); await linksLoad(true); const e = linkEntity(title); const bl = backlinksOfTitle(e ? e.title : title); return [(e ? e.title : title) + ': ← ' + bl.length + ' in' + (e ? ', → ' + linkTargets(e).length + ' out' : ' (no page or note with this title)'), ...bl.map(b => `${b.title}:${b.line} · ${b.text.slice(0, 120)}`)].join('\n'); } },

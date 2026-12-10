@@ -8,7 +8,7 @@ import { addNode, type AddNodeArg, jumpNode, viewCenterWorld } from '../canvas/n
 import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/agent';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks, tearOutBlock } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
-import { activeId, clean, focusedBuf, FR, live, nodeList, pathOf, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
+import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
 import { relocate } from './address';
 import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './links';
 import { pageState, TextDoc } from './text-doc';
@@ -17,8 +17,8 @@ import { leaderKeyName } from '../shell/actions';
 import { boardLinkNames, toast } from '../shell/chrome';
 import { frKeymaps } from '../shell/keymap';
 import { meshBack } from '../views/agents';
-import { ED, edInfo, renderEdList } from '../views/editor';
-import { VIEW } from '../views/switch';
+import { edRetry } from '../views/editor';
+import { advanceViewNavigation, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
@@ -29,6 +29,7 @@ import { VIEW } from '../views/switch';
 // snapshot from the replica text (Q8). A replica off screen for FR_CLOSE_MS is closed. Pages without buf are migrated to notes/<slug>.md through the replica (R8.17, Q3).
 /* A page card's live entry: its frame field holds an Edwin frame, never an iframe. */
 export type FrPageLive = Omit<LiveEntry, 'frame'> & { frame?: EdwinFrame | null };
+export type TextRef = { kind: 'file'; path: string } | { kind: 'page' | 'buffer' | 'scratch'; id: string };
 /* A frame event (Ed.onFrameEvent). */
 interface FrFrameEvent { type: string; frame: EdwinFrame; buffer?: EdwinBuffer | null }
 /* One replica edit: [position, deleted text, inserted text]. */
@@ -173,6 +174,14 @@ export function frBoot(): Promise<EdwinApi> {
     Ed.onFrameEvent(frEvent);
     const applied = Ed.hooks.applied;   // sync.js's (local batches out, remote batches in): block cards follow every edit to a page's replica
     Ed.hooks.applied = (b, ops, origin) => { const r = applied ? applied(b, ops, origin) : undefined; frBufEdited(b, origin); return r; };
+    const syncState = Ed.hooks.syncBufferState;
+    Ed.hooks.syncBufferState = msg => {
+      syncState?.(msg);
+      if (msg.buf && msg.t === 'ack') {
+        const b = Ed.sync.buffers.get(msg.buf);
+        if (b && frDraining.has(b)) frCloseUnused(b);
+      }
+    };
     Ed.sync.on('state', frStateChanged);
     Ed.sync.on('epoch', frEpoch);
     Ed.sync.on('display', frDisplay);
@@ -218,7 +227,7 @@ function frStateChanged(s: string) {
   FR.online = s === 'online';
   if (FR.state === 'connecting' && s !== 'connecting') FR.tried = true;   // the first connection was made, or failed
   FR.state = s;
-  if (FR.online) { const w = FR.waiters.splice(0); for (const r of w) r(); }
+  if (FR.online) { const w = FR.waiters.splice(0); for (const r of w) r(); edRetry(); }
   else if (FR.tried) frDownNow();
   frOffRender();
   for (const b of ACP_COMPOSERS) { b.editorAvailability(); b.mountTranscript(); }
@@ -238,7 +247,7 @@ function frDisplay({ buf }: { buf?: unknown }): boolean {
   if (typeof buf !== 'string') return false;
   let n = nodeList().find(m => m.kind === 'buffer' && m.buf === buf) as PageNode | undefined;
   if (!n) { const c = viewCenterWorld(), name = clean(buf.replace(/^.*\//, '').replace(/\.(md|org)$/, '')); n = addNode({ kind: 'buffer', name, ...freeSpot(c.x - 210, c.y - 150, 420, 300), w: 420, h: 300, buf }) as PageNode; }
-  jumpNode(n, 1, () => frFocus(n!));
+  frJumpFocus(n);
   return true;
 }
 // wiki-follow and (open-page name) in a frame: the board's open-or-create page, placed beside the frame's card.
@@ -254,7 +263,7 @@ function frWireWindows() {
 }
 // Frame events (Ed.onFrameEvent): the card's title line, snapshot, ink and anchor overlays, status address, LRU.
 function frEvent({ type, frame, buffer }: FrFrameEvent) {
-  const id = FR.byFrame.get(frame); if (!id) { if (type === 'edited' && ED.frame === frame && ED.node) frSnapSoon(ED.node); return; }
+  const id = FR.byFrame.get(frame); if (!id) return;
   const n = S.nodes[id] as PageNode | undefined, L = live[id]; if (!n || !L) return;
   if (type === 'focus') { setFocusedBuffer(id); FR.lastSeen.set(id, performance.now()); if (activeId !== id) activate(id); showBufAddr(n); }
   else if (type === 'edited') { FR.lastSeen.set(id, performance.now()); frSnapSoon(n); scheduleCrossRefresh(); frOverlays(id); if (buffer && buffer.shared) frForgetLocalAnchors(buffer); }
@@ -266,10 +275,13 @@ function frEvent({ type, frame, buffer }: FrFrameEvent) {
 // board with that tab's save, so writing it here too would only race the two saves. Disk, server and agent edits have
 // no tab: every tab writes, and snapOnly() settles the race.
 function frBufEdited(b: EdwinBuffer, origin: string) {
-  for (const [id, L] of Object.entries(live)) if (L.buf === b) {
-    const n = S.nodes[id]; if (!n) continue;
+  if (!b.shared) return;
+  const nodes = nodeList();
+  for (const n of nodes) if (n.kind === 'buffer' && (n.buf === b.id || live[n.id]?.buf === b)) {
+    const id = n.id;
     if (origin !== 'remote') FR.snapMine.add(id);
-    if (nodeList().some(m => (m as ArtifactNode).block?.page === id)) blockCardsChanged(n);
+    frSnapSoon(n); scheduleCrossRefresh();
+    blockCardsChanged(n);
   }
 }
 // ---- the page card (mountBuffer in frames mode)
@@ -283,38 +295,53 @@ export function frMountPage(n: PageNode, L: LiveEntry) {
   if (!n.buf) frAdopt(n); else frSchedule();
 }
 export function frUnmount(id: string) {
-  const L = live[id]; if (!L) return;
-  // Only an Edwin frame: an artifact or web card keeps its iframe in the same field.
-  if (L.frame && FR.byFrame.has(L.frame as EdwinFrame)) { FR.byFrame.delete(L.frame as EdwinFrame); (L.frame as EdwinFrame).destroy(); L.frame = null; }
-  FR.lastSeen.delete(id); FR.offAt.delete(id);
-  // The card is going away (deleted, or adopted by another tab): its replica is closed too, unless the Editor
-  // view or another card still shows the buffer, so edwind stops sending its edits and the runtime drops it.
-  const b = L.buf;
-  if (b) {
-    L.buf = null;
-    const used = (ED.frame && ED.frame.buffer === b) || Object.entries(live).some(([k, M]) => k !== id && M.buf === b);
-    if (!used) { if (b.meta?.anchors) FR.anchorCache[id] = (b.meta.anchors as PageAnchor[]).map(a => ({ ...a })); try { if (b.shared) FR.L!.call('kill-buffer', [b]); } catch (e) { console.warn('edwin close', e); } }
-  }
+  const n = S.nodes[id]; if (n?.kind === 'buffer') frDetachPage(n);
 }
-export const frBufOf: (n: BoardNode) => EdwinBuffer | null = n => { const b = live[n.id]?.buf; return b && b.shared && b.sver >= 0 ? b : null; };
+// Board adoption keeps the card's DOM but its previous binding (including an
+// open in flight) no longer belongs to it.
+export function frRebindPage(n: PageNode) {
+  frDetachPage(n);
+  live[n.id]?.el?.classList.remove('fr-error');
+  frSnapRefresh(n);
+  if (n.buf) frSchedule(); else void frAdopt(n);
+}
+function frDetachPage(n: PageNode) {
+  const id = n.id, L = live[id];
+  const hold = FR.hold.get(id);
+  if (hold) { FR.hold.delete(id); hold.done(false); }
+  clearTimeout(FR.snapT.get(id));
+  FR.snapT.delete(id); FR.snapMine.delete(id); delete FR.anchorCache[id];
+  FR.lastSeen.delete(id); FR.offAt.delete(id);
+  if (!L) return;
+  const b = L.buf;
+  L.open = null; L.buf = null;
+  frDrop(n);
+  if (b) frCloseUnused(b);
+}
+export const frBufOf: (n: BoardNode) => EdwinBuffer | null = n => {
+  const b = live[n.id]?.buf || (n.kind === 'buffer' && n.buf ? FR.Ed?.sync.buffers.get(frBufNow(n.buf)) : null);
+  return b && b.shared && b.sver >= 0 ? b : null;
+};
 // The replica of N, opened if needed (create: the page's file is recreated when it went missing on disk).
 export async function frWhenBuf(n: BoardNode): Promise<EdwinBuffer | null> {
   if (!FR.on || n.kind !== 'buffer') return null;
   if (!n.buf) await frAdopt(n);
-  if (!n.buf) return null;
+  const id = n.buf; if (!id) return null;
   await frWhenReady();
-  const L = live[n.id]; if (!L) return null;
-  if (L.buf && L.buf.shared) return L.buf.sver >= 0 ? L.buf : FR.Ed!.sync.open(n.buf);
+  if (S.nodes[n.id] !== n || !n.buf || frBufNow(n.buf) !== frBufNow(id)) return null;
+  const b = live[n.id]?.buf;
+  if (b?.shared && b.sver >= 0) return b;
   return frOpen(n);
 }
 // open{create} of notes/<x>.md fails with no_buffer while notes/ does not exist (edwind's paths.realPath needs the parent):
 // notes-append with an empty text makes the directory and the buffer, then the open proceeds.
-async function frOpenCreate(id: string): Promise<EdwinBuffer | null> {
+async function frOpenCreate(id: string, owns?: () => boolean): Promise<EdwinBuffer> {
   const Ed = FR.Ed!;
   try { return await Ed.sync.open(id, { create: true }); }
   catch (e) {
-    if (e?.code !== 'no_buffer' || id.startsWith('/') || id.startsWith('~')) throw e;
+    if (e?.code !== 'no_buffer' || id.startsWith('/') || id.startsWith('~') || (owns && !owns())) throw e;
     const r = await Ed.sync.call({ cmd: 'notes-append', args: [{ path: id, text: '' }], ctx: {} });
+    if (owns && !owns()) throw e;
     if (r.error) throw Object.assign(new Error(r.error.report || r.error.condition), { code: r.error.condition });
     return Ed.sync.open(id, { create: true });
   }
@@ -322,20 +349,53 @@ async function frOpenCreate(id: string): Promise<EdwinBuffer | null> {
 function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
   const L = live[n.id] as FrPageLive | undefined; if (!L || !n.buf || !FR.ready) return Promise.resolve(null);
   if (L.open) return L.open;
-  L.open = frOpenCreate(n.buf).then(b => {
-    L.open = null; L.buf = b; L.el!.classList.remove('fr-error');
+  const id = frBufNow(n.buf);
+  const owns = () => live[n.id] === L && L.open === opening && !!n.buf && frBufNow(id) === frBufNow(n.buf);
+  const opening: Promise<EdwinBuffer | null> = frOpenCreate(id, owns).then(b => {
+    if (!owns()) { frCloseUnused(b); return null; }
+    L.open = null;
+    L.buf = b; L.el!.classList.remove('fr-error');
     if (L.frame && L.frame.buffer !== b) frDrop(n);   // made on the early replica, which edwind's moved replaced with one this tab held
     frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
     return b;
-  }, e => { L.open = null; L.buf = null; L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e); return null; });
-  const early = FR.Ed!.sync.buffers.get(n.buf); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
-  return L.open;
+  }, e => {
+    if (!owns()) return null;
+    L.open = null; L.buf = null;
+    if (L.frame) frDrop(n);
+    L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e);
+    return null;
+  });
+  const early = FR.Ed!.sync.buffers.get(id); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
+  return L.open = opening;
 }
-function frCloseReplica(n: PageNode) {
-  const L = live[n.id], b = L?.buf; if (!b) return;
-  if (b.meta?.anchors) FR.anchorCache[n.id] = (b.meta.anchors as PageAnchor[]).map(a => ({ ...a }));
-  L!.buf = null;
-  try { if (b.shared) FR.L!.call('kill-buffer', [b]); } catch (e) { console.warn('edwin close', e); }
+// Views pin the canonical id before awaiting an open (including a late rename). Cards pin their
+// live entry's buffer. Only the last release closes the subscription, after any local edits drain.
+const frViewPins = new Set<{ id: string }>(), frDraining = new WeakSet<EdwinBuffer>();
+function frPinned(id: string) { for (const pin of frViewPins) if (frBufNow(pin.id) === id) return true; return false; }
+function frCloseUnused(b: EdwinBuffer) {
+  if (!b.shared || FR.claimed.has(b.id) || frPinned(b.id)) return;
+  for (const id in live) {
+    const L = live[id];
+    if (L.buf === b) return;
+    // A card can be between the failed first open and its retry, without an early replica.
+    if (L.open) {
+      const n = S.nodes[id];
+      if (n?.kind === 'buffer' && n.buf && frBufNow(n.buf) === b.id) return;
+    }
+  }
+  const Ed = FR.Ed!;
+  if (Ed.sync.buffers.get(b.id) !== b) return;
+  if (Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === b))) return;
+  if (b.inflight || b.queue?.length) { frDraining.add(b); return; }
+  frDraining.delete(b);
+  for (const n of nodeList()) if (n.kind === 'buffer' && n.buf === b.id && FR.snapMine.has(n.id)) frCacheSnap(n);
+  Ed.sync.close(b);
+}
+function frReleaseCard(id: string, L: LiveEntry) {
+  const b = L.buf; if (!b) return;
+  if (b.meta?.anchors) FR.anchorCache[id] = b.meta.anchors.map(a => ({ ...a }));
+  L.buf = null;
+  frCloseUnused(b);
 }
 // ---- lazy frames (R9.4, R9.5)
 let frTimer = 0;
@@ -351,12 +411,12 @@ export function frUpdate() {
     const L = live[n.id] as FrPageLive | undefined; if (!L?.host) continue;
     if (!n.buf) continue;
     const vis = held.has(n.id) || (!stashed(n) && n.x < x1 && n.x + n.w > x0 && n.y < y1 && n.y + n.h > y0);
-    const focused = FOCUS.cur === n.id || !!(L.frame && L.frame.focused) || (ED.node === n && VIEW === 'editor');
-    if (vis || focused) { FR.offAt.delete(n.id); if (!L.buf && !L.open && FR.online) frOpen(n); }
-    else if (!FR.offAt.has(n.id)) FR.offAt.set(n.id, now);
-    else if (L.buf && now - FR.offAt.get(n.id)! > FR_CLOSE_MS && !L.buf.inflight && !L.buf.queue?.length && ED.node !== n) frCloseReplica(n);
+    const focused = FOCUS.cur === n.id || !!L.frame?.focused;
     if (focused || (vis && !lastLod)) want.push({ n, L, focused });   // frames live while the cards are not far-zoom snapshots (R2)
     else if (L.frame) frDrop(n);
+    if (vis || focused) { FR.offAt.delete(n.id); if (!L.buf && !L.open && FR.online) frOpen(n); }
+    else if (!FR.offAt.has(n.id)) FR.offAt.set(n.id, now);
+    else if (L.buf && !L.open && now - FR.offAt.get(n.id)! > FR_CLOSE_MS) frReleaseCard(n.id, L);
   }
   if (want.length > FR_CAP) {
     want.sort((a, b) => ((b.focused as unknown as number) - (a.focused as unknown as number)) || ((FR.lastSeen.get(b.n.id) || 0) - (FR.lastSeen.get(a.n.id) || 0)));
@@ -366,7 +426,7 @@ export function frUpdate() {
 }
 // Frame creation is measured (§16.5: under 16 ms median for a 2 KB page) and exposed as window.__perf.frame.
 function frMake(n: PageNode): EdwinFrame | null {
-  const L = live[n.id] as FrPageLive | undefined; if (!L || L.frame || !L.buf || !FR.ready || FR.hold.has(n.id)) return null;
+  const L = live[n.id] as FrPageLive | undefined; if (!L || L.frame || !L.buf || !FR.ready || frHeld(L.buf.id)) return null;
   const t0 = performance.now(); performance.mark('fr-frame-start');
   const f = FR.Ed!.makeFrame(L.host!, { buffer: L.buf, kind: 'card', fontSize: FR_FONT });
   performance.mark('fr-frame-end'); performance.measure('fr-frame', 'fr-frame-start', 'fr-frame-end');
@@ -385,9 +445,24 @@ function frDrop(n: PageNode) {
 // A frame for N now (Enter on the card, a jump): the replica and the frame are made whatever the viewport says,
 // then the frame takes the keyboard; frUpdate keeps a focused frame.
 export function frFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => void) {
-  const L = live[n.id]; if (!L?.host) return;
-  const go = () => { const L2 = live[n.id] as FrPageLive | undefined; if (!L2) return; if (!L2.frame && L2.buf) frMake(n); if (L2.frame) { FR.lastSeen.set(n.id, performance.now()); activate(n.id); L2.frame.focus(); if (then) then(L2.frame, L2.buf!); } };
-  if (L.buf && L.buf.sver >= 0 && !FR.hold.has(n.id)) go(); else frWhenWritable(n).then(b => { if (b) go(); });
+  const L = live[n.id] as FrPageLive | undefined;
+  if (VIEW !== 'canvas' || !L?.host) return;
+  const nav = advanceViewNavigation(), intent = viewFocusIntent;
+  const go = (b: EdwinBuffer) => {
+    if (nav !== viewNavigation || intent !== viewFocusIntent || VIEW !== 'canvas' || live[n.id] !== L || L.buf !== b) return;
+    if (L.frame && L.frame.buffer !== b) frDrop(n);
+    const frame = L.frame || frMake(n);
+    if (!frame) return;
+    FR.lastSeen.set(n.id, performance.now()); activate(n.id); frame.focus();
+    then?.(frame, b);
+  };
+  if (L.buf?.shared && L.buf.sver >= 0 && !FR.hold.has(n.id)) go(L.buf);
+  else void frWhenWritable(n).then(b => { if (b) go(b); });
+}
+function frJumpFocus(n: PageNode, then?: (f: EdwinFrame, b: EdwinBuffer) => void) {
+  const intent = viewFocusIntent;
+  jumpNode(n, 1, () => { if (nav === viewNavigation && intent === viewFocusIntent) frFocus(n, then); });
+  const nav = viewNavigation;
 }
 // Leader then Esc, or (leave-frame): the keyboard goes back to the board and the card stays selected (R9.6).
 export function frLeave(f: EdwinFrame | null | undefined) {
@@ -401,9 +476,12 @@ export function frLeave(f: EdwinFrame | null | undefined) {
 // ---- snapshots (Q8: the raw first 12 lines) and the node's cached head for a replica that is not open yet (R9.6)
 export function frSnapText(n: PageNode): string { const b = frBufOf(n); const t = b ? b.text : n.snap != null ? n.snap : n.text || ''; return t.split('\n').slice(0, 12).join('\n'); }
 export function frSnapRefresh(n: PageNode) { const L = live[n.id]; if (!L?.snap) return; const t = frSnapText(n); if (L.snap.textContent !== t) L.snap.textContent = t; if (L.lod) $('pre', L.lod)!.textContent = t; }
+function frCacheSnap(n: PageNode) {
+  if (n.buf && FR.snapMine.delete(n.id)) { const t = frSnapText(n); if (n.snap !== t) { n.snap = t; dirty(); } }
+}
 function frSnapSoon(n: PageNode) {
   if (FR.snapT.has(n.id)) return;
-  FR.snapT.set(n.id, setTimeout(() => { FR.snapT.delete(n.id); if (!S.nodes[n.id]) return; const t = frSnapText(n), mine = FR.snapMine.delete(n.id); if (n.buf && n.snap !== t && mine) { n.snap = t; dirty(); } frSnapRefresh(n); }, 1500));
+  FR.snapT.set(n.id, setTimeout(() => { FR.snapT.delete(n.id); if (S.nodes[n.id] !== n) return; frCacheSnap(n); frSnapRefresh(n); }, 1500));
 }
 // ---- anchors (R9.12): server markers from meta.anchors; a closed replica's last known set is kept per card
 export function frAnchors(n: PageNode): PageAnchor[] {
@@ -459,7 +537,7 @@ function frOverlays(id: string) {
 // ---- edits through the replica: one batch, one undo group of this frame (R13.7; the server tags the origin)
 export function frEdit(b: EdwinBuffer | null, ops: FrOp[]): boolean {
   const Ed = FR.Ed!; if (!b || !b.shared || b.sver < 0) return false;
-  for (const h of FR.hold.values()) if (h.buf === b.id) return false;   // migrated, the board with its buf not saved yet
+  if (frHeld(b.id)) return false;   // migrated, the board with its buf not saved yet
   ops = ops.filter(([, del, ins]) => (del && del.length) || (ins && ins.length)); if (!ops.length) return true;
   Ed.sync.pendingUndo = { g: ++b.sync!.gCount! };
   try { Ed.applyOps(b, ops, 'local'); } finally { Ed.sync.pendingUndo = null; }
@@ -474,68 +552,68 @@ export function frAdopt(n: PageNode): Promise<string | null> {
   if (FR.pending.has(n.id)) return FR.pending.get(n.id) as Promise<string | null>;
   const p = (async () => {
     await frWhenReady();
-    if (!S.nodes[n.id] || n.buf) return n.buf || null;
-    const Ed = FR.Ed!, base = frSlug(n.name), taken = new Set(nodeList().map(m => (m as PageNode).buf).filter(Boolean));
+    if (S.nodes[n.id] !== n || n.buf) return n.buf || null;
+    const Ed = FR.Ed!, base = frSlug(n.name);
     let chosen: string | null = null, b: EdwinBuffer | null = null;
-    const adopted = () => !S.nodes[n.id] || !!n.buf;
-    const quit = (id: string) => { FR.claimed.delete(id); if (b && b.id === id && id !== n.buf) try { FR.L!.call('kill-buffer', [b]); } catch {} return n.buf || null; };
+    const adopted = () => S.nodes[n.id] !== n || !!n.buf;
     for (let i = 1; i < 200 && !chosen; i++) {
       const id = `notes/${base}${i > 1 ? '-' + i : ''}.md`;
-      if (taken.has(id) || FR.claimed.has(id)) continue;
+      const replica = Ed.sync.buffers.get(id);
+      if (FR.claimed.has(id) || frPinned(id) || replica?.inflight || replica?.queue?.length || nodeList().some(m => m.kind === 'buffer' && m.buf === id)) continue;
       FR.claimed.add(id);
-      b = await frOpenCreate(id);
-      // another tab's board save may have adopted the page (boardAdopt set buf, dropped text) while this one waited
-      if (adopted()) return quit(id);
-      if (b!.id !== id) continue;   // a file renamed from this name: edwind sent the open on to it, which stays as it is
-      let text = n.text || ''; let cur = b!.text;
-      if (cur === '' && text) {
-        // edwind fills the file only while it is empty, in one step: two tabs migrating this page at once fill it once.
-        // Its edit reaches this replica before the answer, so cur is the file's text after it.
-        const r = await Ed.sync.call({ cmd: 'notes-fill', args: [{ path: id, text }], ctx: {} });
-        if (adopted()) return quit(id);
-        if (r.error) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} throw new Error(`${id} could not be filled: ${r.error.report}`); }
-        cur = b!.text;
-      }
-      if (cur !== '' && cur !== text) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} continue; }   // R8.18: another text, next suffix
-      // The node keeps its text unless the file has it on disk (an empty page too: a new buffer has no file yet). A buffer
-      // with this text that is still modified (a failed first save: edwind keeps the shared buffer after this replica
-      // closes) is saved too, so no page is adopted before its file holds the text. A text the node took while a save
-      // ran (pageSetText on the unmigrated page) is written and saved again.
-      let saved = !(cur === '' || b!.modified), failed: unknown[] = [];
-      const added = new Set((b!.meta.anchors as PageAnchor[]).map(a => a.id));
-      for (let round = 0; ; round++) {
-        const before = b!.text;
-        while (!saved || (n.text || '') !== text) {
-          text = n.text || '';
-          if (b!.text !== text) frReplaceAll(b!, text);
-          const r = await Ed.sync.save(b!);
-          if (adopted()) return quit(id);
-          // the replica closes as it is (other clients may have edited it meanwhile); a later try that finds this text there takes it (R8.18)
-          if (r.error) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} throw new Error(`${id} could not be saved: ${r.error.report}`); }
-          saved = true;
+      try {
+        b = await frOpenCreate(id);
+        // Another tab's board save may have adopted the page while this one waited.
+        if (adopted()) return n.buf || null;
+        if (b.id !== id) continue;   // a file renamed from this name: edwind sent the open on to it, which stays as it is
+        let text = n.text || ''; let cur = b.text;
+        if (cur === '' && text) {
+          // edwind fills the file only while it is empty, in one step: two tabs migrating this page at once fill it once.
+          const r = await Ed.sync.call({ cmd: 'notes-fill', args: [{ path: id, text }], ctx: {} });
+          if (adopted()) return n.buf || null;
+          if (r.error) throw new Error(`${id} could not be filled: ${r.error.report}`);
+          cur = b.text;
         }
-        if (round && b!.text !== before) {   // the text was replaced as a whole: anchors placed on the old one are placed again
-          const ids = (n.anchors || []).map(a => a.id).filter(aid => added.has(aid));
-          const rm = await Promise.allSettled(ids.map(aid => Ed.sync.anchorRemove(id, aid)));
-          if (adopted()) return quit(id);
-          rm.forEach((r, i) => { if (r.status === 'fulfilled') added.delete(ids[i]); });
-          failed = rm.flatMap(r => (r.status === 'rejected' ? [r.reason] : []));
-          if (failed.length) break;
-          if ((n.text || '') !== text) continue;
+        if (cur !== '' && cur !== text) continue;   // R8.18: another text, next suffix
+        // The node keeps its text until the file has it on disk (even if empty: a new buffer has no file yet).
+        // Re-save a modified replica from a failed first save, or text the node took during this migration.
+        let saved = !(cur === '' || b.modified), failed: unknown[] = [];
+        const added = new Set((b.meta.anchors as PageAnchor[]).map(a => a.id));
+        for (let round = 0; ; round++) {
+          const before = b.text;
+          while (!saved || (n.text || '') !== text) {
+            text = n.text || '';
+            if (b.text !== text) frReplaceAll(b, text);
+            const r = await Ed.sync.save(b);
+            if (adopted()) return n.buf || null;
+            if (r.error) throw new Error(`${id} could not be saved: ${r.error.report}`);
+            saved = true;
+          }
+          if (round && b.text !== before) {   // anchors placed on the old whole text must be placed again
+            const ids = (n.anchors || []).map(a => a.id).filter(aid => added.has(aid));
+            const rm = await Promise.allSettled(ids.map(aid => Ed.sync.anchorRemove(id, aid)));
+            if (adopted()) return n.buf || null;
+            rm.forEach((r, i) => { if (r.status === 'fulfilled') added.delete(ids[i]); });
+            failed = rm.flatMap(r => (r.status === 'rejected' ? [r.reason] : []));
+            if (failed.length) break;
+            if ((n.text || '') !== text) continue;
+          }
+          // Reuse anchor ids for labels, ink and references. A later try adds only what's still missing.
+          const todo = (n.anchors || []).filter(a => !added.has(a.id));
+          const res = await Promise.allSettled(todo.map(a => Ed.sync.anchorAdd(id, relocate(text, a), a.label || null, a.id)));
+          if (adopted()) return n.buf || null;
+          res.forEach((r, i) => { if (r.status === 'fulfilled') added.add(todo[i].id); });
+          failed = res.flatMap(r => (r.status === 'rejected' ? [r.reason] : []));
+          if (failed.length || (n.text || '') === text) break;
         }
-        // the node's anchors go onto the buffer under their own ids (labels, ink and references use them); one already there is not added again
-        const todo = (n.anchors || []).filter(a => !added.has(a.id));
-        const res = await Promise.allSettled(todo.map(a => Ed.sync.anchorAdd(id, relocate(text, a), a.label || null, a.id)));
-        if (adopted()) return quit(id);
-        res.forEach((r, i) => { if (r.status === 'fulfilled') added.add(todo[i].id); });
-        failed = res.flatMap(r => (r.status === 'rejected' ? [r.reason] : []));
-        if (failed.length || (n.text || '') === text) break;   // a text the node took meanwhile is saved again, with the anchors it moved
+        if (failed.length) throw new Error(`${id}: ${failed.length} anchor(s) could not be placed: ${(failed[0] as Error)?.message || failed[0]}`);
+        chosen = id;
+      } finally {
+        FR.claimed.delete(id);
+        if (!chosen && b && b.id !== n.buf) frCloseUnused(b);
       }
-      // the node keeps its text and anchors until every anchor is on the buffer; a later try finds this text and adds the rest (R8.18)
-      if (failed.length) { FR.claimed.delete(id); try { FR.L!.call('kill-buffer', [b]); } catch {} throw new Error(`${id}: ${failed.length} anchor(s) could not be placed: ${(failed[0] as Error)?.message || failed[0]}`); }
-      chosen = id;
     }
-    if (!chosen || !S.nodes[n.id]) return null;
+    if (!chosen || S.nodes[n.id] !== n) return null;
     const L = live[n.id]; if (L) L.buf = b;
     const text = b!.text;
     for (const a of n.anchors || []) FR.localAnchors[a.id] = { buf: chosen, pos: relocate(text, a), label: a.label || undefined };   // until the buffer's meta lists them
@@ -552,15 +630,17 @@ export function frAdopt(n: PageNode): Promise<string | null> {
 // Until then the file keeps exactly the node's text, so a migration whose board save never lands (the tab closed or
 // crashed, the PUT failing or paused, a 412 left on the conflict bar) is linked again by the next load (R8.18) instead
 // of an edited file being taken for another text and the page moved to <slug>-2.md.
+function frHeld(id: string) { for (const h of FR.hold.values()) if (frBufNow(h.buf) === id) return true; return false; }
 function frHold(n: PageNode, buf: string) { let done!: (v?: unknown) => void; const p = new Promise(r => { done = r; }); FR.hold.set(n.id, { buf, p, done }); }
 export function frRelease(json: string) {
   const nodes: Record<string, { buf?: string } | undefined> = JSON.parse(json).nodes || {};
-  for (const [id, h] of FR.hold) if (nodes[id]?.buf || !S.nodes[id]) { FR.hold.delete(id); h.done(true); }   // saved with its buf, or gone
-  const e = ED.node; if (e?.buf && ED.pre && !FR.hold.has(e.id) && VIEW === 'editor') frEdLoad(e);   // an Editor view that gave up on the hold
+  for (const [id, h] of FR.hold) if (nodes[id]?.buf === frBufNow(h.buf) || !S.nodes[id]) { FR.hold.delete(id); h.done(true); }
+  edRetry();
   frSchedule();
 }
 // The replica of N for an edit: a held page waits for its board save, FR_HOLD_MS at most.
 export async function frWhenWritable(n: PageNode): Promise<EdwinBuffer | null> {
+  if (S.nodes[n.id] !== n) return null;
   // frWhenBuf waits for a reconnect: once edwind is known down (connected or failed once, not online now), an open
   // replica takes the edit (it syncs on reconnect) and anything else is refused at once
   if (frDown()) {
@@ -568,9 +648,14 @@ export async function frWhenWritable(n: PageNode): Promise<EdwinBuffer | null> {
     toast(`${n.name}: edwind is not connected`); return null;
   }
   const b = await frUnlessDown(frWhenBuf(n)), h = FR.hold.get(n.id);
+  if (S.nodes[n.id] !== n || (b && frBufOf(n) !== b)) return null;
   if (!b && frDown()) { toast(`${n.name}: edwind is not connected`); return null; }
   if (!b || !h) return b;
-  if (await Promise.race([h.p, new Promise(r => setTimeout(r, FR_HOLD_MS, false))])) return b;
+  const timeout = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => timeout.resolve(false), FR_HOLD_MS);
+  const saved = await Promise.race([h.p, timeout.promise]); clearTimeout(timer);
+  if (S.nodes[n.id] !== n || frBufOf(n) !== b) return null;
+  if (saved) return b;
   toast(`${n.name} can be edited once the board is saved`);
   return null;
 }
@@ -593,7 +678,7 @@ export async function frOpenToday() {
 // Then, and while edwind is down, nothing opens and a toast says why (the host has no other editor for a card).
 // A positive LINE puts the frame's point at the start of that line; zero leaves it where Edwin puts it.
 // Only the first connection attempt is waited for (3 s at most); once it was made or failed, edwind down falls back at once.
-export async function frFileOpen(file: string, props: { x?: number; y?: number; w?: number; h?: number }, line = 0, refuse = (message: string) => toast(message, 6000)): Promise<PageNode | null> {
+async function frVisitId(file: string): Promise<string> {
   if (FR.on && !FR.tried && !FR.failed) await Promise.race([frWhenReady(), new Promise(r => setTimeout(r, 3000))]);
   const r = FR.online ? await FR.Ed!.sync.call({ cmd: 'visit-id', args: [file], ctx: {} }) : null;
   const id = r && !r.error && r.value && !r.value.readOnly ? r.value.buf : null;
@@ -602,11 +687,16 @@ export async function frFileOpen(file: string, props: { x?: number; y?: number; 
     const why = !r ? 'edwind is not running' : error
       ? error.condition === 'no_buffer' ? 'file not found' : /: (EACCES|EPERM)$/.test(error.report) ? 'file is not readable' : error.report || error.message || 'edwind refused it'
       : r.value?.readOnly ? `edwind has it read-only (${r.value.readOnly})` : 'edwind refused it';
-    refuse(`${file} does not open as a page: ${why}.`); return null;
+    throw new Error(why);
   }
+  return id;
+}
+export async function frFileOpen(file: string, props: { x?: number; y?: number; w?: number; h?: number }, line = 0, refuse = (message: string) => toast(message, 6000)): Promise<PageNode | null> {
+  let id: string;
+  try { id = await frVisitId(file); } catch (e) { refuse(`${file} does not open as a page: ${e.message}.`); return null; }
   const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
   const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => { const d = pageState(n)?.doc || new TextDoc(b.text); f.setPoint(d.line(Math.min(line, d.lines)).from); } : undefined;
-  jumpNode(n, 1, () => frFocus(n, at));
+  frJumpFocus(n, at);
   return n;
 }
 // ---- renames through edwind (rename-file, spec R6.1): moved{buf, to} on /edit, or POST /api/mv's answer {from, to, dir}.
@@ -633,33 +723,94 @@ export function frBufNow(id: string): string {
     seen.add(next); id = next;
   }
 }
-// ---- the Editor view (Alt-4): a second frame on the same buffer (R9.14)
-export function frEdLoad(n: PageNode, pos?: number | null) {
-  ED.next = null;
-  if (ED.frame && ED.node !== n) { ED.frame.destroy(); ED.frame = null; }
-  ED.pre = null;
-  if (!n.buf && frDown()) { ED.node = n; S.edPage = n.id; dirty(); frEdShut(n, pos); edCrumb(n); return; }   // the move waits for edwind
-  if (!n.buf) { ED.node = n; S.edPage = n.id; dirty(); $('#ed-host')!.replaceChildren(el('div', 'fr-snap', 'Moving this page to edwind…')); edCrumb(n); frUnlessDown(frAdopt(n)).then(() => { if (ED.node !== n) return; if (n.buf) frEdLoad(n, pos); else if (frDown()) frEdShut(n, pos); }, e => { if (ED.node === n) frEdShut(n, pos, `${n.name} could not be moved to edwind (${(e as Error)?.message || e}): it is read-only here; open it again to retry`); }); return; }   // migrated first (R8.17)
-  ED.node = n; S.edPage = n.id; dirty();
-  const host = $('#ed-host')!;
-  if (!ED.frame) host.replaceChildren(el('div', 'fr-snap', 'Opening this page…'));   // not the last page's frame meanwhile
-  frWhenWritable(n).then(b => {
-    if (ED.node !== n) return;
-    if (!b) { if (!ED.frame) frEdShut(n, pos); return; }
-    if (!ED.frame) { ED.pre = null; const root = el('div', 'fr-ed'); host.replaceChildren(root); ED.frame = FR.Ed!.makeFrame(root, { buffer: b, kind: 'card', fontSize: 14 }); }
-    if (pos != null) ED.frame.setPoint(Math.min(pos, b.text.length));
-    requestAnimationFrame(() => ED.frame?.focus());
-    edInfo();
-  });
-  edCrumb(n);
+// A scratch id is a tab-local draft, never a lookup by Edwin display name (which could refer
+// to a held page or an agent prompt). It does not open a file or a shared buffer on edwind.
+const frScratch = new Map<string, EdwinBuffer>();
+// A view frame is a presentation, not a canvas card. File visits never create a file.
+// Shared buffer ids refer to existing replicas or canonical server buffer ids.
+interface ViewFrame { frame: EdwinFrame; buffer: EdwinBuffer }
+export async function frViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<ViewFrame> {
+  life.throwIfAborted();
+  const cancelled = Promise.withResolvers<never>(), cancel = () => cancelled.reject(life.reason);
+  life.addEventListener('abort', cancel, { once: true });
+  try { return await Promise.race([frOpenViewFrame(at, ref, life), cancelled.promise]); }
+  finally { life.removeEventListener('abort', cancel); }
 }
-function edCrumb(n: PageNode) { $('#ed-crumb')!.textContent = pathOf(n.id); renderEdList(); edInfo(); }
-// The Editor view on a page that has no frame now: its text read-only (a file page's 12-line snapshot) and why. While
-// edwind is down the view opens the frame once it is back, if it still shows the page.
-function frEdShut(n: PageNode, pos?: number | null, why?: string) {
-  const down = !why && frDown();
-  ED.pre = el('pre', 'ro-text ed-ro', (n.buf ? n.snap : n.text) || '');
-  $('#ed-host')!.replaceChildren(ED.pre, el('div', 'fr-off', why || (down ? `${FR.failed ? 'The page editor runtime did not load' : 'edwind is not connected'}: this page is read-only until it is back${n.buf ? ' (its first lines)' : ''}` : 'This page takes no edit until the board is saved')));
-  if (down) frWhenReady().then(() => { if (ED.node === n && ED.pre && VIEW === 'editor') frEdLoad(n, pos); });
-  edInfo();
+async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal): Promise<ViewFrame> {
+  if (!FR.on) throw new Error('Page editing needs edwind');
+  if (ref.kind === 'scratch') {
+    const Ed = FR.ready ? FR.Ed! : await frBoot();
+    life.throwIfAborted();
+    const L = FR.L!;
+    let b = frScratch.get(ref.id);
+    if (!b || !Ed.E.buffers.includes(b)) {
+      b = L.call('get-buffer-create', [L.call('generate-new-buffer-name', [`*scratch ${ref.id}*`])]) as EdwinBuffer;
+      frScratch.set(ref.id, b);
+    }
+    const buf = b;
+    let frame: EdwinFrame | undefined;
+    const release = () => {
+      frame?.destroy();
+      if (!buf.modified && !buf.rope.length && !Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === buf))) {
+        frScratch.delete(ref.id); L.call('kill-buffer', [buf]);
+      }
+    };
+    try { frame = Ed.makeFrame(at, { buffer: buf, kind: 'card', fontSize: 14 }); }
+    catch (e) { release(); throw e; }
+    if (life.aborted) { release(); throw life.reason; }
+    life.addEventListener('abort', release, { once: true });
+    return { frame, buffer: buf };
+  }
+  const n = ref.kind === 'page' ? S.nodes[ref.id] : null;
+  if (ref.kind === 'page' && n?.kind !== 'buffer') throw new Error(`Unknown page: ${ref.id}`);
+  const page = n?.kind === 'buffer' ? n : null;
+  let id: string;
+  if (page) {
+    if (!page.buf && !frDown()) await frUnlessDown(frAdopt(page));
+    if (!page.buf) throw new Error(frDown() ? 'edwind is not connected' : 'This page could not be moved to edwind');
+    id = frBufNow(page.buf);
+  } else if (ref.kind === 'file') id = await frVisitId(ref.path);
+  else id = frBufNow(ref.id);
+  life.throwIfAborted();
+  if (!FR.ready && !frDown()) await frUnlessDown(frWhenReady());
+  life.throwIfAborted();
+  const Ed = FR.Ed; if (!Ed || !FR.ready) throw new Error(FR.failed ? 'The page editor runtime did not load' : 'edwind is not connected');
+  const pin = { id }; frViewPins.add(pin);
+  let frame: EdwinFrame | undefined, b: EdwinBuffer | null = null;
+  const release = () => {
+    frViewPins.delete(pin);
+    frame?.destroy(); frame = undefined;
+    const replica = b ?? Ed.sync.buffers.get(frBufNow(id)); if (replica) frCloseUnused(replica);
+  };
+  life.addEventListener('abort', release, { once: true });
+  try {
+    if (page) {
+      b = await frWhenWritable(page);
+      if (!b) throw new Error(frDown() ? 'edwind is not connected' : FR.hold.has(page.id) ? 'This page takes no edit until the board is saved' : 'Could not open this page in Edwin');
+      if (S.nodes[page.id] !== page || !page.buf || frBufNow(page.buf) !== frBufNow(id)) throw new Error(`Page binding changed: ${page.id}`);
+    } else {
+      const cached = Ed.sync.buffers.get(id);
+      if (cached?.shared && cached.sver >= 0) b = cached;
+      else {
+        if (!FR.online && (frDown() || !await frUnlessDown(frWhenReady().then(() => true)))) throw new Error('edwind is not connected');
+        life.throwIfAborted();
+        if (ref.kind === 'buffer' && !cached) {
+          // Don't open an arbitrary spelling: Edwin answers an alias with the real buffer id.
+          const r = await Ed.sync.call({ cmd: 'buffer-list', args: [], ctx: {} });
+          if (r.error) throw new Error(r.error.report || r.error.condition);
+          if (!r.value.some((entry: { id: string }) => entry.id === id)) throw new Error(`Unknown buffer: ${id}`);
+          life.throwIfAborted();
+        }
+        b = await frUnlessDown(Ed.sync.open(id));
+        if (!b) throw new Error('edwind is not connected');
+      }
+    }
+    life.throwIfAborted();
+    if (!b.shared || frHeld(b.id) || FR.claimed.has(b.id)) throw new Error('This page takes no edit until the board is saved');
+    frame = Ed.makeFrame(at, { buffer: b, kind: 'card', fontSize: 14 });
+    life.throwIfAborted();
+    return { frame, buffer: b };
+  } catch (e) {
+    life.removeEventListener('abort', release); release(); throw e;
+  }
 }

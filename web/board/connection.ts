@@ -103,7 +103,7 @@ export const RPC_EVENTS: RpcEventHandlers = {
       const b = live.$agents?.backend;
       if (b instanceof AcpBackend && b.n.id === sid) b.transcript?.forgetChoices();
     }
-    statusRender();
+    statusRender(); meshChanged(); // a reconnect can replace the last surviving session with an empty list
   },
   session: m => sessPut(m.session),
   gone: m => {
@@ -147,14 +147,15 @@ function netChip(): void {
   c.onclick = s === 'signed_out' ? () => window.open(SIGN_IN, '_blank', 'noopener') : null;
 }
 // Boot fetches (30 §2.2): a manual redirect is how an expired sign-in shows up.
-export interface BootFetched<T> { body: T; etag: string | null }
+export const BOARD_SCOPE_HEADER = 'X-Workbench-Board-Scope';
+export interface BootFetched<T> { body: T; etag: string | null; scope: string | null }
 export async function bootFetch<T = unknown>(path: string): Promise<BootFetched<T>> {   // throws {kind, status?}
   let r: Response; try { r = await fetch(path, { redirect: 'manual', cache: 'no-store' }); } catch { throw { kind: 'net' }; }
   if (r.type === 'opaqueredirect' || r.status === 401) throw { kind: 'signed_out' };
   if (r.status === 403) throw { kind: 'forbidden' };
   if (!r.ok) throw { kind: 'http', status: r.status };
   if (!/^application\/json\b/i.test(r.headers.get('content-type') || '')) throw { kind: 'not_json' };
-  try { return { body: await r.json(), etag: r.headers.get('ETag') }; } catch { throw { kind: 'not_json' }; }
+  try { return { body: await r.json(), etag: r.headers.get('ETag'), scope: r.headers.get(BOARD_SCOPE_HEADER) }; } catch { throw { kind: 'not_json' }; }
 }
 export let bootTries = 0, bootTimer: number | null = null;
 export function resetBootTries(): void { bootTries = 0; }
@@ -182,8 +183,9 @@ export function copyText(text: string): void {
   try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
 }
 let askCb: ((v: string) => void) | null = null;
-export function ask(label: string, value: string | null | undefined, cb: (v: string) => void): void {
-  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || ''; askCb = cb;
+export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw: boolean }): void {
+  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || '';
+  askCb = input => { const v = options?.raw ? input : input.trim(); if (v) cb(v); };
   $('#ask')!.hidden = false; i.focus(); i.select();
 }
 export function confirmDel(btn: HTMLElement, fn: () => void): void {
@@ -197,5 +199,5 @@ export function registerConnection(): void {
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
   addEventListener('beforeunload', e => { if (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err)) { e.preventDefault(); e.returnValue = ''; } });
-  $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value.trim(); $('#ask')!.hidden = true; const cb = askCb; askCb = null; if (v && cb) cb(v); PLACE.at = null; });
+  $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value; $('#ask')!.hidden = true; const cb = askCb; askCb = null; cb?.(v); PLACE.at = null; });
 }

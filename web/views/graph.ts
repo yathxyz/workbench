@@ -2,7 +2,6 @@ import { copyText } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { snapshotText } from '../canvas/camera';
 import { badgeOf } from '../canvas/cards';
-import { jumpNode } from '../canvas/nodes';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
 import { $, clamp, cssVar, el, MONO } from '../core/dom';
@@ -14,6 +13,7 @@ import { meshFlat, meshName, meshOpen, meshRows, meshText } from './agents';
 import { edOpen } from './editor';
 import { addrOf } from './navigator';
 import { pages, pageText, setView, VIEW } from './switch';
+import type { ViewContext } from './registry';
 
 // ------------------------------------------------------------------ graph view: pages and nodes as a link graph (Logseq-style)
 // A graph node: a board node, a folder, or a ghost for a link to no page.
@@ -27,6 +27,8 @@ interface GraphState {
 }
 export const G: GraphState = { N: new Map(), E: [], pos: new Map(), cam: { x: 0, y: 0, z: 1 }, alpha: 1, raf: 0, hover: null, sel: null, drag: null, colors: null };
 const gCanvas = $('#g-canvas') as HTMLCanvasElement, gctx = gCanvas.getContext('2d')!;
+let graphContext: ViewContext, restored = false;
+const graphFilters = ['g-all', 'g-ghost', 'g-mesh'] as const;
 export function graphData() {
   const showAll = ($('#g-all') as HTMLInputElement).checked, ghosts = ($('#g-ghost') as HTMLInputElement).checked, N = new Map<string, GraphNodeG>(), E: GraphEdgeG[] = [];
   const add = (id: string, label: string, kind: GraphNodeG['kind'], ref: BoardNode | null) => { if (!N.has(id)) N.set(id, { id, label, kind, ref, deg: 0 }); return N.get(id); };
@@ -164,6 +166,11 @@ function graphLoop() {
 }
 function graphKick() { if (VIEW === 'graph' && !G.raf) G.raf = requestAnimationFrame(graphLoop); }
 export function graphStart() {
+  if (!restored) {
+    const state = graphContext.state.read();
+    for (const id of graphFilters) if (typeof state?.[id] === 'boolean') $<HTMLInputElement>('#' + id)!.checked = state[id];
+    restored = true;
+  }
   graphColors(); const first = !G.pos.size; graphRebuild();
   if (first) { for (let i = 0; i < 220; i++) graphTick(); G.alpha = 0.3; graphFit(); }
   graphKick();
@@ -201,7 +208,7 @@ export function graphSelect(id: string | null) {
   if (g.kind === 'ghost') B('Create page', () => { const n = openPage(g.label, null, true); graphRebuild(); edOpen(n); });
   if (g.kind === 'buffer') B('Open in editor', () => edOpen(g.ref));
   if (row) B('Show in the Agents view', () => meshOpen(row.id));
-  if (g.ref) B('Show on canvas', () => { setView('canvas'); jumpNode(g.ref!); });
+  if (g.ref) B('Show on canvas', () => graphContext.open('canvas', { kind: 'node', id: g.ref!.id }).catch(() => {}));
   if (g.ref) B(g.ref.kind === 'frame' ? 'Enter as workspace' : 'Open as tab', () => { setView('canvas'); g.ref!.kind === 'frame' ? wsEnter(g.ref) : focusOpen(g.ref); });
   const hint = el('div', 'gc-hint', 'Neighbours of ' + g.label + ' are bright; the rest is dimmed. Esc, ✕ or a click on empty space shows all.');
   card.append(head, pre, ...(nb.length ? [links] : []), acts, hint);
@@ -210,11 +217,12 @@ export function graphSelect(id: string | null) {
 export function graphCenter(id: string) {
   const p = G.pos.get(id); if (!p) return;
   const from = { ...G.cam }, t0 = performance.now();
-  const step = (now: number) => { const k = Math.min(1, (now - t0) / 300), e = 1 - (1 - k) ** 3; G.cam.x = from.x + (p.x - from.x) * e; G.cam.y = from.y + (p.y - from.y) * e; graphDraw(); if (k < 1) requestAnimationFrame(step); };
+  const step = (now: number) => { if (VIEW !== 'graph' || G.sel !== id) return; const k = Math.min(1, (now - t0) / 300), e = 1 - (1 - k) ** 3; G.cam.x = from.x + (p.x - from.x) * e; G.cam.y = from.y + (p.y - from.y) * e; graphDraw(); if (k < 1) requestAnimationFrame(step); };
   requestAnimationFrame(step);
 }
 
-export function registerGraph(): void {
+export function mountGraph(context: ViewContext): void {
+  graphContext = context;
   gCanvas.addEventListener('pointerdown', ev => {
     const r = gCanvas.getBoundingClientRect(), sx = ev.clientX - r.left, sy = ev.clientY - r.top, id = gHit(sx, sy);
     gCanvas.setPointerCapture(ev.pointerId);
@@ -246,7 +254,7 @@ export function registerGraph(): void {
     else if (g.kind === 'ghost') { const n = openPage(g.label, null, true); graphRebuild(); edOpen(n); }
     else if (g.kind === 'folder') jumpFolder(g.ref as FrameNode);
     else if (g.kind === 'session') meshOpen(g.id.slice(5));
-    else if (g.ref) { setView('canvas'); jumpNode(g.ref); }
+    else if (g.ref) setView('canvas', { kind: 'node', id: g.ref.id });
   });
   gCanvas.addEventListener('wheel', e => {
     e.preventDefault();
@@ -261,7 +269,10 @@ export function registerGraph(): void {
     const q = (e.target as HTMLInputElement).value.trim().toLowerCase(), g = [...G.N.values()].find(g => g.label.toLowerCase().includes(q));
     if (g) { graphSelect(g.id); graphCenter(g.id); }
   });
-  $('#g-all')!.onchange = $('#g-ghost')!.onchange = $('#g-mesh')!.onchange = () => graphRebuild();
+  for (const id of graphFilters) $('#' + id)!.onchange = () => {
+    context.state.write(Object.fromEntries(graphFilters.map(key => [key, $<HTMLInputElement>('#' + key)!.checked])));
+    graphRebuild();
+  };
   $('#g-fit')!.onclick = () => { graphFit(); graphDraw(); };
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { graphColors(); if (VIEW === 'graph') graphDraw(); });
 }

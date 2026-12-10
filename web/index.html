@@ -16,7 +16,6 @@
 <!--APP-->
 <div id="viewport">
   <div id="focus-tabs" hidden role="tablist" aria-label="Focused nodes"></div>
-  <div id="which-key" hidden></div>
   <div id="world">
     <div id="frames"></div>
     <svg id="shapes" class="layer"></svg>
@@ -26,9 +25,12 @@
     <svg id="ink-live" class="layer"></svg>
   </div>
 </div>
+<div id="which-key" hidden></div>
 
 <div id="toolbar">
   <div class="grp"><button class="tb" id="toggle-tree" title="Folder tree (Alt-B)">Folders</button><button class="tb" id="view-name" title="Switch view (Alt-1 to Alt-8)">Canvas</button></div>
+  <button class="tb" id="grant-review" disabled title="Review a pending artifact permission request">Permissions</button>
+  <button class="tb" id="navigation-review" disabled title="Review a pending artifact navigation request">View request</button>
   <button class="search" id="open-palette" title="Search everything and run any command"><span>Search or run a command</span><kbd class="k-pal">Ctrl K</kbd></button>
   <div class="grp c-only"><button class="tb" id="toggle-draw" title="Drawing tools. A stylus always writes.">✎ Draw</button><button class="tb" id="toggle-new" title="Add shells, agents, web windows, artifacts, sketches, folders">+ New</button><button class="tb" id="open-help" title="Help (?)">?</button></div>
   <div class="grp c-only dock" id="dock-draw" role="toolbar" aria-label="Drawing tools" hidden>
@@ -254,13 +256,24 @@
   </div>
 </div>
 
-<div id="grant" class="overlay" hidden>
-  <div class="pal grant" role="dialog" aria-label="Permission">
-    <p id="grant-text"></p>
-    <div class="ex-btns"><button class="tb" id="grant-allow">Allow</button><button class="tb" id="grant-deny">Deny</button></div>
-    <div class="pal-hint">Asked once per artifact and capability. Change it later with ⚙ on the node.</div>
+<dialog id="grant" class="tk-dialog" aria-labelledby="grant-title" aria-describedby="grant-text">
+  <h3 id="grant-title">Artifact permission request</h3>
+  <div id="grant-text" dir="ltr">
+    <p>Artifact name: <bdi id="grant-name" dir="auto"></bdi></p>
+    <p>Artifact ID: <bdi id="grant-id" dir="ltr"></bdi></p>
+    <p>Revision: <bdi id="grant-revision" dir="ltr"></bdi></p>
+    <p>Requested permission: <strong id="grant-action"></strong></p>
   </div>
-</div>
+  <div class="ex-btns"><button class="tb" id="grant-deny" autofocus>Deny</button><button class="tb" id="grant-allow">Allow</button></div>
+    <div class="pal-hint">This decision covers the card and full-size view of this revision. Change it with ⚙ on the card.</div>
+</dialog>
+<dialog id="navigation-dialog" class="tk-dialog" aria-labelledby="navigation-title" aria-describedby="navigation-target">
+  <h3 id="navigation-title">Open the requested view?</h3>
+  <div id="navigation-target" dir="ltr"></div>
+  <p>Opening it can start a sandboxed artifact, edit or create a buffer, change the canvas layout, or attach, resize and mark a live session as read.</p>
+  <button class="tb" id="navigation-cancel" autofocus>Cancel</button>
+  <button class="tb" id="navigation-open">Open in view</button>
+</dialog>
 
 <div id="ask" class="overlay" hidden>
   <form class="pal" id="ask-form">

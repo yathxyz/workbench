@@ -18,7 +18,7 @@ export let TAG_FILTER = '';
 function autoTags(n: BoardNode): string[] {
   const t: string[] = [];
   if (n.kind === 'frame') { t.push('aggregator'); if (n.host) t.push('host'); }
-  if (n.kind === 'term') { const first = (n.cmd || '').trim().split(/\s+/)[0]?.split('/').pop() || ''; if ((n.fg && AGENT_RE.test(n.fg)) || AGENT_RE.test(first)) t.push('agent'); }
+  if (n.kind === 'term') { const first = (n.cmd || '').trim().split(/\s+/)[0]?.split('/').pop() || ''; if ((n._fg && AGENT_RE.test(n._fg)) || AGENT_RE.test(first)) t.push('agent'); }
   if (n.kind === 'acp') t.push('agent');   // the state is never a tag: tags write the board
   return t;
 }
@@ -30,7 +30,7 @@ export function renderTags(n: BoardNode, L: LiveEntry) {
   for (const t of tagsOf(n)) { if (n.kind === 'frame' && t === 'aggregator') continue; const sp = el('span', auto.has(t) ? 'auto' : ''); sp.textContent = '#' + t; sp.title = (auto.has(t) ? 'from the node itself · ' : '') + 'click to filter by #' + t; sp.onclick = ev => { ev.stopPropagation(); tagFilter(TAG_FILTER === t ? '' : t); }; box.append(sp); }
   if (L.el) L.el.classList.toggle('dim', !!TAG_FILTER && !tagsOf(n).includes(TAG_FILTER));
 }
-export function retag(n: BoardNode) { const L = live[n.id]; if (L) renderTags(n, L); if (tagsOf(n).includes('aggregator') && n.kind !== 'frame' && !n.agg) aggWrap(n); renderTree(); dirty(); }
+export function retag(n: BoardNode) { const L = live[n.id]; if (L) renderTags(n, L); renderTree(); }
 export function setTags(n: BoardNode | null | undefined, tags: unknown, { remove }: { remove?: boolean } = {}): string[] {
   if (!n) return [];
   const t = cleanTags(tags);
@@ -81,7 +81,7 @@ export function registerTags(): void {
     { name: 'tag_node', description: 'Add tags to a node (or remove them with remove: true). Tags: agent, aggregator (makes the node a container with its own folder), or any word.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, tags: { type: 'string', description: 'space-separated' }, remove: { type: 'boolean' } }, required: ['path', 'tags'] },
       run: ({ path, tags, remove }: { path: string; tags: string; remove?: boolean }) => { const n = findNode(path); if (!n) throw new Error('no node at ' + path); return pathOf(n.id) + ': ' + (setTags(n, tags, { remove: !!remove }).map(t => '#' + t).join(' ') || 'no tags'); } },
     { name: 'list_nodes', description: 'List nodes on the board: path, kind and tags. tag filters.', inputSchema: { type: 'object', properties: { tag: { type: 'string' } } },
-      run: ({ tag }: { tag?: string } = {}) => nodeList().filter(n => !tag || tagsOf(n).includes(cleanTags(tag)[0])).map((n: BoardNode & { fg?: string }) => `${pathOf(n.id)} · ${n.kind === 'frame' ? 'folder' : n.kind}${n.fg ? ' (' + n.fg + ')' : ''}${tagsOf(n).map(t => ' #' + t).join('')}`).join('\n') || '(no nodes)' },
+      run: ({ tag }: { tag?: string } = {}) => nodeList().filter(n => !tag || tagsOf(n).includes(cleanTags(tag)[0])).map(n => `${pathOf(n.id)} · ${n.kind}${n.kind === 'term' && n._fg ? ' (' + n._fg + ')' : ''}${tagsOf(n).map(t => ' #' + t).join('')}`).join('\n') || '(no nodes)' },
     { name: 'list_tools', description: 'List the board tools and their input fields.', inputSchema: { type: 'object', properties: {} },
       run: () => AGENT_TOOLS.map(t => `${t.name}(${Object.keys(t.inputSchema?.properties || {}).join(', ')}): ${t.description}`).join('\n') },
   );

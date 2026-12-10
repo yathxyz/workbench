@@ -56,7 +56,12 @@ pub enum EventBody {
     Authenticate { method_id: String },
     /// A prompt was sent: its ACP content blocks.
     #[serde(rename = "prompt")]
-    Prompt { prompt: Vec<Value> },
+    Prompt {
+        prompt: Vec<Value>,
+        /// A keyed admission's ID, retained for replayable acknowledgements.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        submission_id: Option<String>,
+    },
     /// A `session/update` notification's `update`, unknown variants included.
     #[serde(rename = "update")]
     Update {

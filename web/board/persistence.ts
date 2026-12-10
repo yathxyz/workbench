@@ -1,5 +1,4 @@
-import { authBar, backoff, bar, barClear, bootFetch, type BootFetched, NET, netKick, netSet } from './connection';
-import { INFO } from './rpc';
+import { authBar, backoff, bar, barClear, BOARD_SCOPE_HEADER, bootFetch, type BootFetched, NET, netKick, netSet } from './connection';
 import { cancelCardFlight, snapshotText } from '../canvas/camera';
 import { badgeOf, mount, place, placeFrame, renderTree, updateAllTitles } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
@@ -10,7 +9,7 @@ import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
-import { frBufNow, frEdLoad, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
+import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
@@ -20,38 +19,40 @@ import { manualNodes, manualNodesOf, perspBuild, perspChip, perspClear, perspCur
 import { ovlHide, ringRecord } from '../places/ring';
 import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
-import { ED } from '../views/editor';
+import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, RG } from '../views/navigator';
-import { VIEW } from '../views/switch';
+import { syncArtifactViews } from '../views/switch';
 
 // ------------------------------------------------------------------ persistence
 export let saveT: number | null = null, camT: number | null = null;
 export function clearSaveTimer(): void { saveT = null; }
 export let ADOPTING = false;   // applying another tab's board: nothing in it is this tab's edit
 export function dirty() { if (!S || ADOPTING) return; clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; save(); }, 500); }
-// The camera is per device (localStorage wb-cam-<host>), never saved in a served board, so a pan dirties nothing.
-const camKey = () => 'wb-cam-' + (INFO?.host || location.host);
-export function camLoad(): Cam | null { try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
-export function dirtyCam() { clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
-// The view is per device too (localStorage wb-view-<host>, F-A22): the entered workspace, the focus tabs and the
+// Resolve once at boot, not during a reconnect to a potentially different server.
+export let boardScope = '';
+export function bindBoardScope(scope: string | null) { boardScope = scope || ''; }
+const camKey = () => 'wb-cam-' + boardScope;
+export function camLoad(): Cam | null { if (!boardScope) return null; try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
+export function dirtyCam() { if (!boardScope) return; clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
+// The view is per device too (F-A22): the entered workspace, the focus tabs and the
 // perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
 // opens the board as it was made.
-const VIEW_KEYS = ['ws', 'focusTabs', 'persp', 'manual'];
-export const viewKey = () => 'wb-view-' + (INFO?.host || location.host);
-export function viewLoad(): Partial<BoardViewState> | null { try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
+const VIEW_KEYS = ['view', 'ws', 'focusTabs', 'persp', 'manual', 'edPage'];
+export const viewKey = () => 'wb-view-' + boardScope;
+export function viewLoad(): Partial<BoardViewState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
 let viewSaveDeferred = false;
 export function viewSave() {
-  if (!S || !BOOTED) return;
+  if (!S || !BOOTED || !boardScope) return;
   if (ADOPTING) { viewSaveDeferred = true; return; }
-  store.set(viewKey(), JSON.stringify({ ws: S.ws || null, focusTabs: S.focusTabs || [], persp: perspCur(), desk: DESK.cur, prevDesk: DESK.prev, scratch: DESK.scratch, deskCams: DESK.cams, ring: RING.list, overlay: OVL.ids }));
+  store.set(viewKey(), JSON.stringify({ view: S.view, ws: S.ws || null, focusTabs: S.focusTabs || [], persp: perspCur(), desk: DESK.cur, prevDesk: DESK.prev, scratch: DESK.scratch, deskCams: DESK.cams, ring: RING.list, overlay: OVL.ids }));
   winSave();
 }
 // Desks (§10.8): the current desk, the one before it, the scratch desks and a camera per desk are this device's. snap is the
 // Board's geometry while another desk is shown; mem is that desk's members. smart is the attention desk while it is shown;
 // promoted and relay are what a promote changed on the Board, settled when the desk is left (D2).
 export const DESK: { cur: number; prev: number | string; snap: PerspSnapshot | null; mem: Set<string>; scratch: Desk[]; cams: Record<string, Cam>; shapeIn: Map<string, string>; shapeOld: Set<string>; smart: Desk | null; tiled: string; promoted: Set<string>; relay: Set<string>; resizeT?: number } = { cur: 0, prev: 0 as number | string, snap: null as PerspSnapshot | null, mem: new Set<string>(), scratch: [] as Desk[], cams: {} as Record<string, Cam>, shapeIn: new Map<string, string>(), shapeOld: new Set<string>(), smart: null as Desk | null, tiled: '', promoted: new Set<string>(), relay: new Set<string>() };
-// D3: one desk per window. A window keeps its own desk in sessionStorage (wb-desk-<host>), over the device's. The windows
-// of this browser on one host tell each other which desk they show on a BroadcastChannel: going to a desk another window
+// D3: one desk per window. A window keeps its own desk in sessionStorage, over the device's. The windows
+// of this browser on one board tell each other which desk they show on a BroadcastChannel: going to a desk another window
 // shows swaps the two (xmonad's greedyView), and when two windows come up on one desk the one opened later gives way. A
 // send to a desk another window shows goes to that window, and the scratch desks follow the window that changed them.
 // The Board (0) and the perspectives may be in any number of windows.
@@ -60,8 +61,8 @@ export const WIN = { id: Math.random().toString(36).slice(2, 10), since: Date.no
   others(slot: number): boolean { return !!this.who(slot); },
   who(slot: number): string | null { if (!slot) return null; for (const [id, w] of this.seen) if (w.desk === slot) return id; return null; },
   post(m: DeskWinPost): void { try { this.ch?.postMessage({ ...m, win: this.id, since: this.since }); } catch {} } };
-const winKey = () => 'wb-desk-' + (INFO?.host || location.host);
-export function winLoad(): Partial<BoardWinState> | null { try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
+const winKey = () => 'wb-desk-' + boardScope;
+export function winLoad(): Partial<BoardWinState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
 function winSave() {
   try { sessionStorage.setItem(winKey(), JSON.stringify({ desk: DESK.cur, prevDesk: DESK.prev })); } catch {}
   const d = String(DESK.cur); if (d !== WIN.told) { WIN.told = d; WIN.post({ t: 'desk', desk: DESK.cur }); }
@@ -87,42 +88,59 @@ export function syncBuffers() {
 export function serialize(): string {
   syncBuffers(); if (DESK.cur) deskRecord();
   const nodes = manualNodes(), shapes = DESK.snap ? S.shapes.map(sh => { const d = deskShapeDelta(sh); return d ? { ...sh, x: sh.x! + d[0], y: sh.y! + d[1] } : sh; }) : S.shapes;
+  // JSON.stringify walks one board record and all its children before the next.
+  // Only direct fields of that record are runtime slots; its children can contain user JSON.
+  let record: unknown;
   return JSON.stringify(S, function (this: unknown, k: string, v: unknown) {
     if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'shapes') return shapes; if (k === 'cam') return BOARD_CAM; }
-    return k.startsWith('_') ? undefined : v;
+    if (this === nodes || this === S.strokes || this === shapes || this === S.edges) record = v;
+    return k.startsWith('_') && (this === record || this === S || this === S.dockTerm) ? undefined : v;
   });
 }
 // One PUT in flight: each 204 carries the ETag the next PUT's If-Match needs (30 §2.3).
 export const SAVE: SaveState = { busy: false, again: false, paused: null, pending: false, err: 0, theirs: null, lastJson: null, recheck: null, retryT: null, leaving: false, dbQueue: new Set() };
+let verifying = false, verification = 0, overwriteTag: string | null = null;
+export function boardWriteHeaders(tag = BOARD_ETAG): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (tag) headers['If-Match'] = tag;
+  if (boardScope) headers[BOARD_SCOPE_HEADER] = boardScope;
+  return headers;
+}
 export function save(): void {
   if (!S || !BOOTED) return;
   if (DESK.cur) { deskRecord(); viewSave(); }   // a scratch desk's rectangles live in the view
-  if (SAVE.paused) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
+  if (SAVE.paused || verifying) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
   if (SAVE.busy) { SAVE.again = true; return; }
   const json = serialize();
-  if (json === SAVE.lastJson) { SAVE.pending = false; SAVE.err = 0; barClear('save'); return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
+  if (!overwriteTag && json === SAVE.lastJson) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
   SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
-  fetch('/api/board', { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: json })
+  fetch('/api/board', { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
     .then(async r => {
-      if (r.status === 204) { setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.err = 0; SAVE.pending = SAVE.again; barClear('save'); if (FR.hold.size) frRelease(json); return; }
+      if (r.status === 204) {
+        setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.pending = SAVE.again;
+        if (SAVE.err) barClear('save'); SAVE.err = 0;
+        if (FR.hold.size) frRelease(json);
+        if (overwriteTag) { overwriteTag = null; dbFlush(); }
+        return;
+      }
       if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.paused = 'auth'; return netSet('signed_out'); }
       if (r.status === 412) {
-        const theirs = (await r.json().catch(() => ({}))).etag;
-        if (snapOnly(json)) { SAVE.recheck = theirs || 'stale'; SAVE.again = false; return; }   // only a page snapshot: take their board (boardChanged, below)
-        SAVE.theirs = theirs; SAVE.paused = 'conflict'; return conflictBar();
+        overwriteTag = null;
+        SAVE.recheck = ''; SAVE.again = false;   // verify with a fresh GET after this PUT leaves flight
+        return;
       }
       throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     })
     .catch(e => { SAVE.err++; SAVE.again = false; bar('save', 'Board not saved: ' + e.message + '. Retrying…'); SAVE.retryT = setTimeout(save, backoff(SAVE.err)); netKick(); })
     .finally(() => {
       SAVE.busy = false;
+      if (SAVE.recheck !== null) { const e = SAVE.recheck; SAVE.recheck = null; void boardChanged(e || null); }
       if (SAVE.again && !SAVE.paused) { SAVE.again = false; save(); }
-      if (SAVE.recheck) { const e = SAVE.recheck; SAVE.recheck = null; boardChanged(e); }
     });
 }
 // A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those).
 export const changed = (): boolean => (saveT !== null || SAVE.pending) && serialize() !== SAVE.lastJson;
-export const unsaved = (): boolean => !!SAVE.paused || changed();
+export const unsaved = (): boolean => !!SAVE.paused || !!overwriteTag || changed();
 export function changeCount(): number {   // this tab's changes against the board it last loaded or saved
   const a: Board = JSON.parse(serialize()), b: Partial<Board> = JSON.parse(SAVE.lastJson || '{}'), an = a.nodes || {}, bn = b.nodes || {};
   let c = 0;
@@ -130,28 +148,80 @@ export function changeCount(): number {   // this tab's changes against the boar
   for (const k of ['edges', 'strokes', 'shapes'] as const) if (JSON.stringify(a[k] || []) !== JSON.stringify(b[k] || [])) c++;
   return c;
 }
-function conflictBar() {
+const reloadBoard = () => { SAVE.leaving = true; location.reload(); };
+function conflictBar(tag: string) {
   const c = changeCount();
+  SAVE.theirs = tag;
   bar('conflict', `The board changed in another tab or device. This tab: ${c} change${c === 1 ? '' : 's'}; server: newer.`, [
-    ['Load it', () => { SAVE.leaving = true; location.reload(); }],
-    ['Overwrite with this tab', () => { setBoardEtag(SAVE.theirs); SAVE.paused = null; SAVE.lastJson = null; barClear('conflict'); save(); dbFlush(); }],
+    ['Load it', reloadBoard],
+    ['Overwrite with this tab', () => void verifyBoard(tag)],
   ]);
+}
+function blockedBoard(text: string, retry = false) {
+  SAVE.paused = 'conflict';
+  SAVE.theirs = null;
+  bar('conflict', text, retry ? [['Retry', () => void verifyBoard()], ['Reload', reloadBoard]] : [['Reload', reloadBoard]]);
 }
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
 const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v) : v));
-const snapOnly = (json = serialize()): boolean => FR.on && !SAVE.paused && SAVE.lastJson != null && noSnap(json) === noSnap(SAVE.lastJson);
+const snapOnly = (json: string): boolean => FR.on && SAVE.lastJson != null && noSnap(json) === noSnap(SAVE.lastJson);
 // /rpc board{etag}: another tab or device saved (F-A7). Each (re)connect brings one with the board's tag then, which
 // catches a save made before this tab's /rpc was subscribed: after its boot GET, or while it was disconnected.
 export async function boardChanged(etag: string | null): Promise<void> {
-  if (!BOOTED || etag === BOARD_ETAG) return;   // our own save
-  if (SAVE.busy) { SAVE.recheck = etag; return; }          // our PUT's 204 may carry this very ETag
-  if (unsaved() && !snapOnly()) { if (SAVE.paused !== 'auth') { SAVE.theirs = etag; SAVE.paused = 'conflict'; conflictBar(); } return; }
-  let b: BootFetched<Board>; try { b = await bootFetch<Board>('/api/board'); } catch { return netKick(); }
-  if (b.etag === BOARD_ETAG || b.body?.v !== 5) return;
-  if (unsaved() && !snapOnly()) { SAVE.theirs = b.etag; SAVE.paused = 'conflict'; return conflictBar(); }
-  boardAdopt(b.body); setBoardEtag(b.etag);
+  if (!BOOTED || etag && etag === BOARD_ETAG && !verifying && !SAVE.paused) return;
+  if (SAVE.busy) { if (SAVE.recheck !== '') SAVE.recheck = etag ?? ''; return; }   // our 204 may carry this ETag
+  await verifyBoard();
+}
+
+async function verifyBoard(approved?: string): Promise<void> {
+  if (NET.state === 'signed_out') return;
+  const seq = ++verification;
+  verifying = true;
+  overwriteTag = null;
+  if (SAVE.paused === 'conflict') {
+    SAVE.theirs = null;
+    bar('conflict', 'Checking which board is served here…');
+  }
+  let b: BootFetched<Board | null>;
+  try { b = await bootFetch<Board | null>('/api/board'); }
+  catch (e) {
+    if (seq !== verification) return;
+    verifying = false;
+    if (SAVE.paused !== 'auth') blockedBoard('Could not verify the current board. This tab has not been changed.', true);
+    if ((e as BootError).kind === 'signed_out') netSet('signed_out'); else netKick();
+    return;
+  }
+  if (seq !== verification) return;   // a later notice or action superseded this response
+  verifying = false;
+  if (SAVE.paused === 'auth') return;
+  const v = b.body?.v;
+  const seed = v === 0 || (b.body === null && b.etag === '"empty"');
+  if (!b.etag || !b.scope || !boardScope || (!seed && v !== 5)) {
+    return blockedBoard('The current board could not be identified. Reload to check it.');
+  }
+  if (b.scope !== boardScope) return blockedBoard('A different board is now served here. Reload to switch boards.');
+  if (seed && b.etag !== BOARD_ETAG) return blockedBoard('The board was reset. Reload to open it.');
+  if (approved === b.etag) {
+    overwriteTag = approved;
+    SAVE.paused = null; barClear('conflict'); save();
+    return;
+  }
+  if (b.etag === BOARD_ETAG) {
+    if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
+    if (SAVE.pending) save();
+    return;
+  }
+  const json = serialize();
+  if (approved || ((saveT !== null || SAVE.pending) && json !== SAVE.lastJson && !snapOnly(json))) {
+    SAVE.paused = 'conflict'; return conflictBar(b.etag);
+  }
+  if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
+  clearTimeout(saveT); clearSaveTimer(); clearTimeout(SAVE.retryT);
+  SAVE.pending = false;
+  if (SAVE.err) barClear('save'); SAVE.err = 0;
+  boardAdopt(b.body!); setBoardEtag(b.etag);
   // snapOnly() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
   // fewer (only the pages it had open) is made to follow them here, and saved.
   if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }
@@ -163,6 +233,12 @@ function prunePlaces(b: Board, gone: Set<string>) {
     if (gone.has(dir) || dir.startsWith('proc:') || dir.startsWith('unit:')) delete b.rgBookmarks[k];
   }
 }
+// Older boards stored live PTY reports. The next attachment learns them from the hub.
+function dropPtyReports(n: TermNode & { fg?: string; cwdLive?: string }): void {
+  delete n.fg;
+  delete n.cwdLive;
+}
+
 // Clean the incoming board before mounting or reconciling live objects. Removing
 // a retired card here must never run a command or kill a session.
 export function cleanBoard(b: Board, scratch?: Desk[]) {
@@ -171,8 +247,11 @@ export function cleanBoard(b: Board, scratch?: Desk[]) {
   const gone = new Set<string>();
   if (legacy.chat && !b.nodes.chat) gone.add('chat');
   delete legacy.chat; delete legacy.fs;
+  if (b.dockTerm) dropPtyReports(b.dockTerm);
   for (const id in b.nodes) {
     const n = b.nodes[id], kind: string = n.kind;
+    if (n.kind === 'term') dropPtyReports(n);
+    if (n.kind === 'artifact') { const old = n as ArtifactNode & { grants?: unknown; grantRevision?: unknown }; delete old.grants; delete old.grantRevision; }
     if (kind === 'op' || kind === 'agent' || kind === 'repl' || (n.kind === 'frame' && ['proc', 'unit'].includes(n.derived || ''))
       || (n.kind === 'ghost' && ('procPid' in n || 'unitName' in n))) gone.add(id);
   }
@@ -239,18 +318,22 @@ export function boardAdopt(b: Board): void {
       RING.list = RING.list.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
       viewSaveDeferred = true;
     }
-    const cur = S.nodes; let roChanged = false, edStale: PageNode | null = null;
+    const cur = S.nodes; let roChanged = false, edStale = false, edRebound = false;
     for (const id of Object.keys(cur)) if (!b.nodes?.[id] || b.nodes[id].kind !== cur[id].kind || b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend) { unmountQuiet(id); delete cur[id]; }
     for (const [id, nn] of Object.entries(b.nodes || {})) {
       const o = cur[id];
       if (!o) { cur[id] = nn; continue; }
-      for (const k of Object.keys(o)) if (!k.startsWith('_') && !(k in nn)) delete (o as Partial<BoardNode>)[k as keyof BoardNode];
       const was = o.kind === 'buffer' ? o.text : undefined, wasSnap = o.kind === 'buffer' ? o.snap : undefined, wasBuf = o.kind === 'buffer' ? o.buf : undefined;
+      for (const k of Object.keys(o)) if (!k.startsWith('_') && !(k in nn)) delete (o as Partial<BoardNode>)[k as keyof BoardNode];
       Object.assign(o, nn);   // in place: the mounted card's closures hold this object
-      if (o.kind === 'buffer' && !FR.on) { roChanged ||= was !== o.text; if (live[id]) roRender(o); }   // a read-only page shows the text the other tab saved
-      else if (o.kind === 'buffer' && (was !== o.text || wasSnap !== o.snap || wasBuf !== o.buf)) {   // frames: a closed replica's snapshot, a read-only Editor
-        roChanged = true; if (live[id]) frSnapRefresh(o);
-        if (ED.node === o && ED.pre) edStale = o;
+      if (o.kind === 'buffer') {
+        const rebound = (wasBuf && frBufNow(wasBuf)) !== (o.buf && frBufNow(o.buf));
+        const textChanged = was !== o.text || wasSnap !== o.snap || wasBuf !== o.buf;
+        if (!FR.on) roRender(o);
+        else if (rebound) frRebindPage(o);
+        else if (textChanged) frSnapRefresh(o);
+        roChanged ||= textChanged;
+        if (ED.node === o) { edRebound = rebound; edStale = textChanged; }
       }
     }
     S.views = b.views || {}; S.rgBookmarks = b.rgBookmarks; RG.bm = b.rgBookmarks || {};
@@ -260,6 +343,7 @@ export function boardAdopt(b: Board): void {
     deskSlotsFix();
     frameList().filter(f => !live[f.id]).sort((x, y) => depthOf(x) - depthOf(y)).forEach(mount);
     nodeList().filter(n => !live[n.id]).forEach(mount);
+    syncArtifactViews();
     frameList().forEach(placeFrame); nodeList().forEach(place);
     frameList().sort((x, y) => depthOf(y) - depthOf(x)).forEach(f => relayout(f));
     if (p !== 'manual') { perspBuild(p); S.persp = p; perspChip(); wsApply(false); }
@@ -274,7 +358,7 @@ export function boardAdopt(b: Board): void {
     for (const s of S.strokes) inkOwners.add(s.owner);
     inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();
-    if (edStale) { const e = edStale; setTimeout(() => { if (ED.node === e && ED.pre && VIEW === 'editor') frEdLoad(e); }); }   // the read-only Editor shows the newer text
+    edSyncPage(edRebound, edStale);
   } finally { ADOPTING = false; }
   if (viewSaveDeferred) { viewSaveDeferred = false; ringRecord(); viewSave(); }
   hashRestore('board');

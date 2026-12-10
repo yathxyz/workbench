@@ -8,6 +8,7 @@ import { ancestors, depthOf, descendants, FICON, fullPath, kidsOf, LABEL_H, PAD,
   setMode } from '../canvas/layout';
 import { addNode, jumpNode } from '../canvas/nodes';
 import { adopt, findFolder, layoutSnap } from '../canvas/selection';
+import { artMount } from '../cards/artifact';
 import { uniqueName } from '../cards/images';
 import { uid } from '../core/dom';
 import { FR, frameList, live, nodeList, S } from '../core/state';
@@ -134,7 +135,7 @@ export function fsIdent(n: BoardNode): FsIdent | null {
   if (n.kind === 'frame') return n.derived === 'fs' ? { host: n.fsHost || '', dir: n.fsPath! } : null;
   if (n.kind === 'ghost') return n.path ? { host: n.host || '', dir: fsDirname(n.path), path: n.path } : null;
   if (n.kind === 'term') {
-    const host = fsHostKey(n), d = n.cwdLive || n.cwd;
+    const host = fsHostKey(n), d = n._cwdLive || n.cwd;
     if (!d || host === null) return null; return { host, dir: fsTilde(fsNorm(d), host) };
   }
   if (n.kind === 'artifact' && n.file) { const f = fsTilde(fsNorm(n.file, '~'), ''); return { host: '', dir: fsDirname(f), path: f }; }
@@ -227,7 +228,8 @@ export function fsDrop(n: BoardNode, t: FrameNode) {
   ask(`Move ${i.path} into ${where}? Enter = yes, Esc = no`, 'yes', async v => {
     if (!/^y/i.test(v)) return;
     try { await fsMv(hn, i.path!, newPath); } catch (e) { toast('mv failed: ' + (e.message || e)); return; }
-    if (n.kind === 'ghost') { n.path = newPath; const L = live[n.id]; if (L) mountGhost(n, L); } else if ((n as ArtifactNode).file) (n as ArtifactNode).file = newPath;
+    if (n.kind === 'ghost') { n.path = newPath; const L = live[n.id]; if (L) mountGhost(n, L); }
+    else if (n.kind === 'artifact' && n.file) { n.file = newPath; delete n.fileMtime; artMount(n, live[n.id]); }
     settle();
     toast(`Moved to ${newPath}${hn ? ' on @' + hn.name : ''}.`);
   });

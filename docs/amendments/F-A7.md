@@ -1,6 +1,6 @@
 # F-A7
 
-Camera per device in `localStorage` (`wb-cam-<host>`, try/catch), never saved in the board, so pans don't dirty it.
+The camera is stored per device and board in `localStorage` (F-A22), never saved in the board, so pans don't dirty it.
 On `/rpc` `board{etag}`:
 
 - an etag equal to our last save is ignored;

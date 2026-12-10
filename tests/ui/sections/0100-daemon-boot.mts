@@ -14,6 +14,10 @@ await section('daemon boot', async () => {
   if (!puts().length) await moveCard(A);
   await until(() => puts().length, 5000);
   const e = puts()[0];
-  check('N4b: the first PUT carries If-Match "empty" and gets 204', !!e && e.h['if-match'] === '"empty"' && await status(e) === 204, JSON.stringify(e && { im: e.h['if-match'], st: await status(e) }));
+  const bootBoard = await REQ.find(r => r.m === 'GET' && r.url === ORIGIN + '/api/board')?.r.response();
+  check('N4b: the first PUT carries If-Match "empty" and its board scope and gets 204', !!e
+    && e.h['if-match'] === '"empty"'
+    && !!e.h['x-workbench-board-scope'] && e.h['x-workbench-board-scope'] === bootBoard?.headers()['x-workbench-board-scope']
+    && await status(e) === 204, JSON.stringify(e && { im: e.h['if-match'], st: await status(e) }));
   await settled(A);
 });

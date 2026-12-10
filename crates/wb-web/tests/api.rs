@@ -1900,6 +1900,7 @@ async fn events_are_the_journal_after_a_seq() {
         ts: EPOCH + seq,
         body: EventBody::Prompt {
             prompt: vec![json!({"type": "text", "text": text})],
+            submission_id: None,
         },
     };
     let before = api.hub.requests().len();

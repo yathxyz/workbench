@@ -12,11 +12,11 @@ const p = await browser.newPage({ viewport: { width: 1500, height: 950 } });
 await openBoard(p);
 check('wb-web without an edit socket does not start the page editor', await p.evaluate(() => window.__canvas.INFO?.edit === false && !window.__canvas.FR.on));
 for (const saved of [{ buf: 'notes/ro-page.md', snap: '# ro\n\nline two\n' }, { text: '# inline page\n\nnot adopted yet\n' }]) {
-  const st = await p.evaluate(saved => {
+  const st = await p.evaluate(async saved => {
     const c = window.__canvas, pg = c.addNode({ kind: 'buffer', name: 'ro-page', ...saved, x: 3100, y: 0, w: 420, h: 300 });
     const body = c.live[pg.id].el, pre = body.querySelector('pre.ro-text') as HTMLElement | null;
     const card = { text: pre?.textContent, editable: !!body.querySelector('[contenteditable=""], [contenteditable="true"], textarea, .cm-editor') || pre?.isContentEditable, notice: body.querySelector('.ro-off')?.textContent };
-    c.ED.node = null; c.S.edPage = pg.id; c.setView('editor');
+    await c.openView('editor', { kind: 'page', id: pg.id });
     const ed = { text: document.querySelector('#ed-host .ed-ro')?.textContent, notice: document.querySelector('#ed-host .fr-off')?.textContent };
     c.setView('canvas'); c.removeNode(pg.id);
     return { card, ed, cm: !!document.querySelector('[class^="cm-"], [class*=" cm-"]') };

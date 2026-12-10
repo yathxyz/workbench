@@ -1,31 +1,36 @@
-import { copyText, hhmm, SESS, sessShown } from '../board/connection';
+import { copyText, hhmm, sessShown } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { attnSignal } from '../board/shell-tools';
-import { mountTerm } from '../canvas/cards';
-import { confirmSessionKill, jumpNode } from '../canvas/nodes';
-import { ACP_BAD, AcpBackend, adoptOrphan, agentLabel, mountAcp, vtext } from '../cards/agent';
+import { confirmSessionKill } from '../canvas/nodes';
+import { ACP_BAD, AcpBackend, adoptOrphan, agentLabel, vtext } from '../cards/agent';
 import { webUrlOk } from '../cards/create';
 import { PtyBackend } from '../cards/terminal';
 import { $, clamp, el } from '../core/dom';
 import { live, S } from '../core/state';
+import { KC } from '../shell/keymap';
 import { cmd } from '../shell/palette';
 import { G, graphRebuild, graphSelect } from './graph';
-import { setView, VIEW } from './switch';
+import type { ViewContext } from './registry';
+import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
+import { VIEW } from './switch';
 import { setMeshW } from './tasks';
 
 // ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)
-// Observed sessions from /rpc: observed replaces, observed_put upserts, observed_gone deletes.
-export const OBS: Record<string, ObservedSession> = {};
+export { OBS, sessionClient };
+let context: ViewContext;
+type SessionTarget = { kind: 'session' | 'observed' | 'agent-row'; id: string; epoch?: number; source?: string };
+let openedTarget: SessionTarget | undefined;
+const viewers: Partial<Record<'$agents' | '$agentsAttach', SessionViewer>> = {};
 export const MESH: { open: string | null; ended: boolean; facts: boolean; collapsed: Set<string>; graph: string; topo: string; t: number } = { open: null, ended: false, facts: false, collapsed: new Set(), graph: '', topo: '', t: 0 };
 const MESH_ROWS = new Map<string, HTMLElement>(), MESH_GROUPS = new Map<string | null, HTMLElement>();
 export const meshByTask = $<HTMLInputElement>('#mesh-by-task')!;
 export const MESH_PANE: { row: string | null; hubKey: string; actions: string; node: TermNode | AcpNode | null; attach: string; committed: boolean; terminal: boolean; rows: string[] } =
   { row: null, hubKey: '', actions: '', node: null, attach: '', committed: false, terminal: false, rows: [] };
 // The hub session an observed one runs in: its WB_SESSION, believed only from the host that session is on.
-export function obsSess(o: ObservedSession): SessionSummary | null {
+export function obsSess(o: ObservedSession, hub = context.sessions.list().hub): SessionSummary | null {
   // A subagent can inherit the enclosing hub sid even when its parent was never reported.
   if (!o.wbSession || o.parent) return null;
-  const s = SESS[o.wbSession];
+  const s = hub[o.wbSession];
   return s && s.host === o.host ? s : null;
 }
 export function obsPut(o: ObservedSession | undefined, was = o && OBS[o.id]?.state): void {
@@ -42,10 +47,11 @@ function obsCarded(sess: SessionSummary | null): boolean { return !!sess && sess
 export function meshChanged(): void { if (!MESH.t) MESH.t = setTimeout(() => { MESH.t = 0; sessShown(); }, 250); }
 // The overview's rows: observed sessions with their subagents under them, then the agent sessions of the hub that
 // no harness reports. Either side saying a session waits for you makes it waiting.
-export function meshRows(): MeshRow[] {
+export function meshRows(includeSid?: string): MeshRow[] {
+  const { hub, observed } = context.sessions.list();
   const rows = new Map<string, MeshRow>(), aliases = new Map<string, MeshRow>(), joined = new Set<string>(), top: MeshRow[] = [];
-  for (const o of Object.values(OBS)) {
-    const sess = obsSess(o), acp = sess?.kind === 'acp' ? sess : null, ended = o.endedAt != null; if (sess) joined.add(sess.sid);
+  for (const o of Object.values(observed)) {
+    const sess = obsSess(o, hub), acp = sess?.kind === 'acp' ? sess : null, ended = o.endedAt != null; if (sess) joined.add(sess.sid);
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: o.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: o.repoRoot || null, worktree: o.worktree || null, branch: o.branch || null,
@@ -53,12 +59,12 @@ export function meshRows(): MeshRow[] {
       since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [] };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
-  for (const s of Object.values(SESS)) if (s.kind === 'acp' && !joined.has(s.sid)) {
-    const card = S?.nodes[s.sid] || null, agent = agentLabel(s.acp?.agent), project = s.project || (s.projectRoot || s.cwd)?.replace(/\/+$/, '').split('/').pop() || '(no cwd)';
+  for (const s of Object.values(hub)) if ((s.kind === 'acp' || s.sid === includeSid) && !joined.has(s.sid)) {
+    const card = S?.nodes[s.sid] || null, agent = s.kind === 'pty' ? 'Shell' : agentLabel(s.acp?.agent), project = s.project || (s.projectRoot || s.cwd)?.replace(/\/+$/, '').split('/').pop() || '(no cwd)';
     rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
       task: s.acp?.task ?? null,
       repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
-      title: s.acp?.title || card?.name || agent, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
+      title: s.acp?.title || card?.name || (s.kind === 'pty' ? s.sid : agent), state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
   }
   for (const r of rows.values()) aliases.set(r.id, r);
   const parents = new Map<string, MeshRow>();
@@ -94,11 +100,11 @@ export function meshDoing(r: MeshRow): string {
   return r.state === 'done' ? 'finished' : r.state.replace(/_/g, ' ');
 }
 function meshRowEl(r: MeshRow): HTMLElement {
-  const row = el('div', 'mesh-row'), main = el('div', 'mesh-main'), sub = el('span', 'mesh-sub'), context = el('span', 'mesh-context');
+  const row = el('div', 'mesh-row'), main = el('div', 'mesh-main'), sub = el('span', 'mesh-sub'), details = el('span', 'mesh-context');
   const toggle = el('button', 'mini mesh-collapse'), go = el('button', 'mini mesh-canvas', '↗');
   row.dataset.id = r.id; row.setAttribute('role', 'listitem');
-  context.append(el('span', 'mesh-repo'), el('span', 'mesh-worktree'), el('span', 'mesh-branch'));
-  sub.append(context, el('span', 'mesh-harness'), ' · ', el('span', 'mesh-model'), el('span', 'mesh-doing'));
+  details.append(el('span', 'mesh-repo'), el('span', 'mesh-worktree'), el('span', 'mesh-branch'));
+  sub.append(details, el('span', 'mesh-harness'), ' · ', el('span', 'mesh-model'), el('span', 'mesh-doing'));
   main.append(el('b'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
   toggle.onclick = e => {
     e.stopPropagation();
@@ -106,12 +112,12 @@ function meshRowEl(r: MeshRow): HTMLElement {
     else {
       MESH.collapsed.add(r.id);
       const current = meshFlat().find(x => x.id === r.id);
-      if (current && meshFlat(current.kids).some(x => x.id === MESH.open)) MESH.open = r.id;
+      if (current && meshFlat(current.kids).some(x => x.id === MESH.open)) { openedTarget = undefined; MESH.open = r.id; }
     }
     meshRender();
   };
   go.title = 'Show its card on the canvas';
-  go.onclick = e => { e.stopPropagation(); const n = row.dataset.card && S.nodes[row.dataset.card]; if (n) { setView('canvas'); jumpNode(n); } };
+  go.onclick = e => { e.stopPropagation(); if (row.dataset.card) void context.open('canvas', { kind: 'node', id: row.dataset.card }).catch(() => {}); };
   row.onclick = () => meshSelect(r.id, true);
   return row;
 }
@@ -211,12 +217,17 @@ export function meshViewer(): LiveEntry | undefined {
   return live.$agentsAttach || (live.$agents?.el?.hidden ? undefined : live.$agents);
 }
 function meshUnmount(slot: '$agents' | '$agentsAttach'): void {
-  const L = live[slot]; if (!L) return;
-  delete live[slot];
-  if (slot === '$agentsAttach') L.backend?.kill?.(); else L.backend?.dispose?.();
-  L.ro?.disconnect(); clearTimeout(L.fitT); L.el.remove();
-  // xterm 5.5 queues its first viewport sync in a timer that disposal does not cancel.
-  if (L.term) setTimeout(() => L.term!.dispose(), 0);
+  const viewer = viewers[slot]; if (!viewer) return;
+  delete viewers[slot]; delete live[slot];
+  viewer.detach();
+}
+export function meshHide(): void {
+  meshUnmount('$agents'); MESH_PANE.node = null;
+  const helper = live.$agentsAttach;
+  if (!helper) return;
+  delete live.$agentsAttach;
+  // Keep the PTY and scrollback; its backend gates interactive input while detached.
+  helper.el.remove();
 }
 export function meshClose(): void {
   meshUnmount('$agentsAttach'); meshUnmount('$agents');
@@ -225,14 +236,12 @@ export function meshClose(): void {
   $('#mesh-detail')!.classList.remove('mounted');
 }
 function meshMount(r: MeshRow, attach = false): void {
-  const box = $('#mesh-detail .mesh-viewers')!, host = el('div', 'mesh-live ' + (r.sess?.kind === 'acp' && !attach ? 'k-acp' : 'k-term')), hdr = el('div', 'hdr'), body = el('div', 'body');
-  const sid = attach ? 'attach_' + r.id + '_' + crypto.randomUUID() : r.sess!.sid, base = { id: sid, name: r.title, x: 0, y: 0, w: 560, h: 520 };   // o_ + 16 hex digits and a UUID: 62 sid-safe ASCII characters
-  const n: TermNode | AcpNode = r.sess?.kind === 'acp' && !attach ? { ...base, kind: 'acp', agent: r.sess.acp?.agent || '', cwd: r.sess.cwd || '' }
-    : { ...base, kind: 'term', backend: 'pty', env: {}, ...(attach ? { _spawn: true, _attach: r.id } : {}) };
-  hdr.append(el('i', 'dot'), el('span', 'badge')); host.append(hdr, body); box.append(host);
-  if (!attach) MESH_PANE.node = n;
-  const L = live[attach ? '$agentsAttach' : '$agents'] = { el: host, hdr, body };
-  if (n.kind === 'acp') mountAcp(n, L, true); else mountTerm(n, L);
+  const box = $('#mesh-detail .mesh-viewers')!, s = r.sess;
+  const viewer = attach ? openObservedTerminal(box, r)
+    : context.sessions.attach(box, { sid: s!.sid, epoch: s!.createdAt, source: s!.host }, r.title);
+  const slot = attach ? '$agentsAttach' : '$agents';
+  viewers[slot] = viewer; live[slot] = viewer.live;
+  if (!attach) MESH_PANE.node = viewer.node;
 }
 const MESH_SETUP = 'Start a Claude background session, use tmux, or run in a Workbench shell or agent card to control it here.';
 function meshAttachReason(r: MeshRow): string {
@@ -242,12 +251,13 @@ function meshAttachReason(r: MeshRow): string {
   return '';
 }
 function meshReconcile(r: MeshRow): void {
-  const hub = r.sess?.kind === 'acp' || r.sess?.kind === 'pty' && r.sess.host === INFO?.host ? r.sess : null;
-  const hubKey = hub ? [hub.sid, hub.kind, hub.createdAt].join(' ') : '';
+  const hub = r.sess && context.sessions.canAttach(r.sess) ? r.sess : null;
+  const hubKey = hub ? JSON.stringify([hub.host, hub.sid, hub.kind, hub.createdAt]) : '';
   if (hubKey !== MESH_PANE.hubKey) {
     meshUnmount('$agents'); MESH_PANE.node = null; MESH_PANE.hubKey = hubKey;
-    if (hub) { MESH_PANE.terminal = false; meshMount(r); }
+    if (hub) MESH_PANE.terminal = false;
   }
+  if (hub && !viewers.$agents) meshMount(r);
   const claude = r.obs?.harness === 'claude' || r.obs?.attach?.kind === 'claude';
   const reason = meshAttachReason(r), canAttach = !reason && hub?.kind !== 'pty';
   const terminal = hub?.kind !== 'pty' && (MESH_PANE.terminal || !hub && MESH_PANE.committed && claude);
@@ -256,12 +266,17 @@ function meshReconcile(r: MeshRow): void {
     meshUnmount('$agentsAttach'); MESH_PANE.attach = attach;
     if (attach) meshMount(r, true);
   }
+  const helper = viewers.$agentsAttach?.live;
+  if (helper && !live.$agentsAttach) {
+    $('#mesh-detail .mesh-viewers')!.append(helper.el);
+    live.$agentsAttach = helper;
+  }
   const transcript = live.$agents?.el;
   if (transcript && transcript.hidden !== terminal) {
     transcript.hidden = terminal;
     transcript.inert = terminal;
-    if (!terminal) live.$agents?.backend?.maybeSeen?.();
   }
+  if (!terminal) live.$agents?.backend?.maybeSeen?.();
   const backend = live.$agentsAttach?.backend, error = backend instanceof PtyBackend ? backend.attachError : '';
   const switchTo = hub?.kind === 'acp' && (canAttach || terminal) ? terminal ? 'Transcript' : 'Terminal' : '';
   const manual = canAttach && !hub && !claude && !terminal;
@@ -269,7 +284,7 @@ function meshReconcile(r: MeshRow): void {
   if (error) hint = 'Terminal attachment failed: ' + error;
   else if (attach || manual) hint = 'Closing this terminal leaves the agent running.';
   else if (!hub || terminal) hint = reason ? reason + ' ' + MESH_SETUP : 'Click this session or press Enter to open its terminal.';
-  const key = JSON.stringify([r.card?.id, r.sess?.sid, !!hub && r.live, switchTo, manual, !!error, hint]);
+  const key = JSON.stringify([r.card?.id, hubKey, !!hub && r.live, switchTo, manual, !!error, hint]);
   if (key !== MESH_PANE.actions) {
     MESH_PANE.actions = key; meshActions(r, !!hub, switchTo, manual, !!error, hint);
   }
@@ -279,8 +294,12 @@ function meshActions(r: MeshRow, reachable: boolean, switchTo: string, manual: b
   const box = $('#mesh-detail')!, acts = $('.ex-btns', box)!, sid = r.sess?.sid;
   acts.replaceChildren(); $('.mesh-hint', box)?.remove();
   const B = (label: string, fn: () => unknown) => { const b = el('button', 'tb', label); b.onclick = fn; acts.append(b); return b; };
-  if (r.card) B('Show on canvas', () => { const n = sid && S.nodes[sid]; if (n) { setView('canvas'); jumpNode(n); } });
-  else if (sid) B('Add its card', () => { if (SESS[sid]) { setView('canvas'); adoptOrphan(SESS[sid]); } });
+  if (r.card) B('Show on canvas', () => context.open('canvas', { kind: 'node', id: r.card!.id }).catch(() => {}));
+  else if (sid) B('Add its card', async () => {
+    const s = r.sess!;
+    if (context.sessions.list().hub[sid]?.createdAt !== s.createdAt) return;
+    await context.open('canvas'); adoptOrphan(s);
+  });
   B('Copy id', () => copyText(r.obs?.key || r.id));
   if (reachable && r.live) B('Kill session', () => { const n = MESH_PANE.node, L = live.$agents; if (n && L) confirmSessionKill(n, L); }).classList.add('mesh-kill');
   if (switchTo) {
@@ -305,8 +324,16 @@ function meshDetail(r: MeshRow): void {
   toggle.onclick = () => { MESH.facts = !MESH.facts; meshFactsMode(); meshViewer()?.fitNow?.(); };
   back.onclick = meshBack; head.append(el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
 }
-function meshSelect(id: string, commit = false): void {
-  const all = meshRows(), flat = meshFlat(all), row = flat.find(r => r.id === id || r.sess?.sid === id);
+function targetRow(r: MeshRow, t: SessionTarget): boolean {
+  if (t.kind === 'observed') return r.obs?.id === t.id;
+  if (t.kind === 'agent-row') return r.id === t.id || r.sess?.sid === t.id;
+  const s = r.sess;
+  return !!s && s.sid === t.id && (t.epoch === undefined || s.createdAt === t.epoch) && (t.source === undefined || s.host === t.source);
+}
+function meshSelect(id: string, commit = false, target?: SessionTarget): void {
+  const all = meshRows(id), flat = meshFlat(all), row = target ? flat.find(r => targetRow(r, target)) : flat.find(r => r.id === id);
+  // A standalone PTY is only part of this view when explicitly requested.
+  openedTarget = target ?? (!row?.obs && row?.sess?.kind === 'pty' ? { kind: 'session', id } : undefined);
   if (row) {
     id = row.id;
     const expand = (rows: MeshRow[]): boolean => rows.some(r => {
@@ -316,7 +343,8 @@ function meshSelect(id: string, commit = false): void {
     });
     expand(all);
   }
-  MESH.open = id; $('#v-agents')!.classList.add('detail-open'); meshRender(commit);
+  if (commit || target) $('#v-agents')!.classList.add('detail-open');
+  MESH.open = id; meshRender(commit);
   $(`#mesh-list .mesh-row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
   if (commit) {
     const list = $('#mesh-list')!;
@@ -333,8 +361,8 @@ export function meshBack(): void {
 }
 export function meshMove(by: number): void {
   const rows = MESH_PANE.rows; if (!rows.length) return;
-  const i = Math.max(0, rows.indexOf(MESH.open || '')); meshSelect(rows[clamp(i + by, 0, rows.length - 1)]); $('#mesh-list')!.focus();
   $('#v-agents')!.classList.remove('detail-open');
+  const i = Math.max(0, rows.indexOf(MESH.open || '')); meshSelect(rows[clamp(i + by, 0, rows.length - 1)]); $('#mesh-list')!.focus();
 }
 function meshFocus(): void {
   const L = meshViewer();
@@ -349,7 +377,9 @@ export function meshRender(commit = false): void {
   if (!box || VIEW !== 'agents') return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
   const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.id === MESH.open;
-  const all = meshRows(), flat = meshFlat(all), waiting = new Map<string, boolean>(), groups = new Map<string | null, MeshRow[]>();
+  const target = openedTarget;
+  const all = meshRows(target?.kind !== 'observed' ? target?.id : undefined), flat = meshFlat(all), waiting = new Map<string, boolean>(), groups = new Map<string | null, MeshRow[]>();
+  if (target) MESH.open = flat.find(r => targetRow(r, target))?.id ?? null;
   const waits = (r: MeshRow): boolean => {
     const cached = waiting.get(r.id); if (cached != null) return cached;
     const value = meshBad(r) || r.kids.some(waits); waiting.set(r.id, value); return value;
@@ -370,7 +400,7 @@ export function meshRender(commit = false): void {
   for (const [name, rows] of groups) rows.forEach((r, i) => walk(r, 0, byTask ? null : r.repo, i ? undefined : name));
   MESH_PANE.rows = lines.map(l => l.r.id);
   const visible = new Set(MESH_PANE.rows), present = new Set(flat.map(r => r.id));
-  if (!MESH.open || !visible.has(MESH.open)) MESH.open = lines[0]?.r.id || null;
+  if (!target && (!MESH.open || !visible.has(MESH.open))) MESH.open = lines[0]?.r.id || null;
   const live = flat.filter(r => r.live), bad = live.filter(meshBad).length, hosts = new Set(live.map(r => r.host)).size;
   $('#mesh-sum')!.textContent = live.length ? `${live.length} session${live.length === 1 ? '' : 's'} on ${hosts} host${hosts === 1 ? '' : 's'}` + (bad ? ` · ${bad} waiting for you` : '') : 'No agent is running.';
   // Reconcile by id even when shape/order/actions change: activity never replaces an existing row.
@@ -396,13 +426,33 @@ export function meshRender(commit = false): void {
     meshReconcile(selected);
     meshHeader(selected);
     meshInfo($('#mesh-detail .mesh-info')!, selected);
-  } else { meshClose(); $('#mesh-detail')!.replaceChildren(el('p', 'muted', 'Select a session.')); $('#v-agents')!.classList.remove('detail-open'); }
+  } else {
+    meshClose();
+    $('#mesh-detail')!.replaceChildren(el('p', 'muted', target ? 'Session ' + target.id + ' is no longer available.' : 'Select a session.'));
+    if (!target) $('#v-agents')!.classList.remove('detail-open');
+  }
   lines.forEach(l => meshFill(MESH_ROWS.get(l.r.id)!, l.r, l.d, l.showRepo, visible));
 }
 // Open the Agents view, selecting the named session without adding a card.
 export function meshOpen(id?: string | null): void {
-  if (id) MESH.open = id;
-  setView('agents'); if (id) meshSelect(id); else meshBack();
+  if (!id) { void context.open('agents').catch(() => {}); return; }
+  // A row id may identify an observation or its hub session. Keep the row
+  // address across boot rather than guessing from an incomplete RPC snapshot.
+  void context.open('agents', { kind: 'agent-row', id }).catch(() => {});
+}
+export function openSessionTarget(t: JsonObject): void {
+  let target: SessionTarget;
+  if (t.kind === 'session') {
+    const s = context.sessions.resolve(t.sid as string, t.epoch as number | undefined, t.source as string | undefined);
+    target = { kind: 'session', id: s.sid, epoch: s.createdAt, source: s.host };
+  } else {
+    const id = t.id as string;
+    if (t.kind === 'observed' && !Object.hasOwn(context.sessions.list().observed, id)) throw new Error('No observed session ' + id);
+    target = { kind: t.kind === 'observed' ? 'observed' : 'agent-row', id };
+  }
+  // Changing rows clears the selection in meshDetail. A presentation of the
+  // same row keeps any explicit Terminal choice without committing a new one.
+  meshSelect(target.id, false, target);
 }
 // The graph follows the mesh: a session that starts or ends moves the layout, a change of state or title only redraws.
 export function graphMesh(): void {
@@ -415,13 +465,14 @@ export function graphMesh(): void {
 // A session in a few lines, for its card in the graph.
 export function meshText(r: MeshRow): string { const o = r.obs; return [meshDoing(r), o?.cwd || r.sess?.cwd, o?.lastPrompt && '› ' + o.lastPrompt, ...(o?.tail.slice(-5).map(t => hhmm(t.at) + ' ' + t.kind.replace(/_/g, ' ') + (t.text ? ' ' + t.text : '')) || [])].filter(Boolean).join('\n'); }
 
-export function registerAgents(): void {
-  addEventListener('pagehide', e => { if (e.persisted) meshClose(); }); // leave no session viewer in the back-forward cache
+export function mountAgents(ctx: ViewContext): void {
+  context = ctx;
+  addEventListener('pagehide', meshClose);
   $('#mesh-detail')!.addEventListener('keydown', e => {
     if (e.key === 'Escape' && (e.target as Element).matches('.ag-in textarea')) { e.preventDefault(); meshBack(); }
   });
   $('#mesh-ended')!.onchange = e => { MESH.ended = (e.target as HTMLInputElement).checked; meshRender(); };
   meshByTask.onchange = () => { MESH_GROUPS.clear(); meshRender(); };
   setInterval(() => meshRender(), 30000);   // the ages
-  cmd('Agents: every session', () => meshOpen(), '@view.agents');
+  cmd('Agents: every session', () => KC['view.agents'](), '@view.agents');
 }

@@ -7,28 +7,21 @@ import { pdfFromPath, pdfText } from '../cards/pdf';
 import { $, $$, clamp, el } from '../core/dom';
 import { live, pathOf, S } from '../core/state';
 import { frDown, frFileOpen, frWhenWritable } from '../pages/edwin';
-import { freeSpot, openPage } from '../pages/links';
+import { freeSpot } from '../pages/links';
 import { pagePoint, pageState } from '../pages/text-doc';
-import { hFetch } from '../places/filesystem';
+import { brainClient, BrainHttpError, type BrainTask, type BrainFields, type BrainFilter } from './brain';
+import type { ViewContext } from './registry';
+export { brainClient };
 import { wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
-import { palSearch } from '../shell/palette';
 import { meshRender, meshViewer } from './agents';
-import { edOpen } from './editor';
-import { G, graphCenter, graphDraw, graphSelect } from './graph';
-import { viewById, viewIds } from './registry';
-import { setView, VIEW } from './switch';
+import { graphDraw } from './graph';
+import { VIEW } from './switch';
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
-type BrainTask = {
-  id: string; number: string; revision: number; title: string; body?: string; tags: string[];
-  props: { state: string; priority?: string | null; due?: string | null; scheduled?: string | null };
-  owner?: string; owner_title?: string; created_by?: string; created_by_title?: string; why?: string; warning?: string; date_list_ended?: boolean;
-};
-type BrainAgenda = { overdue: BrainTask[]; dated: Record<string, BrainTask[]>; next: BrainTask[] };
-type BrainFields = { title?: string; body?: string; state?: string; priority?: string | null; due?: string | null; scheduled?: string | null; tags?: string[]; add_tags?: string[]; remove_tags?: string[]; expect_revision?: number };
+let brain: ViewContext['brain'];
+let taskOpenSequence = 0;
 type BrainArrangement = 'columns' | 'agenda';
-type BrainFilter = { q: string; tag: string; state: string };
 type BrainGroup = { id: string; title: string; days: { date?: string; tasks: BrainTask[] }[] };
 type BrainRow = { key: string; task: BrainTask };
 const BRAIN_KEYWORDS = ['TODO', 'NEXT', 'WAITING', 'HOLD', 'SOMEDAY', 'DONE', 'CANCELLED'];
@@ -51,33 +44,9 @@ const brainDetail = $<HTMLDialogElement>('#tk-brain-detail')!, brainEditor = $<H
 const brainEditorForm = $<HTMLFormElement>('form', brainEditor)!, brainFilterForm = $<HTMLFormElement>('form', brainFilter)!;
 const brainField = (f: HTMLFormElement, name: string) => f.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 const brainPriority = $<HTMLSelectElement>('[name="priority"]', brainEditorForm)!;
-class BrainHttpError extends Error {
-  code: string; status: number;
-  constructor(message: string, code: string, status: number) { super(message); this.code = code; this.status = status; }
-}
-async function brainRequest<T>(path: string, method = 'GET', body?: BrainFields): Promise<T> {
-  const r = await hFetch(null, '/api/brain/' + path, { method, ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
-  const value = await r.json().catch(() => null);
-  if (!r.ok || !value) throw new BrainHttpError(value?.error || 'brain is unavailable', value?.code || '', r.status);
-  return value;
-}
-async function brainList({ q, tag, state }: BrainFilter) {
-  const limit = 100, params = new URLSearchParams({ state: state || 'all', limit: String(limit) });
-  if (q) params.set('q', q);
-  if (tag) params.set('tag', tag);
-  const tasks = new Map<string, BrainTask>();   // Offset pages can overlap if an external write changes the order mid-read.
-  for (let offset = 0; ; offset += limit) {
-    params.set('offset', String(offset));
-    const page = (await brainRequest<{ tasks: BrainTask[] }>('tasks?' + params)).tasks;
-    const previousSize = tasks.size;
-    for (const task of page) tasks.set(task.id, task);
-    const truncated = page.length > 0 && tasks.size === previousSize;
-    if (truncated || page.length < limit) return { tasks: [...tasks.values()], truncated };
-  }
-}
 async function brainGroups(arrangement: typeof BT.arrangement, filter: BrainFilter, today: string): Promise<{ groups: BrainGroup[]; truncated: boolean }> {
   if (arrangement === 'columns') {
-    const { tasks, truncated } = await brainList(filter);
+    const { tasks, truncated } = await brain.tasks(filter);
     const groups = Object.entries(BRAIN_GROUPS).map(([id, title]) => ({ id, title, days: [{ tasks: [] as BrainTask[] }] }));
     for (const task of tasks) {
       const col = BRAIN_COLUMN[task.props.state.toUpperCase()] || 'TODO';
@@ -85,12 +54,10 @@ async function brainGroups(arrangement: typeof BT.arrangement, filter: BrainFilt
     }
     return { groups, truncated };
   }
-  const params = new URLSearchParams({ from: today, days: '7' });
-  if (filter.tag) params.set('tag', filter.tag);
   // Agenda has a tag filter but no q or state parameter: intersect by id, keeping brain's agenda order and reasons.
   const [agenda, matches] = await Promise.all([
-    brainRequest<BrainAgenda>('agenda?' + params),
-    filter.q || filter.state ? brainList(filter) : null,
+    brain.agenda(today, 7, filter.tag),
+    filter.q || filter.state ? brain.tasks(filter) : null,
   ]);
   const ids = matches && new Set(matches.tasks.map(t => t.id));
   const keep = (tasks: BrainTask[] = []) => ids ? tasks.filter(t => ids.has(t.id)) : tasks;
@@ -134,6 +101,7 @@ export function brainTasksStart() {
   BT.timer = window.setInterval(() => void brainTasksRefresh(), 60000);
 }
 export function brainTasksStop() {
+  ++taskOpenSequence;
   BT.feed?.close(); BT.feed = null; clearInterval(BT.timer); BT.feedDown = false;
   BT.groups = []; BT.rows = []; BT.selected = null; brainPane.replaceChildren();
   for (const d of [brainDetail, brainEditor, brainFilter]) if (d.open) d.close();
@@ -141,15 +109,12 @@ export function brainTasksStop() {
 function brainTasksFeed() {
   if (BT.availability === 'unconfigured') { BT.feed?.close(); BT.feed = null; return; }
   if (BT.feed && BT.feed.readyState !== EventSource.CLOSED) return;
-  const feed = BT.feed = new EventSource('/api/brain/changes');
-  const update = (up: boolean) => {
+  const feed = BT.feed = brain.onTasksChanged(up => {
     if (BT.feed !== feed) return;
     const refresh = up || !BT.feedDown;
     BT.feedDown = !up; brainTasksChrome();
     if (refresh) void brainTasksRefresh();
-  };
-  feed.addEventListener('tasks', (e: MessageEvent<string>) => update(e.data === 'ready' || e.data === 'changed'));
-  feed.onerror = () => update(false);
+  });
 }
 export function brainTasksRefresh(): Promise<void> | null {
   if (VIEW !== 'tasks') return null;
@@ -242,6 +207,29 @@ function brainTaskDetail(t: BrainTask) {
 function brainTaskOpen(t: BrainTask) {
   BT.detail = t.id; brainTaskDetail(t); if (!brainDetail.open) brainDetail.showModal();
 }
+// Tasks has no single-record GET: use the same authoritative, paged list as
+// the board. A filter or an agenda must not hide an explicitly requested task.
+export async function openTaskTarget(t: JsonObject): Promise<void> {
+  const sequence = ++taskOpenSequence;
+  if (brainEditor.open) throw new Error('Save or close the task editor first.');
+  // An entry into Tasks already started a snapshot. Reuse it, and only
+  // broaden the arrangement if the fresh snapshot doesn't contain the id.
+  await (BT.queued || BT.refreshing || brainTasksRefresh());
+  if (sequence !== taskOpenSequence || VIEW !== 'tasks') return;
+  if (brainTasksShowing() && !BT.rows.some(row => row.task.id === t.id)
+    && (BT.arrangement !== 'columns' || BT.filter.q || BT.filter.tag || BT.filter.state)) {
+    BT.arrangement = 'columns'; BT.filter = brainEmptyFilter();
+    await brainTasksRefresh();
+  }
+  if (sequence !== taskOpenSequence || VIEW !== 'tasks') return;
+  if (!brainTasksShowing()) throw new Error($('#tk-status')!.textContent || 'Brain is unavailable.');
+  const row = BT.rows.find(row => row.task.id === t.id);
+  if (!row) throw new Error(BT.truncated ? 'Task not found in the partial Brain list.' : 'No visible Brain task with id ' + t.id);
+  if (brainFilter.open) brainFilter.close();
+  brainTaskSelect(row);
+  $('.tk-card.on', brainPane)?.scrollIntoView({ block: 'nearest' });
+  brainTaskOpen(row.task);
+}
 function brainFormMessage(message: string) {
   const p = $('.tk-form-message', brainEditor)!; p.textContent = message; p.hidden = !message;
 }
@@ -271,9 +259,7 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
   if (t) BT.feedback.delete(t.id);
   let failure: string | null = null;
   try {
-    const saved = t
-      ? await brainRequest<BrainTask>(`tasks/${encodeURIComponent(t.id)}`, 'PATCH', { ...fields, expect_revision: t.revision })
-      : await brainRequest<BrainTask>('tasks', 'POST', fields);
+    const saved = await brain.saveTask(fields, t ?? undefined);
     const message = saved.warning || (saved.date_list_ended ? 'Date list ended.' : '');
     if (message) { BT.feedback.set(saved.id, message); BT.message = message; }
     if (!t) toast(`Added task:${saved.number}.`);
@@ -402,7 +388,8 @@ export function wirePaneGrip() {
   $('#pick-chip [data-act=svg]')!.onclick = () => sketchCopy('svg');
 }
 
-export function registerTasks(): void {
+export function mountTasks(context: ViewContext): void {
+  brain = context.brain;
   for (const kw of BRAIN_KEYWORDS) {
     for (const f of [brainEditorForm, brainFilterForm]) {
       const opt = el('option', '', kw); opt.value = kw.toLowerCase(); brainField(f, 'state').append(opt);
@@ -464,6 +451,9 @@ export function registerTasks(): void {
       if (brainEditor.open) focused?.focus();
     }
   };
+}
+
+export function registerTasks(): void {
   $('#side-close')!.onclick = () => toggleSide(false);
   AGENT_TOOLS.push({
     name: 'read_pdf', description: 'Read the text of a PDF card, with "--- name p. N ---" page markers. from and to are page numbers (from 1; default: the page the reader is on and the nine after it). Scanned pages have no text.',
@@ -491,22 +481,6 @@ export function registerTasks(): void {
       if (!n || !(await frWhenWritable(n))) throw new Error(frDown() ? 'edwind is not running' : `Could not open ${file} in Edwin`);
       const doc = pageState(n)!.doc;
       return { file, line: line === undefined ? doc.lineAt(pagePoint(n)).number : Math.min(line, doc.lines) };
-    },
-  });
-  AGENT_TOOLS.push({
-    name: 'open_view', description: 'Switch the main area to a view: canvas, ranger, graph, editor, outline, tasks, review or agents. With editor, page opens that page (created if missing). With canvas, target is anything move_view accepts. With graph, target selects that node.',
-    inputSchema: { type: 'object', properties: { view: { type: 'string', enum: viewIds() }, page: { type: 'string' }, target: { type: 'string' } }, required: ['view'] },
-    run: ({ view, page, target }: { view: ViewName; page?: string; target?: string }) => {
-      if (!viewById(view)) throw new Error('unknown view ' + view);
-      if (view === 'editor' && (page || target)) {
-        const nm = str(page || target), n = findNode(nm) || openPage(nm, null, true);
-        if (n.kind !== 'buffer') throw new Error(nm + ' is not a page');
-        edOpen(n); return 'editor showing ' + n.name;
-      }
-      setView(view);
-      if (view === 'canvas' && target) { const r = palSearch(str(target))[0]; if (r) r.run(); }
-      if (view === 'graph' && target) { const n = findNode(target); if (n && G.N.has(n.id)) { graphSelect(n.id); graphCenter(n.id); } }
-      return 'showing ' + view;
     },
   });
 }

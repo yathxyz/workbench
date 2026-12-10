@@ -9,7 +9,7 @@
  *   {t:'ev', id, event, data}   (host -> page) a streamed event for a live call: text, snapshot, peers, tool
  *   {t:'tool_result'|'tool_error', id, callId, result|message}   the page answering a tool round-trip
  *   {t:'cancel', id}                           the page's AbortSignal fired
- *   {t:'key', key:'leader'}                    the board's leader key was pressed in the page (hello.keys.leader names it)
+ *   {t:'leader'}                               request keyboard handoff, not a host key or command
  *   {t:'keys', keys:{leader}}   (host -> page) the leader changed; hello.keys is the first one
  *   {t:'touch', phase, touches:[{id,x,y}]}     the fingers down in the page after a touch event (frame CSS pixels)
  *   {t:'pinch', on}             (host -> page) the board pinches with a finger of this page: scroll nothing meanwhile
@@ -22,7 +22,7 @@
   interface BridgeError { code: string; message: string; [extra: string]: unknown }
   /* Host to page, over the port. */
   type BridgeHostMsg =
-    | { t: 'hello'; contract: string; served?: string[]; keys?: BridgeKeys | null }
+    | { t: 'hello'; contract: string; served?: string[]; keys?: BridgeKeys | null; canvasTouch?: boolean }
     | { t: 'keys'; keys?: BridgeKeys | null }
     | { t: 'ok'; id: string; value: unknown }
     | { t: 'err'; id: string; error?: BridgeError }
@@ -33,7 +33,7 @@
   type BridgePageMsg =
     | { t: 'call'; id: string; cap: string; method: string; args: unknown }
     | { t: 'cancel'; id: string }
-    | { t: 'key'; key: 'leader' }
+    | { t: 'leader' }
     | { t: 'touch'; phase: 'start' | 'move' | 'end'; touches: { id: number; x: number; y: number }[] }
     | { t: 'tool_result'; id: string; callId: string; result: string }
     | { t: 'tool_error'; id: string; callId: string; message: string };
@@ -235,7 +235,9 @@
       presence: () => call('room', 'presence', {}), onPeers: (fn: BridgeRoomHandler) => { handlers.set('__peers', new Set([fn])); return () => handlers.delete('__peers'); }, join: () => call('room', 'join', {}),
     });
   }
-  const builders: Record<string, () => unknown> = { sample: makeSample, artifact: makeArtifact, self: makeArtifact, db: makeDb, permissions: makePermissions, downloads: makeDownloads, user: makeUser, room: makeRoom };
+  const builders: Record<string, () => unknown> = { sample: makeSample, artifact: makeArtifact, self: makeArtifact, db: makeDb, permissions: makePermissions, downloads: makeDownloads, user: makeUser, room: makeRoom,
+    open: () => freeze((view: string, target?: JsonObject) => call('open', 'open', { view, target })),
+  };
 
   const memo = new Map<string, Promise<unknown>>();
   function use(name: string): Promise<unknown> {
@@ -257,13 +259,14 @@
     : (e.code === 'Space' || e.key === ' ') && e.ctrlKey && !e.metaKey && !e.shiftKey ? (e.altKey ? 'C-M-SPC' : 'C-SPC') : null;
   window.addEventListener('keydown', e => {
     const want = keys && keys.leader;
-    if (want && leaderOf(e) === want) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) send({ t: 'key', key: 'leader' }); }   // a held leader is one press
+    if (want && leaderOf(e) === want) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) send({ t: 'leader' }); }
   }, true);
   // Touches (Workbench DESIGN F-A26): a finger that lands in this frame belongs to the frame, so the board never sees it.
   // The page tells the board where its fingers are. With two down here, or one here and one on the board's canvas, the
   // board pinches its camera, and this page scrolls and zooms nothing meanwhile; one finger alone stays the page's own.
   const fingers = (e: TouchEvent) => Array.from(e.touches, t => ({ id: t.identifier, x: t.clientX, y: t.clientY }));
   const touch = (phase: 'start' | 'move' | 'end') => (e: TouchEvent) => {
+    if (!hello?.canvasTouch) return;
     if (phase === 'move' && (e.touches.length > 1 || pinching) && e.cancelable) e.preventDefault();
     if (phase === 'end' && !e.touches.length) pinching = false;
     send({ t: 'touch', phase, touches: fingers(e) });

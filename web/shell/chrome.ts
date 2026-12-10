@@ -5,15 +5,14 @@ import { setTool, shellDefault } from '../canvas/input';
 import { artMount } from '../cards/artifact';
 import { $, el } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from '../core/state';
-import { openPalette } from './palette';
 import { graphColors, graphDraw } from '../views/graph';
-import { VIEW } from '../views/switch';
+import { pickView, VIEW } from '../views/switch';
 import { toggleSide } from '../views/tasks';
 
 // ------------------------------------------------------------------ toast, ask, copy
 let toastT: number | null = null;
-export function toast(msg: string, ms = 2600, act?: [string, () => unknown]): void {
-  const t = $('#toast')!; t.textContent = msg;
+export function toast(msg: string | Node, ms = 2600, act?: [string, () => unknown]): void {
+  const t = $('#toast')!; t.replaceChildren(msg);
   if (act) { const b = el('button', 'mini', act[0]); b.onclick = () => { t.classList.remove('show'); act[1](); }; t.append(' ', b); }
   t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms);
 }
@@ -23,11 +22,16 @@ export function sideTab() {
   S.sideTab = 'term';
   if (!S.dockTerm) { S.dockTerm = { id: 'dock', kind: 'term', name: 'dock', backend: 'pty', env: {}, _spawn: BOOTED } as TermNode; if (shellDefault()) S.dockTerm.shell = shellDefault(); dirty(); }
   if (!live.dock) { live.dock = { el: $('#side-term')!, body: $('#side-term-body')!, hdr: null }; mountTerm(S.dockTerm, live.dock); }
-  setTimeout(() => { live.dock.term?.focus(); live.dock.fitNow?.(); }, 60);
 }
 export function toggleDockTerm() {
   const open = document.body.classList.contains('side-open');
-  if (open) toggleSide(false); else { toggleSide(true); sideTab(); }
+  if (open) toggleSide(false);
+  else {
+    toggleSide(true);
+    sideTab();
+    // Restoring the dock at boot must not take the keyboard from the restored view.
+    live.dock.term?.focus();
+  }
 }
 
 // ------------------------------------------------------------------ chrome: docks, theme
@@ -63,7 +67,7 @@ export function detectMode() { setDeviceMode(penSeen ? 'tablet' : (innerWidth < 
 export function registerChrome(): void {
   $('#toggle-draw')!.onclick = () => toggleDock('draw');
   $('#toggle-new')!.onclick = () => toggleDock('new');
-  $('#view-name')!.onclick = () => openPalette('>view ');
+  $('#view-name')!.onclick = pickView;
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (!S?.theme || S.theme === 'auto') setTheme('auto'); });
 }
 

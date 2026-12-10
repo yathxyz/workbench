@@ -27,7 +27,7 @@ import { WS, wsEnter, wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
 import { ED, edOpen } from '../views/editor';
 import { hashCancelRestore, lineFrom } from '../views/navigator';
-import { pageText, VIEW } from '../views/switch';
+import { openView, pageText, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ mounting
 export function termTheme() {   // Modus tinted terminal colours, from the --ansi-* tokens in style.css
@@ -170,6 +170,7 @@ function mountNode(n: BoardNode): MountedLive {
     L.revive.hidden = true;
   } else if (n.kind === 'artifact') {
     B('↻', 'Reload the page', () => artMount(n, live[n.id]));
+    B('↗', 'Open as view', () => openView('artifact', { kind: 'artifact', id: n.id }).catch(() => {}));
     if (n.block) B('✎', 'Jump to the html block this card shows', () => jumpBlock(n));
     else { B('✎', 'Edit the source as a page; publish it back from the palette', () => artifactSourcePage(n)); B('⧉', 'Versions', () => artifactVersions(n)); }
     B('⚙', 'Permissions: what this page may use', () => artifactPermissions(n));
@@ -257,7 +258,7 @@ export function rename(n: BoardNode, nameEl: HTMLElement) {
   nameEl.onblur = () => done(true);
 }
 
-export function mountTerm(n: TermNode, L: LiveEntry) {
+export function mountTerm(n: TermNode, L: LiveEntry, viewerEpoch?: number) {
   if (n.backend !== 'pty') { L.body!.textContent = 'This card has no PTY. Create a shell to run commands.'; return; }
   const term = new V.Terminal({ fontFamily: MONO, fontSize: 13, lineHeight: 1.12, cursorBlink: true, scrollback: 5000, theme: termTheme(), allowProposedApi: true });
   const fit = new V.FitAddon(); term.loadAddon(fit);
@@ -271,8 +272,7 @@ export function mountTerm(n: TermNode, L: LiveEntry) {
   L.ro.observe(L.body!);
   term.textarea?.addEventListener('focus', () => L.backend?.resize?.(term.cols, term.rows));   // focus makes this tab the one that sizes the PTY
   L.fitNow();
-  L.backend = new PtyBackend(n, term, L);
-  term.onData(d => L.backend!.input(d));
+  L.backend = new PtyBackend(n, term, L, viewerEpoch);
 }
 
 function mountBuffer(n: PageNode, L: MountedLive) {

@@ -20,25 +20,27 @@ check('artifact handshake', st.hello === true && st.notice === true && !!st.head
 const artFrame = async (pg: import('playwright-core').Page, i = 0) => (await pg.$$('.art-frame'))[i].contentFrame();
 let fr = await artFrame(p);
 check('frame present', !!fr);
-await fr!.click('#count'); await sleep(800);
+const allowPermission = async () => { await p.click('#grant-review'); await p.click('#grant-allow'); };
+await fr!.click('#count'); await allowPermission(); await sleep(800);
 check('db set/get through bridge', (await fr!.textContent('#out'))!.includes('count = 1'), await fr!.textContent('#out'));
 await fr!.click('#count'); await sleep(600);
 check('db persists', (await fr!.textContent('#out'))!.includes('count = 2'));
 await fr!.click('#ask'); await sleep(800);
-const grantVisible = await p.evaluate(() => !document.querySelector<HTMLElement>('#grant')!.hidden);
-check('grant prompt shown for sample', grantVisible);
-await p.click('#grant-allow'); await sleep(800);
+check('The host offers to review the sample request without opening consent', await p.locator('#grant-review').isEnabled() && await p.locator('#grant').isHidden());
+await allowPermission(); await sleep(800);
 check('sampling disabled by the server rejects with code', (await fr!.textContent('#out'))!.includes('failed: sampling_disabled'), await fr!.textContent('#out'));
 const nsCheck = await fr!.evaluate(async () => { const s = await wb.use('sample'); const d = await wb.use('db'); const x = await wb.use('nope'); const perm = await wb.use('permissions'); return { frozen: Object.isFrozen(s) && Object.isFrozen(d), same: (await wb.use('db')) === d, nope: x, st: await perm.state('sample'), limits: await s.limits() }; });
 check('namespaces frozen, memoised, unknown null, permissions state', nsCheck.frozen && nsCheck.same && nsCheck.nope === null && nsCheck.st === 'granted', JSON.stringify(nsCheck));
 // artifact.publish from inside the page -> new version, frame reloads
 fr!.evaluate(() => { wb.use('artifact').then(a => a.publish('<title>Hi2</title><p id=v2>second</p>')).catch(() => {}); }).catch(() => {});
-await sleep(800); if (await p.evaluate(() => !document.querySelector<HTMLElement>('#grant')!.hidden)) await p.click('#grant-allow');
+await allowPermission();
 await sleep(1500);
 fr = await artFrame(p);
 st = await p.evaluate(() => { const n = Object.values<ArtifactNode>(window.__canvas.S.nodes).find(n => n.kind === 'artifact')!; return { versions: n.versions!.length, head: n.head }; });
 check('artifact.publish makes a version and reloads', st.versions === 2 && !!st.head && await fr!.textContent('#v2') === 'second', JSON.stringify(st));
 // db query / onSnapshot
+const dbDecision = fr!.evaluate(async () => (await wb.use('permissions')).request('db'));
+await allowPermission(); await dbDecision;
 const q = await fr!.evaluate(async () => { try { const db = await wb.use('db'); const col = db.collection('items'); await col.doc('a').set({ n: 3, tag: 'x' }); await col.doc('b').set({ n: 1, tag: 'x' }); await col.doc('c').set({ n: 2, tag: 'y' });
   const got = await col.where('tag', '==', 'x').orderBy('n', 'desc').get(); let snaps = 0; const un = col.onSnapshot((s: { size: number }) => { snaps = s.size; }); await new Promise(r => setTimeout(r, 100)); await col.doc('d').set({ n: 9 }); await new Promise(r => setTimeout(r, 100)); un();
   return { ids: got.docs.map((d: { id: string }) => d.id), size: got.size, snaps }; } catch (e) { return { error: JSON.stringify(e), msg: String(e && e.message) }; } });
@@ -87,18 +89,42 @@ st = await p.evaluate(async id => {
   return { page: pg.id, ids, tears: tear.length, widget: byWidget?.block?.id, info: c.pageText(pg.id).includes('~~~html {#block1}'), out, chart: chart && { id: chart.id, w: chart.w, h: chart.h, caps: Object.keys(chart.capabilities).join(), html: 'html' in chart, edge: c.S.edges.some((e: Edge) => e.from === pg.id && e.to === chart.id && e.type === 'ref') } };
 }, blockPage);
 check('block cards: the fence button and tear_out_block make cards bound to page blocks; an id is written for a block without one', st.ids.join() === 'chart,' && st.tears === 2 && st.widget === 'block1' && st.info && st.out.startsWith('created') && st.chart?.w === 420 && st.chart.h === 260 && st.chart.caps === 'sample,db' && !st.chart.html && st.chart.edge, JSON.stringify(st));
-let bf = await blockFrame('#hnv');
+const bf = await blockFrame('#hnv');
 const bfOrigin = bf && await bf.evaluate(() => origin);
 check('block card: the block renders in an opaque-origin frame', !!bf && bfOrigin === 'null' && (await bf.textContent('#hnv')) === 'one', String(bfOrigin));
+const schemeBlockView = () => p.evaluate(({ page, artifact }: { page: string; artifact: string }) => {
+  const C = window.__canvas, L = C.FR.L, selector = `.artifact-view[data-artifact="${artifact}"] iframe`;
+  const before = document.querySelector<HTMLIFrameElement>(selector), win = before?.contentWindow;
+  const dispatched = window.Ed.withFrame(C.live[page].frame, () => {
+    L.resetOps(); return L.ev(L.read(`(wb-open-view "artifact" '((kind . "artifact") (id . ${JSON.stringify(artifact)})))`));
+  });
+  const after = document.querySelector<HTMLIFrameElement>(selector);
+  return { opened: dispatched === true && document.body.dataset.view === `artifact:${artifact}`, kept: !!win && before === after && after?.contentWindow === win };
+}, { page: st.page, artifact: st.chart.id });
+const firstOpen = await schemeBlockView();
+const blockView = `.artifact-view[data-artifact="${st.chart.id}"]`;
+await p.frameLocator(`${blockView} iframe`).locator('#hnv').waitFor();
+const blockDb = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('db'));
+await allowPermission(); await blockDb;
+const again = await schemeBlockView();
+check('Frame-local Scheme reopens the same block view without replacing its iframe or port', firstOpen.opened && again.opened && again.kept &&
+  await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => await (await wb.use('db')).doc('state/unwritten').get().then((snap: { exists: boolean }) => !snap.exists)));
+const blockGrant = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('sample'));
+await allowPermission(); await blockGrant;
 await p.evaluate(id => { const c = window.__canvas, d = c.pageText(id), i = d.indexOf('one'); c.pageEdit(c.S.nodes[id], i, i + 3, 'uno'); }, st.page);
-bf = await until(async () => { const f = await blockFrame('#hnv'); return f && (await f.textContent('#hnv')) === 'uno' ? f : null; }, 6000);
-check('block card: an edit to the block reloads the card', !!bf);
+check('block card: an edit to the block reloads the card', await until(async () => (await p.frameLocator(`.node[data-id="${st.chart.id}"] iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
+check('An open block view follows the same page edit', await until(async () => (await p.frameLocator(`${blockView} iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
+check('An edited HTML block asks again for its capabilities', await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () =>
+  await (await wb.use('permissions')).state('sample') === 'prompt'));
 const gone = await p.evaluate(async ([pid, cid]) => {
   const c = window.__canvas, d = c.pageText(pid), a = d.indexOf('```html {#chart'), b = d.indexOf('```\n', d.indexOf('<p id=hnv>')) + 4;
   c.pageEdit(c.S.nodes[pid], a, b, ''); await new Promise(r => setTimeout(r, 900));
   const L = c.live[cid]; return { hidden: L.notice.hidden, text: L.notice.textContent };
 }, [st.page, st.chart?.id]);
 check('block card: a removed block leaves a notice in the card', !gone.hidden && gone.text.includes('no html block #chart'), JSON.stringify(gone));
+check('Removing the block clears its old document in the view too', await p.locator(`${blockView} .art-notice`).isVisible() &&
+  (await p.locator(`${blockView} .art-notice`).textContent())!.includes('no html block #chart') && await p.frameLocator(`${blockView} iframe`).locator('#hnv').count() === 0);
+await p.evaluate(() => window.__canvas.setView('canvas'));
 const adopted = await p.evaluate(async pid => {   // another tab removed the page: the adopted board leaves its cards a notice
   const c = window.__canvas, b = JSON.parse(c.serialize());
   delete b.nodes[pid]; b.edges = b.edges.filter((e: Edge) => e.from !== pid && e.to !== pid);
@@ -565,7 +591,7 @@ st = await p.evaluate(async ({ y, ym, project }) => { const C = window.__canvas,
   return { addrs, res, root, tags, agent, notes, plans, journal, links, lh, v1, v2, ls, cd }; }, { y: Y, ym: YM.replace('-', '/'), project });
 check('addresses: board paths; resolve finds folders, files, tags, notes, journal days and links; bogus addresses refused', st.addrs.join() === 'board:/canvas-workbench,board:/canvas-workbench/machines,board:/canvas-workbench/machines/build' && st.res['board:/canvas-workbench/machines'].startsWith('fMach|') && +st.res['fs:~'].split('|')[2] > 0 && st.res['tag:agent'] === 'tag:agent|tag:agent|1' && st.res['note:nav-index'].includes('|note:nav-index|') && st.res['journal:' + YM.replace('-', '/')].endsWith('|1') && st.res['link:hosts'].endsWith('|1') && st.res.bogus === 'ERR', JSON.stringify(st.res));
 check('navigator root lists every relation; tag, note, journal and link trees list', st.root.slice(-5).join() === '# tags,¶ notes,▦ journal,⇄ links,! attention' && st.tags.includes('#agent:1') && st.agent.join() === 'claude' && st.notes.some((x: string) => x.startsWith('nav-index:')) && st.plans.some((x: string) => x === 'iblock:Navigation') && st.journal.join('|') === `${Y}|${YM}|${DAY}` && st.links.some((x: string) => x.startsWith('hosts:')) && st.lh.join() === 'pi:ghost', JSON.stringify(st));
-await p.waitForFunction(({ id, project }) => window.__canvas.S.nodes[id].cwdLive === project, { id: cdShell, project });
+await p.waitForFunction(({ id, project }) => window.__canvas.S.nodes[id]._cwdLive === project, { id: cdShell, project });
 check('goAddr opens the navigator or the canvas and writes the hash; wb-style ls and cd work', st.v1 === 'tag:agent #tag:agent' && st.v2 === '#board:/canvas-workbench/machines canvas' && st.ls.includes('journal:' + DAYP) && st.cd === 'cdsh: cd ' + project, JSON.stringify({ v1: st.v1, v2: st.v2, ls: st.ls, cd: st.cd }));
 // Give the serving host a name. The host-qualified address must work even outside a host folder; no second daemon is needed.
 const dir = path.dirname(project);
@@ -577,7 +603,7 @@ st = await p.evaluate(({ id, dir }) => {
   try { return { there: run('fs:@cdhost' + dir), here: run('fs:' + dir) }; }
   finally { delete sh.hostUrl; c.HOSTLIST.splice(c.HOSTLIST.indexOf(host), 1); }
 }, { id: cdShell, dir });
-await p.waitForFunction(({ id, dir }) => window.__canvas.S.nodes[id].cwdLive === dir, { id: cdShell, dir });
+await p.waitForFunction(({ id, dir }) => window.__canvas.S.nodes[id]._cwdLive === dir, { id: cdShell, dir });
 check('cd_shell takes the address of the shell’s own named host and refuses a different host', st.there === 'cdsh: cd ' + dir && /another host/.test(st.here), JSON.stringify(st));
 await p.evaluate(id => window.__canvas.removeNode(id), cdShell);
 // The cd_shell check changed the active card; establish this check's own two history entries.
@@ -781,7 +807,7 @@ check('agent text in a permission request stays text; allow_always says remember
 st = await p.evaluate(() => {
   // Exercise the request lifecycle directly; the daemon sections also exercise it over ACP.
   const b = Object.assign(Object.create(window.__canvas.AcpBackend.prototype), {
-    agents: false, pending: new Map(), unheld: new Map(), items: [], changed: new Set(),
+    pending: new Map(), unheld: new Map(), items: [], changed: new Set(),
   });
   b.apply({ e: 'elicitation', seq: 5, request: { message: 'q' } });
   b.apply({ e: 'permission', seq: 7, toolCall: {}, options: [{ optionId: 'y', name: 'Allow', kind: 'allow_once' }] });

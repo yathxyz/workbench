@@ -65,6 +65,8 @@ async fn a_put_must_name_the_current_board() {
     assert_eq!(res.status, 200);
     assert_eq!(res.body, b"null");
     assert_eq!(res.header("etag"), Some(EMPTY));
+    let before = std::fs::read(board_file(&web)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&before).unwrap()["v"], 0);
     assert_eq!(res.header("cache-control"), Some("no-store"));
 
     let first = br#"{"nodes":[{"id":"a1"}],"edges":[]}"#;
@@ -72,9 +74,8 @@ async fn a_put_must_name_the_current_board() {
     assert_eq!(res.status, 428);
     assert_eq!(res.json(), json!({"error": "If-Match required"}));
     assert_eq!(res.header("cache-control"), Some("no-store"));
-    assert!(!board_file(&web).exists());
+    assert_eq!(std::fs::read(board_file(&web)).unwrap(), before);
 
-    // "empty" with no file is the first save of a fresh install.
     let res = put(&web, Some(EMPTY), first).await;
     assert_eq!(res.status, 204);
     let tag1 = res.header("etag").unwrap().to_owned();
@@ -132,11 +133,12 @@ async fn a_put_must_name_the_current_board() {
     assert_eq!(std::fs::read(&file).unwrap(), second);
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    let leftovers: Vec<_> = std::fs::read_dir(web.dir.path().join("boards"))
+    let mut leftovers: Vec<_> = std::fs::read_dir(web.dir.path().join("boards"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(leftovers, ["testhost.json"]);
+    leftovers.sort_unstable();
+    assert_eq!(leftovers, [".testhost.scope", "testhost.json"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -237,9 +239,56 @@ async fn bad_board_writes_change_nothing() {
         .send()
         .await;
     assert_eq!(res.status, 403);
-    let res = web.req("GET", "/api/board").send().await;
-    assert_eq!(res.body, b"null");
+    // Neither rejected request provisioned the fresh board.
     assert!(!web.dir.path().join("boards").exists());
+    let board = web.req("GET", "/api/board").send().await;
+    assert_eq!(board.body, b"null");
+    assert_eq!(board.header("etag"), Some(EMPTY));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_board_has_one_store_bound_identity_through_its_first_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Web::start(&dir.path().join("hub.sock"));
+    let other = Web::start(&dir.path().join("hub.sock"));
+    let fixture = br#"{"v":5,"nodes":{}}"#;
+    for server in [&web, &other] {
+        let file = board_file(server);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, fixture).unwrap();
+    }
+
+    let loaded = web.req("GET", "/api/board").send().await;
+    let scope = loaded.header("x-workbench-board-scope").unwrap();
+    let etag = loaded.header("etag").unwrap();
+    let refused = web
+        .req("PUT", "/api/board")
+        .add("If-Match", etag)
+        .add("X-Workbench-Board-Scope", "unrelated-fixture")
+        .body(&fixture[..])
+        .send()
+        .await;
+    assert_eq!(
+        refused.status, 412,
+        "the current tag alone cannot override scope"
+    );
+    assert_eq!(std::fs::read(board_file(&web)).unwrap(), fixture);
+
+    let saved = put(
+        &web,
+        Some(etag),
+        br#"{"v":5,"boardId":"client-value","nodes":{}}"#,
+    )
+    .await;
+    assert_eq!(saved.status, 204);
+    let migrated = web.req("GET", "/api/board").send().await;
+    assert_eq!(migrated.header("x-workbench-board-scope"), Some(scope));
+    assert_ne!(migrated.json()["boardId"], "client-value");
+
+    std::fs::copy(board_file(&web), board_file(&other)).unwrap();
+    let copied = other.req("GET", "/api/board").send().await;
+    assert_eq!(copied.json(), migrated.json());
+    assert_ne!(copied.header("x-workbench-board-scope"), Some(scope));
 }
 
 // ---------------------------------------------------------------- edwind migration

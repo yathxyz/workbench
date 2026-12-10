@@ -23,10 +23,10 @@ import { activeFolderOf, activeNode, arrangeDone, arrangeMove, arrangeOpen, arra
   setLeader, toggleFullscreen } from './actions';
 import { toast, toggleDockTerm } from './chrome';
 import { askName, clearPalettePick, closeOverlays, cmd, onCanvas, openPalette } from './palette';
+import { installViewCommands, viewCommands } from './view-commands';
 import { meshBack, meshByTask, meshEnter, meshMove } from '../views/agents';
 import { G, graphCenter, graphSelect } from '../views/graph';
 import { currentAddr, goAddr } from '../views/navigator';
-import { viewIds } from '../views/registry';
 import { setView, VIEW } from '../views/switch';
 import { PANE_W, setPaneW, toggleSide } from '../views/tasks';
 
@@ -74,10 +74,12 @@ export function frKeymaps() {
   const Ed = FR.Ed!, L = FR.L!, rowOf = new Map<string, WBKeyRow>();
   for (const rows of Object.values(WBKeys.MAPS)) for (const r of rows) if (!rowOf.has(r[1])) rowOf.set(r[1], r);
   for (const c of [...new Set([...Object.keys(KC), ...WBKeys.commands()])].sort()) {
-    const what = rowOf.get(c)?.[2] || c;
-    const fn = L.CMD(kmCmdName(c), '', '', what[0].toUpperCase() + what.slice(1) + ` (the board's ${c}).`, () => { kmRun(c); return false; });
-    KM4.cmdOf.set(fn, c); KM4.sym.set(kmCmdName(c), c);
+    const name = kmCmdName(c), what = rowOf.get(c)?.[2] || c;
+    if (!c.startsWith('view.')) L.CMD(name, '', '', what[0].toUpperCase() + what.slice(1) + ` (the board's ${c}).`, () => { kmRun(c); return false; });
+    KM4.sym.set(name, c);
   }
+  installViewCommands(L, Ed);
+  for (const [name, c] of KM4.sym) KM4.cmdOf.set(L.get(name), c);
   for (const name of Object.keys(WBKeys.MAPS)) kmMake(name);
   for (const [name, km] of KM4.obj) for (const r of WBKeys.MAPS[name]) km.map.set(r[0], r[1][0] === '>' ? KM4.obj.get(r[1].slice(1)) : L.intern(kmCmdName(r[1])));
   for (const km of KM4.obj.values()) (km.map as WbKeyStore).owner = KM4.name.get(km)!;
@@ -154,6 +156,12 @@ export function kmFlush() {
 }
 
 export function registerKeymap(): void {
+  // Only the shipped view shortcuts have dedicated commands. Runtime instances use wb-open-view.
+  const views: Record<string, KeyCmdFn> = {};
+  for (const [, c] of WBKeys.MAPS.global) if (c.startsWith('view.')) {
+    const id = c.slice(5), name = `wb-view-${id}` as const;
+    views[c] = () => FR.ready ? viewCommands.run(name).catch(e => toast(e.message || String(e))) : setView(id);
+  }
   KC = {
     ...PDF_KC,
     'palette.open': () => { clearPalettePick(); openPalette(''); },
@@ -162,7 +170,7 @@ export function registerKeymap(): void {
     'pane.wider': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) + 80, true); },
     'pane.narrower': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) - 80, true); },
     'tree.toggle': () => toggleTree(),
-    ...Object.fromEntries(viewIds().map(v => ['view.' + v, () => setView(v)])),
+    ...views,
     'agents.next': () => meshMove(1), 'agents.prev': () => meshMove(-1), 'agents.enter': () => meshEnter(), 'agents.back': () => meshBack(),
     'agents.source': () => $('#mesh-detail .mesh-switch')?.click(),
     'agents.group': () => meshByTask.click(),

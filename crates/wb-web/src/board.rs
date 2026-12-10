@@ -9,6 +9,7 @@
 //! and `anchors` leave every node that has `buf`. The first PUT that brings `buf` to a
 //! node copies the stored board to `<host>.pre-edwind.json` once (R8.19).
 
+use std::borrow::Cow;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -21,16 +22,24 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::http::{ApiError, Body};
-use crate::util::atomic_write;
+use crate::util::{atomic_create, atomic_write};
 use crate::{AppState, FeedMsg};
 
 const BOARD_MAX: usize = 32 << 20;
-/// The ETag while no board file exists.
+/// The public ETag before the first save, even after provisioning its identity.
 const EMPTY: &str = "\"empty\"";
+// Reserve this exact JSON encoding (including newline) for internal provisioning.
+// Explicit PUTs cannot produce it, and real resets remain v0 with a real ETag.
+const EMPTY_BOARD: &[u8] = b"{\"v\":0,\"_wbSeed\":true}\n";
+// Opaque configured-store and generation identity. On a browser PUT it is an
+// additional precondition, not a substitute for the exact If-Match ETag.
+const SCOPE_HEADER: &str = "x-workbench-board-scope";
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(
@@ -41,8 +50,74 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-fn board_path(app: &AppState) -> PathBuf {
+pub(crate) fn board_path(app: &AppState) -> PathBuf {
     app.cfg.boards_dir.join(format!("{}.json", app.cfg.host))
+}
+
+/// Keep the namespace beside the configured board, separate from editor-controlled JSON.
+fn scope_path(app: &AppState) -> PathBuf {
+    app.cfg.boards_dir.join(format!(".{}.scope", app.cfg.host))
+}
+
+fn board_scope(
+    path: &Path,
+    generation: Option<&BoardGeneration>,
+    create: bool,
+) -> io::Result<Option<String>> {
+    let Some(generation) = generation else {
+        return Ok(None);
+    };
+    let namespace = match fs::read(path) {
+        Ok(bytes) => bytes
+            .try_into()
+            .map_err(|_| io::Error::other("invalid board scope file"))?,
+        Err(e) if !create && e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut bytes = [0; 16];
+            File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+            match atomic_create(path, &bytes) {
+                Ok(_) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => fs::read(path)?
+                    .try_into()
+                    .map_err(|_| io::Error::other("invalid board scope file"))?,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    let store = Uuid::new_v5(
+        &Uuid::from_bytes(namespace),
+        path.as_os_str().as_encoded_bytes(),
+    );
+    Ok(Some(
+        Uuid::new_v5(&store, generation.id.as_bytes()).to_string(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct BoardVersion<'a> {
+    v: u32,
+    #[serde(default, rename = "boardId", borrow)]
+    board_id: Option<Cow<'a, str>>,
+}
+
+struct BoardGeneration<'a> {
+    id: Cow<'a, str>,
+    seed: bool,
+}
+
+fn generation<'a>(tag: &str, body: &'a [u8]) -> Option<BoardGeneration<'a>> {
+    let board: BoardVersion = serde_json::from_slice(body).ok()?;
+    let seed = match board.v {
+        0 => true,
+        5 => false,
+        _ => return None,
+    };
+    let id = board
+        .board_id
+        .filter(|id| !seed && !id.is_empty())
+        .unwrap_or_else(|| Cow::Owned(format!("legacy:{tag}")));
+    Some(BoardGeneration { id, seed })
 }
 
 /// The one-time copy of the board as it was before its first `buf` (R8.19).
@@ -71,9 +146,9 @@ fn has_buf(node: &Map<String, Value>) -> bool {
 }
 
 /// R8.20: every incoming node whose stored version has `buf` keeps that `buf`, and
-/// `text` and `anchors` are stripped from every node that ends up with one. A body
-/// that is not an object holding a `nodes` object is written as it came.
-fn guard(stored: Option<&[u8]>, body: Vec<u8>) -> Guarded {
+/// `text` and `anchors` are stripped from every node that ends up with one.
+/// A v5 writer inherits the stored generation, never a client-provided id.
+fn guard(stored: Option<&[u8]>, body: Vec<u8>, id: Option<&str>) -> Guarded {
     let unchanged = |body| Guarded {
         body,
         first_buf: false,
@@ -81,14 +156,50 @@ fn guard(stored: Option<&[u8]>, body: Vec<u8>) -> Guarded {
     let Ok(mut incoming) = serde_json::from_slice::<Value>(&body) else {
         return unchanged(body);
     };
+    let mut changed = false;
+    let mut add_id = None;
+    if let Some(board) = incoming
+        .as_object_mut()
+        .filter(|b| b.get("v").and_then(Value::as_u64) == Some(5))
+    {
+        changed = match id {
+            Some(id) if !board.contains_key("boardId") => {
+                add_id = Some(id);
+                false
+            }
+            Some(id) if board.get("boardId").and_then(Value::as_str) != Some(id) => {
+                board.insert("boardId".into(), Value::String(id.into()));
+                true
+            }
+            Some(_) => false,
+            None => board.remove("boardId").is_some(),
+        };
+    }
+    let finish = |mut incoming: Value, changed, first_buf| {
+        let body = if changed {
+            if let Some(id) = add_id {
+                incoming["boardId"] = Value::String(id.into());
+            }
+            serde_json::to_vec(&incoming).unwrap_or(body)
+        } else if let Some(id) = add_id {
+            // Stamping the first save alone must not reorder the board's nodes.
+            let mut body = body;
+            let close = body.iter().rposition(|&b| b == b'}').unwrap();
+            let field = format!(",\"boardId\":{}", Value::String(id.into()));
+            body.splice(close..close, field.bytes());
+            body
+        } else {
+            body
+        };
+        Guarded { body, first_buf }
+    };
     let Some(nodes) = nodes_mut(&mut incoming) else {
-        return unchanged(body);
+        return finish(incoming, changed, false);
     };
     let stored_nodes = stored
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
         .and_then(|mut board| nodes_mut(&mut board).map(std::mem::take))
         .unwrap_or_default();
-    let mut changed = false;
     let mut first_buf = false;
     for (id, node) in nodes.iter_mut() {
         let Some(node) = node.as_object_mut() else {
@@ -113,14 +224,7 @@ fn guard(stored: Option<&[u8]>, body: Vec<u8>) -> Guarded {
             }
         }
     }
-    Guarded {
-        body: if changed {
-            serde_json::to_vec(&incoming).unwrap_or(body)
-        } else {
-            body
-        },
-        first_buf,
-    }
+    finish(incoming, changed, first_buf)
 }
 
 /// `"<size>-<mtime_ns>-<ino>"`. Every atomic write makes a new inode, so two writes of
@@ -155,14 +259,22 @@ fn read_board(path: &Path) -> io::Result<Option<(String, Vec<u8>)>> {
     Ok(Some((etag(&meta), body)))
 }
 
-/// The tag of the board at `path` as it is now, `"empty"` when there is none: what a
-/// GET would send, from one `stat`.
+/// The tag a GET would send now. Only a file the size of the marker needs its bytes read.
 fn current_etag(path: &Path) -> io::Result<String> {
-    match fs::metadata(path) {
-        Ok(meta) => Ok(etag(&meta)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(EMPTY.to_owned()),
-        Err(e) => Err(e),
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(EMPTY.to_owned()),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if meta.len() == EMPTY_BOARD.len() as u64 {
+        let mut bytes = [0; EMPTY_BOARD.len()];
+        file.read_exact(&mut bytes)?;
+        if bytes.as_slice() == EMPTY_BOARD {
+            return Ok(EMPTY.to_owned());
+        }
     }
+    Ok(etag(&meta))
 }
 
 /// The board's tag now, for the `/rpc` connect snapshot.
@@ -191,9 +303,41 @@ fn io_failure(what: &str, e: &dyn std::fmt::Display) -> Response {
 
 async fn get_board(State(app): State<AppState>) -> Response {
     let path = board_path(&app);
-    match tokio::task::spawn_blocking(move || read_board(&path)).await {
-        Ok(Ok(Some((etag, body)))) => json_response(StatusCode::OK, &etag, body),
-        Ok(Ok(None)) => json_response(StatusCode::OK, EMPTY, b"null".to_vec()),
+    let scope = scope_path(&app);
+    let dir = app.cfg.boards_dir.clone();
+    let write = app.board_lock.clone().lock_owned().await;
+    let get = tokio::task::spawn_blocking(move || -> io::Result<Response> {
+        let _write = write;
+        let (tag, body) = match read_board(&path)? {
+            Some(board) => board,
+            None => {
+                // Reserve the first generation atomically at the board path.
+                fs::create_dir_all(dir)?;
+                match atomic_create(&path, EMPTY_BOARD) {
+                    Ok(meta) => (etag(&meta), EMPTY_BOARD.to_vec()),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read_board(&path)?
+                        .ok_or_else(|| io::Error::other("board disappeared during provisioning"))?,
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        let scope = board_scope(&scope, generation(&tag, &body).as_ref(), true)?;
+        let mut res = if body == EMPTY_BOARD {
+            json_response(StatusCode::OK, EMPTY, b"null".to_vec())
+        } else {
+            json_response(StatusCode::OK, &tag, body)
+        };
+        if let Some(scope) = scope {
+            res.headers_mut().insert(
+                SCOPE_HEADER,
+                HeaderValue::from_str(&scope).map_err(io::Error::other)?,
+            );
+        }
+        Ok(res)
+    })
+    .await;
+    match get {
+        Ok(Ok(response)) => response,
         Ok(Err(e)) => io_failure("cannot read the board", &e),
         Err(e) => io_failure("cannot read the board", &e),
     }
@@ -212,36 +356,66 @@ async fn put_board(State(app): State<AppState>, headers: HeaderMap, Body(body): 
     }
     let if_match: Vec<HeaderValue> = headers.get_all(IF_MATCH).iter().cloned().collect();
     let path = board_path(&app);
+    let scope = scope_path(&app);
     let backup = backup_path(&app);
     let dir = app.cfg.boards_dir.clone();
-    // Held until the notice is sent, so notices go out in write order.
-    let _write = app.board_lock.lock().await;
+    let write = app.board_lock.clone().lock_owned().await;
     let put = tokio::task::spawn_blocking(move || -> io::Result<Put> {
+        // Keep the lock through the write and notice even if the request disconnects.
+        let _write = write;
         // Tag and bytes from one open file: the guard compares against exactly the
         // board the precondition admitted.
         let stored = read_board(&path)?;
-        let current = stored
-            .as_ref()
-            .map_or_else(|| EMPTY.to_owned(), |(tag, _)| tag.clone());
-        if let Err(status) = precondition(&if_match, &current) {
-            return Ok(Put::Refused(status, current));
+        let current = stored.as_ref().map_or(
+            EMPTY,
+            |(tag, bytes)| {
+                if bytes == EMPTY_BOARD { EMPTY } else { tag }
+            },
+        );
+        if let Err(status) = precondition(&if_match, current) {
+            return Ok(Put::Refused(status, current.to_owned()));
         }
-        let stored = stored.map(|(_, bytes)| bytes);
-        let guarded = guard(stored.as_deref(), body.to_vec());
+        let current_generation = stored
+            .as_ref()
+            .and_then(|(tag, bytes)| generation(tag, bytes));
+        let scope_headers = headers.get_all(SCOPE_HEADER);
+        let mut expected = scope_headers.iter();
+        if let Some(first) = expected.next() {
+            let current_scope = board_scope(&scope, current_generation.as_ref(), false)?;
+            if expected.next().is_some()
+                || !current_scope.is_some_and(|scope| first.as_bytes() == scope.as_bytes())
+            {
+                return Ok(Put::Refused(
+                    StatusCode::PRECONDITION_FAILED,
+                    current.to_owned(),
+                ));
+            }
+        }
+        let stored = stored.as_ref().map(|(_, bytes)| bytes);
+        let seed = current_generation.as_ref().is_some_and(|g| g.seed);
+        let body = if body.as_ref() == EMPTY_BOARD {
+            &body[..body.len() - 1]
+        } else {
+            body.as_ref()
+        };
+        let guarded = guard(
+            stored.map(Vec::as_slice),
+            body.to_vec(),
+            current_generation.as_ref().map(|g| g.id.as_ref()),
+        );
         fs::create_dir_all(&dir)?;
-        if let (true, Some(stored)) = (guarded.first_buf, &stored)
+        if let (false, true, Some(stored)) = (seed, guarded.first_buf, stored)
             && !backup.try_exists()?
         {
             atomic_write(&backup, stored)?;
         }
-        Ok(Put::Written(etag(&atomic_write(&path, &guarded.body)?)))
+        let tag = etag(&atomic_write(&path, &guarded.body)?);
+        let _ = app.feed.send(FeedMsg::Board { etag: tag.clone() });
+        Ok(Put::Written(tag))
     })
     .await;
     match put {
-        Ok(Ok(Put::Written(etag))) => {
-            let _ = app.feed.send(FeedMsg::Board { etag: etag.clone() });
-            json_response(StatusCode::NO_CONTENT, &etag, Vec::new())
-        }
+        Ok(Ok(Put::Written(etag))) => json_response(StatusCode::NO_CONTENT, &etag, Vec::new()),
         Ok(Ok(Put::Refused(StatusCode::PRECONDITION_REQUIRED, _))) => {
             ApiError::new(StatusCode::PRECONDITION_REQUIRED, "If-Match required").into_response()
         }
@@ -310,7 +484,11 @@ mod tests {
     }
 
     fn run_guard(stored: Option<&str>, incoming: &str) -> (Value, bool) {
-        let g = guard(stored.map(str::as_bytes), incoming.as_bytes().to_vec());
+        let g = guard(
+            stored.map(str::as_bytes),
+            incoming.as_bytes().to_vec(),
+            None,
+        );
         (serde_json::from_slice(&g.body).unwrap(), g.first_buf)
     }
 
@@ -360,12 +538,12 @@ mod tests {
         assert_eq!(out["nodes"]["p1"], json!({"id": "p1", "buf": "notes/a.md"}));
         // Shapes without a nodes object pass through byte for byte.
         for body in [r#"{"v":0}"#, "null", r#"{"nodes":[{"id":"a1"}]}"#, "[1,2]"] {
-            let g = guard(Some(migrated.as_bytes()), body.as_bytes().to_vec());
+            let g = guard(Some(migrated.as_bytes()), body.as_bytes().to_vec(), None);
             assert_eq!(g.body, body.as_bytes(), "{body}");
             assert!(!g.first_buf, "{body}");
         }
         // Unchanged nodes keep the body as sent, spacing included.
-        let g = guard(Some(pre.as_bytes()), pre.as_bytes().to_vec());
+        let g = guard(Some(pre.as_bytes()), pre.as_bytes().to_vec(), None);
         assert_eq!(g.body, pre.as_bytes());
     }
 

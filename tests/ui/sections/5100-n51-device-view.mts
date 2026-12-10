@@ -10,7 +10,7 @@ await section('N51', async () => {
   const ctx2 = await browser.newContext({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });
   const devB = async () => { const p = await ctx2.newPage(); watchErrors(p); await p.goto(ORIGIN + '/'); await until(() => p.evaluate(() => window.__canvas?.BOOTED)); return p; };
   const viewOf = (p: TailPage) => p.evaluate(() => { const C = window.__canvas; return { ws: C.WS.cur, tabs: [...C.FOCUS.tabs], persp: C.S.persp || 'manual', derived: Object.values<BoardNode & { derived?: FrameDerived }>(C.S.nodes).filter(n => n.derived || n.kind === 'ghost').length }; });
-  const VK = ['ws', 'focusTabs', 'persp', 'manual'];
+  const VK = ['view', 'edPage', 'ws', 'focusTabs', 'persp', 'manual'];
   let B: TailPage | undefined, D: TailPage | undefined;
   try {
     D = await dpage(); await settled(D);

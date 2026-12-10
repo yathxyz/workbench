@@ -1,5 +1,5 @@
 import { BARS, NET, netKick, SESS, WAKE } from '../board/connection';
-import { boardAdopt, boardChanged, changeCount, DESK, dirty, OVL, RING, SAVE, serialize, unsaved, viewKey, WIN } from '../board/persistence';
+import { boardAdopt, boardChanged, changeCount, DESK, dirty, OVL, RING, SAVE, serialize, unsaved, viewKey, WIN, winLoad } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { agentsDetached, ATTN_SIG, attnFocus, attnItems, attnSeen, reviveAll, shellLogs, shellRef, statusCounts,
   statusRender } from '../board/shell-tools';
@@ -52,8 +52,7 @@ import { addrOf, addrToKey, backlinkCount, backlinksOfTitle, goAddr, hashSync, j
   NOTES, notesLoad, noteTree, parseAddr, renderRanger, resolveAddr, RG, rgEntries, rgFsList, rgGo, rgKey, rgParent,
   rgPreview } from '../views/navigator';
 import { FSRS, renderReview, RV, rvGrade, rvReveal } from '../views/review';
-import { setView } from '../views/switch';
-
+import { openView, setView } from '../views/switch';
 
 
 export function registerDebug(): void {
@@ -61,7 +60,8 @@ export function registerDebug(): void {
   Object.assign(window.__canvas, { reviveAll, agentsDetached, ATTN_SIG, attnFocus, attnSeen, MODE, artHead, artMount, dbLoad, keyContext, keyInterior, leaveCard, hintsOpen, hintsClose, HINTS, ARR, arrangeOpen, cardActions, KC, focusMove, graphMove });
   Object.defineProperty(window.__canvas, 'activeId', { get: () => activeId });   // Object.assign would copy a getter's value once
   Object.defineProperty(window.__canvas, 'spaceHeld', { get: () => space });
-  Object.assign(window.__canvas, { DESK, deskGo, deskSend, deskList, deskAt, deskPin, deskDelete, deskOff, deskPinned, serialize, activate, viewKey,
+  Object.assign(window.__canvas, { openView });
+  Object.assign(window.__canvas, { DESK, deskGo, deskSend, deskList, deskAt, deskPin, deskDelete, deskOff, deskPinned, serialize, activate, viewKey, winLoad,
     OVL, RING, OVW, deskTile, deskPromote, deskSticky, deskLayout, deskOpenFolder, attnNext, attnBad, ovlToggle, ovlSend, ovwOpen, ringOpen, deskItems,
     deskPlace, deskBack, deskColumns, columnsShow, deskColumnOf, deskRevert, deskSaveState, deskDescribe, WIN, perspSwitch,
     deskQuery, deskQueryParse, deskQuerySet, deskQueryTick, MOTION, LOD, WHEEL, FLIP, TAP, FTOUCH, KM4, kmFlush, frKeymaps, settle });

@@ -1,0 +1,65 @@
+import { SESS } from '../board/connection';
+import { INFO } from '../board/rpc';
+import { mountTerm } from '../canvas/cards';
+import { AcpBackend, type AcpComposerDraft, mountAcp } from '../cards/agent';
+import { el } from '../core/dom';
+
+export const OBS: Record<string, ObservedSession> = Object.create(null);
+export type SessionRef = { sid: string; epoch: number; source: string };
+export type SessionViewer = { node: TermNode | AcpNode; live: LiveEntry; detach(): void };
+
+// Detached composer text belongs to this page, not the board or the hub.
+const drafts = new Map<string, { epoch: number; draft: AcpComposerDraft }>();
+
+// Mount the control, not a canvas card. Only the explicit observed-terminal
+// action owns a helper process; a hub session is always borrowed.
+function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef): SessionViewer {
+  const host = el('div', 'mesh-live k-' + node.kind), hdr = el('div', 'hdr'), body = el('div', 'body');
+  hdr.append(el('i', 'dot'), el('span', 'badge')); host.append(hdr, body); at.append(host);
+  const live: LiveEntry = { el: host, hdr, body };
+  const key = ref && node.kind === 'acp' ? JSON.stringify([ref.source, ref.sid]) : '';
+  if (node.kind === 'acp') {
+    const saved = drafts.get(key);
+    mountAcp(node, live, ref, saved && saved.epoch === ref?.epoch ? saved.draft : undefined);
+    drafts.delete(key);
+  } else mountTerm(node, live, ref?.epoch);
+  return { node, live, detach() {
+    if (key && live.backend instanceof AcpBackend) {
+      const draft = live.backend.composerDraft();
+      if (draft.text) drafts.set(key, { epoch: ref!.epoch, draft });
+    }
+    if (node.kind === 'term' && node._attach) live.backend?.kill?.(); else live.backend?.dispose?.();
+    live.ro?.disconnect(); clearTimeout(live.fitT); host.remove();
+    // xterm queues its initial viewport sync even when disposed immediately.
+    if (live.term) setTimeout(() => live.term!.dispose(), 0);
+  } };
+}
+
+export function openObservedTerminal(at: HTMLElement, row: MeshRow): SessionViewer {
+  return mountViewer(at, { id: 'attach_' + row.id + '_' + crypto.randomUUID(), name: row.title,
+    x: 0, y: 0, w: 560, h: 520, kind: 'term', backend: 'pty', env: {}, _spawn: true, _attach: row.id });
+}
+
+function resolve(sid: string, epoch?: number, source?: string): SessionSummary {
+  const s = Object.hasOwn(SESS, sid) && SESS[sid];
+  if (!s || (source !== undefined && s.host !== source)) throw new Error('No hub session ' + sid + (source ? ' on ' + source : ''));
+  if (epoch !== undefined && s.createdAt !== epoch) throw new Error('Session ' + sid + ' was replaced.');
+  return s;
+}
+// The serving hub relays its remote ACP sessions too. A PTY control connects
+// only to the serving host; an observed report alone is never a route.
+function canAttach(s: SessionSummary): boolean { return s.kind === 'acp' || s.host === INFO?.host; }
+const listings = { get hub(): Readonly<Record<string, SessionSummary>> { return SESS; }, get observed(): Readonly<Record<string, ObservedSession>> { return OBS; } };
+
+export const sessionClient = {
+  list: () => listings,
+  canAttach,
+  resolve,
+  attach(at: HTMLElement, ref: SessionRef, name?: string): SessionViewer {
+    const s = resolve(ref.sid, ref.epoch, ref.source);
+    if (!canAttach(s)) throw new Error('No session viewer on ' + s.host);
+    const base = { id: s.sid, name: name ?? s.acp?.title ?? s.sid, x: 0, y: 0, w: 560, h: 520 };
+    return mountViewer(at, s.kind === 'acp' ? { ...base, kind: 'acp', agent: s.acp?.agent || '', cwd: s.cwd || '' }
+      : { ...base, kind: 'term', backend: 'pty', env: {} }, ref);
+  },
+};

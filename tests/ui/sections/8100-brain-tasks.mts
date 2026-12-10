@@ -141,6 +141,15 @@ await section('Brain Tasks', async () => {
       check('Brain Tasks: the exact same filter applies in Columns', await until(matches));
       await key(p, '/'); await filter.getByRole('button', { name: 'Clear filters' }).click();
       await row(p, f.closed.title, 'DONE').waitFor();
+      await key(p, 'a'); await row(p, f.now.title, 'today').waitFor();
+      const target = (id: string) => p.evaluate(id => window.__canvas.openView('tasks', { kind: 'brain', id }), id);
+      await target(f.closed.id);
+      check('Opening a Brain id outside the agenda selects the actual closed task',
+        await selected(p) === f.closed.title && await detail(p).getByRole('heading', { name: f.closed.title }).isVisible());
+      await target(f.next.id);
+      check('A second Brain target updates the open detail and its exact task reference',
+        await selected(p) === f.next.title && (await detail(p).locator('.tk-detail-meta').innerText()).startsWith('task:' + f.next.number + ' · '));
+      await key(p, 'Escape'); await detail(p).waitFor({ state: 'hidden' });
     });
 
     const q = await openTasks();

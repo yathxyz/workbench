@@ -23,9 +23,10 @@ interface BoardSize { w: number; h: number }
 /* Every node kind on the board (the `kind` tag of BoardNode). */
 type NodeKind = 'term' | 'buffer' | 'ref' | 'acp' | 'frame' | 'artifact' | 'web' | 'sketch' | 'image' | 'pdf' | 'ghost';
 
-/* The persisted board from /api/board (v 5; a reset writes {"v":0}). Keys starting with _ are never saved. */
+/* The persisted board from /api/board (v 5; a reset writes {"v":0}). Only runtime records reserve _-prefixed fields. */
 interface Board {
   v: number;
+  boardId?: string;                    // stored board generation; the server supplies the configured-board scope separately
   nodes: Record<string, BoardNode>;
   edges: Edge[];
   strokes: Stroke[];
@@ -64,7 +65,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents';
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'outline' | 'tasks' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
@@ -100,8 +101,8 @@ interface TermNode extends BoardNodeBase {
   backend: 'pty';
   cmd?: string; cwd?: string; env?: Record<string, string>; shell?: string;
   _attach?: string;                    // transient Agents pane spawn; never a board card
-  fg?: string;                         // the foreground command
-  cwdLive?: string;                    // the cwd the PTY last reported
+  _fg?: string;                        // live foreground command, never saved
+  _cwdLive?: string;                   // live cwd reported by the PTY, never saved
 }
 /* A page (kind 'buffer'): its file in edwind (buf), edited in Edwin frames; a page not yet migrated, or on a board without edwind, keeps its Markdown in text. */
 interface PageNode extends BoardNodeBase {
@@ -154,7 +155,6 @@ interface ArtifactNode extends BoardNodeBase {
   versions?: ArtifactVersion[];
   url?: string;
   capabilities: Record<string, object>;
-  grants: Record<string, 'granted' | 'denied'>;
   db: { docs: Record<string, unknown> };
   file?: string; fileMtime?: number;   // an artifact opened from a file
   block?: { page: string; id: string }; // a block torn out of a page
@@ -241,13 +241,14 @@ interface PerspSnapshot {
 }
 /* A place the ring and overlay remember: 'view:X', 'tab:ID', 'persp:X' or 'desk:N'. */
 type PlaceKey = string;
-/* The view keys one window keeps in localStorage wb-view-<host>. */
+/* Device view settings for one board. */
 interface BoardViewState {
+  view?: ViewName;
   ws: string | null; focusTabs: string[]; persp: PerspName;
   desk: number | string | null; prevDesk: number | string | null;
   scratch: Desk[]; deskCams: Record<string, Cam>; ring: PlaceKey[]; overlay: PlaceKey[];
 }
-/* A window's own desk, in sessionStorage wb-desk-<host>. */
+/* A window's own desk on this board. */
 interface BoardWinState { desk: number | string | null; prevDesk: number | string | null }
 /* Messages between windows of one board on the desk BroadcastChannel. */
 type DeskWinMsg = { win: string; since: number } & (
@@ -429,13 +430,14 @@ type HubStatus = 'up' | 'down' | 'incompatible';
 interface SaveState {
   busy: boolean; again: boolean; paused: null | 'auth' | 'conflict';
   pending: boolean; err: number; theirs: string | null; lastJson: string | null;   // err: failed PUTs in a row; theirs: the other side's ETag
-  recheck: string | null; retryT: number | null | undefined; leaving: boolean; dbQueue: Set<ArtifactNode>;   // recheck: an ETag to look at once the PUT ends
+  recheck: string | null; retryT: number | null | undefined; leaving: boolean; dbQueue: Set<ArtifactNode>;   // recheck: an ETag to look at after the PUT (empty string forces a check)
 }
 /* Why a boot fetch failed (bootFetch). */
 interface BootError { kind: 'net' | 'signed_out' | 'forbidden' | 'http' | 'not_json' | 'format'; status?: number; v?: number | string }
 /* What /api/info says about the serving daemon (INFO, line 4956). */
 interface DaemonInfo {
   host: string; home: string;
+  board?: string;                      // the configured board file, not its mutable ETag
   edit?: boolean; mesh?: boolean; attach?: boolean; editUp?: boolean; sample?: boolean; models?: unknown; notes?: string; notesExists?: boolean;
   state?: string; artifactOrigin?: string;
   agents?: { name: string; label: string }[];
@@ -521,7 +523,7 @@ type JournalEvent = { seq: number; ts: number } & (
   | { e: 'session'; via: string; sessionId: string; modes?: JsonValue; configOptions?: JsonValue }
   | { e: 'setup_error'; code: string; message: string; rpc?: JsonValue }
   | { e: 'authenticate'; methodId: string }
-  | { e: 'prompt'; prompt: JsonValue[] }
+  | { e: 'prompt'; prompt: JsonValue[]; submissionId?: string }
   | { e: 'update'; update: JsonObject; sessionId?: string }
   | { e: 'turn_end'; stopReason: string }
   | { e: 'turn_error'; code: string; message: string; rpc?: JsonValue }
@@ -559,7 +561,7 @@ type PtyServerMsg =
 /* Browser to hub on /acp (each may carry a request id). */
 type AcpClientMsg = { rid?: number } & (
   | { t: 'open'; id: string; since: number; epoch?: number; agent?: string; cwd?: string }
-  | { t: 'prompt'; blocks: JsonObject[] }
+  | { t: 'prompt'; blocks: JsonObject[]; epoch?: number; submissionId?: string }
   | { t: 'cancel' }
   | { t: 'permission'; req: number | string; epoch: number; outcome: JsonValue }
   | { t: 'elicitation'; req: number | string; epoch: number; response: JsonValue }
@@ -611,11 +613,11 @@ interface SampleResult { text: string; truncated?: boolean; modelTierApplied?: s
 /* Options for a model sample: streaming callbacks and a cancel signal. */
 interface SampleOpts { onText?: (text: string) => void; onTool?: (call: { callId: string; name: string; input: AgentToolInput }) => unknown; signal?: AbortSignal; [k: string]: unknown }
 
-// ---- the artifact bridge: a MessagePort per artifact card
+// ---- the artifact bridge: a MessagePort per sandbox document (card or view)
 
 /* Host to artifact page. */
 type ArtHostMsg =
-  | { t: 'hello'; contract: string; served: string[]; keys: { leader?: string } | null }
+  | { t: 'hello'; contract: string; served: string[]; keys: { leader?: string } | null; canvasTouch: boolean }
   | { t: 'keys'; keys: { leader?: string } | null }   // the leader key changed
   | { t: 'ok'; id: string; value: unknown }
   | { t: 'err'; id: string; error: { code: string; message: string; [extra: string]: unknown } }
@@ -627,7 +629,7 @@ interface ArtTouch { id: number; x: number; y: number }
 type ArtPageMsg =
   | { t: 'call'; id: string; cap: string; method: string; args: unknown }   // args: one object, its shape per capability
   | { t: 'cancel'; id: string }
-  | { t: 'key'; key: 'leader' }
+  | { t: 'leader' }
   | { t: 'touch'; phase: 'start' | 'move' | 'end'; touches: ArtTouch[] }   // every finger down in the frame, after this event
   | { t: 'tool_result'; id: string; callId: string; result: string }
   | { t: 'tool_error'; id: string; callId: string; message: string };
@@ -736,6 +738,7 @@ interface EdwinApi {
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
+    close(b: EdwinBuffer): void;
     call(req: { cmd: string; args: unknown[]; ctx: object }): Promise<any>; // any: each edwind command answers its own shape
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
@@ -751,10 +754,12 @@ interface EdwinApi {
     wireWindow?: (w: EdwinWindow) => void;
     renderOverlay?: () => void;
     postCommand?: (cmd: unknown, b: EdwinBuffer, failed: boolean) => void;
+    syncBufferState?: (msg: { t: string; buf?: string }) => void;
     beforeUserInit?: () => void;   // run by Ed.boot between the shipped Scheme files and the user's init.scm
   };
   Keymap: new (name?: string | null) => EdwinKeymap;
   message(text: string): void;
+  readMini(prompt: string, initial: string, complete: () => string[], opts: { require: boolean }): Promise<string>;
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
   bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
   setLeaderKey(name: string): void;
@@ -803,8 +808,12 @@ interface EdwinLisp {
   set(name: string, v: unknown): unknown;
   intern(name: string): { name: string };
   Sym: new (...a: never[]) => { name: string };
+  Pair: new (...a: never[]) => { car: unknown; cdr: unknown };
+  NIL: object;
+  signal(kind: string, message: string): never;
+  resetOps(): void;
   cmdName(x: unknown): string;
-  CMD(name: string, spec: string, args: string, doc: string, fn: (args: unknown[]) => unknown): unknown;
+  CMD(name: string, spec: string | (() => Promise<unknown[]>), args: string, doc: string, fn: (args: unknown[]) => unknown): unknown;
 }
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */

@@ -1075,7 +1075,7 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 
 | Endpoint | Contract |
 |---|---|
-| `GET /api/info` | `{host, home, edit, mesh, editUp, sample, models, notes, notesExists, state, dist, tmux:false, artifactOrigin:null, agents:[{name,label}], shells:[name], defaultShell, hub:{status, version, build, proto, startedAt, stale}}`. `edit` is `true` when `web.json` has an `editSocket` (edwind spec R9.20: app.js then renders pages through Edwin frames over `/edit`); `editUp` is whether wb-web's own edwind connection is up right now (not cached). `mesh` is `true` when `web.json` has `api` (§3.8): `/rpc` then carries the observed sessions and the page shows them (F-A47). `shells` and `defaultShell` come from the hub's `hello`. While the hub is not up, `agents` and `shells` are `[]`, `defaultShell` is `null` (as it is when the hub reports an empty one), and `hub` carries `status` alone, plus `proto` for an incompatible hub (`version`, `build`, `startedAt` and `stale` are `null`). `sample`, `models` and `notesExists` come from edwind's `status` command (cached for 5 s); while edwind is not configured or not up they are `false`, `{}` and `false`. `dist` is `null` until the build artefact arrives. Drops `port`, `artifactPort`, `bind`. |
+| `GET /api/info` | `{host, board, home, edit, mesh, editUp, sample, models, notes, notesExists, state, dist, tmux:false, artifactOrigin:null, agents:[{name,label}], shells:[name], defaultShell, hub:{status, version, build, proto, startedAt, stale}}`. `board` is the configured board file (§3.5.5); device settings belong to that board, not the host name (F-A22). `edit` is `true` when `web.json` has an `editSocket` (edwind spec R9.20: app.js then renders pages through Edwin frames over `/edit`); `editUp` is whether wb-web's own edwind connection is up right now (not cached). `mesh` is `true` when `web.json` has `api` (§3.8): `/rpc` then carries the observed sessions and the page shows them (F-A47). `shells` and `defaultShell` come from the hub's `hello`. While the hub is not up, `agents` and `shells` are `[]`, `defaultShell` is `null` (as it is when the hub reports an empty one), and `hub` carries `status` alone, plus `proto` for an incompatible hub (`version`, `build`, `startedAt` and `stale` are `null`). `sample`, `models` and `notesExists` come from edwind's `status` command (cached for 5 s); while edwind is not configured or not up they are `false`, `{}` and `false`. `dist` is `null` until the build artefact arrives. Drops `port`, `artifactPort`, `bind`. |
 | `GET /api/sessions` | `{host, sessions: Summary+state}`; 503 when the hub is down or incompatible |
 | `GET /api/status` | `{host, time, load, mem:{total, available}, uptime, disk:{total, free}, sessions:{alive, tmux:0, byState}, units, edit}`. Each host figure is `null` if it cannot be read, and `sessions` is all `null` while the hub is not up. `units` counts the cached systemd listing (`total`, `active`, `failed`, `failedNames` and `error`). `edit` is `{up:true, version, build, clients, buffers, journalBytes, imageGen, loopLagP95Ms, ackP95Ms}` from edwind's `status` command, and `null` while edwind is not configured or not up (edwind spec R15.11). |
 | `GET /api/pty/{id}/capture?lines=` | `{id, tmux:false, text}`. `lines` defaults to 200 and is clamped to 1..=1000; a non-integer gives 400 "bad query", and an id that sanitises to empty gives 400 "bad id". Hub `not_found` or `kind_mismatch` → 404; hub down → 503; no hub reply within 10 s → 504; any other hub error → 502. |
@@ -1749,6 +1749,29 @@ The stream ends when wb-web shuts down.
 ## 6. Frontend (`web/`)
 
 The board is served by wb-web. An empty store or Reset Board opens the seed board; a server without an edit socket displays pages read-only. Camera, desks, workspaces and focus tabs remain per-device state.
+
+The view switcher lists peer presentations of the same data, including each stored HTML artifact by name.
+Switching presentations does not copy the target to the canvas.
+The covered canvas stays mounted but cannot receive keyboard or pointer input. Switching views moves focus into the visible destination without taking focus away from a control the target itself opens. A delayed jump cannot take focus back after the user switches views or chooses a new target.
+The selected view and view-specific preferences are local to the device; a board update from another window does not switch views.
+A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-view "tasks" '((kind . "brain") (id . "…")))` or `(wb-open-view "graph")`.
+Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.
+Targets are data descriptors, not Scheme forms to evaluate: an editor file uses `path`, a page or buffer uses `id`, and a hub session uses `sid` with optional source and incarnation (`epoch`).
+Opening the active view delivers the new target to its existing mount; an unknown destination or unsupported target reports an error.
+A full-size artifact uses the same opaque sandbox and grants as its card.
+See [Artifact security](ARTIFACT-SECURITY.md) for the bridge's authority, consent, navigation and storage rules and their known limits.
+A permission decision covers one artifact id, content revision and capability; replacing the content requires a new decision.
+An artifact request enables **Permissions** in the host toolbar without moving focus; the owner opens that control to allow or deny it, and dismissing the dialog denies the request.
+The host card's permission control can later revoke a grant; denial covers calls and subscriptions in both presentations.
+An artifact's document store accepts only bounded JSON objects: at most 64 KiB per document and 256 documents or 256 KiB for the store.
+Rejected writes leave the previous document and the rest of the board savable.
+When several artifacts share a name, `publish_artifact` requires the destination's `id`.
+To request navigation, an artifact declares `open`, obtains `const open = await wb.use("open")`, and calls, for example, `await open("editor", {kind: "file", path})`; an undeclared capability returns `null`, and a denied call rejects.
+Only Graph can be shown directly by an artifact with an `open` grant.
+Other destinations, including the artifact's own full-size presentation and other artifact views, require a **View request**. The target does not open or start running until the owner reviews and confirms it.
+An authorized submission receives a receipt, not the result of looking up a target, whether a review is waiting, or what the owner decides.
+A pending review expires and is cleared by replacing the requesting content or withdrawing its grant. After dismissal the same artifact must wait briefly before it can request another review.
+The card's **Open as view** action and the `asView: true` option on `publish_artifact` select the same presentation as `(wb-open-view "artifact" '((kind . "artifact") (id . "…")))`.
 
 When the browser loads a board or takes another device's changes, it drops retired cards, references to them and their edges. Surviving cards, ink, shapes and layouts remain on the board; the next edit saves the cleaned board. The store's Edwin migration guard still applies (§3.5.5).
 

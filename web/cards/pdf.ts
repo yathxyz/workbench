@@ -505,33 +505,46 @@ export function pdfFromDevice() {
   inp.click();
 }
 // File-backed artifact: the HTML file is the source of truth; any agent (claude code, oh-my-pi, a script) writes it and the node republishes and reloads.
-export async function artFromFile(n: ArtifactNode, L: LiveEntry): Promise<boolean> {
-  const st = await (await fetch(`/api/stat?path=${encodeURIComponent(n.file!)}`)).json();
+export async function artFromFile(n: ArtifactNode, signal?: AbortSignal): Promise<boolean> {
+  const path = n.file!;
+  const st = await (await fetch(`/api/stat?path=${encodeURIComponent(path)}`, { signal })).json();
   if (!st.exists) throw new Error('no such file');
   if (st.mtime === n.fileMtime && n.head) return false;
-  const r = await fetch(`/api/cat?path=${encodeURIComponent(n.file!)}&limit=6000000`), j = await r.json();   // /api/cat answers {path, text, size}
+  const r = await fetch(`/api/cat?path=${encodeURIComponent(path)}&limit=6000000`, { signal }), j = await r.json();   // /api/cat answers {path, text, size}
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   if (j.text === '(binary file)') throw new Error('not a text file');
   const before = n.head;
-  await artPublish(n, { html: j.text });   // the server names versions by content: an unchanged file keeps its head
+  if (n.file !== path || S.nodes[n.id] !== n) return false;
+  await artPublish(n, { html: j.text }, n.head ? undefined : n.capabilities, signal);   // an unchanged file keeps its head
   n.fileMtime = st.mtime; dirty();
   return n.head !== before;
 }
 export function artWatch(n: ArtifactNode) {
-  if (!n.file) return;
-  const tick = async () => {
-    const L = live[n.id]; if (!L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
+  if (!n.file || n._poll) return;
+  let checking = false, missing = false;
+  n._poll = setInterval(async () => {
+    const L = live[n.id], path = n.file;
+    if (!path || !L || S.nodes[n.id] !== n) { clearInterval(n._poll); n._poll = null; return; }
+    if (checking) return;
+    checking = true;
     try {
-      const st = await (await fetch(`/api/stat?path=${encodeURIComponent(n.file!)}`)).json();
-      if (st.exists && st.mtime !== n.fileMtime) { const before = n.head; await artFromFile(n, L); if (n.head !== before) { artMount(n, L); updateTitle(n); } else n.fileMtime = st.mtime; }
+      const r = await fetch(`/api/stat?path=${encodeURIComponent(path)}`);
+      if (!r.ok) return;
+      const st = await r.json();
+      if (S.nodes[n.id] !== n || n.file !== path) return;
+      if (st.exists ? !missing && st.mtime === n.fileMtime : missing) return;
+      missing = !st.exists;
+      const before = n.head;
+      await artMount(n, L); // withdraw the previous presentation as soon as stat detects a change
+      if (n.head !== before) updateTitle(n);
     } catch {}
-  };
-  if (!n._poll) n._poll = setInterval(tick, 2000);
+    finally { checking = false; }
+  }, 2000);
 }
 export async function newArtifactFromFile(file: string) {
   file = String(file || '').trim(); if (!file) return null;
   const name = file.split('/').pop()!.replace(/\.html?$/i, '') || 'artifact';
-  const n = newAt('artifact', { name, file, w: 640, h: 480, capabilities: { ...DEFAULT_CAPS }, grants: {}, db: { docs: {} } });
+  const n = newAt('artifact', { name, file, w: 640, h: 480, capabilities: { ...DEFAULT_CAPS }, db: { docs: {} } });
   artWatch(n);
   return n;
 }

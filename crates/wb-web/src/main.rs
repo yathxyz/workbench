@@ -85,8 +85,8 @@ pub struct App {
     pub observed: Option<Observed>,
     /// Local Git facts shared by all page/API surfaces.
     pub git_metadata: git_metadata::Cache,
-    /// Serialises board writes.
-    pub board_lock: Mutex<()>,
+    /// Serialises board provisioning and writes.
+    pub board_lock: Arc<Mutex<()>>,
     /// The `/rpc` clients, for `wb` commands (W-4).
     pub pages: Pages,
     shutdown: watch::Receiver<bool>,
@@ -267,7 +267,7 @@ async fn run(config: &Path, inherited: bool) -> Result<()> {
         feed,
         observed,
         git_metadata: git_metadata::Cache::default(),
-        board_lock: Mutex::new(()),
+        board_lock: Arc::default(),
         pages: Pages::default(),
         shutdown,
         sockets: watch::channel(0).0,

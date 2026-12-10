@@ -42,6 +42,45 @@ await section('N52', async () => {
     const leftPage = await P.evaluate((id: string) => ({ ctx: window.__canvas.keyContext(), sel: document.querySelector<HTMLElement>('.active[data-id]')?.dataset.id === id }), pg);
     check('N53: the leader\'s Esc leaves a shell and a page with the card still selected; the leader twice reaches the shell; C-k in a page is Edwin\'s (the palette stays shut)',
       !left.ctx.interior && left.sel && nul === '\x00' && still2 && !pal && !leftPage.ctx.interior && leftPage.sel, JSON.stringify({ left, nul, still2, pal, leftPage }));
+
+    // Evaluate in the page frame itself, as eval-in-frame does (normal M-: may run in edwind).
+    const opened = await P.evaluate((id: string) => {
+      const C = window.__canvas, L = C.FR.L;
+      return window.Ed.withFrame(C.live[id].frame, () => {
+        const ev = (src: string) => { L.resetOps(); return L.ev(L.read(src)); };
+        const bad = [
+          '(wb-open-view)', '(wb-open-view (current-buffer))', '(wb-open-view "canvas" #f #f)',
+          '(wb-open-view "canvas" "{\\"kind\\":\\"node\\"}")',
+          `(wb-open-view "canvas" '((kind . "node") . bad-tail))`,
+          `(wb-open-view "canvas" '(("id" . "a") (id . "b")))`,
+          `(wb-open-view "canvas" '((__proto__ . "bad")))`,
+          `(wb-open-view "canvas" '((x . +inf.0)))`,
+          `(wb-open-view "canvas" (list (cons 'id (current-buffer))))`,
+          `(wb-open-view "canvas" (list (cons 'id (lambda () "secret"))))`,
+          `(wb-open-view "canvas" (list (cons 'items (make-list 600 #t))))`,
+          `(let ((xs (list 1))) (set-cdr! xs xs) (wb-open-view "canvas" (list (cons 'items xs))))`,
+        ];
+        const notRefused = bad.filter(src => {
+          try { ev(src); return true; } catch (e) { return e.kind !== 'user-error'; }
+        });
+        L.set('wb-test-page-id', id);
+        const result = ev(`(wb-open-view "graph" (list '(kind . "node") (cons 'id wb-test-page-id)))`);
+        return { notRefused, command: ev("(commandp 'wb-open-view)"), result };
+      });
+    }, pg);
+    const selected = await until(() => P.evaluate((id: string) => document.body.dataset.view === 'graph' &&
+      document.querySelector('#g-card .gc-head b')?.textContent === window.__canvas.S.nodes[id].name, pg));
+    check('Scheme can open the graph on a page by id; malformed, cyclic, oversized and non-data arguments raise a local user error',
+      !!selected && opened.result === true && opened.command === true && !opened.notRefused.length, JSON.stringify(opened));
+
+    // The existing Alt-3 goes through the command the user sees/redefines in this tab, not a second handler.
+    await P.evaluate(() => {
+      window.__canvas.FR.L.evalText('(define-command (wb-view-graph) "Choose the canvas instead." (interactive) (wb-open-view "canvas"))');
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await P.keyboard.press('Alt+3');
+    const rebound = await until(() => P.evaluate(() => document.body.dataset.view === 'canvas'));
+    check('A view shortcut runs its current Edwin command definition', !!rebound);
     await P.evaluate((id: string) => window.__canvas.removeNode(id), id); await settled(P);
   } finally { await P.close(); }
 });

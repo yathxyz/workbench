@@ -115,10 +115,14 @@ export default async function run({
   const otherSurvived = await until(async () => await isAlive(other.sid) && (await attachText(owner)).split('n78-still-other-page').length >= 3, 10000);
   check('N78: deselecting terminates only that page\'s attach PTY, leaving the other page\'s viewer interactive and the observed and hub sessions live',
     !!deselected && still && !!otherSurvived && await isAlive(sid), JSON.stringify({ deselected, still, otherSurvived }));
-  await owner.evaluate(() => window.__canvas.setView('canvas'));
-  const otherLeft = await until(async () => !(await sessions()).some(s => s.sid === other.sid), 15000);
-  check('N78: leaving the second page terminates only its separate attach PTY', !!otherLeft && still, JSON.stringify({ otherLeft, sid: other.sid }));
-  await syncBoard(owner, D);   // View changes are shared-board writes; do not race the two pages' saves.
+  await owner.evaluate(() => window.__canvas.openView('canvas'));
+  const otherHidden = !await owner.locator('#mesh-detail .xterm').count() && await isAlive(other.sid);
+  await owner.evaluate(() => window.__canvas.openView('agents'));
+  const otherReopened = await attachSid(owner);
+  await owner.locator(`#mesh-list .mesh-row[data-id="${ids['n78-readonly']}"]`).click();
+  check('N78: hiding detaches input from the second page’s helper; reopening keeps it until explicitly deselected',
+    otherHidden && otherReopened === other.sid && !!await forgot(other.sid) && still, { otherHidden, otherReopened, sid: other.sid });
+  await syncBoard(owner, D);
   await open(ids['n78-claude-tmux']);
   await D.locator('#mesh-list').focus(); await D.keyboard.press('Enter');
   const enterFocused = await terminalFocused();
@@ -130,10 +134,13 @@ export default async function run({
   await attachButton().click();
   const tmux = await attach(H.apiHosts.far + ':tmux:12:/tmp/n78-tmux/default', 'n78-cat-tmux');
   await D.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); await D.keyboard.press('Alt+Digit1');
-  const left = await until(async () => !(await sessions()).some(s => s.sid === tmux.sid) && !await D.locator('#mesh-detail .xterm').count(), 15000);
-  check('N78: non-Claude tmux needs Open terminal; leaving Agents terminates its temporary PTY and the previous viewer is forgotten',
-    manual && !!tmux.printed && !!tmux.echoed && tmux.hidden && !!left && !!await forgot(enteredClaude.sid)
-    && await isAlive(sid) && await nodes() === before, JSON.stringify({ manual, tmux, left }));
+  const hidden = !await D.locator('#mesh-detail .xterm').count() && await isAlive(tmux.sid);
+  await D.evaluate(() => window.__canvas.openView('agents'));
+  const reopened = await attachSid();
+  await row(ids['n78-readonly']).click();
+  check('N78: non-Claude tmux needs Open terminal; leaving Agents preserves its temporary PTY until an explicit deselection',
+    manual && !!tmux.printed && !!tmux.echoed && tmux.hidden && hidden && reopened === tmux.sid && !!await forgot(tmux.sid)
+    && !!await forgot(enteredClaude.sid) && await isAlive(sid) && await nodes() === before, { manual, tmux, hidden, reopened });
   await syncBoard(D, owner);
   const unloadPage = resources.unloadPage = await dpage(); await unloadPage.evaluate((id: string) => window.__canvas.meshOpen(id), ids['n78-claude']);
   await unloadPage.locator(`#mesh-list .mesh-row[data-id="${ids['n78-claude']}"]`).click();

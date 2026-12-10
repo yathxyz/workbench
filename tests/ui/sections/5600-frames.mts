@@ -220,6 +220,19 @@ await section('frames', async () => {
   await A2.evaluate((ids: (string | undefined)[]) => { for (const id of ids) if (id && window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, [opened?.id, fromGhost?.id]);
   await settled(A2); await settled(B2);
 
+  const viewFile = 'fr-hidden-view.md';
+  fs.writeFileSync(noteFile(viewFile), 'before');
+  const sharedView = await B2.evaluate(async path => {
+    const C = window.__canvas;
+    await C.openView('editor', { kind: 'file', path });
+    const frame = C.ED.frame as EdwinFrame, buf = frame.buffer;
+    const noImplicitCard = !Object.values<BoardNode>(C.S.nodes).some(n => n.kind === 'buffer' && n.buf === buf.id);
+    const card = C.addNode({ kind: 'buffer', buf: buf.id, name: 'view-owner', x: -30000, y: -30000, w: 420, h: 300 });
+    const shared = await C.frWhenBuf(card) === buf;
+    C.removeNode(card.id);
+    return noImplicitCard && shared && frame.buffer === buf && buf.shared;
+  }, noteFile(viewFile));
+
   // (d) edwind down: the card shows the R9.18 notice, the mode line says offline, typing still works locally
   await enterPage(A2, two); await appendAt(A2);
   const stopped = await harnessCtl('stop edit');
@@ -234,6 +247,18 @@ await section('frames', async () => {
   await refuse79({ file: abs79 }, /edwind is not running/);
   check('frames: with edwind down the page card shows the notice that editing is off, the mode line says offline and typing still goes into the page (unacked)', st.stopped?.event === 'stopped' && st.offA && st.offB && st.notice?.shown && !st.notice.hidden && st.notice.text === 'Editing is off: edwind is not running' && st.noticeB?.shown && /while-down$/.test(st.text) && /•/.test(st.sync) && /⚠ offline/.test(st.sync) && st.body && !st.status?.up && st.info.edit === true && st.info.editUp === false, JSON.stringify({ ...st, text: st.text.slice(-30), info: { edit: st.info.edit, editUp: st.info.editUp } }));
 
+  // The card has gone. This frame is now the only owner, and edwind cannot acknowledge its edit.
+  const hidden = await B2.evaluate(async () => {
+    const C = window.__canvas, Ed = window.Ed, frame = C.ED.frame as EdwinFrame, b = frame.buffer;
+    Ed.applyOps(b, [[b.text.length, '', ' + offline edit']], 'local');
+    await C.openView('canvas');
+    const pending = b.shared && Ed.sync.buffers.get(b.id) === b && !!b.inflight && !frame.root.isConnected;
+    await C.openView('editor', { kind: 'buffer', id: b.id });
+    const restored = C.ED.frame?.buffer === b && b.text === 'before + offline edit';
+    await C.openView('canvas'); // let the acknowledgment arrive with no frame owning the replica
+    return { pending, restored };
+  }).catch((e: Error) => ({ pending: false, restored: false, error: e.message }));
+
   // (c) edwind back: both tabs reconnect, the unacked edit is acked, reaches the other tab and the file on disk
   const started = await harnessCtl('start edit');
   const onA = await until(async () => !/⚠ offline/.test(await frSync(A2, two) || ''), 20000);
@@ -247,6 +272,26 @@ await section('frames', async () => {
   const status = await until(async () => { const { edit } = await (await api('/api/status')).json(); return edit?.up === true ? edit : null; }, 20000);
   st = { started, onA, onB, acked, disk: !!diskA, same: textB === textA, notice: await frOff(A2, two), sync: await frSync(A2, two), status };
   check('frames: after edwind restarts both tabs reconnect (the mode line loses offline), the edit typed while it was down is acked, on disk and in the other tab, and the notice goes', st.started?.event === 'started' && st.onA && st.onB && st.acked && st.disk && st.same && /while-down$/.test(textA) && onDisk(twoBuf, textA) && st.notice && !st.notice.shown && st.sync === '' && st.status?.up === true, JSON.stringify({ ...st, disk: (diskA || '').slice(-30), textA: textA.slice(-30) }));
+  const hiddenSaved = await until(() => readNote(viewFile)?.trimEnd() === 'before + offline edit', 10000);
+  check('frames: closing a page card leaves the file Editor intact; hiding its offline edit keeps the replica, reopening shows the edit, and it reaches disk with the Editor hidden', sharedView && hidden.pending && hidden.restored && hiddenSaved, { sharedView, hidden, hiddenSaved });
+  const lateView = await B2.evaluate(async path => {
+    const C = window.__canvas, Ed = window.Ed, call = Ed.sync.call;
+    const visited = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    Ed.sync.call = async req => {
+      const result = await call(req);
+      if (req.cmd === 'visit-id') { visited.resolve(); await finish.promise; }
+      return result;
+    };
+    try {
+      // The visited file already has a card replica. Delay its real visit-id reply until after hide.
+      const opening = C.openView('editor', { kind: 'file', path });
+      await Promise.race([visited.promise, opening.then(() => { throw new Error('Editor did not visit the file'); })]);
+      await C.openView('canvas');
+      finish.resolve(); await opening; await new Promise(r => setTimeout(r));
+      return document.body.dataset.view === 'canvas' && !Ed.E.frames.some(f => f.root.classList.contains('fr-ed')) && !document.activeElement?.closest('#ed-host');
+    } finally { finish.resolve(); Ed.sync.call = call; }
+  }, noteFile(twoBuf));
+  check('frames: hiding the Editor before a file visit resolves cannot mount or focus a late frame', lateView);
 
   // (c') a restart in the middle of typing: nothing typed is lost, in either tab or on disk
   await leave(A2); await enterPage(A2, two); await appendAt(A2);
@@ -409,6 +454,22 @@ await section('frames', async () => {
   await until(() => blocked > 0, 10000);
   await R.evaluate(() => { const C = window.__canvas; C.frFocus(C.S.nodes.h1); C.frSchedule(); }); await sleep(500);
   const held = await R.evaluate(() => { const C = window.__canvas; return { hold: C.FR.hold.has('h1'), frame: !!C.live.h1?.frame, edit: C.pageEdit(C.S.nodes.h1, 0, 0, 'x') }; });
+  const heldPaths = await R.evaluate(async ({ id, path }) => {
+    const C = window.__canvas, refused = [];
+    for (const target of [{ kind: 'buffer', id }, { kind: 'file', path }]) {
+      try { await C.openView('editor', target); refused.push(false); }
+      catch { refused.push(!C.ED.frame && /board is saved/.test(document.querySelector('#ed-host')!.textContent ?? '')); }
+    }
+    await C.openView('editor', { kind: 'scratch', id });
+    const scratch = C.ED.frame.buffer as EdwinBuffer;
+    window.Ed.applyOps(scratch, [[0, '', 'local draft']], 'local');
+    await C.openView('canvas');
+    await C.openView('editor', { kind: 'scratch', id });
+    const isolated = !scratch.shared && C.ED.frame.buffer.text === 'local draft' && C.live.h1.buf !== scratch;
+    await C.openView('canvas');
+    return { refused, isolated };
+  }, { id: hBuf, path: noteFile('notes/held-one.md') });
+  check('frames: neither file nor buffer targets bypass a migration hold; a scratch with the same id is a separate local draft that survives hiding', heldPaths.refused.every(Boolean) && heldPaths.isolated, heldPaths);
   const setOk = await R.evaluate((t: string) => { const C = window.__canvas; return C.pageSetText(C.S.nodes.h1, t); }, hEdited);
   const replica = await R.evaluate(() => window.__canvas.live.h1?.buf?.text ?? null);
   await R.close({ runBeforeUnload: false });

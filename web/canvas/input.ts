@@ -1,5 +1,5 @@
 import { confirmDel } from '../board/connection';
-import { SAVE, saveT } from '../board/persistence';
+import { boardChanged, boardWriteHeaders, SAVE, saveT } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { anim, animateTo, applyCam, cam, camStop, camTarget, GLIDE, LOD, lodSettle, pushHistory, s2w, WHEEL, zoomAt } from './camera';
 import { activate, deactivate, rename } from './cards';
@@ -12,12 +12,13 @@ import { newAgentCard } from '../cards/agent';
 import { newArtifact } from '../cards/artifact';
 import { newSketch, newWeb } from '../cards/create';
 import { $, $$, clamp, MOTION, reduceMotion, store } from '../core/dom';
-import { BOARD_ETAG, live, nodeList, penSeen, S, setBoard, setInkColor, setPenSeen, setToolName, tool, viewport,
+import { live, nodeList, penSeen, S, setBoard, setInkColor, setPenSeen, setToolName, tool, viewport,
   world } from '../core/state';
 import { focusEnd, openToday } from '../pages/links';
 import { pageSetText } from '../pages/text-doc';
 import { FOCUS } from '../places/focus';
 import { WS, wsLeave } from '../places/workspace';
+import { toast } from '../shell/chrome';
 import { askName, clearPalettePick, openPalette, openPicker } from '../shell/palette';
 import { meshClose } from '../views/agents';
 import { setView, VIEW } from '../views/switch';
@@ -76,12 +77,16 @@ export const pointers = new Map<number, { x: number; y: number; x0?: number; y0?
 export let space = false, pinch: { d: number; mx: number; my: number } | null = null;
 export function setSpaceHeld(value: typeof space): void { space = value; }
 export function clearPinch(): void { pinch = null; }
-function startPinch() { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; GLIDE.ok = false; }
+function startPinch() { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; GLIDE.ok = false; }
 function pinchStep() {
   if (pointers.size !== 2 || !pinch) return;
   const [a, b] = [...pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-  cam().x -= (mx - pinch.mx) / cam().z; cam().y -= (my - pinch.my) / cam().z;
-  zoomAt(mx, my, d / pinch.d); pinch = { d, mx, my };
+  if (!d) return; // coincident contacts have no scale or usable midpoint
+  if (pinch.d) {
+    cam().x -= (mx - pinch.mx) / cam().z; cam().y -= (my - pinch.my) / cam().z;
+    zoomAt(mx, my, d / pinch.d);
+  }
+  pinch = { d, mx, my };
 }
 const endPan = (ev: PointerEvent) => {
   if (!pointers.delete(ev.pointerId)) return; pinch = null; if (FTOUCH.ports.size) framePinchSay();
@@ -289,10 +294,14 @@ export function registerInput(): void {
   $('#open-help')!.onclick = () => { $('#help')!.hidden = false; };
   $('#help-close')!.onclick = () => { $('#help')!.hidden = true; };
   $('#reset-board')!.onclick = ev => confirmDel(ev.currentTarget as HTMLElement, () => {
-    meshClose();
-    for (const id in live) { if (id !== 'dock' && S.nodes[id]?.adopted) live[id].backend?.dispose?.(); else live[id].backend?.kill?.(); }
-    setBoard(null!); clearTimeout(saveT);
-    SAVE.leaving = true;   // a deliberate wipe: a 412 reloads too
-    fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'If-Match': BOARD_ETAG! }, body: '{"v":0}' }).finally(() => location.reload());
+    fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: boardWriteHeaders(), body: '{"v":0}' }).then(r => {
+      if (r.status === 412) return boardChanged(null);
+      if (r.status !== 204) throw new Error();
+      meshClose();
+      for (const id in live) { if (id !== 'dock' && S.nodes[id]?.adopted) live[id].backend?.dispose?.(); else live[id].backend?.kill?.(); }
+      setBoard(null!); clearTimeout(saveT);
+      SAVE.leaving = true;
+      location.reload();
+    }).catch(() => toast('Could not reset the board. This tab has not been changed.'));
   });
 }
