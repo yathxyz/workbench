@@ -17,6 +17,7 @@ import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
 import { setView, VIEW, viewNavigation } from '../views/switch';
 import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
+import { reviewAgentSetting } from './agent-settings';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
@@ -37,7 +38,7 @@ interface AcpPermPending { kind: 'permission'; toolCall: JsonObject; options: Js
 interface AcpElicitPending { kind: 'elicitation'; request: JsonObject; toolCall?: undefined; options?: undefined; sent?: boolean }
 type AcpPending = (AcpPermPending | AcpElicitPending) & { item?: AcpNoteItem };
 /* What a request sent with a rid was, so its error can be reported (AcpBackend.rids). */
-interface AcpReqCtx { t: 'prompt' | 'set_mode' | 'revive' | 'authenticate' | 'kill' | 'end' | 'permission' | 'elicitation'; req?: number; epoch?: number | null; submissionId?: string }
+interface AcpReqCtx { t: 'prompt' | 'set_mode' | 'set_config_option' | 'revive' | 'authenticate' | 'kill' | 'end' | 'permission' | 'elicitation'; req?: number; epoch?: number | null; submissionId?: string }
 // The state panel labels ordinary commands; agent-supplied logins remain explicit controls.
 type AcpStateAct = [string, 'wb-agent-restart' | 'wb-agent-reconnect', string];
 interface AcpStateSpec { key: string; text: string; hint?: string; auth?: boolean; acts?: AcpStateAct[] }
@@ -655,6 +656,11 @@ export class AcpBackend implements CardBackend {
   }
   get dead() { return this.gone || this.missing || !this.sum?.alive; }
   get parked() { return this.L.viewerVisible?.() === false; }
+  get presented(): boolean {
+    const root = this.L.el;
+    return !this.parked && !this.disposed && root.isConnected && !root.closest('[hidden],[inert]') &&
+      root.checkVisibility({ visibilityProperty: true }) && (this.agents || VIEW === 'canvas');
+  }
   private get heldSubmission() { return this.L.viewerVisible ? this.submission : undefined; }
   private get composerLocked() { return this.sending || !!this.heldSubmission; }
   get canDiscardDraft() { return !this.parked && !this.disposed && !this.sending && !!this.heldSubmission; }
@@ -846,11 +852,12 @@ export class AcpBackend implements CardBackend {
     b.hidden = !frPromptAvailable();
     b.disabled = this.parked || !!this.disposed || this.L.ta.disabled || this.composerLocked || !!this.editor;
   }
-  mountTranscript() {
-    if (!this.agents || this.transcriptTried || this.disposed || this.parked || !frPromptAvailable()) return;
-    this.transcriptTried = true;   // decide on the first ready transition, never after the user leaves a control
-    if (this.L.el.contains(document.activeElement) || this.editor
-        || [...this.pending.values()].some(p => p.kind === 'elicitation' && p.request.mode !== 'url')) return;
+  mountTranscript(explicit = false) {
+    if (this.transcript || this.disposed || this.parked || !viewCommands.ready) return;
+    if (!explicit && (!this.agents || this.transcriptTried || !frPromptAvailable())) return;
+    this.transcriptTried = true;
+    if (this.editor || !explicit && (this.L.el.contains(document.activeElement) ||
+        [...this.pending.values()].some(p => p.kind === 'elicitation' && p.request.mode !== 'url'))) return;
     const Ed = FR.Ed!, L = FR.L!, host = el('div', 'ag-reader');
     let buf: EdwinBuffer | null = null, frame: EdwinFrame | null = null;
     let reader: AcpTranscript;
@@ -861,7 +868,7 @@ export class AcpBackend implements CardBackend {
       host.setAttribute('role', 'region'); host.setAttribute('aria-label', 'Agent transcript');
       frame = Ed.makeFrame(host, { buffer: buf, kind: 'card', fontSize: FR_FONT });
       $('.ed-input', host)!.setAttribute('aria-label', 'Agent transcript keyboard input');
-      reader = new AcpTranscript(this.n.id, buf, frame, !this.L.viewerVisible);
+      reader = new AcpTranscript(this.n.id, buf, frame, this.agents && !this.L.viewerVisible);
     } catch (e) {
       this.destroyTranscript(buf, frame ?? Ed.E.frames.find(f => f.root === host) ?? null);
       console.warn('agent transcript: Edwin frame not loaded', e);
@@ -869,6 +876,7 @@ export class AcpBackend implements CardBackend {
     }
     this.transcript = reader;
     ACP_READERS.set(buf, this);
+    $('.ag-read', this.L.body)!.hidden = true;
     this.L.logEl.replaceWith(acpReaderActions(reader), host);
     this.L.logEl.replaceChildren();
     for (const it of this.items) delete it.el;
@@ -887,6 +895,7 @@ export class AcpBackend implements CardBackend {
     this.transcript = null;
     this.destroyTranscript(reader.buf, reader.frame);
     reader.frame.root.replaceWith(this.L.logEl);
+    $('.ag-read', this.L.body)!.hidden = false;
     this.changed = new Set(this.items);
   }
   editPrompt() {
@@ -952,8 +961,13 @@ export class AcpBackend implements CardBackend {
     this.L.ta.value = '';
     if (editor) { editor.buf.text = ''; editor.frame.setPoint(0); }
   }
-  cancel() { this.send({ t: 'cancel' }); }
-  setMode(modeId: string) { if (this.send({ t: 'set_mode', modeId }, { t: 'set_mode' })) this.modeWanted = modeId; else toast(this.n.name + ': not connected'); this.schedule(); }
+  cancel() { const epoch = this.endEpoch(); if (epoch !== undefined && this.sum?.acp?.activity === 'turn') this.send({ t: 'cancel', epoch }); }
+  setMode(modeId: string) {
+    const epoch = this.endEpoch();
+    if (epoch !== undefined && this.send({ t: 'set_mode', modeId, epoch }, { t: 'set_mode' })) this.modeWanted = modeId;
+    else toast(this.n.name + ': not connected');
+    this.schedule();
+  }
   revive() { if (!this.send({ t: 'revive' }, { t: 'revive' })) toast(this.n.name + ': not connected'); }
   authenticate(methodId: string) { if (!this.send({ t: 'authenticate', methodId }, { t: 'authenticate' })) toast(this.n.name + ': not connected'); }
   answer(req: number, t: 'permission' | 'elicitation', body: { outcome: JsonValue } | { response: JsonValue }, p: AcpPending, ep: number | null) {   // p, ep: the request and the incarnation its panel was rendered from (ROB-2)
@@ -1599,7 +1613,7 @@ function acpTarget(target?: string): AcpBackend | undefined {
   const focused = document.activeElement?.closest<HTMLElement>('[data-acp-presentation]')?.dataset.acpPresentation;
   const id = target ?? focused ?? (VIEW === 'agents' ? live.$agents?.el?.dataset.acpPresentation : VIEW === 'canvas' ? activeId : undefined);
   const b = id ? ACP_COMPOSERS.get(id) ?? live[id]?.backend : undefined;
-  return b instanceof AcpBackend && !b.disposed && !b.parked ? b : undefined;
+  return b instanceof AcpBackend && b.presented ? b : undefined;
 }
 
 function acpModes(session: AcpSessionInfo) {
@@ -1622,6 +1636,14 @@ export function registerAcpCommands() {
   register('wb-agent-revive', 'Revive the agent session', b => b.revive(), b => !!b.sum?.acp?.revivable && !b.sum.alive);
   register('wb-agent-reconnect', 'Reconnect the agent viewer', b => b.reconnect(), b => !!b.failed);
   register('wb-agent-send', 'Send the agent prompt', b => b.submit(), b => b.promptable());
+  register('wb-agent-read-transcript', 'Read the session journal in Edwin', b => {
+    if (b.editor) return;
+    b.mountTranscript(true);
+    if (b.transcript) b.transcript.frame.focus();
+    else toast('The transcript reader is unavailable.');
+  }, b => !b.editor);
+  viewCommands.bind('agent-composer', 'C-c t', 'wb-agent-read-transcript');
+  viewCommands.bind('agents', 'C-c t', 'wb-agent-read-transcript');
   register('wb-agent-edit-prompt', 'Edit the agent prompt in Edwin', b => {
     if (frPromptAvailable()) b.editPrompt();
     else passKey(); // with no draft editor available, keep the textarea’s native key
@@ -1635,22 +1657,11 @@ export function registerAcpCommands() {
   }
   viewCommands.bind('agent-composer', 'C-c C-e', 'wb-agent-edit-prompt');
 
-  viewCommands.register('wb-agent-set-mode', 'Set agent mode…', (choice?: string) => {
-    if (choice !== undefined) {
-      const pair: unknown = JSON.parse(choice);
-      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') {
-        throw new Error('Expected [agent presentation ID, mode ID]');
-      }
-      const b = acpTarget(pair[0]);
-      if (b && acpModes(b.session).some(m => vtext(m.id) === pair[1])) b.setMode(pair[1]);
-      return;
-    }
-    const b = acpTarget();
-    if (b) openPicker('Agent mode', acpModes(b.session).map(m => ({
-      l: vtext(m.name || m.id), s: vtext(m.description),
-      name: 'wb-agent-set-mode', argument: JSON.stringify([b.commandTarget, vtext(m.id)]),
-    })));
-  }, arg, () => { const b = acpTarget(); return !!b && acpModes(b.session).length > 1; });
+  register('wb-agent-set-mode', 'Review the offered agent modes…', b => reviewAgentSetting(b, true), b => acpModes(b.session).length > 1);
+  register('wb-agent-config', 'Review the offered agent configuration…', b => reviewAgentSetting(b, false), b => !!b.session.configOptions);
+  for (const [key, name] of [
+    ['C-c m', 'wb-agent-set-mode'], ['C-c o', 'wb-agent-config'], ['C-c k', 'wb-agent-stop'], ['C-c v', 'wb-agent-revive'],
+  ] as const) viewCommands.bind('agent-transcript-mode', key, name);
 
   viewCommands.register('wb-agent-reveal-output', 'Reveal the selected agent output', (id?: string) => {
     const button = id === undefined ? document.activeElement : document.getElementById(id);
@@ -1695,7 +1706,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
     + (L.viewerVisible ? '<div class="ag-submission" hidden><span role="status">Previous submission is unconfirmed.</span>'
       + '<div class="ag-row"><button type="button" class="ag-retry">Retry submission</button><button type="button" class="ag-discard">Discard draft</button></div></div>' : '')
     + '<div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
-    + '<button type="button" class="ag-edit" title="Edit prompt in Edwin" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
+    + '<button type="button" class="ag-read" title="Read the session journal in Edwin">Read</button><button type="button" class="ag-edit" title="Edit prompt in Edwin" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go">Send</button></div></form>';
   L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
   const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, saved ?? takeRestoredDraft(n));
   if (L.viewerVisible) {
@@ -1712,6 +1723,10 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, saved?: 
   L.ta.addEventListener('input', () => { if (!b.parked) b.draftEdited(); });
   $('.ag-edit', L.body)!.onclick = () => runCommand('wb-agent-edit-prompt', b.commandTarget);
   $('.ag-row .stop', L.body)!.onclick = () => runCommand('wb-agent-stop', b.commandTarget);
-  ($('.ag-mode', L.body) as HTMLSelectElement).onchange = e =>
-    runCommand('wb-agent-set-mode', JSON.stringify([b.commandTarget, (e.target as HTMLSelectElement).value]));
+  $('.ag-read', L.body)!.onclick = () => runCommand('wb-agent-read-transcript', b.commandTarget);
+  ($('.ag-mode', L.body) as HTMLSelectElement).onchange = e => {
+    const select = e.target as HTMLSelectElement, proposed = select.value;
+    select.value = b.mode();
+    reviewAgentSetting(b, true, proposed);
+  };
 }

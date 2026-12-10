@@ -125,6 +125,16 @@ export function installAcpEditorHooks() {
     if (ACP_READERS.has(L.call('current-buffer') as EdwinBuffer)) throw new Error('Agent transcripts do not visit files');
     return false;
   }]);
+  // Journal text supplies neither executable forms nor native link destinations.
+  for (const cmd of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block',
+    'org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'brain-follow']) {
+    if (!L.get(cmd)) continue;
+    L.call('advice-add', [L.intern(cmd), L.intern(':before'), ([arg]: unknown[]) => {
+      const target = cmd === 'eval-buffer' && arg ? L.call('get-buffer', [arg]) as EdwinBuffer | false : false;
+      if (ACP_READERS.has(currentAcpBuffer()) || target && ACP_READERS.has(target)) L.signal('user-error', 'Agent transcript text is data.');
+      return false;
+    }]);
+  }
   L.call('add-hook!', [L.intern('kill-buffer-hook'), () => {
     ACP_READERS.get(L.call('current-buffer') as EdwinBuffer)?.schedule();
     return false;
@@ -211,7 +221,7 @@ export function frBoot(): Promise<EdwinApi> {
       try {
         if (editing) frLinkCommand();
         frKeymaps();
-        if (editing) installAcpEditorHooks();
+        installAcpEditorHooks();
       } catch (e) { commandError = e; throw e; }
     };
     if (!editing) {

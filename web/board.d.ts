@@ -572,10 +572,11 @@ type PtyServerMsg =
 type AcpClientMsg = { rid?: number } & (
   | { t: 'open'; id: string; since: number; epoch?: number; agent?: string; cwd?: string }
   | { t: 'prompt'; blocks: JsonObject[]; epoch?: number; submissionId?: string }
-  | { t: 'cancel' }
+  | { t: 'cancel'; epoch?: number }
   | { t: 'permission'; req: number | string; epoch: number; outcome: JsonValue }
   | { t: 'elicitation'; req: number | string; epoch: number; response: JsonValue }
-  | { t: 'set_mode'; modeId: string }
+  | { t: 'set_mode'; modeId: string; epoch?: number }
+  | { t: 'set_config_option'; epoch: number; configId: string; value: string | boolean }
   | { t: 'seen'; seq: number }
   | { t: 'revive' }
   | { t: 'authenticate'; methodId: string }

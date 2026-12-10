@@ -64,7 +64,7 @@ enum Browser {
         submission_id: Option<String>,
     },
     #[serde(rename = "cancel")]
-    Cancel,
+    Cancel { epoch: Option<u64> },
     #[serde(rename = "permission")]
     Permission {
         req: u64,
@@ -78,7 +78,10 @@ enum Browser {
         response: Value,
     },
     #[serde(rename = "set_mode")]
-    SetMode { mode_id: String },
+    SetMode {
+        mode_id: String,
+        epoch: Option<u64>,
+    },
     #[serde(rename = "set_config_option")]
     SetConfigOption {
         epoch: u64,
@@ -320,11 +323,7 @@ impl Relay {
                     return send_json(ws, &e).await.map_err(|_| End::Gone);
                 }
             },
-            Browser::Cancel => HubRequest::AcpCancel {
-                rid,
-                sid,
-                epoch: None,
-            },
+            Browser::Cancel { epoch } => HubRequest::AcpCancel { rid, sid, epoch },
             Browser::Permission {
                 req,
                 epoch,
@@ -347,10 +346,10 @@ impl Relay {
                 epoch,
                 response,
             },
-            Browser::SetMode { mode_id } => HubRequest::AcpSetMode {
+            Browser::SetMode { mode_id, epoch } => HubRequest::AcpSetMode {
                 rid,
                 sid,
-                epoch: None,
+                epoch,
                 mode_id,
             },
             Browser::SetConfigOption {
@@ -605,14 +604,15 @@ mod tests {
         );
         // Unit messages tolerate other fields.
         let cancel = json!({"t": "cancel", "x": 1}).to_string();
-        assert_eq!(decode(&cancel), Ok((None, Browser::Cancel)));
+        assert_eq!(decode(&cancel), Ok((None, Browser::Cancel { epoch: None })));
         let mode = json!({"t": "set_mode", "modeId": "plan", "rid": null}).to_string();
         assert_eq!(
             decode(&mode),
             Ok((
                 None,
                 Browser::SetMode {
-                    mode_id: "plan".into()
+                    mode_id: "plan".into(),
+                    epoch: None,
                 }
             ))
         );
