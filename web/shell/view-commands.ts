@@ -79,10 +79,11 @@ export const viewCommands = {
     if (!f || f.interactive === undefined) throw new Error('Not an Edwin command: ' + name);
     await callCommand(L, cmd, f, value);
   },
-  items(): PaletteItem[] {
+  items(includeUnavailable = false): PaletteItem[] {
     if (!image) return [];
     const { L } = image;
-    return L.commandNames().filter(n => !available.has(n) || available.get(n)!()).map(name => ({
+    const names = L.commandNames();
+    return (includeUnavailable ? names : names.filter(n => !available.has(n) || available.get(n)!())).map(name => ({
       k: 'command', name, l: commandLabel(name),
     }));
   },
