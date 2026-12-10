@@ -127,6 +127,11 @@ class EditorLayout implements BoardView {
     if (this.root.hidden) return;
     this.panel.hide(); this.splits.hide(); this.sidebar.hide(); this.save(); this.root.hidden = true;
   }
-  dispose() { this.hide(); this.splits.dispose(); this.panel.dispose(); }
+  dispose() {
+    this.mountLife.abort();
+    this.hide();
+    if (this.saveTimer !== undefined) this.save();
+    this.splits.dispose(); this.panel.dispose();
+  }
 }
 export const editorLayout = new EditorLayout();

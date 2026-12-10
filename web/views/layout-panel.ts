@@ -70,14 +70,18 @@ export class LayoutPanel {
   }
   private visible(t: PanelTab) { return this.shown && this.expanded && this.active === t && !t.body.hidden && !this.element.hidden; }
   private reconcile = () => {
-    const item = this.active; if (!item || !this.visible(item)) return;
-    const { ref, body } = item, s = this.ctx.sessions.list().hub[ref.sid];
-    if (!s || s.createdAt !== ref.epoch || s.host !== ref.source || !s.alive || !this.ctx.sessions.canAttach(s)) {
-      item.viewer?.detach(); item.viewer = undefined;
-      const reason = !s || !s.alive ? 'Session unavailable' : s.createdAt !== ref.epoch || s.host !== ref.source ? 'Session was replaced' : 'No viewer for this session';
-      if (body.textContent !== reason) body.replaceChildren(el('p', 'layout-notice', reason));
-    } else if (!item.viewer) {
-      body.replaceChildren(); item.viewer = this.ctx.sessions.attach(body, ref, undefined, () => this.visible(item));
+    const { hub } = this.ctx.sessions.list();
+    for (const item of this.tabs) {
+      const visible = this.visible(item);
+      if (!item.viewer && !visible) continue;
+      const { ref, body } = item, s = hub[ref.sid];
+      if (!s || s.createdAt !== ref.epoch || s.host !== ref.source || !s.alive || !this.ctx.sessions.canAttach(s)) {
+        item.viewer?.detach(); item.viewer = undefined;
+        const reason = !s || !s.alive ? 'Session unavailable' : s.createdAt !== ref.epoch || s.host !== ref.source ? 'Session was replaced' : 'No viewer for this session';
+        if (body.textContent !== reason) body.replaceChildren(el('p', 'layout-notice', reason));
+      } else if (!item.viewer) {
+        body.replaceChildren(); item.viewer = this.ctx.sessions.attach(body, ref, undefined, () => this.visible(item));
+      }
     }
   };
   private render() {
@@ -89,11 +93,12 @@ export class LayoutPanel {
     for (const t of this.tabs) {
       t.body.hidden = t.body.inert = !showing || t !== item; t.tab.setAttribute('aria-selected', String(t === item));
     }
-    if (!showing) { this.watching?.abort(); this.watching = undefined; return; }
     if (!this.watching) {
+      if (!showing) return;
+      // Keep observing parked viewers so a dead incarnation does not retain its resources.
       this.watching = new AbortController(); this.ctx.sessions.watch(this.reconcile, this.watching.signal);
     } else this.reconcile();
-    if (wasHidden || wasParked) item?.viewer?.reveal();
+    if (showing && (wasHidden || wasParked)) item?.viewer?.reveal();
   }
   private select(t: PanelTab) { this.active = t; this.expanded = true; this.render(); this.changed(); }
   open(t: JsonObject) {
@@ -127,5 +132,14 @@ export class LayoutPanel {
   }
   show() { if (!this.shown) { this.shown = true; this.render(); } }
   hide() { this.shown = false; this.render(); }
-  dispose() { this.hide(); for (const t of this.tabs) t.viewer?.detach(); this.element.remove(); }
+  dispose() {
+    this.watching?.abort(); this.watching = undefined;
+    this.shown = false; this.active = undefined;
+    this.element.hidden = this.element.inert = true;
+    for (const t of this.tabs) {
+      t.viewer?.detach(); t.viewer = undefined;
+      t.body.remove();
+    }
+    this.tabs.length = 0; this.bar.replaceChildren(); this.element.remove();
+  }
 }
