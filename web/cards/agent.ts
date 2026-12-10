@@ -28,7 +28,11 @@ import { reviewAgentSetting } from './agent-settings';
 interface AcpItemBase { seq: number; journalProcess?: string; el?: HTMLElement }
 interface AcpChunkStamp { through: number; ts: number; text: string }
 interface AcpFirstChunk extends AcpChunkStamp { sessionId?: string; joined?: AcpChunkStamp }
-interface AcpChunkItem extends AcpItemBase { k: 'user' | 'asst' | 'thought'; text: string; mid?: string | null; closed?: boolean; journalKey?: string; first?: AcpFirstChunk; promptBlocks?: readonly JsonValue[] }
+interface AcpChunkItem extends AcpItemBase {
+  k: 'user' | 'asst' | 'thought'; text: string; mid?: string | null; closed?: boolean;
+  journalKey?: string; first?: AcpFirstChunk; promptBlocks?: readonly JsonValue[];
+  nonText?: number[]; // [from, to) pairs occupied by projected resource labels, media, etc.
+}
 interface AcpNoteItem extends AcpItemBase { k: 'note'; text: string; cls?: string; host?: string; request?: 'Permission' | 'Elicitation' }
 interface AcpSepItem extends AcpItemBase { k: 'sep' }
 interface AcpToolDiffVersion { readonly seq: number; readonly diff: AcpDiffContent; readonly locations?: JsonValue }
@@ -257,12 +261,54 @@ export class AcpTranscript {
     const item = this.rangeAtPoint(this.frame.point())?.item;
     return item?.k === 'tool' ? item : undefined;
   }
-  textAtPoint() {
+  private textAtPoint() {
     const pt = this.frame.point(), range = this.rangeAtPoint(pt), item = range?.item;
     if (!range || (item?.k !== 'user' && item?.k !== 'asst' && item?.k !== 'thought')) return;
     const at = this.start(range.index), start = at + (this.isTurn(item) ? 'Prompt: '.length : range.heading + 3);
     const end = at + range.length - (this.remainder?.range === range ? 0 : 1);
-    if (pt >= start && pt < end) return { item: item as Readonly<AcpChunkItem>, start, end };
+    if (pt >= start && pt < end) return { item, range, start, end };
+  }
+  journalTokenAtPoint(limit: number) {
+    const span = this.textAtPoint();
+    if (!span) return;
+    const { item, range, start, end } = span, { text } = item, length = text.length;
+    // Neither a paint boundary nor the start of an unpainted append delimits a token.
+    if (this.remainder?.range === range || !item.promptBlocks && range.chars !== length) return;
+    const point = this.frame.point();
+    let offset = point - start;
+    if (end - start !== length) {
+      // Invert the length-changing parts of acpIndent. Host indentation and
+      // display escapes have no literal point.
+      for (const match of text.matchAll(/\r\n|[\n\u2028\u2029]/g)) {
+        if (match.index > offset) break;
+        const width = match[0].endsWith('\n') ? 3 : 6;
+        if (offset < match.index + width) return;
+        offset -= width - match[0].length;
+      }
+    }
+    const space = /\s/u;
+    if (space.test(text[offset])) return;
+    let a = offset, z = offset + 1;
+    while (a > 0 && !space.test(text[a - 1]) && z - a <= limit) a--;
+    while (z < length && !space.test(text[z]) && z - a <= limit) z++;
+    if (z - a > limit) return;
+    // A resource label or fallback for a non-text block isn't literal message
+    // text. In a prompt, require the entire token to belong to one text block.
+    if (item.promptBlocks) {
+      let n = 0;
+      if (!item.promptBlocks.some(block => {
+        const from = n; n += blockText(block).length;
+        return a >= from && z <= n && acpTextBlock(block);
+      })) return;
+    } else if (item.nonText) {
+      for (let i = 0; i < item.nonText.length && item.nonText[i] < z; i += 2)
+        if (item.nonText[i + 1] > a) return;
+    }
+    const token = text.slice(a, z), from = point - (offset - a), to = from + token.length, rope = this.buf.rope;
+    if (rope.slice(from, to) !== token || from > start && !space.test(rope.slice(from - 1, from)) ||
+        to < end && !space.test(rope.slice(to, to + 1))) return;
+    return { token, current: () => item.text.length === length && this.ranges.get(item) === range &&
+      this.journalAtPoint()?.items[range.index] === item };
   }
   promptAtPoint(): readonly JsonValue[] | undefined {
     if (!this.journalAtPoint()) return;
@@ -1675,6 +1721,11 @@ export class AcpBackend implements CardBackend {
         // join chunks across intervening records on screen; those are not a replay run.
         const run = it.first.joined ??= { through: this.seq, ts, text: it.first.text };
         run.through = this.seq; run.ts = ts; run.text += text;
+      }
+      if (!acpTextBlock(u.content)) {
+        const bounds = it.nonText ??= [], at = it.text.length;
+        if (bounds.at(-1) === at) bounds[bounds.length - 1] += text.length;
+        else bounds.push(at, at + text.length);
       }
       it.text += text; this.changed.add(it);
       return;

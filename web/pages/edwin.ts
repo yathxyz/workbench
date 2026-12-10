@@ -1280,13 +1280,13 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal,
           if (!r.value.some((entry: { id: string }) => entry.id === pin.id)) throw new Error(`Unknown buffer: ${pin.id}`);
           life.throwIfAborted();
         }
-        guard?.(id);
+        guard?.(pin.id);
         b = await frUnlessDown(Ed.sync.open(pin.id));
         if (!b) throw new Error('edwind is not connected');
       }
     }
     life.throwIfAborted();
-    guard?.(id);
+    guard?.(b.id);
     if (!b.shared || frHeld(b.id) || FR.claimed.has(b.id)) throw new Error('This page takes no edit until the board is saved');
     frame = Ed.makeFrame(at, { buffer: b, kind: 'card', fontSize: 14 });
     life.throwIfAborted();

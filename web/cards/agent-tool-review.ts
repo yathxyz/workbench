@@ -2,7 +2,7 @@ import { SESS, TOMBS } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { el, visibleControls } from '../core/dom';
 import { FR } from '../core/state';
-import { frViewFrame } from '../pages/edwin';
+import { frViewFrame, frWatchMoves } from '../pages/edwin';
 import { toast } from '../shell/chrome';
 import { nativeConfirm } from '../shell/confirm';
 import { keyEvent } from '../shell/host-keys';
@@ -19,7 +19,7 @@ let reviewSerial = 0;
 const quoted = (s: string) => '"' + visibleControls(s).replace(/["\u2028\u2029\p{Default_Ignorable_Code_Point}]| {2,}/gu,
   c => c === '"' ? '\\"' : c.startsWith(' ') ? '\\u0020'.repeat(c.length) : '\\u{' + c.codePointAt(0)!.toString(16).toUpperCase() + '}') + '"';
 
-function capture(backend: AcpBackend, reader: AcpTranscript) {
+function capture(backend: AcpBackend, reader: AcpTranscript, tool?: Readonly<AcpToolItem>) {
   const { epoch, n: { id: sid }, processVersion, items, ws, sum } = backend;
   // The actual source comes from the socket hello (or the epoch-checked adopted
   // attachment), not the board card's name, parent, cwd, or a mesh observation.
@@ -32,9 +32,10 @@ function capture(backend: AcpBackend, reader: AcpTranscript) {
     !backend.gone && !backend.missing && !backend.restarting &&
     backend.helloSeen && backend.replayed && backend.ws === ws && backend.items === items &&
     backend.epoch === epoch && backend.processVersion === processVersion && !TOMBS.has(`${sid} ${epoch}`) &&
+    (!tool || tool.epoch === epoch && tool.process === processVersion && backend.byTool.get(tool.id) === tool) &&
     same(backend.sum) && same(SESS[sid]);
   if (!current()) return;
-  return { epoch, cwd, host, current, label: `Session ${quoted(sid)} · host ${quoted(host)} · epoch ${epoch}`,
+  return { cwd, host, label: `Session ${quoted(sid)} · host ${quoted(host)} · epoch ${epoch}`,
     live: () => alive && current() && backend.endEpoch() === epoch };
 }
 
@@ -61,7 +62,8 @@ function absolutePath(raw: string, cwd: string | null): string | undefined {
   const path = raw.startsWith('/') ? raw : `${cwd}/${raw}`, parts: string[] = [];
   for (const part of path.split('/')) {
     if (!part || part === '.') continue;
-    if (part === '..') parts.pop(); else parts.push(part);
+    if (part === '..') return; // the preceding component may be a symlink on the serving host
+    parts.push(part);
   }
   return parts.length ? '/' + parts.join('/') : undefined;
 }
@@ -105,17 +107,24 @@ function choose<T>(title: string, session: string, choices: readonly T[], label:
 async function openFile(path: string, line: number | undefined, column: number | undefined, current: () => boolean) {
   const life = new AbortController(), { signal } = life, host = el('div', 'ag-reader');
   host.style.height = 'min(60vh, 37rem)';
+  let confirmed: string | undefined, moved = false, dismiss: (() => void) | undefined;
+  frWatchMoves(signal, map => {
+    if (confirmed === undefined || map(confirmed) === confirmed) return;
+    moved = true; // even a second rename back does not restore this approval
+    if (dismiss) { dismiss(); toast(STALE); }
+  });
   const guard = (id?: string) => {
-    if (!current()) throw new Error(STALE);
+    if (!current() || moved || id !== undefined && confirmed !== undefined && id !== confirmed) throw new Error(STALE);
     if (!FR.online) throw new Error('edwind is not connected');
     // A notes-relative name:… id is a named buffer, not a literal file id.
     if (id?.startsWith('name:')) throw new Error('edwind could not identify this file unambiguously');
+    confirmed ??= id;
   };
   try {
     // Do the existing *non-creating* file visit and replica open offscreen. The
     // same guard runs between those await points; nothing stale acquires focus.
     const { frame, buffer } = await frViewFrame(host, { kind: 'file', path }, signal, { guard, allowReadOnly: true });
-    guard();
+    guard(buffer.id);
     if (modalOpen()) { life.abort(); return; }
     let point = buffer.rope.lineStart(line ?? 1);
     if (column !== undefined) {
@@ -123,6 +132,7 @@ async function openFile(path: string, line: number | undefined, column: number |
       point = Ed.posAtColumn(buffer.rope, point, column - 1);
     }
     const file = dialogFor('Tool file', true);
+    dismiss = file.dismiss;
     file.dialog.addEventListener('close', () => life.abort(), { once: true });
     file.show(el('p', '', pathLabel(path, line, column)), host);
     frame.setPoint(point); frame.focus();
@@ -131,8 +141,8 @@ async function openFile(path: string, line: number | undefined, column: number |
   }
 }
 function reviewFile(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<AcpToolItem>) {
-  const session = capture(backend, reader);
-  if (!session?.live() || tool.process !== backend.processVersion || tool.epoch !== session.epoch) return toast(STALE);
+  const session = capture(backend, reader, tool);
+  if (!session?.live()) return toast(STALE);
   if (session.host !== INFO?.host) return toast(`Tool files are on ${quoted(session.host)}, not this Workbench host.`);
   const listed = tool.locations, unique = new Map<string, Location & { absolute: string }>();
   for (const location of locations(listed)) {
@@ -145,7 +155,7 @@ function reviewFile(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<A
   const context = `${session.label} · tool ${quoted(tool.id)} · journal #${tool.seq}`;
   const label = ({ path, absolute, line, column }: Location & { absolute: string }) =>
     pathLabel(absolute, line, column) + (path === absolute ? '' : ` · supplied as ${quoted(path)}`);
-  const current = () => session.live() && session.host === INFO?.host && backend.byTool.get(tool.id) === tool && tool.locations === listed;
+  const current = () => session.live() && session.host === INFO?.host && tool.locations === listed;
   choose('Choose a tool file', context, [...unique.values()], label, target => {
     if (!current()) return toast(STALE);
     nativeConfirm({ title: 'Open this tool file?', message: `${context} · file ${label(target)}`, confirm: 'Open file' },
@@ -154,18 +164,19 @@ function reviewFile(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<A
 }
 
 function reviewDiff(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<AcpToolItem>) {
-  const session = capture(backend, reader), versions = tool.diffs;
-  if (!session || tool.epoch !== session.epoch) return toast(STALE);
+  const session = capture(backend, reader, tool), versions = tool.diffs;
+  if (!session?.live()) return toast(STALE);
   if (!versions?.length) return toast('There is no supplied diff for this tool.');
   const context = `${session.label} · tool ${quoted(tool.id)}`;
   const label = ({ diff, seq }: NonNullable<AcpToolItem['diffs']>[number], i: number) => `Version ${i + 1} · journal #${seq} · ${quoted(diff.path as string)}`;
   const review = () => {
-    if (!session.current()) return toast(STALE);
+    if (!session.live()) return toast(STALE);
     choose('Choose a tool diff version', context, versions, label, (version, i) => {
-      if (!session.current()) return toast(STALE);
+      const current = () => session.live() && tool.diffs?.includes(version);
+      if (!current()) return toast(STALE);
       const name = label(version, i), message = `${context} · ${name}`;
       nativeConfirm({ title: 'Review this tool diff?', message, confirm: 'Show diff' }, () => {
-        if (!session.current()) return toast(STALE);
+        if (!current()) return toast(STALE);
         const diff = dialogFor('Tool diff (read-only)', true), body = el('div', 'tk-body');
         const location = Array.from(locations(version.locations), l => pathLabel(l.path, l.line, l.column));
         if (location.length) body.append(el('p', '', 'Locations: ' + location.join(' · ')));
@@ -181,22 +192,13 @@ function reviewDiff(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<A
 }
 
 function plainUrlAtPoint(reader: AcpTranscript) {
-  const span = reader.textAtPoint(), point = reader.frame.point();
-  if (!span || point < span.start || point >= span.end) return;
-  // Only inspect the literal whitespace-delimited token at point, on demand.
-  // Never interpret Markdown/HTML link syntax or scan the transcript for URLs.
-  const from = Math.max(span.start, point - MAX_TARGET), to = Math.min(span.end, point + MAX_TARGET + 1);
-  const text = reader.buf.rope.slice(from, to), whitespace = /\s/u;
-  let a = point - from, z = a;
-  if (whitespace.test(text[a])) return;
-  while (a > 0 && !whitespace.test(text[a - 1])) a--;
-  while (z < text.length && !whitespace.test(text[z])) z++;
-  if ((!a && from > span.start) || (z === text.length && to < span.end) || z - a > MAX_TARGET) return;
-  const token = text.slice(a, z);
+  const target = reader.journalTokenAtPoint(MAX_TARGET);
+  if (!target) return;
+  const { token, current } = target;
   if (!/^https?:\/\/[^/]/i.test(token) || /[<>"\\\u0000-\u0020\u007f-\u009f]/.test(token)) return;
   const url = URL.parse(token);
   if (!url || url.username || url.password) return;
-  return { url, item: span.item, length: span.item.text.length };
+  return { url, current };
 }
 function reviewLink(backend: AcpBackend, reader: AcpTranscript) {
   const target = plainUrlAtPoint(reader);
@@ -204,9 +206,9 @@ function reviewLink(backend: AcpBackend, reader: AcpTranscript) {
   const session = capture(backend, reader);
   if (!session?.live()) return toast(STALE);
   if (target.url.origin === location.origin) return toast('A transcript link cannot open a route on this Workbench.');
-  const { url, item, length } = target;
+  const { url, current } = target;
   nativeConfirm({ title: 'Open this transcript link?', message: `${session.label} · destination ${quoted(url.href)}`, confirm: 'Open link' }, () => {
-    if (!session.live() || item.text.length !== length) return toast(STALE);
+    if (!session.live() || !current()) return toast(STALE);
     window.open(url.href, '_blank', 'noopener,noreferrer');
   });
 }
