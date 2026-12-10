@@ -12,7 +12,7 @@ const selected = (p: Page, group: number) => groups(p).nth(group).getByRole('tab
 const show = (p: Page) => p.evaluate(() => window.__canvas.openView('editor-layout'));
 const open = (p: Page, file: string, line?: number) => p.evaluate(({ file, line }) =>
   window.__canvas.openView('editor-layout', { kind: 'file', path: file, ...(line === undefined ? {} : { line }) }), { file, line });
-const chord = async (p: Page, key: string) => { await p.keyboard.press('Control+x'); await p.keyboard.press(key); };
+const chord = async (p: Page, key: string) => { await p.keyboard.press('Control+c'); await p.keyboard.press('l'); await p.keyboard.press(key); };
 const options = { viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' } as const;
 const booted = (p: Page) => p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online);
 
@@ -63,7 +63,7 @@ await section('Editor layout splits keep independent tabs, positions and geometr
     await waitFocus(p, 0);
     await chord(p, '3'); await waitFrame(p, 1, shared);
     const row = await bounds(p);
-    check('C-x 3 puts a second group on the right, cloning just the selected tab without moving focus',
+    check('C-c l 3 puts a second group on the right, cloning just the selected tab without moving focus',
       row.length === 2 && row[1].x >= row[0].right - 1 && near(row[0].y, row[1].y) && near(row[0].height, row[1].height) &&
       await focused(p, 0) && await groups(p).nth(0).getByRole('tab').count() === 2 &&
       await groups(p).nth(1).getByRole('tab').count() === 1 && await selected(p, 1).innerText() === shared, row);
@@ -128,7 +128,7 @@ await section('Editor layout splits keep independent tabs, positions and geometr
     const beforeNested = await bounds(p);
     await chord(p, '2'); await waitFrame(p, 1, linked);
     const nested = await bounds(p);
-    check('C-x 2 splits just the active group below and leaves its right-hand neighbour full-height',
+    check('C-c l 2 splits just the active group below and leaves its right-hand neighbour full-height',
       nested.length === 3 && nested[1].y >= nested[0].bottom - 1 && near(nested[0].x, nested[1].x) &&
       near(nested[0].width, nested[1].width) && near(nested[2].y, nested[0].y) && near(nested[2].bottom, nested[1].bottom) &&
       near(nested[2].x, beforeNested[1].x) && near(nested[2].width, beforeNested[1].width) && await focused(p, 0), nested);
@@ -148,7 +148,7 @@ await section('Editor layout splits keep independent tabs, positions and geometr
     await waitFrame(p, 0, linked, startOf(3)); await waitFrame(p, 1, sidebar);
     await waitFocus(p, 0);
     const closed = await bounds(p);
-    check('C-x 0 removes the active group and its sibling expands without losing its selected tab or other tabs',
+    check('C-c l 0 removes the active group and its sibling expands without losing its selected tab or other tabs',
       closed.length === 2 && near(closed[0].height, closed[1].height) && await groups(p).nth(0).getByRole('tab').count() === 3 &&
       await selected(p, 0).filter({ hasText: /linked\.md$/ }).count() === 1 && await selected(p, 1).filter({ hasText: /sidebar\.md$/ }).count() === 1, closed);
     await peer.close();

@@ -1767,7 +1767,8 @@ Editor layout tabs hold either an Edwin frame or an artifact pane; choosing an a
 The device remembers tab order, selection and text positions, not buffer contents; open windows do not adopt one another's layout changes.
 Inside a layout text frame, `C-x t 2` opens a scratch tab, `C-x t 0` closes the tab, and `C-x t o` and `C-x t O` select the next and previous tabs.
 `C-c l s` toggles Files; these are Edwin bindings in `wb-editor-layout-map`, not browser shortcuts.
-`C-x 3` and `C-x 2` show the current tab in a second group beside or below the first; `C-x o` visits the next group and `C-x 0` closes the current group.
+`C-c l 3` and `C-c l 2` show the current tab in a second group beside or below the first; `C-c l o` visits the next group and `C-c l 0` closes the current group.
+Inside a frame, `C-x 2`, `C-x 3`, `C-x o` and `C-x 0` operate on Edwin windows, not layout groups.
 Split size adjusts the active group's nearest divider; each group's point and viewport are independent even when its text is shared.
 `C-c l p` toggles Sessions, a bottom panel for existing hub terminals and agent sessions; it never creates a shell or starts an agent.
 The panel remembers its height and selected session incarnation on this device; when that session ends or is replaced, the tab becomes unavailable rather than following the reused name.

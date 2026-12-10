@@ -63,10 +63,10 @@ class EditorLayout implements BoardView {
     });
     tools.append(commandButton('New tab', scratch), commandButton('Open artifact…', artifact), commandButton('Previous tab', previous),
       commandButton('Next tab', next), commandButton('Close tab', close));
-    const right = layoutCommand(ctx, 'split-right', 'Split right', () => this.splits.split('row'), 'C-x 3');
-    const below = layoutCommand(ctx, 'split-below', 'Split below', () => this.splits.split('column'), 'C-x 2');
-    const other = layoutCommand(ctx, 'other-group', 'Other group', () => this.splits.other(), 'C-x o');
-    const drop = layoutCommand(ctx, 'close-group', 'Close group', () => this.splits.close(), 'C-x 0');
+    const right = layoutCommand(ctx, 'split-right', 'Split right', () => this.splits.split('row'), 'C-c l 3');
+    const below = layoutCommand(ctx, 'split-below', 'Split below', () => this.splits.split('column'), 'C-c l 2');
+    const other = layoutCommand(ctx, 'other-group', 'Other group', () => this.splits.other(), 'C-c l o');
+    const drop = layoutCommand(ctx, 'close-group', 'Close group', () => this.splits.close(), 'C-c l 0');
     const fraction = layoutCommand(ctx, 'split-size', 'Set split size', n => this.splits.resize(n), undefined, 'First group size (%): ');
     this.splitSize = sizeControl('Split size', 10, 90, fraction); this.splitSize.wrapper.hidden = true;
     tools.append(commandButton('Split right', right), commandButton('Split below', below),
