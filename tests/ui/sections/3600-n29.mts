@@ -13,7 +13,7 @@ await stubSection('N29', async () => {
     const old = (await acpView(S2, id))!.epoch;
     // Hide the replacement notice and delay the new handshake. Merely having a socket
     // again must not allow the old page to answer the old request.
-    g.rpcDrop = m => m.t === 'gone' && m.sid === id;
+    g.rpcDrop = m => m.t === 'gone' && m.sid === id || m.t === 'session' && m.session.sid === id && m.session.createdAt !== old;
     g.refuse = true; g.kick();
     await until(() => S2.evaluate((id: string) => window.__canvas.live[id].el.classList.contains('net-wait'), id), 5000);
     const t1 = Date.now();
