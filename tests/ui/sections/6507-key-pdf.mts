@@ -46,7 +46,7 @@ await section('PDF keys use the live Edwin map', async () => {
     for (const key of ['Shift+Space', 'PageUp']) await checkScroll(key, screen, -screen);
     const readingPage = (page: number) => p.waitForFunction(({ id, page }) => window.__canvas.pdfWhere(window.__canvas.S.nodes[id]).page === page,
       { id, page }, { timeout: 2500 });
-    for (const [forward, back] of [['n', 'p'], ['Shift+g', 'g'], ['End', 'Home']]) {
+    for (const [forward, back] of [['n', 'p'], ['Shift+G', 'g'], ['End', 'Home']]) {
       await p.keyboard.press(forward); await readingPage(2);
       await p.keyboard.press(back); await readingPage(1);
       check(`${forward} and ${back} move to the other PDF page and back`, await top() <= 1);
