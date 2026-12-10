@@ -22,6 +22,7 @@ import { editorLayout, layoutTargets } from './editor-layout';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
 import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
 import { mountOutline, openOutlineTarget, renderOutline } from './outline';
+import { mountProcessList, prepareProcessList } from './process-list';
 import { recordsView, recordTargets } from './records';
 import { hideReview, mountReview, openReviewTarget, showReview } from './review';
 import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget, prepareTaskTarget } from './tasks';
@@ -51,7 +52,7 @@ export function setView(id: string, target?: JsonObject): void {
 
 type StaticViewName = Exclude<ViewName, `artifact:${string}`>;
 const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
-  canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch'],
+  canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch', 'process-list'],
   'editor-layout': layoutTargets,
   records: recordTargets,
   outline: ['node'], tasks: ['brain', 'agenda', 'task-capture'], review: ['deck'], agents: ['session', 'observed', 'agent-row'],
@@ -268,7 +269,8 @@ export function registerViews(): void {
       if (!G.N.has(id)) throw new Error('No visible graph node: ' + id);
       graphSelect(id); graphCenter(id);
     } }),
-    boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: VIEW_TARGETS.editor, receive: openEditorTarget }),
+    boardView('editor', 'Editor', { mount(ctx) { mountEditor(ctx); mountProcessList(ctx); }, enter: edEnsure, leave: edHide, enterOnTarget: false,
+      targets: VIEW_TARGETS.editor, prepare: prepareProcessList, receive: openEditorTarget }),
     editorLayout,
     boardView('outline', 'Outline', { mount: mountOutline, enter: () => renderOutline(), enterOnTarget: false, targets: VIEW_TARGETS.outline, receive: openOutlineTarget }),
     boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, prepare: prepareTaskTarget, receive: openTaskTarget }),
