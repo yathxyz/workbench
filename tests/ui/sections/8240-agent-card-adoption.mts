@@ -1,5 +1,6 @@
 import type { WebSocketRoute } from 'playwright-core';
 import { newDaemonPage, ORIGIN, settled } from '../daemon.mts';
+import { routeSocket } from '../native-socket.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('Canvas adoption and prompt recovery pin the selected endpoint', async () => {
@@ -15,7 +16,8 @@ await section('Canvas adoption and prompt recovery pin the selected endpoint', a
   let rpc: WebSocketRoute | undefined;
   const list = async (s: AcpInfo) => {
     rpc!.send(JSON.stringify({ t: 'sessions', sessions: [s] }));
-    await p.waitForFunction(({ sid, host, createdAt }) => { const s = window.__canvas.SESS[sid]; return s?.host === host && s.createdAt === createdAt; }, s);
+    await p.waitForFunction(({ sid, host, createdAt }) => { const s = window.__canvas.SESS[sid]; return s?.host === host && s.createdAt === createdAt; },
+      { sid, host: s.host, createdAt: s.createdAt });
   };
   const command = (cmd: string) => p.evaluate(async ({ cmd, sid }) => { await window.L.call(cmd, [sid]); }, { cmd, sid });
   const adopt = async () => {
@@ -23,7 +25,7 @@ await section('Canvas adoption and prompt recovery pin the selected endpoint', a
     const open = await until(() => opens[n], 5000); if (!open) throw new Error('No socket open for selected card'); return open;
   };
   const hello = (ws: WebSocketRoute, info: AcpInfo) => {
-    ws.send(JSON.stringify({ t: 'hello', status: 'attached', info, from: 1, head: 0, reset: false }));
+    ws.send(JSON.stringify({ t: 'hello', status: 'attached', info, acpIncarnationActions: true, from: 1, head: 0, reset: false }));
     ws.send(JSON.stringify({ t: 'replayed', head: 0, truncated: false }));
   };
   const attached = () => card.locator('button[type=submit]:enabled').waitFor();
@@ -36,8 +38,8 @@ await section('Canvas adoption and prompt recovery pin the selected endpoint', a
       if (r.request().method() === 'GET') return r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers });
       boards.push(r.request().postData()!); return r.fulfill({ status: 204, headers });
     });
-    await p.routeWebSocket(/\/rpc$/, ws => { rpc = ws; });
-    await p.routeWebSocket(/\/acp$/, ws => ws.onMessage(raw => {
+    await routeSocket(p, /\/rpc$/, ws => { rpc = ws; });
+    await routeSocket(p, /\/acp$/, ws => ws.onMessage(raw => {
       const msg = JSON.parse(String(raw)) as AcpClientMsg; if (msg.t === 'open' && msg.id === sid) opens.push({ msg, ws });
     }));
     await p.goto(ORIGIN); await p.bringToFront(); await p.waitForFunction(() => window.__canvas?.BOOTED && window.__canvas.FR.ready);
