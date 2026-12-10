@@ -5,9 +5,10 @@ await section('Live help, native toolbar activation and a targeted context actio
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
   try {
+    const headers = { etag: '"chrome-live"', 'x-workbench-board-scope': 'chrome-live-fixture' };
     await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET'
-      ? { json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"chrome-live"' } }
-      : { status: 204, headers: { etag: '"chrome-live"' } }));
+      ? { json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers }
+      : { status: 204, headers }));
     await p.goto(ORIGIN + '/');
     await p.waitForFunction(() => window.__canvas?.BOOTED && !!window.L?.get('wb-toolbar-draw'));
     const draw = p.locator('#toggle-draw'), dock = p.locator('#dock-draw'), help = p.locator('#help');

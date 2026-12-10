@@ -5,13 +5,25 @@ await section('The palette uses its live map and command identities', async () =
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
   try {
+    const headers = { etag: '"palette-live"', 'x-workbench-board-scope': 'palette-live-fixture' };
     await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET'
-      ? { json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"palette-live"' } }
-      : { status: 204, headers: { etag: '"palette-live"' } }));
+      ? { json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers }
+      : { status: 204, headers }));
     await p.goto(ORIGIN + '/');
     await p.waitForFunction(() => window.__canvas?.BOOTED && !!window.L?.get('wb-palette-map'));
     await p.locator('#open-palette').click();
     const input = p.locator('#pal-in'), selected = p.locator('#pal-list .pi.sel');
+    const undoRemoval = 'wb-selection-undo-remove';
+    await input.fill('Undo the last removal');
+    const hiddenFromMixedSearch = await p.locator(`#pal-list [data-command="${undoRemoval}"]`).count() === 0;
+    await input.fill('>' + undoRemoval);
+    check('An explicit command search finds an unavailable command by its Scheme name',
+      hiddenFromMixedSearch && await selected.getAttribute('data-command') === undoRemoval);
+    await p.evaluate(() => window.L.CMD('palette-fixture-command', '', '', 'Find me by my Scheme symbol', () => false));
+    await input.fill('>palette-fixture-command');
+    check('Explicit search also finds Scheme commands outside the Workbench namespace',
+      await selected.getAttribute('data-command') === 'palette-fixture-command');
+    await input.fill('');
     await p.keyboard.type('>Theme:');
     const first = await selected.getAttribute('data-command');
     await p.keyboard.press('ArrowDown');

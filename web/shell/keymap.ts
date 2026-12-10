@@ -72,13 +72,31 @@ export function frKeymaps() {
       !document.activeElement?.closest('.edwin-frame')) return [...activeKeymaps(), ...previous];
     return previous;
   };
+  let refreshPending = false;
+  const refreshBindings = () => {
+    if (refreshPending) return;
+    refreshPending = true;
+    queueMicrotask(() => {
+      refreshPending = false;
+      refreshKeyLabels();
+      if (LEADER.prefix) leaderOpen(LEADER.prefix);
+    });
+  };
+  // Scheme define-key and keymap-set call this same public mutator. Observe it
+  // after installation so init.scm and later mutations invalidate only labels.
+  const defineKey = Ed.defineKey.bind(Ed);
+  Ed.defineKey = (...args) => {
+    const result = defineKey(...args);
+    refreshBindings();
+    return result;
+  };
   const postCommand = Ed.hooks.postCommand;
   Ed.hooks.postCommand = (command, buffer, failed) => {
     postCommand?.(command, buffer, failed);
-    if (/eval|load|set-key|evil-ex/.test(L.cmdName(command))) refreshKeyLabels();
-    if (LEADER.prefix) leaderOpen(LEADER.prefix);
+    // Evaluation can replace a map or command rather than mutate its entries.
+    if (/eval|load|evil-ex/.test(L.cmdName(command))) refreshBindings();
   };
-  queueMicrotask(refreshKeyLabels);
+  refreshBindings();
 }
 
 const VIEWS = ['canvas', 'ranger', 'graph', 'editor', 'outline', 'tasks', 'review', 'agents'];

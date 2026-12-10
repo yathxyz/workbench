@@ -54,8 +54,8 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
     const name = q.slice(5).trim();
     return [{ k: 'view', name: 'wb-view-save', argument: name, l: name ? `Save this view as “${name}”` : 'Type a name for this view' }];
   }
+  if (includeCommands && q.startsWith('>')) return rank(viewCommands.items(true), ql.slice(1).trim(), true);
   const commands = includeCommands ? viewCommands.items() : [];
-  if (includeCommands && q.startsWith('>')) return rank(commands, ql.slice(1).trim());
   // exact addresses first: page › heading ¶n, Folder/B3, @x,y
   if (q.includes('›') || /¶\s*\d/.test(q)) { const r = resolveBufferAddress(q); if (r) out.push({ k: 'position', l: fmtAddr(bufferAddress(r.node, pageState(r.node)!, r.pos)), s: 'buffer address', run: () => jumpBuffer(r.node, r.pos), score: 1e6 }); }
   let m = raw.match(/^(.+)\/([A-Za-z]{1,2})(\d{1,3})$/);
@@ -95,13 +95,15 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
   }
   return [...out, ...ranked].slice(0, 60);
 }
-function rank(list: PaletteItem[], ql: string): PaletteItem[] {
+function rank(list: PaletteItem[], ql: string, searchNames = false): PaletteItem[] {
   if (!ql) return list.slice(0, 60);
   const scored: (PaletteItem & { score: number })[] = [];
-  const byName = ql.startsWith('wb-');
   for (const it of list) {
-    const text = byName && it.name ? it.name : it.l, f = fuzzy(ql, text);
-    if (f) scored.push({ ...it, idx: text === it.l ? f.idx : undefined, score: f.score + (it.name ? 0 : 0.5) });
+    const title = fuzzy(ql, it.l);
+    const name = searchNames && it.name && it.name !== it.l ? fuzzy(ql, it.name) : null;
+    const nameScore = name ? name.score + (ql === it.name ? 30 : -1) : -Infinity;
+    if (nameScore > (title?.score ?? -Infinity)) scored.push({ ...it, s: it.s ?? it.name, score: nameScore });
+    else if (title) scored.push({ ...it, idx: title.idx, score: title.score + (it.name ? 0 : 0.5) });
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, 60);
 }
