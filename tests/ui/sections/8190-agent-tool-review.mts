@@ -209,7 +209,7 @@ await section('Agent tool files, diff versions and explicit transcript URLs requ
     await panelFor(reused); await review(panel);
     const next = { ...reused, createdAt: epoch + 10, updatedAt: epoch + 10 };
     sessions.set(reused.sid, next); send(rpc!, { t: 'session', session: next });
-    await p.waitForFunction(({ sid, createdAt }) => window.__canvas.SESS[sid]?.createdAt === createdAt, next);
+    await p.waitForFunction(({ sid, createdAt }) => window.__canvas.SESS[sid]?.createdAt === createdAt, { sid: next.sid, createdAt: next.createdAt });
     await accept('Open file').click(); await stale();
     check('A reused session ID cannot inherit approval from the previous epoch', visited.length === 1 && !await fileView.count());
 

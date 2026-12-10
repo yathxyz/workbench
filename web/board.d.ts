@@ -533,7 +533,7 @@ type JournalEvent = { seq: number; ts: number } & (
   | { e: 'session'; via: string; sessionId: string; modes?: JsonValue; configOptions?: JsonValue }
   | { e: 'setup_error'; code: string; message: string; rpc?: JsonValue }
   | { e: 'authenticate'; methodId: string }
-  | { e: 'prompt'; prompt: JsonValue[]; submissionId?: string }
+  | { e: 'prompt'; prompt: readonly JsonValue[]; submissionId?: string }
   | { e: 'update'; update: JsonObject; sessionId?: string }
   | { e: 'turn_end'; stopReason: string }
   | { e: 'turn_error'; code: string; message: string; rpc?: JsonValue }

@@ -15,7 +15,8 @@ const prompt = (n: number) => `Prompt: ${label(n)} inspect`;
 const tool = (n: number) => `Tool: read [completed] ${label(n)} inspect`;
 const outputLines = (i: number) => i % longEvery === 0 ? longOutput : i === turns - 1 ? lastOutput : shortOutput;
 const promptLine = (i: number) => 3 + i * (9 + shortOutput) + Math.ceil(i / longEvery) * (longOutput - shortOutput);
-const exit = '· agent exited (exited)';
+const tailResult = `${label(turns - 1)} result`;
+const tailResultLine = promptLine(turns - 1) + 7 + lastOutput;
 type Body<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'> : never;
 
 function seed() {
@@ -69,7 +70,7 @@ interface OpenView { first: string; wsPayloadCodeUnits: number; head: number; si
 // real outbound open and the terminal replay marker, and watch Edwin's already-virtualized rows. The trace
 // pairs those marks with Chrome's Paint and renderer-main RunTask, not just requestAnimationFrame callbacks.
 async function probe(page: Page) {
-  return page.evaluateHandle(({ sid, exit }) => {
+  return page.evaluateHandle(({ sid, tailResult, tailResultLine }) => {
     const backend = () => window.__canvas.live.$agents?.backend;
     const reader = () => backend()?.transcript;
     const detail = document.querySelector('#mesh-detail')!;
@@ -80,7 +81,19 @@ async function probe(page: Page) {
       return a.width > 0 && a.height > 0 && a.bottom > Math.max(0, b.top) && a.top < Math.min(innerHeight, b.bottom)
         && a.right > Math.max(0, b.left) && a.left < Math.min(innerWidth, b.right);
     }
-    function wait<T>(sample: string, what: string, read: () => T | undefined) {
+    function diagnostic() {
+      const b = backend(), d = rendered(), summary = window.__canvas.SESS[sid];
+      const rope: Rope | undefined = d?.r.buf.rope;
+      return {
+        sid, selected: window.__canvas.MESH.open, summaryHead: summary?.acp?.headSeq, summaryEpoch: summary?.createdAt,
+        epoch: b?.epoch, seq: b?.seq, replayed: b?.replayed, changed: b?.changed.size, painting: d?.r.painting,
+        point: d?.r.frame.point(), windowStart: d?.r.frame.sel.start, chars: rope?.length, lines: rope?.lineOf(rope.length),
+        tail: rope?.slice(Math.max(0, rope.length - 320), rope.length),
+        visibleTail: d && Array.from(d.view.querySelectorAll<HTMLElement>('.ln')).filter(row => visible(d.view, row))
+          .slice(-8).map(row => [row.dataset.o, row.textContent?.trim()]),
+      };
+    }
+    function wait<T>(sample: string, what: string, read: () => T | undefined, extra?: () => object) {
       return new Promise<T>((resolve, reject) => {
         let raf = 0;
         const check = () => {
@@ -89,7 +102,10 @@ async function probe(page: Page) {
           mark(sample, what); clearTimeout(timeout); observer.disconnect(); cancelAnimationFrame(raf); resolve(value);
         };
         const observer = new MutationObserver(check);
-        const timeout = setTimeout(() => { observer.disconnect(); cancelAnimationFrame(raf); reject(Error(`${sample}: no ${what}; point ${reader()?.frame.point()}`)); }, 15000);
+        const timeout = setTimeout(() => {
+          observer.disconnect(); cancelAnimationFrame(raf);
+          reject(Error(`${sample}: no ${what}; ${JSON.stringify({ ...diagnostic(), ...extra?.() })}`));
+        }, 15000);
         observer.observe(detail, { subtree: true, childList: true, characterData: true, attributes: true });
         // Point or replay status may change without replacing a DOM node. Check after the already
         // queued draw when that happens, and keep the observer for the normal DOM-before-paint path.
@@ -125,6 +141,8 @@ async function probe(page: Page) {
     return {
       armOpen(sample: string) {
         let clicked = false, first = '', wsPayloadCodeUnits = 0, since = -1, head = -1, truncated = true;
+        let frameCount = 0, hello: { head: number; epoch: number; from: number; status: string } | undefined;
+        const transport = () => ({ clicked, first, frameCount, wsPayloadCodeUnits, since, hello, head, truncated });
         const click = (e: MouseEvent) => {
           if (!e.isTrusted || !(e.target instanceof Element) || !e.target.closest(rowSelector)) return;
           clicked = true; mark(sample, 'start'); unlisten?.();
@@ -138,9 +156,13 @@ async function probe(page: Page) {
               since = open.since ?? -1;
               mark(sample, 'request');
               this.addEventListener('message', function receive(e: MessageEvent<string>) {
-                // Skip parsing the replay payload a second time just to find its completion marker.
+                // Inspect the first reply and the replay fence, not every event in the journal again.
                 wsPayloadCodeUnits += e.data.length;
-                if (e.data.length < 100 && e.data.includes('"t":"replayed"')) {
+                if (++frameCount === 1) {
+                  const msg = JSON.parse(e.data) as AcpServerMsg;
+                  if (msg.t === 'hello') hello = { head: msg.head, epoch: msg.info.createdAt, from: msg.from, status: msg.status };
+                }
+                if (/"t"\s*:\s*"replayed"/.test(e.data)) {
                   const replay = JSON.parse(e.data) as Extract<AcpServerMsg, { t: 'replayed' }>;
                   head = replay.head; truncated = replay.truncated;
                   mark(sample, 'replayed'); this.removeEventListener('message', receive, true);
@@ -157,13 +179,17 @@ async function probe(page: Page) {
             const text = row.textContent?.trim();
             if (text && /^(?:· agent started|· session ready|Prompt: T\d{4} inspect|T\d{4} result)/.test(text) && visible(d.view, row)) return first = text;
           }
-        });
+        }, transport);
         const complete = wait(sample, 'full-dom', () => {
           if (head < 0 || !backend()?.replayed || backend().changed.size || reader()?.painting) return;
           const d = rendered(); if (!d) return;
-          for (const row of d.view.querySelectorAll('.ln')) if (row.textContent?.trim() === exit && visible(d.view, row))
-            return { first, wsPayloadCodeUnits, head, since, truncated };
-        });
+          // Use the fixture's last result rather than the hub's presentation of an exit reason.
+          // Check a real visible row at its physical rope offset, while point is following EOF.
+          const { buf, frame } = d.r as { buf: EdwinBuffer; frame: EdwinFrame };
+          if (frame.point() < buf.rope.length - 1) return;
+          const row = d.view.querySelector(`.ln[data-o="${buf.rope.lineStart(tailResultLine)}"]`);
+          if (row?.textContent?.trim() === tailResult && visible(d.view, row)) return { first, wsPayloadCodeUnits, head, since, truncated };
+        }, transport);
         opened = Promise.all([firstView, complete]).then(([, data]) => data);
         void opened.catch(() => {}); // Playwright takes the result after delivering the input
       },
@@ -191,14 +217,14 @@ async function probe(page: Page) {
           const row = d.view.querySelector(`.ln[data-o="${point}"]`), text = row?.textContent?.trim();
           if (!row || !text?.startsWith(target.text) || !!row.querySelector('.oe') !== !!target.folded || !visible(d.view, row)) return;
           return { point, text, renderedRows: d.view.querySelectorAll('.ln').length };
-        });
+        }, () => ({ expectedPoint: point, target, key, pressed }));
         void moved.catch(() => {});
       },
       moved() { return moved!; },
       flattenCalls() { return flattened; },
       dispose() { unlisten?.(); WebSocket.prototype.send = send; proto.toString = flatten; proto.slice = slice; },
     };
-  }, { sid, exit });
+  }, { sid, tailResult, tailResultLine });
 }
 
 type TraceEvent = { pid: number; tid: number; name: string; ts: number; dur?: number; ph: string };
@@ -218,7 +244,12 @@ async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof s
   let captured: OpenView;
   const open = `open-${sample}`;
   cdp.on('Tracing.dataCollected', ({ value }) => {
-    for (const e of value) if (e.name?.startsWith('t20k:') || e.name === 'Paint' || e.name === 'RunTask') trace.push(e as TraceEvent);
+    for (const { name, pid, tid, ts, dur, ph } of value) {
+      if (typeof name !== 'string' || !(name.startsWith('t20k:') || name === 'Paint' || name === 'RunTask')) continue;
+      if (typeof pid === 'number' && typeof tid === 'number' && typeof ts === 'number' && typeof ph === 'string') {
+        trace.push({ name, pid, tid, ts, ph, dur: typeof dur === 'number' ? dur : undefined });
+      }
+    }
   });
   try {
     await cdp.send('Tracing.start', { categories: 'toplevel,devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing', transferMode: 'ReportEvents' });

@@ -540,13 +540,18 @@ impl Conn {
                     .await;
             }
             HubRequest::AcpSeen { rid, sid, seq } => self.act(rid, sid, None, Act::Seen(seq)).await,
-            HubRequest::AcpRevive { rid, sid, epoch } => self.act(rid, sid, epoch, Act::Revive).await,
+            HubRequest::AcpRevive { rid, sid, epoch } => {
+                self.act(rid, sid, epoch, Act::Revive).await
+            }
             HubRequest::AcpAuthenticate {
                 rid,
                 sid,
                 method_id,
                 epoch,
-            } => self.act(rid, sid, epoch, Act::Authenticate(method_id)).await,
+            } => {
+                self.act(rid, sid, epoch, Act::Authenticate(method_id))
+                    .await
+            }
             HubRequest::AcpKill {
                 rid,
                 sid,

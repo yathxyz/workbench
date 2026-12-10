@@ -78,10 +78,7 @@ enum Browser {
         response: Value,
     },
     #[serde(rename = "set_mode")]
-    SetMode {
-        mode_id: String,
-        epoch: Option<u64>,
-    },
+    SetMode { mode_id: String, epoch: Option<u64> },
     #[serde(rename = "set_config_option")]
     SetConfigOption {
         epoch: u64,

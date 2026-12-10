@@ -2316,7 +2316,9 @@ fn hub_auth_waits_for_authenticate() {
     let bad = c.request(json!({"t": "acp.authenticate", "sid": "a1", "methodId": "other"}));
     assert_eq!(bad["code"], "bad_option");
     let epoch = s["createdAt"].as_u64().unwrap();
-    let stale = c.request(json!({"t": "acp.authenticate", "sid": "a1", "methodId": "fake-login", "epoch": epoch - 1}));
+    let stale = c.request(
+        json!({"t": "acp.authenticate", "sid": "a1", "methodId": "fake-login", "epoch": epoch - 1}),
+    );
     assert_eq!(stale["code"], "stale");
     c.ok(json!({"t": "acp.authenticate", "sid": "a1", "methodId": "fake-login", "epoch": epoch}));
     let evs = c.events_until("a1", "session");
