@@ -1,4 +1,4 @@
-import { check, section, sleep } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, sleep } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact navigation validates without a lookup', async () => {
@@ -11,8 +11,8 @@ await section('Artifact navigation validates without a lookup', async () => {
       return n.id;
     });
     const selector = `.artifact-view[data-artifact="${id}"] iframe`;
-    await P.frameLocator(selector).locator('p').waitFor();
-    const frame = (await (await P.$(selector))!.contentFrame())!;
+    await artifactContent(P.locator(selector)).locator('p').waitFor();
+    const frame = await artifactFrame(P.locator(selector));
     const requests: [string, Record<string, string>?][] = [
       ['artifact:', undefined], ['artifact:unavailable record', undefined], ['artifact', { kind: 'artifact', id: 'bad/id' }],
       ['graph', { kind: 'file', path: 'report.txt' }], ['graph', { kind: 'node' }],

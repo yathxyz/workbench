@@ -1,4 +1,4 @@
-import { check, section, sleep, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, sleep, until } from '../shared.mts';
 import { settled } from '../daemon.mts';
 import { artifactRpcPage } from '../artifact-rpc.mts';
 
@@ -10,8 +10,8 @@ await section('Artifact reservation cleanup', async () => {
     id = await p.evaluate(async () => (await window.__canvas.newArtifact('Reservations', '<p id="reservations">Reservations</p>',
       { sample: { images: true }, db: {} })).id);
     const selector = `.node[data-id="${id}"] .art-frame`;
-    await p.frameLocator(selector).locator('#reservations').waitFor();
-    const frame = (await (await p.$(selector))!.contentFrame())!;
+    await artifactContent(p.locator(selector)).locator('#reservations').waitFor();
+    const frame = await artifactFrame(p.locator(selector));
     const waiting = await frame.evaluateHandle(async () => {
       const sample = await wb.use('sample'), ctl = new AbortController();
       const outcome = () => sample('Awaiting consent', { signal: ctl.signal }).then(() => 'accepted', (e: { code: string }) => e.code);
@@ -128,8 +128,8 @@ await section('Artifact subscriptions hold separate slots and bytes', async () =
     id = await p.evaluate(async () => (await window.__canvas.newArtifact('Watch slots', '<p id="watch">Watch</p>',
       { db: {}, sample: { images: true } })).id);
     const selector = `.node[data-id="${id}"] .art-frame`;
-    await p.frameLocator(selector).locator('#watch').waitFor();
-    const frame = (await (await p.$(selector))!.contentFrame())!;
+    await artifactContent(p.locator(selector)).locator('#watch').waitFor();
+    const frame = await artifactFrame(p.locator(selector));
     const allow = frame.evaluate(async () => (await wb.use('permissions')).request(['db', 'sample']));
     for (let i = 0; i < 2; i++) { await p.click('#grant-review'); await p.click('#grant-allow'); }
     await allow;

@@ -1,5 +1,5 @@
 import { SESS } from '../board/connection';
-import { ADOPTING, boardScope, DESK, dirty, dirtyCam, OVL, RING, viewSave, WIN, winLoad } from '../board/persistence';
+import { ADOPTING, boardBrowserKey, boardScope, DESK, dirty, dirtyCam, OVL, RING, viewSave, WIN, winLoad } from '../board/persistence';
 import { attnCount, attnItems } from '../board/shell-tools';
 import { n0 } from '../board/tools';
 import { animateTo, applyCam, cam, camArea, camStop, fitAll } from '../canvas/camera';
@@ -395,7 +395,7 @@ export function deskRestore(view: Partial<BoardViewState> | null | undefined) {
 // Join the other windows of this board, and yield a desk another window already shows.
 export function winInit() {
   if (!boardScope || typeof BroadcastChannel !== 'function') return;
-  try { WIN.ch = new BroadcastChannel('wb-desks-' + boardScope); } catch { return; }
+  try { WIN.ch = new BroadcastChannel(boardBrowserKey('desks')); } catch { return; }
   WIN.ch.onmessage = e => { try { winHear(e.data || {}); } catch (err) { console.warn('desk window message', err); } };
   addEventListener('pagehide', () => WIN.post({ t: 'bye' }));
   WIN.told = String(DESK.cur); WIN.toldScratch = JSON.stringify(DESK.scratch);

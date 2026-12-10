@@ -1,4 +1,4 @@
-import { boardScope, changed, clearSaveTimer, dirty, save, saveT } from '../board/persistence';
+import { boardBrowserKey, boardScope, changed, clearSaveTimer, dirty, save, saveT } from '../board/persistence';
 import { statusRender } from '../board/shell-tools';
 import { cam, lastLod, scheduleBufAddr, showBufAddr } from '../canvas/camera';
 import { activate } from '../canvas/cards';
@@ -9,6 +9,7 @@ import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
 import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
+import { appPath, appWsUrl } from '../core/urls';
 import { relocate } from './address';
 import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './links';
 import { FOCUS } from '../places/focus';
@@ -167,8 +168,9 @@ class FrameSocket extends WebSocket {
     super.send(data);
   }
 }
-const frTransport = (): WebSocket => new FrameSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/edit');
-async function frAssets(base: string): Promise<FrAssets> {
+const frTransport = (): WebSocket => new FrameSocket(appWsUrl('/edit'));
+async function frAssets(path: string): Promise<FrAssets> {
+  const base = appPath(path);
   async function get(file: string) {
     const r = await fetch(base + file, { cache: 'no-cache' });
     if (!r.ok) throw new Error(`${base}${file}: HTTP ${r.status}`);
@@ -252,11 +254,12 @@ export function frBoot(): Promise<EdwinApi> {
       frMoved(buf, to, false);
       frFollowViewMove(Ed, buf, to);
     });
-    const recoveryKey = frRecoveryKey = boardScope ? 'wb-edit-pending-' + boardScope : null;
+    const recoveryKey = frRecoveryKey = boardScope ? boardBrowserKey('edit-pending') : null;
+    const mount = appPath('/'), cidKey = mount === '/' ? 'wb-edit-cid' : 'wb-edit-cid:' + mount;
     const recovery = recoveryKey && frSession.get(recoveryKey);
     let pending: unknown; if (recovery) try { pending = JSON.parse(recovery); } catch {}
     frSession.del('wb-edit-pending'); // A legacy record has no verifiable board identity.
-    const booted = Ed.bootServed({ sources, transport: frTransport, device: deviceId(), cid: frSession.get('wb-edit-cid') || undefined, pending: Array.isArray(pending) && pending.length ? pending : undefined });
+    const booted = Ed.bootServed({ sources, transport: frTransport, device: deviceId(), cid: frSession.get(cidKey) || undefined, pending: Array.isArray(pending) && pending.length ? pending : undefined });
     booted.then(() => {
       if (recoveryKey && recovery) frSession.del(recoveryKey);
       frStateChanged(Ed.sync.state); frDropSourceBuffers();
@@ -264,7 +267,7 @@ export function frBoot(): Promise<EdwinApi> {
     if (commandError) throw commandError;
     // bootServed starts sync before yielding. If it failed earlier, propagate that rejection.
     if (!Ed.sync.cid) await booted;
-    frSession.set('wb-edit-cid', Ed.sync.cid);
+    frSession.set(cidKey, Ed.sync.cid);
     L.call('add-hook!', [L.intern('kill-buffer-hook'), frForgetScratch]);
     frWireWindows();
     frWireViewFrames(Ed);

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { TMP, check, errors, section, sleep, until, watchErrors } from '../shared.mts';
-import { H, ORIGIN, api, barOf, ctx, dpage, harnessCtl, pageText, palLabels, puts, record, settled } from '../daemon.mts';
+import { H, ORIGIN, api, barOf, checkEdwinConsole, ctx, dpage, harnessCtl, pageText, palLabels, puts, record, settled } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
 
 // R16.9-R16.11 on Edwin frames: two tabs on one page, presence, edwind stopped and restarted while a tab holds unacked
@@ -31,13 +31,7 @@ await section('frames', async () => {
   const bufOf = (p: TailPage, id: string) => until(() => p.evaluate((id: string) => window.__canvas.S.nodes[id]?.buf || null, id), 15000);
 
   // (g) the console page over /edit: boots, goes online, one frame with the menubar
-  const K = await ctx.newPage(); watchErrors(K); record(K);
-  try {
-    await K.goto(ORIGIN + '/edwin/');
-    const state = await until(() => K.evaluate(() => window.__edwin?.state === 'online' ? 'online' : null), 30000);
-    st = await K.evaluate(() => ({ st: document.querySelector<HTMLElement>('#status .st')?.dataset.state, text: document.querySelector('#status .st')?.textContent, menubar: document.querySelectorAll('.edwin-frame[data-kind="console"] nav.ed-menubar').length, items: document.querySelector('.edwin-frame nav.ed-menubar')?.children.length || 0, lines: document.querySelectorAll('.edwin-frame .ln').length, kind: document.querySelector<HTMLElement>('.edwin-frame')?.dataset.kind, buffer: window.__edwin?.frame?.buffer?.name }));
-    check('frames: the console page at /edwin/ boots the runtime, connects to edwind (state online) and shows one frame with the menubar', state === 'online' && st.st === 'online' && st.text === 'online' && st.menubar === 1 && st.items > 0 && st.lines > 0 && st.kind === 'console' && st.buffer === '*scratch*', JSON.stringify(st));
-  } finally { await K.close(); }
+  await checkEdwinConsole();
 
   // (a) two tabs on one page: A makes the page, B opens the board once the page is saved with its buffer id
   const A2 = await dpage(); await A2.bringToFront(); await online(A2);

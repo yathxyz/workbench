@@ -1,5 +1,4 @@
-import { dirty } from '../board/persistence';
-import { INFO } from '../board/rpc';
+import { boardBrowserKey, boardScope, dirty } from '../board/persistence';
 import { s2w } from '../canvas/camera';
 import { activate, dragWith, place } from '../canvas/cards';
 import { hashSeed, renderEdges, renderLinks } from '../canvas/edges';
@@ -13,6 +12,7 @@ import { webUrlOk } from './create';
 import { isPdfFile, pdfsOnCanvas, pdfUrl } from './pdf';
 import { clamp, clipboardHeld, el, HDR, store, uid } from '../core/dom';
 import { BOOTED, clean, FR, inkColor, S, tool, viewport } from '../core/state';
+import { appPath, appUrl } from '../core/urls';
 import { frBufOf } from '../pages/edwin';
 import { deskColumnsAfter } from '../places/desks';
 import { activeNode } from '../shell/actions';
@@ -28,7 +28,7 @@ import { setView, VIEW } from '../views/switch';
 // JPEG, GIF, WebP and AVIF go as they are; any other image the browser can draw (BMP, SVG, TIFF on Safari) is redrawn
 // as a PNG first, so the server only ever holds raster bytes.
 export const IMG_RAW = /^image\/(png|jpeg|gif|webp|avif)$/, IMG_MAX = 32 << 20;
-export const imgUrl = (n: { blob?: unknown; src?: unknown }): string => typeof n.blob === 'string' && /^[0-9a-f]{64}$/.test(n.blob) ? '/blob/' + n.blob
+export const imgUrl = (n: { blob?: unknown; src?: unknown }): string => typeof n.blob === 'string' && /^[0-9a-f]{64}$/.test(n.blob) ? appPath('/blob/' + n.blob)
   : typeof n.src === 'string' && /^data:image\/(png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/.test(n.src) ? n.src : '';
 function imgLoad(url: string): Promise<HTMLImageElement> { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('the browser cannot read this image')); i.src = url; }); }
 async function imgRedraw(blob: Blob, type = 'image/png') {
@@ -50,7 +50,7 @@ async function imgPrepare(file: File): Promise<ImgPrepared> {
 }
 export async function imgStore(p: ImgPrepared) {
   if (p.data.size > IMG_MAX) throw new Error(`too large (${Math.round(p.data.size / 1048576)} MB, the limit is 32 MB)`);
-  const r = await fetch('/api/blob', { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': p.type }, body: p.data });
+  const r = await fetch(appPath('/api/blob'), { method: 'POST', redirect: 'manual', cache: 'no-store', headers: { 'Content-Type': p.type }, body: p.data });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'upload failed (HTTP ' + r.status + ')');
   return { blob: j.hash, mime: j.type };
@@ -122,7 +122,7 @@ export async function imageOpen(n: ImageNode) {
 }
 // the image itself on the system clipboard, as PNG (the one image type every browser writes), for another program, with
 // its URL as the text side; the board remembers the card under that text, so a paste back here is the same card (clipRecall)
-const imgClipText = (n: { blob?: string; name: string }): string => n.blob ? location.origin + '/blob/' + n.blob : n.name;
+const imgClipText = (n: { blob?: string; name: string }): string => n.blob ? appUrl('/blob/' + n.blob) : n.name;
 export function imageCopy(n: ImageNode | CopiedCard, quiet?: boolean): Promise<boolean> {
   if (clipboardHeld()) return Promise.resolve(false);
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { if (!quiet) toast('This browser cannot put images on the clipboard; ↗ opens the image to copy it from there.', 5000); return Promise.resolve(false); }
@@ -147,11 +147,10 @@ const WB_MIME = 'application/x-workbench-items';
 const COPY_FIELDS: { image: string[]; sketch: string[]; web: string[]; ref: string[]; buffer: string[] } & Partial<Record<NodeKind, string[]>> = { image: ['blob', 'src', 'mime', 'iw', 'ih', 'at'], sketch: [], web: ['url'], ref: ['text', 'src', 'srcLabel'], buffer: ['text'],
   pdf: ['path', 'blob', 'src', 'pos', 'pages'] };
 // The last copy, by its text side, for the clipboards that carry no board items: the async clipboard (the palette's paste)
-// and the system clipboard after an image copy, which holds the PNG and the text only. Per device, so another tab of
-// this browser pastes it too; a text that matches nothing pastes as text.
-const clipKey = () => 'wb-clip-' + (INFO?.host || location.host);
-function clipRemember(text: string, items: ClipItems): void { if (text) store.set(clipKey(), JSON.stringify({ text, items })); }
-export function clipRecall(text: string): ClipItems | null { if (!text) return null; try { const c = JSON.parse(store.get(clipKey())!); return c && c.text === text ? c.items : null; } catch { return null; } }
+// and the system clipboard after an image copy. Only a tab of the same mounted board may infer richer content from plain text.
+const clipKey = () => boardBrowserKey('clipboard');
+function clipRemember(text: string, items: ClipItems): void { if (text && boardScope) store.set(clipKey(), JSON.stringify({ text, items })); }
+export function clipRecall(text: string): ClipItems | null { if (!text || !boardScope) return null; try { const c = JSON.parse(store.get(clipKey())!); return c && c.text === text ? c.items : null; } catch { return null; } }
 function canvasClipOk(): boolean {
   if (!S || !BOOTED || VIEW !== 'canvas' || clipboardHeld()) return false;
   const c = keyContext(); return !c.transient && (!c.interior || c.interior === 'control');

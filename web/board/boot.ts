@@ -11,6 +11,7 @@ import { acpButton } from '../cards/agent';
 import { $, $$ } from '../core/dom';
 import { FR, frameList, inkColor, live, nodeList, S, setBoard, setBoardEtag, setBooted, setHubStarted, setInkColor,
   setStoredCamera, TODAY, viewport } from '../core/state';
+import { appPath } from '../core/urls';
 import { frBoot } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { deskRestore, winInit } from '../places/desks';
@@ -118,11 +119,11 @@ export async function boot() {
   // Only wait for the local command runtime, never the first /edit connection.
   await frBoot().catch(() => {});
   setRpc(new Rpc());
-  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register(appPath('/sw.js')).catch(() => {});
   // No /api/hosts at boot: wb-web answers it 404 by design (multi-host is a v1 non-goal; DESIGN §3.5.5), so the call
   // only put an error in the console of every load.
   perspChip(); acpButton();
-  { const f = new URLSearchParams(location.search).get('focus'); if (f) { history.replaceState(null, '', location.pathname + location.hash); setTimeout(() => attnFocus(f), 600); } }   // opened by a notification (F-A12)
+  { const f = new URLSearchParams(location.search).get('focus'); if (f) { history.replaceState(null, '', location.origin + location.pathname + location.hash); setTimeout(() => attnFocus(f), 600); } }   // opened by a notification (F-A12)
   if (separateAll()) { restack(); renderLinks(); }
   S.views = S.views || {}; S.strokes = S.strokes || []; S.shapes = S.shapes || [];
   setTheme(S.theme || 'auto'); setPaneW(S.paneW || PANE_W, false); setTreeW(S.treeW || TREE_W, false); wirePaneGrip();

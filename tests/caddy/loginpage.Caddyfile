@@ -9,18 +9,18 @@
 
 ${origin} {
 	bind unix/caddy.sock|0600
-	@app path /api/* /pty /acp /rpc
-	handle /oauth2/* {
-		respond "signed in" 200
-	}
-	handle @app {
-		header Content-Type "text/html; charset=utf-8"
-		respond "<!doctype html><title>Sign in</title><form method=post action=/oauth2/sign_in><button>Sign in</button></form>" 200
-	}
-	handle {
+	route {
+		@oauth path /oauth2/*
+		respond @oauth "signed in" 200
+		${mount}
+		@app path /api/* /pty /acp /rpc /edit
+		header @app Content-Type "text/html; charset=utf-8"
+		respond @app "<!doctype html><title>Sign in</title><form method=post action=/oauth2/sign_in><button>Sign in</button></form>" 200
 		reverse_proxy ${upstream} {
 			header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_WORKBENCH}
 			stream_close_delay 5m
 		}
 	}
 }
+
+${folder_import}

@@ -11,6 +11,8 @@ export default async function run({
   const attachButton = () => D.getByRole('button', { name: 'Open terminal', exact: true });
 
   await D.bringToFront();
+  // Non-loopback HTTP exposes getRandomValues but not randomUUID; attaching needs no secure-context-only API.
+  await D.evaluate(() => Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: undefined }));
   await D.evaluate(() => { if (document.body.classList.contains('side-open')) window.__canvas.toggleDockTerm(); });
   await D.setViewportSize({ width: 390, height: 844 });
   if (await D.locator('#mesh-detail .mesh-back').isVisible()) await D.locator('#mesh-detail .mesh-back').click();
@@ -20,6 +22,7 @@ export default async function run({
   await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: phoneRect.x + 10, y: phoneRect.y + phoneRect.height / 2 }] });
   await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await touch.detach();
   await D.locator('#mesh-detail .xterm').waitFor(); const phoneSid = await attachSid();
+  await D.evaluate(() => Reflect.deleteProperty(crypto, 'randomUUID'));
   const tapped = await until(() => isAlive(phoneSid), 15000);
   const phoneFocused = await terminalFocused();
   await D.locator('#mesh-detail .mesh-back').click();

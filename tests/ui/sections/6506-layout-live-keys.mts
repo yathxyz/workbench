@@ -1,5 +1,5 @@
 import { dpage, newTerm, settled } from '../daemon.mts';
-import { check, section, until } from '../shared.mts';
+import { artifactContent, check, section, until } from '../shared.mts';
 
 await section('Layout chords run in layout text frames, not a terminal or sandbox', async () => {
   const p = await dpage(true, { isolated: true });
@@ -57,7 +57,7 @@ await section('Layout chords run in layout text frames, not a terminal or sandbo
     artifact = await p.evaluate(() => window.__canvas.addNode({ kind: 'artifact', name: 'Key test sandbox', x: 8, y: 8, w: 360, h: 270,
       html: '<input aria-label="Sandbox text">', capabilities: {} }).id);
     await p.evaluate(id => window.__canvas.openView('editor-layout', { kind: 'artifact', id }), artifact);
-    const field = active.locator('iframe').contentFrame().getByRole('textbox', { name: 'Sandbox text' });
+    const field = artifactContent(active.locator('iframe')).getByRole('textbox', { name: 'Sandbox text' });
     await field.focus(); await keys('Control+c', 'n');
     check('A sandbox input keeps its keys even when the matching host chord has been rebound',
       await field.inputValue() === 'n' && await tab('Key test sandbox').count() === 1);

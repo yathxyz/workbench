@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, section, sleep, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, sleep, until } from '../shared.mts';
 import { api, boardFile, dpage, H, settled } from '../daemon.mts';
 
 // fix 6 and M5-W3 (N12-N15, N33): artifacts in server mode. wb-web keeps the versions and the db; the page runs the
@@ -11,8 +11,12 @@ await section('N12-N15, N33', async () => {
   let root: string | null = null;
   try {
     const id: string = root = await P.evaluate(async () => (await window.__canvas.newArtifact('n12')).id);
-    const frameOf = async () => (await P.$(`.node[data-id="${id}"] .art-frame`))?.contentFrame();
-    const live = await until(() => P.evaluate((id: string) => { const C = window.__canvas, L = C.live[id], f = L?.frame as HTMLIFrameElement; return L?.hello ? { srcdoc: f.hasAttribute('srcdoc'), src: f.getAttribute('src'), sandbox: f.getAttribute('sandbox'), notice: L.notice.hidden, head: C.S.nodes[id].head } : null; }, id), 10000);
+    const outer = P.locator(`.node[data-id="${id}"] .art-frame`);
+    const frameOf = () => artifactFrame(outer);
+    const live = await until(() => P.evaluate((id: string) => {
+      const C = window.__canvas, L = C.live[id], f = (L?.frame as HTMLIFrameElement | undefined)?.contentDocument?.querySelector('iframe.art-content');
+      return L?.hello && f ? { srcdoc: f.hasAttribute('srcdoc'), src: f.getAttribute('src'), sandbox: f.getAttribute('sandbox'), notice: L.notice.hidden, head: C.S.nodes[id].head } : null;
+    }, id), 10000);
     const srv = await (await api('/api/artifact/' + id)).json();
     const disk = await until(() => { const d = boardFile()?.nodes?.[id] as ArtifactNode | undefined; return d?.head ? d : undefined; }, 8000);   // the save waits out its debounce
     check('N12: a new artifact is published to wb-web and runs its head in a srcdoc frame; the board keeps the head, not the page',
@@ -53,8 +57,9 @@ await section('N12-N15, N33', async () => {
     await P.locator(`.node[data-id="${id}"] button[title="Open as view"]`).click();
     const pane = (id: string) => `.artifact-view[data-artifact="${id}"]`;
     const viewFrame = async (id: string, marker: string) => {
-      await P.frameLocator(`${pane(id)} iframe`).locator(marker).waitFor({ state: 'attached' });
-      return (await (await P.$(`${pane(id)} iframe`))!.contentFrame())!;
+      const outer = P.locator(`${pane(id)} iframe`);
+      await artifactContent(outer).locator(marker).waitFor({ state: 'attached' });
+      return artifactFrame(outer);
     };
     const fv = await viewFrame(id, '#v4[data-ran="1"]');
     const isolated = await fv.evaluate(async () => {
@@ -130,7 +135,7 @@ await section('N12-N15, N33', async () => {
       await P.click('#navigation-review'); await P.click('#navigation-open');
       check('Explicit host confirmation delivers the target and preserves the shared grant',
         await P.evaluate(id => document.body.dataset.view === `artifact:${id}`, id) &&
-        await P.frameLocator(`.node[data-id="${agent}"] iframe`).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
+        await artifactContent(P.locator(`.node[data-id="${agent}"] iframe`)).locator('#third').evaluate(async () => await (await wb.use('permissions')).state('open') === 'granted'));
       const hidden = await av.evaluate(async () => { try { await (await wb.use('open'))('graph'); return 'accepted'; } catch (e) { return e.code; } });
       check('An open grant does not authorize requests from a hidden view', hidden === 'not_granted' &&
         await P.evaluate(id => document.body.dataset.view === `artifact:${id}`, id));

@@ -1,5 +1,5 @@
 import { dpage, settled } from '../daemon.mts';
-import { check, section } from '../shared.mts';
+import { artifactContent, check, section } from '../shared.mts';
 
 await section('Leaving an artifact view dismisses its pending foreground request', async () => {
   const p = await dpage(true, { isolated: true });
@@ -10,7 +10,7 @@ await section('Leaving an artifact view dismisses its pending foreground request
       window.L.call('wb-open-view', ['artifact:' + a.id]); return a.id;
     });
     const selector = `.artifact-view[data-artifact="${id}"] iframe`;
-    const pane = p.frameLocator(selector);
+    const pane = artifactContent(p.locator(selector));
     await pane.getByRole('button', { name: 'Request file' }).click();
     await p.locator('#grant-review:enabled').waitFor();
     await p.evaluate(() => window.L.call('wb-open-view', ['canvas']));

@@ -1,4 +1,4 @@
-import { check, section, sleep, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, sleep, until } from '../shared.mts';
 import { settled } from '../daemon.mts';
 import { artifactRpcPage } from '../artifact-rpc.mts';
 
@@ -9,8 +9,8 @@ await section('Artifact authority at the transport', async () => {
     id = await p.evaluate(async (): Promise<string> => (await window.__canvas.newArtifact('Transport', '<p id="transport">Transport</p>',
       { sample: { images: true }, artifact: {}, db: {} })).id);
     const selector = `.node[data-id="${id}"] .art-frame`;
-    await p.frameLocator(selector).locator('#transport').waitFor();
-    const frame = (await (await p.$(selector))!.contentFrame())!;
+    await artifactContent(p.locator(selector)).locator('#transport').waitFor();
+    const frame = await artifactFrame(p.locator(selector));
     const consent = frame.evaluate(async () => (await wb.use('permissions')).request(['sample', 'db', 'artifact']));
     for (let i = 0; i < 3; i++) { await p.click('#grant-review'); await p.click('#grant-allow'); }
     await consent;
@@ -55,8 +55,8 @@ await section('Publishing aborts other work without suppressing its own receipt'
       { sample: { images: true }, artifact: {}, db: {} })).id);
     await dbSeen.promise;
     const selector = `.node[data-id="${id}"] .art-frame`;
-    await p.frameLocator(selector).locator('#first').waitFor();
-    const frame = (await (await p.$(selector))!.contentFrame())!;
+    await artifactContent(p.locator(selector)).locator('#first').waitFor();
+    const frame = await artifactFrame(p.locator(selector));
     const consent = frame.evaluate(async () => (await wb.use('permissions')).request(['sample', 'db', 'artifact']));
     for (let i = 0; i < 3; i++) { await p.click('#grant-review'); await p.click('#grant-allow'); }
     await consent;
@@ -70,8 +70,9 @@ await section('Publishing aborts other work without suppressing its own receipt'
         return entries(obj);
       };
       addEventListener('message', e => {
-        const frame = window.__canvas.live[id]?.frame as HTMLIFrameElement;
-        if (e.source === frame?.contentWindow && e.data?.receipt) state.receipt = e.data.receipt;
+        const outer = window.__canvas.live[id]?.frame as HTMLIFrameElement | undefined;
+        const content = outer?.contentDocument?.querySelector<HTMLIFrameElement>('iframe.art-content');
+        if (e.source === content?.contentWindow && e.data?.receipt) state.receipt = e.data.receipt;
       });
     }, id);
     const runs = await frame.evaluateHandle(async () => {
@@ -107,8 +108,8 @@ await section('Publishing aborts other work without suppressing its own receipt'
     });
     await frame.evaluate(() => {
       void wb.use('self').then(self => self.publish('<p id="second">Second</p>')).then(
-        receipt => window.parent.postMessage({ receipt }, '*'),
-        e => window.parent.postMessage({ receipt: { code: e.code } }, '*'));
+        receipt => window.top!.postMessage({ receipt }, '*'),
+        e => window.top!.postMessage({ receipt: { code: e.code } }, '*'));
     });
     await putSeen.promise;
     await runs.evaluate(o => o.releaseTool());
@@ -130,7 +131,7 @@ await section('Publishing aborts other work without suppressing its own receipt'
       trace.wire.filter(m => m.t === 'sample').length === 2 && !trace.wire.some(m => m.t === 'tool_result' || m.t === 'tool_error'), { results, trace });
     await runs.dispose();
     holdPut.resolve();
-    await p.frameLocator(selector).locator('#second').waitFor();
+    await artifactContent(p.locator(selector)).locator('#second').waitFor();
     const receipt = await p.evaluate(id => ({ receipt: window.publishProbe.receipt, head: window.__canvas.S.nodes[id].head }), id);
     check('The publishing document still receives the receipt for its own new head before it reloads',
       receipt.receipt?.version === receipt.head && receipt.receipt?.changed === true, receipt);

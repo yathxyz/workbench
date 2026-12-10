@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, serveWebFixture, shot, sleep, state, until, watchErrors, webFixtureHost } from './shared.mts';
+import { artifactContent, artifactFrame, check, serveWebFixture, shot, sleep, state, until, watchErrors, webFixtureHost } from './shared.mts';
 import { H, api, dpage, newTerm, settled } from './daemon.mts';
 import { boardFiles, seedBoardFiles } from './board-files.mts';
 
@@ -18,7 +18,7 @@ await p.evaluate(() => window.__canvas.newArtifact('hello1'));
 await sleep(2500);
 let st: any = await p.evaluate(() => { const n = Object.values<BoardNode>(window.__canvas.S.nodes).find(n => n.kind === 'artifact')!; const L = window.__canvas.live[n.id]; return { hello: L.hello, head: n.head, notice: L.notice.hidden, caps: n.capabilities }; });   // any: reused by every check for its own result shape
 check('artifact handshake', st.hello === true && st.notice === true && !!st.head, JSON.stringify(st));
-const artFrame = async (pg: import('playwright-core').Page, i = 0) => (await pg.$$('.art-frame'))[i].contentFrame();
+const artFrame = (pg: import('playwright-core').Page, i = 0) => artifactFrame(pg.locator('.art-frame').nth(i));
 let fr = await artFrame(p);
 check('frame present', !!fr);
 const allowPermission = async () => { await p.click('#grant-review'); await p.click('#grant-allow'); };
@@ -95,27 +95,29 @@ const bfOrigin = bf && await bf.evaluate(() => origin);
 check('block card: the block renders in an opaque-origin frame', !!bf && bfOrigin === 'null' && (await bf.textContent('#hnv')) === 'one', String(bfOrigin));
 const schemeBlockView = () => p.evaluate(({ page, artifact }: { page: string; artifact: string }) => {
   const C = window.__canvas, L = C.FR.L, selector = `.artifact-view[data-artifact="${artifact}"] iframe`;
-  const before = document.querySelector<HTMLIFrameElement>(selector), win = before?.contentWindow;
+  const content = () => document.querySelector<HTMLIFrameElement>(selector)?.contentDocument?.querySelector<HTMLIFrameElement>('iframe.art-content');
+  const before = content(), win = before?.contentWindow;
   const dispatched = window.Ed.withFrame(C.live[page].frame, () => {
     L.resetOps(); return L.ev(L.read(`(wb-open-view "artifact" '((kind . "artifact") (id . ${JSON.stringify(artifact)})))`));
   });
-  const after = document.querySelector<HTMLIFrameElement>(selector);
+  const after = content();
   return { opened: dispatched === true && document.body.dataset.view === `artifact:${artifact}`, kept: !!win && before === after && after?.contentWindow === win };
 }, { page: st.page, artifact: st.chart.id });
 const firstOpen = await schemeBlockView();
 const blockView = `.artifact-view[data-artifact="${st.chart.id}"]`;
-await p.frameLocator(`${blockView} iframe`).locator('#hnv').waitFor();
-const blockDb = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('db'));
+const blockContent = artifactContent(p.locator(`${blockView} iframe`));
+await blockContent.locator('#hnv').waitFor();
+const blockDb = blockContent.locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('db'));
 await allowPermission(); await blockDb;
 const again = await schemeBlockView();
 check('Frame-local Scheme reopens the same block view without replacing its iframe or port', firstOpen.opened && again.opened && again.kept &&
-  await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => await (await wb.use('db')).doc('state/unwritten').get().then((snap: { exists: boolean }) => !snap.exists)));
-const blockGrant = p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('sample'));
+  await blockContent.locator('#hnv').evaluate(async () => await (await wb.use('db')).doc('state/unwritten').get().then((snap: { exists: boolean }) => !snap.exists)));
+const blockGrant = blockContent.locator('#hnv').evaluate(async () => (await wb.use('permissions')).request('sample'));
 await allowPermission(); await blockGrant;
 await p.evaluate(id => { const c = window.__canvas, d = c.pageText(id), i = d.indexOf('one'); c.pageEdit(c.S.nodes[id], i, i + 3, 'uno'); }, st.page);
-check('block card: an edit to the block reloads the card', await until(async () => (await p.frameLocator(`.node[data-id="${st.chart.id}"] iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
-check('An open block view follows the same page edit', await until(async () => (await p.frameLocator(`${blockView} iframe`).locator('#hnv').allTextContents())[0] === 'uno', 6000));
-check('An edited HTML block asks again for its capabilities', await p.frameLocator(`${blockView} iframe`).locator('#hnv').evaluate(async () =>
+check('block card: an edit to the block reloads the card', await until(async () => (await artifactContent(p.locator(`.node[data-id="${st.chart.id}"] iframe`)).locator('#hnv').allTextContents())[0] === 'uno', 6000));
+check('An open block view follows the same page edit', await until(async () => (await blockContent.locator('#hnv').allTextContents())[0] === 'uno', 6000));
+check('An edited HTML block asks again for its capabilities', await blockContent.locator('#hnv').evaluate(async () =>
   await (await wb.use('permissions')).state('sample') === 'prompt'));
 const gone = await p.evaluate(async ([pid, cid]) => {
   const c = window.__canvas, d = c.pageText(pid), a = d.indexOf('```html {#chart'), b = d.indexOf('```\n', d.indexOf('<p id=hnv>')) + 4;
@@ -124,7 +126,7 @@ const gone = await p.evaluate(async ([pid, cid]) => {
 }, [st.page, st.chart?.id]);
 check('block card: a removed block leaves a notice in the card', !gone.hidden && gone.text.includes('no html block #chart'), JSON.stringify(gone));
 check('Removing the block clears its old document in the view too', await p.locator(`${blockView} .art-notice`).isVisible() &&
-  (await p.locator(`${blockView} .art-notice`).textContent())!.includes('no html block #chart') && await p.frameLocator(`${blockView} iframe`).locator('#hnv').count() === 0);
+  (await p.locator(`${blockView} .art-notice`).textContent())!.includes('no html block #chart') && await blockContent.owner().count() === 0);
 await p.evaluate(() => window.__canvas.setView('canvas'));
 const adopted = await p.evaluate(async pid => {   // another tab removed the page: the adopted board leaves its cards a notice
   const c = window.__canvas, b = JSON.parse(c.serialize());

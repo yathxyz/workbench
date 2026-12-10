@@ -1,4 +1,4 @@
-import { check, section } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact consent text', async () => {
@@ -16,8 +16,8 @@ await section('Artifact consent text', async () => {
     }, name);
     id = n.id;
     const selector = `.artifact-view[data-artifact="${id}"] iframe`;
-    await P.frameLocator(selector).locator('p').waitFor();
-    const frame = (await (await P.$(selector))!.contentFrame())!;
+    await artifactContent(P.locator(selector)).locator('p').waitFor();
+    const frame = await artifactFrame(P.locator(selector));
     const submit = frame.evaluate(async path => (await wb.use('open'))('editor', { kind: 'file', path }), path);
     const fields = (selector: string) => P.locator(selector).evaluate(node => Array.from(node.querySelectorAll('bdi'), el => [el.textContent, getComputedStyle(el).unicodeBidi]));
     const isolated = (values: string[], fields: (string | null)[][]) => values.every(value => fields.some(([text, bidi]) => text === value && bidi === 'isolate'));

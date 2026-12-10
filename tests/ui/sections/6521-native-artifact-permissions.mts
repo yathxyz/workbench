@@ -1,4 +1,4 @@
-import { check, section } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact permissions require native host consent', async () => {
@@ -15,8 +15,8 @@ await section('Artifact permissions require native host consent', async () => {
         capabilities: { db: {}, room: {}, open: {} }, x: 60, y: 100, w: 360, h: 260 }).id;
     }, html);
     const card = `.node[data-id="${id}"]`;
-    await p.frameLocator(`${card} iframe`).locator('#permission-fixture').waitFor();
-    const frame = (await (await p.$(`${card} iframe`))!.contentFrame())!;
+    await artifactContent(p.locator(`${card} iframe`)).locator('#permission-fixture').waitFor();
+    const frame = await artifactFrame(p.locator(`${card} iframe`));
     const state = (cap: string) => frame.evaluate(async name => (await wb.use('permissions')).state(name), cap);
     const focused = (selector: string) => p.locator(selector).evaluate(node => node === document.activeElement);
     const review = p.locator('#grant-review'), approval = p.locator('#grant');
@@ -93,8 +93,8 @@ await section('Artifact permissions require native host consent', async () => {
       await publish.run({ id, html });
     }, { id, html });
     await allow.click();
-    await p.frameLocator(`${card} iframe`).locator('#permission-fixture').waitFor();
-    const republished = (await (await p.$(`${card} iframe`))!.contentFrame())!;
+    await artifactContent(p.locator(`${card} iframe`)).locator('#permission-fixture').waitFor();
+    const republished = await artifactFrame(p.locator(`${card} iframe`));
     check('An Allow shown before an identical publish cannot grant in the new generation',
       !!head && head === await p.evaluate(id => window.__canvas.S.nodes[id].head, id) &&
       await republished.evaluate(async () => (await wb.use('permissions')).state('db')) === 'denied');

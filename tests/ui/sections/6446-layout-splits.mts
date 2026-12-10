@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { dpage, H, ORIGIN, settled } from '../daemon.mts';
-import { check, section, state, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, state, until } from '../shared.mts';
 
 const layout = '#v-editor-layout';
 const groupSelector = `${layout} .layout-groups .layout-group`;
@@ -176,9 +176,9 @@ await section('Editor layout splits do not reload a live artifact iframe', async
     await show(p);
     await button(p, 'Open artifact…').click();
     await p.locator('#pal-list .pi').filter({ hasText: 'Live split source' }).click();
-    const probe = (index: number) => groups(p).nth(index).frameLocator('iframe').getByRole('textbox', { name: 'Source state' });
+    const probe = (index: number) => artifactContent(groups(p).nth(index).locator('iframe')).getByRole('textbox', { name: 'Source state' });
     await probe(0).fill('State typed into the original');
-    const original = await (await groups(p).nth(0).locator('iframe').elementHandle()).contentFrame();
+    const original = await artifactFrame(groups(p).nth(0).locator('iframe'));
     await button(p, 'Split below').click(); await probe(1).waitFor();
     check('Splitting a live artifact starts an independent copy without re-executing the original source',
       original && !original.isDetached() && await probe(0).inputValue() === 'State typed into the original' &&

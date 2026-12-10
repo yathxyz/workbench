@@ -8,7 +8,10 @@ await section('N36', async () => {
   const B = await dpage(); await settled(A); await settled(B);
   const t0 = Date.now();
   await A.mouse.move(700, 500); await A.mouse.wheel(0, 240); await sleep(1500);
-  const s0 = await A.evaluate(() => ({ pending: window.__canvas.SAVE.pending, cam: Object.keys(localStorage).some(k => k.startsWith('wb-cam-')) }));
+  const s0 = await A.evaluate(() => {
+    const C = window.__canvas;
+    return { pending: C.SAVE.pending, cam: Object.values(localStorage).includes(JSON.stringify(C.S.cam)) };
+  });
   check('N36: a pan in A saves no board (the camera goes to localStorage)', !puts(t0).length && !s0.pending && s0.cam, JSON.stringify({ puts: puts(t0).length, s0 }));
   const camB = await B.evaluate(() => ({ ...window.__canvas.S.cam }));
   const mvA = await moveCard(A, 60);

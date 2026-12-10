@@ -11,6 +11,7 @@ import { adopt, findFolder, layoutSnap } from '../canvas/selection';
 import { artMount } from '../cards/artifact';
 import { uid } from '../core/dom';
 import { FR, frameList, live, nodeList, S } from '../core/state';
+import { appPath, appWsUrl } from '../core/urls';
 import { frMoved } from '../pages/edwin';
 import { PERSP, perspCur } from './perspectives';
 import { WS } from './workspace';
@@ -28,7 +29,7 @@ export const HOSTCONN: Record<string, HostConn & { rpc?: Rpc }> = {};         //
 export const hostKey = (h: HostBinding): string | null => h ? h.url : '';
 function urlHost(h: Partial<Host>): Host | null {
   const u = h.url && URL.parse(h.url);
-  if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return null;
+  if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || /[?#]/.test(u.href)) return null;
   const url = u.href.replace(/\/$/, '');
   return { name: h.name || url, url, token: h.token || '' };
 }
@@ -95,11 +96,17 @@ export function fsHost(id: string): Host | null {
   return null;
 }
 export function allHosts(): Host[] { const m = new Map<string, Host>(); for (const h of resolvedHosts()) if (!m.has(h.url)) m.set(h.url, h); return [...m.values()]; }
+// A folder route is its own daemon base (possibly another mount on this origin).
+// Bound requests use only that token and do not forward it through redirects.
 export function hFetch(h: Host | null | undefined, path: string, opts: RequestInit = {}): Promise<Response> {
-  if (h) return fetch(h.url + path, { ...opts, headers: { 'X-Token': h.token || '', ...(opts.headers || {}) } });
-  return fetch(path, opts).catch(e => { if (!opts.signal?.aborted) netKick(); throw e; });   // caller cancellation is not a connection failure
+  if (h) {
+    const headers = new Headers(opts.headers);
+    headers.set('X-Token', h.token || '');
+    return fetch(h.url + path, { ...opts, headers, credentials: 'omit', redirect: 'error' });
+  }
+  return fetch(appPath(path), opts).catch(e => { if (!opts.signal?.aborted) netKick(); throw e; });   // caller cancellation is not a connection failure
 }
-export function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`; }
+export function hWs(h: Host | null | undefined, path: string): string { return h ? h.url.replace(/^http/, 'ws') + path + '?token=' + encodeURIComponent(h.token || '') : appWsUrl(path); }
 export function rpcFor(h: Host | null | undefined) { if (!h) return RPC; const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); return c.rpc || (c.rpc = new Rpc(h)); }
 export interface FsPath { h: HostBinding; p: string; key: string; source?: string }
 export function fsSplit(raw: string): FsPath {

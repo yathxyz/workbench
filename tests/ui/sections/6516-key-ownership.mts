@@ -6,9 +6,13 @@ await section('Live key ownership', async () => {
   p.setDefaultTimeout(5000);
   try {
     // Changes to the current view and tree are saved. Keep the fixture out of the shared board.
-    await p.route('**/api/board', route => route.request().method() === 'GET'
-      ? route.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"key-ownership"' } })
-      : route.fulfill({ status: 204, headers: { etag: '"key-ownership"' } }));
+    let board = JSON.stringify({ v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } });
+    const headers = { etag: '"key-ownership"', 'X-Workbench-Board-Scope': 'key-ownership' };
+    await p.route('**/api/board', route => {
+      if (route.request().method() === 'GET') return route.fulfill({ contentType: 'application/json', body: board, headers });
+      board = route.request().postData()!;
+      return route.fulfill({ status: 204, headers });
+    });
     await p.goto(ORIGIN + '/');
     await p.waitForFunction(() => window.__canvas?.BOOTED && window.__canvas.FR.ready, undefined, { timeout: 30000 });
     await p.bringToFront();
@@ -111,12 +115,18 @@ await section('Live key ownership', async () => {
     const which = p.locator('#which-key'), help = p.locator('#help');
     let previous = 'Control+Space';
     for (const [command, key] of [['wb-leader-ctrl-alt-space', 'Control+Alt+Space'], ['wb-leader-f1', 'F1']]) {
+      // Test gestures on the board, not the native button to which closing Help returns focus.
+      await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await p.evaluate(command => window.L.call(command), command);
       await p.keyboard.press(previous);
       const oldReleased = await which.isHidden();
-      await p.keyboard.press(key); await which.waitFor();
-      await p.keyboard.press('Shift+Slash'); await help.waitFor();
-      await p.keyboard.press('Escape'); await help.waitFor({ state: 'hidden' });
+      await p.keyboard.press(key); await which.waitFor().catch(async () => {
+        const owner = await p.evaluate(() => ({ leader: window.__canvas.S.leader, active: document.activeElement?.outerHTML.slice(0, 100),
+          overlay: [...document.querySelectorAll('dialog:modal,.overlay:not([hidden])')].map(e => e.id) }));
+        throw new Error(`${key} did not open the leader menu: ${JSON.stringify(owner)}`);
+      });
+      await p.keyboard.press('Shift+Slash'); await help.waitFor().catch(() => { throw new Error(`Help did not open from ${key}`); });
+      await p.keyboard.press('Escape'); await help.waitFor({ state: 'hidden' }).catch(() => { throw new Error(`Help did not close after ${key}`); });
       check(`Moving the leader to ${key} releases ${previous} and the new gesture can open Help`, oldReleased && await which.isHidden());
       previous = key;
     }

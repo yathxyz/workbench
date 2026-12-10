@@ -9,17 +9,17 @@
 
 ${origin} {
 	bind unix/caddy.sock|0600
-	@app path /api/* /pty /acp /rpc
-	handle /oauth2/* {
-		respond "signed in" 200
-	}
-	handle @app {
-		redir * /oauth2/sign_in 302
-	}
-	handle {
+	route {
+		@oauth path /oauth2/*
+		respond @oauth "signed in" 200
+		${mount}
+		@app path /api/* /pty /acp /rpc /edit
+		redir @app /oauth2/sign_in 302
 		reverse_proxy ${upstream} {
 			header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_WORKBENCH}
 			stream_close_delay 5m
 		}
 	}
 }
+
+${folder_import}

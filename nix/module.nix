@@ -146,7 +146,7 @@ let
 
   webJson = json.generate "workbench-web.json" (
     {
-      listen = "${cfg.listenAddress}:${toString cfg.port}";
+      listen = socketAddress cfg.listenAddress cfg.port;
       inherit (cfg)
         publicOrigin
         trustedProxy
@@ -179,7 +179,7 @@ let
     # The mesh API (design §3.8.1): static token values never enter the store.
     // lib.optionalAttrs apiEnabled {
       api = {
-        listen = "${cfg.api.listenAddress}:${toString cfg.api.port}";
+        listen = socketAddress cfg.api.listenAddress cfg.api.port;
         clients = lib.mapAttrs (
           name: c:
           {
@@ -214,19 +214,11 @@ let
       scheme = builtins.elemAt parts 0;
       host = builtins.elemAt parts 1;
       port = builtins.elemAt parts 3;
-      ipv4 = s: isIPv4 s && lib.all (part: lib.toIntBase10 part <= 255) (lib.splitString "." s);
       validHost =
         if lib.hasPrefix "[" host then
-          let
-            address = lib.removeSuffix "]" (lib.removePrefix "[" host);
-            # The nixpkgs IPv6 parser accepts hex groups only. A dotted IPv4 tail fills two groups.
-            tail = lib.last (lib.splitString ":" address);
-            dotted = lib.hasInfix "." tail;
-            hex = if dotted then lib.removeSuffix tail address + "0:0" else address;
-          in
-          (!dotted || ipv4 tail) && (builtins.tryEval (lib.network.ipv6.fromString hex).address).success
+          parseIPv6 (lib.removeSuffix "]" (lib.removePrefix "[" host)) != null
         else
-          builtins.match "([0-9]+[.]){3}[0-9]+" host == null || ipv4 host;
+          builtins.match "([0-9]+[.]){3}[0-9]+" host == null || isIPv4 host;
     in
     parts != null
     && !(lib.hasInfix "\\" url)
@@ -268,7 +260,39 @@ let
     "${home}/.local/share"
   ];
 
-  isIPv4 = s: builtins.match "[0-9]{1,3}(\\.[0-9]{1,3}){3}" s != null;
+  isIPv4 =
+    s:
+    builtins.match "[0-9]{1,3}(\\.[0-9]{1,3}){3}" s != null
+    && lib.all (part: lib.toIntBase10 part <= 255) (lib.splitString "." s);
+  parseIPv6 =
+    address:
+    let
+      # The nixpkgs IPv6 parser accepts hex groups only. A dotted IPv4 tail fills two groups.
+      tail = lib.last (lib.splitString ":" address);
+      dotted = lib.hasInfix "." tail;
+      octets = map lib.toIntBase10 (lib.splitString "." tail);
+      hextet = i: lib.toHexString (builtins.elemAt octets i * 256 + builtins.elemAt octets (i + 1));
+      hex = if dotted then lib.removeSuffix tail address + "${hextet 0}:${hextet 2}" else address;
+      parsed = builtins.tryEval (lib.network.ipv6.fromString hex).address;
+    in
+    if
+      lib.hasInfix ":" address
+      && !(lib.hasInfix "/" address)
+      && (!dotted || isIPv4 tail)
+      && parsed.success
+    then
+      parsed.value
+    else
+      null;
+  parseListenAddress = address: if isIPv4 address then address else parseIPv6 address;
+  isListenAddress =
+    address:
+    let
+      parsed = parseListenAddress address;
+    in
+    parsed != null && !(lib.elem parsed [ "0.0.0.0" "0:0:0:0:0:0:0:0" "0:0:0:0:0:ffff:0:0" ]);
+  socketAddress =
+    address: port: "${if lib.hasInfix ":" address then "[${address}]" else address}:${toString port}";
 in
 {
   options.services.workbench = {
@@ -355,7 +379,7 @@ in
     listenAddress = mkOption {
       type = types.str;
       example = "192.0.2.2";
-      description = "IPv4 literal wb-web listens on. Never a wildcard.";
+      description = "Non-wildcard IP literal wb-web listens on. Use an unbracketed IPv6 address only with the module firewall disabled.";
     };
 
     port = mkOption {
@@ -367,7 +391,12 @@ in
     publicOrigin = mkOption {
       type = types.str;
       example = "https://wb.example.org";
-      description = "The origin browsers use. Host and Origin must match it.";
+      description = ''
+        The browser-facing HTTP(S) origin, without any mount path. The external reverse proxy
+        must preserve Host and Origin and overwrite X-Workbench-Proxy-Secret. To serve under a
+        path prefix, configure the proxy to redirect the bare mount to its trailing-slash URL
+        and strip the prefix before forwarding all Workbench requests, including WebSocket upgrades.
+      '';
     };
 
     trustedProxy = mkOption {
@@ -386,7 +415,7 @@ in
       enable = mkOption {
         type = types.bool;
         default = true;
-        description = "Accept the port only from trustedProxy on firewall.interface.";
+        description = "Accept the IPv4 port only from trustedProxy on firewall.interface. Disable when managing the upstream firewall yourself.";
       };
       interface = mkOption {
         type = types.nullOr types.str;
@@ -566,7 +595,7 @@ in
         default = cfg.listenAddress;
         defaultText = lib.literalExpression "config.services.workbench.listenAddress";
         example = "192.0.2.2";
-        description = "IPv4 literal the API listens on: the host's address on the mesh interface. Never a wildcard. The API is plain HTTP and relies on the mesh for encryption.";
+        description = "Non-wildcard IP literal on the mesh interface (unbracketed for IPv6). The module can only open IPv4 addresses in the firewall. The API uses plain HTTP and relies on the mesh for encryption.";
       };
       port = mkOption {
         type = types.port;
@@ -663,8 +692,8 @@ in
       url = mkOption {
         type = types.nullOr types.str;
         default = null;
-        example = "https://brain.example.org";
-        description = "Brain HTTP(S) origin for the browser's Tasks view. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
+        example = "https://brain.example.org/services/brain/";
+        description = "Brain HTTP(S) base URL for the browser's Tasks view. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
       };
       tokenFile = mkOption {
         type = types.nullOr types.str;
@@ -685,8 +714,14 @@ in
       webRoot = mkOption {
         type = types.nullOr types.path;
         default = null;
-        example = lib.literalExpression "inputs.edwin.packages.\${system}.edwin-web";
-        description = "edwin-web from the same Edwin as the edwind on edit.socket, which wb-web serves at /edwin/ (the frame runtime and its Scheme). Required with edit.socket.";
+        example = lib.literalExpression "inputs.workbench.packages.\${system}.edwin-web";
+        description = ''
+          edwin-web from the same Edwin as the edwind on edit.socket, required when edit.socket is set.
+          Use Workbench's edwin-web package with its matching edwind package, or supply your own pair.
+          wb-web serves the frame runtime, Scheme, and console under /edwin/. A custom web root on a
+          subpath deployment must have its console use the mounted /edit URL (for example, ../edit
+          relative to its page).
+        '';
       };
       setEditor = mkOption {
         type = types.bool;
@@ -751,16 +786,18 @@ in
         message = "services.workbench.agentUser must not be a trusted Nix user, directly or through its group.";
       }
       {
-        assertion = !config.networking.nftables.enable;
-        message = "services.workbench: the source restriction uses networking.firewall.extraCommands (iptables); port it before enabling networking.nftables.";
+        assertion = !cfg.firewall.enable || !config.networking.nftables.enable;
+        message = "services.workbench.firewall uses iptables. Set services.workbench.firewall.enable = false when managing these ports with nftables.";
       }
       {
-        assertion = isIPv4 cfg.listenAddress && cfg.listenAddress != "0.0.0.0";
-        message = "services.workbench.listenAddress must be a non-wildcard IPv4 literal.";
+        assertion = isListenAddress cfg.listenAddress;
+        message = "services.workbench.listenAddress must be a non-wildcard IP literal.";
       }
       {
-        assertion = !cfg.firewall.enable || (cfg.firewall.interface != null && isIPv4 cfg.trustedProxy);
-        message = "services.workbench.firewall needs firewall.interface and an IPv4 trustedProxy.";
+        assertion =
+          !cfg.firewall.enable
+          || (cfg.firewall.interface != null && isIPv4 cfg.listenAddress && isIPv4 cfg.trustedProxy);
+        message = "services.workbench.firewall needs firewall.interface and IPv4 listenAddress and trustedProxy.";
       }
       {
         assertion =
@@ -830,21 +867,26 @@ in
         assertion =
           cfg.brain.url == null
           || (
-            builtins.match "https?://[^/@?#[:space:]]+/?" cfg.brain.url != null
+            builtins.match "https?://[^/@?#[:space:][:cntrl:]]+(/[^?#[:space:][:cntrl:]]*)?" (
+              lib.toLower cfg.brain.url
+            ) != null
             && !(lib.hasInfix "\\" cfg.brain.url)
           );
-        message = "services.workbench.brain.url must be an HTTP(S) origin without credentials, query, or fragment.";
+        message = "services.workbench.brain.url must be an absolute HTTP(S) base URL without credentials, query, or fragment.";
       }
       {
         assertion = lib.all isName (lib.attrNames cfg.api.clients);
         message = "services.workbench.api.clients: names must match ^[a-z0-9-]{1,32}$.";
       }
       {
-        assertion = !apiEnabled || (isIPv4 cfg.api.listenAddress && cfg.api.listenAddress != "0.0.0.0");
-        message = "services.workbench.api.listenAddress must be a non-wildcard IPv4 literal.";
+        assertion = !apiEnabled || isListenAddress cfg.api.listenAddress;
+        message = "services.workbench.api.listenAddress must be a non-wildcard IP literal.";
       }
       {
-        assertion = !apiEnabled || cfg.api.listenAddress != cfg.listenAddress || cfg.api.port != cfg.port;
+        assertion =
+          !apiEnabled
+          || cfg.api.port != cfg.port
+          || parseListenAddress cfg.api.listenAddress != parseListenAddress cfg.listenAddress;
         message = "services.workbench.api must not listen where the browser's listener does.";
       }
       {
@@ -854,8 +896,10 @@ in
         message = "services.workbench.api.clients.*: the events scope needs a host.";
       }
       {
-        assertion = !cfg.api.openFirewall || (cfg.firewall.enable && cfg.firewall.interface != null);
-        message = "services.workbench.api.openFirewall needs firewall.enable and firewall.interface.";
+        assertion =
+          !cfg.api.openFirewall
+          || (cfg.firewall.enable && cfg.firewall.interface != null && isIPv4 cfg.api.listenAddress);
+        message = "services.workbench.api.openFirewall needs firewall.enable, firewall.interface and an IPv4 api.listenAddress.";
       }
       {
         assertion = oidc == null || isIntrospectionUrl oidc.introspectionUrl;

@@ -1,4 +1,4 @@
-import { check, section } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section } from '../shared.mts';
 import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact destination launch requires host review', async () => {
@@ -16,8 +16,8 @@ await section('Artifact destination launch requires host review', async () => {
     ids.push(source, target);
     const ownSelector = `.node[data-id="${source}"] iframe`, targetSelector = `.artifact-view[data-artifact="${target}"] iframe`;
     const review = P.locator('#navigation-review');
-    await P.frameLocator(ownSelector).locator('p').waitFor();
-    const card = (await (await P.$(ownSelector))!.contentFrame())!;
+    await artifactContent(P.locator(ownSelector)).locator('p').waitFor();
+    const card = await artifactFrame(P.locator(ownSelector));
     const permission = card.evaluate(async () => (await wb.use('permissions')).request('open'));
     await P.click('#grant-review'); await P.click('#grant-allow'); await permission;
     const receipt = await card.evaluate(async id =>
@@ -32,12 +32,12 @@ await section('Artifact destination launch requires host review', async () => {
     check('The host sees the immutable destination and its isolated printable name before launch',
       fields.includes(target) && fields.includes('דו״ח\\u202E 2026'), fields);
     await P.click('#navigation-open');
-    await P.frameLocator(targetSelector).getByText('Destination').waitFor();
+    await artifactContent(P.locator(targetSelector)).getByText('Destination').waitFor();
     // The source is still running only in its card and already has the open grant.
     await P.evaluate(() => window.__canvas.openView('canvas'));
-    await P.frameLocator(ownSelector).locator('p').waitFor();
+    await artifactContent(P.locator(ownSelector)).locator('p').waitFor();
     const selfView = `.artifact-view[data-artifact="${source}"] iframe`;
-    const own = (await (await P.$(ownSelector))!.contentFrame())!;
+    const own = await artifactFrame(P.locator(ownSelector));
     const selfReceipt = await own.evaluate(async id => (await wb.use('open'))(`artifact:${id}`).catch((e: { code: string }) => e.code), source);
     const selfReviewable = await review.isEnabled();
     check('An artifact cannot silently start its own second presentation', selfReceipt === null && !await P.locator(selfView).count() && selfReviewable, selfReceipt);

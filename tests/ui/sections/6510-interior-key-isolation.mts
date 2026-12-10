@@ -1,4 +1,4 @@
-import { check, section, until } from '../shared.mts';
+import { artifactContent, check, section, until } from '../shared.mts';
 import { dpage, settled, termText } from '../daemon.mts';
 
 await section('A real PTY and an opaque artifact own their typing, except for leader handoff', async () => {
@@ -39,7 +39,7 @@ await section('A real PTY and an opaque artifact own their typing, except for le
       received && await view.getAttribute('data-view') === 'canvas' && await leader.isHidden());
 
     const frame = p.locator(`.node[data-id="${artifactId}"] iframe`);
-    const textbox = frame.contentFrame().getByRole('textbox', { name: 'Isolated artifact input' });
+    const textbox = artifactContent(frame).getByRole('textbox', { name: 'Isolated artifact input' });
     await textbox.focus(); await p.keyboard.press('u');
     check('The matching key inserts text in the opaque frame without running the host command',
       await textbox.inputValue() === 'u' && await view.getAttribute('data-view') === 'canvas' && await leader.isHidden());

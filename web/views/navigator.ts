@@ -729,7 +729,7 @@ export function hashCancelRestore(): void { if (!ADOPTING) HASH.pending = ''; }
 // Keep explicit incoming links at boot; drop the old surface's hash on navigation.
 export function hashLeaveAddress(): void {
   if (!BOOTED || !location.hash) return;
-  history.replaceState(null, '', location.pathname + location.search);
+  history.replaceState(null, '', location.origin + location.pathname + location.search);
   HASH.last = '';
 }
 export function hashRestore(kind: 'note' | 'board'): void {

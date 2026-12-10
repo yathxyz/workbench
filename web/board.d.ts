@@ -640,6 +640,7 @@ type ArtPageMsg =
   | { t: 'call'; id: string; cap: string; method: string; args: unknown }   // args: one object, its shape per capability
   | { t: 'cancel'; id: string }
   | { t: 'leader' }
+  | { t: 'link'; href: string }
   | { t: 'touch'; phase: 'start' | 'move' | 'end'; touches: ArtTouch[] }   // every finger down in the frame, after this event
   | { t: 'tool_result'; id: string; callId: string; result: string }
   | { t: 'tool_error'; id: string; callId: string; message: string };

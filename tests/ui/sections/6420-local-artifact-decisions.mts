@@ -1,5 +1,5 @@
 import type { Frame, Page } from 'playwright-core';
-import { check, section, state, until, watchErrors } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, state, until, watchErrors } from '../shared.mts';
 import { ORIGIN, boardFile, dpage, puts, settled } from '../daemon.mts';
 
 await section('Local artifact permission decisions', async () => {
@@ -14,9 +14,9 @@ await section('Local artifact permission decisions', async () => {
     await settled(owner);
     const selector = `.node[data-id="${id}"] .art-frame`;
     const presentation = async (p: Page) => {
-      await p.frameLocator(selector).locator('#customer-note').waitFor({ state: 'attached' });
+      await artifactContent(p.locator(selector)).locator('#customer-note').waitFor({ state: 'attached' });
       await p.waitForFunction(id => window.__canvas.live[id]?.hello, id!);
-      return (await (await p.$(selector))!.contentFrame())!;
+      return artifactFrame(p.locator(selector));
     };
     const permission = (f: Frame, cap: string) => f.evaluate(async name => (await wb.use('permissions')).state(name), cap);
     const request = (f: Frame, cap: string) => f.evaluate(async name => (await wb.use('permissions')).request(name), cap);

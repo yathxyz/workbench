@@ -86,8 +86,10 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
     await active.getByRole('button', { name: 'Sending…', exact: true }).waitFor();
     await toggle.click(); await panel.waitFor({ state: 'hidden' });
     await toggle.click(); await active.getByRole('button', { name: 'Sending…', exact: true }).waitFor();
+    const submitted = await draft.inputValue();
     check('Reopening before acknowledgement keeps the submitted text and does not reconnect or resend',
-      await draft.inputValue() === text && opens().length === attached && prompts().length === 1);
+      submitted === text && await until(() => prompts().length > 0) && opens().length === attached && prompts().length === 1,
+      { submitted, opens: opens().length, attached, prompts: prompts().length });
     await toggle.click(); await panel.waitFor({ state: 'hidden' });
     if (!await until(() => recv.some(m => m.t === 'info' && m.info.createdAt === epoch && m.info.state === 'done'), 5000)) {
       throw new Error('Hub did not finish the submitted prompt');

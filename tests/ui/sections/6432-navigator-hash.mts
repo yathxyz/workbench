@@ -32,10 +32,10 @@ await section('Navigator preserves spaces in filesystem addresses', async () => 
 await section('A superseded hash event cannot take over the Navigator', async () => {
   const p = await state.browser.newPage({ serviceWorkers: 'block' });
   try {
-    await p.route(u => u.pathname === '/api/ls', r => r.fulfill({ json: {
+    await p.route(u => u.origin + u.pathname === ORIGIN + '/api/ls', r => r.fulfill({ json: {
       path: new URL(r.request().url()).searchParams.get('path'), entries: [{ name: 'first.txt', dir: false }, { name: 'kept.txt', dir: false }],
     } }));
-    await p.route(u => u.pathname === '/api/cat', r => r.fulfill({ json: { text: '' } }));
+    await p.route(u => u.origin + u.pathname === ORIGIN + '/api/cat', r => r.fulfill({ json: { text: '' } }));
     await p.goto(ORIGIN + '/#fs:/current', { timeout });
     await p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
     for (const replace of [true, false]) {

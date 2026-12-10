@@ -3,6 +3,7 @@ import { jumpNode } from '../canvas/nodes';
 import { pdfFromPath } from '../cards/pdf';
 import { el } from '../core/dom';
 import { nodeList } from '../core/state';
+import { appPath } from '../core/urls';
 import { openView, VIEW } from './switch';
 
 // A Navigator file target selects a row; it doesn't open the document.
@@ -26,7 +27,7 @@ function followPdf(path: string): boolean {
   const dialog = el('dialog', 'tk-dialog');
   dialog.setAttribute('aria-label', 'Open PDF');
   const download = el('a', 'tb', 'Download PDF');
-  download.href = '/api/raw?path=' + encodeURIComponent(path);
+  download.href = appPath('/api/raw?path=' + encodeURIComponent(path));
   const add = el('button', 'tb', 'Add PDF to canvas');
   const cancel = el('button', 'tb', 'Cancel'); cancel.autofocus = true;
   add.onclick = () => { dialog.close(); pdfFromPath(path); };

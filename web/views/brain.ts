@@ -1,3 +1,4 @@
+import { appPath } from '../core/urls';
 import { hFetch } from '../places/filesystem';
 
 // Workbench's task-only, same-origin Brain interface. Reads are snapshots; writes
@@ -45,7 +46,7 @@ export const brainClient = {
       : request<BrainTask>('tasks', 'POST', fields);
   },
   onTasksChanged(notify: (up: boolean) => void) {
-    const feed = new EventSource('/api/brain/changes');
+    const feed = new EventSource(appPath('/api/brain/changes'));
     feed.addEventListener('tasks', (e: MessageEvent<string>) => notify(e.data === 'ready' || e.data === 'changed'));
     feed.onerror = () => notify(false);
     return feed;

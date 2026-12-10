@@ -3,7 +3,7 @@ import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
 import { AcpBackend, type AcpComposerDraft, mountAcp } from '../cards/agent';
 import { PtyBackend } from '../cards/terminal';
-import { el } from '../core/dom';
+import { el, randomId } from '../core/dom';
 
 export const OBS: Record<string, ObservedSession> = Object.create(null);
 export type SessionRef = { sid: string; epoch: number; source: string };
@@ -51,7 +51,7 @@ function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef
 }
 
 export function openObservedTerminal(at: HTMLElement, row: MeshRow): SessionViewer {
-  return mountViewer(at, { id: 'attach_' + row.id + '_' + crypto.randomUUID(), name: row.title,
+  return mountViewer(at, { id: 'attach_' + row.id + '_' + randomId(), name: row.title,
     x: 0, y: 0, w: 560, h: 520, kind: 'term', backend: 'pty', env: {}, _spawn: true, _attach: row.id });
 }
 

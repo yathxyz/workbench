@@ -17,6 +17,19 @@ await section('The navigator addresses the selected daemon', async () => {
     }));
     await p.goto(ORIGIN); await p.waitForFunction(() => window.__canvas?.BOOTED);
     await p.waitForFunction(() => window.L?.get('wb-ranger-map') !== undefined);
+    const candidates = [
+      ['plain-folder', '/checks/folder/'], ['encoded-folder', '/checks/folder/%3F%23'],
+      ['empty-query', '/checks/folder?'], ['empty-fragment', '/checks/folder#'], ['both-empty', '/checks/folder?#'],
+      ['query-value', '/checks/folder?mode=read'], ['fragment-value', '/checks/folder#part'],
+    ];
+    const resolved = await p.evaluate(candidates => {
+      const c = window.__canvas, start = c.HOSTLIST.length;
+      c.HOSTLIST.push(...candidates.map(([name, path]) => ({ name, url: location.origin + path })));
+      try { return candidates.map(([name]) => c.addrToKey('fs:@' + name + '~')); }
+      finally { c.HOSTLIST.length = start; }
+    }, candidates);
+    check('Folder bases accept path segments (including encoded ? and #) but reject every query or fragment delimiter',
+      !!resolved[0] && !!resolved[1] && resolved[0] !== resolved[1] && resolved.slice(2).every(key => key === null), resolved);
     const roots = await p.evaluate(urls => {
       const c = window.__canvas, original = window.fetch;
       window.fetch = (input, init) => {

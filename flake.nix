@@ -38,6 +38,8 @@
       packages.${system} = {
         default = workbench;
         inherit
+          edwin-web
+          edwind
           workbench
           workbench-web
           vendor

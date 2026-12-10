@@ -12,6 +12,7 @@ import { newSketch, newWeb } from '../cards/create';
 import { $, $$, clamp, clipboardHeld, MOTION, reduceMotion, store } from '../core/dom';
 import { clean, live, nodeList, penSeen, S, setBoard, setInkColor, setPenSeen, setToolName, tool, viewport,
   world } from '../core/state';
+import { appPath } from '../core/urls';
 import { focusEnd, openToday } from '../pages/links';
 import { pageSetText } from '../pages/text-doc';
 import { FOCUS } from '../places/focus';
@@ -317,7 +318,7 @@ function requestReset(): void {
     message: 'This removes all cards and cannot be undone. Running sessions are left alone.',
   }, () => {
     if (S !== board) return toast('The board changed. Request reset again.');
-    fetch('/api/board', { method: 'PUT', redirect: 'manual', headers: boardWriteHeaders(), body: '{"v":0}' }).then(r => {
+    fetch(appPath('/api/board'), { method: 'PUT', redirect: 'manual', headers: boardWriteHeaders(), body: '{"v":0}' }).then(r => {
       if (r.status === 412) return boardChanged(null);
       if (r.status !== 204) throw new Error();
       setBoard(null!); clearTimeout(saveT);

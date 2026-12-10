@@ -10,6 +10,7 @@
  *   {t:'tool_result'|'tool_error', id, callId, result|message}   the page answering a tool round-trip
  *   {t:'cancel', id}                           the page's AbortSignal fired
  *   {t:'leader'}                               request keyboard handoff, not a host key or command
+ *   {t:'link', href}                           submit an HTTP(S) link for separate host review
  *   {t:'keys', keys:{leader}}   (host -> page) the leader changed; hello.keys is the first one
  *   {t:'touch', phase, touches:[{id,x,y}]}     the fingers down in the page after a touch event (frame CSS pixels)
  *   {t:'pinch', on}             (host -> page) the board pinches with a finger of this page: scroll nothing meanwhile
@@ -34,6 +35,7 @@
     | { t: 'call'; id: string; cap: string; method: string; args: unknown }
     | { t: 'cancel'; id: string }
     | { t: 'leader' }
+    | { t: 'link'; href: string }
     | { t: 'touch'; phase: 'start' | 'move' | 'end'; touches: { id: number; x: number; y: number }[] }
     | { t: 'tool_result'; id: string; callId: string; result: string }
     | { t: 'tool_error'; id: string; callId: string; message: string };
@@ -128,8 +130,7 @@
   // ---------------------------------------------------------------- handshake: ask the host for a port
   const ch = new MessageChannel();
   port = ch.port1; port.onmessage = onMessage;
-  const say = () => { try { window.parent.postMessage({ wb: 'hello', contract: CONTRACT }, '*', [ch.port2]); } catch {} };
-  if (window.parent !== window) say();
+  if (window.top !== window) window.top?.postMessage({ wb: 'hello', contract: CONTRACT }, '*', [ch.port2]);
 
   // ---------------------------------------------------------------- namespaces
   const freeze = <T,>(o: T): T => Object.freeze(o);
@@ -253,6 +254,26 @@
     memo.set(name, p); return p;
   }
   window.wb = freeze({ use });
+  // The trusted embedding document, not this listener, prevents navigation.
+  // Respect an author's own click handlers and keep same-document anchors local.
+  const link = (event: MouseEvent) => {
+    if (!event.isTrusted || event.defaultPrevented || event.button !== (event.type === 'auxclick' ? 1 : 0)) return;
+    const anchor = event.composedPath().find(el => el instanceof HTMLAnchorElement || el instanceof HTMLAreaElement || el instanceof SVGAElement);
+    if (!(anchor instanceof Element)) return;
+    const href = anchor.getAttribute('href') ?? anchor.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    if (!href || href.length > 8192 || !href.trim()) return;
+    if (href.trimStart().startsWith('#')) {
+      // srcdoc's inherited base URL is the board, not the current artifact URL.
+      event.preventDefault(); location.hash = href.trim(); return;
+    }
+    let url: URL;
+    try { url = new URL(href, document.baseURI); } catch { return; }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+    event.preventDefault();
+    if (url.href.length <= 8192) send({ t: 'link', href: url.href });
+  };
+  window.addEventListener('click', link);
+  window.addEventListener('auxclick', link);
   // Ordinary keys belong to this opaque document. The configured leader only requests
   // handoff to the host menu; it never sends a key sequence or command name.
   const leaderOf = (e: KeyboardEvent) => e.key === 'F1' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey ? '<f1>'

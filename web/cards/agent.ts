@@ -3,7 +3,7 @@ import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
-import { $, $$, clamp, el } from '../core/dom';
+import { $, $$, clamp, el, randomId } from '../core/dom';
 import { activeId, FR, live, nodeList, S } from '../core/state';
 import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, registerAcpEditorCommands } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
@@ -823,9 +823,7 @@ export class AcpBackend implements CardBackend {
   submit() {
     const text = this.L.ta.value;
     if (this.parked || !text.trim() || this.composerLocked || this.editor) return;
-    // Only the composer needs a replayable acknowledgement. Plain HTTP may not expose randomUUID.
-    const id = crypto.randomUUID?.() ??
-      Array.from(crypto.getRandomValues(new Uint32Array(4)), x => x.toString(16).padStart(8, '0')).join('');
+    const id = randomId();
     try { this.sendPrompt(text, id); } catch (e) { toast(e.message); return; }
     this.submission = { id, text };
     this.sending = this.L.ta.readOnly = true;

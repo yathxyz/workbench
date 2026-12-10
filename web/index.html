@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="workbench-shell" content="1">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Workbench</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/JetBrainsMonoNerdFontMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="fonts/fonts.css">
 <link rel="stylesheet" href="vendor/xterm.css">
@@ -31,6 +33,7 @@
   <div class="grp"><button class="tb" id="toggle-tree" data-key-tip="wb-tree-toggle" data-tip="Folder tree">Folders</button><button class="tb" id="view-name" data-chrome-command="wb-view-select" data-key-tip="wb-view-select" data-tip="Switch view">Canvas</button></div>
   <button class="tb" id="grant-review" disabled title="Review a pending artifact permission request">Permissions</button>
   <button class="tb" id="navigation-review" disabled title="Review a pending artifact navigation request">View request</button>
+  <button class="tb" id="artifact-link-review" hidden title="Review a pending artifact link">Link request</button>
   <button class="search" id="open-palette" data-chrome-command="wb-palette-open" title="Search everything and run any command"><span>Search or run a command</span><kbd class="k-pal" hidden></kbd></button>
   <div class="grp c-only"><button class="tb" id="toggle-draw" data-chrome-command="wb-toolbar-draw" data-key-tip="wb-toolbar-draw" data-tip="Drawing tools. A stylus always writes.">✎ Draw</button><button class="tb" id="toggle-new" data-chrome-command="wb-toolbar-new" data-key-tip="wb-toolbar-new" data-tip="Add shells, agents, web windows, artifacts, sketches, folders">+ New</button><button class="tb" id="open-help" data-chrome-command="wb-help" data-key-tip="wb-help" data-tip="Help">?</button></div>
   <div class="grp c-only dock" id="dock-draw" role="toolbar" aria-label="Drawing tools" hidden>
@@ -296,6 +299,15 @@
   <p>Opening it can start a sandboxed artifact, edit or create a buffer, change the canvas layout, or attach, resize and mark a live session as read.</p>
   <button class="tb" id="navigation-cancel" autofocus>Cancel</button>
   <button class="tb" id="navigation-open">Open in view</button>
+</dialog>
+<dialog id="artifact-link-dialog" class="tk-dialog" aria-labelledby="artifact-link-title" aria-describedby="artifact-link-details">
+  <h3 id="artifact-link-title">Open the requested link?</h3>
+  <div id="artifact-link-details" dir="ltr">
+    <p>Artifact name: <bdi id="artifact-link-name" dir="auto"></bdi></p>
+    <p>Artifact ID: <bdi id="artifact-link-id" dir="ltr"></bdi></p>
+    <p>Address: <bdi id="artifact-link-address" dir="ltr"></bdi></p>
+  </div>
+  <div class="ex-btns"><button class="tb" id="artifact-link-deny" autofocus>Deny</button><button class="tb" id="artifact-link-open">Open in new tab</button></div>
 </dialog>
 
 <div id="ask" class="overlay" hidden>
