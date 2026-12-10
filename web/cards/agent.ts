@@ -243,7 +243,7 @@ export class AcpTranscript {
   }
   private journalAtPoint() {
     const b = ACP_READERS.get(this.buf);
-    return b && this.mounted && !b.cleared && b.epoch === this.epoch ? b : undefined;
+    return b && this.mounted && b.matchesReaderJournal(this.epoch, this.host) ? b : undefined;
   }
   private rangeAtPoint(pt: number) {
     const b = this.journalAtPoint();
@@ -550,7 +550,7 @@ export class AcpTranscript {
     if (action === 'fold' || action === 'fold-all' || tools) {
       // Before the scheduled first/reset paint, point and preferences can still belong to
       // the old generation. Use the normal render transition before acting on the new one.
-      if (this.epoch !== backend.epoch || backend.cleared) {
+      if (!backend.matchesReaderJournal(this.epoch, this.host)) {
         backend.render();
         if (backend.transcript !== this) return;
       }
@@ -1492,6 +1492,9 @@ export class AcpBackend implements CardBackend {
     document.addEventListener('pointercancel', release, options);
     document.addEventListener('pointerover', end => { if (!end.buttons) release(end); }, options);
     window.addEventListener('blur', release, options);
+  }
+  matchesReaderJournal(epoch: number | null, host: string | undefined) {
+    return !this.cleared && this.epoch === epoch && this.sessionHost === host;
   }
   removalAttachment(): BoardSessionAttachment | null {
     if (this.attachment !== undefined) return this.attachment;

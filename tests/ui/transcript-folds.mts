@@ -81,6 +81,9 @@ export async function foldRegressions(page: Page) {
       const c = window.__canvas, sid = c.live.$agents.backend.n.id;
       c.setView('canvas'); c.meshOpen(sid);
       const b = c.live.$agents.backend, r = b.transcript, buf: EdwinBuffer = r.buf;
+      // The listed epoch is already pinned, but only hello establishes the source host.
+      // Make the initial empty paint deterministic instead of racing it against the socket.
+      b.render();
       await new Promise<void>(resolve => b.ws.addEventListener('message', () => resolve(), { once: true }));
       if (!b.helloSeen) throw new Error('Expected hello on the newly attached reader');
       b.fold({ e: 'prompt', seq: b.seq + 1, ts: 1000, prompt: [{ type: 'text', text: 'early turn' }] });
