@@ -129,6 +129,11 @@ export function removeCards(nodes: BoardNode[]): () => void {
     if (id && S.nodes[id]) original.set(id, S.nodes[id]);
   };
   const same = (id: string) => !!S.nodes[id] && S.nodes[id] === original.get(id);
+  // A perspective stashes manual folders separately from the folders it shows.
+  const manualFolder = (id: string) => {
+    const n = S.manual?.frames?.[id] ?? S.nodes[id];
+    return n?.kind === 'frame' && !n.derived ? n : undefined;
+  };
   const snap = DESK.snap, manual = S.manual, overlay = OVL.saved;
   const stored = snap || manual || OVL.on ? manualNodes() : null;
   const cards = nodes.map(n => {
@@ -136,8 +141,9 @@ export function removeCards(nodes: BoardNode[]): () => void {
     const overlayRect = overlay[n.id];
     const underOverlay = overlayRect ? { ...shown, ...overlayRect } : shown;
     const base = stored?.[n.id] ? geometry(stored[n.id]) : underOverlay;
-    track(n.id); track(shown.in); track(underOverlay.in); track(base.in);
-    return { n, shown, underOverlay, overlaid: !!overlayRect, base, z: live[n.id]?.el.style.zIndex, session: captureCardSession(n, live[n.id]) };
+    const baseFolder = base.in ? manualFolder(base.in) : undefined;
+    track(n.id); track(shown.in); track(underOverlay.in);
+    return { n, shown, underOverlay, overlaid: !!overlayRect, base, baseFolder, z: live[n.id]?.el.style.zIndex, session: captureCardSession(n, live[n.id]) };
   });
   for (const n of nodes) quietPty(live[n.id]);
   const desks = [...deskList(), ...(DESK.smart ? [DESK.smart] : [])], shownDesk = deskAt(DESK.cur);
@@ -232,7 +238,9 @@ export function removeCards(nodes: BoardNode[]): () => void {
   return () => {
     if (undone || S !== board) return;
     undone = true;
+    const hiddenFrames = S.manual?.frames;
     const restored = new Set(cards.filter(({ n }) => !Object.hasOwn(S.nodes, n.id) && !live[n.id] &&
+      (!hiddenFrames || !Object.hasOwn(hiddenFrames, n.id)) &&
       (manual === S.manual || n.kind !== 'ghost' && !(n.kind === 'frame' && n.derived))).map(({ n }) => n.id));
     if (!restored.size) return;
     for (const n of nodes) if (restored.has(n.id)) S.nodes[n.id] = n;
@@ -252,13 +260,14 @@ export function removeCards(nodes: BoardNode[]): () => void {
     }
     restoreOverlay(OVL.ids, id => restored.has(id) && !OVL.ids.includes(id));
     const newBase = DESK.snap || S.manual, samePlace = snap === DESK.snap && manual === S.manual;
-    for (const { n, shown, underOverlay, overlaid, base } of cards) if (restored.has(n.id)) {
+    for (const { n, shown, underOverlay, overlaid, base, baseFolder } of cards) if (restored.has(n.id)) {
       const id = n.id;
-      setGeometry(n, samePlace ? underOverlay : base, same);
-      const baseParent = base.in && same(base.in) ? base.in : null;
+      const baseParent = baseFolder && manualFolder(baseFolder.id) === baseFolder ? baseFolder : null;
+      if (samePlace) setGeometry(n, underOverlay, same);
+      else setGeometry(n, base, id => !!baseParent && S.nodes[id] === baseParent);
       if (newBase) {
         newBase.pos[id] = [base.x, base.y, base.w, base.h];
-        newBase.in[id] = baseParent;
+        newBase.in[id] = baseParent?.id ?? null;
         if (base.order !== undefined) newBase.order[id] = base.order;
         if (newBase.frames && n.kind === 'frame' && !n.derived) newBase.frames[id] = n;
       }
@@ -285,10 +294,11 @@ export function removeCards(nodes: BoardNode[]): () => void {
       }
     }
     for (const { n, old, up } of hiddenParents) {
-      if (S.nodes[n.id] !== n || !same(old)) continue;
+      const parent = gone.get(old);
+      if (S.nodes[n.id] !== n || !parent || manualFolder(old) !== parent) continue;
       const id = n.id;
       if (newBase && (newBase.in[id] || null) === up) newBase.in[id] = old;
-      else if (!samePlace && !OVL.saved[id] && (n.in || null) === up && (!DESK.cur || !deskOff(S.nodes[old]))) n.in = old;
+      else if (!samePlace && !OVL.saved[id] && (n.in || null) === up && S.nodes[old] === parent && !deskOff(parent)) n.in = old;
     }
     for (const { n, ovl, old, up } of overlayParents) {
       if (S.nodes[n.id] !== n || !same(old)) continue;
