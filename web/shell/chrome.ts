@@ -90,6 +90,7 @@ function renderHelpKeys(): void {
 
 export function refreshKeyLabels(): void {
   const tips = $$('[data-key-tip]'), names = tips.map(elt => elt.dataset.keyTip!);
+  names.push('wb-palette-open');
   if (!$('#palette')!.hidden) for (const it of palItems) if (it.name) names.push(it.name);
   const keyOf = shortcuts(names);
   for (const elt of tips) {
@@ -100,7 +101,8 @@ export function refreshKeyLabels(): void {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const shortcut = keys.find(r => r.key.startsWith(mac ? '<super-' : 'C-')) ?? keys[0];
   const badge = $('.k-pal')!;
-  badge.hidden = !shortcut; badge.textContent = shortcut?.keys || '';
+  const badgeText = shortcut?.keys ?? keyOf.get('wb-palette-open');
+  badge.hidden = !badgeText; badge.textContent = badgeText || '';
   const cancel = rows('dialog').find(r => r.cmd === 'wb-overlay-close')?.keys;
   $('#ask-close-key')!.textContent = cancel ? ` · ${cancel} to cancel` : '';
   refreshPaletteKeys(keyOf);

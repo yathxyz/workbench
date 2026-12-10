@@ -656,7 +656,7 @@ interface PaletteItem {
   s?: string;                          // a secondary line
   name?: string; argument?: string | number; place?: BoardPoint | null;
   run?: () => unknown;
-  score?: number; keys?: string; when?: (() => unknown) | null; cmd?: boolean; keepOpen?: boolean;
+  score?: number; keepOpen?: boolean;
   idx?: number[];                      // the label's characters fuzzy() matched
 }
 /* A bar across the top of the board (BARS, line 354): text and its buttons, each a handler or a URL. */

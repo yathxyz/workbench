@@ -87,7 +87,7 @@ export const viewCommands = {
     if (!image) return [];
     const { L } = image;
     return L.commandNames().filter(n => !available.has(n) || available.get(n)!()).map(name => ({
-      k: 'command', cmd: true, name, l: commandLabel(name),
+      k: 'command', name, l: commandLabel(name),
     }));
   },
 };

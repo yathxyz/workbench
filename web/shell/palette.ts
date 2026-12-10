@@ -212,8 +212,10 @@ export function registerPalette(): void {
   viewCommands.bind('palette', 'ESC', close);
 
   cmd('wb-new-page', 'New page…', () => VIEW === 'editor' ? askEditorPage() : askName('New page name', '', name => openPage(name)));
-  viewCommands.register('wb-view-save', 'Save this view as…', (name?: string) => {
+  viewCommands.register('wb-view-save', 'Save this view as…', (input?: string) => {
+    const name = input?.trim();
     if (!name) { openPalette('>save '); return; }
-    S.views[name] = { ...cam() }; dirty(); toast(`View “${name}” saved. Find it in the palette.`);
+    Object.defineProperty(S.views, name, { value: { ...cam() }, configurable: true, enumerable: true, writable: true });
+    dirty(); toast(`View “${name}” saved. Find it in the palette.`);
   }, { optional: 'string' });
 }

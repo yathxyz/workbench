@@ -106,7 +106,13 @@ await section('Local commands precede the editable socket and daemon init rebind
     let packageRuntime = false;
     p.on('request', r => { if (new URL(r.url()).pathname.startsWith('/vendor/edwin/')) packageRuntime = true; });
     if (await control('stop edit') !== 'stopped') throw Error('Could not stop edwind');
-    await writeFile(init, `(when (bound? 'wb-global-map) (define-key wb-global-map "M-2" 'wb-view-graph))\n`);
+    const board = path.join(stateDir, 'cold-board.json');
+    const art = { id: 'cold-boot', kind: 'artifact', name: 'Cold boot artifact', html: '<p>Cold boot</p>',
+      x: 40, y: 80, w: 240, h: 160, capabilities: {}, db: { docs: {} } };
+    await writeFile(board, JSON.stringify({ v: 5, nodes: { [art.id]: art }, cam: { x: 0, y: 0, z: 1 }, edges: [] }));
+    if (await control('board ' + board) !== 'board') throw Error('Could not install board fixture');
+    await writeFile(init, `(when (and (bound? 'wb-global-map) (bound? 'wb-view-artifact:cold-boot))
+  (define-key wb-global-map "M-2" 'wb-view-graph))\n`);
     await p.addInitScript(() => {
       window.WebSocket = new Proxy(window.WebSocket, { construct(socket, args, subtype) {
         if (new URL(args[0], location.href).pathname === '/edit' && !Reflect.has(window, '__commandsBeforeEdit')) {
