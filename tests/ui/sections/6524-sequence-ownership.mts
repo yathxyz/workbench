@@ -34,7 +34,7 @@ await section('Key sequences and replay stay with their originating surface and 
     const term = p.locator(`.node[data-id="${fixture.term}"] .xterm-helper-textarea`);
     const leader = () => p.keyboard.press('Control+Space');
     const submap = async () => { await leader(); await menu.waitFor(); await p.keyboard.press('v'); };
-    const hits = () => p.evaluate(() => window.L.get('wb-review-sequence-hits'));
+    const hits = () => p.evaluate(() => Number(window.L.get('wb-review-sequence-hits')));
     const blur = () => p.evaluate(() => (document.activeElement as HTMLElement)?.blur());
     const show = (view: string) => p.evaluate(view => window.__canvas.openView(view), view);
 

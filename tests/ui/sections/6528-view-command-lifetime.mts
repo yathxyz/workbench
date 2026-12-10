@@ -260,7 +260,7 @@ await section('Unrecoverable Canvas geometry deletions need separate approval', 
       ['wb-sketch-clear', 'sketch', 'strokes', 'test-stroke'],
     ] as const) {
       const request = () => p.evaluate(async ({ command, target }) => { await window.L.call(command, [target]); }, { command, target });
-      const exists = () => p.evaluate(({ list, removed }) => window.__canvas.S[list].some(e => e.id === removed), { list, removed });
+      const exists = () => p.evaluate(({ list, removed }) => (window.__canvas.S as Board)[list].some(e => e.id === removed), { list, removed });
       await request();
       const native = await dialog.isVisible();
       check(`${command} requests a native confirmation before removing anything`, native && await exists());
