@@ -447,6 +447,9 @@ export async function focusFlights(p: Page, shell: string) {
       const expected = await geometry();
       await p.evaluate(({ target, id, shell }) => {
         const C = window.__canvas; C.goAddr(target); C.goAddr(C.addrOf(C.S.nodes[shell])); C.focusOpen(C.S.nodes[id]);
+        // The URL changes before the hashchange consumer restores the canvas.
+        // Exercise a passive address tick in precisely that interval.
+        if (target === 'board:/') addEventListener('popstate', () => C.hashSync(), { once: true });
       }, { target, id, shell });
       await p.goBack();
       const landed = await until(() => p.evaluate(target => decodeURIComponent(location.hash.slice(1)) === target && !window.__canvas.LOD.busy(), target));
