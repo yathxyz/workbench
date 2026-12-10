@@ -1,4 +1,3 @@
-import { copyText } from '../board/connection';
 import { DESK, dirty } from '../board/persistence';
 import { inkBox } from '../board/tools';
 import { SNAP } from '../canvas/arrangement';
@@ -20,6 +19,7 @@ import { FOCUS } from '../places/focus';
 import { perspCur } from '../places/perspectives';
 import { WS } from '../places/workspace';
 import { refreshKeyLabels, toast } from './chrome';
+import { editorClipboardTarget, registerClipboardActions, terminalClipboardTarget } from './clipboard-actions';
 import { keyInterior } from './keyboard';
 import { frLeaderBind, invoke, keyName, label, leaderMap, passLeaderToEdwin, rows } from './host-keys';
 import { closeOverlays, cmd, onCanvas, openPicker, palItems, renderPalette, setPaletteSelection } from './palette';
@@ -190,10 +190,6 @@ export function cardActions() {
 // button itself (tmux's own menu). The menu key and Shift-F10 open it for what has the keys (a terminal, an Edwin frame),
 // else for the selected card on the canvas; a touch long-press is the same event, and it stops the pan the finger started.
 // Where there is nothing to offer (the side pane, the other views) the browser's menu stays.
-function clipRead(then: (text: string) => void) {
-  const no = () => toast('The browser did not let the page read the clipboard: paste with Ctrl-Shift-V or Ctrl-V.');
-  try { navigator.clipboard.readText().then(t => t && then(t), no); } catch { no(); }
-}
 // pt: the pointer (a mouse right-click). Ink takes no pointer events, so the selected strokes are hit by their box.
 /* What a right-click is on: the selection, a shape, an edge, a node, or the canvas (inside: the viewport, not the tree). */
 interface CtxMenuTarget { sel?: boolean; shape?: Shape; edge?: Edge; node?: BoardNode; canvas?: boolean; inside?: boolean }
@@ -244,6 +240,7 @@ export function arrangeDone(cancel: boolean) {
 }
 
 export function registerActions(): void {
+  registerClipboardActions();
   cmd('wb-new-page-here', 'New page here', onCanvas(newPage));
   viewCommands.register('wb-card-pipe-to', 'Pipe to… (pick the target with hints)', id => {
     const n = id === undefined ? activeNode() : S.nodes[id];
@@ -266,21 +263,14 @@ export function registerActions(): void {
     let at = { x: ev.clientX, y: ev.clientY };
     if (kb) { const r = (xt || fe || from).getBoundingClientRect(); at = { x: r.left + 12, y: r.top + 12 }; }
     const tg: CtxMenuTarget | null = act ? { node: act } : menuTarget(from, kb ? null : at), n = tg?.node, items: PaletteItem[] = [];
-    const term = n ? live[n.id]?.term : TL?.term;
-    if (term) items.push({ k: 'terminal', l: 'Copy', s: term.hasSelection() ? '' : 'nothing selected', run: () => { const s = term.getSelection(); s ? copyText(s) : toast('Select some text in the terminal first.'); term.focus(); } },
-      { k: 'terminal', l: 'Paste', run: () => clipRead(s => { term.paste(s); term.focus(); }) });
+    const term = terminalClipboardTarget(n ? live[n.id] : TL ?? undefined);
+    if (term) items.push({ k: 'terminal', l: 'Copy', s: term.terminal.hasSelection() ? '' : 'nothing selected', name: 'wb-terminal-copy' },
+      { k: 'terminal', l: 'Paste', name: 'wb-terminal-paste' });
     const ef = FR.ready && (n && FR.byFrame.has(live[n.id]?.frame as EdwinFrame) ? live[n.id].frame as EdwinFrame : fe && FR.Ed!.E.frames.find(f => f.root === fe));
-    if (ef) {
-      const Ed = FR.Ed!, here = fe && !kb ? at : null;
-      items.push({ k: 'edwin', l: 'Copy the region', run: () => { ef.focus(); Ed.selectFrame(ef); Ed.feedKey('<cmd:kill-ring-save>'); } },
-        { k: 'edwin', l: here ? 'Paste here' : 'Paste', run: () => clipRead(s => {
-          ef.focus(); Ed.selectFrame(ef);
-          const w = here && Ed.windowAt(here.x, here.y), p = w ? Ed.posFromPoint(here.x, here.y, w) : null;   // point to the click, as a click puts it
-          if (p !== null) { if (w !== Ed.E.sel) Ed.selectWindow(w!); w!.buffer.pt = p; w!.buffer.markActive = false; }
-          Ed.E.pasteText = s; Ed.feedKey('<cmd:clipboard-yank>');
-        }) });
-    }
-    let title = term ? 'Terminal' : ef ? 'Edwin' : 'Actions';
+    const editor = editorClipboardTarget(ef || null, fe && !kb ? at : undefined);
+    if (editor) items.push({ k: 'edwin', l: 'Copy the region', name: 'wb-edwin-copy-region' },
+      { k: 'edwin', l: editor.point === null ? 'Paste' : 'Paste here', name: 'wb-edwin-paste' });
+    let title = term ? 'Terminal' : editor ? 'Edwin' : 'Actions';
     if (tg?.sel) {
       title = 'Selection';
       for (const c of viewCommands.items()) if (c.name && SELECTION_COMMANDS.includes(c.name) && (c.name !== 'wb-compact' || PICKED.size))
@@ -311,6 +301,6 @@ export function registerActions(): void {
       pointers.clear(); clearPinch(); viewport.classList.remove('panning'); GLIDE.ok = false;
     }
     if (tg?.shape) { selectShape(tg.shape.id); renderShapes(); }
-    openPicker(title, items, at);
+    openPicker(title, items, at, term ?? editor);
   }, true);
 }

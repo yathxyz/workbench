@@ -385,8 +385,56 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' }); await sleep(150);
   await p.mouse.click(pts.out.x, pts.out.y); await sleep(150); r.outside = { keys: await keys(), open: (await st()).open };
   await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' }); await sleep(150);
-  await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('#pal-list .pi')].find(x => x.querySelector('.l')!.textContent === 'Copy')?.click()); await sleep(150);
+  const commandRow = (name: string) => p.locator(`#pal-list .pi[data-command="${name}"]`);
+  await commandRow('wb-terminal-copy').click(); await sleep(150);
   r.copy = await keys();
+  const previousCopy = await p.evaluateHandle(() => {
+    const L = window.L, previous = L.get('wb-terminal-copy');
+    L.evalText('(define-command (wb-terminal-copy) "N66 copy rebind." (interactive) (message "N66 copy rebind ran"))');
+    return previous;
+  });
+  try {
+    await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' });
+    await commandRow('wb-terminal-copy').click();
+    await p.waitForFunction(() => window.Ed.E.buffers.some(b => b.name === '*Messages*' && b.text.includes('N66 copy rebind ran')));
+    check('N66: terminal Copy in the context menu invokes the redefined Edwin command', !!await until(keys));
+  } finally { await previousCopy.evaluate(previous => window.L.set('wb-terminal-copy', previous)); await previousCopy.dispose(); }
+
+  await p.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(p.url()).origin });
+  const holdClipboard = () => p.evaluateHandle(() => {
+    const clipboard = navigator.clipboard, readText = clipboard.readText, gate = Promise.withResolvers<void>();
+    let read = false;
+    clipboard.readText = async () => {
+      const text = await readText.call(clipboard);
+      read = true; await gate.promise; return text;
+    };
+    return { get read() { return read; }, release() { clipboard.readText = readText; gate.resolve(); } };
+  });
+  const terminalInput = await p.evaluateHandle(id => {
+    const events: string[] = [], listener = window.__canvas.live[id].term.onData((data: string) => events.push(data));
+    return { events, listener };
+  }, ids.sh);
+  try {
+    await p.waitForFunction(id => { const b = window.__canvas.live[id].backend; return b.helloSeen && !b.dead; }, ids.sh);
+    await p.evaluate(() => navigator.clipboard.writeText('n66-clipboard'));
+    await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' });
+    await commandRow('wb-terminal-paste').click();
+    check('N66: terminal Paste uses the actual browser clipboard', !!await until(() => terminalInput.evaluate(o => o.events.some(text => text.includes('n66-clipboard')))));
+
+    await p.evaluate(() => navigator.clipboard.writeText('\n'));
+    const pending = await holdClipboard();
+    try {
+      await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' });
+      await commandRow('wb-terminal-paste').click();
+      if (!await until(() => pending.evaluate(o => o.read))) throw new Error('The terminal Paste did not start a clipboard read');
+      await p.evaluate(id => window.__canvas.live[id].backend.end(true), ids.sh);
+      await p.waitForFunction(id => window.__canvas.live[id].backend.dead, ids.sh);
+      await pending.evaluate(o => o.release());
+      await p.waitForFunction(() => document.getElementById('toast')!.textContent!.includes('Paste cancelled: the terminal target changed'));
+      check('N66: a newline clipboard response cannot restart a terminal that ended during the request',
+        await p.evaluate(id => window.__canvas.live[id].backend.dead, ids.sh) && await terminalInput.evaluate(o => !o.events.some(text => text.includes('\r'))));
+    } finally { await pending.evaluate(o => o.release()); await pending.dispose(); }
+  } finally { await terminalInput.evaluate(o => o.listener.dispose()); await terminalInput.dispose(); }
   // the menu key with the keys in the docked terminal while the canvas shell stays the selected card
   await p.evaluate(() => { const C = window.__canvas; if (!(document.body.classList.contains('side-open') && C.S.sideTab === 'term')) C.toggleDockTerm(); });
   await sleep(500);
@@ -427,6 +475,58 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
       && r.f10.open && r.f10.title === 'Canvas' && pal(r.f10).includes('New page here') && Math.abs(r.f10.x - out2.x) < 24 && Math.abs(r.f10.y - out2.y) < 24
       && r.ink.n === 2 && r.ink.open && r.ink.title === 'Selection' && !r.status.open && r.status.native,
     JSON.stringify(r));
+
+  // Paste here is tied to the clicked Edwin window and coordinate, not the
+  // palette input, a subsequent buffer, or the cursor that was elsewhere.
+  await p.evaluate(async () => {
+    await window.__canvas.openView('editor-layout', { kind: 'scratch', id: 'N66 Clipboard' });
+    const b = window.Ed.E.current!;
+    b.pt = 0; window.L.call('insert', ['left right']); b.mark = 0; b.pt = 4; b.markActive = true;
+    window.Ed.scheduleRender();
+  });
+  const rightClickStart = async (prefix: string) => {
+    const point = await p.evaluate(prefix => {
+      const line = [...window.Ed.E.frame!.root.querySelectorAll('.ln')].find(el => el.textContent?.startsWith(prefix));
+      if (!line) throw new Error('The active Edwin frame did not render ' + prefix);
+      const glyph = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode()!;
+      const range = document.createRange();
+      range.setStart(glyph, 0); range.setEnd(glyph, 1);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left + rect.width * 0.2, y: rect.top + rect.height * 0.5 };
+    }, prefix);
+    await p.mouse.click(point.x, point.y, { button: 'right' });
+    const menu = await st();
+    if (!menu.open || !menu.items.some(([label]) => label === 'Paste here')) throw new Error('Expected Paste here in the Edwin menu: ' + JSON.stringify({ point, menu }));
+  };
+  await p.keyboard.press('Control+Space'); await p.keyboard.press('/');
+  await p.locator('#pal-in').fill('>wb-edwin-copy-region'); await commandRow('wb-edwin-copy-region').click();
+  check('N66: the generic palette can copy the region of its originating Edwin window', await p.evaluate(() => window.L.call('current-kill', [0])) === 'left');
+  await p.evaluate(() => { window.Ed.E.current!.pt = 10; return navigator.clipboard.writeText('HERE:'); });
+  await rightClickStart('left right');
+  await commandRow('wb-edwin-paste').click({ timeout: 5000 });
+  await p.waitForFunction(() => window.Ed.E.current!.text.startsWith('HERE:left right'), undefined, { timeout: 5000 });
+
+  const pendingEdwin = await holdClipboard();
+  try {
+    await rightClickStart('HERE:left right');
+    await commandRow('wb-edwin-paste').click();
+    if (!await until(() => pendingEdwin.evaluate(o => o.read))) throw new Error('Edwin Paste here did not start a clipboard read');
+    const original = await p.evaluateHandle(() => {
+      const b = window.Ed.E.current!;
+      window.Ed.E.frame!.showBuffer(window.L.call('get-buffer-create', ['N66 Other Clipboard Buffer']));
+      return b;
+    });
+    try {
+      await pendingEdwin.evaluate(o => o.release());
+      await p.waitForFunction(() => document.getElementById('toast')!.textContent!.includes('Paste cancelled: the Edwin target changed'));
+      check('N66: Paste here cannot write into either buffer after its window changes buffers',
+        await original.evaluate(b => b.text === 'HERE:left right') && await p.evaluate(() => window.Ed.E.current!.text) === '');
+    } finally { await original.dispose(); }
+  } finally {
+    await pendingEdwin.evaluate(o => o.release()); await pendingEdwin.dispose();
+    await p.context().clearPermissions();
+    await p.evaluate(() => window.__canvas.openView('canvas'));
+  }
 }
 await p.evaluate(() => (document.activeElement as HTMLElement | null)!.blur());
 await p.evaluate(() => { const C = window.__canvas; const f = C.wsTop()[0]; C.wsEnter(f, true); });

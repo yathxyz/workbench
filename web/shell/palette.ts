@@ -11,6 +11,7 @@ import { openPage } from '../pages/links';
 import { pageAnchors, pageState } from '../pages/text-doc';
 import { deskOff } from '../places/desks';
 import { toast } from './chrome';
+import { type ClipboardTarget, clipboardTargetAt, withClipboardTarget } from './clipboard-actions';
 import { rows, shortcuts } from './host-keys';
 import { viewCommands } from './view-commands';
 import { askEditorPage, edOpen } from '../views/editor';
@@ -38,14 +39,16 @@ export function onCanvas(fn: () => unknown): () => unknown {
   return () => { if (VIEW !== 'canvas') setView('canvas'); return fn(); };
 }
 /* What the palette shows while a picker is open: its prompt and items, where it opened as a menu, and what had the keys. */
-interface PalettePick { prompt: string; items: PaletteItem[]; at: BoardPoint | null; ret: HTMLElement | null }
+interface PalettePick { prompt: string; items: PaletteItem[]; at: BoardPoint | null; ret: HTMLElement | null; clipboard: ClipboardTarget | null }
 export let PICK: PalettePick | null = null;  // a sub-list the palette shows instead of everything (pick a folder, a page name…)
+let paletteClipboard: ClipboardTarget | null = null;
 export function clearPalettePick(): void { PICK = null; }
 // at {x, y}: the palette opens there as a menu (the right-click menu), clamped to the window, with no scrim. The menu
 // remembers what had the keys (a terminal, an Edwin frame) and closing it gives them back, unless the pick moved them
-export function openPicker(prompt: string, items: PaletteItem[], at: BoardPoint | null = null) {
+export function openPicker(prompt: string, items: PaletteItem[], at: BoardPoint | null = null, clipboard: ClipboardTarget | null = null) {
   const a = document.activeElement as HTMLElement | null, ret = at && a && a !== document.body && !a.closest('#palette') ? a : null;
-  PICK = { prompt, items, at, ret }; openPalette(''); ($('#pal-in') as HTMLInputElement).placeholder = prompt;
+  paletteClipboard = null;
+  PICK = { prompt, items, at, ret, clipboard }; openPalette(''); ($('#pal-in') as HTMLInputElement).placeholder = prompt;
 }
 export function palSearch(q: string, includeCommands = true): PaletteItem[] {
   const out: PaletteItem[] = [], raw = q.trim(), ql = raw.toLowerCase();
@@ -109,6 +112,7 @@ function rank(list: PaletteItem[], ql: string, searchNames = false): PaletteItem
 }
 export function openPalette(prefill: string) {
   const P = $('#palette')!, box = $('.pal', P)!, at = PICK?.at;
+  if (!PICK && !P.contains(document.activeElement)) paletteClipboard = clipboardTargetAt(document.activeElement);
   P.hidden = false; const i = $('#pal-in') as HTMLInputElement; i.value = prefill; i.placeholder = PICK ? PICK.prompt : 'Search pages, shells, folders… or > for commands';
   i.focus(); i.setSelectionRange(prefill.length, prefill.length); renderPalette();
   P.classList.toggle('at', !!at); box.style.left = box.style.top = '';
@@ -135,7 +139,7 @@ export function closeOverlays() {
   const ret = PICK?.ret;
   document.querySelector<HTMLDialogElement>('#grant[open], #navigation-dialog[open]')?.close();   // dismissal settles the open decision as denial
   cancelAsk();
-  $$('.overlay').forEach(o => o.hidden = true); PICK = null;
+  $$('.overlay').forEach(o => o.hidden = true); PICK = null; paletteClipboard = null;
   if (ret) setTimeout(() => {   // after the press that closed it (its mousedown moves focus) and after the pick's own run
     const a = document.activeElement;
     if (!ret.isConnected || $$('.overlay').some(o => !o.hidden) || (a && a !== document.body && a !== $('#pal-in'))) return;   // a picker or prompt the pick opened keeps them
@@ -167,15 +171,16 @@ export function renderPalette() {
   refreshPaletteKeys();
 }
 async function runItem(it: PaletteItem) {
-  const picking = PICK !== null;
+  const picking = PICK !== null, clipboard = PICK ? PICK.clipboard : paletteClipboard;
+  const { name, argument } = it;
   if (!it.keepOpen) closeOverlays();
   if (it.place) PLACE.at = it.place;
   try {
-    if (it.name) {
-      await viewCommands.run(it.name, it.argument);
+    if (name) {
+      await withClipboardTarget(clipboard, () => viewCommands.run(name, argument));
       if (!picking) {
-        const r = S.recentCmds = (S.recentCmds || []).filter(t => t !== it.name && t !== it.l);
-        r.unshift(it.name); r.length = Math.min(r.length, 5); dirty();
+        const r = S.recentCmds = (S.recentCmds || []).filter(t => t !== name && t !== it.l);
+        r.unshift(name); r.length = Math.min(r.length, 5); dirty();
       }
     } else await it.run?.();
   } catch (e) { toast(e instanceof Error ? e.message : String(e), 6000); }
