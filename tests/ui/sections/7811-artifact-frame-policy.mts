@@ -34,14 +34,14 @@ await section('Artifact frame pins and closed network', async () => {
     const card = p.locator(`.node[data-id="${node}"]`), frameSel = `.node[data-id="${node}"] iframe`;
     const frame = async () => {
       await p.frameLocator(frameSel).locator('#policy-mark').waitFor({ state: 'attached', timeout: 5000 });
-      await p.waitForFunction(id => window.__canvas.live[id]?.hello, node, { timeout: 5000 });
+      await p.waitForFunction(id => window.__canvas.live[id]?.hello, artifact.id, { timeout: 5000 });
       return (await (await p.$(frameSel))!.contentFrame())!;
     };
     const publish = async (html: string) => {
       const r = await api('/api/artifact/' + node, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html, ifMatch: revision }) });
       if (!r.ok) throw new Error(await r.text());
       const j = await r.json(); revision = j.version;
-      await p.evaluate(id => { const C = window.__canvas; return C.artMount(C.S.nodes[id!], C.live[id!]); }, node);
+      await p.evaluate(id => { const C = window.__canvas; return C.artMount(C.S.nodes[id], C.live[id]); }, artifact.id);
     };
     const granted = (f: Frame) => f.evaluate(async () => (await wb.use('permissions')).state('db'));
     const approve = async (f: Frame) => {
@@ -122,6 +122,14 @@ await section('Artifact frame pins and closed network', async () => {
         const d = (el as HTMLElement).dataset;
         return d.script === 'denied' && d.css === 'denied' && d.cssImport === 'denied' && d.module === 'denied' && d.connect === 'denied' && !d.result;
       }), 3000) && requests.length === beforeRuntime, requests.slice(beforeRuntime));
+
+    await p.route('**/bridge.js', r => r.fulfill({ contentType: 'text/html', body: '<title>Sign in</title>' }));
+    await p.reload();
+    await notice.filter({ hasText: '/bridge.js' }).waitFor();
+    check('A proxy login document is not installed as artifact bridge code', (await card.locator('iframe').getAttribute('srcdoc')) === null);
+    await p.unroute('**/bridge.js');
+    await publish(report(scriptUrl, sri(script)));
+    check('A later artifact mount retries the serving bridge', (await measured(await frame())).result === '</script>');
   } finally {
     if (node) await p.evaluate(id => window.__canvas.removeNode(id!), node).catch(() => {});
     await p.close();

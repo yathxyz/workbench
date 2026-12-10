@@ -372,7 +372,9 @@ fn parse_origin(origin: &str) -> Result<(String, String)> {
     ensure!(
         !authority.is_empty()
             && !authority.contains(['/', '\\', '@', '?', '#', '%'])
-            && !authority.chars().any(|c| c.is_whitespace() || c.is_control()),
+            && !authority
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control()),
         bad("expected only a host and an optional port, with no path, query, fragment or user")
     );
     let port = if let Some(bracketed) = authority.strip_prefix('[') {

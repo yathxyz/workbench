@@ -31,11 +31,16 @@ const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user'
 const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data' };
 export const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
 export const ARTIFACT_KEYBOARD_HANDOFF = 'wb-artifact-keyboard-handoff';
-let BRIDGE_SRC: string | null = null;
-async function bridgeSrc(): Promise<string> {
-  if (BRIDGE_SRC) return BRIDGE_SRC;
-  try { BRIDGE_SRC = await (await fetch(appPath('/bridge.js'))).text(); } catch { BRIDGE_SRC = ''; }
-  return BRIDGE_SRC;
+let bridgeLoad: Promise<string> | undefined;
+function bridgeSrc(): Promise<string> {
+  const path = appPath('/bridge.js');
+  return bridgeLoad ??= fetch(path, { mode: 'same-origin', redirect: 'error' }).then(r => {
+    if (!r.ok || !/^(?:text|application)\/javascript(?:\s*;|$)/i.test(r.headers.get('Content-Type') || '')) throw new Error('not a Workbench script');
+    return r.text();
+  }).catch(e => {
+    bridgeLoad = undefined; // A failed sign-in or connection must not poison future mounts.
+    throw new Error(`Cannot load ${path}: ${e.message}`);
+  });
 }
 const ART_SKELETON = '<style>:root{color-scheme:light;box-sizing:border-box}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>';
 function wrapFragment(root: HTMLHtmlElement, bridge: string, standalone: boolean, theme: string): string {
@@ -1095,10 +1100,12 @@ async function publishFromPage(p: PageNode) {
   const board = S, scope = boardScope, head = n.head, generation = source.generation;
   const { name, id } = n, { name: pageName, buf: file, artifactOf } = p;
   const online = () => {
-    if (!navigator.onLine || NET.state !== 'up') throw new Error('Workbench is not online. Retry publication when connected.');
+    if (NET.state !== 'up') throw new Error('Workbench is not online. Retry publication when connected.');
   };
   const retain = new AbortController();
   try {
+    // A loopback-only browser can report offline while its Workbench server is reachable.
+    if (!navigator.onLine || NET.state !== 'up') await netKick();
     online();
     const text = await pageTextFull(p);
     const buf = file ? frBufOf(p) : null, version = buf?.ver;

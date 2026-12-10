@@ -61,7 +61,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
 
     await edit(source);
     await publish();
-    await fetch.waitFor();
+    await fetch.waitFor().catch(async () => { throw new Error('Missing author review: ' + await p.locator('#toast').textContent()); });
     check('Review lists distinct URLs and does not fetch until the host activates Fetch pins',
       await dialog.locator('li bdi').allTextContents().then(urls => urls.join(' ') === `${js} ${css}`) && !requests.length);
     await p.keyboard.press('Escape');
@@ -83,7 +83,8 @@ await section('Publish an artifact from a source page with reviewed pins', async
     await p.locator('#toast').filter({ hasText: 'Workbench is not online' }).waitFor();
     check('Offline publication neither fetches nor offers approval', requests.length === 2 && await dialog.isHidden() && await isOriginal());
     await p.context().setOffline(false);
-    await p.waitForFunction(() => navigator.onLine && window.__canvas.NET.state === 'up');
+    await p.evaluate(() => window.__canvas.netKick());
+    await p.waitForFunction(() => window.__canvas.NET.state === 'up');
 
     let since = requests.length;
     redirect = true;
