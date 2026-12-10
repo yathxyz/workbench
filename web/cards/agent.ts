@@ -45,7 +45,7 @@ interface AcpPermPending { kind: 'permission'; toolCall: JsonObject; options: Js
 interface AcpElicitPending { kind: 'elicitation'; request: JsonObject; toolCall?: undefined; options?: undefined; sent?: boolean }
 type AcpPending = (AcpPermPending | AcpElicitPending) & { item?: AcpNoteItem };
 /* What a request sent with a rid was, so its error can be reported (AcpBackend.rids). */
-interface AcpReqCtx { t: 'prompt' | 'set_mode' | 'set_config_option' | 'revive' | 'authenticate' | 'kill' | 'end' | 'permission' | 'elicitation'; req?: number; pending?: AcpPending; epoch?: number | null; submissionId?: string }
+interface AcpReqCtx { t: 'prompt' | 'set_mode' | 'set_config_option' | 'revive' | 'authenticate' | 'kill' | 'end' | 'permission' | 'elicitation'; req?: number; pending?: AcpPending; epoch?: number | null; submissionId?: string; retry?: boolean }
 type AcpAnswerRoute = { ws: WebSocket; epoch: number; host: string };
 const PERMISSION_EFFECT = {
   reject_once: 'Reject once', reject_always: 'Always reject',
@@ -798,6 +798,7 @@ export class AcpBackend implements CardBackend {
   transcriptTried = false;
   readonly commandTarget: string;
   private readonly viewer?: SessionRef;
+  private readonly takeViewerDraft?: () => AcpComposerDraft | undefined;
   private readonly attachment?: BoardSessionAttachment | null;
   private sessionHost?: string;
   #answerRoute?: AcpAnswerRoute;
@@ -808,8 +809,8 @@ export class AcpBackend implements CardBackend {
   #authSeq?: number;
   #authSent = false;
   get agents(): boolean { return this.viewer !== undefined; }
-  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, private readonly takeViewerDraft?: () => AcpComposerDraft | undefined) {
-    this.viewer = viewer;
+  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, takeViewerDraft?: () => AcpComposerDraft | undefined) {
+    this.viewer = viewer; this.takeViewerDraft = takeViewerDraft;
     this.commandTarget = `agent-presentation:${++presentationSerial}`;
     this.attachment = restoredAttachment(n);
     this.n = n; this.L = L; this.spawn = !this.agents && this.attachment === undefined && !!n._spawn; delete n._spawn;
@@ -828,9 +829,8 @@ export class AcpBackend implements CardBackend {
     return !this.parked && !this.disposed && root.isConnected && !root.closest('[hidden],[inert]') &&
       root.checkVisibility({ visibilityProperty: true }) && (this.agents || VIEW === 'canvas');
   }
-  private get heldSubmission() { return this.L.viewerVisible || this.promptSource ? this.submission : undefined; }
-  private get composerLocked() { return this.sending || !!this.heldSubmission; }
-  get canDiscardDraft() { return this.presented && !this.sending && !!this.heldSubmission; }
+  private get composerLocked() { return !!this.submission; }
+  get canDiscardDraft() { return this.presented && !this.sending && this.composerLocked; }
   state(): SessionState | '' { return this.gone || this.missing ? 'exited' : ACP_STATES.has(this.sum?.state) ? this.sum!.state : ''; }
   stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
   promptable(): boolean { return !this.disposed && !this.parked && !this.dead && !this.restarting && !this.#ending && !this.#exited &&
@@ -878,11 +878,9 @@ export class AcpBackend implements CardBackend {
       typeof m.info.host !== 'string' || (this.helloSeen && (m.t === 'hello' || m.info.createdAt !== this.epoch || m.info.host !== this.sessionHost)))) {
       this.goneElsewhere(); return;
     }
-    if (summary && !this.matchesViewer(m.info) || (summary || this.L.viewerVisible) && !this.matchesViewer(SESS[this.n.id])) {
-      this.goneElsewhere(); return;
-    }
+    const listed = SESS[this.n.id];
     if (summary && (!this.matchesEndpoint(m.info) || this.attachment && m.t === 'hello' && m.status === 'new') ||
-      SESS[this.n.id] && !this.matchesEndpoint(SESS[this.n.id])) {
+      (listed ? !this.matchesEndpoint(listed) : this.agents && (summary || this.L.viewerVisible))) {
       this.goneElsewhere(); return;
     }
     if (!this.helloSeen && m.t !== 'hello' && m.t !== 'error' && m.t !== 'gone') return;
@@ -979,7 +977,8 @@ export class AcpBackend implements CardBackend {
       }
     }
     if (ctx?.t === 'prompt' && ctx.submissionId && ctx.submissionId === this.submission?.id) {
-      if (!promptRefused(m.code)) this.sending = false;
+      // Refusing a resend does not prove that the *first* request was refused.
+      if (ctx.retry || !promptRefused(m.code)) { this.sending = false; this.pausePromptQueue(); }
       else this.draftEdited();
     }
     if (ctx?.t === 'set_mode') this.modeWanted = null;
@@ -1029,7 +1028,7 @@ export class AcpBackend implements CardBackend {
     if (!this.L.viewerVisible) this.maybeSeen();
   }
   send(m: AcpClientMsg, ctx?: AcpReqCtx): boolean {
-    if (m.t === 'permission' || m.t === 'elicitation' || m.t === 'authenticate') return false;
+    if (m.t === 'permission' || m.t === 'elicitation' || m.t === 'authenticate' || m.t === 'prompt') return false;
     return this.#send(m, ctx);
   }
   #send(m: AcpClientMsg, ctx?: AcpReqCtx): boolean {
@@ -1041,11 +1040,11 @@ export class AcpBackend implements CardBackend {
     if (ctx) { m.rid = ++this.rid; this.rids.set(m.rid, ctx); if (this.rids.size > 100) this.rids.delete(this.rids.keys().next().value!); }
     this.ws!.send(JSON.stringify(m)); return true;
   }
-  private sendPrompt(blocks: readonly JsonObject[], target?: PromptTarget, submissionId?: string) {
+  private sendPrompt(blocks: readonly JsonObject[], target: PromptTarget, submissionId: string, retry = false) {
     if (this.disposed || this.parked) throw new Error(this.n.name + ': the session viewer is hidden');
     const listed = SESS[this.n.id];
-    if (target && (!samePromptTarget(target, this.promptTarget()) ||
-        listed && (listed.kind !== 'acp' || listed.createdAt !== target.epoch || listed.host !== target.source)))
+    if (!samePromptTarget(target, this.promptTarget()) ||
+        listed && (listed.kind !== 'acp' || listed.createdAt !== target.epoch || listed.host !== target.source))
       throw new Error(this.n.name + ': this prompt belongs to a different session');
     if (!this.promptable()) {
       const s = this.sum!;
@@ -1053,26 +1052,35 @@ export class AcpBackend implements CardBackend {
     }
     if (!blocks.length || new TextEncoder().encode(JSON.stringify(blocks)).length > PROMPT_MAX)
       throw new Error(this.n.name + (blocks.length ? ': the prompt is over 8 MiB' : ': the prompt is empty'));
-    const epoch = target?.epoch ?? this.viewer?.epoch ?? this.attachment?.epoch ?? undefined;
-    if (!this.send({ t: 'prompt', blocks, epoch, submissionId },
-      { t: 'prompt', epoch, submissionId })) throw new Error(this.n.name + ' is not connected');
+    const epoch = target.epoch;
+    if (!this.#send({ t: 'prompt', blocks, epoch, submissionId },
+      { t: 'prompt', epoch, submissionId, retry })) throw new Error(this.n.name + ' is not connected');
   }
   submit() {
     const body = this.promptBody(), target = this.draftTarget ?? this.promptTarget();
     if (!target || !this.presented || !hasPrompt(body) || this.composerLocked || this.editor) return;
-    const prior = this.submission;
-    const id = prior?.text === body.text && samePromptTarget(prior.target, target) ? prior.id : randomId();
-    try { this.sendPrompt(promptBlocks(body), target, id); } catch (e) { toast(e.message); return; }
+    try { this.submitBody(body, target); } catch (e) { toast(e.message); }
+  }
+  private submitBody(body: PromptBody, target: PromptTarget, replaceComposer = false) {
+    const id = randomId();
+    this.sendPrompt(promptBlocks(body), target, id);
+    if (replaceComposer) {
+      this.finishPrompt(false, false);
+      if (this.L.ta.value !== body.text || this.promptSource) this.storeComposer(this.draftTarget ?? target, 'draft');
+      this.promptSource = this.draftTarget = undefined;
+      this.L.ta.value = body.text;
+    }
     this.submission = { ...body, id, target };
     this.sending = this.L.ta.readOnly = true;
     this.schedule();
   }
-  retrySubmission() {
-    const submission = this.heldSubmission, target = submission?.target ?? this.promptTarget();
-    if (!submission || !target || !this.presented || !this.promptable()) return;
+  retrySubmission(event: MouseEvent) {
+    const submission = this.submission, target = submission?.target;
+    if (!event.isTrusted || event.currentTarget !== $('.ag-retry', this.L.body) ||
+        !submission || !target || !this.canDiscardDraft || !this.promptable()) return;
     // The hub deduplicates this exact submission. If it already accepted it,
     // the retry won't produce another journal echo; keep the draft unconfirmed.
-    try { this.sendPrompt(promptBlocks(submission), target, submission.id); } catch (e) { toast(e.message); }
+    try { this.sendPrompt(promptBlocks(submission), target, submission.id, true); } catch (e) { toast(e.message); }
   }
   discardSubmission() {
     if (!this.canDiscardDraft) return;
@@ -1106,11 +1114,7 @@ export class AcpBackend implements CardBackend {
     const body = this.promptBody();
     if (!hasPrompt(body)) return;
     this.finishPrompt(false, false);
-    const submission = this.submission;
-    // Do not turn a submission without an echo into a fresh, sendable draft.
-    const entry = promptEntry(submission ? { text: submission.text, source: submission.source } : body,
-      submission?.target ?? target, submission ? 'uncertain' : state, submission?.id);
-    this.outbox = [...this.outbox, entry];
+    this.outbox = [...this.outbox, promptEntry(body, target, state)];
     this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.draftEdited();
   }
   private retireComposer() {
@@ -1373,9 +1377,11 @@ export class AcpBackend implements CardBackend {
     this.submission = undefined; this.sending = false; this.schedule();
   }
   input(d: string) {   // duck typing: a trailing \r prompts (or throws); anything else drafts into the composer
-    if (this.disposed || this.parked || this.heldSubmission) return;
+    if (this.disposed || this.parked || this.composerLocked) return;
     if (!d.endsWith('\r')) { this.draftEdited(true); this.L.ta.value += d; return; }
-    this.sendPrompt([{ type: 'text', text: d.slice(0, -1) }], this.promptTarget());
+    const target = this.promptTarget();
+    if (!target) throw new Error(this.n.name + ' is not connected');
+    this.submitBody({ text: d.slice(0, -1) }, target, true);
   }
   private echoed(text: string) {
     this.draftEdited();
@@ -1919,7 +1925,7 @@ export class AcpBackend implements CardBackend {
     const available = !off && this.promptable();
     go.disabled = !available || this.composerLocked || !!this.editor;
     go.textContent = this.sending ? 'Sending…' : 'Send';
-    $('.ag-submission', L.body)!.hidden = this.sending || !this.heldSubmission;
+    $('.ag-submission', L.body)!.hidden = this.sending || !this.submission;
     ($('.ag-retry', L.body) as HTMLButtonElement).disabled = !available;
     this.paintPromptControls();
     $('.ag-row .stop', L.body)!.hidden = !(s?.alive && a?.activity === 'turn');
@@ -2372,7 +2378,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeView
   L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
     + '<form class="ag-in"><textarea rows="2"></textarea>'
     + '<div class="ag-submission" hidden><span role="status">Previous submission is unconfirmed.</span>'
-    + '<div class="ag-row"><button type="button" class="ag-retry">Retry submission</button><button type="button" class="ag-discard">Discard draft</button></div></div>'
+    + '<div class="ag-row"><button type="button" class="ag-retry">Send again — Earlier prompt may already have been delivered</button><button type="button" class="ag-discard">Discard draft</button></div></div>'
     + '<div class="ag-row"><select class="ag-mode" title="Agent mode" hidden></select>'
     + '<button type="button" class="ag-read" title="Read the session journal in Edwin">Read</button><button type="button" class="ag-edit" title="Edit prompt in Edwin" hidden>Edwin</button><button type="button" class="stop" hidden>Stop</button><button type="submit" class="go" disabled>Send</button></div></form>';
   L.logEl = $('.ag-log', L.body)!; L.ta = $('textarea', L.body) as HTMLTextAreaElement;
@@ -2394,10 +2400,10 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeView
     L.ro.observe($('.ag-transcript', L.body)!);
   }
   // Retry must be explicit and reuse the exact held submission.
-  $('.ag-retry', L.body)!.onclick = () => b.retrySubmission();
+  $('.ag-retry', L.body)!.onclick = e => b.retrySubmission(e);
   $('.ag-discard', L.body)!.onclick = () => runCommand('wb-agent-discard-draft', b.commandTarget);
   $('.ag-in', L.body)!.addEventListener('submit', e => { e.preventDefault(); runCommand('wb-agent-send', b.commandTarget); });
-  L.ta.addEventListener('input', () => { if (!b.parked) b.draftEdited(true); });
+  L.ta.addEventListener('input', () => { if (!b.parked && !L.ta!.readOnly) b.draftEdited(true); });
   $('.ag-edit', L.body)!.onclick = () => runCommand('wb-agent-edit-prompt', b.commandTarget);
   $('.ag-row .stop', L.body)!.onclick = () => runCommand('wb-agent-stop', b.commandTarget);
   $('.ag-read', L.body)!.onclick = () => runCommand('wb-agent-read-transcript', b.commandTarget);

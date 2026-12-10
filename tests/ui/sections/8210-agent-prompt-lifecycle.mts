@@ -193,5 +193,44 @@ await section('Workbench local prompt drafts and explicit ACP queue', async () =
     await row('card has only a queue', card).getByText('Possibly sent · will not resend').waitFor();
     check('An unavailable receipt keeps the exact draft but offers neither edit-to-resend nor automatic retry',
       sent.length === 6 && !await button('Open draft', row('card has only a queue', card)).count() && !await button('Resume queue', card).isVisible());
+
+    await button('Close drafts', card).click();
+    const warnedRetry = (owner: Locator) => owner.getByRole('button', { name: /send again.*earlier prompt may already have been delivered/i });
+    await button('Edwin', card).click();
+    await card.locator('.ag-editor-host .ed-input').focus(); await p.keyboard.type('direct canvas submission');
+    await p.keyboard.press('Control+c'); await p.keyboard.press('Control+c');
+    const refused = await count(7);
+    reject(refused, 'busy', 'Definite refusal');
+    await card.locator('.ag-in button[type=submit]:enabled').waitFor();
+    check('A definitive direct refusal leaves the original composer editable for explicit Send',
+      await draft(card).inputValue() === 'direct canvas submission' && !await warnedRetry(card).isVisible() && sent.length === 7);
+    await draft(card).press('Enter'); const uncertain = await count(8);
+    reject(uncertain, 'receipt_unavailable', 'Missing canvas receipt');
+    await p.getByText('Prompt fixture: Missing canvas receipt', { exact: true }).waitFor(); await painted();
+    await draft(card).press('Enter'); await painted();
+    await p.evaluate(sid => window.__canvas.live[sid].backend.input('direct canvas submission\r'), sid); await painted();
+    check('An ambiguous Edwin/composer send on canvas cannot be repeated by Enter, edited, or queued; only a warned control may send again',
+      sent.length === 8 && await warnedRetry(card).isVisible() && await card.locator('.ag-in button[type=submit]').isDisabled() &&
+      await button('Edwin', card).isDisabled() && await button('Queue prompt', card).isDisabled());
+    echo(uncertain); finish();
+
+    await open(epoch + 1); await draft().fill('direct panel submission');
+    const n = sent.length; await button('Send').click(); const held = await count(n + 1);
+    await button('Close session tab', panel).click(); await open(epoch + 1); await button('Discard draft').waitFor();
+    await draft().press('Enter'); await painted();
+    const canRetry = await warnedRetry(tab).isVisible();
+    check('A panel that reconnects without its echo offers only a clearly warned resend, never ordinary Send or Enter',
+      canRetry && sent.length === n + 1 && await button('Send').isDisabled() && await draft().inputValue() === 'direct panel submission');
+    if (canRetry) {
+      await warnedRetry(tab).click(); const again = await count(n + 2);
+      check('An explicit warned resend preserves the earlier destination, key and exact blocks',
+        again.epoch === held.epoch && again.submissionId === held.submissionId && same(again.blocks, held.blocks));
+      reject(again, 'busy', 'Follow-up refusal'); await painted();
+      check('Refusal of a resend does not establish that the earlier prompt was never delivered', await button('Send').isDisabled() && await warnedRetry(tab).isVisible());
+      echo({ ...again, submissionId: 'unrelated-panel-echo' }); finish(); await painted();
+      check('An unrelated echo does not clear an explicitly retried prompt or submit another request', await draft().inputValue() === 'direct panel submission' && sent.length === n + 2);
+      echo(again); finish();
+      check('The matching echo reconciles the retried prompt without further dispatch', !!await until(async () => !(await draft().inputValue()), 5000) && sent.length === n + 2);
+    }
   } finally { await p.close(); }
 });

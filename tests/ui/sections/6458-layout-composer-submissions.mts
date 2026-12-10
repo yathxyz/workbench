@@ -10,7 +10,7 @@ await section('The borrowed composer retains epoch-bound drafts and unresolved s
   const draft = active.locator('.ag-in > textarea'), close = panel.getByRole('button', { name: 'Close session tab', exact: true });
   const send = active.getByRole('button', { name: 'Send', exact: true });
   const discard = active.getByRole('button', { name: 'Discard draft', exact: true });
-  const retry = active.getByRole('button', { name: 'Retry submission', exact: true });
+  const retry = active.getByRole('button', { name: /send again.*earlier prompt may already have been delivered/i });
   const notice = active.getByText('Previous submission is unconfirmed.', { exact: true });
   const ready = () => active.locator('.ag-row button[type=submit]:enabled').waitFor();
   const find = async () => (await sessions()).find(s => s.sid === sid);
