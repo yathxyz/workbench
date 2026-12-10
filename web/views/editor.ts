@@ -7,6 +7,7 @@ import { findPage, openPage } from '../pages/links';
 import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
 import { runCommand } from '../shell/view-commands';
+import { mountEditorNotes, type BindEditorNotes } from './editor-notes';
 import { hideEditorBacklinks } from './editor-backlinks';
 import { focusView, type ViewContext } from './registry';
 import { isJournal, openView, pages, pageText, sortPages, VIEW, viewFocusIntent, viewNavigation } from './switch';
@@ -17,6 +18,7 @@ interface EdViewState { node: PageNode | null; frame?: EdwinFrame | null; pre?: 
 export const ED: EdViewState = { node: null };
 let context: ViewContext, current: TextRef | null = null, life: AbortController | null = null, position: number | undefined;
 let bound: EdwinBuffer | null = null;
+let bindNotesFrame: BindEditorNotes;
 export function edEnsure() {
   if (life) return;
   if (current && current.kind !== 'page') { void edLoad(current, null, position).catch(() => {}); return; }
@@ -111,6 +113,7 @@ async function edLoad(ref: TextRef, n: PageNode | null, pos?: number, focus = tr
     const { frame, buffer } = await context.frame(root, ref, signal);
     if (signal.aborted) return;
     ED.frame = frame; bound = buffer;
+    bindNotesFrame(frame, signal);
     root.previousElementSibling?.remove();
     if (line != null) frame.setPoint(buffer.rope.lineStart(line));
     else if (pos != null) frame.setPoint(Math.min(pos, buffer.text.length));
@@ -196,8 +199,20 @@ export function askEditorPage(): void {
   ask('New page name', '', name => edOpen(openPage(name, ED.node, true)));
 }
 
+export async function openEditorJournal(): Promise<void> {
+  const nav = viewNavigation, ctx = context, frame = ED.frame, buffer = frame?.buffer;
+  const day = FR.L!.call('journal-day-string');
+  const r = await FR.Ed!.sync.call({ cmd: 'notes-journal', args: [{ day }], ctx: {} });
+  if (ctx.signal.aborted || nav !== viewNavigation || (frame && frame.buffer !== buffer)) return;
+  if (r.error) throw new Error(r.error.report || r.error.condition);
+  const path = r.value?.path;
+  if (path !== `journal/${day}.md` && path !== `journal/${day}.org`) throw new Error('edwind did not return the journal file.');
+  await ctx.open('editor', { kind: 'file', path });
+}
+
 export function mountEditor(ctx: ViewContext): void {
   context = ctx;
+  bindNotesFrame = mountEditorNotes(ctx);
   const { signal } = ctx;
   $('#ed-filter')!.addEventListener('input', renderEdList, { signal });
   ctx.onDispose(() => {
