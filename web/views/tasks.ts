@@ -19,6 +19,7 @@ import { VIEW } from './switch';
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
 let brain: ViewContext['brain'];
+let brainMount: AbortSignal;
 let taskOpenSequence = 0;
 type BrainArrangement = 'columns' | 'agenda';
 type BrainGroup = { id: string; title: string; days: { date?: string; tasks: BrainTask[] }[] };
@@ -116,13 +117,13 @@ function brainTasksFeed() {
   });
 }
 export function brainTasksRefresh(): Promise<void> | null {
-  if (VIEW !== 'tasks') return null;
+  if (VIEW !== 'tasks' || brainMount.aborted) return null;
   if (!BT.refreshing) return BT.refreshing = brainTasksRead().finally(() => { BT.refreshing = null; });
   // One trailing snapshot if changes arrived during the current read.
   return BT.queued ??= BT.refreshing.then(async () => { BT.queued = null; await brainTasksRefresh(); });
 }
 async function brainTasksRead() {
-  const { arrangement, filter } = BT, today = brainToday();
+  const mount = brainMount, { arrangement, filter } = BT, today = brainToday();
   let groups: BrainGroup[] = [], truncated = false, error = '', availability: typeof BT.availability = 'online';
   try { ({ groups, truncated } = await brainGroups(arrangement, filter, today)); }
   catch (e) {
@@ -130,7 +131,7 @@ async function brainTasksRead() {
     else if (e instanceof BrainHttpError && e.status === 400) error = e.message;
     else { availability = 'offline'; if (e instanceof BrainHttpError && e.code !== 'brain_unavailable') error = e.message; }
   }
-  if (VIEW !== 'tasks' || arrangement !== BT.arrangement || filter !== BT.filter) return;
+  if (mount.aborted || VIEW !== 'tasks' || arrangement !== BT.arrangement || filter !== BT.filter) return;
   Object.assign(BT, { groups, truncated, today, error, availability });
   brainTasksChrome();
   if (brainTasksShowing()) brainTasksRender();
@@ -270,7 +271,7 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
     // Never move or rewrite a card from a draft. A repeat, refusal or ambiguous network failure can all differ from it.
     await brainTasksRefresh();
     BT.writing = false;
-    if (VIEW === 'tasks') brainTasksChrome();
+    if (VIEW === 'tasks' && !brainMount.aborted) brainTasksChrome();
   }
   return failure;
 }
@@ -296,14 +297,13 @@ function brainSelected(action: (task: BrainTask) => void, id?: string) {
   if (task) action(task); else toast('Pick a task first.');
 }
 function registerBrainCommands({ commands }: ViewContext) {
-  const inTasks = () => VIEW === 'tasks';
-  const available = () => inTasks() && brainTasksShowing();
+  const available = brainTasksShowing;
   const command = (id: string, doc: string, fn: () => void | Promise<void>, ...keys: string[]) => {
     const name = `wb-tasks-${id}` as const;
-    commands.register(name, doc, () => { if (available()) return fn(); }, undefined, available);
+    commands.register(name, doc, () => { if (available()) return fn(); }, undefined, available, 'tasks');
     for (const key of keys) commands.bind('tasks', key, name);
   };
-  commands.register('wb-tasks-refresh', 'Tasks: refresh Brain tasks', () => { void brainTasksRefresh(); }, undefined, inTasks);
+  commands.register('wb-tasks-refresh', 'Tasks: refresh Brain tasks', () => { void brainTasksRefresh(); }, undefined, undefined, 'tasks');
   commands.bind('tasks', 'r', 'wb-tasks-refresh');
   command('arrange', 'Tasks: switch between Columns and Agenda', () => brainTasksArrange(BT.arrangement === 'columns' ? 'agenda' : 'columns'), 'a');
   command('columns', 'Tasks: show Columns', () => brainTasksArrange('columns'));
@@ -312,7 +312,7 @@ function registerBrainCommands({ commands }: ViewContext) {
   command('previous', 'Tasks: select the previous task', () => brainMove(-1), 'k', '<up>');
   commands.register('wb-tasks-open', 'Tasks: open the selected task', id => {
     if (available()) brainSelected(brainTaskOpen, id);
-  }, { optional: 'string' }, available);
+  }, { optional: 'string' }, available, 'tasks');
   commands.bind('tasks', 'RET', 'wb-tasks-open');
   command('edit', 'Tasks: edit the selected task or open detail', () => brainSelected(brainTaskEdit, brainDetail.open ? BT.detail ?? undefined : undefined), 'e');
   command('advance-state', 'Tasks: move the selected task to the next state', () => brainSelected(t => brainTaskCycle(t, false)), 't');
@@ -320,17 +320,15 @@ function registerBrainCommands({ commands }: ViewContext) {
   command('filter', 'Tasks: open the filter form', brainOpenFilter, '/');
   commands.register('wb-tasks-filter-apply', 'Tasks: apply the filter form', () => {
     if (brainFilter.open) brainApplyFilter({ q: brainField(brainFilterForm, 'q').value.trim(), tag: brainField(brainFilterForm, 'tag').value.trim(), state: brainField(brainFilterForm, 'state').value });
-  }, undefined, () => brainFilter.open);
-  commands.register('wb-tasks-filter-clear', 'Tasks: clear the filters', () => {
-    if (inTasks()) brainApplyFilter(brainEmptyFilter());
-  }, undefined, inTasks);
+  }, undefined, () => brainFilter.open, 'tasks');
+  commands.register('wb-tasks-filter-clear', 'Tasks: clear the filters', () => brainApplyFilter(brainEmptyFilter()), undefined, undefined, 'tasks');
   command('quick', 'Tasks: focus quick capture', () => brainQuick.focus(), 'n');
   command('new', 'Tasks: open the new task form', () => brainTaskEdit(null), 'N');
   command('capture', 'Tasks: submit quick capture', brainSubmitQuick);
   // An open draft still owns its submit action when Brain goes offline. The
   // save routine reports that nothing was sent, rather than swallowing Save.
-  commands.register('wb-tasks-save', 'Tasks: save the task form', brainSubmitEditor, undefined, () => brainEditor.open);
-  commands.register('wb-tasks-quick-exit', 'Tasks: leave quick capture', () => brainQuick.blur(), undefined, () => document.activeElement === brainQuick);
+  commands.register('wb-tasks-save', 'Tasks: save the task form', brainSubmitEditor, undefined, () => brainEditor.open, 'tasks');
+  commands.register('wb-tasks-quick-exit', 'Tasks: leave quick capture', () => brainQuick.blur(), undefined, () => document.activeElement === brainQuick, 'tasks');
   commands.bind('tasks-quick', 'ESC', 'wb-tasks-quick-exit');
 }
 function brainQuickFields(text: string): BrainFields | null {
@@ -365,16 +363,26 @@ export function setTreeW(w: number, save?: boolean) {
   document.documentElement.style.setProperty('--tree-w', w + 'px');
   if (save && S) { S.treeW = w; dirty(); }
 }
-function wireGrip(g: HTMLElement, widthAt: (ev: PointerEvent) => number, set: (w: number, save: boolean) => void, reset: `wb-${string}`) {
+function wireGrip(g: HTMLElement, widthAt: (ev: PointerEvent) => number, set: (w: number, save: boolean) => void, reset: `wb-${string}`, scope?: ViewContext) {
+  const signal = scope?.signal;
+  let endDrag: (() => void) | undefined;
+  scope?.onDispose(() => endDrag?.());
   g.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return; e.preventDefault(); g.setPointerCapture(e.pointerId);
+    if (e.button !== 0 || endDrag) return;
+    e.preventDefault(); g.setPointerCapture(e.pointerId);
     document.body.classList.add('pane-drag');
-    const move = (ev: PointerEvent) => set(widthAt(ev), false);
-    const up = (ev: PointerEvent) => { g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up);
-      document.body.classList.remove('pane-drag'); set(widthAt(ev), true); };
-    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
-  });
-  g.addEventListener('dblclick', () => runCommand(reset));
+    const move = (ev: PointerEvent) => { if (ev.pointerId === e.pointerId) set(widthAt(ev), false); };
+    const end = endDrag = () => {
+      g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up);
+      g.removeEventListener('pointercancel', up); g.removeEventListener('lostpointercapture', end);
+      endDrag = undefined; document.body.classList.remove('pane-drag');
+      if (g.hasPointerCapture(e.pointerId)) g.releasePointerCapture(e.pointerId);
+    };
+    const up = (ev: PointerEvent) => { if (ev.pointerId === e.pointerId) { end(); set(widthAt(ev), true); } };
+    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up);
+    g.addEventListener('pointercancel', up); g.addEventListener('lostpointercapture', end);
+  }, { signal });
+  g.addEventListener('dblclick', () => runCommand(reset), { signal });
 }
 // setPaneW keeps its graph redraw timer on itself (setPaneW.t).
 type PaneWidthFn = typeof setPaneW & { t?: number };
@@ -394,11 +402,16 @@ export function setMeshW(w?: number, save = false): void {
   if (save) { S.meshW = w; dirty(); }
   meshViewer()?.fitNow?.();
 }
+export function wireMeshGrip(context: ViewContext): void {
+  const pane = $('#v-agents')!;
+  wireGrip($('#mesh-grip')!, ev => ev.clientX - pane.getBoundingClientRect().left, setMeshW, 'wb-mesh-reset-width', context);
+  const observer = new ResizeObserver(() => { if (!document.body.classList.contains('pane-drag')) setMeshW(S?.meshW); });
+  observer.observe(pane);
+  context.onDispose(() => observer.disconnect());
+}
 export function wirePaneGrip() {
   wireGrip($('#side-grip')!, ev => innerWidth - ev.clientX, setPaneW, 'wb-pane-reset');
   wireGrip($('#tree-grip')!, ev => ev.clientX - $('#tree-pane')!.getBoundingClientRect().left, setTreeW, 'wb-tree-reset-width');
-  wireGrip($('#mesh-grip')!, ev => ev.clientX - $('#v-agents')!.getBoundingClientRect().left, setMeshW, 'wb-mesh-reset-width');
-  new ResizeObserver(() => { if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW); }).observe($('#v-agents')!);
   for (const [action, name] of [
     ['compact', 'wb-compact'], ['clear', 'wb-selection-clear'], ['delete', 'wb-selection-remove'],
     ['sketch', 'wb-selection-sketch'], ['png', 'wb-ink-copy-png'], ['svg', 'wb-ink-copy-svg'],
@@ -408,32 +421,34 @@ export function wirePaneGrip() {
 
 export function mountTasks(context: ViewContext): void {
   brain = context.brain;
+  const { signal } = context;
+  brainMount = signal;
   registerBrainCommands(context);
+  const options: HTMLOptionElement[] = [];
   for (const kw of BRAIN_KEYWORDS) {
     for (const f of [brainEditorForm, brainFilterForm]) {
       const opt = el('option', '', kw); opt.value = kw.toLowerCase(); brainField(f, 'state').append(opt);
+      options.push(opt);
     }
   }
+  context.onDispose(() => { for (const option of options) option.remove(); });
   document.addEventListener('visibilitychange', () => {
     if (VIEW === 'tasks' && document.visibilityState === 'visible') void brainTasksRefresh();
-  });
-  $('#tk-retry')!.onclick = () => runCommand('wb-tasks-refresh');
+  }, { signal });
+  $('#tk-retry')!.addEventListener('click', () => runCommand('wb-tasks-refresh'), { signal });
   for (const arrangement of ['columns', 'agenda'] as const) {
-    $(`[data-task-view="${arrangement}"]`)!.onclick = () => runCommand(`wb-tasks-${arrangement}`);
+    $(`[data-task-view="${arrangement}"]`)!.addEventListener('click', () => runCommand(`wb-tasks-${arrangement}`), { signal });
   }
-  $('#tk-brain-new')!.onclick = () => runCommand('wb-tasks-new');
-  $('#tk-brain-search')!.onclick = () => runCommand('wb-tasks-filter');
-  $('#tk-brain-edit')!.onclick = () => runCommand('wb-tasks-edit');
-  $('#tk-brain-clear-filter')!.onclick = () => runCommand('wb-tasks-filter-clear');
-  $('#tk-brain-capture')!.onsubmit = e => { e.preventDefault(); runCommand('wb-tasks-capture'); };
-  brainFilterForm.onsubmit = e => {
-    if ((e.submitter as HTMLButtonElement | null)?.formMethod === 'dialog') return;
-    e.preventDefault(); runCommand('wb-tasks-filter-apply');
-  };
-  brainEditorForm.onsubmit = e => {
-    if ((e.submitter as HTMLButtonElement | null)?.formMethod === 'dialog') return;
-    e.preventDefault(); runCommand('wb-tasks-save');
-  };
+  for (const [id, command] of [
+    ['new', 'new'], ['search', 'filter'], ['edit', 'edit'], ['clear-filter', 'filter-clear'],
+  ] as const) $('#tk-brain-' + id)!.addEventListener('click', () => runCommand(`wb-tasks-${command}`), { signal });
+  $<HTMLFormElement>('#tk-brain-capture')!.addEventListener('submit', e => { e.preventDefault(); runCommand('wb-tasks-capture'); }, { signal });
+  for (const [form, command] of [[brainFilterForm, 'wb-tasks-filter-apply'], [brainEditorForm, 'wb-tasks-save']] as const) {
+    form.addEventListener('submit', e => {
+      if ((e.submitter as HTMLButtonElement | null)?.formMethod === 'dialog') return;
+      e.preventDefault(); runCommand(command);
+    }, { signal });
+  }
 }
 
 async function brainSubmitQuick() {
@@ -480,15 +495,6 @@ export function registerTasks(): void {
   viewCommands.register('wb-side-close', 'Close the sidebar', () => toggleSide(false));
   viewCommands.register('wb-pane-reset', 'Side pane: reset width', () => setPaneW(PANE_W, true));
   viewCommands.register('wb-tree-reset-width', 'Folder tree: reset width', () => setTreeW(TREE_W, true));
-  viewCommands.register('wb-mesh-reset-width', 'Agents: reset session list width', () => setMeshW(undefined, true), undefined, () => VIEW === 'agents');
-  for (const [key, name, label, delta] of [
-    ['<left>', 'wb-mesh-list-narrower', 'narrower', -16], ['<right>', 'wb-mesh-list-wider', 'wider', 16],
-  ] as const) {
-    viewCommands.register(name, `Agents: make the session list ${label}`, () => {
-      setMeshW($('.mesh-side')!.getBoundingClientRect().width + delta, true);
-    }, undefined, () => VIEW === 'agents');
-    viewCommands.bind('mesh-grip', key, name);
-  }
   viewCommands.register('wb-workspace-leave', 'Workspace: step out', wsLeave);
   $('#side-close')!.onclick = () => runCommand('wb-side-close');
   AGENT_TOOLS.push({

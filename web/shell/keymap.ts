@@ -1,12 +1,12 @@
 import { OVL, RING } from '../board/persistence';
-import { type CardNavDir, focusMove, optimise, swapWith } from '../canvas/arrangement';
+import { focusMove, optimise, swapWith } from '../canvas/arrangement';
 import { cameraHistory, fitAll, zoomAt } from '../canvas/camera';
 import { toggleTree } from '../canvas/cards';
 import { setTool } from '../canvas/input';
 import { foldCycle, foldToggle, tileAspectCycle } from '../canvas/layout';
 import { jumpNode } from '../canvas/nodes';
-import { compact, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, REMOVE_UNDO, removeSelection, removeUndo, SEL } from '../canvas/selection';
-import { removeShape, selShape } from '../canvas/shapes';
+import { compact, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, REMOVE_UNDO, requestRemoveSelection, removeUndo, SEL } from '../canvas/selection';
+import { requestRemoveShape, selShape } from '../canvas/shapes';
 import { TAG_FILTER, tagFilter, tagPrompt } from '../canvas/tags';
 import { camBack, camFwd, S, tool, VH, VW } from '../core/state';
 import { attnNext, deskAlso, deskBack, deskDelete, deskGo, deskLayout, deskNew, deskOpenFolder, deskPin, deskPromote,
@@ -20,30 +20,13 @@ import { activeFolderOf, activeNode, arrangeDone, arrangeMove, arrangeOpen, arra
   HINTS, hintsClose, hintsOpen, leaderClose, leaderOpen, LEADER, LEADERS, leaderName, leaveCard, panBy, setLeader, toggleFullscreen } from './actions';
 import { openHelp, refreshKeyLabels, toast, toggleDockTerm } from './chrome';
 import { askName, clearPalettePick, closeOverlays, onCanvas, openPalette } from './palette';
-import { frLeaderBind, fromLeader, keymap, leaderTarget, passKey } from './host-keys';
+import { frLeaderBind, fromLeader, keyEvent, keymap, leaderTarget, passKey } from './host-keys';
 import { activeKeymaps, holdPan } from './keyboard';
 import { installViewCommands, viewCommands } from './view-commands';
 import { installLayoutKeys } from '../views/layout-commands';
-import { meshBack, meshEnter, meshMove, meshSwitchSource, meshToggleGrouping } from '../views/agents';
-import { G, graphCenter, graphOpenSelected, graphSelect } from '../views/graph';
+import { G, graphSelect } from '../views/graph';
 import { VIEW } from '../views/switch';
 import { PANE_W, setPaneW, toggleSide } from '../views/tasks';
-
-// ---- graph keys: h j k l move the selection to the nearest node that way, Enter takes the card's first action
-export function graphMove(dir: CardNavDir) {
-  if (!G.N.size) return;
-  const cur = G.sel && G.pos.get(G.sel);
-  const from = cur || { x: G.cam.x, y: G.cam.y };
-  let best: string | null = null, bd = Infinity;
-  for (const [id, p] of G.pos) {
-    if (id === G.sel) continue;
-    const dx = p.x - from.x, dy = p.y - from.y;
-    const ok = !cur || (dir === 'l' ? dx > 0 && Math.abs(dy) <= Math.abs(dx) * 1.2 : dir === 'h' ? dx < 0 && Math.abs(dy) <= Math.abs(dx) * 1.2 : dir === 'j' ? dy > 0 && Math.abs(dx) <= Math.abs(dy) * 1.2 : dy < 0 && Math.abs(dx) <= Math.abs(dy) * 1.2);
-    if (!ok) continue;
-    const d = Math.hypot(dx, dy); if (d < bd) { bd = d; best = id; }
-  }
-  if (best) { graphSelect(best); graphCenter(best); }
-}
 
 // Edwin calls this after its shipped Scheme and before the user's init.scm. Publish only once:
 // user definitions and even replacement map values remain live for the lifetime of the tab.
@@ -108,6 +91,10 @@ export function registerKeymap(): void {
     register(name, doc, () => { handler(); });
     for (let i = 0; i < keys.length; i += 2) for (const key of keys[i + 1].split(' ')) bind(keys[i], key, name);
   };
+  const canvasCommand = (name: `wb-${string}`, doc: string, handler: () => unknown, ...keys: string[]) => {
+    register(name, doc, handler, undefined, undefined, 'canvas');
+    for (const key of keys) bind('canvas', key, name);
+  };
   const target = (id?: string) => id === undefined ? activeNode() : S.nodes[id] || null;
   const optionalId = { optional: 'string' } as const;
   const optional = (name: `wb-${string}`, doc: string, handler: (id?: string) => unknown, map: string, key: string, when?: () => unknown) => {
@@ -139,8 +126,7 @@ export function registerKeymap(): void {
     const upper = key.toUpperCase();
     command(`wb-card-${dir}`, `Select the card to the ${dir}`, () => focusMove(key), 'canvas', key, 'leader', key);
     command(`wb-card-swap${dir[0].toUpperCase()}${dir.slice(1)}`, `Swap with the card to the ${dir}`, () => swapWith(key), 'canvas', upper, 'leader', upper);
-    command(`wb-pan-${dir}`, `Pan ${dir}`, () => panBy(dx, dy), 'canvas', `<${dir}>`);
-    command(`wb-graph-${dir}`, `Select the graph node to the ${dir}`, () => graphMove(key), 'graph', key);
+    canvasCommand(`wb-pan-${dir}`, `Pan ${dir}`, () => panBy(dx, dy), `<${dir}>`);
     command(`wb-arrange-${dir}`, `Move the card ${dir}`, () => arrangeMove(dx, dy), 'arrange', key);
     command(`wb-overview-${dir}`, `Move ${dir} in the desk overview`, () => ovwMove(dx, dy), 'overview', `<${dir}>`);
   }
@@ -148,8 +134,7 @@ export function registerKeymap(): void {
     if (fromLeader()) leaveCard(leaderTarget());
     hintsOpen('pick');
   }, 'canvas', 'f', 'graph', 'f', 'leader', ';');
-  command('wb-card-actions', 'Open actions of the selected card', cardActions, 'canvas', '.');
-  command('wb-graph-actions', 'Open actions of the selected graph node', cardActions, 'graph', '.');
+  canvasCommand('wb-card-actions', 'Open actions of the selected card', cardActions, '.');
   command('wb-arrange', 'Arrange the selected card with the keys', onCanvas(arrangeOpen), 'canvas', 'm');
   optional('wb-card-enter', 'Enter the selected folder or type into the selected card', id => {
     const n = target(id);
@@ -181,29 +166,22 @@ export function registerKeymap(): void {
   }), 'leader', 'O');
   optional('wb-tag', 'Tag the active node…', id => tagPrompt(target(id)), 'canvas', '#');
   bind('leader', '#', 'wb-tag');
-  command('wb-selection-remove', 'Remove the selection', () => {
-    if (PICKED.size || SEL.strokes.size || SEL.shapes.size) removeSelection();
-    else if (selShape) removeShape(selShape);
+  canvasCommand('wb-selection-remove', 'Remove the selection', () => {
+    if (keyEvent()?.repeat) return;
+    if (PICKED.size || SEL.strokes.size || SEL.shapes.size) requestRemoveSelection();
+    else if (selShape) requestRemoveShape();
     else passKey();
-  }, 'canvas', 'DEL <deletechar>');
-  command('wb-undo-layout', 'Undo a layout change or removal', () => {
+  }, 'DEL', '<deletechar>');
+  canvasCommand('wb-undo-layout', 'Undo a layout change or removal', () => {
     if (LAYOUT_UNDO) layoutUndo();
     else if (REMOVE_UNDO) removeUndo();
     else passKey();
-  }, 'canvas', 'C-z <super-z>');
+  }, 'C-z', '<super-z>');
   // ClipboardEvents and native editing own copy, cut and paste, not a second set of key handlers.
-  command('wb-pan-hold', 'Hold and drag to pan', holdPan, 'canvas', 'SPC');
+  canvasCommand('wb-pan-hold', 'Hold and drag to pan', holdPan, 'SPC');
   for (const [key, name] of [['v', 'select'], ['r', 'rect'], ['d', 'diamond'], ['o', 'ellipse'], ['a', 'arrow'], ['s', 'area'], ['p', 'pen'], ['t', 'text'], ['e', 'erase']] as const) {
-    command(`wb-tool-${name}`, `Select the ${name} tool`, () => setTool(name), 'canvas', key);
+    canvasCommand(`wb-tool-${name}`, `Select the ${name} tool`, () => setTool(name), key);
   }
-
-  command('wb-agents-next', 'Select the next agent session', () => meshMove(1), 'agents', 'j <down>');
-  command('wb-agents-prev', 'Select the previous agent session', () => meshMove(-1), 'agents', 'k <up>');
-  command('wb-agents-enter', 'Open or focus the selected session', meshEnter, 'agents', 'RET');
-  command('wb-agents-back', 'Go back to the session list', meshBack, 'agents', 'ESC');
-  command('wb-agents-source', 'Switch between Transcript and Terminal', meshSwitchSource, 'agents', 't');
-  command('wb-agents-group', 'Group sessions by task or repository', meshToggleGrouping, 'agents', 'g');
-  command('wb-graph-open', 'Open the selected graph node', graphOpenSelected, 'graph', 'RET');
 
   for (let i = 0; i <= 9; i++) {
     const digit = String(i);
@@ -221,7 +199,7 @@ export function registerKeymap(): void {
   command('wb-desk-pin', 'Pin or unpin this desk', deskPin, 'leader-d', 'p');
   command('wb-desk-off', 'Take the selection off this desk', () => deskSend(0), 'leader-d', 'x');
   command('wb-desk-which', 'Show the desks holding the selected item', deskAlso, 'leader-d', 'i');
-  command('wb-desk-delete', 'Delete this desk without removing its cards', deskDelete, 'leader-d', 'k');
+  command('wb-desk-delete', 'Request deletion of this desk without removing its cards', () => deskDelete(true), 'leader-d', 'k');
   command('wb-desk-promote', 'Promote the selection to the Board', deskPromote, 'leader-d', 'b');
   command('wb-desk-sticky', 'Toggle the selected cards on every desk', deskSticky, 'leader-d', 's');
   command('wb-desk-layout', 'Cycle the desk layout: free, tile, columns', deskLayout, 'leader-d', 't');

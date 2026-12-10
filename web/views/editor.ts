@@ -155,6 +155,7 @@ export function backlinksOf(p: PageNode) {
 }
 let edInfoT: number | null = null;
 export function edInfo() {
+  if (context.signal.aborted) return;
   clearTimeout(edInfoT);
   edInfoT = setTimeout(() => {
     const n = ED.node; if (!n || (!ED.frame && !ED.pre)) return;
@@ -193,16 +194,21 @@ export function askEditorPage(): void {
 
 export function mountEditor(ctx: ViewContext): void {
   context = ctx;
-  $('#ed-filter')!.addEventListener('input', renderEdList);
-  const inEditor = () => VIEW === 'editor';
+  const { signal } = ctx;
+  $('#ed-filter')!.addEventListener('input', renderEdList, { signal });
+  ctx.onDispose(() => {
+    clearTimeout(edInfoT);
+    for (const id of ['ed-list', 'ed-toc', 'ed-bl', 'ed-ul']) $('#' + id)!.replaceChildren();
+  });
   ctx.commands.register('wb-editor-show-on-canvas', 'Editor: Show this spot on the canvas', () => {
-    if (!inEditor() || !ED.node) return;
+    if (!ED.node) return;
     const frame = ED.frame, pos = frame && frame.buffer === bound ? frame.point() : position ?? 0;
     return ctx.open('canvas', { kind: 'page', id: ED.node.id, pos });
-  }, undefined, () => inEditor() && ED.node !== null);
+  }, undefined, () => ED.node !== null, 'editor');
   for (const [id, command] of [
     ['ed-new', 'wb-new-page'], ['ed-today', 'wb-open-today'], ['ed-canvas', 'wb-editor-show-on-canvas'],
   ] as const) {
-    const b = $('#' + id)!; b.dataset.command = command; b.onclick = () => runCommand(command);
+    const b = $('#' + id)!; b.dataset.command = command;
+    b.addEventListener('click', () => runCommand(command), { signal });
   }
 }

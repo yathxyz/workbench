@@ -4,7 +4,7 @@ import { $, $$, clamp, cssVar, el } from '../core/dom';
 import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
 import { followFile } from './file-links';
-import type { ViewContext } from './registry';
+import { viewById, type ViewContext } from './registry';
 import { VIEW, viewFocusIntent } from './switch';
 
 // ------------------------------------------------------------------ flashcards: a review view over cards from notes
@@ -124,7 +124,7 @@ function rvCloze(c: RvCard, show: boolean): DocumentFragment {
 export async function renderReview(preserve = false, reload = false) {
   const generation = ++renderGeneration, focus = viewFocusIntent;
   await rvLoad(reload);
-  if (generation !== renderGeneration || VIEW !== 'review') return;
+  if (generation !== renderGeneration || VIEW !== 'review' || !viewById('review')) return;
   const q = rvQueue();
   $('#rv-due')!.textContent = q.dueNow.length as unknown as string; $('#rv-new')!.textContent = q.list.filter(x => !x.st && !x.skip).length as unknown as string;
   $('#rv-learnt')!.textContent = q.list.filter(x => x.st && x.st.s >= 21).length as unknown as string; $('#rv-done')!.textContent = RV.done as unknown as string;
@@ -229,25 +229,36 @@ function rvSetRetention(value: number) {
   }
   rvSide(RV.cur);
 }
-export function mountReview({ commands }: ViewContext) {
-  const inReview = () => VIEW === 'review';
+export function mountReview({ commands, signal, onDispose }: ViewContext) {
   const typein = $<HTMLInputElement>('#rv-typein')!;
   const command = (name: `wb-review-${string}`, doc: string, action: () => void | Promise<void>, ...keys: string[]) => {
-    commands.register(name, `Review: ${doc}`, action, undefined, inReview);
+    commands.register(name, `Review: ${doc}`, action, undefined, undefined, 'review');
     for (const key of keys) commands.bind('review', key, name);
   };
   const button = (selector: string, name: `wb-review-${string}`, doc: string, action: () => void | Promise<void>, ...keys: string[]) => {
     command(name, doc, action, ...keys);
-    $(selector)!.onclick = e => { e.preventDefault(); runCommand(name); };
+    $(selector)!.addEventListener('click', e => { e.preventDefault(); runCommand(name); }, { signal });
   };
   const cv = $('#rv-ink') as HTMLCanvasElement;
   const pt: (e: PointerEvent) => RvInkPoint = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || 0.5 }; };
-  cv.addEventListener('pointerdown', e => { RV.drawing = true; cv.setPointerCapture(e.pointerId); RV.ink.push([pt(e)]); });
-  cv.addEventListener('pointermove', e => { if (!RV.drawing) return; RV.ink[RV.ink.length - 1].push(pt(e)); rvRedraw(); });
-  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => cv.addEventListener(t, () => { RV.drawing = false; }));
+  let pointer: number | undefined;
+  cv.addEventListener('pointerdown', e => {
+    RV.drawing = true; pointer = e.pointerId; cv.setPointerCapture(pointer); RV.ink.push([pt(e)]);
+  }, { signal });
+  cv.addEventListener('pointermove', e => {
+    if (RV.drawing && e.pointerId === pointer) { RV.ink[RV.ink.length - 1].push(pt(e)); rvRedraw(); }
+  }, { signal });
+  const endDrawing = () => { RV.drawing = false; pointer = undefined; };
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    cv.addEventListener(event, e => { if (e.pointerId === pointer) endDrawing(); }, { signal });
+  }
+  onDispose(() => {
+    if (pointer !== undefined && cv.hasPointerCapture(pointer)) cv.releasePointerCapture(pointer);
+    endDrawing();
+  });
   button('#rv-clearink', 'wb-review-clear-ink', 'clear the ink answer', rvClearInk);
-  window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) rvPauseClock(); else rvResumeClock(); });
+  window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); }, { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) rvPauseClock(); else rvResumeClock(); }, { signal });
   button('#rv-reveal', 'wb-review-reveal', 'show the answer', () => {
     rvReveal();
     if (document.activeElement === typein) typein.blur();
@@ -270,10 +281,10 @@ export function mountReview({ commands }: ViewContext) {
   button('#rv-open', 'wb-review-open-source', 'open the source of the current card', () => {
     if (RV.cur && !SAMPLE_CARDS.includes(RV.cur)) void followFile(RV.cur.file, RV.cur.line);
   }, 'o');
-  commands.register('wb-review-deck', 'Review: select a deck', rvSetDeck, { string: 'Review deck: ', initial: () => RV.deck }, inReview);
-  $<HTMLSelectElement>('#rv-deck')!.onchange = e => runCommand('wb-review-deck', (e.currentTarget as HTMLSelectElement).value);
-  commands.register('wb-review-retention', 'Review: set desired retention', rvSetRetention, 'Desired retention: ', inReview);
-  $<HTMLInputElement>('#rv-ret')!.oninput = e => runCommand('wb-review-retention', (e.currentTarget as HTMLInputElement).valueAsNumber);
+  commands.register('wb-review-deck', 'Review: select a deck', rvSetDeck, { string: 'Review deck: ', initial: () => RV.deck }, undefined, 'review');
+  $<HTMLSelectElement>('#rv-deck')!.addEventListener('change', e => runCommand('wb-review-deck', (e.currentTarget as HTMLSelectElement).value), { signal });
+  commands.register('wb-review-retention', 'Review: set desired retention', rvSetRetention, 'Desired retention: ', undefined, 'review');
+  $<HTMLInputElement>('#rv-ret')!.addEventListener('input', e => runCommand('wb-review-retention', (e.currentTarget as HTMLInputElement).valueAsNumber), { signal });
 }
 async function rvAsk() {
   const c = RV.cur; if (!c) return; const box = $('#rv-ai')!; box.hidden = false;

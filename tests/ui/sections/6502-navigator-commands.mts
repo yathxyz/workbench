@@ -21,9 +21,10 @@ await section('Navigator commands and native Ranger prefixes', async () => {
   const marks = () => p.locator('#rg-cur .rg-row.marked').evaluateAll(rows => rows.map(e => (e as HTMLElement).dataset.key));
   let retries = 0;
   try {
+    const headers = { etag: '"navigator-commands"', 'x-workbench-board-scope': 'navigator-commands' };
     await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET'
-      ? { json: { v: 5, nodes, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges: [], strokes: [], shapes: [] }, headers: { etag: '"navigator-commands"' } }
-      : { status: 204, headers: { etag: '"navigator-commands"' } }));
+      ? { json: { v: 5, nodes, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges: [], strokes: [], shapes: [] }, headers }
+      : { status: 204, headers }));
     await p.route('**/api/info', async r => {
       const response = await r.fetch();
       await r.fulfill({ response, json: { ...await response.json(), edit: false } });
@@ -68,7 +69,8 @@ await section('Navigator commands and native Ranger prefixes', async () => {
     await press('y', 'p');
     check('y p copies the selected node path', !!await until(async () => /^(?:Copied: )?Alpha$/.test(await p.locator('#toast').innerText()), 1200, 25));
     await press('Shift+D', 'Shift+D');
-    check('D D removes the selected item', await p.evaluate(() => !window.__canvas.S.nodes.a));
+    await p.locator('dialog:modal').getByRole('button', { name: /delete/i }).click();
+    check('D D followed by native approval removes the selected item', await p.evaluate(() => !window.__canvas.S.nodes.a));
     await press('m', 'Shift+A', 'g', 'r');
     const root = await dir();
     await press("'", 'Shift+A');

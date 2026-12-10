@@ -6,21 +6,20 @@ import { $, $$, el } from '../core/dom';
 import { childrenOf, frameList, nodeList, parentOf, pathOf, S } from '../core/state';
 import { backlinksOf, edOpen, headingsOf } from './editor';
 import { runCommand } from '../shell/view-commands';
-import { pageText, setView, VIEW } from './switch';
+import { pageText, setView } from './switch';
 
 // ------------------------------------------------------------------ outline view: the whole workspace as a tree
 let context: ViewContext;
 export function mountOutline(ctx: ViewContext): void {
   context = ctx;
-  const inOutline = () => VIEW === 'outline';
-  ctx.commands.register('wb-outline-show-on-canvas', 'Outline: Show on the canvas', id => {
-    if (inOutline()) return ctx.open('canvas', { kind: 'node', id });
-  }, { string: 'Node ID: ' }, inOutline);
-  ctx.commands.register('wb-outline-open-in-editor', 'Outline: Open in the editor', id => {
-    if (inOutline()) return ctx.open('editor', { kind: 'page', id });
-  }, { string: 'Page ID: ' }, inOutline);
+  ctx.onDispose(() => $('#ol-list')!.replaceChildren());
+  ctx.commands.register('wb-outline-show-on-canvas', 'Outline: Show on the canvas',
+    id => ctx.open('canvas', { kind: 'node', id }), { string: 'Node ID: ' }, undefined, 'outline');
+  ctx.commands.register('wb-outline-open-in-editor', 'Outline: Open in the editor',
+    id => ctx.open('editor', { kind: 'page', id }), { string: 'Page ID: ' }, undefined, 'outline');
 }
 export function renderOutline() {
+  if (context.signal.aborted) return;
   const { hub } = context.sessions.list();
   const list = $('#ol-list')!, open = new Set($$('#ol-list details:not([open])').map(d => d.dataset.k));
   list.replaceChildren();

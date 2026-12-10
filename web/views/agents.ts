@@ -12,7 +12,7 @@ import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
 import { VIEW } from './switch';
-import { setMeshW } from './tasks';
+import { setMeshW, wireMeshGrip } from './tasks';
 
 // ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)
 export { OBS, sessionClient };
@@ -261,13 +261,12 @@ function meshToggleDescendants(id?: string): void {
   meshRender();
 }
 
-export function meshToggleGrouping(): void {
-  if (VIEW !== 'agents') return;
+function meshToggleGrouping(): void {
   meshByTask.checked = !meshByTask.checked;
   MESH_GROUPS.clear(); meshRender();
 }
 
-export function meshSwitchSource(): void {
+function meshSwitchSource(): void {
   const row = meshActionRow();
   if (row?.sess?.kind !== 'acp' || !viewers.$agents || (!MESH_PANE.terminal && meshAttachReason(row))) return;
   const focused = document.activeElement?.matches('#mesh-detail .mesh-switch');
@@ -394,7 +393,7 @@ export function meshBack(): void {
   }
   $('#mesh-list')!.focus();
 }
-export function meshMove(by: number): void {
+function meshMove(by: number): void {
   const rows = MESH_PANE.rows; if (!rows.length) return;
   $('#v-agents')!.classList.remove('detail-open');
   const i = Math.max(0, rows.indexOf(MESH.open || '')); meshSelect(rows[clamp(i + by, 0, rows.length - 1)]); $('#mesh-list')!.focus();
@@ -404,12 +403,12 @@ function meshFocus(): void {
   if (L?.ta) L.ta.focus(); else if (L?.term) { L.fitNow?.(); L.term.focus(); }
   else $('#mesh-detail button:not(.mesh-back)')?.focus();
 }
-export function meshEnter(): void {
+function meshEnter(): void {
   $('#v-agents')!.classList.add('detail-open'); meshRender(true); meshFocus();
 }
 export function meshRender(commit = false): void {
   const box = $('#mesh-list');
-  if (!box || VIEW !== 'agents') return;
+  if (!box || VIEW !== 'agents' || context.signal.aborted) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
   const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.id === MESH.open;
   const target = openedTarget;
@@ -502,43 +501,73 @@ export function meshText(r: MeshRow): string { const o = r.obs; return [meshDoin
 
 export function mountAgents(ctx: ViewContext): void {
   context = ctx;
-  addEventListener('pagehide', meshClose);
+  const { signal } = ctx;
+  wireMeshGrip(ctx);
   const ended = $<HTMLInputElement>('#mesh-ended')!;
-  const inAgents = () => VIEW === 'agents';
-  const hasRow = () => inAgents() && MESH_PANE.row !== null;
+  const { commands } = ctx;
+  const hasRow = () => MESH_PANE.row !== null;
+  const command = (name: `wb-agents-${string}`, doc: string, action: () => void, ...keys: string[]) => {
+    commands.register(name, doc, action, undefined, undefined, 'agents');
+    for (const key of keys) commands.bind('agents', key, name);
+  };
+  command('wb-agents-next', 'Select the next agent session', () => meshMove(1), 'j', '<down>');
+  command('wb-agents-prev', 'Select the previous agent session', () => meshMove(-1), 'k', '<up>');
+  command('wb-agents-enter', 'Open or focus the selected session', meshEnter, 'RET');
+  command('wb-agents-back', 'Go back to the session list', meshBack, 'ESC');
+  command('wb-agents-source', 'Switch between Transcript and Terminal', meshSwitchSource, 't');
+  command('wb-agents-group', 'Group sessions by task or repository', meshToggleGrouping, 'g');
+  commands.register('wb-mesh-reset-width', 'Agents: reset session list width', () => setMeshW(undefined, true), undefined, undefined, 'agents');
+  for (const [key, name, label, delta] of [
+    ['<left>', 'wb-mesh-list-narrower', 'narrower', -16], ['<right>', 'wb-mesh-list-wider', 'wider', 16],
+  ] as const) {
+    commands.register(name, `Agents: make the session list ${label}`,
+      () => setMeshW($('.mesh-side')!.getBoundingClientRect().width + delta, true), undefined, undefined, 'agents');
+    commands.bind('mesh-grip', key, name);
+  }
   const rowId = { optional: 'string' } as const;
   ctx.commands.bind('agents-composer', 'ESC', 'wb-agents-back');
   ctx.commands.register('wb-agents-toggle-ended', 'Agents: Toggle ended sessions', () => {
-    if (inAgents()) { ended.checked = MESH.ended = !MESH.ended; meshRender(); }
-  }, undefined, inAgents);
+    ended.checked = MESH.ended = !MESH.ended; meshRender();
+  }, undefined, undefined, 'agents');
   ctx.commands.register('wb-agents-toggle-details', 'Agents: Toggle session details', () => {
-    const viewer = inAgents() && meshViewer();
+    const viewer = meshViewer();
     if (viewer) { MESH.facts = !MESH.facts; meshFactsMode(); viewer.fitNow?.(); }
-  }, undefined, hasRow);
-  ctx.commands.register('wb-agents-toggle-descendants', 'Agents: Expand or collapse descendants', meshToggleDescendants, rowId, hasRow);
+  }, undefined, hasRow, 'agents');
+  ctx.commands.register('wb-agents-toggle-descendants', 'Agents: Expand or collapse descendants', meshToggleDescendants, rowId, hasRow, 'agents');
   ctx.commands.register('wb-agents-show-on-canvas', 'Agents: Show its card on the canvas', id => {
     const card = meshActionRow(id)?.card;
     if (card) return ctx.open('canvas', { kind: 'node', id: card.id });
-  }, rowId, hasRow);
+  }, rowId, hasRow, 'agents');
   ctx.commands.register('wb-agents-add-card', 'Agents: Add the session’s card', async () => {
     const row = meshActionRow();
     if (!row?.sess || row.card) return;
     const session = row.sess;
     await ctx.open('canvas');
     if (ctx.sessions.list().hub[session.sid]?.createdAt === session.createdAt) adoptOrphan(session);
-  }, undefined, hasRow);
+  }, undefined, hasRow, 'agents');
   ctx.commands.register('wb-agents-copy-id', 'Agents: Copy session ID', () => {
     const row = meshActionRow();
     if (row) copyText(row.obs?.key || row.id);
-  }, undefined, hasRow);
-  ctx.commands.register('wb-agents-kill-session', 'Agents: Kill session (confirm)', () => {
-    const n = MESH_PANE.node, viewer = live.$agents;
-    if (n && viewer && meshActionRow()?.live) confirmSessionKill(n, viewer);
-  }, undefined, hasRow);
-  ctx.commands.register('wb-agents-open-terminal', 'Agents: Open terminal', meshOpenManualTerminal, undefined, hasRow);
-  ctx.commands.register('wb-agents-retry-terminal', 'Agents: Retry terminal attachment', meshRetryTerminal, undefined, hasRow);
+  }, undefined, hasRow, 'agents');
+  const killTarget = () => {
+    const row = meshActionRow();
+    return row?.sess?.kind === 'acp' && row.live ? row : undefined;
+  };
+  ctx.commands.register('wb-agents-kill-session', 'Agents: Request to end this session', () => {
+    const n = MESH_PANE.node, viewer = live.$agents, row = killTarget();
+    if (n?.kind !== 'acp' || !viewer || !row?.sess) return;
+    const session = row.sess;
+    confirmSessionKill(n, viewer, () => {
+      const current = killTarget();
+      return MESH_PANE.node === n && live.$agents === viewer && current?.id === row.id &&
+        current.sess?.createdAt === session.createdAt && current.sess.host === session.host;
+    });
+  }, undefined, () => !!killTarget(), 'agents');
+  ctx.commands.register('wb-agents-open-terminal', 'Agents: Open terminal', meshOpenManualTerminal, undefined, hasRow, 'agents');
+  ctx.commands.register('wb-agents-retry-terminal', 'Agents: Retry terminal attachment', meshRetryTerminal, undefined, hasRow, 'agents');
   ended.dataset.command = 'wb-agents-toggle-ended'; meshByTask.dataset.command = 'wb-agents-group';
-  ended.onchange = () => { ended.checked = MESH.ended; runCommand('wb-agents-toggle-ended'); };
-  meshByTask.onchange = () => { meshByTask.checked = !meshByTask.checked; runCommand('wb-agents-group'); };
-  setInterval(() => meshRender(), 30000);   // the ages
+  ended.addEventListener('change', () => { ended.checked = MESH.ended; runCommand('wb-agents-toggle-ended'); }, { signal });
+  meshByTask.addEventListener('change', () => { meshByTask.checked = !meshByTask.checked; runCommand('wb-agents-group'); }, { signal });
+  const ages = setInterval(() => meshRender(), 30000);
+  ctx.onDispose(() => clearInterval(ages));
 }
