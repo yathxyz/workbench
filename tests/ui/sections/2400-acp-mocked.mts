@@ -56,7 +56,7 @@ await section('acp mocked', async () => {
         send(s, hello(s.open.id, 1000, 3), ev(3, 'update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'still here' }, messageId: 'x' } }), { t: 'replayed', head: 3, truncated: false });
       } else if (n === 3) {
         send(s, hello(s.open.id, 1000, 2, { reset: true }), ev(1, 'spawn', { pid: 2, via: 'new' }), ev(2, 'permission', { toolCall: { toolCallId: 't1', title: 'Read fixture', kind: 'read' }, options: [{ optionId: 'n', name: 'Reject', kind: 'reject_once' }] }), { t: 'replayed', head: 2, truncated: false });
-        s.on = o => { if (o.t === 'permission') send(s, { t: 'error', error: 'stale', code: 'stale', rid: o.rid }); if (o.t === 'kill' && o.forget) setTimeout(() => s.ws.close({ code: 1000 }), 300); };
+        s.on = o => { if (o.t === 'permission') send(s, { t: 'error', error: 'stale', code: 'stale', rid: o.rid }); };
       } else send(s, hello(s.open.id, 3000, 1, { state: 'done', seen: 0 }), ev(1, 'spawn', { pid: 3, via: 'new' }), { t: 'replayed', head: 1, truncated: false });
     };
     const m2 = await P.evaluate((cwd: string) => window.__canvas.addNode({ kind: 'acp', name: 'm2', agent: 'stub', cwd, x: 3000, y: 3400, w: 560, h: 420 }).id, ACWD);
@@ -99,10 +99,15 @@ await section('acp mocked', async () => {
     check('Starting a new ACP session requires native confirmation before it ends the live one',
       await restart.isVisible() && !await P.isVisible('#palette') && !opensOf(m2)[2].sent.some(m => m.t === 'kill'));
     await restart.click();
-    const fresh = await until(async () => { const v = await acpView(P, m2); return v!.epoch === 3000 ? v : null; }, 10000), o4 = opensOf(m2)[3]?.open, badges = await P.evaluate(() => [...new Set(window.__m3)]);
-    const kill = opensOf(m2)[2].sent.find(m => m.t === 'kill'), seen = await until(() => opensOf(m2)[3]?.sent.find(m => m.t === 'seen'), 5000);
+    const kill = await until(() => opensOf(m2)[2].sent.find(m => m.t === 'kill'), 5000);
+    await card.locator('.badge').filter({ hasText: /ending…$/ }).waitFor();
+    check('Start new session keeps the old socket until its confirmed close', opensOf(m2).length === 3);
+    await opensOf(m2)[2].ws.close({ code: 1000 });
+    const fresh = await until(async () => { const v = await acpView(P, m2); return v?.epoch === 3000 && v.seq === 1 ? v : null; }, 10000);
+    const o4 = opensOf(m2)[3]?.open, badges = await P.evaluate(() => [...new Set(window.__m3)]);
+    const seen = await until(() => opensOf(m2)[3]?.sent.find(m => m.t === 'seen'), 5000);
     check('F-A3 (mocked): Start new session sends kill forget, shows ending…, waits for the close, then opens with agent and cwd from since 0 and a fresh transcript',
-      kill?.forget === true && kill.epoch === 1000 && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
+      kill?.forget === true && kill.epoch === 1000 && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.cwd === ACWD && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
     check('§3.4.6 (mocked): a done card that is active in a visible, focused page sends seen with the head seq', seen?.seq === 1, JSON.stringify(opensOf(m2)[3]?.sent));
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m2);
 
