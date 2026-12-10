@@ -1,0 +1,286 @@
+import { $, el } from '../core/dom';
+import { frBoot, FR_FONT } from '../pages/edwin';
+import { nativeConfirm } from '../shell/confirm';
+import { keymap } from '../shell/host-keys';
+import { runCommand } from '../shell/view-commands';
+import { BrainHttpError, isHeldNote, type HeldNote } from './brain';
+import type { ViewContext } from './registry';
+
+type Draft = {
+  base: HeldNote; latest: HeldNote; text: string; point: number; needsRefresh: boolean;
+};
+type Edit = {
+  draft: Draft; life: AbortController; busy: boolean; message: string;
+  buffer?: EdwinBuffer; frame?: EdwinFrame;
+};
+
+const heldFrames = new WeakSet<EdwinFrame>();
+const heldBuffers = new WeakSet<EdwinBuffer>();
+let installed: EdwinApi | undefined;
+
+function installHeldKeys(Ed: EdwinApi, L: EdwinLisp) {
+  if (installed === Ed) return;
+  // The scoped command publishes this map before init.scm. Resolve its live
+  // value here so the native frame honors the user's replacements and bindings.
+  const stateMaps = Ed.hooks.stateMaps;
+  Ed.hooks.stateMaps = buffer => {
+    const maps = stateMaps?.(buffer) ?? [], frame = Ed.E.frame;
+    return frame?.focused && heldFrames.has(frame) ? [keymap('held-note'), ...maps] : maps;
+  };
+  const localBuffer = () => Ed.E.current !== null && heldBuffers.has(Ed.E.current);
+  // Native save-buffer on an unnamed buffer normally goes to a file. Even
+  // deliberate native commands (M-x, :w FILE, etc.) must not write these drafts.
+  for (const name of ['save-buffer', 'write-file', 'write-region']) {
+    L.call('advice-add', [L.intern(name), L.intern(':before'), () => {
+      if (localBuffer() || Ed.E.frame && heldFrames.has(Ed.E.frame)) {
+        L.signal('user-error', 'Use Save held note in Workbench; this draft does not visit a file.');
+      }
+      return false;
+    }]);
+  }
+  for (const name of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-defun']) {
+    L.call('advice-add', [L.intern(name), L.intern(':before'), ([target]: unknown[]) => {
+      const buffer = name === 'eval-buffer' && target ? L.call('get-buffer', [target]) as EdwinBuffer | false : false;
+      if (localBuffer() || buffer && heldBuffers.has(buffer)) L.signal('user-error', 'Held note bodies are plain text.');
+      return false;
+    }]);
+  }
+  installed = Ed;
+}
+
+export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSaved?: (note: HeldNote) => void) {
+  const root = el('section', 'held-note-editor');
+  root.setAttribute('aria-label', 'Held note editor');
+  const workspace = el('div', 'held-note-frame'), frameHost = el('div');
+  const fallback = el('pre');
+  fallback.dir = 'auto';
+  workspace.append(frameHost, fallback);
+  const actions = el('div', 'held-note-actions');
+  const saveButton = el('button', 'mini', 'Save held note'), discard = el('button', 'mini', 'Discard draft');
+  saveButton.title = 'Save held note (C-x C-s in Edwin)';
+  const status = el('p', 'held-note-status');
+  status.setAttribute('role', 'status');
+  actions.append(saveButton, discard);
+  const conflict = el('section', 'held-note-conflict');
+  conflict.setAttribute('aria-label', 'Held note conflict');
+  const serverBody = el('pre'), conflictActions = el('div', 'held-note-actions');
+  serverBody.dir = 'auto';
+  const useServer = el('button', 'mini', 'Use server body'), keepDraft = el('button', 'mini', 'Keep draft on latest revision');
+  conflictActions.append(useServer, keepDraft);
+  conflict.append(el('h3', null, 'Server body'), el('p', null, 'Compare with your draft in Edwin above. Keeping your draft does not save it.'), serverBody, conflictActions);
+  for (const button of [saveButton, discard, useServer, keepDraft]) button.type = 'button';
+  root.append(workspace, actions, status, conflict);
+  host.append(root);
+  root.hidden = true;
+
+  // Only unsaved drafts are parked. Native buffers/frames belong to one visible selection,
+  // and do not remain in Edwin's window or buffer list after we leave it.
+  const parked = new Map<string, Draft>();
+  let active: Edit | undefined;
+  const text = ({ draft, buffer }: Edit) => buffer?.text ?? draft.text;
+  const changed = (edit: Edit) => text(edit) !== edit.draft.base.body;
+  const conflicted = ({ draft }: Edit) => draft.latest.revision > draft.base.revision;
+  const canSave = () => {
+    const edit = active;
+    return !!edit?.frame && edit.frame.buffer === edit.buffer && !edit.busy && !edit.draft.needsRefresh &&
+      (!edit.frame.focused || window.Ed.E.frame === edit.frame && window.Ed.E.current === edit.buffer) &&
+      !conflicted(edit) && changed(edit);
+  };
+  const canDiscard = () => !!active?.frame && !active.busy && !active.draft.needsRefresh && !conflicted(active) && changed(active);
+  const canResolve = () => !!active && !active.busy && conflicted(active);
+
+  function render(edit: Edit) {
+    const dirty = changed(edit), clash = conflicted(edit);
+    saveButton.disabled = !canSave();
+    discard.hidden = clash;
+    discard.disabled = !canDiscard();
+    useServer.disabled = keepDraft.disabled = !canResolve();
+    conflict.hidden = !clash;
+    const theirs = clash ? edit.draft.latest.body : '';
+    if (serverBody.textContent !== theirs) serverBody.textContent = theirs;
+    fallback.hidden = !!edit.frame;
+    if (!edit.frame) fallback.textContent = edit.draft.text;
+    const message = edit.busy ? 'Saving held note…' : clash ? 'Revision conflict. Your draft was kept.'
+      : edit.message || (edit.draft.needsRefresh ? 'Brain did not confirm the latest revision. Refresh this note before saving.'
+        : dirty ? 'Unsaved draft' : '');
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  function replaceBody(edit: Edit, body: string) {
+    const buffer = edit.buffer;
+    if (buffer && buffer.text !== body) {
+      buffer.text = body;
+      buffer.undo.length = buffer.redo.length = 0;
+      buffer.pendingUndo = null;
+      const { frame } = edit;
+      if (frame?.buffer === buffer) frame.setPoint(frame.point());
+    }
+    if (buffer) buffer.modified = false;
+    edit.draft.text = body;
+  }
+
+  function observe(edit: Edit, note: HeldNote) {
+    const draft = edit.draft;
+    if (note.revision < draft.latest.revision) return;
+    draft.latest = note;
+    if (note.revision <= draft.base.revision) return;
+    draft.needsRefresh = false;
+    if (edit.busy || changed(edit) && text(edit) !== note.body) return;
+    draft.base = note;
+    replaceBody(edit, note.body);
+  }
+
+  function resolve(action: 'discard' | 'use-server' | 'keep') {
+    const edit = active, applicable = action === 'discard' ? canDiscard : canResolve;
+    if (!edit || !applicable()) return;
+    const { latest } = edit.draft, version = edit.buffer?.ver;
+    if (action === 'keep') {
+      edit.draft.base = latest;
+      edit.message = '';
+      render(edit);
+      return;
+    }
+    nativeConfirm({
+      title: 'Discard held note draft?',
+      message: action === 'use-server' ? 'Replace the draft with the latest server body.' : 'Restore the last saved held note body.',
+      confirm: 'Discard draft',
+    }, () => {
+      if (active !== edit || edit.draft.latest.revision !== latest.revision || edit.buffer?.ver !== version || !applicable()) return;
+      edit.draft.base = latest;
+      replaceBody(edit, latest.body);
+      edit.message = '';
+      render(edit);
+    });
+  }
+
+  async function save(): Promise<void> {
+    const edit = active;
+    if (!edit || !canSave()) return;
+    const { draft } = edit, { id, revision } = draft.base, body = text(edit);
+    edit.busy = true;
+    edit.message = '';
+    render(edit);
+    let saved: HeldNote | undefined;
+    try {
+      saved = await ctx.brain.saveHeldNote(id, body, revision);
+      if (active !== edit) return;
+      draft.base = saved;
+      if (saved.revision >= draft.latest.revision) draft.latest = saved;
+      // Typing after Save preserves the later draft, even when the submitted revision succeeds.
+      if (text(edit) === body) replaceBody(edit, saved.body);
+      edit.message = changed(edit) ? '' : 'Held note saved.';
+    } catch (error) {
+      if (active !== edit) return;
+      if (!(error instanceof BrainHttpError) || error.code !== 'brain_note_conflict') {
+        edit.message = 'Held note could not be saved. Your draft was kept.';
+      } else {
+        draft.needsRefresh = !conflicted(edit);
+        try {
+          const note = await ctx.brain.record(id, edit.life.signal);
+          if (active === edit && note.id === id && isHeldNote(note)) observe(edit, note);
+        } catch { /* Without a confirmed current revision, no rebase or retry. */ }
+      }
+    } finally {
+      if (active === edit) {
+        edit.busy = false;
+        observe(edit, draft.latest);
+        render(edit);
+      }
+    }
+    if (active === edit && saved && saved.revision === draft.latest.revision) onSaved?.(saved);
+  }
+
+  function releaseFrame(edit: Edit) {
+    const { frame, buffer } = edit;
+    if (frame) {
+      frame.blur();
+      heldFrames.delete(frame);
+      frame.destroy();
+    }
+    edit.life.abort();
+    if (buffer && window.Ed.E.buffers.includes(buffer)) window.L.call('kill-buffer', [buffer]);
+    edit.frame = edit.buffer = undefined;
+  }
+
+  function hide() {
+    const edit = active;
+    if (!edit) return;
+    active = undefined;
+    const { draft, frame, buffer } = edit;
+    if (changed(edit)) {
+      draft.text = text(edit);
+      if (frame && frame.buffer === buffer) draft.point = frame.point();
+      parked.set(draft.base.id, draft);
+    }
+    releaseFrame(edit);
+    root.hidden = true;
+    fallback.textContent = serverBody.textContent = status.textContent = '';
+  }
+
+  async function mount(edit: Edit) {
+    try {
+      const Ed = await frBoot();
+      if (active !== edit) return;
+      const L = window.L;
+      installHeldKeys(Ed, L);
+      const buffer = edit.buffer = L.call('get-buffer-create', [L.call('generate-new-buffer-name', [` *held note ${edit.draft.base.id}*`])]) as EdwinBuffer;
+      buffer.mode = 'fundamental-mode';
+      buffer.text = edit.draft.text;
+      buffer.modified = changed(edit);
+      buffer.pt = Math.min(edit.draft.point, buffer.rope.length);
+      heldBuffers.add(buffer);
+      const frame = edit.frame = Ed.makeFrame(frameHost, { buffer, kind: 'card', fontSize: FR_FONT });
+      const input = $('.ed-input', frameHost)!;
+      input.setAttribute('aria-label', 'Held note body');
+      heldFrames.add(frame);
+      // Edwin's command loop is shared. Cancel a pending save prefix on blur,
+      // before a different frame can receive the second key as a native save.
+      input.addEventListener('blur', () => {
+        if (Ed.E.frame === frame && Ed.E.pendingKeys === 'C-x') Ed.feedKey('C-g');
+      }, { signal: edit.life.signal });
+      const unsubscribe = Ed.onFrameEvent(event => {
+        if (active === edit && event.frame === frame && event.type === 'edited' && event.buffer === buffer) {
+          edit.message = '';
+          render(edit);
+        }
+      });
+      edit.life.signal.addEventListener('abort', unsubscribe, { once: true });
+      edit.message = '';
+    } catch {
+      if (active !== edit) return;
+      edit.draft.text = text(edit);
+      edit.frame ??= window.Ed?.E.frames.find(frame => frame.root === frameHost);
+      releaseFrame(edit);
+      edit.message = 'The Edwin editor is unavailable.';
+    }
+    render(edit);
+  }
+
+  function show(note: HeldNote) {
+    if (active?.draft.base.id === note.id) {
+      observe(active, note);
+      render(active);
+      return;
+    }
+    hide();
+    const draft = parked.get(note.id) ?? { base: note, latest: note, text: note.body, point: 0, needsRefresh: false };
+    parked.delete(note.id);
+    const edit = active = { draft, life: new AbortController(), busy: false, message: 'Loading Edwin…' };
+    observe(edit, note);
+    root.hidden = false;
+    render(edit);
+    void mount(edit);
+  }
+
+  function reset() { hide(); parked.clear(); }
+  ctx.commands.bind('held-note', 'C-x C-s', 'wb-records-save');
+  ctx.commands.register('wb-records-discard-draft', 'Records: discard the held note draft', () => resolve('discard'), undefined, canDiscard, 'records');
+  ctx.commands.register('wb-records-use-server-body', 'Records: discard the draft and use the latest server body', () => resolve('use-server'), undefined, canResolve, 'records');
+  ctx.commands.register('wb-records-keep-draft', 'Records: keep the draft on the latest revision without saving', () => resolve('keep'), undefined, canResolve, 'records');
+  saveButton.onclick = () => runCommand('wb-records-save');
+  discard.onclick = () => runCommand('wb-records-discard-draft');
+  useServer.onclick = () => runCommand('wb-records-use-server-body');
+  keepDraft.onclick = () => runCommand('wb-records-keep-draft');
+  ctx.onDispose(reset);
+  return { show, hide, reset, canSave, save };
+}

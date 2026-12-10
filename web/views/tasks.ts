@@ -16,7 +16,7 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender, meshViewer } from './agents';
 import { graphDraw } from './graph';
 import { VIEW } from './switch';
-import { validAgendaDate, validAgendaRange, validBrainTaskId, validTaskSource } from './targets';
+import { validAgendaDate, validAgendaRange, validTaskSource } from './targets';
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
 let brain: ViewContext['brain'];
@@ -443,8 +443,7 @@ function requireFreeTaskEditor() {
 export function prepareTaskTarget(t: JsonObject, signal: AbortSignal) {
   requireFreeTaskEditor();
   if (t.kind !== 'brain') return;
-  if (!validBrainTaskId(t.id)) throw new Error('Expected the full Brain task ID.');
-  return resolveTaskId(t.id.toLowerCase(), signal);
+  return resolveTaskId((t.id as string).toLowerCase(), signal);
 }
 
 async function resolveTaskId(id: string, signal: AbortSignal) {

@@ -52,7 +52,7 @@ await section('Warm shell and view transitions', async () => {
       await search!.evaluate(e => e === document.querySelector('#g-q')) && await p.locator('#g-q').inputValue() === 'keep my search');
     for (const [view, message] of [['outline', 'cannot open'], ['missing-view', 'Unknown view']]) {
       const error = await p.evaluate(async view => {
-        try { await window.__canvas.openView(view, { kind: 'brain', id: 'x' }); return ''; }
+        try { await window.__canvas.openView(view, { kind: 'brain', id: '0194a000-0000-7000-8000-000000000001' }); return ''; }
         catch (e) { return String(e); }
       }, view);
       check(`Rejected navigation (${view}) keeps the current view and explains why`,

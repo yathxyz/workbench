@@ -8,12 +8,21 @@ type DateProp = 'due' | 'scheduled';
 type Props = { state: string; priority?: string; due?: string; scheduled?: string; recur?: string; closed?: string; last_done?: string; date_list_exhausted_through?: string };
 type Task = { id: string; kind: 'task'; title: string; body: string; props: Props; tags: string[]; trust: 'agent'; revision: number; number: string; created_by: string; created_by_title: string; owner?: string; owner_title?: string; deleted_at: null; updated_at: string };
 type Change = { cursor: string; op: 'created' | 'changed'; at: string; id: string };
+type BrainLink = { id: string; kind: string; title: string; rel: string; forward: boolean };
+type BrainRecord = {
+  id: string; kind: string; title: string; body: string; props: { sources?: string[] }; tags: string[];
+  trust: 'agent' | 'owner'; revision: number; deleted_at: null; updated_at: string;
+  links: BrainLink[]; identifiers: { scheme: string; value: string }[];
+};
+type NoteWrite = { id: string; body: { body: string; expect_revision: number } };
 const OPEN = (task: Task) => !['done', 'cancelled'].includes(task.props.state);
 const Q = '"release notes" -tag:hidden';
 export const UNSAFE_TITLE = '<img data-brain-probe src=x> literal title';
 export const UNSAFE_BODY = '<svg data-brain-probe onload="window.__xss=1"></svg>\nLiteral task body.';
 export const HIDING_REFUSAL = 'removing a hiding tag takes owner trust: restricted';
 export const WARNING = 'checklist source unavailable';
+export const RECORD_QUERY = '"records café" -tag:secret';
+export const RECORD_PROBE_URL = 'https://brain-record-probe.invalid/record';
 const CONFLICT = 'stale revision: task is now at revision';
 const DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?$/;
 const datePart = (d?: string) => d?.slice(0, 10);
@@ -38,6 +47,7 @@ export async function startBrain(token: string, loopback: string) {
   const misses: string[] = [];
   const log: { method: string; path: string; query: URLSearchParams }[] = [];
   const writes: { body: Record<string, unknown>; bytes: number }[] = [];
+  const noteWrites: NoteWrite[] = [];
   const pending = new Map<ServerResponse, () => void>();
   const startCursor = 9007199254740993n;
   const cursor = () => String(startCursor + BigInt(changes.length));
@@ -60,6 +70,46 @@ export async function startBrain(token: string, loopback: string) {
   const repeated = create('Repeat with unavailable checklist', { state: 'someday', scheduled: today, recur: '+1d' }, [], '- [x] same step');
   create('Release notes without release tag', { state: 'todo' });
   const long = create('X'.repeat(160), { state: 'todo' });
+
+  const recordDate = (revision: number) => new Date(Date.UTC(2026, 11, 1, 16, 0, revision)).toISOString();
+  const seedRecord = (seq: number, kind: string, title: string, body: string, ts: string[] = [], trust: BrainRecord['trust'] = 'agent'): BrainRecord =>
+    ({ id: taskRef(seq).id, kind, title, body, props: {}, tags: ts, trust, revision: 1, deleted_at: null,
+      updated_at: recordDate(1), links: [], identifiers: [] });
+  const recordTitle = `Records café <img data-record-probe src="${RECORD_PROBE_URL}">`;
+  const related = seedRecord(0x8151, 'reference', recordTitle, 'The same title does not identify this record.', ['reference']);
+  const record = seedRecord(0x8150, 'memory', recordTitle,
+    `<svg data-record-probe onload="window.__xss=1"></svg>\n[External](${RECORD_PROBE_URL})\n[[brain:${related.id}][Not an action]]\n<script>window.__xss=2</script>`,
+    ['literal'], 'owner');
+  related.identifiers.push({ scheme: 'org-id', value: record.id });
+  const hidden = seedRecord(0x8152, 'memory', 'Records café withheld by clearance', 'Hidden record body', ['restricted-record']);
+  const held = seedRecord(0x8153, 'note', 'Held travel list', 'First held note.\n', ['fixture'], 'owner');
+  const otherHeld = seedRecord(0x8154, 'note', 'Held shopping list', 'Second held note.\n');
+  const imported = seedRecord(0x8155, 'note', 'Projected source fixture', 'File-backed note body stays in Records.');
+  const source = '/fixture-do-not-open/records.org';
+  imported.props.sources = [source];
+  imported.identifiers.push({ scheme: 'org-id', value: '0194a000-0000-7000-8000-000000008156' });
+  const link = ({ id, kind, title }: BrainRecord, rel: string, forward: boolean) => ({ id, kind, title, rel, forward });
+  record.links.push(link(related, 'links to', true), link(imported, 'linked from', false));
+  related.links.push(link(record, 'linked from', false));
+  imported.links.push(link(record, 'links to', true));
+  // The token cannot see hidden in search, direct reads, history or link destinations.
+  const visibleRecords = new Map([record, related, held, otherHeld, imported].map(n => [n.id, n]));
+  const priorRevisions = new Map<string, BrainRecord[]>();
+  const prior = (n: BrainRecord) => {
+    const revisions = priorRevisions.get(n.id) ?? [];
+    revisions.unshift({ ...n });
+    priorRevisions.set(n.id, revisions);
+  };
+  function externalNote(id: string, body: string) {
+    const n = visibleRecords.get(id)!;
+    prior(n);
+    n.body = body;
+    n.updated_at = recordDate(++n.revision);
+  }
+  prior(record);
+  priorRevisions.get(record.id)![0]!.title = 'Earlier café record title';
+  record.updated_at = recordDate(++record.revision);
+  let noteWritesAvailable = true, recordSearchAvailable = true;
   function broadcast(op: Change['op'], t: Task) {
     changes.push({ cursor: String(startCursor + BigInt(changes.length + 1)), op, id: t.id, at: t.updated_at });
     for (const send of pending.values()) send();
@@ -80,6 +130,56 @@ export async function startBrain(token: string, loopback: string) {
     if (req.headers.authorization !== 'Bearer ' + token) return error(r, 401, 'unknown brain token');
     const url = new URL(req.url!, origin), path = url.pathname, query = url.searchParams, method = req.method!;
     log.push({ method, path, query });
+    if (method === 'GET' && (path === '/v1/search' || path === '/v1/titles')) {
+      const q = query.get('q') ?? '';
+      const limit = Number(query.get('limit') ?? 50);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) return unsupported(r, 'record limit');
+      if (path === '/v1/titles') {
+        if (q || query.get('kind') !== 'note' || [...query.keys()].some(k => !['q', 'kind', 'limit'].includes(k)))
+          return unsupported(r, 'note title list parameters');
+        return json(r, 200, { results: [held, otherHeld, imported].slice(0, limit).map(({ id, kind, title, tags, updated_at, props, identifiers }) =>
+          ({ id, kind, title, tags, updated_at, alias: null, path: props.sources?.[0] ?? null, org_id: identifiers[0]?.value ?? null })) });
+      }
+      if ([...query.keys()].some(k => !['q', 'limit'].includes(k))) return unsupported(r, 'record search parameters');
+      if (!recordSearchAvailable) return error(r, 403, 'record search denied for the fixture credential');
+      // Only the seeded searches, not an imitation of the Brain query parser.
+      const results = q === RECORD_QUERY ? [record, related]
+        : !q || q === '*' ? [...visibleRecords.values()]
+        : [...visibleRecords.values()].filter(n => n.title.toLowerCase().includes(q.toLowerCase()));
+      return json(r, 200, { results: results.slice(0, limit).map(({ id, kind, title, tags, trust, updated_at, body }) =>
+        ({ id, kind, title, tags, trust, updated_at, snippet: q && q !== '*' ? body.split('\n', 1)[0] : null })) });
+    }
+    const orgRoute = /^\/v1\/nodes\/(?:org-id:|org-id%3a)([^/]+)$/i.exec(path);
+    if (method === 'GET' && orgRoute) {
+      if (url.search) return unsupported(r, 'record read parameters');
+      const value = decodeURIComponent(orgRoute[1]!);
+      const n = [...visibleRecords.values()].find(record => record.identifiers.some(i => i.scheme === 'org-id' && i.value === value));
+      return n ? json(r, 200, n) : error(r, 404, `no node with identifier org-id:${value} within your clearance`);
+    }
+    const nodeRoute = /^\/v1\/nodes\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/history)?$/.exec(path);
+    if (nodeRoute && (method === 'GET' || (method === 'PATCH' && !nodeRoute[2]))) {
+      if (url.search) return unsupported(r, 'record read/write parameters');
+      const id = nodeRoute[1]!, n = visibleRecords.get(id);
+      if (!n) return error(r, 404, `no node ${id} within your clearance`);
+      if (method === 'GET') {
+        if (!nodeRoute[2]) return json(r, 200, n);
+        const revisions = [n, ...(priorRevisions.get(id) ?? [])].map(({ revision, kind, title, body, props, tags, trust, deleted_at, updated_at }) =>
+          ({ revision, kind, title, body, props, tags, trust, deleted_at, written_at: updated_at }));
+        return json(r, 200, { revisions });
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as NoteWrite['body'];
+      if (Object.keys(body).length !== 2 || typeof body.body !== 'string' || !Number.isSafeInteger(body.expect_revision))
+        return unsupported(r, 'held note PATCH must send only body and expect_revision');
+      noteWrites.push({ id, body });
+      if (!noteWritesAvailable) return error(r, 503, 'fixture note writes unavailable');
+      if (n.kind !== 'note') return error(r, 404, `no note ${id} within your clearance`);
+      if (Object.hasOwn(n.props, 'sources')) return error(r, 409, 'this note is projected from its file by edwind');
+      if (body.expect_revision !== n.revision) return error(r, 409, `node ${id} is at revision ${n.revision}, not ${body.expect_revision}; show it again and retry`);
+      if (body.body !== n.body) externalNote(id, body.body);
+      return json(r, 200, n);
+    }
     const patch = /^\/v1\/tasks\/([0-9a-f-]{36})$/.exec(path), id = patch?.[1];
     if (method === 'GET' && path === '/v1/tasks') {
       if ([...query.keys()].some(k => !['state', 'tag', 'q', 'limit', 'offset'].includes(k))) return unsupported(r, 'task list parameters');
@@ -205,5 +305,8 @@ export async function startBrain(token: string, loopback: string) {
   const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   return { url: origin, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
     repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
+    record, related, hidden, held, otherHeld, imported, externalNote, noteWrites,
+    setNoteWritesAvailable: (on: boolean) => { noteWritesAvailable = on; },
+    setRecordSearchAvailable: (on: boolean) => { recordSearchAvailable = on; },
     old, now, upcoming, next, closed, ended, repeated, long, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
 }
