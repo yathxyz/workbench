@@ -139,6 +139,10 @@ export function closeOverlays() {
   const ret = PICK?.ret;
   document.querySelector<HTMLDialogElement>('#grant[open], #navigation-dialog[open]')?.close();   // dismissal settles the open decision as denial
   cancelAsk();
+  // Hiding a focused control can defer its blur until the next rendering step,
+  // which would cancel a prefix already started on the newly exposed surface.
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.closest('.overlay')) active.blur();
   $$('.overlay').forEach(o => o.hidden = true); PICK = null; paletteClipboard = null;
   if (ret) setTimeout(() => {   // after the press that closed it (its mousedown moves focus) and after the pick's own run
     const a = document.activeElement;
