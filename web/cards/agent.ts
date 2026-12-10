@@ -25,7 +25,7 @@ import { reviewAgentSetting } from './agent-settings';
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
 // textContent (el()), never innerHTML. URLs stay text; only an https: one opens, and only on an explicit click (F-A19).
 /* Items keep the sequence of their first journal event, including across updates to their text. */
-interface AcpItemBase { seq: number; el?: HTMLElement }
+interface AcpItemBase { seq: number; journalProcess?: string; el?: HTMLElement }
 interface AcpChunkStamp { through: number; ts: number; text: string }
 interface AcpFirstChunk extends AcpChunkStamp { sessionId?: string; joined?: AcpChunkStamp }
 interface AcpChunkItem extends AcpItemBase { k: 'user' | 'asst' | 'thought'; text: string; mid?: string | null; closed?: boolean; journalKey?: string; first?: AcpFirstChunk; promptBlocks?: readonly JsonValue[] }
@@ -33,7 +33,7 @@ interface AcpNoteItem extends AcpItemBase { k: 'note'; text: string; cls?: strin
 interface AcpSepItem extends AcpItemBase { k: 'sep' }
 interface AcpToolDiffVersion { readonly seq: number; readonly diff: AcpDiffContent; readonly locations?: JsonValue }
 export interface AcpToolItem extends AcpItemBase {
-  k: 'tool'; readonly id: string; readonly epoch: number | null; readonly process: number;
+  k: 'tool'; readonly id: string; readonly ts: number; readonly epoch: number | null; readonly process: number;
   status: JsonValue; title?: JsonValue; kind?: JsonValue; content?: JsonValue; locations?: JsonValue;
   rawInput?: JsonValue; rawOutput?: JsonValue; bodyVersion?: number; diffs?: AcpToolDiffVersion[];
 }
@@ -77,11 +77,12 @@ const blockText = (b: any): string => !b || typeof b !== 'object' ? '' : b.type 
 const urlHost = (u: JsonValue | undefined): string => { try { return new URL(u as string).host || 'the page'; } catch { return 'the page'; } };
 
 type AcpSplice = [pos: number, remove: number, insert: string];
+interface AcpIdentity { key: string; occurrence: string; process?: string }
 interface AcpRange {
-  item: AcpItem; key: string; index: number; length: number; chars: number;
+  item: AcpItem; identity: AcpIdentity; index: number; length: number; chars: number;
   heading: number; toolHeader: number; bodyVersion?: number;
 }
-interface AcpReplayAnchor { key: string; offset: number; range?: AcpRange }
+interface AcpReplayAnchor { identity: AcpIdentity; offset: number; range?: AcpRange }
 interface AcpReplayPlace {
   point?: AcpReplayAnchor; mark?: AcpReplayAnchor; start?: AcpReplayAnchor;
   expectedPoint: number; expectedMark: number | null;
@@ -89,11 +90,19 @@ interface AcpReplayPlace {
 // The Agents detail pane keeps its most recent 16 non-default sessions (including the mounted one).
 // Panel readers keep their own folds on the mounted reader, never in the Agents cache.
 const ACP_FOLD_LIMIT = 16;
-type AcpOverrides = Map<string, true | AcpFirstChunk>;
-export const ACP_FOLD_CHOICES = new Map<string, { epoch: number; items: AcpOverrides }>();
-function acpItemKey(item: AcpItem) {
-  if (item.k === 'tool') return 'tool:' + item.id;
-  return ('journalKey' in item && item.journalKey) || item.k + ':' + item.seq;
+interface AcpChoice { identity: AcpIdentity; first?: AcpFirstChunk }
+type AcpOverrides = Map<string, AcpChoice>;
+export const ACP_FOLD_CHOICES = new Map<string, { host: string; epoch: number; items: AcpOverrides }>();
+function acpIdentity(item: AcpItem): AcpIdentity {
+  const key = item.k === 'tool' ? 'tool:' + item.id : ('journalKey' in item && item.journalKey) || item.k + ':' + item.seq;
+  const occurrence = item.k === 'tool' ? `event:${item.seq}:${item.ts}:${key}` : key;
+  const process = item.journalProcess;
+  return { key: process ? process + ':' + key : occurrence, occurrence, process };
+}
+function sameIdentity(a: AcpIdentity, b: AcpIdentity) {
+  // A replay can omit spawn. In that case only the exact retained occurrence,
+  // not a tool ID at a different journal position, can restore a choice or anchor.
+  return a.process && b.process ? a.key === b.key : a.occurrence === b.occurrence;
 }
 // Preserve the wire content, not the projection (which renders every image as "[image]").
 // For text, keep metadata before the text so that two differently coalesced runs can be compared.
@@ -106,14 +115,22 @@ function acpJournalBlock(block: JsonValue): string {
   const { text, ...metadata } = block;
   return 'm' + JSON.stringify(metadata) + '\n' + text;
 }
-function acpSameChoice(choice: true | AcpFirstChunk | undefined, item: AcpItem) {
-  if (choice === true) return true;
-  if (!choice || item.k !== 'thought' || !item.first) return false;
+function acpChoice(choices: AcpOverrides | undefined, id: AcpIdentity, item: AcpItem) {
+  const choice = choices?.get(id.key) ?? choices?.get(id.occurrence);
+  if (!choice || !sameIdentity(choice.identity, id)) return;
+  const first = choice.first;
+  if (!first) return choice;
+  if (item.k !== 'thought' || !item.first) return;
   const now = item.first;
   // A coalesced event exposes only its terminal timestamp. Match its entire covered
   // payload and timestamp against a run we actually received, never just a common prefix.
-  const known = choice.through === now.through ? choice : choice.joined;
-  return choice.sessionId === now.sessionId && !!known && known.through === now.through && known.ts === now.ts && known.text === now.text;
+  const known = first.through === now.through ? first : first.joined;
+  if (first.sessionId === now.sessionId && known?.through === now.through && known.ts === now.ts && known.text === now.text) return choice;
+}
+function rememberChoice(map: AcpOverrides, identity: AcpIdentity, first?: AcpFirstChunk) {
+  const choice = { identity, first };
+  map.set(identity.key, choice);
+  if (identity.key !== identity.occurrence) map.set(identity.occurrence, choice);
 }
 const ACP_PAINT_BATCH = 128, ACP_PAINT_CHARS = 64 * 1024, ACP_PAINT_MS = 5;
 function acpReaderField(text: string): string {
@@ -138,6 +155,7 @@ export class AcpTranscript {
   private readFoldVersion?: number;
   private warnedFolds = false;
   private epoch: number | null = null;
+  private host?: string;
   private place?: AcpReplayPlace;
   private remainder: { range: AcpRange; text: string; offset: number; lastNewline: number; more?: Generator<string, string> } | null = null;
   private replacement: Generator<void, void> | null = null;
@@ -334,8 +352,8 @@ export class AcpTranscript {
     this.invalidateFolds(range);
   }
   private register(item: AcpItem, text: string, toolHeader: number): AcpRange {
-    const key = acpItemKey(item);
-    const index = this.ranges.size, range: AcpRange = { item, key, index, length: 0, chars: 'mid' in item ? item.text.length : 0,
+    const identity = acpIdentity(item);
+    const index = this.ranges.size, range: AcpRange = { item, identity, index, length: 0, chars: 'mid' in item ? item.text.length : 0,
       heading: text.indexOf('\n'), toolHeader, bodyVersion: item.k === 'tool' ? item.bodyVersion : undefined };
     this.sums.push(this.start(index) - this.start(index & (index + 1)));
     this.ranges.set(item, range);
@@ -345,7 +363,7 @@ export class AcpTranscript {
       this.sections.push(range); this.indexChoice(item, this.folded(item));
     }
     if (this.place) {
-      for (const a of [this.place.point, this.place.mark, this.place.start]) if (a?.key === key) a.range = range;
+      for (const a of [this.place.point, this.place.mark, this.place.start]) if (a && sameIdentity(a.identity, identity)) a.range = range;
     }
     return range;
   }
@@ -353,26 +371,31 @@ export class AcpTranscript {
   private folded(item: AcpItem) {
     const closed = !this.isTurn(item);
     if (!this.preferences) return closed;
-    return acpSameChoice(this.preferences.get(this.ranges.get(item)?.key ?? acpItemKey(item)), item) ? !closed : closed;
+    return acpChoice(this.preferences, this.ranges.get(item)?.identity ?? acpIdentity(item), item) ? !closed : closed;
   }
   private choose(item: AcpItem, closed: boolean) {
     this.storeChoice(item, closed);
     this.indexChoice(item, closed);
   }
   private storeChoice(item: AcpItem, closed: boolean) {
-    const key = this.ranges.get(item)?.key ?? acpItemKey(item);
+    const identity = this.ranges.get(item)?.identity ?? acpIdentity(item);
+    const previous = acpChoice(this.preferences, identity, item);
+    if (previous) for (const key of [previous.identity.key, previous.identity.occurrence]) {
+      if (this.preferences!.get(key) === previous) this.preferences!.delete(key);
+    }
     if (closed === !this.isTurn(item)) {
-      if (this.preferences?.delete(key)) this.dropEmptyChoices();
+      this.dropEmptyChoices();
     } else {
       if (!this.preferences) {
         this.preferences = new Map();
         const s = this.persistChoices ? SESS[this.sid] : undefined;
-        if (this.persistChoices && this.epoch !== null && (!s || s.createdAt === this.epoch) && !ACP_READERS.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
-          ACP_FOLD_CHOICES.set(this.sid, { epoch: this.epoch, items: this.preferences });
+        if (this.persistChoices && this.host !== undefined && this.epoch !== null && (!s || s.createdAt === this.epoch && s.host === this.host) &&
+            !ACP_READERS.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
+          ACP_FOLD_CHOICES.set(this.sid, { host: this.host, epoch: this.epoch, items: this.preferences });
           if (ACP_FOLD_CHOICES.size > ACP_FOLD_LIMIT) ACP_FOLD_CHOICES.delete(ACP_FOLD_CHOICES.keys().next().value!);
         }
       }
-      this.preferences.set(key, item.k === 'thought' && item.first || true);
+      rememberChoice(this.preferences, !identity.process && previous ? previous.identity : identity, item.k === 'thought' ? item.first : undefined);
     }
   }
   private dropEmptyChoices() {
@@ -388,9 +411,13 @@ export class AcpTranscript {
   }
   finishReplay() {
     if (!this.preferences?.size) return;
-    const absent = new Set(this.preferences.keys());
-    for (const { key, item } of this.sections) if (acpSameChoice(this.preferences.get(key), item)) absent.delete(key);
-    for (const key of absent) this.preferences.delete(key);
+    const kept: AcpOverrides = new Map();
+    for (const { identity, item } of this.sections) {
+      const choice = acpChoice(this.preferences, identity, item);
+      if (choice) rememberChoice(kept, identity.process ? identity : choice.identity, item.k === 'thought' ? item.first : undefined);
+    }
+    this.preferences.clear();
+    for (const [k, choice] of kept) this.preferences.set(k, choice);
     this.dropEmptyChoices();
   }
   private bound(rows: AcpRange[], pos: number, inclusive: boolean) {
@@ -526,7 +553,7 @@ export class AcpTranscript {
     const place: AcpReplayPlace = { expectedPoint, expectedMark: mark };
     let at = 0;
     for (const r of this.ranges.values()) {
-      const anchor = (p: number) => ({ key: r.key, offset: p - at });
+      const anchor = (p: number) => ({ identity: r.identity, offset: p - at });
       if (!tail && point >= at && point < at + r.length) place.point = anchor(point);
       if (!tail && w && w.start >= at && w.start < at + r.length) place.start = anchor(w.start);
       if (mark != null && mark >= at && mark < at + r.length) place.mark = anchor(mark);
@@ -550,16 +577,16 @@ export class AcpTranscript {
       p.expectedPoint = this.frame.point(); p.expectedMark = this.buf.mark;
     }
   }
-  render(dirty: Set<AcpItem>, reset: boolean, epoch: number | null, replayed: boolean) {
+  render(dirty: Set<AcpItem>, reset: boolean, epoch: number | null, replayed: boolean, host?: string) {
     const buf = this.buf;
     // A pending editor command may already have opened a fold but not yet run its post-command hook.
     // Read before an epoch switch or the first splice: the splice invalidates every owner range.
     if (reset || dirty.size || this.painting) this.readFolds(false);
-    if (epoch !== this.epoch) {
+    if (epoch !== this.epoch || host !== this.host) {
       const saved = this.persistChoices ? ACP_FOLD_CHOICES.get(this.sid) : undefined;
-      this.preferences = saved?.epoch === epoch ? saved.items : undefined;
+      this.preferences = saved && saved.epoch === epoch && saved.host === host ? saved.items : undefined;
       if (saved && this.preferences) { ACP_FOLD_CHOICES.delete(this.sid); ACP_FOLD_CHOICES.set(this.sid, saved); }
-      this.place = undefined; this.epoch = epoch;
+      this.place = undefined; this.epoch = epoch; this.host = host;
     } else if (reset && this.ranges.size) this.rememberPlace();
     else if (this.place && (this.frame.point() !== this.place.expectedPoint || buf.mark !== this.place.expectedMark)) this.place = undefined;
     if (!reset && buf.rope.length && !this.painting && !dirty.size) { this.restorePlace(replayed); return; }
@@ -874,9 +901,13 @@ export class AcpBackend implements CardBackend {
         const draft = this.agents ? this.takeViewerDraft?.() : takeRestoredDraft(this.n) ?? adopted;
         if (draft) this.restoreComposer(draft);
       }
-      if (m.from > this.seq + 1) this.add({ k: 'note', text: '… earlier messages not shown (replay truncated)' });
+      const gap = m.from > this.seq + 1;
+      if (gap) {
+        this.processBoundary(); // missing records may include both an exit and a revive
+        this.add({ k: 'note', text: '… earlier messages not shown (replay truncated)' });
+      }
       const previous = this.#answerRoute, route = this.#answerRoute = { ws, epoch: info.createdAt, host: info.host };
-      const sameJournal = !m.reset && previous?.epoch === route.epoch && previous.host === route.host;
+      const sameJournal = !m.reset && !gap && previous?.epoch === route.epoch && previous.host === route.host;
       if (!sameJournal) this.#authSeq = undefined;
       this.#authSent = this.#ending = this.#exited = false;
       // Re-arm only a pinned journal event from this same host and incarnation.
@@ -1397,6 +1428,12 @@ export class AcpBackend implements CardBackend {
     return this.epoch != null && typeof this.sessionHost === 'string' ? { epoch: this.epoch, host: this.sessionHost } : null;
   }
   private processSerial = 0;
+  private journalProcess?: string;
+  private processBoundary(journalProcess?: string) {
+    this.processSerial++; // invalidate live authority, even when a reset replays the same spawn
+    this.journalProcess = journalProcess;
+    this.byMsg.clear(); this.byTool.clear();
+  }
   get processVersion(): number { return this.processSerial; }
   private connectedEpoch(): number | undefined {
     const s = SESS[this.n.id], ep = this.epoch;
@@ -1494,14 +1531,15 @@ export class AcpBackend implements CardBackend {
     return out.join('\n');
   }
   clear() {   // the panels go at once: no button of the old incarnation survives until the next frame
-    this.items = []; this.changed.clear(); this.byMsg.clear(); this.byTool.clear(); this.pending.clear(); this.waiting.clear();
+    this.processBoundary();
+    this.items = []; this.changed.clear(); this.pending.clear(); this.waiting.clear();
     this.unheld.clear(); this.statusItem = undefined;
     for (const P of this.panels.values()) P.remove();
     this.panels.clear();
     this.seq = 0; this.cleared = true; this.#authSeq = undefined; this.modeSeen = undefined;
   }
   add<T extends AcpItemSeed>(seed: T, seq = this.seq): T & { seq: number } {
-    const it = Object.assign(seed, { seq }); this.items.push(it); this.changed.add(it); return it;
+    const it = Object.assign(seed, { seq, journalProcess: this.journalProcess }); this.items.push(it); this.changed.add(it); return it;
   }
   holdRequest(req: number, p: AcpPending, title: string) {
     this.pending.set(req, p);
@@ -1553,7 +1591,7 @@ export class AcpBackend implements CardBackend {
         break;
       case 'permission': {
         const toolCall = ev.toolCall && typeof ev.toolCall === 'object' ? ev.toolCall : {};
-        if (toolCall.toolCallId != null) this.tool(toolCall);
+        if (toolCall.toolCallId != null) this.tool(toolCall, ev.ts);
         this.holdRequest(ev.seq, { kind: 'permission', toolCall, options: Array.isArray(ev.options) ? ev.options : [] }, acpRequestText(toolCall.title));
         break;
       }
@@ -1586,7 +1624,9 @@ export class AcpBackend implements CardBackend {
         if (it) { this.waiting.delete(id); it.text = it.host + ': completed'; this.changed.add(it); } else this.add({ k: 'note', text: 'completed' });
         break;
       }
-      case 'spawn': this.processSerial++; this.add({ k: 'note', text: ev.via === 'revive' ? 'agent restarted to revive the session' : 'agent started' }); break;
+      case 'spawn':
+        this.processBoundary(`spawn:${ev.seq}:${ev.ts}:${ev.pid}`);
+        this.add({ k: 'note', text: ev.via === 'revive' ? 'agent restarted to revive the session' : 'agent started' }); break;
       case 'session': {
         const mode = (ev.modes as JsonObject | null)?.currentModeId;
         this.session.configOptions = ev.configOptions;
@@ -1602,7 +1642,9 @@ export class AcpBackend implements CardBackend {
         break;
       case 'config': this.session.configOptions = ev.configOptions; this.syncStatus(); break;
       case 'notice': this.add({ k: 'note', cls: ev.level === 'error' ? 'err' : ev.level === 'warn' ? 'warn' : '', text: vtext(ev.text) }); break;
-      case 'exit': this.processSerial++; this.add({ k: 'note', text: 'agent exited' + (ev.reason ? ' (' + vtext(ev.reason) + ')' : '') }); break;
+      case 'exit':
+        this.processBoundary(`exit:${ev.seq}:${ev.ts}`);
+        this.add({ k: 'note', text: 'agent exited' + (ev.reason ? ' (' + vtext(ev.reason) + ')' : '') }); break;
     }
   }
   update(u: JsonObject, from: number, ts: number, sessionId?: string) {
@@ -1628,17 +1670,17 @@ export class AcpBackend implements CardBackend {
       it.text += text; this.changed.add(it);
       return;
     }
-    if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') this.tool(u);
+    if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') this.tool(u, ts);
     else if (u.sessionUpdate === 'plan') { this.session.plan = { entries: Array.isArray(u.entries) ? u.entries : [] }; this.syncStatus(); }
     else if (u.sessionUpdate === 'current_mode_update') { this.modeSeen = vtext(u.currentModeId); this.syncStatus(); }
     else if (u.sessionUpdate === 'config_option_update') { this.session.configOptions = u.configOptions; this.syncStatus(); }
   }
-  tool(u: JsonObject) {   // ACP replaces content; review retains the actual diff revisions separately.
+  tool(u: JsonObject, ts: number) {   // ACP replaces content; review retains the actual diff revisions separately.
     const id = u.toolCallId;
     if (typeof id !== 'string' || !id) return;
     let it = this.byTool.get(id);
-    if (!it || it.epoch !== this.epoch || it.process !== this.processVersion) {
-      it = this.add({ k: 'tool', id, epoch: this.epoch, process: this.processVersion, status: 'pending' });
+    if (!it) {
+      it = this.add({ k: 'tool', id, ts, epoch: this.epoch, process: this.processVersion, status: 'pending' });
       this.byTool.set(id, it);
     }
     for (const f of ['title', 'kind', 'status'] as const) if (u[f] != null) it[f] = u[f];
@@ -1668,7 +1710,7 @@ export class AcpBackend implements CardBackend {
     if (reader) {
       if (reader.frame.buffer !== reader.buf || !FR.Ed!.E.buffers.includes(reader.buf)) this.fallbackTranscript(reader);
       else try {
-        reader.render(this.changed, !!this.cleared, this.epoch, !!this.replayed);
+        reader.render(this.changed, !!this.cleared, this.epoch, !!this.replayed, this.sessionHost);
         this.cleared = false;
         if (this.changed.size || reader.painting) this.schedule(true);
         else if (this.replacingJournal && this.replayed) { reader.finishReplay(); this.replacingJournal = false; }
