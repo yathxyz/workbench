@@ -59,8 +59,8 @@ const turnAt = (i: number, folded = false): Target => ({ line: promptLine(i), te
 const toolAt = (i: number): Target => ({ line: promptLine(i) + 3, text: tool(i), folded: true });
 const motion = [
   { name: 'native gg', keys: ['g', 'g'], target: { line: 1, text: '· agent started' } },
-  { name: 'native G', keys: ['Shift+g'], target: { line: lines - 1, text: '' } },
-  { name: 'native counted G', keys: [...String(promptLine(900)), 'Shift+g'], target: turnAt(900) },
+  { name: 'native G', keys: ['G'], target: { line: lines - 1, text: '' } },
+  { name: 'native counted G', keys: [...String(promptLine(900)), 'G'], target: turnAt(900) },
   { name: 'next turn', keys: ['Control+c', 'n'], target: turnAt(901) },
   { name: 'previous turn', keys: ['Control+c', 'p'], target: turnAt(900) },
   { name: 'close parent (for next tool)', keys: ['z', 'c'], target: turnAt(900, true) },
@@ -123,10 +123,14 @@ async function probe(page: Page) {
       });
     }
     const rendered = () => {
-      const r = reader(); if (!r) return;
-      const view: HTMLElement = r.frame.sel.view;
-      return { r, view };
+      const r = reader(), view: HTMLElement | null | undefined = r?.frame.sel?.view;
+      if (view) return { r, view };
     };
+    // Let the browser render before sending another key. Mark the fence, not a fictional
+    // Paint event: a renderer is allowed to reuse/composite content without a main-thread Paint.
+    const frameFence = (sample: string) => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+      mark(sample, 'frame-fence'); resolve();
+    })));
     const current = window.Ed.E.buffers[0];
     type Rope = EdwinBuffer['rope'] & { lineOf(pos: number): number };
     const proto = Object.getPrototypeOf(current.rope) as Rope, flatten = proto.toString, slice = proto.slice;
@@ -202,18 +206,20 @@ async function probe(page: Page) {
         opened = Promise.all([firstView, complete]).then(([, data]) => data);
         void opened.catch(() => {}); // Playwright takes the result after delivering the input
       },
-      async opened(): Promise<OpenView> {
+      async opened(sample: string): Promise<OpenView> {
         const data = await opened!;
         // Inspect the large fold catalog only after the observed rows have had a paint opportunity.
-        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        await frameFence(sample);
         const buf: EdwinBuffer = reader().buf, rope = buf.rope as Rope;
         return { ...data, chars: rope.length, lines: rope.lineOf(rope.length), folds: window.Ed.getBufferFolds!(buf).length };
       },
       armMove(sample: string, key: string, target: Target) {
-        let pressed = false;
+        let pressed = false, deliveredKey: string | undefined;
         const point = (reader()?.buf as EdwinBuffer).rope.lineStart(target.line);
         const keydown = (e: KeyboardEvent) => {
-          if (!e.isTrusted || e.key !== key || !(e.target instanceof Node) || !reader()?.frame.root.contains(e.target)) return;
+          if (!e.isTrusted || !(e.target instanceof Node) || !reader()?.frame.root.contains(e.target)) return;
+          deliveredKey = e.key;
+          if (e.key !== key) return;
           pressed = true; mark(sample, 'start'); unlisten?.();
         };
         document.addEventListener('keydown', keydown, true);
@@ -226,10 +232,10 @@ async function probe(page: Page) {
           const row = d.view.querySelector(`.ln[data-o="${point}"]`), text = row?.textContent?.trim();
           if (!row || !text?.startsWith(target.text) || !!row.querySelector('.oe') !== !!target.folded || !visible(d.view, row)) return;
           return { point, text, renderedRows: d.view.querySelectorAll('.ln').length };
-        }, () => ({ expectedPoint: point, target, key, pressed }));
+        }, () => ({ expectedPoint: point, target, key, deliveredKey, pressed }));
         void moved.catch(() => {});
       },
-      moved() { return moved!; },
+      async moved(sample: string) { const result = await moved!; await frameFence(sample); return result; },
       flattenCalls() { return flattened; },
       dispose() { unlisten?.(); WebSocket.prototype.send = send; proto.toString = flatten; proto.slice = slice; },
     };
@@ -270,7 +276,7 @@ async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof s
     await cdp.send('Tracing.start', { categories: 'toplevel,devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing', transferMode: 'ReportEvents' });
     await browserProbe.evaluate((f, id) => f.armOpen(id), open);
     await row.click();
-    const data = await browserProbe.evaluate(f => f.opened());
+    const data = await browserProbe.evaluate((f, id) => f.opened(id), open);
     assert.equal(data.since, 0, 'not a cold reader attach');
     assert.equal(data.head, workload.events, 'journal head differs from the seed');
     assert.equal(data.truncated, false, 'hub truncated the synthetic replay');
@@ -280,15 +286,12 @@ async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof s
     for (let loop = 0; loop < repeats; loop++) for (const [i, step] of motion.entries()) {
       const id = `key-${loop}-${i}`, keys = step.keys, last = keys.at(-1)!;
       for (const key of keys.slice(0, -1)) await p.keyboard.press(key);
-      const key = last === 'Shift+g' ? 'G' : last;
-      await browserProbe.evaluate((f, x) => f.armMove(x.id, x.key, x.target), { id, key, target: step.target });
+      await browserProbe.evaluate((f, x) => f.armMove(x.id, x.key, x.target), { id, key: last, target: step.target });
       await p.keyboard.press(last);
-      const view = await browserProbe.evaluate(f => f.moved());
+      const view = await browserProbe.evaluate((f, id) => f.moved(id), id);
       assert.ok(view.renderedRows > 0 && view.renderedRows < 200, 'Edwin did not virtualize the transcript');
       actions.push({ id, name: step.name });
     }
-    // Fence the final DOM mark from Tracing.end; earlier paints will already have been presented.
-    await p.evaluate(() => new Promise(requestAnimationFrame));
     const completion = new Promise<void>(resolve => cdp.once('Tracing.tracingComplete', () => resolve()));
     await cdp.send('Tracing.end'); await completion;
     assert.deepEqual(await browserProbe.evaluate(f => f.flattenCalls()), [], 'opening/motion flattened Edwin transcript text');
@@ -302,10 +305,11 @@ async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof s
   const paint = main.filter(e => e.name === 'Paint' && e.ph === 'X'), tasks = main.filter(e => e.name === 'RunTask' && e.ph === 'X');
   const at = (id: string, event: string) => { const t = marks.get(`${id}:${event}`); assert.ok(t !== undefined, `missing ${id}:${event}`); return t; };
   const after = (id: string, event: string) => {
-    const t = at(id, event), p = paint.find(e => e.ts >= t); assert.ok(p, `no renderer paint after ${id}:${event}`);
-    return p.ts + (p.dur ?? 0);
+    const t = at(id, event), fence = at(id, 'frame-fence'), p = paint.find(e => e.ts >= t && e.ts < fence);
+    return p && p.ts + (p.dur ?? 0);
   };
   const firstPaint = after(open, 'first-dom'), fullPaint = after(open, 'full-dom');
+  assert.ok(firstPaint !== undefined && fullPaint !== undefined, 'no renderer paint within the opening measurement');
   const elapsed = (a: number, b: number) => (b - a) / 1000;
   const cycle = (a: number, b: number) => {
     const overlaps = tasks.filter(e => e.ts < b && e.ts + e.dur! > a);
@@ -316,8 +320,9 @@ async function sampleOpen(p: Page, sample: number, workload: ReturnType<typeof s
   return { data: captured, requestToReplayMs: elapsed(request, replay), clickToReplayMs: elapsed(start, replay),
     clickToContentPaintMs: elapsed(start, firstPaint), clickToFullPaintMs: elapsed(start, fullPaint),
     firstPaintTasks: cycle(start, firstPaint), fullPaintTasks: cycle(start, fullPaint), keys: actions.map(({ id, name }) => {
-      const from = at(id, 'start'), to = after(id, 'motion-dom');
-      return { name, finalKeyToPaintMs: elapsed(from, to), tasks: cycle(from, to) };
+      const from = at(id, 'start'), dom = at(id, 'motion-dom'), painted = after(id, 'motion-dom');
+      return { name, finalKeyToVisibleDomMs: elapsed(from, dom), finalKeyToPaintMs: painted === undefined ? null : elapsed(from, painted),
+        tasks: cycle(from, painted ?? dom) };
     }) };
 }
 
@@ -345,9 +350,10 @@ export async function measureTranscriptMovement(openSamples: number, motionSampl
         throughFullPaint: { maxTaskMs: describe(samples.map(s => s.fullPaintTasks.max)), tasksOver16ms: samples.reduce((n, s) => n + s.fullPaintTasks.over16ms, 0) },
       },
       keys: Object.fromEntries([...new Set(keys.map(k => k.name))].map(name => {
-        const group = keys.filter(k => k.name === name);
-        return [name, { finalKeyToPaintMs: describe(group.map(k => k.finalKeyToPaintMs)), maxTaskMs: describe(group.map(k => k.tasks.max)),
-          tasksOver16ms: group.reduce((n, k) => n + k.tasks.over16ms, 0) }];
+        const group = keys.filter(k => k.name === name), paints = group.flatMap(k => k.finalKeyToPaintMs === null ? [] : [k.finalKeyToPaintMs]);
+        return [name, { finalKeyToVisibleDomMs: describe(group.map(k => k.finalKeyToVisibleDomMs)),
+          finalKeyToPaintMs: paints.length ? describe(paints) : null, withoutRendererPaint: group.length - paints.length,
+          maxTaskMs: describe(group.map(k => k.tasks.max)), tasksOver16ms: group.reduce((n, k) => n + k.tasks.over16ms, 0) }];
       })),
       samples,
     };
