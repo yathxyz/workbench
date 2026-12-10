@@ -162,5 +162,31 @@ await section('Layout undo cannot overwrite an adopted move', async () => {
     await p.locator('#viewport').focus(); await p.keyboard.press('Control+z');
     const node = (await snapshot(p)).nodes.right;
     check('Ctrl-Z leaves the collaborator’s adopted position intact', node.x === 746 && node.y === 391, [node.x, node.y]);
+
+    await p.evaluate(() => {
+      window.L.call('wb-compact');
+      const C = window.__canvas, replacement = { ...C.S.nodes.right, name: 'Different card', x: 731, y: 389 };
+      C.removeNode('right'); C.addNode(replacement);
+    });
+    await undo(p);
+    const replacement = (await snapshot(p)).nodes.right;
+    check('Layout undo does not move another card that reused the ID', replacement.x === 731 && replacement.y === 389, [replacement.x, replacement.y]);
+  } finally { await p.close(); }
+});
+
+await section('Card and owned-ink undo respect IDs used by newer canvas shapes', async () => {
+  const p = await newDaemonPage({ isolated: true });
+  try {
+    const data = board({ note: page('note', 100, 160) });
+    data.strokes = [{ id: 'annot', owner: 'note', color: 'ink', size: 2, sim: true, pts: [[5, 6, 0.6], [28, 16, 0.6]] }];
+    await open(p, data);
+    for (const id of ['annot', 'note']) {
+      await closeCard(p, 'note');
+      await p.evaluate(id => window.__canvas.S.shapes.push({ id, type: 'rect', seed: 1, color: 'ink', x: 60, y: 100, w: 40, h: 40 }), id);
+      await undo(p);
+      const b = await snapshot(p);
+      check(`Newer shape ${id} is not shadowed by a restored ${id === 'note' ? 'card' : 'stroke'}`,
+        b.shapes.some(s => s.id === id) && !b.strokes.some(s => s.id === 'annot') && !!b.nodes.note === (id !== 'note'));
+    }
   } finally { await p.close(); }
 });

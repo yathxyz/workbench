@@ -243,8 +243,12 @@ export function removeCards(nodes: BoardNode[]): () => void {
     if (undone || S !== board) return;
     undone = true;
     const hiddenFrames = S.manual?.frames;
-    const restored = new Set(cards.filter(({ n }) => !Object.hasOwn(S.nodes, n.id) && !live[n.id] &&
-      (!hiddenFrames || !Object.hasOwn(hiddenFrames, n.id)) &&
+    const geometryIds = new Set<string>();
+    for (const sh of S.shapes) geometryIds.add(sh.id);
+    for (const st of S.strokes) geometryIds.add(st.id);
+    const occupied = (id: string) => geometryIds.has(id) || Object.hasOwn(S.nodes, id) || !!live[id] ||
+      (!!hiddenFrames && Object.hasOwn(hiddenFrames, id));
+    const restored = new Set(cards.filter(({ n }) => !occupied(n.id) &&
       (manual === S.manual || n.kind !== 'ghost' && !(n.kind === 'frame' && n.derived))).map(({ n }) => n.id));
     if (!restored.size) return;
     for (const n of nodes) if (restored.has(n.id)) S.nodes[n.id] = n;
@@ -317,7 +321,10 @@ export function removeCards(nodes: BoardNode[]): () => void {
     for (const { sh, apply } of shapeLayout) if (S.shapes.includes(sh)) apply();
     restoreArrowEnds(same);
     restoreEdges();
-    restoreStrokes(S.strokes, s => restored.has(s.owner!) && !S.strokes.some(x => x.id === s.id));
+    restoreStrokes(S.strokes, s => {
+      if (!restored.has(s.owner!) || occupied(s.id)) return false;
+      geometryIds.add(s.id); return true;
+    });
     for (const { n, z, session } of cards) if (restored.has(n.id)) {
       restoreCardSession(n, session);
       mountRestored(n);

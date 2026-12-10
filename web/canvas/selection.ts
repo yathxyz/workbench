@@ -117,18 +117,23 @@ export function marquee(ev: PointerEvent) {
   };
   viewport.addEventListener('pointermove', mv); viewport.addEventListener('pointerup', up); viewport.addEventListener('pointercancel', up);
 }
-type LayoutUndoSnap = { label: string; nodes: Record<string, { x: number; y: number; w: number; h: number; preTile?: BoardNodeBase['preTile'] }>; shapes: { sh: Shape; x: number; y: number }[] };
+type LayoutUndoSnap = { label: string; nodes: { node: BoardNode; x: number; y: number; w: number; h: number; preTile?: BoardNodeBase['preTile'] }[]; shapes: { sh: Shape; x: number; y: number }[] };
 export let LAYOUT_UNDO: LayoutUndoSnap | null = null;
 export function clearLayoutUndo(): void { LAYOUT_UNDO = null; }
 export function layoutSnap(label: string) {
   clearRemoval();
-  const nodes: LayoutUndoSnap['nodes'] = {}; for (const n of Object.values(S.nodes)) nodes[n.id] = { x: n.x, y: n.y, w: n.w, h: n.h, preTile: n.preTile && { ...n.preTile } };
+  const nodes = Object.values(S.nodes).map(n => ({ node: n, x: n.x, y: n.y, w: n.w, h: n.h, preTile: n.preTile && { ...n.preTile } }));
   LAYOUT_UNDO = { label, nodes, shapes: S.shapes.map(sh => ({ sh, x: sh.x!, y: sh.y! })) };
 }
 export function layoutUndo() {
   const u = LAYOUT_UNDO; if (!u) return toast('Nothing to undo.');
   LAYOUT_UNDO = null; settle();
-  for (const [id, g] of Object.entries(u.nodes)) { const n = S.nodes[id]; if (!n) continue; Object.assign(n, { x: g.x, y: g.y, w: g.w, h: g.h }); if (g.preTile) n.preTile = g.preTile; else delete n.preTile; placeAny(n); }
+  for (const { node, x, y, w, h, preTile } of u.nodes) {
+    if (S.nodes[node.id] !== node) continue;
+    Object.assign(node, { x, y, w, h });
+    if (preTile) node.preTile = preTile; else delete node.preTile;
+    placeAny(node);
+  }
   for (const { sh, x, y } of u.shapes) { sh.x = x; sh.y = y; }
   renderShapes(); renderLinks(); dirty(); toast('Undid ' + u.label);
 }
