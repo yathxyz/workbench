@@ -1352,7 +1352,7 @@ export class AcpBackend implements CardBackend {
   }
   revive() {
     const epoch = this.connectedEpoch();
-    if (!this.presented || !this.sum?.acp?.revivable || this.sum.alive || epoch === undefined) return;
+    if (!this.sum?.acp?.revivable || this.sum.alive || epoch === undefined) return;
     if (!this.send({ t: 'revive', epoch }, { t: 'revive' })) toast(this.n.name + ': not connected');
   }
   #currentAnswerRoute(): AcpAnswerRoute | undefined {
@@ -1381,6 +1381,7 @@ export class AcpBackend implements CardBackend {
     const options = { capture: true, signal: hold.signal };
     document.addEventListener('pointerup', release, options);
     document.addEventListener('pointercancel', release, options);
+    document.addEventListener('pointerover', end => { if (!end.buttons) release(end); }, options);
     window.addEventListener('blur', release, options);
   }
   removalAttachment(): BoardSessionAttachment | null {
@@ -1547,9 +1548,10 @@ export class AcpBackend implements CardBackend {
       }
       case 'permission_resolved': {
         const req = Number(ev.req), p = this.pending.get(req) ?? this.unheld.get(req), o = ev.outcome as JsonObject | null;
-        const opt = p?.options?.find(x => x?.optionId === o?.optionId), by = ev.by && ev.by !== 'user' ? ' (by ' + vtext(ev.by) + ')' : '';
-        const verb = /^allow/.test(vtext(opt?.kind)) ? 'allowed' : /^reject/.test(vtext(opt?.kind)) ? 'rejected' : 'answered';
-        this.resolveRequest(req, 'Permission', p, o?.outcome === 'selected' ? verb + ': ' + vtext(opt?.name || o.optionId) + by : 'permission cancelled' + by);
+        const opt = p?.options?.find(x => x?.optionId === o?.optionId), by = ev.by && ev.by !== 'user' ? ' (by ' + acpRequestText(ev.by) + ')' : '';
+        const verb = opt?.kind === 'allow_once' || opt?.kind === 'allow_always' ? 'allowed'
+          : opt?.kind === 'reject_once' || opt?.kind === 'reject_always' ? 'rejected' : 'answered';
+        this.resolveRequest(req, 'Permission', p, o?.outcome === 'selected' ? verb + ': ' + acpRequestText(opt?.name || o.optionId) + by : 'permission cancelled' + by);
         break;
       }
       case 'elicitation': {
@@ -1558,7 +1560,7 @@ export class AcpBackend implements CardBackend {
       }
       case 'elicitation_resolved': {
         const req = Number(ev.req), p = this.pending.get(req) ?? this.unheld.get(req), q = p?.request, r = ev.response as JsonObject | null;
-        const by = ev.by && ev.by !== 'user' ? ' (by ' + vtext(ev.by) + ')' : '';
+        const by = ev.by && ev.by !== 'user' ? ' (by ' + acpRequestText(ev.by) + ')' : '';
         if (q?.mode === 'url' && r?.action === 'accept') {
           const host = urlHost(q.url), it = this.resolveRequest(req, 'Elicitation', p, 'waiting for ' + host + '…');
           it.host = host; this.waiting.set(vtext(q.elicitationId), it);
@@ -2041,11 +2043,19 @@ function acpActionsAvailable(panel: HTMLElement, available: boolean) {
 function nativeAcpAction(label: string, cls: string, panel: HTMLElement, route: () => AcpAnswerRoute | undefined,
   approve: (current: AcpAnswerRoute) => void, holdLayout: (e: PointerEvent) => void): HTMLButtonElement {
   const button = el('button', cls, label); button.type = 'button'; button.dataset.acpAction = '';
-  const visible = () => panel.contains(button) && button.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
-    !button.closest('[inert]') && !$('dialog:modal') && document.visibilityState === 'visible' && document.hasFocus();
+  const visible = (keyboard: boolean) => {
+    if (!panel.contains(button) || !button.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
+        button.closest('[inert]') || $('dialog:modal') || document.visibilityState !== 'visible' || !document.hasFocus()) return false;
+    if (!keyboard) return true;   // the pointer event already hit the actual control
+    // Focus can outlive scrolling or an overlay. A key must not answer a control the user cannot see.
+    const r = button.getBoundingClientRect(), box = panel.parentElement!.getBoundingClientRect();
+    const left = Math.max(0, r.left, box.left), right = Math.min(innerWidth, r.right, box.right);
+    const top = Math.max(0, r.top, box.top), bottom = Math.min(innerHeight, r.bottom, box.bottom);
+    return left < right && top < bottom && button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+  };
   let started: { route: AcpAnswerRoute; navigation: number; keyboard: boolean } | undefined;
   const begin = (keyboard: boolean) => {
-    const r = !button.disabled && visible() && route();
+    const r = !button.disabled && visible(keyboard) && route();
     started = r ? { route: r, navigation: viewNavigation, keyboard } : undefined;
   };
   button.onpointerdown = e => {
@@ -2062,7 +2072,7 @@ function nativeAcpAction(label: string, cls: string, panel: HTMLElement, route: 
   button.onclick = e => {
     const activation = started; started = undefined;
     if (!e.isTrusted || e.currentTarget !== button || !activation || activation.keyboard !== (e.detail === 0) ||
-        activation.navigation !== viewNavigation || document.activeElement !== button || button.disabled || !visible()) return;
+        activation.navigation !== viewNavigation || document.activeElement !== button || button.disabled || !visible(activation.keyboard)) return;
     const current = route();
     if (current && activation.route === current) approve(current);
   };

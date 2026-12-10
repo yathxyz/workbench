@@ -105,6 +105,10 @@ await section('Native ACP request controls', async () => {
       window.postMessage({ t: 'permission', sid: a, req, epoch }, '*');
     }, { a, req, epoch });
     check('Synthetic activation and raw backend/posted answer data cannot send permission', !messages(a, 'permission').length);
+    await no.focus();
+    await pane.locator('.ag-pend').evaluate(box => { box.scrollTop = 0; });
+    await p.keyboard.press('Enter');
+    check('Keyboard activation cannot send for a focused button scrolled out of review', !messages(a, 'permission').length);
 
     await no.scrollIntoViewIfNeeded();
     const rect = (await no.boundingBox())!;
