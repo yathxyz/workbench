@@ -47,7 +47,12 @@ export function activeKeymaps(key?: string, ctx = keyContext()): EdwinKeymap[] {
   if (key && /^(RET|SPC)$/.test(key) && a?.closest('button, a[href], summary') && !a.closest(EDITABLE)) return maps;
   if (transient) { add(transient); return maps; }
   if (interior === 'frame' || interior === 'edwin') return maps;
-  if (interior === 'term') { add('term'); return maps; }
+  if (interior === 'term') {
+    // Apart from the leader, xterm releases only the dock gesture. A binding
+    // added to the host map cannot claim an ordinary byte from the PTY.
+    if (!key || key === 'C-`') add('term');
+    return maps;
+  }
   if (interior === 'text') {
     if (a?.matches('#g-q')) add('graph-search');
     else if (a?.matches('#rg-filter')) add('ranger-filter');

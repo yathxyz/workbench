@@ -11,7 +11,7 @@ await section('A real PTY and an opaque artifact own their typing, except for le
     await p.bringToFront();
     const { terminalId, artifactId, leaderKey } = await p.evaluate(() => {
       const c = window.__canvas, L = window.L;
-      for (const map of ['wb-global-map', 'wb-canvas-map', 'wb-leader-map']) {
+      for (const map of ['wb-global-map', 'wb-canvas-map', 'wb-leader-map', 'wb-term-map']) {
         L.call('define-key', [L.get(map), 'u', L.intern('wb-view-graph')]);
       }
       Object.assign(c.S.cam, { x: 0, y: 0, z: 1 }); c.applyCam();
