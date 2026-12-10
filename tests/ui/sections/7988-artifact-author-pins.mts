@@ -153,7 +153,9 @@ await section('Publish an artifact from a source page with reviewed pins', async
     try {
       const hits: string[] = [];
       await cold.context().route('https://cdn.jsdelivr.net/**', route => {
-        hits.push(route.request().url());
+        // Other cards may already exist on this board. Block all CDN traffic,
+        // but attribute only this publication's URLs to its cold-device check.
+        if (route.request().url().startsWith(cdn)) hits.push(route.request().url());
         return route.abort();
       });
       await cold.goto(ORIGIN + '/');

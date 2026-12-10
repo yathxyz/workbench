@@ -348,9 +348,11 @@ fn lookup(dir: PathBuf, want: Option<String>, can_upgrade: bool) -> io::Result<L
     if stored.needs_upgrade() {
         // Do not touch the store for a request unrelated to the retained history.
         if let Some(id) = &want
-            && !stored.meta.versions.iter().any(|v| {
-                v.sha == *id || (is_legacy_sha(&v.sha) && id.starts_with(&v.sha))
-            })
+            && !stored
+                .meta
+                .versions
+                .iter()
+                .any(|v| v.sha == *id || (is_legacy_sha(&v.sha) && id.starts_with(&v.sha)))
         {
             return Ok(Lookup::Missing);
         }
@@ -601,11 +603,9 @@ fn publish(dir: &Path, p: Publish) -> io::Result<Outcome> {
         }),
         (None, Some(patch)) => {
             let base = match &meta.head {
-                Some(sha) => Some(
-                    read_version(dir, sha)?.ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::NotFound, "artifact head is missing")
-                    })?,
-                ),
+                Some(sha) => Some(read_version(dir, sha)?.ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "artifact head is missing")
+                })?),
                 None => None,
             };
             let (mut files, dependencies) = match base {
@@ -914,6 +914,28 @@ mod tests {
     }
 
     #[test]
+    fn a_mismatched_legacy_file_is_not_promoted() {
+        let d = tempfile::tempdir().unwrap();
+        let short = "95f90c9d2d905a7c";
+        fs::create_dir(d.path().join("v")).unwrap();
+        let wrong_bytes = br#"{"kind":"page","html":"wrong content"}"#;
+        fs::write(version_path(d.path(), short), wrong_bytes).unwrap();
+        fs::write(
+            d.path().join("meta.json"),
+            json!({"head": short, "versions": [{"sha": short, "at": ""}], "capabilities": {}})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(matches!(
+            lookup(d.path().to_path_buf(), Some(short.into()), true),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData
+        ));
+        let stored = read_meta(d.path()).unwrap();
+        assert_eq!(stored.meta.head.as_deref(), Some(short));
+        assert!(!version_path(d.path(), &sha_of(wrong_bytes)).exists());
+    }
+
+    #[test]
     fn dependency_limits_allow_eight_full_pins_and_reject_a_ninth() {
         let d = tempfile::tempdir().unwrap();
         let pins = [
@@ -929,7 +951,10 @@ mod tests {
         let mut deps = serde_json::Map::new();
         for (pin, sextet) in pins.into_iter().zip('A'..='H') {
             // A 1 MiB body of zero bytes apart from the varying second byte.
-            let data = format!("A{sextet}{}==", "A".repeat((1usize << 20).div_ceil(3) * 4 - 4));
+            let data = format!(
+                "A{sextet}{}==",
+                "A".repeat((1usize << 20).div_ceil(3) * 4 - 4)
+            );
             deps.insert(pin.into(), json!({"mime": "text/css", "data": data}));
         }
         let (head, _, _) = version(put(
@@ -941,7 +966,10 @@ mod tests {
             json!({"mime": "text/css", "data": "aQ=="}),
         );
         assert!(matches!(
-            put(d.path(), json!({"html": "<p>another</p>", "dependencies": deps})),
+            put(
+                d.path(),
+                json!({"html": "<p>another</p>", "dependencies": deps})
+            ),
             Outcome::Bad(_)
         ));
         assert_eq!(
@@ -958,7 +986,10 @@ mod tests {
             json!({"files": {"app.js": " ".repeat(ARTIFACT_MAX / 2)}}),
         ));
         assert!(matches!(
-            put(d.path(), json!({"files": {"style.css": " ".repeat(ARTIFACT_MAX / 2)}})),
+            put(
+                d.path(),
+                json!({"files": {"style.css": " ".repeat(ARTIFACT_MAX / 2)}})
+            ),
             Outcome::Bad(_)
         ));
         assert_eq!(

@@ -40,6 +40,8 @@ Each artifact document sits inside a host-controlled embedding document. None ca
 
 ## Known limits
 
+- The suite’s Chromium 153.0.8010.12 reports `webrtc` as an unrecognized CSP directive. Its loopback receiver observed STUN traffic from the sandbox despite `webrtc 'block'`. Do not rely on zero network egress in this build. Workbench does not substitute a JavaScript shim. Firefox and WebKit were not exercised by this suite.
+
 - Integrity identifies bytes; it does not vouch for a library. Authoring a pin or reading a legacy pin without stored bytes can disclose its URL to the CDN. Artifact pins do not pin the application shell.
 - The visibility check does not account for occlusion or clipping.
 - Request timing can still be observed through `busy` at admission.

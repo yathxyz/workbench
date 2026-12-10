@@ -17,8 +17,7 @@ async fn put(web: &Web, node: &str, body: Value) -> (u16, Value) {
 }
 
 const PIN: &str = "sha384-Osd5ajpMlHWR548F5c/jaJ2M5kj1L/SPfFQ4TzHcPfIpqKnoXI/yY4QpvB15qdka";
-const STYLE_PIN: &str =
-    "sha512-wCAavckN8XvU22/LbmhxVqVEu1RvOicB7m+zr+9rMD6+MUj9ArxxJfuOFUt9eMcc1ofgDOWsOuo79MVs64bYIA==";
+const STYLE_PIN: &str = "sha512-wCAavckN8XvU22/LbmhxVqVEu1RvOicB7m+zr+9rMD6+MUj9ArxxJfuOFUt9eMcc1ofgDOWsOuo79MVs64bYIA==";
 const PIN_DATA: &str = "Y29uc3QgcmV2aWV3ZWQgPSB0cnVlOw==";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -33,8 +32,7 @@ async fn published_dependency_bytes_are_in_the_immutable_version_and_read_back_c
             r#"<script src="https://cdn.jsdelivr.net/npm/example@1.2.3/example.js" integrity="{0}"></script>"#,
             r#"<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/example@1.2.3/example.css" integrity="{1}">"#
         ),
-        PIN,
-        STYLE_PIN,
+        PIN, STYLE_PIN,
     );
     let state = dir.path().join("state");
     let start = || {
@@ -83,10 +81,7 @@ async fn published_dependency_bytes_are_in_the_immutable_version_and_read_back_c
     .await;
     assert_eq!(status, 200, "{cleared}");
     assert!(
-        web.req("GET", "/api/artifact/pinned")
-            .send()
-            .await
-            .json()["content"]
+        web.req("GET", "/api/artifact/pinned").send().await.json()["content"]
             .get("dependencies")
             .is_none()
     );
@@ -120,7 +115,11 @@ async fn malformed_dependencies_do_not_replace_the_head() {
         (PIN, "text/javascript", "SGVsbG8="), // Different bytes.
         (PIN, "text/javascript", "Y29uc3QgcmV2aWV3ZWQgPSB0cnVlOx=="), // Noncanonical pad bits.
         (PIN, "text/javascript", "Y29uc3QgcmV2aWV3ZWQgPSB0cnVlOw"), // Missing padding.
-        ("sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA=", "text/javascript", PIN_DATA),
+        (
+            "sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "text/javascript",
+            PIN_DATA,
+        ),
         (
             "sha256-qBAK5qoZQNC2Y7sxzUZhQuu9vVGHExuS2TgYmHgy64k=",
             "text/javascript",
@@ -184,10 +183,16 @@ async fn legacy_history_reads_as_full_ids_without_accepting_short_if_match() {
     assert!(versions.join(format!("{}.json", &HEAD[..16])).is_file());
     assert!(!versions.join(format!("{HEAD}.json")).exists());
     let got = web.req("GET", "/api/artifact/legacy").send().await.json();
-    assert_eq!(got["content"], json!({"kind": "page", "html": "<p>legacy head</p>"}));
-    assert_eq!(got["meta"], json!({"head": HEAD, "versions": [
-        {"sha": FIRST, "at": AT}, {"sha": HEAD, "at": AT},
-    ], "capabilities": {"db": {}}}));
+    assert_eq!(
+        got["content"],
+        json!({"kind": "page", "html": "<p>legacy head</p>"})
+    );
+    assert_eq!(
+        got["meta"],
+        json!({"head": HEAD, "versions": [
+            {"sha": FIRST, "at": AT}, {"sha": HEAD, "at": AT},
+        ], "capabilities": {"db": {}}})
+    );
     for id in [FIRST, &FIRST[..16]] {
         let res = web
             .req("GET", &format!("/api/artifact/legacy?v={id}"))
@@ -203,10 +208,29 @@ async fn legacy_history_reads_as_full_ids_without_accepting_short_if_match() {
             .await;
         assert_eq!(res.status, 404);
     }
-    let (status, stale) = put(&web, "legacy", json!({"html": "<p>next</p>", "ifMatch": &HEAD[..16]})).await;
+    let (status, stale) = put(
+        &web,
+        "legacy",
+        json!({"html": "<p>next</p>", "ifMatch": &HEAD[..16]}),
+    )
+    .await;
     assert_eq!(status, 409);
     assert_eq!(stale["error"]["head"], HEAD);
-    let (status, next) = put(&web, "legacy", json!({"html": "<p>next</p>", "ifMatch": HEAD})).await;
+    let (status, same) = put(
+        &web,
+        "legacy",
+        json!({"html": "<p>legacy head</p>", "ifMatch": HEAD, "dependencies": {}}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(same["version"], HEAD);
+    assert_eq!(same["changed"], false);
+    let (status, next) = put(
+        &web,
+        "legacy",
+        json!({"html": "<p>next</p>", "ifMatch": HEAD}),
+    )
+    .await;
     assert_eq!(status, 200);
     let next = next["version"].as_str().unwrap();
     for id in [FIRST, &FIRST[..16]] {

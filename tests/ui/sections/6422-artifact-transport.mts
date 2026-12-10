@@ -71,7 +71,7 @@ await section('Publishing aborts other work without suppressing its own receipt'
       };
       addEventListener('message', e => {
         const outer = window.__canvas.live[id]?.frame as HTMLIFrameElement | undefined;
-        const content = outer?.contentDocument?.querySelector('iframe.art-content');
+        const content = outer?.contentDocument?.querySelector<HTMLIFrameElement>('iframe.art-content');
         if (e.source === content?.contentWindow && e.data?.receipt) state.receipt = e.data.receipt;
       });
     }, id);

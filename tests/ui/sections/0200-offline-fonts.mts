@@ -39,14 +39,13 @@ await section('§A.4', async () => {
 
 await section('Shell install, refresh and offline fallback validate their representations', async () => {
   const entry = ORIGIN + '/', index = ORIGIN + '/index.html', app = ORIGIN + '/app.js';
-  const target = app + '?redirect-destination';
+  const target = ORIGIN + '/bridge.js';
   const login = '<!doctype html><title>Sign in</title><p>Please sign in</p>';
-  const script = '// A redirected JavaScript response, not the Workbench application.';
+  const script = await (await api('/bridge.js')).text();
   let url = app, response: 'login' | 'empty' | 'redirect' = 'login', reads = 0, abortAfterFirst = false;
   // Change only what the worker sees on a real HTTP fetch (Response.type "basic").
-  const proxy = (ctx: BrowserContext) => ctx.route(u => u.href === url || u.href === target, route => {
+  const proxy = (ctx: BrowserContext) => ctx.route(u => u.href === url, route => {
     if (!route.request().serviceWorker()) return route.continue();
-    if (route.request().url() === target) return route.fulfill({ contentType: 'text/javascript', body: script });
     if (reads++ && abortAfterFirst) return route.abort('failed');
     if (response === 'empty') return route.fulfill({ status: 204, contentType: 'text/javascript' });
     if (response === 'redirect') return route.fulfill({ status: 302, headers: { Location: target } });

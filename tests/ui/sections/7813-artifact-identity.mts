@@ -30,7 +30,7 @@ await section('Artifact identity at the storage and fetch boundaries', async () 
       own.some(r => r.path.includes('/api/db/')) && own.some(r => r.path.includes('/api/artifact/') && r.method === 'GET') &&
       own.every(r => r.redirect === 'error'), own);
     check('A published artifact and its version file use a full SHA-256 digest', /^[a-f0-9]{64}$/.test(result.head) &&
-      (await api(`/api/artifact/${id}?v=${result.head}`)).ok(), result.head);
+      (await api(`/api/artifact/${id}?v=${result.head}`)).ok, result.head);
 
     const scope = (await api('/api/board')).headers.get('X-Workbench-Board-Scope');
     await p.evaluate(({ scope, id, revision }) => {

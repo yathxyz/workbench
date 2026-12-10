@@ -261,7 +261,11 @@
     const anchor = event.composedPath().find(el => el instanceof HTMLAnchorElement || el instanceof HTMLAreaElement || el instanceof SVGAElement);
     if (!(anchor instanceof Element)) return;
     const href = anchor.getAttribute('href') ?? anchor.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-    if (!href || href.length > 8192 || !href.trim() || href.trimStart().startsWith('#')) return;
+    if (!href || href.length > 8192 || !href.trim()) return;
+    if (href.trimStart().startsWith('#')) {
+      // srcdoc's inherited base URL is the board, not the current artifact URL.
+      event.preventDefault(); location.hash = href.trim(); return;
+    }
     let url: URL;
     try { url = new URL(href, document.baseURI); } catch { return; }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
