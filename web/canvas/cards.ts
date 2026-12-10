@@ -352,12 +352,24 @@ function frameResizeEnd(f: FrameNode) { if (f.mode === 'free') { growFolder(f); 
 function resizeWith(handle: HTMLElement | null, n: BoardNode, minW: number, minH: number, onMove: () => unknown, axis = 'xy', onEnd?: () => unknown) {
   if (!handle) return;
   handle.addEventListener('pointerdown', ev => {
-    if (ev.button !== 0) return; ev.stopPropagation(); ev.preventDefault();
-    const sx = ev.clientX, sy = ev.clientY, w0 = n.w, h0 = n.h;
-    handle.setPointerCapture(ev.pointerId); RESIZING.n = n; RESIZING.w0 = w0; RESIZING.h0 = h0;
-    const mv = (e: PointerEvent) => { if (axis.includes('x')) n.w = Math.round(Math.max(minW, w0 + (e.clientX - sx) / cam().z)); if (axis.includes('y')) n.h = Math.round(Math.max(minH, h0 + (e.clientY - sy) / cam().z)); RESIZING.w = n.w; RESIZING.h = n.h; onMove(); renderLinks(); };
-    const up = () => { handle.removeEventListener('pointermove', mv); handle.removeEventListener('pointerup', up); RESIZING.n = null; if (onEnd) onEnd(); SEP.keep = n; if (n.in && S.nodes[n.in]) relayout(S.nodes[n.in] as FrameNode, true); else separate(null, n); SEP.keep = null; deskColumnsAfter(n); restack(); renderLinks(); dirty(); };
-    handle.addEventListener('pointermove', mv); handle.addEventListener('pointerup', up);
+    if (ev.button !== 0 || RESIZING.n) return; ev.stopPropagation(); ev.preventDefault();
+    const sx = ev.clientX, sy = ev.clientY, w0 = n.w, h0 = n.h, id = ev.pointerId;
+    // Stacking or spreading a folder re-inserts its element. Its layer stays mounted
+    // throughout the gesture, so capture (and the final release) survives that move.
+    const surface = n.kind === 'frame' ? framesEl : nodesEl;
+    surface.setPointerCapture(id); RESIZING.n = n; RESIZING.w0 = w0; RESIZING.h0 = h0;
+    const mv = (e: PointerEvent) => {
+      if (e.pointerId !== id) return;
+      if (axis.includes('x')) n.w = Math.round(Math.max(minW, w0 + (e.clientX - sx) / cam().z));
+      if (axis.includes('y')) n.h = Math.round(Math.max(minH, h0 + (e.clientY - sy) / cam().z));
+      RESIZING.w = n.w; RESIZING.h = n.h; onMove(); renderLinks();
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== id) return;
+      surface.removeEventListener('pointermove', mv); surface.removeEventListener('pointerup', up); surface.removeEventListener('lostpointercapture', up);
+      RESIZING.n = null; if (onEnd) onEnd(); SEP.keep = n; if (n.in && S.nodes[n.in]) relayout(S.nodes[n.in] as FrameNode, true); else separate(null, n); SEP.keep = null; deskColumnsAfter(n); restack(); renderLinks(); dirty();
+    };
+    surface.addEventListener('pointermove', mv); surface.addEventListener('pointerup', up); surface.addEventListener('lostpointercapture', up);
   });
 }
 // whether a pointer is down: a camera move waits for it to come up, so a drag that starts with a click never slides
