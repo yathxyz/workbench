@@ -713,11 +713,18 @@ interface ClipItems { v: 1; cards: CopiedCard[]; strokes: Stroke[]; shapes: Shap
 
 // ---- Edwin, the page editor runtime (window.Ed, window.L; FR line 5764)
 
+interface EdwinMarker {
+  readonly buffer: EdwinBuffer | null;
+  readonly pos: number | null;
+  release(): void;
+}
+
 /* An Edwin buffer: text, point and mark, and its sync state. */
 interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
   pt: number; mark: number | null; markActive: boolean;
   rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
+  marker(pos: number, type: 'before' | 'after'): EdwinMarker;
   undo: unknown[]; redo: unknown[]; pendingUndo: unknown;
   shared: boolean; sver: number; ver: number; modified: boolean;
   brainNote?: unknown;

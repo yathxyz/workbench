@@ -432,6 +432,38 @@ function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
   const early = FR.Ed!.sync.buffers.get(id); if (early) L.buf = early;   // the replica object exists before its snapshot: the frame can be made on it
   return L.open = opening;
 }
+
+type ViewMarkers = { point: EdwinMarker; start: EdwinMarker };
+const frParkedViewPositions = new WeakMap<EdwinBuffer, Map<FrParkedViewPosition, ViewMarkers>>();
+
+// The replica owns the markers; a parked tab must not keep the replica alive.
+export class FrParkedViewPosition {
+  private markers?: WeakRef<ViewMarkers>;
+  private lastPoint: number;
+  private lastStart: number;
+  constructor(frame: EdwinFrame) {
+    const b = frame.buffer;
+    this.lastPoint = frame.point(); this.lastStart = frame.sel.start;
+    const markers = { point: b.marker(this.lastPoint, 'after'), start: b.marker(this.lastStart, 'after') };
+    let parked = frParkedViewPositions.get(b);
+    if (!parked) frParkedViewPositions.set(b, parked = new Map());
+    parked.set(this, markers);
+    this.markers = new WeakRef(markers);
+  }
+  get pos() { this.lastPoint = this.markers?.deref()?.point.pos ?? this.lastPoint; return this.lastPoint; }
+  get start() { this.lastStart = this.markers?.deref()?.start.pos ?? this.lastStart; return this.lastStart; }
+  release() {
+    const markers = this.markers?.deref();
+    this.markers = undefined;
+    if (!markers) return;
+    const { point, start } = markers;
+    this.lastPoint = point.pos ?? this.lastPoint;
+    this.lastStart = start.pos ?? this.lastStart;
+    if (point.buffer) frParkedViewPositions.get(point.buffer)?.delete(this);
+    point.release(); start.release();
+  }
+}
+
 // Views pin the canonical id before awaiting an open (including a late rename). Cards pin their
 // live entry's buffer. Only the last release closes the subscription, after any local edits drain.
 const frViewPins = new Set<{ id: string }>(), frDraining = new WeakSet<EdwinBuffer>();
@@ -454,6 +486,8 @@ function frCloseUnused(b: EdwinBuffer) {
   if (b.inflight || b.queue?.length) { frDraining.add(b); return; }
   frDisplayedCloses.delete(b); frDraining.delete(b);
   for (const n of nodeList()) if (n.kind === 'buffer' && n.buf === b.id && FR.snapMine.has(n.id)) frCacheSnap(n);
+  const parked = frParkedViewPositions.get(b);
+  if (parked) for (const pos of parked.keys()) pos.release();
   Ed.sync.close(b);
 }
 function frReleaseCard(id: string, L: LiveEntry) {

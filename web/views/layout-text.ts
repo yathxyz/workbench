@@ -91,8 +91,9 @@ export class LayoutText {
       this.opened = { target: frViewTextRef(buffer, opened), id: opened.id };
       if (this.page) this.pageBuf = buffer.id;
       host.previousElementSibling?.remove();
-      const suppliedPoint = position.pos !== undefined || position.line !== undefined;
-      setPosition(frame, { pos: position.pos ?? pos, line: position.line, start: position.start ?? (suppliedPoint ? undefined : start) });
+      const { pos: requestedPos, line, start: requestedStart } = position;
+      const suppliedPoint = requestedPos !== undefined || line !== undefined;
+      setPosition(frame, { pos: requestedPos ?? pos, line, start: requestedStart ?? (suppliedPoint ? undefined : start) });
       frWatchViewFrame(frame, signal, this.changed);
       this.changed?.();
       if (shouldFocus(frame) && intent === viewFocusIntent && nav === viewNavigation && document.activeElement === origin) frame.focus();

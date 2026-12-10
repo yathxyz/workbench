@@ -1,6 +1,6 @@
 import { clamp, el, uid } from '../core/dom';
 import { S } from '../core/state';
-import type { TextRef } from '../pages/edwin';
+import { FrParkedViewPosition, type TextRef } from '../pages/edwin';
 import { LayoutArtifact } from './layout-artifact';
 import { LayoutText, moveTextRef, sameText, textLabel, textRef } from './layout-text';
 import type { ViewContext } from './registry';
@@ -10,7 +10,7 @@ import { targetKind } from './targets';
 export const layoutTabKinds = ['file', 'page', 'buffer', 'scratch', 'artifact'] as const;
 type Target = TextRef | { kind: 'artifact'; id: string };
 type SavedTab = { target: Target; pos?: number; line?: number; start?: number };
-interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; artifact?: LayoutArtifact }
+interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; parked?: FrParkedViewPosition; artifact?: LayoutArtifact }
 const TAB_LIMIT = 64;
 const label = (ref: Target) => ref.kind === 'artifact' ? S.nodes[ref.id]?.name ?? ref.id : textLabel(ref);
 const targetOf = (t: JsonObject): Target => t.kind === 'artifact' ? { kind: 'artifact', id: t.id as string } : textRef(t);
@@ -18,6 +18,8 @@ const same = (a: Target, b: Target) => a.kind === 'artifact' ? b.kind === 'artif
 export const recordValue = (x: JsonValue | undefined): x is JsonObject => !!x && typeof x === 'object' && !Array.isArray(x);
 const offset = (v: JsonValue | undefined) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
 const relabel = (tab: Tab) => { const name = label(tab.state.target); if (tab.button.textContent !== name) tab.button.textContent = name; };
+const clearParked = (tab: Tab) => { tab.parked?.release(); tab.parked = undefined; };
+const savedTab = ({ state, parked }: Tab): SavedTab => parked ? { ...state, pos: parked.pos, start: parked.start } : state;
 
 export class LayoutGroup {
   readonly element = el('section', 'layout-group');
@@ -36,6 +38,7 @@ export class LayoutGroup {
   }
   private capture(tab: Tab) {
     if (tab.text?.frame) {
+      clearParked(tab);
       tab.state = tab.text.snapshot(); relabel(tab);
     }
   }
@@ -49,7 +52,11 @@ export class LayoutGroup {
     this.tabs.push(tab); this.bar.append(button); this.element.append(panel); return tab;
   }
   private park(tab: Tab) {
-    this.capture(tab); tab.panel.hidden = tab.panel.inert = true;
+    if (tab.text?.frame) {
+      this.capture(tab);
+      tab.parked = new FrParkedViewPosition(tab.text.frame);
+    }
+    tab.panel.hidden = tab.panel.inert = true;
     tab.text?.close(); tab.text?.element.remove(); tab.text = undefined;
     tab.artifact?.hide(); tab.button.setAttribute('aria-selected', 'false');
   }
@@ -70,9 +77,11 @@ export class LayoutGroup {
       }
       const pos = requested?.pos as number | undefined, line = requested?.line as number | undefined;
       const relocate = pos !== undefined || line !== undefined;
-      if (relocate) tab.state = { target, pos, line };
+      if (relocate) {
+        clearParked(tab); tab.state = { target, pos, line };
+      }
       const text = tab.text;
-      await text.open(text.frame && !relocate ? {} : tab.state, focus);
+      await text.open(text.frame && !relocate ? {} : tab.parked ?? tab.state, focus);
       if (tab.text === text) this.capture(tab);
     }
   }
@@ -95,6 +104,7 @@ export class LayoutGroup {
     const tab = this.current; if (!tab) return;
     advanceViewNavigation();
     const index = this.tabs.indexOf(tab); this.tabs.splice(index, 1);
+    clearParked(tab);
     tab.text?.close(); tab.artifact?.close(); tab.panel.remove(); tab.button.remove(); this.current = undefined;
     this.changed();
     if (this.tabs.length) return this.select(Math.min(index, this.tabs.length - 1));
@@ -102,12 +112,12 @@ export class LayoutGroup {
   }
   snapshot(): JsonObject {
     if (this.current) this.capture(this.current);
-    return { selected: this.current ? this.tabs.indexOf(this.current) : -1, tabs: this.tabs.map(({ state }) => state) };
+    return { selected: this.current ? this.tabs.indexOf(this.current) : -1, tabs: this.tabs.map(savedTab) };
   }
   selectedState(): JsonObject {
     if (!this.current) return { tabs: [], selected: -1 };
     this.capture(this.current);
-    return { selected: 0, tabs: [this.current.state] };
+    return { selected: 0, tabs: [savedTab(this.current)] };
   }
   focus() {
     const tab = this.current;
@@ -149,5 +159,8 @@ export class LayoutGroup {
   }
   show() { if (this.current) void this.display(this.current, false).catch(() => {}); }
   hide() { if (this.current) this.park(this.current); }
-  dispose() { for (const tab of this.tabs) { tab.text?.close(); tab.artifact?.close(); } this.element.remove(); }
+  dispose() {
+    for (const tab of this.tabs) { clearParked(tab); tab.text?.close(); tab.artifact?.close(); }
+    this.element.remove();
+  }
 }
