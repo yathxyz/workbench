@@ -111,11 +111,13 @@ export function deskShapeFrame(sh: Shape): BoardNode | null {
 }
 export function deskShapeDelta(sh: Shape): [number, number] | null { const f = DESK.snap && deskShapeFrame(sh), p = f && DESK.snap!.pos[f.id]; return p && (p[0] !== f!.x || p[1] !== f!.y) ? [p[0] - f!.x, p[1] - f!.y] : null; }
 // A shape absent during a desk switch missed deskUnapply/deskApply. Give it the same Board place and folder offset.
-export function deskRestoreShape(sh: Shape, delta?: [number, number] | null): void {
+export function deskRestoreShape(sh: Shape, delta?: [number, number] | null, withFolder = true): void {
   if (DESK.snap) DESK.shapeOld.add(sh.id);
   if (sh.type === 'arrow') return;
   if (delta) { sh.x += delta[0]; sh.y += delta[1]; }
   const snap = DESK.snap; if (!snap) return;
+  DESK.shapeIn.delete(sh.id);
+  if (!withFolder) return;
   if (!sh.in) {
     let best: BoardNode | undefined, depth = -1;
     for (const id of DESK.mem) {

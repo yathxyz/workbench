@@ -18,6 +18,8 @@ export const SHAPE_TOOLS = new Set(['rect', 'diamond', 'ellipse', 'arrow', 'text
 export let rsShapes: import('roughjs/bin/svg').RoughSVG | null = null, selShape: string | null = null;
 export function selectShape(value: typeof selShape): void { selShape = value; }
 function anyById(id: string): BoardNode | Shape | null { return S.nodes[id] || S.shapes.find(s => s.id === id) || null; }
+function nodeOwner(id: string): BoardNode | undefined { return S.nodes[id] || S.manual?.frames?.[id]; }
+function bindingTarget(id: string): BoardNode | Shape | undefined { return anyById(id) ?? S.manual?.frames?.[id]; }
 export function arrowEnds(s: Shape) {
   const end = (b: ShapeBinding | null | undefined, x: number, y: number) => { const o = b && anyById(b.id); return o ? [o.x! + b!.dx, o.y! + b!.dy] : [x, y]; };
   const [x1, y1] = end(s.a, s.x1!, s.y1!), [x2, y2] = end(s.b, s.x2!, s.y2!);
@@ -104,16 +106,17 @@ export function detachArrowEnds(ids: ReadonlySet<string>, removedShapes?: Readon
     const { a: start, b: end, x1, y1, x2, y2 } = a;
     const head = start && ids.has(start.id) ? start : null, tail = end && ids.has(end.id) ? end : null;
     if (!(head || tail)) continue;
+    const headTarget = head && bindingTarget(head.id), tailTarget = tail && bindingTarget(tail.id);
     const ends = arrowEnds(a);
     if (head) {
       restore.push(allow => {
-        if (a.a === undefined && a.x1 === ends.x1 && a.y1 === ends.y1 && S.shapes.includes(a) && allow?.(head.id) !== false) Object.assign(a, { a: head, x1, y1 });
+        if (headTarget && bindingTarget(head.id) === headTarget && a.a === undefined && a.x1 === ends.x1 && a.y1 === ends.y1 && S.shapes.includes(a) && allow?.(head.id) !== false) Object.assign(a, { a: head, x1, y1 });
       });
       a.x1 = ends.x1; a.y1 = ends.y1; delete a.a;
     }
     if (tail) {
       restore.push(allow => {
-        if (a.b === undefined && a.x2 === ends.x2 && a.y2 === ends.y2 && S.shapes.includes(a) && allow?.(tail.id) !== false) Object.assign(a, { b: tail, x2, y2 });
+        if (tailTarget && bindingTarget(tail.id) === tailTarget && a.b === undefined && a.x2 === ends.x2 && a.y2 === ends.y2 && S.shapes.includes(a) && allow?.(tail.id) !== false) Object.assign(a, { b: tail, x2, y2 });
       });
       a.x2 = ends.x2; a.y2 = ends.y2; delete a.b;
     }
@@ -121,52 +124,81 @@ export function detachArrowEnds(ids: ReadonlySet<string>, removedShapes?: Readon
   return allow => { for (const putBack of restore) putBack(allow); };
 }
 
+function captureBindings(sh: Shape): (() => void) | undefined {
+  if (sh.type !== 'arrow' || !(sh.a || sh.b)) return;
+  const { a, b } = sh, head = a && bindingTarget(a.id), tail = b && bindingTarget(b.id);
+  const { x1, y1, x2, y2 } = arrowEnds(sh);
+  return () => {
+    if (a && (!head || bindingTarget(a.id) !== head)) { delete sh.a; sh.x1 = x1; sh.y1 = y1; }
+    if (b && (!tail || bindingTarget(b.id) !== tail)) { delete sh.b; sh.x2 = x2; sh.y2 = y2; }
+  };
+}
+
 export type GeometryRemoval = { remove: (strokes: Stroke[], shapes: Shape[]) => void; restore: () => void };
 
 // An eraser can remove several batches. Reverse them before painting, so an arrow erased after its anchor is rebound too.
 export function geometryRemoval(): GeometryRemoval {
-  const batches: (() => void)[] = [], touched = new Set<string | null>();
+  const batches: ((claim: (id: string) => boolean, bindings: (() => void)[]) => void)[] = [], touched = new Set<string | null>();
   let drewShapes = false;
   const remove = (strokes: Stroke[], shapes: Shape[]) => {
     if (strokes.length) {
-      const reinsert = extractOrdered(S.strokes, new Set(strokes)), owners = new Set<string | null>();
-      let anchors: [PageNode, PageAnchor][] | undefined;
+      const reinsert = extractOrdered(S.strokes, new Set(strokes)), owners = new Map<string | null, BoardNode | undefined>();
+      let anchors: Map<Stroke, PageAnchor> | undefined;
       for (const st of strokes) {
-        owners.add(st.owner); SEL.strokes.delete(st.id);
-        const page = st.aid && st.owner ? S.nodes[st.owner] : undefined;
-        if (page?.kind === 'buffer' && !page.buf) {
-          const anchor = page.anchors?.find(a => a.id === st.aid);
-          if (anchor) (anchors ??= []).push([page, anchor]);
+        const owner = st.owner ? nodeOwner(st.owner) : undefined;
+        owners.set(st.owner, owner); SEL.strokes.delete(st.id);
+        if (st.aid && owner?.kind === 'buffer' && !owner.buf) {
+          const anchor = owner.anchors?.find(a => a.id === st.aid);
+          if (anchor) (anchors ??= new Map()).set(st, anchor);
         }
       }
-      for (const owner of owners) { touched.add(owner); renderInk(owner); }
-      batches.push(() => {
+      for (const owner of owners.keys()) { touched.add(owner); renderInk(owner); }
+      batches.push(claim => reinsert(S.strokes, st => {
+        const owner = owners.get(st.owner);
+        if (st.owner && (!owner || nodeOwner(st.owner) !== owner) || !claim(st.id)) return false;
         // A save may prune an unlabelled read-only anchor while its last stroke is absent.
-        if (anchors) for (const [page, a] of anchors) {
-          if (S.nodes[page.id] === page && !page.buf && !page.anchors?.some(x => x.id === a.id)) (page.anchors ??= []).push(a);
-        }
-        reinsert(S.strokes, s => !s.owner || !!S.nodes[s.owner]);
-      });
+        const a = anchors?.get(st);
+        if (a && owner?.kind === 'buffer' && !owner.buf && !owner.anchors?.some(x => x.id === a.id)) (owner.anchors ??= []).push(a);
+        return true;
+      }));
     }
     if (shapes.length) {
       const removed = new Set(shapes), ids = new Set<string>(), snap = DESK.snap;
       for (const sh of shapes) ids.add(sh.id);
       const rebind = detachArrowEnds(ids, removed);
-      let positions: Map<Shape, [number, number]> | undefined;
-      if (snap) for (const sh of shapes) { const delta = deskShapeDelta(sh); if (delta) (positions ??= new Map()).set(sh, delta); }
+      const captured = new Map(shapes.map(sh => {
+        const id = sh.in || (snap && (DESK.shapeIn.get(sh.id) ?? deskShapeFrame(sh)?.id));
+        return [sh, { id, owner: id ? nodeOwner(id) : undefined, delta: snap && deskShapeDelta(sh), validate: captureBindings(sh) }] as const;
+      }));
       const reinsert = extractOrdered(S.shapes, removed);
       for (const sh of shapes) { SEL.shapes.delete(sh.id); if (selShape === sh.id) selShape = null; }
       renderShapes(); drewShapes = true;
-      batches.push(() => {
-        if (snap !== DESK.snap) for (const sh of shapes) deskRestoreShape(sh, positions?.get(sh));
-        reinsert(S.shapes);
-        rebind();
+      batches.push((claim, bindings) => {
+        reinsert(S.shapes, sh => {
+          if (!claim(sh.id)) return false;
+          const { id, owner, delta, validate } = captured.get(sh)!;
+          const lost = !!id && (!owner || nodeOwner(id) !== owner);
+          if (lost) delete sh.in;
+          if (lost || snap !== DESK.snap) deskRestoreShape(sh, delta, !lost);
+          if (validate) bindings.push(validate);
+          return true;
+        });
+        bindings.push(rebind);
       });
     }
     if (strokes.length || shapes.length) pickChip();
   };
   const restore = () => {
-    for (let i = batches.length - 1; i >= 0; i--) batches[i]();
+    const occupied = new Set<string>(), bindings: (() => void)[] = [];
+    for (const sh of S.shapes) occupied.add(sh.id);
+    for (const st of S.strokes) occupied.add(st.id);
+    const claim = (id: string) => {
+      if (occupied.has(id) || nodeOwner(id)) return false;
+      occupied.add(id);
+      return true;
+    };
+    for (let i = batches.length - 1; i >= 0; i--) batches[i](claim, bindings);
+    for (const bind of bindings) bind();
     for (const owner of touched) renderInk(owner);
     if (drewShapes) renderShapes();
   };
