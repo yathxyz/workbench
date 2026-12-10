@@ -1,7 +1,7 @@
 // Build the same classic scripts for a checkout and nix/web.nix.
-//   node tools/strip.mts --web WEB OUT
+//   WB_EDWIN_WEB_ROOT=EDWIN_WEB node tools/strip.mts --web WEB OUT
 // The pinned esbuild CLI bundles app.ts to app.js. The other entry points stay independent:
-// keys.js also runs under Node, bridge.js is injected as text, and sw.js is a worker.
+// bridge.js is injected as text, and sw.js is a worker.
 //
 // For the unbundled scripts Node's stripper preserves every source line and column.
 // It accepts erasable syntax only (the configs set
@@ -53,9 +53,25 @@ export function stripWeb(webDir: string, out: string): string[] {
   return written;
 }
 
+function copyEdwin(webRoot: string, out: string): void {
+  const dst = path.join(out, 'vendor', 'edwin');
+  const { files, scm } = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'), 'utf8')) as { files: string[]; scm: string[] };
+  for (const file of ['manifest.json', ...files, ...scm]) {
+    const target = path.join(dst, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(webRoot, file), target);
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   process.removeAllListeners('warning'); // stripTypeScriptTypes is experimental in Node 24 and says so on every run
   const args = process.argv.slice(2);
-  if (args[0] === '--web' && args.length === 3) stripWeb(args[1], args[2]);
-  else { console.error('usage: node tools/strip.mts --web WEB OUT'); process.exit(2); }
+  const edwin = process.env.WB_EDWIN_WEB_ROOT;
+  if (args[0] === '--web' && args.length === 3 && edwin) {
+    stripWeb(args[1], args[2]);
+    copyEdwin(edwin, args[2]);
+  } else {
+    console.error('usage: WB_EDWIN_WEB_ROOT=EDWIN_WEB node tools/strip.mts --web WEB OUT');
+    process.exitCode = 2;
+  }
 }

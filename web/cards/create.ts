@@ -1,12 +1,13 @@
 import { dirty } from '../board/persistence';
-import { updateTitle } from '../canvas/cards';
 import { pathD, renderInk, strokeOpts, strokeWorldPts } from '../canvas/ink';
 import { setTool } from '../canvas/input';
 import { newAt } from '../canvas/nodes';
 import { SEL } from '../canvas/selection';
-import { $, el, V } from '../core/dom';
+import { $, clipboardHeld, el, V } from '../core/dom';
 import { S } from '../core/state';
 import { toast } from '../shell/chrome';
+import { confirmBoardRemoval } from '../shell/confirm';
+import { runCommand } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ node kinds around terminals: browser, artifacts, sketch
 // Browser window: a page in a frame. Sites that send X-Frame-Options or a frame-ancestors CSP stay blank; ↗ opens them outside.
@@ -24,17 +25,17 @@ export function newWeb(url: string) {
   return newAt('web', { url: u, name, w: 720, h: 520 });
 }
 export function mountWeb(n: WebNode, L: LiveEntry) {
-  const bar = el('div', 'web-bar'); const inp = el('input'); inp.type = 'text'; inp.value = n.url || ''; inp.placeholder = 'https://'; inp.spellcheck = false;
-  const go = el('button'); go.textContent = 'Go'; const out = el('button'); out.textContent = '↗'; out.title = 'Open in a browser tab';
+  const bar = el('form', 'web-bar'); const inp = el('input'); inp.type = 'text'; inp.value = n.url || ''; inp.placeholder = 'https://'; inp.spellcheck = false;
+  const go = el('button'); go.type = 'submit'; go.textContent = 'Go';
+  const out = el('button'); out.type = 'button'; out.textContent = '↗'; out.title = 'Open in a browser tab';
   bar.append(inp, go, out);
   const f = el('iframe', 'web-frame'); f.title = n.name; f.setAttribute('referrerpolicy', 'no-referrer');
   f.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-modals');
   const note = el('div', 'web-note'); note.textContent = 'Blank? That site refuses to be framed; ↗ opens it in a tab.';
   L.body!.append(bar, f, note); L.frame = f; L.urlInput = inp; L.note = note;
-  inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { n.url = normUrl(inp.value); inp.value = n.url; dirty(); webGo(n, L); updateTitle(n); } });
   inp.addEventListener('pointerdown', e => e.stopPropagation());
-  go.onclick = e => { e.stopPropagation(); n.url = normUrl(inp.value); inp.value = n.url; dirty(); webGo(n, L); updateTitle(n); };
-  out.onclick = e => { e.stopPropagation(); if (webUrlOk(n.url)) window.open(n.url, '_blank', 'noopener'); };
+  bar.onsubmit = e => { e.preventDefault(); e.stopPropagation(); runCommand('wb-web-go', n.id); };
+  out.onclick = e => { e.stopPropagation(); runCommand('wb-web-open', n.id); };
   webGo(n, L);
 }
 export function webGo(n: WebNode, L: LiveEntry) {
@@ -51,7 +52,18 @@ export function newSketch() {
   return n;
 }
 export function mountSketch(n: SketchNode, L: LiveEntry) { if (!$('.sk-hint', L.body)) { const h = el('div', 'sk-hint'); h.textContent = 'Write or draw here with the pen tool.'; L.body!.append(h); } }
-export function sketchClear(n: SketchNode) { const ids = new Set(S.strokes.filter(x => x.owner === n.id).map(x => x.id)); if (!ids.size) return; S.strokes = S.strokes.filter(x => !ids.has(x.id)); renderInk(n.id); dirty(); toast('Ink cleared'); }
+export function sketchClear(n: SketchNode): void {
+  const strokes = S.strokes.filter(x => x.owner === n.id);
+  if (!strokes.length) return;
+  confirmBoardRemoval({ title: 'Clear sketch ink?', message: `Remove the ink on ${n.name}. The card stays.`, confirm: 'Clear ink' }, () => {
+    if (S.nodes[n.id] !== n) return false;
+    let i = 0;
+    for (const stroke of S.strokes) if (stroke.owner === n.id && stroke !== strokes[i++]) return false;
+    return i === strokes.length;
+  }, () => {
+    S.strokes = S.strokes.filter(x => x.owner !== n.id); renderInk(n.id); dirty(); toast('Ink cleared');
+  });
+}
 // Copy as PNG / Copy as SVG (F-A42): a sketch card's ink, or the selected strokes, on the system clipboard for another
 // program (Krita takes either; Inkscape and the browser take the SVG). Both draw the ink as the board draws it (the
 // perfect-freehand outline of each stroke) in the light theme's ink colours, on a transparent ground, cut to the ink
@@ -86,6 +98,7 @@ export async function sketchPng(list: Stroke[], k = 2): Promise<Blob | null> {
   return new Promise(res => cv.toBlob(res, 'image/png'));
 }
 export async function sketchCopy(as: 'png' | 'svg', n?: BoardNode | null) {
+  if (clipboardHeld()) return;
   const list = sketchInk(n), what = n ? n.name : list.length + (list.length === 1 ? ' stroke' : ' strokes');
   if (!list.length) return toast(n ? 'Nothing drawn on this card yet.' : 'Select some ink first (the area tool).');
   try {

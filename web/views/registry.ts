@@ -1,14 +1,18 @@
 import type { frViewFrame } from '../pages/edwin';
-import type { viewCommands } from '../shell/view-commands';
+import { registerViewDestination, type ViewCommandScope } from '../shell/view-commands';
 import type { sessionClient } from './sessions';
 import type { brainClient } from './brain';
+import { viewContext } from './context';
+import { advanceViewNavigation, VIEW } from './switch';
 
 export interface ViewContext {
+  readonly signal: AbortSignal;
+  onDispose(dispose: () => void): void;
   frame: typeof frViewFrame;
   files(path: string, source?: string): Promise<{ path: string; entries: LsEntry[] }>;
   brain: typeof brainClient;
   sessions: typeof sessionClient;
-  commands: typeof viewCommands;
+  commands: ViewCommandScope;
   state: { read(): JsonObject | null; write(value: JsonObject): void };
   open(viewId: string, target?: JsonObject): Promise<void>;
 }
@@ -59,7 +63,7 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
   };
 }
 
-const views = new Map<string, { view: BoardView; pane: HTMLElement }>();
+const views = new Map<string, { view: BoardView; pane: HTMLElement; life: AbortController }>();
 export const viewById = (id: string) => views.get(id)?.view;
 export const viewIds = () => Array.from(views.values(), ({ view }) => view.id);
 
@@ -69,19 +73,30 @@ export function focusView(id: ViewName, force = false): void {
   if (force || !pane.contains(document.activeElement)) pane.focus({ preventScroll: true });
 }
 
-export function mountView(view: BoardView, element: HTMLElement, context: ViewContext): void {
+export function mountView(view: BoardView, element: HTMLElement, open: ViewContext['open'], shortcut: string): void {
   if (views.has(view.id)) throw new Error('Duplicate view: ' + view.id);
   element.tabIndex = -1;
-  view.mount(element, context);
-  views.set(view.id, { view, pane: element });
+  const life = new AbortController();
+  const context = viewContext(view.id, open, life.signal);
+  try {
+    view.mount(element, context);
+    context.onDispose(registerViewDestination(view, shortcut));
+  } catch (error) {
+    life.abort();
+    throw error;
+  }
+  views.set(view.id, { view, pane: element, life });
 }
 
 export function unmountView(id: string): void {
-  viewById(id)?.dispose();
+  const mounted = views.get(id);
+  if (!mounted) return;
   views.delete(id);
+  if (id === VIEW) advanceViewNavigation();
+  try { mounted.view.dispose(); }
+  finally { mounted.life.abort(); }
 }
 
 export function disposeViews(): void {
-  for (const { view } of views.values()) view.dispose();
-  views.clear();
+  for (const id of views.keys()) unmountView(id);
 }

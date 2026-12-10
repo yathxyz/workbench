@@ -1,4 +1,4 @@
-import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes';
+import { addNode, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { $, el } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, S, TODAY } from '../core/state';
@@ -7,6 +7,7 @@ import { frFocus, frOpenToday } from './edwin';
 import { roScrollTo } from './readonly';
 import { pageAnchors, pageState } from './text-doc';
 import { toast } from '../shell/chrome';
+import { runCommand } from '../shell/view-commands';
 import { edOpen } from '../views/editor';
 import { pageText, refreshViews, VIEW } from '../views/switch';
 
@@ -88,13 +89,17 @@ function updateBacklinks() {
     const sig = hits.length + '\n' + hits.slice(0, 20).map(h => h.q.id + ':' + h.pos + ':' + h.t).join('\n');
     if (box._sig === sig) continue;
     box._sig = sig; box.replaceChildren();
+    box.onclick = event => {
+      const pos = (event.target as Element).closest<HTMLElement>('.bl')?.dataset.position;
+      if (pos) runCommand('wb-page-jump-position', pos);
+    };
     if (!hits.length) continue;
     box.append(el('h4', null, `Linked references · ${hits.length}`));
     for (const h of hits.slice(0, 20)) {
       const a = el('span', 'bl'); a.innerHTML = '<b></b> <span></span>';
       $('b', a)!.textContent = fmtAddr({ ...bufferAddress(h.q, h.st, h.pos), quote: '' });
       $('span', a)!.textContent = h.t.trim().replace(/^([-*+]|\d+\.)\s+/, '');
-      a.onclick = () => jumpBuffer(h.q as PageNode, h.pos);
+      a.dataset.position = JSON.stringify([h.q.id, h.pos]);
       box.append(a);
     }
   }

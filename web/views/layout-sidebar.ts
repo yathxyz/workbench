@@ -4,7 +4,10 @@ import { activeId, S } from '../core/state';
 import { fsHostId, fsIdent, fsSplit, hostByUrl, hostOf, processHost } from '../places/filesystem';
 import { FOCUS } from '../places/focus';
 import { WS } from '../places/workspace';
+import { runCommand, type CommandName } from '../shell/view-commands';
+import { layoutCommand } from './layout-commands';
 import { FS_PREFIX, keyToAddr, RG, rgDirectory, rgEntries, rgParent } from './navigator';
+import type { ViewContext } from './registry';
 
 const fsKey = (path: string, host: HostBinding) => FS_PREFIX + (host ? '@' + fsHostId(host) + ':' : '') + path;
 const splitPlace = (key: string) => key.startsWith(FS_PREFIX) ? fsSplit(key.slice(FS_PREFIX.length)) : null;
@@ -29,9 +32,9 @@ function currentPlace(): string {
   return (active && nodeDirectory(active)) || fsKey('~', null);
 }
 
-function button(label: string, action: () => void): HTMLButtonElement {
+function button(label: string, command: CommandName): HTMLButtonElement {
   const b = el('button', null, label);
-  b.type = 'button'; b.onclick = action;
+  b.type = 'button'; b.dataset.command = command; b.onclick = () => runCommand(command);
   return b;
 }
 
@@ -53,12 +56,14 @@ export interface LayoutSidebar {
   snapshot(): SavedSidebar | undefined;
 }
 
-export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) => void, changed: () => void): LayoutSidebar {
+export function createLayoutSidebar(ctx: ViewContext, at: HTMLElement, open: (target: JsonObject) => void, changed: () => void): LayoutSidebar {
   let origin = '', directory = '', parent: string | null = null, shown = false, generation = 0;
   const heading = el('h2', 'layout-sidebar-title', 'Files');
   const controls = el('div', 'layout-sidebar-controls');
-  const places = button('Places', () => navigate('root'));
-  const up = button('Parent directory', () => { if (parent) navigate(parent); });
+  const showPlaces = layoutCommand(ctx, 'sidebar-places', 'Show places', () => { if (shown) navigate('root'); });
+  const showParent = layoutCommand(ctx, 'sidebar-parent', 'Go to parent directory', () => { if (shown && parent && parent !== 'root') navigate(parent); });
+  const retry = layoutCommand(ctx, 'sidebar-retry', 'Retry the directory listing', () => { if (shown) { render(); path.focus({ preventScroll: true }); } });
+  const places = button('Places', showPlaces), up = button('Parent directory', showParent);
   const path = el('div', 'layout-sidebar-path'); path.tabIndex = -1;
   const status = el('div', 'layout-sidebar-status'); status.setAttribute('role', 'status');
   const entries = el('ul', 'layout-sidebar-list'); entries.setAttribute('aria-label', 'Files and folders');
@@ -129,7 +134,7 @@ export function createLayoutSidebar(at: HTMLElement, open: (target: JsonObject) 
       status.replaceChildren();
       if (result.status !== 'ready') {
         status.append(isolatedText(result.message));
-        if (result.status === 'failed') status.append(' ', button('Retry', () => { render(); path.focus({ preventScroll: true }); }));
+        if (result.status === 'failed') status.append(' ', button('Retry', retry));
         return;
       }
       const canonical = FS_PREFIX + result.dir;

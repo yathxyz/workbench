@@ -92,6 +92,8 @@ await section('File links display contents without implicitly placing cards', as
     await p.locator('#rv-open').press('Enter');
     check('Review opens the source block itself, not a Navigator selection or a canvas card',
       await shown(p, 'editor-layout', target, third) && await nodes() === withGhost);
+    await open('review'); await p.locator('#v-review').focus(); await p.keyboard.press('o');
+    check('Review o opens the same source block as the native button', await shown(p, 'editor-layout', target, third) && await nodes() === withGhost);
 
     await open('canvas');
     const specialId = 'name:*File link display*';

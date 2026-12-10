@@ -1,16 +1,17 @@
 import { boot } from './boot';
 import { boardChanged, changed, save, SAVE } from './persistence';
 import { INFO, Rpc } from './rpc';
-import { attnSeen, attnSignal, reviveAll, statusRender } from './shell-tools';
+import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
 import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, ACP_FOLD_CHOICES, AcpBackend, acpButton } from '../cards/agent';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
-import { $, el } from '../core/dom';
+import { $, clipboardHeld, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
 import { frWarnBeforeUnload } from '../pages/edwin';
 import { toast } from '../shell/chrome';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits } from '../views/agents';
 import { renderRanger } from '../views/navigator';
 import { renderOutline } from '../views/outline';
@@ -47,7 +48,7 @@ export function netSet(s: NetState['state']): void {
     if (!SAVE.paused) SAVE.paused = 'auth';
     authBar();
     NET.timer = setTimeout(netKick, 5000);
-  } else if (s === 'forbidden') { bar('forbidden', 'This account has no access to Workbench (403).', [['Retry', () => netKick()]]); NET.timer = setTimeout(netKick, 30000); }
+  } else if (s === 'forbidden') { bar('forbidden', 'This account has no access to Workbench (403).', [['Retry', () => runCommand('wb-retry-connection')]]); NET.timer = setTimeout(netKick, 30000); }
   netChip();
 }
 export function authBar() {
@@ -147,7 +148,7 @@ function hubStatus(m: Extract<HubMsg, { t: 'hub' }>): void {
 }
 function hubSeen(hub: DaemonInfo['hub']): void {
   if (!hub?.startedAt) return;   // a probe while the hub is down must not forget the start time its return is compared with
-  if (HUB_STARTED && hub.startedAt !== HUB_STARTED) toast('The Workbench hub restarted at ' + hhmm(hub.startedAt) + ': shells and agents ended. Enter restarts a shell; ↻ revives an agent.', 12000, S && nodeList().some(n => n.kind === 'acp') ? ['Revive all agents', reviveAll] : undefined);   // F-A14
+  if (HUB_STARTED && hub.startedAt !== HUB_STARTED) toast('The Workbench hub restarted at ' + hhmm(hub.startedAt) + ': shells and agents ended. Enter restarts a shell; ↻ revives an agent.', 12000, S && nodeList().some(n => n.kind === 'acp') ? ['Revive all agents', () => runCommand('wb-revive-all-agents')] : undefined);   // F-A14
   setHubStarted(hub.startedAt);
 }
 function netChip(): void {
@@ -197,22 +198,33 @@ export function bootScreen(e: BootError): void {
   }
 }
 export function copyText(text: string): void {
+  if (clipboardHeld()) return;
   const ok = () => toast('Copied: ' + text);
   try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
 }
-let askCb: ((v: string) => void) | null = null;
-export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw: boolean }): void {
-  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || '';
-  askCb = input => { const v = options?.raw ? input : input.trim(); if (v) cb(v); };
-  $('#ask')!.hidden = false; i.focus(); i.select();
+let askCb: ((v: string) => void) | null = null, askCancel: (() => void) | undefined, askOwner: HTMLElement | null = null;
+function finishAsk(): void {
+  const box = $('#ask')!, restore = box.contains(document.activeElement);
+  box.hidden = true; askCb = null; askCancel = undefined;
+  const owner = askOwner; askOwner = null;
+  if (restore && owner?.isConnected && !owner.closest('[hidden], [inert]')) owner.focus({ preventScroll: true });
+  if (box.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
 }
-export function confirmDel(btn: HTMLElement, fn: () => void): void {
-  if (btn.classList.contains('armed')) { fn(); return; }
-  btn.classList.add('armed'); btn.title = 'Click again to delete';
-  setTimeout(() => btn.classList.remove('armed'), 2200);
+export function cancelAsk(): void {
+  if (!askCb) return;
+  const cancel = askCancel; finishAsk(); cancel?.();
+}
+export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw?: boolean; cancel?: () => void }): void {
+  cancelAsk();
+  askOwner = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || '';
+  askCancel = options?.cancel;
+  askCb = input => { const v = options?.raw ? input : input.trim(); if (v || options?.cancel) cb(v); };
+  $('#ask')!.hidden = false; i.focus(); i.select();
 }
 
 export function registerConnection(): void {
+  viewCommands.register('wb-retry-connection', 'Retry the Workbench connection.', async () => { await netKick(); }, undefined, () => NET.state !== 'up');
   addEventListener('online', () => { wakeAll(); netKick(); });
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
@@ -221,5 +233,9 @@ export function registerConnection(): void {
       e.preventDefault(); e.returnValue = '';
     }
   });
-  $('#ask-form')!.addEventListener('submit', e => { e.preventDefault(); const v = $<HTMLInputElement>('#ask-in')!.value; $('#ask')!.hidden = true; const cb = askCb; askCb = null; cb?.(v); PLACE.at = null; });
+  $('#ask-form')!.addEventListener('submit', e => {
+    e.preventDefault();
+    const value = $<HTMLInputElement>('#ask-in')!.value, cb = askCb;
+    finishAsk(); cb?.(value); PLACE.at = null;
+  });
 }

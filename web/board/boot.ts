@@ -19,7 +19,6 @@ import { focusRestoreTabs } from '../places/focus';
 import { PERSP_NAMES, perspChip, perspCur, perspSet } from '../places/perspectives';
 import { wsRestore } from '../places/workspace';
 import { detectMode, setTheme, sideTab, toast, toggleDock } from '../shell/chrome';
-import { keyLabel } from '../shell/palette';
 import { hashInit, RG } from '../views/navigator';
 import { viewById } from '../views/registry';
 import { setView, syncArtifactViews } from '../views/switch';
@@ -41,7 +40,7 @@ const PLANS = `# Canvas workspace
 
 - Pipe a terminal selection into [[log]].
 - Circle words with the pen; the circle follows its line.
-- Jump with Ctrl-K (⌘K on a Mac): try \`plans › Rollout ¶2\`.
+- Search finds pages and commands: try \`plans › Rollout ¶2\`.
 `;
 function seed(): Board {
   const B: Board = { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 0.5 }, fresh: true };
@@ -104,9 +103,7 @@ export async function boot() {
   const v = b.body?.v;
   if (!(b.body === null && b.etag === '"empty"') && v !== 0 && v !== 5) return bootScreen({ kind: 'format', v: b.body === null ? 'null' : v });
   setBoardEtag(b.etag); setDaemonInfo(info.body); setHubStarted(INFO!.hub?.startedAt); resetBootTries();
-  if (INFO!.edit === true) { FR.on = true; frBoot(); }
-  setRpc(new Rpc());
-  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+  FR.on = INFO!.edit === true;
   setBoard(v === 5 ? b.body! : seed());   // the server's empty board and Reset Board both start from the seed
   bindBoardScope(b.scope);
   setStoredCamera(S.cam); S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) };
@@ -116,6 +113,12 @@ export async function boot() {
   const gone = cleanBoard(S, view.scratch);
   if (gone.size && view.ring) view.ring = view.ring.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
   delete S.manual; S.persp = 'manual'; S.ws = view.ws || null; S.focusTabs = Array.isArray(view.focusTabs) ? view.focusTabs : [];
+  // Persisted artifact destinations must exist when Edwin publishes commands, before the user's init.
+  syncArtifactViews();
+  // Only wait for the local command runtime, never the first /edit connection.
+  await frBoot().catch(() => {});
+  setRpc(new Rpc());
+  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
   // No /api/hosts at boot: wb-web answers it 404 by design (multi-host is a v1 non-goal; DESIGN §3.5.5), so the call
   // only put an error in the console of every load.
   perspChip(); acpButton();
@@ -124,8 +127,6 @@ export async function boot() {
   S.views = S.views || {}; S.strokes = S.strokes || []; S.shapes = S.shapes || [];
   setTheme(S.theme || 'auto'); setPaneW(S.paneW || PANE_W, false); setTreeW(S.treeW || TREE_W, false); wirePaneGrip();
   RG.bm = S.rgBookmarks || {};
-  $('.k-pal')!.textContent = keyLabel('Mod-K');
-  ($$('[data-modkey]') as HTMLElement[]).forEach(e => { e.textContent = keyLabel(e.dataset.modkey!); });
   toggleSide(S.side ?? innerWidth >= 1500);
   for (const [k, v] of Object.entries(S.docks || {})) toggleDock(k, v);
   frameList().sort((a, b) => depthOf(a) - depthOf(b)).forEach(mount);
@@ -136,8 +137,7 @@ export async function boot() {
   const fresh = S.fresh; delete S.fresh;
   if (fresh) { Object.assign(cam(), camTarget(-30, -50, 2960, 1180, 1)); applyCam(); } else applyCam();
   if (fresh) requestAnimationFrame(() => setTimeout(() => { seedInk(); dirty(); }, 60));
-  if (fresh) setTimeout(() => toast(`${keyLabel('Mod-K')} finds anything and runs any command · Alt-2 navigator · drag items into folders · ? for keys`, 7000), 600);
-  syncArtifactViews();
+  if (fresh) setTimeout(() => toast('Search finds pages and commands · Switch view to Navigator · drag items into folders · Help lists the keys', 7000), 600);
   const savedView = view.view || S.view;
   if (savedView && !viewById(savedView)) toast('Saved view is no longer available: ' + savedView);
   setView(savedView && viewById(savedView) ? savedView : fresh && innerWidth < 760 ? 'ranger' : 'canvas');

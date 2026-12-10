@@ -2,7 +2,7 @@ import { boardScope, viewKey } from '../board/persistence';
 import { store } from '../core/dom';
 import { frViewFrame } from '../pages/edwin';
 import { fsHost, hFetch } from '../places/filesystem';
-import { viewCommands } from '../shell/view-commands';
+import { scopedViewCommands } from '../shell/view-commands';
 import { sessionClient } from './sessions';
 import { brainClient } from './brain';
 import type { ViewContext } from './registry';
@@ -18,10 +18,11 @@ const files: ViewContext['files'] = async (path, source) => {
 // Bound both sides of device-local persistence in UTF-16 code units.
 const MAX_VIEW_STATE_LENGTH = 2 * 1024 * 1024;
 
-export function viewContext(id: string, open: ViewContext['open']): ViewContext {
+export function viewContext(id: string, open: ViewContext['open'], signal: AbortSignal): ViewContext {
   // Resolve the key on access: views mount before /api/info selects the board.
   const key = () => `${viewKey()}:v1:${id}`;
-  return { frame: frViewFrame, files, sessions: sessionClient, brain: brainClient, commands: viewCommands, open, state: {
+  const onDispose: ViewContext['onDispose'] = dispose => signal.addEventListener('abort', dispose, { once: true });
+  return { signal, onDispose, frame: frViewFrame, files, sessions: sessionClient, brain: brainClient, commands: scopedViewCommands(onDispose), open, state: {
     read() {
       if (!boardScope) return null;
       const raw = store.get(key());

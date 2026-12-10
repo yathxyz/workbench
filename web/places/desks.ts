@@ -19,7 +19,9 @@ import { ovlHide, placeOk, RING_MAX, ringNote } from './ring';
 import { WS, wsApply } from './workspace';
 import { activeFolderOf, leaderName, LEADERS } from '../shell/actions';
 import { MODE, toast } from '../shell/chrome';
+import { confirmBoardRemoval } from '../shell/confirm';
 import { askName } from '../shell/palette';
+import { runCommand } from '../shell/view-commands';
 import { addrOf, hashCancelRestore, renderRanger } from '../views/navigator';
 import { setView, VIEW } from '../views/switch';
 
@@ -29,8 +31,23 @@ import { setView, VIEW } from '../views/switch';
 // writes the Board whichever desk is shown, and leaving the desk puts it back. Pinned desks are records in the board
 // (S.desks); scratch desks are this device's until pinned, and go when they are left empty.
 const DESK_MAX = 8;
+const isDeskSlot = (slot: unknown): slot is number => typeof slot === 'number' && Number.isInteger(slot) && slot >= 1 && slot <= DESK_MAX;
+// Keep the first valid desk for each slot, without copying an already valid list.
+export function validDesks(desks: Desk[]): Desk[] {
+  let slots = 0, kept: Desk[] | undefined;
+  for (let i = 0; i < desks.length; i++) {
+    const d = desks[i], bit = isDeskSlot(d?.slot) ? 1 << d.slot : 0;
+    if (!bit || (slots & bit) || !d.members || typeof d.members !== 'object' || Array.isArray(d.members) || d.smart) {
+      kept ??= desks.slice(0, i);
+      continue;
+    }
+    slots |= bit;
+    kept?.push(d);
+  }
+  return kept ?? desks;
+}
 export function deskList(): Desk[] { return [...(S.desks || []), ...DESK.scratch].sort((a, b) => a.slot - b.slot); }
-export function deskAt(slot: number): Desk | null { return slot === 9 ? DESK.smart : slot ? (S.desks || []).find(d => d.slot === slot) || DESK.scratch.find(d => d.slot === slot) || null : null; }
+export function deskAt(slot: number): Desk | null { return slot === 9 ? DESK.smart : isDeskSlot(slot) ? (S.desks || []).find(d => d.slot === slot) || DESK.scratch.find(d => d.slot === slot) || null : null; }
 export const deskPinned = (d: Desk | null | undefined): boolean => !!d && (S.desks || []).includes(d);
 export const deskName = (d: Desk | null | undefined): string => d ? d.slot + (d.name && d.name !== String(d.slot) ? ' ' + d.name : '') : '0 Board';
 // The place the canvas shows: a desk's slot, or a perspective (D3: a perspective is a place of its own beside the Board,
@@ -39,7 +56,7 @@ export const deskPlace = (): number | string => DESK.cur || (perspCur() !== 'man
 export function deskBack() {
   const p = DESK.prev;
   if (typeof p === 'string' && p.startsWith('persp:')) return perspCur() === p.slice(6) ? deskGo(0) : perspSet(p.slice(6) as PerspName);
-  deskGo(p === deskPlace() ? 0 : p);
+  if (typeof p === 'number') deskGo(p === deskPlace() ? 0 : p);
 }
 // A sticky card is on every desk at its Board place (D2); the scratch overlay's cards are on none until it is shown.
 export const isSticky = (n: BoardNode): boolean => !!S.sticky?.includes(n.id);
@@ -138,9 +155,8 @@ export function deskRefresh(quiet?: boolean) {
   if (VIEW === 'ranger') renderRanger();
   if (!quiet) { viewSave(); dirty(); }
 }
-export function deskGo(slot: number | string, quiet?: boolean) {
-  slot = Math.trunc(+slot);
-  if (!(slot >= 0 && slot <= 9)) return;
+export function deskGo(slot: number, quiet?: boolean) {
+  if (slot !== 0 && slot !== 9 && !isDeskSlot(slot)) return;
   if (slot === DESK.cur && perspCur() === 'manual') { if (!quiet) toast('Already on desk ' + deskName(deskAt(slot)) + '.'); return; }
   let d = slot === 9 ? deskAttention() : deskAt(slot), made = false;
   if (slot === 9 && !d) { toast('Nothing on the board needs a look: the attention desk is empty.'); return; }
@@ -263,11 +279,17 @@ export function deskRevert() {
   deskGo(d.slot, true); DESK.prev = prev; viewSave();
   toast(`Desk ${deskName(d)} reverted to its saved state: ${Object.keys(d.members).length} item(s).`);
 }
-export function deskDelete() {
+export function deskDelete(request = false) {
   const d = deskAt(DESK.cur); if (!d) return toast('The Board cannot be deleted.'); if (d.smart) return toast(SMART_NO);
-  deskGo(0, true);
-  S.desks = (S.desks || []).filter(x => x !== d); DESK.scratch = DESK.scratch.filter(x => x !== d); delete DESK.cams[d.slot];
-  deskRefresh(); toast(`Desk ${deskName(d)} deleted. Its cards are still on the Board.`);
+  const remove = () => {
+    deskGo(0, true);
+    S.desks = (S.desks || []).filter(x => x !== d); DESK.scratch = DESK.scratch.filter(x => x !== d); delete DESK.cams[d.slot];
+    deskRefresh(); toast(`Desk ${deskName(d)} deleted. Its cards are still on the Board.`);
+  };
+  if (request) confirmBoardRemoval({
+    title: 'Delete desk?', message: `Delete ${deskName(d)} and its arrangement. Its cards stay on the Board.`, confirm: 'Delete desk',
+  }, () => deskAt(DESK.cur) === d, remove);
+  else remove();
 }
 export function deskAlso() {   // which desks hold the active item
   const n = activeId && S.nodes[activeId]; if (!n) return toast('Pick a card or folder first.');
@@ -290,24 +312,29 @@ export function deskPager() {
   st.replaceChildren(); const ds = deskList(), bad = attnBad(), here = deskPlace();
   const pv = typeof here === 'string' ? here : typeof DESK.prev === 'string' && placeOk(DESK.prev) ? DESK.prev : null;   // the perspective shown, or the one left last
   if (!ds.length && !DESK.cur && !bad.size && !pv) return;
-  for (const d of [null, ...(pv ? ['persp' as const] : []), ...ds, ...(bad.size || DESK.cur === 9 ? [deskAt(9) || { slot: 9, name: '!', smart: 'attn', members: {} } satisfies Desk] : [])]) {
+  const attention = bad.size || DESK.cur === 9 ? deskAt(9) || { slot: 9, name: '!', smart: 'attn', members: {} } satisfies Desk : null;
+  for (const d of [null, ...(pv ? ['persp' as const] : []), ...ds, ...(attention ? [attention] : [])]) {
     if (d === 'persp') {
       const b = el('button', 'dk persp' + (pv === here ? ' on' : ''), 'v ' + pv!.slice(6));
-      b.title = `Perspective ${PERSP_NAMES[pv!.slice(6) as PerspName]}: a place beside the Board, which it leaves as you made it`; b.dataset.slot = pv!; b.onclick = () => perspSet(pv!.slice(6) as PerspName, true); st.append(b); continue;
+      const perspective = pv!.slice(6) as PerspName;
+      b.title = `Perspective ${PERSP_NAMES[perspective]}: a place beside the Board, which it leaves as you made it`;
+      b.dataset.slot = pv!; b.onclick = () => runCommand(`wb-persp-${perspective}`, 'quiet'); st.append(b); continue;
     }
-    const slot = d ? d.slot : 0, away = WIN.others(slot), b = el('button', 'dk' + (slot === here ? ' on' : '') + (d && !d.smart && !deskPinned(d) ? ' scratch' : '') + (d?.smart ? ' attn' : '') + (away ? ' away' : ''), d?.smart ? '9 !' : d ? deskName(d) : '0');
+    if (d && d !== attention && !isDeskSlot(d.slot)) continue;
+    const slot = !d ? 0 : d === attention ? 9 : d.slot;
+    const away = WIN.others(slot), b = el('button', 'dk' + (slot === here ? ' on' : '') + (d && !d.smart && !deskPinned(d) ? ' scratch' : '') + (d?.smart ? ' attn' : '') + (away ? ' away' : ''), d?.smart ? '9 !' : d ? deskName(d) : '0');
     const k = slot === 9 ? bad.size : [...bad].filter(id => deskHolds(d, S.nodes[id])).length;
     if (k) b.dataset.bad = k as any;   // any: the DOM keeps the count as its string
     b.title = (d?.smart ? `Desk 9: the attention desk, ${bad.size} card(s) that need a look, tiled` : d ? `Desk ${deskName(d)}: ${Object.keys(d.members).length} item(s)${deskPinned(d) ? ', pinned in the board' : ', this device only'}${d.layout ? ', ' + d.layout : ''}` : 'Desk 0: the Board') + (k && slot !== 9 ? `; ${k} need a look` : '') + (away ? '; shown in another window (going there swaps)' : '');
-    b.dataset.slot = slot as any; b.onclick = () => deskGo(slot); st.append(b);   // any: the DOM keeps the slot as its string
+    const action = `wb-desk-${slot}`;   // exactly one of the registered numbered destinations
+    b.dataset.slot = String(slot); b.onclick = () => runCommand(action); st.append(b);
   }
 }
 // boot: the desk this device was on, its scratch desks and cameras
 export function deskRestore(view: Partial<BoardViewState> | null | undefined) {
   const w = winLoad(); if (w) view = { ...view, desk: w.desk, prevDesk: w.prevDesk };   // this window's desk, over the device's
-  DESK.scratch = Array.isArray(view?.scratch) ? view.scratch.filter(d => d && d.slot >= 1 && d.slot <= DESK_MAX && d.members && typeof d.members === 'object') : [];
+  DESK.scratch = Array.isArray(view?.scratch) ? validDesks(view.scratch) : [];
   DESK.cams = view?.deskCams && typeof view.deskCams === 'object' ? view.deskCams : {};
-  if (!Array.isArray(S.desks)) delete S.desks;   // a board without desks keeps no desks key
   if (!Array.isArray(S.sticky)) delete S.sticky; else S.sticky = S.sticky.filter(id => S.nodes[id]);
   deskSlotsFix();
   DESK.prev = typeof view?.prevDesk === 'string' && PERSP_NAMES[view.prevDesk.slice(6) as PerspName] && view.prevDesk.startsWith('persp:') ? view.prevDesk : +view?.prevDesk! || 0;
@@ -344,7 +371,7 @@ function winHear(m: DeskWinMsg) {
   }
   if (m.t === 'scratch' && Array.isArray(m.list)) {   // the other window changed the scratch desks: take its list, keeping the desk shown here
     const mine = deskAt(DESK.cur), keep = mine && !mine.smart && !deskPinned(mine) ? mine : null;
-    DESK.scratch = [...m.list.filter(d => d && d.slot >= 1 && d.slot <= DESK_MAX && d.members && d.slot !== keep?.slot && !deskPinned(deskAt(d.slot))), ...(keep ? [keep] : [])];
+    DESK.scratch = [...validDesks(m.list).filter(d => d.slot !== keep?.slot && !deskPinned(deskAt(d.slot))), ...(keep ? [keep] : [])];
     deskSlotsFix(); WIN.toldScratch = JSON.stringify(DESK.scratch); return deskPager();
   }
   if (m.t === 'send' && m.to === WIN.id && DESK.cur === +m.slot && m.items) {   // a send from another window to the desk shown here
@@ -513,7 +540,7 @@ export function deskQueryAsk() {
 }
 export function deskQuerySet(slot: number, q: string): string {   // returns what it said (the agent tool reads it)
   const say = (m: string) => (toast(m), m);
-  if (!(slot >= 1 && slot <= DESK_MAX)) return say(`A query desk is one of desks 1-${DESK_MAX}.`);
+  if (!isDeskSlot(slot)) return say(`A query desk is one of desks 1-${DESK_MAX}.`);
   let d = deskAt(slot);
   if (!q) { if (d?.query) { delete d.query; deskRefresh(); return say(`Desk ${deskName(d)} is a plain desk again: it keeps the ${Object.keys(d.members).length} item(s) it has.`); } return say('No query: nothing changed.'); }
   const err = deskQueryParse(q); if (typeof err === 'string') return say(err);

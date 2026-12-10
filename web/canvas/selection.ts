@@ -6,7 +6,7 @@ import { renderLinks } from './edges';
 import { renderInk, scheduleLineInk, strokeWorldPts } from './ink';
 import { ancestors, byOrder, containerAt, depthOf, descendants, evWorld, FICON, fullPath, GAP, kidsOf, KIND_GLYPH,
   LABEL_H, moveTree, PAD, placeAny, relayout, renumber, restack, SEP, separate, setMode, settle, stashed } from './layout';
-import { addNode, jumpNode, removeNode } from './nodes';
+import { addNode, removeNode, requestRemoveNodes } from './nodes';
 import { arrowEnds, removeShape, renderShapes, shapeHidden } from './shapes';
 import { $, el, HDR } from '../core/dom';
 import { frameList, live, S, shapesSvg, viewport } from '../core/state';
@@ -14,6 +14,7 @@ import { deskColumnsAfter, deskReveal } from '../places/desks';
 import { fsDrop, hostKey, hostOf } from '../places/filesystem';
 import { PERSP, perspCur } from '../places/perspectives';
 import { toast } from '../shell/chrome';
+import { runCommand } from '../shell/view-commands';
 import { tagDrop } from '../views/navigator';
 import { setView, VIEW } from '../views/switch';
 
@@ -64,16 +65,32 @@ export function pickInRect(a: BoardPoint, b: BoardPoint) {
   renderPicked(); pickChip();
 }
 export let REMOVE_UNDO: { strokes: Stroke[]; shapes: Shape[] } | null = null;
-export function removeSelection() {
-  const nodes = [...PICKED].filter(id => S.nodes[id]), strokes = S.strokes.filter(x => SEL.strokes.has(x.id)), shapes = S.shapes.filter(x => SEL.shapes.has(x.id));
+export function requestRemoveSelection() { removeSelection(true); }
+export function removeSelection(confirmCards = false) {
+  const nodes = [...PICKED].map(id => S.nodes[id]).filter(Boolean).sort((p, q) => depthOf(q) - depthOf(p));
+  const strokes = S.strokes.filter(x => SEL.strokes.has(x.id)), shapes = S.shapes.filter(x => SEL.shapes.has(x.id));
   if (!nodes.length && !strokes.length && !shapes.length) { toast('Nothing selected. Drag the ⬚ tool (S) over what to remove.'); return; }
+  if (confirmCards && nodes.length) {
+    requestRemoveNodes(nodes, { title: 'Delete selected cards?', confirm: 'Delete selection', valid: () =>
+      VIEW === 'canvas' && PICKED.size === nodes.length &&
+      nodes.every(n => PICKED.has(n.id)) &&
+      SEL.strokes.size === strokes.length && strokes.every(x => SEL.strokes.has(x.id) && S.strokes.includes(x)) &&
+      SEL.shapes.size === shapes.length && shapes.every(x => SEL.shapes.has(x.id) && S.shapes.includes(x)),
+    },
+      () => finishRemoveSelection(nodes.length, strokes, shapes));
+    return;
+  }
+  for (const n of nodes) removeNode(n.id);   // deepest first: items before their folder
+  finishRemoveSelection(nodes.length, strokes, shapes);
+}
+function finishRemoveSelection(cards: number, strokes: Stroke[], shapes: Shape[]) {
   REMOVE_UNDO = { strokes, shapes: shapes.map(x => ({ ...x })) };
   const owners = new Set(strokes.map(x => x.owner || null));
-  S.strokes = S.strokes.filter(x => !SEL.strokes.has(x.id)); owners.forEach(o => renderInk(o));
+  const removed = new Set(strokes.map(x => x.id));
+  S.strokes = S.strokes.filter(x => !removed.has(x.id)); owners.forEach(o => renderInk(o));
   for (const sh of shapes) removeShape(sh.id);
-  for (const n of nodes.map(id => S.nodes[id]).sort((p, q) => depthOf(q) - depthOf(p))) if (S.nodes[n.id]) removeNode(n.id);   // deepest first: items before their folder
   pickClear(); dirty();
-  const parts = []; if (nodes.length) parts.push(nodes.length + (nodes.length === 1 ? ' card' : ' cards')); if (strokes.length) parts.push(strokes.length + ' strokes'); if (shapes.length) parts.push(shapes.length + (shapes.length === 1 ? ' shape' : ' shapes'));
+  const parts = []; if (cards) parts.push(cards + (cards === 1 ? ' card' : ' cards')); if (strokes.length) parts.push(strokes.length + ' strokes'); if (shapes.length) parts.push(shapes.length + ' shapes');
   toast(`Removed ${parts.join(', ')}.${strokes.length || shapes.length ? ' Ctrl-Z brings the ink and shapes back.' : ''}`);
 }
 export function removeUndo() {
@@ -260,7 +277,7 @@ function pullCard(ev: PointerEvent, row: HTMLElement, deck: FrameNode, k: BoardN
   const up = (e: PointerEvent) => {
     row.removeEventListener('pointermove', mv); row.removeEventListener('pointerup', up); row.removeEventListener('pointercancel', up);
     clearDrop();
-    if (!ghost) { k.kind === 'frame' ? jumpFolder(k) : jumpNode(k); return; }
+    if (!ghost) { runCommand('wb-card-jump', k.id); return; }
     ghost.remove();
     const w = evWorld(e);
     if (w.x >= deck.x && w.x <= deck.x + deck.w && w.y >= deck.y - LABEL_H && w.y <= deck.y + deck.h) return;

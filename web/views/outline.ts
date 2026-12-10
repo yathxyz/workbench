@@ -5,12 +5,21 @@ import { agentLabel } from '../cards/agent';
 import { $, $$, el } from '../core/dom';
 import { childrenOf, frameList, nodeList, parentOf, pathOf, S } from '../core/state';
 import { backlinksOf, edOpen, headingsOf } from './editor';
+import { runCommand } from '../shell/view-commands';
 import { pageText, setView } from './switch';
 
 // ------------------------------------------------------------------ outline view: the whole workspace as a tree
 let context: ViewContext;
-export function mountOutline(ctx: ViewContext): void { context = ctx; }
+export function mountOutline(ctx: ViewContext): void {
+  context = ctx;
+  ctx.onDispose(() => $('#ol-list')!.replaceChildren());
+  ctx.commands.register('wb-outline-show-on-canvas', 'Outline: Show on the canvas',
+    id => ctx.open('canvas', { kind: 'node', id }), { string: 'Node ID: ' }, undefined, 'outline');
+  ctx.commands.register('wb-outline-open-in-editor', 'Outline: Open in the editor',
+    id => ctx.open('editor', { kind: 'page', id }), { string: 'Page ID: ' }, undefined, 'outline');
+}
 export function renderOutline() {
+  if (context.signal.aborted) return;
   const { hub } = context.sessions.list();
   const list = $('#ol-list')!, open = new Set($$('#ol-list details:not([open])').map(d => d.dataset.k));
   list.replaceChildren();
@@ -30,9 +39,12 @@ export function renderOutline() {
     else if (n.kind === 'ref') meta = 'from ' + (n.srcLabel || '?');
     const pipes = S.edges.filter(e => e.from === n.id && e.type !== 'spawn').map(e => `${e.type} → ${S.nodes[e.to]?.name}`);
     $('.ol-meta', r)!.textContent = [meta, ...pipes].filter(Boolean).join(' · ');
-    const acts = $('.ol-acts', r)!, B = (t: string, title: string, fn: () => unknown) => { const b = el('button', 'mini'); b.textContent = t; b.title = title; b.onclick = fn; acts.append(b); };
-    B('canvas', 'Show on the canvas', () => setView('canvas', { kind: 'node', id: n.id }));
-    if (n.kind === 'buffer') B('edit', 'Open in the editor', () => edOpen(n));
+    const acts = $('.ol-acts', r)!, B = (t: string, title: string, command: `wb-outline-${string}`) => {
+      const b = el('button', 'mini', t); b.title = title; b.dataset.command = command; b.dataset.commandArg = n.id;
+      b.onclick = () => runCommand(command, n.id); acts.append(b);
+    };
+    B('canvas', 'Show on the canvas', 'wb-outline-show-on-canvas');
+    if (n.kind === 'buffer') B('edit', 'Open in the editor', 'wb-outline-open-in-editor');
     box.append(r);
     if (n.kind === 'buffer') for (const h of headingsOf(pageText(n)).filter(h => h.level > 1 || headingsOf(pageText(n)).length > 1)) {
       const hr = el('button', 'ol-h'); hr.style.setProperty('--d', depth + h.level - 1 as unknown as string); hr.textContent = h.text; hr.onclick = () => edOpen(n, h.pos); box.append(hr);

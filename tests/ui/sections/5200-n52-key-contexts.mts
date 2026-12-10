@@ -2,8 +2,7 @@ import { check, section, sleep, until } from '../shared.mts';
 import { boardState, dpage, newTerm, settled } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
 
-// N52-N54: the key contexts (§6.4). A card keeps the keys it needs, the leader's Esc leaves it, the board has hints,
-// card actions and arrange mode, and no context binds a key twice.
+// N52-N53: a card keeps the keys it needs, and the leader's Esc leaves it.
 const inTermOf = (p: TailPage, id: string) => p.evaluate((id: string) => !!document.activeElement?.closest(`.node[data-id="${id}"]`) && document.activeElement.classList.contains('xterm-helper-textarea'), id);
 
 await section('N52', async () => {
@@ -29,7 +28,7 @@ await section('N52', async () => {
     await P.evaluate(() => { window.__n52.length = 0; });
     await P.keyboard.press('Control+Space'); await P.keyboard.press('Control+Space'); await sleep(200);
     const nul = await P.evaluate(() => window.__n52.join('')), still2 = await inTermOf(P, id);
-    // a page is an Edwin frame, which owns every key but the leader (edwind spec R9.7, the `edwin` interior of keys.js), so
+    // a page is an Edwin frame, which owns every key but the leader (edwind spec R9.7), so
     // C-k is Edwin's and the palette stays shut; the leader's Esc leaves it
     const pageInterior = 'edwin';
     const pg = await P.evaluate(() => { const C = window.__canvas, n = Object.values<BoardNode>(C.S.nodes).find(n => n.kind === 'buffer' && !C.stashed(n)); C.typeInto(n); return n!.id; });

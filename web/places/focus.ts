@@ -12,6 +12,7 @@ import { frFocus } from '../pages/edwin';
 import { deskReveal } from './desks';
 import { ringNote } from './ring';
 import { wsEnter } from './workspace';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { advanceViewFocusIntent, setView, VIEW, viewFocusIntent } from '../views/switch';
 
 // ---- focus tabs: a node fills the main area at 100 %; the canvas is untouched underneath; tabs persist
@@ -25,11 +26,11 @@ function focusStrip() {
   strip.hidden = !FOCUS.tabs.length; strip.replaceChildren();
   S.focusTabs = [...FOCUS.tabs]; viewSave();
   if (!FOCUS.tabs.length) return;
-  const home = el('button', 'ft' + (FOCUS.cur ? '' : ' on')); home.innerHTML = '<span class="g">◻</span>canvas'; home.onclick = () => focusHide(); strip.append(home);
+  const home = el('button', 'ft' + (FOCUS.cur ? '' : ' on')); home.innerHTML = '<span class="g">◻</span>canvas'; home.onclick = () => runCommand('wb-focus-hide'); strip.append(home);
   for (const id of FOCUS.tabs) {
     const n = S.nodes[id], b = el('button', 'ft' + (FOCUS.cur === id ? ' on' : '')); b.setAttribute('role', 'tab');
     const g = el('span', 'g'); g.textContent = KIND_GLYPH[n.kind] || '·'; const nm = document.createTextNode(n.name); const x = el('span', 'x', '✕'); x.title = 'Close this tab (back to the canvas)';
-    b.append(g, nm, x); b.onclick = ev => { if (ev.target === x) { ev.stopPropagation(); focusClose(id); } else focusShow(id); };
+    b.append(g, nm, x); b.onclick = ev => { if (ev.target === x) { ev.stopPropagation(); runCommand('wb-tab-close', id); } else runCommand('wb-tab-show', id); };
     strip.append(b);
   }
 }
@@ -91,5 +92,9 @@ export function focusCycle(d: number) { if (!FOCUS.tabs.length) return; const i 
 export function focusRestoreTabs() { FOCUS.tabs = (S?.focusTabs || []).filter(id => S.nodes[id]); focusStrip(); }
 
 export function registerFocus(): void {
+  viewCommands.register('wb-focus-hide', 'Focus: back to the canvas', focusHide, undefined, () => !!FOCUS.cur);
+  viewCommands.register('wb-tab-show', 'Show an open focus tab', id => {
+    if (id !== undefined && FOCUS.tabs.includes(id)) focusShow(id);
+  }, { optional: 'string' }, () => false);
   window.addEventListener('resize', () => { if (FOCUS.cur && S?.nodes[FOCUS.cur]) focusGeometry(S.nodes[FOCUS.cur]); });
 }

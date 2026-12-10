@@ -29,15 +29,16 @@ export default async function run({
 
   await row(ids['n78-hubpty']).click();
   const ptyReady = await until(() => ptyOf(D, externalPty).some(w => w.hello && !w.closed));
+  const noKillAction = !await D.locator('#mesh-detail .mesh-kill').count();
   await D.locator('#mesh-detail .xterm-helper-textarea').focus();
   await D.keyboard.type("printf 'n78-hub-pty-%s\\n' output"); await D.keyboard.press('Enter');
   const ptyOutput = await until(async () => (await liveText()).includes('n78-hub-pty-output'), 10000);
   await row(ids['n78-readonly']).click();
   const ptySurvived = await isAlive(externalPty);
-  check('N78: an externally owned hub PTY is interactive without adding a card or spawning; deselecting does not kill it',
-    !!ptyReady && !!ptyOutput && ptySurvived && ptyOf(D, externalPty).every(w => w.open?.spawn === false)
+  check('N78: an externally owned hub PTY is interactive without adding a card or spawning, but the viewer does not offer to end it',
+    !!ptyReady && !!ptyOutput && noKillAction && ptySurvived && ptyOf(D, externalPty).every(w => w.open?.spawn === false)
     && !attachOpens().some(w => w.open?.attach === ids['n78-hubpty']) && await nodes() === before,
-    JSON.stringify({ ptyReady, ptyOutput, ptySurvived, opens: ptyOf(D, externalPty).map(w => w.open) }));
+    JSON.stringify({ ptyReady, ptyOutput, noKillAction, ptySurvived, opens: ptyOf(D, externalPty).map(w => w.open) }));
   // Track the fixture's output on the wire because moving the highlight disposes its xterm.
   let output = '', typedIntoTerminal = false;
   const trackAttach = (ws: import('playwright-core').WebSocket) => {

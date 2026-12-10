@@ -70,7 +70,7 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
     await active.getByRole('button', { name: 'Edwin', exact: true }).click();
     const editor = active.locator('.ag-editor-host.edwin-frame');
     await editor.waitFor(); await p.keyboard.type(' from Edwin');
-    const sendDraft = active.getByRole('button', { name: 'Send · C-c C-c', exact: true });
+    const sendDraft = active.locator('.ag-editor').getByRole('button', { name: 'Send', exact: true });
     const staleSend = (await sendDraft.elementHandle())!;
     await toggle.click(); await panel.waitFor({ state: 'hidden' });
     // A queued editor action can outlive the focus change; inert blocks user input, not callbacks.

@@ -77,12 +77,16 @@ await section('acp mocked', async () => {
     await P.evaluate((id: string) => {
       const C = window.__canvas, L = C.live[id], b = L.hdr.querySelector('.badge'); window.__m3 = [];
       new MutationObserver(() => window.__m3.push(b.textContent)).observe(b, { childList: true, characterData: true, subtree: true });
-      C.jumpNode(C.S.nodes[id]); C.CMDS.find((c: PaletteItem) => c.l.startsWith('Agent: start a new session')).run();
+      C.jumpNode(C.S.nodes[id]); return window.L.call('wb-agent-restart', [id]);
     }, m2);
+    const restart = P.locator('dialog.host-confirm:modal').getByRole('button', { name: 'Start new session', exact: true });
+    check('Starting a new ACP session requires native confirmation before it ends the live one',
+      await restart.isVisible() && !await P.isVisible('#palette') && !opensOf(m2)[2].sent.some(m => m.t === 'kill'));
+    await restart.click();
     const fresh = await until(async () => { const v = await acpView(P, m2); return v!.epoch === 3000 ? v : null; }, 10000), o4 = opensOf(m2)[3]?.open, badges = await P.evaluate(() => [...new Set(window.__m3)]);
     const kill = opensOf(m2)[2].sent.find(m => m.t === 'kill'), seen = await until(() => opensOf(m2)[3]?.sent.find(m => m.t === 'seen'), 5000);
     check('F-A3 (mocked): Start new session sends kill forget, shows ending…, waits for the close, then opens with agent and cwd from since 0 and a fresh transcript',
-      kill?.forget === true && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
+      kill?.forget === true && kill.epoch === 2000 && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
     check('§3.4.6 (mocked): a done card that is active in a visible, focused page sends seen with the head seq', seen?.seq === 1, JSON.stringify(opensOf(m2)[3]?.sent));
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m2);
 

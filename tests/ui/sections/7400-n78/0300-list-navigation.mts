@@ -22,6 +22,13 @@ export default async function run({
   const escaped = await D.evaluate(() => !document.querySelector('#v-agents')!.classList.contains('detail-open'));
   check('N78: Up/Down and j/k navigate ordered rows; Enter focuses the live composer and Escape returns to the list',
     !!near && arrow === near && back === sid && vim === near && returned === sid && entered && escaped, { near, arrow, back, vim, returned, entered, escaped });
+  await D.evaluate(() => { window.L.evalText(`(define-key wb-agents-composer-map "ESC" 'wb-agents-group)`); });
+  const byTask = D.locator('#mesh-by-task'), initialGroup = await byTask.isChecked();
+  await D.keyboard.press('Enter'); await D.keyboard.press('Escape');
+  check('N78: Rebinding Escape only in the Agents composer runs the new command and keeps the composer focused',
+    await byTask.isChecked() !== initialGroup && await D.locator(composer).evaluate(e => document.activeElement === e));
+  await D.evaluate(() => { window.L.evalText(`(define-key wb-agents-composer-map "ESC" 'wb-agents-back)`); });
+  await D.keyboard.press('Escape'); await byTask.setChecked(initialGroup);
   await open(sid); await liveIdle();
   await D.fill(composer, 'n78 unsent draft');
   const draftControl = await D.locator(composer).elementHandle(), draftViewer = await D.locator('#mesh-detail .mesh-live').elementHandle();

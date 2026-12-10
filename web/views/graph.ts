@@ -1,5 +1,6 @@
 import { copyText } from '../board/connection';
 import { INFO } from '../board/rpc';
+import type { CardNavDir } from '../canvas/arrangement';
 import { snapshotText } from '../canvas/camera';
 import { badgeOf } from '../canvas/cards';
 import { findFolder, jumpFolder } from '../canvas/selection';
@@ -9,6 +10,10 @@ import { frameList, nodeList, pathOf, S } from '../core/state';
 import { findPage, openPage } from '../pages/links';
 import { focusOpen } from '../places/focus';
 import { wsEnter } from '../places/workspace';
+import { cardActions } from '../shell/actions';
+import { browserOwnsKey } from '../shell/keyboard';
+import { label } from '../shell/host-keys';
+import { runCommand } from '../shell/view-commands';
 import { meshFlat, meshName, meshOpen, meshRows, meshText } from './agents';
 import { edOpen } from './editor';
 import { addrOf } from './navigator';
@@ -28,7 +33,23 @@ interface GraphState {
 export const G: GraphState = { N: new Map(), E: [], pos: new Map(), cam: { x: 0, y: 0, z: 1 }, alpha: 1, raf: 0, hover: null, sel: null, drag: null, colors: null };
 const gCanvas = $('#g-canvas') as HTMLCanvasElement, gctx = gCanvas.getContext('2d')!;
 let graphContext: ViewContext, restored = false;
-const graphFilters = ['g-all', 'g-ghost', 'g-mesh'] as const;
+let centerFrame = 0, endDrag: (() => void) | undefined;
+const graphFilters = [
+  ['g-all', 'wb-graph-toggle-nodes', 'Graph: Toggle shells and agents'],
+  ['g-ghost', 'wb-graph-toggle-ghosts', 'Graph: Toggle pages not written yet'],
+  ['g-mesh', 'wb-graph-toggle-mesh', 'Graph: Toggle agents on the mesh'],
+] as const;
+const selectedGraphNode = () => VIEW === 'graph' && G.sel ? G.N.get(G.sel) : undefined;
+
+// The card's primary action is also the Graph Return command.
+function graphOpenSelected() {
+  const g = selectedGraphNode();
+  if (!g) return;
+  if (g.kind === 'ghost') { const n = openPage(g.label, null, true); graphRebuild(); edOpen(n); }
+  else if (g.kind === 'buffer') edOpen(g.ref);
+  else if (g.kind === 'session') meshOpen(g.id.slice(5));
+  else if (g.ref) return graphContext.open('canvas', { kind: 'node', id: g.ref.id });
+}
 export function graphData() {
   const showAll = ($('#g-all') as HTMLInputElement).checked, ghosts = ($('#g-ghost') as HTMLInputElement).checked, N = new Map<string, GraphNodeG>(), E: GraphEdgeG[] = [];
   const add = (id: string, label: string, kind: GraphNodeG['kind'], ref: BoardNode | null) => { if (!N.has(id)) N.set(id, { id, label, kind, ref, deg: 0 }); return N.get(id); };
@@ -164,18 +185,21 @@ function graphLoop() {
   graphDraw();
   if (G.alpha > 0.01 || G.drag) G.raf = requestAnimationFrame(graphLoop);
 }
-function graphKick() { if (VIEW === 'graph' && !G.raf) G.raf = requestAnimationFrame(graphLoop); }
+function graphKick() { if (VIEW === 'graph' && !graphContext.signal.aborted && !G.raf) G.raf = requestAnimationFrame(graphLoop); }
 export function graphStart() {
   if (!restored) {
     const state = graphContext.state.read();
-    for (const id of graphFilters) if (typeof state?.[id] === 'boolean') $<HTMLInputElement>('#' + id)!.checked = state[id];
+    for (const [id] of graphFilters) if (typeof state?.[id] === 'boolean') $<HTMLInputElement>('#' + id)!.checked = state[id];
     restored = true;
   }
   graphColors(); const first = !G.pos.size; graphRebuild();
   if (first) { for (let i = 0; i < 220; i++) graphTick(); G.alpha = 0.3; graphFit(); }
   graphKick();
 }
-export function graphStop() { cancelAnimationFrame(G.raf); G.raf = 0; }
+export function graphStop() {
+  cancelAnimationFrame(G.raf); cancelAnimationFrame(centerFrame);
+  G.raf = centerFrame = 0; endDrag?.();
+}
 function graphFit() {
   const ps = [...G.pos.values()]; if (!ps.length) return;
   const r = gCanvas.getBoundingClientRect(), xs = ps.map(p => p.x), ys = ps.map(p => p.y);
@@ -188,14 +212,31 @@ function gHit(sx: number, sy: number) {
   for (const g of G.N.values()) { const p = G.pos.get(g.id)!, d = Math.hypot(p.x - w.x, p.y - w.y); if (d < gRadius(g) + 6 / G.cam.z && d < bd) { bd = d; best = g.id; } }
   return best;
 }
+export function refreshGraphSelectionKey(): void {
+  if (VIEW !== 'graph') return;
+  const field = $('#g-card:not([hidden]) .gc-key');
+  if (!field) return;
+  const { Ed, L } = window;
+  if (!Ed || !L) return;
+  const maps = [L.get('wb-graph-map'), L.get('wb-global-map')].filter((m): m is EdwinKeymap => m instanceof Ed.Keymap);
+  for (const name of ['wb-graph-clear-selection', 'wb-esc']) {
+    const cmd = L.intern(name), proc = L.fnOrNull(cmd);
+    if (!proc) continue;
+    const key = Ed.whereIs(cmd, maps).find(k => !k.split(' ').some(browserOwnsKey) && L.fnOrNull(Ed.lookupWith(maps, k)) === proc);
+    if (key) { field.textContent = label(key) + ', '; return; }
+  }
+  field.textContent = '';
+}
+
 export function graphSelect(id: string | null) {
   const card = $('#g-card')!, g = id ? G.N.get(id) : undefined;   // a card's button can outlive the node it names (F-A47)
   G.sel = g ? id : null;
   if (!g || !id) { card.hidden = true; graphKick(); return; }
   card.hidden = false; card.replaceChildren();
   const row = g.kind === 'session' ? meshFlat().find(r => 'mesh:' + r.id === id) : undefined, onMesh = g.kind === 'host' || g.kind === 'project' || g.kind === 'session';
-  const head = el('div', 'gc-head'); head.innerHTML = '<b></b><span class="badge"></span><button class="mini gc-x" title="Show everything again (Esc, or click empty space)">✕</button>';
-  $('.gc-x', head)!.onclick = () => graphSelect(null);
+  const head = el('div', 'gc-head'); head.innerHTML = '<b></b><span class="badge"></span><button class="mini gc-x" title="Show everything again">✕</button>';
+  const close = $('.gc-x', head)!; close.dataset.command = 'wb-graph-clear-selection';
+  close.onclick = () => runCommand('wb-graph-clear-selection');
   $('b', head)!.textContent = g.label; $('.badge', head)!.textContent = (g.kind === 'buffer' ? 'page' : g.kind === 'ghost' ? 'no page yet' : onMesh ? (row ? meshName(row) + ' @' + row.host : g.kind) : badgeOf(g.ref!)) + (g.ref ? tagsOf(g.ref).map(t => ' #' + t).join('') : '');
   const nb = G.E.filter(e => e.a === id || e.b === id).map(e => ({ id: e.a === id ? e.b : e.a, type: e.type }));
   const pre = el('pre'); pre.textContent = g.ref ? (g.kind === 'buffer' ? pageText(g.ref as PageNode).split('\n').slice(0, 8).join('\n') : snapshotText(g.ref, 8)) : row ? meshText(row)
@@ -203,27 +244,87 @@ export function graphSelect(id: string | null) {
   const links = el('div', 'gc-links');
   for (const x of nb.slice(0, 12)) { const b = el('button', 'chip'); b.textContent = (G.N.get(x.id)?.label || '?') + ' · ' + x.type; b.onclick = () => { graphSelect(x.id); graphCenter(x.id); }; links.append(b); }
   const acts = el('div', 'ex-btns');
-  const B = (label: string, fn: () => unknown) => { const b = el('button', 'tb'); b.textContent = label; b.onclick = fn; acts.append(b); };
-  if (g.ref) { const ad = el('div', 'gc-addr'); const code = el('code'); code.textContent = addrOf(g.ref); const cp = el('button', 'mini', '⧉'); cp.title = 'Copy the address'; cp.onclick = () => copyText(addrOf(g.ref!)); ad.append(code, cp); card.append(ad); }
-  if (g.kind === 'ghost') B('Create page', () => { const n = openPage(g.label, null, true); graphRebuild(); edOpen(n); });
-  if (g.kind === 'buffer') B('Open in editor', () => edOpen(g.ref));
-  if (row) B('Show in the Agents view', () => meshOpen(row.id));
-  if (g.ref) B('Show on canvas', () => graphContext.open('canvas', { kind: 'node', id: g.ref!.id }).catch(() => {}));
-  if (g.ref) B(g.ref.kind === 'frame' ? 'Enter as workspace' : 'Open as tab', () => { setView('canvas'); g.ref!.kind === 'frame' ? wsEnter(g.ref) : focusOpen(g.ref); });
-  const hint = el('div', 'gc-hint', 'Neighbours of ' + g.label + ' are bright; the rest is dimmed. Esc, ✕ or a click on empty space shows all.');
+  const B = (label: string, command: `wb-graph-${string}`) => {
+    const b = el('button', 'tb', label); b.dataset.command = command; b.onclick = () => runCommand(command); acts.append(b);
+  };
+  if (g.ref) {
+    const ad = el('div', 'gc-addr'), code = el('code'), cp = el('button', 'mini', '⧉');
+    code.textContent = addrOf(g.ref); cp.title = 'Copy the address'; cp.dataset.command = 'wb-graph-copy-address';
+    cp.onclick = () => runCommand('wb-graph-copy-address'); ad.append(code, cp); card.append(ad);
+  }
+  if (g.kind === 'ghost') B('Create page', 'wb-graph-open');
+  if (g.kind === 'buffer') B('Open in editor', 'wb-graph-open');
+  if (row) B('Show in the Agents view', 'wb-graph-open');
+  if (g.ref) B('Show on canvas', g.kind === 'buffer' ? 'wb-graph-show-on-canvas' : 'wb-graph-open');
+  if (g.ref?.kind === 'frame') B('Enter as workspace', 'wb-graph-enter-workspace');
+  else if (g.ref) B('Open as tab', 'wb-graph-open-focus-tab');
+  const hint = el('div', 'gc-hint', 'Neighbours of ' + g.label + ' are bright; the rest is dimmed. ');
+  hint.append(el('span', 'gc-key'), '✕ or a click on empty space will show all.');
   card.append(head, pre, ...(nb.length ? [links] : []), acts, hint);
+  refreshGraphSelectionKey();
   graphKick();
+}
+
+function graphMove(dir: CardNavDir) {
+  if (!G.N.size) return;
+  const cur = G.sel && G.pos.get(G.sel);
+  const from = cur || { x: G.cam.x, y: G.cam.y };
+  let best: string | null = null, bd = Infinity;
+  for (const [id, p] of G.pos) {
+    if (id === G.sel) continue;
+    const dx = p.x - from.x, dy = p.y - from.y;
+    const ok = !cur || (dir === 'l' ? dx > 0 && Math.abs(dy) <= Math.abs(dx) * 1.2 : dir === 'h' ? dx < 0 && Math.abs(dy) <= Math.abs(dx) * 1.2 : dir === 'j' ? dy > 0 && Math.abs(dx) <= Math.abs(dy) * 1.2 : dy < 0 && Math.abs(dx) <= Math.abs(dy) * 1.2);
+    if (!ok) continue;
+    const d = Math.hypot(dx, dy); if (d < bd) { bd = d; best = id; }
+  }
+  if (best) { graphSelect(best); graphCenter(best); }
 }
 export function graphCenter(id: string) {
   const p = G.pos.get(id); if (!p) return;
   const from = { ...G.cam }, t0 = performance.now();
-  const step = (now: number) => { if (VIEW !== 'graph' || G.sel !== id) return; const k = Math.min(1, (now - t0) / 300), e = 1 - (1 - k) ** 3; G.cam.x = from.x + (p.x - from.x) * e; G.cam.y = from.y + (p.y - from.y) * e; graphDraw(); if (k < 1) requestAnimationFrame(step); };
-  requestAnimationFrame(step);
+  cancelAnimationFrame(centerFrame);
+  const step = (now: number) => {
+    centerFrame = 0;
+    if (VIEW !== 'graph' || G.sel !== id) return;
+    const k = Math.min(1, (now - t0) / 300), e = 1 - (1 - k) ** 3;
+    G.cam.x = from.x + (p.x - from.x) * e; G.cam.y = from.y + (p.y - from.y) * e;
+    graphDraw(); if (k < 1) centerFrame = requestAnimationFrame(step);
+  };
+  centerFrame = requestAnimationFrame(step);
 }
 
 export function mountGraph(context: ViewContext): void {
   graphContext = context;
+  const { commands, signal } = context;
+  context.onDispose(() => { restored = false; graphStop(); });
+  for (const [dir, key] of [['left', 'h'], ['down', 'j'], ['up', 'k'], ['right', 'l']] as const) {
+    const name = `wb-graph-${dir}` as const;
+    commands.register(name, `Select the graph node to the ${dir}`, () => graphMove(key), undefined, undefined, 'graph');
+    commands.bind('graph', key, name);
+  }
+  commands.register('wb-graph-actions', 'Open actions of the selected graph node', cardActions, undefined, selectedGraphNode, 'graph');
+  commands.bind('graph', '.', 'wb-graph-actions');
+  commands.register('wb-graph-open', 'Open the selected graph node', graphOpenSelected, undefined, selectedGraphNode, 'graph');
+  commands.bind('graph', 'RET', 'wb-graph-open');
+  const withRef = () => selectedGraphNode()?.ref;
+  context.commands.register('wb-graph-clear-selection', 'Graph: Clear selection', () => graphSelect(null), undefined, selectedGraphNode, 'graph');
+  context.commands.register('wb-graph-copy-address', 'Graph: Copy the address', () => {
+    const ref = withRef(); if (ref) copyText(addrOf(ref));
+  }, undefined, withRef, 'graph');
+  context.commands.register('wb-graph-show-on-canvas', 'Graph: Show on canvas', () => {
+    const ref = withRef(); if (ref) return context.open('canvas', { kind: 'node', id: ref.id });
+  }, undefined, withRef, 'graph');
+  context.commands.register('wb-graph-enter-workspace', 'Graph: Enter as workspace', () => {
+    const ref = withRef(); if (ref?.kind === 'frame') { setView('canvas'); wsEnter(ref); }
+  }, undefined, () => withRef()?.kind === 'frame', 'graph');
+  context.commands.register('wb-graph-open-focus-tab', 'Graph: Open as tab', () => {
+    const ref = withRef(); if (ref && ref.kind !== 'frame') { setView('canvas'); focusOpen(ref); }
+  }, undefined, () => { const ref = withRef(); return ref && ref.kind !== 'frame'; }, 'graph');
+  context.commands.register('wb-graph-jump-folder', 'Graph: Jump to folder', () => {
+    const g = selectedGraphNode(); if (g?.kind === 'folder' && g.ref?.kind === 'frame') jumpFolder(g.ref);
+  }, undefined, () => selectedGraphNode()?.kind === 'folder', 'graph');
   gCanvas.addEventListener('pointerdown', ev => {
+    if (endDrag) return;
     const r = gCanvas.getBoundingClientRect(), sx = ev.clientX - r.left, sy = ev.clientY - r.top, id = gHit(sx, sy);
     gCanvas.setPointerCapture(ev.pointerId);
     const start = { x: ev.clientX, y: ev.clientY, cam: { ...G.cam } }; let moved = false;
@@ -235,44 +336,59 @@ export function mountGraph(context: ViewContext): void {
       else { G.cam.x = start.cam.x - (e.clientX - start.x) / G.cam.z; G.cam.y = start.cam.y - (e.clientY - start.y) / G.cam.z; }
       graphKick(); if (!G.raf) graphDraw();
     };
-    const up = () => {
-      gCanvas.removeEventListener('pointermove', mv); gCanvas.removeEventListener('pointerup', up); gCanvas.removeEventListener('pointercancel', up);
-      G.drag = null; if (!moved) graphSelect(id && G.N.has(id) ? id : null);
+    const end = endDrag = () => {
+      gCanvas.removeEventListener('pointermove', mv); gCanvas.removeEventListener('pointerup', up);
+      gCanvas.removeEventListener('pointercancel', end); gCanvas.removeEventListener('lostpointercapture', end);
+      endDrag = undefined; G.drag = null;
+      if (gCanvas.hasPointerCapture(ev.pointerId)) gCanvas.releasePointerCapture(ev.pointerId);
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== ev.pointerId) return;
+      end();
+      if (!moved) graphSelect(id && G.N.has(id) ? id : null);
       graphKick();
     };
-    gCanvas.addEventListener('pointermove', mv); gCanvas.addEventListener('pointerup', up); gCanvas.addEventListener('pointercancel', up);
-  });
+    gCanvas.addEventListener('pointermove', mv); gCanvas.addEventListener('pointerup', up);
+    gCanvas.addEventListener('pointercancel', end); gCanvas.addEventListener('lostpointercapture', end);
+  }, { signal });
   gCanvas.addEventListener('pointermove', ev => {
     if (G.drag || ev.buttons) return;
     const r = gCanvas.getBoundingClientRect(), id = gHit(ev.clientX - r.left, ev.clientY - r.top);
     if (id !== G.hover) { G.hover = id; gCanvas.style.cursor = id ? 'pointer' : 'grab'; graphDraw(); }
-  });
-  gCanvas.addEventListener('pointerleave', () => { if (G.hover) { G.hover = null; graphDraw(); } });
+  }, { signal });
+  gCanvas.addEventListener('pointerleave', () => { if (G.hover) { G.hover = null; graphDraw(); } }, { signal });
   gCanvas.addEventListener('dblclick', ev => {
     const r = gCanvas.getBoundingClientRect(), g = G.N.get(gHit(ev.clientX - r.left, ev.clientY - r.top)!); if (!g) return;
-    if (g.kind === 'buffer') edOpen(g.ref);
-    else if (g.kind === 'ghost') { const n = openPage(g.label, null, true); graphRebuild(); edOpen(n); }
-    else if (g.kind === 'folder') jumpFolder(g.ref as FrameNode);
-    else if (g.kind === 'session') meshOpen(g.id.slice(5));
-    else if (g.ref) setView('canvas', { kind: 'node', id: g.ref.id });
-  });
+    if (G.sel !== g.id) graphSelect(g.id);
+    runCommand(g.kind === 'folder' ? 'wb-graph-jump-folder' : 'wb-graph-open');
+  }, { signal });
   gCanvas.addEventListener('wheel', e => {
     e.preventDefault();
     const r = gCanvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top, before = gToWorld(sx, sy);
     G.cam.z = clamp(G.cam.z * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.002)), 0.15, 4);
     const after = gToWorld(sx, sy); G.cam.x += before.x - after.x; G.cam.y += before.y - after.y;
     graphDraw();
-  }, { passive: false });
-  $('#g-q')!.addEventListener('input', () => graphDraw());
-  $('#g-q')!.addEventListener('keydown', e => {
-    if (e.key !== 'Enter') return;
-    const q = (e.target as HTMLInputElement).value.trim().toLowerCase(), g = [...G.N.values()].find(g => g.label.toLowerCase().includes(q));
-    if (g) { graphSelect(g.id); graphCenter(g.id); }
-  });
-  for (const id of graphFilters) $('#' + id)!.onchange = () => {
-    context.state.write(Object.fromEntries(graphFilters.map(key => [key, $<HTMLInputElement>('#' + key)!.checked])));
-    graphRebuild();
-  };
-  $('#g-fit')!.onclick = () => { graphFit(); graphDraw(); };
-  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { graphColors(); if (VIEW === 'graph') graphDraw(); });
+  }, { passive: false, signal });
+  const search = $<HTMLInputElement>('#g-q')!;
+  search.addEventListener('input', () => graphDraw(), { signal });
+  context.commands.register('wb-graph-search-select', 'Graph: Select first search match', () => {
+    const query = search.value.trim().toLowerCase();
+    for (const g of G.N.values()) if (g.label.toLowerCase().includes(query)) { graphSelect(g.id); graphCenter(g.id); break; }
+  }, undefined, undefined, 'graph');
+  context.commands.bind('graph-search', 'RET', 'wb-graph-search-select');
+  for (const [id, name, doc] of graphFilters) {
+    const input = $<HTMLInputElement>('#' + id)!;
+    context.commands.register(name, doc, () => {
+      if (id === 'g-mesh' && !INFO?.mesh) return;
+      input.checked = !input.checked;
+      context.state.write(Object.fromEntries(graphFilters.map(([key]) => [key, $<HTMLInputElement>('#' + key)!.checked])));
+      graphRebuild();
+    }, undefined, () => id !== 'g-mesh' || !!INFO?.mesh, 'graph');
+    input.dataset.command = name;
+    input.addEventListener('change', () => { input.checked = !input.checked; runCommand(name); }, { signal });
+  }
+  context.commands.register('wb-graph-fit', 'Graph: Fit', () => { graphFit(); graphDraw(); }, undefined, undefined, 'graph');
+  const fit = $('#g-fit')!; fit.dataset.command = 'wb-graph-fit';
+  fit.addEventListener('click', () => runCommand('wb-graph-fit'), { signal });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { graphColors(); if (VIEW === 'graph') graphDraw(); }, { signal });
 }

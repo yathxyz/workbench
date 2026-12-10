@@ -10,13 +10,15 @@ import { clearDrop, dropInto, hoverDrop, pickChip, pickClear, PICKED, pickToggle
 import { addShape, arrowEnds, removeShape, renderShapes, SHAPE_TOOLS } from '../canvas/shapes';
 import { webUrlOk } from './create';
 import { isPdfFile, pdfsOnCanvas, pdfUrl } from './pdf';
-import { clamp, el, HDR, store, uid } from '../core/dom';
+import { clamp, clipboardHeld, el, HDR, store, uid } from '../core/dom';
 import { BOOTED, clean, FR, inkColor, S, tool, viewport } from '../core/state';
 import { frBufOf } from '../pages/edwin';
 import { deskColumnsAfter } from '../places/desks';
 import { activeNode } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { keyContext } from '../shell/keyboard';
+import { onCanvas } from '../shell/palette';
+import { viewCommands } from '../shell/view-commands';
 import { setView, VIEW } from '../views/switch';
 
 // ================================================================ images and the clipboard on the canvas (F-A32)
@@ -70,6 +72,7 @@ export function pastePoint(): BoardPoint {
   const r = viewport.getBoundingClientRect(); return s2w(POINTER.x - r.left, POINTER.y - r.top);
 }
 export async function imagesOnCanvas(files: Iterable<File>, at = pastePoint()): Promise<BoardNode[]> {
+  if (clipboardHeld()) return [];
   const list = [...files].filter(f => f && /^image\//.test(f.type));
   if (!list.length) return [];
   if (VIEW !== 'canvas') setView('canvas');
@@ -77,7 +80,11 @@ export async function imagesOnCanvas(files: Iterable<File>, at = pastePoint()): 
   const made: BoardNode[] = [], failed: string[] = [];
   for (const [i, f] of list.entries()) {
     try {
-      const p = await imgPrepare(f), stored = await imgStore(p), sz = imgSize(p.iw, p.ih);
+      const p = await imgPrepare(f);
+      if (clipboardHeld()) return made;
+      const stored = await imgStore(p);
+      if (clipboardHeld()) return made;
+      const sz = imgSize(p.iw, p.ih);
       const base = String(f.name || '').replace(/\.[A-Za-z0-9]+$/, '');
       const name = uniqueName(base && !/^image$/i.test(base) ? base : 'image' + (Object.values(S.nodes).filter(m => m.kind === 'image').length + 1), 'image');
       made.push(addNode({ kind: 'image', name, ...stored, iw: p.iw, ih: p.ih, x: Math.round(at.x - sz.w / 2 + i * 24), y: Math.round(at.y - sz.h / 2 + i * 24), w: sz.w, h: sz.h }));
@@ -116,6 +123,7 @@ export async function imageOpen(n: ImageNode) {
 // its URL as the text side; the board remembers the card under that text, so a paste back here is the same card (clipRecall)
 const imgClipText = (n: { blob?: string; name: string }): string => n.blob ? location.origin + '/blob/' + n.blob : n.name;
 export function imageCopy(n: ImageNode | CopiedCard, quiet?: boolean): Promise<boolean> {
+  if (clipboardHeld()) return Promise.resolve(false);
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { if (!quiet) toast('This browser cannot put images on the clipboard; ↗ opens the image to copy it from there.', 5000); return Promise.resolve(false); }
   const text = imgClipText(n), c: CopiedCard = { id: n.id, kind: 'image', name: n.name, x: n.x, y: n.y, w: n.w, h: n.h };
   for (const k of COPY_FIELDS.image) if (n[k as keyof typeof n] !== undefined) c[k] = n[k as keyof typeof n];
@@ -144,7 +152,7 @@ const clipKey = () => 'wb-clip-' + (INFO?.host || location.host);
 function clipRemember(text: string, items: ClipItems): void { if (text) store.set(clipKey(), JSON.stringify({ text, items })); }
 export function clipRecall(text: string): ClipItems | null { if (!text) return null; try { const c = JSON.parse(store.get(clipKey())!); return c && c.text === text ? c.items : null; } catch { return null; } }
 function canvasClipOk(): boolean {
-  if (!S || !BOOTED || VIEW !== 'canvas') return false;
+  if (!S || !BOOTED || VIEW !== 'canvas' || clipboardHeld()) return false;
   const c = keyContext(); return !c.transient && (!c.interior || c.interior === 'control');
 }
 export function copyItems(): null | { items?: undefined; skipped: BoardNode[] } | { items: ClipItems; text: string; skipped: BoardNode[]; ids: string[] } {
@@ -288,16 +296,26 @@ export function pasteItems(p: ClipItems | null, at = pastePoint()) {
 }
 // the palette's way in (a touch screen has no Ctrl-V, and Safari fires no paste on the board): the async clipboard
 export async function pasteFromClipboard() {
+  if (clipboardHeld()) return;
   if (!navigator.clipboard?.read) {
-    try { const t = await navigator.clipboard.readText(), mine = clipRecall(t); if (mine && pasteItems(mine)) return; if (t.trim()) return pasteText(t); } catch {}
+    try { const t = await navigator.clipboard.readText(); if (clipboardHeld()) return; const mine = clipRecall(t); if (mine && pasteItems(mine)) return; if (t.trim()) return pasteText(t); } catch {}
     return toast('This browser does not let the page read the clipboard. Press Ctrl-V (⌘V) on the board instead.', 5000);
   }
   let items: ClipboardItem[]; try { items = await navigator.clipboard.read(); } catch { return toast('Clipboard read is not allowed here. Press Ctrl-V (⌘V) on the board instead.', 5000); }
-  for (const it of items) if (it.types.includes('text/plain')) { const mine = clipRecall(await (await it.getType('text/plain')).text()); if (mine && pasteItems(mine)) return; }
+  if (clipboardHeld()) return;
+  let firstText = '';
+  for (const it of items) if (it.types.includes('text/plain')) {
+    const text = await (await it.getType('text/plain')).text();
+    if (clipboardHeld()) return;
+    const mine = clipRecall(text);
+    if (mine && pasteItems(mine)) return;
+    if (!firstText && text.trim()) firstText = text;
+  }
   const files: File[] = [];
   for (const it of items) { const t = it.types.find(x => /^image\//.test(x)); if (t) files.push(new File([await it.getType(t)], 'image', { type: t })); }
+  if (clipboardHeld()) return;
   if (files.length) return imagesOnCanvas(files);
-  for (const it of items) if (it.types.includes('text/plain')) { const t = await (await it.getType('text/plain')).text(); if (t.trim()) return pasteText(t); }
+  if (firstText) return pasteText(firstText);
   toast('The clipboard holds no image or text.');
 }
 export function imageFromFile() {
@@ -307,6 +325,12 @@ export function imageFromFile() {
 }
 
 export function registerImages(): void {
+  viewCommands.register('wb-image-from-file', 'New image from a file…', onCanvas(imageFromFile));
+  viewCommands.register('wb-canvas-paste', 'Paste onto the canvas: an image, text or copied cards', async () => {
+    if (clipboardHeld()) return;
+    if (VIEW !== 'canvas') setView('canvas');
+    await pasteFromClipboard();
+  });
   viewport.addEventListener('pointermove', e => { POINTER.x = e.clientX; POINTER.y = e.clientY; POINTER.in = true; }, { passive: true });
   viewport.addEventListener('pointerleave', () => { POINTER.in = false; });
   // drop image and PDF files on the canvas; any other file is refused here, not opened by the browser in place of the board

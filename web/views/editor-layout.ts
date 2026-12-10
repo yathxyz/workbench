@@ -1,6 +1,6 @@
 import { clamp, el, uid } from '../core/dom';
 import { nodeList } from '../core/state';
-import { cmd, openPicker } from '../shell/palette';
+import { openPicker } from '../shell/palette';
 import { commandButton, layoutCommand, sizeControl, type SizeControl } from './layout-commands';
 import { LayoutGroup, layoutTabKinds } from './layout-group';
 import { LayoutPanel } from './layout-panel';
@@ -31,19 +31,19 @@ class EditorLayout implements BoardView {
   private sidebarWidth = 224;
   private savedSidebar?: SavedSidebar;
   private saveTimer?: number;
-  private mountLife!: AbortController;
 
   mount(root: HTMLElement, ctx: ViewContext) {
     this.root = root; this.ctx = ctx;
-    const { signal } = this.mountLife = new AbortController();
+    const { signal } = ctx;
     const tools = el('div', 'layout-tools'), main = el('div', 'layout-main'), groups = el('div', 'layout-groups');
     const side = this.sidebarElement = el('nav', 'layout-sidebar'); side.setAttribute('aria-label', 'Files');
-    const select = layoutCommand(ctx, 'select-tab', 'Go to tab number', n => this.group.select(n - 1), undefined, 'Tab number: ');
-    this.splits = new LayoutSplits(groups, pick => new LayoutGroup(ctx, () => this.scheduleSave(), (_, index) => {
-      pick(); select(index + 1);
-    }), () => { this.updateSplitSize(); this.scheduleSave(); });
+    layoutCommand(ctx, 'select-tab', 'Go to tab number', n => this.group.select(n - 1), undefined, 'Tab number: ');
+    this.splits = new LayoutSplits(groups, pick => new LayoutGroup(ctx, () => this.scheduleSave(), pick), () => {
+      this.updateSplitSize(); this.scheduleSave();
+    });
+    ctx.onDispose(() => this.splits.dispose());
     main.append(side, groups); root.append(tools, main);
-    this.sidebar = createLayoutSidebar(side, target => { void ctx.open(this.id, target).catch(() => {}); }, () => this.save());
+    this.sidebar = createLayoutSidebar(ctx, side, target => { void ctx.open(this.id, target).catch(() => {}); }, () => this.save());
     const toggle = layoutCommand(ctx, 'toggle-sidebar', 'Toggle files sidebar', () => {
       this.openSidebar = !this.openSidebar; this.applySidebar(); this.save();
     }, 'C-c l s');
@@ -72,10 +72,11 @@ class EditorLayout implements BoardView {
     tools.append(commandButton('Split right', right), commandButton('Split below', below),
       commandButton('Other group', other), commandButton('Close group', drop), this.splitSize.wrapper);
     this.panel = new LayoutPanel(ctx, tools, () => this.scheduleSave(), () => this.group.focus());
+    ctx.onDispose(() => this.panel.dispose());
     root.append(this.panel.element);
+    ctx.onDispose(() => root.replaceChildren());
     document.addEventListener('visibilitychange', () => { if (document.hidden && !root.hidden) this.save(); }, { signal });
     addEventListener('pagehide', () => { if (!root.hidden || this.saveTimer !== undefined) this.save(); }, { signal });
-    cmd('View: Editor layout', () => ctx.open(this.id));
   }
   private updateSplitSize() {
     const fraction = this.splits.fraction();
@@ -128,10 +129,10 @@ class EditorLayout implements BoardView {
     this.panel.hide(); this.splits.hide(); this.sidebar.hide(); this.save(); this.root.hidden = true;
   }
   dispose() {
-    this.mountLife.abort();
     this.hide();
     if (this.saveTimer !== undefined) this.save();
-    this.splits.dispose(); this.panel.dispose();
+    this.entered = false;
+    this.openSidebar = true; this.sidebarWidth = 224; this.savedSidebar = undefined;
   }
 }
 export const editorLayout = new EditorLayout();

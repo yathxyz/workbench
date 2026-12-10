@@ -21,6 +21,8 @@ await section('Agents unsent prompts through hide and replacement', async () => 
   p.setDefaultTimeout(ms);
   const draft = p.locator('#mesh-detail .ag-in textarea');
   const open = async (sid: string) => {
+    // The start API can acknowledge before this page receives the hub's session advertisement.
+    await p.waitForFunction(sid => window.__canvas.SESS[sid]?.alive, sid);
     await p.evaluate(sid => window.__canvas.openView('agents', { kind: 'session', sid }), sid);
     if (!await acpIdle(p, '$agents', ms)) throw new Error(`No idle composer for ${sid}`);
   };

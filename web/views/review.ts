@@ -2,9 +2,10 @@ import { SAMPLE_OFF } from '../board/rpc';
 import { AGENT_TOOLS, getSample, str } from '../board/tools';
 import { $, $$, clamp, cssVar, el } from '../core/dom';
 import { toast } from '../shell/chrome';
-import { cmd } from '../shell/palette';
+import { runCommand } from '../shell/view-commands';
 import { followFile } from './file-links';
-import { setView, VIEW, viewFocusIntent } from './switch';
+import { viewById, type ViewContext } from './registry';
+import { VIEW, viewFocusIntent } from './switch';
 
 // ------------------------------------------------------------------ flashcards: a review view over cards from notes
 // Cards are blocks in notes (card:: basic|reverse|cloze|type|pen; back::; deck::), read through the daemon's index.
@@ -123,7 +124,7 @@ function rvCloze(c: RvCard, show: boolean): DocumentFragment {
 export async function renderReview(preserve = false, reload = false) {
   const generation = ++renderGeneration, focus = viewFocusIntent;
   await rvLoad(reload);
-  if (generation !== renderGeneration || VIEW !== 'review') return;
+  if (generation !== renderGeneration || VIEW !== 'review' || !viewById('review')) return;
   const q = rvQueue();
   $('#rv-due')!.textContent = q.dueNow.length as unknown as string; $('#rv-new')!.textContent = q.list.filter(x => !x.st && !x.skip).length as unknown as string;
   $('#rv-learnt')!.textContent = q.list.filter(x => x.st && x.st.s >= 21).length as unknown as string; $('#rv-done')!.textContent = RV.done as unknown as string;
@@ -213,27 +214,77 @@ function rvSetMode(m: RvMode, auto?: boolean) {
 function rvResizeInk() { const cv = $('#rv-ink') as HTMLCanvasElement; const r = cv.getBoundingClientRect(); if (!r.width) return; const dpr = devicePixelRatio || 1; cv.width = r.width * dpr; cv.height = r.height * dpr; cv.getContext('2d')!.setTransform(dpr, 0, 0, dpr, 0, 0); rvRedraw(); }
 function rvRedraw() { const cv = $('#rv-ink') as HTMLCanvasElement, g = cv.getContext('2d')!; g.clearRect(0, 0, cv.width, cv.height); g.lineCap = g.lineJoin = 'round'; g.strokeStyle = cssVar('--accent') || '#0031a9'; for (const s of RV.ink) { g.beginPath(); s.forEach((p, i) => { g.lineWidth = 2 + p.p * 3; i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); }); g.stroke(); } }
 function rvClearInk() { RV.ink = []; rvRedraw(); }
-export function mountReview() {
+function rvSetDeck(value: string) {
+  const select = $<HTMLSelectElement>('#rv-deck')!;
+  if (![...select.options].some(option => option.value === value)) return toast('No review deck named ' + value);
+  select.value = RV.deck = value; rvClearEntry(); void renderReview();
+}
+function rvSetRetention(value: number) {
+  const slider = $<HTMLInputElement>('#rv-ret')!;
+  slider.valueAsNumber = value;
+  RV.ret = slider.valueAsNumber; $('#rv-retv')!.textContent = RV.ret.toFixed(2);
+  if (RV.cur && RV.revealed) {
+    const pv = FSRS.preview(FSRS.state(rvReviewsFor(RV.cur.id)), Date.now(), RV.ret);
+    for (const g of [1, 2, 3, 4]) $('#rv-iv' + g)!.textContent = fmtIv(pv[g]);
+  }
+  rvSide(RV.cur);
+}
+export function mountReview({ commands, signal, onDispose }: ViewContext) {
+  const typein = $<HTMLInputElement>('#rv-typein')!;
+  const command = (name: `wb-review-${string}`, doc: string, action: () => void | Promise<void>, ...keys: string[]) => {
+    commands.register(name, `Review: ${doc}`, action, undefined, undefined, 'review');
+    for (const key of keys) commands.bind('review', key, name);
+  };
+  const button = (selector: string, name: `wb-review-${string}`, doc: string, action: () => void | Promise<void>, ...keys: string[]) => {
+    command(name, doc, action, ...keys);
+    $(selector)!.addEventListener('click', e => { e.preventDefault(); runCommand(name); }, { signal });
+  };
   const cv = $('#rv-ink') as HTMLCanvasElement;
   const pt: (e: PointerEvent) => RvInkPoint = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || 0.5 }; };
-  cv.addEventListener('pointerdown', e => { RV.drawing = true; cv.setPointerCapture(e.pointerId); RV.ink.push([pt(e)]); });
-  cv.addEventListener('pointermove', e => { if (!RV.drawing) return; RV.ink[RV.ink.length - 1].push(pt(e)); rvRedraw(); });
-  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => cv.addEventListener(t, () => { RV.drawing = false; }));
-  $('#rv-clearink')!.onclick = rvClearInk;
-  window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) rvPauseClock(); else rvResumeClock(); });
-  $('#rv-reveal')!.onclick = rvReveal;
-  ($$('#rv-grades button') as HTMLButtonElement[]).forEach(b => b.onclick = () => rvGrade(+b.dataset.g!));
-  ($$('#rv-modes button') as HTMLButtonElement[]).forEach(b => b.onclick = () => { rvSetMode(b.dataset.mode as RvMode); renderReview(); });
-  $('#rv-undo')!.onclick = rvUndo; $('#rv-suspend')!.onclick = () => rvFlag(-1); $('#rv-bury')!.onclick = () => rvFlag(-2);
-  $('#rv-ask')!.onclick = rvAsk;
-  $('#rv-reload')!.onclick = rvReload;
-  $('#rv-typein')!.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); rvReveal(); (e.target as HTMLElement).blur(); } });
-  $('#rv-deck')!.onchange = (e: Event) => { RV.deck = (e.target as HTMLSelectElement).value; rvClearEntry(); void renderReview(); };
-  $('#rv-ret')!.oninput = (e: Event) => { RV.ret = +(e.target as HTMLInputElement).value; $('#rv-retv')!.textContent = RV.ret.toFixed(2); if (RV.revealed) { const pv = FSRS.preview(FSRS.state(rvReviewsFor(RV.cur!.id)), Date.now(), RV.ret); for (const g of [1, 2, 3, 4]) $('#rv-iv' + g)!.textContent = fmtIv(pv[g]); } rvSide(RV.cur); };
-  $('#rv-open')!.onclick = () => {
+  let pointer: number | undefined;
+  cv.addEventListener('pointerdown', e => {
+    RV.drawing = true; pointer = e.pointerId; cv.setPointerCapture(pointer); RV.ink.push([pt(e)]);
+  }, { signal });
+  cv.addEventListener('pointermove', e => {
+    if (RV.drawing && e.pointerId === pointer) { RV.ink[RV.ink.length - 1].push(pt(e)); rvRedraw(); }
+  }, { signal });
+  const endDrawing = () => { RV.drawing = false; pointer = undefined; };
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    cv.addEventListener(event, e => { if (e.pointerId === pointer) endDrawing(); }, { signal });
+  }
+  onDispose(() => {
+    if (pointer !== undefined && cv.hasPointerCapture(pointer)) cv.releasePointerCapture(pointer);
+    endDrawing();
+  });
+  button('#rv-clearink', 'wb-review-clear-ink', 'clear the ink answer', rvClearInk);
+  window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); }, { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) rvPauseClock(); else rvResumeClock(); }, { signal });
+  button('#rv-reveal', 'wb-review-reveal', 'show the answer', () => {
+    rvReveal();
+    if (document.activeElement === typein) typein.blur();
+  }, 'SPC', 'RET');
+  commands.bind('review-typein', 'RET', 'wb-review-reveal');
+  for (const [i, grade] of ['again', 'hard', 'good', 'easy'].entries()) {
+    const g = i + 1;
+    button(`#rv-grades [data-g="${g}"]`, `wb-review-grade-${grade}`, `grade the card ${grade}`, () => rvGrade(g), String(g));
+  }
+  for (const [mode, label] of [['basic', 'thinking'], ['type', 'typing'], ['pen', 'drawing']] as const) {
+    button(`#rv-modes [data-mode="${mode}"]`, `wb-review-mode-${mode}`, `answer by ${label}`, () => {
+      rvSetMode(mode); void renderReview();
+    });
+  }
+  button('#rv-undo', 'wb-review-undo', 'undo the latest grade', rvUndo, 'u');
+  button('#rv-suspend', 'wb-review-suspend', 'suspend the current card', () => rvFlag(-1), 's');
+  button('#rv-bury', 'wb-review-bury', 'bury the current card', () => rvFlag(-2), 'b');
+  button('#rv-ask', 'wb-review-ask', 'ask the assistant about the current card', rvAsk, '?');
+  button('#rv-reload', 'wb-review-reload', 'reload cards from notes', rvReload, 'r');
+  button('#rv-open', 'wb-review-open-source', 'open the source of the current card', () => {
     if (RV.cur && !SAMPLE_CARDS.includes(RV.cur)) void followFile(RV.cur.file, RV.cur.line);
-  };
+  }, 'o');
+  commands.register('wb-review-deck', 'Review: select a deck', rvSetDeck, { string: 'Review deck: ', initial: () => RV.deck }, undefined, 'review');
+  $<HTMLSelectElement>('#rv-deck')!.addEventListener('change', e => runCommand('wb-review-deck', (e.currentTarget as HTMLSelectElement).value), { signal });
+  commands.register('wb-review-retention', 'Review: set desired retention', rvSetRetention, 'Desired retention: ', undefined, 'review');
+  $<HTMLInputElement>('#rv-ret')!.addEventListener('input', e => runCommand('wb-review-retention', (e.currentTarget as HTMLInputElement).valueAsNumber), { signal });
 }
 async function rvAsk() {
   const c = RV.cur; if (!c) return; const box = $('#rv-ai')!; box.hidden = false;
@@ -242,15 +293,6 @@ async function rvAsk() {
   try { await sample(`You are helping someone review a flashcard. Give context, one example and, if useful, a mnemonic, in at most 80 words. Plain text.\nFront: ${rvFront(c)}\nBack: ${rvAnswer(c)}\nExtra: ${c.extra || ''}\nSource: ${c.file}`, { modelTier: 'quick', onText: ({ text }: { text: string }) => { box.textContent = text; } }); }
   catch (e) { box.textContent = `Assistant unavailable (${e?.code || 'error'}).`; }
 }
-export function reviewKey(e: KeyboardEvent): boolean {
-  if (e.altKey || e.ctrlKey || e.metaKey) return false;
-  if (e.key === ' ' || e.key === 'Enter') { rvReveal(); return true; }
-  if (['1', '2', '3', '4'].includes(e.key) && RV.revealed) { rvGrade(+e.key); return true; }
-  const map: Record<string, () => unknown> = { u: rvUndo, s: () => rvFlag(-1), b: () => rvFlag(-2), '?': rvAsk, o: () => $('#rv-open')!.click(), r: () => $('#rv-reload')!.click() };
-  if (map[e.key]) { map[e.key](); return true; }
-  return false;
-}
-
 export function registerReview(): void {
   AGENT_TOOLS.push(
     { name: 'list_due', description: 'Flashcards due now (FSRS-6 over the review log), with their state. deck filters; limit defaults to 20.',
@@ -264,6 +306,4 @@ export function registerReview(): void {
         const r = await fetch('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: path || 'roam/inbox/cards.md', text: block, by: 'assistant' }) }); const j = await r.json(); RV.loaded = false; return `written to ${j.path} as ^${anchor}`;
       } },
   );
-  cmd('View: Review (flashcards)', () => setView('review'), '@view.review');
-  cmd('Review: reload cards from notes', rvReload, '', () => VIEW === 'review');
 }

@@ -6,6 +6,8 @@ import { svgEl, V } from '../core/dom';
 import { edgesSvg, S } from '../core/state';
 import { deskOff } from '../places/desks';
 import { PERSP } from '../places/perspectives';
+import { confirmBoardRemoval } from '../shell/confirm';
+import { runCommand, viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ edges
 function edgeGeom(a: BoardNode, b: BoardNode): [BoardPoint, BoardPoint, BoardPoint, BoardPoint] {
@@ -53,15 +55,13 @@ export function renderEdges() {
     const w = e.type.length * 7 + 14;
     lg.append(svgEl('rect', { x: -w / 2, y: -10, width: w, height: 20 }));
     const tx = svgEl('text', { 'text-anchor': 'middle', y: 4 }); tx.textContent = e.type; lg.append(tx);
-    const title = svgEl('title'); title.textContent = e.persp ? 'symlink on the host (follows the filesystem)' : 'Click to change type · Shift-click to delete'; lg.append(title);
+    const title = svgEl('title'); title.textContent = e.persp ? 'symlink on the host (follows the filesystem)' : 'Click to change type · Shift-click to request deletion'; lg.append(title);
     els.push(lg); edgeDrawn.set(e, { key, els }); out.push(...els);
     if (e.persp) continue;
     lg.addEventListener('pointerdown', ev => ev.stopPropagation());
     lg.addEventListener('click', ev => {
       ev.stopPropagation();
-      if (ev.shiftKey) S.edges = S.edges.filter(x => x !== e);
-      else e.type = ({ spawn: 'pipe', pipe: 'ref', ref: 'spawn' } as Record<string, EdgeType>)[e.type];
-      renderEdges(); updateAllTitles(); dirty();
+      runCommand(ev.shiftKey ? 'wb-edge-delete' : 'wb-edge-cycle', e.id);
     });
   }
   // put back only what changed when the list keeps its order (a drag), else rebuild it
@@ -70,3 +70,24 @@ export function renderEdges() {
   else edgesSvg.replaceChildren(...out);
 }
 export function renderLinks() { renderEdges(); renderShapes(); }
+
+export function registerEdges() {
+  const selection = { optional: 'string' } as const;
+  const change = (id: string | undefined, type: EdgeType | 'cycle') => {
+    const e = S.edges.find(edge => edge.id === id); if (!e) return;
+    e.type = type === 'cycle' ? e.type === 'spawn' ? 'pipe' : e.type === 'pipe' ? 'ref' : 'spawn' : type;
+    renderEdges(); updateAllTitles(); dirty();
+  };
+  viewCommands.register('wb-edge-delete', 'Request deletion of the connection under the pointer', id => {
+    const edge = S.edges.find(e => e.id === id); if (!edge) return;
+    const from = S.nodes[edge.from], to = S.nodes[edge.to], type = edge.type;
+    confirmBoardRemoval({ title: 'Delete connection?', message: `${from?.name ?? edge.from} → ${to?.name ?? edge.to}`, confirm: 'Delete connection' },
+      () => S.edges.includes(edge) && edge.type === type && S.nodes[edge.from] === from && S.nodes[edge.to] === to, () => {
+        S.edges.splice(S.edges.indexOf(edge), 1); renderEdges(); updateAllTitles(); dirty();
+      });
+  }, selection, () => false, 'canvas');
+  viewCommands.register('wb-edge-cycle', 'Cycle the type of the connection under the pointer', id => change(id, 'cycle'), selection, () => false, 'canvas');
+  for (const type of ['spawn', 'pipe', 'ref'] as const) {
+    viewCommands.register(`wb-edge-type-${type}`, `Make the connection a ${type} edge`, id => change(id, type), selection, () => false, 'canvas');
+  }
+}

@@ -54,7 +54,6 @@ interface Board {
   theme?: BoardTheme;
   view?: ViewName;
   edPage?: string;                     // the page the editor view shows
-  recentCmds?: string[];
   rgBookmarks?: Record<string, string>; // navigator bookmarks: letter -> key
   noOverlap?: boolean;
   leader?: LeaderName;
@@ -386,6 +385,9 @@ interface CardBackend {
   dispose?(): void;
   refresh?(): void;
   end?(session?: boolean): void;
+  endEpoch?(): number | undefined;   // a live incarnation this presentation may end
+  readonly killEpoch?: number;      // last known incarnation owned by this card
+  readonly processVersion?: string | number;  // changes when this presentation observes a process replacement
   wake?(): void;
   reconnect?(): void;
   goneElsewhere?(epoch: number): void;
@@ -547,7 +549,7 @@ type PtyClientMsg =
   | { t: 'open'; id: string; cmd?: string; attach?: string; parent?: string | null; cwd?: string; cols: number; rows: number; env?: Record<string, string>; spawn?: boolean; shell?: string; expectedEpoch?: number; resume?: { stream: number; out: number } }
   | { t: 'in'; d: string }
   | { t: 'resize'; cols: number; rows: number }
-  | { t: 'kill'; session?: boolean };   // no session: forget the card, keep nothing
+  | { t: 'kill'; session?: boolean; epoch?: number };   // no session: forget the card, keep nothing
 /* Daemon to browser on /pty. */
 type PtyServerMsg =
   | { t: 'hello'; new: boolean; resumed: boolean; stream?: number; out?: number; epoch: number; cwd?: string; replay?: string }
@@ -570,7 +572,7 @@ type AcpClientMsg = { rid?: number } & (
   | { t: 'seen'; seq: number }
   | { t: 'revive' }
   | { t: 'authenticate'; methodId: string }
-  | { t: 'kill'; forget: boolean }
+  | { t: 'kill'; forget: boolean; epoch?: number }
 );
 /* Hub to browser on /acp. */
 type AcpServerMsg =
@@ -649,13 +651,14 @@ interface AgentToolSpec { name: string; description: string; inputSchema: JsonOb
 interface AgentTool extends AgentToolSpec {
   run(input: AgentToolInput, ctx?: { signal?: AbortSignal }): unknown;
 }
-/* An item in the palette or a picker (CMDS, openPicker, palSearch). */
+/* A command row names an Edwin command. Data rows carry a scoped choice action. */
 interface PaletteItem {
   k?: string;                          // its kind or group (a picker's plain choices have none)
   l: string;                           // its label
   s?: string;                          // a secondary line
-  run: () => unknown;
-  score?: number; keys?: string; when?: (() => unknown) | null; cmd?: boolean; keepOpen?: boolean;
+  name?: string; argument?: string | number; place?: BoardPoint | null;
+  run?: () => unknown;
+  score?: number; keepOpen?: boolean;
   idx?: number[];                      // the label's characters fuzzy() matched
 }
 /* A bar across the top of the board (BARS, line 354): text and its buttons, each a handler or a URL. */
@@ -746,7 +749,7 @@ interface EdwinFrame {
 interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
-  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null };
+  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
@@ -772,9 +775,21 @@ interface EdwinApi {
     stateMaps?: (buffer: EdwinBuffer) => EdwinKeymap[];
   };
   Keymap: new (name?: string | null) => EdwinKeymap;
+  defineKey(map: EdwinKeymap, keys: string, binding: unknown): unknown;
+  lookupIn(map: EdwinKeymap, parts: string[]): unknown;
+  lookupWith(maps: EdwinKeymap[], keys: string): unknown;
+  activeMaps(buffer?: EdwinBuffer | null): EdwinKeymap[];
+  whereIs(cmd: unknown, maps?: EdwinKeymap[]): string[];
+  keyName(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'> &
+    Partial<Pick<KeyboardEvent, 'code' | 'isComposing' | 'getModifierState'>>): string | null;
+  kbd(sequence: string): string;
+  PREFIX: symbol;
+  runCommand(command: unknown, keys?: string): Promise<void>;
   message(text: string): void;
+  readKeySeq(prompt: string): Promise<string>;
   readMini(prompt: string, initial: string, complete: () => string[], opts: { require: boolean }): Promise<string>;
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
+  boot(opts: { served: boolean }): void;
   bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
   setLeaderKey(name: string): void;
   onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
@@ -821,19 +836,30 @@ interface EdwinLisp {
   call(name: string, args?: unknown[]): any; // any: Scheme procedures return their own shapes
   apply(proc: unknown, args?: unknown[]): unknown;
   get(name: string): unknown;
+  D(name: string, args: string, doc: string, fn: (args: unknown[]) => unknown): unknown;
   set(name: string, v: unknown): unknown;
   intern(name: string): { name: string };
   Sym: new (...a: never[]) => { name: string };
   Pair: new (...a: never[]) => { car: unknown; cdr: unknown };
   NIL: object;
   signal(kind: string, message: string): never;
+  evalText(text: string): unknown;
   resetOps(): void;
+  fnOrNull(binding: unknown): { doc?: string; interactive?: unknown; where?: string } | null;
+  commandNames(): string[];
+  isCommand(binding: unknown): boolean;
+  prop(binding: unknown, name: string): unknown;
+  put(binding: unknown, name: string, value: unknown): unknown;
   cmdName(x: unknown): string;
   CMD(name: string, spec: string | (() => Promise<unknown[]>), args: string, doc: string, fn: (args: unknown[]) => unknown): unknown;
 }
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */
 interface Window {
+  EdHost: {
+    sources?: Record<string, string>;
+    storage: { get(key: string): string | null; set(key: string, value: string): boolean; remove(key: string): void; keys(): string[] };
+  };
   Ed: EdwinApi;
   L: EdwinLisp;
   Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null };

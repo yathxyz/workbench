@@ -1,6 +1,7 @@
 import { el, uid } from '../core/dom';
 import { S } from '../core/state';
 import { FrParkedViewPosition, type TextRef } from '../pages/edwin';
+import { toast } from '../shell/chrome';
 import { LayoutArtifact } from './layout-artifact';
 import { LayoutText, moveTextRef, sameText, textLabel, textRef } from './layout-text';
 import type { ViewContext } from './registry';
@@ -30,9 +31,9 @@ export class LayoutGroup {
   private current?: Tab;
   private readonly ctx: ViewContext;
   private readonly changed: () => void;
-  private readonly pick: (group: LayoutGroup, index: number) => void;
-  constructor(ctx: ViewContext, changed: () => void, pick: (group: LayoutGroup, index: number) => void) {
-    this.ctx = ctx; this.changed = changed; this.pick = pick;
+  private readonly activate: () => void;
+  constructor(ctx: ViewContext, changed: () => void, activate: () => void) {
+    this.ctx = ctx; this.changed = changed; this.activate = activate;
     this.element.tabIndex = -1;
     this.element.setAttribute('aria-label', 'Editor group'); this.bar.setAttribute('role', 'tablist');
     this.element.append(this.bar, this.empty);
@@ -48,7 +49,11 @@ export class LayoutGroup {
     panel.id = uid('layout-tab-'); panel.setAttribute('role', 'tabpanel'); panel.hidden = panel.inert = true;
     button.id = panel.id + '-label'; button.type = 'button'; button.setAttribute('role', 'tab'); button.setAttribute('aria-controls', panel.id);
     panel.setAttribute('aria-labelledby', button.id); button.setAttribute('aria-selected', 'false');
-    const tab: Tab = { state, button, panel }; button.onclick = () => this.pick(this, this.tabs.indexOf(tab));
+    const tab: Tab = { state, button, panel };
+    button.onclick = () => {
+      this.activate();
+      void this.select(this.tabs.indexOf(tab)).catch(e => toast(e.message || String(e)));
+    };
     this.tabs.push(tab); this.bar.append(button); this.element.append(panel); return tab;
   }
   private park(tab: Tab) {

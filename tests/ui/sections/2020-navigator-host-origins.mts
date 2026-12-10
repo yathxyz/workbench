@@ -16,6 +16,7 @@ await section('The navigator addresses the selected daemon', async () => {
       if (m.t === 'open') opens.push({ origin: new URL(ws.url()).origin.replace(/^ws/, 'http'), cwd: m.cwd, spawn: m.spawn });
     }));
     await p.goto(ORIGIN); await p.waitForFunction(() => window.__canvas?.BOOTED);
+    await p.waitForFunction(() => window.L?.get('wb-ranger-map') !== undefined);
     const roots = await p.evaluate(urls => {
       const c = window.__canvas, original = window.fetch;
       window.fetch = (input, init) => {
@@ -43,14 +44,18 @@ await section('The navigator addresses the selected daemon', async () => {
       // another server's cached '~', the serving daemon, or a destination clipped at a colon.
       await p.waitForFunction(i => document.querySelector('#rg-cur .nm')?.textContent === `file-${i}` && document.querySelector('#rg-prev pre')?.textContent === `${i}:/home/file-${i}`, i, { timeout: 5000 });
     }
-    await p.evaluate(key => { const c = window.__canvas; c.goAddr(c.keyToAddr(key).replace(/~$/, '/work')); c.rgKey(new KeyboardEvent('keydown', { key: 'S' })); }, roots[1].key);
+    await p.evaluate(key => { const c = window.__canvas; c.goAddr(c.keyToAddr(key).replace(/~$/, '/work')); }, roots[1].key);
+    await p.keyboard.press('Shift+S');
     assert.ok(await until(() => opens.some(o => o.origin === urls[1] && o.cwd === '/work' && o.spawn)), 'shell here must open on the selected port');
-    const missing = await p.evaluate(({ key, id }) => {
+    const before = await p.evaluate(({ key, id }) => {
       const c = window.__canvas; c.removeNode(id); c.setView('ranger'); c.rgGo(key);
-      const opened = c.goAddr(c.keyToAddr(key)), count = Object.keys(c.S.nodes).length;
-      c.rgKey(new KeyboardEvent('keydown', { key: 'S' }));
-      return { opened, shell: Object.keys(c.S.nodes).length !== count, message: document.querySelector('#rg-cur')?.textContent };
+      return { opened: c.goAddr(c.keyToAddr(key)), count: Object.keys(c.S.nodes).length };
     }, roots[2]);
+    await p.keyboard.press('Shift+S');
+    const missing = await p.evaluate(before => ({
+      opened: before.opened, shell: Object.keys(window.__canvas.S.nodes).length !== before.count,
+      message: document.querySelector('#rg-cur')?.textContent,
+    }), before);
     check('URL-only host directories and previews distinguish ports, IPv6 and schemes, preserve configured aliases, and never fall back to local',
       !missing.opened && !missing.shell && /Unknown host/.test(missing.message || ''), missing);
   } finally { await p.close(); }

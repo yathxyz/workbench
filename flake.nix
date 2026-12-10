@@ -2,8 +2,8 @@
   description = "Workbench: a browser canvas over PTYs and ACP agents";
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-  # Edwin, for the tests: the edwind and edwin-web the suites run against. A host runs its own edwind
-  # (edwin's services.edwind) and passes its edwin-web to services.workbench.edit; Workbench ships neither.
+  # Edwin supplies the local board command runtime and the daemon used by the tests. Editing hosts
+  # serve their own daemon-matched edwin-web through services.workbench.edit.
   inputs.edwin = {
     url = "github:yathxyz/edwin";
     inputs.nixpkgs.follows = "nixpkgs";
@@ -21,7 +21,10 @@
       inherit (edwin.packages.${system}) edwind edwin-web;
       workbench = pkgs.callPackage ./nix/package.nix { inherit edwind; };
       vendor = pkgs.callPackage ./nix/vendor.nix { };
-      workbench-web = pkgs.callPackage ./nix/web.nix { inherit vendor; };
+      workbench-web = pkgs.callPackage ./nix/web.nix {
+        inherit vendor edwin-web;
+        edwinLicense = "${edwin}/LICENSE";
+      };
       # What a release profile holds (N-12): the binaries, the web root and the commit they came from.
       release = pkgs.runCommand "workbench-release" { } ''
         mkdir $out

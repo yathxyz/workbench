@@ -1,14 +1,15 @@
 # The web root: the bundled classic app.js, the other entry points stripped by tools/strip.mts, the vendored xterm bundle,
 # pdf.js under vendor/pdfjs/, and the fonts, converted to woff2 from nixpkgs at build time with a generated
-# fonts/fonts.css. No font file lives in the repo. Text files get a gzip sibling (see the end). Edwin's console
-# and frame runtime are not here: wb-web serves the host's edwin-web at /edwin/ (web.json edwinWebRoot), from
-# the Edwin whose edwind it talks to.
+# fonts/fonts.css. Text files get a gzip sibling. The pinned Edwin runtime under vendor/edwin/ runs board
+# commands when editing is unavailable; editing hosts serve their daemon-matched runtime at /edwin/.
 {
   lib,
   runCommand,
   fetchurl,
   nodejs,
   vendor,
+  edwin-web,
+  edwinLicense,
   nerd-fonts,
   noto-fonts,
   woff2,
@@ -36,13 +37,17 @@ let
   mono = "${nerd-fonts.jetbrains-mono}/share/fonts/truetype/NerdFonts/JetBrainsMono";
   noto = "${noto-fonts}/share/fonts/noto";
 in
-runCommand "workbench-web" { nativeBuildInputs = [ nodejs woff2 ]; } ''
+runCommand "workbench-web" {
+  nativeBuildInputs = [ nodejs woff2 ];
+  WB_EDWIN_WEB_ROOT = edwin-web;
+} ''
   mkdir -p node_modules/esbuild
   tar xzf ${esbuildTarball} -C node_modules/esbuild --strip-components=1 package/bin/esbuild
   cp ${../tools/strip.mts} strip.mts
   node strip.mts --web ${web} $out
   chmod -R u+w $out
   install -Dm444 -t $out/vendor ${vendor}/vendor.js ${vendor}/xterm.css
+  install -Dm444 ${edwinLicense} $out/vendor/edwin/LICENSE.txt
   mkdir pdfjs && tar xzf ${pdfjs} -C pdfjs
   install -Dm444 -t $out/vendor/pdfjs pdfjs/package/legacy/build/pdf.min.mjs pdfjs/package/legacy/build/pdf.worker.min.mjs pdfjs/package/LICENSE
   cp -r pdfjs/package/cmaps $out/vendor/pdfjs/cmaps   # Adobe CMaps for CJK fonts that name one (getDocument's cMapUrl)

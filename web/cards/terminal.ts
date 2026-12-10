@@ -44,6 +44,7 @@ export class PtyBackend implements CardBackend, Wakeable {
   declare respawning?: boolean; declare shellOffer?: boolean;
   declare attachError?: string;
   readonly viewerEpoch?: number;
+  private spawning = false;    // this socket has sent a spawn but has not seen its hello
   private outputEpoch = 0;
   private queuedEpoch = 0;
   private parsingEpoch = 0;   // zero is display-only, even with an open connection
@@ -120,11 +121,11 @@ export class PtyBackend implements CardBackend, Wakeable {
       return;
     }
     if (h) { this.n.hostUrl = h.url; rpcFor(h); } else delete this.n.hostUrl;
-    this.parked = false; this.final = false; this.helloSeen = false;
+    this.parked = false; this.final = false; this.helloSeen = false; this.spawning = false;
     const ws = this.ws = new WebSocket(hWs(h, '/pty'));
     ws.onopen = () => {
       if (this.disposed || ws !== this.ws || ws.readyState !== 1) return;
-      ws.send(this.openMsg()); this.spawn = false; if (h) { this.tries = 0; hostUp(h); }   // a reconnect never spawns
+      this.sendOpen(ws); if (h) { this.tries = 0; hostUp(h); }
     };
     ws.onmessage = ev => {
       if (this.disposed || ws !== this.ws) return;
@@ -133,7 +134,7 @@ export class PtyBackend implements CardBackend, Wakeable {
         if (this.viewerEpoch !== undefined && m.epoch !== this.viewerEpoch) {
           ws.onmessage = null; this.goneElsewhere(); return;
         }
-        this.dead = false; this.exitReason = null; this.helloSeen = true; this.tries = 0; this.epoch = m.epoch;
+        this.dead = false; this.exitReason = null; this.helloSeen = true; this.spawning = false; this.tries = 0; this.epoch = m.epoch;
         this.outputEpoch++;
         this.final = false;   // a respawn on the socket a failed open left open is live again
         this.L?.el.classList.remove('net-wait');
@@ -222,7 +223,10 @@ export class PtyBackend implements CardBackend, Wakeable {
     if (this.shellOffer) { this.shellOffer = false; this.n.shell = INFO!.defaultShell; updateTitle(this.n); dirty(); }
     this.dead = false; this.helloSeen = false; this.respawning = true; this.spawn = true;
     // after a failed open the server is closing this socket (1000), so the spawn needs a new one
-    if (this.ws?.readyState === 1 && !this.final) { this.ws.send(this.openMsg()); this.spawn = false; } else this.connect();
+    if (this.ws?.readyState === 1 && !this.final) this.sendOpen(this.ws); else this.connect();
+  }
+  private sendOpen(ws: WebSocket): void {
+    ws.send(this.openMsg()); this.spawning = this.spawn; this.spawn = false;
   }
   private send(d: string): void {
     if (this.disposed || this.dead || !this.helloSeen || this.ws?.readyState !== 1 || !this.canAct()) return;
@@ -246,21 +250,37 @@ export class PtyBackend implements CardBackend, Wakeable {
       this.sentCols = cols; this.sentRows = rows;
     }
   }
-  // the card goes, and its session with it (a kill without `session` forgets it).
-  // Without an open socket the kill waits for the server; a connecting socket is dropped before it can send its open.
+  private get reportedSession(): SessionSummary | undefined {
+    const s = SESS[this.n.id];
+    return !this.host && s?.host === INFO?.host && s?.kind === 'pty' ? s : undefined;
+  }
+  get processVersion(): string { return `${this.outputEpoch}/${this.reportedSession?.pty?.pid ?? ''}`; }
+  get killEpoch(): number | undefined { return this.epoch ?? this.reportedSession?.createdAt; }
+  endEpoch(): number | undefined {
+    const reported = this.reportedSession;
+    if (this.viewerEpoch === undefined && !this.disposed && !this.dead && this.helloSeen && this.ws?.readyState === 1 &&
+      (!reported || reported.alive && reported.createdAt === this.epoch)) return this.epoch;
+  }
+  // The card goes, and its session with it. An offline owner may reap only the incarnation it knew.
   kill(): void {
-    if (this.viewerEpoch !== undefined) return this.dispose();
-    this.disposed = true; clearTimeout(this.timer); WAKE.delete(this);
-    if (this.host?.url === null) return;   // never attach to or reap a session on a substitute host
-    if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify({ t: 'kill' })); setTimeout(() => this.ws?.close(), 50); }
-    else {
-      try { this.ws?.close(); } catch {}
-      // A temporary viewer cancelled before its first open was sent cannot exist on the hub.
-      if (!this.n._attach || !this.spawn) new Reap('/pty', { t: 'open', id: this.n.id, spawn: false }, { t: 'kill' }, undefined, this.host);
+    if (this.viewerEpoch !== undefined || this.host?.url === null) return this.dispose();
+    const ws = this.ws, epoch = this.killEpoch;
+    if (ws?.readyState === 1 && (this.helloSeen && epoch !== undefined || this.spawning)) {
+      const m: PtyClientMsg = { t: 'kill', epoch: this.spawning && !this.helloSeen ? undefined : epoch };
+      this.disposed = true; clearTimeout(this.timer); WAKE.delete(this);
+      ws.send(JSON.stringify(m)); setTimeout(() => ws.close(), 50);
+    } else {
+      this.dispose();
+      // Observed viewers own a distinct, locally generated helper ID, even if its hello was lost.
+      if (epoch !== undefined || this.n._attach && !this.spawn) new Reap('/pty', { t: 'open', id: this.n.id, spawn: false }, { t: 'kill', epoch },
+        (m: Extract<PtyServerMsg, { t: 'hello' }>) => epoch === undefined || m.epoch === epoch, this.host);
     }
   }
   // the card went in another tab: close here, the session is not ours to end
   dispose(): void { this.disposed = true; clearTimeout(this.timer); WAKE.delete(this); try { this.ws?.close(); } catch {} }
   // end the process but keep the card (session: true keeps the session record): it shows the exit and Enter starts anew
-  end(session?: boolean): void { if (this.ws?.readyState === 1 && this.canAct()) this.ws.send(JSON.stringify({ t: 'kill', session })); }
+  end(session?: boolean): void {
+    const epoch = this.endEpoch();
+    if (epoch !== undefined) this.ws!.send(JSON.stringify({ t: 'kill', session, epoch }));
+  }
 }

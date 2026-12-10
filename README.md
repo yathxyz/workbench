@@ -41,7 +41,7 @@ nix flake check -L          # package, debug-tests (hub), clippy, fmt, security 
 The JavaScript is TypeScript (erasable syntax only, `tsc --strict`, the flake check `typecheck`). Node 24 runs the
 `.mts` suites as they are. Both builds bundle `web/app.ts` into the classic `app.js` with the esbuild pinned in `tools/package-lock.json`.
 The adjacent `app.js.map` links browser stack locations back to the original TypeScript, including its source text.
-`keys.js`, `bridge.js` and `sw.js` stay separate, with types stripped and source positions preserved. To build directly from a checkout:
+`bridge.js` and `sw.js` stay separate, with types stripped and source positions preserved. In `nix develop`, `WB_EDWIN_WEB_ROOT` points to the Edwin runtime copied into the web build. To build directly from a checkout:
 
 ```sh
 (cd tools && npm ci --ignore-scripts)

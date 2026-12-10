@@ -6,6 +6,7 @@ import { frBufNow, frDown, type TextRef } from '../pages/edwin';
 import { findPage, openPage } from '../pages/links';
 import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
+import { runCommand } from '../shell/view-commands';
 import { focusView, type ViewContext } from './registry';
 import { isJournal, openView, pages, pageText, sortPages, VIEW, viewNavigation } from './switch';
 
@@ -154,6 +155,7 @@ export function backlinksOf(p: PageNode) {
 }
 let edInfoT: number | null = null;
 export function edInfo() {
+  if (context.signal.aborted) return;
   clearTimeout(edInfoT);
   edInfoT = setTimeout(() => {
     const n = ED.node; if (!n || (!ED.frame && !ED.pre)) return;
@@ -186,14 +188,27 @@ export function edInfo() {
   }, 120);
 }
 
+export function askEditorPage(): void {
+  ask('New page name', '', name => edOpen(openPage(name, ED.node, true)));
+}
+
 export function mountEditor(ctx: ViewContext): void {
   context = ctx;
-  $('#ed-filter')!.addEventListener('input', renderEdList);
-  $('#ed-new')!.onclick = () => ask('New page name', '', name => edOpen(openPage(name, ED.node, true)));
-  $('#ed-today')!.onclick = () => edOpen(openPage(TODAY, null, true));
-  $('#ed-canvas')!.onclick = () => {
+  const { signal } = ctx;
+  $('#ed-filter')!.addEventListener('input', renderEdList, { signal });
+  ctx.onDispose(() => {
+    clearTimeout(edInfoT);
+    for (const id of ['ed-list', 'ed-toc', 'ed-bl', 'ed-ul']) $('#' + id)!.replaceChildren();
+  });
+  ctx.commands.register('wb-editor-show-on-canvas', 'Editor: Show this spot on the canvas', () => {
     if (!ED.node) return;
     const frame = ED.frame, pos = frame && frame.buffer === bound ? frame.point() : position ?? 0;
-    void context.open('canvas', { kind: 'page', id: ED.node.id, pos }).catch(() => {});
-  };
+    return ctx.open('canvas', { kind: 'page', id: ED.node.id, pos });
+  }, undefined, () => ED.node !== null, 'editor');
+  for (const [id, command] of [
+    ['ed-new', 'wb-new-page'], ['ed-today', 'wb-open-today'], ['ed-canvas', 'wb-editor-show-on-canvas'],
+  ] as const) {
+    const b = $('#' + id)!; b.dataset.command = command;
+    b.addEventListener('click', () => runCommand(command), { signal });
+  }
 }

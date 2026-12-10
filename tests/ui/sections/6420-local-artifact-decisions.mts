@@ -62,16 +62,19 @@ await section('Local artifact permission decisions', async () => {
     await boot(alternate);
     check('Identical artifact id and revision on another board do not inherit decisions', await permission(await presentation(alternate), 'db') === 'prompt');
 
-    const picker = async (p: Page, id: string) => {
+    const permissions = (p: Page) => p.getByRole('dialog', { name: 'Artifact permissions', exact: true });
+    const manage = async (p: Page, id: string) => {
       await p.evaluate(id => { const C = window.__canvas; C.jumpNode(C.S.nodes[id], 1); }, id);
       await p.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click({ timeout: 5000 });
     };
-    await picker(owner, id); // this displayed ✓ action must not become Allow after a peer revokes it
-    await picker(peer, id);
-    await peer.locator('#pal-list .pi').filter({ hasText: /^✓ db:/ }).click({ timeout: 5000 }).catch(() => peer.keyboard.press('Escape'));
+    await owner.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).evaluate(b => (b as HTMLButtonElement).click());
+    check('A synthetic click cannot open artifact permission management', await permissions(owner).isHidden() && await owner.locator('#palette').isHidden());
+    await manage(owner, id); // this displayed Revoke action must not become Allow after a peer revokes it
+    await manage(peer, id);
+    await permissions(peer).getByRole('button', { name: 'Revoke db', exact: true }).click({ timeout: 5000 });
     const revoked = await until(async () => await permission(local, 'db') === 'denied', 2500);
-    await owner.locator('#pal-list .pi').filter({ hasText: /^✓ db:/ }).click({ timeout: 5000 });
-    check('Cross-tab revocation takes effect and a stale revocation menu cannot regrant it', revoked && await permission(local, 'db') === 'denied');
+    await permissions(owner).getByRole('button', { name: 'Revoke db', exact: true }).click({ timeout: 5000 });
+    check('Cross-tab revocation takes effect and a stale Revoke cannot regrant it', revoked && await permission(local, 'db') === 'denied');
 
     const pending = request(local, 'room');
     await owner.click('#grant-review');

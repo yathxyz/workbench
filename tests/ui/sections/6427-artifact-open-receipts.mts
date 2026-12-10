@@ -55,7 +55,7 @@ await section('Artifact navigation receipts and pending lifetime', async () => {
     await submit(source);
     check('The request is pending before revocation', await review.isEnabled());
     await P.locator(`.node[data-id="${first}"] button[title="Permissions: what this page may use"]`).click();
-    await P.locator('#pal-list .pi').filter({ hasText: 'open:' }).click();
+    await P.getByRole('dialog', { name: 'Artifact permissions', exact: true }).getByRole('button', { name: 'Revoke open', exact: true }).click();
     const revoked = await review.isDisabled();
     check('Withdrawing the grant clears the pending review without needing another navigation request', revoked);
     if (!revoked) await P.evaluate(async () => { await window.__canvas.openView('graph'); await window.__canvas.openView('canvas'); });

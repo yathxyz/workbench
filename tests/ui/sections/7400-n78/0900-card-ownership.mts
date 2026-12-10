@@ -17,19 +17,21 @@ export default async function run({
   const borrowed = await D.evaluate((ids: string[]) => ids.every(id => window.__canvas.S.nodes[id]?.adopted === true), [sid, externalPty]);
   const adopted = await closeCard(sid), adoptedPty = await closeCard(externalPty);
   check('N78: after reload, closing adopted ACP and PTY cards removes only their cards and leaves their sessions running',
-    borrowed && adopted.armed && adopted.kept && adopted.removed && adoptedPty.armed && adoptedPty.kept && adoptedPty.removed && await isAlive(sid) && await isAlive(externalPty)
+    borrowed && adopted.confirming && adopted.kept && adopted.removed && adoptedPty.confirming && adoptedPty.kept && adoptedPty.removed && await isAlive(sid) && await isAlive(externalPty)
     && acpSent(D, sid, 'kill').length === 0 && await nodes() === before, JSON.stringify({ borrowed, adopted, adoptedPty, kills: acpSent(D, sid, 'kill') }));
   await open(sid); await liveIdle();
   await D.locator('#mesh-detail .mesh-kill').click();
-  const confirmation = await D.locator('#pal-in').getAttribute('placeholder');
+  const dialog = D.locator('dialog.host-confirm:modal');
+  const kill = dialog.getByRole('button', { name: 'Kill session', exact: true });
+  const confirmation = await kill.isVisible() && !await D.isVisible('#palette');
   const beforeConfirm = await isAlive(sid);
   await D.keyboard.press('Escape');
   const cancelled = await isAlive(sid), noKill = acpSent(D, sid, 'kill').length === 0;
   await D.locator('#mesh-detail .mesh-kill').click();
-  await D.locator('#pal-list .pi').filter({ has: D.locator('.l', { hasText: /^Kill session$/ }) }).click();
+  await kill.click();
   const killed = await until(async () => !await isAlive(sid), 15000);
   check('N78: explicit Kill session is separate from close, cancelled confirmation preserves it, and confirmation ends it',
-    /Kill session/.test(confirmation || '') && beforeConfirm && cancelled && noKill && !!killed && acpSent(D, sid, 'kill').some(m => m.forget === false), JSON.stringify({ confirmation, beforeConfirm, cancelled, noKill, killed, kills: acpSent(D, sid, 'kill') }));
+    confirmation && beforeConfirm && cancelled && noKill && !!killed && acpSent(D, sid, 'kill').some(m => m.forget === false && m.epoch != null), JSON.stringify({ confirmation, beforeConfirm, cancelled, noKill, killed, kills: acpSent(D, sid, 'kill') }));
   await open(sid); await D.getByRole('button', { name: 'Add its card', exact: true }).click();
   await meshApi('/sessions/' + sid + '?forget=true', 'DELETE');
   await showCard(sid);
@@ -48,7 +50,7 @@ export default async function run({
   await D.keyboard.press('Escape');
   const shellCancelled = await isAlive(externalPty);
   await shellKill.click();
-  await D.locator('#pal-list .pi').filter({ has: D.locator('.l', { hasText: /^Kill session$/ }) }).click();
+  await kill.click();
   const shellKilled = await until(async () => !await isAlive(externalPty!), 15000);
   const shellCardKept = await D.evaluate((id: string) => !!window.__canvas.S.nodes[id], externalPty);
   check('N78: an adopted shell has a separate confirmed Kill session action; cancel preserves it and killing does not delete the card',
@@ -81,6 +83,6 @@ export default async function run({
   const closedOwned = await closeCard(owned), closedOwnedPty = await closeCard(ownedPty);
   const endedOwned = await until(async () => !await isAlive(owned!) && !await isAlive(ownedPty!), 15000);
   check('N78: after reload, closing ACP and PTY cards created by this page still ends their sessions',
-    started && ownedAfterReload && closedOwned.armed && closedOwned.kept && closedOwned.removed && closedOwnedPty.armed && closedOwnedPty.kept && closedOwnedPty.removed
+    started && ownedAfterReload && closedOwned.confirming && closedOwned.kept && closedOwned.removed && closedOwnedPty.confirming && closedOwnedPty.kept && closedOwnedPty.removed
     && !!endedOwned && acpSent(D, owned, 'kill').length > 0, JSON.stringify({ started, ownedAfterReload, closedOwned, closedOwnedPty, endedOwned, kills: acpSent(D, owned, 'kill') }));
 }

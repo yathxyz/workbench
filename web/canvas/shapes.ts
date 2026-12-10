@@ -7,6 +7,8 @@ import { clamp, svgEl, uid, V } from '../core/dom';
 import { inkColor, S, shapesSvg, tool, viewport } from '../core/state';
 import { nodeAt } from '../pages/address';
 import { deskOff, deskShapeFrame } from '../places/desks';
+import { confirmBoardRemoval } from '../shell/confirm';
+import { runCommand, viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ sketch shapes (Excalidraw-style)
 export const SHAPE_TOOLS = new Set(['rect', 'diamond', 'ellipse', 'arrow', 'text']);
@@ -78,6 +80,14 @@ export function removeShape(id: string) {
   S.shapes = S.shapes.filter(s => s.id !== id); if (selShape === id) selShape = null;
   renderShapes(); dirty();
 }
+
+export function requestRemoveShape(id?: string): void {
+  const shape = S.shapes.find(s => s.id === (id ?? selShape));
+  if (!shape) return;
+  confirmBoardRemoval({ title: 'Delete shape?', message: shape.text || `Remove this ${shape.type} from the board.`, confirm: 'Delete shape' },
+    () => S.shapes.includes(shape) && (id !== undefined || selShape === shape.id),
+    () => removeShape(shape.id));
+}
 function bindTarget(x: number, y: number, except?: string): BoardNode | Shape | null {
   const n = nodeAt(x, y); if (n && n.id !== except) return n;
   for (let i = S.shapes.length - 1; i >= 0; i--) { const s = S.shapes[i]; if (s.type !== 'arrow' && s.id !== except && x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) return s; }
@@ -110,6 +120,7 @@ export function startShape(ev: PointerEvent) {
 }
 export function editShapeText(s: Shape) {
   const ta = document.createElement('textarea'); ta.className = 'text-edit'; ta.setAttribute('aria-label', 'Shape label');
+  ta.dataset.keymap = 'shape-label';
   const e = s.type === 'arrow' ? arrowEnds(s) : null;
   const wx = e ? (e.x1 + e.x2) / 2 - 90 : s.x!, wy = e ? (e.y1 + e.y2) / 2 - 24 : s.y!;
   const p = w2s(wx, wy), r = viewport.getBoundingClientRect(), z = cam().z;
@@ -120,10 +131,19 @@ export function editShapeText(s: Shape) {
     if (s.type === 'text') { if (!s.text) return removeShape(s.id); fitText(s); }
     renderShapes(); dirty();
   }, { once: true });
-  ta.addEventListener('keydown', (ev: KeyboardEvent) => { ev.stopPropagation(); if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey))) ta.blur(); });
 }
 
 export function registerShapes(): void {
+  const shapeId = { optional: 'string' } as const;
+  viewCommands.register('wb-shape-edit-text', 'Edit the text of a shape', id => {
+    const n = S.shapes.find(s => s.id === (id ?? selShape)); if (n) editShapeText(n);
+  }, shapeId, () => !!selShape, 'canvas');
+  viewCommands.register('wb-shape-remove', 'Request deletion of a shape', requestRemoveShape, shapeId, () => !!selShape, 'canvas');
+  viewCommands.register('wb-shape-label-commit', 'Finish editing the shape label', () => {
+    const text = document.activeElement;
+    if (text instanceof HTMLTextAreaElement && text.matches('.text-edit')) text.blur();
+  }, undefined, () => document.activeElement?.matches('.text-edit'));
+  for (const key of ['ESC', 'C-RET', '<super-ret>']) viewCommands.bind('shape-label', key, 'wb-shape-label-commit');
   shapesSvg.addEventListener('pointerdown', (ev: PointerEvent) => {
     const g = (ev.target as Element).closest('.shape') as SVGElement | null; if (!g || tool !== 'select' || ev.button !== 0) return;
     ev.stopPropagation(); ev.preventDefault();
@@ -142,6 +162,6 @@ export function registerShapes(): void {
   });
   shapesSvg.addEventListener('dblclick', (ev: MouseEvent) => {
     const g = (ev.target as Element).closest('.shape') as SVGElement | null; if (!g) return;
-    ev.stopPropagation(); const s = S.shapes.find(x => x.id === g.dataset.id); if (s) editShapeText(s);
+    ev.stopPropagation(); runCommand('wb-shape-edit-text', g.dataset.id);
   });
 }

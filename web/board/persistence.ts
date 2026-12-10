@@ -13,12 +13,13 @@ import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
-import { deskApply, deskAt, deskList, deskPinned, deskRecord, deskRefresh, deskShapeDelta, deskSlotsFix, deskUnapply } from '../places/desks';
+import { deskApply, deskAt, deskList, deskPinned, deskRecord, deskRefresh, deskShapeDelta, deskSlotsFix, deskUnapply, validDesks } from '../places/desks';
 import { FOCUS, focusClose, focusGeometry, focusRememberRect } from '../places/focus';
 import { manualNodes, manualNodesOf, perspBuild, perspChip, perspClear, perspCur } from '../places/perspectives';
 import { ovlHide, ringRecord } from '../places/ring';
 import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
+import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, RG } from '../views/navigator';
 import { syncArtifactViews } from '../views/switch';
@@ -34,6 +35,30 @@ export function bindBoardScope(scope: string | null) { boardScope = scope || '';
 const camKey = () => 'wb-cam-' + boardScope;
 export function camLoad(): Cam | null { if (!boardScope) return null; try { const c = JSON.parse(store.get(camKey())!) as Cam; if ([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0) return { x: c.x, y: c.y, z: c.z }; } catch {} return null; }
 export function dirtyCam() { if (!boardScope) return; clearTimeout(camT); camT = setTimeout(() => store.set(camKey(), JSON.stringify(S.cam)), 400); }
+const recentCommandKey = () => 'wb-recent-commands-' + boardScope;
+const RECENT_COMMAND_LIMIT = 5;
+export function recentCommandNames(): string[] {
+  const names: string[] = [];
+  if (!boardScope) return names;
+  try {
+    const saved: unknown = JSON.parse(store.get(recentCommandKey())!);
+    if (Array.isArray(saved)) for (const name of saved) {
+      if (typeof name !== 'string' || names.includes(name)) continue;
+      names.push(name);
+      if (names.length === RECENT_COMMAND_LIMIT) break;
+    }
+  } catch {}
+  return names;
+}
+export function rememberCommand(name: string): void {
+  if (!boardScope) return;
+  const names = recentCommandNames(), index = names.indexOf(name);
+  if (index === 0) return;
+  if (index > 0) names.splice(index, 1);
+  names.unshift(name);
+  if (names.length > RECENT_COMMAND_LIMIT) names.pop();
+  store.set(recentCommandKey(), JSON.stringify(names));
+}
 // The view is per device too (F-A22): the entered workspace, the focus tabs and the
 // perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
 // opens the board as it was made.
@@ -92,6 +117,7 @@ export function serialize(): string {
   // Only direct fields of that record are runtime slots; its children can contain user JSON.
   let record: unknown;
   return JSON.stringify(S, function (this: unknown, k: string, v: unknown) {
+    if (this === S && k === 'desks') return Array.isArray(v) ? validDesks(v) : undefined;
     if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'shapes') return shapes; if (k === 'cam') return BOARD_CAM; }
     if (this === nodes || this === S.strokes || this === shapes || this === S.edges) record = v;
     return k.startsWith('_') && (this === record || this === S || this === S.dockTerm) ? undefined : v;
@@ -160,7 +186,13 @@ function conflictBar(tag: string) {
 function blockedBoard(text: string, retry = false) {
   SAVE.paused = 'conflict';
   SAVE.theirs = null;
-  bar('conflict', text, retry ? [['Retry', () => void verifyBoard()], ['Reload', reloadBoard]] : [['Reload', reloadBoard]]);
+  bar('conflict', text, retry ? [['Retry', () => runCommand('wb-recheck-board')], ['Reload', reloadBoard]] : [['Reload', reloadBoard]]);
+}
+
+export function registerBoardRecovery(): void {
+  viewCommands.register('wb-recheck-board', 'Recheck the board served here before recovering local edits.', async () => {
+    if (SAVE.paused === 'conflict' && SAVE.theirs === null) await verifyBoard();
+  }, undefined, () => SAVE.paused === 'conflict' && SAVE.theirs === null && !verifying);
 }
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
@@ -242,11 +274,13 @@ function dropPtyReports(n: TermNode & { fg?: string; cwdLive?: string }): void {
 // Clean the incoming board before mounting or reconciling live objects. Removing
 // a retired card here must never run a command or kill a session.
 export function cleanBoard(b: Board, scratch?: Desk[]) {
-  const legacy = b as Board & { chat?: unknown; fs?: unknown };
+  const legacy = b as Board & { chat?: unknown; fs?: unknown; recentCmds?: unknown };
   const original = b.nodes;
   const gone = new Set<string>();
   if (legacy.chat && !b.nodes.chat) gone.add('chat');
   delete legacy.chat; delete legacy.fs;
+  delete legacy.recentCmds;   // never seed device preferences from shared history
+  if (Array.isArray(b.desks)) b.desks = validDesks(b.desks); else delete b.desks;
   if (b.dockTerm) dropPtyReports(b.dockTerm);
   for (const id in b.nodes) {
     const n = b.nodes[id], kind: string = n.kind;
@@ -389,13 +423,4 @@ export async function toJsonCanvas(): Promise<string> {
   }
   for (const e of S.edges) edges.push({ id: e.id, fromNode: e.from, toNode: e.to, label: e.type, color: ({ spawn: '2', pipe: '5', ref: '6' } as Record<string, string | undefined>)[e.type] });
   return JSON.stringify({ nodes, edges }, null, 2);
-}
-
-export function registerPersistence(): void {
-  $('#ex-close')!.onclick = () => { $('#export-box')!.hidden = true; };
-  $('#ex-copy')!.onclick = () => { const t = $('#ex-text') as HTMLTextAreaElement; try { navigator.clipboard.writeText(t.value).then(() => toast('Copied JSON Canvas'), () => { t.select(); toast('Press Ctrl-C to copy'); }); } catch { t.select(); } };
-  $('#ex-dl')!.onclick = () => {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([($('#ex-text') as HTMLTextAreaElement).value], { type: 'application/json' }));
-    a.download = 'board.canvas'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  };
 }

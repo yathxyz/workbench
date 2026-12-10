@@ -1,255 +1,267 @@
 import { OVL, RING } from '../board/persistence';
-import { type CardNavDir, focusMove, optimise, swapWith } from '../canvas/arrangement';
+import { focusMove, optimise, swapWith } from '../canvas/arrangement';
 import { cameraHistory, fitAll, zoomAt } from '../canvas/camera';
 import { toggleTree } from '../canvas/cards';
-import { setSpaceHeld, setTool } from '../canvas/input';
+import { setTool } from '../canvas/input';
 import { foldCycle, foldToggle, tileAspectCycle } from '../canvas/layout';
 import { jumpNode } from '../canvas/nodes';
-import { compact, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, REMOVE_UNDO, removeSelection, removeUndo, SEL } from '../canvas/selection';
-import { removeShape, selShape } from '../canvas/shapes';
+import { compact, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, REMOVE_UNDO, requestRemoveSelection, removeUndo, SEL } from '../canvas/selection';
+import { requestRemoveShape, selShape } from '../canvas/shapes';
 import { TAG_FILTER, tagFilter, tagPrompt } from '../canvas/tags';
-import { PDF_KC } from '../cards/pdf';
-import { $ } from '../core/dom';
-import { activeId, camBack, camFwd, FR, S, tool, VH, VW } from '../core/state';
+import { camBack, camFwd, S, tool, VH, VW } from '../core/state';
 import { attnNext, deskAlso, deskBack, deskDelete, deskGo, deskLayout, deskNew, deskOpenFolder, deskPin, deskPromote,
   deskQueryAsk, deskRename, deskRevert, deskSaveState, deskSend, deskSticky } from '../places/desks';
 import { FOCUS, focusClose, focusCycle, focusHide, focusOpen, typeInto } from '../places/focus';
-import { OVW, ovwClose, ovwGo, ovwMove, ovwOpen, ovwRender, ovwType } from '../places/overview';
+import { OVW, ovwClose, ovwGo, ovwMove, ovwOpen, ovwRender } from '../places/overview';
 import { perspSet } from '../places/perspectives';
 import { ovlHide, ovlSend, ovlToggle, ringDone, ringOpen, ringStep } from '../places/ring';
 import { WS, wsEnter, wsGo, wsLeave, wsToggleLast, wsTop } from '../places/workspace';
 import { activeFolderOf, activeNode, arrangeDone, arrangeMove, arrangeOpen, arrangeSize, cardActions, folderMode,
-  HINTS, hintsClose, hintsOpen, hintsType, LEADER, leaderKeyName, leaderName, leaderOpen, LEADERS, leaveCard, panBy,
-  setLeader, toggleFullscreen } from './actions';
-import { toast, toggleDockTerm } from './chrome';
-import { askName, clearPalettePick, closeOverlays, cmd, onCanvas, openPalette } from './palette';
+  HINTS, hintsClose, hintsOpen, leaderClose, leaderOpen, LEADER, LEADERS, leaderName, leaveCard, panBy, setLeader, toggleFullscreen } from './actions';
+import { openHelp, refreshKeyLabels, toast, toggleDockTerm } from './chrome';
+import { askName, clearPalettePick, closeOverlays, onCanvas, openPalette } from './palette';
+import { frLeaderBind, fromLeader, keyEvent, keymap, leaderTarget, passKey } from './host-keys';
+import { activeKeymaps, holdPan } from './keyboard';
 import { installViewCommands, viewCommands } from './view-commands';
 import { installLayoutKeys } from '../views/layout-commands';
-import { meshBack, meshByTask, meshEnter, meshMove } from '../views/agents';
-import { G, graphCenter, graphSelect } from '../views/graph';
-import { currentAddr, goAddr } from '../views/navigator';
-import { setView, VIEW } from '../views/switch';
+import { G, graphSelect } from '../views/graph';
+import { VIEW } from '../views/switch';
 import { PANE_W, setPaneW, toggleSide } from '../views/tasks';
 
-// ---- graph keys: h j k l move the selection to the nearest node that way, Enter takes the card's first action
-export function graphMove(dir: CardNavDir) {
-  if (!G.N.size) return;
-  const cur = G.sel && G.pos.get(G.sel);
-  const from = cur || { x: G.cam.x, y: G.cam.y };
-  let best: string | null = null, bd = Infinity;
-  for (const [id, p] of G.pos) {
-    if (id === G.sel) continue;
-    const dx = p.x - from.x, dy = p.y - from.y;
-    const ok = !cur || (dir === 'l' ? dx > 0 && Math.abs(dy) <= Math.abs(dx) * 1.2 : dir === 'h' ? dx < 0 && Math.abs(dy) <= Math.abs(dx) * 1.2 : dir === 'j' ? dy > 0 && Math.abs(dx) <= Math.abs(dy) * 1.2 : dy < 0 && Math.abs(dx) <= Math.abs(dy) * 1.2);
-    if (!ok) continue;
-    const d = Math.hypot(dx, dy); if (d < bd) { bd = d; best = id; }
-  }
-  if (best) { graphSelect(best); graphCenter(best); }
-}
-function graphOpen() { const b = G.sel && $('#g-card .ex-btns button') as HTMLButtonElement | null; if (b) b.click(); }
-
-// The commands the keymaps of web/keys.ts name. A command returns false when it did nothing, so the browser keeps the key.
-/* A command: the key event, the key's name, and 'leader' when the leader ran it. */
-export type KeyCmdFn = (e?: KeyboardEvent, k?: string, via?: string) => unknown;
-export let KC: Record<string, KeyCmdFn>;
-
-// ---- K4 (§10.9): the board's keymaps are Edwin keymaps. When the frame runtime boots (Ed.hooks.beforeUserInit, so before
-// the user's init.scm), every keymap of web/keys.ts becomes an Edwin keymap named wb-NAME-map (wb-canvas-map, wb-global-map,
-// wb-leader-map, wb-leader-d-map …) and every board command a Scheme command wb-COMMAND (wb-hints, wb-desk-3, wb-card-left
-// …) that runs it; the leader is a prefix key of global-map bound to wb-leader-map, so describe-key, where-is and
-// describe-bindings know the board's keys from inside a page. The rows stay the board's data: a define-key on one of these
-// keymaps (in ~/.config/edwin/init.scm, or evaluated in a page later) changes the board's binding, its which-key and the
-// palette's labels at once. A binding to a wb- keymap is a prefix (under the leader only, as the board walks keys); one to
-// any other Scheme command runs that command in the frame runtime. The checker runs over the result and says what breaks.
-// Without the frame runtime (no edwind) the rows are the keys, as before.
-class WbKeyStore extends Map<string, unknown> {
-  owner = '';
-  set(k: string, v: unknown) { super.set(k, v); if (this.owner) kmChanged(this.owner); return this; }
-  delete(k: string) { const r = super.delete(k); if (this.owner) kmChanged(this.owner); return r; }
-  clear() { super.clear(); if (this.owner) kmChanged(this.owner); }
-}
-export const KM4 = { obj: new Map<string, EdwinKeymap>(), name: new Map<EdwinKeymap, string>(), cmdOf: new Map<unknown, string>(), sym: new Map<string, string>(),
-  ext: new Map<string, unknown>(), dirty: new Set<string>(), t: 0, leader: '', leaderWas: undefined as unknown, made: 0 };
-const kmEdName = (map: string) => 'wb-' + map + '-map', kmCmdName = (cmd: string) => 'wb-' + cmd.replace(/\./g, '-');
+// Edwin calls this after its shipped Scheme and before the user's init.scm. Publish only once:
+// user definitions and even replacement map values remain live for the lifetime of the tab.
+let installed: EdwinLisp | undefined;
 export function frKeymaps() {
-  const Ed = FR.Ed!, L = FR.L!, rowOf = new Map<string, WBKeyRow>();
-  for (const rows of Object.values(WBKeys.MAPS)) for (const r of rows) if (!rowOf.has(r[1])) rowOf.set(r[1], r);
-  for (const c of [...new Set([...Object.keys(KC), ...WBKeys.commands()])].sort()) {
-    const name = kmCmdName(c), what = rowOf.get(c)?.[2] || c;
-    if (!c.startsWith('view.')) L.CMD(name, '', '', what[0].toUpperCase() + what.slice(1) + ` (the board's ${c}).`, () => { kmRun(c); return false; });
-    KM4.sym.set(name, c);
+  const { Ed, L } = window;
+  if (installed === L) return;
+  installed = L;
+  for (const name of ['board', 'workspace', 'tab', 'editor', 'outline', 'text', 'ranger', 'review', 'tasks', 'pdf', 'palette']) keymap(name);
+  const leader = keymap('leader');
+  for (const [key, name] of [['m', 'leader-m'], ['M', 'leader-M'], ['d', 'leader-d'], ['v', 'leader-v'], [':', 'extended'], ['V', 'views']]) {
+    Ed.defineKey(leader, key, keymap(name));
   }
+  Ed.defineKey(keymap('leader-d'), 'a', keymap('leader-da'));
   installViewCommands(L, Ed);
-  installLayoutKeys(L, Ed);
-  for (const [name, c] of KM4.sym) KM4.cmdOf.set(L.get(name), c);
-  for (const name of Object.keys(WBKeys.MAPS)) kmMake(name);
-  for (const [name, km] of KM4.obj) for (const r of WBKeys.MAPS[name]) km.map.set(r[0], r[1][0] === '>' ? KM4.obj.get(r[1].slice(1)) : L.intern(kmCmdName(r[1])));
-  for (const km of KM4.obj.values()) (km.map as WbKeyStore).owner = KM4.name.get(km)!;
+  installLayoutKeys(Ed);
   frLeaderBind();
-  L.call('provide', [L.intern('wb-keys')]);   // (when (featurep 'wb-keys) (define-key wb-canvas-map "g" 'wb-hints)): init.scm runs in edwind and Edwin on the desktop too
+  L.call('provide', [L.intern('wb-keys')]);
+  const stateMaps = Ed.hooks.stateMaps;
+  Ed.hooks.stateMaps = buffer => {
+    const previous = stateMaps?.(buffer) ?? [];
+    // Edwin's native help uses the Workbench layers only when the host has the keys;
+    // ordinary Edwin buffers, including those sharing a page replica, retain their maps.
+    const command = Ed.E.thisCommand;
+    if (command instanceof L.Sym && /^(describe-bindings|where-is)$/.test(command.name) &&
+      !document.activeElement?.closest('.edwin-frame')) return [...activeKeymaps(), ...previous];
+    return previous;
+  };
+  let refreshPending = false;
+  const refreshBindings = () => {
+    if (refreshPending) return;
+    refreshPending = true;
+    queueMicrotask(() => {
+      refreshPending = false;
+      refreshKeyLabels();
+      if (LEADER.prefix) leaderOpen(LEADER.prefix);
+    });
+  };
+  // Scheme define-key and keymap-set call this same public mutator. Observe it
+  // after installation so init.scm and later mutations invalidate only labels.
+  const defineKey = Ed.defineKey.bind(Ed);
+  Ed.defineKey = (...args) => {
+    const result = defineKey(...args);
+    refreshBindings();
+    return result;
+  };
+  const postCommand = Ed.hooks.postCommand;
+  Ed.hooks.postCommand = (command, buffer, failed) => {
+    postCommand?.(command, buffer, failed);
+    // Evaluation can replace a map or command rather than mutate its entries.
+    if (/eval|load|evil-ex/.test(L.cmdName(command))) refreshBindings();
+  };
+  refreshBindings();
 }
-function kmMake(name: string): EdwinKeymap {
-  const km = new FR.Ed!.Keymap(kmEdName(name)); km.map = new WbKeyStore();
-  KM4.obj.set(name, km); KM4.name.set(km, name); FR.L!.set(kmEdName(name), km); return km;
-}
-// The leader of the board is a prefix in Edwin's global map; picking another leader moves it there and gives the old key back.
-export function frLeaderBind() {
-  const L = FR.L, lm = KM4.obj.get('leader'); if (!L || !lm) return;
-  const g = L.get('global-map') as EdwinKeymap | undefined; if (!g?.map) return;
-  if (KM4.leader) { if (KM4.leaderWas === undefined) g.map.delete(KM4.leader); else g.map.set(KM4.leader, KM4.leaderWas); }
-  KM4.leader = leaderKeyName(); KM4.leaderWas = g.map.get(KM4.leader); g.map.set(KM4.leader, lm);
-}
-// A board command run from Edwin (M-x wb-hints, or a key a user bound to it): as the leader runs it, from the card that has the keys.
-function kmRun(c: string) {
-  setTimeout(() => {
-    if (c.startsWith('edwin:')) return kmRunEdwin(c);
-    if (c[0] === '>') return leaderOpen(c.slice(1));
-    LEADER.target = document.activeElement as HTMLElement | null; KC[c]?.(undefined, undefined, 'leader');
-  });
-}
-function kmRunEdwin(c: string) {
-  const Ed = FR.Ed, L = FR.L, def = KM4.ext.get(c); if (!Ed || !L) return;
-  try { if (L.Sym && def instanceof L.Sym) Ed.feedKey('<cmd:' + def.name + '>'); else L.call('call-interactively', [def]); }
-  catch (e) { toast('Edwin: ' + (e?.message || e)); }
-}
-function kmChanged(name: string) { KM4.dirty.add(name); if (!KM4.t) KM4.t = setTimeout(kmFlush) as unknown as number; }
-// What a binding in an Edwin keymap is on the board: a board command, a prefix ('>' and the keymap), or 'edwin:NAME'.
-function kmCmd(def: unknown, from: string): string | null {
-  const Ed = FR.Ed!, L = FR.L!;
-  if (def instanceof Ed.Keymap) {
-    if (KM4.name.has(def)) return '>' + KM4.name.get(def);
-    if (!from.startsWith('leader')) return null;   // the board walks a sequence of keys only after the leader
-    const name = 'leader-edwin-' + (++KM4.made), store = new WbKeyStore();   // a prefix define-key made under the leader ("y a")
-    for (const [k, v] of def.map) store.set(k, v);
-    def.map = store; KM4.obj.set(name, def); KM4.name.set(def, name); WBKeys.MAPS[name] = []; KM4.dirty.add(name); store.owner = name;
-    return '>' + name;
-  }
-  if (def instanceof L.Sym) {
-    if (KM4.sym.has(def.name)) return KM4.sym.get(def.name)!;
-    let v: unknown; try { v = L.get(def.name); } catch {}
-    if (v instanceof Ed.Keymap) return kmCmd(v, from);
-    KM4.ext.set('edwin:' + def.name, def); return 'edwin:' + def.name;
-  }
-  if (KM4.cmdOf.has(def)) return KM4.cmdOf.get(def)!;
-  if (def === undefined || def === null || def === false) return null;
-  let nm = ''; try { nm = L.cmdName(def); } catch {}
-  const key = 'edwin:' + (nm && !/[\s#<]/.test(nm) ? nm : 'lambda-' + (KM4.ext.size + 1));
-  KM4.ext.set(key, def); return key;
-}
-export function kmFlush() {
-  KM4.t = 0; if (!FR.Ed) return;
-  const label = new Map<string, WBKeyRow>(); for (const rows of Object.values(WBKeys.MAPS)) for (const r of rows) if (!label.has(r[1])) label.set(r[1], r);
-  for (const name of [...KM4.dirty]) {
-    KM4.dirty.delete(name);
-    const km = KM4.obj.get(name); if (!km) continue;
-    const was = new Map(WBKeys.MAPS[name].map(r => [r[0], r])), rows: WBKeyRow[] = [];
-    for (const [key, def] of km.map) {
-      const cmd = kmCmd(def, name); if (!cmd) { FR.Ed.message(`${kmEdName(name)}: ${key} is not a board command or a wb- keymap; the board ignores it`); continue; }
-      const old = was.get(key), like = label.get(cmd);
-      rows.push(old && old[1] === cmd ? old : [key, cmd, like ? like[2] : cmd[0] === '>' ? 'prefix' : 'Edwin: ' + cmd.slice(6)]);
-    }
-    WBKeys.MAPS[name] = rows;
-  }
-  for (const [c, def] of KM4.ext) if (!KC[c]) KC[c] = () => kmRun(c);
-  WBKeys.reindex();
-  const r = WBKeys.check({ commands: new Set(Object.keys(KC)) });
-  if (r.errors.length) { console.warn('keys after define-key:', r.errors); FR.Ed.message(`Board keys: ${r.errors[0]}${r.errors.length > 1 ? ` (and ${r.errors.length - 1} more; see the console)` : ''}`); }
-  if (LEADER.on) leaderOpen(LEADER.prefix || undefined);
-}
+
+const VIEWS = ['canvas', 'ranger', 'graph', 'editor', 'outline', 'tasks', 'review', 'agents'];
+const DESK_KEYS = ')!@#$%^&*(';
 
 export function registerKeymap(): void {
-  // Only the shipped view shortcuts have dedicated commands. Runtime instances use wb-open-view.
-  const views: Record<string, KeyCmdFn> = {};
-  for (const [, c] of WBKeys.MAPS.global) if (c.startsWith('view.')) {
-    const id = c.slice(5), name = `wb-view-${id}` as const;
-    views[c] = () => FR.ready ? viewCommands.run(name).catch(e => toast(e.message || String(e))) : setView(id);
-  }
-  KC = {
-    ...PDF_KC,
-    'palette.open': () => { clearPalettePick(); openPalette(''); },
-    'palette.commands': () => { clearPalettePick(); openPalette('>'); },
-    'dock.toggle': () => toggleDockTerm(),
-    'pane.wider': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) + 80, true); },
-    'pane.narrower': () => { toggleSide(true); setPaneW((S.paneW || PANE_W) - 80, true); },
-    'tree.toggle': () => toggleTree(),
-    ...views,
-    'agents.next': () => meshMove(1), 'agents.prev': () => meshMove(-1), 'agents.enter': () => meshEnter(), 'agents.back': () => meshBack(),
-    'agents.source': () => $('#mesh-detail .mesh-switch')?.click(),
-    'agents.group': () => meshByTask.click(),
-    ...Object.fromEntries([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap(i => [['desk.' + i, () => deskGo(i)], ['desk.send.' + i, () => deskSend(i)],
-      ['desk.follow.' + i, () => deskSend(i, { follow: true })], ['desk.also.' + i, () => deskSend(i, { keep: true })]])),
-    'desk.prev': () => deskBack(), 'desk.new': () => deskNew(), 'desk.query': () => deskQueryAsk(), 'desk.rename': () => deskRename(), 'desk.pin': () => deskPin(),
-    'desk.off': () => deskSend(0), 'desk.which': () => deskAlso(), 'desk.delete': () => deskDelete(),
-    'desk.promote': () => deskPromote(), 'desk.sticky': () => deskSticky(), 'desk.layout': () => deskLayout(), 'desk.open': () => deskOpenFolder(), 'desk.revert': () => deskRevert(), 'desk.keep': () => deskSaveState(),
-    'attn.next': () => attnNext(), overlay: () => ovlToggle(), 'overlay.send': () => ovlSend(),
-    overview: (e, k, via) => { if (via === 'leader') leaveCard(LEADER.target); ovwOpen(); }, 'overview.close': () => ovwClose(), 'overview.go': () => ovwGo(),
-    'overview.left': () => ovwMove(-1, 0), 'overview.right': () => ovwMove(1, 0), 'overview.up': () => ovwMove(0, -1), 'overview.down': () => ovwMove(0, 1),
-    'overview.letter': (e, k) => ovwType(k!), 'overview.back': () => { OVW.q = OVW.q.slice(0, -1); ovwRender(); },
-    ...Object.fromEntries([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => ['overview.' + i, () => ovwGo(i)])),
-    ring: (e, k, via) => { if (via === 'leader') leaveCard(LEADER.target); ringOpen(); }, 'ring.next': () => ringStep(1), 'ring.prev': () => ringStep(-1),
-    'ring.go': () => ringDone(true), 'ring.close': () => ringDone(false), ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => ['ring.' + i, () => { if (i < RING.list.length) { RING.sel = i; ringDone(true); } }])),
-    'ws.last': () => wsToggleLast(),
-    esc: () => { if (VIEW === 'graph' && G.sel) graphSelect(null); else if (tool !== 'select') setTool('select'); else if (PICKED.size) pickClear(); else if (OVL.on) ovlHide(); else if (FOCUS.cur) focusHide(); else if (WS.cur) wsLeave(); else if (TAG_FILTER) tagFilter(''); else return false; },
-    help: () => { $('#help')!.hidden = false; },
-    'overlay.close': () => closeOverlays(),
-    // canvas
-    ...Object.fromEntries(([['left', 'h'], ['down', 'j'], ['up', 'k'], ['right', 'l']] as [string, CardNavDir][]).flatMap(([d, k]) => [['card.' + d, () => focusMove(k)], ['card.swap' + d[0].toUpperCase() + d.slice(1), () => swapWith(k)],
-      ['graph.' + d, () => graphMove(k)], ['arrange.' + d, () => arrangeMove(({ h: -1, l: 1 } as Partial<Record<CardNavDir, number>>)[k] || 0, ({ k: -1, j: 1 } as Partial<Record<CardNavDir, number>>)[k] || 0)]])),
-    'arrange.narrower': () => arrangeSize(-1, 0), 'arrange.wider': () => arrangeSize(1, 0), 'arrange.shorter': () => arrangeSize(0, -1), 'arrange.taller': () => arrangeSize(0, 1),
-    'arrange.done': () => arrangeDone(false), 'arrange.cancel': () => arrangeDone(true), arrange: () => arrangeOpen(),
-    hints: (e, k, via) => { if (via === 'leader') leaveCard(LEADER.target); hintsOpen('pick'); },
-    'hints.letter': (e, k) => hintsType(k!), 'hints.back': () => { HINTS.typed = HINTS.typed.slice(0, -1); for (const it of HINTS.items) it.el.hidden = !it.label.startsWith(HINTS.typed); }, 'hints.cancel': () => hintsClose(),
-    // the browser keeps these keys: its copy, cut and paste events reach the board's handlers (F-A32)
-    'clip.copy': () => false, 'clip.cut': () => false, 'clip.paste': () => false,
-    'card.actions': () => cardActions(), 'graph.actions': () => cardActions(), 'graph.open': () => graphOpen(),
-    'card.enter': () => { const n = activeNode(); if (!n) return false; n.kind === 'frame' ? wsEnter(n) : typeInto(n); },
-    'card.tab': () => { const n = activeNode(); if (!n) return false; focusOpen(n); },
-    'fold.toggle': (e, k, via) => { if (FOCUS.cur && via !== 'leader') return false; foldToggle(); },
-    'fold.cycle': (e, k, via) => { if (FOCUS.cur && via !== 'leader') return false; foldCycle(); },
-    'pan.left': () => panBy(-1, 0), 'pan.right': () => panBy(1, 0), 'pan.up': () => panBy(0, -1), 'pan.down': () => panBy(0, 1),
-    'zoom.in': () => zoomAt(VW() / 2, VH() / 2, 1.25), 'zoom.out': () => zoomAt(VW() / 2, VH() / 2, 0.8),
-    'zoom.card': () => { const n = activeNode(); if (!n) return toast('Select a card first: h j k l, or f for hints.'); jumpNode(n, 1); },
-    fit: () => fitAll(),
-    'camera.back': () => cameraHistory(camBack, camFwd),
-    'camera.forward': () => cameraHistory(camFwd, camBack),
-    compact: () => compact(PICKED.size ? 'selection' : 'all'),
-    'optimise.board': () => optimise(null),
-    'optimise.folder': () => { const f = activeFolderOf(); f ? optimise(f) : toast('Pick a folder or something inside one.'); },
-    tag: () => tagPrompt(activeNode()),
-    'selection.remove': () => { if (PICKED.size || SEL.strokes.size || SEL.shapes.size) removeSelection(); else if (selShape) removeShape(selShape); else return false; },
-    'undo.layout': () => { if (!(LAYOUT_UNDO || REMOVE_UNDO)) return false; LAYOUT_UNDO ? layoutUndo() : removeUndo(); },
-    'pan.hold': () => { setSpaceHeld(true); return false; },
-    ...Object.fromEntries(['select', 'rect', 'diamond', 'ellipse', 'arrow', 'area', 'pen', 'text', 'erase'].map(t => ['tool.' + t, () => setTool(t)])),
-    // leader
-    up: () => FOCUS.cur ? focusHide() : wsLeave(),
-    'tab.close': () => FOCUS.cur && focusClose(FOCUS.cur), 'tab.next': () => focusCycle(1), 'tab.prev': () => focusCycle(-1),
-    ...Object.fromEntries((['free', 'pack', 'tile', 'stack'] as FrameMode[]).flatMap(m => [['folder.' + m, () => folderMode(m)], ['folder.' + m + '*', () => folderMode(m, true)]])),
-    address: () => askName('Address (board:/path · fs:@host/dir · note:Title#Heading · tag:x · journal:2026/10/10 · link:Page)', currentAddr(), v => goAddr(v)),
-    fullscreen: () => toggleFullscreen(),
-    leave: () => leaveCard(LEADER.target),
-    cancel: () => {},
-    ...Object.fromEntries((['manual', 'process', 'fs', 'tag', 'journal', 'link'] as PerspName[]).map(p => ['persp.' + p, () => perspSet(p)])),
+  const { register, bind } = viewCommands;
+  const command = (name: `wb-${string}`, doc: string, handler: () => unknown, ...keys: string[]) => {
+    register(name, doc, () => { handler(); });
+    for (let i = 0; i < keys.length; i += 2) for (const key of keys[i + 1].split(' ')) bind(keys[i], key, name);
   };
-  { const missing = [...WBKeys.commands()].filter(c => !KC[c]); if (missing.length) console.error('keys: bound but not defined: ' + missing.join(', ')); }
-  cmd('Workspace: enter the active folder', () => { const n = (activeId && S.nodes[activeId]) as BoardNode | null; if (n?.kind === 'frame') wsEnter(n); else toast('Pick a folder first.'); }, '@card.enter');
-  cmd('Workspace: step out', () => wsLeave(), '@esc', () => !!WS.cur);
-  cmd('Workspace: switch…', () => { const list = wsTop(); askName('Workspace number: ' + list.map((f, i) => (i + 1) + ' ' + f.name).join('  ·  '), '', v => wsGo(+String(v).trim())); });
-  cmd('Workspace: last', () => wsToggleLast(), '@ws.last');
-  cmd('Focus: open the active node as a tab', () => { const n = activeId && S.nodes[activeId]; if (n) focusOpen(n); else toast('Pick a node first.'); }, '@card.tab');
-  cmd('Type into the active node', () => { const n = activeId && S.nodes[activeId]; if (n && n.kind !== 'frame') typeInto(n); else toast('Pick a node first.'); }, '@card.enter');
-  cmd('Focus: back to the canvas', () => focusHide(), '@esc', () => !!FOCUS.cur);
-  cmd('Focus: close this tab', () => focusClose(FOCUS.cur), '@tab.close', () => !!FOCUS.cur);
-  cmd('Focus: next tab', () => focusCycle(1), '@tab.next', () => FOCUS.tabs.length > 1);
-  cmd('Layout: optimise the board', onCanvas(() => optimise(null)), '@optimise.board');
-  cmd('Folder: next tile aspect ratio (⊞ again on a tiled folder)', onCanvas(() => { const n = activeId && S.nodes[activeId]; const f = n && (n.kind === 'frame' ? n : n.in && S.nodes[n.in] as FrameNode); f ? tileAspectCycle(f) : toast('Pick a folder or something inside one.'); }));
-  cmd('Layout: optimise the active folder', onCanvas(() => KC['optimise.folder']()), '@optimise.folder');
-  cmd('Fullscreen (browser)', () => toggleFullscreen(), '@fullscreen');
-  cmd('Leader key: which-key list', () => leaderOpen(), 'Ctrl-Space');
-  cmd('Hints: label the cards and buttons on screen, type one to pick it', () => KC.hints(), '@hints');
-  cmd('Card: actions of the selected card…', () => cardActions(), '@card.actions', () => !!activeNode());
-  cmd('Card: arrange it with the keys (move, resize)', onCanvas(() => arrangeOpen()), '@arrange', () => !!activeNode());
-  cmd('Zoom in', onCanvas(() => KC['zoom.in']()), '@zoom.in');
-  cmd('Zoom out', onCanvas(() => KC['zoom.out']()), '@zoom.out');
-  cmd('Zoom to the selected card', onCanvas(() => KC['zoom.card']()), '@zoom.card', () => !!activeNode());
-  for (const k of Object.keys(LEADERS) as LeaderName[]) cmd('Leader key: use ' + LEADERS[k].label, () => setLeader(k), '', () => leaderName() !== k);
+  const canvasCommand = (name: `wb-${string}`, doc: string, handler: () => unknown, ...keys: string[]) => {
+    register(name, doc, handler, undefined, undefined, 'canvas');
+    for (const key of keys) bind('canvas', key, name);
+  };
+  const target = (id?: string) => id === undefined ? activeNode() : S.nodes[id] || null;
+  const optionalId = { optional: 'string' } as const;
+  const optional = (name: `wb-${string}`, doc: string, handler: (id?: string) => unknown, map: string, key: string, when?: () => unknown) => {
+    register(name, doc, (id?: string) => { handler(id); }, optionalId, when);
+    bind(map, key, name);
+  };
+
+  command('wb-palette-open', 'Find anything (palette)', () => { clearPalettePick(); openPalette(''); }, 'global', 'C-k <super-k>', 'leader', '/');
+  command('wb-palette-commands', 'Find a command', () => { clearPalettePick(); openPalette('>'); }, 'global', 'C-S-p <super-shift-p> :');
+  command('wb-dock-toggle', 'Toggle the docked terminal', toggleDockTerm, 'global', 'C-` C-j <super-j>', 'term', 'C-`');
+  command('wb-pane-wider', 'Make the side pane wider', () => { toggleSide(true); setPaneW((S.paneW || PANE_W) + 80, true); }, 'global', 'C-M-[');
+  command('wb-pane-narrower', 'Make the side pane narrower', () => { toggleSide(true); setPaneW((S.paneW || PANE_W) - 80, true); }, 'global', 'C-M-]');
+  command('wb-tree-toggle', 'Toggle the folder tree', () => toggleTree(), 'global', 'M-b');
+  VIEWS.forEach((id, i) => bind('global', `M-${i + 1}`, `wb-view-${id}`));
+  command('wb-esc', 'Step out of the tool, selection, tab, workspace or tag filter', () => {
+    if (VIEW === 'graph' && G.sel) graphSelect(null);
+    else if (tool !== 'select') setTool('select');
+    else if (PICKED.size) pickClear();
+    else if (OVL.on) ovlHide();
+    else if (FOCUS.cur) focusHide();
+    else if (WS.cur) wsLeave();
+    else if (TAG_FILTER) tagFilter('');
+    else passKey();
+  }, 'global', 'ESC');
+  command('wb-help', 'Help: keys and gestures', openHelp, 'global', '?', 'leader', '?');
+  command('wb-overlay-close', 'Close the dialog', closeOverlays, 'dialog', 'ESC');
+
+  for (const [dir, key, dx, dy] of [['left', 'h', -1, 0], ['down', 'j', 0, 1], ['up', 'k', 0, -1], ['right', 'l', 1, 0]] as const) {
+    const upper = key.toUpperCase();
+    command(`wb-card-${dir}`, `Select the card to the ${dir}`, () => focusMove(key), 'canvas', key, 'leader', key);
+    command(`wb-card-swap${dir[0].toUpperCase()}${dir.slice(1)}`, `Swap with the card to the ${dir}`, () => swapWith(key), 'canvas', upper, 'leader', upper);
+    canvasCommand(`wb-pan-${dir}`, `Pan ${dir}`, () => panBy(dx, dy), `<${dir}>`);
+    command(`wb-arrange-${dir}`, `Move the card ${dir}`, () => arrangeMove(dx, dy), 'arrange', key);
+    command(`wb-overview-${dir}`, `Move ${dir} in the desk overview`, () => ovwMove(dx, dy), 'overview', `<${dir}>`);
+  }
+  command('wb-hints', 'Label visible cards and their actions', () => {
+    if (fromLeader()) leaveCard(leaderTarget());
+    hintsOpen('pick');
+  }, 'canvas', 'f', 'graph', 'f', 'leader', ';');
+  canvasCommand('wb-card-actions', 'Open actions of the selected card', cardActions, '.');
+  command('wb-arrange', 'Arrange the selected card with the keys', onCanvas(arrangeOpen), 'canvas', 'm');
+  optional('wb-card-enter', 'Enter the selected folder or type into the selected card', id => {
+    const n = target(id);
+    if (n) n.kind === 'frame' ? wsEnter(n) : typeInto(n); else passKey();
+  }, 'canvas', 'RET');
+  bind('leader', 'RET', 'wb-card-enter');
+  optional('wb-card-tab', 'Open the selected card as a focus tab', id => {
+    const n = target(id);
+    if (n) focusOpen(n); else passKey();
+  }, 'canvas', 'S-RET', activeNode);
+  bind('leader', 'f', 'wb-card-tab');
+  command('wb-fold-toggle', 'Fold or unfold the folder', () => { if (FOCUS.cur && !fromLeader()) passKey(); else foldToggle(); }, 'canvas', 'TAB', 'leader', 'TAB');
+  command('wb-fold-cycle', 'Fold the other folders or unfold all', () => { if (FOCUS.cur && !fromLeader()) passKey(); else foldCycle(); }, 'canvas', 'S-TAB', 'leader', 'S-TAB');
+  command('wb-zoom-in', 'Zoom in', onCanvas(() => zoomAt(VW() / 2, VH() / 2, 1.25)), 'canvas', '= +');
+  command('wb-zoom-out', 'Zoom out', onCanvas(() => zoomAt(VW() / 2, VH() / 2, 0.8)), 'canvas', '-');
+  optional('wb-zoom-card', 'Zoom to the selected card at 100%', id => {
+    const n = target(id);
+    if (!n) return toast('Select a card first: h j k l, or f for hints.');
+    onCanvas(() => jumpNode(n, 1))();
+  }, 'canvas', 'z', activeNode);
+  command('wb-fit', 'Fit everything', onCanvas(() => fitAll()), 'canvas', '!', 'leader', 'z');
+  command('wb-camera-back', 'Back to the previous view', onCanvas(() => cameraHistory(camBack, camFwd)), 'canvas', 'M-<left>');
+  command('wb-camera-forward', 'Go forward to the next camera position', onCanvas(() => cameraHistory(camFwd, camBack)), 'canvas', 'M-<right>');
+  command('wb-compact', 'Compact the selection, or everything if nothing is selected', onCanvas(() => compact(PICKED.size ? 'selection' : 'all')), 'canvas', 'c', 'leader', 'c');
+  command('wb-optimise-board', 'Optimise the board layout', onCanvas(() => optimise(null)), 'canvas', 'C', 'leader', 'o');
+  command('wb-optimise-folder', 'Optimise the active folder layout', onCanvas(() => {
+    const folder = activeFolderOf();
+    if (folder) optimise(folder); else toast('Pick a folder or something inside one.');
+  }), 'leader', 'O');
+  optional('wb-tag', 'Tag the active node…', id => tagPrompt(target(id)), 'canvas', '#');
+  bind('leader', '#', 'wb-tag');
+  canvasCommand('wb-selection-remove', 'Remove the selection', () => {
+    if (keyEvent()?.repeat) return;
+    if (PICKED.size || SEL.strokes.size || SEL.shapes.size) requestRemoveSelection();
+    else if (selShape) requestRemoveShape();
+    else passKey();
+  }, 'DEL', '<deletechar>');
+  canvasCommand('wb-undo-layout', 'Undo a layout change or removal', () => {
+    if (LAYOUT_UNDO) layoutUndo();
+    else if (REMOVE_UNDO) removeUndo();
+    else passKey();
+  }, 'C-z', '<super-z>');
+  // ClipboardEvents and native editing own copy, cut and paste, not a second set of key handlers.
+  canvasCommand('wb-pan-hold', 'Hold and drag to pan', holdPan, 'SPC');
+  for (const [key, name] of [['v', 'select'], ['r', 'rect'], ['d', 'diamond'], ['o', 'ellipse'], ['a', 'arrow'], ['s', 'area'], ['p', 'pen'], ['t', 'text'], ['e', 'erase']] as const) {
+    canvasCommand(`wb-tool-${name}`, `Select the ${name} tool`, () => setTool(name), key);
+  }
+
+  for (let i = 0; i <= 9; i++) {
+    const digit = String(i);
+    command(`wb-desk-${i}`, i === 0 ? 'Go to the Board' : `Go to desk ${i}`, () => deskGo(i), 'global', `M-${DESK_KEYS[i]}`, 'leader', digit);
+    command(`wb-desk-send-${i}`, i === 0 ? 'Take the selection off this desk' : `Send the selection to desk ${i}`, () => deskSend(i), 'leader-m', digit);
+    command(`wb-desk-follow-${i}`, `Send the selection to ${i === 0 ? 'the Board' : `desk ${i}`} and go there`, () => deskSend(i, { follow: true }), 'leader-M', digit);
+    if (i) command(`wb-desk-also-${i}`, `Keep the selection here and on desk ${i}`, () => deskSend(i, { keep: true }), 'leader-da', digit);
+    command(`wb-overview-${i}`, `Go to desk ${i} from the overview`, () => ovwGo(i), 'overview', digit);
+    if (i) command(`wb-ring-${i}`, `Go to recent place ${i}`, () => { if (i < RING.list.length) { RING.sel = i; ringDone(true); } }, 'ring', digit);
+  }
+  command('wb-desk-prev', 'Go to the previous desk', deskBack, 'leader', '`');
+  command('wb-desk-new', 'Make a new desk with the selection', () => deskNew(), 'leader-d', 'n');
+  command('wb-desk-query', 'Make or change a query desk', deskQueryAsk, 'leader-d', 'q');
+  command('wb-desk-rename', 'Rename this desk', deskRename, 'leader-d', 'r');
+  command('wb-desk-pin', 'Pin or unpin this desk', deskPin, 'leader-d', 'p');
+  command('wb-desk-off', 'Take the selection off this desk', () => deskSend(0), 'leader-d', 'x');
+  command('wb-desk-which', 'Show the desks holding the selected item', deskAlso, 'leader-d', 'i');
+  command('wb-desk-delete', 'Request deletion of this desk without removing its cards', () => deskDelete(true), 'leader-d', 'k');
+  command('wb-desk-promote', 'Promote the selection to the Board', deskPromote, 'leader-d', 'b');
+  command('wb-desk-sticky', 'Toggle the selected cards on every desk', deskSticky, 'leader-d', 's');
+  command('wb-desk-layout', 'Cycle the desk layout: free, tile, columns', deskLayout, 'leader-d', 't');
+  command('wb-desk-open', 'Open the active folder as a desk', deskOpenFolder, 'leader-d', 'o');
+  command('wb-desk-revert', 'Revert this desk to its saved state', deskRevert, 'leader-d', 'u');
+  command('wb-desk-keep', 'Make this the saved state of the desk', deskSaveState, 'leader-d', 'w');
+  command('wb-attn-next', 'Go to the next item that needs attention', attnNext, 'leader', '!');
+  command('wb-overlay', 'Toggle the scratch overlay', ovlToggle, 'leader', 'x');
+  command('wb-overlay-send', 'Move the selection into or out of the scratch overlay', ovlSend, 'leader-m', 'x');
+  command('wb-overview', 'Show an overview of every desk', () => {
+    if (fromLeader()) leaveCard(leaderTarget());
+    ovwOpen();
+  }, 'leader', 'g');
+  command('wb-overview-close', 'Leave the overview without moving', ovwClose, 'overview', 'ESC');
+  command('wb-overview-go', 'Go to the selected desk', () => ovwGo(), 'overview', 'RET');
+  command('wb-overview-back', 'Delete a letter from the overview search', () => { OVW.q = OVW.q.slice(0, -1); ovwRender(); }, 'overview', 'DEL');
+  command('wb-ring', 'Show recent desks, tabs and views', () => {
+    if (fromLeader()) leaveCard(leaderTarget());
+    ringOpen();
+  }, 'leader', 'w');
+  command('wb-ring-next', 'Select the next recent place', () => ringStep(1), 'ring', 'w TAB <down> <right>');
+  command('wb-ring-prev', 'Select the previous recent place', () => ringStep(-1), 'ring', 'W S-TAB <up> <left>');
+  command('wb-ring-go', 'Go to the selected recent place', () => ringDone(true), 'ring', 'RET SPC');
+  command('wb-ring-close', 'Close recent places without moving', () => ringDone(false), 'ring', 'ESC');
+  command('wb-hints-cancel', 'Close hints', hintsClose, 'hints', 'ESC');
+  command('wb-hints-back', 'Delete a letter from the hint', () => {
+    HINTS.typed = HINTS.typed.slice(0, -1);
+    for (const item of HINTS.items) item.el.hidden = !item.label.startsWith(HINTS.typed);
+  }, 'hints', 'DEL');
+  command('wb-arrange-narrower', 'Make the selected card narrower', () => arrangeSize(-1, 0), 'arrange', 'H');
+  command('wb-arrange-taller', 'Make the selected card taller', () => arrangeSize(0, 1), 'arrange', 'J');
+  command('wb-arrange-shorter', 'Make the selected card shorter', () => arrangeSize(0, -1), 'arrange', 'K');
+  command('wb-arrange-wider', 'Make the selected card wider', () => arrangeSize(1, 0), 'arrange', 'L');
+  command('wb-arrange-done', 'Keep the arrangement', () => arrangeDone(false), 'arrange', 'RET m');
+  command('wb-arrange-cancel', 'Restore the previous arrangement', () => arrangeDone(true), 'arrange', 'ESC');
+
+  command('wb-up', 'Hide the focus tab or leave the workspace', () => FOCUS.cur ? focusHide() : wsLeave(), 'leader', 'u');
+  optional('wb-tab-close', 'Close this focus tab', id => focusClose(id ?? FOCUS.cur), 'leader', 'q', () => !!FOCUS.cur);
+  command('wb-tab-next', 'Go to the next focus tab', () => focusCycle(1), 'leader', 'n');
+  command('wb-tab-prev', 'Go to the previous focus tab', () => focusCycle(-1), 'leader', 'p');
+  for (const [key, mode] of [['e', 'free'], ['b', 'pack'], ['t', 'tile'], ['s', 'stack']] as const) {
+    optional(`wb-folder-${mode}`, `Set the folder layout to ${mode}`, id => folderMode(mode, false, id), 'leader', key);
+    optional(`wb-folder-${mode}*`, `Set the folder and nested folder layouts to ${mode}`, id => folderMode(mode, true, id), 'leader', key.toUpperCase());
+  }
+  for (const [key, perspective] of [['m', 'manual'], ['p', 'process'], ['f', 'fs'], ['t', 'tag'], ['j', 'journal'], ['l', 'link']] as const) {
+    optional(`wb-persp-${perspective}`, `Switch to the ${perspective} perspective`, quiet => perspSet(perspective, quiet === 'quiet'), 'leader-v', key);
+  }
+  bind('leader', 'a', 'wb-address');
+  command('wb-fullscreen', 'Toggle browser fullscreen', toggleFullscreen, 'leader', 'F');
+  command('wb-leave', 'Leave the card without deselecting it', () => leaveCard(leaderTarget()), 'leader', 'ESC');
+  command('wb-cancel', 'Cancel the leader', leaderClose, 'leader', 'C-g');
+  command('wb-which-key', 'Show the leader bindings', () => leaderOpen());
+  for (const [name, key] of [['ctrl-space', 'C-SPC'], ['ctrl-alt-space', 'C-M-SPC'], ['f1', 'F1']] as const) {
+    register(`wb-leader-${name}`, 'Leader key: use ' + LEADERS[key].label, () => setLeader(key), undefined, () => leaderName() !== key);
+  }
+  command('wb-ws-last', 'Return to the last workspace', wsToggleLast);
+  command('wb-workspace-switch', 'Switch workspace…', () => {
+    const list = wsTop();
+    askName('Workspace number: ' + list.map((f, i) => (i + 1) + ' ' + f.name).join('  ·  '), '', v => wsGo(+String(v).trim()));
+  });
+  command('wb-tile-aspect-cycle', 'Cycle the tiled folder aspect ratio', onCanvas(() => {
+    const folder = activeFolderOf();
+    if (folder) tileAspectCycle(folder); else toast('Pick a folder or something inside one.');
+  }));
 }

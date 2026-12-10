@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { check, serveWebFixture, shot, sleep, state, until, watchErrors, webFixtureHost } from './shared.mts';
 import { H, api, dpage, newTerm, settled } from './daemon.mts';
-import { boardFiles } from './board-files.mts';
+import { boardFiles, seedBoardFiles } from './board-files.mts';
 
 const { browser } = state;
+const project = await seedBoardFiles();
 const p = await dpage();
 p.setDefaultTimeout(30_000);
 await p.waitForFunction(() => window.__perf?.frame?.online);
@@ -178,13 +179,13 @@ check('list_due tool', due.split('\n').length === 3, due);
 const cf = await p.evaluate(async () => window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'create_flashcard').run({ front: 'Q?', back: 'A', deck: 'test' }));
 const created = await until(async () => (await (await api('/api/cards')).json()).cards?.find((c: { front: string; deck: string; back: string }) => c.front === 'Q?' && c.deck === 'test' && c.back === 'A'));
 check('create_flashcard writes the requested front and back to the notes file', /^written to roam\/inbox\/cards\.md as \^/.test(cf) && created?.file === 'roam/inbox/cards.md', cf);
-// palette has the new commands
-const cmds = await p.evaluate(() => window.__canvas.CMDS.map((c: PaletteItem) => c.l).filter((l: string) => /Artifact|Review/.test(l)));
-check('palette commands', cmds.length >= 9, cmds.join(' | '));
 // N78's view is not conditional on the optional mesh API.
 await p.evaluate(() => window.__canvas.setView('agents'));
 check('N78: Agents is available without the mesh API', await p.evaluate(() => window.__canvas.S.view === 'agents' && !document.querySelector<HTMLElement>('#v-agents')!.hidden && !window.__canvas.INFO?.mesh));
-await p.evaluate(() => window.__canvas.setView('review'));
+await p.keyboard.press('Control+Space'); await p.keyboard.press('/');
+await p.locator('#pal-in').fill('>View: Review');
+await p.locator('#pal-list').getByText('View: Review', { exact: true }).click();
+check('The Review command in the palette opens the Review view', await until(() => p.locator('#v-review').isVisible()));
 // phone mode
 await p.setViewportSize({ width: 420, height: 800 }); await sleep(300);
 check('phone mode', (await p.evaluate(() => document.body.dataset.mode)) === 'phone');
@@ -255,19 +256,19 @@ check('closing the last tab hides the strip', !v10b.body && v10b.hidden && v10b.
   } finally { await tab.close(); }
 }
 await p.bringToFront();
-// optimiser: no overlapping top-level items afterwards, snapped to the grid, undoable
-v10 = await p.evaluate(() => {
+// optimiser: no overlapping top-level items afterwards, snapped to the grid
+v10 = await p.evaluate(async () => {
   const C = window.__canvas, S = C.S;
   const roots = () => Object.values<BoardNode>(S.nodes).filter(n => !n.in && !C.stashed(n));
   const a = roots()[0], b = roots()[1]; b.x = a.x + 10; b.y = a.y + 10; // force an overlap
-  C.optimise(null);
+  await window.L.call('wb-optimise-board');
   const rs = roots(); let overlaps = 0;
   const top = (k: BoardNode) => k.kind === 'frame' ? 32 : 0;
   for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) { const p = rs[i], q = rs[j]; if (p.x < q.x + q.w && q.x < p.x + p.w && p.y - top(p) < q.y + q.h && q.y - top(q) < p.y + p.h) overlaps++; }
   const snapped = rs.every(k => (k.x % 24 === 0) && ((k.y - top(k)) % 24 === 0 || k.y % 24 === 0));
-  return { n: rs.length, overlaps, snapped, undo: !!document.body && C.CMDS.some((c: PaletteItem) => c.l.startsWith('Layout: optimise')) };
+  return { n: rs.length, overlaps, snapped };
 });
-check('optimise the board: no overlaps, grid snapped', v10.n >= 3 && v10.overlaps === 0 && v10.snapped && v10.undo, JSON.stringify(v10));
+check('optimise the board: no overlaps, grid snapped', v10.n >= 3 && v10.overlaps === 0 && v10.snapped, JSON.stringify(v10));
 await p.keyboard.press('Control+z'); await sleep(300);
 // leader key
 await p.keyboard.press('Control+Space'); await sleep(200);
@@ -328,7 +329,7 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
     return { card: c(document.querySelector(`.node[data-id="${n}"] .hdr .name`)!.getBoundingClientRect()), folder: c(document.querySelector(`.frame[data-id="${f}"] .fname`)!.getBoundingClientRect()),
       bg: { x: Math.round(card.left + 20), y: Math.round(card.bottom + 120) }, inside: { x: Math.round(fr.left + 60), y: Math.round(fr.top + 80) } };
   }, ids);
-  const r = {} as { card: N65Menu; folder: N65Menu; bg: N65Menu; inside: N65Menu; shift: N65Menu; input: N65Menu; made: { dx: number; dy: number } | null; armed: { kept: boolean; open: boolean; sel: string | null | undefined }; deleted: boolean };
+  const r = {} as { card: N65Menu; folder: N65Menu; bg: N65Menu; inside: N65Menu; shift: N65Menu; input: N65Menu; made: { dx: number; dy: number } | null; confirmation: { kept: boolean; palette: boolean }; deleted: boolean };
   r.card = await rc(pts.card); await close();
   r.folder = await rc(pts.folder); await close();
   r.bg = await rc(pts.bg); await close();
@@ -340,19 +341,18 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   await p.evaluate(n => { const i = document.createElement('input'); i.id = 'rc-in'; i.style.cssText = 'position:relative;z-index:9'; window.__canvas.live[n].body.append(i); }, ids.n);
   const ip = await p.evaluate(() => { const b = document.getElementById('rc-in')!.getBoundingClientRect(); return { x: Math.round(b.left + 10), y: Math.round(b.top + b.height / 2) }; });
   r.input = await rc(ip);
-  await rc(pts.card); await pick('Delete'); await sleep(200);   // the first pick only asks again
-  r.armed = await p.evaluate(n => ({ kept: !!window.__canvas.S.nodes[n], open: !document.getElementById('palette')!.hidden,
-    sel: document.querySelector('#pal-list .pi.sel .l')?.textContent }), ids.n);
-  await pick('Delete: pick again to confirm'); await sleep(200);
+  await rc(pts.card); await pick('Delete');
+  r.confirmation = await p.evaluate(n => ({ kept: !!window.__canvas.S.nodes[n], palette: !document.getElementById('palette')!.hidden }), ids.n);
+  await p.locator('dialog.host-confirm:modal').getByRole('button', { name: 'Delete card', exact: true }).click();
   r.deleted = await p.evaluate(n => !window.__canvas.S.nodes[n], ids.n);
   await p.evaluate(({ f }) => { const C = window.__canvas; for (const k of C.kidsOf(f)) C.removeNode(k.id); C.removeNode(f); Object.assign(C.S.cam, window.__rcCam); C.applyCam(); }, ids);
   const has = (o: N65Menu, ...ls: string[]) => o.open && o.at && ls.every(l => o.labels.includes(l));
   const native = (o: N65Menu, before: number) => !o.open && o.cm.length === before + 1 && o.cm.at(-1) === false;
-  check('N65: right-click opens the palette at the pointer: a card\'s actions with Delete, a folder\'s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete removes the card on its second pick',
+  check('N65: right-click opens the palette at the pointer: a card\'s actions with Delete, a folder\'s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete asks for native confirmation',
     has(r.card, 'Delete', 'Tag…', 'Arrange: move and resize with the keys') && r.card.active === ids.n && Math.abs(r.card.x - pts.card.x) < 24 && Math.abs(r.card.y - pts.card.y) < 24
       && has(r.folder, 'Free', 'Workspace', 'Delete the folder (its items move up one level)') && !r.folder.labels.some(l => /unreachable|List this directory|click twice/.test(l)) && r.folder.active === ids.f
       && has(r.bg, 'New page here', 'New shell here', 'New folder here', 'Fit everything') && has(r.inside, 'New page here')
-      && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.armed.kept && r.armed.open && r.armed.sel === 'Delete: pick again to confirm' && r.deleted,
+      && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.confirmation.kept && !r.confirmation.palette && r.deleted,
     JSON.stringify({ pts, ...r }));
 }
 // N66 (F-A34): closing the menu gives the keys back to the shell; the menu key follows the keys (the dock's terminal),
@@ -385,8 +385,56 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' }); await sleep(150);
   await p.mouse.click(pts.out.x, pts.out.y); await sleep(150); r.outside = { keys: await keys(), open: (await st()).open };
   await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' }); await sleep(150);
-  await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('#pal-list .pi')].find(x => x.querySelector('.l')!.textContent === 'Copy')?.click()); await sleep(150);
+  const commandRow = (name: string) => p.locator(`#pal-list .pi[data-command="${name}"]`);
+  await commandRow('wb-terminal-copy').click(); await sleep(150);
   r.copy = await keys();
+  const previousCopy = await p.evaluateHandle(() => {
+    const L = window.L, previous = L.get('wb-terminal-copy');
+    L.evalText('(define-command (wb-terminal-copy) "N66 copy rebind." (interactive) (message "N66 copy rebind ran"))');
+    return previous;
+  });
+  try {
+    await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' });
+    await commandRow('wb-terminal-copy').click();
+    await p.waitForFunction(() => window.Ed.E.buffers.some(b => b.name === '*Messages*' && b.text.includes('N66 copy rebind ran')));
+    check('N66: terminal Copy in the context menu invokes the redefined Edwin command', !!await until(keys));
+  } finally { await previousCopy.evaluate(previous => window.L.set('wb-terminal-copy', previous)); await previousCopy.dispose(); }
+
+  await p.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(p.url()).origin });
+  const holdClipboard = () => p.evaluateHandle(() => {
+    const clipboard = navigator.clipboard, readText = clipboard.readText, gate = Promise.withResolvers<void>();
+    let read = false;
+    clipboard.readText = async () => {
+      const text = await readText.call(clipboard);
+      read = true; await gate.promise; return text;
+    };
+    return { get read() { return read; }, release() { clipboard.readText = readText; gate.resolve(); } };
+  });
+  const terminalInput = await p.evaluateHandle(id => {
+    const events: string[] = [], listener = window.__canvas.live[id].term.onData((data: string) => events.push(data));
+    return { events, listener };
+  }, ids.sh);
+  try {
+    await p.waitForFunction(id => { const b = window.__canvas.live[id].backend; return b.helloSeen && !b.dead; }, ids.sh);
+    await p.evaluate(() => navigator.clipboard.writeText('n66-clipboard'));
+    await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' });
+    await commandRow('wb-terminal-paste').click();
+    check('N66: terminal Paste uses the actual browser clipboard', !!await until(() => terminalInput.evaluate(o => o.events.some(text => text.includes('n66-clipboard')))));
+
+    await p.evaluate(() => navigator.clipboard.writeText('\n'));
+    const pending = await holdClipboard();
+    try {
+      await p.mouse.click(pts.term.x, pts.term.y, { button: 'right' });
+      await commandRow('wb-terminal-paste').click();
+      if (!await until(() => pending.evaluate(o => o.read))) throw new Error('The terminal Paste did not start a clipboard read');
+      await p.evaluate(id => window.__canvas.live[id].backend.end(true), ids.sh);
+      await p.waitForFunction(id => window.__canvas.live[id].backend.dead, ids.sh);
+      await pending.evaluate(o => o.release());
+      await p.waitForFunction(() => document.getElementById('toast')!.textContent!.includes('Paste cancelled: the terminal target changed'));
+      check('N66: a newline clipboard response cannot restart a terminal that ended during the request',
+        await p.evaluate(id => window.__canvas.live[id].backend.dead, ids.sh) && await terminalInput.evaluate(o => !o.events.some(text => text.includes('\r'))));
+    } finally { await pending.evaluate(o => o.release()); await pending.dispose(); }
+  } finally { await terminalInput.evaluate(o => o.listener.dispose()); await terminalInput.dispose(); }
   // the menu key with the keys in the docked terminal while the canvas shell stays the selected card
   await p.evaluate(() => { const C = window.__canvas; if (!(document.body.classList.contains('side-open') && C.S.sideTab === 'term')) C.toggleDockTerm(); });
   await sleep(500);
@@ -427,6 +475,58 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
       && r.f10.open && r.f10.title === 'Canvas' && pal(r.f10).includes('New page here') && Math.abs(r.f10.x - out2.x) < 24 && Math.abs(r.f10.y - out2.y) < 24
       && r.ink.n === 2 && r.ink.open && r.ink.title === 'Selection' && !r.status.open && r.status.native,
     JSON.stringify(r));
+
+  // Paste here is tied to the clicked Edwin window and coordinate, not the
+  // palette input, a subsequent buffer, or the cursor that was elsewhere.
+  await p.evaluate(async () => {
+    await window.__canvas.openView('editor-layout', { kind: 'scratch', id: 'N66 Clipboard' });
+    const b = window.Ed.E.current!;
+    b.pt = 0; window.L.call('insert', ['left right']); b.mark = 0; b.pt = 4; b.markActive = true;
+    window.Ed.scheduleRender();
+  });
+  const rightClickStart = async (prefix: string) => {
+    const point = await p.evaluate(prefix => {
+      const line = [...window.Ed.E.frame!.root.querySelectorAll('.ln')].find(el => el.textContent?.startsWith(prefix));
+      if (!line) throw new Error('The active Edwin frame did not render ' + prefix);
+      const glyph = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode()!;
+      const range = document.createRange();
+      range.setStart(glyph, 0); range.setEnd(glyph, 1);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left + rect.width * 0.2, y: rect.top + rect.height * 0.5 };
+    }, prefix);
+    await p.mouse.click(point.x, point.y, { button: 'right' });
+    const menu = await st();
+    if (!menu.open || !menu.items.some(([label]) => label === 'Paste here')) throw new Error('Expected Paste here in the Edwin menu: ' + JSON.stringify({ point, menu }));
+  };
+  await p.keyboard.press('Control+Space'); await p.keyboard.press('/');
+  await p.locator('#pal-in').fill('>wb-edwin-copy-region'); await commandRow('wb-edwin-copy-region').click();
+  check('N66: the generic palette can copy the region of its originating Edwin window', await p.evaluate(() => window.L.call('current-kill', [0])) === 'left');
+  await p.evaluate(() => { window.Ed.E.current!.pt = 10; return navigator.clipboard.writeText('HERE:'); });
+  await rightClickStart('left right');
+  await commandRow('wb-edwin-paste').click({ timeout: 5000 });
+  await p.waitForFunction(() => window.Ed.E.current!.text.startsWith('HERE:left right'), undefined, { timeout: 5000 });
+
+  const pendingEdwin = await holdClipboard();
+  try {
+    await rightClickStart('HERE:left right');
+    await commandRow('wb-edwin-paste').click();
+    if (!await until(() => pendingEdwin.evaluate(o => o.read))) throw new Error('Edwin Paste here did not start a clipboard read');
+    const original = await p.evaluateHandle(() => {
+      const b = window.Ed.E.current!;
+      window.Ed.E.frame!.showBuffer(window.L.call('get-buffer-create', ['N66 Other Clipboard Buffer']));
+      return b;
+    });
+    try {
+      await pendingEdwin.evaluate(o => o.release());
+      await p.waitForFunction(() => document.getElementById('toast')!.textContent!.includes('Paste cancelled: the Edwin target changed'));
+      check('N66: Paste here cannot write into either buffer after its window changes buffers',
+        await original.evaluate(b => b.text === 'HERE:left right') && await p.evaluate(() => window.Ed.E.current!.text) === '');
+    } finally { await original.dispose(); }
+  } finally {
+    await pendingEdwin.evaluate(o => o.release()); await pendingEdwin.dispose();
+    await p.context().clearPermissions();
+    await p.evaluate(() => window.__canvas.openView('canvas'));
+  }
 }
 await p.evaluate(() => (document.activeElement as HTMLElement | null)!.blur());
 await p.evaluate(() => { const C = window.__canvas; const f = C.wsTop()[0]; C.wsEnter(f, true); });
@@ -524,7 +624,12 @@ sep = await p.evaluate(() => {
   return { overlap: ov(C.footprint(lab), C.footprint(page)), mode: lab.mode || 'free', moved: page.x !== lab.x + 20 || page.y !== lab.y + 60 };
 });
 check('unfolding a package pushes what sat in its place', !sep.overlap && sep.mode !== 'stack', JSON.stringify(sep));
-sep = await p.evaluate(() => { const C = window.__canvas; C.CMDS.find((c: PaletteItem) => c.l.startsWith('Layout: keep a boundary')).run(); const off = C.S.noOverlap === false; C.CMDS.find((c: PaletteItem) => c.l.startsWith('Layout: keep a boundary')).run(); return { off, on: C.S.noOverlap !== false }; });
+sep = await p.evaluate(async () => {
+  const { S } = window.__canvas;
+  await window.L.call('wb-layout-toggle-boundary'); const off = S.noOverlap === false;
+  await window.L.call('wb-layout-toggle-boundary');
+  return { off, on: S.noOverlap !== false };
+});
 // a real mouse drag of a folder tab onto another folder: it lands inside, and nothing overlaps at any level afterwards
 const noOverlapAnywhere = () => p.evaluate(() => {
   const C = window.__canvas, S = C.S; const ov = (A: BoardPoint & BoardSize, B: BoardPoint & BoardSize) => A.x < B.x + B.w && B.x < A.x + A.w && A.y < B.y + B.h && B.y < A.y + A.h;
@@ -570,12 +675,14 @@ st = await p.evaluate(() => { const C = window.__canvas, S = C.S; const kid = C.
   return { derived, manualGone, dim, chip, persp, refused, back, inOk, posOk, noDerived, kid }; });
 check('process perspective derives a folder per spawning shell, nested as the spawn tree', st.persp === 'process' && st.manualGone && st.chip && st.dim > 0 && st.derived.some((d: { owner?: string; derived?: string; kids: string }) => d.owner === 'ops' && d.derived === 'process' && d.kids === 'build,logs,ops') && st.derived.some((d: { owner?: string; derived?: string; kids: string }) => d.owner === 'labsh' && d.kids === ['labsh', st.kid].sort().join()), JSON.stringify(st));
 check('a drop into a derived folder is refused; back to manual restores folders, membership and positions exactly', st.refused && st.back && st.inOk && st.posOk && st.noDerived, JSON.stringify(st));
-const { project } = await boardFiles(p);
+await boardFiles(p, project);
 // ---- addresses, one navigator over every relation, the hash, the tag perspective
 // Use a note with known indexed headings and an explicit block anchor, independent of the seed pages' filenames.
 await appendNote('nav-index.md', '---\ntitle: nav-index\n---\n# Navigation\n\n## Rollout\n\n- Code freeze ^freeze\n\n## Ideas\n');
-await p.waitForFunction(async () => { const c = window.__canvas; await c.notesLoad(true); return c.addrToKey('note:nav-index#Rollout') && c.addrToKey('note:^freeze'); });
-await p.waitForFunction(() => window.__canvas.rgEntries('fs:~').length > 0);
+await p.waitForFunction(async () => { const c = window.__canvas; await c.notesLoad(true); return c.addrToKey('note:nav-index#Rollout') && c.addrToKey('note:^freeze'); })
+  .catch(cause => { throw new Error('Navigator did not resolve nav-index.md’s Rollout heading and freeze anchor', { cause }); });
+await p.waitForFunction(() => window.__canvas.rgEntries('fs:~').some((entry: RgEntry) => entry.name === 'files' && entry.dir))
+  .catch(cause => { throw new Error('Navigator did not list the seeded files directory under fs:~', { cause }); });
 const cdShell = await newTerm(p, 'cdsh');
 st = await p.evaluate(async ({ y, ym, project }) => { const C = window.__canvas, S = C.S; await C.notesLoad(true);
   const addrs = ['fCW', 'fMach', 'build'].map(id => C.addrOf(S.nodes[id]));
@@ -699,11 +806,14 @@ await p.evaluate(() => { const C = window.__canvas; C.setView('graph'); });
 await sleep(600);
 st = await p.evaluate(() => { const C = window.__canvas; const id = [...C.G.N.keys()][0]; C.graphSelect?.(id); return { sel: C.G.sel, card: !document.querySelector<HTMLElement>('#g-card')!.hidden, x: !!document.querySelector('#g-card .gc-x'), hint: document.querySelector('#g-card .gc-hint')?.textContent || '' }; });
 await p.keyboard.press('Escape'); await sleep(100);
-const gs = await p.evaluate(() => { const C = window.__canvas; const r: Record<string, unknown> = { sel: C.G.sel, card: !document.querySelector<HTMLElement>('#g-card')!.hidden }; C.graphSelect([...C.G.N.keys()][0]); document.querySelector<HTMLElement>('#g-card .gc-x')!.click(); r.afterX = C.G.sel;
-  C.cardActions(); r.pal = !document.getElementById('palette')!.hidden; return r; });   // N66: '.' with nothing selected lists no stale buttons
-if (gs.pal) { await p.keyboard.press('Escape'); await sleep(100); }
+const gs = await p.evaluate(() => { const C = window.__canvas; const r = { sel: C.G.sel, card: !document.querySelector<HTMLElement>('#g-card')!.hidden }; C.graphSelect([...C.G.N.keys()][0]); document.querySelector<HTMLElement>('#g-card .gc-x')!.click(); return r; });
+await until(() => p.evaluate(() => window.__canvas.G.sel === null));
+const afterX = await p.evaluate(() => window.__canvas.G.sel);
+await p.keyboard.press('.');
+const graphPalette = await p.locator('#palette').isVisible();
+if (graphPalette) { await p.keyboard.press('Escape'); await sleep(100); }
 await p.evaluate(() => window.__canvas.setView('canvas'));
-check('graph: a selection shows a card with ✕ and a hint; Esc clears it, so does ✕; then \'.\' opens no palette (N66)', st.sel && st.card && st.x && /Esc, ✕ or a click on empty space/.test(st.hint) && gs.sel === null && !gs.card && gs.afterX === null && !gs.pal, JSON.stringify({ st, gs }));
+check('graph: a selection shows a card with ✕ and a hint; Esc clears it, so does ✕; then \'.\' opens no palette (N66)', st.sel && st.card && st.x && /Esc, ✕ or a click on empty space/.test(st.hint) && gs.sel === null && !gs.card && afterX === null && !graphPalette, JSON.stringify({ st, gs, afterX, graphPalette }));
 // The graph selection card does not offer an assistant.
 await p.evaluate(() => window.__canvas.setView('graph')); await sleep(600);
 st = await p.evaluate(() => { const C = window.__canvas; C.graphSelect([...C.G.N.keys()][0]);
@@ -712,8 +822,8 @@ st = await p.evaluate(() => { const C = window.__canvas; C.graphSelect([...C.G.N
 await p.evaluate(() => window.__canvas.setView('canvas'));
 check('graph: the card offers no Ask assistant', st.card && !st.ask, JSON.stringify(st));
 // the palette's Fullscreen: headless Chromium refuses a request without a user gesture; that is a toast, not an unhandled rejection
-st = await p.evaluate(async () => { const C = window.__canvas; let unhandled = 0; const on = () => { unhandled++; }; addEventListener('unhandledrejection', on);
-  document.querySelector('#toast')!.textContent = ''; C.CMDS.find((c: PaletteItem) => c.l === 'Fullscreen (browser)').run(); await new Promise(r => setTimeout(r, 300));
+st = await p.evaluate(async () => { let unhandled = 0; const on = () => { unhandled++; }; addEventListener('unhandledrejection', on);
+  document.querySelector('#toast')!.textContent = ''; await window.L.call('wb-fullscreen'); await new Promise(r => setTimeout(r, 300));
   const r = { unhandled, full: !!document.fullscreenElement, toast: document.querySelector('#toast')!.textContent };
   if (document.fullscreenElement) await document.exitFullscreen().catch(() => {}); removeEventListener('unhandledrejection', on); return r; });
 check('Fullscreen (browser): a refused request says so in a toast and leaves no unhandled rejection', st.unhandled === 0 && (st.full || st.toast === 'Fullscreen is not available here.'), JSON.stringify(st));
