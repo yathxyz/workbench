@@ -44,7 +44,6 @@ export class LayoutGroup {
     }
   }
   private append(state: SavedTab) {
-    if (this.tabs.length >= TAB_LIMIT) throw new Error('This group already has 64 tabs');
     const button = el('button', 'layout-tab', label(state.target)), panel = el('div', 'layout-tab-panel');
     panel.id = uid('layout-tab-'); panel.setAttribute('role', 'tabpanel'); panel.hidden = panel.inert = true;
     button.id = panel.id + '-label'; button.type = 'button'; button.setAttribute('role', 'tab'); button.setAttribute('aria-controls', panel.id);
@@ -89,7 +88,16 @@ export class LayoutGroup {
   async open(request: JsonObject, focus = true) {
     if (this.current) this.capture(this.current);
     const target = targetOf(request);
-    const tab = this.tabs.find(t => same(t.state.target, target)) ?? this.append({ target });
+    let tab = this.tabs.find(t => same(t.state.target, target));
+    if (!tab) {
+      if (this.tabs.length >= TAB_LIMIT) {
+        // Targeted entry leaves the old selection parked. Restore it only if
+        // the target cannot be admitted, and without taking focus.
+        if (this.current?.panel.hidden) this.show();
+        throw new Error(`This group already has ${TAB_LIMIT} tabs`);
+      }
+      tab = this.append({ target });
+    }
     const opening = this.display(tab, focus, request); this.changed(); await opening;
   }
   async select(index: number) {
