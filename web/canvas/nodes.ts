@@ -2,7 +2,7 @@ import { ask } from '../board/connection';
 import { DESK, dirty, OVL, viewSave } from '../board/persistence';
 import { animateTo, cam, camTarget, cancelCardFlight, lastLod, leaveFocus, pushHistory, s2w, w2s } from './camera';
 import { activate, deactivate, mount, mountRestored, renderTree, updateAllTitles } from './cards';
-import { flowPipe, renderEdges, renderLinks } from './edges';
+import { extractEdges, flowPipe, renderEdges, renderLinks } from './edges';
 import { frameTouchDrop } from './input';
 import { containerAt, depthOf, placeAny, relayout, restack, SEP, separate } from './layout';
 import { ignoreRemoval, rememberRemoval } from './removal';
@@ -158,10 +158,7 @@ export function removeCards(nodes: BoardNode[]): () => void {
   const restoreSticky = S.sticky && extractOrdered(S.sticky, ids);
   if (!S.sticky?.length) delete S.sticky;
   const restoreOverlay = extractOrdered(OVL.ids, ids);
-  const restoreEdges = extractOrdered(S.edges, new Set(S.edges.filter(e => {
-    if (!ids.has(e.from) && !ids.has(e.to)) return false;
-    track(e.from); track(e.to); return true;
-  })));
+  const restoreEdges = extractEdges(new Set(S.edges.filter(e => ids.has(e.from) || ids.has(e.to))));
   const restoreStrokes = extractOrdered(S.strokes, new Set(S.strokes.filter(s => {
     if (!s.owner || !ids.has(s.owner)) return false;
     SEL.strokes.delete(s.id);
@@ -309,7 +306,7 @@ export function removeCards(nodes: BoardNode[]): () => void {
     if (samePlace) for (const { n, apply } of layout) if (S.nodes[n.id] === n) { apply(); placeAny(n); }
     for (const { sh, apply } of shapeLayout) if (S.shapes.includes(sh)) apply();
     restoreArrowEnds(same);
-    restoreEdges(S.edges, e => same(e.from) && same(e.to) && !S.edges.some(x => x.id === e.id));
+    restoreEdges();
     restoreStrokes(S.strokes, s => restored.has(s.owner!) && !S.strokes.some(x => x.id === s.id));
     for (const { n, z, session } of cards) if (restored.has(n.id)) {
       restoreCardSession(n, session);

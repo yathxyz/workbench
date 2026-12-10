@@ -71,6 +71,32 @@ export function renderEdges() {
 }
 export function renderLinks() { renderEdges(); renderShapes(); }
 
+// Capture the original endpoints before either card is unmounted. Respect both
+// kinds of collision, including two candidates in the same batch of removed links.
+export function extractEdges(edges: ReadonlySet<Edge>): () => void {
+  if (!edges.size) return () => {};
+  const endpoints = new Map<string, BoardNode>();
+  for (const e of edges) {
+    endpoints.set(e.from, S.nodes[e.from]); endpoints.set(e.to, S.nodes[e.to]);
+  }
+  const reinsert = extractOrdered(S.edges, edges);
+  return () => {
+    const ids = new Set<string>(), pairs = new Map<string, Set<string>>();
+    const occupy = (e: Edge) => {
+      ids.add(e.id);
+      const dest = pairs.get(e.from);
+      if (dest) dest.add(e.to); else pairs.set(e.from, new Set([e.to]));
+    };
+    for (const e of S.edges) occupy(e);
+    reinsert(S.edges, e => {
+      if (!S.nodes[e.from] || S.nodes[e.from] !== endpoints.get(e.from) ||
+          !S.nodes[e.to] || S.nodes[e.to] !== endpoints.get(e.to) ||
+          ids.has(e.id) || pairs.get(e.from)?.has(e.to)) return false;
+      occupy(e); return true;
+    });
+  };
+}
+
 export function registerEdges() {
   const selection = { optional: 'string' } as const;
   const change = (id: string | undefined, type: EdgeType | 'cycle') => {
@@ -81,9 +107,9 @@ export function registerEdges() {
   viewCommands.register('wb-edge-delete', 'Remove the connection under the pointer', id => {
     if (ignoreRemoval()) return;
     const edge = S.edges.find(e => e.id === id); if (!edge || edge.persp) return;
-    const reinsert = extractOrdered(S.edges, new Set([edge]));
+    const restore = extractEdges(new Set([edge]));
     renderEdges(); updateAllTitles();
-    rememberRemoval('connection', () => { reinsert(S.edges); renderEdges(); updateAllTitles(); });
+    rememberRemoval('connection', () => { restore(); renderEdges(); updateAllTitles(); });
   }, selection, () => false, 'canvas');
   viewCommands.register('wb-edge-cycle', 'Cycle the type of the connection under the pointer', id => change(id, 'cycle'), selection, () => false, 'canvas');
   for (const type of ['spawn', 'pipe', 'ref'] as const) {

@@ -136,3 +136,27 @@ await section('Desk undo restores current and saved arrangements, pin, and camer
       isDeepStrictEqual(pinnedBack.desk.saved, pinned.desk?.saved) && isDeepStrictEqual(pinnedBack.cam, pinned.cam));
   } finally { await p.close(); }
 });
+
+await section('Undo does not add a connection over a newer connection or onto a different card', async () => {
+  const p = await newDaemonPage({ isolated: true });
+  try {
+    await openBoard(p);
+    const before = await snapshot(p);
+    for (const change of ['new pair', 'occupied id', 'replaced endpoint'] as const) {
+      await p.evaluate(board => window.__canvas.boardAdopt(board), before);
+      await command(p, 'wb-edge-delete', 'pipe');
+      await p.evaluate(change => {
+        const c = window.__canvas;
+        if (change === 'new pair') c.AGENT_TOOLS.find((t: AgentTool) => t.name === 'link_nodes').run({ from: 'First fixture', to: 'Second fixture', type: 'pipe' });
+        else if (change === 'occupied id') c.S.edges.push({ id: 'pipe', from: 'second', to: 'first', type: 'pipe' });
+        else {
+          const replacement = { ...c.S.nodes.second, name: 'Another page' };
+          c.removeNode('second'); c.addNode(replacement);
+        }
+      }, change);
+      const current = (await snapshot(p)).edges;
+      await undo(p);
+      check(`Connection undo respects ${change}`, isDeepStrictEqual((await snapshot(p)).edges, current));
+    }
+  } finally { await p.close(); }
+});
