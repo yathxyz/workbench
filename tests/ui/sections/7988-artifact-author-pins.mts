@@ -17,7 +17,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
   const requests: { url: string; method: string; headers: Record<string, string> }[] = [];
   try {
     await p.context().addCookies([{ name: 'author-fixture', value: 'local', url: cdn, secure: true, sameSite: 'None' }]);
-    await p.route('https://cdn.jsdelivr.net/**', async route => {
+    await p.route(cdn + '**', async route => {
       const request = route.request(), url = request.url();
       requests.push({ url, method: request.method(), headers: await request.allHeaders() });
       if (rejectDownloads || (url !== js && url !== css)) return route.abort();
@@ -65,7 +65,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
     await publish();
     await fetch.waitFor().catch(async () => { throw new Error('Missing author review: ' + await p.locator('#toast').textContent()); });
     check('Review lists distinct URLs and does not fetch until the host activates Fetch pins',
-      await dialog.locator('li bdi').allTextContents().then(urls => urls.join(' ') === `${js} ${css}`) && !requests.length);
+      await dialog.locator('li bdi').allTextContents().then(urls => urls.join(' ') === `${js} ${css}`) && !requests.length, requested(0));
     await p.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     check('Escape before fetching leaves both the published artifact and editing page unchanged',
