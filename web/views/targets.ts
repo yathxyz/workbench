@@ -2,12 +2,22 @@
 const fields: Record<string, readonly string[]> = {
   file: ['path', 'line?', 'pos?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
   brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos'],
+  'brain-search': ['q'], 'org-id': ['id'], 'held-note': ['id'], 'held-notes': [],
   session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
   node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
 };
 
-export function validBrainTaskId(id: unknown): id is string {
+export function validBrainId(id: unknown): id is string {
   return typeof id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+}
+
+// Keep the service's Unicode character bound; never truncate into a different lookup.
+export function validBrainQuery(q: unknown): q is string {
+  return typeof q === 'string' && q.length <= 400 && q.isWellFormed() &&
+    !q.includes('\0') && (q.length <= 200 || [...q].length <= 200);
+}
+export function validOrgId(id: unknown): id is string {
+  return validBrainQuery(id) && !!id && !/[\s/\\?#%\u0000-\u001f\u007f-\u009f]/u.test(id);
 }
 
 export function validAgendaDate(value: unknown): value is string {
@@ -44,10 +54,14 @@ export function targetKind(target: JsonObject): string {
     const value = target[key];
     const valid = key === 'days' ? typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
       : key === 'epoch' || key === 'pos' || key === 'line' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' ? 1 : 0)
+      : key === 'q' ? validBrainQuery(value)
       : typeof value === 'string' && (value.length > 0 || key === 'text') && value.length <= 8192 && !value.includes('\0');
     if (!valid) throw new Error(`Invalid ${target.kind} field: ${key}`);
   }
   for (const key of schema) if (!key.endsWith('?') && !Object.hasOwn(target, key)) throw new Error(`Missing ${target.kind} field: ${key}`);
+  if ((target.kind === 'brain' || target.kind === 'held-note') && !validBrainId(target.id))
+    throw new Error('Expected the full Brain record ID.');
+  if (target.kind === 'org-id' && !validOrgId(target.id)) throw new Error('Invalid Org identifier.');
   if (target.kind === 'agenda') {
     if (target.arrangement !== 'columns' && target.arrangement !== 'week' && target.arrangement !== 'open-tasks-by-state')
       throw new Error('Unknown task arrangement');

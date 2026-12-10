@@ -64,7 +64,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'outline' | 'tasks' | 'review' | 'agents' | `artifact:${string}`;
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'outline' | 'tasks' | 'records' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
@@ -757,7 +757,7 @@ interface EdwinFrame {
 interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
-  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown };
+  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;

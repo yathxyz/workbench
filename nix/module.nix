@@ -693,13 +693,13 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "https://brain.example.org/services/brain/";
-        description = "Brain HTTP(S) base URL for the browser's Tasks view. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
+        description = "Brain HTTP(S) base URL for Tasks and Brain records. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
       };
       tokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-token";
-        description = "Absolute path as a string (not a Nix path literal) to the root-readable Brain bearer token file, loaded into wb-web with LoadCredential. Use a token that can write tasks and read the change feed (a Brain tasks-only token cannot read the feed).";
+        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Tasks needs task access and the change feed. Records uses only the reads and held-note edits already permitted to this token; an unavailable operation does not obtain another credential.";
       };
     };
 

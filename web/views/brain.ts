@@ -1,8 +1,9 @@
 import { appPath } from '../core/urls';
 import { hFetch } from '../places/filesystem';
+import { validBrainId } from './targets';
 
-// Workbench's task-only, same-origin Brain interface. Reads are snapshots; writes
-// name the revision that was edited and are never retried by the client.
+// Workbench's same-origin Brain interface. Reads are snapshots; writes name
+// the revision that was edited and are never retried by the client.
 export type BrainTask = {
   id: string; number: string; revision: number; title: string; body?: string; tags: string[];
   props: { state: string; priority?: string | null; due?: string | null; scheduled?: string | null };
@@ -11,17 +12,55 @@ export type BrainTask = {
 type BrainAgenda = { overdue: BrainTask[]; dated: Record<string, BrainTask[]>; next: BrainTask[] };
 export type BrainFields = { title?: string; body?: string; state?: string; priority?: string | null; due?: string | null; scheduled?: string | null; tags?: string[]; add_tags?: string[]; remove_tags?: string[] };
 export type BrainFilter = { q: string; tag: string; state: string };
+export type BrainRecordRow = {
+  id: string; kind: string; title: string | null; tags: string[]; trust: string; updated_at: string; snippet?: string | null;
+};
+export type BrainRecordList = { records: BrainRecordRow[]; truncated: boolean };
+export type BrainRecordLink = { id: string; kind: string; title: string | null; rel: string; forward: boolean };
+export type BrainRecord = BrainRecordRow & {
+  body: string; revision: number; held: boolean; links: BrainRecordLink[];
+  history: { revision: number; title: string | null; trust: string; written_at: string }[] | null;
+};
+export type HeldNote = BrainRecord & { held: true; kind: 'note' };
+export const isHeldNote = (record: BrainRecord): record is HeldNote => record.held === true && record.kind === 'note';
+
 export class BrainHttpError extends Error {
   readonly code: string; readonly status: number;
   constructor(message: string, code: string, status: number) { super(message); this.code = code; this.status = status; }
 }
-async function request<T>(path: string, method = 'GET', body?: BrainFields & { expect_revision?: number }, signal?: AbortSignal): Promise<T> {
-  const r = await hFetch(null, '/api/brain/' + path, { method, signal, ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
+async function request<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
+  const r = await hFetch(null, '/api/brain/' + path, { method, signal, mode: 'same-origin', redirect: 'error',
+    ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
   const value = await r.json().catch(() => null);
   if (!r.ok || !value) throw new BrainHttpError(value?.error || 'brain is unavailable', value?.code || '', r.status);
   return value;
 }
+async function recordRequest(route: 'records' | 'held-notes', id: string, signal?: AbortSignal, edit?: { body: string; expect_revision: number }): Promise<BrainRecord> {
+  if (!validBrainId(id)) throw new Error('Expected the full Brain record ID.');
+  const record = await request<BrainRecord>(route + '/' + id.toLowerCase(), edit ? 'PATCH' : 'GET', edit, signal);
+  if (!validBrainId(record.id) || record.id.toLowerCase() !== id.toLowerCase()) throw new Error('Brain returned a different record.');
+  return record;
+}
 export const brainClient = {
+  records(q: string, signal?: AbortSignal): Promise<BrainRecordList> {
+    return request('records?' + new URLSearchParams({ q }), 'GET', undefined, signal);
+  },
+  record(id: string, signal?: AbortSignal): Promise<BrainRecord> {
+    return recordRequest('records', id, signal);
+  },
+  async recordByOrgId(value: string, signal?: AbortSignal): Promise<BrainRecord> {
+    const record = await request<BrainRecord>('records/by-org-id?' + new URLSearchParams({ value }), 'GET', undefined, signal);
+    if (!validBrainId(record.id)) throw new Error('Brain returned a record without a full ID.');
+    return record;
+  },
+  heldNotes(signal?: AbortSignal): Promise<BrainRecordList> {
+    return request('held-notes', 'GET', undefined, signal);
+  },
+  async saveHeldNote(id: string, body: string, expectRevision: number): Promise<HeldNote> {
+    const record = await recordRequest('held-notes', id, undefined, { body, expect_revision: expectRevision });
+    if (!isHeldNote(record)) throw new Error('Brain did not return a held note.');
+    return record;
+  },
   async tasks({ q, tag, state }: BrainFilter, signal?: AbortSignal) {
     const limit = 100, params = new URLSearchParams({ state: state || 'all', limit: String(limit) });
     if (q) params.set('q', q);

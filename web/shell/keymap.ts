@@ -36,7 +36,7 @@ export function frKeymaps() {
   const { Ed, L } = window;
   if (installed === L) return;
   installed = L;
-  for (const name of ['board', 'workspace', 'tab', 'editor', 'outline', 'text', 'ranger', 'review', 'tasks', 'pdf', 'palette']) keymap(name);
+  for (const name of ['board', 'workspace', 'tab', 'editor', 'outline', 'text', 'ranger', 'review', 'tasks', 'records', 'pdf', 'palette']) keymap(name);
   const leader = keymap('leader');
   for (const [key, name] of [['m', 'leader-m'], ['M', 'leader-M'], ['d', 'leader-d'], ['v', 'leader-v'], [':', 'extended'], ['V', 'views']]) {
     Ed.defineKey(leader, key, keymap(name));

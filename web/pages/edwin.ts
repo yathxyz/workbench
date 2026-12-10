@@ -22,7 +22,7 @@ import { edRetry } from '../views/editor';
 import { fileView, followFile } from '../views/file-links';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
 import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
-import { validBrainTaskId } from '../views/targets';
+import { validBrainId, validOrgId } from '../views/targets';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
@@ -361,20 +361,23 @@ function frDisplay({ buf }: { buf?: unknown }): boolean {
   return true;
 }
 
-// Markdown's inline links also run this Org command. Leave generic brain:
-// links native: their UUIDs do not distinguish tasks from other Brain records.
+// Both Markdown and Org use this command. Org identifiers and Brain record
+// UUIDs have different namespaces, even when their spelling happens to match.
 function frLinkCommand() {
   const L = FR.L!, Ed = FR.Ed!, org = window.Org;
   const nativeOpen = L.get('org-open-at-point');
-  L.CMD('org-open-at-point', '', '', 'Open the link at point. task: links open a task by its full Brain ID.', () => {
+  L.CMD('org-open-at-point', '', '', 'Open the link at point. task: opens Tasks; brain: and id: open Brain records.', () => {
     const frame = Ed.E.frame;
     if (!frame) return L.apply(nativeOpen);
     const target = org.linkAt(frame.buffer, frame.point())?.target.trim();
     const nav = viewNavigation;
-    if (target?.startsWith('task:')) {
-      const id = target.slice('task:'.length);
-      if (!validBrainTaskId(id)) return L.signal('user-error', 'A task: link requires the full Brain task ID.');
-      queueMicrotask(() => { if (nav === viewNavigation) void openView('tasks', { kind: 'brain', id }).catch(() => {}); });
+    const ref = target && /^(task|brain|id):(.*)$/s.exec(target);
+    if (ref) {
+      const [, scheme, id] = ref;
+      if (scheme === 'id' ? !validOrgId(id) : !validBrainId(id)) return L.signal('user-error',
+        scheme === 'id' ? 'Invalid Org identifier.' : scheme === 'task' ? 'A task: link requires the full Brain task ID.' : 'A brain: link requires the full Brain record ID.');
+      queueMicrotask(() => { if (nav === viewNavigation) void openView(scheme === 'task' ? 'tasks' : 'records',
+        { kind: scheme === 'id' ? 'org-id' : 'brain', id }).catch(() => {}); });
       return false;
     }
     const file = target && frFileLink(target, frame.buffer);

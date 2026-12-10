@@ -1090,3 +1090,53 @@ body.tree-open[data-view="canvas"] #which-key { left: calc(50% + var(--tree-w, 2
 #ring .rg-item b { display: inline-block; width: 1.6em; color: var(--muted); }
 #ring .rg-item.now { opacity: .6; }
 #ring .rg-item.sel { background: var(--accent); color: var(--bg, #fff); }
+
+/* Records */
+#v-records:not([hidden]) { display: flex; flex-direction: column; min-width: 0; color: var(--fg); }
+#v-records .records-toolbar, #v-records .records-query-form {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+#v-records .records-toolbar { padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+#v-records .records-query-form { flex: 1 1 320px; }
+#v-records .records-query-form label { font: 12px var(--mono); color: var(--muted); }
+#records-query { flex: 1; width: 10ch; font: 13px var(--mono); padding: 4px 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--fg); }
+#v-records .mini { min-height: 26px; }
+#records-held-notes[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+#records-status { margin: 0; padding: 5px 12px; font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+#records-status:empty { display: none; }
+#records-status.records-error { color: var(--err); background: var(--err-bg); }
+#v-records .records-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(210px, 30%) minmax(0, 1fr); }
+#v-records .records-results, #records-detail { min-height: 0; overflow: auto; padding: 12px; }
+#v-records .records-results { border-right: 1px solid var(--line); background: var(--panel); }
+#v-records h2 { font-size: 15px; margin: 0 0 10px; overflow-wrap: anywhere; }
+#v-records h3 { font-size: 13px; margin: 0 0 6px; }
+#records-list, #v-records .records-related ul { list-style: none; padding: 0; margin: 0; }
+#records-list > li + li { margin-top: 5px; }
+#records-list .records-row {
+  display: block; width: 100%; text-align: start; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--fg); background: var(--bg); font: inherit; overflow-wrap: anywhere; cursor: pointer;
+}
+#records-list .records-row:hover { background: var(--panel-2); }
+#records-list .records-row[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+#v-records .records-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; font: 11px var(--mono); color: var(--muted); }
+#v-records .records-meta span { overflow-wrap: anywhere; }
+#v-records .records-kind, #v-records .records-trust, #v-records .records-tag { padding: 1px 5px; border: 1px solid var(--line); border-radius: var(--radius); }
+#v-records .records-kind { color: var(--fg); }
+#v-records .records-snippet { display: block; margin-top: 5px; max-height: 4.5em; overflow: hidden; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+#v-records .records-muted, #v-records .records-id, #v-records .records-link-meta { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+#records-detail { padding-inline: clamp(12px, 3vw, 36px); }
+#records-body, #v-records .held-note-frame > pre, #v-records .held-note-conflict pre {
+  margin: 10px 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+  font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; user-select: text;
+}
+#v-records .records-related section { margin-top: 16px; }
+#v-records .records-related li { margin-bottom: 4px; overflow-wrap: anywhere; }
+#v-records .records-related li .mini { margin-right: 8px; text-align: start; max-width: 100%; overflow-wrap: anywhere; }
+#v-records .held-note-frame > .edwin-frame { position: relative; height: clamp(11rem, 34vh, 23rem); }
+#v-records .held-note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#v-records .held-note-conflict pre { max-height: 16rem; overflow: auto; }
+@media (max-width: 650px) {
+  #v-records .records-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 38%) minmax(0, 1fr); }
+  #v-records .records-results { border-right: 0; border-bottom: 1px solid var(--line); }
+  #v-records .records-split:has(#records-detail[hidden]) { grid-template-rows: minmax(0, 1fr); }
+}
