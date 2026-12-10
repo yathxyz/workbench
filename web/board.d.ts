@@ -110,6 +110,7 @@ interface PageNode extends BoardNodeBase {
   text?: string;
   anchors?: PageAnchor[];
   buf?: string;                        // its edwind buffer id, e.g. notes/x.md
+  reopenExisting?: true;               // undo restores the card, not a missing file
   artifactOf?: string;                 // the artifact card it is the source of
 }
 /* A named position in a page. */

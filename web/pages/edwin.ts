@@ -30,7 +30,7 @@ import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation 
 // far-zoom line (or focused), at most FR_CAP per tab (least recently drawn unfocused first); otherwise the card shows the 12-line
 // snapshot from the replica text (Q8). A replica off screen for FR_CLOSE_MS is closed. Pages without buf are migrated to notes/<slug>.md through the replica (R8.17, Q3).
 /* A page card's live entry: its frame field holds an Edwin frame, never an iframe. */
-export type FrPageLive = Omit<LiveEntry, 'frame'> & { frame?: EdwinFrame | null };
+export type FrPageLive = Omit<LiveEntry, 'frame'> & { frame?: EdwinFrame | null; missingFile?: boolean };
 // A file's path is always visited literally; fileId ties an alternate spelling to a move notification.
 export type TextRef = { kind: 'file'; path: string; fileId?: string } | { kind: 'page' | 'buffer' | 'scratch'; id: string };
 /* One replica edit: [position, deleted text, inserted text]. */
@@ -296,9 +296,15 @@ export function frUnlessDown<T>(p: Promise<T>): Promise<T | null> {
     p.then(v => { FR.downers.delete(d); res(v); }, e => { FR.downers.delete(d); rej(e); });
   });
 }
-// the "editing is off" notice of every page card: shown while edwind is away, and for good once the runtime failed
-function frOffSet(off: HTMLElement) { off.textContent = FR.failed ? 'Editing is off: the page editor runtime did not load' : FR_OFF_TEXT; off.hidden = FR.failed ? false : !FR.ready || FR.online; }
-function frOffRender() { for (const n of nodeList()) { const L = live[n.id]; if (L?.off && n.kind === 'buffer') frOffSet(L.off); } }
+// Keep a missing-file notice even if edwind still has a replica, without discarding its edits.
+function frOffSet(n: PageNode, L: FrPageLive) {
+  const off = L.off; if (!off) return;
+  const missing = L.missingFile || n.reopenExisting && L.buf?.meta.diskChanged === 'deleted';
+  const text = missing ? `${n.buf}: file not found` : FR.failed ? 'Editing is off: the page editor runtime did not load' : FR_OFF_TEXT;
+  if (off.textContent !== text) off.textContent = text;
+  off.hidden = !missing && !FR.failed && (!FR.ready || FR.online);
+}
+function frOffRender() { for (const n of nodeList()) { const L = live[n.id]; if (L && n.kind === 'buffer') frOffSet(n, L as FrPageLive); } }
 function frStateChanged(s: string) {
   FR.online = s === 'online';
   if (FR.state === 'connecting' && s !== 'connecting') FR.tried = true;   // the first connection was made, or failed
@@ -429,7 +435,7 @@ function frEvent({ type, frame, buffer }: EdwinFrameEvent) {
   if (type === 'focus') { setFocusedBuffer(id); FR.lastSeen.set(id, performance.now()); if (activeId !== id) activate(id); showBufAddr(n); }
   else if (type === 'edited') { FR.lastSeen.set(id, performance.now()); frSnapSoon(n); scheduleCrossRefresh(); frOverlays(id); if (buffer && buffer.shared) frForgetLocalAnchors(buffer); }
   else if (type === 'point') { FR.lastSeen.set(id, performance.now()); if (focusedBuf === id) scheduleBufAddr(n); frOverlays(id); }
-  else if (type === 'status') frOverlays(id);
+  else if (type === 'status') { if (n.reopenExisting) frOffSet(n, L as FrPageLive); frOverlays(id); }
 }
 // An edit to replica B, from any origin: the block cards of the page it belongs to reload (F-A25). The page's cached
 // snapshot (snap) is written by the tab that made the edit; an edit from another tab ('remote') reaches this tab's
@@ -447,7 +453,7 @@ function frBufEdited(b: EdwinBuffer, origin: string) {
 }
 // ---- the page card (mountBuffer in frames mode)
 export function frMountPage(n: PageNode, L: LiveEntry) {
-  L.host = el('div', 'fr-host'); L.snap = el('pre', 'fr-snap'); L.off = el('div', 'fr-off'); frOffSet(L.off); L.chips = el('div', 'fr-anchors');
+  L.host = el('div', 'fr-host'); L.snap = el('pre', 'fr-snap'); L.off = el('div', 'fr-off'); frOffSet(n, L as FrPageLive); L.chips = el('div', 'fr-anchors');
   L.body!.append(L.host, L.snap, L.off, L.chips);
   L.backlinks = el('div', 'backlinks'); L.body!.append(L.backlinks);
   L.inkLines = svgEl('svg', { class: 'ink-lines' }); L.body!.append(L.inkLines);
@@ -467,7 +473,7 @@ export function frRebindPage(n: PageNode) {
   if (n.buf) frSchedule(); else void frAdopt(n);
 }
 function frDetachPage(n: PageNode) {
-  const id = n.id, L = live[id];
+  const id = n.id, L = live[id] as FrPageLive | undefined;
   const hold = FR.hold.get(id);
   if (hold) { FR.hold.delete(id); hold.done(false); }
   clearTimeout(FR.snapT.get(id));
@@ -476,6 +482,7 @@ function frDetachPage(n: PageNode) {
   if (!L) return;
   const b = L.buf;
   L.open = null; L.buf = null;
+  L.missingFile = false; frOffSet(n, L);
   frDrop(n);
   if (b) frCloseUnused(b);
 }
@@ -483,7 +490,7 @@ export const frBufOf: (n: BoardNode) => EdwinBuffer | null = n => {
   const b = live[n.id]?.buf || (n.kind === 'buffer' && n.buf ? FR.Ed?.sync.buffers.get(frBufNow(n.buf)) : null);
   return b && b.shared && b.sver >= 0 ? b : null;
 };
-// The replica of N, opened if needed (create: the page's file is recreated when it went missing on disk).
+// The replica of N, opened if needed. Only an unbound page goes through migration.
 export async function frWhenBuf(n: BoardNode): Promise<EdwinBuffer | null> {
   if (!FR.on || n.kind !== 'buffer') return null;
   if (!n.buf) await frAdopt(n);
@@ -512,10 +519,11 @@ function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
   if (L.open) return L.open;
   const id = frBufNow(n.buf);
   const owns = () => live[n.id] === L && L.open === opening && !!n.buf && frBufNow(id) === frBufNow(n.buf);
-  const opening: Promise<EdwinBuffer | null> = frOpenCreate(id, owns).then(b => {
+  const loading = n.reopenExisting ? FR.Ed!.sync.open(id) : frOpenCreate(id, owns);
+  const opening: Promise<EdwinBuffer | null> = loading.then(b => {
     if (!owns()) { frCloseUnused(b); return null; }
     L.open = null;
-    L.buf = b; L.el!.classList.remove('fr-error');
+    L.buf = b; L.missingFile = false; L.el!.classList.remove('fr-error'); frOffSet(n, L);
     if (L.frame && L.frame.buffer !== b) frDrop(n);   // made on the early replica, which edwind's moved replaced with one this tab held
     frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
     return b;
@@ -523,6 +531,9 @@ function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
     if (!owns()) return null;
     L.open = null; L.buf = null;
     if (L.frame) frDrop(n);
+    L.missingFile = !!n.reopenExisting && e?.code === 'no_buffer';
+    frOffSet(n, L);
+    if (L.missingFile) { frSnapRefresh(n); return null; }
     L.el!.classList.add('fr-error'); L.snap!.textContent = `${n.buf}: ${e?.message || e}`; console.warn('edwin open', n.buf, e);
     return null;
   });
@@ -609,7 +620,7 @@ export function frUpdate() {
     const focused = FOCUS.cur === n.id || !!L.frame?.focused;
     if (focused || (vis && !lastLod)) want.push({ n, L, focused });   // frames live while the cards are not far-zoom snapshots (R2)
     else if (L.frame) frDrop(n);
-    if (vis || focused) { FR.offAt.delete(n.id); if (!L.buf && !L.open && FR.online) frOpen(n); }
+    if (vis || focused) { FR.offAt.delete(n.id); if (!L.buf && !L.open && !L.missingFile && FR.online) frOpen(n); }
     else if (!FR.offAt.has(n.id)) FR.offAt.set(n.id, now);
     else if (L.buf && !L.open && now - FR.offAt.get(n.id)! > FR_CLOSE_MS) frReleaseCard(n.id, L);
   }

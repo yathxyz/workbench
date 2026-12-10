@@ -39,7 +39,11 @@ export function termTheme() {   // Modus tinted terminal colours, from the --ans
   return t;
 }
 export function mount(n: BoardNode) { if (n.kind === 'frame') mountFrame(n); else mountNode(n); }
-export function mountRestored(n: BoardNode) { if (n.kind === 'buffer') mountNode(n, true); else mount(n); }
+export function mountRestored(n: BoardNode) {
+  if (n.kind !== 'buffer') return mount(n);
+  if (n.buf) n.reopenExisting = true;
+  mountNode(n, true);
+}
 
 type CardCommandName = `wb-${string}`;
 function wireCardButton(b: HTMLElement, name: CardCommandName, id: string) {
