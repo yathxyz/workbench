@@ -30,7 +30,7 @@ await section('ACP composer keys are Edwin bindings, without taking native text 
       if (!await until(() => acpEvs(p, id, 'turn_end', lastTurn).length > 0, 3500)) {
         throw new Error(`The ACP turn sent by ${key} did not finish`);
       }
-      await p.waitForFunction(id => window.__canvas.live[id].backend.promptable(), id);
+      await p.waitForFunction(sid => window.__canvas.live[sid].backend.promptable(), id!);
       return prompt;
     };
     await card.locator('.ag-row button[type=submit]:enabled').waitFor();
