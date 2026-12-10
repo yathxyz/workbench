@@ -178,13 +178,13 @@ check('list_due tool', due.split('\n').length === 3, due);
 const cf = await p.evaluate(async () => window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'create_flashcard').run({ front: 'Q?', back: 'A', deck: 'test' }));
 const created = await until(async () => (await (await api('/api/cards')).json()).cards?.find((c: { front: string; deck: string; back: string }) => c.front === 'Q?' && c.deck === 'test' && c.back === 'A'));
 check('create_flashcard writes the requested front and back to the notes file', /^written to roam\/inbox\/cards\.md as \^/.test(cf) && created?.file === 'roam/inbox/cards.md', cf);
-// palette has the new commands
-const cmds = await p.evaluate(() => window.__canvas.CMDS.map((c: PaletteItem) => c.l).filter((l: string) => /Artifact|Review/.test(l)));
-check('palette commands', cmds.length >= 9, cmds.join(' | '));
 // N78's view is not conditional on the optional mesh API.
 await p.evaluate(() => window.__canvas.setView('agents'));
 check('N78: Agents is available without the mesh API', await p.evaluate(() => window.__canvas.S.view === 'agents' && !document.querySelector<HTMLElement>('#v-agents')!.hidden && !window.__canvas.INFO?.mesh));
-await p.evaluate(() => window.__canvas.setView('review'));
+await p.keyboard.press('Control+Space'); await p.keyboard.press('/');
+await p.locator('#pal-in').fill('>View: Review');
+await p.locator('#pal-list').getByText('View: Review', { exact: true }).click();
+check('The Review command in the palette opens the Review view', await until(() => p.locator('#v-review').isVisible()));
 // phone mode
 await p.setViewportSize({ width: 420, height: 800 }); await sleep(300);
 check('phone mode', (await p.evaluate(() => document.body.dataset.mode)) === 'phone');
@@ -255,19 +255,19 @@ check('closing the last tab hides the strip', !v10b.body && v10b.hidden && v10b.
   } finally { await tab.close(); }
 }
 await p.bringToFront();
-// optimiser: no overlapping top-level items afterwards, snapped to the grid, undoable
-v10 = await p.evaluate(() => {
+// optimiser: no overlapping top-level items afterwards, snapped to the grid
+v10 = await p.evaluate(async () => {
   const C = window.__canvas, S = C.S;
   const roots = () => Object.values<BoardNode>(S.nodes).filter(n => !n.in && !C.stashed(n));
   const a = roots()[0], b = roots()[1]; b.x = a.x + 10; b.y = a.y + 10; // force an overlap
-  C.optimise(null);
+  await window.L.call('wb-optimise-board');
   const rs = roots(); let overlaps = 0;
   const top = (k: BoardNode) => k.kind === 'frame' ? 32 : 0;
   for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) { const p = rs[i], q = rs[j]; if (p.x < q.x + q.w && q.x < p.x + p.w && p.y - top(p) < q.y + q.h && q.y - top(q) < p.y + p.h) overlaps++; }
   const snapped = rs.every(k => (k.x % 24 === 0) && ((k.y - top(k)) % 24 === 0 || k.y % 24 === 0));
-  return { n: rs.length, overlaps, snapped, undo: !!document.body && C.CMDS.some((c: PaletteItem) => c.l.startsWith('Layout: optimise')) };
+  return { n: rs.length, overlaps, snapped };
 });
-check('optimise the board: no overlaps, grid snapped', v10.n >= 3 && v10.overlaps === 0 && v10.snapped && v10.undo, JSON.stringify(v10));
+check('optimise the board: no overlaps, grid snapped', v10.n >= 3 && v10.overlaps === 0 && v10.snapped, JSON.stringify(v10));
 await p.keyboard.press('Control+z'); await sleep(300);
 // leader key
 await p.keyboard.press('Control+Space'); await sleep(200);
@@ -524,7 +524,12 @@ sep = await p.evaluate(() => {
   return { overlap: ov(C.footprint(lab), C.footprint(page)), mode: lab.mode || 'free', moved: page.x !== lab.x + 20 || page.y !== lab.y + 60 };
 });
 check('unfolding a package pushes what sat in its place', !sep.overlap && sep.mode !== 'stack', JSON.stringify(sep));
-sep = await p.evaluate(() => { const C = window.__canvas; C.CMDS.find((c: PaletteItem) => c.l.startsWith('Layout: keep a boundary')).run(); const off = C.S.noOverlap === false; C.CMDS.find((c: PaletteItem) => c.l.startsWith('Layout: keep a boundary')).run(); return { off, on: C.S.noOverlap !== false }; });
+sep = await p.evaluate(async () => {
+  const { S } = window.__canvas;
+  await window.L.call('wb-layout-toggle-boundary'); const off = S.noOverlap === false;
+  await window.L.call('wb-layout-toggle-boundary');
+  return { off, on: S.noOverlap !== false };
+});
 // a real mouse drag of a folder tab onto another folder: it lands inside, and nothing overlaps at any level afterwards
 const noOverlapAnywhere = () => p.evaluate(() => {
   const C = window.__canvas, S = C.S; const ov = (A: BoardPoint & BoardSize, B: BoardPoint & BoardSize) => A.x < B.x + B.w && B.x < A.x + A.w && A.y < B.y + B.h && B.y < A.y + A.h;
@@ -699,11 +704,14 @@ await p.evaluate(() => { const C = window.__canvas; C.setView('graph'); });
 await sleep(600);
 st = await p.evaluate(() => { const C = window.__canvas; const id = [...C.G.N.keys()][0]; C.graphSelect?.(id); return { sel: C.G.sel, card: !document.querySelector<HTMLElement>('#g-card')!.hidden, x: !!document.querySelector('#g-card .gc-x'), hint: document.querySelector('#g-card .gc-hint')?.textContent || '' }; });
 await p.keyboard.press('Escape'); await sleep(100);
-const gs = await p.evaluate(() => { const C = window.__canvas; const r: Record<string, unknown> = { sel: C.G.sel, card: !document.querySelector<HTMLElement>('#g-card')!.hidden }; C.graphSelect([...C.G.N.keys()][0]); document.querySelector<HTMLElement>('#g-card .gc-x')!.click(); r.afterX = C.G.sel;
-  C.cardActions(); r.pal = !document.getElementById('palette')!.hidden; return r; });   // N66: '.' with nothing selected lists no stale buttons
-if (gs.pal) { await p.keyboard.press('Escape'); await sleep(100); }
+const gs = await p.evaluate(() => { const C = window.__canvas; const r = { sel: C.G.sel, card: !document.querySelector<HTMLElement>('#g-card')!.hidden }; C.graphSelect([...C.G.N.keys()][0]); document.querySelector<HTMLElement>('#g-card .gc-x')!.click(); return r; });
+await until(() => p.evaluate(() => window.__canvas.G.sel === null));
+const afterX = await p.evaluate(() => window.__canvas.G.sel);
+await p.keyboard.press('.');
+const graphPalette = await p.locator('#palette').isVisible();
+if (graphPalette) { await p.keyboard.press('Escape'); await sleep(100); }
 await p.evaluate(() => window.__canvas.setView('canvas'));
-check('graph: a selection shows a card with ✕ and a hint; Esc clears it, so does ✕; then \'.\' opens no palette (N66)', st.sel && st.card && st.x && /Esc, ✕ or a click on empty space/.test(st.hint) && gs.sel === null && !gs.card && gs.afterX === null && !gs.pal, JSON.stringify({ st, gs }));
+check('graph: a selection shows a card with ✕ and a hint; Esc clears it, so does ✕; then \'.\' opens no palette (N66)', st.sel && st.card && st.x && /Esc, ✕ or a click on empty space/.test(st.hint) && gs.sel === null && !gs.card && afterX === null && !graphPalette, JSON.stringify({ st, gs, afterX, graphPalette }));
 // The graph selection card does not offer an assistant.
 await p.evaluate(() => window.__canvas.setView('graph')); await sleep(600);
 st = await p.evaluate(() => { const C = window.__canvas; C.graphSelect([...C.G.N.keys()][0]);
@@ -712,8 +720,8 @@ st = await p.evaluate(() => { const C = window.__canvas; C.graphSelect([...C.G.N
 await p.evaluate(() => window.__canvas.setView('canvas'));
 check('graph: the card offers no Ask assistant', st.card && !st.ask, JSON.stringify(st));
 // the palette's Fullscreen: headless Chromium refuses a request without a user gesture; that is a toast, not an unhandled rejection
-st = await p.evaluate(async () => { const C = window.__canvas; let unhandled = 0; const on = () => { unhandled++; }; addEventListener('unhandledrejection', on);
-  document.querySelector('#toast')!.textContent = ''; C.CMDS.find((c: PaletteItem) => c.l === 'Fullscreen (browser)').run(); await new Promise(r => setTimeout(r, 300));
+st = await p.evaluate(async () => { let unhandled = 0; const on = () => { unhandled++; }; addEventListener('unhandledrejection', on);
+  document.querySelector('#toast')!.textContent = ''; await window.L.call('wb-fullscreen'); await new Promise(r => setTimeout(r, 300));
   const r = { unhandled, full: !!document.fullscreenElement, toast: document.querySelector('#toast')!.textContent };
   if (document.fullscreenElement) await document.exitFullscreen().catch(() => {}); removeEventListener('unhandledrejection', on); return r; });
 check('Fullscreen (browser): a refused request says so in a toast and leaves no unhandled rejection', st.unhandled === 0 && (st.full || st.toast === 'Fullscreen is not available here.'), JSON.stringify(st));

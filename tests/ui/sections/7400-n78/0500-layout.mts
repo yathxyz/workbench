@@ -45,7 +45,7 @@ export default async function run({
       const reset = await widths(); await D.locator('#mesh-grip').focus(); await D.keyboard.press('ArrowRight'); const right = await widths(); await D.keyboard.press('ArrowLeft'); const left = await widths();
       check('N78: divider resets to default and keyboard arrows move 16px', Math.abs(reset.list - Math.max(260, Math.round(size.width * .34))) <= 1 && right.list === reset.list + 16 && left.list === reset.list, JSON.stringify({ reset, right, left }));
     }
-    await D.evaluate(() => { const C = window.__canvas; C.CMDS.find((c: PaletteItem) => c.l === 'Side pane: reset width')!.run(); C.toggleDockTerm(); });
+    await D.evaluate(async () => { await window.L.call('wb-pane-reset'); window.__canvas.toggleDockTerm(); });
     await D.waitForSelector('#mesh-grip', { state: 'hidden' });
     const docked = await layout(), dockDetail = await D.locator('#mesh-detail').isVisible(), dockList = await D.locator('.mesh-side').isVisible();
     await D.getByRole('button', { name: '← Sessions', exact: true }).click();

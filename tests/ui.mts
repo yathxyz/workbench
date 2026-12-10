@@ -1,6 +1,6 @@
 // Frontend checks in headless Chromium (DESIGN §9.5, 30 §10, DELTA-1 §A.5 and §B.6).
 //
-//   WB_PLAYWRIGHT=<playwright>/index.mjs WB_HARNESS=tests/harness.py node tests/ui.mts <web-root>
+//   WB_PLAYWRIGHT=<playwright>/index.mjs WB_HARNESS=tests/harness.py node tests/ui.mts <web-root> [section-number ...]
 //
 // <web-root> (or $WB_WEB_ROOT) is the built web output (`nix build .#workbench-web`: web/ plus vendor/ and fonts/). The
 // harness takes wb-hub, edwind, wb-web, wb-fake-acp and caddy from PATH (edwind falls back to $EDWIND_MAIN under
@@ -15,27 +15,36 @@
 // reach a shell through the proxy secret Caddy adds. The harness runs without WB_HARNESS_TCP so N6 can cut the forwarder.
 // Add a UI check in ui/sections/ as NNNN-short-name.mts. Pick any unused four-digit
 // prefix after its dependencies and before 9000; 9000 and up are for final checks.
+// Pass numbered sections after the web root to run just those sections on a fresh editable board.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { HARNESS, ROOT, TMP, check, errors, fails, loadSection, sectionFiles, skips, state } from './ui/shared.mts';
 import { hlog, startDaemon } from './ui/daemon.mts';
 
-const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as typeof import('playwright-core');
-if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=tests/harness.py node tests/ui.mts <web-root>'); process.exit(2); }
-const browser = state.browser = await chromium.launch();
-process.on('uncaughtException', e => { console.log('UNCAUGHT', e); process.exit(2); });   // the harness stops when our end of its stdin closes
-const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
+if (!ROOT || !HARNESS) { console.error('usage: WB_PLAYWRIGHT=… WB_HARNESS=tests/harness.py node tests/ui.mts <web-root> [section-number ...]'); process.exit(2); }
 // View changes save the board, including any geometry settled during reload. Give the
 // warm-cache section its own harness rather than changing the fresh-install and adoption fixtures.
 const sections = sectionFiles(new URL('./ui/sections/', import.meta.url));
 const warm = new URL('./ui/sections/0001-warm-shell-views.mts', import.meta.url);
-for (const [phase, args, files] of [
+const selected = process.argv.slice(3).map(number => {
+  const file = /^\d{4}$/.test(number) && sections.find(file => file.pathname.split('/').at(-1)?.startsWith(number + '-'));
+  if (!file) { console.error(`Unknown UI section: ${number}`); process.exit(2); }
+  return file;
+});
+const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as typeof import('playwright-core');
+const browser = state.browser = await chromium.launch();
+process.on('uncaughtException', e => { console.log('UNCAUGHT', e); process.exit(2); });   // the harness stops when our end of its stdin closes
+const { WB_HARNESS_TCP, ...harnessEnv } = process.env;
+const phases = selected.length ? [
+  ['selected sections', ['--api'], selected],
+] as const : [
   ['read-only', ['--no-edit'], [new URL('./ui/harness-listeners.mts', import.meta.url), new URL('./ui/read-only.mts', import.meta.url)]],
   ['board', [], [new URL('./ui/board.mts', import.meta.url)]],
   ['warm-cache', ['--api'], [warm]],
   ['sections', ['--api'], sections.filter(file => file.href !== warm.href)],
-] as const) {
+] as const;
+for (const [phase, args, files] of phases) {
   const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: harnessEnv });
   const done = once(child, 'close');
   const forwarder = await startDaemon(child);

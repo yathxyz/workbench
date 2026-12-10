@@ -88,7 +88,7 @@ async function interruptedQuote(p: Page, id: string, shell: string, action: 'car
       const scroll = P.scroll;
       Object.defineProperty(scroll, 'scrollTop', { configurable: true, get: () => scrollTop.get!.call(scroll), set: top => { if (top > 0) scrolled = true; scrollTop.set!.call(scroll, top); } });
       scroll.focus = function (options) { focused = true; saveFocus.call(this, options); };
-      if (action === 'fit') C.CMDS.find((c: PaletteItem) => c.l === 'Fit everything').run();
+      if (action === 'fit') await window.L.call('wb-fit');
       else if (action === 'workspace') C.wsLeave();
       else C.goAddr(C.addrOf(C.S.nodes[shell]), false);
       const navigated = action === 'card' ? C.activeId === shell : action === 'workspace' ? C.WS.cur === null : C.LOD.busy();
@@ -147,7 +147,7 @@ async function quoteDuringRender(p: Page, id: string, other: string, action: 'la
     try {
       if (manual) {
         C.jumpNode(n);
-        C.CMDS.find((c: PaletteItem) => c.l === 'PDF: find in the active PDF…').run();
+        await window.L.call('wb-pdf-find');
         document.querySelector<HTMLInputElement>('#ask-in')!.value = quote.text;
         document.querySelector<HTMLFormElement>('#ask-form')!.requestSubmit();
       } else {
@@ -194,8 +194,11 @@ async function quoteDuringRender(p: Page, id: string, other: string, action: 'la
           const event = Promise.withResolvers<number>(), abort = new AbortController();
           scroll.addEventListener('scroll', () => event.resolve(scroll.scrollTop), { once: true, signal: abort.signal });
           try {
-            C.KC['pdf.down'](); away = scroll.scrollTop;
-            C.KC['pdf.up'](); returned = scroll.scrollTop;
+            // Deliver both keydowns in the same event turn so the scroll event is coalesced.
+            saveFocus.call(scroll, { preventScroll: true });
+            const press = (key: string, code: string) => scroll.dispatchEvent(new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true }));
+            press('j', 'KeyJ'); away = scroll.scrollTop;
+            press('k', 'KeyK'); returned = scroll.scrollTop;
             reported = await wait('dispatching the coalesced scroll event', event.promise);
           } finally { abort.abort(); }
         } else {
@@ -302,7 +305,7 @@ async function quoteAfterFind(p: Page, id: string, resize = false) {
     };
     try {
       await wait('activating PDF', new Promise<void>(done => C.jumpNode(n, 1, done)));
-      C.CMDS.find((c: PaletteItem) => c.l === 'PDF: find in the active PDF…').run();
+      await window.L.call('wb-pdf-find');
       document.querySelector<HTMLInputElement>('#ask-in')!.value = a;
       document.querySelector<HTMLFormElement>('#ask-form')!.requestSubmit();
       await wait('entering the manual find render', renders[0].started.promise);
@@ -431,7 +434,7 @@ export async function focusFlights(p: Page, shell: string) {
       const land = (id: string) => new Promise<void>(done => C.jumpNode(C.S.nodes[id], 1, done));
       const rect = () => C.live[shell].el.getBoundingClientRect().toJSON();
       await land(shell); const before = rect(); await land(id); const away = rect();
-      C.CMDS.find((c: PaletteItem) => c.l === 'Back to the previous view').run(); C.focusOpen(C.S.nodes[id]); C.focusHide();
+      await window.L.call('wb-camera-back'); C.focusOpen(C.S.nodes[id]); C.focusHide();
       return { before, away, after: rect() };
     }, { id, shell });
     check('N50: interrupting Back with a focus tab returns to the destination when the tab is hidden', back.away.x !== back.before.x && back.after.x === back.before.x && back.after.y === back.before.y && back.after.width === back.before.width, JSON.stringify(back));
@@ -471,7 +474,12 @@ export async function focusFlights(p: Page, shell: string) {
     for (const action of ['card', 'fit', 'workspace'] as const) await interruptedQuote(p, id, shell, action);
 
     const saved = { x: 400, y: -600, z: 0.35 }, point = '@1024,2048', name = 'n50-saved';
-    const run = (q: string) => p.evaluate(q => window.__canvas.palSearch(q)[0].run(), q);
+    const run = async (q: string) => {
+      await p.keyboard.press('Control+Space'); await p.keyboard.press('/');
+      await p.locator('#pal-in').fill(q);
+      await p.locator('#pal-list .pi.sel .l').filter({ hasText: q }).waitFor();
+      await p.keyboard.press('Enter');
+    };
     const camera = async () => { await until(() => p.evaluate(() => !window.__canvas.LOD.busy())); return p.evaluate(() => ({ ...window.__canvas.S.cam })); };
     const focus = () => p.evaluate(id => { const C = window.__canvas; C.focusOpen(C.S.nodes[id]); (document.activeElement as HTMLElement)?.blur(); }, id);
     await p.evaluate(({ name, saved }) => { window.__canvas.S.views[name] = saved; }, { name, saved });

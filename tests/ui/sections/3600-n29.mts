@@ -17,7 +17,7 @@ await stubSection('N29', async () => {
     g.refuse = true; g.kick();
     await until(() => S2.evaluate((id: string) => window.__canvas.live[id].el.classList.contains('net-wait'), id), 5000);
     const t1 = Date.now();
-    await AP.evaluate((id: string) => { const C = window.__canvas; C.jumpNode(C.S.nodes[id]); C.CMDS.find((c: PaletteItem) => c.l.startsWith('Agent: start a new session')).run(); }, id);
+    await AP.evaluate((id: string) => { const C = window.__canvas; C.jumpNode(C.S.nodes[id]); return window.L.call('wb-agent-restart', [id]); }, id);
     const fresh = await until(async () => { const v = await acpView(AP, id); return v!.promptable && v!.epoch !== old ? v : null; }, 30000);
     const opensOf = () => g.sent.filter(m => m?.t === 'open' && m.id === id).length, opens = opensOf();
     g.hold = true; g.refuse = false;   // it reconnects, but hears nothing before it answers the old request

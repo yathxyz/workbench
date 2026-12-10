@@ -63,7 +63,8 @@ let
     '';
   };
   uiCheck =
-    pkgs.runCommand "workbench-ui"
+    name: sections:
+    pkgs.runCommand name
       {
         nativeBuildInputs = [
           pkgs.nodejs
@@ -91,7 +92,7 @@ let
       ''
         export HOME=$TMPDIR BASH=${pkgs.bashInteractive}/bin/bash WB_UI_SHOTS="$out"
         mkdir -p "$WB_UI_SHOTS"
-        node ${tests}/ui.mts
+        node ${tests}/ui.mts "$WB_WEB_ROOT" ${lib.escapeShellArgs sections}
       '';
 in
 {
@@ -138,12 +139,30 @@ in
         touch $out
       '';
 
-  # The board's key contexts (DESIGN §6.4) over the shipped keys.js (stripped from web/keys.ts): one command per key in every context
-  # stack, every card keeps the keys it needs, the leader's Esc leaves any card.
-  web-keys = pkgs.runCommand "workbench-web-keys" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
-    WB_KEYS=${workbench-web}/keys.js node --test ${tests}/keys.test.mts
-    touch $out
-  '';
+  # Keyboard scenarios against the shipped maps, runtime, browser focus and real UI commands.
+  web-keys = uiCheck "workbench-web-keys" [
+    "2020"
+    "5300"
+    "6441"
+    "6463"
+    "6501"
+    "6502"
+    "6503"
+    "6504"
+    "6505"
+    "6506"
+    "6507"
+    "6508"
+    "6509"
+    "6510"
+    "6511"
+    "6512"
+    "6513"
+    "6514"
+    "6515"
+    "6516"
+    "6517"
+  ];
 
   # tsc --strict over the TypeScript: the page (web/tsconfig.json and tsconfig.sw.json) and the suites
   # (tests/tsconfig.json). Node and tools/strip.mts only strip the types; this checks them. The page's library
@@ -211,7 +230,7 @@ in
   # WB_HARNESS and imports Playwright from WB_PLAYWRIGHT. The browser reaches the harness's Caddy
   # through ui.mts's forwarder at the harness's publicOrigin, which accepts only this build's uid.
   # Read-only pages run without an edit socket; editing checks use Edwin frames and edwind from PATH.
-  ui = uiCheck;
+  ui = uiCheck "workbench-ui" [ ];
 
   # lib.adapterCheck against the stub, so the probe and its plumbing run here too; the real
   # adapters run in the consumer's flake.

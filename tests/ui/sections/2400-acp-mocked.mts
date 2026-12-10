@@ -77,7 +77,7 @@ await section('acp mocked', async () => {
     await P.evaluate((id: string) => {
       const C = window.__canvas, L = C.live[id], b = L.hdr.querySelector('.badge'); window.__m3 = [];
       new MutationObserver(() => window.__m3.push(b.textContent)).observe(b, { childList: true, characterData: true, subtree: true });
-      C.jumpNode(C.S.nodes[id]); C.CMDS.find((c: PaletteItem) => c.l.startsWith('Agent: start a new session')).run();
+      C.jumpNode(C.S.nodes[id]); return window.L.call('wb-agent-restart', [id]);
     }, m2);
     const fresh = await until(async () => { const v = await acpView(P, m2); return v!.epoch === 3000 ? v : null; }, 10000), o4 = opensOf(m2)[3]?.open, badges = await P.evaluate(() => [...new Set(window.__m3)]);
     const kill = opensOf(m2)[2].sent.find(m => m.t === 'kill'), seen = await until(() => opensOf(m2)[3]?.sent.find(m => m.t === 'seen'), 5000);

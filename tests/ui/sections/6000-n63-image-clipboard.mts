@@ -20,9 +20,9 @@ await section('N63', async () => {
       const images = () => Object.values<BoardNode>(S.nodes).filter(n => n.kind === 'image');
       const until = async <T,>(f: () => T) => { for (let i = 0; i < 100; i++) { const v = f(); if (v) return v; await new Promise(r => setTimeout(r, 100)); } return null; };
       const before = new Set(images().map(n => n.id)), fresh = () => images().filter(n => !before.has(n.id));
-      // Ctrl-V on the board is a keymap row that leaves the key to the browser
+      // Ctrl-V is left to the browser: only the paste event carries clipboard data.
       const kd = new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, bubbles: true, cancelable: true }); document.body.dispatchEvent(kd);
-      out.keyKept = !kd.defaultPrevented && window.WBKeys.resolve(C.keyContext(), 'C-v')[0]?.cmd === 'clip.paste';
+      out.keyKept = !kd.defaultPrevented;
       // a paste into a text field is the field's
       const inp = document.createElement('input'); document.body.append(inp); inp.focus();
       let dt = new DataTransfer(); dt.items.add(await png(40, 30));

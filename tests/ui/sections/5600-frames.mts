@@ -346,33 +346,6 @@ await section('frames', async () => {
   check('frames: a click on a character in a page frame puts the point on that character at zoom 0.5, 1 and 2, and a drag selects from the pressed character to the released one', clicks.every(c => c.ok && c.focused) && !!dragSt && dragSt.mark === drag!.o + 2 && dragSt.pt === drag!.o + 6, JSON.stringify({ clicks, drag: dragSt, o: drag?.o }));
   await settled(A2);
 
-  // N69 (F-A37): the board's keymaps are Edwin keymaps. wb-keys is provided; the leader is a prefix in global-map; a
-  // define-key in wb-canvas-map binds a board command on the canvas, and one in wb-leader-map runs a Scheme command
-  // from the leader; which-key and the checker see both; giving the key back removes the row.
-  const k4 = await A2.evaluate(async () => {
-    const C = window.__canvas, L = C.FR.L, W = WBKeys, tick = () => new Promise(r => setTimeout(r, 50));
-    const ev = (src: string) => { let v: unknown; for (const f of L.readAll(src)) { L.resetOps?.(); v = L.ev(f); } return v; };   // as evil-ex's : (form) does
-    const out: { feat: boolean; lead: boolean; g?: WBKeyRow; y?: WBKeyRow; errs?: string[] } = { feat: ev("(featurep 'wb-keys)") === true, lead: L.get('global-map').map.get(C.KM4.leader) === C.KM4.obj.get('leader') };
-    ev('(define n69-hits 0)');
-    ev('(define-command (n69-mark) "Count a hit for N69." (interactive) (set! n69-hits (+ n69-hits 1)))');
-    ev('(define-key wb-canvas-map "g" \'wb-hints)');
-    ev('(define-key wb-leader-map "y" \'n69-mark)');
-    await tick();
-    out.g = W.MAPS.canvas.find(r => r[0] === 'g'); out.y = W.MAPS.leader.find(r => r[0] === 'y');
-    out.errs = W.check({ commands: new Set(Object.keys(C.KC)) }).errors;
-    return out;
-  });
-  await A2.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.__canvas.focusHide(); }); await sleep(100);
-  await A2.keyboard.press('g'); await sleep(300);
-  const k4h = await A2.evaluate(() => window.__canvas.HINTS.on); await A2.keyboard.press('Escape'); await sleep(150);
-  await A2.keyboard.press('Control+Space'); await sleep(200);
-  const k4w = await A2.evaluate(() => [...document.querySelectorAll('#which-key span')].some(e => e.querySelector('b')?.textContent === 'y' && /n69-mark/.test(e.textContent || '')));
-  await A2.keyboard.press('y'); await sleep(400);
-  const k4n = await A2.evaluate(() => (() => { const L = window.__canvas.FR.L; let v: unknown; for (const f of L.readAll('n69-hits')) v = L.ev(f); return v; })());
-  const k4b = await A2.evaluate(async () => { const C = window.__canvas; C.KM4.obj.get('canvas').map.delete('g'); C.KM4.obj.get('leader').map.delete('y'); await new Promise(r => setTimeout(r, 50)); return { g: !!WBKeys.MAPS.canvas.find(r => r[0] === 'g'), y: !!WBKeys.MAPS.leader.find(r => r[0] === 'y') }; });
-  check('N69: wb-keys is provided and the leader is a prefix in global-map; define-key in wb-canvas-map binds g to hints on the canvas, and in wb-leader-map binds y to a Scheme command that the leader runs and which-key lists; the checker stays clean; deleting the keys removes the rows',
-    k4.feat && k4.lead && JSON.stringify(k4.g?.slice(0, 2)) === '["g","hints"]' && JSON.stringify(k4.y?.slice(0, 2)) === '["y","edwin:n69-mark"]' && Array.isArray(k4.errs) && !k4.errs.length && k4h && k4w && k4n === 1 && !k4b.g && !k4b.y,
-    JSON.stringify({ k4, k4h, k4w, k4n, k4b }));
   await B2.close(); await A2.close();
 
   // (e) migration: a board written by an app.js before buf (pages with text and an anchor, no buf), installed as the

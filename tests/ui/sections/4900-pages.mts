@@ -34,7 +34,7 @@ await section('pages', async () => {
     const enterPage = async (id: string) => { await show(id); await P.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); await P.keyboard.press('Enter'); await sleep(300); };
     const appendAt = async () => { if (vim) { await P.keyboard.press('Shift+G'); await P.keyboard.press('Shift+A'); } else await P.keyboard.press('Control+End'); };
     const gotoLine = async (n: number) => { if (vim) await P.keyboard.type(n + 'G'); else { await P.keyboard.press('Control+Home'); for (let i = 1; i < n; i++) await P.keyboard.press('ArrowDown'); } };
-    // The palette opens with leader / (keys.js: the leader map), which reaches the board from every card: since F-A23 C-k is
+    // The palette opens with leader /, which reaches the board from every card: since F-A23 C-k is
     // the program's in a shell (the dock has the keyboard after a load) and Edwin's in a page frame (R9.7); N53 covers C-k itself
     const openPalette = async () => { await P.keyboard.press('Control+Space'); await P.keyboard.press('/'); };
     const palette = async (label: string) => { await openPalette(); await sleep(150); await P.fill('#pal-in', '>' + label); await sleep(150); const first = (await palLabels(P))[0]; await P.keyboard.press('Enter'); await sleep(300); return first; };

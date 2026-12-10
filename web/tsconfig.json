@@ -1,5 +1,5 @@
 {
-  // app.ts and its modules are bundled as a classic script. keys.ts and bridge.ts are stripped separately;
+  // app.ts and its modules are bundled as a classic script. bridge.ts is stripped separately;
   // sw.ts is a worker with its own config (tsconfig.sw.json). Nothing here is emitted by tsc.
   "compilerOptions": {
     "target": "esnext",
@@ -18,5 +18,5 @@
     "noFallthroughCasesInSwitch": true,
     "useUnknownInCatchVariables": false
   },
-  "files": ["globals.d.ts", "board.d.ts", "page.d.ts", "keys.ts", "bridge.ts", "app.ts"]
+  "files": ["globals.d.ts", "board.d.ts", "bridge.ts", "app.ts"]
 }

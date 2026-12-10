@@ -15,7 +15,7 @@ await stubSection('N39', async () => {
     new MutationObserver(() => window.__n39.push(b.textContent + ' | ' + (s.hidden ? '' : s.textContent))).observe(L.el, { childList: true, characterData: true, subtree: true, attributes: true });
   }, id);
   const e0 = (await acpView(AP, id))!.epoch;
-  await AP.evaluate((id: string) => { const C = window.__canvas; C.jumpNode(C.S.nodes[id]); C.CMDS.find((c: PaletteItem) => c.l.startsWith('Agent: start a new session')).run(); }, id);
+  await AP.evaluate((id: string) => { const C = window.__canvas; C.jumpNode(C.S.nodes[id]); return window.L.call('wb-agent-restart', [id]); }, id);
   const fresh = await until(async () => { const v = await acpView(AP, id); return v!.promptable && v!.epoch !== e0 ? v : null; }, 40000);
   const seen = await AP.evaluate(() => [...new Set(window.__n39)]);
   check('N39: Start new session on a card whose agent ignores SIGTERM shows ending…, then a fresh transcript, never ended elsewhere', !!turn && seen.some(t => /ending…/.test(t)) && !seen.some(t => /· ended |ended elsewhere/.test(t)) && !!fresh && fresh.asst === 0, JSON.stringify({ turn: !!turn, seen: seen.slice(0, 12), fresh: fresh && fresh.items }));
