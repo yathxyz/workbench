@@ -964,13 +964,15 @@ Server to client:
 
 **Frontend spawn rule.** `spawn:true` is sent only:
 - on the first open of a card created in this page by a user action or a `wb create_node` call;
-- on Enter on an ended or not-found card that has not been restored by undo.
+- on Enter on an ended or not-found card without a guarded session attachment.
 
 Every page-load open and every reconnect sends `spawn:false` with `resume`. The frontend clears its spawn flag as soon as an open is sent, so a reconnect never spawns: a card whose first open meets 1013 or a lost hub reconnects with `spawn:false`, gets `not_found`, and asks for Enter again.
 
 **Failed open.** A failed open sends `error{error, code}` and then closes 1000 (§3.5.4). The frontend does not auto-reconnect after a 1000 close. An ordinary card shows ended or not found, and Enter re-opens with `spawn: true`.
 
 **Card removal and undo.** Removing a card detaches its socket. Undo attaches only to the card's known host and session epoch (`expectedEpoch`), without spawning. If that identity is unknown or no longer available, the card stays disconnected; opening a new shell is a separate action. The guard survives a page reload. End the process of a guarded attachment separately via the session CLI or API.
+
+**Explicit routed reattachment.** Even after Undo is gone, Attention lists recently removed routed shells that this device verified on this board. Selecting an entry adds a guarded shell card for that route and epoch; Workbench uses the current credentials for that configured route, never a serving session with the same ID. If the route is no longer configured the entry cannot open; if the session has ended or been replaced, the card stays disconnected.
 
 #### 3.5.2 `/acp`, one socket per `acp` card
 

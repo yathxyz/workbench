@@ -4,7 +4,7 @@ import { INFO } from '../board/rpc';
 import { activity } from '../canvas/camera';
 import { updateTitle } from '../canvas/cards';
 import { retag } from '../canvas/tags';
-import { restoredAttachment } from './session-undo';
+import { forgetDetachedPty, restoredAttachment, type DetachedPty } from './session-undo';
 import { activeId, live, pathOf, S } from '../core/state';
 import { cwdMoved, hostAuto, hostDown, hostUp, hWs, processHost, rpcFor } from '../places/filesystem';
 import { meshRender } from '../views/agents';
@@ -45,6 +45,7 @@ export class PtyBackend implements CardBackend, Wakeable {
   declare attachError?: string;
   readonly viewerEpoch?: number;
   private readonly attachment?: BoardSessionAttachment | null;
+  private verifiedRoute?: DetachedPty;
   private spawning = false;    // this socket has sent a spawn but has not seen its hello
   private outputEpoch = 0;
   private queuedEpoch = 0;
@@ -122,10 +123,10 @@ export class PtyBackend implements CardBackend, Wakeable {
   connect(): void {
     if (this.disposed) return;
     clearTimeout(this.timer); WAKE.delete(this); this.waitHub = false;
-    const h = this.host = this.viewerEpoch === undefined ? processHost(this.n) : null;
+    const h = this.host = this.viewerEpoch === undefined ? processHost(this.n, !!this.attachment?.hostUrl) : null;
     if (this.attachment === null || this.attachment &&
         (h?.url === null || this.attachment.hostUrl !== h?.url || this.attachment.host !== (h ? '' : INFO?.host))) {
-      this.goneElsewhere(); return;
+      this.gone(); return;
     }
     if (h?.url === null) {
       this.final = true; this.dead = true;
@@ -142,12 +143,15 @@ export class PtyBackend implements CardBackend, Wakeable {
     ws.onmessage = ev => {
       if (this.disposed || ws !== this.ws) return;
       let m: PtyServerMsg; try { m = JSON.parse(ev.data); } catch { return; }
+      if (this.attachment && !this.helloSeen && m.t !== 'hello' && m.t !== 'error' && m.t !== 'gone') return;
       if (m.t === 'hello') {
         const expectedEpoch = this.viewerEpoch ?? this.attachment?.epoch;
         if (expectedEpoch !== undefined && (m.epoch !== expectedEpoch || this.attachment && m.new)) {
-          ws.onmessage = null; this.goneElsewhere(); return;
+          ws.onmessage = null; this.gone(undefined, true); return;
         }
         this.dead = false; this.exitReason = null; this.helloSeen = true; this.spawning = false; this.tries = 0; this.epoch = m.epoch;
+        this.verifiedRoute = h && this.viewerEpoch === undefined && !this.n._attach && Number.isSafeInteger(m.epoch) && m.epoch >= 0
+          ? { url: h.url, sid: this.n.id, epoch: m.epoch } : undefined;
         this.outputEpoch++;
         this.final = false;   // a respawn on the socket a failed open left open is live again
         this.L?.el.classList.remove('net-wait');
@@ -164,6 +168,7 @@ export class PtyBackend implements CardBackend, Wakeable {
         if (this.n._fg !== m.comm) { this.n._fg = m.comm; if (card) retag(this.n); }
         if (m.cwd && this.n._cwdLive !== m.cwd) { this.n._cwdLive = m.cwd; if (card) cwdMoved(this.n); }
       } else if (m.t === 'exit') {
+        this.forgetDetachedRoute();
         this.dead = true; this.exitReason = m.reason || null;
         const how = m.code != null ? ` with code ${m.code}` : m.signal ? ` (signal ${m.signal})` : '';
         if (this.n._attach) {
@@ -172,9 +177,9 @@ export class PtyBackend implements CardBackend, Wakeable {
         }
         if (this.viewerEpoch !== undefined || this.attachment) { this.write(`\r\n[Session ended${how}]\r\n`); return; }
         this.write('\r\n\x1b[2m[' + (EXIT_TEXT[m.reason] || `process exited${how}: press Enter to start a new one`) + ']\x1b[0m\r\n');
-      } else if (m.t === 'gone') this.goneElsewhere(m.epoch);
+      } else if (m.t === 'gone') this.gone(m.epoch, true);
       else if (m.t === 'error') {
-        if ((this.viewerEpoch !== undefined || this.attachment) && (m.code === 'stale' || m.code === 'not_found')) { this.goneElsewhere(); return; }
+        if ((this.viewerEpoch !== undefined || this.attachment) && (m.code === 'stale' || m.code === 'not_found')) { this.gone(undefined, true); return; }
         if (!this.helloSeen) this.final = true;   // a failed open: the server closes 1000, nothing to reconnect to (F-A4)
         this.dead = true;
         if (this.n._attach) return this.attachFailed(m.error || 'could not open the terminal');
@@ -219,11 +224,15 @@ export class PtyBackend implements CardBackend, Wakeable {
   }
   wake(): void { if (!this.disposed && !this.final && !this.host && this.ws && this.ws.readyState > 1) { this.tries = 0; this.connect(); } }
   reconnect(): void { if (this.parked && !this.disposed) { this.tries = 0; this.connect(); } }
-  // /rpc or /pty `gone`: the session was ended in another tab or by wb; never reconnect or respawn on our own (ROB-19)
+  // The public notification comes only from the serving /rpc. A matching SID and epoch need not be the same PTY.
   goneElsewhere(epoch?: number | null): void {
+    if (!this.host && !this.attachment?.hostUrl) this.gone(epoch);
+  }
+  private gone(epoch?: number | null, confirmed = false): void {
     const knownEpoch = this.epoch ?? this.attachment?.epoch;
     if (epoch != null && knownEpoch != null && epoch !== knownEpoch) return;
     if (this.final) return;
+    if (confirmed) this.forgetDetachedRoute();
     this.final = true; this.dead = true; clearTimeout(this.timer); WAKE.delete(this); this.L?.el.classList.remove('net-wait');
     if (this.n._attach) this.attachFailed('the viewer was ended elsewhere');
     else if (this.attachment === null) this.write('\r\n[No confirmed session to reattach.]\r\n');
@@ -271,6 +280,12 @@ export class PtyBackend implements CardBackend, Wakeable {
     return !this.host && s?.host === INFO?.host && s?.kind === 'pty' ? s : undefined;
   }
   get processVersion(): string { return `${this.outputEpoch}/${this.reportedSession?.pty?.pid ?? ''}`; }
+  get detachedRoute(): DetachedPty | undefined { return this.dead ? undefined : this.verifiedRoute; }
+  private forgetDetachedRoute(): void {
+    const url = this.attachment?.hostUrl ?? this.verifiedRoute?.url;
+    const epoch = this.attachment?.epoch ?? this.verifiedRoute?.epoch;
+    if (url && url === this.host?.url && epoch !== undefined) forgetDetachedPty(url, this.n.id, epoch);
+  }
   removalAttachment(): BoardSessionAttachment | null {
     if (this.attachment !== undefined) return this.attachment;
     const host = this.host ? '' : INFO?.host;
