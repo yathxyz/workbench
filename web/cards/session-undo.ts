@@ -1,3 +1,4 @@
+import { boardScope } from '../board/persistence';
 import { AcpBackend, type AcpComposerDraft } from './agent';
 import { PtyBackend } from './terminal';
 
@@ -8,6 +9,35 @@ export interface RemovedCardSession {
 
 // The attachment is saved with the restored card. Prompt drafts are not board data.
 const drafts = new WeakMap<AcpNode, AcpComposerDraft>();
+
+// Adoption can discard the node object; keep only a small, tab-local cache.
+const adoptedDrafts = new Map<string, AcpComposerDraft>();
+const ADOPTED_DRAFT_LIMIT = 16, ADOPTED_DRAFT_LENGTH = 256 * 1024;   // UTF-16 code units per draft
+
+function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
+  if (boardScope && Number.isSafeInteger(a.epoch) && a.epoch >= 0) return JSON.stringify([boardScope, a.host, sid, a.epoch]);
+}
+
+export function rememberAdoptedDraft(n: BoardNode, L?: LiveEntry): void {
+  const b = L?.backend;
+  if (n.kind !== 'acp' || !(b instanceof AcpBackend)) return;
+  const a = b.removalAttachment(), key = a && draftKey(n.id, a);
+  if (!key) return;
+  const draft = b.composerDraft();
+  if (!draft.text) return;
+  adoptedDrafts.delete(key);
+  if (draft.text.length > ADOPTED_DRAFT_LENGTH) return;
+  if (adoptedDrafts.size === ADOPTED_DRAFT_LIMIT) adoptedDrafts.delete(adoptedDrafts.keys().next().value!);
+  adoptedDrafts.set(key, draft);
+}
+
+export function takeAdoptedDraft(sid: string, a: BoardSessionAttachment): AcpComposerDraft | undefined {
+  const key = draftKey(sid, a);
+  if (!key) return;
+  const draft = adoptedDrafts.get(key);
+  adoptedDrafts.delete(key);
+  return draft;
+}
 
 export function restoredAttachment(n: TermNode | AcpNode): BoardSessionAttachment | null | undefined {
   const a = n.sessionAttachment;

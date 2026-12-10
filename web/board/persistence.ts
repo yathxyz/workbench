@@ -8,7 +8,7 @@ import { clearRemoval } from '../canvas/removal';
 import { dbFlush, HOSTS, refreshBlockCards } from '../cards/artifact';
 import { imgUrl } from '../cards/images';
 import { pdfClose } from '../cards/pdf';
-import { restoredAttachment } from '../cards/session-undo';
+import { rememberAdoptedDraft, restoredAttachment } from '../cards/session-undo';
 import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
@@ -368,6 +368,10 @@ export function boardAdopt(b: Board): void {
       b.nodes[id].kind === 'term' && b.nodes[id].backend !== (cur[id] as TermNode).backend || sessionAttachmentChanged(cur[id], b.nodes[id])) {
       quietPty(live[id]);
       unmounting.push(id);
+    }
+    for (const id of unmounting) {
+      rememberAdoptedDraft(cur[id], live[id]);
+      unmountQuiet(id); delete cur[id];
     }
     for (const [id, nn] of Object.entries(b.nodes || {})) {
       const o = cur[id];

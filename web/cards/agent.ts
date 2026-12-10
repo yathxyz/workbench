@@ -16,7 +16,7 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
 import { setView, VIEW, viewNavigation } from '../views/switch';
-import { restoredAttachment, takeRestoredDraft } from './session-undo';
+import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
@@ -647,10 +647,7 @@ export class AcpBackend implements CardBackend {
     this.seq = 0; this.epoch = viewer?.epoch ?? this.attachment?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
     this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();
     this.panels = new Map(); this.seenSent = 0;
-    if (saved) {
-      L.ta.value = saved.text;
-      if (saved.submissionId) this.submission = { id: saved.submissionId, text: saved.text };
-    }
+    if (saved) this.restoreComposer(saved);
     this.L.el.dataset.acpPresentation = this.commandTarget;
     ACP_COMPOSERS.set(this.commandTarget, this); this.editorAvailability();
     this.mountTranscript();
@@ -713,6 +710,12 @@ export class AcpBackend implements CardBackend {
       if (!this.seq) this.replacingJournal = true; // fresh attach or reset, not a since-cursor catch-up
       if (info.createdAt !== this.epoch) { this.seenSent = 0; this.draftEdited(); }
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
+      if (!this.agents && this.attachment && this.sessionHost === undefined) {
+        // The restored attachment has passed the hello's host and epoch check.
+        // A local undo or an edit made while connecting takes precedence.
+        const draft = takeAdoptedDraft(this.n.id, this.attachment);
+        if (draft && !this.L.ta.value && !this.editor) this.restoreComposer(draft);
+      }
       this.sessionHost = info.host;
       if (m.from > this.seq + 1) this.add({ k: 'note', text: '… earlier messages not shown (replay truncated)' });
       // An answer may have been lost with the old socket: what the hub still holds can be answered again, the rest is gone
@@ -926,6 +929,10 @@ export class AcpBackend implements CardBackend {
       try { FR.L!.call('kill-buffer', [ed.buf]); } finally { ed.root.remove(); this.editorAvailability(); }
     }
     if (!this.disposed) { if (send) this.submit(); if (focus) this.L.ta.focus(); this.schedule(); }
+  }
+  private restoreComposer(draft: AcpComposerDraft) {
+    this.L.ta.value = draft.text;
+    if (draft.submissionId) this.submission = { id: draft.submissionId, text: draft.text };
   }
   composerDraft(): AcpComposerDraft {
     const editor = this.editor?.buf, text = editor?.text ?? this.L.ta.value;
