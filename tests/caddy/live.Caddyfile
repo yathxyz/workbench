@@ -13,6 +13,7 @@ ${folder_import}
 ${origin} {
 	bind unix/caddy.sock|0600
 	route {
+		${fixture_sockets}
 		@oauth path /oauth2/*
 		respond @oauth "signed in" 200
 		${same_origin_folder}

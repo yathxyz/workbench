@@ -3,6 +3,7 @@ import path from 'node:path';
 import type * as TailPw from 'playwright-core';
 import { section, skip, sleep, state, TMP, until, watchErrors } from './shared.mts';
 import { ctx, ORIGIN, WSL } from './daemon.mts';
+import { routeSocket } from './native-socket.mts';
 
 export type TailPage = TailPw.Page;
 /* The journal events of one kind, e.g. AcpEvOf<'turn_end'>. */
@@ -85,9 +86,9 @@ export async function acpSay(p: TailPage, id: string, text: string) {   // the c
 export async function gatedPage() {
   const P = await ctx.newPage(); watchErrors(P);
   const g = { hold: false, refuse: false, drop: () => false, rpcDrop: () => false, sent: [], recv: [], socks: [] } as Omit<AcpGate, 'release' | 'kick'> as AcpGate;
-  await P.routeWebSocket(/\/rpc$/, ws => { const server = ws.connectToServer(); server.onMessage(m => { if (!g.rpcDrop(JSON.parse(m as string))) ws.send(m); }); });
+  await routeSocket(P, /\/rpc$/, ws => { const server = ws.connectToServer(); server.onMessage(m => { if (!g.rpcDrop(JSON.parse(m as string))) ws.send(m); }); });
   const code = (c: number | undefined) => ([1005, 1006, 1015].includes(c as number) ? 1011 : c || 1000);   // codes a close frame cannot carry
-  await P.routeWebSocket(/\/acp$/, ws => {
+  await routeSocket(P, /\/acp$/, ws => {
     if (g.refuse) return void ws.close({ code: 1011 });
     const server = ws.connectToServer(), s: AcpGateSock = { ws, server, buf: [] }; g.socks.push(s);
     const parse = (m: string | Buffer) => { try { return JSON.parse(m as string); } catch { return null; } };
