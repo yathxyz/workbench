@@ -20,6 +20,7 @@ import { type AcpComposerDraft, hasPrompt, type PromptBody, promptBlocks, prompt
   promptRefused, type PromptSource, type PromptTarget, promptTargetLabel, recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
 import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
 import { reviewAgentSetting } from './agent-settings';
+import { AcpDiffHistory, type AcpToolDiffVersion } from './agent-tool-diffs';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
@@ -35,11 +36,10 @@ interface AcpChunkItem extends AcpItemBase {
 }
 interface AcpNoteItem extends AcpItemBase { k: 'note'; text: string; cls?: string; host?: string; request?: 'Permission' | 'Elicitation' }
 interface AcpSepItem extends AcpItemBase { k: 'sep' }
-interface AcpToolDiffVersion { readonly seq: number; readonly diff: AcpDiffContent; readonly locations?: JsonValue }
 export interface AcpToolItem extends AcpItemBase {
   k: 'tool'; readonly id: string; readonly ts: number; readonly epoch: number | null; readonly process: number;
   status: JsonValue; title?: JsonValue; kind?: JsonValue; content?: JsonValue; locations?: JsonValue;
-  rawInput?: JsonValue; rawOutput?: JsonValue; bodyVersion?: number; diffs?: AcpToolDiffVersion[];
+  rawInput?: JsonValue; rawOutput?: JsonValue; bodyVersion?: number; diffs?: AcpToolDiffVersion[]; diffsEvicted?: number;
 }
 interface AcpStatusItem extends AcpItemBase { k: 'status'; plan: string; settings: string }
 type AcpItem = AcpChunkItem | AcpNoteItem | AcpSepItem | AcpToolItem | AcpStatusItem;
@@ -815,6 +815,7 @@ export class AcpBackend implements CardBackend {
   declare seq: number; declare epoch: number | null; declare sum: SessionSummary | null; declare session: AcpSessionInfo;
   private replayFrom = 0;
   private replacingJournal = false;
+  private readonly diffHistory = new AcpDiffHistory();
   declare tries: number; declare rid: number; declare rids: Map<number, AcpReqCtx>;
   declare items: AcpItem[]; declare changed: Set<AcpItem>; declare byMsg: Map<string, AcpChunkItem>; declare byTool: Map<string, AcpToolItem>;
   declare pending: Map<number, AcpPending>; declare waiting: Map<string, AcpNoteItem>; declare panels: Map<number, HTMLElement>;
@@ -1587,6 +1588,7 @@ export class AcpBackend implements CardBackend {
   }
   clear() {   // the panels go at once: no button of the old incarnation survives until the next frame
     this.processBoundary();
+    this.diffHistory.clear();
     this.items = []; this.changed.clear(); this.pending.clear(); this.waiting.clear();
     this.unheld.clear(); this.statusItem = undefined;
     for (const P of this.panels.values()) P.remove();
@@ -1743,6 +1745,7 @@ export class AcpBackend implements CardBackend {
       it = this.add({ k: 'tool', id, ts, epoch: this.epoch, process: this.processVersion, status: 'pending' });
       this.byTool.set(id, it);
     }
+    const prevContent = it.content, prevLocations = it.locations;
     for (const f of ['title', 'kind', 'status'] as const) if (u[f] != null) it[f] = u[f];
     for (const f of ['content', 'locations', 'rawInput', 'rawOutput'] as const) if (u[f] != null && it[f] !== u[f]) {
       it[f] = u[f]; it.bodyVersion = (it.bodyVersion ?? 0) + 1;

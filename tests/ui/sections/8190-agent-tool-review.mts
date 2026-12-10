@@ -155,9 +155,9 @@ await section('Agent tool files, diff versions and explicit transcript URLs requ
     check('Tool rawInput cannot manufacture a diff', !await confirm.count() && !await versions.count());
 
     await key(reader, tool, 'd');
-    const versionChoices = versions.getByRole('button', { name: /Version [12] · journal/ });
+    const versionChoices = versions.getByRole('button', { name: /Version \d+ · journal/ });
     await versionChoices.first().waitFor();
-    check('Diff selection keeps both actual versions, not the repeated update or latest output', await versionChoices.count() === 2);
+    check('Diff selection keeps the original, its changed location list and the second supplied diff', await versionChoices.count() === 3);
     await versionChoices.first().click(); await accept('Show diff').click();
     check('Confirmed earlier diff shows original text inertly and accesses no file', (await diffView.locator('pre').allTextContents()).join('\n') === `${old}\nfirst revision` &&
       !await diffView.locator('a, img, form, [contenteditable]').count() && !visited.length);
@@ -200,7 +200,7 @@ await section('Agent tool files, diff versions and explicit transcript URLs requ
       JSON.stringify(await openedLinks()) === JSON.stringify([[url, '_blank', 'noopener,noreferrer']]));
 
     await review(reader);
-    exit(local); await p.waitForFunction(sid => window.__canvas.live[sid].backend.processVersion > 1, local.sid);
+    exit(local); await p.waitForFunction(sid => window.__canvas.live[sid].backend.transcript.buf.text.includes('agent exited'), local.sid);
     await accept('Open file').click(); await stale();
     check('Process exit mid-confirmation never starts a file visit, even before a dead summary', visited.length === 1 && !await fileView.count());
 

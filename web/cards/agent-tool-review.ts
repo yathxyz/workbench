@@ -9,6 +9,7 @@ import { keyEvent } from '../shell/host-keys';
 import { viewCommands } from '../shell/view-commands';
 import { viewNavigation } from '../views/switch';
 import type { AcpBackend, AcpToolItem, AcpTranscript } from './agent';
+import { toolLocations, type ToolLocation } from './agent-tool-diffs';
 
 const STALE = 'The agent session or review target changed. Request the review again.';
 const MAX_TARGET = 8192;
@@ -39,17 +40,6 @@ function capture(backend: AcpBackend, reader: AcpTranscript, tool?: Readonly<Acp
     live: () => alive && current() && backend.endEpoch() === epoch };
 }
 
-type Location = { path: string; line?: number; column?: number };
-const positive = (v: JsonValue | undefined) => typeof v === 'number' && v > 0 && Number.isSafeInteger(v) ? v : undefined;
-function* locations(value: JsonValue | undefined): Generator<Location> {
-  if (!Array.isArray(value)) return;
-  for (const raw of value) {
-    const location = raw as JsonObject | null;
-    if (typeof location?.path === 'string' && location.path) {
-      yield { path: location.path, line: positive(location.line), column: positive(location.column) };
-    }
-  }
-}
 function pathLabel(path: string, line?: number, column?: number) {
   return quoted(path) + (line === undefined ? '' : ` · line ${line}`) + (column === undefined ? '' : ` · column ${column}`);
 }
@@ -144,8 +134,8 @@ function reviewFile(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<A
   const session = capture(backend, reader, tool);
   if (!session?.live()) return toast(STALE);
   if (session.host !== INFO?.host) return toast(`Tool files are on ${quoted(session.host)}, not this Workbench host.`);
-  const listed = tool.locations, unique = new Map<string, Location & { absolute: string }>();
-  for (const location of locations(listed)) {
+  const listed = tool.locations, unique = new Map<string, ToolLocation & { absolute: string }>();
+  for (const location of toolLocations(listed)) {
     const absolute = absolutePath(location.path, session.cwd);
     if (!absolute) continue;
     const key = JSON.stringify([absolute, location.line, location.column]);
@@ -153,7 +143,7 @@ function reviewFile(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<A
   }
   if (!unique.size) return toast('There is no usable structured file location for this tool.');
   const context = `${session.label} · tool ${quoted(tool.id)} · journal #${tool.seq}`;
-  const label = ({ path, absolute, line, column }: Location & { absolute: string }) =>
+  const label = ({ path, absolute, line, column }: ToolLocation & { absolute: string }) =>
     pathLabel(absolute, line, column) + (path === absolute ? '' : ` · supplied as ${quoted(path)}`);
   const current = () => session.live() && session.host === INFO?.host && tool.locations === listed;
   choose('Choose a tool file', context, [...unique.values()], label, target => {
@@ -166,11 +156,13 @@ function reviewFile(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<A
 function reviewDiff(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<AcpToolItem>) {
   const session = capture(backend, reader, tool), versions = tool.diffs;
   if (!session?.live()) return toast(STALE);
-  if (!versions?.length) return toast('There is no supplied diff for this tool.');
-  const context = `${session.label} · tool ${quoted(tool.id)}`;
-  const label = ({ diff, seq }: NonNullable<AcpToolItem['diffs']>[number], i: number) => `Version ${i + 1} · journal #${seq} · ${quoted(diff.path as string)}`;
   const review = () => {
     if (!session.live()) return toast(STALE);
+    const omitted = tool.diffsEvicted ?? 0;
+    const note = omitted ? `${omitted} earlier diff revision${omitted === 1 ? '' : 's'} evicted from this session’s review history.` : '';
+    if (!versions?.length) return toast(note || 'There is no supplied diff for this tool.');
+    const context = `${session.label} · tool ${quoted(tool.id)}` + (note ? ` · ${note}` : '');
+    const label = ({ diff, seq }: NonNullable<AcpToolItem['diffs']>[number], i: number) => `Version ${omitted + i + 1} · journal #${seq} · ${quoted(diff.path)}`;
     choose('Choose a tool diff version', context, versions, label, (version, i) => {
       const current = () => session.live() && tool.diffs?.includes(version);
       if (!current()) return toast(STALE);
@@ -178,7 +170,7 @@ function reviewDiff(backend: AcpBackend, reader: AcpTranscript, tool: Readonly<A
       nativeConfirm({ title: 'Review this tool diff?', message, confirm: 'Show diff' }, () => {
         if (!current()) return toast(STALE);
         const diff = dialogFor('Tool diff (read-only)', true), body = el('div', 'tk-body');
-        const location = Array.from(locations(version.locations), l => pathLabel(l.path, l.line, l.column));
+        const location = version.locations.map(l => pathLabel(l.path, l.line, l.column));
         if (location.length) body.append(el('p', '', 'Locations: ' + location.join(' · ')));
         const { oldText, newText } = version.diff;
         body.append(el('h4', '', 'Old text'), el('pre', 'ro-text', typeof oldText === 'string' ? oldText : '(no old text)'),
