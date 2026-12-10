@@ -739,6 +739,9 @@ export function hashRestore(kind: 'note' | 'board'): void {
 }
 export function currentAddr(): string { if (VIEW === 'ranger') return keyToAddr(RG.dir); const n = activeId && S.nodes[activeId]; return n ? addrOf(n) : (WS.cur && S.nodes[WS.cur] ? addrOf(S.nodes[WS.cur]) : 'board:/'); }
 export function hashSync(addr?: string | null, push?: boolean): void {
+  // Back/Forward and fragment links change location before hashchange runs.
+  // The canvas still describes the old entry in that interval.
+  if (!push && readHash() !== HASH.last) return;
   // An explicit navigation must win even if it returns to the last address we wrote.
   addr = addr || currentAddr(); if (!addr || (addr === HASH.last && (!push || addr === readHash()))) return;
   try {
@@ -750,7 +753,7 @@ export function hashSync(addr?: string | null, push?: boolean): void {
 }
 export function hashInit(): void {
   const start = readHash(), a = parseAddr(start);
-  if (a) HASH.last = start;
+  HASH.last = start;
   if (a?.kind === 'note' && a.path && !NOTES.at) {
     HASH.pending = start; notesReady().then(() => hashRestore('note'), hashCancelRestore);
   } else if (a && !goAddr(start, false) && a.kind === 'board') HASH.pending = start;
@@ -759,8 +762,9 @@ export function hashInit(): void {
     if (e.newURL !== location.href) return; // A later navigation already superseded this event.
     hashCancelRestore();
     const addr = readHash();
-    if (!parseAddr(addr)) { HASH.last = ''; return; }
-    if (addr !== HASH.last) { HASH.last = addr; goAddr(addr, false); }
+    if (addr === HASH.last) return;
+    HASH.last = addr;
+    if (parseAddr(addr)) goAddr(addr, false);
   });
   setInterval(() => { if ((VIEW === 'canvas' || VIEW === 'ranger') && !HASH.pending && !document.hidden) hashSync(); }, 1500);
 }
