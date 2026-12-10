@@ -6,8 +6,23 @@ import type { ViewContext } from './registry';
 import { VIEW, viewFocusIntent, viewNavigation } from './switch';
 
 export const textLabel = (t: TextRef) => t.kind === 'file' ? t.path : t.kind === 'page' ? S.nodes[t.id]?.name ?? t.id : t.id;
-export const textRef = (t: JsonObject): TextRef => t.kind === 'file' ? { kind: 'file', path: t.path as string } : { kind: t.kind as 'page' | 'buffer' | 'scratch', id: t.id as string };
+export function textRef(t: JsonObject): TextRef {
+  if (t.kind !== 'file') return { kind: t.kind as 'page' | 'buffer' | 'scratch', id: t.id as string };
+  const { fileId } = t, path = t.path as string;
+  return typeof fileId === 'string' && fileId.length > 0 && fileId.length <= 8192 && !fileId.includes('\0')
+    ? { kind: 'file', path, fileId } : { kind: 'file', path };
+}
 export const sameText = (a: TextRef, b: TextRef) => a.kind === b.kind && (a.kind === 'file' ? b.kind === 'file' && a.path === b.path : b.kind !== 'file' && a.id === b.id);
+export function moveTextRef(t: TextRef, map: (id: string) => string): TextRef {
+  if (t.kind === 'file') {
+    const id = t.fileId ?? t.path, next = map(id);
+    if (next !== id) return { kind: 'file', path: next };
+  } else if (t.kind === 'buffer') {
+    const id = map(t.id);
+    if (id !== t.id) return { kind: 'buffer', id };
+  }
+  return t;
+}
 type TextState = { target: TextRef; pos?: number; start?: number };
 type TextPosition = { pos?: number; line?: number; start?: number };
 
@@ -29,6 +44,11 @@ export class LayoutText {
   snapshot(): TextState {
     const f = this.frame;
     return f ? { target: frViewTextRef(f.buffer, this.opened), pos: f.point(), start: f.sel.start } : this.state;
+  }
+
+  followMove(map: (id: string) => string) {
+    const target = moveTextRef(this.state.target, map);
+    if (target !== this.state.target) this.state = { ...this.state, target };
   }
 
   rebindPage() {
@@ -66,7 +86,9 @@ export class LayoutText {
     try {
       const { frame, buffer } = await this.ctx.frame(host, target, signal);
       if (signal.aborted) return;
-      this.frame = frame; this.opened = { target, id: buffer.id };
+      this.frame = frame;
+      const opened = { target: this.state.target, id: buffer.id };
+      this.opened = { target: frViewTextRef(buffer, opened), id: opened.id };
       if (this.page) this.pageBuf = buffer.id;
       host.previousElementSibling?.remove();
       const suppliedPoint = position.pos !== undefined || position.line !== undefined;

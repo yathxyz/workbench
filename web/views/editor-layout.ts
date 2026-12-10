@@ -31,9 +31,11 @@ class EditorLayout implements BoardView {
   private sidebarWidth = 224;
   private savedSidebar?: JsonObject;
   private saveTimer?: number;
+  private mountLife!: AbortController;
 
   mount(root: HTMLElement, ctx: ViewContext) {
     this.root = root; this.ctx = ctx;
+    const { signal } = this.mountLife = new AbortController();
     const tools = el('div', 'layout-tools'), main = el('div', 'layout-main'), groups = el('div', 'layout-groups');
     const side = this.sidebarElement = el('nav', 'layout-sidebar'); side.setAttribute('aria-label', 'Files');
     const select = layoutCommand(ctx, 'select-tab', 'Go to tab number', n => this.group.select(n - 1), undefined, 'Tab number: ');
@@ -71,8 +73,8 @@ class EditorLayout implements BoardView {
       commandButton('Other group', other), commandButton('Close group', drop), this.splitSize.wrapper);
     this.panel = new LayoutPanel(ctx, tools, () => this.scheduleSave(), () => this.group.focus());
     root.append(this.panel.element);
-    document.addEventListener('visibilitychange', () => { if (document.hidden && !root.hidden) this.save(); });
-    addEventListener('pagehide', () => { if (!root.hidden) this.save(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && !root.hidden) this.save(); }, { signal });
+    addEventListener('pagehide', () => { if (!root.hidden || this.saveTimer !== undefined) this.save(); }, { signal });
     cmd('View: Editor layout', () => ctx.open(this.id));
   }
   private updateSplitSize() {

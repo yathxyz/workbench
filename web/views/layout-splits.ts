@@ -1,4 +1,5 @@
 import { clamp } from '../core/dom';
+import { frWatchMoves } from '../pages/edwin';
 import { recordValue, type LayoutGroup } from './layout-group';
 import { advanceViewNavigation } from './switch';
 
@@ -26,6 +27,7 @@ export class LayoutSplits {
   constructor(root: HTMLElement, make: (pick: () => void) => LayoutGroup, changed: () => void) {
     this.root = root; this.make = make; this.changed = changed;
     const { signal } = this.events;
+    frWatchMoves(signal, map => { if (this.layout) for (const { group } of this.layout.leaves) group.followMove(map); });
     document.addEventListener('pointerdown', e => {
       if (!this.shown) return;
       this.followFrame();

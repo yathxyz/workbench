@@ -2,7 +2,7 @@ import { clamp, el, uid } from '../core/dom';
 import { S } from '../core/state';
 import type { TextRef } from '../pages/edwin';
 import { LayoutArtifact } from './layout-artifact';
-import { LayoutText, sameText, textLabel, textRef } from './layout-text';
+import { LayoutText, moveTextRef, sameText, textLabel, textRef } from './layout-text';
 import type { ViewContext } from './registry';
 import { advanceViewNavigation } from './switch';
 import { targetKind } from './targets';
@@ -123,10 +123,26 @@ export class LayoutGroup {
       if (!recordValue(raw)) continue;
       const target = raw.target;
       if (!recordValue(target) || !layoutTabKinds.some(k => k === target.kind)) continue;
-      try { targetKind(target); } catch { continue; }
+      try {
+        if (target.kind === 'file' && Object.hasOwn(target, 'fileId')) {
+          const { fileId: _, ...address } = target;
+          targetKind(address);
+        } else targetKind(target);
+      } catch { continue; }
       this.append({ target: targetOf(target), pos: offset(raw.pos), line: offset(raw.line) || undefined, start: offset(raw.start) });
     }
     this.current = this.tabs[clamp(offset(value.selected) ?? 0, 0, this.tabs.length - 1)];
+  }
+  followMove(map: (id: string) => string) {
+    let changed = false;
+    for (const tab of this.tabs) {
+      tab.text?.followMove(map);
+      if (tab.state.target.kind === 'artifact') continue;
+      const target = moveTextRef(tab.state.target, map);
+      if (target === tab.state.target) continue;
+      tab.state = { ...tab.state, target }; relabel(tab); changed = true;
+    }
+    if (changed) this.changed();
   }
   syncBoard() {
     for (const tab of this.tabs) { tab.artifact?.syncBoard(); tab.text?.rebindPage(); relabel(tab); }

@@ -30,7 +30,8 @@ import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation 
 // snapshot from the replica text (Q8). A replica off screen for FR_CLOSE_MS is closed. Pages without buf are migrated to notes/<slug>.md through the replica (R8.17, Q3).
 /* A page card's live entry: its frame field holds an Edwin frame, never an iframe. */
 export type FrPageLive = Omit<LiveEntry, 'frame'> & { frame?: EdwinFrame | null };
-export type TextRef = { kind: 'file'; path: string } | { kind: 'page' | 'buffer' | 'scratch'; id: string };
+// A file's path is always visited literally; fileId ties an alternate spelling to a move notification.
+export type TextRef = { kind: 'file'; path: string; fileId?: string } | { kind: 'page' | 'buffer' | 'scratch'; id: string };
 /* One replica edit: [position, deleted text, inserted text]. */
 export type FrOp = [number, string, string];
 export const FR_CAP = 24, FR_FONT = 13, FR_CLOSE_MS = 5 * 60 * 1000, FR_HOLD_MS = 10000, FR_OFF_TEXT = 'Editing is off: edwind is not running';
@@ -435,7 +436,7 @@ function frOpen(n: PageNode): Promise<EdwinBuffer | null> {
 // live entry's buffer. Only the last release closes the subscription, after any local edits drain.
 const frViewPins = new Set<{ id: string }>(), frDraining = new WeakSet<EdwinBuffer>();
 const frDisplayedCloses = new WeakSet<EdwinBuffer>();
-function frPinned(id: string) { for (const pin of frViewPins) if (frBufNow(pin.id) === id) return true; return false; }
+function frPinned(id: string) { for (const pin of frViewPins) if (pin.id === id) return true; return false; }
 function frCloseUnused(b: EdwinBuffer) {
   if (!b.shared || FR.claimed.has(b.id) || frHeld(b.id) || frPinned(b.id)) return;
   for (const id in live) {
@@ -767,6 +768,13 @@ export async function frFileOpen(file: string, props: { x?: number; y?: number; 
   if (nav === viewNavigation && intent === viewFocusIntent) frJumpFocus(n, at);
   return n;
 }
+type MoveListener = (map: (id: string) => string) => void;
+const frMoveListeners = new Set<MoveListener>();
+export function frWatchMoves(signal: AbortSignal, listener: MoveListener) {
+  frMoveListeners.add(listener);
+  signal.addEventListener('abort', () => frMoveListeners.delete(listener), { once: true });
+}
+
 // ---- renames through edwind (rename-file, spec R6.1): moved{buf, to} on /edit, or POST /api/mv's answer {from, to, dir}.
 // Pages naming the old id, or an id under an old directory, take the new one and the board is saved with it; the
 // replicas follow on their own (sync.js). The records stay for noSnap(), so a tab whose only change is following a move
@@ -778,6 +786,8 @@ export function frMoved(from: unknown, to: unknown, dir: boolean) {
   let changed = false;
   for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) { n.buf = map(n.buf); changed = true; }
   for (const a of Object.values(FR.localAnchors)) a.buf = map(a.buf);
+  for (const pin of frViewPins) pin.id = map(pin.id);
+  for (const listener of frMoveListeners) listener(map);
   if (changed) dirty();
 }
 // ID as it is now, after the renames this tab heard of.
@@ -799,11 +809,12 @@ const frOwnedScratch = new WeakSet<EdwinBuffer>();
 
 export function frViewTextRef(b: EdwinBuffer, opened?: { target: TextRef; id: string }): TextRef {
   if (b.shared) {
-    const id = frBufNow(b.id);
-    if (opened && id === frBufNow(opened.id)) {
-      if (opened.target.kind === 'page') return opened.target;
-      if (opened.target.kind === 'file' && id === opened.id &&
-          (opened.target.path === id || opened.target.path === b.meta.file)) return opened.target;
+    const { id } = b;
+    if (opened?.target.kind === 'page' && id === frBufNow(opened.id)) return opened.target;
+    if (opened?.target.kind === 'file' && id === opened.id) {
+      const { target } = opened;
+      if (target.path === id && target.fileId === undefined) return target;
+      if (target.path !== id && target.path === b.meta.file) return target.fileId === id ? target : { ...target, fileId: id };
     }
     // Edwin's canonical file ids are paths too (notes-relative, home-relative or absolute).
     // Persist a visit, not a loaded buffer id that a fresh daemon may not yet list.
@@ -947,7 +958,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
     if (!page.buf && !frDown()) await frUnlessDown(frAdopt(page));
     if (!page.buf) throw new Error(frDown() ? 'edwind is not connected' : 'This page could not be moved to edwind');
     id = frBufNow(page.buf);
-  } else if (ref.kind === 'file') id = frBufNow(await frVisitId(frBufNow(ref.path)));
+  } else if (ref.kind === 'file') id = await frVisitId(ref.path);
   else id = frBufNow(ref.id);
   life.throwIfAborted();
   if (!FR.ready && !frDown()) await frUnlessDown(frWhenReady());
@@ -958,7 +969,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
   const release = () => {
     frViewPins.delete(pin);
     frDropViewFrame(Ed, frame); frame = undefined;
-    const replica = b ?? Ed.sync.buffers.get(frBufNow(id)); if (replica) frCloseUnused(replica);
+    const replica = b ?? Ed.sync.buffers.get(pin.id); if (replica) frCloseUnused(replica);
   };
   life.addEventListener('abort', release, { once: true });
   try {
@@ -967,7 +978,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
       if (!b) throw new Error(frDown() ? 'edwind is not connected' : FR.hold.has(page.id) ? 'This page takes no edit until the board is saved' : 'Could not open this page in Edwin');
       if (S.nodes[page.id] !== page || !page.buf || frBufNow(page.buf) !== frBufNow(id)) throw new Error(`Page binding changed: ${page.id}`);
     } else {
-      const cached = Ed.sync.buffers.get(id);
+      const cached = Ed.sync.buffers.get(pin.id);
       if (cached?.shared && cached.sver >= 0) b = cached;
       else {
         if (!FR.online && (frDown() || !await frUnlessDown(frWhenReady().then(() => true)))) throw new Error('edwind is not connected');
@@ -976,10 +987,10 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal)
           // Don't open an arbitrary spelling: Edwin answers an alias with the real buffer id.
           const r = await Ed.sync.call({ cmd: 'buffer-list', args: [], ctx: {} });
           if (r.error) throw new Error(r.error.report || r.error.condition);
-          if (!r.value.some((entry: { id: string }) => entry.id === id)) throw new Error(`Unknown buffer: ${id}`);
+          if (!r.value.some((entry: { id: string }) => entry.id === pin.id)) throw new Error(`Unknown buffer: ${pin.id}`);
           life.throwIfAborted();
         }
-        b = await frUnlessDown(Ed.sync.open(id));
+        b = await frUnlessDown(Ed.sync.open(pin.id));
         if (!b) throw new Error('edwind is not connected');
       }
     }
