@@ -91,9 +91,12 @@ enum Browser {
     #[serde(rename = "seen")]
     Seen { seq: u64 },
     #[serde(rename = "revive")]
-    Revive,
+    Revive { epoch: Option<u64> },
     #[serde(rename = "authenticate")]
-    Authenticate { method_id: String },
+    Authenticate {
+        method_id: String,
+        epoch: Option<u64>,
+    },
     #[serde(rename = "kill")]
     Kill { forget: bool, epoch: Option<u64> },
 }
@@ -365,11 +368,12 @@ impl Relay {
                 value,
             },
             Browser::Seen { seq } => HubRequest::AcpSeen { rid, sid, seq },
-            Browser::Revive => HubRequest::AcpRevive { rid, sid },
-            Browser::Authenticate { method_id } => HubRequest::AcpAuthenticate {
+            Browser::Revive { epoch } => HubRequest::AcpRevive { rid, sid, epoch },
+            Browser::Authenticate { method_id, epoch } => HubRequest::AcpAuthenticate {
                 rid,
                 sid,
                 method_id,
+                epoch,
             },
             Browser::Kill { forget, epoch } => {
                 if forget {

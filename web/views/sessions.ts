@@ -1,7 +1,8 @@
 import { SESS, watchSessions } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
-import { AcpBackend, type AcpComposerDraft, mountAcp } from '../cards/agent';
+import { AcpBackend, mountAcp } from '../cards/agent';
+import { type AcpComposerDraft, hasComposerDraft, promptEntry, type PromptEntry } from '../cards/agent-prompts';
 import { PtyBackend } from '../cards/terminal';
 import { el, randomId } from '../core/dom';
 
@@ -14,6 +15,24 @@ export type SessionViewer = { node: TermNode | AcpNode; live: LiveEntry; detach(
 const drafts = new Map<string, AcpComposerDraft>();
 const panelDrafts = new Map<string, AcpComposerDraft>();
 
+// Old incarnations may still be inspected after the same ID is reused. Only
+// the exact match gets an editable composer; older snapshots are preview-only.
+function takeViewerDraft(store: Map<string, AcpComposerDraft>, key: string, ref: SessionRef): AcpComposerDraft | undefined {
+  const saved = store.get(key);
+  store.delete(key);
+  let retired: PromptEntry[] | undefined;
+  for (const [k, draft] of store) {
+    const target = draft.target;
+    if (target?.sid !== ref.sid || target.source !== ref.source || target.epoch === ref.epoch) continue;
+    retired ??= [];
+    if (draft.text || draft.source) retired.push(promptEntry({ text: draft.text, source: draft.source }, target,
+      draft.submissionId ? 'uncertain' : 'draft', draft.submissionId));
+    if (draft.outbox) for (const entry of draft.outbox) retired.push(entry);
+    store.delete(k);
+  }
+  return retired?.length ? { ...(saved ?? { text: '' }), outbox: [...(saved?.outbox ?? []), ...retired] } : saved;
+}
+
 // Mount the control, not a canvas card. Only the explicit observed-terminal
 // action owns a helper process; a hub session is always borrowed.
 function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef, visible?: () => boolean): SessionViewer {
@@ -23,8 +42,7 @@ function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef
   const key = ref && node.kind === 'acp' ? JSON.stringify([ref.source, ref.sid, ref.epoch]) : '';
   const store = visible ? panelDrafts : drafts;
   if (node.kind === 'acp') {
-    mountAcp(node, live, ref, store.get(key));
-    store.delete(key);
+    mountAcp(node, live, ref, ref && takeViewerDraft(store, key, ref));
   } else mountTerm(node, live, ref?.epoch);
   const reveal = () => {
     if (visible?.() === false) return;
@@ -36,11 +54,14 @@ function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef
     addEventListener('focus', reveal, { signal: focusLife.signal });
     document.addEventListener('visibilitychange', reveal, { signal: focusLife.signal });
   }
-  return { node, live, reveal, detach() {
+  return { node, live, reveal() {
+    if (live.backend instanceof AcpBackend) live.backend.pausePromptQueue();
+    reveal();
+  }, detach() {
     focusLife?.abort();
     if (key && live.backend instanceof AcpBackend) {
       const draft = live.backend.composerDraft();
-      if (draft.text) store.set(key, draft);
+      if (hasComposerDraft(draft)) store.set(key, draft);
     }
     if (node.kind === 'term' && node._attach && live.backend instanceof PtyBackend) live.backend.closeObservedHelper();
     else live.backend?.dispose?.();

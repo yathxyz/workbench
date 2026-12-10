@@ -917,7 +917,9 @@ check('an elicitation form checks required, minLength and maximum, and returns t
 check('F-A19: a URL request can be opened only when it is https:, shows its host in bold, and renders no link',
   st.js.off && st.data.off && st.http.off && !st.https.off && st.https.host === destination.host && st.js.host === null && [st.js, st.data, st.http, st.https].every(u => u.links === 0), JSON.stringify({ js: st.js, data: st.data, http: st.http, https: st.https }));
 check('agent text in a permission request stays text; allow_always says remembered; reject is not the primary button; configured agents are available',
-  st.markup === 0 && st.title.startsWith('<img') && await p.evaluate(() => window.__xss === undefined) && st.btns[0] === 'go|allow_once|Allow' && st.btns[1] === 'go|allow_always|Always · remembered by Stub' && st.btns[2] === '-|reject_once|Reject' && st.button === false, JSON.stringify({ markup: st.markup, btns: st.btns, button: st.button }));
+  st.markup === 0 && st.title.startsWith('<img') && await p.evaluate(() => window.__xss === undefined) &&
+  st.btns[0].startsWith('go|allow_once|Allow once') && st.btns[1].startsWith('go|allow_always|Always allow') && st.btns[1].includes(' · remembered by Stub') &&
+  st.btns[2].startsWith('-|reject_once|Reject once') && st.button === false, JSON.stringify({ markup: st.markup, btns: st.btns, button: st.button }));
 st = await p.evaluate(() => {
   // Exercise the request lifecycle directly; the daemon sections also exercise it over ACP.
   const b = Object.assign(Object.create(window.__canvas.AcpBackend.prototype), {

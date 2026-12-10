@@ -1,5 +1,6 @@
 // N81: a warm Agents view, a newly mounted reader, and the shipped socket handler, reducer and Edwin display.
 // Run alone: bash tests/run-front-bench.sh ui/transcript-stress.mts
+// Real 20,000-line network replay and navigation: bash tests/run-front-bench.sh ui/transcript-stress.mts --movement
 // Outside Nix, use the same command with WB_WEB_ROOT, WB_EDWIN_WEB_ROOT and WB_PLAYWRIGHT (absolute index.mjs)
 // set, Node 24+, python3, caddy, wb-{hub,web,fake-acp}, edwind, bash, unshare and ip on PATH, and the matching
 // Playwright Chromium installed in PLAYWRIGHT_BROWSERS_PATH. The wrapper uses a temporary HOME and private loopback.
@@ -183,21 +184,34 @@ async function measureReader(page: Page, turns: number, base: number, legacyEdwi
 }
 
 // The stand-alone run has no dependency on earlier UI check state and never opens an existing user's session.
-if (import.meta.main) {
+if (import.meta.main) await main();
+async function main() {
   const { spawn } = await import('node:child_process'), fs = await import('node:fs');
   // This entrypoint uses the UI suite's forwarder, not harness.py's WB_HARNESS_TCP guard.
   const devices = fs.readFileSync('/proc/self/net/dev', 'utf8').trimEnd().split('\n').slice(2);
   if (devices.length !== 1 || !/^\s*lo:/.test(devices[0])) throw new Error('Use tests/run-front-bench.sh (private loopback required)');
   const { HARNESS, ROOT, TMP, state } = await import('./shared.mts');
   const { startDaemon, dpage } = await import('./daemon.mts');
-  if (!ROOT || !HARNESS) throw new Error('Set WB_HARNESS and pass a built web root');
+  const webRoot = ROOT?.startsWith('--') ? process.env.WB_WEB_ROOT : ROOT;
+  if (!webRoot || !HARNESS) throw new Error('Set WB_HARNESS and pass a built web root');
   const { chromium } = await import(process.env.WB_PLAYWRIGHT || 'playwright') as typeof import('playwright-core');
   state.browser = await chromium.launch();
   const { WB_HARNESS_TCP, ...env } = process.env;
-  const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', ROOT, '--api'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('python3', ['-I', HARNESS, '--forwarder', '--web-root', webRoot, '--api'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let fwd;
   try {
     fwd = await startDaemon(child);
+    if (process.argv.includes('--movement')) {
+      const count = (name: string, fallback: number) => {
+        const arg = process.argv.find(s => s.startsWith(`--${name}=`));
+        const n = arg ? Number(arg.split('=')[1]) : fallback;
+        if (!Number.isSafeInteger(n) || n < 1) throw new Error(`--${name} must be a positive sample count`);
+        return n;
+      };
+      const { measureTranscriptMovement } = await import('./transcript-movement.mts');
+      console.log(JSON.stringify(await measureTranscriptMovement(count('opens', 12), count('keys', 24))));
+      return;
+    }
     const { H } = await import('./daemon.mts'), sid = 'n81_stress';
     const response = await fetch(H.api + '/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json',
       Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim() }, body: JSON.stringify({ sid, agent: 'stub', cwd: TMP }) });

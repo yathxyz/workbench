@@ -1,6 +1,7 @@
 import { boardBrowserKey, boardScope } from '../board/persistence';
 import { store } from '../core/dom';
-import { AcpBackend, type AcpComposerDraft } from './agent';
+import { AcpBackend } from './agent';
+import { type AcpComposerDraft, hasComposerDraft } from './agent-prompts';
 import { PtyBackend } from './terminal';
 
 export interface RemovedCardSession {
@@ -15,6 +16,22 @@ const drafts = new WeakMap<AcpNode, AcpComposerDraft>();
 const adoptedDrafts = new Map<string, AcpComposerDraft>();
 const ADOPTED_DRAFT_LIMIT = 16, ADOPTED_DRAFT_LENGTH = 256 * 1024;   // UTF-16 code units per draft
 
+// Bound the entire recoverable snapshot, not just its editable text. Stop at
+// the budget without serializing an agent-supplied image/resource or a queue.
+function fitsDraftCache(draft: AcpComposerDraft): boolean {
+  let left = ADOPTED_DRAFT_LENGTH;
+  const fits = (value: unknown, depth: number): boolean => {
+    if (--left < 0 || depth > 64) return false;
+    if (typeof value === 'string') return (left -= value.length) >= 0;
+    if (Array.isArray(value)) return value.every(v => fits(v, depth + 1));
+    if (value && typeof value === 'object') {
+      for (const k in value) if (Object.hasOwn(value, k) && ((left -= k.length) < 0 || !fits((value as Record<string, unknown>)[k], depth + 1))) return false;
+    }
+    return true;
+  };
+  return fits(draft, 0);
+}
+
 function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
   if (boardScope && Number.isSafeInteger(a.epoch) && a.epoch >= 0) return boardBrowserKey('adopted-draft:') + JSON.stringify([a.host, sid, a.epoch]);
 }
@@ -25,9 +42,9 @@ export function rememberAdoptedDraft(n: BoardNode, L?: LiveEntry): void {
   const a = b.removalAttachment(), key = a && draftKey(n.id, a);
   if (!key) return;
   const draft = b.composerDraft();
-  if (!draft.text) return;
+  if (!hasComposerDraft(draft)) return;
   adoptedDrafts.delete(key);
-  if (draft.text.length > ADOPTED_DRAFT_LENGTH) return;
+  if (!fitsDraftCache(draft)) return;
   if (adoptedDrafts.size === ADOPTED_DRAFT_LIMIT) adoptedDrafts.delete(adoptedDrafts.keys().next().value!);
   adoptedDrafts.set(key, draft);
 }
@@ -114,7 +131,7 @@ export function restoreCardSession(n: BoardNode, saved?: RemovedCardSession): vo
   if (n.kind !== 'term' && n.kind !== 'acp') return;
   n._spawn = false;
   n.sessionAttachment = saved?.attachment ?? null;
-  if (n.kind === 'acp' && saved?.draft?.text) drafts.set(n, saved.draft);
+  if (n.kind === 'acp' && hasComposerDraft(saved?.draft)) drafts.set(n, saved.draft);
 }
 
 export function takeRestoredDraft(n: AcpNode): AcpComposerDraft | undefined {

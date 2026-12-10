@@ -1074,6 +1074,8 @@ fn hub_action_epoch_keeps_late_acp_actions_out_of_the_replacement() {
 
     for action in [
         json!({"t": "acp.set_mode", "sid": "a1", "modeId": "plan", "epoch": old}),
+        json!({"t": "acp.revive", "sid": "a1", "epoch": old}),
+        json!({"t": "acp.authenticate", "sid": "a1", "methodId": "fake-login", "epoch": old}),
         json!({"t": "acp.kill", "sid": "a1", "forget": true, "epoch": old}),
         json!({"t": "pty.kill", "sid": "a1", "forget": true, "epoch": old}),
     ] {
@@ -2313,7 +2315,10 @@ fn hub_auth_waits_for_authenticate() {
     assert_eq!(s["acp"]["last"]["error"]["code"], "auth_required");
     let bad = c.request(json!({"t": "acp.authenticate", "sid": "a1", "methodId": "other"}));
     assert_eq!(bad["code"], "bad_option");
-    c.ok(json!({"t": "acp.authenticate", "sid": "a1", "methodId": "fake-login"}));
+    let epoch = s["createdAt"].as_u64().unwrap();
+    let stale = c.request(json!({"t": "acp.authenticate", "sid": "a1", "methodId": "fake-login", "epoch": epoch - 1}));
+    assert_eq!(stale["code"], "stale");
+    c.ok(json!({"t": "acp.authenticate", "sid": "a1", "methodId": "fake-login", "epoch": epoch}));
     let evs = c.events_until("a1", "session");
     assert_eq!(evs[0]["e"], "authenticate");
     assert_eq!(evs[0]["methodId"], "fake-login");
@@ -2386,6 +2391,9 @@ fn hub_revive_resumes_when_resume_is_advertised() {
     let exit = hub.journal("a1").pop().unwrap();
     assert_eq!(exit["reason"], "killed");
     let agent_session = s["acp"]["agentSessionId"].clone();
+    let epoch = s["createdAt"].as_u64().unwrap();
+    let stale = c.request(json!({"t": "acp.revive", "sid": "a1", "epoch": epoch - 1}));
+    assert_eq!(stale["code"], "stale");
     let evs = revive(&mut c, "a1");
     assert_eq!(evs[0]["e"], "spawn");
     assert_eq!(evs[0]["via"], "revive");

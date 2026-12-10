@@ -886,7 +886,11 @@ async fn revive(
     let sid = sid_of(id)?;
     act(
         &api.app,
-        HubRequest::AcpRevive { rid: RID, sid },
+        HubRequest::AcpRevive {
+            rid: RID,
+            sid,
+            epoch: None,
+        },
         REPLY_TIMEOUT,
     )
     .await

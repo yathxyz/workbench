@@ -31,6 +31,15 @@ await section('Reader settings change only the reviewed incarnation and offered 
     await apply.click();
     await P.waitForFunction(() => window.__canvas.live.$agents.backend.session.configOptions.some((o: {id: string; currentValue: unknown}) => o.id === 'model' && o.currentValue === 'large'));
     check('Only native Apply sends the typed offered option to the reviewed epoch', sent().length === 1 && sent()[0].configId === 'model' && sent()[0].value === 'large' && sent()[0].epoch === epoch);
+    const composer = P.locator('#mesh-detail .ag-in textarea');
+    await composer.fill('slow'); await composer.press('Enter');
+    await P.locator('#mesh-detail .ag-row .stop:visible').waitFor();
+    await input.focus(); await P.keyboard.press('Control+c'); await P.keyboard.press('k');
+    const cancelled = await until(() => g.sent.find(m => m?.t === 'cancel'), 5000);
+    check('The reader stops the displayed turn, not the process', cancelled?.epoch === epoch &&
+      !!await acpIdle(P, '$agents', 5000) && !g.sent.some(m => m?.t === 'kill'));
+    await input.focus(); await P.keyboard.press('Control+c'); await P.keyboard.press('v');
+    check('Revive on a live session does not send a restart', !g.sent.some(m => m?.t === 'revive'));
     const stale = await choose();
     const ended = await api('/' + sid + '?forget=true', 'DELETE'); if (!ended.ok) throw new Error(await ended.text());
     if (!await until(() => P.evaluate(sid => !window.__canvas.SESS[sid]?.alive, sid))) throw new Error('Session did not end');

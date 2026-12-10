@@ -331,8 +331,8 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `acp.set_task` | `sid, task: string\|null` | `{}` after journaling | Replace the reference, or clear it with null or an empty trimmed string. This changes hub metadata, not the agent's configuration. |
 | `acp.set_policy` | `sid, epoch, policy: Policy` | `{}` after journaling | replace the whole permission policy; `{rules:[]}` removes it. Existing pending requests are unchanged. |
 | `acp.seen` | `sid, seq` | `{}` | `seenSeq = max(seenSeq, min(seq, headSeq))`, persisted |
-| `acp.revive` | `sid` | `{}` once started | only when `!alive && revivable && fault == null`, else `not_revivable`/`faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
-| `acp.authenticate` | `sid, methodId` | `{}` after the agent answers | only during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
+| `acp.revive` | `sid, epoch?` | `{}` once started | only the specified incarnation, when `!alive && revivable && fault == null`, else `stale`, `not_revivable` or `faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
+| `acp.authenticate` | `sid, methodId, epoch?` | `{}` after the agent answers | only the specified incarnation during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
 | `acp.kill` | `sid, forget, epoch?` | `{}` | Teardown stages in §3.4.5. **`forget:false`:** ok when the kill starts; the record stays, even if the agent was already dead. **`forget:true`:** ok only after exit, transcript and session-file deletion, and registry removal. `gone` goes to attachments and watchers. Keyed prompt receipts (§3.8) and managed checkouts are not transcripts. |
 | `acp.remove_worktree` | `sid` | `{}` | Verify `workbench-session` in the recorded checkout's private git directory, remove without force, then persist and publish the cleared record; an absent record is `not_found`, a running agent or dirty worktree is `conflict`. A missing checkout, missing marker or different sid clears the record without deletion and returns `not_found`: “session worktree already gone; record cleared; nothing deleted”. |
 
@@ -982,14 +982,14 @@ Client to server. An optional `rid` (any non-null JSON value) is echoed verbatim
 |---|---|---|
 | `open` | `id, since, epoch?, agent?, cwd?, config?: ConfigOption[], policy?: Policy` | `acp.open{sid, since, epoch, spawn: agent && cwd ? {agent, cwd, config, policy} : absent}`. `config` is the same ordered string-or-boolean array as `SpawnAcp.config`, not the API's object. Policy is validated before forwarding the spawning open. |
 | `prompt` | `blocks` | `acp.prompt` |
-| `cancel` | – | `acp.cancel` |
+| `cancel` | `epoch?` | `acp.cancel`; the Workbench viewer supplies the displayed incarnation |
 | `permission` | `req, epoch, outcome` | `acp.permission` |
 | `elicitation` | `req, epoch, response` | `acp.elicitation` |
-| `set_mode` | `modeId` | `acp.set_mode` |
+| `set_mode` | `modeId, epoch?` | `acp.set_mode`; the Workbench viewer supplies the reviewed incarnation |
 | `set_config_option` | `epoch, configId, value: string\|boolean` | `acp.set_config_option` |
 | `seen` | `seq` | `acp.seen` |
-| `revive` | – | `acp.revive` |
-| `authenticate` | `methodId` | `acp.authenticate` |
+| `revive` | `epoch?` | `acp.revive`; the viewer binds the request to its stopped session |
+| `authenticate` | `methodId, epoch?` | `acp.authenticate`; the native login control supplies the reviewed incarnation |
 | `kill` | `forget, epoch?` | `acp.kill` with the supplied epoch. With `forget`, the web closes 1000 after the (late) `ok`. |
 
 Server to client:

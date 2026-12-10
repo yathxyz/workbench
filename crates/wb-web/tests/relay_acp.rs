@@ -480,8 +480,8 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
         json!({"t": "elicitation", "req": 8, "epoch": EPOCH, "response": response}),
         json!({"t": "set_mode", "modeId": "plan", "rid": 3}),
         json!({"t": "seen", "seq": 9}),
-        json!({"t": "revive", "rid": 4}),
-        json!({"t": "authenticate", "methodId": "login"}),
+        json!({"t": "revive", "epoch": EPOCH, "rid": 4}),
+        json!({"t": "authenticate", "epoch": EPOCH, "methodId": "login"}),
         json!({"t": "kill", "forget": false, "epoch": EPOCH}),
     ] {
         send_json(&mut ws, msg).await;
@@ -528,11 +528,13 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
         HubRequest::AcpRevive {
             rid: rid_of(&reqs[7]),
             sid: sid(),
+            epoch: Some(EPOCH),
         },
         HubRequest::AcpAuthenticate {
             rid: rid_of(&reqs[8]),
             sid: sid(),
             method_id: "login".into(),
+            epoch: Some(EPOCH),
         },
         HubRequest::AcpKill {
             rid: rid_of(&reqs[9]),

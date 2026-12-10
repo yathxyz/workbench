@@ -384,6 +384,8 @@ code, kbd { font-family: var(--mono); font-size: .92em; }
 .ag-pend .err:empty { display: none; }
 .ag-pend .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .ag-pend button { border: 1px solid var(--line); background: var(--panel); color: var(--fg); border-radius: var(--radius); padding: 3px 10px; font: 12px var(--mono); cursor: pointer; }
+.ag-pend [data-request-heading], .ag-pend button[data-acp-action] { overflow-wrap: anywhere; }
+.ag-pend .ag-option-id { display: block; font-size: .9em; }
 .ag-pend button:hover:not(:disabled) { border-color: var(--line-strong); }
 .ag-pend button.go { border-color: var(--accent); background: var(--accent); color: var(--panel); font-weight: 500; }
 .ag-pend button[data-kind^="reject"] { color: var(--err); border-color: var(--err); }
