@@ -5,7 +5,7 @@ import { acpSent } from '../acp.mts';
 await section('ACP composer keys are Edwin bindings, without taking native text input', async () => {
   const p = await dpage(true, { isolated: true });
   p.setDefaultTimeout(5000);
-  let id: string | undefined;
+  let id: string | null = null;
   try {
     await p.bringToFront();
     await p.waitForFunction(() => window.__canvas.FR.online);
@@ -36,9 +36,8 @@ await section('ACP composer keys are Edwin bindings, without taking native text 
     await p.evaluate(() => {
       const L = window.L;
       L.resetOps();
-      L.ev(L.read(`(begin
-        (define-key wb-agent-composer-map "C-c C-e" #f)
-        (define-key wb-agent-composer-map "C-c C-b" 'wb-agent-edit-prompt))`));
+      L.evalText(`(define-key wb-agent-composer-map "C-c C-e" #f)
+        (define-key wb-agent-composer-map "C-c C-b" 'wb-agent-edit-prompt)`);
     });
     await chord('Control+e');
     check('Unbinding the default chord leaves the native composer active', await editor.count() === 0 && await draft.evaluate(el => document.activeElement === el));
