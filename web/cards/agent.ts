@@ -1,7 +1,6 @@
 import { backoff, NET, netKick, SESS, sessPut, TOMBS, WAKE } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
-import { notifyAsk } from '../board/shell-tools';
 import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { $, $$, clamp, el } from '../core/dom';
@@ -1693,7 +1692,7 @@ export function newAgentCard() {
   if (!ag.length) return toast('No agents are configured on this server.');
   const go = (a: { name: string; label: string }) => askName('Folder for the agent', defaultCwd(), (cwd: string) => {
     if (!cwd.startsWith('/')) return toast('The folder must be an absolute path.');
-    newAt('acp', { agent: a.name, cwd, w: 560, h: 520 }); notifyAsk();   // F-A12: the first card is the gesture that asks
+    newAt('acp', { agent: a.name, cwd, w: 560, h: 520 });
   });
   if (ag.length === 1) return go(ag[0]);
   openPicker('Agent', ag.map(a => ({ k: 'agent', l: a.label || a.name, s: a.name, run: () => go(a) })));

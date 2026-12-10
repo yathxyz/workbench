@@ -92,8 +92,6 @@ export function attnSeen(): void {
 }
 // A notification's click (sw.ts posts {t:'focus', sid}, or opens /?focus=SID): the card full screen.
 export function attnFocus(sid: string | null): void { attnSeen(); const n = sid && S?.nodes[sid]; if (n) focusOpen(n); else if (sid && OBS[sid]) meshOpen(sid); }
-// Asked from a user gesture only (a new agent card, the chips, the palette); never on desktop-less phones.
-export function notifyAsk(): void { try { if (MODE.v !== 'phone' && typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); } catch {} }
 export function attnCount(): number { try { return attnItems().length; } catch { return 0; } }
 export function statusCounts(): StatusCounts {
   const hosts = allHosts(), down = hosts.filter(h => HOSTCONN[h.url]?.down).length;
@@ -110,14 +108,14 @@ export function statusRender(): void {
   const add = (text: string, title: string, cls: string, fn: (e: MouseEvent) => void) => { const b = el('button', 'stc' + (cls ? ' ' + cls : ''), text); b.title = title; b.onclick = fn; box.append(b); };
   if (c.hosts) add((c.hosts - c.down) + '/' + c.hosts + ' hosts', 'Hosts from hosts.json: reachable / all. Click: the navigator root lists them.', c.down ? 'bad' : '', () => runCommand('wb-show-hosts'));
   add('✦ ' + c.agents + (c.waiting ? ' · ' + c.waiting + ' waiting' : ''), c.agents + ' agent card(s) and shell(s) running an agent' + (c.waiting ? ', ' + c.waiting + ' waiting for you. Click: the next waiting card (F-A15).' : '. Click: filter the canvas by #agent.'), c.waiting ? 'bad' : '', () => {
-    if (c.waiting) { notifyAsk(); runCommand('wb-next-waiting-agent'); } else runCommand('wb-show-agent-cards');
+    runCommand(c.waiting ? 'wb-next-waiting-agent' : 'wb-show-agent-cards');
   });
   if (INFO?.mesh) add('mesh ' + c.mesh + (c.meshWaiting ? ' · ' + c.meshWaiting + ' waiting' : ''), c.mesh + ' agent session(s) on the hosts of the mesh' + (c.meshWaiting ? ', ' + c.meshWaiting + ' waiting for you' : '') + '. Click: the Agents view (F-A48).', c.meshWaiting ? 'bad' : '', () => runCommand('wb-show-mesh-attention'));
   if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => runCommand('wb-view-review'));
   deskAttnTick(); deskQueryTick(); deskPager();
   const a = attnCount(), cards = attnBad().size;   // F-A15: with cards that need a look the chip steps through them; else it opens the list
   add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', e => {
-    if (cards && !e.shiftKey) { notifyAsk(); runCommand('wb-attn-next'); } else runCommand('wb-show-attention');
+    runCommand(cards && !e.shiftKey ? 'wb-attn-next' : 'wb-show-attention');
   });
 }
 function statusTick(): void { if (S) statusRender(); }
@@ -141,11 +139,12 @@ export function registerShellTools(): void {
   cmd('wb-shell-interrupt', 'Shell: interrupt the active shell', () => { try { const r = shellRef(''); live[r.n.id]?.backend?.input('\x03'); } catch (e) { toast(e.message); } }, () => n0()?.kind === 'term');
   cmd('wb-shell-scrollback', 'Shell: scrollback of the active shell as a reference card', async () => { const n = n0(); if (!n || n.kind !== 'term') return toast('Pick a shell first.'); let target: ShellTarget; try { target = shellRef(''); } catch (e) { return toast(e.message); } const text = await shellLogs(target, 200); const k = childrenOf(n.id, 'ref').length; const r: RefNode = { id: uid('n'), kind: 'ref', in: n.in, name: n.name + '-log' + (k + 1), text, src: { node: n.id, line: 0, lines: text.split('\n').length }, srcLabel: pathOf(n.id) + ' › scrollback', x: n.x + n.w + 70, y: n.y + k * 50, w: 420, h: 360 }; S.edges.push({ id: uid('e'), from: n.id, to: r.id, type: 'ref' }); addNode(r); }, () => n0()?.kind === 'term');
   navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.t === 'focus') attnFocus(String(e.data.sid)); });
-  cmd('wb-request-notifications', 'Attention: notify me when a card needs a look while this tab is hidden', async () => {
-    if (typeof Notification === 'undefined') return toast('This browser has no notifications.');
+  $('#request-notifications')!.onclick = async event => {
+    if (!event.isTrusted) return;
+    if (MODE.v === 'phone' || typeof Notification === 'undefined') return toast('Desktop notifications are unavailable here.');
     try { toast('Notifications: ' + await Notification.requestPermission()); }
     catch (e) { toast(e instanceof Error ? e.message : String(e)); }
-  });
+  };
   cmd('wb-revive-all-agents', 'Agents: revive all detached agents', reviveAll, () => agentsDetached().length > 0);
   setInterval(statusTick, 20000);
   setTimeout(statusTick, 1500);
