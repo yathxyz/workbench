@@ -137,13 +137,13 @@ export function installAcpEditorHooks() {
     // An async editor command can straddle a journal paint and mistake it for its own edit.
     const reader = ACP_READERS.get(b);
     if (reader) {
-      b.undo.length = b.redo.length = 0; b.pendingUndo = null;
+      Ed.clearUndo(b);
       reader.transcript?.afterCommand(cmd, failed);
       if (reader.transcript?.frame.buffer !== b) reader.schedule();
     }
   };
 }
-// This browser profile's device id (R9.16), made once; the per-tab client id lives in sessionStorage so a reload keeps it (R7.16).
+// The device label identifies this browser profile; edwind assigns the writer on welcome.
 function deviceId() { let d = store.get('wb-device'); if (!d) { d = uid('d'); store.set('wb-device', d); } return d; }
 const frSession = {
   get(k: string): string | null { try { return sessionStorage.getItem(k); } catch { return null; } },
@@ -163,6 +163,7 @@ function frLoadScript(src: string): Promise<void> {
   return promise;
 }
 class FrameSocket extends WebSocket {
+  readonly owner = appPath('/') === '/' ? location.origin : new URL('.', location.href).href;
   override send(data: Parameters<WebSocket['send']>[0]): void {
     // Edwin's open flag is cleared by onclose, after the native socket may have begun closing.
     // Its sync client catches send failures and replays unacknowledged edits after reconnect.
@@ -170,7 +171,6 @@ class FrameSocket extends WebSocket {
     super.send(data);
   }
 }
-const frTransport = (): WebSocket => new FrameSocket(appWsUrl('/edit'));
 async function frAssets(path: string): Promise<FrAssets> {
   const base = appPath(path);
   async function get(file: string) {
@@ -205,8 +205,11 @@ export function frBoot(): Promise<EdwinApi> {
     const editing = runtime !== undefined;
     const { base, files, sources } = runtime ?? await frAssets('/vendor/edwin/');
     // Choose the image before installing any globals. A partial script load must not boot a second image.
+    window.SCHEME_MODE = 'gen';
     await Promise.all(files.map(f => frLoadScript(base + f)));
     const Ed = FR.Ed = window.Ed, L = FR.L = window.L;
+    // Board scratch buffers and agent drafts do not belong in the console's origin-wide recovery journal.
+    window.EdHost.private = true;
     Ed.setLeaderKey(leaderKeyName());
     let commandError: unknown;
     Ed.hooks.beforeUserInit = () => {
@@ -258,19 +261,17 @@ export function frBoot(): Promise<EdwinApi> {
       frFollowViewMove(Ed, buf, to);
     });
     const recoveryKey = frRecoveryKey = boardScope ? boardBrowserKey('edit-pending') : null;
-    const mount = appPath('/'), cidKey = mount === '/' ? 'wb-edit-cid' : 'wb-edit-cid:' + mount;
     const recovery = recoveryKey && frSession.get(recoveryKey);
     let pending: unknown; if (recovery) try { pending = JSON.parse(recovery); } catch {}
     frSession.del('wb-edit-pending'); // A legacy record has no verifiable board identity.
-    const booted = Ed.bootServed({ sources, transport: frTransport, device: deviceId(), cid: frSession.get(cidKey) || undefined, pending: Array.isArray(pending) && pending.length ? pending : undefined });
+    const booted = Ed.bootServed({ sources, transport: () => new FrameSocket(appWsUrl('/edit')), device: deviceId(), pending });
     booted.then(() => {
       if (recoveryKey && recovery) frSession.del(recoveryKey);
       frStateChanged(Ed.sync.state); frDropSourceBuffers();
     }, e => { console.warn('edwin boot', e); });
     if (commandError) throw commandError;
     // bootServed starts sync before yielding. If it failed earlier, propagate that rejection.
-    if (!Ed.sync.cid) await booted;
-    frSession.set(cidKey, Ed.sync.cid);
+    if (!Ed.sync.started) await booted;
     L.call('add-hook!', [L.intern('kill-buffer-hook'), frForgetScratch]);
     frWireWindows();
     frWireViewFrames(Ed);
@@ -332,7 +333,8 @@ function frCheckpoint(): boolean {
     return true;
   }
   const pending = sync.exportPending();
-  if (pending.length) return frSession.set(key, JSON.stringify(pending));
+  // 0.9 exports the writer handoff together with the queues. Never split the two.
+  if ((Array.isArray(pending) ? pending : pending.buffers).length) return frSession.set(key, JSON.stringify(pending));
   // If the user canceled an earlier unload and the daemon has since acknowledged its edits.
   frSession.del(key); return true;
 }
@@ -772,8 +774,11 @@ export function frEdit(b: EdwinBuffer | null, ops: FrOp[]): boolean {
   const Ed = FR.Ed!; if (!b || !b.shared || b.sver < 0) return false;
   if (frHeld(b.id)) return false;   // migrated, the board with its buf not saved yet
   ops = ops.filter(([, del, ins]) => (del && del.length) || (ins && ins.length)); if (!ops.length) return true;
-  Ed.sync.pendingUndo = { g: ++b.sync!.gCount! };
-  try { Ed.applyOps(b, ops, 'local'); } finally { Ed.sync.pendingUndo = null; }
+  // Start and finish a distinct ordinary shared group. Supplying pendingUndo
+  // would mark this as history replay instead of recording a new undo node.
+  const replica = b.sync!;
+  replica.g = undefined;
+  try { Ed.applyOps(b, ops, 'local'); } finally { replica.g = undefined; }
   return true;
 }
 export const frReplaceAll = (b: EdwinBuffer, text: string): boolean => frEdit(b, [[0, b.text, text]]);

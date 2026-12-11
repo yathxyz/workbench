@@ -88,6 +88,15 @@ await section('frames', async () => {
   const toolDom = await until(async () => (await frDom(A2, two)).includes('- written by a tool'), 5000, 50);
   const toolB = await until(async () => (await pageText(B2, two)).endsWith('- written by a tool'), 5000);
   check('frames: read_node returns the page frame\'s text and write_page appends to it; the frame shows the new line in both tabs', tools.read1 === merged && /^ok, .* lines$/.test(tools.wrote) && tools.read2 === merged + '\n- written by a tool' && tools.read2 === tools.text && !!toolDom && !!toolB, JSON.stringify({ read1: tools.read1.slice(-30), wrote: tools.wrote, read2: tools.read2.slice(-40), toolDom: !!toolDom, toolB: !!toolB }));
+  await A2.evaluate(async (id: string) => {
+    const C = window.__canvas, page = C.S.nodes[id];
+    await C.AGENT_TOOLS.find((t: AgentTool) => t.name === 'write_page').run({ path: page.name, text: 'separate tool batch' });
+  }, two);
+  await B2.waitForFunction(id => window.__canvas.pageText(id).endsWith('separate tool batch'), two);
+  await A2.waitForFunction(id => !window.Ed.sync.buffers.get(window.__canvas.S.nodes[id].buf)?.inflight, two);
+  await A2.evaluate((id: string) => window.Ed.undoStep(window.Ed.sync.buffers.get(window.__canvas.S.nodes[id].buf)!), two);
+  check('Undo removes only the last tool batch from the shared page', !!await until(async () =>
+    await pageText(A2, two) === tools.read2 && await pageText(B2, two) === tools.read2));
 
   // (i) block cards on frames (F-A25): the fence line of a page frame carries the tear-out chip, tear_out_block reads
   // the page through the replica, and an edit to the block in the other tab reloads the card here

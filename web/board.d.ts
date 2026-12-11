@@ -737,11 +737,10 @@ interface EdwinBuffer {
   pt: number; mark: number | null; markActive: boolean;
   rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
   marker(pos: number, type: 'before' | 'after'): EdwinMarker;
-  undo: unknown[]; redo: unknown[]; pendingUndo: unknown;
   shared: boolean; sver: number; ver: number; modified: boolean;
   brainNote?: unknown;
   meta: { anchors?: PageAnchor[]; [k: string]: unknown };
-  inflight?: unknown; queue?: unknown[]; sync?: { gCount?: number };
+  inflight?: unknown; queue?: unknown[]; sync?: { g?: number; owner?: string };
 }
 /* An Edwin window inside a frame. */
 interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
@@ -768,8 +767,8 @@ interface EdwinApi {
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
     save(b: EdwinBuffer): Promise<{ error?: { condition: string; report: string } }>;
-    exportPending(): unknown[];
-    buffers: Map<string, EdwinBuffer>; state: string; cid: string; pendingUndo: unknown;
+    exportPending(): unknown[] | { buffers: unknown[]; writer: string; resume: string; guardHigh: number };
+    buffers: Map<string, EdwinBuffer>; state: string; started: boolean;
   };
   hooks: {
     recentFiles?: () => string[];
@@ -802,12 +801,14 @@ interface EdwinApi {
   readMini(prompt: string, initial: string, complete: () => string[], opts: { require: boolean }): Promise<string>;
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
   boot(opts: { served: boolean }): void;
-  bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
+  bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket & { readonly owner: string }; device: string; pending?: unknown }): Promise<unknown>;
   setLeaderKey(name: string): void;
   onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
   onSelectedBufferChange?(frame: EdwinFrame, changed: () => void): () => void;
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
+  clearUndo(b: EdwinBuffer): void;
+  undoStep(b: EdwinBuffer): unknown;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
   // Optional on a host serving an older Edwin. Workbench never mutates Edwin's fold cache.
   setBufferFolds?(b: EdwinBuffer, ranges: { s: number; e: number }[]): void;
@@ -871,7 +872,10 @@ interface EdwinLisp {
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */
 interface Window {
+  SCHEME_MODE?: 'gen';
+  EdHistory: { nodes(b: EdwinBuffer): { id: number; parent: number | null }[] };
   EdHost: {
+    private?: boolean;
     sources?: Record<string, string>;
     storage: { get(key: string): string | null; set(key: string, value: string): boolean; remove(key: string): void; keys(): string[] };
   };

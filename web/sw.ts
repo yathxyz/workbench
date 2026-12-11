@@ -3,7 +3,7 @@
 const worker = self as unknown as ServiceWorkerGlobalScope;
 const scope = new URL(worker.registration.scope);
 const cachePrefix = 'workbench-shell:' + encodeURIComponent(scope.pathname) + ':';
-const CACHE = cachePrefix + 'v12';
+const CACHE = cachePrefix + 'v13';
 const atMount = (path: string) => scope.href + path.slice(1);
 // The shipped local runtime works on read-only deployments. Hosts with edwind may also serve
 // their own runtime and console; cache that separately so its version can match its daemon.
@@ -35,6 +35,7 @@ function expectedType(path: string): string | undefined {
   if (PDFJS.includes(path)) return 'text/javascript';
   if (/^\/vendor\/pdfjs\/cmaps\/[\w.-]+\.bcmap$/.test(path)) return 'application/octet-stream';
   if (htmlMarkers[path]) return 'text/html';
+  if ([LOCAL_EDWIN, HOST_EDWIN].some(root => path.startsWith(root + 'modules/') && path.endsWith('/LICENSE'))) return 'text/plain';
   if (path.startsWith(LOCAL_EDWIN) || path.startsWith(HOST_EDWIN))
     return edwinTypes[path.slice(path.lastIndexOf('.') + 1).toLowerCase()] ?? 'application/octet-stream';
 }
@@ -76,7 +77,9 @@ async function cacheEdwin(c: Cache, root: string, host: boolean) {
   await put(c, manifest);
   const assetBase = atMount(root);
   const { files, scm } = await (await c.match(atMount(manifest)))!.json() as { files: string[]; scm: string[] };
-  const pending = [...files, ...scm].map(file => {
+  const assets = new Set([...files, ...scm]);
+  for (const file of scm) if (file.startsWith('modules/')) assets.add(file.slice(0, file.lastIndexOf('/') + 1) + 'LICENSE');
+  const pending = Array.from(assets, file => {
     const url = new URL(file, assetBase);
     if (!url.href.startsWith(assetBase)) throw new Error('invalid Edwin asset: ' + file);
     return put(c, '/' + url.pathname.slice(scope.pathname.length));

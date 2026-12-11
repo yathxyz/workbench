@@ -42,7 +42,7 @@ await section('N81', async () => {
       return { line: t.slice(start, end < 0 ? t.length : end), col: n - start };
     };
     return { pos, end: t.length, at: at(pos), mark: buf.mark == null ? null : at(buf.mark), first: frame.root.querySelector('.ln')?.textContent,
-      inFrame: frame.root.contains(document.activeElement), selected: window.__canvas.MESH.open, undo: buf.undo.length };
+      inFrame: frame.root.contains(document.activeElement), selected: window.__canvas.MESH.open, undo: window.EdHistory.nodes(buf).length - 1 };
   });
   // Edwin virtualizes the transcript. A row outside the clipped text viewport is not evidence about a fold.
   const display = () => reader.evaluate(async root => {

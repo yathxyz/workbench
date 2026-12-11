@@ -110,8 +110,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     const buffer = edit.buffer;
     if (buffer && buffer.text !== body) {
       buffer.text = body;
-      buffer.undo.length = buffer.redo.length = 0;
-      buffer.pendingUndo = null;
+      window.Ed.clearUndo(buffer);
       const { frame } = edit;
       if (frame?.buffer === buffer) frame.setPoint(frame.point());
     }
