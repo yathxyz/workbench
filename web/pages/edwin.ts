@@ -61,7 +61,7 @@ const ACP_NAVIGATION_WITH_FOLDS = [...ACP_NAVIGATION,
 ] as const;
 const ACP_FOLD_DEFAULTS = [
   ['z a', 'toggle-fold', 'Toggle the fold at point', 'fold', undefined, 'evil-toggle-fold'],
-  ['TAB', 'cycle-fold', 'Cycle the fold at point', 'fold', undefined, 'org-cycle'],
+  ['TAB', 'cycle-fold', 'Cycle the fold at point', 'fold', undefined, 'markdown-cycle'],
   ['z c', 'close-fold', 'Close the fold at point', 'fold', true, undefined],
   ['z o', 'open-fold', 'Open the fold at point', 'fold', false, 'evil-open-fold'],
   ['z O', 'open-fold-recursively', 'Open the fold at point recursively', 'fold', false, 'evil-open-fold-rec'],

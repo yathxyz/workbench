@@ -57,7 +57,7 @@ await section('N81', async () => {
     const buf = window.__canvas.live.$agents.backend.transcript.buf as EdwinBuffer, t = buf.text;
     if (!window.Ed.getBufferFolds) throw new Error('N81 requires native fold readback from the pinned Edwin');
     const closed = window.Ed.getBufferFolds(buf).map(({ s }) => t.slice(t.lastIndexOf('\n', s - 1) + 1, s));
-    return { rows: rows.map(line), marked: rows.filter(e => { const mark = e.querySelector('.oe'); return mark && visible(mark); }).map(line), closed };
+    return { rows: rows.map(line), marked: rows.filter(e => { const mark = e.querySelector('.fold-ellipsis'); return mark && visible(mark); }).map(line), closed };
   });
   type Display = Awaited<ReturnType<typeof display>>;
   const has = (rows: string[], part: string) => rows.some(s => s.includes(part));
