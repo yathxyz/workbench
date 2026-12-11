@@ -180,20 +180,31 @@ impl Drop for Socket {
 const FEED_CAPACITY: usize = 1024;
 /// Time from SIGTERM until the process exits whatever is left.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-const USAGE: &str = "usage: wb-web --config PATH [--listen-stdin]";
+const USAGE: &str = "usage: wb-web --config PATH [--local] [--listen-stdin]";
+
+fn arguments() -> Option<(PathBuf, bool, bool)> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != "--config" {
+        return None;
+    }
+    let config = PathBuf::from(args.next()?);
+    let mut local = false;
+    let mut inherited = false;
+    for arg in args {
+        match arg.to_str()? {
+            "--local" if !local => local = true,
+            "--listen-stdin" if !inherited => inherited = true,
+            _ => return None,
+        }
+    }
+    Some((config, local, inherited))
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (config, inherited) = match args.as_slice() {
-        [flag, path] if flag == "--config" => (PathBuf::from(path), false),
-        [flag, path, listen] if flag == "--config" && listen == "--listen-stdin" => {
-            (PathBuf::from(path), true)
-        }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+    let Some((config, local, inherited)) = arguments() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
     };
     let level = std::env::var("RUST_LOG")
         .ok()
@@ -206,7 +217,7 @@ async fn main() -> ExitCode {
         .with_target(false)
         .with_max_level(level)
         .init();
-    match run(&config, inherited).await {
+    match run(&config, local, inherited).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("wb-web: {e:#}");
@@ -216,8 +227,8 @@ async fn main() -> ExitCode {
 }
 
 /// No requests are served until startup checks pass.
-async fn run(config: &Path, inherited: bool) -> Result<()> {
-    let (mut cfg, floor, gate) = config::load(config)?;
+async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
+    let (mut cfg, floor, gate) = config::load(config, local)?;
     let oidc = cfg
         .api
         .as_mut()

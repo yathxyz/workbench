@@ -12,7 +12,7 @@ use axum::http::HeaderName;
 use serde::Deserialize;
 
 use crate::api::{Client, Gate, Scope};
-use crate::auth::Floor;
+use crate::auth::{Access, Floor};
 
 /// Longest unix socket path, `sun_path` included its terminating NUL.
 const SOCKET_PATH_MAX: usize = 108;
@@ -22,8 +22,10 @@ const SOCKET_PATH_MAX: usize = 108;
 pub struct Config {
     pub listen: SocketAddr,
     pub public_origin: String,
-    pub trusted_proxy: IpAddr,
-    pub proxy_secret_file: PathBuf,
+    #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
+    trusted_proxy: Option<IpAddr>,
+    #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
+    proxy_secret_file: Option<PathBuf>,
     /// `web.sock`, for the `wb` CLI.
     #[serde(default = "default_socket")]
     pub socket: PathBuf,
@@ -177,15 +179,48 @@ pub fn valid_attach_command(command: &str) -> bool {
 
 /// Reads and validates the config at `path` and builds the auth floor from it, and the
 /// API's gate when `api` is configured.
-pub fn load(path: &Path) -> Result<(Config, Floor, Option<Gate>)> {
+pub fn load(path: &Path, local: bool) -> Result<(Config, Floor, Option<Gate>)> {
     let text = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let cfg: Config =
         serde_json::from_slice(&text).with_context(|| format!("config {}", path.display()))?;
     cfg.validate()?;
     let (expected_origin, expected_host) = parse_origin(&cfg.public_origin)?;
+    let access = match (local, cfg.trusted_proxy, cfg.proxy_secret_file.as_deref()) {
+        (false, Some(proxy), Some(path)) => {
+            ensure!(
+                path.is_absolute(),
+                "proxySecretFile must be an absolute path"
+            );
+            Access::Proxy {
+                address: proxy.to_canonical(),
+                secret: read_secret(path, "proxy secret")?,
+            }
+        }
+        (false, ..) => anyhow::bail!("trustedProxy and proxySecretFile required without --local"),
+        (true, None, None) => {
+            ensure!(
+                cfg.listen.ip().is_loopback(),
+                "--local needs a loopback listen address"
+            );
+            ensure!(
+                cfg.api
+                    .as_ref()
+                    .is_none_or(|api| api.listen.ip().is_loopback()),
+                "--local needs a loopback api.listen address"
+            );
+            // Browsers omit the default port from both Host and Origin.
+            let bound_origin = format!("http://{}", cfg.listen);
+            ensure!(
+                expected_origin == bound_origin.strip_suffix(":80").unwrap_or(&bound_origin),
+                "--local publicOrigin must be the HTTP origin of listen ({})",
+                cfg.listen
+            );
+            Access::Local
+        }
+        (true, ..) => anyhow::bail!("--local requires omitting trustedProxy and proxySecretFile"),
+    };
     let floor = Floor {
-        trusted_proxy: cfg.trusted_proxy.to_canonical(),
-        secret: read_secret(&cfg.proxy_secret_file, "proxy secret")?,
+        access,
         expected_host,
         expected_origin,
     };
@@ -219,7 +254,6 @@ fn gate(api: &ApiConfig) -> Result<Gate> {
 impl Config {
     fn validate(&self) -> Result<()> {
         let paths = [
-            ("proxySecretFile", &self.proxy_secret_file),
             ("socket", &self.socket),
             ("hubSocket", &self.hub_socket),
             ("stateDir", &self.state_dir),
@@ -456,9 +490,13 @@ mod tests {
         }
 
         fn load(&self) -> Result<(Config, Floor, Option<Gate>)> {
+            self.load_mode(false)
+        }
+
+        fn load_mode(&self, local: bool) -> Result<(Config, Floor, Option<Gate>)> {
             let path = self.dir.path().join("web.json");
             std::fs::write(&path, self.cfg.to_string()).unwrap();
-            load(&path)
+            load(&path, local)
         }
 
         fn secret(&self, content: &str) -> &Self {
@@ -476,7 +514,10 @@ mod tests {
         assert!(cfg.attach_command.is_none());
         assert_eq!(floor.expected_origin, "https://wb.example.org");
         assert_eq!(floor.expected_host, "wb.example.org");
-        assert_eq!(&*floor.secret, SECRET.as_bytes());
+        let Access::Proxy { secret, .. } = floor.access else {
+            panic!("expected proxy authentication");
+        };
+        assert_eq!(&*secret, SECRET.as_bytes());
     }
 
     #[test]
@@ -516,7 +557,10 @@ mod tests {
         let mut f = Fixture::new();
         f.cfg["trustedProxy"] = json!("::ffff:192.0.2.1");
         let (_, floor, _) = f.load().unwrap();
-        assert_eq!(floor.trusted_proxy, "192.0.2.1".parse::<IpAddr>().unwrap());
+        let Access::Proxy { address, .. } = floor.access else {
+            panic!("expected proxy authentication");
+        };
+        assert_eq!(address, "192.0.2.1".parse::<IpAddr>().unwrap());
     }
 
     #[test]
@@ -526,6 +570,47 @@ mod tests {
             f.cfg.as_object_mut().unwrap().remove(key);
             assert!(f.load().is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn local_requires_opt_in_and_matching_loopback_http_origin() {
+        let mut f = Fixture::new();
+        f.cfg["publicOrigin"] = json!("http://127.0.0.1:8090");
+        assert!(
+            f.load_mode(true).is_err(),
+            "proxy config cannot be downgraded"
+        );
+        f.cfg.as_object_mut().unwrap().remove("trustedProxy");
+        assert!(f.load_mode(true).is_err(), "partial proxy config");
+        f.cfg.as_object_mut().unwrap().remove("proxySecretFile");
+        assert!(f.load().is_err(), "no implicit local mode on loopback");
+        for (listen, origin, allowed) in [
+            ("127.0.0.1:8090", "http://127.0.0.1:8090", true),
+            ("[::1]:80", "http://[::1]", true),
+            ("0.0.0.0:8090", "http://0.0.0.0:8090", false),
+            ("[::]:8090", "http://[::]:8090", false),
+            ("192.0.2.1:8090", "http://192.0.2.1:8090", false),
+            ("127.0.0.1:8090", "http://127.0.0.1:8091", false),
+            ("127.0.0.1:8090", "http://127.0.0.2:8090", false),
+            ("127.0.0.1:8090", "http://localhost:8090", false),
+            ("127.0.0.1:8090", "https://127.0.0.1:8090", false),
+            ("127.0.0.1:0", "http://127.0.0.1", false),
+        ] {
+            f.cfg["listen"] = json!(listen);
+            f.cfg["publicOrigin"] = json!(origin);
+            assert_eq!(f.load_mode(true).is_ok(), allowed, "{listen} {origin}");
+        }
+    }
+
+    #[test]
+    fn local_never_binds_an_external_mesh_api() {
+        let mut f = with_api();
+        f.cfg.as_object_mut().unwrap().remove("trustedProxy");
+        f.cfg.as_object_mut().unwrap().remove("proxySecretFile");
+        f.cfg["publicOrigin"] = json!("http://127.0.0.1:8090");
+        assert!(f.load_mode(true).is_err());
+        f.cfg["api"]["listen"] = json!("127.0.0.1:8091");
+        assert!(f.load_mode(true).unwrap().2.is_some());
     }
 
     #[test]

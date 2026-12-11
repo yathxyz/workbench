@@ -25,6 +25,11 @@
         inherit vendor edwin-web;
         edwinLicense = "${edwin}/LICENSE";
       };
+      workbench-local = pkgs.writeShellScriptBin "workbench-local" ''
+        export PATH=${pkgs.lib.makeBinPath [ workbench edwind pkgs.bashInteractive ]}:$PATH
+        export WB_WEB_ROOT=${workbench-web} WB_EDWIN_WEB_ROOT=${edwin-web}
+        exec ${pkgs.python3}/bin/python3 -I ${./nix/local.py} "$@"
+      '';
       # What a release profile holds (N-12): the binaries, the web root and the commit they came from.
       release = pkgs.runCommand "workbench-release" { } ''
         mkdir $out
@@ -35,12 +40,18 @@
       '';
     in
     {
+      apps.${system}.default = {
+        type = "app";
+        program = "${workbench-local}/bin/workbench-local";
+      };
+
       packages.${system} = {
         default = workbench;
         inherit
           edwin-web
           edwind
           workbench
+          workbench-local
           workbench-web
           vendor
           release
@@ -64,6 +75,7 @@
           edwind
           edwin-web
           workbench
+          workbench-local
           workbench-web
           ;
       };

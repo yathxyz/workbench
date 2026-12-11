@@ -23,11 +23,15 @@ const SECRET_HEADER: HeaderName = HeaderName::from_static("x-workbench-proxy-sec
 /// The only paths that upgrade. An `Upgrade` request for any other path is 404.
 const UPGRADE_PATHS: [&str; 4] = ["/pty", "/acp", "/rpc", "/edit"];
 
+/// Only an explicit local launch accepts requests without a proxy secret.
+pub enum Access {
+    Local,
+    Proxy { address: IpAddr, secret: Box<[u8]> },
+}
+
 /// What the floor compares against. Deliberately not `Debug`: it holds the secret.
 pub struct Floor {
-    /// Canonical form (an IPv4-mapped address is stored as IPv4).
-    pub trusted_proxy: IpAddr,
-    pub secret: Box<[u8]>,
+    pub access: Access,
     /// The authority of `publicOrigin`, lowercase.
     pub expected_host: String,
     /// `publicOrigin` as a browser serialises it.
@@ -46,9 +50,12 @@ pub enum Deny {
 
 /// Runs the checks of §3.6 in order. `X-Forwarded-For` is never read.
 pub fn check(floor: &Floor, peer: IpAddr, req: &Parts) -> Result<(), Deny> {
-    if peer.to_canonical() != floor.trusted_proxy {
-        return Err(Deny::Source);
-    }
+    let peer = peer.to_canonical();
+    let expected_secret = match &floor.access {
+        Access::Local if peer.is_loopback() => None,
+        Access::Proxy { address, secret } if peer == *address => Some(secret),
+        _ => return Err(Deny::Source),
+    };
     // Origin-form only: absolute-form, authority-form and asterisk-form are refused.
     if req.uri.scheme().is_some()
         || req.uri.authority().is_some()
@@ -57,9 +64,11 @@ pub fn check(floor: &Floor, peer: IpAddr, req: &Parts) -> Result<(), Deny> {
         return Err(Deny::Target);
     }
     // The slice comparison is constant time for equal lengths; the length is not secret.
-    let secret = exactly_one(&req.headers, SECRET_HEADER).ok_or(Deny::Secret)?;
-    if !bool::from(secret.as_bytes().ct_eq(&floor.secret)) {
-        return Err(Deny::Secret);
+    if let Some(expected) = expected_secret {
+        let secret = exactly_one(&req.headers, SECRET_HEADER).ok_or(Deny::Secret)?;
+        if !bool::from(secret.as_bytes().ct_eq(expected)) {
+            return Err(Deny::Secret);
+        }
     }
     let host = exactly_one(&req.headers, header::HOST).ok_or(Deny::Host)?;
     if !host
@@ -154,8 +163,10 @@ mod tests {
 
     fn floor() -> Floor {
         Floor {
-            trusted_proxy: PROXY.parse().unwrap(),
-            secret: SECRET.as_bytes().into(),
+            access: Access::Proxy {
+                address: PROXY.parse().unwrap(),
+                secret: SECRET.as_bytes().into(),
+            },
             expected_host: HOST.into(),
             expected_origin: ORIGIN.into(),
         }
@@ -202,13 +213,13 @@ mod tests {
             self
         }
 
-        fn check(&self) -> Result<(), Deny> {
+        fn check(&self, floor: &Floor) -> Result<(), Deny> {
             let mut b = Request::builder().method(self.method).uri(self.uri);
             for (n, v) in &self.headers {
                 b = b.header(*n, v.as_str());
             }
             let (parts, ()) = b.body(()).unwrap().into_parts();
-            check(&floor(), self.peer.parse().unwrap(), &parts)
+            check(floor, self.peer.parse().unwrap(), &parts)
         }
     }
 
@@ -437,8 +448,59 @@ mod tests {
                 Err(Deny::Source),
             ),
         ];
+        let floor = floor();
         for (name, req, want) in rows {
-            assert_eq!(req.check(), want, "{name}");
+            assert_eq!(req.check(&floor), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn local_still_checks_the_peer_target_host_and_origin() {
+        const LOCAL_HOST: &str = "127.0.0.1:8765";
+        const LOCAL_ORIGIN: &str = "http://127.0.0.1:8765";
+        let floor = Floor {
+            access: Access::Local,
+            expected_host: LOCAL_HOST.into(),
+            expected_origin: LOCAL_ORIGIN.into(),
+        };
+        let local = |method| Req {
+            peer: "127.0.0.1",
+            ..Req::new(method, false)
+                .drop("x-workbench-proxy-secret")
+                .set("host", LOCAL_HOST)
+        };
+        let rows = [
+            (local("GET"), Ok(())),
+            (
+                Req {
+                    peer: "192.0.2.1",
+                    ..local("GET").add("x-forwarded-for", "127.0.0.1")
+                },
+                Err(Deny::Source),
+            ),
+            (
+                Req {
+                    uri: "http://127.0.0.1:8765/api/info",
+                    ..local("GET")
+                },
+                Err(Deny::Target),
+            ),
+            (local("GET").set("host", "localhost:8765"), Err(Deny::Host)),
+            (local("GET").set("host", "127.0.0.1:8766"), Err(Deny::Host)),
+            (local("GET").add("host", LOCAL_HOST), Err(Deny::Host)),
+            (local("POST"), Err(Deny::Origin)),
+            (local("POST").set("origin", ORIGIN), Err(Deny::Origin)),
+            (local("POST").set("origin", LOCAL_ORIGIN), Ok(())),
+            (local("GET").add("upgrade", "websocket"), Err(Deny::Origin)),
+            (
+                local("GET")
+                    .add("upgrade", "websocket")
+                    .set("origin", LOCAL_ORIGIN),
+                Ok(()),
+            ),
+        ];
+        for (req, want) in rows {
+            assert_eq!(req.check(&floor), want);
         }
     }
 

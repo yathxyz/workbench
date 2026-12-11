@@ -8,6 +8,7 @@
   edwind,
   edwin-web,
   workbench,
+  workbench-local,
   workbench-web,
 }:
 let
@@ -62,10 +63,21 @@ let
       cp -r node_modules $out/
     '';
   };
+  chromiumEnv = {
+    WB_PLAYWRIGHT = "${pkgs.playwright-driver}/index.mjs";
+    # Chromium and its headless shell; the default launch uses the headless shell.
+    PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers.override {
+      withFirefox = false;
+      withWebkit = false;
+    };
+    PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+    # Fallback fonts only: the page must render with the fonts wb-web serves.
+    FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.liberation_ttf ]; };
+  };
   uiCheck =
     name: sections: prefix:
     pkgs.runCommand name
-      {
+      (chromiumEnv // {
         nativeBuildInputs = [
           pkgs.nodejs
           pkgs.python3
@@ -76,20 +88,11 @@ let
           workbench.fake
           edwind
         ];
-        WB_PLAYWRIGHT = "${pkgs.playwright-driver}/index.mjs";
         WB_HARNESS = "${tests}/harness.py";
         WB_WEB_ROOT = "${workbench-web}";
         WB_EDWIN_WEB_ROOT = "${edwin-web}";
         WB_UI_PREFIX = if prefix then "1" else "0";
-        # Chromium and its headless shell; the default launch uses the headless shell.
-        PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers.override {
-          withFirefox = false;
-          withWebkit = false;
-        };
-        PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
-        # Fallback fonts only: the page must render with the fonts wb-web serves.
-        FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.liberation_ttf ]; };
-      }
+      })
       ''
         export HOME=$TMPDIR BASH=${pkgs.bashInteractive}/bin/bash WB_UI_SHOTS="$out"
         mkdir -p "$WB_UI_SHOTS"
@@ -248,6 +251,16 @@ in
 
   # A separate, focused pass exercises the same UI behind a path-stripping reverse proxy.
   ui-prefix = uiCheck "workbench-ui-prefix" [ ] true;
+
+  # A fresh user launches the installed package in the build sandbox, with no proxy or test harness.
+  local = pkgs.runCommand "workbench-local-check" chromiumEnv ''
+    export HOME="$TMPDIR/home"
+    mkdir -m 700 "$HOME"
+    cd "$HOME"
+    timeout --kill-after=3s 105s ${pkgs.nodejs}/bin/node ${../tests/ui/local.mts} \
+      ${workbench-local}/bin/workbench-local "$TMPDIR/state"
+    touch "$out"
+  '';
 
   # lib.adapterCheck against the stub, so the probe and its plumbing run here too; the real
   # adapters run in the consumer's flake.
