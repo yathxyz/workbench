@@ -739,7 +739,7 @@ interface EdwinBuffer {
   marker(pos: number, type: 'before' | 'after'): EdwinMarker;
   shared: boolean; sver: number; ver: number; modified: boolean;
   brainNote?: unknown;
-  meta: { anchors?: PageAnchor[]; [k: string]: unknown };
+  meta: { anchors?: PageAnchor[]; fileFormat?: { encoding: string; binary: boolean } | null; [k: string]: unknown };
   inflight?: unknown; queue?: unknown[]; sync?: { g?: number; owner?: string };
 }
 /* An Edwin window inside a frame. */

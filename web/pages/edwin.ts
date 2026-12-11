@@ -933,9 +933,17 @@ export async function frOpenToday() {
   toast(`Created page ${TODAY}`);
   jumpNode(p, 1, () => focusEnd(p));
 }
-// Explicit canvas placement: edwind names the file's buffer or refuses it
-// (missing, not UTF-8 text, or read-only). A positive line moves point.
-// Only the first connection attempt is waited for (3 s at most); once it was made or failed, edwind down falls back at once.
+// visit-id resolves aliases and refuses files without write access. In Edwin 0.9 a
+// writable file can also be Latin-1 or UTF-16; its replica carries the actual format.
+const frReadOnlyReason = (reason: unknown) => reason === 'Binary file (read-only)' ? 'not UTF-8 text (binary file)' : `edwind has it read-only (${reason})`;
+function frCheckFile(id: string, b: EdwinBuffer) {
+  if (!b.shared || b.id !== id || FR.Ed!.sync.buffers.get(id) !== b || typeof b.meta.file !== 'string')
+    throw new Error('The selected file changed identity. Open it again.');
+  if (b.meta.readOnly) throw new Error(frReadOnlyReason(b.meta.readOnly));
+  const format = b.meta.fileFormat;
+  if (format?.encoding !== 'utf-8' || format.binary) throw new Error('not UTF-8 text');
+}
+// Only wait for the first connection attempt (3 s at most).
 export async function frVisitId(file: string): Promise<string> {
   if (FR.on && !FR.tried && !FR.failed) await Promise.race([frWhenReady(), new Promise(r => setTimeout(r, 3000))]);
   const r = FR.online ? await FR.Ed!.sync.call({ cmd: 'visit-id', args: [file], ctx: {} }) : null;
@@ -944,19 +952,37 @@ export async function frVisitId(file: string): Promise<string> {
     const error = r?.error;
     const why = !r ? 'edwind is not running' : error
       ? error.condition === 'no_buffer' ? 'file not found' : /: (EACCES|EPERM)$/.test(error.report) ? 'file is not readable' : error.report || error.message || 'edwind refused it'
-      : r.value?.readOnly ? `edwind has it read-only (${r.value.readOnly})` : 'edwind refused it';
+      : r.value?.readOnly ? frReadOnlyReason(r.value.readOnly) : 'edwind refused it';
     throw new Error(why);
   }
   return id;
 }
 export async function frFileOpen(file: string, props: { x?: number; y?: number; w?: number; h?: number }, line = 0, refuse = (message: string) => toast(message, 6000)): Promise<PageNode | null> {
   const nav = viewNavigation, intent = viewFocusIntent;
-  let id: string;
-  try { id = await frVisitId(file); } catch (e) { refuse(`${file} does not open as a page: ${e.message}.`); return null; }
-  const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
-  const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => f.setPoint(b.rope.lineStart(line)) : undefined;
-  if (nav === viewNavigation && intent === viewFocusIntent) frJumpFocus(n, at);
-  return n;
+  let pin: { id: string } | undefined;
+  try {
+    const visited = await frVisitId(file), sync = FR.Ed!.sync;
+    let b = sync.buffers.get(visited);
+    if (!b || b.sver < 0) {
+      if (!FR.online) throw new Error('edwind is not running');
+      pin = { id: visited }; frViewPins.add(pin);
+      b = await frUnlessDown(sync.open(visited)) ?? undefined;
+      if (!b) throw new Error('edwind is not running');
+    }
+    frCheckFile(pin?.id ?? visited, b);
+    const id = b.id;
+    const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
+    if (live[n.id]?.buf !== b) void frOpen(n); // hand the admitted replica to the card before releasing the visit
+    const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => f.setPoint(b.rope.lineStart(line)) : undefined;
+    if (nav === viewNavigation && intent === viewFocusIntent) frJumpFocus(n, at);
+    return n;
+  } catch (e) { refuse(`${file} does not open as a page: ${e.message}.`); return null; }
+  finally {
+    if (pin) {
+      frViewPins.delete(pin);
+      const b = FR.Ed!.sync.buffers.get(pin.id); if (b) frCloseUnused(b);
+    }
+  }
 }
 type MoveListener = (map: (id: string) => string) => void;
 const frMoveListeners = new Set<MoveListener>();
@@ -1226,6 +1252,7 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal,
     }
     life.throwIfAborted();
     if (!b.shared || frHeld(b.id) || FR.claimed.has(b.id)) throw new Error('This page takes no edit until the board is saved');
+    if (ref.kind === 'file') frCheckFile(pin.id, b);
     frame = Ed.makeFrame(at, { buffer: b, kind: 'card', fontSize: 14 });
     life.throwIfAborted();
     return { frame, buffer: b };

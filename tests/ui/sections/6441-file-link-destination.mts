@@ -27,7 +27,7 @@ await section('File links display contents without implicitly placing cards', as
     if (!append.ok) throw new Error(`Writing Review fixture: ${append.status} ${await append.text()}`);
     const indexed = await until(async () => fs.existsSync(absolute) && (await (await api('/api/cards')).json()).cards?.some((c: { file: string; deck: string }) => c.file === target && c.deck === dir), 5000, 100);
     if (!indexed) throw new Error('Review fixture not published by the notes index');
-    fs.writeFileSync(path.join(H.notesDir, source), '[read](./destination.md::3)');
+    fs.writeFileSync(path.join(H.notesDir, source), '\uFEFF[read](./destination.md::3)');
     fs.writeFileSync(path.join(folder, 'import.org'), '[[file:./destination.md::3][Read the source]]');
     fs.writeFileSync(path.join(folder, 'invalid.md'), Buffer.from([0xff, 0x00]));
     const pdf = path.join(folder, 'not-placed.pdf');
@@ -93,6 +93,25 @@ await section('File links display contents without implicitly placing cards', as
       return !opened && /not UTF-8/.test(document.querySelector('#toast')?.textContent || '');
     }, `${dir}/invalid.md`);
     check('Text ghosts stay in place and refused files create no board cards', openedGhost === true && refused && await nodes() === withGhost);
+
+    // Edwin itself can edit Latin-1. Even an already-live, writable replica
+    // reached by an absolute alias is not a UTF-8 Workbench page.
+    const latin = `${dir}/latin.txt`, latinPath = path.join(H.notesDir, latin);
+    fs.writeFileSync(latinPath, Buffer.from('caf\xe9\n', 'latin1'));
+    const refusedLive = await p.evaluate(async ({ latin, latinPath }) => {
+      const b = await window.Ed.sync.open(latin);
+      try {
+        const n = await window.__canvas.frFileOpen(latinPath, { x: 0, y: 0 });
+        return n === null && b.shared && b.text === 'café\n' && /not UTF-8 text/.test(document.querySelector('#toast')?.textContent || '');
+      } finally { window.Ed.sync.close(b); }
+    }, { latin, latinPath });
+    check('An explicitly placed file must be UTF-8, even when Edwin already visits it as Latin-1', refusedLive && await nodes() === withGhost);
+    const refusedEditor = await p.evaluate(async file => {
+      const opened = await window.__canvas.noteOpen({ path: file, line: 1 });
+      return !opened && /not UTF-8 text/.test(document.querySelector('#toast')?.textContent || '') &&
+        !window.Ed.E.frames.some(f => f.buffer.id === file);
+    }, latin);
+    check('Editor links also refuse writable non-UTF-8 files without mounting a frame', refusedEditor);
 
     await open('review');
     await p.locator('#rv-deck').selectOption(dir);
