@@ -4,7 +4,6 @@ import { spawn } from 'node:child_process';
 import { TMP, check, errors, section, sleep, until, watchErrors } from '../shared.mts';
 import { H, ORIGIN, api, barOf, checkEdwinConsole, ctx, dpage, harnessCtl, pageText, palLabels, puts, record, settled } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
-import { routeSocket } from '../native-socket.mts';
 
 // R16.9-R16.11 on Edwin frames: two tabs on one page, presence, edwind stopped and restarted while a tab holds unacked
 // edits, the R9.18 notice, board migration (R8.16-R8.19), the frame cap and the zoomed-out snapshot (R9.4, R9.5, Q8),
@@ -456,7 +455,7 @@ await section('frames', async () => {
   const tabs = [await ctx.newPage(), await ctx.newPage()]; tabs.forEach(watchErrors);
   const file = 'notes/twice-loaded.md', fills: (() => void)[] = [], localEdits: unknown[] = [];
   let releaseEdit: (() => void) | undefined;
-  for (const [i, tab] of tabs.entries()) await routeSocket(tab, /\/edit$/, ws => {
+  for (const [i, tab] of tabs.entries()) await tab.routeWebSocket(/\/edit$/, ws => {
     const daemon = ws.connectToServer();
     ws.onMessage(wire => {
       const m = JSON.parse(String(wire));
