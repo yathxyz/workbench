@@ -64,7 +64,7 @@ export function mountEditorNotes(ctx: ViewContext): BindEditorNotes {
   $('#v-editor .ed-head')!.append(button);
   button.onclick = () => runCommand(command);
   let frame: EdwinFrame | undefined, dialog: HTMLDialogElement | undefined;
-  const currentId = () => frame?.buffer.shared && notePath(frame.buffer.id) ? frame.buffer.id : undefined;
+  const currentId = () => frame?.buffer?.shared && notePath(frame.buffer.id) ? frame.buffer.id : undefined;
   ctx.onDispose(() => { dialog?.close(); button.remove(); });
 
   ctx.commands.register(command, 'Editor: Find indexed unlinked mentions of the current file', async () => {
@@ -122,10 +122,10 @@ export function mountEditorNotes(ctx: ViewContext): BindEditorNotes {
   // Track the selected Edwin window, including switches within the same Editor frame.
   return (selected: EdwinFrame, signal: AbortSignal) => {
     frame = selected;
-    let last = selected.buffer, lastId = last.id; button.hidden = !currentId();
+    let last = selected.buffer, lastId = last?.id; button.hidden = !currentId();
     const unsubscribe = FR.Ed!.onFrameEvent(event => {
-      if (event.frame !== selected || (selected.buffer === last && lastId === last.id)) return;
-      last = selected.buffer; lastId = last.id;
+      if (event.frame !== selected || (selected.buffer === last && lastId === last?.id)) return;
+      last = selected.buffer; lastId = last?.id;
       button.hidden = !currentId(); dialog?.close();
     });
     signal.addEventListener('abort', () => { unsubscribe(); dialog?.close(); frame = undefined; button.hidden = true; }, { once: true });
