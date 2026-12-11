@@ -1,7 +1,7 @@
 diff --git a/src/core.d.ts b/src/core.d.ts
 --- a/src/core.d.ts
 +++ b/src/core.d.ts
-@@ -1444,6 +1444,7 @@
+@@ -1736,6 +1736,7 @@
    selectFrame(f: EdFrame): EdFrame;
    deleteFrame(f: EdFrame): boolean;
    onFrameEvent(fn: (ev: EdFrameEvent) => void): () => void;
@@ -12,47 +12,71 @@ diff --git a/src/core.d.ts b/src/core.d.ts
 diff --git a/src/editor-core.ts b/src/editor-core.ts
 --- a/src/editor-core.ts
 +++ b/src/editor-core.ts
-@@ -188,7 +188,18 @@
+@@ -709,6 +709,18 @@
+ }
+ interface Split extends EdSplit {}
+ class Split { constructor(dir: 'h' | 'v', children: EdWindowNode[]) { this.dir = dir; this.children = children; this.parent = null; this.el = null; for (const c of children) c.parent = this; } }
++/* Observe the selected buffer of this frame, not E.current or the next paint:
++   one Scheme command can leave a buffer and return to it before redisplay. */
++const bufferObservers = new Set<() => void>();
++function onSelectedBufferChange(frame: EdFrame, changed: () => void) {
++  let last = frame.buffer;
++  const check = () => { const next = frame.buffer; if (next !== last) { last = next; changed(); } };
++  bufferObservers.add(check);
++  return () => { bufferObservers.delete(check); };
++}
++function selectedBufferChanged() {
++  for (const check of bufferObservers) { try { check(); } catch (e) { console.error(e); } }
++}
+ /* The per-frame state (R9.2): tabs own the window trees, selections and winner history; a frame owns the
+    minibuffer with its echo area, prompt and flash, and whether it has the keyboard. A Frame adds the page
+    parts. With no frame (headless: edwind, the tests, a served runtime before its first card) the
+@@ -721,9 +733,13 @@
+ }
+ interface FrameState extends EdFrameState {}
+ class FrameState {
++  private activeTab = 0;
++  get tabIndex() { return this.activeTab; }
++  // Both tab switches and Scheme layout installs publish their selection here.
++  set tabIndex(index: number) { this.activeTab = index; selectedBufferChanged(); }
+   constructor() {
+     this.tabs = [{ wroot: null, sel: null, winHistory: [], winFuture: [], buffers: [] }];
+-    this.tabIndex = 0; this.closedTabs = [];
++    this.closedTabs = [];
+     this.minibuf = new Buffer(' *Minibuf-1*'); this.minibuf.mode = 'minibuffer-mode'; this.minibuf.minibuf = true;
+     this.mini = null; this.miniFlash = ''; this.echo = ''; this.prompt = null; this.focused = false;
+     this.restoreScroll = false; this.recenter = null;
+@@ -746,7 +762,8 @@
  for (const [k, f] of [['root', 'wroot'], ['sel', 'sel'], ['winHistory', 'winHistory'], ['winFuture', 'winFuture'], ['mini', 'mini'], ['minibuf', 'minibuf'],
    ['miniFlash', 'miniFlash'], ['echo', 'echo'], ['prompt', 'prompt'], ['focused', 'focused'], ['restoreScroll', 'restoreScroll'], ['recenter', 'recenter']] as [string, keyof EdFrameState][])
    Object.defineProperty(E, k, { get() { return FS()[f]; }, set(v) { (FS() as Record<keyof EdFrameState, unknown>)[f] = v; }, enumerable: true, configurable: true });
 -Object.defineProperty(E, 'win', { get() { return E.sel ? E.sel.buffer : null; }, set(b) { if (E.sel) E.sel.buffer = b; } });
-+/* A selection can depart and return in one command, before redisplay. Watch the
-+   selected buffer of the requested frame, not the global current buffer. */
-+const bufferObservers = new Set<() => void>();
-+function onSelectedBufferChange(frame: EdFrame, changed: () => void) {
-+  let last = frame.buffer;
-+  const check = () => { if (frame.buffer !== last) { last = frame.buffer; changed(); } };
-+  bufferObservers.add(check);
-+  return () => { bufferObservers.delete(check); };
-+}
-+function selectedBufferChanged() { for (const check of bufferObservers) { try { check(); } catch (e) { console.error(e); } } }
 +Object.defineProperty(E, 'win', { get() { return E.sel ? E.sel.buffer : null; },
 +  set(b) { if (E.sel) { E.sel.buffer = b; selectedBufferChanged(); } } });
  function leaves(node: EdWindowNode | null, out?: EdWindow[]): EdWindow[] { out = out || []; if (!node) return out; if (node instanceof Window) out.push(node); else for (const c of (node as EdSplit).children) leaves(c, out); return out; }
  function windowList() { return leaves(E.root); }
- /* Every window of every frame, the implicit tree included. */
-@@ -205,6 +216,7 @@
-   E.sel = w;
+ /* Live and reopenable windows must follow buffer edits and kills, even when not on screen. */
+@@ -819,6 +836,7 @@
    if (!keepPoint && w.buffer) w.buffer.pt = Math.min(w.pt, w.buffer.rope.length);
+   globalThis.EdCursors?.activate(w);
    E.current = E.mini ? E.minibuf : w.buffer; E.restoreScroll = true;
 +  selectedBufferChanged();
  }
- function setWindowBuffer(b: EdBuffer, w?: EdWindow | null) {
-   w = w || E.sel!;
-@@ -216,6 +228,7 @@
-   if (i > 0) { E.buffers.splice(i, 1); E.buffers.unshift(b); }
-   w.buffer = b; w.pt = b.pt;
-   if (w === E.sel) { E.current = E.mini ? E.minibuf : b; E.restoreScroll = true; }
+ function requireDisplayBuffer(b: EdBuffer) {
+   if (inlineFacades.has(b) || fenceReaders.has(b)) signal('user-error', 'Use markdown-edit-code-body to display a fence');
+@@ -852,6 +870,7 @@
+       if (history.length > 20) history.pop();
+     }
+   }
 +  selectedBufferChanged();
+   hooks.prepareBuffer?.(b);
  }
- function otherBuffer() { return E.buffers.find(b => b !== E.win && !b.name.startsWith(' ') && !windowList().some(w => w.buffer === b)) || E.buffers.find(b => b !== E.win && !b.name.startsWith(' ')) || E.win!; }
- function replaceNode(oldNode: EdWindowNode, newNode: EdWindowNode) {
-@@ -2575,6 +2588,7 @@
+ function otherBuffer() {
+@@ -8144,6 +8163,7 @@
  globalThis.Ed = {
-   E, hooks, host, Frame, FrameState, makeFrame, selectFrame, deleteFrame, onFrameEvent, frameEvent, frameScale, withFrame, allWindows, allMinibufs, renderFrame, rectAt, scheduleRender, FRAME_CSS,
+   clampPoint, restrictBuffer, bufferHandle, frameContext: FS,
+   E, hooks, host, Frame, FrameState, makeFrame, frameLive, selectFrame, deleteFrame, onFrameEvent, frameEvent, frameScale, withFrame, allWindows, allMinibufs, renderFrame, rectAt, scheduleRender, FRAME_CSS,
 +  onSelectedBufferChange,
-   Marker, shiftMarkers, editText, applyOps, withOrigin, runHookSafely, removeHookEverywhere,
-   setBufferFolds, getBufferFolds,
-   applyBackgroundEdit,
-   localized, localize, makeLocal, localValue, defaultValue, setDefault, minorModes, minorOn, modeParents, modeChain, lighters, LEX_SOURCE, Store, Buffer, Keymap, PREFIX, C, SENTINEL, getBuffer, getBufferCreate, toBuffer, setWindowBuffer, otherBuffer, checkRO,
+   scheduleJobRender,
+   Marker, shiftMarkers, editText, applyOps, applyWorkspaceOps, applyLineDiff, diffLines: globalThis.Rope.diffLines, withOrigin, runHookSafely, removeHookEverywhere,
+   checkSequencedOps, installSequencedOps, notifySequencedOps,

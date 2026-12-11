@@ -1,12 +1,13 @@
 import { $, el, isolatedText } from '../core/dom';
 import { FR } from '../core/state';
 import { frWatchViewFrame } from '../pages/edwin';
+import { isOrgFile, orgIdAt } from '../pages/org-note';
 import { keymap } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
 import { ED } from './editor';
 import type { ViewContext } from './registry';
 import { currentVisit, VIEW } from './switch';
-import { validBrainId, validOrgId } from './targets';
+import { validBrainId, validMarkdownId, validOrgId } from './targets';
 
 // Follow only the explicitly chosen Editor frame and file. Changing the note
 // at point is a lookup; changing views or opening a file is not.
@@ -15,12 +16,15 @@ let stop: (() => void) | undefined;
 export const hideEditorBacklinks = () => stop?.();
 
 const noteBuffer = (b?: EdwinBuffer): b is EdwinBuffer => !!b && b.shared && typeof b.meta.file === 'string' &&
-  (b.mode === 'org-mode' || b.mode === 'markdown-mode');
+  (b.mode === 'markdown-mode' || isOrgFile(b));
 
 export function installEditorNoteKeys(ed: EdwinApi): void {
+  const orgLinks = keymap('org-links');
+  ed.defineKey(orgLinks, 'C-c C-o', window.L.intern('wb-org-open-at-point'));
   const previous = ed.hooks.stateMaps;
   ed.hooks.stateMaps = buffer => {
-    const maps = previous?.(buffer) ?? [];
+    let maps = previous?.(buffer) ?? [];
+    if (isOrgFile(buffer)) maps = [orgLinks, ...maps];
     return VIEW === 'editor' && ED.frame && ed.E.frame === ED.frame && ED.frame.buffer === buffer && noteBuffer(buffer)
       ? [keymap('editor-notes'), ...maps] : maps;
   };
@@ -32,13 +36,21 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
   const toggle = () => {
     if (stop) { stop(); return; }
     const ed = FR.Ed, frame = ED.frame, buffer = frame?.buffer;
-    if (!ed || !frame || !noteBuffer(buffer) || !window.Org?.idAtPoint) throw new Error('Open an Org or Markdown file in Editor to follow its Brain backlinks.');
+    if (!ed || !frame || !noteBuffer(buffer)) throw new Error('Open an Org or Markdown file in Editor to follow its Brain backlinks.');
     if (!ed.onSelectedBufferChange) throw new Error('Following Brain backlinks needs an Edwin image with buffer-change notifications.');
     const watch = new AbortController(), { signal } = watch, visit = currentVisit();
     const file = buffer.id, path = buffer.meta.file;
+    const org = isOrgFile(buffer), scheme = org ? 'org-id' : 'markdown-id';
     const here = () => VIEW === 'editor' && ED.frame === frame && frame.buffer === buffer &&
-      buffer.id === file && buffer.meta.file === path && noteBuffer(buffer);
-    const at = () => here() ? ed.withFrame(frame, () => window.Org.idAtPoint!(frame.buffer)) : null;
+      buffer.id === file && buffer.meta.file === path && noteBuffer(buffer) && isOrgFile(buffer) === org;
+    const at = () => {
+      if (!here()) return null;
+      const point = frame.point();
+      if (org) return orgIdAt(buffer, point);
+      // Another frame can display the same buffer at a different point. Read
+      // its Markdown metadata without moving either cursor.
+      return window.Notes.idAtPoint(buffer.pt === point ? buffer : Object.create(buffer, { pt: { value: point } }));
+    };
     let last: string | null | undefined, request: AbortController | undefined, timer: number;
     // Both the buttons and the reply belong to this particular read. A new
     // snapshot (even for the same heading) invalidates all older buttons.
@@ -51,12 +63,14 @@ export function mountEditorBacklinks(ctx: ViewContext): void {
       const id = at();
       if (!refresh && id === last) return;
       last = id; request?.abort();
-      if (!validOrgId(id)) { panel.textContent = 'No valid Org identifier at point.'; return; }
+      if (!id || !(org ? validOrgId(id) : validMarkdownId(id))) {
+        panel.textContent = `No valid ${org ? 'Org' : 'Markdown'} identifier at point.`; return;
+      }
       const life = request = new AbortController();
       const current = () => !life.signal.aborted && !document.hidden && at() === id;
       panel.textContent = 'Looking up backlinks…';
       try {
-        const record = await ctx.brain.recordByOrgId(id, life.signal);
+        const record = await ctx.brain.recordByIdentifier(scheme, id, life.signal);
         if (!current()) { if (!life.signal.aborted) last = undefined; return; }
         const source = record.id;
         if (picked?.source === source && record.links.some(link => !link.forward && link.id === picked.target)) {

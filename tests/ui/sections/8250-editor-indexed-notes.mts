@@ -6,9 +6,10 @@ import { dpage, H } from '../daemon.mts';
 await section('Editor journal and indexed unlinked mentions', async () => {
   const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'indexed-editor-')), scope = path.basename(dir);
-  const note = `${scope}/Meridian (field notes).md`, source = `${scope}/expedition.org`, gone = `${scope}/vanished.md`;
+  const note = `${scope}/Meridian (field notes).md`, source = `${scope}/expedition.md`, gone = `${scope}/vanished.md`;
   const ignored = `${scope}/.private/unindexed.md`, title = `Meridian-${scope}`, alias = `Beacon-${scope}`;
-  const lines = ['#+title: Expedition', `Linked: [[${title}]]`, `Observed ${alias} <b>literally</b>.`];
+  const org = `${scope}/expedition.org`;
+  const lines = ['# Expedition', `Linked: [[${title}]]`, `Observed ${alias} <b>literally</b>.`];
   const visit = (file: string) => p.evaluate(path => window.__canvas.openView('editor', { kind: 'file', path }), file);
   const nodes = () => p.evaluate(() => JSON.stringify(Object.keys(window.__canvas.S.nodes).sort()));
   const mentions = p.getByRole('dialog', { name: 'Indexed unlinked mentions' });
@@ -18,7 +19,8 @@ await section('Editor journal and indexed unlinked mentions', async () => {
     await p.bringToFront(); await p.waitForFunction(() => window.__perf?.frame?.online);
     fs.mkdirSync(path.join(dir, '.private'));
     for (const [file, text] of [[note, `---\ntitle: ${title}\naliases: [${alias}, ${ignored}]\n---\n${title}`],
-      [source, lines.join('\n')], [gone, `Report: ${title}`], [ignored, 'Not in the index.']]) fs.writeFileSync(path.join(H.notesDir, file), text);
+      [source, lines.join('\n')], [org, `* Unindexed\nReport: ${alias}`], [gone, `Report: ${title}`],
+      [ignored, 'Not in the index.']]) fs.writeFileSync(path.join(H.notesDir, file), text);
     const indexed = await p.evaluate(() => window.Ed.sync.call({ cmd: 'notes-rebuild', args: [], ctx: {} }));
     if (indexed.error) throw new Error(indexed.error.report);
     const before = await nodes();
@@ -34,10 +36,13 @@ await section('Editor journal and indexed unlinked mentions', async () => {
         !window.Ed.sync.buffers.has(source) && !window.Ed.sync.buffers.has(gone), { note, source, gone }) && await nodes() === before);
     await hit.click();
     await p.waitForFunction(file => window.__canvas.ED.frame?.buffer.id === file, source);
-    check('Following an indexed mention opens the existing Org file on its reported line without placing a card',
+    check('Following an indexed mention opens the existing Markdown file on its reported line without placing a card',
       await p.evaluate(() => { const f = window.__canvas.ED.frame!; return f.point() === f.buffer.rope.lineStart(3); }) &&
       await p.locator('#ed-host').getByText(/Observed Beacon-/).first().isVisible() && await nodes() === before);
 
+    await visit(org);
+    check('Org is readable as text but is not offered as an indexed Markdown note', !await button.isVisible() &&
+      await p.evaluate(org => window.__canvas.ED.frame?.buffer.id === org && window.__canvas.ED.frame.buffer.text.startsWith('* Unindexed'), org));
     await visit(ignored); await button.click();
     await mentions.getByText('This file is not in the notes index.').waitFor();
     check('An unindexed file is not replaced by a different note whose alias matches its path', !await mentions.locator('li').count());
@@ -64,11 +69,9 @@ await section('Editor journal and indexed unlinked mentions', async () => {
     // Exercise creation by the real notes service without touching the actual day's note.
     await p.clock.setFixedTime(new Date(2091, 3, 5, 12));
     const day = await p.evaluate(() => window.L.call('journal-day-string') as string);
-    for (const ext of ['org', 'md']) {
-      const f = path.join(H.notesDir, 'journal', `${day}.${ext}`); if (!fs.existsSync(f)) created.push(f);
-    }
+    const journalFile = path.join(H.notesDir, 'journal', `${day}.md`); if (!fs.existsSync(journalFile)) created.push(journalFile);
     await p.getByRole('button', { name: 'Today', exact: true }).click();
-    await p.waitForFunction(day => { const id = window.__canvas.ED.frame?.buffer.id; return id === `journal/${day}.md` || id === `journal/${day}.org`; }, day);
+    await p.waitForFunction(day => window.__canvas.ED.frame?.buffer.id === `journal/${day}.md`, day);
     const journal = await p.evaluate(() => window.__canvas.ED.frame!.buffer.id);
     check('Editor Today visits the canonical dated file, even when it has no card', fs.existsSync(path.join(H.notesDir, journal)) &&
       await p.locator('#ed-crumb').textContent() === journal && await nodes() === before);

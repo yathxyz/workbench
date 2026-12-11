@@ -80,7 +80,9 @@ export async function openEditorTarget(t: JsonObject): Promise<void> {
   checked?.check();
   if (frame && bound && (!checked || checked.buffer === bound) && page === ED.node && (ref.kind === 'file' ? current?.kind === 'file' && current.path === ref.path
     : current?.kind === ref.kind && (ref.kind === 'buffer' ? frBufNow(current.id) === frBufNow(ref.id) : current.id === ref.id))) {
-    if (frame.buffer !== bound && FR.Ed!.E.buffers.includes(bound)) FR.L!.call('set-window-buffer', [frame.sel, bound]);
+    if (frame.buffer !== bound && FR.Ed!.E.buffers.includes(bound)) {
+      FR.Ed!.withFrame(frame, () => FR.L!.call('set-window-buffer', [frame.sel, bound]));
+    }
     if (frame.buffer === bound) {
       if (checked) searchPoint = checked.jump(frame);
       else if (line != null) frame.setPoint(bound.rope.lineStart(line));
@@ -225,7 +227,7 @@ export async function openEditorJournal(): Promise<void> {
   if (visit.aborted || ctx.signal.aborted || (frame && frame.buffer !== buffer)) return;
   if (r.error) throw new Error(r.error.report || r.error.condition);
   const path = r.value?.path;
-  if (path !== `journal/${day}.md` && path !== `journal/${day}.org`) throw new Error('edwind did not return the journal file.');
+  if (path !== `journal/${day}.md`) throw new Error('edwind did not return the journal file.');
   await ctx.open('editor', { kind: 'file', path });
 }
 

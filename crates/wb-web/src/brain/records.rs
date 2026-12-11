@@ -30,6 +30,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/brain/records", get(search))
         .route("/brain/records/by-org-id", get(by_org_id))
+        .route("/brain/records/by-markdown-id", get(by_markdown_id))
         .route("/brain/records/{id}", get(detail))
         .route("/brain/held-notes", get(held))
         .route("/brain/held-notes/{id}", patch(save))
@@ -43,7 +44,7 @@ struct SearchQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OrgQuery {
+struct IdentifierQuery {
     value: String,
 }
 
@@ -228,7 +229,7 @@ fn search_expression(q: &str) -> Result<&str, Error> {
     Ok(if q.trim().is_empty() { "*" } else { q })
 }
 
-fn org_reference(value: &str) -> Result<String, Error> {
+fn org_value(value: &str) -> Result<&str, Error> {
     if value.is_empty()
         || value.chars().take(QUERY_MAX + 1).count() > QUERY_MAX
         || value.chars().any(|c| {
@@ -237,7 +238,7 @@ fn org_reference(value: &str) -> Result<String, Error> {
     {
         return Err(Error::BadRequest("bad Brain Org id"));
     }
-    Ok(format!("org-id:{value}"))
+    Ok(value)
 }
 
 fn node_url(brain: &Brain, reference: &str) -> reqwest::Url {
@@ -362,17 +363,41 @@ async fn detail(
 
 async fn by_org_id(
     State(app): State<AppState>,
-    ApiQuery(query): ApiQuery<OrgQuery>,
+    ApiQuery(query): ApiQuery<IdentifierQuery>,
 ) -> Result<Json<RecordDetail>, Error> {
-    let reference = org_reference(&query.value)?;
-    let brain = configured(&app)?;
+    by_identifier(&app, "org-id", org_value(&query.value)?).await
+}
+
+async fn by_markdown_id(
+    State(app): State<AppState>,
+    ApiQuery(query): ApiQuery<IdentifierQuery>,
+) -> Result<Json<RecordDetail>, Error> {
+    let value = &query.value;
+    if value.is_empty()
+        || value.len() > QUERY_MAX
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(Error::BadRequest("bad Brain Markdown id"));
+    }
+    by_identifier(&app, "markdown-id", value).await
+}
+
+async fn by_identifier(
+    app: &AppState,
+    scheme: &str,
+    value: &str,
+) -> Result<Json<RecordDetail>, Error> {
+    let brain = configured(app)?;
+    let reference = format!("{scheme}:{value}");
     let token = brain.token().await?;
     let node: WireRecord<String, Vec<Link>, Vec<Identifier>> =
         ask(brain, &token, node_url(brain, &reference), NODE_BYTES, None).await?;
     node.require_live()?;
     if !node.identifiers.as_ref().is_some_and(|ids| {
         ids.iter()
-            .any(|id| id.scheme == "org-id" && id.value == query.value)
+            .any(|id| id.scheme == scheme && id.value == value)
     }) {
         return Err(Error::RecordNotFound);
     }
@@ -445,7 +470,7 @@ async fn save(
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, QUERY_MAX, WireProps, org_reference, search_expression};
+    use super::{Error, QUERY_MAX, WireProps, org_value, search_expression};
 
     #[test]
     fn brain_query_uses_a_recent_expression_only_for_blank_text() {
@@ -464,14 +489,11 @@ mod tests {
             "", "a b", "a\u{85}", "a\u{1f}", "a/b", "a\\b", "a?b", "a#b", "a%2fb",
         ] {
             assert!(
-                matches!(org_reference(bad), Err(Error::BadRequest(_))),
+                matches!(org_value(bad), Err(Error::BadRequest(_))),
                 "{bad:?}"
             );
         }
-        assert_eq!(
-            org_reference("livré+2026").ok().as_deref(),
-            Some("org-id:livré+2026")
-        );
+        assert_eq!(org_value("livré+2026").ok(), Some("livré+2026"));
     }
 
     #[test]

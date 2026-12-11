@@ -452,7 +452,7 @@ export class AcpTranscript {
         throw new Error('Edwin could not update the transcript');
     } finally {
       if (saved !== buf) L.call('set-buffer', [saved]);
-      buf.undo.length = buf.redo.length = 0; buf.pendingUndo = null;
+      FR.Ed!.clearUndo(buf);
     }
   }
   private paint(dirty: Set<AcpItem>, reset: boolean, replayed: boolean) {

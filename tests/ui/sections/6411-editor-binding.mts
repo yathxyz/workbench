@@ -14,22 +14,25 @@ await section('Editor binding', async () => {
     fs.writeFileSync(ap, 'Contents from A'); fs.writeFileSync(bp, 'Contents from B');
     const result = await p.evaluate(async ({ a, b, ap }) => {
       const C = window.__canvas, Ed = window.Ed;
-      const B = await Ed.sync.open(b);
-      const select = (frame: EdwinFrame) => Ed.withFrame(frame, () => window.L.call('set-window-buffer', [frame.sel, B]));
+      const select = async (frame: EdwinFrame) => {
+        // Retargeting can release B's last frame. Visit its current replica, not a killed buffer.
+        const B = await Ed.sync.open(b);
+        Ed.withFrame(frame, () => window.L.call('set-window-buffer', [frame.sel, B]));
+      };
       await C.openView('editor', { kind: 'file', path: ap });
       const canonical = C.ED.frame!.buffer.id;
-      select(C.ED.frame!);
+      await select(C.ED.frame!);
       const changed = C.ED.frame!.buffer.id;
       await C.openView('editor', { kind: 'file', path: ap });
       const requested = C.ED.frame!.buffer.id;
-      select(C.ED.frame!);
+      await select(C.ED.frame!);
       await C.openView('graph'); await C.openView('editor');
       const deadline = performance.now() + 2000;
       while (!C.ED.frame && performance.now() < deadline) await new Promise<void>(r => requestAnimationFrame(() => r()));
       const restored = C.ED.frame?.buffer.id;
-      if (C.ED.frame) select(C.ED.frame);
+      if (C.ED.frame) await select(C.ED.frame);
       await C.openView('editor', { kind: 'buffer', id: a });
-      select(C.ED.frame!);
+      await select(C.ED.frame!);
       await C.openView('editor', { kind: 'buffer', id: a });
       return { canonical, changed, requested, restored, requestedId: C.ED.frame!.buffer.id };
     }, { a, b, ap });

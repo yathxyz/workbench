@@ -1,0 +1,31 @@
+diff --git a/console/index.html b/console/index.html
+--- a/console/index.html
++++ b/console/index.html
+@@ -233,11 +233,15 @@
+   try {
+     await Promise.all(SCM.map(async file => { const r = await fetch(file, { cache: 'no-cache' }); if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`); sources[file.slice(file.lastIndexOf('/') + 1)] = await r.text(); }));
+   } catch (e) { st.textContent = 'cannot load the Scheme sources: ' + e.message; st.dataset.state = 'error'; return; }
+-  const transport = () => Object.assign(new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/edit'), { owner: location.origin });
++  // Both /edwin/ and /edwin/index.html belong to the Workbench mount one level up.
++  const mount = new URL('..', location.href);
++  const owner = mount.pathname === '/' ? mount.origin : mount.href;
++  const pendingKey = 'wb-edwin-console-pending' + (mount.pathname === '/' ? '' : ':' + mount.pathname);
++  const transport = () => Object.assign(new WebSocket(new URL('edit', mount)), { owner });
+   Ed.sync.on('state', state);
+   Ed.sync.on('ready', () => state(Ed.sync.state));
+-  Ed.sync.on('epoch', () => { session.set('wb-edwin-console-pending', JSON.stringify(Ed.sync.exportPending())); location.reload(); });
+-  let pending = null; try { pending = JSON.parse(session.get('wb-edwin-console-pending') || 'null'); } catch (e) { /* none */ } try { sessionStorage.removeItem('wb-edwin-console-pending'); } catch (e) { /* none */ }
++  Ed.sync.on('epoch', () => { session.set(pendingKey, JSON.stringify(Ed.sync.exportPending())); location.reload(); });
++  let pending = null; try { pending = JSON.parse(session.get(pendingKey) || 'null'); } catch (e) { /* none */ } try { sessionStorage.removeItem(pendingKey); } catch (e) { /* none */ }
+   const booted = Ed.bootServed({ sources, transport, device, pending });
+   // The local editor is available before, and without, a server welcome.
+   const root = document.getElementById('frame');
+@@ -249,7 +253,7 @@
+   void EdBrowserRecovery.offer(true);
+   booted.then(() => {
+     who.textContent = `device ${device} · tab ${Ed.sync.cid.slice(0, 10)}`;
+-    return Ed.layouts.start(location.origin);
++    return Ed.layouts.start(owner);
+   }, e => { console.error(e); st.textContent = 'boot failed: ' + (e && e.message || e); });
+ })();
+ </script>

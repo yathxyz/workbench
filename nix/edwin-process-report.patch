@@ -1,7 +1,7 @@
 diff --git a/server/process.mts b/server/process.mts
 --- a/server/process.mts
 +++ b/server/process.mts
-@@ -322,6 +322,9 @@ export async function install(server: Server): Promise<void> {
+@@ -352,6 +352,9 @@
    const { L, Ed } = server, S = L.S, E = Ed.E;
    const P = new Processes(server);
    server.processes = P;

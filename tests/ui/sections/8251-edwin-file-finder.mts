@@ -14,28 +14,34 @@ await section('Edwin grep and recent Store files without cards', async () => {
   try {
     const page = p = await dpage(true, { isolated: true }); page.setDefaultTimeout(5000);
     await page.waitForFunction(() => window.__perf?.frame?.online);
-    const { scratch, local, initialCards } = await page.evaluate(async ({ file, last, storedText }) => {
+    const { scratch, local, initialCards, nativeVisit } = await page.evaluate(async ({ file, last, storedText }) => {
       const { Ed, L } = window;
-      // Real local write-file visits, not a fake recentf list.
+      // Real saves in the two different authorities; recentf records the visits.
       async function scratchFrame(id: string) {
         await window.__canvas.openView('editor-layout', { kind: 'scratch', id });
         const f = Ed.E.frames.find(f => f.root.closest('#v-editor-layout [role="tabpanel"]:not([hidden])'))!;
         f.focus(); return f;
       }
+      const nativeKey = '/browser/finder-8251.md', browser = await scratchFrame('native browser file');
+      browser.buffer.text = 'EdwinFinder42 outside this image’s Store';
+      await L.call('write-file', [nativeKey]);
+      const nativeVisit = browser.buffer.file === nativeKey && Ed.Store.get(nativeKey) === null;
       const frame = await scratchFrame('finder fixture'); frame.buffer.text = storedText;
-      L.call('write-file', [file]); L.call('write-file', [last]);
+      await L.call('wb-store-write-file', [nativeKey]);
+      await L.call('wb-store-write-file', [file]); await L.call('wb-store-write-file', [last]);
       frame.buffer.text = 'local unsaved changes\nfind this EdwinFinder42';
       const local = frame.buffer.id;
       const other = await scratchFrame('finder other'); other.buffer.text = 'Another Store file';
-      L.call('write-file', ['zz-visited-later.md']);
+      await L.call('wb-store-write-file', ['zz-visited-later.md']);
       const loose = await scratchFrame('finder loose leaf');
       loose.buffer.text = 'EdwinFinder42 loose leaf';
       // An ordinary-looking name doesn't make an internal non-file buffer a public scratch.
       const privateText = L.call('get-buffer-create', ['innocuous alias']) as EdwinBuffer;
       privateText.text = 'EdwinFinder42 private draft';
       await Ed.sync.open(file);
-      return { scratch: loose.buffer.id, local, initialCards: Object.keys(window.__canvas.S.nodes).sort() };
+      return { scratch: loose.buffer.id, local, initialCards: Object.keys(window.__canvas.S.nodes).sort(), nativeVisit };
     }, { file, last, storedText });
+    check('Native write-file explicitly visits Browser files without writing to the image Store', nativeVisit);
     const input = page.locator('#pal-in'), ask = page.locator('#ask-in'), rows = page.locator('#pal-list .pi');
     const command = async (name: string) => {
       await page.locator('#open-palette').click(); await input.fill('>' + name);
@@ -50,6 +56,21 @@ await section('Edwin grep and recent Store files without cards', async () => {
     const storeRow = rows.filter({ hasText: 'Edwin Store' }).filter({ hasText: `${file}:2:3` });
     check('Grep distinguishes a live file from an identically spelled Store key and never scans unopened server files or arbitrary private buffers',
       await diskRow.isVisible() && await storeRow.isVisible() && !await rows.filter({ hasText: /private draft|unopened server file/ }).count());
+    check('A native Browser file is not a Store visitor, even for an identically spelled Store key',
+      await rows.filter({ hasText: 'Edwin Store' }).filter({ hasText: '/browser/finder-8251.md:2:3' }).isVisible() &&
+      !await rows.filter({ hasText: 'outside this image’s Store' }).count());
+    await input.press('Escape');
+    await command('wb-store-write-file'); await ask.fill('stale-save-8251');
+    const origin = await page.evaluateHandle(() => {
+      const f = window.Ed.E.frame!, b = f.buffer;
+      f.showBuffer(window.L.call('get-buffer', ['innocuous alias'])); return { f, b };
+    });
+    await ask.press('Enter');
+    await page.locator('#toast').filter({ hasText: 'selected scratch changed' }).waitFor();
+    check('Changing buffers during Store save cannot publish the newly selected private draft',
+      await page.evaluate(() => window.Ed.Store.get('stale-save-8251') === null));
+    await origin.evaluate(({ f, b }) => { f.showBuffer(b); f.focus(); });
+    await grep();
     await input.press('ArrowDown'); await input.press('Escape');
     check('Choosing a row is required: cancellation leaves the loose scratch on screen',
       await page.evaluate(id => window.Ed.E.frames.some(f => f.buffer.id === id && !f.root.closest('[hidden], [inert]')), scratch));
@@ -98,7 +119,7 @@ await section('Edwin grep and recent Store files without cards', async () => {
     await page.locator('#toast').filter({ hasText: /closed or changed identity/ }).waitFor();
     check('A closed hit cannot visit a new buffer with its old display name', !await page.evaluate(() => window.Ed.E.frames.some(f =>
       !f.root.closest('[hidden], [inert]') && f.buffer.text === 'replacement, not the choice')));
-    await command('wb-consult-recent-file'); await page.evaluate(key => window.L.call('delete-file', [key]), file);
+    await command('wb-consult-recent-file'); await page.evaluate(key => window.Ed.Store.del(key), file);
     await saved.click(); await page.locator('#toast').filter({ hasText: /No longer in the Edwin Store/ }).waitFor();
     check('A vanished Store key does not fall back to the same-spelled server file',
       await page.locator('body').getAttribute('data-view') === 'image' && fs.readFileSync(path.join(H.notesDir, file), 'utf8') === diskText);

@@ -88,6 +88,15 @@ await section('frames', async () => {
   const toolDom = await until(async () => (await frDom(A2, two)).includes('- written by a tool'), 5000, 50);
   const toolB = await until(async () => (await pageText(B2, two)).endsWith('- written by a tool'), 5000);
   check('frames: read_node returns the page frame\'s text and write_page appends to it; the frame shows the new line in both tabs', tools.read1 === merged && /^ok, .* lines$/.test(tools.wrote) && tools.read2 === merged + '\n- written by a tool' && tools.read2 === tools.text && !!toolDom && !!toolB, JSON.stringify({ read1: tools.read1.slice(-30), wrote: tools.wrote, read2: tools.read2.slice(-40), toolDom: !!toolDom, toolB: !!toolB }));
+  await A2.evaluate(async (id: string) => {
+    const C = window.__canvas, page = C.S.nodes[id];
+    await C.AGENT_TOOLS.find((t: AgentTool) => t.name === 'write_page').run({ path: page.name, text: 'separate tool batch' });
+  }, two);
+  await B2.waitForFunction(id => window.__canvas.pageText(id).endsWith('separate tool batch'), two);
+  await A2.waitForFunction(id => !window.Ed.sync.buffers.get(window.__canvas.S.nodes[id].buf)?.inflight, two);
+  await A2.evaluate((id: string) => window.Ed.undoStep(window.Ed.sync.buffers.get(window.__canvas.S.nodes[id].buf)!), two);
+  check('Undo removes only the last tool batch from the shared page', !!await until(async () =>
+    await pageText(A2, two) === tools.read2 && await pageText(B2, two) === tools.read2));
 
   // (i) block cards on frames (F-A25): the fence line of a page frame carries the tear-out chip, tear_out_block reads
   // the page through the replica, and an edit to the block in the other tab reloads the card here
@@ -177,7 +186,7 @@ await section('frames', async () => {
   {
     const mvPage = movedPage;
     await enterPage(A2, mvPage); await appendAt(A2); await A2.keyboard.type(' before-move'); await leave(A2);
-    await until(async () => (await frSync(A2, mvPage)) === '', 10000);
+    await until(async () => (await frSync(A2, mvPage)) === 'Server', 10000);
     await until(() => B2.evaluate((id: string) => !!window.__canvas.S.nodes[id] || null, mvPage), 15000);
     await show(B2, mvPage); await until(() => frLive(B2, mvPage), 10000);
     fs.mkdirSync(noteFile('moved'), { recursive: true });
@@ -249,17 +258,16 @@ await section('frames', async () => {
 
   // (c) edwind back: both tabs reconnect, the unacked edit is acked, reaches the other tab and the file on disk
   const started = await harnessCtl('start edit');
-  const onA = await until(async () => !/⚠ offline/.test(await frSync(A2, two) || ''), 20000);
-  const onB = await until(async () => !/⚠ offline/.test(await frSync(B2, two) || ''), 20000);
-  const acked = await until(async () => !/•/.test(await frSync(A2, two) || ''), 20000);
+  const onA = await until(async () => await frSync(A2, two) === 'Server', 20000);
+  const onB = await until(async () => await frSync(B2, two) === 'Server', 20000);
   // the file's form of the text: edwind writes a trailing newline when the file has one (files.mts, the newline policy)
   const onDisk = (buf: string, text: string) => { const d = readNote(buf); return d != null && d.replace(/\n$/, '') === text.replace(/\n$/, ''); };
   const diskA = await until(() => (readNote(twoBuf) || '').includes(' while-down') ? readNote(twoBuf) : null, 15000);
   const textA = await pageText(A2, two), textB = await until(async () => { const t = await pageText(B2, two); return t === textA ? t : null; }, 5000);
   // wb-web's status client reconnects independently of the tabs' replicas.
   const status = await until(async () => { const { edit } = await (await api('/api/status')).json(); return edit?.up === true ? edit : null; }, 20000);
-  st = { started, onA, onB, acked, disk: !!diskA, same: textB === textA, notice: await frOff(A2, two), sync: await frSync(A2, two), status };
-  check('frames: after edwind restarts both tabs reconnect (the mode line loses offline), the edit typed while it was down is acked, on disk and in the other tab, and the notice goes', st.started?.event === 'started' && st.onA && st.onB && st.acked && st.disk && st.same && /while-down$/.test(textA) && onDisk(twoBuf, textA) && st.notice && !st.notice.shown && st.sync === '' && st.status?.up === true, JSON.stringify({ ...st, disk: (diskA || '').slice(-30), textA: textA.slice(-30) }));
+  st = { started, onA, onB, disk: !!diskA, same: textB === textA, notice: await frOff(A2, two), sync: await frSync(A2, two), status };
+  check('frames: after edwind restarts both tabs reconnect (the mode line loses offline), the edit typed while it was down is acked, on disk and in the other tab, and the notice goes', st.started?.event === 'started' && st.onA && st.onB && st.disk && st.same && /while-down$/.test(textA) && onDisk(twoBuf, textA) && st.notice && !st.notice.shown && st.sync === 'Server' && st.status?.up === true, JSON.stringify({ ...st, disk: (diskA || '').slice(-30), textA: textA.slice(-30) }));
   const hiddenSaved = await until(() => readNote(viewFile)?.trimEnd() === 'before + offline edit', 10000);
   check('frames: closing a page card leaves the file Editor intact; hiding its offline edit keeps the replica, reopening shows the edit, and it reaches disk with the Editor hidden', sharedView && hidden.pending && hidden.restored && hiddenSaved, { sharedView, hidden, hiddenSaved });
   const lateView = await B2.evaluate(async path => {
@@ -288,7 +296,7 @@ await section('frames', async () => {
   await sleep(250);
   const restarted = await harnessCtl('restart edit');
   await typing;
-  const backA = await until(async () => { const s = await frSync(A2, two); return s === '' ? true : null; }, 30000);
+  const backA = await until(async () => await frSync(A2, two) === 'Server', 30000);
   const burstText = await pageText(A2, two);
   const burstB = await until(async () => (await pageText(B2, two)) === burstText ? true : null, 10000);
   const burstDisk = await until(() => onDisk(twoBuf, burstText) ? true : null, 15000);
@@ -307,7 +315,7 @@ await section('frames', async () => {
   }, { id: two, text: closingText });
   const replayed = await until(async () => {
     const text = await pageText(B2, two);
-    return text === burstText + closingText && onDisk(twoBuf, text) && await frSync(A2, two) === '';
+    return text === burstText + closingText && onDisk(twoBuf, text) && await frSync(A2, two) === 'Server';
   }, 20000);
   const closedSends = errors.slice(errorsBefore).filter(e => e.includes('WebSocket is already in CLOSING or CLOSED state'));
   check('frames: an edit during the socket close handshake replays in the other tab and on disk without sending on a closing socket',

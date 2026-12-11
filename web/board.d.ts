@@ -735,13 +735,12 @@ interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
   file: string | null;
   pt: number; mark: number | null; markActive: boolean;
-  rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
+  rope: { length: number; slice(from: number, to: number): string; indexOf(needle: string, from?: number): number; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
   marker(pos: number, type: 'before' | 'after'): EdwinMarker;
-  undo: unknown[]; redo: unknown[]; pendingUndo: unknown;
   shared: boolean; sver: number; ver: number; modified: boolean;
   brainNote?: unknown;
-  meta: { anchors?: PageAnchor[]; [k: string]: unknown };
-  inflight?: unknown; queue?: unknown[]; sync?: { gCount?: number };
+  meta: { anchors?: PageAnchor[]; fileFormat?: { encoding: string; binary: boolean } | null; [k: string]: unknown };
+  inflight?: unknown; queue?: unknown[]; sync?: { g?: number; owner?: string };
 }
 /* An Edwin window inside a frame. */
 interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
@@ -768,12 +767,13 @@ interface EdwinApi {
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
     save(b: EdwinBuffer): Promise<{ error?: { condition: string; report: string } }>;
-    exportPending(): unknown[];
-    buffers: Map<string, EdwinBuffer>; state: string; cid: string; pendingUndo: unknown;
+    exportPending(): unknown[] | { buffers: unknown[]; writer: string; resume: string; guardHigh: number };
+    buffers: Map<string, EdwinBuffer>; state: string; started: boolean;
   };
   hooks: {
     recentFiles?: () => string[];
     visited?: (buffer: EdwinBuffer, file: string, fresh: boolean) => void;
+    wrote?: (buffer: EdwinBuffer, file: string) => void;
     openPage?: (name: string) => unknown;
     leaveFrame?: (f: EdwinFrame) => unknown;
     linkNames?: () => { name: string; ann: string }[];
@@ -791,6 +791,7 @@ interface EdwinApi {
   lookupIn(map: EdwinKeymap, parts: string[]): unknown;
   lookupWith(maps: EdwinKeymap[], keys: string): unknown;
   activeMaps(buffer?: EdwinBuffer | null): EdwinKeymap[];
+  browserFilePath(name: string, buffer?: EdwinBuffer): string | null;
   whereIs(cmd: unknown, maps?: EdwinKeymap[]): string[];
   keyName(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'> &
     Partial<Pick<KeyboardEvent, 'code' | 'isComposing' | 'getModifierState'>>): string | null;
@@ -802,12 +803,14 @@ interface EdwinApi {
   readMini(prompt: string, initial: string, complete: () => string[], opts: { require: boolean }): Promise<string>;
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
   boot(opts: { served: boolean }): void;
-  bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
+  bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket & { readonly owner: string }; device: string; pending?: unknown }): Promise<unknown>;
   setLeaderKey(name: string): void;
   onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
   onSelectedBufferChange?(frame: EdwinFrame, changed: () => void): () => void;
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
+  clearUndo(b: EdwinBuffer): void;
+  undoStep(b: EdwinBuffer): unknown;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
   // Optional on a host serving an older Edwin. Workbench never mutates Edwin's fold cache.
   setBufferFolds?(b: EdwinBuffer, ranges: { s: number; e: number }[]): void;
@@ -871,7 +874,10 @@ interface EdwinLisp {
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */
 interface Window {
+  SCHEME_MODE?: 'gen';
+  EdHistory: { nodes(b: EdwinBuffer): { id: number; parent: number | null }[] };
   EdHost: {
+    private?: boolean;
     sources?: Record<string, string>;
     storage: { get(key: string): string | null; set(key: string, value: string): boolean; remove(key: string): void; keys(): string[] };
   };
@@ -881,5 +887,5 @@ interface Window {
     map<Item, Result>(name: string, items: Item[], options: { buffersFor(item: Item): EdwinBuffer[]; args: unknown; chunk: number; priority: 'ui'; fallback: 'local'; timeout: number }): Promise<Result[]>;
   };
   L: EdwinLisp;
-  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null; idAtPoint?(buffer: EdwinBuffer): string | null };
+  Notes: { idAtPoint(buffer: EdwinBuffer): string | null };
 }

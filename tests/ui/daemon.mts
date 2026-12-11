@@ -102,16 +102,20 @@ export async function checkEdwinConsole(path = '/edwin/') {
   const p = await newDaemonPage({ isolated: true });
   try {
     const response = await p.goto(ORIGIN + path);
-    const online = await until(() => p.evaluate(() => window.__edwin?.state === 'online'), 30000);
+    const online = await until(() => p.evaluate(() => window.__edwin?.state === 'online' &&
+      document.querySelector('#status .st')?.textContent === 'Server connected'), 30000);
     const surface = await p.evaluate(() => {
       const state = document.querySelector<HTMLElement>('#status .st');
       const frames = document.querySelectorAll('.edwin-frame[data-kind="console"]');
-      return state?.dataset.state === 'online' && state.textContent === 'online' && frames.length === 1 &&
+      return state?.dataset.state === 'online' && state.textContent === 'Server connected' && frames.length === 1 &&
         !!frames[0].querySelector('nav.ed-menubar > *') && !!frames[0].querySelector('.ln') && window.__edwin?.frame?.buffer?.name === '*scratch*';
     });
     const edit = ORIGIN.replace(/^http/, 'ws') + '/edit';
     check(`The console at ${path} comes online over the mounted edit socket and shows the scratch frame`,
       response?.ok() && online && surface && WSL.some(ws => ws.p === p && ws.url === edit));
+    const owner = await p.evaluate(() => (window.Ed.sync as typeof window.Ed.sync & { sock: { owner: string } }).sock.owner);
+    check(`The console at ${path} attributes shared buffers to this Workbench mount`,
+      owner === (ORIGIN === new URL(ORIGIN).origin ? ORIGIN : ORIGIN + '/'), owner);
   } finally { await p.close(); }
 }
 export const ptyOf = (p: import('playwright-core').Page, id?: string | null, since = 0) => WSL.filter(w => w.p === p && w.url.endsWith('/pty') && w.t >= since && (!id || w.open?.id === id));

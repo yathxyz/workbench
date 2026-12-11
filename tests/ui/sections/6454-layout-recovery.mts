@@ -67,6 +67,26 @@ await section('Layout file edits survive a reload after their tab closes', () =>
       await p.locator(layout).getByRole('tab', { name: file, exact: true }).count() === 0, messages);
 }));
 
+await section('A pre-0.9 checkpoint becomes a local draft, never a new writer’s edit', () => fileFixture(async ({ p, file, drop, messages }) => {
+  const key = await p.evaluate(() => window.__canvas.viewKey().replace(/view$/, 'edit-pending'));
+  // Model the previous release's board-scoped queue with no writer proof.
+  await p.addInitScript(key => {
+    if (window !== window.top) return;
+    const raw = sessionStorage.getItem(key);
+    if (raw) sessionStorage.setItem(key, JSON.stringify(JSON.parse(raw).buffers));
+  }, key);
+  drop.edits = false;
+  messages.length = 0;
+  await p.reload(); await ready(p);
+  const recovered = await until(() => p.evaluate(({ file, draft, original }) => {
+    const b = window.Ed.sync.buffers.get(file);
+    return b?.sver !== undefined && b.sver >= 0 && b.text === original &&
+      window.Ed.E.buffers.some(b => !b.shared && b.modified && b.text === draft + original);
+  }, { file, draft, original }));
+  check('The legacy queue preserves the draft without replaying it or changing the file', recovered &&
+    !messages.some(m => m.t === 'edit') && fs.readFileSync(path.join(H.notesDir, file), 'utf8') === original);
+}));
+
 await section('Layout recovery never sends another board’s edits to Edwin', () => fileFixture(async ({ p, file, drop, messages }) => {
   const scope = await p.evaluate(() => window.__canvas.viewKey());
   // Model a board replacement at the same origin, keeping both the actual board payload and the real daemon.

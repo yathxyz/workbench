@@ -28,7 +28,7 @@ const indexedMentions = `(let* ((held (assoc-ref (%thread-info (current-thread))
 
 // Index paths are relative to notesDir. Never reinterpret one as a home, drive, named
 // buffer or absolute visit. Other spellings, including quotes and spaces, stay literal.
-const notePath = (s: unknown): s is string => typeof s === 'string' && /\.(?:md|org)$/i.test(s) &&
+const notePath = (s: unknown): s is string => typeof s === 'string' && /\.md$/i.test(s) &&
   !/^(?:name:|~|[\\/]|[a-z]:[\\/])/i.test(s) && !s.split('/').some(part => !part || part === '.' || part === '..');
 
 type Hit = [path: string, line: number, text: string, clipped: boolean];
@@ -64,12 +64,12 @@ export function mountEditorNotes(ctx: ViewContext): BindEditorNotes {
   $('#v-editor .ed-head')!.append(button);
   button.onclick = () => runCommand(command);
   let frame: EdwinFrame | undefined, dialog: HTMLDialogElement | undefined;
-  const currentId = () => frame?.buffer.shared && notePath(frame.buffer.id) ? frame.buffer.id : undefined;
+  const currentId = () => frame?.buffer?.shared && notePath(frame.buffer.id) ? frame.buffer.id : undefined;
   ctx.onDispose(() => { dialog?.close(); button.remove(); });
 
   ctx.commands.register(command, 'Editor: Find indexed unlinked mentions of the current file', async () => {
     const id = currentId();
-    if (!id) throw new Error('Open a Markdown or Org file in the notes directory.');
+    if (!id) throw new Error('Open a .md file in the notes directory.');
     if (dialog?.open) return;
     const visit = currentVisit(), origin = frame!, buffer = origin.buffer, d = dialog = el('dialog', 'tk-dialog');
     d.setAttribute('aria-label', 'Indexed unlinked mentions');
@@ -122,10 +122,10 @@ export function mountEditorNotes(ctx: ViewContext): BindEditorNotes {
   // Track the selected Edwin window, including switches within the same Editor frame.
   return (selected: EdwinFrame, signal: AbortSignal) => {
     frame = selected;
-    let last = selected.buffer, lastId = last.id; button.hidden = !currentId();
+    let last = selected.buffer, lastId = last?.id; button.hidden = !currentId();
     const unsubscribe = FR.Ed!.onFrameEvent(event => {
-      if (event.frame !== selected || (selected.buffer === last && lastId === last.id)) return;
-      last = selected.buffer; lastId = last.id;
+      if (event.frame !== selected || (selected.buffer === last && lastId === last?.id)) return;
+      last = selected.buffer; lastId = last?.id;
       button.hidden = !currentId(); dialog?.close();
     });
     signal.addEventListener('abort', () => { unsubscribe(); dialog?.close(); frame = undefined; button.hidden = true; }, { once: true });

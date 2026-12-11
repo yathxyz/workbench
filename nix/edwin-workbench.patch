@@ -1,7 +1,7 @@
 diff --git a/src/editor-prims.ts b/src/editor-prims.ts
 --- a/src/editor-prims.ts
 +++ b/src/editor-prims.ts
-@@ -57,6 +57,13 @@
+@@ -85,6 +85,13 @@
  D('prefix-numeric-value', 'raw', 'Numeric value of a raw prefix argument.', ([p]) => Ed.prefixNumeric(p));
  D('alias!', 'new old', 'Make NEW name the same procedure as OLD.', ([a, b]) => { L.alias((a as SchemeSym).name, (b as SchemeSym).name); return a; });
  
@@ -14,4 +14,4 @@ diff --git a/src/editor-prims.ts b/src/editor-prims.ts
 +
  /* ---------- position and motion ---------- */
  D('point', '', 'Current position of point (1-based).', () => cur().pt + 1);
- D('point-min', '', 'Minimum position in the buffer, always 1.', () => 1);
+ D('point-min', '', 'Minimum accessible position in the buffer.', () => (cur().restriction?.s ?? 0) + 1);

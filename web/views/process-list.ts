@@ -27,6 +27,8 @@ export async function processReportFrame(host: HTMLElement, ref: ProcessSource, 
   signal.throwIfAborted();
   const Ed = FR.Ed! as EdwinApi & {
     Buffer: new (name: string) => EdwinBuffer & { readOnly: boolean };
+    registerBuffer(b: EdwinBuffer): void;
+    bufferLive(b: EdwinBuffer): boolean;
     runHookSafely(name: string, args: unknown[]): void;
   }, L = FR.L!;
   // The name is only a label. Allocate a distinct Edwin object even if the
@@ -35,11 +37,11 @@ export async function processReportFrame(host: HTMLElement, ref: ProcessSource, 
   buffer.readOnly = true; buffer.mode = 'special-mode';
   buffer.text = initial.text; buffer.modified = false; buffer.pt = 0;
   let applied = initial.sequence, version = buffer.ver, timer = 0;
-  const owns = () => Ed.E.buffers.includes(buffer) && !buffer.shared && !buffer.file && buffer.readOnly && buffer.ver === version;
+  const owns = () => Ed.bufferLive(buffer) && !buffer.shared && !buffer.file && buffer.readOnly && buffer.ver === version;
   const releaseBuffer = () => {
     if (owns() && !Ed.E.frames.some(f => Ed.leaves(f.wroot).some(w => w.buffer === buffer))) L.call('kill-buffer', [buffer]);
   };
-  Ed.E.buffers.push(buffer); Ed.runHookSafely('buffer-list-update-hook', []);
+  Ed.registerBuffer(buffer); Ed.runHookSafely('buffer-list-update-hook', []);
   let frame: EdwinFrame;
   try { signal.throwIfAborted(); frame = Ed.makeFrame(host, { buffer, kind: 'card', fontSize: FR_FONT }); }
   catch (error) { releaseBuffer(); throw error; }
@@ -51,7 +53,7 @@ export async function processReportFrame(host: HTMLElement, ref: ProcessSource, 
   revisit = s => {
     if (!owns()) return false;
     update(s);
-    if (frame.buffer !== buffer) L.call('set-window-buffer', [frame.sel, buffer]);
+    if (frame.buffer !== buffer) Ed.withFrame(frame, () => L.call('set-window-buffer', [frame.sel, buffer]));
     frame.focus(); return true;
   };
   // Only the visible presentation samples, with at most one poll in flight.

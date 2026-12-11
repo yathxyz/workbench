@@ -33,12 +33,13 @@ export async function transcriptIdentities(parent: Page) {
     current = sessions[i]; await p.evaluate(id => window.__canvas.meshOpen(id), current.sid);
     await drain('late output');
   };
-  const headers = () => p.evaluate(() => {
-    const buf: EdwinBuffer = window.__canvas.live.$agents.backend.transcript.buf, t = buf.text;
+  const reader = (host: string) => p.locator(host + ' .ag-reader');
+  const headers = (host = '#mesh-detail') => reader(host).evaluate(root => {
+    const buf = window.Ed.E.frames.find(f => f.root === root)!.buffer, t = buf.text;
     return window.Ed.getBufferFolds!(buf).map(({ s }) => t.slice(t.lastIndexOf('\n', s - 1) + 1, t.indexOf('\n', s + 1)));
   });
-  const setPoint = (text: string) => p.evaluate(text => {
-    const { buf, frame } = window.__canvas.live.$agents.backend.transcript, at = buf.text.indexOf(text);
+  const setPoint = (text: string, host = '#mesh-detail') => reader(host).evaluate((root, text) => {
+    const frame = window.Ed.E.frames.find(f => f.root === root)!, at = frame.buffer.text.indexOf(text);
     if (at < 0) throw new Error('Missing journal heading ' + text);
     frame.setPoint(at); frame.focus();
   }, text);
@@ -157,5 +158,19 @@ export async function transcriptIdentities(parent: Page) {
     const fresh = await headers();
     check('N81: pruning a mounted reader drops its old choices and retains a fresh choice made before the sid returns',
       !fresh.some(s => s.startsWith('Tool:')) && fresh.some(s => s.includes('survives')), fresh);
+
+    // Same page, incarnation and journal, but the layout panel owns a separate reader.
+    const panel = '#v-editor-layout';
+    await p.evaluate(sid => window.__canvas.openView('editor-layout', { kind: 'session', sid }), sessions[18].sid);
+    await p.waitForFunction(() => window.Ed.E.frames.find(f => f.root.matches('#v-editor-layout .ag-reader'))?.buffer.text.includes('late output'));
+    const panelStart = await headers(panel);
+    await setPoint('Thinking:\n  survives', panel); await p.keyboard.press('Tab');
+    const panelEnd = await headers(panel);
+    await open(18);
+    const detail = await headers();
+    check('N81: the panel starts with its tool closed and opening a thought there does not change the Agents reader',
+      panelStart.some(s => s.startsWith('Tool:')) && panelStart.some(s => s.includes('survives'))
+      && !panelEnd.some(s => s.includes('survives')) && !detail.some(s => s.startsWith('Tool:')) && detail.some(s => s.includes('survives')),
+      { panelStart, panelEnd, detail });
   } finally { await p.close(); }
 }
