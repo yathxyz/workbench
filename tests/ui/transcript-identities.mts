@@ -161,7 +161,7 @@ export async function transcriptIdentities(parent: Page) {
 
     // Same page, incarnation and journal, but the layout panel owns a separate reader.
     const panel = '#v-editor-layout';
-    await p.evaluate(sid => window.__canvas.openView('editor-layout', { kind: 'session', sid }), current.sid);
+    await p.evaluate(sid => window.__canvas.openView('editor-layout', { kind: 'session', sid }), sessions[18].sid);
     await p.waitForFunction(() => window.Ed.E.frames.find(f => f.root.matches('#v-editor-layout .ag-reader'))?.buffer.text.includes('late output'));
     const panelStart = await headers(panel);
     await setPoint('Thinking:\n  survives', panel); await p.keyboard.press('Tab');
