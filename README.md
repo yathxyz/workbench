@@ -10,7 +10,7 @@ A browser canvas of terminal and agent cards for one user on one host.
 - **wb** is the CLI that agents inside cards use to drive the board.
 
 On a trusted single-user Linux machine, **`nix run .`** starts the complete application on loopback.
-Open the URL it prints. No service, reverse proxy or sign-in is needed. Never forward that listener.
+It opens the board and prints a one-time sign-in link. `--no-open` skips the desktop opener. No system service or reverse proxy is needed. Never share the link or forward the listener.
 For a served installation, the proxy authenticates the human and wb-web authenticates the proxy.
 See [Running Workbench](docs/running.md) for state directories, ports, sign-in and path-prefix deployment.
 

@@ -8,26 +8,36 @@ The hub owns shells and agents; restarting only `wb-web` preserves those session
 From a checkout with Nix flakes enabled:
 
 ```sh
-nix run .                         # http://127.0.0.1:8090/ by default
-nix run . -- --state-dir "$HOME/my-board" --port 0  # pick a free port; open the printed URL
+nix run .                         # opens the board in the default browser
+nix run . -- --state-dir "$HOME/my-board" --no-open  # print the one-time link only
 ```
 
-Use the printed URL in a browser on **this machine**; Ctrl-C stops the three daemons and their live sessions, not their saved state.
+The launcher prints a one-time sign-in URL and asks the desktop to open it; use `--no-open` to open the link yourself.
 `nix run .#workbench-local` runs the same launcher; `nix run .#workbench` runs the `wb` client.
-No install, unit, proxy or secret is required. This is a shell as you: **every user/process able to reach this loopback port can use it**.
-Never forward it, use it on a shared login host, or share its browser origin with untrusted content; use the signed-in deployment instead.
+No install, unit, proxy or identity provider is required. The link grants a shell as you: do not share it, capture stdout in public logs, or forward the listener.
+The first successful exchange redirects to `/`; all later requests, including WebSocket upgrades, require that launch’s HttpOnly, SameSite=Strict, host-only session cookie.
+An unused link and a signed-in browser stop working when the launch ends. Restart to issue a new link.
 
 | Local option | Effect |
 |---|---|
 | `--state-dir DIR` | Owner-only directory (0700), created if absent; default `${XDG_STATE_HOME:-$HOME/.local/state}/workbench-local`. It holds `boards/<host>.json` and its scope, `notes`, daemon state in `hub`, `web`, `edit`, and Edwin’s `edwin-config`. Reuse it across starts. |
-| `--listen-address IP`, `--port N` | Numeric loopback IP only (default `127.0.0.1`; IPv6 `::1` works); port defaults to 8090. `0` chooses an available port without a bind race. Keep the port stable to keep origin-local browser preferences. |
+| `--listen-address IP`, `--port N` | Bind `127.0.0.1` (default) or `::1`, the addresses browsers resolve for `*.localhost`. Omit the port or use `0` for a kernel-assigned port; request a nonzero port only if needed. |
+| `--no-open` | Skip the desktop opener; stdout still receives the one-time URL. Use this on headless machines. |
 | `--host NAME` | Logical host / board file stem, default machine hostname; use a stable name when moving a board. |
 | `--agents FILE` | Optional JSON object in `hub.json`'s `agents` format (`label`, absolute `argv`, optional non-secret `env` per name); default no adapters. |
 
-The launcher supplies the packaged Bash and `wb` on `PATH`, sets `WB_SOCKET` and `WB_EDIT_SOCK` inside cards, and starts the packaged daemon-matched Edwin runtime.
-Sockets and generated JSON live in a private temporary directory under `XDG_RUNTIME_DIR` or the system temp directory (`TMPDIR` can override); use a short path for Unix sockets.
+Each launch uses a new random `wb-….localhost` hostname, **even at a fixed port**: cookies belong to hosts, not ports, and tabs on one origin share cookies. Use the hostname as printed.
+Board files and notes persist; browser-origin preferences do not carry over to the new host.
+The launcher atomically writes independent random sign-in and session secrets to `local-secret` (0600) inside the locked state directory.
+The desktop opener receives a private local HTML file, never the secret in its command line.
+Sockets, the handoff and generated JSON live in a 0700 runtime directory under `XDG_RUNTIME_DIR` or `${TMPDIR:-/tmp}`; keep this parent path short for Unix sockets.
+State/runtime paths cannot traverse symlinks or directories another user can replace. Ancestors must belong to you or root; a trusted sticky temp parent such as `/tmp` is allowed.
+The launcher supplies packaged Bash, `wb`, `WB_SOCKET`, `WB_EDIT_SOCK` and the matching Edwin runtime. Startup probes have a 3-second deadline each and a 45-second total startup budget.
+The local front forbids service-worker installation and sends `no-store`; a disconnected browser cannot get an offline copy of the shell from this launch.
+Ctrl-C stops daemons and live sessions but preserves saved state; per-daemon Linux guardians also stop and reap detached session children if the launcher dies.
 Shells run as the invoking UID with its `HOME`, without the NixOS unit restrictions; edwind permits file editing in that home and in `notes`, excluding the protected paths below.
-The low-level local `wb-web --config PATH --local` requires an HTTP loopback origin matching its bind, omits both proxy settings, and still checks the TCP peer, exact Host and Origin on mutations and upgrades.
+Low-level `wb-web --config PATH --local` requires explicit `socket`, `hubSocket`, loopback `listen`, a matching launch hostname and port in `publicOrigin`, and an owner-only 0600 `localSecretFile` containing two fresh 64-character lowercase hex lines (sign-in key, then session value).
+It refuses served proxy settings and a separate `api` listener. The peer, request target, Host and Origin checks apply before sign-in or cookie admission.
 There is no unauthenticated non-loopback override.
 The older `tests/harness.py --dogfood` uses private temporary state and a secret-injecting Caddy on a Unix socket with SSH forwarding; it is not the local launcher.
 

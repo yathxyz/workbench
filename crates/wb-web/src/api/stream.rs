@@ -151,7 +151,9 @@ mod tests {
             hub: crate::hub::spawn_control(cfg.hub_socket.clone(), tx.clone()),
             assets: crate::static_files::Assets::load(&cfg.web_root, None).unwrap(),
             floor: crate::auth::Floor {
-                access: crate::auth::Access::Local,
+                access: crate::auth::Access::Local(crate::auth::LocalLogin::new(
+                    [b'a'; 64], [b'b'; 64],
+                )),
                 expected_host: String::new(),
                 expected_origin: String::new(),
             },

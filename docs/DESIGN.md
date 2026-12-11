@@ -1140,10 +1140,12 @@ Only after the floor passes can a request get 404 (unknown upgrade path; only `/
 
 **No test bypass.** Tests run Caddy as the proxy with `trustedProxy=127.0.0.1`.
 
-**Single-user local mode:** `wb-web --config PATH --local` replaces only the proxy peer/secret requirement with a loopback peer check.
-It requires a loopback listen address, `publicOrigin` matching the actual HTTP listener, and no proxy settings; a loopback address alone never selects this mode.
-Target, Host and Origin checks apply exactly as above, including to WebSocket upgrades.
-Loopback is not user authentication: every local user can reach this shell-equivalent listener; never enable it on a shared machine or forward it through a proxy.
+**Single-user local mode:** `wb-web --config PATH --local` admits only loopback peers on the configured, per-launch `wb-<32 hex digits>.localhost` browser authority.
+The launcher generates independent random sign-in and session values in an owner-only state file.
+One successful sign-in exchanges the link's key for a host-only HttpOnly, SameSite=Strict session cookie and redirects to a clean `/`.
+Every other browser request, including static assets and WebSocket upgrades, requires the current session cookie; absent or invalid credentials get 401.
+The target, Host and Origin checks still apply; neither an incoming header nor a loopback address selects local mode.
+Rotating the hostname matters even on an ephemeral port: cookies are not isolated by port.
 See [Running Workbench](running.md) for the foreground launcher.
 
 ### 3.7 Configuration, child environment, `wb` discovery
@@ -1168,7 +1170,7 @@ See [Running Workbench](running.md) for the foreground launcher.
   "refusePaths": ["/home/alice/.ssh", "/home/alice/.config/systemd", "/home/alice/.local/share/systemd"]
 }
 ```
-- `listen`, `publicOrigin`, `stateDir`, `webRoot`, `boardsDir`, `notesDir` and `host` are required. `trustedProxy` and `proxySecretFile` are required except with explicit `--local` (§3.6), which refuses both settings. `socket` and `hubSocket` default to the values shown.
+- `listen`, `publicOrigin`, `stateDir`, `webRoot`, `boardsDir`, `notesDir` and `host` are required. Served mode requires `trustedProxy` and `proxySecretFile` and defaults `socket` and `hubSocket` to the values shown. Explicit `--local` (§3.6) refuses both proxy settings and `api`; it requires `socket`, `hubSocket` and `localSecretFile`.
 - **Validation** refuses to start the web when:
   - any path is not absolute, or `socket` or `hubSocket` is 108 bytes or longer;
   - `host` does not match `[A-Za-z0-9][A-Za-z0-9._-]*` (it names the board file);
