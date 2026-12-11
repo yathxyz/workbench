@@ -237,7 +237,13 @@ pub fn save(client: &mut Client, name: &str, what: &str, json: bool) -> Result<(
         let visit = client.call_cmd("visit-id", json!([buf]), json!({}))?;
         list.iter().find(|b| b["id"] == visit["value"]["buf"])
     }
-    .ok_or_else(|| Fail::new(3, "no_buffer", format!("no live buffer {buf:?} (no_buffer)")))?;
+    .ok_or_else(|| {
+        Fail::new(
+            3,
+            "no_buffer",
+            format!("no live buffer {buf:?} (no_buffer)"),
+        )
+    })?;
     let id = entry["id"].as_str().context("missing live buffer id")?;
     let ver = entry["ver"].as_u64().context("missing buffer version")?;
     // Subscribe on this connection before the operation. With `since`, an
