@@ -287,7 +287,7 @@ export function registerInput(): void {
   }
   viewCommands.register('wb-new-web', 'New browser window…', onCanvas(() => askName('Address', 'https://', u => newWeb(u))));
   viewCommands.register('wb-new-sketch', 'New sketch (write on it with the pen)', onCanvas(() => newSketch()));
-  viewCommands.register('wb-open-today', 'Open today’s journal', () => { openToday(); });
+  viewCommands.register('wb-open-today', 'Open today’s journal', openToday);
   viewCommands.register('wb-new-shell', 'New shell', onCanvas(() => pickShell(shell => newAt('term', { backend: 'pty', env: {}, ...(shell ? { shell } : {}) }))));
   viewCommands.register('wb-new-folder', 'Make a new folder and edit its name in place', onCanvas(() => {
     const n = newAt('frame', { mode: 'free', shape: 'folder' });

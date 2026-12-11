@@ -13,15 +13,19 @@ import { openPage } from '../pages/links';
 import { roText } from '../pages/readonly';
 import { ringNote } from '../places/ring';
 import { toast } from '../shell/chrome';
+import { mountFileFinder } from '../shell/file-finder';
 import { cancelKeySurface } from '../shell/keyboard';
 import { openPicker, palSearch } from '../shell/palette';
 import { viewChoices, viewCommands } from '../shell/view-commands';
 import { meshClose, meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
+import { mountEditorBacklinks } from './editor-backlinks';
 import { editorLayout, layoutTargets } from './editor-layout';
 import { G, graphCenter, graphRebuild, graphSelect, graphStart, graphStop, mountGraph } from './graph';
+import { imageView } from './image-reports';
 import { hashCancelRestore, hashLeaveAddress, hideNavigator, mountNavigator, openNavigatorTarget, renderRanger } from './navigator';
 import { mountOutline, openOutlineTarget, renderOutline } from './outline';
+import { mountProcessList, prepareProcessList } from './process-list';
 import { recordsView, recordTargets } from './records';
 import { hideReview, mountReview, openReviewTarget, showReview } from './review';
 import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget, prepareTaskTarget } from './tasks';
@@ -34,8 +38,13 @@ import { targetKind } from './targets';
 export let VIEW: ViewName = 'canvas';
 // Both switching presentations and retargeting within one supersede deferred focus.
 export let viewNavigation = 0;
-let preparing: AbortController | undefined;
-export const advanceViewNavigation = () => { preparing?.abort(); return ++viewNavigation; };
+// A visit starts when the owner asks, not when its asynchronous lookup finishes.
+// Only allocate a controller for work that needs to observe the next visit.
+let visit: AbortController | undefined;
+export const currentVisit = () => (visit ??= new AbortController()).signal;
+function endVisit() { const previous = visit; visit = undefined; previous?.abort(); }
+export function beginVisit() { endVisit(); return currentVisit(); }
+export const advanceViewNavigation = () => { endVisit(); return ++viewNavigation; };
 // User focus choices can supersede a deferred focus without changing views or targets.
 export let viewFocusIntent = 0;
 export const advanceViewFocusIntent = () => ++viewFocusIntent;
@@ -51,9 +60,10 @@ export function setView(id: string, target?: JsonObject): void {
 
 type StaticViewName = Exclude<ViewName, `artifact:${string}`>;
 const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
-  canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch'],
+  canvas: ['node', 'page'], ranger: ['address', 'file'], graph: ['node'], editor: ['file', 'buffer', 'page', 'scratch', 'process-list'],
   'editor-layout': layoutTargets,
   records: recordTargets,
+  image: [],
   outline: ['node'], tasks: ['brain', 'agenda', 'task-capture'], review: ['deck'], agents: ['session', 'observed', 'agent-row'],
 };
 const ARTIFACT_VIEW = 'artifact:';
@@ -148,20 +158,20 @@ export function openFromArtifact(open: typeof openView, id: string, target: Json
 }
 
 export async function openView(id: string, target?: JsonObject): Promise<void> {
-  preparing?.abort();
+  endVisit();
   try {
     const { view: next, kind } = resolveViewRequest(id, target);
     let deliver: (() => void | Promise<void>) | undefined;
     if (kind && next.prepare) {
-      const request = preparing = new AbortController();
+      const request = currentVisit();
       try {
-        const pending = next.prepare(target!, request.signal);
+        const pending = next.prepare(target!, request);
         if (pending) deliver = await pending;
-        if (request.signal.aborted) return;
+        if (request.aborted) return;
       } catch (e) {
-        if (request.signal.aborted) return;
+        if (request.aborted) return;
         throw e;
-      } finally { if (preparing === request) preparing = undefined; }
+      }
       if (!deliver && !next.receive) throw new Error(`${next.title} could not resolve the target`);
     }
     if (kind) hashCancelRestore();
@@ -176,7 +186,7 @@ export async function openView(id: string, target?: JsonObject): Promise<void> {
 
 function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
-  if (changed || targeted) { cancelKeySurface(); advanceViewNavigation(); }
+  if (changed || targeted) { cancelKeySurface(); ++viewNavigation; }
   if (changed) {
     navigation?.dismiss();
     dismissArtifactLink();
@@ -259,7 +269,7 @@ function openCanvasTarget(t: JsonObject): void {
 
 export function registerViews(): void {
   viewCommands.register('wb-view-select', 'Switch view', pickView);
-  const keys: Record<StaticViewName, string> = { canvas: '1', ranger: '2', graph: '3', editor: '4', outline: '5', tasks: '6', review: '7', agents: '8', 'editor-layout': 'l', records: 'r' };
+  const keys: Record<StaticViewName, string> = { canvas: '1', ranger: '2', graph: '3', editor: '4', outline: '5', tasks: '6', review: '7', agents: '8', 'editor-layout': 'l', records: 'r', image: 'i' };
   for (const view of [
     boardView('canvas', 'Canvas', { enter: showCanvas, leave: cancelCanvasFit, targets: VIEW_TARGETS.canvas, receive: openCanvasTarget }),
     boardView('ranger', 'Navigator', { mount: mountNavigator, enter: renderRanger, leave: hideNavigator, targets: VIEW_TARGETS.ranger, receive: openNavigatorTarget }),
@@ -268,8 +278,12 @@ export function registerViews(): void {
       if (!G.N.has(id)) throw new Error('No visible graph node: ' + id);
       graphSelect(id); graphCenter(id);
     } }),
-    boardView('editor', 'Editor', { mount: mountEditor, enter: edEnsure, leave: edHide, enterOnTarget: false, targets: VIEW_TARGETS.editor, receive: openEditorTarget }),
+    boardView('editor', 'Editor', { mount(ctx) {
+      mountEditor(ctx); mountProcessList(ctx); mountEditorBacklinks(ctx); mountFileFinder(ctx);
+    }, enter: edEnsure, leave: edHide, enterOnTarget: false,
+      targets: VIEW_TARGETS.editor, prepare: prepareProcessList, receive: openEditorTarget }),
     editorLayout,
+    imageView,
     boardView('outline', 'Outline', { mount: mountOutline, enter: () => renderOutline(), enterOnTarget: false, targets: VIEW_TARGETS.outline, receive: openOutlineTarget }),
     boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, prepare: prepareTaskTarget, receive: openTaskTarget }),
     recordsView,

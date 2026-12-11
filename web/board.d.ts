@@ -64,7 +64,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'outline' | 'tasks' | 'records' | 'review' | 'agents' | `artifact:${string}`;
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'image' | 'outline' | 'tasks' | 'records' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
@@ -733,6 +733,7 @@ interface EdwinMarker {
 /* An Edwin buffer: text, point and mark, and its sync state. */
 interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
+  file: string | null;
   pt: number; mark: number | null; markActive: boolean;
   rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
   marker(pos: number, type: 'before' | 'after'): EdwinMarker;
@@ -757,12 +758,13 @@ interface EdwinFrame {
 interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
+  Store: { list(): string[]; get(name: string): string | null; set(name: string, value: string): boolean; del(name: string): void };
   E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
     close(b: EdwinBuffer): void;
-    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { ctx: object }): Promise<any>; // any: each edwind command answers its own shape
+    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { buf?: string; ctx: object }): Promise<any>; // any: each edwind command answers its own shape
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
     save(b: EdwinBuffer): Promise<{ error?: { condition: string; report: string } }>;
@@ -770,6 +772,8 @@ interface EdwinApi {
     buffers: Map<string, EdwinBuffer>; state: string; cid: string; pendingUndo: unknown;
   };
   hooks: {
+    recentFiles?: () => string[];
+    visited?: (buffer: EdwinBuffer, file: string, fresh: boolean) => void;
     openPage?: (name: string) => unknown;
     leaveFrame?: (f: EdwinFrame) => unknown;
     linkNames?: () => { name: string; ann: string }[];
@@ -801,6 +805,7 @@ interface EdwinApi {
   bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
   setLeaderKey(name: string): void;
   onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
+  onSelectedBufferChange?(frame: EdwinFrame, changed: () => void): () => void;
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
@@ -871,6 +876,10 @@ interface Window {
     storage: { get(key: string): string | null; set(key: string, value: string): boolean; remove(key: string): void; keys(): string[] };
   };
   Ed: EdwinApi;
+  EdPool: {
+    JOB_LIMIT: number;
+    map<Item, Result>(name: string, items: Item[], options: { buffersFor(item: Item): EdwinBuffer[]; args: unknown; chunk: number; priority: 'ui'; fallback: 'local'; timeout: number }): Promise<Result[]>;
+  };
   L: EdwinLisp;
-  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null };
+  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null; idAtPoint?(buffer: EdwinBuffer): string | null };
 }

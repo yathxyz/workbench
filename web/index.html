@@ -99,17 +99,23 @@
     <div id="ed-list"></div>
   </nav>
   <div class="ed-main">
-    <div class="ed-head"><span id="ed-crumb"></span><button class="tb" id="ed-canvas" title="Show this spot on the canvas">Show on canvas</button></div>
+    <div class="ed-head">
+      <span id="ed-crumb"></span>
+      <button class="tb" id="ed-brain-backlinks" aria-expanded="false" aria-controls="ed-brain-links">Brain backlinks</button>
+      <button class="tb" id="ed-canvas" title="Show this spot on the canvas">Show on canvas</button>
+    </div>
+    <section id="ed-brain-links" aria-label="Brain backlinks at point" hidden></section>
     <div id="ed-host"></div>
   </div>
   <aside class="ed-info">
     <h4>Outline</h4><div id="ed-toc"></div>
     <h4 id="ed-bl-h">Linked references</h4><div id="ed-bl"></div>
-    <h4 id="ed-ul-h" hidden>Unlinked mentions</h4><div id="ed-ul"></div>
+    <h4 id="ed-ul-h" hidden>Unlinked mentions on board pages</h4><div id="ed-ul"></div>
   </aside>
 </section>
 
 <section id="v-editor-layout" class="view" hidden aria-label="Editor layout"></section>
+<section id="v-image" class="view" hidden aria-label="Edwin reports"></section>
 
 <section id="v-outline" class="view" hidden aria-label="Outline">
   <div class="ol-wrap">

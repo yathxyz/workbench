@@ -1,0 +1,13 @@
+diff --git a/server/process.mts b/server/process.mts
+--- a/server/process.mts
++++ b/server/process.mts
+@@ -322,6 +322,9 @@ export async function install(server: Server): Promise<void> {
+   const { L, Ed } = server, S = L.S, E = Ed.E;
+   const P = new Processes(server);
+   server.processes = P;
++  // Read the native inventory without resolving, rewriting or sharing a named
++  // buffer. This includes hub sessions left by earlier runs, just as M-x does.
++  server.defineCommand('wb-process-report', () => ({ value: { text: P.render() } }));
+   const hub = server.hub;
+   hub.on('pty.out', m => P.onOut(m));
+   hub.on('pty.exit', m => P.onExit(m as unknown as PtyExitMsg));
