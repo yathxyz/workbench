@@ -36,9 +36,10 @@ in
     installPhase =
       let
         original = "export EDWIND_BUILD=${upstream.edwind.build}";
+        updated = lib.replaceStrings [ original ] [ "export EDWIND_BUILD=${build}" ] old.installPhase;
       in
-      assert lib.hasInfix original old.installPhase;
-      lib.replaceStrings [ original ] [ "export EDWIND_BUILD=${build}" ] old.installPhase;
+      assert updated != old.installPhase;
+      updated;
   });
 
   edwin-web = upstream.edwin-web.overrideAttrs (old: {
