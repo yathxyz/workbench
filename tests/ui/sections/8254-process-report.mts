@@ -7,13 +7,19 @@ await section('The Edwin process report is a read-only view, not session control
   const report = p.locator('#v-editor:not([hidden]) .edwin-frame');
   const header = /^Process\s+PID\s+Status\s+Buffer\s+Shell\s+Session\s+Command/m;
   const sockets: string[] = [], messages: string[] = [];
+  const reportFrames = new Set<number>();
   p.on('websocket', ws => {
     const path = new URL(ws.url()).pathname; sockets.push(path);
     ws.on('framesent', f => {
       if (/\/(pty|acp)$/.test(path)) messages.push(path);
       if (path.endsWith('/edit')) {
         const m = JSON.parse(String(f.payload));
-        if (m.t !== 'pong') messages.push(m.t === 'call' ? m.cmd ?? 'Scheme form' : m.t);
+        if (m.t === 'pong') return;
+        // The first read has no real frame. Edwin retires that request owner when the
+        // mounted report next reads; this neither mutates a buffer nor controls a process.
+        if (m.t === 'editor-frame-close' && Object.keys(m).length === 2 && reportFrames.delete(m.frame)) return;
+        if (m.t === 'call' && m.cmd === 'wb-process-report' && Number.isSafeInteger(m.frame)) reportFrames.add(m.frame);
+        messages.push(m.t === 'call' ? m.cmd ?? 'Scheme form' : m.t);
       }
     });
   });

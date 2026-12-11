@@ -53,7 +53,7 @@ export async function processReportFrame(host: HTMLElement, ref: ProcessSource, 
   revisit = s => {
     if (!owns()) return false;
     update(s);
-    if (frame.buffer !== buffer) L.call('set-window-buffer', [frame.sel, buffer]);
+    if (frame.buffer !== buffer) Ed.withFrame(frame, () => L.call('set-window-buffer', [frame.sel, buffer]));
     frame.focus(); return true;
   };
   // Only the visible presentation samples, with at most one poll in flight.
