@@ -6,15 +6,19 @@ import { dpage, H, newTerm, settled } from '../daemon.mts';
 await section('View focus', async () => {
   const p = await dpage();
   p.setDefaultTimeout(5000);
-  const ids: string[] = [], files: string[] = [], input: string[] = [];
+  const ids: string[] = [], files: string[] = [];
   try {
     await p.bringToFront();
-    p.on('websocket', ws => {
-      if (!ws.url().endsWith('/pty')) return;
-      ws.on('framesent', ({ payload }) => {
-        const m = JSON.parse(String(payload));
-        if (m.t === 'in') input.push(m.d);
-      });
+    // Sample at send, not when CDP later notifies Node. Otherwise the visible
+    // Backspace can arrive after the cutoff, or a leaked Graph key after the check.
+    const sent = await p.evaluateHandle(() => {
+      const input: string[] = [], send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        send.call(this, data);
+        if (typeof data !== 'string' || !new URL(this.url).pathname.endsWith('/pty')) return;
+        const m = JSON.parse(data); if (m.t === 'in') input.push(m.d);
+      };
+      return input;
     });
     const term = await newTerm(p, 'View focus shell'); ids.push(term);
     const focusShell = () => p.evaluate(id => window.__canvas.typeInto(window.__canvas.S.nodes[id]), term);
@@ -23,15 +27,17 @@ await section('View focus', async () => {
     await p.waitForFunction(id => document.activeElement?.closest('.node')?.getAttribute('data-id') === id &&
       document.activeElement.classList.contains('xterm-helper-textarea'), term);
     // Verify that the real terminal sends input before switching. Neither key submits a command.
+    await sent.evaluate(a => a.splice(0));
     await p.keyboard.press('x'); await p.keyboard.press('Backspace');
-    check('Focused canvas shell is sending input before view navigation', input.includes('x'), input);
-    input.length = 0;
+    const visible = await sent.evaluate(a => a.splice(0));
+    check('Focused canvas shell is sending input before view navigation', visible.join('') === 'x\x7f', visible);
     await p.evaluate(() => window.__canvas.openView('graph'));
     await p.keyboard.press('z');
     const graph = await p.evaluate(() => ({
       viewportInert: document.querySelector<HTMLElement>('#viewport')!.inert,
       destination: !!document.activeElement?.closest('#v-graph'),
     }));
+    const input = await sent.jsonValue();
     check('Programmatic Graph navigation keeps the covered shell from receiving keys and focuses Graph',
       graph.viewportInert && graph.destination && !input.length, { ...graph, input: input.slice() });
     await p.keyboard.press('Tab');
@@ -40,10 +46,11 @@ await section('View focus', async () => {
     await focusShell();
     await p.waitForFunction(id => document.activeElement?.closest('.node')?.getAttribute('data-id') === id, term);
     await p.keyboard.press('Control+Space');
-    input.length = 0;
+    await sent.evaluate(a => a.splice(0));
     await p.evaluate(() => window.__canvas.openView('graph'));
     await p.keyboard.press('Control+Space');
-    check('An open leader menu cannot send its pass-through key to the covered shell', !input.length, input.slice());
+    const afterLeader = await sent.jsonValue();
+    check('An open leader menu cannot send its pass-through key to the covered shell', !afterLeader.length, afterLeader);
 
     const artifact = await p.evaluate(async () => (await window.__canvas.newArtifact('Focus artifact', '<button>Example</button>', {})).id);
     ids.push(artifact);
