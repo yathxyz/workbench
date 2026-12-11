@@ -1,7 +1,7 @@
 diff --git a/console/index.html b/console/index.html
 --- a/console/index.html
 +++ b/console/index.html
-@@ -233,11 +233,15 @@
+@@ -237,11 +237,15 @@
    try {
      await Promise.all(SCM.map(async file => { const r = await fetch(file, { cache: 'no-cache' }); if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`); sources[file.slice(file.lastIndexOf('/') + 1)] = await r.text(); }));
    } catch (e) { st.textContent = 'cannot load the Scheme sources: ' + e.message; st.dataset.state = 'error'; return; }
@@ -20,7 +20,7 @@ diff --git a/console/index.html b/console/index.html
    const booted = Ed.bootServed({ sources, transport, device, pending });
    // The local editor is available before, and without, a server welcome.
    const root = document.getElementById('frame');
-@@ -249,7 +253,7 @@
+@@ -253,7 +257,7 @@
    void EdBrowserRecovery.offer(true);
    booted.then(() => {
      who.textContent = `device ${device} · tab ${Ed.sync.cid.slice(0, 10)}`;

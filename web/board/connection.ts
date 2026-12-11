@@ -103,21 +103,30 @@ export function sessShown(): void {
   (sessShown as SessShownFn).last = shown; renderTree();
   if (VIEW === 'outline') renderOutline(); else if (VIEW === 'ranger') renderRanger();
 }
-export function sessPut(x: SessionSummary | undefined, was = x && SESS[x.sid]?.state): void {
+// /acp and /rpc preserve publication order separately, not relative to one another.
+// Compare only the same ACP incarnation. A later publication can report a recovered journal.
+export function latestSummary(previous: SessionSummary | null | undefined, next: SessionSummary): SessionSummary {
+  if (previous?.acp && next.acp && previous.sid === next.sid && previous.host === next.host && previous.createdAt === next.createdAt &&
+      next.updatedAt <= previous.updatedAt && next.acp.headSeq <= previous.acp.headSeq &&
+      (next.updatedAt < previous.updatedAt || next.acp.headSeq < previous.acp.headSeq)) return previous;
+  return next;
+}
+export function sessPut(x: SessionSummary | undefined, previous = x && SESS[x.sid]): void {
   if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;
+  x = latestSummary(previous, x);
   const choices = ACP_FOLD_CHOICES.get(x.sid);
   if (choices && choices.epoch !== x.createdAt) ACP_FOLD_CHOICES.delete(x.sid);
-  SESS[x.sid] = x; sessChanged(x.sid); attnSignal(x.sid, was, x.state);
+  SESS[x.sid] = x; sessChanged(x.sid); attnSignal(x.sid, previous?.state, x.state);
   notifySessions();
   // Without a card that signal has no name: the harness's own record of the session has one (F-A47).
   const o = x.kind === 'acp' && ACP_BAD.has(x.state) && !S?.nodes[x.sid] ? Object.values(OBS).find(o => obsSess(o) === x) : undefined;
-  if (o) attnSignal(o.id, was, x.state, meshName(o));
+  if (o) attnSignal(o.id, previous?.state, x.state, meshName(o));
 }
 type RpcEventHandlers = { [K in HubMsg['t']]?: (m: Extract<HubMsg, { t: K }>) => void };
 export const RPC_EVENTS: RpcEventHandlers = {
   hub: m => hubStatus(m),
   sessions: m => {
-    const was: Record<string, SessionState> = {}; for (const k in SESS) { was[k] = SESS[k].state; delete SESS[k]; }
+    const was: Record<string, SessionSummary> = {}; for (const k in SESS) { was[k] = SESS[k]; delete SESS[k]; }
     (m.sessions || []).forEach(x => sessPut(x, was[x.sid]));
     for (const sid of ACP_FOLD_CHOICES.keys()) if (!SESS[sid]) {
       ACP_FOLD_CHOICES.delete(sid);
