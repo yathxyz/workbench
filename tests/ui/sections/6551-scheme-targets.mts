@@ -103,13 +103,24 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
     await open('outline');
     const group = p.locator(`#ol-list details[data-k="${fixture.inner}"]`);
     const entry = group.locator('button.ol-name').filter({ hasText: noteName });
+    // A refresh replaces the button element, not the current board entry. Match
+    // its identity, focus and current mark in one DOM query, not on a stale handle.
+    const focusedEntry = entry.and(p.locator(':focus[aria-current="true"]'));
     for (const repeated of [false, true]) {
       await group.locator('summary').click();
       await entry.waitFor({ state: 'hidden' });
       await open('outline', note);
       await entry.waitFor();
       check(repeated ? 'Repeating the Outline target reopens its reclosed group' : 'Scheme Outline reveals and focuses a page inside a closed nested group',
-        await entry.evaluate(e => e === document.activeElement));
+        await focusedEntry.isVisible());
+      if (!repeated) {
+        const other = group.getByRole('button', { name: /A different reference/ });
+        await other.waitFor();
+        await p.evaluate(id => window.__canvas.removeNode(id), fixture.other);
+        await other.waitFor({ state: 'detached' });
+        check('Refreshing Outline after an unrelated removal keeps the requested entry current and focused',
+          await focusedEntry.isVisible());
+      }
     }
 
     const deck = { kind: 'deck', id: 'chemistry' }, answer = p.locator('#rv-typein');

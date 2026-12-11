@@ -60,7 +60,9 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
     if (!await settled(p)) throw new Error('Board setup did not settle');
     const before = Date.now(), epoch = (await find())!.createdAt;
     await open('agents'); await agentsDraft.fill('Separate Agents draft');
+    if (!await until(() => opens().length === 1)) throw new Error('Missing Agents attachment on the fixture wire');
     await open('editor-layout'); await ready();
+    if (!await until(() => opens().length === 2)) throw new Error('Missing panel attachment on the fixture wire');
     const attached = opens().length;
     const composer = (await draft.elementHandle())!;
     check('Editor layout borrows the hub incarnation without importing the Agents draft',

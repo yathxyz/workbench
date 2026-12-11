@@ -49,6 +49,12 @@ runCommand "workbench-web" {
   install -Dm444 -t $out/vendor ${vendor}/vendor.js ${vendor}/xterm.css
   install -Dm444 ${edwinLicense} $out/vendor/edwin/LICENSE.txt
   mkdir pdfjs && tar xzf ${pdfjs} -C pdfjs
+  # Backport mozilla/pdf.js@ce93690a0 to the pinned legacy bundle. A fast HTTP error can
+  # reject headersReady before the worker asks for it. Observe that promise immediately;
+  # the worker still receives the rejection and the PDF card displays the load error.
+  substituteInPlace pdfjs/package/legacy/build/pdf.min.mjs \
+    --replace-fail 'constructor(t){this._stream=t}_callOnProgress()' \
+                   'constructor(t){this._stream=t;this._headersCapability.promise.catch(()=>{})}_callOnProgress()'
   install -Dm444 -t $out/vendor/pdfjs pdfjs/package/legacy/build/pdf.min.mjs pdfjs/package/legacy/build/pdf.worker.min.mjs pdfjs/package/LICENSE
   cp -r pdfjs/package/cmaps $out/vendor/pdfjs/cmaps   # Adobe CMaps for CJK fonts that name one (getDocument's cMapUrl)
   mkdir fonts

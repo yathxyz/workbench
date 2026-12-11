@@ -1,10 +1,12 @@
+import { newDaemonPage } from './daemon.mts';
 import type { Page, WebSocketRoute } from 'playwright-core';
-import { check } from './shared.mts';
+import { check, until } from './shared.mts';
 
 // A separate page: the fixture replaces only its /acp journal and the session feed on its local /rpc.
 // No fixture session, prompt, or key is sent to the hub; read closed ranges from Edwin itself.
 export async function transcriptIdentities(parent: Page) {
-  const p = await parent.context().newPage();
+  // The clock is context-wide; leave the other suite pages on real time.
+  const p = await newDaemonPage({ isolated: true });
   const sessions: SessionSummary[] = Array.from({ length: 19 }, (_, i) => ({
     sid: 'n81_ids_' + i, kind: 'acp', host: 'local', createdAt: 1000 + i, updatedAt: 1000 + i,
     alive: true, viewers: 0, cwd: '/', fault: null, state: 'idle', acp: { agent: 'stub', agentSessionId: 'id' + i,
@@ -45,6 +47,7 @@ export async function transcriptIdentities(parent: Page) {
     await p.keyboard.press('Control+c'); await p.keyboard.press('Tab');
   };
   try {
+    await p.clock.install();
     await p.routeWebSocket(/\/rpc$/, ws => {
       rpc = ws; const s = ws.connectToServer();
       s.onMessage(m => { const f: HubMsg = JSON.parse(String(m)); ws.send(f.t === 'sessions' ? JSON.stringify({ ...f, sessions }) : m); });
@@ -140,11 +143,16 @@ export async function transcriptIdentities(parent: Page) {
     // Keep the reader mounted across omission and same-epoch return. A choice made while
     // the session is absent belongs to a fresh cache entry, not the evicted map.
     await open(18); await toggle('Thinking:\n  survives');
-    rpc!.send(JSON.stringify({ t: 'sessions', sessions: [] }));
-    await p.waitForFunction(id => !window.__canvas.SESS[id], sessions[18].sid);
-    await toggle('Tool:');
-    rpc!.send(JSON.stringify({ t: 'sessions', sessions }));
-    await p.waitForFunction(id => !!window.__canvas.SESS[id], sessions[18].sid);
+    // Admission updates SESS immediately. Exercise the key before Agents' scheduled
+    // reconciliation removes the viewer, independent of Playwright round-trip time.
+    await p.clock.pauseAt(new Date(await p.evaluate(() => Date.now()) + 5000));
+    try {
+      rpc!.send(JSON.stringify({ t: 'sessions', sessions: [] }));
+      if (!await until(() => p.evaluate(id => !window.__canvas.SESS[id], sessions[18].sid))) throw new Error('Missing empty snapshot');
+      await toggle('Tool:');
+      rpc!.send(JSON.stringify({ t: 'sessions', sessions }));
+      if (!await until(() => p.evaluate(id => !!window.__canvas.SESS[id], sessions[18].sid))) throw new Error('Missing replacement snapshot');
+    } finally { await p.clock.resume(); }
     await open(17); await open(18);
     const fresh = await headers();
     check('N81: pruning a mounted reader drops its old choices and retains a fresh choice made before the sid returns',

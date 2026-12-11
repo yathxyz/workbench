@@ -1,4 +1,6 @@
-import { ORIGIN, settled } from '../daemon.mts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { H, ORIGIN, settled } from '../daemon.mts';
 import { check, section, state, watchErrors } from '../shared.mts';
 
 await section('Warm shell and view transitions', async () => {
@@ -71,5 +73,40 @@ await section('Warm shell and view transitions', async () => {
       await other.evaluate(() => window.__canvas.openView('graph'));
       check('Another device retains its own graph filters', await other.locator('#g-ghost').isChecked());
     } finally { await other.close(); }
+
+    // Re-enter Editor from the switcher with its last file closed. Hold the
+    // real open reply until the user has focused the switcher and started Alt-5.
+    const file = 'warm-shell-focus.md', fixture = path.join(H.notesDir, file);
+    fs.writeFileSync(fixture, 'Delayed Editor visit\n');
+    try {
+      await p.evaluate(path => window.__canvas.openView('editor', { kind: 'file', path }), file);
+      await p.waitForFunction(() => document.activeElement?.matches('#ed-host .ed-input'));
+      await switcher.press('Alt+Digit3');
+      const gate = await p.evaluateHandle(file => {
+        const sync = window.Ed.sync, open = sync.open, resume = Promise.withResolvers<void>();
+        const gate = { replied: false, release() { sync.open = open; resume.resolve(); } };
+        sync.open = async (id, opts) => {
+          const buffer = await open(id, opts);
+          if (id === file) { gate.replied = true; await resume.promise; }
+          return buffer;
+        };
+        return gate;
+      }, file);
+      try {
+        await switcher.press('Alt+Digit4');
+        await p.waitForFunction(g => g.replied, gate);
+        await switcher.focus();
+        await p.keyboard.down('Alt');
+        await gate.evaluate(g => g.release());
+        await p.waitForFunction(file => window.__canvas.ED.frame?.buffer.id === file, file);
+        // Observe focus after the frame's scheduled handoff, before sending Digit5.
+        const owner = await p.evaluate(() => new Promise<string>(resolve => requestAnimationFrame(() =>
+          resolve(document.activeElement?.id || document.activeElement?.className || ''))));
+        await p.keyboard.press('Digit5');
+        check('A late Editor frame preserves the switcher and its next physical Alt-5',
+          owner === 'view-name' && await switcher.innerText() === 'Outline' &&
+          await p.locator('.view:visible').getAttribute('aria-label') === 'Outline', owner);
+      } finally { await p.keyboard.up('Alt'); await gate.evaluate(g => g.release()); await gate.dispose(); }
+    } finally { fs.rmSync(fixture, { force: true }); }
   } finally { await ctx.close(); }
 });

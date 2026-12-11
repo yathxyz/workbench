@@ -447,17 +447,39 @@ await section('frames', async () => {
   check('frames: a migrated page takes no frame and no edit until the board save carrying its buf lands; when that save never lands, the next load links the same file again (no -2 file), and the page takes edits once its save landed', st.hInst === 'board' && blocked > 0 && hBuf === 'notes/held-one.md' && held.hold && !held.frame && held.edit === false && setOk === false && st.replica && !st.served.buf && st.served.text && hBuf2 === hBuf && servedH2 === hBuf && st.shown && !st.second && st.hLog === 1 && setOk2 === true && st.shown2, JSON.stringify(st));
   await settled(R2); await R2.close();
 
-  // (h) two tabs load a board with a page to migrate at once: both open the empty file before either fills it. edwind
-  // fills a file only while it is empty, in one step (notes-fill), so it has the page text once and both tabs link it.
+  // (h) Submit both fills together. The daemon can acknowledge a matching fill on
+  // one socket before the first caller's journal entry reaches the other's replica.
   const tText = '# Twice Loaded\n\nbody\n';
   fs.writeFileSync(hFile, JSON.stringify({ v: 5, views: {}, nodes: { t1: { id: 't1', kind: 'buffer', name: 'Twice Loaded', x: 100, y: 100, w: 480, h: 340, text: tText } }, edges: [], strokes: [], shapes: [], cam: { x: 0, y: 0, z: 1 } }));
   const tInst = await harnessCtl('board ' + hFile);
   const tabs = [await ctx.newPage(), await ctx.newPage()]; tabs.forEach(watchErrors);
+  const file = 'notes/twice-loaded.md', fills: (() => void)[] = [], localEdits: unknown[] = [];
+  let releaseEdit: (() => void) | undefined;
+  for (const [i, tab] of tabs.entries()) await tab.routeWebSocket(/\/edit$/, ws => {
+    const daemon = ws.connectToServer();
+    ws.onMessage(wire => {
+      const m = JSON.parse(String(wire));
+      if (m.cmd === 'notes-fill' && m.args[0].path === file) {
+        fills.push(() => daemon.send(wire));
+        if (fills.length === 2) for (const send of fills) send();
+        return;
+      }
+      if (m.buf === file && m.t === 'edit') localEdits.push(m.ops);
+      daemon.send(wire);
+    });
+    daemon.onMessage(wire => {
+      const m = JSON.parse(String(wire));
+      if (i === 1 && m.t === 'edits' && m.buf === file && !releaseEdit) releaseEdit = () => ws.send(wire);
+      else ws.send(wire);
+    });
+  });
   await Promise.all(tabs.map(t => t.goto(ORIGIN + '/')));
   const tBufs = await Promise.all(tabs.map(async t => { await until(() => t.evaluate(() => window.__canvas?.BOOTED)); return until(() => t.evaluate(() => window.__canvas.S.nodes.t1?.buf || null), 40000); }));
-  await sleep(1000);
-  const tSt = { tInst: tInst?.event, tBufs, file: readNote('notes/twice-loaded.md'), second: readNote('notes/twice-loaded-2.md') !== null };
-  check('frames: two tabs that load a board with the same page to migrate at once link the same file, which has the page text once', tSt.tInst === 'board' && tSt.tBufs.every(b => b === 'notes/twice-loaded.md') && tSt.file === tText && !tSt.second, JSON.stringify(tSt));
+  releaseEdit?.();
+  await Promise.all(tabs.map(t => t.waitForFunction(file => window.Ed.sync.buffers.get(file)?.text, file)));
+  const texts = await Promise.all(tabs.map(t => t.evaluate(file => window.Ed.sync.buffers.get(file)?.text, file)));
+  const tSt = { tInst: tInst?.event, tBufs, texts, fills: fills.length, localEdits, file: readNote(file), second: readNote('notes/twice-loaded-2.md') !== null };
+  check('frames: two tabs that load a board with the same page to migrate at once link the same file, which has the page text once', tSt.tInst === 'board' && fills.length === 2 && !localEdits.length && tBufs.every(b => b === file) && texts.every(t => t === tText) && tSt.file === tText && !tSt.second, JSON.stringify(tSt));
   for (const t of tabs) await t.close({ runBeforeUnload: false });
   await harnessCtl('board ' + keepFile);   // the board as it was, for the sections after this one
 });

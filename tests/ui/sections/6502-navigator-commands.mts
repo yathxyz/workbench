@@ -127,6 +127,12 @@ await section('Navigator commands and native Ranger prefixes', async () => {
     check('f focuses the selected card', await p.evaluate(() => !!window.__canvas.FOCUS.cur));
     await go('src'); await press('Shift+Slash');
     await p.locator('#help').waitFor(); await press('Escape');
+    check('Closing Help releases its focused control before another surface can start a prefix', await p.evaluate(() => {
+      window.L.call('wb-help');
+      const owner = document.activeElement;
+      window.L.call('wb-overlay-close');
+      return owner === document.getElementById('help-close') && owner !== document.activeElement;
+    }));
     await p.evaluate(() => {
       const L = window.L;
       L.call('define-key', [L.get('wb-ranger-map'), 'g g', L.intern('wb-ranger-last')]);

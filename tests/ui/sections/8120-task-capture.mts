@@ -115,7 +115,9 @@ await section('Linked task captures and source visits', async () => {
     await detail.getByRole('button', { name: 'Edit…', exact: true }).click();
     await body.fill(localBody);
     const releaseAgenda = Promise.withResolvers<void>();
-    await tab.route(agenda, async route => { await releaseAgenda.promise; await route.continue(); });
+    // Hold only the racing read. A second failed PATCH needs its own reread;
+    // tearing down an interceptor during that request can strand the form inert.
+    await tab.route(agenda, async route => { await releaseAgenda.promise; await route.continue(); }, { times: 1 });
     try {
       const refreshing = tab.waitForRequest(agenda);
       brain.external(pageTask.id, authoritative);
@@ -136,8 +138,9 @@ await section('Linked task captures and source visits', async () => {
       const again = await write(pageTask.id);
       check('Visiting the source from a conflicted edit does not silently rebase its next save', again.status() === 409 &&
         brain.writes.at(-1)?.body.expect_revision === pageTask.revision && brain.tasks.get(pageTask.id)?.title === authoritative);
-    } finally { releaseAgenda.resolve(); await tab.unroute(agenda); }
+    } finally { releaseAgenda.resolve(); }
     await message(`${brain.CONFLICT} ${pageTask.revision + 1}`).waitFor();
+    await editor.locator('form:not([inert])').waitFor();
     await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
 
     const imported = await api('/api/brain/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' },

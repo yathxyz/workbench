@@ -834,34 +834,49 @@ check('Fullscreen (browser): a refused request says so in a toast and leaves no 
 
 // ---- spiral tiling, pane shares by dragging an edge, no ribbon ↔ tile ratchet, folder resize drives packing down to a stack
 await p.evaluate(() => window.__canvas.setView('canvas'));
-st = await p.evaluate(async () => { const C = window.__canvas, S = C.S;
+st = await p.evaluate(() => { const C = window.__canvas;
   const f = C.addNode({ kind: 'frame', name: 'tiles', mode: 'free', shape: 'folder', x: 4000, y: 4000, w: 800, h: 500 });
   const ks = [0, 1, 2, 3].map(i => C.addNode({ kind: 'sketch', name: 't' + i, in: f.id, x: 4000 + 40 + i * 150, y: 4000 + 60, w: 200, h: 140 }));
   const rel = () => C.kidsOf(f.id).sort((a: BoardNode, b: BoardNode) => a.order! - b.order!).map((k: BoardNode) => [k.name, k.x - f.x, k.y - f.y, k.w, k.h]);
   const size0 = [f.w, f.h]; C.setMode(f, 'tile', true); const tiled = rel(), sizeT = [f.w, f.h];
   const sizes = []; for (const m of ['free', 'tile', 'free', 'tile']) { C.setMode(f, m, true); sizes.push(f.w + 'x' + f.h); }
   const handles = ['.rs', '.rse', '.rsb'].map(h => !!document.querySelector(`.frame[data-id="${f.id}"] ${h}`) && !!document.querySelector(`.node[data-id="${ks[0].id}"] ${h}`));
-  C.jumpNode(ks[0]); await new Promise(r => setTimeout(r, 400));
+  C.jumpNode(ks[0]);
   return { fid: f.id, k0: ks[0].id, size0, sizeT, tiled, sizes, handles }; });
 const tf = st;
 check('tile is dwm\'s golden spiral: the first pane takes 0.618 of the width, the next 0.618 of the remaining height on the right, then inward; leaving and re-entering tile gives the same size; corner and edge handles exist on cards and folders', st.tiled[0][0] === 't0' && Math.abs(st.tiled[0][3] - Math.round((st.sizeT[0] - 24) * 0.618)) <= 1 && st.tiled[1][1] > st.tiled[0][3] && Math.abs(st.tiled[1][4] - Math.round((st.sizeT[1] - 24) * 0.618)) <= 1 && st.tiled[2][2] > st.tiled[1][4] && st.tiled[3][1] < st.tiled[2][1] && st.tiled[3][2] === st.tiled[2][2] && st.sizes[1] === st.sizes[3] && st.sizes[1] === st.sizeT.join('x') && st.sizes[0] === st.sizes[2] && st.handles.every(Boolean), JSON.stringify(st));
-let rh = await p.evaluate(({ k0 }) => { const e = document.querySelector(`.node[data-id="${k0}"] .rse`)!.getBoundingClientRect(); return { x: e.x + e.width / 2, y: e.y + e.height / 2 }; }, tf);
-await p.mouse.move(rh.x, rh.y); await p.mouse.down(); await p.mouse.move(rh.x + 60, rh.y, { steps: 5 }); await p.mouse.move(rh.x + 120, rh.y, { steps: 5 }); await p.mouse.up(); await sleep(300);
+// Screen coordinates are meaningful only after the camera lands and the card's
+// layout transition finishes. Hit-test the actual grip, then drag to a world size.
+const dragGrip = async (id: string, grip: string, w: number, h?: number) => {
+  const selector = `[data-id="${id}"] > ${grip}`;
+  const start = await p.waitForFunction(({ selector, id, w, h }) => {
+    const C = window.__canvas, el = document.querySelector(selector);
+    if (!el || C.LOD.busy() || C.FLIP.raf || getComputedStyle(el.parentElement!).transform !== 'none') return null;
+    const r = el.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (document.elementFromPoint(x, y) !== el) return null;
+    const { nodes, cam } = C.S, n = nodes[id];
+    return { x, y, dx: (w - n.w) * cam.z, dy: h === undefined ? 0 : (h - n.h) * cam.z };
+  }, { selector, id, w, h });
+  const { x, y, dx, dy } = (await start.jsonValue())!;
+  await p.mouse.move(x, y); await p.mouse.down();
+  try {
+    if (!await p.evaluate(id => window.__canvas.RESIZING.n?.id === id, id)) throw new Error(`Resize did not start on ${selector} at ${x},${y}`);
+    await p.mouse.move(x + dx, y + dy, { steps: 16 });
+  } finally { await p.mouse.up(); }
+};
+await dragGrip(tf.k0, '.rse', tf.tiled[0][3] + 120);
 st = await p.evaluate(({ fid, k0 }) => { const C = window.__canvas, f = C.S.nodes[fid]; return { mfact: f.mfact, k0w: C.S.nodes[k0].w, fw: f.w, right: C.kidsOf(fid).filter((k: BoardNode) => k.id !== k0).every((k: BoardNode) => k.x >= C.S.nodes[k0].x + C.S.nodes[k0].w) }; }, tf);
 check('dragging a tiled pane\'s right edge raises its share (mfact) and the folder retiles live, the other panes staying to its right', st.mfact > 0.7 && st.mfact < 0.85 && st.k0w > 0.7 * (st.fw - 24) && st.fw === tf.sizeT[0] && st.right, JSON.stringify(st));
-await p.evaluate(({ fid }) => { const C = window.__canvas; C.setMode(C.S.nodes[fid], 'pack', true); C.jumpFolder(C.S.nodes[fid]); }, tf); await sleep(500);
-let gh: any = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid]; const e = document.querySelector(`.frame[data-id="${fid}"] .rs`)!.getBoundingClientRect(); return { x: e.x + e.width / 2, y: e.y + e.height / 2, w: f.w, h: f.h, kw: C.kidsOf(fid).map((k: BoardNode) => k.w) }; }, tf);   // any: the handle's point and the folder's size, then the point alone
-await p.mouse.move(gh.x, gh.y); await p.mouse.down(); await p.mouse.move(gh.x - 100, gh.y - 60, { steps: 6 }); await p.mouse.move(gh.x - 200, gh.y - 120, { steps: 6 }); await p.mouse.up(); await sleep(300);
-st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid]; return { mode: f.mode, w: f.w, h: f.h, scale: f.packScale, kw: C.kidsOf(fid).map((k: BoardNode) => [k.w, k.h, !!k.prePack]), inside: C.kidsOf(fid).every((k: BoardNode) => k.x + k.w <= f.x + f.w + 1 && k.y + k.h <= f.y + f.h + 1) }; }, tf);
-check('a packed folder dragged smaller keeps the dragged size: items re-flow and shrink together to fit (originals remembered)', st.mode === 'pack' && st.w < gh.w && st.scale > 0.35 && st.scale < 1 && st.kw.every(([w, h, p]: [number, number, boolean]) => w < 200 && p) && st.inside, JSON.stringify({ st, gh }));
-gh = await p.evaluate(({ fid }) => { const e = document.querySelector(`.frame[data-id="${fid}"] .rs`)!.getBoundingClientRect(); return { x: e.x + e.width / 2, y: e.y + e.height / 2 }; }, tf);
-await p.mouse.move(gh.x, gh.y); await p.mouse.down(); await p.mouse.move(gh.x - 300, gh.y - 200, { steps: 8 }); await p.mouse.move(gh.x - 600, gh.y - 400, { steps: 8 }); await p.mouse.up(); await sleep(300);
-st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid]; return { mode: f.mode, w: f.w, h: f.h, prev: f.prevMode, grip: getComputedStyle(document.querySelector(`.frame[data-id="${fid}"] .rs`)!).display }; }, tf);
-check('dragged below a deck\'s size the folder stacks, remembering pack; the deck keeps a grip', st.mode === 'stack' && st.w === 300 && st.prev === 'pack' && st.grip !== 'none', JSON.stringify(st));
-gh = await p.evaluate(({ fid }) => { const e = document.querySelector(`.frame[data-id="${fid}"] .rs`)!.getBoundingClientRect(); return { x: e.x + e.width / 2, y: e.y + e.height / 2 }; }, tf);
-await p.mouse.move(gh.x, gh.y); await p.mouse.down(); await p.mouse.move(gh.x + 200, gh.y + 150, { steps: 8 }); await p.mouse.move(gh.x + 400, gh.y + 300, { steps: 8 }); await p.mouse.up(); await sleep(300);
-st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid]; const r: Record<string, unknown> = { mode: f.mode, w: f.w, h: f.h, kw: C.kidsOf(fid).map((k: BoardNode) => k.w) }; C.setMode(f, 'free', true); r.restored = C.kidsOf(fid).every((k: BoardNode) => k.w === 200 && !k.prePack); C.removeNode(fid); return r; }, tf);
-check('a deck dragged open unstacks into pack at the dragged size; back in free mode the cards have their own sizes again', st.mode === 'pack' && st.w > 300 && st.kw.every((w: number) => w > 110) && st.restored, JSON.stringify(st));
+await p.evaluate(({ fid }) => { const C = window.__canvas; C.setMode(C.S.nodes[fid], 'pack', true); C.jumpFolder(C.S.nodes[fid]); }, tf);
+await dragGrip(tf.fid, '.rs', 308, 194);
+st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid], kids = C.kidsOf(fid); return { mode: f.mode, w: f.w, h: f.h, scale: f.packScale, rows: new Set(kids.map((k: BoardNode) => k.y)).size, kw: kids.map((k: BoardNode) => [k.w, k.h, k.prePack?.w, k.prePack?.h]), inside: kids.every((k: BoardNode) => k.x >= f.x && k.y >= f.y && k.x + k.w <= f.x + f.w && k.y + k.h <= f.y + f.h) }; }, tf);
+check('a packed folder dragged smaller keeps the dragged size: items re-flow and shrink together to fit (originals remembered)', st.mode === 'pack' && st.w === 308 && st.h === 194 && st.rows === 2 && st.scale > 0.35 && st.scale < 1 && st.kw.every(([w, h, ow, oh]: number[]) => ow === 200 && oh === 140 && w === Math.round(ow * st.scale) && h === Math.round(oh * st.scale)) && st.inside, JSON.stringify(st));
+await dragGrip(tf.fid, '.rs', 210, 160);
+st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid]; return { mode: f.mode, w: f.w, h: f.h, prev: f.prevMode, released: !C.RESIZING.n, grip: getComputedStyle(document.querySelector(`.frame[data-id="${fid}"] .rs`)!).display }; }, tf);
+check('dragged below a deck\'s size the folder stacks, remembering pack; the deck keeps a grip', st.mode === 'stack' && st.w === 300 && st.h === 230 && st.prev === 'pack' && st.grip !== 'none' && st.released, JSON.stringify(st));
+await dragGrip(tf.fid, '.rs', 700, 530);
+st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid]; const r: Record<string, unknown> = { mode: f.mode, w: f.w, h: f.h, released: !C.RESIZING.n, kw: C.kidsOf(fid).map((k: BoardNode) => k.w) }; C.setMode(f, 'free', true); r.restored = C.kidsOf(fid).every((k: BoardNode) => k.w === 200 && k.h === 140 && !k.prePack); C.removeNode(fid); return r; }, tf);
+check('a deck dragged open unstacks into pack at the dragged size; back in free mode the cards have their own sizes again', st.mode === 'pack' && st.w === 700 && st.h === 530 && st.released && st.kw.every((w: number) => w > 110) && st.restored, JSON.stringify(st));
 
 // ---- the heading tree of an indexed note, the journal perspective, ]d / [d, and the outline pane
 await p.evaluate(() => window.__canvas.setView('canvas'));
