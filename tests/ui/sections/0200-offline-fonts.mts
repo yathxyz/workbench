@@ -32,8 +32,19 @@ await section('§A.4', async () => {
     const manifest = await (await api('/manifest.webmanifest')).json();
     check('The installed app launches and stays in the public mount',
       new URL(manifest.start_url, mount).href === mount.href && new URL(manifest.scope, mount).href === mount.href);
-    const man = await (await api('/edwin/manifest.json')).json(), runtime = ['manifest.json', ...man.files, ...man.scm].map(f => mount.pathname + 'edwin/' + f);
-    check('§A.4: the service worker caches the Edwin runtime /edwin/manifest.json lists when it installs', man.api === 1 && runtime.length > 20 && runtime.every(w => have.includes(w)), JSON.stringify({ missing: runtime.filter(w => !have.includes(w)) }));
+    for (const root of ['edwin/', 'vendor/edwin/']) {
+      const man = await (await api('/' + root + 'manifest.json')).json() as { api: number; files: string[]; scm: string[] };
+      const runtime = ['manifest.json', ...man.files, ...man.scm].map(f => mount.pathname + root + f);
+      check(`§A.4: install caches the complete ${root} runtime`, man.api === 1 && runtime.length > 20 && runtime.every(w => have.includes(w)),
+        JSON.stringify({ missing: runtime.filter(w => !have.includes(w)) }));
+      const module = man.scm.find(f => /^modules\/notmuch\/[^/]+\/notmuch\.scm$/.test(f));
+      const license = module && new URL('LICENSE', new URL(root + module, mount)).href;
+      const cached = license && await p.evaluate(async url => {
+        const r = await caches.match(url);
+        return r?.headers.get('Content-Type')?.startsWith('text/plain') && (await r.text()).includes('GNU GENERAL PUBLIC LICENSE');
+      }, license);
+      check(`§A.4: the offline notmuch module in ${root} carries its own license`, !!cached);
+    }
   } finally { await sctx.close(); }
 });
 
