@@ -1,7 +1,7 @@
 diff --git a/src/core.d.ts b/src/core.d.ts
 --- a/src/core.d.ts
 +++ b/src/core.d.ts
-@@ -1736,6 +1736,7 @@
+@@ -1752,6 +1752,7 @@
    selectFrame(f: EdFrame): EdFrame;
    deleteFrame(f: EdFrame): boolean;
    onFrameEvent(fn: (ev: EdFrameEvent) => void): () => void;
@@ -12,7 +12,7 @@ diff --git a/src/core.d.ts b/src/core.d.ts
 diff --git a/src/editor-core.ts b/src/editor-core.ts
 --- a/src/editor-core.ts
 +++ b/src/editor-core.ts
-@@ -709,6 +709,18 @@
+@@ -725,6 +725,18 @@
  }
  interface Split extends EdSplit {}
  class Split { constructor(dir: 'h' | 'v', children: EdWindowNode[]) { this.dir = dir; this.children = children; this.parent = null; this.el = null; for (const c of children) c.parent = this; } }
@@ -31,7 +31,7 @@ diff --git a/src/editor-core.ts b/src/editor-core.ts
  /* The per-frame state (R9.2): tabs own the window trees, selections and winner history; a frame owns the
     minibuffer with its echo area, prompt and flash, and whether it has the keyboard. A Frame adds the page
     parts. With no frame (headless: edwind, the tests, a served runtime before its first card) the
-@@ -721,9 +733,13 @@
+@@ -737,9 +749,13 @@
  }
  interface FrameState extends EdFrameState {}
  class FrameState {
@@ -46,7 +46,7 @@ diff --git a/src/editor-core.ts b/src/editor-core.ts
      this.minibuf = new Buffer(' *Minibuf-1*'); this.minibuf.mode = 'minibuffer-mode'; this.minibuf.minibuf = true;
      this.mini = null; this.miniFlash = ''; this.echo = ''; this.prompt = null; this.focused = false;
      this.restoreScroll = false; this.recenter = null;
-@@ -746,7 +762,8 @@
+@@ -762,7 +778,8 @@
  for (const [k, f] of [['root', 'wroot'], ['sel', 'sel'], ['winHistory', 'winHistory'], ['winFuture', 'winFuture'], ['mini', 'mini'], ['minibuf', 'minibuf'],
    ['miniFlash', 'miniFlash'], ['echo', 'echo'], ['prompt', 'prompt'], ['focused', 'focused'], ['restoreScroll', 'restoreScroll'], ['recenter', 'recenter']] as [string, keyof EdFrameState][])
    Object.defineProperty(E, k, { get() { return FS()[f]; }, set(v) { (FS() as Record<keyof EdFrameState, unknown>)[f] = v; }, enumerable: true, configurable: true });
@@ -56,7 +56,7 @@ diff --git a/src/editor-core.ts b/src/editor-core.ts
  function leaves(node: EdWindowNode | null, out?: EdWindow[]): EdWindow[] { out = out || []; if (!node) return out; if (node instanceof Window) out.push(node); else for (const c of (node as EdSplit).children) leaves(c, out); return out; }
  function windowList() { return leaves(E.root); }
  /* Live and reopenable windows must follow buffer edits and kills, even when not on screen. */
-@@ -819,6 +836,7 @@
+@@ -854,6 +871,7 @@
    if (!keepPoint && w.buffer) w.buffer.pt = Math.min(w.pt, w.buffer.rope.length);
    globalThis.EdCursors?.activate(w);
    E.current = E.mini ? E.minibuf : w.buffer; E.restoreScroll = true;
@@ -64,7 +64,7 @@ diff --git a/src/editor-core.ts b/src/editor-core.ts
  }
  function requireDisplayBuffer(b: EdBuffer) {
    if (inlineFacades.has(b) || fenceReaders.has(b)) signal('user-error', 'Use markdown-edit-code-body to display a fence');
-@@ -852,6 +870,7 @@
+@@ -887,6 +905,7 @@
        if (history.length > 20) history.pop();
      }
    }
@@ -72,9 +72,9 @@ diff --git a/src/editor-core.ts b/src/editor-core.ts
    hooks.prepareBuffer?.(b);
  }
  function otherBuffer() {
-@@ -8144,6 +8163,7 @@
- globalThis.Ed = {
-   clampPoint, restrictBuffer, bufferHandle, frameContext: FS,
+@@ -8247,6 +8266,7 @@ globalThis.Ed = {
+   clampPoint, restrictBuffer, bufferHandle, frameContext: FS, withCommandFrame,
+   isolateYanks, yankState,
    E, hooks, host, Frame, FrameState, makeFrame, frameLive, selectFrame, deleteFrame, onFrameEvent, frameEvent, frameScale, withFrame, allWindows, allMinibufs, renderFrame, rectAt, scheduleRender, FRAME_CSS,
 +  onSelectedBufferChange,
    scheduleJobRender,
