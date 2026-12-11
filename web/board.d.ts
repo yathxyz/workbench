@@ -773,6 +773,7 @@ interface EdwinApi {
   hooks: {
     recentFiles?: () => string[];
     visited?: (buffer: EdwinBuffer, file: string, fresh: boolean) => void;
+    wrote?: (buffer: EdwinBuffer, file: string) => void;
     openPage?: (name: string) => unknown;
     leaveFrame?: (f: EdwinFrame) => unknown;
     linkNames?: () => { name: string; ann: string }[];

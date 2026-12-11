@@ -141,7 +141,7 @@ function dropFrame() { frame?.destroy(); frame = undefined; presentationWindow =
 
 /** Host-only handoff. No caller-supplied name, serialized buffer id or scheme
  * object reference can resolve a local buffer through wb-open-view. */
-export async function presentImageBuffer(ctx: ViewContext, buffer: EdwinBuffer, pos?: number) {
+export async function presentImageBuffer(ctx: ViewContext, buffer: EdwinBuffer, pos?: number, check?: () => void) {
   const { Ed } = window;
   const live = () => !buffer.shared && Ed.E.buffers.includes(buffer);
   if (!live()) throw new Error('This local Edwin buffer is no longer open.');
@@ -149,6 +149,7 @@ export async function presentImageBuffer(ctx: ViewContext, buffer: EdwinBuffer, 
   await opened;
   if (n !== request || ctx.signal.aborted || VIEW !== 'image' || nav !== viewNavigation) return;
   if (!live()) throw new Error('This local Edwin buffer was closed when its source view left.');
+  check?.();
   const focus = document.activeElement === origin;
   if (frame?.buffer !== buffer) {
     dropFrame(); frame = Ed.makeFrame(host, { buffer, kind: 'card', fontSize: FR_FONT });

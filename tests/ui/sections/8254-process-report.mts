@@ -43,6 +43,10 @@ await section('The Edwin process report is a read-only view, not session control
     await p.goto(ORIGIN + '/');
     await p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online);
     const before = await p.evaluate(() => Object.keys(window.__canvas.S.nodes));
+    const localDraft = await p.evaluateHandle(() => {
+      const b = window.L.call('get-buffer-create', ['*Process List*']) as EdwinBuffer;
+      b.text = 'Private browser draft 8254'; return b;
+    });
     await p.clock.install();
     sockets.length = messages.length = 0;
     await p.evaluate(() => window.L.call('wb-edwin-process-list'));
@@ -80,6 +84,8 @@ await section('The Edwin process report is a read-only view, not session control
     await p.clock.fastForward(5000);
     check('No hidden report reads or retained presentation after leaving Editor', !messages.includes('wb-process-report') &&
       await original.evaluate(({ frame, buffer }) => !frame.root.isConnected && !window.Ed.E.buffers.includes(buffer)));
+    check('Leaving the report leaves the same-named browser draft live and untouched',
+      await localDraft.evaluate(b => window.Ed.E.buffers.includes(b) && b.text === 'Private browser draft 8254'));
     await discardNamed(); await makeDraft();
     await p.evaluate(() => window.__canvas.openView('editor'));
     const resumed = await snapshot();
