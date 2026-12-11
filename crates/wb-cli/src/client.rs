@@ -123,6 +123,8 @@ pub fn connect() -> Result<Client> {
         welcome: Value::Null,
     };
     let (device, session) = identity();
+    // This noninteractive client cannot review save conflicts or tangle
+    // destinations. Leave those capabilities to the prompting editor frame.
     let mut hello = json!({
         "t": "hello",
         "proto": 1,
@@ -152,7 +154,15 @@ pub fn connect() -> Result<Client> {
 pub fn error_fail(msg: &Value) -> Fail {
     let code = msg["code"].as_str().unwrap_or("error");
     let text = msg["msg"].as_str().unwrap_or("edwind refused the request");
-    Fail::protocol(code, &format!("{text} ({code})"))
+    let mut fail = Fail::protocol(code, &format!("{text} ({code})"));
+    // A failed save can still have written the file. Keep the receipt and
+    // review notice for JSON consumers, not any frame-scoped review state.
+    for key in ["written", "reviewConflict"] {
+        if msg[key] == true {
+            fail = fail.extra(key, Value::Bool(true));
+        }
+    }
+    fail
 }
 
 impl Client {
@@ -274,6 +284,16 @@ impl Client {
                     opened.ver = m["ver"].as_u64().unwrap_or(opened.ver);
                     return Ok(opened);
                 }
+                // A moved id gets only this notice, not an `opened` reply.
+                // Do not redirect a pending write to a different target.
+                Some("moved") if m["buf"] == buf => {
+                    let to = m["to"].as_str().context("moved without a destination")?;
+                    return Err(Fail::protocol(
+                        "no_buffer",
+                        &format!("{buf:?} moved to {to:?}; use the new buffer id"),
+                    )
+                    .into());
+                }
                 Some("error") if mine || m.get("rid").is_none() => {
                     return Err(error_fail(&m).into());
                 }
@@ -389,6 +409,17 @@ mod tests {
         assert_eq!(cid.len(), 32);
         assert!(cid.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(cid, random_cid());
+    }
+
+    #[test]
+    fn incomplete_save_keeps_the_written_receipt_in_the_error() {
+        let fail = error_fail(&json!({
+            "t": "error", "code": "refused_path", "written": true,
+            "msg": "file written; reconciliation required"
+        }));
+        assert_eq!(fail.exit, 4);
+        assert_eq!(fail.extra.get("written"), Some(&Value::Bool(true)));
+        assert!(fail.message.contains("reconciliation required"));
     }
 
     #[test]

@@ -71,6 +71,10 @@ fn write_by_another_spelling_of_the_id_is_acked() {
         "one\ntwo\n"
     );
     assert_eq!(ed.wb(&["buf", "read", abs], None).stdout, "one\ntwo\n");
+    let saved = ed.wb(&["buf", "save", abs, "--json"], None);
+    assert_eq!(saved.code, 0, "{saved:?}");
+    assert_eq!(saved.json()["buf"], "alias.md");
+    assert_eq!(std::fs::read_to_string(abs).unwrap(), "one\ntwo\n");
 }
 
 #[test]
@@ -415,6 +419,78 @@ fn save_and_revert() {
 }
 
 #[test]
+fn file_operations_do_not_visit_an_unopened_file() {
+    let ed = Edwind::start();
+    let file = ed.work_file("unvisited.txt");
+    std::fs::write(&file, "original\n").unwrap();
+    for cmd in ["save", "revert"] {
+        let run = ed.wb(&["buf", cmd, &file, "--json"], None);
+        assert_eq!(run.code, 3, "{run:?}");
+        assert_eq!(run.json()["error"]["code"], "no_buffer");
+    }
+    let list = ed.wb(&["buf", "ls", "--json"], None).json();
+    let buffers = list["buffers"].as_array().unwrap();
+    assert!(!buffers.iter().any(|b| b["id"] == file));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "original\n");
+}
+
+#[test]
+fn stale_open_does_not_redirect_a_write_after_a_rename() {
+    let ed = Edwind::start();
+    let old = ed.work_file("old.txt");
+    let new = ed.work_file("new.txt");
+    std::fs::write(&old, "on disk\n").unwrap();
+    let run = ed.wb(&["buf", "write", &old, "--replace"], Some("modified\n"));
+    assert_eq!(run.code, 0, "{run:?}");
+    let moved = ed.client().request(json!({
+        "t": "call", "cmd": "rename-file", "args": [old, new], "ctx": {}
+    }));
+    assert_eq!(moved["value"]["ok"], true, "{moved}");
+
+    // Edwin replies `moved` without `opened`. Do not hang, recreate the old
+    // path, or silently save the modified buffer at its new location.
+    let mut child = ed.spawn_wb(&["buf", "save", &old]);
+    assert_eq!(wait_child(&mut child), 3);
+    assert!(!std::path::Path::new(&old).exists());
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "on disk\n");
+    assert_eq!(ed.wb(&["buf", "read", &new], None).stdout, "modified\n");
+}
+
+#[test]
+fn conflicting_save_keeps_both_versions_until_explicit_revert() {
+    let ed = Edwind::start();
+    let file = ed.work_file("conflict.txt");
+    std::fs::write(&file, "base\n").unwrap();
+    let run = ed.wb(&["buf", "write", &file, "--replace"], Some("ours\n"));
+    assert_eq!(run.code, 0, "{run:?}");
+    std::fs::write(&file, "theirs\n").unwrap();
+
+    let run = ed.wb(&["buf", "save", &file, "--json"], None);
+    assert_eq!(run.code, 4, "{run:?}");
+    assert_eq!(run.json()["error"]["code"], "refused_path");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n");
+    assert_eq!(ed.wb(&["buf", "read", &file], None).stdout, "ours\n");
+
+    let run = ed.wb(&["buf", "revert", &file], None);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(ed.wb(&["buf", "read", &file], None).stdout, "theirs\n");
+}
+
+#[test]
+fn headless_eval_does_not_consent_to_tangle_export() {
+    let ed = Edwind::start();
+    let note = "~~~text {tangle=out.txt}\nchanged\n~~~\n";
+    std::fs::write(ed.notes.join("plan.md"), note).unwrap();
+    let target = ed.notes.join("out.txt");
+    std::fs::write(&target, "original\n").unwrap();
+    let form = r#"(with-current-buffer (%babel-note-buffer "plan.md") (babel-tangle))"#;
+    let run = ed.wb(&["eval", form], None);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.stderr.contains("editor frame"), "{run:?}");
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "original\n");
+}
+
+#[test]
 fn edit_without_wait_returns_at_once() {
     let ed = Edwind::start();
     let path = ed.work.join("quick.txt");
@@ -440,9 +516,12 @@ fn edit_wait_exits_0_when_the_buffer_is_saved_and_finished() {
         child.try_wait().unwrap().is_none(),
         "wb edit --wait returned before the buffer was finished"
     );
+    let (_, ver, _) = c.open(&id, None);
+    c.edit(&id, ver, json!([[0, "edit", "save"]]));
     let res = c.request(json!({"t": "call", "cmd": "server-edit-done", "args": [id], "ctx": {}}));
     assert_eq!(res["t"], "result", "{res}");
     assert_eq!(wait_child(&mut child), 0);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "save me\n");
 }
 
 #[test]
