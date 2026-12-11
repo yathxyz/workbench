@@ -735,7 +735,7 @@ interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
   file: string | null;
   pt: number; mark: number | null; markActive: boolean;
-  rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
+  rope: { length: number; slice(from: number, to: number): string; indexOf(needle: string, from?: number): number; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
   marker(pos: number, type: 'before' | 'after'): EdwinMarker;
   shared: boolean; sver: number; ver: number; modified: boolean;
   brainNote?: unknown;
@@ -790,6 +790,7 @@ interface EdwinApi {
   lookupIn(map: EdwinKeymap, parts: string[]): unknown;
   lookupWith(maps: EdwinKeymap[], keys: string): unknown;
   activeMaps(buffer?: EdwinBuffer | null): EdwinKeymap[];
+  browserFilePath(name: string, buffer?: EdwinBuffer): string | null;
   whereIs(cmd: unknown, maps?: EdwinKeymap[]): string[];
   keyName(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'> &
     Partial<Pick<KeyboardEvent, 'code' | 'isComposing' | 'getModifierState'>>): string | null;
@@ -885,5 +886,5 @@ interface Window {
     map<Item, Result>(name: string, items: Item[], options: { buffersFor(item: Item): EdwinBuffer[]; args: unknown; chunk: number; priority: 'ui'; fallback: 'local'; timeout: number }): Promise<Result[]>;
   };
   L: EdwinLisp;
-  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null; idAtPoint?(buffer: EdwinBuffer): string | null };
+  Notes: { idAtPoint(buffer: EdwinBuffer): string | null };
 }

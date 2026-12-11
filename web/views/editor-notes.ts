@@ -28,7 +28,7 @@ const indexedMentions = `(let* ((held (assoc-ref (%thread-info (current-thread))
 
 // Index paths are relative to notesDir. Never reinterpret one as a home, drive, named
 // buffer or absolute visit. Other spellings, including quotes and spaces, stay literal.
-const notePath = (s: unknown): s is string => typeof s === 'string' && /\.(?:md|org)$/i.test(s) &&
+const notePath = (s: unknown): s is string => typeof s === 'string' && /\.md$/i.test(s) &&
   !/^(?:name:|~|[\\/]|[a-z]:[\\/])/i.test(s) && !s.split('/').some(part => !part || part === '.' || part === '..');
 
 type Hit = [path: string, line: number, text: string, clipped: boolean];
@@ -69,7 +69,7 @@ export function mountEditorNotes(ctx: ViewContext): BindEditorNotes {
 
   ctx.commands.register(command, 'Editor: Find indexed unlinked mentions of the current file', async () => {
     const id = currentId();
-    if (!id) throw new Error('Open a Markdown or Org file in the notes directory.');
+    if (!id) throw new Error('Open a .md file in the notes directory.');
     if (dialog?.open) return;
     const visit = currentVisit(), origin = frame!, buffer = origin.buffer, d = dialog = el('dialog', 'tk-dialog');
     d.setAttribute('aria-label', 'Indexed unlinked mentions');

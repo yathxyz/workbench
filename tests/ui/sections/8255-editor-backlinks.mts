@@ -151,6 +151,20 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
         releaseLookup(); releaseTarget(); await p.unroute(byOrg); await p.unroute(destination);
       }
     });
+    await section('Markdown backlinks use the projected note identifier and inherit it at point', async () => {
+      const md = path.join(dir, 'projected.md'), body = `---\nid: file-level-note\n---\nIntroduction\n# Heading {#${first}}\n## Child\nChild text`;
+      fs.writeFileSync(md, body);
+      await p.evaluate(file => window.__canvas.openView('editor', { kind: 'file', path: file, pos: 0 }), path.relative(H.notesDir, md));
+      await button.click();
+      await panel.getByRole('button', { name: brain.imported.title }).waitFor();
+      check('YAML id addresses the Markdown file in Brain', reads.at(-1)?.pathname.endsWith('/by-markdown-id') &&
+        reads.at(-1)?.searchParams.get('value') === 'file-level-note');
+      await move(body.indexOf('Child text'));
+      await panel.getByText('No incoming links.').waitFor();
+      check('A child inherits the Markdown heading ID, never the identically spelled Org ID or record UUID',
+        reads.at(-1)?.pathname.endsWith('/by-markdown-id') && reads.at(-1)?.searchParams.get('value') === first &&
+        await panel.getByText(brain.imported.title, { exact: true }).isVisible());
+    });
     await section('A heavily linked heading bounds the rendered incoming list', async () => {
       const many = Array.from({ length: 205 }, (_, i) => ({ ...link, title: `Incoming fixture ${i}`, id: `0194a000-0000-7000-8000-${i.toString(16).padStart(12, '0')}` }));
       replaceLinks(...many);

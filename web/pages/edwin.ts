@@ -12,6 +12,7 @@ import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, T
 import { appPath, appWsUrl } from '../core/urls';
 import { relocate } from './address';
 import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './links';
+import { isOrgFile, orgLinkAt } from './org-note';
 import { FOCUS } from '../places/focus';
 import { leaderKeyName } from '../shell/actions';
 import { boardLinkNames, toast } from '../shell/chrome';
@@ -24,7 +25,7 @@ import type { CheckedFile } from '../views/checked-file';
 import { installImageReports } from '../views/image-reports';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
 import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
-import { validBrainId, validOrgId } from '../views/targets';
+import { validBrainId, validMarkdownId, validOrgId } from '../views/targets';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file
@@ -366,45 +367,62 @@ function frDisplay({ buf }: { buf?: unknown }): boolean {
   return true;
 }
 
-// Both Markdown and Org use this command. Org identifiers and Brain record
-// UUIDs have different namespaces, even when their spelling happens to match.
+// wiki-follow dispatches inline links to this primitive after lexing them.
+// The Scheme command is loaded lazily; leave wiki titles, code and block
+// references to Edwin rather than re-parsing the Markdown line here.
 function frLinkCommand() {
-  const L = FR.L!, Ed = FR.Ed!, org = window.Org;
-  const nativeOpen = L.get('org-open-at-point');
-  L.CMD('org-open-at-point', '', '', 'Open the link at point. task: opens Tasks; brain: and id: open Brain records.', () => {
-    const frame = Ed.E.frame;
-    if (!frame) return L.apply(nativeOpen);
-    const target = org.linkAt(frame.buffer, frame.point())?.target.trim();
-    const nav = viewNavigation;
-    const ref = target && /^(task|brain|id):(.*)$/s.exec(target);
+  const L = FR.L!, Ed = FR.Ed!, nativeOpen = L.get('%markdown-open-link');
+  const route = (target: string, buffer: EdwinBuffer, markdown: boolean) => {
+    const nav = viewNavigation, origin = VIEW;
+    const ref = /^(task|brain:markdown-id|brain|id):(.*)$/is.exec(target);
     if (ref) {
-      const [, scheme, id] = ref;
-      if (scheme === 'id' ? !validOrgId(id) : !validBrainId(id)) return L.signal('user-error',
-        scheme === 'id' ? 'Invalid Org identifier.' : scheme === 'task' ? 'A task: link requires the full Brain task ID.' : 'A brain: link requires the full Brain record ID.');
-      queueMicrotask(() => { if (nav === viewNavigation) void openView(scheme === 'task' ? 'tasks' : 'records',
-        { kind: scheme === 'id' ? 'org-id' : 'brain', id }).catch(() => {}); });
-      return false;
+      const scheme = ref[1].toLowerCase(), id = ref[2];
+      const kind = scheme === 'id' ? 'org-id' : scheme === 'brain:markdown-id' ? 'markdown-id' : 'brain';
+      if (kind === 'org-id' && !validOrgId(id)) L.signal('user-error', 'Invalid Org identifier.');
+      if (kind === 'markdown-id' && !validMarkdownId(id)) L.signal('user-error', 'Invalid Markdown identifier.');
+      if (kind === 'brain' && !validBrainId(id)) L.signal('user-error',
+        scheme === 'task' ? 'A task: link requires the full Brain task ID.' : 'A brain: link requires the full Brain record ID.');
+      queueMicrotask(() => { if (nav === viewNavigation) void openView(scheme === 'task' ? 'tasks' : 'records', { kind, id }).catch(() => {}); });
+      return true;
     }
-    const file = target && frFileLink(target, frame.buffer);
-    if (!file) return L.apply(nativeOpen);
-    const origin = VIEW;
+    const file = frFileLink(target, buffer, markdown);
+    if (!file) return false;
     queueMicrotask(() => { if (nav === viewNavigation) void followFile(file.path, file.line, origin); });
-    return false;
+    return true;
+  };
+  L.D('%markdown-open-link', 'target', 'Open a Markdown link; Workbench opens record, task and file targets.', ([target]) =>
+    typeof target === 'string' && Ed.E.frame && route(target.trim(), Ed.E.frame.buffer, true)
+      ? false : L.apply(nativeOpen, [target]));
+
+  L.CMD('wb-org-open-at-point', '', '', 'Follow a Workbench link in an Org text file.', () => {
+    const frame = Ed.E.frame;
+    const target = frame && isOrgFile(frame.buffer) && orgLinkAt(frame.buffer, frame.point())?.trim();
+    if (!target || !frame) return L.signal('user-error', 'No Org link at point.');
+    if (route(target, frame.buffer, false)) return false;
+    if (/^https?:\/\//i.test(target)) return L.apply(nativeOpen, [target]);
+    return L.signal('user-error', 'Not a Workbench record, task, file or web link.');
   });
 }
 
-function frFileLink(raw: string, from?: EdwinBuffer) {
+function frFileLink(raw: string, from?: EdwinBuffer, markdown = false) {
   const explicit = raw.startsWith('file:');
   const [, name, search, numeric] = /^(.*?)(?:::(.*)|(?:#L|:)(\d+))?$/.exec(explicit ? raw.slice(5) : raw)!;
-  if (!explicit && (/^[a-z][\w+.-]*:/i.test(name) || !/^(?:~?\/|\.\.?\/)|\.[a-z][a-z\d]{0,11}$/i.test(name))) return null;
-  if (!name) return null;
+  if (!name || (!explicit && /^[a-z][\w+.-]*:/i.test(name))) return null;
+  // A Markdown fragment other than #L<number> belongs to Edwin's heading navigation.
+  if (markdown && name.includes('#')) return null;
+  if (!explicit && !markdown && !/^(?:~?\/|\.\.?\/)|\.[a-z][a-z\d]{0,11}$/i.test(name)) return null;
   const line = numeric || (search && /^\d+$/.test(search) ? search : undefined);
   let path = name;
   if (path.startsWith('//')) {
     const url = URL.parse('file:' + path);
     if (!url || url.host) return FR.L!.signal('user-error', 'Only local file links can be opened');
     path = decodeURIComponent(url.pathname);
+  } else if (markdown && path.includes('%')) {
+    path = decodeURIComponent(path);
   }
+  // Do not turn a Browser files or Device visit into a daemon path. Edwin
+  // resolves these stores in the context of the source buffer.
+  if (markdown && !explicit && FR.Ed!.browserFilePath(path, from) !== null) return null;
   if (!/^(\/|~\/)/.test(path)) {
     if (from?.brainNote) return FR.L!.signal('user-error', 'A brain note has no directory for relative file links');
     if (from?.shared && !from.id.startsWith('name:')) path = from.id.slice(0, from.id.lastIndexOf('/') + 1) + path;

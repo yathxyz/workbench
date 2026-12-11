@@ -1,6 +1,6 @@
 import { appPath } from '../core/urls';
 import { hFetch } from '../places/filesystem';
-import { validBrainId } from './targets';
+import { validBrainId, type BrainIdScheme } from './targets';
 
 // Workbench's same-origin Brain interface. Reads are snapshots; writes name
 // the revision that was edited and are never retried by the client.
@@ -48,8 +48,8 @@ export const brainClient = {
   record(id: string, signal?: AbortSignal): Promise<BrainRecord> {
     return recordRequest('records', id, signal);
   },
-  async recordByOrgId(value: string, signal?: AbortSignal): Promise<BrainRecord> {
-    const record = await request<BrainRecord>('records/by-org-id?' + new URLSearchParams({ value }), 'GET', undefined, signal);
+  async recordByIdentifier(scheme: BrainIdScheme, value: string, signal?: AbortSignal): Promise<BrainRecord> {
+    const record = await request<BrainRecord>(`records/by-${scheme}?` + new URLSearchParams({ value }), 'GET', undefined, signal);
     if (!validBrainId(record.id)) throw new Error('Brain returned a record without a full ID.');
     return record;
   },

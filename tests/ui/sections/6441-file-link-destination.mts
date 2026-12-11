@@ -28,6 +28,7 @@ await section('File links display contents without implicitly placing cards', as
     const indexed = await until(async () => fs.existsSync(absolute) && (await (await api('/api/cards')).json()).cards?.some((c: { file: string; deck: string }) => c.file === target && c.deck === dir), 5000, 100);
     if (!indexed) throw new Error('Review fixture not published by the notes index');
     fs.writeFileSync(path.join(H.notesDir, source), '[read](./destination.md::3)');
+    fs.writeFileSync(path.join(folder, 'import.org'), '[[file:./destination.md::3][Read the source]]');
     fs.writeFileSync(path.join(folder, 'invalid.md'), Buffer.from([0xff, 0x00]));
     const pdf = path.join(folder, 'not-placed.pdf');
     fs.writeFileSync(pdf, '%PDF-1.7\n');
@@ -57,6 +58,14 @@ await section('File links display contents without implicitly placing cards', as
     const noteBackToFirst = await note(1);
     check('Indexed links keep Editor layout or the old Editor, and Markdown keeps its file link line', lineInLayout && retainedEditor &&
       noteBackToFirst && await shown(p, 'editor', target, 0) && await nodes() === before);
+
+    await open('editor', { kind: 'file', path: `${dir}/import.org` });
+    await p.evaluate(() => {
+      const frame = window.__canvas.ED.frame!; frame.focus(); frame.setPoint(frame.buffer.text.indexOf('Read the source'));
+    });
+    await p.keyboard.press('Control+c'); await p.keyboard.press('Control+o');
+    check('An Org file link in plain text opens the named file and line from its description',
+      await shown(p, 'editor', target, third) && await nodes() === before);
 
     boardPage = await p.evaluate(async (source): Promise<string> => {
       const C = window.__canvas;
