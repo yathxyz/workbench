@@ -102,11 +102,12 @@ export async function checkEdwinConsole(path = '/edwin/') {
   const p = await newDaemonPage({ isolated: true });
   try {
     const response = await p.goto(ORIGIN + path);
-    const online = await until(() => p.evaluate(() => window.__edwin?.state === 'online'), 30000);
+    const online = await until(() => p.evaluate(() => window.__edwin?.state === 'online' &&
+      document.querySelector('#status .st')?.textContent === 'Server connected'), 30000);
     const surface = await p.evaluate(() => {
       const state = document.querySelector<HTMLElement>('#status .st');
       const frames = document.querySelectorAll('.edwin-frame[data-kind="console"]');
-      return state?.dataset.state === 'online' && state.textContent === 'online' && frames.length === 1 &&
+      return state?.dataset.state === 'online' && state.textContent === 'Server connected' && frames.length === 1 &&
         !!frames[0].querySelector('nav.ed-menubar > *') && !!frames[0].querySelector('.ln') && window.__edwin?.frame?.buffer?.name === '*scratch*';
     });
     const edit = ORIGIN.replace(/^http/, 'ws') + '/edit';
