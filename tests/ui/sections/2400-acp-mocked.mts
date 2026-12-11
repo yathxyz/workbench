@@ -20,6 +20,8 @@ interface AcpMockOpts {
 await section('acp mocked', async () => {
   const P = await ctx.newPage(); watchErrors(P);
   const socks: AcpMockSock[] = []; let script: (s: AcpMockOpen, n: number) => void = () => {};
+  const rpc = Promise.withResolvers<TailPw.WebSocketRoute>();
+  await P.routeWebSocket(/\/rpc$/, ws => { ws.connectToServer(); rpc.resolve(ws); });
   await P.routeWebSocket(/\/acp$/, ws => {
     const s: AcpMockSock = { ws, sent: [] }; socks.push(s);
     ws.onMessage(m => { let o: AcpMockSent; try { o = JSON.parse(m as string); } catch { return; } s.sent.push(o); if (o.t === 'open' && !s.open) { s.open = o; script(s as AcpMockOpen, socks.filter(x => x.open?.id === o.id).length); } else s.on?.(o); });
@@ -44,6 +46,27 @@ await section('acp mocked', async () => {
     const v1b = await until(async () => { const v = await acpView(P, m1); return v!.promptable ? v : null; }, 5000), o2 = opensOf(m1)[1]?.open;
     check('F-A4 (mocked): an open that gets not_found makes one socket and shows No session; Start new session opens again with agent and cwd from since 0',
       n1 === 1 && !('agent' in opensOf(m1)[0].open!) && v1!.st === 'exited' && /No session for this card/.test(v1!.state) && !!v1b && o2?.agent === 'stub' && o2.cwd === ACWD && o2.since === 0, JSON.stringify({ n1, v1: v1 && { st: v1.st, state: v1.state }, o2 }));
+    // Both sockets publish the same hub facts. Hold back the registry's setup
+    // snapshot until the attached stream has already made the composer ready.
+    const composer = P.locator(`.node[data-id="${m1}"] .ag-in textarea`);
+    await P.evaluate(id => window.__canvas.jumpNode(window.__canvas.S.nodes[id]), m1);
+    await composer.fill('Draft ');
+    const setup = info(m1, 500, 1);
+    setup.acp.activity = 'setup';
+    const witness = info(`${m1}-barrier`, 501, 2), ws = await rpc.promise;
+    ws.send(JSON.stringify({ t: 'sessions', sessions: [setup, witness] }));
+    await P.waitForFunction(id => !!window.__canvas.SESS[id], witness.sid);
+    await acpView(P, m1); // wait for any pending paint, including an erroneous disable/blur
+    await P.keyboard.press('h');
+    check('A late setup snapshot cannot take the keyboard from a live ACP draft',
+      await composer.inputValue() === 'Draft h' && await composer.evaluate(el => el === document.activeElement));
+    const authenticating = info(m1, 500, 3);
+    authenticating.acp.activity = 'setup';
+    ws.send(JSON.stringify({ t: 'session', session: authenticating }));
+    await P.waitForFunction(id => window.__canvas.SESS[id]?.acp?.headSeq === 3, m1);
+    await acpView(P, m1);
+    check('A newer setup publication still disables the composer and preserves its draft',
+      await composer.isDisabled() && await composer.inputValue() === 'Draft h');
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m1);
 
     // F-A5 and F-A1: a prompt lost with its socket stays in the composer; the reconnect sends since and epoch; reset clears
