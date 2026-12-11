@@ -142,13 +142,17 @@ await p.close();
   await home(); await sleep(400);
   const flip = await T.evaluate(async (id: string) => {
     const C = window.__canvas, n = C.S.nodes[id], e = document.querySelector<HTMLElement>(`.node[data-id="${id}"]`)!, raf = () => new Promise(r => requestAnimationFrame(r));
-    C.settle(); n.x += 200; C.placeAny(n); const left = parseFloat(e.style.left);
-    await raf(); await raf(); const mid = { flip: e.classList.contains('flip'), x: e.getBoundingClientRect().left };
-    await new Promise(r => setTimeout(r, 500)); const end = { flip: e.classList.contains('flip'), x: e.getBoundingClientRect().left, t: e.style.transform };
+    C.settle(); n.x += 200; C.placeAny(n); const placed = parseFloat(e.style.left) === n.x;
+    // flipPlay precedes this callback in the same frame. A second RAF can
+    // arrive after cleanup when Chromium yields the renderer under load.
+    await raf(); const mid = { flip: e.classList.contains('flip'), x: e.getBoundingClientRect().left };
+    const deadline = performance.now() + 5000;
+    while (e.classList.contains('flip') && performance.now() < deadline) await raf();
+    const end = { flip: e.classList.contains('flip'), x: e.getBoundingClientRect().left, t: e.style.transform };
     n.x -= 200; C.placeAny(n);
-    return { left, mid, end };
+    return { placed, mid, end };
   }, ids.c);
-  check('N68: a layout change plays as a FLIP: the card is laid out at its end at once, runs there on a transform, and ends with no transform or flip class', flip.mid.flip && flip.end.x - flip.mid.x > 20 && !flip.end.flip && flip.end.t === '', JSON.stringify(flip));
+  check('N68: a layout change plays as a FLIP: the card is laid out at its end at once, runs there on a transform, and ends with no transform or flip class', flip.placed && flip.mid.flip && flip.end.x - flip.mid.x > 20 && !flip.end.flip && flip.end.t === '', JSON.stringify(flip));
   const enter = await T.evaluate(async () => {
     const C = window.__canvas, n = C.addNode({ kind: 'buffer', name: 'n68-new', x: 20100, y: 20500, w: 220, h: 130, text: '# new' }), e = document.querySelector(`.node[data-id="${n.id}"]`)!;
     const entering = e.classList.contains('entering');
