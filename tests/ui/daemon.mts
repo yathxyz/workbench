@@ -113,6 +113,9 @@ export async function checkEdwinConsole(path = '/edwin/') {
     const edit = ORIGIN.replace(/^http/, 'ws') + '/edit';
     check(`The console at ${path} comes online over the mounted edit socket and shows the scratch frame`,
       response?.ok() && online && surface && WSL.some(ws => ws.p === p && ws.url === edit));
+    const owner = await p.evaluate(() => (window.Ed.sync as typeof window.Ed.sync & { sock: { owner: string } }).sock.owner);
+    check(`The console at ${path} attributes shared buffers to this Workbench mount`,
+      owner === (ORIGIN === new URL(ORIGIN).origin ? ORIGIN : ORIGIN + '/'), owner);
   } finally { await p.close(); }
 }
 export const ptyOf = (p: import('playwright-core').Page, id?: string | null, since = 0) => WSL.filter(w => w.p === p && w.url.endsWith('/pty') && w.t >= since && (!id || w.open?.id === id));
