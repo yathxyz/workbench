@@ -138,6 +138,7 @@ async function brainGroups({ arrangement, from, days }: BrainLocation, filter: B
 function brainTasksShowing() { return BT.availability === 'online'; }
 function brainTasksChrome() {
   const show = brainTasksShowing();
+  brainPane.setAttribute('aria-busy', String(BT.writing));
   $('#tk-arrangements')!.hidden = !show; brainPane.hidden = !show; $('#tk-brain-tools')!.hidden = !show;
   $('#tk-retry')!.hidden = show || BT.availability === 'checking';
   $('#tk-brain-keys')!.hidden = !show;
@@ -153,6 +154,7 @@ function brainTasksChrome() {
   $('#tk-status')!.textContent = BT.availability === 'checking' ? 'Checking brain…'
     : BT.availability === 'unconfigured' ? 'brain is not configured.'
     : BT.availability === 'offline' ? `brain is unavailable. ${BT.error}`.trim()
+    : BT.writing ? 'Saving task…'
     : BT.error || (show && !BT.groups.length ? 'Loading brain tasks…' : [
       show && BT.truncated ? 'Task list cut short: brain returned a page with no new tasks.' : '',
       BT.feedDown ? 'brain change feed unavailable. Refreshing periodically.' : '',
@@ -524,6 +526,7 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
   if (!brainTasksShowing()) return 'brain is unavailable. Nothing was sent.';
   BT.writing = true; BT.message = '';
   if (t) BT.feedback.delete(t.id);
+  brainTasksChrome();
   let failure: string | null = null;
   try {
     const saved = await brain.saveTask(fields, t ?? undefined);
