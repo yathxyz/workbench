@@ -138,8 +138,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("index.html"), "test").unwrap();
         let cfg: crate::config::Config = serde_json::from_value(json!({
-            "listen": "127.0.0.1:0", "publicOrigin": "http://localhost",
-            "trustedProxy": "127.0.0.1", "proxySecretFile": dir.path().join("unused"),
+            "listen": "127.0.0.1:8090", "publicOrigin": "http://127.0.0.1:8090",
             "hubSocket": dir.path().join("no-hub"), "stateDir": dir.path(),
             "webRoot": dir.path(), "boardsDir": dir.path(), "notesDir": dir.path(),
             "host": "local"
@@ -152,8 +151,9 @@ mod tests {
             hub: crate::hub::spawn_control(cfg.hub_socket.clone(), tx.clone()),
             assets: crate::static_files::Assets::load(&cfg.web_root, None).unwrap(),
             floor: crate::auth::Floor {
-                trusted_proxy: cfg.trusted_proxy,
-                secret: Box::default(),
+                access: crate::auth::Access::Local(crate::auth::LocalLogin::new(
+                    [b'a'; 64], [b'b'; 64],
+                )),
                 expected_host: String::new(),
                 expected_origin: String::new(),
             },

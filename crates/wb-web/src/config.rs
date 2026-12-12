@@ -3,7 +3,9 @@
 //! Unknown keys are refused: a misspelt auth key must stop startup, never be ignored.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +14,7 @@ use axum::http::HeaderName;
 use serde::Deserialize;
 
 use crate::api::{Client, Gate, Scope};
-use crate::auth::Floor;
+use crate::auth::{Access, Floor, LocalLogin};
 
 /// Longest unix socket path, `sun_path` included its terminating NUL.
 const SOCKET_PATH_MAX: usize = 108;
@@ -22,12 +24,16 @@ const SOCKET_PATH_MAX: usize = 108;
 pub struct Config {
     pub listen: SocketAddr,
     pub public_origin: String,
-    pub trusted_proxy: IpAddr,
-    pub proxy_secret_file: PathBuf,
+    #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
+    trusted_proxy: Option<IpAddr>,
+    #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
+    proxy_secret_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "wb_proto::policy::deserialize_optional")]
+    local_secret_file: Option<PathBuf>,
     /// `web.sock`, for the `wb` CLI.
-    #[serde(default = "default_socket")]
+    #[serde(default, deserialize_with = "explicit_socket")]
     pub socket: PathBuf,
-    #[serde(default = "default_hub_socket")]
+    #[serde(default, deserialize_with = "explicit_socket")]
     pub hub_socket: PathBuf,
     pub state_dir: PathBuf,
     pub web_root: PathBuf,
@@ -158,12 +164,13 @@ fn brain_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<reqwes
     reqwest::Url::parse(&value).map_err(|_| serde::de::Error::custom(MESSAGE))
 }
 
-fn default_socket() -> PathBuf {
-    "/run/workbench-web/web.sock".into()
-}
-
-fn default_hub_socket() -> PathBuf {
-    "/run/workbench-hub/hub.sock".into()
+// Reserve the empty PathBuf for an omitted socket until the launch mode is known.
+fn explicit_socket<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    let path = PathBuf::deserialize(d)?;
+    if path.as_os_str().is_empty() {
+        return Err(serde::de::Error::custom("socket path cannot be empty"));
+    }
+    Ok(path)
 }
 
 /// Safe as a bare executable path in the hub shell's `-c` command.
@@ -177,20 +184,140 @@ pub fn valid_attach_command(command: &str) -> bool {
 
 /// Reads and validates the config at `path` and builds the auth floor from it, and the
 /// API's gate when `api` is configured.
-pub fn load(path: &Path) -> Result<(Config, Floor, Option<Gate>)> {
+pub fn load(path: &Path, local: bool) -> Result<(Config, Floor, Option<Gate>)> {
     let text = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let cfg: Config =
+    let mut cfg: Config =
         serde_json::from_slice(&text).with_context(|| format!("config {}", path.display()))?;
+    for (field, path, served_default) in [
+        ("socket", &mut cfg.socket, "/run/workbench-web/web.sock"),
+        (
+            "hubSocket",
+            &mut cfg.hub_socket,
+            "/run/workbench-hub/hub.sock",
+        ),
+    ] {
+        if path.as_os_str().is_empty() {
+            ensure!(!local, "--local requires {field}");
+            *path = served_default.into();
+        }
+    }
     cfg.validate()?;
-    let (expected_origin, expected_host) = parse_origin(&cfg.public_origin)?;
+    let (expected_origin, expected_host) = if local {
+        local_origin(&cfg.public_origin, cfg.listen)?
+    } else {
+        ensure!(
+            cfg.local_secret_file.is_none(),
+            "localSecretFile requires --local"
+        );
+        parse_origin(&cfg.public_origin)?
+    };
+    let access = match (local, cfg.trusted_proxy, cfg.proxy_secret_file.as_deref()) {
+        (false, Some(proxy), Some(path)) => {
+            ensure!(
+                path.is_absolute(),
+                "proxySecretFile must be an absolute path"
+            );
+            Access::Proxy {
+                address: proxy.to_canonical(),
+                secret: read_secret(path, "proxy secret")?,
+            }
+        }
+        (false, ..) => anyhow::bail!("trustedProxy and proxySecretFile required without --local"),
+        (true, None, None) => {
+            ensure!(
+                cfg.api.is_none(),
+                "--local does not serve the separate api listener"
+            );
+            let path = cfg
+                .local_secret_file
+                .as_deref()
+                .context("--local requires localSecretFile")?;
+            Access::Local(read_local_login(path)?)
+        }
+        (true, ..) => anyhow::bail!("--local requires omitting trustedProxy and proxySecretFile"),
+    };
     let floor = Floor {
-        trusted_proxy: cfg.trusted_proxy.to_canonical(),
-        secret: read_secret(&cfg.proxy_secret_file, "proxy secret")?,
+        access,
         expected_host,
         expected_origin,
     };
     let gate = cfg.api.as_ref().map(gate).transpose()?;
     Ok((cfg, floor, gate))
+}
+
+// Only browser-resolvable loopback addresses can serve the launcher's fresh .localhost site.
+// Check the literal spelling, not a DNS result or a URL parser's normalisation of another host.
+fn local_origin(origin: &str, listen: SocketAddr) -> Result<(String, String)> {
+    ensure!(
+        match listen {
+            SocketAddr::V4(v4) => *v4.ip() == std::net::Ipv4Addr::LOCALHOST,
+            SocketAddr::V6(v6) => v6.ip().is_loopback() && v6.scope_id() == 0,
+        },
+        "--local requires listen on 127.0.0.1 or ::1"
+    );
+    let bad =
+        "--local publicOrigin must be the launcher's HTTP .localhost origin on the listen port";
+    let authority = origin.strip_prefix("http://").context(bad)?;
+    let host = if listen.port() == 80 {
+        authority
+    } else {
+        ensure!(listen.port() != 0, "{bad}");
+        authority
+            .strip_suffix(&format!(":{}", listen.port()))
+            .context(bad)?
+    };
+    let label = host
+        .strip_prefix("wb-")
+        .and_then(|s| s.strip_suffix(".localhost"))
+        .context(bad)?;
+    ensure!(label.len() == 32 && lower_hex(label.as_bytes()), "{bad}");
+    Ok((origin.to_owned(), authority.to_owned()))
+}
+
+fn lower_hex(bytes: &[u8]) -> bool {
+    bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn private_login_permissions(mode: u32) -> bool {
+    mode & 0o7777 == 0o600
+}
+
+fn read_local_login(path: &Path) -> Result<LocalLogin> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    ensure!(
+        path.is_absolute(),
+        "localSecretFile must be an absolute path"
+    );
+    // Validate the open descriptor, not a prior path lookup. NONBLOCK also makes a
+    // mistakenly configured FIFO fail promptly, before any read.
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut file =
+        std::fs::File::from(open(path, flags, Mode::empty()).context("open localSecretFile")?);
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.uid() == rustix::process::geteuid().as_raw()
+            && private_login_permissions(meta.mode()),
+        "localSecretFile must be a regular file owned by the current user with mode 0600"
+    );
+    let mut raw = [0; 130];
+    let malformed =
+        "localSecretFile must contain two distinct newline-terminated lowercase 64-hex secrets";
+    ensure!(meta.len() == raw.len() as u64, "{malformed}");
+    file.read_exact(&mut raw).context(malformed)?;
+    let (bootstrap, rest) = raw.split_first_chunk::<64>().unwrap();
+    let (session, end) = rest[1..].split_first_chunk::<64>().unwrap();
+    ensure!(
+        rest[0] == b'\n'
+            && end == b"\n"
+            && lower_hex(bootstrap)
+            && lower_hex(session)
+            && bootstrap != session
+            && file.read(&mut [0])? == 0,
+        "{malformed}"
+    );
+    Ok(LocalLogin::new(*bootstrap, *session))
 }
 
 /// Reads every client's token. Two clients with one token are refused: a request
@@ -219,7 +346,6 @@ fn gate(api: &ApiConfig) -> Result<Gate> {
 impl Config {
     fn validate(&self) -> Result<()> {
         let paths = [
-            ("proxySecretFile", &self.proxy_secret_file),
             ("socket", &self.socket),
             ("hubSocket", &self.hub_socket),
             ("stateDir", &self.state_dir),
@@ -413,10 +539,7 @@ fn read_secret(path: &Path, what: &str) -> Result<Box<[u8]>> {
         .with_context(|| format!("cannot read {what} file {}", path.display()))?;
     let secret = raw.trim_ascii_end();
     ensure!(
-        secret.len() == 64
-            && secret
-                .iter()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        secret.len() == 64 && lower_hex(secret),
         "{what} file {} malformed",
         path.display()
     );
@@ -430,6 +553,7 @@ mod tests {
     use super::*;
 
     const SECRET: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const LOCAL_NAME: &str = "wb-00112233445566778899aabbccddeeff.localhost";
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -454,11 +578,28 @@ mod tests {
             });
             Fixture { dir, cfg }
         }
+        fn make_local(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+
+            self.cfg.as_object_mut().unwrap().remove("trustedProxy");
+            self.cfg.as_object_mut().unwrap().remove("proxySecretFile");
+            self.cfg["publicOrigin"] = json!(format!("http://{LOCAL_NAME}:8090"));
+            self.cfg["socket"] = json!(self.dir.path().join("web.sock"));
+            self.cfg["hubSocket"] = json!(self.dir.path().join("hub.sock"));
+            let path = self.dir.path().join("login");
+            std::fs::write(&path, format!("{SECRET}\n{TOKEN}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            self.cfg["localSecretFile"] = json!(path);
+        }
 
         fn load(&self) -> Result<(Config, Floor, Option<Gate>)> {
+            self.load_mode(false)
+        }
+
+        fn load_mode(&self, local: bool) -> Result<(Config, Floor, Option<Gate>)> {
             let path = self.dir.path().join("web.json");
             std::fs::write(&path, self.cfg.to_string()).unwrap();
-            load(&path)
+            load(&path, local)
         }
 
         fn secret(&self, content: &str) -> &Self {
@@ -476,7 +617,10 @@ mod tests {
         assert!(cfg.attach_command.is_none());
         assert_eq!(floor.expected_origin, "https://wb.example.org");
         assert_eq!(floor.expected_host, "wb.example.org");
-        assert_eq!(&*floor.secret, SECRET.as_bytes());
+        let Access::Proxy { secret, .. } = floor.access else {
+            panic!("expected proxy authentication");
+        };
+        assert_eq!(&*secret, SECRET.as_bytes());
     }
 
     #[test]
@@ -516,7 +660,10 @@ mod tests {
         let mut f = Fixture::new();
         f.cfg["trustedProxy"] = json!("::ffff:192.0.2.1");
         let (_, floor, _) = f.load().unwrap();
-        assert_eq!(floor.trusted_proxy, "192.0.2.1".parse::<IpAddr>().unwrap());
+        let Access::Proxy { address, .. } = floor.access else {
+            panic!("expected proxy authentication");
+        };
+        assert_eq!(address, "192.0.2.1".parse::<IpAddr>().unwrap());
     }
 
     #[test]
@@ -525,6 +672,132 @@ mod tests {
             let mut f = Fixture::new();
             f.cfg.as_object_mut().unwrap().remove(key);
             assert!(f.load().is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn local_needs_both_socket_paths_explicitly() {
+        for missing in ["socket", "hubSocket"] {
+            let mut f = Fixture::new();
+            f.make_local();
+            f.cfg.as_object_mut().unwrap().remove(missing);
+            assert!(f.load_mode(true).is_err(), "omitting {missing}");
+        }
+    }
+
+    #[test]
+    fn local_requires_opt_in_and_matching_loopback_http_origin() {
+        let mut f = Fixture::new();
+        f.make_local();
+        f.cfg["trustedProxy"] = json!("127.0.0.1");
+        f.cfg["proxySecretFile"] = json!(f.dir.path().join("secret"));
+        assert!(f.load().is_err(), "served mode refuses local credentials");
+        assert!(
+            f.load_mode(true).is_err(),
+            "proxy config cannot be downgraded"
+        );
+        f.cfg.as_object_mut().unwrap().remove("trustedProxy");
+        assert!(f.load_mode(true).is_err(), "partial proxy config");
+        f.cfg.as_object_mut().unwrap().remove("proxySecretFile");
+        assert!(f.load().is_err(), "no implicit local mode on loopback");
+        let origin = format!("http://{LOCAL_NAME}:8090");
+        let default_port = format!("http://{LOCAL_NAME}");
+        for (listen, origin, allowed) in [
+            ("127.0.0.1:8090", origin.as_str(), true),
+            ("[::1]:80", &default_port, true),
+            ("0.0.0.0:8090", &origin, false),
+            ("[::]:8090", &origin, false),
+            ("192.0.2.1:8090", &origin, false),
+            ("127.0.0.2:8090", &origin, false),
+            ("127.0.0.1:8091", &origin, false),
+            ("127.0.0.1:8090", "http://127.0.0.1:8090", false),
+            (
+                "127.0.0.1:8090",
+                "http://wb-00112233445566778899aabbccddeeff.example:8090",
+                false,
+            ),
+            (
+                "127.0.0.1:8090",
+                "http://wb-ABCDEF0123456789abcdef0123456789.localhost:8090",
+                false,
+            ),
+            ("127.0.0.1:8090", "http://wb-123.localhost:8090", false),
+            ("127.0.0.1:8090", "http://*.localhost:8090", false),
+            ("127.0.0.1:8090", "http://localhost:8090", false),
+            (
+                "127.0.0.1:8090",
+                "https://wb-00112233445566778899aabbccddeeff.localhost:8090",
+                false,
+            ),
+            ("127.0.0.1:0", &default_port, false),
+        ] {
+            f.cfg["listen"] = json!(listen);
+            f.cfg["publicOrigin"] = json!(origin);
+            assert_eq!(f.load_mode(true).is_ok(), allowed, "{listen} {origin}");
+        }
+    }
+
+    #[test]
+    fn served_socket_defaults_apply_only_to_missing_fields() {
+        for field in ["socket", "hubSocket"] {
+            let mut f = Fixture::new();
+            for bad in [json!(""), Value::Null] {
+                f.cfg[field] = bad;
+                assert!(f.load().is_err(), "{field}");
+            }
+        }
+    }
+
+    #[test]
+    fn local_never_binds_a_second_http_listener() {
+        let mut f = with_api();
+        f.make_local();
+        assert!(f.load_mode(true).is_err());
+        f.cfg["api"]["listen"] = json!("127.0.0.1:8091");
+        assert!(f.load_mode(true).is_err());
+    }
+
+    #[test]
+    fn local_credentials_must_be_private_regular_and_exactly_two_independent_keys() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let mut f = Fixture::new();
+        f.make_local();
+        let path = f.dir.path().join("login");
+        // The build sandbox intentionally forbids chmod(S_ISUID), even on our own file.
+        assert!(!private_login_permissions(0o4600));
+        for mode in [0o640, 0o604, 0o700] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(f.load_mode(true).is_err(), "mode {mode:o}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = f.dir.path().join("link");
+        symlink(&path, &link).unwrap();
+        for value in [
+            json!(link),
+            json!(f.dir.path()),
+            json!("login"),
+            Value::Null,
+        ] {
+            f.cfg["localSecretFile"] = value;
+            assert!(f.load_mode(true).is_err());
+        }
+        f.cfg.as_object_mut().unwrap().remove("localSecretFile");
+        assert!(f.load_mode(true).is_err());
+        f.cfg["localSecretFile"] = json!(path);
+        for contents in [
+            format!("{SECRET}\n{SECRET}\n"),
+            format!("{SECRET}\n{TOKEN}"),
+            format!("{SECRET}\n{TOKEN}\n\n"),
+            format!("{SECRET} {TOKEN}\n"),
+            format!("{}\n{TOKEN}\n", SECRET.to_ascii_uppercase()),
+            format!("{SECRET}\n{}\n", "z".repeat(64)),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            let err = format!("{:#}", f.load_mode(true).err().unwrap());
+            assert!(
+                err.contains("localSecretFile") && !err.contains(SECRET) && !err.contains(TOKEN)
+            );
         }
     }
 

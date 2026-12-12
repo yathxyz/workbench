@@ -25,6 +25,21 @@
         inherit vendor edwin-web;
         edwinLicense = "${edwin}/LICENSE";
       };
+      workbench-local = pkgs.runCommandCC "workbench-local" {
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        meta.mainProgram = "workbench-local";
+      } ''
+        lib=$out/share/workbench
+        mkdir -p "$lib" "$out/bin"
+        $CC -std=c11 -O2 -Wall -Wextra -Werror ${./nix/local-supervisor.c} -o "$lib/wb-local-supervisor"
+        cp ${./nix/local.py} "$lib/local.py"
+        cp ${./nix/local_dirs.py} "$lib/local_dirs.py"
+        makeWrapper ${pkgs.python3}/bin/python3 "$out/bin/workbench-local" \
+          --add-flags "-I $lib/local.py" \
+          --prefix PATH : ${pkgs.lib.makeBinPath [ workbench edwind pkgs.bashInteractive ]} \
+          --suffix PATH : ${pkgs.xdg-utils}/bin \
+          --set WB_WEB_ROOT ${workbench-web} --set WB_EDWIN_WEB_ROOT ${edwin-web}
+      '';
       # What a release profile holds (N-12): the binaries, the web root and the commit they came from.
       release = pkgs.runCommand "workbench-release" { } ''
         mkdir $out
@@ -35,12 +50,18 @@
       '';
     in
     {
+      apps.${system}.default = {
+        type = "app";
+        program = "${workbench-local}/bin/workbench-local";
+      };
+
       packages.${system} = {
         default = workbench;
         inherit
           edwin-web
           edwind
           workbench
+          workbench-local
           workbench-web
           vendor
           release
@@ -64,6 +85,7 @@
           edwind
           edwin-web
           workbench
+          workbench-local
           workbench-web
           ;
       };

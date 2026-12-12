@@ -548,7 +548,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
 - **Authority, stated explicitly:** any process running as the service user that can reach web.sock gets the full board tool set (`run_in_shell`, `publish_artifact`, `create_node`, …) through the leader tab. That is the authority such a process already holds.
 
 ### 3.3.1 `edit.sock` (the `wb` CLI and frames to edwind)
-- **Socket:** `/run/edwind/edit.sock`, created by edwind (`edwin/server/launch.mts`) in the `RuntimeDirectory` of the host's `edwind.service` (Edwin's `services.edwind`; Workbench neither runs nor ships edwind); directory 0700, socket 0600, no `SO_PEERCRED` (Node has none): the file permissions admit the same peers, `uid ∈ {geteuid(), 0}`, and edwind refuses to start unless the directory and socket are its own with those modes. NDJSON with the same `MAX_LINE` as hub.sock and web.sock; the messages are those of the edwind spec §7 (`hello`/`welcome`, `open`, `edit`/`ack`/`edits`, `save`, `call`/`result`, `image?`/`image`/`var`, and since E2 `ask`/`answer`, `interrupt`, `display`, `notes`, and the `sample` family wb-web forwards). Every `call` runs on a thread of the server image (edwind spec §4.8): a `call{form}` or a `(:where 'server)` command may block, ask its frame for input, time out (2 s for frames, 30 s for `wb`) or stop in the debugger; `edwin/README.md` Step E2 has the scheduler's rules.
+- **Socket:** in a served deployment, `/run/edwind/edit.sock` in the `RuntimeDirectory` of the host's `edwind.service` (Edwin's `services.edwind`); the local launcher starts the packaged edwind on a private runtime socket. Directory 0700, socket 0600, no `SO_PEERCRED` (Node has none): the file permissions admit the same peers, `uid ∈ {geteuid(), 0}`, and edwind refuses to start unless the directory and socket are its own with those modes. NDJSON with the same `MAX_LINE` as hub.sock and web.sock; the messages are those of the edwind spec §7 (`hello`/`welcome`, `open`, `edit`/`ack`/`edits`, `save`, `call`/`result`, `image?`/`image`/`var`, and since E2 `ask`/`answer`, `interrupt`, `display`, `notes`, and the `sample` family wb-web forwards). Every `call` runs on a thread of the server image (edwind spec §4.8): a `call{form}` or a `(:where 'server)` command may block, ask its frame for input, time out (2 s for frames, 30 s for `wb`) or stop in the debugger; `edwin/README.md` Step E2 has the scheduler's rules.
 - **Authority, stated explicitly:** any process running as the service user that can reach edit.sock runs arbitrary code as the service user: `call` with a `form` and `wb eval` evaluate Scheme on the server image, which can open, edit and save any file the unit can write. That is the authority such a process already holds.
 - **Frames (`/edit`, edwind spec R9.16, R9.17):** each browser tab opens one WebSocket to `/edit`, behind the same floor as `/pty`, and wb-web (`relay_edit.rs`) opens one `edit.sock` connection for it. The relay parses nothing: a text frame is a line and a line is a text frame, so the browser sends `hello` with `kind: "frame"` itself. A binary frame or a text frame holding a newline closes 1003; a frame or line over `MAX_LINE` closes 1009; no `editSocket` or a failed connect closes 1013; edwind closing its end closes 1011; wb-web stopping closes 1012. The frame runtime is served under `/edwin/` (§3.5.5).
 
@@ -1123,7 +1123,7 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 
 ### 3.6 Auth floor (wb-web TCP listener; every request and upgrade, static files and 404s included)
 
-The middleware is added last, so it wraps every route and the fallback. Checks run in this order, and any failure is 403 `{"error":"forbidden"}` with the reason logged:
+The middleware is added last, so it wraps every route and the fallback. In a served deployment checks run in this order, and any failure is 403 `{"error":"forbidden"}` with the reason logged:
 1. **Source:** the TCP peer IP (`to_canonical()`) equals `trustedProxy`. `X-Forwarded-For` is never read.
 2. **Target:** the request target is origin-form.
 3. **Secret:** there is exactly one `X-Workbench-Proxy-Secret` header, it is 64 lowercase hex characters, and it matches by `subtle::ConstantTimeEq`.
@@ -1139,6 +1139,14 @@ Only after the floor passes can a request get 404 (unknown upgrade path; only `/
 **Caddy:** `header_up X-Workbench-Proxy-Secret {env.CADDY_UPSTREAM_SECRET_WORKBENCH}` sets the header, overwriting any client value. Never use `{$VAR}`, which is adapt-time and leaks into `GET /config/`.
 
 **No test bypass.** Tests run Caddy as the proxy with `trustedProxy=127.0.0.1`.
+
+**Single-user local mode:** `wb-web --config PATH --local` admits only loopback peers on the configured, per-launch `wb-<32 hex digits>.localhost` browser authority.
+The launcher generates independent random sign-in and session values in an owner-only state file.
+One successful sign-in exchanges the link's key for a host-only HttpOnly, SameSite=Strict session cookie and redirects to a clean `/`.
+Every other browser request, including static assets and WebSocket upgrades, requires the current session cookie; absent or invalid credentials get 401.
+The target, Host and Origin checks still apply; neither an incoming header nor a loopback address selects local mode.
+Rotating the hostname matters even on an ephemeral port: cookies are not isolated by port.
+See [Running Workbench](running.md) for the foreground launcher.
 
 ### 3.7 Configuration, child environment, `wb` discovery
 
@@ -1162,7 +1170,7 @@ Only after the floor passes can a request get 404 (unknown upgrade path; only `/
   "refusePaths": ["/home/alice/.ssh", "/home/alice/.config/systemd", "/home/alice/.local/share/systemd"]
 }
 ```
-- `listen`, `publicOrigin`, `trustedProxy`, `proxySecretFile`, `stateDir`, `webRoot`, `boardsDir`, `notesDir` and `host` are required. `socket` and `hubSocket` default to the values shown.
+- `listen`, `publicOrigin`, `stateDir`, `webRoot`, `boardsDir`, `notesDir` and `host` are required. Served mode requires `trustedProxy` and `proxySecretFile` and defaults `socket` and `hubSocket` to the values shown. Explicit `--local` (§3.6) refuses both proxy settings and `api`; it requires `socket`, `hubSocket` and `localSecretFile`.
 - **Validation** refuses to start the web when:
   - any path is not absolute, or `socket` or `hubSocket` is 108 bytes or longer;
   - `host` does not match `[A-Za-z0-9][A-Za-z0-9._-]*` (it names the board file);
@@ -1971,7 +1979,8 @@ An explicitly bound folder uses its own configured HTTP(S) base including its ow
 
 ### 8.1 Assets and boundary
 - Workbench is a **shell-equivalent surface for the service user on the host**. Every authenticated browser, and every process running as the service user, can run anything that user can.
-- The design therefore protects three things:
+- The following controls describe a served NixOS deployment, not the explicitly trusted single-user machine in §3.6.
+- The served deployment protects three things:
   1. **the edge:** only users authenticated by the reverse proxy reach wb-web;
   2. **escalation out of the service user's shell:** cards run under `NoNewPrivileges` and cannot reach the user manager;
   3. **availability and integrity** of sessions and of the host's other workloads.

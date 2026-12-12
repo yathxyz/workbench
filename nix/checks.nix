@@ -8,6 +8,7 @@
   edwind,
   edwin-web,
   workbench,
+  workbench-local,
   workbench-web,
 }:
 let
@@ -62,10 +63,21 @@ let
       cp -r node_modules $out/
     '';
   };
+  chromiumEnv = {
+    WB_PLAYWRIGHT = "${pkgs.playwright-driver}/index.mjs";
+    # Chromium and its headless shell; the default launch uses the headless shell.
+    PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers.override {
+      withFirefox = false;
+      withWebkit = false;
+    };
+    PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+    # Fallback fonts only: the page must render with the fonts wb-web serves.
+    FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.liberation_ttf ]; };
+  };
   uiCheck =
     name: sections: prefix:
     pkgs.runCommand name
-      {
+      (chromiumEnv // {
         nativeBuildInputs = [
           pkgs.nodejs
           pkgs.python3
@@ -76,20 +88,11 @@ let
           workbench.fake
           edwind
         ];
-        WB_PLAYWRIGHT = "${pkgs.playwright-driver}/index.mjs";
         WB_HARNESS = "${tests}/harness.py";
         WB_WEB_ROOT = "${workbench-web}";
         WB_EDWIN_WEB_ROOT = "${edwin-web}";
         WB_UI_PREFIX = if prefix then "1" else "0";
-        # Chromium and its headless shell; the default launch uses the headless shell.
-        PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers.override {
-          withFirefox = false;
-          withWebkit = false;
-        };
-        PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
-        # Fallback fonts only: the page must render with the fonts wb-web serves.
-        FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.liberation_ttf ]; };
-      }
+      })
       ''
         export HOME=$TMPDIR BASH=${pkgs.bashInteractive}/bin/bash WB_UI_SHOTS="$out"
         mkdir -p "$WB_UI_SHOTS"
@@ -248,6 +251,41 @@ in
 
   # A separate, focused pass exercises the same UI behind a path-stripping reverse proxy.
   ui-prefix = uiCheck "workbench-ui-prefix" [ ] true;
+
+  # A fresh user launches the exported app in the sandbox. Capture desktop opens without invoking a real desktop.
+  local =
+    let
+      system = pkgs.stdenv.hostPlatform.system;
+      python = "${pkgs.python3}/bin/python3";
+      localTools = "${workbench-local}/share/workbench";
+      opener = pkgs.writeShellScriptBin "xdg-open" ''
+        set -eu
+        test "$#" -eq 1
+        printf '%s\n' "$1" > "$HOME/.opened-url.next"
+        mv "$HOME/.opened-url.next" "$HOME/.opened-url"
+      '';
+      check = pkgs.writeShellScript "check-local-workbench" ''
+        set -eu
+        export HOME="$TMPDIR/home"
+        unset XDG_STATE_HOME
+        mkdir -m 700 "$HOME"
+        cd "$HOME"
+        ${python} -I ${../tests/local_dirs.py} ${localTools}
+        ${python} -I ${../tests/local_startup.py} ${localTools}
+        ${python} -I ${../tests/local_lifetime.py} ${python} -I ${localTools}/local.py
+        export PATH="${opener}/bin:$PATH"
+        exec ${pkgs.nodejs}/bin/node ${../tests/ui/local.mts} ${self.apps.${system}.default.program}
+      '';
+    in
+    pkgs.runCommand "workbench-local-check" chromiumEnv ''
+      # The Nix sandbox's / may belong to an unmapped UID. Give the fixture a real
+      # user-owned root instead of exempting build directories from launcher checks.
+      timeout --kill-after=3s 115s ${pkgs.bubblewrap}/bin/bwrap --unshare-user \
+        --ro-bind /nix/store /nix/store --ro-bind /etc /etc --ro-bind /bin /bin \
+        --ro-bind /proc /proc --dev /dev --perms 01777 --tmpfs /tmp \
+        --bind "$TMPDIR" /build --setenv TMPDIR /build --chdir /build ${check}
+      touch "$out"
+    '';
 
   # lib.adapterCheck against the stub, so the probe and its plumbing run here too; the real
   # adapters run in the consumer's flake.
