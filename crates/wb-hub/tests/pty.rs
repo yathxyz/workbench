@@ -684,18 +684,16 @@ fn an_open_sizes_only_a_sole_viewer_and_the_last_resize_wins() {
     );
 }
 
-/// A child that prints `W<n>=<rows> <cols>.` on every SIGWINCH. `wait` returns on each
-/// trapped signal, so none is merged with the next.
-fn winch_counter(alt_screen: bool) -> String {
-    let alt = if alt_screen {
-        r"printf '\033[?1049h';"
-    } else {
-        ""
-    };
-    format!(
-        "trap 'n=$((n+1)); echo W$n=$(stty size).' WINCH; {alt} echo READY$((6*7)); \
-         sleep 1000 & while :; do wait $!; done"
-    )
+/// Run the signal probe in the foreground on the session's controlling terminal.
+fn winch_counter(option: &str) -> [&str; 6] {
+    [
+        "bash",
+        "-c",
+        r#"exec python3 -c "$@""#,
+        "winch-counter",
+        include_str!("common/winch_counter.py"),
+        option,
+    ]
 }
 
 /// Collects output of `sid` until WINCH number `upto` is reported; returns every
@@ -727,7 +725,7 @@ fn winch(n: u32, size: &str) -> (u32, String) {
 fn borrowed_open_does_not_size_or_nudge_the_alternate_screen() {
     let hub = Hub::start();
     let mut owner = hub.connect();
-    let first = owner.spawn("borrowed-alt", &["bash", "-c", &winch_counter(true)]);
+    let first = owner.spawn("borrowed-alt", &winch_counter("--alt"));
     owner.output_until("borrowed-alt", "READY42");
     owner.ok(json!({"t": "pty.detach", "sid": "borrowed-alt"}));
 
@@ -784,7 +782,7 @@ fn borrowed_pty_commands_require_the_attached_incarnation() {
 fn an_attach_to_the_alternate_screen_nudges_with_exactly_two_winches() {
     let hub = Hub::start();
     let mut a = hub.connect();
-    a.spawn("alt", &["bash", "-c", &winch_counter(true)]);
+    a.spawn("alt", &winch_counter("--alt"));
     a.output_until("alt", "READY42");
 
     let mut b = hub.connect();
@@ -802,16 +800,28 @@ fn an_attach_to_the_alternate_screen_nudges_with_exactly_two_winches() {
 fn an_attach_to_the_primary_screen_sends_no_winch_nor_does_an_unchanged_size() {
     let hub = Hub::start();
     let mut a = hub.connect();
-    a.spawn("prim", &["bash", "-c", &winch_counter(false)]);
+    a.spawn("prim", &winch_counter("--gated"));
     a.output_until("prim", "READY42");
 
     let mut b = hub.connect();
     assert_eq!(b.attach("prim")["t"], "ok");
     let resize = |cols, rows| json!({"t": "pty.resize", "sid": "prim", "cols": cols, "rows": rows});
+    // The actor processes this input after the attach (or unchanged resize).
+    // Check before the real resize: two pending standard signals could coalesce.
+    let assert_quiet = |b: &mut Client| {
+        b.input("prim", "\n");
+        let report = b.output_until("prim", ".");
+        assert!(report.contains("pending=0."), "{report:?}");
+    };
+    assert_quiet(&mut b);
     b.send(&resize(100, 30));
+    b.input("prim", "\n");
     assert_eq!(winches(&mut b, "prim", 1), [winch(1, "30 100")]);
     b.send(&resize(100, 30));
+    assert_quiet(&mut b);
     b.send(&resize(100, 31));
+    // Deliver the next resize before the counter can return to waiting for it.
+    b.input("prim", "\n");
     assert_eq!(winches(&mut b, "prim", 2), [winch(2, "31 100")]);
 }
 
@@ -819,7 +829,7 @@ fn an_attach_to_the_primary_screen_sends_no_winch_nor_does_an_unchanged_size() {
 fn a_resize_during_the_nudge_cancels_its_restore() {
     let hub = Hub::start();
     let mut a = hub.connect();
-    a.spawn("nc", &["bash", "-c", &winch_counter(true)]);
+    a.spawn("nc", &winch_counter("--alt"));
     a.output_until("nc", "READY42");
 
     let mut b = hub.connect();
