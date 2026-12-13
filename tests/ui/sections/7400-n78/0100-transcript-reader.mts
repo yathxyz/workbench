@@ -32,6 +32,16 @@ export default async function run({
     const left = await D.locator('#mesh-list').evaluate(e => e === document.activeElement);
     check('N78: Shift-Tab reaches the reader; editor keys stay inside, insert and undo cannot change text, and leader Escape returns to the list',
       tabbed && unchanged && stayed && left, { tabbed, unchanged, stayed, left });
+    const refusesWrites = await D.evaluate(async () => {
+      const { Ed, L } = window, { frame } = window.__canvas.live.$agents.backend.transcript;
+      for (const [command, args] of [['save-buffer', []], ['write-file', ['transcript-probe.txt']]] as const) {
+        try { await Ed.withFrame(frame, () => L.call(command, [...args])); }
+        catch (e) { if (e instanceof Error && e.message.includes('Agent transcripts do not visit files')) continue; }
+        return false;
+      }
+      return true;
+    });
+    check('N78: native save and write-file cannot publish the transcript', refusesWrites);
 
     const say = async (text: string) => { await D.fill(composer, text); await D.press(composer, 'Enter'); };
     g.hold = true;
@@ -133,15 +143,17 @@ export default async function run({
       updated === prefix + tool.replace('Projection', 'Projection with a longer title') + output + summary + 'Assistant:\n  split CRLF\n  continued\n' + suffix,
       updated.slice(prefix.length, prefix.length + 240));
 
-    await D.evaluate(() => window.L.call('kill-buffer', [window.__canvas.live.$agents.backend.transcript.buf]));
+    await D.evaluate(async () => { await window.L.call('kill-buffer', [window.__canvas.live.$agents.backend.transcript.buf]); });
     const fallback = await until(async () => await D.locator(log).count() === 1 && (await D.locator(log).textContent())?.includes('reader burst 69'), 3000);
     check('N78: killing the reader buffer immediately restores the DOM journal with its items and original diff disclosure',
       fallback && !await D.locator(reader).count() && await D.getByRole('button', { name: 'show new text', exact: true }).count() === 1);
     await D.locator('#mesh-list').focus(); await open(ids['n78-readonly']); await open(sid); await liveIdle();
+    const readerBuffer = await D.evaluateHandle(() => window.__canvas.live.$agents.backend.transcript.buf as EdwinBuffer);
     await input.focus(); await key('Control+x'); await key('b'); await key('Enter');
     const switched = await until(async () => await D.locator(log).count() === 1 && (await D.locator(log).textContent())?.includes('n78 original conversation'), 3000);
     check('N78: switching the reader frame to another buffer restores the DOM journal without waiting for activity',
-      switched && !await D.locator(reader).count());
+      switched && !await D.locator(reader).count() && await readerBuffer.evaluate(b => !window.Ed.E.buffers.includes(b)));
+    await readerBuffer.dispose();
     await D.locator('#mesh-list').focus(); await open(ids['n78-readonly']); await open(sid); await liveIdle();
   });
 }

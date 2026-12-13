@@ -1,5 +1,5 @@
 import { $, el } from '../core/dom';
-import { frBoot, FR_FONT } from '../pages/edwin';
+import { frBoot, FR_FONT, frRetireDraftBuffer } from '../pages/edwin';
 import { nativeConfirm } from '../shell/confirm';
 import { keymap } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
@@ -190,14 +190,14 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
   }
 
   function releaseFrame(edit: Edit) {
-    const { frame, buffer } = edit;
+    const { frame, buffer } = edit, version = buffer?.ver;
     if (frame) {
       frame.blur();
       heldFrames.delete(frame);
       frame.destroy();
     }
     edit.life.abort();
-    if (buffer && window.Ed.E.buffers.includes(buffer)) window.L.call('kill-buffer', [buffer]);
+    if (buffer) frRetireDraftBuffer(buffer, version!);
     edit.frame = edit.buffer = undefined;
   }
 

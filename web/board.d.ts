@@ -810,6 +810,7 @@ interface EdwinApi {
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
   clearUndo(b: EdwinBuffer): void;
+  retireOwnedBuffer?(b: EdwinBuffer, stillOwned: () => boolean): void;
   undoStep(b: EdwinBuffer): unknown;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
   // Optional on a host serving an older Edwin. Workbench never mutates Edwin's fold cache.

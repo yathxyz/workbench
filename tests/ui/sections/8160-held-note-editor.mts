@@ -52,8 +52,12 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     check('Held note body opens in a local Edwin frame with no file editing connection',
       await body() === held.body && await save.isDisabled() && editSockets.length === 0);
     await append(literal); await waitBody(draftA);
+    const retired = await frame.evaluateHandle(root => window.Ed.E.frames.find(frame => frame.root === root)!.buffer);
     await open(otherHeld.id);
     check('A second held note starts with its own body, not the previous draft', await body() === otherHeld.body);
+    check('Retargeting retires the edited Edwin buffer after parking its draft',
+      await retired.evaluate(b => !window.Ed.E.buffers.includes(b)));
+    await retired.dispose();
     await append('Draft unique to the second note.\n'); await waitBody(draftB);
     await open(held.id);
     const [refresh] = await Promise.all([
@@ -65,14 +69,15 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
       await body() === draftA && !await editor.locator('[data-held-literal]').count() && !f.noteWrites.length &&
       !requests.some(r => r.endsWith('/do-not-open-held-note')));
     await input.focus();
-    const refused = await p.evaluate(() => {
-      try { window.L.call('eval-last-sexp'); } catch (error) {
-        if (!(error instanceof Error) || !error.message.includes('plain text')) return false;
-        try { window.L.call('write-file', ['held-note-editor-probe.txt']); } catch (write) {
-          return write instanceof Error && write.message.includes('does not visit a file');
-        }
-      }
-      return false;
+    const refused = await p.evaluate(async () => {
+      const refuses = async (command: string, args: string[], message: string) => {
+        try { await window.L.call(command, args); }
+        catch (error) { return error instanceof Error && error.message.includes(message); }
+        return false;
+      };
+      return await refuses('eval-last-sexp', [], 'plain text') &&
+        await refuses('save-buffer', [], 'does not visit a file') &&
+        await refuses('write-file', ['held-note-editor-probe.txt'], 'does not visit a file');
     });
     check('Native eval and file-write commands cannot execute or export the held buffer', refused);
 

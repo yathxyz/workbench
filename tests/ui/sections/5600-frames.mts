@@ -35,6 +35,14 @@ await section('frames', async () => {
 
   // (a) two tabs on one page: A makes the page, B opens the board once the page is saved with its buffer id
   const A2 = await dpage(); await A2.bringToFront(); await online(A2);
+  check('Served Edwin boots with its commands available but no shipped Scheme source buffers', await A2.evaluate(() =>
+    window.L.isCommand(window.L.get('save-buffer')) && !window.Ed.E.buffers.some(b => ['emacs.scm', 'evil.scm', 'init.scm'].includes(b.name))));
+  const empty = await mk(A2, 'fr-empty-migration', '', 12000, 12000);
+  const emptyBuf = await bufOf(A2, empty);
+  check('Migrating an empty inline page saves a real empty file through the replica',
+    emptyBuf === 'notes/fr-empty-migration.md' && readNote(emptyBuf) === '');
+  await A2.evaluate(id => { window.__canvas.removeNode(id); }, empty);
+  await settled(A2);
   const two = await mk(A2, 'fr-two', '# fr-two\n\nline one\nline two', 12000, 12000);
   const twoBuf = await bufOf(A2, two); await settled(A2);
   const B2 = await dpage(); await online(B2);
