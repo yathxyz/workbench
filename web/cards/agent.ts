@@ -913,7 +913,7 @@ export class AcpBackend implements CardBackend {
       this.L.ta.readOnly = true; this.editorAvailability(); this.schedule();
     } catch (e) {
       this.editor = null;
-      try { frame?.destroy(); } finally { if (buf) { ACP_DRAFTS.delete(buf); L.call('kill-buffer', [buf]); } root.remove(); }
+      try { frame?.destroy(); } finally { if (buf) { ACP_DRAFTS.delete(buf); buf.text = ''; L.call('kill-buffer', [buf]); } root.remove(); }
       toast('Prompt editor: ' + (e?.message || e));
     }
   }
@@ -927,7 +927,8 @@ export class AcpBackend implements CardBackend {
     if (ed.buf.modified || text !== this.L.ta.value) this.draftEdited();
     this.L.ta.value = text; this.L.ta.readOnly = this.composerLocked;
     try { ed.frame.destroy(); } finally {
-      try { FR.L!.call('kill-buffer', [ed.buf]); } finally { ed.root.remove(); this.editorAvailability(); }
+      // The draft now lives in the textarea. Edwin asks before closing an unnamed buffer that still holds typed text.
+      try { ed.buf.text = ''; FR.L!.call('kill-buffer', [ed.buf]); } finally { ed.root.remove(); this.editorAvailability(); }
     }
     if (!this.disposed) { if (send) this.submit(); if (returnFocus) this.L.ta.focus(); this.schedule(); }
   }
