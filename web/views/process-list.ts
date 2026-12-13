@@ -13,7 +13,7 @@ async function sampleReport(seq: number, signal: AbortSignal): Promise<Sample> {
   const sync = FR.Ed?.sync;
   signal.throwIfAborted();
   if (!sync || !FR.on || !FR.online) throw new Error('The Edwin process report needs a connected edwind.');
-  const reply = await sync.call({ cmd: 'wb-process-report', args: [], ctx: {} });
+  const reply = await sync.call({ cmd: 'process-report', args: [], buf: null, ctx: {} });
   signal.throwIfAborted();
   if (reply.error && reply.error.condition !== 'bad_request')
     throw new Error(reply.error.report || 'Edwin process report unavailable.');

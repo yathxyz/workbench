@@ -1767,6 +1767,7 @@ The selected view and view-specific preferences are local to the device; a board
 A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-view "tasks" '((kind . "brain") (id . "…")))` or `(wb-open-view "graph")`.
 Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.
 `(wb-views)` returns an association list of registered view IDs and titles, including artifacts; `(cdr (assoc "graph" (wb-views)))` returns `"Graph"`.
+Both names are available before the Workbench runtime evaluates user init; guard shared init code with `bound?` because the standalone Edwin console and daemon do not define them.
 `M-x wb-open-view` completes those IDs, including on surfaces without a text frame.
 Malformed target alists signal `user-error`: only strings, finite numbers, booleans, lists and alists cross, with at most 16 nested levels, 512 list entries and 16,384 UTF-16 code units of text.
 Opening an artifact from Scheme does not grant capabilities or answer a pending prompt.
