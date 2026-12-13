@@ -101,6 +101,17 @@ export async function dpage(boot = true, options?: DaemonPageOptions): Promise<P
 export async function checkEdwinConsole(path = '/edwin/') {
   const p = await newDaemonPage({ isolated: true });
   try {
+    const rootFile = '/browser/root-console.txt';
+    if (!H.mount) await p.addInitScript(file => {
+      localStorage.setItem('wb-device', 'root-console-device');
+      localStorage.setItem('lmacs:file:root-console.txt', 'Legacy Browser file\n');
+      localStorage.setItem('edwin:layout:layout-root-console', JSON.stringify({
+        version: 2, source: location.origin, selected: 0,
+        tabs: [{ name: 'Root console', selected: 0, history: [],
+          root: { buffer: { kind: 'file', name: file }, point: 4, start: 0, hscroll: 0, previous: [] } }],
+      }));
+      sessionStorage.setItem('wb-edwin-console-pending', 'null');
+    }, rootFile);
     const response = await p.goto(ORIGIN + path);
     const online = await until(() => p.evaluate(() => window.__edwin?.state === 'online' &&
       document.querySelector('#status .st')?.textContent === 'Server connected'), 30000);
@@ -116,6 +127,17 @@ export async function checkEdwinConsole(path = '/edwin/') {
     const owner = await p.evaluate(() => (window.Ed.sync as typeof window.Ed.sync & { sock: { owner: string } }).sock.owner);
     check(`The console at ${path} attributes shared buffers to this Workbench mount`,
       owner === (ORIGIN === new URL(ORIGIN).origin ? ORIGIN : ORIGIN + '/'), owner);
+    if (!H.mount) {
+      await p.locator('#who').filter({ hasText: /device root-console-device/ }).waitFor();
+      const restored = await p.evaluate(async file => {
+        const { L } = window, frame = window.__edwin!.frame!;
+        await L.call('visit-file', [file]);
+        await L.call('layout-restore', ['root-console']);
+        return { text: frame.buffer.text, point: frame.point(), pending: sessionStorage.getItem('wb-edwin-console-pending') };
+      }, rootFile);
+      check('Root console still reads the existing device, Browser file, layout and pending handoff keys',
+        restored.text === 'Legacy Browser file\n' && restored.point === 4 && restored.pending === null, restored);
+    }
   } finally { await p.close(); }
 }
 export const ptyOf = (p: import('playwright-core').Page, id?: string | null, since = 0) => WSL.filter(w => w.p === p && w.url.endsWith('/pty') && w.t >= since && (!id || w.open?.id === id));
