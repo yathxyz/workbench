@@ -268,7 +268,7 @@ export function frBoot(): Promise<EdwinApi> {
     const booted = Ed.bootServed({ sources, transport: () => new FrameSocket(appWsUrl('/edit')), device: deviceId(), pending });
     booted.then(() => {
       if (recoveryKey && recovery) frSession.del(recoveryKey);
-      frStateChanged(Ed.sync.state); frDropSourceBuffers();
+      frStateChanged(Ed.sync.state);
     }, e => { console.warn('edwin boot', e); });
     if (commandError) throw commandError;
     // bootServed starts sync before yielding. If it failed earlier, propagate that rejection.
@@ -284,14 +284,18 @@ export function frBoot(): Promise<EdwinApi> {
   FR.booting.catch(e => { failViewCommands(e); frRuntimeFailed(e); });
   return FR.booting;
 }
-// Resolves once the runtime is booted and the socket has had its first welcome (opens need it).
-// The served boot leaves the Scheme sources it loaded open as buffers (emacs.scm, evil.scm, init.scm). Their words,
-// read with the Lisp symbol class, reach the completion popup of every page ("first." offered after "first", and RET
-// then takes it instead of continuing the list), so the board closes them: the files stay in the runtime's store.
-function frDropSourceBuffers() {
-  const Ed = FR.Ed; if (!Ed || !FR.L) return;
-  for (const b of (Ed.E.buffers as EdwinBuffer[]).slice()) if (!b.shared && /\.scm$/.test(b.name) && !b.modified) { try { FR.L.call('kill-buffer', [b]); } catch (e) { /* a shown or modified buffer stays */ } }
+
+// The text has already been handed off to Workbench. Retire only the local
+// presentation; a kill hook that edits it or adopts it as a file keeps it live.
+export function frRetireDraftBuffer(buffer: EdwinBuffer, ver: number): void {
+  const Ed = FR.Ed!, { name, mode } = buffer;
+  const owns = () => !buffer.shared && !buffer.file && !buffer.brainNote &&
+    buffer.name === name && buffer.mode === mode && buffer.ver === ver;
+  if (Ed.retireOwnedBuffer) Ed.retireOwnedBuffer(buffer, owns);
+  else if (owns() && Ed.E.buffers.includes(buffer)) FR.L!.call('kill-buffer', [buffer]);
 }
+
+// Wait for runtime boot and the first socket welcome before opening replicas.
 function frWhenReady(): Promise<unknown> { if (FR.ready && FR.online) return Promise.resolve(); return new Promise(r => FR.waiters.push(r)); }
 // edwind is known down: the first connection failed or it dropped, or the frame runtime did not load (frWhenReady
 // then waits for good)

@@ -24,7 +24,17 @@ await section('Edwin grep and recent Store files without cards', async () => {
       }
       const nativeKey = '/browser/finder-8251.md', browser = await scratchFrame('native browser file');
       browser.buffer.text = 'EdwinFinder42 outside this image’s Store';
-      await L.call('write-file', [nativeKey]);
+      let refusal: unknown;
+      try { await L.call('write-file', [nativeKey]); } catch (error) { refusal = error; }
+      if (!(refusal instanceof Error) || !refusal.message.includes('Private buffers cannot write browser files')) {
+        throw new Error(`Expected private write-file refusal, got: ${refusal instanceof Error ? refusal.message : String(refusal)}`);
+      }
+      if (browser.buffer.file !== null || Ed.Store.get(nativeKey) !== null) throw new Error('Refused write-file changed its destination');
+      // Exercise the real Browser visitor on a Workbench-owned scratch.
+      // Only this isolated test fixture opts out of privacy for its setup.
+      const wasPrivate = window.EdHost.private;
+      try { window.EdHost.private = false; await L.call('write-file', [nativeKey]); }
+      finally { window.EdHost.private = wasPrivate; }
       const nativeVisit = browser.buffer.file === nativeKey && Ed.Store.get(nativeKey) === null;
       const frame = await scratchFrame('finder fixture'); frame.buffer.text = storedText;
       await L.call('wb-store-write-file', [nativeKey]);
