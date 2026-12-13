@@ -213,8 +213,10 @@ export function frBoot(): Promise<EdwinApi> {
     window.EdHost.private = true;
     Ed.setLeaderKey(leaderKeyName());
     let commandError: unknown;
+    const beforeUserInit = Ed.hooks.beforeUserInit;
     Ed.hooks.beforeUserInit = () => {
       try {
+        beforeUserInit?.();
         if (editing) frLinkCommand();
         frKeymaps();
         installImageReports(Ed, L);

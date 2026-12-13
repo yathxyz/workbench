@@ -1,6 +1,6 @@
 # `package` tests the workspace in release; `debug-tests` also exercises the hub's debug-only hooks.
 # The harness registers wb-fake-acp (the package's `fake` output) as its `stub` agent, so every check that
-# starts it has that output on PATH; edwind and edwin-web (WB_EDWIN_WEB_ROOT) include the Workbench patch.
+# starts it has that output on PATH; edwin-web also supplies the mounted Workbench console.
 {
   pkgs,
   self,
