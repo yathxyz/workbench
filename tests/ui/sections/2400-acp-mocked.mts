@@ -121,7 +121,7 @@ await section('acp mocked', async () => {
       await restart.isVisible() && !await P.isVisible('#palette') && !opensOf(m2)[2].sent.some(m => m.t === 'kill'));
     await restart.click();
     const kill = await until(() => opensOf(m2)[2].sent.find(m => m.t === 'kill'), 5000);
-    await P.locator(`.node[data-id="${m2}"] .badge`).filter({ hasText: /ending…$/ }).waitFor();
+    await card.locator('.badge').filter({ hasText: /ending…$/ }).waitFor();
     check('Start new session keeps the old socket until its confirmed close', opensOf(m2).length === 3);
     await opensOf(m2)[2].ws.close({ code: 1000 });
     const fresh = await until(async () => { const v = await acpView(P, m2); return v?.epoch === 3000 && v.seq === 1 ? v : null; }, 10000);

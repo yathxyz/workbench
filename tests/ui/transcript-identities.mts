@@ -6,7 +6,7 @@ import { check, until } from './shared.mts';
 // A separate page: the fixture replaces only its /acp journal and the session feed on its local /rpc.
 // No fixture session, prompt, or key is sent to the hub; read closed ranges from Edwin itself.
 export async function transcriptIdentities(parent: Page) {
-  // The clock is context-wide; leave the other suite pages on real time.
+  // Playwright installs the clock (including performance.mark) on the whole context.
   const p = await newDaemonPage({ isolated: true });
   const sessions: SessionSummary[] = Array.from({ length: 19 }, (_, i) => ({
     sid: 'n81_ids_' + i, kind: 'acp', host: 'local', createdAt: 1000 + i, updatedAt: 1000 + i,
@@ -156,8 +156,9 @@ export async function transcriptIdentities(parent: Page) {
     // Keep the reader mounted across omission and same-epoch return. A choice made while
     // the session is absent belongs to a fresh cache entry, not the evicted map.
     await open(18); await toggle('Thinking:\n  survives');
-    // Admission updates SESS immediately. Exercise the key before Agents' scheduled
-    // reconciliation removes the viewer, independent of Playwright round-trip time.
+    // Snapshot admission is synchronous; Agents removes an omitted row on its
+    // next scheduled reconciliation. Exercise the real key in between, without
+    // relying on two Playwright round trips beating the browser's timer.
     await p.clock.pauseAt(new Date(await p.evaluate(() => Date.now()) + 5000));
     try {
       rpc!.send(JSON.stringify({ t: 'sessions', sessions: [] }));

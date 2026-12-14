@@ -4,13 +4,15 @@ A browser canvas of terminal and agent cards for one user on one host.
 
 - **wb-hub** owns the PTYs and the ACP agent processes. It runs as the user, holds no secrets
   and is never restarted by a deploy, so sessions outlive the web front.
-- **wb-web** serves the single-page app and relays browser WebSockets to the hub. Its browser
-  listener accepts requests only from one trusted reverse proxy, verifies the proxy's secret header
-  and checks Host and Origin. The optional `/v1` API has its own listener. Restarting wb-web never ends a session.
+- **wb-web** serves the single-page app and relays browser WebSockets to the hub. In a served
+  deployment it checks the proxy's address and secret, Host and Origin. The optional `/v1` API
+  has its own listener. Restarting wb-web never ends a session.
 - **wb** is the CLI that agents inside cards use to drive the board.
 
-The proxy in front (for example Caddy with an OIDC gate) authenticates the human; wb-web
-authenticates the proxy.
+On a trusted single-user Linux machine, **`nix run .`** starts the complete application on loopback.
+It opens the board and prints a one-time sign-in link. `--no-open` skips the desktop opener. No system service or reverse proxy is needed. Never share the link or forward the listener.
+For a served installation, the proxy authenticates the human and wb-web authenticates the proxy.
+See [Running Workbench](docs/running.md) for state directories, ports, sign-in and path-prefix deployment.
 
 [docs/DESIGN.md](docs/DESIGN.md) is the full design: protocol, threat model, units and tests.
 
@@ -23,7 +25,7 @@ this repository's documents and comments is a path in that repository.
 Requires Nix with flakes, on x86_64-linux.
 
 ```sh
-nix build .#workbench       # wb-hub, wb-web, wb, and edwind from the edwin input
+nix build .#workbench       # wb-hub, wb-web and the wb client
 nix build .#workbench-web   # the web root (SPA, the vendored terminal bundle and Edwin's frame runtime)
 nix develop                 # cargo, clippy, rustfmt, esbuild, python3, caddy, edwind (and WB_EDWIND_MAIN)
 nix flake update edwin      # move to Edwin's newest commit

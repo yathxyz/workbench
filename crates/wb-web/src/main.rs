@@ -180,20 +180,31 @@ impl Drop for Socket {
 const FEED_CAPACITY: usize = 1024;
 /// Time from SIGTERM until the process exits whatever is left.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-const USAGE: &str = "usage: wb-web --config PATH [--listen-stdin]";
+const USAGE: &str = "usage: wb-web --config PATH [--local] [--listen-stdin]";
+
+fn arguments() -> Option<(PathBuf, bool, bool)> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != "--config" {
+        return None;
+    }
+    let config = PathBuf::from(args.next()?);
+    let mut local = false;
+    let mut inherited = false;
+    for arg in args {
+        match arg.to_str()? {
+            "--local" if !local => local = true,
+            "--listen-stdin" if !inherited => inherited = true,
+            _ => return None,
+        }
+    }
+    Some((config, local, inherited))
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (config, inherited) = match args.as_slice() {
-        [flag, path] if flag == "--config" => (PathBuf::from(path), false),
-        [flag, path, listen] if flag == "--config" && listen == "--listen-stdin" => {
-            (PathBuf::from(path), true)
-        }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+    let Some((config, local, inherited)) = arguments() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
     };
     let level = std::env::var("RUST_LOG")
         .ok()
@@ -206,7 +217,7 @@ async fn main() -> ExitCode {
         .with_target(false)
         .with_max_level(level)
         .init();
-    match run(&config, inherited).await {
+    match run(&config, local, inherited).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("wb-web: {e:#}");
@@ -216,8 +227,8 @@ async fn main() -> ExitCode {
 }
 
 /// No requests are served until startup checks pass.
-async fn run(config: &Path, inherited: bool) -> Result<()> {
-    let (mut cfg, floor, gate) = config::load(config)?;
+async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
+    let (mut cfg, floor, gate) = config::load(config, local)?;
     let oidc = cfg
         .api
         .as_mut()
@@ -225,8 +236,13 @@ async fn run(config: &Path, inherited: bool) -> Result<()> {
         .map(api::Oidc::new)
         .transpose()?;
     let assets = Assets::load(&cfg.web_root, cfg.edwin_web_root.as_deref())?;
-    let (listener, api_listener) = if inherited {
-        listeners::from_stdin(cfg.listen, cfg.api.as_ref().map(|api| api.listen))?
+    let companion = local.then(|| listeners::local_companion(cfg.listen));
+    let (listener, secondary) = if inherited {
+        listeners::from_stdin(
+            cfg.listen,
+            companion.or_else(|| cfg.api.as_ref().map(|api| api.listen)),
+            local,
+        )?
     } else {
         let listener = TcpListener::bind(cfg.listen)
             .await
@@ -240,6 +256,17 @@ async fn run(config: &Path, inherited: bool) -> Result<()> {
             None => None,
         };
         (listener, api_listener)
+    };
+    let (local_listener, api_listener) = if let Some(addr) = companion {
+        // The launcher hands off both reservations. For direct starts (or a
+        // missing descriptor), independently bind or confirm family absence.
+        let listener = match secondary {
+            Some(listener) => Some(listener),
+            None => listeners::bind_local_companion(addr).await?,
+        };
+        (listener, None)
+    } else {
+        (None, secondary)
     };
     let web_sock = websock::bind(&cfg.socket)?;
     let mut term = signal(SignalKind::terminate())?;
@@ -284,7 +311,9 @@ async fn run(config: &Path, inherited: bool) -> Result<()> {
         tracing::info!("shutting down");
         let _ = stop.send(true);
     });
-    tracing::info!("listening on {}", listener.local_addr()?);
+    for listener in std::iter::once(&listener).chain(local_listener.as_ref()) {
+        tracing::info!("listening on {}", listener.local_addr()?);
+    }
     // `gate` and `api_listener` are both present or both absent: each is `cfg.api`.
     let api = match gate.zip(api_listener) {
         Some((gate, listener)) => Some(api::start(app.clone(), gate, oidc, listener)?),
@@ -292,18 +321,28 @@ async fn run(config: &Path, inherited: bool) -> Result<()> {
     };
     let wb = tokio::spawn(websock::serve(app.clone(), web_sock));
     let service = routes::app(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    let graceful = app.clone();
-    // Send successive terminal frames to the proxy without waiting for a delayed TCP ACK.
-    let listener = listener.tap_io(|stream| {
-        if let Err(error) = stream.set_nodelay(true) {
-            tracing::warn!(%error, "could not set TCP_NODELAY on frontend connection");
+    let serve = |listener: TcpListener| {
+        let graceful = app.clone();
+        let service = service.clone();
+        let listener = listener.tap_io(|stream| {
+            if let Err(error) = stream.set_nodelay(true) {
+                tracing::warn!(%error, "could not set TCP_NODELAY on frontend connection");
+            }
+        });
+        async move {
+            axum::serve(listener, service)
+                .with_graceful_shutdown(async move { graceful.stopped().await })
+                .await
         }
-    });
-    let server = axum::serve(listener, service)
-        .with_graceful_shutdown(async move { graceful.stopped().await });
+    };
     let mut sockets = app.sockets.subscribe();
     let served = async {
-        server.into_future().await?;
+        tokio::try_join!(serve(listener), async {
+            if let Some(listener) = local_listener {
+                serve(listener).await?;
+            }
+            Ok(())
+        })?;
         let _ = sockets.wait_for(|n| *n == 0).await;
         if let Some(api) = api {
             let _ = api.await;
