@@ -20,8 +20,8 @@ interface AcpMockOpts {
 // agent. `script(s, n)` answers the n-th open of a card; `s.on` takes the frames after it.
 await section('acp mocked', async () => {
   const P = await ctx.newPage(); watchErrors(P);
-  let rpc: TailPw.WebSocketRoute;
-  await routeSocket(P, /\/rpc$/, ws => { ws.connectToServer(); rpc = ws; });
+  const rpc = Promise.withResolvers<TailPw.WebSocketRoute>();
+  await routeSocket(P, /\/rpc$/, ws => { ws.connectToServer(); rpc.resolve(ws); });
   const socks: AcpMockSock[] = []; let script: (s: AcpMockOpen, n: number) => void = () => {};
   await routeSocket(P, /\/acp$/, ws => {
     const s: AcpMockSock = { ws, sent: [] }; socks.push(s);
@@ -47,6 +47,27 @@ await section('acp mocked', async () => {
     const v1b = await until(async () => { const v = await acpView(P, m1); return v!.promptable ? v : null; }, 5000), o2 = opensOf(m1)[1]?.open;
     check('F-A4 (mocked): an open that gets not_found makes one socket and shows No session; Start new session opens again with agent and cwd from since 0',
       n1 === 1 && !('agent' in opensOf(m1)[0].open!) && v1!.st === 'exited' && /No session for this card/.test(v1!.state) && !!v1b && o2?.agent === 'stub' && o2.cwd === ACWD && o2.since === 0, JSON.stringify({ n1, v1: v1 && { st: v1.st, state: v1.state }, o2 }));
+    // Both sockets publish the same hub facts. Hold back the registry's setup
+    // snapshot until the attached stream has already made the composer ready.
+    const composer = P.locator(`.node[data-id="${m1}"] .ag-in textarea`);
+    await P.evaluate(id => window.__canvas.jumpNode(window.__canvas.S.nodes[id]), m1);
+    await composer.fill('Draft ');
+    const setup = info(m1, 500, 1);
+    setup.acp.activity = 'setup';
+    const witness = info(`${m1}-barrier`, 501, 2), ws = await rpc.promise;
+    ws.send(JSON.stringify({ t: 'sessions', sessions: [setup, witness] }));
+    await P.waitForFunction(id => !!window.__canvas.SESS[id], witness.sid);
+    await acpView(P, m1); // wait for any pending paint, including an erroneous disable/blur
+    await P.keyboard.press('h');
+    check('A late setup snapshot cannot take the keyboard from a live ACP draft',
+      await composer.inputValue() === 'Draft h' && await composer.evaluate(el => el === document.activeElement));
+    const authenticating = info(m1, 500, 3);
+    authenticating.acp.activity = 'setup';
+    ws.send(JSON.stringify({ t: 'session', session: authenticating }));
+    await P.waitForFunction(id => window.__canvas.SESS[id]?.acp?.headSeq === 3, m1);
+    await acpView(P, m1);
+    check('A newer setup publication still disables the composer and preserves its draft',
+      await composer.isDisabled() && await composer.inputValue() === 'Draft h');
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m1);
 
     // F-A5 and F-A1: a prompt lost with its socket stays in the composer; the reconnect sends since and epoch; reset clears
@@ -56,7 +77,7 @@ await section('acp mocked', async () => {
         send(s, hello(s.open.id, 1000, 3), ev(3, 'update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'still here' }, messageId: 'x' } }), { t: 'replayed', head: 3, truncated: false });
       } else if (n === 3) {
         send(s, hello(s.open.id, 1000, 2, { reset: true }), ev(1, 'spawn', { pid: 2, via: 'new' }), ev(2, 'permission', { toolCall: { toolCallId: 't1', title: 'Read fixture', kind: 'read' }, options: [{ optionId: 'n', name: 'Reject', kind: 'reject_once' }] }), { t: 'replayed', head: 2, truncated: false });
-        s.on = o => { if (o.t === 'permission') send(s, { t: 'error', error: 'stale', code: 'stale', rid: o.rid }); if (o.t === 'kill' && o.forget) setTimeout(() => s.ws.close({ code: 1000 }), 300); };
+        s.on = o => { if (o.t === 'permission') send(s, { t: 'error', error: 'stale', code: 'stale', rid: o.rid }); };
       } else send(s, hello(s.open.id, 3000, 1, { state: 'done', seen: 0 }), ev(1, 'spawn', { pid: 3, via: 'new' }), { t: 'replayed', head: 1, truncated: false });
     };
     const m2 = await P.evaluate((cwd: string) => window.__canvas.addNode({ kind: 'acp', name: 'm2', agent: 'stub', cwd, x: 3000, y: 3400, w: 560, h: 420 }).id, ACWD);
@@ -99,10 +120,15 @@ await section('acp mocked', async () => {
     check('Starting a new ACP session requires native confirmation before it ends the live one',
       await restart.isVisible() && !await P.isVisible('#palette') && !opensOf(m2)[2].sent.some(m => m.t === 'kill'));
     await restart.click();
-    const fresh = await until(async () => { const v = await acpView(P, m2); return v!.epoch === 3000 ? v : null; }, 10000), o4 = opensOf(m2)[3]?.open, badges = await P.evaluate(() => [...new Set(window.__m3)]);
-    const kill = opensOf(m2)[2].sent.find(m => m.t === 'kill'), seen = await until(() => opensOf(m2)[3]?.sent.find(m => m.t === 'seen'), 5000);
+    const kill = await until(() => opensOf(m2)[2].sent.find(m => m.t === 'kill'), 5000);
+    await P.locator(`.node[data-id="${m2}"] .badge`).filter({ hasText: /ending…$/ }).waitFor();
+    check('Start new session keeps the old socket until its confirmed close', opensOf(m2).length === 3);
+    await opensOf(m2)[2].ws.close({ code: 1000 });
+    const fresh = await until(async () => { const v = await acpView(P, m2); return v?.epoch === 3000 && v.seq === 1 ? v : null; }, 10000);
+    const o4 = opensOf(m2)[3]?.open, badges = await P.evaluate(() => [...new Set(window.__m3)]);
+    const seen = await until(() => opensOf(m2)[3]?.sent.find(m => m.t === 'seen'), 5000);
     check('F-A3 (mocked): Start new session sends kill forget, shows ending…, waits for the close, then opens with agent and cwd from since 0 and a fresh transcript',
-      kill?.forget === true && kill.epoch === 1000 && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
+      kill?.forget === true && kill.epoch === 1000 && badges.some(t => /ending…$/.test(t)) && !badges.some(t => /· ended$/.test(t)) && !!fresh && o4?.agent === 'stub' && o4.cwd === ACWD && o4.since === 0 && fresh.items.length === 1, JSON.stringify({ kill, badges, o4, items: fresh?.items }));
     check('§3.4.6 (mocked): a done card that is active in a visible, focused page sends seen with the head seq', seen?.seq === 1, JSON.stringify(opensOf(m2)[3]?.sent));
     await P.evaluate((id: string) => window.__canvas.removeNode(id), m2);
 
@@ -121,7 +147,7 @@ await section('acp mocked', async () => {
     check('ROB-2 (mocked): a replacement hello cannot rearm the old choice or bind the existing card to a new request',
       unavailable && await oldChoice!.evaluate(b => !b.isConnected || (b as HTMLButtonElement).disabled) &&
       !(await P.locator(`.node[data-id="${m3}"]`).getByText('New tool', { exact: true }).count()) && !opensOf(m3)[1].sent.some(m => m.t === 'permission'));
-    rpc!.send(JSON.stringify({ t: 'session', session: info(m3, 5000, 2) }));
+    ws.send(JSON.stringify({ t: 'session', session: info(m3, 5000, 2) }));
     await P.waitForFunction(id => window.__canvas.SESS[id]?.createdAt === 5000, m3);
     await P.evaluate(async id => { window.__canvas.removeNode(id); await window.L.call('wb-adopt-orphan', [id]); }, m3);
     await acpClick(P, m3, '.ag-perm button[data-kind="reject_once"]');

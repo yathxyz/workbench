@@ -42,7 +42,7 @@ await section('N81', async () => {
       return { line: t.slice(start, end < 0 ? t.length : end), col: n - start };
     };
     return { pos, end: t.length, at: at(pos), mark: buf.mark == null ? null : at(buf.mark), first: frame.root.querySelector('.ln')?.textContent,
-      inFrame: frame.root.contains(document.activeElement), selected: window.__canvas.MESH.open, undo: buf.undo.length };
+      inFrame: frame.root.contains(document.activeElement), selected: window.__canvas.MESH.open, undo: window.EdHistory.nodes(buf).length - 1 };
   });
   // Edwin virtualizes the transcript. A row outside the clipped text viewport is not evidence about a fold.
   const display = () => reader.evaluate(async root => {
@@ -57,7 +57,7 @@ await section('N81', async () => {
     const buf = window.__canvas.live.$agents.backend.transcript.buf as EdwinBuffer, t = buf.text;
     if (!window.Ed.getBufferFolds) throw new Error('N81 requires native fold readback from the pinned Edwin');
     const closed = window.Ed.getBufferFolds(buf).map(({ s }) => t.slice(t.lastIndexOf('\n', s - 1) + 1, s));
-    return { rows: rows.map(line), marked: rows.filter(e => { const mark = e.querySelector('.oe'); return mark && visible(mark); }).map(line), closed };
+    return { rows: rows.map(line), marked: rows.filter(e => { const mark = e.querySelector('.fold-ellipsis'); return mark && visible(mark); }).map(line), closed };
   });
   type Display = Awaited<ReturnType<typeof display>>;
   const has = (rows: string[], part: string) => rows.some(s => s.includes(part));

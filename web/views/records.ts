@@ -5,9 +5,9 @@ import { isHeldNote, type BrainRecord, type BrainRecordList, type HeldNote } fro
 import { createHeldNoteEditor } from './held-note';
 import type { BoardView, ViewContext } from './registry';
 import { advanceViewNavigation, viewNavigation } from './switch';
-import { validBrainId, validBrainQuery } from './targets';
+import { validBrainId, validBrainQuery, type BrainIdScheme } from './targets';
 
-export const recordTargets = ['brain', 'brain-search', 'held-notes', 'held-note', 'org-id'] as const;
+export const recordTargets = ['brain', 'brain-search', 'held-notes', 'held-note', 'org-id', 'markdown-id'] as const;
 
 const HISTORY_LIMIT = 64;
 type Place = { mode: 'search' | 'held'; q: string; selected: string | null; id: string | null };
@@ -194,10 +194,10 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     if (focusedDetail) heading.focus({ preventScroll: true });
   }
 
-  async function read(next: Place, request: AbortSignal, refreshList: boolean, orgId?: string): Promise<Snapshot> {
+  async function read(next: Place, request: AbortSignal, refreshList: boolean, identifier?: { scheme: BrainIdScheme; value: string }): Promise<Snapshot> {
     // Exact targets require only their own lookup. A token can see a node
     // without permission to search or list notes. Refresh can try both.
-    const lookup = orgId !== undefined ? brain.recordByOrgId(orgId, request) : next.id ? brain.record(next.id, request) : null;
+    const lookup = identifier ? brain.recordByIdentifier(identifier.scheme, identifier.value, request) : next.id ? brain.record(next.id, request) : null;
     const listing = !lookup || refreshList
       ? (next.mode === 'held' ? brain.heldNotes(request) : brain.records(next.q, request))
         .then(list => ({ list }), (error: unknown) => ({ error }))
@@ -218,7 +218,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
       list = { records: [{ id, kind, title, tags, trust, updated_at }], truncated: false };
     }
     const id = record ? record.id.toLowerCase() : null;
-    const preferred = orgId === undefined ? next.selected : id;
+    const preferred = identifier ? id : next.selected;
     const selected = list.records.some(row => row.id === preferred) ? preferred : list.records[0]?.id ?? null;
     return { list, record, place: { ...next, id, selected }, single, listError };
   }
@@ -278,10 +278,11 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
 
   async function prepare(target: JsonObject, request: AbortSignal) {
     const board = boardScope, base = scope === board ? place : restore();
-    const orgId = target.kind === 'org-id' ? target.id as string : undefined;
-    const next = orgId === undefined ? targetPlace(base, target) : { ...base, mode: 'search' as const, id: null };
+    const scheme = target.kind;
+    const identifier = scheme === 'org-id' || scheme === 'markdown-id' ? { scheme, value: target.id as string } as const : undefined;
+    const next = identifier ? { ...base, mode: 'search' as const, id: null } : targetPlace(base, target);
     stopReading();
-    const data = await read(next, AbortSignal.any([request, signal]), false, orgId);
+    const data = await read(next, AbortSignal.any([request, signal]), false, identifier);
     if (board !== boardScope || signal.aborted) throw new Error('The board changed while opening Records.');
     return () => { useBoard(); commit(data, 'visit'); };
   }

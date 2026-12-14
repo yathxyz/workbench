@@ -16,7 +16,7 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender, meshViewer } from './agents';
 import { graphDraw } from './graph';
 import { VIEW } from './switch';
-import { validAgendaDate, validAgendaRange, validTaskSource } from './targets';
+import { validAgendaDate, validAgendaRange, validBrainTag, validTaskSource } from './targets';
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
 let brain: ViewContext['brain'];
@@ -138,6 +138,7 @@ async function brainGroups({ arrangement, from, days }: BrainLocation, filter: B
 function brainTasksShowing() { return BT.availability === 'online'; }
 function brainTasksChrome() {
   const show = brainTasksShowing();
+  brainPane.setAttribute('aria-busy', String(BT.writing));
   $('#tk-arrangements')!.hidden = !show; brainPane.hidden = !show; $('#tk-brain-tools')!.hidden = !show;
   $('#tk-retry')!.hidden = show || BT.availability === 'checking';
   $('#tk-brain-keys')!.hidden = !show;
@@ -153,6 +154,7 @@ function brainTasksChrome() {
   $('#tk-status')!.textContent = BT.availability === 'checking' ? 'Checking brain…'
     : BT.availability === 'unconfigured' ? 'brain is not configured.'
     : BT.availability === 'offline' ? `brain is unavailable. ${BT.error}`.trim()
+    : BT.writing ? 'Saving task…'
     : BT.error || (show && !BT.groups.length ? 'Loading brain tasks…' : [
       show && BT.truncated ? 'Task list cut short: brain returned a page with no new tasks.' : '',
       BT.feedDown ? 'brain change feed unavailable. Refreshing periodically.' : '',
@@ -479,24 +481,19 @@ export async function openTaskTarget(t: JsonObject): Promise<void> {
   const sequence = ++taskOpenSequence;
   if (t.kind === 'agenda') return openTaskAgenda(t);
   if (t.kind !== 'task-capture') throw new Error('Expected a task capture or agenda target');
-  const capture = { ...t }; // hold only the validated plain fields while the availability read runs
+  if (!boardScope) throw new Error('This board has no source identity.');
+  // Snapshot validated data, not a caller-owned list, across the availability read.
+  const capture = { body: t.text as string, source: brainSource(t, boardScope), tags: (t.tags as string[] | undefined)?.join(' ') ?? '' };
   await (BT.queued || BT.refreshing || brainTasksRefresh());
   if (sequence !== taskOpenSequence || VIEW !== 'tasks') return;
   requireFreeTaskEditor();
   if (!brainTasksShowing()) throw new Error($('#tk-status')!.textContent || 'Brain is unavailable.');
-  if (brainFilter.open) brainFilter.close();
-  openTaskCapture(capture);
+  brainTaskEdit(null, '', '', capture);
 }
 function brainFormMessage(message: string) {
   const p = $('.tk-form-message', brainEditor)!; p.textContent = message; p.hidden = !message;
 }
-// The target receiver waits for an online snapshot before calling this.
-function openTaskCapture(t: JsonObject): void {
-  if (hasTaskDraft()) throw new Error('Save or close the task editor first.');
-  if (!boardScope) throw new Error('This board has no source identity.');
-  brainTaskEdit(null, '', '', { body: t.text as string, source: brainSource(t, boardScope) });
-}
-function brainTaskEdit(t: BrainTask | null, title = '', hint = '', capture?: { body: string; source: BrainSource }) {
+function brainTaskEdit(t: BrainTask | null, title = '', hint = '', capture?: { body: string; source: BrainSource; tags: string }) {
   if (brainEditor.open || !brainTasksShowing()) return;
   if (brainFilter.open) brainFilter.close();
   if (brainDetail.open) brainDetail.close();
@@ -509,7 +506,7 @@ function brainTaskEdit(t: BrainTask | null, title = '', hint = '', capture?: { b
     brainPriority.add(option);
   }
   const { body, source } = capture ?? brainTaskBody(t?.body ?? '');
-  const values = { title: t?.title ?? title, body, state: t?.props.state || 'todo', priority, scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: '', remove_tags: '' };
+  const values = { title: t?.title ?? title, body, state: t?.props.state || 'todo', priority, scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: capture?.tags ?? '', remove_tags: '' };
   for (const [key, value] of Object.entries(values)) brainField(brainEditorForm, key).value = value;
   brainDraft = { board: boardScope, parked: false, base: t, source, body, initialBody: brainField(brainEditorForm, 'body').value };
   brainEditorForm.inert = false;
@@ -524,6 +521,7 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
   if (!brainTasksShowing()) return 'brain is unavailable. Nothing was sent.';
   BT.writing = true; BT.message = '';
   if (t) BT.feedback.delete(t.id);
+  brainTasksChrome();
   let failure: string | null = null;
   try {
     const saved = await brain.saveTask(fields, t ?? undefined);
@@ -640,7 +638,7 @@ function brainQuickFields(text: string): BrainFields | null {
   if (!title) return null;
   for (const token of text.slice(i + 4).trim().split(/\s+/)) {
     const tag = token.slice(1);
-    if (token[0] === '#' && [...tag].length <= 64 && /^(?![+.-])[^\s"(),:\p{C}]+$/u.test(tag)) { tags.push(tag); continue; }
+    if (token[0] === '#' && validBrainTag(tag)) { tags.push(tag); continue; }
     const m = /^(due|scheduled):(\d{4}-\d{2}-\d{2})$/.exec(token);
     if (!m) return null;
     const field = m[1] as 'due' | 'scheduled', day = m[2], date = new Date(day);

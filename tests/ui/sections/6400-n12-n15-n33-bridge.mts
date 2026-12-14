@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { artifactContent, artifactFrame, check, section, sleep, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, section, until } from '../shared.mts';
 import { api, boardFile, dpage, H, settled } from '../daemon.mts';
 
 // fix 6 and M5-W3 (N12-N15, N33): artifacts in server mode. wb-web keeps the versions and the db; the page runs the
@@ -201,14 +201,18 @@ await section('N12-N15, N33', async () => {
       });
       const publishing = publish('view-cap', '<p id="after">after</p>', { sample: {} });
       try {
-        await paused;
-        check('A pending permission request is withdrawn and denied before publishing the replacement', await P.locator('#grant').isHidden() &&
-          await Promise.race([prompt.evaluate(h => h.result), sleep(1500)]) === 'not_granted');
-      } finally { release(); await publishing; await P.unroute('**/api/artifact/' + agent); }
-      await prompt.dispose();
-      av = await viewFrame(agent, '#after');
-      check('The replacement starts without the pending sample decision', await av.evaluate(async () =>
-        (await (await wb.use('permissions')).state('sample')) === 'prompt'));
+        try {
+          if (await Promise.race([paused, publishing]) !== undefined) throw Error('Publish returned without the replacement PUT');
+          const outcome = await av.waitForFunction(h => h.result, prompt);
+          check('A pending permission request is withdrawn and denied before publishing the replacement', await P.locator('#grant').isHidden() &&
+            await outcome.jsonValue() === 'not_granted');
+        } finally { release(); await publishing; }
+        // The tool can report the new version before the presentations finish reading that head.
+        // Keep interception in place through that GET; disabling it mid-request can strand the read.
+        const after = artifactContent(P.locator(`${pane(agent)} .art-frame`)).locator('#after');
+        check('The replacement starts without the pending sample decision', await after.evaluate(async marker =>
+          marker.textContent === 'after' && await (await wb.use('permissions')).state('sample') === 'prompt'));
+      } finally { await P.unroute('**/api/artifact/' + agent); await prompt.dispose(); }
       const ambiguous = await P.evaluate(async agent => {
         const c = window.__canvas, second = await c.newArtifact('VIEW-CAP', '<p>other</p>', {});
         const tool = c.AGENT_TOOLS.find((t: AgentTool) => t.name === 'publish_artifact');

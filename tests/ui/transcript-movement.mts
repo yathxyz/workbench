@@ -230,7 +230,7 @@ async function probe(page: Page) {
           const frame: EdwinFrame = d.r.frame;
           if (frame.point() !== point || !frame.root.contains(document.activeElement)) return;
           const row = d.view.querySelector(`.ln[data-o="${point}"]`), text = row?.textContent?.trim();
-          if (!row || !text?.startsWith(target.text) || !!row.querySelector('.oe') !== !!target.folded || !visible(d.view, row)) return;
+          if (!row || !text?.startsWith(target.text) || !!row.querySelector('.fold-ellipsis') !== !!target.folded || !visible(d.view, row)) return;
           return { point, text, renderedRows: d.view.querySelectorAll('.ln').length };
         }, () => ({ expectedPoint: point, target, key, deliveredKey, pressed }));
         void moved.catch(() => {});

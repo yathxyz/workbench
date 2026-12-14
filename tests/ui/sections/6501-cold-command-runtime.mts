@@ -128,7 +128,8 @@ await section('Local commands precede the editable socket and daemon init rebind
       x: 40, y: 80, w: 240, h: 160, capabilities: {}, db: { docs: {} } };
     await writeFile(board, JSON.stringify({ v: 5, nodes: { [art.id]: art }, cam: { x: 0, y: 0, z: 1 }, edges: [] }));
     if (await control('board ' + board) !== 'board') throw Error('Could not install board fixture');
-    await writeFile(init, `(when (and (bound? 'wb-global-map) (bound? 'wb-view-artifact:cold-boot))
+    await writeFile(init, `(when (and (bound? 'wb-global-map) (bound? 'wb-open-view)
+           (bound? 'wb-views) (assoc "artifact:cold-boot" (wb-views)))
   (define-command (my-artifact-in-graph)
     "Show the cold-boot fixture in Graph." (interactive)
     (wb-open-view "graph" '((kind . "node") (id . "cold-boot"))))
