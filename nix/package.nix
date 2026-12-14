@@ -4,6 +4,7 @@
   rustPlatform,
   nodejs,
   git,
+  python3,
   edwind,
 }:
 let
@@ -35,7 +36,10 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
 
   nativeBuildInputs = [ nodejs ];
-  nativeCheckInputs = [ git ];
+  nativeCheckInputs = [
+    git
+    python3
+  ];
 
   # wb-hub sends it in its hello and wb-web compares it with its own (option_env!).
   # The hash part of the hub source's store path.

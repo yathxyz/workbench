@@ -1,3 +1,4 @@
+import { ask } from '../board/connection';
 import { el } from '../core/dom';
 import { frFinderBuffer } from '../pages/edwin';
 import { openCheckedFile } from '../views/checked-file';
@@ -13,15 +14,25 @@ type Target = { kind: 'live'; buffer: EdwinBuffer; id: string; version: number; 
 type LiveTarget = Extract<Target, { kind: 'live' }>;
 const authority = (t: Target) => t.kind === 'store' ? 'Edwin Store' : t.buffer.shared ? 'edwind file' : 'Edwin buffer';
 
+// Store visits are image-local. Never set buffer.file to a Store key: native
+// save-buffer/write-file would treat it as a different filesystem authority.
+const savedAs = new WeakMap<EdwinBuffer, string>();
+const storeKey = (b: EdwinBuffer) => !b.shared && !b.file ? savedAs.get(b) ?? null : null;
+const targetFile = (b: EdwinBuffer) => b.shared ? b.file : storeKey(b);
+const hasVisitor = (Ed: EdwinApi, key: string, except?: EdwinBuffer) => Ed.E.buffers.some(b => b !== except && storeKey(b) === key);
+const sameTarget = (Ed: EdwinApi, t: LiveTarget) => Ed.E.buffers.includes(t.buffer) && t.buffer.id === t.id &&
+  targetFile(t.buffer) === t.file && frFinderBuffer(t.buffer);
+
 function corpus(Ed: EdwinApi, buffers?: Target[]) {
   const files = new Set(Ed.Store.list()), visiting = new Map<string, Target | null>();
   for (const b of Ed.E.buffers) {
-    if (!buffers && (b.shared || !b.file)) continue;
-    const target: LiveTarget | null = frFinderBuffer(b, files) ? { kind: 'live', buffer: b, id: b.id, version: b.ver, file: b.file } : null;
+    const key = storeKey(b);
+    if (!buffers && !key) continue;
+    const target: LiveTarget | null = frFinderBuffer(b) ? { kind: 'live', buffer: b, id: b.id, version: b.ver, file: targetFile(b) } : null;
     if (target) buffers?.push(target);
     // Only a local visiting buffer shadows the corresponding Store key. An
     // internal buffer visiting that key must not reappear as a disk hit.
-    if (!b.shared && b.file) visiting.set(b.file, visiting.has(b.file) ? null : target);
+    if (key) visiting.set(key, visiting.has(key) ? null : target);
   }
   return { files, visiting };
 }
@@ -71,19 +82,43 @@ export function mountFileFinder(ctx: ViewContext): void {
     const Ed = window.Ed;
     if (t.kind === 'live') {
       const b = t.buffer;
-      if (!Ed.E.buffers.includes(b) || b.id !== t.id || b.file !== t.file || !frFinderBuffer(b))
-        throw new Error('This Edwin buffer closed or changed identity. Choose again.');
-      if (point !== undefined && b.ver !== t.version) throw new Error('The buffer changed since this search. Search again.');
+      const check = () => {
+        if (!sameTarget(Ed, t)) throw new Error('This Edwin buffer closed or changed identity. Choose again.');
+        if (point !== undefined && b.ver !== t.version) throw new Error('The buffer changed since this search. Search again.');
+      };
+      check();
       if (b.shared) return openCheckedFile(ctx, b, t.version, point);
-      if (await presentImageBuffer(ctx, b, point) && t.file) Ed.hooks.visited?.(b, t.file, false);
+      if (await presentImageBuffer(ctx, b, point, check) && t.file) Ed.hooks.visited?.(b, t.file, false);
       return;
     }
     const text = Ed.Store.get(t.key);
     if (text === null) throw new Error(`No longer in the Edwin Store: ${t.key}`);
-    if ((snapshot !== undefined && text !== snapshot) || Ed.E.buffers.some(b => !b.shared && b.file === t.key))
+    if ((snapshot !== undefined && text !== snapshot) || hasVisitor(Ed, t.key))
       throw new Error('The Store file changed or is now visiting a buffer. Choose again.');
     readStore(t.key, text, nav, point);
   }
+
+  ctx.commands.register('wb-store-write-file', 'Save the selected Workbench scratch to this tab’s Edwin Store', async (name?: string) => {
+    const Ed = window.Ed, frame = Ed.E.frame, win = frame?.sel, b = win?.buffer, nav = currentVisit();
+    const selected = () => frame && frame === Ed.E.frame && frame.root.checkVisibility() && !frame.root.closest('[inert], [hidden]') &&
+      frame.sel === win && b && win?.buffer === b && b === Ed.E.current && !b.shared && frFinderBuffer(b);
+    if (!b || !selected()) throw new Error('Select a visible Workbench scratch to save to this tab’s Edwin Store.');
+    let key = name;
+    if (key === undefined) {
+      const version = b.ver, { promise, resolve } = Promise.withResolvers<string | undefined>();
+      ask(`Save ${b.name} to this tab’s Edwin Store (lost on reload):`, storeKey(b), resolve, { raw: true, cancel: () => resolve(undefined) });
+      key = await promise;
+      if (key === undefined) return;
+      if (nav.aborted || ctx.signal.aborted || !selected() || b.ver !== version)
+        throw new Error('The selected scratch changed. Choose again.');
+    }
+    if (!key.trim()) throw new Error('Enter a nonempty Edwin Store name.');
+    if (hasVisitor(Ed, key, b) || (storeKey(b) !== key && Ed.Store.get(key) !== null))
+      throw new Error(`The Edwin Store name is already in use: ${key}`);
+    if (!Ed.Store.set(key, b.text)) throw new Error(`The Edwin Store refused to save ${key}.`);
+    savedAs.set(b, key); Ed.hooks.wrote?.(b, key);
+    Ed.message(`Saved ${key} in this tab’s Edwin Store (lost on reload)`);
+  }, { optional: 'string' });
 
   ctx.commands.register('wb-consult-recent-file', 'Choose an Edwin Store file in recent visit order', () => {
     ++request;
@@ -106,8 +141,7 @@ export function mountFileFinder(ctx: ViewContext): void {
     for (const key of files) if (!visiting.has(key)) targets.push({ kind: 'store', key });
     type Job = { id: string } | { text: string };
     const choices: PaletteItem[] = [];
-    const eligible = (t: LiveTarget) => Ed.E.buffers.includes(t.buffer) && t.buffer.ver === t.version &&
-      t.buffer.id === t.id && t.buffer.file === t.file && frFinderBuffer(t.buffer);
+    const eligible = (t: LiveTarget) => t.buffer.ver === t.version && sameTarget(Ed, t);
     // Keep only a small batch of worker mirrors/hit arrays in flight. Once
     // the chooser is full, don't read more Store text or schedule more jobs.
     for (let base = 0; base < targets.length && choices.length < limit; base += 16) {
@@ -118,7 +152,7 @@ export function mountFileFinder(ctx: ViewContext): void {
           if (!eligible(t)) continue;
           inputs.push({ id: t.id }); sources.set(t.id, [t.buffer]);
         } else {
-          if (Ed.E.buffers.some(b => !b.shared && b.file === t.key)) continue;
+          if (hasVisitor(Ed, t.key)) continue;
           const text = Ed.Store.get(t.key); if (text === null) continue;
           inputs.push({ text });
         }
@@ -133,7 +167,7 @@ export function mountFileFinder(ctx: ViewContext): void {
       for (let j = 0; j < batch.length && choices.length < limit; ++j) {
         const t = batch[j], { hits } = matches[j]; if (!hits.length) continue;
         const input = inputs[j], stored = 'text' in input ? input.text : undefined;
-        if (t.kind === 'live' ? !eligible(t) : Ed.Store.get(t.key) !== stored || Ed.E.buffers.some(b => !b.shared && b.file === t.key)) continue;
+        if (t.kind === 'live' ? !eligible(t) : Ed.Store.get(t.key) !== stored || hasVisitor(Ed, t.key)) continue;
         const source = authority(t), name = t.kind === 'store' ? t.key : t.buffer.shared ? t.id : `${t.file ?? t.buffer.name} [${t.id}]`;
         for (let i = 0; i < hits.length && choices.length < limit; i += 5) {
           const pos = hits[i], start = hits[i + 3], end = Math.min(hits[i + 4], start + 200);

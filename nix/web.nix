@@ -100,6 +100,6 @@ runCommand "workbench-web" {
   # saved). Fonts, images and the binary CMaps are compressed already.
   chmod -R u+w $out
   find $out -type f -size +1k \( -name '*.html' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.json' \
-    -o -name '*.map' -o -name '*.svg' -o -name '*.scm' -o -name '*.txt' -o -name '*.md' -o -name '*.wasm' \) \
+    -o -name '*.map' -o -name '*.svg' -o -name '*.scm' -o -name '*.txt' -o -name 'LICENSE' -o -name '*.md' -o -name '*.wasm' \) \
     -exec gzip -9 -n -k {} +
 ''

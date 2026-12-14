@@ -10,10 +10,29 @@ export default async function run({
     if (!built) return;
     const edit = D.locator('#mesh-detail .ag-edit');
     await edit.waitFor({ state: 'visible', timeout: 30000 });
-    await D.fill(composer, 'n78 editor sends'); await edit.click();
-    const editing = await until(async () => await D.locator('#mesh-detail .ag-editor-host.edwin-frame').isVisible() || (await toastOf(D)).startsWith('Prompt editor:'), 10000);
+    await D.fill(composer, 'n78 editor sends');
+    const failed = await D.evaluateHandle(() => {
+      const { Ed } = window, makeFrame = Ed.makeFrame;
+      let buffer: EdwinBuffer | undefined;
+      Ed.makeFrame = (host, opts) => {
+        if (opts.buffer.mode !== 'wb-agent-prompt-mode') return makeFrame(host, opts);
+        Ed.makeFrame = makeFrame;
+        buffer = opts.buffer;
+        throw new Error('N78: cannot mount prompt');
+      };
+      return () => !!buffer && !Ed.E.buffers.includes(buffer);
+    });
+    await edit.click();
+    await D.locator('#toast').filter({ hasText: 'Prompt editor: N78: cannot mount prompt' }).waitFor();
+    check('N78: a failed prompt frame leaves the original composer editable and retires the unused buffer',
+      await failed.evaluate(disposed => disposed()) && await D.locator(composer).isEditable() &&
+      await D.inputValue(composer) === 'n78 editor sends');
+    await failed.dispose();
+    await edit.click();
+    const editing = await until(async () => await D.locator('#mesh-detail .ag-editor-host.edwin-frame').isVisible(), 10000);
     if (!editing || !await D.locator('#mesh-detail .ag-editor-host.edwin-frame').isVisible()) throw new Error('N78 editor open: ' + await toastOf(D));
-    const local = await D.evaluate(() => { const e = window.__canvas.live.$agents.backend.editor; return !!e && !e.buf.shared && /agent-prompt/.test(e.buf.name); });
+    const sendDraft = await D.evaluateHandle(() => window.__canvas.live.$agents.backend.editor.buf as EdwinBuffer);
+    const local = await sendDraft.evaluate(b => !b.shared && /agent-prompt/.test(b.name));
     await D.keyboard.type(' edited');
     const editorFrame = await D.locator('#mesh-detail .ag-editor-host.edwin-frame').elementHandle(), editorComposer = await D.locator(composer).elementHandle();
     const editorAdded = await remoteCard(true);
@@ -35,9 +54,13 @@ export default async function run({
     const prompts = acpSent(D, sid, 'prompt').length;
     if (edwin) await D.locator(reader + ' .ed-input').focus();
     await D.keyboard.press('Control+c'); await D.keyboard.press('Control+e'); await D.waitForSelector('#mesh-detail .ag-editor-host.edwin-frame');
+    const backDraft = await D.evaluateHandle(() => window.__canvas.live.$agents.backend.editor.buf as EdwinBuffer);
     await D.keyboard.type(' edited'); await D.keyboard.press('Control+c'); await D.keyboard.press('Control+k');
     const restored = await until(async () => !await D.locator('#mesh-detail .ag-editor').count() && await D.inputValue(composer) === 'n78 editor restores edited', 10000);
     check('N78: a local unsaved Edwin prompt sends with C-c C-c; C-c C-k restores the current text without sending',
-      local && !!sent && !!restored && acpSent(D, sid, 'prompt').length === prompts && await nodes() === before, JSON.stringify({ local, sent, restored, prompts, now: acpSent(D, sid, 'prompt').length }));
+      local && !!sent && !!restored && acpSent(D, sid, 'prompt').length === prompts && await nodes() === before &&
+      await sendDraft.evaluate(b => !window.Ed.E.buffers.includes(b)) && await backDraft.evaluate(b => !window.Ed.E.buffers.includes(b)),
+    JSON.stringify({ local, sent, restored, prompts, now: acpSent(D, sid, 'prompt').length }));
+    await Promise.all([sendDraft.dispose(), backDraft.dispose()]);
   });
 }

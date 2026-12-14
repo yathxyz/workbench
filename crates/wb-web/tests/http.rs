@@ -354,7 +354,16 @@ async fn static_files_have_content_etags() {
         res.header("content-type"),
         Some("text/javascript; charset=utf-8")
     );
-    for path in ["/edwin", "/edwin/src/", "/edwin/scm/", "/edwin/index.html/"] {
+    for path in [
+        "/edwin",
+        "/edwin/src/",
+        "/edwin/scm/",
+        "/edwin/index.html/",
+        "/edwin/missing/edwin/",
+        "/edwin//",
+        "/%65dwin/",
+        "/vendor/edwin/index.html",
+    ] {
         assert_eq!(web.req("GET", path).send().await.status, 404, "{path}");
     }
 

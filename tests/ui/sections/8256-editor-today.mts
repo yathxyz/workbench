@@ -31,7 +31,7 @@ await section('Editor Today without a journal service', async () => {
 
 await section('A slow journal lookup yields to a newer navigation still in preparation', () => withRecordService(async brain => {
   const p = await dpage(true, { isolated: true });
-  const day = '2092-06-12', journal = path.join(H.notesDir, 'journal'), created = ['org', 'md'].map(ext => path.join(journal, `${day}.${ext}`)).filter(f => !fs.existsSync(f));
+  const journal = path.join(H.notesDir, 'journal', '2092-06-12.md'), existed = fs.existsSync(journal);
   try {
     await p.waitForFunction(() => window.__perf?.frame?.online);
     await p.clock.setFixedTime(new Date(2092, 5, 12, 12));
@@ -56,5 +56,5 @@ await section('A slow journal lookup yields to a newer navigation still in prepa
       } finally { release.resolve(); finish.resolve(); sync.call = call; window.fetch = fetch; }
     }, brain.record.id);
     check('The older journal never mounts, and the later visit to Records completes', result.intermediate && result.view === 'records', result);
-  } finally { await p.close(); for (const f of created) fs.rmSync(f, { force: true }); }
+  } finally { await p.close(); if (!existed) fs.rmSync(journal, { force: true }); }
 }));

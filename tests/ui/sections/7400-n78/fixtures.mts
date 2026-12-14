@@ -45,7 +45,7 @@ export async function openFixture() {
   const readerState = () => D.evaluate(async () => {
     await new Promise<void>(r => requestAnimationFrame(() => r()));
     const { buf, frame } = window.__canvas.live.$agents.backend.transcript as { buf: EdwinBuffer; frame: EdwinFrame };
-    return { point: frame.point(), mark: buf.mark, end: buf.rope.length, undo: buf.undo.length,
+    return { point: frame.point(), mark: buf.mark, end: buf.rope.length, undo: window.EdHistory.nodes(buf).length - 1,
       first: frame.root.querySelector('.ln')?.textContent, focused: frame.root.contains(document.activeElement) };
   });
   const readUntil = (text: string) => D.waitForFunction(text => window.__canvas.live.$agents?.backend.transcript?.buf.text.includes(text), text);

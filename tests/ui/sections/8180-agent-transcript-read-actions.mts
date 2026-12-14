@@ -144,10 +144,10 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
       };
       const evalDenied = await denied('eval-region', [start + 1, start + form.length + 1]);
       f.setPoint(destination + 2);
-      const linkDenied = await denied('org-open-at-point');
+      const linkDenied = await denied('wb-org-open-at-point');
       return evalDenied && linkDenied && !L.get('wb-transcript-test-evaluated') && Ed.E.current === f.buffer;
     }, { form, link });
-    check('Native eval-region and org-open-at-point reject the selected journal without evaluating or navigating',
+    check('Native eval-region and Workbench Org follow reject the selected journal without evaluating or navigating',
       refused && p.url() === url && p.context().pages().length === 1);
     await viewer.locator('.ed-input').focus(); await search('unclosed code'); await key('Enter'); await chord('b');
     await p.getByText('There is no complete fenced code block at point.').waitFor();

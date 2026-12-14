@@ -7,13 +7,27 @@ await section('The Edwin process report is a read-only view, not session control
   const report = p.locator('#v-editor:not([hidden]) .edwin-frame');
   const header = /^Process\s+PID\s+Status\s+Buffer\s+Shell\s+Session\s+Command/m;
   const sockets: string[] = [], messages: string[] = [];
+  const reportFrames = new Set<number>();
+  let initialRead: string | undefined, initialText: string | undefined;
   p.on('websocket', ws => {
     const path = new URL(ws.url()).pathname; sockets.push(path);
+    if (path.endsWith('/edit')) ws.on('framereceived', f => {
+      const m = JSON.parse(String(f.payload));
+      if (initialRead !== undefined && m.t === 'result' && m.rid === initialRead) initialText = m.value?.text;
+    });
     ws.on('framesent', f => {
       if (/\/(pty|acp)$/.test(path)) messages.push(path);
       if (path.endsWith('/edit')) {
         const m = JSON.parse(String(f.payload));
-        if (m.t !== 'pong') messages.push(m.t === 'call' ? m.cmd ?? 'Scheme form' : m.t);
+        if (m.t === 'pong') return;
+        // The first read has no real frame. Edwin retires that request owner when the
+        // mounted report next reads; this neither mutates a buffer nor controls a process.
+        if (m.t === 'editor-frame-close' && Object.keys(m).length === 2 && reportFrames.delete(m.frame)) return;
+        if (m.t === 'call' && m.cmd === 'process-report') {
+          initialRead ??= m.rid;
+          if (Number.isSafeInteger(m.frame)) reportFrames.add(m.frame);
+        }
+        messages.push(m.t === 'call' ? m.cmd ?? 'Scheme form' : m.t);
       }
     });
   });
@@ -43,6 +57,10 @@ await section('The Edwin process report is a read-only view, not session control
     await p.goto(ORIGIN + '/');
     await p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online);
     const before = await p.evaluate(() => Object.keys(window.__canvas.S.nodes));
+    const localDraft = await p.evaluateHandle(() => {
+      const b = window.L.call('get-buffer-create', ['*Process List*']) as EdwinBuffer;
+      b.text = 'Private browser draft 8254'; return b;
+    });
     await p.clock.install();
     sockets.length = messages.length = 0;
     await p.evaluate(() => window.L.call('wb-edwin-process-list'));
@@ -51,20 +69,20 @@ await section('The Edwin process report is a read-only view, not session control
       return { frame, buffer: frame.buffer };
     });
     const initial = await snapshot();
-    check('Process report displays the native daemon columns as read-only Edwin text', header.test(initial.text) &&
-      initial.mode === 'special-mode' && initial.readOnly, initial);
+    check('Process report displays the native daemon text verbatim in a read-only Edwin buffer', header.test(initial.text) &&
+      initial.text === initialText && initial.mode === 'special-mode' && initial.readOnly, initial);
     await open();
     check('Reopening keeps the original mounted Edwin frame and buffer', await original.evaluate(({ frame, buffer }) =>
       frame.root.isConnected && window.__canvas.ED.frame === frame && frame.buffer === buffer));
     check('Opening and refreshing the report issues only report reads, adds no card and sends no PTY/ACP messages',
-      messages.includes('wb-process-report') && messages.every(m => m === 'wb-process-report') && !sockets.some(s => /\/(acp|pty)$/.test(s)) &&
+      messages.includes('process-report') && messages.every(m => m === 'process-report') && !sockets.some(s => /\/(acp|pty)$/.test(s)) &&
       JSON.stringify(before) === JSON.stringify(await p.evaluate(() => Object.keys(window.__canvas.S.nodes))), { sockets, messages });
 
     // An older host answers unknown commands with a protocol error. Exercise
     // the same real transport without launching or controlling any process.
     const oldHost = await p.evaluateHandle(() => {
       const s = window.Ed.sync, call = s.call;
-      s.call = req => call(req.cmd === 'wb-process-report' ? { ...req, cmd: 'unsupported-report-8254' } : req);
+      s.call = req => call(req.cmd === 'process-report' ? { ...req, cmd: 'unsupported-report-8254' } : req);
       return () => { s.call = call; };
     });
     await p.clock.fastForward(2000);
@@ -78,8 +96,10 @@ await section('The Edwin process report is a read-only view, not session control
     await leave();
     messages.length = 0;
     await p.clock.fastForward(5000);
-    check('No hidden report reads or retained presentation after leaving Editor', !messages.includes('wb-process-report') &&
+    check('No hidden report reads or retained presentation after leaving Editor', !messages.includes('process-report') &&
       await original.evaluate(({ frame, buffer }) => !frame.root.isConnected && !window.Ed.E.buffers.includes(buffer)));
+    check('Leaving the report leaves the same-named browser draft live and untouched',
+      await localDraft.evaluate(b => window.Ed.E.buffers.includes(b) && b.text === 'Private browser draft 8254'));
     await discardNamed(); await makeDraft();
     await p.evaluate(() => window.__canvas.openView('editor'));
     const resumed = await snapshot();
@@ -92,7 +112,7 @@ await section('The Edwin process report is a read-only view, not session control
     const gate = await p.evaluateHandle(() => {
       const s = window.Ed.sync, call = s.call, reached = Promise.withResolvers<void>(), go = Promise.withResolvers<void>();
       s.call = async req => {
-        if (req.cmd === 'list-processes' || req.cmd === 'wb-process-report') { reached.resolve(); await go.promise; }
+        if (req.cmd === 'list-processes' || req.cmd === 'process-report') { reached.resolve(); await go.promise; }
         return call(req);
       };
       return { reached: reached.promise, release: () => { s.call = call; go.resolve(); } };

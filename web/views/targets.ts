@@ -3,7 +3,7 @@ const fields: Record<string, readonly string[]> = {
   file: ['path', 'line?', 'pos?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
   'process-list': [],
   brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos', 'tags?'],
-  'brain-search': ['q'], 'org-id': ['id'], 'held-note': ['id'], 'held-notes': [],
+  'brain-search': ['q'], 'org-id': ['id'], 'markdown-id': ['id'], 'held-note': ['id'], 'held-notes': [],
   session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
   node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
 };
@@ -19,6 +19,11 @@ export function validBrainQuery(q: unknown): q is string {
 }
 export function validOrgId(id: unknown): id is string {
   return validBrainQuery(id) && !!id && !/[\s/\\?#%\u0000-\u001f\u007f-\u009f]/u.test(id);
+}
+
+export type BrainIdScheme = 'org-id' | 'markdown-id';
+export function validMarkdownId(id: unknown): id is string {
+  return typeof id === 'string' && id.length <= 200 && /^[\w-]+$/.test(id);
 }
 
 export function validAgendaDate(value: unknown): value is string {
@@ -78,6 +83,7 @@ export function targetKind(target: JsonObject): string {
   if ((target.kind === 'brain' || target.kind === 'held-note') && !validBrainId(target.id))
     throw new Error('Expected the full Brain record ID.');
   if (target.kind === 'org-id' && !validOrgId(target.id)) throw new Error('Invalid Org identifier.');
+  if (target.kind === 'markdown-id' && !validMarkdownId(target.id)) throw new Error('Invalid Markdown identifier.');
   if (target.kind === 'agenda') {
     if (target.arrangement !== 'columns' && target.arrangement !== 'week' && target.arrangement !== 'open-tasks-by-state')
       throw new Error('Unknown task arrangement');
