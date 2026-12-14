@@ -6,6 +6,62 @@ await section('Mounted Edwin console', async () => {
   for (const path of ['/edwin/', '/edwin/index.html']) await checkEdwinConsole(path);
 });
 
+await section('Edwin consoles at two same-origin prefixes', async () => {
+  if (!H.mount || !H.mountAlias) throw new Error('Expected two Workbench mounts');
+  const alias = H.caddy + H.mountAlias;
+  const rejected = ['/edwin', '/edwin/index.html/', '/edwin/missing/edwin/', '/vendor/edwin/index.html'];
+  for (const base of [ORIGIN, alias]) {
+    const statuses = await Promise.all(rejected.map(path => fetch(base + path, { redirect: 'manual' }).then(r => r.status)));
+    check(`The console at ${base} has no slashless or catch-all route`, statuses.every(status => status === 404), statuses);
+  }
+
+  const p = await newDaemonPage({ isolated: true });
+  const pending = [H.mount, H.mountAlias].map(mount => `edwin-mount:${encodeURIComponent(mount + '/')}:wb-edwin-console-pending`);
+  const open = async (base: string, entry: string) => {
+    const url = base + entry, start = WSL.length;
+    const response = await p.goto(url);
+    await p.waitForFunction(() => window.__edwin?.state === 'online' && document.querySelector('#status .st')?.textContent === 'Server connected');
+    const edit = base.replace(/^http/, 'ws') + '/edit', sockets = WSL.slice(start).filter(ws => ws.p === p);
+    check(`The console at ${url} connects only to its own edit route`,
+      response?.ok() && p.url() === url && sockets.length > 0 && sockets.every(ws => ws.url === edit));
+  };
+  const file = '/browser/console-scope.txt';
+  const save = (text: string, point: number) => p.evaluate(async ({ file, text, point }) => {
+    const { L } = window, frame = window.__edwin!.frame!;
+    await L.call('visit-file', [file]);
+    const previous = frame.buffer.text;
+    frame.buffer.text = text;
+    await L.call('write-file', [file]);
+    frame.setPoint(point);
+    await L.call('layout-save', ['desktop']);
+    return previous;
+  }, { file, text, point });
+  const restore = () => p.evaluate(async file => {
+    const { L } = window, frame = window.__edwin!.frame!;
+    await L.call('visit-file', [file]);
+    await L.call('layout-restore', ['desktop']);
+    return [frame.buffer.text, frame.point()] as const;
+  }, file);
+  try {
+    await open(ORIGIN, '/edwin/');
+    await p.evaluate(keys => { for (const key of keys) sessionStorage.setItem(key, 'null'); }, pending);
+    const first = await save('First prefix\n', 1);
+    await open(alias, '/edwin/index.html');
+    check('Opening the second console consumes its own pending handoff only', await p.evaluate(([first, second]) =>
+      sessionStorage.getItem(first) === 'null' && sessionStorage.getItem(second) === null, pending));
+    const second = await save('Second prefix\n', 2);
+    check('The same Browser filename starts empty at both prefixes', first === '' && second === '', { first, second });
+
+    await open(ORIGIN, '/edwin/index.html');
+    const a = await restore();
+    check('Returning to the first mount consumes its handoff', await p.evaluate(key => sessionStorage.getItem(key) === null, pending[0]));
+    await open(alias, '/edwin/');
+    const b = await restore();
+    check('Each mount restores its own Browser file and same-named layout across both entry URLs',
+      a[0] === 'First prefix\n' && a[1] === 1 && b[0] === 'Second prefix\n' && b[1] === 2, { a, b });
+  } finally { await p.close(); }
+});
+
 await section('Mounted serving board and independently routed folder', async () => {
   const folder = H.folder;
   if (!H.mount || !folder) throw new Error('Expected two mounted daemons');

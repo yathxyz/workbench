@@ -48,6 +48,12 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
     await source('org', 'id:' + id);
     await p.keyboard.press('Control+c'); await p.keyboard.press('Control+o');
     await shown('Org id: resolves the Org identifier, not the identically spelled record UUID', f.related);
+    await source('md', 'brain:markdown-id:' + id);
+    await p.keyboard.press('Enter');
+    await shown('An Edwin projected Markdown link resolves its identifier, not the matching Org ID or UUID', f.imported);
+    await source('md', 'id:' + id);
+    await p.keyboard.press('Enter');
+    await shown('An explicit id: in Markdown still opens the imported Org identifier', f.related);
     const uuid = `'((kind . "brain") (id . "${id}"))`;
     await source('org', 'id:' + id); await scheme(uuid);
     await shown('Frame-local wb-open-view opens the requested general record, not a Tasks snapshot', f.record);

@@ -29,6 +29,7 @@ await section('Linked task captures and source visits', async () => {
       tab.evaluate(([id, address]) => window.__canvas.openView(id, address), [view, target] as const);
     const editor = tab.locator('#tk-brain-editor'), detail = tab.locator('#tk-brain-detail');
     const title = editor.getByLabel('Title', { exact: true }), body = editor.getByLabel('Body', { exact: true });
+    const tags = editor.getByLabel('Tags', { exact: true });
     const save = () => editor.getByRole('button', { name: 'Save', exact: true }).click();
     const source = (dialog = editor) => dialog.getByRole('button', { name: /^Open source: / });
     const caption = (dialog = editor) => dialog.locator('.tk-source button bdi').textContent();
@@ -56,11 +57,21 @@ await section('Linked task captures and source visits', async () => {
     if (!board) throw new Error('test board has no source identity');
 
     const fileTitle = 'Capture the file selection';
-    await open('tasks', { kind: 'task-capture', text: fileSelection, ...fileSource });
-    check('File capture opens the untouched selection and source without saving', await body.inputValue() === fileSelection &&
-      await title.inputValue() === '' && (await caption())?.includes(file) && (await caption())?.endsWith(`position ${fileSource.pos}`) && !brain.writes.length);
+    await open('editor', { kind: 'file', ...fileSource });
+    await tab.evaluate(({ text, path, pos }) => {
+      const { Ed, L } = window;
+      Ed.withFrame(window.__canvas.ED.frame!, () => {
+        L.resetOps();
+        const fields = { kind: 'task-capture', text, path, pos, tags: L.listOf(['Freight', 'café']) };
+        L.call('wb-open-view', ['tasks', L.listOf(Object.entries(fields).map(([k, v]) => L.cons(L.intern(k), v)))]);
+      });
+    }, { text: fileSelection, ...fileSource });
+    await editor.waitFor();
+    check('Scheme capture opens the untouched selection, initial tags and source without saving', await body.inputValue() === fileSelection &&
+      await title.inputValue() === '' && await tags.inputValue() === 'Freight café' &&
+      (await caption())?.includes(file) && (await caption())?.endsWith(`position ${fileSource.pos}`) && !brain.writes.length);
     await title.fill(fileTitle);
-    await editor.getByLabel('Tags', { exact: true }).fill('source-roundtrip');
+    await tags.fill('source-roundtrip');
     await source().click();
     await at(file, fileSource.pos, fileSelection);
     const blocked = await open('tasks', { kind: 'task-capture', text: pageSelection, ...pageSource }).then(
@@ -71,10 +82,11 @@ await section('Linked task captures and source visits', async () => {
     await open('tasks');
     check('A source click reaches the file point and reopening Tasks resumes the unsaved form', await title.inputValue() === fileTitle &&
       await title.evaluate(e => e === document.activeElement) && await body.inputValue() === fileSelection &&
-      await editor.getByLabel('Tags', { exact: true }).inputValue() === 'source-roundtrip' && !brain.writes.length);
+      await tags.inputValue() === 'source-roundtrip' && !brain.writes.length);
     const fileReply = await write(), fileTask = await fileReply.json();
     await editor.waitFor({ state: 'hidden' });
-    check('File capture saves its source in the plain Brain body', fileReply.status() === 201 &&
+    check('File capture saves only the edited tags and the original source', fileReply.status() === 201 &&
+      JSON.stringify(fileTask.tags) === '["source-roundtrip"]' &&
       fileTask.body === fileSelection + '\n\nWorkbench source: ' + JSON.stringify({ ...fileSource, board }));
     await open('editor-layout', { kind: 'file', path: file, pos: 0 });
     await at(file, 0, fileSelection);
@@ -86,6 +98,7 @@ await section('Linked task captures and source visits', async () => {
 
     const pageTitle = 'Capture from the board page';
     await open('tasks', { kind: 'task-capture', text: pageSelection, ...pageSource });
+    check('Opening the next capture does not reuse tag defaults', await tags.inputValue() === '');
     await title.fill(pageTitle);
     await editor.getByLabel('Scheduled', { exact: true }).fill('not a date');
     const refused = await write();

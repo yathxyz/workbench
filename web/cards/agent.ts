@@ -1,11 +1,11 @@
-import { backoff, NET, netKick, SESS, sessPut, TOMBS, WAKE } from '../board/connection';
+import { backoff, latestSummary, NET, netKick, SESS, sessPut, TOMBS, WAKE } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { $, $$, clamp, clipboardHeld, el, isolatedText, randomId } from '../core/dom';
 import { activeId, FR, live, nodeList, S } from '../core/state';
-import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, registerAcpEditorCommands } from '../pages/edwin';
+import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, frRetireDraftBuffer, registerAcpEditorCommands } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
 import { hWs } from '../places/filesystem';
 import { toast } from '../shell/chrome';
@@ -231,7 +231,8 @@ export class AcpTranscript {
     if (this.scrollPaused && this.frame.buffer === this.buf && this.buf.rope.length - this.frame.point() <= 1 &&
       (name === 'evil-goto-line' || name === 'end-of-buffer')) this.scrollPaused = false;
     this.readFolds();
-    if (name === 'isearch-forward' || name === 'isearch-backward' || name.startsWith('evil-search-')) this.revealSearchPoint();
+    if (name === 'isearch-forward' || name === 'isearch-backward' || name.startsWith('wb-agent-transcript-search-') ||
+      name.startsWith('evil-search-')) this.revealSearchPoint();
     ACP_READERS.get(this.buf)?.scheduleSeen();
   }
   get canFold() { return !!(FR.Ed!.setBufferFolds && FR.Ed!.getBufferFolds); }
@@ -649,7 +650,7 @@ export class AcpTranscript {
         throw new Error('Edwin could not update the transcript');
     } finally {
       if (saved !== buf) L.call('set-buffer', [saved]);
-      buf.undo.length = buf.redo.length = 0; buf.pendingUndo = null;
+      FR.Ed!.clearUndo(buf);
     }
   }
   private paint(dirty: Set<AcpItem>, reset: boolean, replayed: boolean) {
@@ -1070,12 +1071,12 @@ export class AcpBackend implements CardBackend {
   setInfo(info: AcpInfo) {
     const { session, ...sum } = info;
     if (session) this.session = session;
-    this.sum = sum; if (!this.L.viewerVisible) sessPut(sum); this.schedule();
+    this.sum = latestSummary(this.sum, sum); if (!this.L.viewerVisible) sessPut(this.sum); this.schedule();
   }
   refresh() {   // sessChanged: /rpc may carry a fresher summary of the same incarnation
     const s = SESS[this.n.id];
     if (s && !this.matchesEndpoint(s)) { this.goneElsewhere(); return; }
-    if (s && s.createdAt === this.epoch && this.matchesViewer(s) && (this.attachment === undefined || this.helloSeen)) this.sum = s;
+    if (s && s.createdAt === this.epoch && this.matchesViewer(s) && (this.attachment === undefined || this.helloSeen)) this.sum = latestSummary(this.sum, s);
     this.schedule();
     if (!this.L.viewerVisible) this.maybeSeen();
   }
@@ -1392,7 +1393,11 @@ export class AcpBackend implements CardBackend {
       this.L.ta.readOnly = true; this.editorAvailability(); this.schedule();
     } catch (e) {
       this.editor = null;
-      try { frame?.destroy(); } finally { if (buf) { ACP_DRAFTS.delete(buf); L.call('kill-buffer', [buf]); } root.remove(); }
+      const version = buf?.ver;
+      try { frame?.destroy(); } finally {
+        try { if (buf) { ACP_DRAFTS.delete(buf); frRetireDraftBuffer(buf, version!); } }
+        finally { root.remove(); }
+      }
       toast('Prompt editor: ' + (e?.message || e));
     }
   }
@@ -1402,11 +1407,11 @@ export class AcpBackend implements CardBackend {
     // Hand the keyboard back only if the closing editor still owns it.
     const returnFocus = focus && ed.root.contains(document.activeElement);
     this.editor = null; ACP_DRAFTS.delete(ed.buf);
-    const text = ed.buf.text;
+    const text = ed.buf.text, version = ed.buf.ver;
     if (text !== this.L.ta.value) this.draftEdited(true);
     this.L.ta.value = text; this.L.ta.readOnly = this.composerLocked;
     try { ed.frame.destroy(); } finally {
-      try { FR.L!.call('kill-buffer', [ed.buf]); } finally { ed.root.remove(); this.editorAvailability(); }
+      try { frRetireDraftBuffer(ed.buf, version); } finally { ed.root.remove(); this.editorAvailability(); }
     }
     if (!this.disposed) { if (send) this.submit(); if (returnFocus) this.L.ta.focus(); this.schedule(); }
   }

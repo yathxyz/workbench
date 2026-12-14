@@ -24,6 +24,7 @@ import { askName, clearPalettePick, closeOverlays, onCanvas, openPalette } from 
 import { frLeaderBind, fromLeader, keyEvent, keymap, leaderTarget, passKey } from './host-keys';
 import { activeKeymaps, holdPan } from './keyboard';
 import { installViewCommands, viewCommands } from './view-commands';
+import { installEditorNoteKeys } from '../views/editor-backlinks';
 import { installLayoutKeys } from '../views/layout-commands';
 import { G, graphSelect } from '../views/graph';
 import { VIEW } from '../views/switch';
@@ -44,6 +45,7 @@ export function frKeymaps() {
   Ed.defineKey(keymap('leader-d'), 'a', keymap('leader-da'));
   installViewCommands(L, Ed);
   installLayoutKeys(Ed);
+  installEditorNoteKeys(Ed);
   frLeaderBind();
   L.call('provide', [L.intern('wb-keys')]);
   const stateMaps = Ed.hooks.stateMaps;

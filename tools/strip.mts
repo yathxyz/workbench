@@ -56,7 +56,14 @@ export function stripWeb(webDir: string, out: string): string[] {
 function copyEdwin(webRoot: string, out: string): void {
   const dst = path.join(out, 'vendor', 'edwin');
   const { files, scm } = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'), 'utf8')) as { files: string[]; scm: string[] };
-  for (const file of ['manifest.json', ...files, ...scm]) {
+  const assets = new Set(['manifest.json']);
+  for (const file of [...files, ...scm]) {
+    assets.add(file);
+    // Edwin's versioned modules have their own licenses (notmuch is GPL, not MIT).
+    const module = /^(modules\/[^/]+\/[^/]+)\//.exec(file);
+    if (module) assets.add(`${module[1]}/LICENSE`);
+  }
+  for (const file of assets) {
     const target = path.join(dst, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(webRoot, file), target);

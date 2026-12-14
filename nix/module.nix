@@ -718,9 +718,12 @@ in
         description = ''
           edwin-web from the same Edwin as the edwind on edit.socket, required when edit.socket is set.
           Use Workbench's edwin-web package with its matching edwind package, or supply your own pair.
-          wb-web serves the frame runtime, Scheme, and console under /edwin/. A custom web root on a
-          subpath deployment must have its console use the mounted /edit URL (for example, ../edit
-          relative to its page).
+          For a path-prefixed deployment, use Workbench's console build or set
+          `edwin-web.override { consoleMount.pageDir = "edwin/"; }` on your matching Edwin package.
+          Forward the console only at `<mount>/edwin/` and `<mount>/edwin/index.html`, without an
+          index fallback, and forward the sibling `<mount>/edit` WebSocket to the same Workbench
+          backend. The proxy strips `<mount>`; the console derives its public socket and storage
+          scope from the URL before the strip.
         '';
       };
       setEditor = mkOption {
