@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797200579,
-        "narHash": "sha256-qfLjokaWKl6DfVrBS2j6QYoFPL3eCPLoLDRWcUceU4I=",
+        "lastModified": 1797209030,
+        "narHash": "sha256-EvRJ3tiaNrIQXqRDBxWesE6OB9zMZcSNRo0oKesL5JI=",
         "owner": "yathxyz",
         "repo": "edwin",
-        "rev": "d2c4ef3a9366efef99b48722a1db8fb4324adb65",
+        "rev": "b158dee0e50dd7c45873a5c60aef126ae0ef0a90",
         "type": "github"
       },
       "original": {
