@@ -1,19 +1,21 @@
-//! Optional listener handoff. The supervisor retains the sockets across web restarts;
-//! SCM_RIGHTS gives this process its own close-on-exec descriptors, not raw fd numbers.
+//! Optional cross-process listener handoff. SCM_RIGHTS gives this process
+//! close-on-exec descriptors, not raw fd numbers.
 use std::io::IoSliceMut;
 use std::mem::MaybeUninit;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 
 use anyhow::{Context, Result, ensure};
+use rustix::io::Errno;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
 use tokio::net::TcpListener;
 
 pub fn from_stdin(
     web: SocketAddr,
-    api: Option<SocketAddr>,
+    other: Option<SocketAddr>,
+    local: bool,
 ) -> Result<(TcpListener, Option<TcpListener>)> {
-    ensure!(Some(web) != api, "web and API need distinct listeners");
+    ensure!(Some(web) != other, "listeners must be distinct");
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let msg = recvmsg(
@@ -30,13 +32,42 @@ pub fn from_stdin(
     let Some(RecvAncillaryMessage::ScmRights(mut fds)) = messages.next() else {
         anyhow::bail!("expected listener descriptors");
     };
-    let mut take = |addr| adopt(fds.next().context("missing listener descriptor")?, addr);
-    let pair = (take(web)?, api.map(take).transpose()?);
+    let web = adopt(fds.next().context("missing web listener descriptor")?, web)?;
+    let other = match (other, fds.next()) {
+        (Some(addr), Some(fd)) => Some(adopt(fd, addr)?),
+        (Some(_), None) if !local => anyhow::bail!("missing API listener descriptor"),
+        (None, Some(_)) => anyhow::bail!("unexpected extra listener descriptor"),
+        (_, None) => None,
+    };
     ensure!(
         fds.next().is_none() && messages.next().is_none(),
         "unexpected extra listener descriptors"
     );
-    Ok(pair)
+    Ok((web, other))
+}
+
+pub fn local_companion(addr: SocketAddr) -> SocketAddr {
+    let ip = if addr.is_ipv4() {
+        IpAddr::V6(Ipv6Addr::LOCALHOST)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    };
+    SocketAddr::new(ip, addr.port())
+}
+
+pub async fn bind_local_companion(addr: SocketAddr) -> Result<Option<TcpListener>> {
+    match TcpListener::bind(addr).await {
+        Ok(listener) => Ok(Some(listener)),
+        Err(e)
+            if matches!(
+                Errno::from_io_error(&e),
+                Some(Errno::AFNOSUPPORT | Errno::PROTONOSUPPORT)
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e).with_context(|| format!("cannot reserve local listener on {addr}")),
+    }
 }
 
 fn adopt(fd: OwnedFd, addr: SocketAddr) -> Result<TcpListener> {

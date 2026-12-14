@@ -88,9 +88,9 @@ async function exercise(page: Page) {
 }
 
 // Send an actual HTTP/1.1 handshake. On a 101, close without sending any frames.
-function status(base: URL, path: string, headers: Record<string, string> = {}) {
+function status(base: URL, path: string, headers: Record<string, string> = {}, host = '127.0.0.1') {
   return new Promise<number>((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port: base.port, path, headers: { Host: base.host, ...headers }, agent: false });
+    const req = request({ host, port: base.port, path, headers: { Host: base.host, ...headers }, agent: false });
     req.setTimeout(5000, () => req.destroy(new Error('local HTTP request timed out')));
     req.on('error', reject);
     req.on('response', res => { res.resume(); resolve(res.statusCode!); });
@@ -122,7 +122,7 @@ function descendants(root: number) {
   return pids;
 }
 
-interface Launch { url: URL; session: string }
+interface Launch { url: URL }
 const credentials = new Set<string>();
 
 async function launch<T>(options: string[], run: (app: Launch, pid: number) => Promise<T>) {
@@ -142,14 +142,11 @@ async function launch<T>(options: string[], run: (app: Launch, pid: number) => P
       'expected one launch-specific loopback login URL');
     const url = new URL(line);
     assert.notEqual(url.port, '8090', 'the old default port is occupied');
-    const file = join(state, 'local-secret'), stat = lstatSync(file);
-    assert.ok(stat.isFile() && stat.uid === process.getuid!() && (stat.mode & 0o777) === 0o600, 'private credential file');
-    const contents = readFileSync(file, 'utf8');
-    assert.ok(/^[a-f0-9]{64}\n[a-f0-9]{64}\n?$/.test(contents), 'two local credentials');
-    const [key, session] = contents.trimEnd().split('\n');
-    assert.ok(key === url.searchParams.get('key') && key !== session, 'distinct bootstrap and session');
-    credentials.add(key).add(session);
-    app = { url, session };
+    const stat = lstatSync(join(state, 'local-secret'));
+    assert.ok(stat.isFile() && stat.uid === process.getuid!() && (stat.mode & 0o777) === 0o600 && stat.size === 0,
+      'the private credential file must be consumed before announcement');
+    credentials.add(url.searchParams.get('key')!);
+    app = { url };
     const result = await run(app, child.pid!);
     pids = descendants(child.pid!);
     assert.ok(pids.size, 'running launcher must own its daemons');
@@ -169,20 +166,20 @@ async function launch<T>(options: string[], run: (app: Launch, pid: number) => P
   }
 }
 
-async function openedFile({ url, session }: Launch) {
+async function openedFile({ url }: Launch) {
   const capture = join(home, '.opened-url'), watcher = watch(home);
   const changes = on(watcher, 'change', { signal: AbortSignal.timeout(5000) });
   try {
     if (!existsSync(capture)) for await (const [, name] of changes) if (name === '.opened-url') break;
     const opened = readFileSync(capture, 'utf8').trimEnd();
     unlinkSync(capture);
-    assert.ok(opened.startsWith('file:///') && !opened.includes(url.searchParams.get('key')!) && !opened.includes(session),
+    assert.ok(opened.startsWith('file:///') && !opened.includes(url.searchParams.get('key')!),
       'system opener must receive a private file URL, not a credential');
     return opened;
   } finally { watcher.close(); }
 }
 
-async function login(page: Page, { url, session }: Launch, navigate: string) {
+async function login(page: Page, { url }: Launch, navigate: string) {
   // Follow the real navigation chain (including the system opener's file URL), not a manually installed cookie.
   // Do not surface Playwright's navigation URL on failure: it may contain the bootstrap credential.
   const [exchange, shell] = await Promise.all([
@@ -198,11 +195,14 @@ async function login(page: Page, { url, session }: Launch, navigate: string) {
   }
   assert.ok(await exchange.headerValue('referrer-policy') === 'no-referrer', 'do not forward the bootstrap URL');
   const cookie = (await page.context().cookies(url.origin)).find(c => c.name === 'wb-local');
-  assert.ok(cookie?.value === session && cookie.path === '/' && cookie.domain === url.hostname &&
-    cookie.httpOnly && cookie.sameSite === 'Strict', 'browser must receive the private, host-only session cookie');
+  assert.ok(cookie && /^[a-f0-9]{64}$/.test(cookie.value) && cookie.value !== url.searchParams.get('key') &&
+    cookie.path === '/' && cookie.domain === url.hostname && cookie.httpOnly && cookie.sameSite === 'Strict',
+    'browser must receive a distinct private, host-only session cookie');
+  credentials.add(cookie.value);
   assert.equal(shell.status(), 200, 'authenticated shell must load after the exchange');
   await page.waitForURL(u => u.href === url.origin + '/').catch(() => { throw Error('browser did not reach the clean shell URL'); });
   assert.equal(await status(url, url.pathname + url.search), 401, 'one-time bootstrap cannot be replayed');
+  return cookie.value;
 }
 
 const busy = createServer(socket => socket.destroy());
@@ -222,8 +222,20 @@ try {
       assert.equal(await upgrade(app.url), 401, 'anonymous WS without Origin');
       assert.equal(await upgrade(app.url, { Origin: 'http://fixture.invalid' }), 401, 'anonymous WS with foreign Origin');
       const page = await context.newPage();
-      await login(page, app, await openedFile(app));
-      const Cookie = `wb-local=${app.session}`;
+      const session = await login(page, app, await openedFile(app));
+      const Cookie = `wb-local=${session}`;
+      const other = createServer();
+      const ipv6 = await new Promise<boolean>((resolve, reject) => {
+        other.once('error', (error: NodeJS.ErrnoException) =>
+          ['EAFNOSUPPORT', 'EPROTONOSUPPORT'].includes(error.code ?? '') ? resolve(false) : reject(error));
+        other.listen(0, '::1', () => other.close(() => resolve(true)));
+      });
+      if (ipv6) {
+        assert.equal(await status(app.url, '/api/info', {}, '::1'), 401, 'IPv6 also requires a cookie');
+        assert.equal(await status(app.url, '/api/info', { Cookie }, '::1'), 200, 'the same cookie works over IPv6');
+        assert.equal(await status(app.url, app.url.pathname + app.url.search, {}, '::1'), 401,
+          'redeeming over IPv4 or IPv6 spends the same sign-in key');
+      }
       assert.equal(await status(app.url, '/sw.js', { Cookie, 'Service-Worker': 'script' }), 404, 'no offline shell for a local launch');
       assert.equal(await upgrade(app.url, { Cookie }), 403, 'authenticated WS without Origin');
       assert.equal(await upgrade(app.url, { Cookie, Origin: 'http://fixture.invalid' }), 403, 'authenticated WS with foreign Origin');
@@ -232,7 +244,7 @@ try {
       await page.close();
       const shellPid = Number(readFileSync(join(home, 'shell.pid'), 'utf8'));
       assert.ok(descendants(pid).has(shellPid), 'test shell belongs to this launcher');
-      return { ...app, shell };
+      return { ...app, shell, session };
     });
     const board = JSON.parse(readFileSync(join(state, 'boards', hostname() + '.json'), 'utf8'));
     assert.equal(board.nodes[first.shell]?.backend, 'pty', 'real shell card persisted under default state');
@@ -240,19 +252,22 @@ try {
     await launch(['--no-open', '--port', first.url.port], async app => {
       assert.equal(app.url.port, first.url.port, 'explicit fixed port must be reused');
       assert.notEqual(app.url.hostname, first.url.hostname, 'new launch must not reuse the previous browser host');
-      assert.ok(app.session !== first.session, 'session must rotate across launches');
       assert.equal(await status(app.url, '/api/info', { Cookie: `wb-local=${first.session}` }), 401, 'stale session at new host');
-      assert.equal(await status(app.url, '/api/info', { Host: first.url.host, Cookie: `wb-local=${app.session}` }), 403,
-        'old host rejected even with a current cookie at the same port');
       assert.ok(!(await context.cookies(app.url.origin)).some(c => c.name === 'wb-local'), 'old browser cookie is not sent to new app');
       const page = await context.newPage();
-      await login(page, app, app.url.href);
+      const session = await login(page, app, app.url.href);
+      assert.ok(session !== first.session, 'session must rotate across launches');
+      assert.equal(await status(app.url, '/api/info', { Host: first.url.host, Cookie: `wb-local=${session}` }), 403,
+        'old host rejected even with a current cookie at the same port');
       const stale = await page.goto(first.url.origin + '/');
       assert.equal(stale?.status(), 403, 'the previous origin remains locked out after the new login');
       await page.close();
     });
     await launch(['--no-open', '--port', '0'], async app => {
-      assert.equal(await status(app.url, '/api/info', { Cookie: `wb-local=${app.session}` }), 200, 'explicit port zero while 8090 is busy');
+      const page = await context.newPage();
+      const session = await login(page, app, app.url.href);
+      assert.equal(await status(app.url, '/api/info', { Cookie: `wb-local=${session}` }), 200, 'explicit port zero while 8090 is busy');
+      await page.close();
     });
     assert.ok(!existsSync(join(home, '.opened-url')), '--no-open must not invoke the desktop opener');
     assert.equal(pageErrors, 0, 'uncaught browser error(s) in local Workbench');

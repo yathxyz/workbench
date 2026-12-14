@@ -1,8 +1,10 @@
 """An alive daemon is not necessarily ready. Run the real startup path against stalled peers."""
 
+import errno
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,7 +28,9 @@ if pathlib.Path(sys.argv[0]).name != 'wb-web':
     signal.pause()
     sys.exit(0)
 with socket.socket(fileno=0) as control:
-    _, fds, _, _ = socket.recv_fds(control, 1, 1)
+    _, fds, _, _ = socket.recv_fds(control, 1, 2)
+for fd in fds[1:]:
+    os.close(fd)
 mode = pathlib.Path(os.environ['HOME'], 'mode').read_text()
 stalled = []
 with socket.socket(fileno=fds[0]) as listener:
@@ -71,6 +75,26 @@ class Startup(unittest.TestCase):
                     if component == 'wb-web':
                         self.assertGreaterEqual(int((root / 'probes').read_text()), 2,
                                                 'a stalled probe consumed the entire startup budget')
+
+    def test_other_family_collision_refuses_before_announcement(self):
+        try:
+            other = socket.create_server(('::1', 0), family=socket.AF_INET6)
+        except OSError as error:
+            if error.errno in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
+                self.skipTest('IPv6 not supported')
+            raise
+        with other, tempfile.TemporaryDirectory() as tmp:
+            port = other.getsockname()[1]
+            with socket.create_server(('127.0.0.1', port)):
+                pass  # The requested primary family is free.
+            env = dict(os.environ, HOME=tmp, XDG_RUNTIME_DIR=tmp)
+            result = subprocess.run([sys.executable, '-I', '-c', ENTRY, MODULES,
+                                     '--listen-address', '127.0.0.1', '--port', str(port),
+                                     '--state-dir', Path(tmp) / 'state', '--no-open'],
+                                    env=env, capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '')
+            self.assertIn(f'cannot reserve loopback address ::1 on port {port}', result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

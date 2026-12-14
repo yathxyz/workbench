@@ -283,7 +283,7 @@ fn private_login_permissions(mode: u32) -> bool {
 }
 
 fn read_local_login(path: &Path) -> Result<LocalLogin> {
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
 
     ensure!(
         path.is_absolute(),
@@ -291,15 +291,20 @@ fn read_local_login(path: &Path) -> Result<LocalLogin> {
     );
     // Validate the open descriptor, not a prior path lookup. NONBLOCK also makes a
     // mistakenly configured FIFO fail promptly, before any read.
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let mut file =
         std::fs::File::from(open(path, flags, Mode::empty()).context("open localSecretFile")?);
+    flock(&file, FlockOperation::NonBlockingLockExclusive).context("claim localSecretFile")?;
     let meta = file.metadata()?;
     ensure!(
         meta.is_file()
             && meta.uid() == rustix::process::geteuid().as_raw()
             && private_login_permissions(meta.mode()),
         "localSecretFile must be a regular file owned by the current user with mode 0600"
+    );
+    ensure!(
+        meta.len() != 0,
+        "localSecretFile already consumed; supply a fresh credential pair"
     );
     let mut raw = [0; 130];
     let malformed =
@@ -317,6 +322,10 @@ fn read_local_login(path: &Path) -> Result<LocalLogin> {
             && file.read(&mut [0])? == 0,
         "{malformed}"
     );
+    // Keep the claim through truncation. Consume this inode, not a path that
+    // may already name a freshly provisioned credential file.
+    file.set_len(0).context("consume localSecretFile")?;
+    file.sync_all().context("flush consumed localSecretFile")?;
     Ok(LocalLogin::new(*bootstrap, *session))
 }
 
@@ -731,6 +740,9 @@ mod tests {
             ),
             ("127.0.0.1:0", &default_port, false),
         ] {
+            if allowed {
+                f.make_local();
+            }
             f.cfg["listen"] = json!(listen);
             f.cfg["publicOrigin"] = json!(origin);
             assert_eq!(f.load_mode(true).is_ok(), allowed, "{listen} {origin}");
@@ -749,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn local_never_binds_a_second_http_listener() {
+    fn local_never_binds_a_separate_api_listener() {
         let mut f = with_api();
         f.make_local();
         assert!(f.load_mode(true).is_err());
@@ -799,6 +811,33 @@ mod tests {
                 err.contains("localSecretFile") && !err.contains(SECRET) && !err.contains(TOKEN)
             );
         }
+    }
+
+    #[test]
+    fn a_local_credential_file_admits_only_one_start() {
+        let mut f = Fixture::new();
+        f.make_local();
+        let path = f.dir.path().join("web.json");
+        std::fs::write(&path, f.cfg.to_string()).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let start = || {
+                barrier.wait();
+                load(&path, true).is_ok()
+            };
+            let peer = scope.spawn(start);
+            assert_ne!(start(), peer.join().unwrap());
+        });
+        assert!(
+            load(&path, true)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("already consumed")
+        );
+        let fresh = format!("{}\n{}\n", "c".repeat(64), "d".repeat(64));
+        std::fs::write(f.dir.path().join("login"), fresh).unwrap();
+        assert!(load(&path, true).is_ok());
     }
 
     #[test]

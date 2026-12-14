@@ -21,14 +21,14 @@ An unused link and a signed-in browser stop working when the launch ends. Restar
 | Local option | Effect |
 |---|---|
 | `--state-dir DIR` | Owner-only directory (0700), created if absent; default `${XDG_STATE_HOME:-$HOME/.local/state}/workbench-local`. It holds `boards/<host>.json` and its scope, `notes`, daemon state in `hub`, `web`, `edit`, and Edwin’s `edwin-config`. Reuse it across starts. |
-| `--listen-address IP`, `--port N` | Bind `127.0.0.1` (default) or `::1`, the addresses browsers resolve for `*.localhost`. Omit the port or use `0` for a kernel-assigned port; request a nonzero port only if needed. |
+| `--listen-address IP`, `--port N` | Use `127.0.0.1` (default) or `::1` as the primary address. Both supported loopback families must reserve the same port before the launcher prints a link. Omit the port or use `0` for a kernel-assigned port; request a nonzero port only if needed. |
 | `--no-open` | Skip the desktop opener; stdout still receives the one-time URL. Use this on headless machines. |
 | `--host NAME` | Logical host / board file stem, default machine hostname; use a stable name when moving a board. |
 | `--agents FILE` | Optional JSON object in `hub.json`'s `agents` format (`label`, absolute `argv`, optional non-secret `env` per name); default no adapters. |
 
 Each launch uses a new random `wb-….localhost` hostname, **even at a fixed port**: cookies belong to hosts, not ports, and tabs on one origin share cookies. Use the hostname as printed.
 Board files and notes persist; browser-origin preferences do not carry over to the new host.
-The launcher atomically writes independent random sign-in and session secrets to `local-secret` (0600) inside the locked state directory.
+The launcher atomically writes independent random sign-in and session secrets to `local-secret` (0600) inside the locked state directory; `wb-web` atomically empties that file before serving.
 The desktop opener receives a private local HTML file, never the secret in its command line.
 Sockets, the handoff and generated JSON live in a 0700 runtime directory under `XDG_RUNTIME_DIR` or `${TMPDIR:-/tmp}`; keep this parent path short for Unix sockets.
 State/runtime paths cannot traverse symlinks or directories another user can replace. Ancestors must belong to you or root; a trusted sticky temp parent such as `/tmp` is allowed.
@@ -37,6 +37,7 @@ The local front forbids service-worker installation and sends `no-store`; a disc
 Ctrl-C stops daemons and live sessions but preserves saved state; per-daemon Linux guardians also stop and reap detached session children if the launcher dies.
 Shells run as the invoking UID with its `HOME`, without the NixOS unit restrictions; edwind permits file editing in that home and in `notes`, excluding the protected paths below.
 Low-level `wb-web --config PATH --local` requires explicit `socket`, `hubSocket`, loopback `listen`, a matching launch hostname and port in `publicOrigin`, and an owner-only 0600 `localSecretFile` containing two fresh 64-character lowercase hex lines (sign-in key, then session value).
+A second start with that file fails until it is provisioned with a fresh pair.
 It refuses served proxy settings and a separate `api` listener. The peer, request target, Host and Origin checks apply before sign-in or cookie admission.
 There is no unauthenticated non-loopback override.
 The older `tests/harness.py --dogfood` uses private temporary state and a secret-injecting Caddy on a Unix socket with SSH forwarding; it is not the local launcher.

@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+from contextlib import ExitStack
+import errno
 import ipaddress
 import json
 import os
@@ -110,8 +112,18 @@ async def serve(args, dirs, env, deadline):
     children = {}
     startup = None
     try:
-        with socket.create_server((str(ip), args.port), family=family) as listener:
-            port = listener.getsockname()[1]
+        with ExitStack() as listeners:
+            primary = listeners.enter_context(socket.create_server((str(ip), args.port), family=family))
+            port = primary.getsockname()[1]
+            other, other_family = ("::1", socket.AF_INET6) if ip.version == 4 else ("127.0.0.1", socket.AF_INET)
+            fds = [primary.fileno()]
+            try:
+                secondary = listeners.enter_context(socket.create_server((other, port), family=other_family))
+            except OSError as e:
+                if e.errno not in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
+                    raise OSError(f"cannot reserve loopback address {other} on port {port}: {e.strerror}") from e
+            else:
+                fds.append(secondary.fileno())
             ip_host = str(ip) if ip.version == 4 else f"[{ip}]"
             listen = f"{ip_host}:{port}"
             # Cookies do not isolate ports. Even a reused fixed port gets a new host.
@@ -128,7 +140,7 @@ async def serve(args, dirs, env, deadline):
             # Keep the kernel-chosen address reserved until wb-web owns it; no probe/rebind race.
             sender, receiver = socket.socketpair()
             with sender, receiver:
-                socket.send_fds(sender, [b"L"], [listener.fileno()])
+                socket.send_fds(sender, [b"L"], fds)
                 for name in ("wb-hub", "edwind", "wb-web"):
                     web = name == "wb-web"
                     try:
@@ -174,7 +186,7 @@ def main():
                         help="private persistent directory (default: $XDG_STATE_HOME/workbench-local)")
     parser.add_argument("--host", default=socket.gethostname(), help="logical host / board file name")
     parser.add_argument("--listen-address", type=ipaddress.ip_address, default="127.0.0.1",
-                        help="127.0.0.1 (default) or ::1: the addresses used by *.localhost")
+                        help="primary loopback address (default: 127.0.0.1); the other family is also reserved")
     parser.add_argument("--port", type=int, default=0, help="HTTP port (default: a free port)")
     parser.add_argument("--no-open", action="store_true", help="print the link without opening a browser")
     parser.add_argument("--agents", type=Path, help="JSON object of optional hub agent definitions")
