@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
 import { check, state, until, watchErrors } from './shared.mts';
 import { forwardCaddy } from './forwarder.mts';
+import { startSocketFixtures } from './native-socket.mts';
 
 // Test base URL without a trailing slash. The actual origin used for Host/Origin checks is H.caddy.
 export let ORIGIN: string;
@@ -60,6 +61,7 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
   harness.stderr.on('data', d => { hlog += d; });
   const { fwd, info, lines } = await forwardCaddy<UiHarnessInfo>(child, () => hlog, FWD);
   H = info;
+  fwd.once('close', await startSocketFixtures(info));
   lines.on('line', line => hEvents.push(JSON.parse(line)));
   ORIGIN = H.caddy + H.mount;
 

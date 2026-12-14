@@ -886,7 +886,11 @@ async fn revive(
     let sid = sid_of(id)?;
     act(
         &api.app,
-        HubRequest::AcpRevive { rid: RID, sid },
+        HubRequest::AcpRevive {
+            rid: RID,
+            sid,
+            epoch: None,
+        },
         REPLY_TIMEOUT,
     )
     .await
@@ -1018,6 +1022,7 @@ mod tests {
             acp_worktree: true,
             acp_task: true,
             session_action_epoch: true,
+            acp_incarnation_actions: true,
             prompt_receipts: true,
             hosts: hosts
                 .iter()

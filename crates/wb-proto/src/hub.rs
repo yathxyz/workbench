@@ -252,7 +252,16 @@ pub enum HubRequest {
     AcpSeen { rid: u64, sid: String, seq: u64 },
     /// Start the agent again and resume or load its session. Reply: `{}` once started.
     #[serde(rename = "acp.revive")]
-    AcpRevive { rid: u64, sid: String },
+    AcpRevive {
+        rid: u64,
+        sid: String,
+        #[serde(
+            default,
+            deserialize_with = "crate::policy::deserialize_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        epoch: Option<u64>,
+    },
     /// Run an agent-handled auth method after a failed setup. Reply: `{}` after the
     /// agent answers.
     #[serde(rename = "acp.authenticate")]
@@ -260,6 +269,12 @@ pub enum HubRequest {
         rid: u64,
         sid: String,
         method_id: String,
+        #[serde(
+            default,
+            deserialize_with = "crate::policy::deserialize_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        epoch: Option<u64>,
     },
     /// End the agent; with `forget`, also delete the session. Reply: `{}`.
     #[serde(rename = "acp.kill")]
@@ -331,6 +346,11 @@ pub enum HubMessage {
         /// Guarded session actions check the caller's epoch before acting.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         session_action_epoch: bool,
+        /// Extends epoch preconditions to ACP revive and authenticate. Hubs
+        /// predating this bit may advertise session_action_epoch but ignore
+        /// the epoch on these two commands.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        acp_incarnation_actions: bool,
         /// Durable keyed ACP prompt submissions and receipt lookup.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         prompt_receipts: bool,

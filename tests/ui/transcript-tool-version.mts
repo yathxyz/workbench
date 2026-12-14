@@ -21,8 +21,7 @@ export async function transcriptToolVersions(page: Page) {
         + `  Input:\n  ${JSON.stringify(rawInput)}\n  Output:\n  content-${v}\n  Output:\n  ${JSON.stringify(rawOutput)}\n`;
       return { v, expected, update };
     });
-    const send = (i: number) => b.ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ t: 'ev',
-      ev: { e: 'update', seq: b.seq + 1, ts: 1700000000000 + i, update: versions[i].update } }) }));
+    const send = (i: number) => b.fold({ e: 'update', seq: b.seq + 1, ts: 1700000000000 + i, update: versions[i].update });
     const waitFor = async (what: string, ready: () => boolean) => {
       const until = performance.now() + 30000;
       while (!ready()) {

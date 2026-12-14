@@ -392,7 +392,7 @@ interface CardBackend {
   resize?(cols: number, rows: number): void;
   dispose?(): void;
   refresh?(): void;
-  end?(session?: boolean): void;
+  end?(): void;
   endEpoch?(): number | undefined;   // a live incarnation this presentation may end
   readonly processVersion?: string | number;  // changes when this presentation observes a process replacement
   wake?(): void;
@@ -533,7 +533,7 @@ type JournalEvent = { seq: number; ts: number } & (
   | { e: 'session'; via: string; sessionId: string; modes?: JsonValue; configOptions?: JsonValue }
   | { e: 'setup_error'; code: string; message: string; rpc?: JsonValue }
   | { e: 'authenticate'; methodId: string }
-  | { e: 'prompt'; prompt: JsonValue[]; submissionId?: string }
+  | { e: 'prompt'; prompt: readonly JsonValue[]; submissionId?: string }
   | { e: 'update'; update: JsonObject; sessionId?: string }
   | { e: 'turn_end'; stopReason: string }
   | { e: 'turn_error'; code: string; message: string; rpc?: JsonValue }
@@ -571,19 +571,20 @@ type PtyServerMsg =
 /* Browser to hub on /acp (each may carry a request id). */
 type AcpClientMsg = { rid?: number } & (
   | { t: 'open'; id: string; since: number; epoch?: number; agent?: string; cwd?: string }
-  | { t: 'prompt'; blocks: JsonObject[]; epoch?: number; submissionId?: string }
-  | { t: 'cancel' }
+  | { t: 'prompt'; blocks: readonly JsonObject[]; epoch?: number; submissionId?: string }
+  | { t: 'cancel'; epoch?: number }
   | { t: 'permission'; req: number | string; epoch: number; outcome: JsonValue }
   | { t: 'elicitation'; req: number | string; epoch: number; response: JsonValue }
-  | { t: 'set_mode'; modeId: string }
+  | { t: 'set_mode'; modeId: string; epoch?: number }
+  | { t: 'set_config_option'; epoch: number; configId: string; value: string | boolean }
   | { t: 'seen'; seq: number }
-  | { t: 'revive' }
-  | { t: 'authenticate'; methodId: string }
+  | { t: 'revive'; epoch?: number }
+  | { t: 'authenticate'; methodId: string; epoch?: number }
   | { t: 'kill'; forget: boolean; epoch?: number }
 );
 /* Hub to browser on /acp. */
 type AcpServerMsg =
-  | { t: 'hello'; status: 'new' | 'attached'; info: AcpInfo; head: number; from: number; reset: boolean }
+  | { t: 'hello'; status: 'new' | 'attached'; acpIncarnationActions?: boolean; info: AcpInfo; head: number; from: number; reset: boolean }
   | { t: 'ev'; ev: JournalEvent }
   | { t: 'replayed'; head: number; truncated: boolean }
   | { t: 'info'; info: AcpInfo }
@@ -758,7 +759,7 @@ interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: Edwi
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
   Store: { list(): string[]; get(name: string): string | null; set(name: string, value: string): boolean; del(name: string): void };
-  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string };
+  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string; isearch: unknown };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;

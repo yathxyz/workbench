@@ -1,3 +1,4 @@
+import { routeSocket } from '../native-socket.mts';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
 
@@ -9,7 +10,7 @@ await section('Native controls and browser shortcuts own their keys before the W
       ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"native-keys"' } })
       : r.fulfill({ status: 204 }));
     const decisions: JsonValue[] = [];
-    await p.routeWebSocket(/\/acp$/, ws => {
+    await routeSocket(p, /\/acp$/, ws => {
       const send = (...messages: object[]) => messages.forEach(m => ws.send(JSON.stringify(m)));
       ws.onMessage(raw => {
         const m: AcpClientMsg = JSON.parse(String(raw));
@@ -52,25 +53,30 @@ await section('Native controls and browser shortcuts own their keys before the W
       entered && spaced && await tools.isVisible() && await help.isHidden());
     await draw.press('Space');
 
-    const id = await p.evaluate(cwd => {
+    const id = await p.evaluate(cwd => new Promise<string>(ready => {
       const C = window.__canvas;
       const n = C.addNode({ kind: 'acp', agent: 'stub', name: 'Native controls test', cwd, x: 200, y: 150, w: 600, h: 430, _spawn: false });
-      C.jumpNode(n, 1);
       const fields = document.createElement('div');
       fields.innerHTML = '<textarea id="native-area"></textarea><div id="native-edit" contenteditable></div><select id="native-select"><option>First</option><option>Second</option></select>';
       document.body.append(fields);
-      return n.id;
-    }, TMP);
+      C.jumpNode(n, 1, () => ready(n.id));
+    }), TMP);
     const allow = `.node[data-id="${id}"] .ag-perm button[data-kind="allow_once"]`;
     const reject = `.node[data-id="${id}"] .ag-perm button[data-kind="reject_once"]`;
+    await p.locator(allow).scrollIntoViewIfNeeded();
     await p.locator(allow).focus(); await p.keyboard.press('Tab');
     check('Tab from an inline ACP Allow focuses Reject without answering the request',
       await focused(reject) && decisions.length === 0 && await help.isHidden());
     if (await help.isVisible()) await p.keyboard.press('Escape');
-    await p.locator(reject).press('Enter');
+    await p.locator(reject).scrollIntoViewIfNeeded();
+    const exposed = await p.locator(reject).evaluate(e => {
+      const { x, y, width, height } = e.getBoundingClientRect();
+      return e === document.activeElement && e.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    });
+    await p.keyboard.press('Enter');
     check('Physical Return on the displayed ACP Reject sends only its native decision',
-      await until(() => decisions.length > 0) && decisions.length === 1 &&
-      JSON.stringify(decisions[0]) === JSON.stringify({ outcome: 'selected', optionId: 'no' }) && await help.isHidden(), decisions);
+      exposed && await until(() => decisions.length > 0) && decisions.length === 1 &&
+      JSON.stringify(decisions[0]) === JSON.stringify({ outcome: 'selected', optionId: 'no' }) && await help.isHidden(), { exposed, decisions });
 
     const area = p.locator('#native-area'), editable = p.locator('#native-edit'), select = p.locator('#native-select');
     await area.fill('ab'); await p.keyboard.press('End'); await p.keyboard.press('Shift+ArrowLeft');

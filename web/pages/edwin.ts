@@ -6,6 +6,7 @@ import { scheduleLineInk } from '../canvas/ink';
 import { stashed } from '../canvas/layout';
 import { addNode, type AddNodeArg, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/agent';
+import { registerAcpToolReviewCommands } from '../cards/agent-tool-review';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
 import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
@@ -16,6 +17,7 @@ import { isOrgFile, orgLinkAt } from './org-note';
 import { FOCUS } from '../places/focus';
 import { leaderKeyName } from '../shell/actions';
 import { boardLinkNames, toast } from '../shell/chrome';
+import { keymap, leaderTarget } from '../shell/host-keys';
 import { frKeymaps } from '../shell/keymap';
 import { failViewCommands, runCommand, viewCommands } from '../shell/view-commands';
 import { meshBack } from '../views/agents';
@@ -69,10 +71,13 @@ const ACP_FOLD_DEFAULTS = [
   ['z R', 'open-all-folds', 'Open all folds', 'fold-all', false, undefined],
 ] as const;
 export type AcpNavigationAction = (typeof ACP_NAVIGATION_WITH_FOLDS)[number][0];
+// Toolbar invocation selects this reader in Edwin for the duration of the command
+// without moving DOM focus out of a composer. Only navigation accepts this context.
+let navigationReader: AcpTranscript | undefined;
 
 function currentAcpReader() {
-  const b = ACP_READERS.get(currentAcpBuffer());
-  return b && !b.parked && !b.disposed ? b : undefined;
+  const b = ACP_READERS.get(currentAcpBuffer()), reader = b?.transcript;
+  return reader?.mounted && reader.frame.root.contains(leaderTarget()) ? b : undefined;
 }
 
 export function registerAcpEditorCommands() {
@@ -89,12 +94,35 @@ export function registerAcpEditorCommands() {
     if (b) setTimeout(() => b.editPrompt());
   }, undefined, () => !!FR.L && !!currentAcpReader());
   viewCommands.bind('agent-transcript-mode', 'C-c C-e', 'wb-agent-transcript-edit-prompt');
+  viewCommands.register('wb-agent-transcript-focus-request', 'Inspect the current agent request', () => currentAcpReader()?.focusRequest(),
+    undefined, () => !!FR.L && !!currentAcpReader()?.canFocusRequest);
+  viewCommands.bind('agent-transcript-mode', 'C-c r', 'wb-agent-transcript-focus-request');
   for (const [action, key, label] of ACP_NAVIGATION_WITH_FOLDS) {
     const name = `wb-agent-transcript-${action}` as const;
-    viewCommands.register(name, label, () => currentAcpReader()?.transcript?.navigate(action),
+    viewCommands.register(name, label, () => {
+      const reader = navigationReader ?? currentAcpReader()?.transcript;
+      if (reader?.mounted) reader.navigate(action);
+    },
       undefined, () => !!FR.L && !!currentAcpReader());
     viewCommands.bind('agent-transcript-mode', key, name);
   }
+  for (const [action, key, label, copy] of [
+    ['copy-turn', 'C-c y', 'Copy the turn at point', (reader: AcpTranscript) => reader.copyTurn()],
+    ['copy-code', 'C-c b', 'Copy the fenced code block at point', (reader: AcpTranscript) => reader.copyCode()],
+  ] as const) {
+    const name = `wb-agent-transcript-${action}` as const;
+    viewCommands.register(name, label, () => {
+      const reader = currentAcpReader()?.transcript;
+      if (reader) copy(reader);
+    }, undefined, () => !!FR.L && !!currentAcpReader());
+    viewCommands.bind('agent-transcript-mode', key, name);
+  }
+  viewCommands.register('wb-agent-transcript-recall', 'Recall the journal prompt at point as an unsent draft', () => {
+    const b = currentAcpReader(), blocks = b?.transcript?.promptAtPoint();
+    if (b && blocks) b.recallPrompt(blocks);
+  }, undefined, () => !!FR.L && !!currentAcpReader());
+  viewCommands.bind('agent-transcript-mode', 'C-c R', 'wb-agent-transcript-recall');
+  registerAcpToolReviewCommands(currentAcpReader);
   for (const [, suffix, label, action, desired, native] of ACP_FOLD_DEFAULTS) {
     viewCommands.register(`wb-agent-transcript-${suffix}`, label, () => currentAcpReader()?.transcript?.navigate(action, desired, native),
       undefined, () => !!FR.L && !!currentAcpReader()?.transcript?.canFold);
@@ -108,13 +136,67 @@ export function acpReaderActions(reader: AcpTranscript): HTMLElement {
     const b = el('button', 'tb', short);
     b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
     b.onpointerdown = e => e.preventDefault();   // navigate without blurring a draft or summoning a keyboard
-    b.onclick = () => FR.Ed!.withFrame(reader.frame, () => runCommand(`wb-agent-transcript-${action}`));
+    b.onclick = () => {
+      if (!reader.mounted) return;
+      const prior = navigationReader;
+      try {
+        navigationReader = reader;
+        FR.Ed!.withFrame(reader.frame, () => runCommand(`wb-agent-transcript-${action}`));
+      } finally { navigationReader = prior; }
+    };
     bar.append(b);
   }
   return bar;
 }
+
+function installAcpSearch(Ed: EdwinApi, L: EdwinLisp) {
+  let active: { reader: AcpTranscript; origin: EdwinMarker } | undefined;
+  const searching = new Ed.Keymap();
+  Ed.defineKey(searching, 'C-s', L.intern('isearch-forward'));
+  Ed.defineKey(searching, 'C-r', L.intern('isearch-backward'));
+  const stateMaps = Ed.hooks.stateMaps;
+  Ed.hooks.stateMaps = buffer => {
+    const maps = stateMaps?.(buffer) ?? [];
+    return Ed.E.isearch && active?.reader.buf === buffer ? [searching, ...maps] : maps;
+  };
+  L.D('%wb-transcript-search-start', '', 'Capture the focused transcript search origin.', () => {
+    const reader = currentAcpReader()?.transcript;
+    if (!reader || active) return false;
+    active = { reader, origin: reader.buf.marker(reader.frame.point(), 'before') };
+    return true;
+  });
+  L.D('%wb-transcript-search-finish', '', 'Release the transcript search origin.', () => {
+    active?.origin.release();
+    active = undefined;
+    return false;
+  });
+  Ed.onFrameEvent(({ type, frame }) => {
+    if (type !== 'blur' || !active || frame !== active.reader.frame) return;
+    const { reader, origin } = active;
+    // Edwin invalidates its input lease before dispatching blur, but cannot
+    // restore point after that lease expires. Restore only this reader.
+    if (frame.buffer === reader.buf && frame.root.isConnected && origin.buffer === reader.buf && origin.pos !== null)
+      frame.setPoint(origin.pos);
+  });
+  // Keep the native isearch body in Edwin's cooperative Scheme thread. JS
+  // around-advice would call it synchronously, outside its input lease.
+  for (const [key, direction] of [['C-s', 'forward'], ['C-c s', 'backward']] as const) {
+    const name = `wb-agent-transcript-search-${direction}`;
+    L.evalText(`(define-command (${name})
+      "Search ${direction} in the focused agent transcript."
+      (when (%wb-transcript-search-start)
+        (unwind-protect (isearch-${direction}) (%wb-transcript-search-finish))))
+      (set-command-cooperative! '${name})
+      (put '${name} 'input-at-origin #t)`);
+    Ed.defineKey(keymap('agent-transcript-mode'), key, L.intern(name));
+  }
+}
 export function installAcpEditorHooks() {
   const Ed = FR.Ed!, L = FR.L!;
+  installAcpSearch(Ed, L);
+  for (const state of ['normal', 'motion']) {
+    L.call('evil-define-key', [L.intern(state), L.intern('wb-agent-transcript-mode'), 'R', L.intern('wb-agent-transcript-recall')]);
+  }
   if (Ed.setBufferFolds && Ed.getBufferFolds) {
     // Both native Evil states need the journal-aware commands, including on open items
     // that do not appear in the runtime’s disjoint list of closed ranges.
@@ -128,6 +210,16 @@ export function installAcpEditorHooks() {
     if (ACP_READERS.has(L.call('current-buffer') as EdwinBuffer)) throw new Error('Agent transcripts do not visit files');
     return false;
   }]);
+  // Journal text supplies neither executable forms nor native link destinations.
+  for (const cmd of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block',
+    'wb-org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'brain-follow']) {
+    if (!L.get(cmd)) continue;
+    L.call('advice-add', [L.intern(cmd), L.intern(':before'), ([arg]: unknown[]) => {
+      const target = cmd === 'eval-buffer' && arg ? L.call('get-buffer', [arg]) as EdwinBuffer | false : false;
+      if (ACP_READERS.has(currentAcpBuffer()) || target && ACP_READERS.has(target)) L.signal('user-error', 'Agent transcript text is data.');
+      return false;
+    }]);
+  }
   L.call('add-hook!', [L.intern('kill-buffer-hook'), () => {
     ACP_READERS.get(L.call('current-buffer') as EdwinBuffer)?.schedule();
     return false;
@@ -220,7 +312,7 @@ export function frBoot(): Promise<EdwinApi> {
         if (editing) frLinkCommand();
         frKeymaps();
         installImageReports(Ed, L);
-        if (editing) installAcpEditorHooks();
+        installAcpEditorHooks();
       } catch (e) { commandError = e; throw e; }
     };
     if (!editing) {
@@ -245,6 +337,7 @@ export function frBoot(): Promise<EdwinApi> {
     Ed.hooks.applied = (b, ops, origin) => {
       const r = applied?.(b, ops, origin);
       if (b.shared && origin === 'local') frEpochCheckpoint = undefined;
+      if (origin === 'local') ACP_DRAFTS.get(b)?.schedule();
       frBufEdited(b, origin); return r;
     };
     const syncState = Ed.hooks.syncBufferState;
@@ -939,21 +1032,20 @@ export async function frOpenToday() {
   toast(`Created page ${TODAY}`);
   jumpNode(p, 1, () => focusEnd(p));
 }
-// visit-id resolves aliases and refuses files without write access. In Edwin 0.9 a
-// writable file can also be Latin-1 or UTF-16; its replica carries the actual format.
-const frReadOnlyReason = (reason: unknown) => reason === 'Binary file (read-only)' ? 'not UTF-8 text (binary file)' : `edwind has it read-only (${reason})`;
-function frCheckFile(id: string, b: EdwinBuffer) {
+// Resolve aliases without taking an editable page or creating a file.
+const frReadOnlyReason = (reason: unknown) => reason === 'Binary file (read-only)' ? 'not UTF-8 text (binary file)' : `edwin has it read-only (${reason})`;
+function frCheckFile(id: string, b: EdwinBuffer, allowReadOnly = false) {
   if (!b.shared || b.id !== id || FR.Ed!.sync.buffers.get(id) !== b || typeof b.meta.file !== 'string')
     throw new Error('The selected file changed identity. Open it again.');
-  if (b.meta.readOnly) throw new Error(frReadOnlyReason(b.meta.readOnly));
+  if (b.meta.readOnly && !allowReadOnly) throw new Error(frReadOnlyReason(b.meta.readOnly));
   const format = b.meta.fileFormat;
   if (format?.encoding !== 'utf-8' || format.binary) throw new Error('not UTF-8 text');
 }
 // Only wait for the first connection attempt (3 s at most).
-export async function frVisitId(file: string): Promise<string> {
+export async function frVisitId(file: string, allowReadOnly = false): Promise<string> {
   if (FR.on && !FR.tried && !FR.failed) await Promise.race([frWhenReady(), new Promise(r => setTimeout(r, 3000))]);
   const r = FR.online ? await FR.Ed!.sync.call({ cmd: 'visit-id', args: [file], ctx: {} }) : null;
-  const id = r && !r.error && r.value && !r.value.readOnly ? r.value.buf : null;
+  const id = r && !r.error && r.value && (allowReadOnly || !r.value.readOnly) ? r.value.buf : null;
   if (!id) {
     const error = r?.error;
     const why = !r ? 'edwind is not running' : error
@@ -1173,7 +1265,7 @@ function frDropViewFrame(Ed: EdwinApi, frame?: EdwinFrame) {
 // A view frame is a presentation, not a canvas card. File visits never create a file.
 // Shared buffer ids refer to existing replicas or canonical server buffer ids.
 interface ViewFrame { frame: EdwinFrame; buffer: EdwinBuffer }
-interface ViewFrameOptions { checked?: CheckedFile }
+interface ViewFrameOptions { checked?: CheckedFile; guard?: (id?: string) => void; allowReadOnly?: boolean }
 export async function frViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal, options?: ViewFrameOptions): Promise<ViewFrame> {
   life.throwIfAborted();
   const cancelled = Promise.withResolvers<never>(), cancel = () => cancelled.reject(life.reason);
@@ -1182,6 +1274,8 @@ export async function frViewFrame(at: HTMLElement, ref: TextRef, life: AbortSign
   finally { life.removeEventListener('abort', cancel); }
 }
 async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal, options?: ViewFrameOptions): Promise<ViewFrame> {
+  const guard = options?.guard;
+  guard?.();
   if (!FR.on) throw new Error('Page editing needs edwind');
   if (ref.kind === 'scratch') {
     const Ed = FR.ready ? FR.Ed! : await frBoot();
@@ -1219,9 +1313,10 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal,
     if (!page.buf && !frDown()) await frUnlessDown(frAdopt(page));
     if (!page.buf) throw new Error(frDown() ? 'edwind is not connected' : 'This page could not be moved to edwind');
     id = frBufNow(page.buf);
-  } else if (ref.kind === 'file') id = await frVisitId(ref.path);
+  } else if (ref.kind === 'file') id = await frVisitId(ref.path, options?.allowReadOnly);
   else id = frBufNow(ref.id);
   life.throwIfAborted();
+  guard?.(id);
   if (!FR.ready && !frDown()) await frUnlessDown(frWhenReady());
   life.throwIfAborted();
   const Ed = FR.Ed; if (!Ed || !FR.ready) throw new Error(FR.failed ? 'The page editor runtime did not load' : 'edwind is not connected');
@@ -1252,13 +1347,15 @@ async function frOpenViewFrame(at: HTMLElement, ref: TextRef, life: AbortSignal,
           if (!r.value.some((entry: { id: string }) => entry.id === pin.id)) throw new Error(`Unknown buffer: ${pin.id}`);
           life.throwIfAborted();
         }
+        guard?.(pin.id);
         b = await frUnlessDown(Ed.sync.open(pin.id));
         if (!b) throw new Error('edwind is not connected');
       }
     }
     life.throwIfAborted();
+    guard?.(b.id);
     if (!b.shared || frHeld(b.id) || FR.claimed.has(b.id)) throw new Error('This page takes no edit until the board is saved');
-    if (ref.kind === 'file') frCheckFile(pin.id, b);
+    if (ref.kind === 'file') frCheckFile(pin.id, b, options?.allowReadOnly);
     frame = Ed.makeFrame(at, { buffer: b, kind: 'card', fontSize: 14 });
     life.throwIfAborted();
     return { frame, buffer: b };
