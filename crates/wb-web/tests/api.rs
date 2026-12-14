@@ -1206,7 +1206,11 @@ async fn actions_are_the_hubs_requests() {
             "POST",
             "/v1/sessions/a1/revive",
             Value::Null,
-            HubRequest::AcpRevive { rid: 1, sid: sid() },
+            HubRequest::AcpRevive {
+                rid: 1,
+                sid: sid(),
+                epoch: None,
+            },
         ),
         (
             "DELETE",

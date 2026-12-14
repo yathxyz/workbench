@@ -208,6 +208,7 @@ flake.nix flake.lock   (inputs: nixpkgs, edwin = github:yathxyz/edwin)
    - `acpWorktree:true` advertises local ACP worktree management and is sent only when `git` is configured (§3.7.2); absent or false means unsupported.
    - `acpTask:true` advertises support for both `SpawnAcp.task` and `acp.set_task`; absent or false means unsupported.
    - `sessionActionEpoch:true` advertises the action preconditions in §3.2.7; do not send them to a hub that omits it or reports false, since older hubs ignore unknown fields.
+   - `acpIncarnationActions:true` extends epoch enforcement to `acp.revive` and `acp.authenticate`; `sessionActionEpoch` alone does not cover them.
 2. The client answers within `HELLO_TIMEOUT` with `{"t":"hello","proto":1,"client":"wb-web/0.1.0"}`, or it is closed.
 3. A `proto` mismatch gives `err{code:"proto"}`, then close.
 4. **Additive rule:** `proto` stays 1 while changes are additive. Receivers ignore unknown fields and unknown events. An unknown request gets `err{code:"unknown_type"}` and the connection stays open.
@@ -331,8 +332,8 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `acp.set_task` | `sid, task: string\|null` | `{}` after journaling | Replace the reference, or clear it with null or an empty trimmed string. This changes hub metadata, not the agent's configuration. |
 | `acp.set_policy` | `sid, epoch, policy: Policy` | `{}` after journaling | replace the whole permission policy; `{rules:[]}` removes it. Existing pending requests are unchanged. |
 | `acp.seen` | `sid, seq` | `{}` | `seenSeq = max(seenSeq, min(seq, headSeq))`, persisted |
-| `acp.revive` | `sid` | `{}` once started | only when `!alive && revivable && fault == null`, else `not_revivable`/`faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
-| `acp.authenticate` | `sid, methodId` | `{}` after the agent answers | only during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
+| `acp.revive` | `sid, epoch?` | `{}` once started | only the specified incarnation, when `!alive && revivable && fault == null`, else `stale`, `not_revivable` or `faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
+| `acp.authenticate` | `sid, methodId, epoch?` | `{}` after the agent answers | only the specified incarnation during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
 | `acp.kill` | `sid, forget, epoch?` | `{}` | Teardown stages in §3.4.5. **`forget:false`:** ok when the kill starts; the record stays, even if the agent was already dead. **`forget:true`:** ok only after exit, transcript and session-file deletion, and registry removal. `gone` goes to attachments and watchers. Keyed prompt receipts (§3.8) and managed checkouts are not transcripts. |
 | `acp.remove_worktree` | `sid` | `{}` | Verify `workbench-session` in the recorded checkout's private git directory, remove without force, then persist and publish the cleared record; an absent record is `not_found`, a running agent or dirty worktree is `conflict`. A missing checkout, missing marker or different sid clears the record without deletion and returns `not_found`: “session worktree already gone; record cleared; nothing deleted”. |
 
@@ -982,21 +983,21 @@ Client to server. An optional `rid` (any non-null JSON value) is echoed verbatim
 |---|---|---|
 | `open` | `id, since, epoch?, agent?, cwd?, config?: ConfigOption[], policy?: Policy` | `acp.open{sid, since, epoch, spawn: agent && cwd ? {agent, cwd, config, policy} : absent}`. `config` is the same ordered string-or-boolean array as `SpawnAcp.config`, not the API's object. Policy is validated before forwarding the spawning open. |
 | `prompt` | `blocks` | `acp.prompt` |
-| `cancel` | – | `acp.cancel` |
+| `cancel` | `epoch?` | `acp.cancel`; the Workbench viewer supplies the displayed incarnation |
 | `permission` | `req, epoch, outcome` | `acp.permission` |
 | `elicitation` | `req, epoch, response` | `acp.elicitation` |
-| `set_mode` | `modeId` | `acp.set_mode` |
+| `set_mode` | `modeId, epoch?` | `acp.set_mode`; the Workbench viewer supplies the reviewed incarnation |
 | `set_config_option` | `epoch, configId, value: string\|boolean` | `acp.set_config_option` |
 | `seen` | `seq` | `acp.seen` |
-| `revive` | – | `acp.revive` |
-| `authenticate` | `methodId` | `acp.authenticate` |
+| `revive` | `epoch?` | `acp.revive`; reader revive requires a guarded request |
+| `authenticate` | `methodId, epoch?` | `acp.authenticate`; native login uses the guarded form when supported |
 | `kill` | `forget, epoch?` | `acp.kill` with the supplied epoch. With `forget`, the web closes 1000 after the (late) `ok`. |
 
 Server to client:
 
 | t | Fields |
 |---|---|
-| `hello` | `status: "new"\|"attached", info: AcpInfo, head, from, reset, configErrors?: ConfigError[]`. Opener-only errors are top-level, omitted when empty, not part of `info`. |
+| `hello` | `status: "new"\|"attached", acpIncarnationActions: boolean, info: AcpInfo, head, from, reset, configErrors?: ConfigError[]`. Opener-only errors are top-level, omitted when empty, not part of `info`. |
 | `ev` | `ev: JournalEvent` |
 | `replayed` | `head, truncated` |
 | `info` | `info: AcpInfo`. `info.session` is **omitted when unchanged** since the last one sent on this socket. |
@@ -1008,6 +1009,11 @@ Server to client:
 The relay carries config options in `info` and journal `ev` messages and accepts `set_config_option` for a future page. A configured open receives its `hello` only after the hub's initial batch ends or terminates; its `info` already contains the resulting full option list. F-A49 adds no page controls or other `web/` changes.
 
 A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwise the relay sends `error{code:"bad_request", message:"hub does not support session configuration"}` and closes 1008 without forwarding the open. Missing or empty config remains usable with an older hub.
+
+**Mixed releases.** The relay checks the hello from **the hub connection that will carry the request**. A guarded `revive` or `authenticate` needs `acpIncarnationActions:true`; the earlier `sessionActionEpoch` bit covers guarded prompt, cancel, mode and kill, not these two operations. With an unsupported guard the relay returns `bad_request` with the browser’s `rid`, forwards nothing, and keeps the socket open.
+
+The browser enables draft recovery, queues and reader controls for stop, settings and revive only after its own `/acp` hello confirms incarnation support. An older relay omits that confirmation; a new relay with the pre-change hub reports false. Neither a version string nor `/rpc` supplies it. With that hub ordinary keyed Send and confirmed Start new session keep their existing epoch checks. Explicit card revive, native login, Stop and mode selection remain available as legacy SID-only operations, not as guarded reader actions.
+
 **Errors and closes:**
 - **Before `open`:** a malformed message, a message that is not `open`, or an id that sanitises to empty gets `error{code:"bad_request"}`, then close 1008. No `open` within `CARD_OPEN_DEADLINE` also closes 1008.
 - **After `open`:** a malformed message gets `error{code:"bad_request"}` and is not relayed; a second `open` gets `error` "open was already sent". In both cases the socket stays.
@@ -1097,7 +1103,7 @@ A non-empty `open.config` requires the connected hub's `acpConfig:true`. Otherwi
 | `GET /api/brain/agenda?from=&days=&tag=` | Brain's overdue, dated and undated next tasks, with stored dates only. The view intersects text and state matches from the task list; it does not reinterpret brain's search language. |
 | `GET /api/brain/changes` | Same-origin `text/event-stream` with `tasks` events (`ready`, `changed`, `unavailable`), not task data. One brain task-feed long poll serves every tab; the view re-reads snapshots on invalidation and periodically because tasks that become hidden leave no final feed event. |
 | `GET /api/brain/records?q=` | Brain search (`/v1/search`), accepting the service's query syntax including `kind:` and `tag:`. Blank means recent. At most 200 characters of query and 50 results. Returns `{records, truncated}`; rows include title, kind, tags, trust, and any matching snippet. |
-| `GET /api/brain/records/{id}`, `GET /api/brain/records/by-org-id?value=` | One record by full node UUID or exact Brain `org-id` identifier, respectively. Returns its text, revision, whether it is held, links (`forward: false` for backlinks), and up to 20 previous revisions' metadata (`history: null` if unavailable). Hidden, deleted and unknown records all answer 404. |
+| `GET /api/brain/records/{id}`, `GET /api/brain/records/by-org-id?value=`, `GET /api/brain/records/by-markdown-id?value=` | One record by full node UUID or by an exact Brain identifier in the named scheme. A Markdown ID is 1–200 ASCII letters, digits, underscores or hyphens. Returns its text, revision, whether it is held, links (`forward: false` for backlinks), and up to 20 previous revisions' metadata (`history: null` if unavailable). Hidden, deleted and unknown records all answer 404. |
 | `GET /api/brain/held-notes` | `{records, truncated}`. Checks up to 50 non-file candidates among the latest 200 titled notes. The list excludes notes projected from files and says when a scan limit may have left results out. |
 | `PATCH /api/brain/held-notes/{id}` | With the same configured credential, checks that the full UUID still names a visible note held in Brain and submits only the text `body` and integer `expect_revision`. Returns the saved record (`history: null`) or 409 `brain_note_conflict` without the competing text; re-read the record to compare it. There is no general record write or access to client-chosen upstream URLs. |
 | `GET/PUT /api/db/{node}` | The page's document store (M5-W3), `<stateDir>/artifacts/<node>/db.json`. GET is the stored object, `{}` for a node that never wrote one. PUT takes a JSON object (else 400) and answers 204; the frontend PUTs `{docs}` 400 ms after a write and also keeps it in the board node, and a node whose board copy has no docs takes the server's on mount. A `node` that is not `[A-Za-z0-9_-]{1,64}` is 400 "bad id". |
@@ -1775,6 +1781,7 @@ The selected view and view-specific preferences are local to the device; a board
 A page's browser Edwin runtime provides `wb-open-view`, for example `(wb-open-view "tasks" '((kind . "brain") (id . "…")))` or `(wb-open-view "graph")`.
 Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a browser for a daemon command.
 `(wb-views)` returns an association list of registered view IDs and titles, including artifacts; `(cdr (assoc "graph" (wb-views)))` returns `"Graph"`.
+Both names are available before the Workbench runtime evaluates user init; guard shared init code with `bound?` because the standalone Edwin console and daemon do not define them.
 `M-x wb-open-view` completes those IDs, including on surfaces without a text frame.
 Malformed target alists signal `user-error`: only strings, finite numbers, booleans, lists and alists cross, with at most 16 nested levels, 512 list entries and 16,384 UTF-16 code units of text.
 Opening an artifact from Scheme does not grant capabilities or answer a pending prompt.

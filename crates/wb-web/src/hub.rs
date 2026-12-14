@@ -92,6 +92,8 @@ pub struct HubInfo {
     pub acp_task: bool,
     /// Whether the hub enforces caller-supplied session action preconditions.
     pub session_action_epoch: bool,
+    /// This peer enforces epochs on ACP revive and authenticate too.
+    pub acp_incarnation_actions: bool,
     /// Whether this connection's hub supports keyed prompts and receipt lookup.
     pub prompt_receipts: bool,
     /// The shells a spawn may name; DELTA-1 §B.
@@ -182,6 +184,7 @@ impl HubConn {
             acp_worktree,
             acp_task,
             session_action_epoch,
+            acp_incarnation_actions,
             prompt_receipts,
             ..
         }) = hello
@@ -211,6 +214,7 @@ impl HubConn {
             acp_worktree,
             acp_task,
             session_action_epoch,
+            acp_incarnation_actions,
             prompt_receipts,
             shells,
             default_shell,

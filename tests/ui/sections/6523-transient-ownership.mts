@@ -8,7 +8,7 @@ await section('The foreground surface owns keys while board transients are visib
   try {
     const headers = { etag: '"transient-keys"', 'x-workbench-board-scope': 'transient-keys' };
     await p.route('**/api/board', r => r.request().method() === 'GET'
-      ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers })
+      ? r.fulfill({ json: { v: 5, side: false, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers })
       : r.fulfill({ status: 204, headers }));
     await p.goto(ORIGIN); await p.bringToFront();
     await p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.ready);
@@ -20,7 +20,7 @@ await section('The foreground surface owns keys while board transients are visib
       return n.id;
     }, TMP);
     const draft = p.locator(`.node[data-id="${id}"] .ag-in textarea`);
-    const dock = p.locator('#side-term .xterm-helper-textarea');
+    const dock = p.locator('body.side-open #side-term .xterm-helper-textarea');
     await dock.waitFor(); await draft.waitFor();
     const position = () => p.evaluate(id => [window.__canvas.S.nodes[id].x, window.__canvas.S.nodes[id].y].join(','), id);
     const arrange = async () => {

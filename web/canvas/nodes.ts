@@ -7,10 +7,11 @@ import { containerAt, depthOf, placeAny, relayout, restack, SEP, separate } from
 import { ignoreRemoval, rememberRemoval } from './removal';
 import { pickChip, PICKED, reveal, SEL } from './selection';
 import { detachArrowEnds, extractOrdered } from './shapes';
+import { AcpBackend } from '../cards/agent';
 import { blockCardsChanged } from '../cards/artifact';
 import { pdfClose, pdfJumpQuote, pdfSel } from '../cards/pdf';
 import { captureCardSession, restoreCardSession } from '../cards/session-undo';
-import { quietPty, shellName } from '../cards/terminal';
+import { PtyBackend, quietPty, shellName } from '../cards/terminal';
 import { clamp, el, MOTION, reduceMotion, uid } from '../core/dom';
 import { activeId, BOOTED, childrenOf, clean, focusedBuf, FR, live, nodesEl, pathOf, S, setFocusedBuffer, VH, VW } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
@@ -355,18 +356,20 @@ export function removeCard(n: BoardNode): void {
   toast(`Removed ${n.name}. Undo brings it back.`);
 }
 export function confirmSessionKill(n: BoardNode, L: LiveEntry, current = () => live[n.id] === L && S.nodes[n.id] === n): boolean {
-  const backend = L.backend, epoch = backend?.endEpoch?.(), process = backend?.processVersion, url = backend?.host?.url, navigation = viewNavigation;
+  const backend = L.backend;
+  if (backend instanceof AcpBackend) return backend.end(current);
+  const epoch = backend?.endEpoch?.(), process = backend?.processVersion, url = backend?.host?.url, navigation = viewNavigation;
   if (current() && n.kind === 'term' && n.sessionAttachment && backend && !backend.dead && backend.epoch === n.sessionAttachment.epoch && epoch === undefined) {
     toast('End this restored shell with the session CLI or API.'); return false;
   }
-  if (!backend?.end || epoch === undefined || !current()) { toast('No live session.'); return false; }
+  if (!(backend instanceof PtyBackend) || epoch === undefined || !current()) { toast('No live session.'); return false; }
   return nativeConfirm({
     title: 'Kill session?', message: n.name + ' · this ends the running process.', confirm: 'Kill session',
   }, () => {
     if (viewNavigation !== navigation || !current() || L.backend !== backend || backend.host?.url !== url ||
       backend.endEpoch?.() !== epoch || backend.processVersion !== process)
       return toast('The session changed. Request termination again.');
-    backend.end!(true);
+    backend.end(true);
   });
 }
 type SpawnChildInit = Pick<BoardNodeBase, 'id' | 'name' | 'x' | 'y' | 'w' | 'h' | 'in' | 'spawnFrom'> & { kind: NodeKind } & Partial<Pick<TermNode, 'backend' | 'cmd' | 'cwd' | 'env' | 'shell'> & Pick<AcpNode, 'agent'>>;

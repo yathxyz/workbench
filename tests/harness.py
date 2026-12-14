@@ -436,6 +436,9 @@ class Harness:
                      f"@appAlias path {self.mount_alias}/*\n\t\turi @appAlias strip_prefix {self.mount_alias}") if self.mount else ""
             (self.caddy_config_dir / src.name).write_text(Template(src.read_text()).substitute(
                 origin=self.public_origin, upstream=self.web_config["listen"], mount=mount,
+                # Only the UI runner's private forwarder can opt a WebSocket handshake into a test route.
+                fixture_sockets=("@fixtureWS header Sec-WebSocket-Protocol *wb-fixture-*\n\t\t"
+                                 "reverse_proxy @fixtureWS unix/fixture-ws.sock") if not self.caddy_bind and not self.dogfood else "",
                 folder_import="import folder.Caddyfile" if self.folder else "",
                 same_origin_folder="import same_origin_folder" if self.folder else ""))
         env = self.caddy_env()

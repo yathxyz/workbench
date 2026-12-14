@@ -1,6 +1,6 @@
 import { check, until } from '../../shared.mts';
 import { barOf, newTerm, ptyOf, settled, typeIn } from '../../daemon.mts';
-import { acpIdle, acpNew, acpSent } from '../../acp.mts';
+import { acpIdle, acpNew, acpSent, acpWs } from '../../acp.mts';
 import type { N78Fixture, N78Resources } from './fixtures.mts';
 
 export default async function run({
@@ -35,12 +35,15 @@ export default async function run({
   await open(sid); await D.getByRole('button', { name: 'Add its card', exact: true }).click();
   await meshApi('/sessions/' + sid + '?forget=true', 'DELETE');
   await showCard(sid);
-  await D.locator(`.node[data-id="${sid}"] .ag-state`).getByRole('button', { name: 'Start new session', exact: true }).click();
-  const freshAgent = await acpIdle(D, sid);
-  const agentClaimed = await D.evaluate((id: string) => !window.__canvas.S.nodes[id].adopted, sid);
-  const replacedAgent = await closeCard(sid), replacedAgentLive = await isAlive(sid);
-  check('N78: starting a replacement from an adopted agent card clears its borrowed mark; removing the new owner leaves the process running',
-    !!freshAgent && agentClaimed && replacedAgent.removed && !replacedAgent.confirming && replacedAgentLive, JSON.stringify({ freshAgent: !!freshAgent, agentClaimed, replacedAgent, replacedAgentLive }));
+  const state = D.locator(`.node[data-id="${sid}"] .ag-state`);
+  await D.waitForFunction(id => window.__canvas.live[id]?.backend.gone, sid);
+  const spawnCount = () => acpWs(D, sid).filter(w => w.open?.agent).length, spawns = spawnCount();
+  const offersRestart = await state.getByRole('button', { name: 'Start new session', exact: true }).isVisible();
+  await D.evaluate(id => window.L.call('wb-agent-restart', [id]), sid);
+  const stillBorrowed = await D.evaluate(id => window.__canvas.S.nodes[id].adopted, sid);
+  const removed = await closeCard(sid);
+  check('N78: a pinned adopted agent card cannot start or claim a replacement after its session is forgotten',
+    !offersRestart && stillBorrowed && spawnCount() === spawns && removed.removed && !removed.confirming && !await isAlive(sid));
   await open(ids['n78-hubpty']); await D.getByRole('button', { name: 'Add its card', exact: true }).click();
   await until(() => ptyOf(D, externalPty).some(w => w.hello && !w.closed));
   await showCard(externalPty);

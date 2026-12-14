@@ -1227,6 +1227,7 @@ fn acp_requests() {
             HubRequest::AcpRevive {
                 rid: 19,
                 sid: sid(),
+                epoch: None,
             },
         ),
         (
@@ -1235,6 +1236,7 @@ fn acp_requests() {
                 rid: 20,
                 sid: sid(),
                 method_id: "login".into(),
+                epoch: None,
             },
         ),
         (

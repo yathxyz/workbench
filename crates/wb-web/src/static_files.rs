@@ -193,6 +193,9 @@ fn accepts_gzip(req: &HeaderMap) -> bool {
 
 /// The content type for a file name.
 pub fn mime(name: &str) -> &'static str {
+    if name == "LICENSE" {
+        return "text/plain; charset=utf-8";
+    }
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     match ext.as_deref() {
         Some("html") => "text/html; charset=utf-8",
@@ -210,7 +213,7 @@ pub fn mime(name: &str) -> &'static str {
         Some("woff") => "font/woff",
         Some("ttf") => "font/ttf",
         Some("otf") => "font/otf",
-        // Scheme sources the frame runtime fetches from `/edwin/scm/` (R9.19).
+        // The frame runtime loads Scheme from scm/ and versioned modules/.
         Some("txt" | "scm") => "text/plain; charset=utf-8",
         Some("md") => "text/markdown; charset=utf-8",
         Some("wasm") => "application/wasm",

@@ -156,6 +156,118 @@ async fn quiet(ws: &mut Ws) {
 }
 
 #[tokio::test]
+async fn incarnation_actions_follow_the_actor_connections_hello() {
+    let (hub, web) = up().await;
+    for (id, attested) in [
+        ("older", None),
+        ("declined", Some(false)),
+        ("current", Some(true)),
+    ] {
+        // The control connection stays up with all capabilities; version and
+        // the older sessionActionEpoch bit do not distinguish these sockets.
+        hub.set_hello(common::Hello {
+            acp_incarnation_actions: attested,
+            ..common::Hello::default()
+        });
+        let (mut ws, hello, conn) = attached(&hub, &web, id).await;
+        let supported = attested == Some(true);
+        for (rid, mut msg) in [
+            json!({"t":"revive"}),
+            json!({"t":"authenticate", "methodId":"fixture"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            msg["epoch"] = json!(EPOCH);
+            msg["rid"] = json!(rid);
+            send_json(&mut ws, msg).await;
+        }
+        // A benign marker is ordered after the guarded commands on this
+        // connection. No failure can be hidden by timing out waiting for it.
+        send_json(&mut ws, json!({"t":"seen","seq":3})).await;
+        hub.wait_for(|r| matches!(r, HubRequest::AcpSeen { sid, seq: 3, .. } if sid == id))
+            .await;
+        let requests = on_conn(&hub, conn);
+        assert_eq!(
+            requests.len(),
+            if supported { 4 } else { 2 },
+            "guarded commands on {id}: {requests:?}"
+        );
+        assert_eq!(hello["acpIncarnationActions"] == true, supported);
+        if supported {
+            assert!(matches!(
+                requests[1],
+                HubRequest::AcpRevive {
+                    epoch: Some(EPOCH),
+                    ..
+                }
+            ));
+            assert!(matches!(
+                requests[2],
+                HubRequest::AcpAuthenticate {
+                    epoch: Some(EPOCH),
+                    ..
+                }
+            ));
+        } else {
+            for rid in 0..2 {
+                let error = next_json(&mut ws).await;
+                assert_eq!(error["code"], "bad_request", "{error}");
+                assert_eq!(error["rid"], rid);
+            }
+            // Legacy explicit controls carry no new precondition.
+            send_json(&mut ws, json!({"t":"revive"})).await;
+            send_json(&mut ws, json!({"t":"authenticate","methodId":"fixture"})).await;
+            // The pre-change hub *does* attest the earlier guarded operations.
+            send_json(
+                &mut ws,
+                json!({"t":"set_mode","modeId":"fixture","epoch":EPOCH}),
+            )
+            .await;
+            let requests = wait_on_conn(&hub, conn, 5).await;
+            assert!(matches!(
+                requests[2],
+                HubRequest::AcpRevive { epoch: None, .. }
+            ));
+            assert!(matches!(
+                requests[3],
+                HubRequest::AcpAuthenticate { epoch: None, .. }
+            ));
+            assert!(matches!(
+                requests[4],
+                HubRequest::AcpSetMode {
+                    epoch: Some(EPOCH),
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn incarnation_actions_do_not_assume_earlier_action_preconditions() {
+    let (hub, web) = up().await;
+    hub.set_hello(common::Hello {
+        session_action_epoch: None,
+        acp_incarnation_actions: None,
+        ..common::Hello::default()
+    });
+    let (mut ws, _, conn) = attached(&hub, &web, "historical").await;
+    send_json(
+        &mut ws,
+        json!({"t":"set_mode", "modeId":"fixture", "epoch":EPOCH, "rid":7}),
+    )
+    .await;
+    send_json(&mut ws, json!({"t":"seen", "seq":42})).await;
+    hub.wait_for(|r| matches!(r, HubRequest::AcpSeen { seq: 42, .. }))
+        .await;
+    assert_eq!(on_conn(&hub, conn).len(), 2);
+    let refused = next_json(&mut ws).await;
+    assert_eq!(refused["rid"], 7);
+    assert_eq!(refused["code"], "bad_request");
+}
+
+#[tokio::test]
 async fn startup_configuration_is_not_forwarded_to_an_older_hub() {
     let hub = FakeHub::start_with(common::Hello {
         acp_config: None,
@@ -339,7 +451,7 @@ async fn hello_carries_state_and_session_and_info_omits_an_unchanged_session() {
     want["session"] = session.clone();
     assert_eq!(
         next_json(&mut ws).await,
-        json!({"t": "hello", "status": "new", "info": want, "head": 3, "from": 1, "reset": false})
+        json!({"t": "hello", "status": "new", "acpIncarnationActions": true, "info": want, "head": 3, "from": 1, "reset": false})
     );
 
     // Same session, new facts: `session` is left out.
@@ -480,8 +592,8 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
         json!({"t": "elicitation", "req": 8, "epoch": EPOCH, "response": response}),
         json!({"t": "set_mode", "modeId": "plan", "rid": 3}),
         json!({"t": "seen", "seq": 9}),
-        json!({"t": "revive", "rid": 4}),
-        json!({"t": "authenticate", "methodId": "login"}),
+        json!({"t": "revive", "epoch": EPOCH, "rid": 4}),
+        json!({"t": "authenticate", "epoch": EPOCH, "methodId": "login"}),
         json!({"t": "kill", "forget": false, "epoch": EPOCH}),
     ] {
         send_json(&mut ws, msg).await;
@@ -528,11 +640,13 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
         HubRequest::AcpRevive {
             rid: rid_of(&reqs[7]),
             sid: sid(),
+            epoch: Some(EPOCH),
         },
         HubRequest::AcpAuthenticate {
             rid: rid_of(&reqs[8]),
             sid: sid(),
             method_id: "login".into(),
+            epoch: Some(EPOCH),
         },
         HubRequest::AcpKill {
             rid: rid_of(&reqs[9]),

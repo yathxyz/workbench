@@ -1,3 +1,4 @@
+import { routeSocket } from '../../native-socket.mts';
 import type * as TailPw from 'playwright-core';
 import { check, section, until, watchErrors } from '../../shared.mts';
 import { ORIGIN, boardFile, ctx, sessions, settled, termText, typeIn } from '../../daemon.mts';
@@ -14,7 +15,7 @@ export default async function run({ D, owner, cwd, meshApi, startPty, isAlive, c
     let agentReply: Extract<AcpServerMsg, { t: 'hello' }> | undefined, shellReply: Extract<PtyServerMsg, { t: 'hello' }> | undefined;
     let hideIncarnation = false, latest: { ws: TailPw.WebSocketRoute; message: string | Buffer; session: SessionSummary } | undefined;
     let holdShellReports = false;
-    await P.routeWebSocket(/\/rpc$/, ws => {
+    await routeSocket(P, /\/rpc$/, ws => {
       const server = ws.connectToServer();
       server.onMessage(message => {
         const m = JSON.parse(message as string) as HubMsg;
@@ -24,7 +25,7 @@ export default async function run({ D, owner, cwd, meshApi, startPty, isAlive, c
         ws.send(message);
       });
     });
-    await P.routeWebSocket(/\/(pty|acp)$/, ws => {
+    await routeSocket(P, /\/(pty|acp)$/, ws => {
       const server = ws.connectToServer(); let id = '';
       ws.onMessage(message => {
         const m = JSON.parse(message as string) as PtyClientMsg | AcpClientMsg;

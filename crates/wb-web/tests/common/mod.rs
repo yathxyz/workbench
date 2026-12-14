@@ -501,6 +501,7 @@ pub struct Hello {
     pub acp_task: Option<bool>,
     pub session_action_epoch: Option<bool>,
     pub prompt_receipts: Option<bool>,
+    pub acp_incarnation_actions: Option<bool>,
 }
 
 impl Default for Hello {
@@ -518,6 +519,7 @@ impl Default for Hello {
             acp_task: Some(true),
             session_action_epoch: Some(true),
             prompt_receipts: Some(true),
+            acp_incarnation_actions: Some(true),
         }
     }
 }
@@ -780,6 +782,7 @@ async fn serve(
     let acp_task = hello.acp_task;
     let session_action_epoch = hello.session_action_epoch;
     let prompt_receipts = hello.prompt_receipts;
+    let acp_incarnation_actions = hello.acp_incarnation_actions;
     let hello = HubMessage::Hello {
         proto: hello.proto,
         server: "wb-hub".into(),
@@ -796,6 +799,7 @@ async fn serve(
         acp_worktree: acp_worktree.unwrap_or(false),
         acp_task: acp_task.unwrap_or(false),
         session_action_epoch: session_action_epoch.unwrap_or(false),
+        acp_incarnation_actions: acp_incarnation_actions.unwrap_or(false),
         prompt_receipts: prompt_receipts.unwrap_or(false),
     };
     let mut hello = serde_json::to_value(hello).unwrap();
@@ -820,6 +824,9 @@ async fn serve(
         hello["promptReceipts"] = json!(capable);
     } else {
         hello.as_object_mut().unwrap().remove("promptReceipts");
+    }
+    if let Some(capable) = acp_incarnation_actions {
+        hello["acpIncarnationActions"] = json!(capable);
     }
     if tx.write_all(&line::encode(&hello)).await.is_err() {
         return;

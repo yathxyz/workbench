@@ -314,6 +314,9 @@ code, kbd { font-family: var(--mono); font-size: .92em; }
 .ag-tool .res { display: block; color: var(--muted); opacity: .85; white-space: pre-wrap; max-height: 5.6em; overflow: hidden; }
 .ag-note { align-self: center; font-size: 12px; color: var(--muted); text-align: center; max-width: 90%; }
 .ag-in { flex: none; border-top: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; background: var(--panel); }
+/* The Edwin draft replaces the textarea; don't spend a second composer’s height
+   underneath it in a short session panel. The separate request controls stay visible. */
+.ag-transcript:has(> .ag-editor > .ag-editor-host) ~ .ag-in { display: none; }
 .ag-in textarea { width: 100%; box-sizing: border-box; resize: none; font: 13px var(--ui); padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--buf-bg); color: var(--fg); }
 .ag-row { display: flex; gap: 6px; align-items: center; }
 .ag-row .seg { display: flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; margin-right: auto; }
@@ -384,6 +387,8 @@ code, kbd { font-family: var(--mono); font-size: .92em; }
 .ag-pend .err:empty { display: none; }
 .ag-pend .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .ag-pend button { border: 1px solid var(--line); background: var(--panel); color: var(--fg); border-radius: var(--radius); padding: 3px 10px; font: 12px var(--mono); cursor: pointer; }
+.ag-pend [data-request-heading], .ag-pend button[data-acp-action] { overflow-wrap: anywhere; }
+.ag-pend .ag-option-id { display: block; font-size: .9em; }
 .ag-pend button:hover:not(:disabled) { border-color: var(--line-strong); }
 .ag-pend button.go { border-color: var(--accent); background: var(--accent); color: var(--panel); font-weight: 500; }
 .ag-pend button[data-kind^="reject"] { color: var(--err); border-color: var(--err); }
@@ -448,6 +453,10 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .gc-links { display: flex; flex-wrap: wrap; gap: 5px; }
 .g-card .ex-btns { justify-content: flex-start; }
 
+#v-image:not([hidden]) { display: flex; flex-direction: column; }
+#v-image > p { padding-inline: 12px; }
+.image-reports-frame { flex: 1; min-height: 0; }
+
 /* Editor layout: desktop panes shrink independently; the board stays behind this view. */
 #v-editor-layout:not([hidden]) { display: flex; flex-direction: column; }
 .layout-tools, .layout-tabs { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
@@ -500,6 +509,8 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .ed-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 18px; border-bottom: 1px solid var(--line); font: 12px var(--mono); color: var(--muted); }
 #ed-crumb { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ed-host { flex: 1; min-height: 0; }
+#ed-brain-links:not([hidden]) { display: grid; align-content: start; gap: 4px; padding: 8px 12px; max-height: 30%; overflow: auto; border-top: 1px solid var(--line); font-size: 12px; }
+#ed-brain-links .tb { justify-self: start; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .ed-info { border-left: 1px solid var(--line); background: var(--panel-2); overflow: auto; padding: 12px 12px 24px; }
 .ed-info h4 { margin: 12px 0 4px; font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
 .ed-info h4:first-child { margin-top: 0; }

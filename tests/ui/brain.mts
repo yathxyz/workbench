@@ -88,6 +88,8 @@ export async function startBrain(token: string, loopback: string) {
   const source = '/fixture-do-not-open/records.org';
   imported.props.sources = [source];
   imported.identifiers.push({ scheme: 'org-id', value: '0194a000-0000-7000-8000-000000008156' });
+  imported.identifiers.push({ scheme: 'markdown-id', value: record.id });
+  record.identifiers.push({ scheme: 'markdown-id', value: 'file-level-note' });
   const link = ({ id, kind, title }: BrainRecord, rel: string, forward: boolean) => ({ id, kind, title, rel, forward });
   record.links.push(link(related, 'links to', true), link(imported, 'linked from', false));
   related.links.push(link(record, 'linked from', false));
@@ -149,12 +151,12 @@ export async function startBrain(token: string, loopback: string) {
       return json(r, 200, { results: results.slice(0, limit).map(({ id, kind, title, tags, trust, updated_at, body }) =>
         ({ id, kind, title, tags, trust, updated_at, snippet: q && q !== '*' ? body.split('\n', 1)[0] : null })) });
     }
-    const orgRoute = /^\/v1\/nodes\/(?:org-id:|org-id%3a)([^/]+)$/i.exec(path);
-    if (method === 'GET' && orgRoute) {
+    const identifier = /^\/v1\/nodes\/(org-id|markdown-id)(?::|%3a)([^/]+)$/i.exec(path);
+    if (method === 'GET' && identifier) {
       if (url.search) return unsupported(r, 'record read parameters');
-      const value = decodeURIComponent(orgRoute[1]!);
-      const n = [...visibleRecords.values()].find(record => record.identifiers.some(i => i.scheme === 'org-id' && i.value === value));
-      return n ? json(r, 200, n) : error(r, 404, `no node with identifier org-id:${value} within your clearance`);
+      const scheme = identifier[1], value = decodeURIComponent(identifier[2]!);
+      const n = [...visibleRecords.values()].find(record => record.identifiers.some(i => i.scheme === scheme && i.value === value));
+      return n ? json(r, 200, n) : error(r, 404, `no node with identifier ${scheme}:${value} within your clearance`);
     }
     const nodeRoute = /^\/v1\/nodes\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/history)?$/.exec(path);
     if (nodeRoute && (method === 'GET' || (method === 'PATCH' && !nodeRoute[2]))) {

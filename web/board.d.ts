@@ -64,7 +64,7 @@ interface Board {
 /* The colour scheme setting. */
 type BoardTheme = 'light' | 'dark' | 'auto';
 /* The registered top-level views, in the same vocabulary as the standalone key table. */
-type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'outline' | 'tasks' | 'records' | 'review' | 'agents' | `artifact:${string}`;
+type ViewName = 'canvas' | 'ranger' | 'graph' | 'editor' | 'editor-layout' | 'image' | 'outline' | 'tasks' | 'records' | 'review' | 'agents' | `artifact:${string}`;
 /* A leader key name (LEADERS, line 7721). */
 type LeaderName = 'C-SPC' | 'C-M-SPC' | 'F1';
 /* A perspective: the manual layout or one derived from the host (PERSP). */
@@ -392,7 +392,7 @@ interface CardBackend {
   resize?(cols: number, rows: number): void;
   dispose?(): void;
   refresh?(): void;
-  end?(session?: boolean): void;
+  end?(): void;
   endEpoch?(): number | undefined;   // a live incarnation this presentation may end
   readonly processVersion?: string | number;  // changes when this presentation observes a process replacement
   wake?(): void;
@@ -533,7 +533,7 @@ type JournalEvent = { seq: number; ts: number } & (
   | { e: 'session'; via: string; sessionId: string; modes?: JsonValue; configOptions?: JsonValue }
   | { e: 'setup_error'; code: string; message: string; rpc?: JsonValue }
   | { e: 'authenticate'; methodId: string }
-  | { e: 'prompt'; prompt: JsonValue[]; submissionId?: string }
+  | { e: 'prompt'; prompt: readonly JsonValue[]; submissionId?: string }
   | { e: 'update'; update: JsonObject; sessionId?: string }
   | { e: 'turn_end'; stopReason: string }
   | { e: 'turn_error'; code: string; message: string; rpc?: JsonValue }
@@ -571,19 +571,20 @@ type PtyServerMsg =
 /* Browser to hub on /acp (each may carry a request id). */
 type AcpClientMsg = { rid?: number } & (
   | { t: 'open'; id: string; since: number; epoch?: number; agent?: string; cwd?: string }
-  | { t: 'prompt'; blocks: JsonObject[]; epoch?: number; submissionId?: string }
-  | { t: 'cancel' }
+  | { t: 'prompt'; blocks: readonly JsonObject[]; epoch?: number; submissionId?: string }
+  | { t: 'cancel'; epoch?: number }
   | { t: 'permission'; req: number | string; epoch: number; outcome: JsonValue }
   | { t: 'elicitation'; req: number | string; epoch: number; response: JsonValue }
-  | { t: 'set_mode'; modeId: string }
+  | { t: 'set_mode'; modeId: string; epoch?: number }
+  | { t: 'set_config_option'; epoch: number; configId: string; value: string | boolean }
   | { t: 'seen'; seq: number }
-  | { t: 'revive' }
-  | { t: 'authenticate'; methodId: string }
+  | { t: 'revive'; epoch?: number }
+  | { t: 'authenticate'; methodId: string; epoch?: number }
   | { t: 'kill'; forget: boolean; epoch?: number }
 );
 /* Hub to browser on /acp. */
 type AcpServerMsg =
-  | { t: 'hello'; status: 'new' | 'attached'; info: AcpInfo; head: number; from: number; reset: boolean }
+  | { t: 'hello'; status: 'new' | 'attached'; acpIncarnationActions?: boolean; info: AcpInfo; head: number; from: number; reset: boolean }
   | { t: 'ev'; ev: JournalEvent }
   | { t: 'replayed'; head: number; truncated: boolean }
   | { t: 'info'; info: AcpInfo }
@@ -733,14 +734,14 @@ interface EdwinMarker {
 /* An Edwin buffer: text, point and mark, and its sync state. */
 interface EdwinBuffer {
   id: string; name: string; text: string; mode: string;
+  file: string | null;
   pt: number; mark: number | null; markActive: boolean;
-  rope: { length: number; slice(from: number, to: number): string; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
+  rope: { length: number; slice(from: number, to: number): string; indexOf(needle: string, from?: number): number; lastIndexOf(needle: string, from?: number): number; lineStart(line: number): number };
   marker(pos: number, type: 'before' | 'after'): EdwinMarker;
-  undo: unknown[]; redo: unknown[]; pendingUndo: unknown;
   shared: boolean; sver: number; ver: number; modified: boolean;
   brainNote?: unknown;
-  meta: { anchors?: PageAnchor[]; [k: string]: unknown };
-  inflight?: unknown; queue?: unknown[]; sync?: { gCount?: number };
+  meta: { anchors?: PageAnchor[]; fileFormat?: { encoding: string; binary: boolean } | null; [k: string]: unknown };
+  inflight?: unknown; queue?: unknown[]; sync?: { g?: number; owner?: string };
 }
 /* An Edwin window inside a frame. */
 interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
@@ -757,19 +758,23 @@ interface EdwinFrame {
 interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
-  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string };
+  Store: { list(): string[]; get(name: string): string | null; set(name: string, value: string): boolean; del(name: string): void };
+  E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string; isearch: unknown };
   sync: {
     on(ev: string, fn: (...args: any[]) => void): void; // any: each event passes its own payload
     open(id: string, opts?: { create?: boolean }): Promise<EdwinBuffer>;
     close(b: EdwinBuffer): void;
-    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { ctx: object }): Promise<any>; // any: each edwind command answers its own shape
+    call(req: ({ cmd: string; args: unknown[] } | { form: string; cmd?: never }) & { buf?: string | null; ctx: object }): Promise<any>; // any: each edwind command answers its own shape
     anchorAdd(buf: string, pos: number, label: string | null, aid: string): Promise<unknown>;
     anchorRemove(buf: string, aid: string): Promise<unknown>;
     save(b: EdwinBuffer): Promise<{ error?: { condition: string; report: string } }>;
-    exportPending(): unknown[];
-    buffers: Map<string, EdwinBuffer>; state: string; cid: string; pendingUndo: unknown;
+    exportPending(): unknown[] | { buffers: unknown[]; writer: string; resume: string; guardHigh: number };
+    buffers: Map<string, EdwinBuffer>; state: string; started: boolean;
   };
   hooks: {
+    recentFiles?: () => string[];
+    visited?: (buffer: EdwinBuffer, file: string, fresh: boolean) => void;
+    wrote?: (buffer: EdwinBuffer, file: string) => void;
     openPage?: (name: string) => unknown;
     leaveFrame?: (f: EdwinFrame) => unknown;
     linkNames?: () => { name: string; ann: string }[];
@@ -787,6 +792,7 @@ interface EdwinApi {
   lookupIn(map: EdwinKeymap, parts: string[]): unknown;
   lookupWith(maps: EdwinKeymap[], keys: string): unknown;
   activeMaps(buffer?: EdwinBuffer | null): EdwinKeymap[];
+  browserFilePath(name: string, buffer?: EdwinBuffer): string | null;
   whereIs(cmd: unknown, maps?: EdwinKeymap[]): string[];
   keyName(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'> &
     Partial<Pick<KeyboardEvent, 'code' | 'isComposing' | 'getModifierState'>>): string | null;
@@ -798,11 +804,15 @@ interface EdwinApi {
   readMini(prompt: string, initial: string, complete: () => string[], opts: { require: boolean }): Promise<string>;
   makeFrame(host: HTMLElement, opts: { buffer: EdwinBuffer; kind: string; fontSize: number }): EdwinFrame;
   boot(opts: { served: boolean }): void;
-  bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket; device: string; cid?: string; pending?: unknown[] }): Promise<unknown>;
+  bootServed(opts: { sources: Record<string, string>; transport: () => WebSocket & { readonly owner: string }; device: string; pending?: unknown }): Promise<unknown>;
   setLeaderKey(name: string): void;
   onFrameEvent(fn: (ev: EdwinFrameEvent) => void): () => void;
+  onSelectedBufferChange?(frame: EdwinFrame, changed: () => void): () => void;
   withFrame<R>(f: EdwinFrame, fn: () => R): R;
   runCallback<R>(fn: () => R): R | undefined;
+  clearUndo(b: EdwinBuffer): void;
+  retireOwnedBuffer?(b: EdwinBuffer, stillOwned: () => boolean): void;
+  undoStep(b: EdwinBuffer): unknown;
   applyOps(b: EdwinBuffer, ops: unknown[], origin: string): void;
   // Optional on a host serving an older Edwin. Workbench never mutates Edwin's fold cache.
   setBufferFolds?(b: EdwinBuffer, ranges: { s: number; e: number }[]): void;
@@ -866,11 +876,18 @@ interface EdwinLisp {
 
 /* The Edwin runtime puts these on window when its scripts load; the page reads them only after frBoot has loaded them. */
 interface Window {
+  SCHEME_MODE?: 'gen';
+  EdHistory: { nodes(b: EdwinBuffer): { id: number; parent: number | null }[] };
   EdHost: {
+    private?: boolean;
     sources?: Record<string, string>;
     storage: { get(key: string): string | null; set(key: string, value: string): boolean; remove(key: string): void; keys(): string[] };
   };
   Ed: EdwinApi;
+  EdPool: {
+    JOB_LIMIT: number;
+    map<Item, Result>(name: string, items: Item[], options: { buffersFor(item: Item): EdwinBuffer[]; args: unknown; chunk: number; priority: 'ui'; fallback: 'local'; timeout: number }): Promise<Result[]>;
+  };
   L: EdwinLisp;
-  Org: { linkAt(buffer: EdwinBuffer, point: number): { target: string } | null };
+  Notes: { idAtPoint(buffer: EdwinBuffer): string | null };
 }

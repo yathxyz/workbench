@@ -394,6 +394,20 @@ async fn records_upstream(req: Request) -> Response {
         ("GET", path) if path == format!("/v1/nodes/org-id:{ID}") => {
             return Json(node(ID, "memory", "False match")).into_response();
         }
+        ("GET", "/v1/nodes/markdown-id:Roadmap_2026-Q4") => {
+            assert_eq!(query, None);
+            let mut record = node(ID, "note", "Roadmap");
+            record["identifiers"] = json!([{"scheme": "markdown-id", "value": "Roadmap_2026-Q4"}]);
+            return Json(record).into_response();
+        }
+        ("GET", "/v1/nodes/markdown-id:other") => {
+            let mut record = node(ID, "note", "False match");
+            record["identifiers"] = json!([
+                {"scheme": "org-id", "value": "other"},
+                {"scheme": "markdown-id", "value": "different"}
+            ]);
+            return Json(record).into_response();
+        }
         ("GET", path) if path == format!("/v1/nodes/{ID}") => {
             assert_eq!(query, None);
             let mut record = node(ID, "memory", "Café");
@@ -508,12 +522,23 @@ async fn brain_record_reads_use_configured_search_and_resolve_only_visible_detai
     assert_eq!(org.status, 200);
     assert_eq!(org.json()["id"], ID);
     assert_eq!(org.json()["history"][0]["revision"], 3);
+    let markdown = web
+        .req(
+            "GET",
+            "/api/brain/records/by-markdown-id?value=Roadmap_2026-Q4",
+        )
+        .send()
+        .await;
+    assert_eq!(markdown.status, 200);
+    assert_eq!(markdown.json()["id"], ID);
+    assert_eq!(markdown.json()["history"][0]["revision"], 3);
 
     for path in [
         format!("/api/brain/records/{HIDDEN_ID}"),
         format!("/api/brain/records/{UNKNOWN_ID}"),
         format!("/api/brain/records/{DELETED_ID}"),
         format!("/api/brain/records/by-org-id?value={ID}"),
+        "/api/brain/records/by-markdown-id?value=other".to_owned(),
     ] {
         let response = web.req("GET", &path).send().await;
         assert_eq!(response.status, 404, "{path}");
@@ -526,6 +551,12 @@ async fn brain_record_reads_use_configured_search_and_resolve_only_visible_detai
         "/api/brain/records/00000001".to_owned(),
         "/api/brain/records/by-org-id?value=%252F".to_owned(),
         "/api/brain/records/by-org-id?value=one+two".to_owned(),
+        "/api/brain/records/by-markdown-id?value=".to_owned(),
+        "/api/brain/records/by-markdown-id?value=plan%2B%C3%A9".to_owned(),
+        format!(
+            "/api/brain/records/by-markdown-id?value={}",
+            "a".repeat(201)
+        ),
     ] {
         assert_eq!(web.req("GET", &path).send().await.status, 400, "{path}");
     }

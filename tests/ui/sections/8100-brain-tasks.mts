@@ -65,16 +65,22 @@ await section('Brain Tasks', async () => {
       const viewport = p.viewportSize()!;
       async function fit(width: number) {
         await p.setViewportSize({ width, height: viewport.height });
-        return row(p, f.long.title).evaluate(e => {
-          const text = document.createRange(); text.selectNodeContents(e);
+        // A refresh replaces the cards. Resolve the live title and measure its
+        // line boxes in one browser turn, after the requested resize has landed.
+        const sample = await p.waitForFunction(({ id, title, width }) => {
+          if (innerWidth !== width) return;
           const board = document.querySelector<HTMLElement>('#tk-brain')!;
+          const e = board.querySelector(`[data-task-id="${CSS.escape(id)}"] .tk-t`);
+          if (!e?.getClientRects().length || e.textContent !== title) return;
+          const text = document.createRange(); text.selectNodeContents(e);
           return {
             width: document.querySelector('#v-tasks')!.clientWidth,
             columns: getComputedStyle(board).gridTemplateColumns.split(' ').length,
             wrapped: text.getClientRects().length >= 2,
             fit: [...board.querySelectorAll<HTMLElement>('.tk-col')].every(c => c.scrollWidth <= c.clientWidth + 1),
           };
-        });
+        }, { width, id: f.long.id, title: f.long.title });
+        return (await sample.jsonValue())!;
       }
       try {
         const wide = await fit(1500), medium = await fit(1500 - wide.width + 760), narrow = await fit(500);
@@ -105,10 +111,25 @@ await section('Brain Tasks', async () => {
       await key(p, 'k');
       check('Brain Tasks: j/k and arrow keys move selection without opening a task',
         down !== f.old.title && back === f.old.title && arrow === down && await selected(p) === f.old.title);
-      const forward = await mutate(p, 'PATCH', 'tasks/' + f.old.id, () => key(p, 't'));
-      await row(p, f.old.title, 'NEXT').waitFor();
+      // The change feed can put the card in NEXT before PATCH returns and its
+      // authoritative reread finishes. That snapshot is not write readiness.
+      const release = Promise.withResolvers<void>();
+      await p.route(ORIGIN + PREFIX + 'tasks/' + f.old.id, async route => {
+        const reply = await route.fetch();
+        await release.promise; await route.fulfill({ response: reply });
+      }, { times: 1 });
+      const forward = await mutate(p, 'PATCH', 'tasks/' + f.old.id, async () => {
+        try {
+          await key(p, 't');
+          await row(p, f.old.title, 'NEXT').waitFor();
+          check('Brain Tasks indicates an outstanding save even after the feed moves the card',
+            await brain(p).getAttribute('aria-busy') === 'true');
+        } finally { release.resolve(); }
+      });
+      await p.locator('#tk-brain[aria-busy="false"]').waitFor();
       const backward = await mutate(p, 'PATCH', 'tasks/' + f.old.id, () => key(p, 'Shift+T'));
       await row(p, f.old.title, 'TODO').waitFor();
+      await p.locator('#tk-brain[aria-busy="false"]').waitFor();
       check('Brain Tasks: t/T move forward and back using brain writes', forward.ok() && backward.ok());
       await card(p, UNSAFE_TITLE).click(); await key(p, 'Enter'); await detail(p).waitFor();
       check('Brain Tasks: task title and multiline body stay literal in card and Enter detail',

@@ -187,6 +187,7 @@ mod tests {
             acp_worktree: false,
             acp_task: false,
             session_action_epoch: false,
+            acp_incarnation_actions: false,
             prompt_receipts: false,
             shells: vec![],
             default_shell: String::new(),

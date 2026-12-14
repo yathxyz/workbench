@@ -1,3 +1,4 @@
 # F-A1
 
-`hello.reset:true` clears the transcript, `pending` **and sets `this.seq = 0`** before the replay
+A same-incarnation `hello.reset:true` clears the transcript, pending requests and sequence cursor before replay.
+A different host or creation epoch retires the old attachment rather than retargeting it to the replacement.
