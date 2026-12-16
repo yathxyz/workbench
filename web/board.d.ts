@@ -680,11 +680,11 @@ interface NoteRow {
   id: string; path: string; title: string; kind: string; // 'file' or 'heading', and others from the index
   level?: number; tags: string[]; body: string; line: number;
 }
-/* One review in the log: when (ISO time), card id, grade (-2 bury, -1 suspend, 0 undo, 1-4 grades), how long, the
- * review mode, what the reviewer noted, the scheduler's state before, and the stroke counts for a drawn answer. */
+/* One review as Brain keeps it: the client's UUID, the card's Brain id, the grade (-2 bury, -1 suspend, 0 undo the
+ * card's previous review, 1-4 again to easy), when it was made, how long it took and the answer mode. cursor is
+ * Brain's place for it in the order Brain received it; a review not yet in Brain has none. */
 interface ReviewLine {
-  t: string; card: string; g: number; ms?: number; mode?: string; note?: string;
-  pre?: { d: number; s: number; r: number }; ink?: { strokes: number; points: number };
+  id: string; card: string; grade: number; reviewed_at: string; duration_ms?: number; mode?: string; cursor?: string;
 }
 
 // ---- the navigator (RG line 3990) and addresses

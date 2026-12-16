@@ -5,7 +5,7 @@ import { api, dpage, H, settled } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 const dir = 'file-link-destination', source = `${dir}/source.md`, target = `${dir}/destination.md`;
-const body = 'some context\nanother line\n## unique destination text ^route1\ncard:: basic\ndeck:: file-link-destination\nback:: example';
+const body = 'some context\nanother line\n## unique destination text ^route1\nback:: example';
 const third = body.indexOf('##');
 const shown = (p: Page, view: string, file: string, pos?: number) => until(() => p.evaluate(({ view, file, pos }) => {
   const pane = document.querySelector<HTMLElement>('#v-' + view);
@@ -20,13 +20,13 @@ await section('File links display contents without implicitly placing cards', as
   try {
     await p.bringToFront();
     fs.mkdirSync(folder);
-    // Populate Review through the indexed note writer, not a race between
-    // indexing a newly created directory and opening its first replica.
+    // Write through the indexed note writer, not a race between indexing a
+    // newly created directory and opening its first replica.
     const append = await api('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: target, text: body }) });
-    if (!append.ok) throw new Error(`Writing Review fixture: ${append.status} ${await append.text()}`);
-    const indexed = await until(async () => fs.existsSync(absolute) && (await (await api('/api/cards')).json()).cards?.some((c: { file: string; deck: string }) => c.file === target && c.deck === dir), 5000, 100);
-    if (!indexed) throw new Error('Review fixture not published by the notes index');
+    if (!append.ok) throw new Error(`Writing link fixture: ${append.status} ${await append.text()}`);
+    const indexed = await until(async () => fs.existsSync(absolute) && Object.hasOwn((await (await api('/api/links')).json()).files ?? {}, target), 5000, 100);
+    if (!indexed) throw new Error('Link fixture not published by the notes index');
     fs.writeFileSync(path.join(H.notesDir, source), '\uFEFF[read](./destination.md::3)');
     fs.writeFileSync(path.join(folder, 'import.org'), '[[file:./destination.md::3][Read the source]]');
     fs.writeFileSync(path.join(folder, 'invalid.md'), Buffer.from([0xff, 0x00]));
@@ -112,16 +112,6 @@ await section('File links display contents without implicitly placing cards', as
         !window.Ed.E.frames.some(f => f.buffer.id === file);
     }, latin);
     check('Editor links also refuse writable non-UTF-8 files without mounting a frame', refusedEditor);
-
-    await open('review');
-    await p.locator('#rv-deck').selectOption(dir);
-    await p.waitForFunction(target => document.querySelector('#rv-srcfile')?.textContent?.startsWith(target + ':') &&
-      !document.querySelector<HTMLButtonElement>('#rv-open')?.disabled, target);
-    await p.locator('#rv-open').press('Enter');
-    check('Review opens the source block itself, not a Navigator selection or a canvas card',
-      await shown(p, 'editor-layout', target, third) && await nodes() === withGhost);
-    await open('review'); await p.locator('#v-review').focus(); await p.keyboard.press('o');
-    check('Review o opens the same source block as the native button', await shown(p, 'editor-layout', target, third) && await nodes() === withGhost);
 
     await open('canvas');
     const specialId = 'name:*File link display*';

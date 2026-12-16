@@ -3,6 +3,7 @@ import type { WebSocketRoute } from 'playwright-core';
 import { check, section, TMP, until, watchErrors } from '../shared.mts';
 import { ctx, H, ORIGIN, dpage, ptyOf, sessions, termText } from '../daemon.mts';
 import { acpIdle, acpSent } from '../acp.mts';
+import { ReviewBrain, basic } from '../review-brain.mts';
 
 const ms = 5000;
 const api = (path: string, method: string, body?: unknown) => fetch(H.api + '/v1' + path, {
@@ -130,6 +131,7 @@ await section('Review answer and ink through hide', async () => {
     return c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v !== 0);
   });
   try {
+    await new ReviewBrain([basic(1, 'Kept answer fixture', 'answer'), basic(2, 'Second answer fixture', 'answer')]).install(p);
     await open('review');
     await p.waitForFunction(() => !!document.querySelector('#rv-face')?.textContent);
     const same = await card.textContent();

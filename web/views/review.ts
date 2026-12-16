@@ -1,27 +1,29 @@
 import { SAMPLE_OFF } from '../board/rpc';
-import { AGENT_TOOLS, getSample, str } from '../board/tools';
+import { AGENT_TOOLS, getSample } from '../board/tools';
 import { $, $$, clamp, cssVar, el } from '../core/dom';
 import { appPath } from '../core/urls';
 import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
-import { followFile } from './file-links';
 import { viewById, type ViewContext } from './registry';
 import { VIEW, viewFocusIntent, viewNavigation } from './switch';
 
-// ------------------------------------------------------------------ flashcards: a review view over cards from notes
-// Cards are blocks in notes (card:: basic|reverse|cloze|type|pen; back::; deck::), read through the daemon's index.
-// Scheduling is FSRS-6 computed from the append-only review log (.reviews/<host>.jsonl). No scheduling data is written into a note.
-/* A flashcard: a block of a note (/api/cards), or one of the sample deck. Cloze cards carry text and cloze, the others front and back. */
-interface RvCard { id: string; file: string; line?: number; deck?: string; kind: string; front?: string; back?: string; text?: string; cloze?: number; extra?: string; src: string; status?: string; title?: string; props?: Record<string, string>; body?: string }
-/* A line of the review log as the review view writes it: a grade (1-4), an undo (0), a suspend (-1) or a bury (-2). */
+// ------------------------------------------------------------------ flashcards: a review view over Brain's cards
+// Cards, decks and reviews are Brain's, read and written through edwind (/api/cards, /api/decks, /api/reviews).
+// A card is one Brain record of kind flashcard with one schedule. Scheduling is FSRS-6 computed here from Brain's
+// append-only review log, sorted by reviewed_at; nothing is scheduled or stored on a card.
+/* A card as the view shows it. A cloze card has its text in front; without a number every deletion is asked. */
+interface RvCard { id: string; title: string; decks: string[]; tags: string[]; kind: 'basic' | 'cloze' | 'type' | 'pen'; front: string; back: string; extra: string; cloze?: number }
+/* A deck in the picker: its Brain id, and its title with a short id when two titles are the same. */
+interface RvDeck { id: string; label: string; title: string }
+/* A review: Brain's fields, and Brain's cursor once Brain has it. */
 type RvLogLine = ReviewLine;
 /* A card's FSRS memory state after its reviews. */
 interface FsrsState { d: number; s: number; last: number; n: number; lapses: number }
 /* How the answer is produced before grading. */
 type RvMode = 'basic' | 'type' | 'pen';
 interface RvInkPoint { x: number; y: number; p: number }
-/* The review view's state. */
-interface RvState { cards: RvCard[]; log: RvLogLine[]; mode: RvMode; cur: RvCard | null; revealed: boolean; ret: number; undo: string[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; source: string }
+/* The review view's state. deck is a deck id, 'all' or 'none'. problem says why Brain could not be read. */
+interface RvState { cards: RvCard[]; decks: RvDeck[]; log: RvLogLine[]; mode: RvMode; cur: RvCard | null; revealed: boolean; ret: number; undo: string[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; truncated: boolean; problem: string; blocked: string }
 const FSRS_W = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
 export const FSRS = (() => {
   const W = FSRS_W, DECAY = -W[20], FACTOR = Math.pow(0.9, 1 / DECAY) - 1, DAY = 86400000;
@@ -37,29 +39,17 @@ export const FSRS = (() => {
   const state: (reviews: RvLogLine[]) => FsrsState | null = reviews => {
     let st: FsrsState | null = null;
     for (const r of reviews) {
-      const t = Date.parse(r.t);
-      if (!st) { st = { d: initD(r.g), s: initS(r.g), last: t, n: 1, lapses: r.g === 1 ? 1 : 0 }; continue; }
+      const t = Date.parse(r.reviewed_at);
+      if (!st) { st = { d: initD(r.grade), s: initS(r.grade), last: t, n: 1, lapses: r.grade === 1 ? 1 : 0 }; continue; }
       const el: number = (t - st.last) / DAY, sd: boolean = el < 1, r0: number = sd ? 1 : R(el, st.s);
-      st = { d: nextD(st.d, r.g), s: nextS(st.d, st.s, r0, r.g, sd), last: t, n: st.n + 1, lapses: st.lapses + (r.g === 1 ? 1 : 0) };
+      st = { d: nextD(st.d, r.grade), s: nextS(st.d, st.s, r0, r.grade, sd), last: t, n: st.n + 1, lapses: st.lapses + (r.grade === 1 ? 1 : 0) };
     }
     return st;
   };
   const preview = (st: FsrsState | null, now: number, ret: number) => { const o: Record<number, number> = {}; for (const g of [1, 2, 3, 4]) { let s: number; if (!st) s = initS(g); else { const el = (now - st.last) / DAY, sd = el < 1; s = nextS(st.d, st.s, sd ? 1 : R(el, st.s), g, sd); } o[g] = s < 1 ? 0 : ivl(s, ret); } return o; };
   return { R, ivl, state, preview, DAY };
 })();
-const SAMPLE_CARDS: RvCard[] = [
-  { id: 'c4f2a#^k3m9x2#fwd', file: 'roam/grc/vocab.md', line: 12, deck: 'grc/vocab', kind: 'basic', front: 'ἀρετή', back: 'excellence, virtue', extra: 'Aristotle, EN 1103a. Pen answer in Greek script is the point of this deck.', src: '## ἀρετή ^k3m9x2\ncard:: reverse\ndeck:: grc/vocab\nback:: excellence, virtue\nAristotle, EN 1103a. See [[Nicomachean Ethics notes#^q81ab]].' },
-  { id: 'c4f2a#^k3m9x2#rev', file: 'roam/grc/vocab.md', line: 12, deck: 'grc/vocab', kind: 'reverse', front: 'excellence, virtue', back: 'ἀρετή', extra: 'Reverse card of the same block.', src: '## ἀρετή ^k3m9x2\ncard:: reverse          ; one block, two cards: #fwd and #rev\ndeck:: grc/vocab\nback:: excellence, virtue' },
-  { id: 'c4f2a#^p01x7', file: 'roam/grc/vocab.md', line: 20, deck: 'grc/vocab', kind: 'basic', front: 'λόγος', back: 'word, reason, account', extra: '', src: '## λόγος ^p01x7\ncard:: basic\ndeck:: grc/vocab\nback:: word, reason, account' },
-  { id: 'c4f2a#^a0r1s', file: 'roam/grc/grammar.md', line: 4, deck: 'grc/grammar', kind: 'type', front: 'aorist of λύω, 1 sg. active indicative', back: 'ἔλυσα', extra: 'Augment ε + stem λυ + σ + α.', src: '- aorist of λύω, 1 sg. active indicative ^a0r1s\n  card:: type\n  deck:: grc/grammar\n  back:: ἔλυσα\n  Augment ε + stem λυ + σ + α.' },
-  { id: '7d3e5#^nx0m1#c1', file: 'roam/nixos/modules.md', line: 9, deck: 'nixos', kind: 'cloze', text: 'In a NixOS module, {{c1::mkIf}} guards a config block on a condition, and {{c2::mkEnableOption}} declares a boolean `enable` option.', cloze: 1, extra: 'From the anki-sync-server module notes.', src: '## NixOS module helpers ^nx0m1\ncard:: cloze\ndeck:: nixos\nIn a NixOS module, {{c1::mkIf}} guards a config block on a\ncondition, and {{c2::mkEnableOption}} declares a boolean\n`enable` option. Source: [[anki-sync-server module notes]]' },
-  { id: '7d3e5#^nx0m1#c2', file: 'roam/nixos/modules.md', line: 9, deck: 'nixos', kind: 'cloze', text: 'In a NixOS module, {{c1::mkIf}} guards a config block on a condition, and {{c2::mkEnableOption}} declares a boolean `enable` option.', cloze: 2, extra: 'Second cloze of the same block.', src: '## NixOS module helpers ^nx0m1\ncard:: cloze            ; one block, two cards: #c1 and #c2' },
-  { id: 'b8a2e#^fsrs1', file: 'roam/fsrs.md', line: 7, deck: 'workbench', kind: 'basic', front: 'FSRS: what does stability S mean?', back: 'The interval (days) at which the probability of recall falls to 90 %.', extra: 'R(t) = (1 + F·t/S)^(−w20)', src: '## FSRS: what does stability S mean? ^fsrs1\ncard:: basic\ndeck:: workbench\nback:: The interval (days) at which the probability of recall falls to 90 %.\nR(t) = (1 + F·t/S)^(−w20)' },
-  { id: 'b8a2e#^rvlg0', file: 'roam/fsrs.md', line: 14, deck: 'workbench', kind: 'basic', front: 'Which Anki table holds the review history?', back: 'revlog', extra: 'Columns: id (ms), cid, usn, ease 1–4, ivl, lastIvl, factor, time, type.', src: '## Which Anki table holds the review history? ^rvlg0\ncard:: basic\ndeck:: workbench\nback:: revlog' },
-  { id: 'e07f3#^bx9dy', file: 'roam/rust/ownership.md', line: 30, deck: 'rust', kind: 'basic', front: 'Rust: what does `Box<dyn Trait>` give you that `impl Trait` does not?', back: 'Dynamic dispatch and a single concrete type: heterogeneous collections and runtime choice of implementation.', extra: '', src: '## Rust: what does `Box<dyn Trait>` give you that `impl Trait` does not? ^bx9dy\ncard:: basic\ndeck:: rust\nback:: Dynamic dispatch and a single concrete type: heterogeneous collections and runtime choice of implementation.' },
-  { id: 'f912a#^csw01', file: 'roam/maths/analysis.md', line: 3, deck: 'maths', kind: 'pen', front: 'State the Cauchy–Schwarz inequality', back: '|⟨u, v⟩| ≤ ‖u‖ · ‖v‖', extra: 'Equality iff u and v are linearly dependent. Write it by hand.', src: '## State the Cauchy–Schwarz inequality ^csw01\ncard:: pen              ; default answer mode for this card\ndeck:: maths\nback:: |⟨u, v⟩| ≤ ‖u‖ · ‖v‖\nEquality iff u and v are linearly dependent.' },
-];
-export const RV: RvState = { cards: [], log: [], mode: 'basic', cur: null, revealed: false, ret: 0.9, undo: [], deck: 'all', done: 0, ink: [], drawing: false, loaded: false, touched: false, source: '' };
+export const RV: RvState = { cards: [], decks: [], log: [], mode: 'basic', cur: null, revealed: false, ret: 0.9, undo: [], deck: 'all', done: 0, ink: [], drawing: false, loaded: false, touched: false, truncated: false, problem: '', blocked: '' };
 let renderGeneration = 0, preferredCard: string | undefined;
 let elapsed = 0, shownAt: number | undefined;
 function rvPauseClock() {
@@ -86,33 +76,234 @@ export function hideReview() {
   ++renderGeneration;
   rvPauseClock();
 }
-const rvAnswer: (c: RvCard) => string = c => (c.kind === 'cloze' ? ([...String(c.text || '').matchAll(/\{\{c(\d+)::(.*?)\}\}/g)].find(m => +m[1] === c.cloze)?.[2] || '') : c.back || '');
-const rvFront: (c: RvCard) => string = c => (c.kind === 'cloze' ? c.text! : c.front!);
-function rvReviewsFor(id: string): RvLogLine[] { const out: RvLogLine[] = []; for (const r of RV.log) { if (r.card !== id) continue; if (r.g === 0) { out.pop(); continue; } if (r.g < 0) continue; out.push(r); } return out; }
-function rvFlags(id: string) { let f: { suspended?: boolean; buried?: string } = {}; for (const r of RV.log) { if (r.card !== id) continue; if (r.g === -1) f.suspended = true; if (r.g === -2) f.buried = r.t; if (r.g === 0) f = {}; } return f; }
+
+const cloze = /\{\{c(\d+)::(.*?)\}\}/g;
+const rvAsked = (c: RvCard, n: number) => c.cloze === undefined || n === c.cloze;
+const rvAnswer: (c: RvCard) => string = c => (c.kind === 'cloze' ? [...c.front.matchAll(cloze)].filter(m => rvAsked(c, +m[1])).map(m => m[2]).join(' · ') : c.back);
+const rvFront: (c: RvCard) => string = c => c.front;
+function rvReviewsFor(id: string): RvLogLine[] { const out: RvLogLine[] = []; for (const r of RV.log) { if (r.card !== id) continue; if (r.grade === 0) { out.pop(); continue; } if (r.grade < 0) continue; out.push(r); } return out; }
+function rvFlags(id: string) { let f: { suspended?: boolean; buried?: string } = {}; for (const r of RV.log) { if (r.card !== id) continue; if (r.grade === -1) f.suspended = true; if (r.grade === -2) f.buried = r.reviewed_at; if (r.grade === 0) f = {}; } return f; }
+
+// ---- reading Brain
+interface Answer { ok: boolean; status: number; body: JsonObject }
+async function rvGet(path: string): Promise<Answer> {
+  try {
+    const r = await fetch(appPath(path));
+    let body: JsonObject = {};
+    try { const v = await r.json(); if (v && typeof v === 'object' && !Array.isArray(v)) body = v; } catch { /* not JSON */ }
+    return { ok: r.ok, status: r.status, body };
+  } catch { return { ok: false, status: 0, body: {} }; }
+}
+/* Why an answer is not Brain's data, in a sentence. */
+function rvWhy(a: Answer): string {
+  const said = typeof a.body.error === 'string' ? a.body.error : '';
+  if (a.body.condition === 'brain-unavailable') return `Brain is unavailable: ${said}`;
+  if (a.body.condition === 'brain-refused') return `Brain refused: ${said}`;
+  if (!a.status) return 'Workbench cannot be reached';
+  return `Brain cannot be read (${said || 'HTTP ' + a.status})`;
+}
+const text = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+/* A Brain card as the view's card, or null for one that is not active. A reverse card is shown as basic; type and
+   pen are basic cards that set the default answer mode. */
+function rvCardFrom(x: unknown): RvCard | null {
+  if (!x || typeof x !== 'object') return null;
+  const r = x as JsonObject, props = (r.props && typeof r.props === 'object' ? r.props : {}) as JsonObject;
+  const status = text(props.status);
+  if (typeof r.id !== 'string' || (status && status !== 'active')) return null;
+  const k = text(props.card_kind), kind = k === 'cloze' || k === 'type' || k === 'pen' ? k : 'basic';
+  const card: RvCard = { id: r.id, title: text(r.title), decks: strings(r.decks), tags: strings(r.tags), kind, front: text(props.front) || text(r.title), back: text(props.back), extra: text(props.extra) };
+  const n = Number(text(props.cloze));
+  if (kind === 'cloze' && Number.isInteger(n) && n > 0) card.cloze = n;
+  return card;
+}
+/* Brain's cursors are digit strings: longer is later. */
+const cursorCmp = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+const reviewFrom = (x: unknown): RvLogLine | null => {
+  if (!x || typeof x !== 'object') return null;
+  const r = x as JsonObject;
+  if (typeof r.id !== 'string' || typeof r.card !== 'string' || !Number.isInteger(r.grade) || typeof r.reviewed_at !== 'string') return null;
+  const line: RvLogLine = { id: r.id, card: r.card, grade: r.grade as number, reviewed_at: r.reviewed_at };
+  if (Number.isInteger(r.duration_ms)) line.duration_ms = r.duration_ms as number;
+  if (typeof r.mode === 'string') line.mode = r.mode;
+  if (typeof r.cursor === 'string' || Number.isSafeInteger(r.cursor)) line.cursor = String(r.cursor);
+  return line;
+};
+/* The reviews Brain has, by cursor; the next page starts after `after`. */
+const confirmed = new Map<string, RvLogLine>();
+let after = '0';
+const PAGE = 200;
+async function rvReadReviews(): Promise<string> {
+  for (;;) {
+    const a = await rvGet(`/api/reviews?after=${after}&limit=${PAGE}`);
+    if (!a.ok || !Array.isArray(a.body.reviews)) return rvWhy(a);
+    for (const x of a.body.reviews) { const r = reviewFrom(x); if (r?.cursor) confirmed.set(r.cursor, r); }
+    const next = text(a.body.cursor);
+    if (!/^\d+$/.test(next) || cursorCmp(next, after) <= 0) return '';
+    after = next;
+    if (a.body.reviews.length < PAGE) return '';
+  }
+}
+
+// ---- reviews waiting to send: kept in this browser until Brain has them
+/* Reviews made here, in the order made, not yet answered by Brain. In localStorage when there is one, so that they
+   survive a reload; without it, only here. */
+let outbox: RvLogLine[] = [], stored = true;
+/* Reviews Brain took whose answer had no cursor: shown until a read brings them. */
+const sent: RvLogLine[] = [];
+const OUTBOX = () => 'wb-review-outbox:' + appPath('/');
+function outboxRead(): RvLogLine[] {
+  if (!stored) return outbox;
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(OUTBOX()) || '[]');
+    outbox = Array.isArray(v) ? v.map(reviewFrom).filter((r): r is RvLogLine => !!r) : [];
+  } catch { stored = false; }
+  return outbox;
+}
+function outboxWrite(list: RvLogLine[]) {
+  outbox = list;
+  if (!stored) return;
+  try { if (list.length) localStorage.setItem(OUTBOX(), JSON.stringify(list)); else localStorage.removeItem(OUTBOX()); } catch { stored = false; }
+}
+const outboxDrop = (ids: Set<string>) => outboxWrite(outboxRead().filter(r => !ids.has(r.id)));
+/* What Brain takes: its own fields only. */
+const wire = (r: RvLogLine) => { const { cursor: _, ...fields } = r; return fields; };
+/* The log the scheduler reads: Brain's reviews and those not yet in them, by reviewed_at and then by cursor (Brain
+   lists them as it received them). A review made here and also in Brain's log counts once. */
+function rvRebuild() {
+  const have = new Set([...confirmed.values()].map(r => r.id));
+  const known = outboxRead().filter(r => have.has(r.id));
+  if (known.length) outboxDrop(new Set(known.map(r => r.id)));
+  for (let i = sent.length - 1; i >= 0; i--) if (have.has(sent[i].id)) sent.splice(i, 1);
+  const at = (r: RvLogLine) => Date.parse(r.reviewed_at) || 0;
+  RV.log = [...confirmed.values(), ...sent, ...outbox].sort((a, b) => at(a) - at(b) ||
+    (a.cursor && b.cursor ? cursorCmp(a.cursor, b.cursor) : a.cursor ? -1 : b.cursor ? 1 : 0));
+  rvShowPending();
+}
+function rvShowPending() {
+  const n = outbox.length, out = $('#rv-pending');
+  if (!out) return;
+  out.hidden = !n;
+  out.textContent = n ? `${n} review${n === 1 ? '' : 's'} waiting to send${RV.blocked ? ` (${RV.blocked})` : ''}` : '';
+}
+let sending: Promise<void> | undefined, again = false, retry: ReturnType<typeof setTimeout> | undefined, delay = 0;
+const RETRY_FIRST = 2000, RETRY_MAX = 5 * 60 * 1000, AT_ONCE = 500;
+/* Sends what waits, AT_ONCE at a time. Brain stores a batch whole or not at all, and a review it has already comes
+   back as `existing`, so a resend is safe. */
+export function rvSend(): Promise<void> {
+  if (sending) { again = true; return sending; }
+  clearTimeout(retry); retry = undefined;
+  sending = (async () => { do { again = false; await rvSendAll(); } while (again); })().finally(() => { sending = undefined; });
+  return sending;
+}
+async function rvSendAll() {
+  for (;;) {
+    const batch = outboxRead().slice(0, AT_ONCE);
+    if (!batch.length) { RV.blocked = ''; delay = 0; rvShowPending(); return; }
+    let a: Answer;
+    try {
+      const r = await fetch(appPath('/api/reviews'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: batch.map(wire) }) });
+      let body: JsonObject = {};
+      try { const v = await r.json(); if (v && typeof v === 'object' && !Array.isArray(v)) body = v; } catch { /* not JSON */ }
+      a = { ok: r.ok, status: r.status, body };
+    } catch { a = { ok: false, status: 0, body: {} }; }
+    if (a.ok) {
+      const answered = Array.isArray(a.body.reviews) ? a.body.reviews.map(reviewFrom) : [];
+      for (const [i, r] of batch.entries()) { const got = answered[i]; if (got?.cursor && got.id === r.id) confirmed.set(got.cursor, got); else sent.push(r); }
+      outboxDrop(new Set(batch.map(r => r.id)));
+      RV.blocked = ''; delay = 0;
+      rvChanged(); continue;
+    }
+    const n = a.body.review;
+    if (a.body.condition === 'brain-refused' && typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= batch.length) {
+      const bad = batch[n - 1], card = RV.cards.find(c => c.id === bad.card);
+      outboxDrop(new Set([bad.id]));
+      toast(`Brain refused a review of “${card ? card.title || card.front : bad.card}”, so it was dropped: ${text(a.body.error)}`, 6000);
+      rvChanged(); continue;
+    }
+    if (!a.status || a.body.condition === 'brain-unavailable' || [502, 503, 504].includes(a.status)) {
+      RV.blocked = rvWhy(a); rvShowPending();
+      delay = Math.min(RETRY_MAX, delay ? delay * 2 : RETRY_FIRST);
+      retry = setTimeout(() => void rvSend(), delay);
+      return;
+    }
+    // A refusal of the whole request: kept, and tried again on the next grade, load or reconnection.
+    RV.blocked = rvWhy(a); rvShowPending();
+    return;
+  }
+}
+/* A review made here: on the screen at once, then to Brain. */
+function rvRecord(line: Omit<RvLogLine, 'id' | 'reviewed_at'>) {
+  outboxWrite([...outboxRead(), { id: crypto.randomUUID(), reviewed_at: new Date().toISOString(), ...line }]);
+  rvRebuild();
+  void rvSend();
+}
+/* The log changed under the view: show it. */
+function rvChanged() {
+  rvRebuild();
+  if (VIEW === 'review' && RV.loaded) void renderReview(true);
+}
+
+// ---- decks
+function rvDeckList(): RvDeck[] {
+  const titles = new Map<string, string>();
+  for (const c of RV.cards) for (const id of c.decks) titles.set(id, '');
+  for (const d of RV.decks) titles.set(d.id, d.title);
+  const count = new Map<string, number>();
+  for (const t of titles.values()) count.set(t, (count.get(t) || 0) + 1);
+  return [...titles].map(([id, title]) => ({ id, title, label: !title ? id.slice(0, 8) : count.get(title)! > 1 ? `${title} (${id.slice(0, 8)})` : title }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+/* A deck named by id, by title or by its label in the picker. A title two decks share names neither. */
+function rvDeckId(name: string): string | undefined {
+  if (name === 'all' || name === 'none') return name;
+  if (name === 'no deck') return 'none';
+  const decks = rvDeckList();
+  if (decks.some(d => d.id === name)) return name;
+  const titled = decks.filter(d => d.title === name || d.label === name);
+  return titled.length === 1 ? titled[0].id : undefined;
+}
+const rvInDeck = (c: RvCard, deck: string) => deck === 'all' || (deck === 'none' ? !c.decks.length : c.decks.includes(deck));
+const rvDeckNames = (c: RvCard) => { const decks = rvDeckList(); return c.decks.map(id => decks.find(d => d.id === id)?.label || id).join(', ') || 'no deck'; };
+function rvDeckPicker() {
+  const options: [string, string][] = [['all', 'all decks'], ...rvDeckList().map(d => [d.id, d.label] as [string, string])];
+  if (RV.cards.some(c => !c.decks.length)) options.push(['none', 'no deck']);
+  if (!options.some(([v]) => v === RV.deck)) RV.deck = 'all';
+  const sel = $<HTMLSelectElement>('#rv-deck')!;
+  sel.replaceChildren(...options.map(([value, label]) => { const o = el('option') as HTMLOptionElement; o.value = value; o.textContent = label; return o; }));
+  sel.value = RV.deck;
+}
+
 let loading: Promise<void> | undefined;
 function rvLoad(force = false) {
   if (loading) return loading;
   if (!RV.loaded || force) loading = rvFetch().finally(() => { loading = undefined; });
   return loading;
 }
+/* Cards and decks whole; reviews from where the last read stopped. A part Brain did not give keeps what the view had. */
 async function rvFetch() {
-  let cards = SAMPLE_CARDS, log: RvLogLine[] = [], source: string;
-  try {
-    const [c, r] = await Promise.all([fetch(appPath('/api/cards')).then(x => x.json()), fetch(appPath('/api/reviews')).then(x => x.json())]);
-    if (c.error) source = `sample deck (${c.error})`;
-    else if (c.cards?.length) { cards = c.cards.filter((x: RvCard) => x.status !== 'retired').map((x: RvCard) => ({ ...x, src: x.src || `${x.title}\n${Object.entries(x.props || {}).map(([k, v]) => `${k.toLowerCase()}:: ${v}`).join('\n')}\n${x.body || ''}`.trim() })); source = c.root; }
-    else source = `sample deck (no cards under ${c.root}${c.exists ? '' : ', which does not exist'})`;
-    log = r.reviews || [];
-  } catch { source = 'sample deck (daemon unreachable)'; }
-  RV.cards = cards; RV.log = log; RV.source = source;
+  const [c, d] = await Promise.all([rvGet('/api/cards'), rvGet('/api/decks')]);
+  let problem = '';
+  if (c.ok && Array.isArray(c.body.cards)) {
+    RV.cards = c.body.cards.map(rvCardFrom).filter((x): x is RvCard => !!x);
+    RV.truncated = c.body.truncated === true;
+  } else problem = rvWhy(c);
+  if (d.ok && Array.isArray(d.body.decks)) {
+    RV.decks = d.body.decks.flatMap((x: unknown) => {
+      const r = x as JsonObject;
+      return r && typeof r.id === 'string' ? [{ id: r.id, title: text(r.title), label: '' }] : [];
+    });
+  } else problem ||= rvWhy(d);
+  problem ||= await rvReadReviews();
+  RV.problem = problem;
   RV.loaded = true;
-  const sel = $('#rv-deck') as HTMLSelectElement; const decks = ['all', ...new Set(RV.cards.map(c => c.deck || 'none'))];
-  sel.replaceChildren(...decks.map(d => { const o = el('option') as HTMLOptionElement; o.value = d; o.textContent = d; return o; })); sel.value = decks.includes(RV.deck) ? RV.deck : 'all';
+  rvRebuild();
+  rvDeckPicker();
+  void rvSend();
 }
-export function rvQueue() {
+export function rvQueue(deck = RV.deck) {
   const now = Date.now();
-  const list = RV.cards.filter(c => RV.deck === 'all' || (c.deck || 'none') === RV.deck).map(c => {
+  const list = RV.cards.filter(c => rvInDeck(c, deck)).map(c => {
     const st = FSRS.state(rvReviewsFor(c.id)), fl = rvFlags(c.id);
     const due = st ? (st.s < 1 ? st.last + 600000 : st.last + FSRS.ivl(st.s, RV.ret) * FSRS.DAY) : 0;
     return { c, st, due, skip: fl.suspended || (fl.buried && now - Date.parse(fl.buried) < FSRS.DAY) };
@@ -121,9 +312,20 @@ export function rvQueue() {
 }
 const fmtIv: (d: number) => string = d => (d === 0 ? '<10 min' : d < 30 ? d + 'd' : d < 365 ? (d / 30).toFixed(1) + 'mo' : (d / 365).toFixed(1) + 'y');
 function rvCloze(c: RvCard, show: boolean): DocumentFragment {
-  const frag = document.createDocumentFragment(); const re = /\{\{c(\d+)::(.*?)\}\}/g; let last = 0, m: RegExpExecArray | null;
-  while ((m = re.exec(c.text!))) { frag.append(c.text!.slice(last, m.index)); const s = el('span'); if (+m[1] === c.cloze) { s.className = show ? 'cloze' : 'blank'; s.textContent = m[2]; } else s.textContent = m[2]; frag.append(s); last = re.lastIndex; }
-  frag.append(c.text!.slice(last)); return frag;
+  const frag = document.createDocumentFragment(); let last = 0;
+  for (const m of c.front.matchAll(cloze)) {
+    frag.append(c.front.slice(last, m.index)); const s = el('span');
+    if (rvAsked(c, +m[1])) s.className = show ? 'cloze' : 'blank';
+    s.textContent = m[2]; frag.append(s); last = m.index + m[0].length;
+  }
+  frag.append(c.front.slice(last)); return frag;
+}
+/* The empty box: why there is nothing to review. */
+function rvDoneText() {
+  const [head, hint] = RV.cards.length ? ['Nothing due in this deck.', 'Grade a few cards Again to see them return, or move the retention slider.']
+    : RV.problem ? [RV.problem, 'Reload once Brain answers.']
+      : ['There are no flashcards in Brain.', 'Add a record of kind flashcard with front and back to Brain, then reload.'];
+  $('#rv-done-head')!.textContent = head; $('#rv-done-hint')!.textContent = hint;
 }
 export async function renderReview(preserve = false, reload = false, deck?: string) {
   const generation = ++renderGeneration, focus = viewFocusIntent, nav = viewNavigation;
@@ -131,47 +333,50 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
   if (generation !== renderGeneration || nav !== viewNavigation || VIEW !== 'review' || !viewById('review')) return;
   let missingDeck = false;
   if (deck !== undefined) {
-    const select = $<HTMLSelectElement>('#rv-deck')!;
-    missingDeck = !Array.prototype.some.call(select.options, (option: HTMLOptionElement) => option.value === deck);
-    if (!missingDeck && deck !== RV.deck) {
-      select.value = RV.deck = deck;
+    const id = rvDeckId(deck);
+    missingDeck = id === undefined;
+    if (id !== undefined && id !== RV.deck) {
+      $<HTMLSelectElement>('#rv-deck')!.value = RV.deck = id;
       rvClearEntry();
     }
   }
   const q = rvQueue();
   $('#rv-due')!.textContent = q.dueNow.length as unknown as string; $('#rv-new')!.textContent = q.list.filter(x => !x.st && !x.skip).length as unknown as string;
   $('#rv-learnt')!.textContent = q.list.filter(x => x.st && x.st.s >= 21).length as unknown as string; $('#rv-done')!.textContent = RV.done as unknown as string;
-  $('#rv-source')!.textContent = RV.source;
+  $('#rv-source')!.textContent = !RV.cards.length && RV.problem ? RV.problem
+    : `Brain · ${RV.cards.length} card${RV.cards.length === 1 ? '' : 's'}${RV.truncated ? ' (Brain gave only the first ones)' : ''}${RV.problem ? ` · ${RV.problem}` : ''}`;
+  rvShowPending();
   const previous = RV.cur, wanted = preferredCard ?? previous?.id;
   const c = RV.cur = q.dueNow.find(x => x.c.id === wanted)?.c ?? q.dueNow[0]?.c ?? null;
   preferredCard = undefined;
-  if (c !== previous) rvResetClock();
-  if (preserve && c && c === previous) {
+  if (c !== previous && c?.id !== previous?.id) rvResetClock();
+  if (preserve && c && c.id === previous?.id) {
     if (RV.mode === 'pen') rvResizeInk();
   } else {
     RV.revealed = false;
     ['#rv-answer', '#rv-diff', '#rv-ai', '#rv-done-box', '#rv-typebox', '#rv-inkwrap'].forEach(s => { $(s)!.hidden = true; });
     $('#rv-grades')!.hidden = true; $('#rv-reveal')!.hidden = false;
-    if (!c) { $('#rv-face')!.textContent = ''; $('#rv-cdeck')!.textContent = RV.deck; $('#rv-ckind')!.textContent = ''; $('#rv-done-box')!.hidden = false; $('#rv-reveal')!.hidden = true; }
+    if (!c) { $('#rv-face')!.textContent = ''; $('#rv-cdeck')!.textContent = $<HTMLSelectElement>('#rv-deck')!.selectedOptions[0]?.textContent || ''; $('#rv-ckind')!.textContent = ''; rvDoneText(); $('#rv-done-box')!.hidden = false; $('#rv-reveal')!.hidden = true; }
     else {
       if (!RV.touched && (c.kind === 'type' || c.kind === 'pen')) rvSetMode(c.kind, true);
-      $('#rv-cdeck')!.textContent = `${c.file} · ${c.deck || 'no deck'}`; $('#rv-ckind')!.textContent = `${c.kind} · ${c.id}`;
+      $('#rv-cdeck')!.textContent = rvDeckNames(c); $('#rv-ckind')!.textContent = `${c.kind} · ${c.id}`;
       const face = $('#rv-face')!; face.replaceChildren(c.kind === 'cloze' ? rvCloze(c, false) : el('div', 'q', null));
-      if (c.kind !== 'cloze') $('.q', face)!.textContent = c.front!;
+      if (c.kind !== 'cloze') $('.q', face)!.textContent = c.front;
       if (RV.mode === 'type') { $('#rv-typebox')!.hidden = false; ($('#rv-typein') as HTMLInputElement).value = ''; }
       if (RV.mode === 'pen') { $('#rv-inkwrap')!.hidden = false; $('#rv-ghost')!.hidden = true; RV.ink = []; rvResizeInk(); }
     }
   }
   rvSide(c);
   rvResumeClock();
-  if (missingDeck) throw new Error('No review deck named ' + deck);
+  if (missingDeck) throw new Error('No single review deck named ' + deck);
   if (c && RV.mode === 'type' && !RV.revealed && focus === viewFocusIntent && document.activeElement === $('#v-review')) {
     $('#rv-typein')!.focus({ preventScroll: true });
   }
 }
 function rvSide(c: RvCard | null | undefined) {
-  $('#rv-src')!.textContent = c ? c.src : ''; $('#rv-srcfile')!.textContent = c ? `${c.file}${c.line ? ':' + c.line : ''}` : '';
-  ($<HTMLButtonElement>('#rv-open')!).disabled = !c || SAMPLE_CARDS.includes(c);
+  $('#rv-src')!.textContent = c ? [c.title, `front: ${c.front}`, c.kind === 'cloze' ? `cloze: ${c.cloze ?? 'all'}` : `back: ${c.back}`, c.extra && `extra: ${c.extra}`, `decks: ${rvDeckNames(c)}`, c.tags.length && `tags: ${c.tags.join(', ')}`].filter(Boolean).join('\n') : '';
+  $('#rv-srcfile')!.textContent = c ? c.id : '';
+  ($<HTMLButtonElement>('#rv-open')!).disabled = !c;
   const kv = $('#rv-state')!; kv.replaceChildren();
   if (c) {
     const st = FSRS.state(rvReviewsFor(c.id)); const rows: [string, string][] = [];
@@ -179,9 +384,9 @@ function rvSide(c: RvCard | null | undefined) {
     else { const r = FSRS.R((Date.now() - st.last) / FSRS.DAY, st.s); rows.push(['difficulty D', st.d.toFixed(2) + ' / 10'], ['stability S', st.s.toFixed(2) + ' d'], ['retrievability R', (r * 100).toFixed(1) + ' %'], ['interval @' + RV.ret.toFixed(2), fmtIv(FSRS.ivl(st.s, RV.ret))], ['reviews', st.n + (st.lapses ? ` (${st.lapses} lapses)` : '')], ['last', new Date(st.last).toLocaleString()]); }
     for (const [k, v] of rows) { const a = el('span'); a.textContent = k; const b = el('span'); b.textContent = v; kv.append(a, b); }
   }
-  const lg = $('#rv-log')!; lg.replaceChildren(...RV.log.slice(-12).reverse().map(l => { const p = el('pre'); p.textContent = JSON.stringify(l); return p; }));
+  const lg = $('#rv-log')!; lg.replaceChildren(...RV.log.slice(-12).reverse().map(l => { const p = el('pre'); p.textContent = (l.cursor ? '' : 'waiting · ') + JSON.stringify(wire(l)); return p; }));
   if (!RV.log.length) lg.innerHTML = '<pre class="muted">(empty: grade a card)</pre>';
-  $('#rv-logfile')!.textContent = '.reviews/<host>.jsonl via wb-web';
+  $('#rv-logfile')!.textContent = 'Brain, through edwind';
 }
 export function rvReveal() {
   const c = RV.cur; if (!c || RV.revealed) return; RV.revealed = true;
@@ -204,21 +409,14 @@ function rvDiff(typed: string, truth: string) {
   for (const w of b) if (!aset.has(w)) { const s = el('span', 'miss'); s.textContent = '+' + w + ' '; d.append(s); }
   if (rvNorm(typed) === rvNorm(truth)) { const s = el('span', 'ok'); s.textContent = ' ✓ exact (accents ignored)'; d.append(s); }
 }
-async function rvAppend(lines: RvLogLine[]) {
-  try { await fetch(appPath('/api/reviews'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: lines }) }); } catch { toast('Could not write the review log; the daemon is unreachable.'); }
-  RV.log.push(...lines);
-}
 export async function rvGrade(g: number) {
   const c = RV.cur; if (!c || !RV.revealed) return;
-  const st = FSRS.state(rvReviewsFor(c.id));
   const ms = elapsed + (shownAt === undefined ? 0 : performance.now() - shownAt);
-  const line: RvLogLine = { t: new Date().toISOString(), card: c.id, g, ms: Math.round(ms), mode: RV.mode };
-  if (st) line.pre = { d: +st.d.toFixed(2), s: +st.s.toFixed(2), r: +FSRS.R((Date.now() - st.last) / FSRS.DAY, st.s).toFixed(3) };
-  if (RV.mode === 'pen' && RV.ink.length) line.ink = { strokes: RV.ink.length, points: RV.ink.reduce((n, s) => n + s.length, 0) };
-  await rvAppend([line]); RV.done++; RV.undo.push(c.id); rvClearEntry(); void renderReview();
+  rvRecord({ card: c.id, grade: g, duration_ms: Math.round(ms), mode: RV.mode });
+  RV.done++; RV.undo.push(c.id); rvClearEntry(); void renderReview();
 }
-async function rvUndo() { const id = RV.undo.pop(); if (!id) return; await rvAppend([{ t: new Date().toISOString(), card: id, g: 0, note: 'retract previous' }]); RV.done = Math.max(0, RV.done - 1); rvClearEntry(id); void renderReview(); }
-async function rvFlag(g: number) { if (!RV.cur) return; await rvAppend([{ t: new Date().toISOString(), card: RV.cur.id, g, note: g === -1 ? 'suspend' : 'bury' }]); rvClearEntry(); void renderReview(); }
+function rvUndo() { const id = RV.undo.pop(); if (!id) return; rvRecord({ card: id, grade: 0 }); RV.done = Math.max(0, RV.done - 1); rvClearEntry(id); void renderReview(); }
+function rvFlag(g: number) { if (!RV.cur) return; rvRecord({ card: RV.cur.id, grade: g }); rvClearEntry(); void renderReview(); }
 function rvReload() { rvClearEntry(); void renderReview(false, true); }
 function rvSetMode(m: RvMode, auto?: boolean) {
   RV.mode = m; if (!auto) RV.touched = true;
@@ -286,9 +484,9 @@ export function mountReview({ commands, signal, onDispose, open }: ViewContext) 
   button('#rv-suspend', 'wb-review-suspend', 'suspend the current card', () => rvFlag(-1), 's');
   button('#rv-bury', 'wb-review-bury', 'bury the current card', () => rvFlag(-2), 'b');
   button('#rv-ask', 'wb-review-ask', 'ask the assistant about the current card', rvAsk, '?');
-  button('#rv-reload', 'wb-review-reload', 'reload cards from notes', rvReload, 'r');
-  button('#rv-open', 'wb-review-open-source', 'open the source of the current card', () => {
-    if (RV.cur && !SAMPLE_CARDS.includes(RV.cur)) void followFile(RV.cur.file, RV.cur.line);
+  button('#rv-reload', 'wb-review-reload', 'reload cards and reviews from Brain', rvReload, 'r');
+  button('#rv-open', 'wb-review-open-source', 'open the Brain record of the current card', () => {
+    if (RV.cur) return open('records', { kind: 'brain', id: RV.cur.id });
   }, 'o');
   commands.register('wb-review-deck', 'Review: select a deck', id => open('review', { kind: 'deck', id }), { string: 'Review deck: ', initial: () => RV.deck }, undefined, 'review');
   $<HTMLSelectElement>('#rv-deck')!.addEventListener('change', e => runCommand('wb-review-deck', (e.currentTarget as HTMLSelectElement).value), { signal });
@@ -299,20 +497,22 @@ async function rvAsk() {
   const c = RV.cur; if (!c) return; const box = $('#rv-ai')!; box.hidden = false;
   const sample = await getSample(); if (!sample) { box.textContent = SAMPLE_OFF; return; }
   box.textContent = 'Thinking…';
-  try { await sample(`You are helping someone review a flashcard. Give context, one example and, if useful, a mnemonic, in at most 80 words. Plain text.\nFront: ${rvFront(c)}\nBack: ${rvAnswer(c)}\nExtra: ${c.extra || ''}\nSource: ${c.file}`, { modelTier: 'quick', onText: ({ text }: { text: string }) => { box.textContent = text; } }); }
+  try { await sample(`You are helping someone review a flashcard. Give context, one example and, if useful, a mnemonic, in at most 80 words. Plain text.\nFront: ${rvFront(c)}\nBack: ${rvAnswer(c)}\nExtra: ${c.extra}\nTitle: ${c.title}`, { modelTier: 'quick', onText: ({ text }: { text: string }) => { box.textContent = text; } }); }
   catch (e) { box.textContent = `Assistant unavailable (${e?.code || 'error'}).`; }
 }
 export function registerReview(): void {
+  // Reviews left from an earlier page go to Brain now, and whenever the browser is back online.
+  window.addEventListener('online', () => void rvSend());
+  if (outboxRead().length) void rvSend();
   AGENT_TOOLS.push(
-    { name: 'list_due', description: 'Flashcards due now (FSRS-6 over the review log), with their state. deck filters; limit defaults to 20.',
+    { name: 'list_due', description: 'Flashcards due now (FSRS-6 over the review log), with their state. deck (an id or a title) filters; limit defaults to 20.',
       inputSchema: { type: 'object', properties: { deck: { type: 'string' }, limit: { type: 'number' } } },
-      run: async ({ deck, limit }: { deck?: string; limit?: number }) => { await rvLoad(); const q = rvQueue().dueNow.filter(x => !deck || x.c.deck === deck).slice(0, +limit! || 20); return q.map(x => `${x.c.id} [${x.c.deck}] ${rvFront(x.c).slice(0, 80)} → ${rvAnswer(x.c).slice(0, 60)}${x.st ? ` (D ${x.st.d.toFixed(1)}, S ${x.st.s.toFixed(1)}d)` : ' (new)'}`).join('\n') || 'nothing due'; } },
-    { name: 'create_flashcard', description: 'Write a flashcard as a block in a note: "## front ^anchor" with card::, deck::, back:: fields and the extra as body. It is appended to roam/inbox/cards.md (or path) and indexed. Use it after suggesting cards and getting agreement.',
-      inputSchema: { type: 'object', properties: { front: { type: 'string' }, back: { type: 'string' }, deck: { type: 'string' }, kind: { type: 'string', enum: ['basic', 'reverse', 'cloze', 'type', 'pen'] }, extra: { type: 'string' }, source: { type: 'string', description: 'a [[link]] to the note it came from' }, path: { type: 'string' } }, required: ['front'] },
-      run: async ({ front, back, deck, kind, extra, source, path }: { front: string; back?: string; deck?: string; kind?: string; extra?: string; source?: string; path?: string }) => {
-        const anchor = Math.random().toString(36).slice(2, 8);
-        const block = `## ${str(front)} ^${anchor}\ncard:: ${kind || 'basic'}${deck ? `\ndeck:: ${deck}` : ''}${back ? `\nback:: ${str(back)}` : ''}${extra ? `\n${str(extra)}` : ''}${source ? `\nSource: ${source}` : ''}\n`;
-        const r = await fetch(appPath('/api/notes/append'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: path || 'roam/inbox/cards.md', text: block, by: 'assistant' }) }); const j = await r.json(); RV.loaded = false; return `written to ${j.path} as ^${anchor}`;
+      run: async ({ deck, limit }: { deck?: string; limit?: number }) => {
+        await rvLoad();
+        const id = deck ? rvDeckId(deck) : 'all';
+        if (id === undefined) return `no single deck named ${deck}`;
+        const q = rvQueue(id).dueNow.slice(0, +limit! || 20);
+        return q.map(x => `${x.c.id} [${rvDeckNames(x.c)}] ${rvFront(x.c).slice(0, 80)} → ${rvAnswer(x.c).slice(0, 60)}${x.st ? ` (D ${x.st.d.toFixed(1)}, S ${x.st.s.toFixed(1)}d)` : ' (new)'}`).join('\n') || 'nothing due';
       } },
   );
 }
