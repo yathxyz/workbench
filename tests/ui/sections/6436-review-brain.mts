@@ -163,12 +163,16 @@ await section('Reviews wait in the browser until Brain has them, and count once'
     await p.locator('#rv-reload').click(); await sleep(300);
     check('A sent review read back from Brain counts once', (await logOf(p, cards[0].id)).length === 1 && await text(p, '#rv-due') === '4');
 
-    brain.loseAnswer = true;
+    // Brain stores the grade, and its answer is lost only after a reload has read it back: no retry can race the reload.
+    let lose!: () => void;
+    brain.loseAnswer = new Promise(r => { lose = r; });
     await grade(p, 'Hera');
+    await until(() => ids(1).length === 1);
     await pending().getByText(/^1 review waiting to send/).waitFor();
     await p.locator('#rv-reload').click();
     await pending().waitFor({ state: 'hidden' });
-    await sleep(2500); // past the first retry
+    lose();
+    await sleep(2500); // past the first retry the lost answer schedules
     check('A review whose answer was lost is found in Brain\'s log, counted once and not sent again',
       (await logOf(p, cards[1].id)).length === 1 && ids(1).length === 1 && brain.posts.filter(b => b[0].card === cards[1].id).length === 1 && await text(p, '#rv-due') === '3');
 
