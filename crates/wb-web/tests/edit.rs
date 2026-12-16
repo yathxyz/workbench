@@ -277,6 +277,21 @@ async fn edwind_refusals_and_conditions_map_to_http_statuses() {
             "/api/reviews",
             json!({"reviews": vec![json!({"id": REVIEW}); 501]}),
         ),
+        // Each review is an object with Brain's required fields.
+        ("/api/reviews", json!({"reviews": [1]})),
+        ("/api/reviews", json!({"reviews": [{"id": REVIEW}]})),
+        (
+            "/api/reviews",
+            json!({"reviews": [{"id": REVIEW, "card": CARD, "grade": "3", "reviewed_at": "2026-12-16T10:00:00Z"}]}),
+        ),
+        (
+            "/api/reviews",
+            json!({"reviews": [{"id": REVIEW, "card": CARD, "grade": 3}]}),
+        ),
+        (
+            "/api/reviews",
+            json!({"reviews": [{"id": 7, "card": CARD, "grade": 3, "reviewed_at": "2026-12-16T10:00:00Z"}]}),
+        ),
     ];
     for (path, body) in bad {
         let (status, got) = post(&web, path, body.clone()).await;
@@ -340,6 +355,23 @@ async fn brain_conditions_keep_their_fields_for_the_review_view() {
             json!({"error": {"condition": "brain-refused", "report": "brain: unauthorized", "status": 401, "restarts": []}}),
             403,
             json!({"error": "brain: unauthorized", "condition": "brain-refused", "status": 401}),
+        ),
+        (
+            json!({"error": {"condition": "brain-refused", "report": "brain: review 1: no such card", "status": 422,
+                             "review": 1, "restarts": []}}),
+            422,
+            json!({"error": "brain: review 1: no such card", "condition": "brain-refused", "status": 422, "review": 1}),
+        ),
+        (
+            json!({"error": {"condition": "brain-refused", "report": "brain: slow down", "status": 429, "restarts": []}}),
+            429,
+            json!({"error": "brain: slow down", "condition": "brain-refused", "status": 429}),
+        ),
+        (
+            json!({"error": {"condition": "brain-refused", "report": "brain: review 3: bad grade", "status": 400,
+                             "review": "3", "restarts": []}}),
+            400,
+            json!({"error": "brain: review 3: bad grade", "condition": "brain-refused", "status": 400, "review": 3}),
         ),
         (
             json!({"error": {"condition": "brain-refused", "report": "brain: teapot", "status": 418, "restarts": []}}),

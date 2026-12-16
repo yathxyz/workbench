@@ -130,7 +130,7 @@ fn brain_error(condition: &str, report: String, detail: &Value) -> Response {
         "brain-unavailable" => StatusCode::SERVICE_UNAVAILABLE,
         "brain-refused" => match brain_status {
             Some(401) => StatusCode::FORBIDDEN,
-            Some(s @ (400 | 403 | 404 | 409 | 413)) => {
+            Some(s @ (400 | 403 | 404 | 409 | 413 | 422 | 429)) => {
                 StatusCode::from_u16(s as u16).unwrap_or(StatusCode::BAD_GATEWAY)
             }
             _ => StatusCode::BAD_GATEWAY,
@@ -139,10 +139,18 @@ fn brain_error(condition: &str, report: String, detail: &Value) -> Response {
         _ => StatusCode::BAD_GATEWAY,
     };
     let mut body = json!({"error": report, "condition": condition});
-    for key in ["status", "review", "unknownOutcome"] {
+    for key in ["status", "unknownOutcome"] {
         if let Some(v) = detail.get(key).filter(|v| !v.is_null()) {
             body[key] = v.clone();
         }
+    }
+    // The 1-based index of the review Brain refused, as a number, which the view drops before sending the rest.
+    let review = match &detail["review"] {
+        Value::String(n) => n.parse::<u64>().ok(),
+        v => v.as_u64(),
+    };
+    if let Some(n) = review {
+        body["review"] = json!(n);
     }
     (status, Json(body)).into_response()
 }
@@ -195,7 +203,7 @@ async fn reviews_add(State(app): State<AppState>, Body(body): Body) -> Response 
         Err(e) => return e.into_response(),
     };
     match body.get("reviews").and_then(Value::as_array) {
-        Some(list) if (1..=REVIEWS_AT_ONCE).contains(&list.len()) => {
+        Some(list) if (1..=REVIEWS_AT_ONCE).contains(&list.len()) && list.iter().all(is_review) => {
             brain(
                 app.edit.as_ref(),
                 "brain-reviews-add",
@@ -204,8 +212,20 @@ async fn reviews_add(State(app): State<AppState>, Body(body): Body) -> Response 
             )
             .await
         }
-        _ => ApiError::new(StatusCode::BAD_REQUEST, "reviews: a list of 1 to 500").into_response(),
+        _ => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "reviews: a list of 1 to 500 reviews {id, card, grade, reviewed_at}",
+        )
+        .into_response(),
     }
+}
+
+/// A review with Brain's required fields; Brain checks the rest.
+fn is_review(r: &Value) -> bool {
+    r["id"].is_string()
+        && r["card"].is_string()
+        && r["grade"].is_i64()
+        && r["reviewed_at"].is_string()
 }
 
 async fn journal(State(app): State<AppState>, Body(body): Body) -> Reply {
