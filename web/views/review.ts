@@ -15,15 +15,19 @@ import { VIEW, viewFocusIntent, viewNavigation } from './switch';
 interface RvCard { id: string; title: string; decks: string[]; tags: string[]; kind: 'basic' | 'cloze' | 'type' | 'pen'; front: string; back: string; extra: string; cloze?: number }
 /* A deck in the picker: its Brain id, and its title with a short id when two titles are the same. */
 interface RvDeck { id: string; label: string; title: string }
-/* A review: Brain's fields, and Brain's cursor once Brain has it. */
-type RvLogLine = ReviewLine;
+/* A review: Brain's fields, Brain's cursor once Brain has it, and on an undo made here the review it takes back
+   (kept here, never sent). */
+type RvLogLine = ReviewLine & { undoes?: string };
+/* A card's history once undos are taken out: its grades by time, its flags, and the last event an undo would take. */
+interface RvHist { grades: RvLogLine[]; suspended: boolean; buried?: number; last?: RvLogLine }
 /* A card's FSRS memory state after its reviews. */
 interface FsrsState { d: number; s: number; last: number; n: number; lapses: number }
 /* How the answer is produced before grading. */
 type RvMode = 'basic' | 'type' | 'pen';
 interface RvInkPoint { x: number; y: number; p: number }
-/* The review view's state. deck is a deck id, 'all' or 'none'. problem says why Brain could not be read. */
-interface RvState { cards: RvCard[]; decks: RvDeck[]; log: RvLogLine[]; mode: RvMode; cur: RvCard | null; revealed: boolean; ret: number; undo: string[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; truncated: boolean; problem: string; blocked: string }
+/* The review view's state. deck is a deck id, ':all' or ':none'. problem says why cards or decks could not be read,
+   history why the review log could not be read whole (and grading is off). */
+interface RvState { cards: RvCard[]; decks: RvDeck[]; log: RvLogLine[]; hist: Map<string, RvHist>; history: string; mode: RvMode; cur: RvCard | null; revealed: boolean; ret: number; undo: string[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; truncated: boolean; problem: string; blocked: string }
 const FSRS_W = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
 export const FSRS = (() => {
   const W = FSRS_W, DECAY = -W[20], FACTOR = Math.pow(0.9, 1 / DECAY) - 1, DAY = 86400000;
@@ -49,7 +53,7 @@ export const FSRS = (() => {
   const preview = (st: FsrsState | null, now: number, ret: number) => { const o: Record<number, number> = {}; for (const g of [1, 2, 3, 4]) { let s: number; if (!st) s = initS(g); else { const el = (now - st.last) / DAY, sd = el < 1; s = nextS(st.d, st.s, sd ? 1 : R(el, st.s), g, sd); } o[g] = s < 1 ? 0 : ivl(s, ret); } return o; };
   return { R, ivl, state, preview, DAY };
 })();
-export const RV: RvState = { cards: [], decks: [], log: [], mode: 'basic', cur: null, revealed: false, ret: 0.9, undo: [], deck: 'all', done: 0, ink: [], drawing: false, loaded: false, touched: false, truncated: false, problem: '', blocked: '' };
+export const RV: RvState = { cards: [], decks: [], log: [], hist: new Map(), history: '', mode: 'basic', cur: null, revealed: false, ret: 0.9, undo: [], deck: ':all', done: 0, ink: [], drawing: false, loaded: false, touched: false, truncated: false, problem: '', blocked: '' };
 let renderGeneration = 0, preferredCard: string | undefined;
 let elapsed = 0, shownAt: number | undefined;
 function rvPauseClock() {
@@ -81,8 +85,30 @@ const cloze = /\{\{c(\d+)::(.*?)\}\}/g;
 const rvAsked = (c: RvCard, n: number) => c.cloze === undefined || n === c.cloze;
 const rvAnswer: (c: RvCard) => string = c => (c.kind === 'cloze' ? [...c.front.matchAll(cloze)].filter(m => rvAsked(c, +m[1])).map(m => m[2]).join(' · ') : c.back);
 const rvFront: (c: RvCard) => string = c => c.front;
-function rvReviewsFor(id: string): RvLogLine[] { const out: RvLogLine[] = []; for (const r of RV.log) { if (r.card !== id) continue; if (r.grade === 0) { out.pop(); continue; } if (r.grade < 0) continue; out.push(r); } return out; }
-function rvFlags(id: string) { let f: { suspended?: boolean; buried?: string } = {}; for (const r of RV.log) { if (r.card !== id) continue; if (r.grade === -1) f.suspended = true; if (r.grade === -2) f.buried = r.reviewed_at; if (r.grade === 0) f = {}; } return f; }
+const rvReviewsFor = (id: string): RvLogLine[] => RV.hist.get(id)?.grades ?? [];
+/* Each card's history from the log in the order Brain received it (this browser's waiting reviews last, in the order
+   made): an undo (grade 0) takes back the one event of its card before it, a grade or a flag. What is left is sorted
+   by reviewed_at for the scheduler, ties kept in that order; a review whose time does not parse is left out. */
+const badTimes = new Set<string>();
+function rvHistory(log: RvLogLine[]): Map<string, RvHist> {
+  const stacks = new Map<string, RvLogLine[]>();
+  for (const r of log) {
+    let s = stacks.get(r.card);
+    if (!s) stacks.set(r.card, s = []);
+    if (r.grade === 0) s.pop(); else s.push(r);
+  }
+  const hist = new Map<string, RvHist>();
+  for (const [card, s] of stacks) {
+    const timed = s.filter(r => {
+      if (Number.isFinite(Date.parse(r.reviewed_at))) return true;
+      if (!badTimes.has(r.id)) { badTimes.add(r.id); console.warn(`Review ${r.id} of card ${r.card} is left out of the schedule: its reviewed_at ${JSON.stringify(r.reviewed_at)} is not a time.`); }
+      return false;
+    }).sort((a, b) => Date.parse(a.reviewed_at) - Date.parse(b.reviewed_at));
+    const buried = timed.filter(r => r.grade === -2).map(r => Date.parse(r.reviewed_at));
+    hist.set(card, { grades: timed.filter(r => r.grade > 0), suspended: timed.some(r => r.grade === -1), buried: buried.length ? Math.max(...buried) : undefined, last: s.at(-1) });
+  }
+  return hist;
+}
 
 // ---- reading Brain
 interface Answer { ok: boolean; status: number; body: JsonObject }
@@ -117,8 +143,9 @@ function rvCardFrom(x: unknown): RvCard | null {
   if (kind === 'cloze' && Number.isInteger(n) && n > 0) card.cloze = n;
   return card;
 }
-/* Brain's cursors are digit strings: longer is later. */
-const cursorCmp = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+/* Brain's cursors are digit strings, compared as numbers ('0009' is before '10'). */
+const cursorCmp = (a: string, b: string) => { const x = BigInt(a), y = BigInt(b); return x < y ? -1 : x > y ? 1 : 0; };
+const isCursor = (v: unknown) => (typeof v === 'string' && /^\d+$/.test(v)) || (Number.isSafeInteger(v) && (v as number) >= 0);
 const reviewFrom = (x: unknown): RvLogLine | null => {
   if (!x || typeof x !== 'object') return null;
   const r = x as JsonObject;
@@ -126,79 +153,115 @@ const reviewFrom = (x: unknown): RvLogLine | null => {
   const line: RvLogLine = { id: r.id, card: r.card, grade: r.grade as number, reviewed_at: r.reviewed_at };
   if (Number.isInteger(r.duration_ms)) line.duration_ms = r.duration_ms as number;
   if (typeof r.mode === 'string') line.mode = r.mode;
-  if (typeof r.cursor === 'string' || Number.isSafeInteger(r.cursor)) line.cursor = String(r.cursor);
+  if (isCursor(r.cursor)) line.cursor = String(r.cursor);
   return line;
 };
-/* The reviews Brain has, by cursor; the next page starts after `after`. */
+/* The reviews Brain has, by cursor (as a number); the next page starts after `after`. */
 const confirmed = new Map<string, RvLogLine>();
+const confirm = (r: RvLogLine) => confirmed.set(BigInt(r.cursor!).toString(), r);
 let after = '0';
 const PAGE = 200;
+/* Reads Brain's reviews after the last cursor, page by page: '' when the log is read to its end, else why not. */
 async function rvReadReviews(): Promise<string> {
   for (;;) {
     const a = await rvGet(`/api/reviews?after=${after}&limit=${PAGE}`);
     if (!a.ok || !Array.isArray(a.body.reviews)) return rvWhy(a);
-    for (const x of a.body.reviews) { const r = reviewFrom(x); if (r?.cursor) confirmed.set(r.cursor, r); }
-    const next = text(a.body.cursor);
-    if (!/^\d+$/.test(next) || cursorCmp(next, after) <= 0) return '';
-    after = next;
-    if (a.body.reviews.length < PAGE) return '';
+    const rows: unknown[] = a.body.reviews;
+    for (const x of rows) { const r = reviewFrom(x); if (r?.cursor) confirm(r); }
+    if (!rows.length) return '';
+    const next = a.body.cursor;
+    if (!isCursor(next) || cursorCmp(String(next), after) <= 0) return `Brain's review list did not move past cursor ${after}`;
+    after = String(next);
+    if (rows.length < PAGE) return '';
   }
 }
 
 // ---- reviews waiting to send: kept in this browser until Brain has them
-/* Reviews made here, in the order made, not yet answered by Brain. In localStorage when there is one, so that they
-   survive a reload; without it, only here. */
-let outbox: RvLogLine[] = [], stored = true;
+/* Each review waiting to send is its own localStorage entry, so tabs never write over each other's; q orders them as
+   made. One the browser cannot store is kept in this page only, and said to be. */
+interface Queued { line: RvLogLine; q: number }
+const OUTBOX = () => 'wb-review-outbox:' + appPath('/');
+const unsaved = new Map<string, Queued>();
+let outbox: Queued[] = [];
+function outboxList(): Queued[] {
+  const out = [...unsaved.values()];
+  try {
+    const prefix = OUTBOX();
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(prefix)) continue;
+      try {
+        const v = JSON.parse(localStorage.getItem(key) || 'null'), line = reviewFrom(v);
+        if (!line || !Number.isFinite(v.q) || unsaved.has(line.id)) continue;
+        if (typeof v.undoes === 'string') line.undoes = v.undoes;
+        out.push({ line, q: v.q });
+      } catch { /* not a review */ }
+    }
+  } catch { /* no storage here */ }
+  return out.sort((a, b) => a.q - b.q);
+}
+function outboxAdd(line: RvLogLine) {
+  const item = { line, q: performance.timeOrigin + performance.now() };
+  try { localStorage.setItem(OUTBOX() + line.id, JSON.stringify({ ...line, q: item.q })); } catch { unsaved.set(line.id, item); }
+}
+function outboxRemove(ids: Iterable<string>) {
+  for (const id of ids) {
+    unsaved.delete(id);
+    try { localStorage.removeItem(OUTBOX() + id); } catch { /* no storage here */ }
+  }
+}
 /* Reviews Brain took whose answer had no cursor: shown until a read brings them. */
 const sent: RvLogLine[] = [];
-const OUTBOX = () => 'wb-review-outbox:' + appPath('/');
-function outboxRead(): RvLogLine[] {
-  if (!stored) return outbox;
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(OUTBOX()) || '[]');
-    outbox = Array.isArray(v) ? v.map(reviewFrom).filter((r): r is RvLogLine => !!r) : [];
-  } catch { stored = false; }
-  return outbox;
-}
-function outboxWrite(list: RvLogLine[]) {
-  outbox = list;
-  if (!stored) return;
-  try { if (list.length) localStorage.setItem(OUTBOX(), JSON.stringify(list)); else localStorage.removeItem(OUTBOX()); } catch { stored = false; }
-}
-const outboxDrop = (ids: Set<string>) => outboxWrite(outboxRead().filter(r => !ids.has(r.id)));
 /* What Brain takes: its own fields only. */
-const wire = (r: RvLogLine) => { const { cursor: _, ...fields } = r; return fields; };
-/* The log the scheduler reads: Brain's reviews and those not yet in them, by reviewed_at and then by cursor (Brain
-   lists them as it received them). A review made here and also in Brain's log counts once. */
+const wire = (r: RvLogLine) => { const { cursor: _cursor, undoes: _undoes, ...fields } = r; return fields; };
+/* The log in the order Brain received it: Brain's reviews by cursor, then those Brain took without a cursor, then
+   those waiting here, each id once. A waiting review Brain's log already has leaves the outbox. */
 function rvRebuild() {
   const have = new Set([...confirmed.values()].map(r => r.id));
-  const known = outboxRead().filter(r => have.has(r.id));
-  if (known.length) outboxDrop(new Set(known.map(r => r.id)));
+  outbox = outboxList();
+  if (outbox.some(x => have.has(x.line.id))) {
+    outboxRemove(outbox.filter(x => have.has(x.line.id)).map(x => x.line.id));
+    outbox = outbox.filter(x => !have.has(x.line.id));
+  }
   for (let i = sent.length - 1; i >= 0; i--) if (have.has(sent[i].id)) sent.splice(i, 1);
-  const at = (r: RvLogLine) => Date.parse(r.reviewed_at) || 0;
-  RV.log = [...confirmed.values(), ...sent, ...outbox].sort((a, b) => at(a) - at(b) ||
-    (a.cursor && b.cursor ? cursorCmp(a.cursor, b.cursor) : a.cursor ? -1 : b.cursor ? 1 : 0));
+  const seen = new Set<string>(), log: RvLogLine[] = [];
+  const add = (r: RvLogLine) => { if (!seen.has(r.id)) { seen.add(r.id); log.push(r); } };
+  [...confirmed.values()].sort((a, b) => cursorCmp(a.cursor!, b.cursor!)).forEach(add);
+  sent.forEach(add);
+  outbox.forEach(x => add(x.line));
+  RV.log = log;
+  RV.hist = rvHistory(log);
   rvShowPending();
 }
 function rvShowPending() {
-  const n = outbox.length, out = $('#rv-pending');
+  const n = outbox.length, m = outbox.filter(x => unsaved.has(x.line.id)).length, out = $('#rv-pending');
   if (!out) return;
   out.hidden = !n;
-  out.textContent = n ? `${n} review${n === 1 ? '' : 's'} waiting to send${RV.blocked ? ` (${RV.blocked})` : ''}` : '';
+  out.textContent = n ? `${n} review${n === 1 ? '' : 's'} waiting to send${m ? ` (${m === n ? '' : m + ' '}not saved on this device)` : ''}${RV.blocked ? ` (${RV.blocked})` : ''}` : '';
 }
-let sending: Promise<void> | undefined, again = false, retry: ReturnType<typeof setTimeout> | undefined, delay = 0;
+/* One send at a time, and one retry timer. While a retry waits, new reviews join it; a load or the browser coming
+   back online sends at once. */
+let sending: Promise<void> | undefined, again = false, againNow = false, retry: ReturnType<typeof setTimeout> | undefined, delay = 0;
 const RETRY_FIRST = 2000, RETRY_MAX = 5 * 60 * 1000, AT_ONCE = 500;
-/* Sends what waits, AT_ONCE at a time. Brain stores a batch whole or not at all, and a review it has already comes
-   back as `existing`, so a resend is safe. */
-export function rvSend(): Promise<void> {
-  if (sending) { again = true; return sending; }
-  clearTimeout(retry); retry = undefined;
-  sending = (async () => { do { again = false; await rvSendAll(); } while (again); })().finally(() => { sending = undefined; });
+export function rvSend(now = false): Promise<void> {
+  if (now) { clearTimeout(retry); retry = undefined; } else if (retry !== undefined) return Promise.resolve();
+  if (sending) { again = true; againNow ||= now; return sending; }
+  sending = (async () => {
+    for (;;) {
+      again = againNow = false;
+      await rvSendAll();
+      if (againNow) { clearTimeout(retry); retry = undefined; continue; }
+      if (!again || retry !== undefined) return;
+    }
+  })().finally(() => { sending = undefined; });
   return sending;
 }
+/* Sends what waits, AT_ONCE at a time. Brain stores a batch whole or not at all, and a review it has already comes
+   back as `existing`, so a resend is safe. A review leaves the outbox only when Brain's answer names it. */
 async function rvSendAll() {
   for (;;) {
-    const batch = outboxRead().slice(0, AT_ONCE);
+    rvRebuild();
+    const batch = outbox.slice(0, AT_ONCE).map(x => x.line);
     if (!batch.length) { RV.blocked = ''; delay = 0; rvShowPending(); return; }
     let a: Answer;
     try {
@@ -207,24 +270,31 @@ async function rvSendAll() {
       try { const v = await r.json(); if (v && typeof v === 'object' && !Array.isArray(v)) body = v; } catch { /* not JSON */ }
       a = { ok: r.ok, status: r.status, body };
     } catch { a = { ok: false, status: 0, body: {} }; }
+    let unconfirmed = false;
     if (a.ok) {
-      const answered = Array.isArray(a.body.reviews) ? a.body.reviews.map(reviewFrom) : [];
-      for (const [i, r] of batch.entries()) { const got = answered[i]; if (got?.cursor && got.id === r.id) confirmed.set(got.cursor, got); else sent.push(r); }
-      outboxDrop(new Set(batch.map(r => r.id)));
-      RV.blocked = ''; delay = 0;
-      rvChanged(); continue;
+      const answered = new Map<string, RvLogLine>();
+      if (Array.isArray(a.body.reviews)) for (const x of a.body.reviews) { const r = reviewFrom(x); if (r) answered.set(r.id, r); }
+      const done = batch.filter(r => answered.has(r.id));
+      for (const r of done) { const got = answered.get(r.id)!; if (got.cursor) confirm(got); else sent.push(r); }
+      outboxRemove(done.map(r => r.id));
+      if (done.length === batch.length) { RV.blocked = ''; delay = 0; rvChanged(); continue; }
+      rvChanged();
+      unconfirmed = true;
     }
     const n = a.body.review;
-    if (a.body.condition === 'brain-refused' && typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= batch.length) {
-      const bad = batch[n - 1], card = RV.cards.find(c => c.id === bad.card);
-      outboxDrop(new Set([bad.id]));
+    if (!a.ok && a.body.condition === 'brain-refused' && typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= batch.length) {
+      // The refused review goes, and so does an undo made here of it.
+      const bad = batch[n - 1], card = RV.cards.find(c => c.id === bad.card), gone = new Set([bad.id]);
+      for (const x of outbox) if (x.line.undoes && gone.has(x.line.undoes)) gone.add(x.line.id);
+      outboxRemove(gone);
       toast(`Brain refused a review of “${card ? card.title || card.front : bad.card}”, so it was dropped: ${text(a.body.error)}`, 6000);
       rvChanged(); continue;
     }
-    if (!a.status || a.body.condition === 'brain-unavailable' || [502, 503, 504].includes(a.status)) {
-      RV.blocked = rvWhy(a, 'written'); rvShowPending();
+    if (unconfirmed || !a.status || a.body.condition === 'brain-unavailable' || [502, 503, 504].includes(a.status)) {
+      RV.blocked = unconfirmed ? 'Brain\'s answer did not confirm them' : rvWhy(a, 'written'); rvShowPending();
       delay = Math.min(RETRY_MAX, delay ? delay * 2 : RETRY_FIRST);
-      retry = setTimeout(() => void rvSend(), delay);
+      clearTimeout(retry);
+      retry = setTimeout(() => { retry = undefined; void rvSend(true); }, delay);
       return;
     }
     // A refusal of the whole request: kept, and tried again on the next grade, load or reconnection.
@@ -234,7 +304,7 @@ async function rvSendAll() {
 }
 /* A review made here: on the screen at once, then to Brain. */
 function rvRecord(line: Omit<RvLogLine, 'id' | 'reviewed_at'>) {
-  outboxWrite([...outboxRead(), { id: crypto.randomUUID(), reviewed_at: new Date().toISOString(), ...line }]);
+  outboxAdd({ id: crypto.randomUUID(), reviewed_at: new Date().toISOString(), ...line });
   rvRebuild();
   void rvSend();
 }
@@ -245,30 +315,36 @@ function rvChanged() {
 }
 
 // ---- decks
+/* The picker's built-in filters: every card, and the cards in no deck. Their values are not deck ids. */
+const ALL = ':all', NONE = ':none', BUILT_IN_LABELS = ['all decks', 'no deck'];
 function rvDeckList(): RvDeck[] {
   const titles = new Map<string, string>();
   for (const c of RV.cards) for (const id of c.decks) titles.set(id, '');
   for (const d of RV.decks) titles.set(d.id, d.title);
   const count = new Map<string, number>();
   for (const t of titles.values()) count.set(t, (count.get(t) || 0) + 1);
-  return [...titles].map(([id, title]) => ({ id, title, label: !title ? id.slice(0, 8) : count.get(title)! > 1 ? `${title} (${id.slice(0, 8)})` : title }))
+  return [...titles].map(([id, title]) => ({ id, title, label: !title ? id.slice(0, 8) : count.get(title)! > 1 || BUILT_IN_LABELS.includes(title) ? `${title} (${id.slice(0, 8)})` : title }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
-/* A deck named by id, by title or by its label in the picker. A title two decks share names neither. */
+/* A deck named by id, by title or by its label in the picker; a title two decks share names neither. ':all' and
+   ':none' are always the built-in filters; 'all', 'all decks', 'none' and 'no deck' are too, unless a deck has that
+   title or label. */
 function rvDeckId(name: string): string | undefined {
-  if (name === 'all' || name === 'none') return name;
-  if (name === 'no deck') return 'none';
+  if (name === ALL || name === NONE) return name;
   const decks = rvDeckList();
   if (decks.some(d => d.id === name)) return name;
   const titled = decks.filter(d => d.title === name || d.label === name);
-  return titled.length === 1 ? titled[0].id : undefined;
+  if (titled.length) return titled.length === 1 ? titled[0].id : undefined;
+  if (name === 'all' || name === 'all decks') return ALL;
+  if (name === 'none' || name === 'no deck') return NONE;
+  return undefined;
 }
-const rvInDeck = (c: RvCard, deck: string) => deck === 'all' || (deck === 'none' ? !c.decks.length : c.decks.includes(deck));
+const rvInDeck = (c: RvCard, deck: string) => deck === ALL || (deck === NONE ? !c.decks.length : c.decks.includes(deck));
 const rvDeckNames = (c: RvCard) => { const decks = rvDeckList(); return c.decks.map(id => decks.find(d => d.id === id)?.label || id).join(', ') || 'no deck'; };
 function rvDeckPicker() {
-  const options: [string, string][] = [['all', 'all decks'], ...rvDeckList().map(d => [d.id, d.label] as [string, string])];
-  if (RV.cards.some(c => !c.decks.length)) options.push(['none', 'no deck']);
-  if (!options.some(([v]) => v === RV.deck)) RV.deck = 'all';
+  const options: [string, string][] = [[ALL, 'all decks'], ...rvDeckList().map(d => [d.id, d.label] as [string, string])];
+  if (RV.cards.some(c => !c.decks.length)) options.push([NONE, 'no deck']);
+  if (!options.some(([v]) => v === RV.deck)) RV.deck = ALL;
   const sel = $<HTMLSelectElement>('#rv-deck')!;
   sel.replaceChildren(...options.map(([value, label]) => { const o = el('option') as HTMLOptionElement; o.value = value; o.textContent = label; return o; }));
   sel.value = RV.deck;
@@ -294,21 +370,23 @@ async function rvFetch() {
       return r && typeof r.id === 'string' ? [{ id: r.id, title: text(r.title), label: '' }] : [];
     });
   } else problem ||= rvWhy(d);
-  problem ||= await rvReadReviews();
+  // The history is read whatever else failed: without all of it, a card graded already would look due.
+  RV.history = await rvReadReviews();
   RV.problem = problem;
   RV.loaded = true;
   rvRebuild();
   rvDeckPicker();
-  void rvSend();
+  void rvSend(true);
 }
 export function rvQueue(deck = RV.deck) {
   const now = Date.now();
   const list = RV.cards.filter(c => rvInDeck(c, deck)).map(c => {
-    const st = FSRS.state(rvReviewsFor(c.id)), fl = rvFlags(c.id);
+    const st = FSRS.state(rvReviewsFor(c.id)), h = RV.hist.get(c.id);
     const due = st ? (st.s < 1 ? st.last + 600000 : st.last + FSRS.ivl(st.s, RV.ret) * FSRS.DAY) : 0;
-    return { c, st, due, skip: fl.suspended || (fl.buried && now - Date.parse(fl.buried) < FSRS.DAY) };
+    return { c, st, due, skip: !!h && (h.suspended || (h.buried !== undefined && now - h.buried < FSRS.DAY)) };
   });
-  return { list, dueNow: list.filter(x => !x.skip && (!x.st || x.due <= now)).sort((a, b) => (a.due || 0) - (b.due || 0)) };
+  // Without the whole history nothing is offered: a card graded already would look due.
+  return { list, dueNow: RV.history ? [] : list.filter(x => !x.skip && (!x.st || x.due <= now)).sort((a, b) => (a.due || 0) - (b.due || 0)) };
 }
 const fmtIv: (d: number) => string = d => (d === 0 ? '<10 min' : d < 30 ? d + 'd' : d < 365 ? (d / 30).toFixed(1) + 'mo' : (d / 365).toFixed(1) + 'y');
 function rvCloze(c: RvCard, show: boolean): DocumentFragment {
@@ -322,7 +400,8 @@ function rvCloze(c: RvCard, show: boolean): DocumentFragment {
 }
 /* The empty box: why there is nothing to review. */
 function rvDoneText() {
-  const [head, hint] = RV.cards.length ? ['Nothing due in this deck.', 'Grade a few cards Again to see them return, or move the retention slider.']
+  const [head, hint] = RV.cards.length && RV.history ? [`Brain's review history cannot be read, so grading is off: ${RV.history}`, 'Reload once Brain answers.']
+    : RV.cards.length ? ['Nothing due in this deck.', 'Grade a few cards Again to see them return, or move the retention slider.']
     : RV.problem ? [RV.problem, 'Reload once Brain answers.']
       : ['There are no flashcards in Brain.', 'Add a record of kind flashcard with front and back to Brain, then reload.'];
   $('#rv-done-head')!.textContent = head; $('#rv-done-hint')!.textContent = hint;
@@ -344,7 +423,7 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
   $('#rv-due')!.textContent = q.dueNow.length as unknown as string; $('#rv-new')!.textContent = q.list.filter(x => !x.st && !x.skip).length as unknown as string;
   $('#rv-learnt')!.textContent = q.list.filter(x => x.st && x.st.s >= 21).length as unknown as string; $('#rv-done')!.textContent = RV.done as unknown as string;
   $('#rv-source')!.textContent = !RV.cards.length && RV.problem ? RV.problem
-    : `Brain · ${RV.cards.length} card${RV.cards.length === 1 ? '' : 's'}${RV.truncated ? ' (Brain gave only the first ones)' : ''}${RV.problem ? ` · ${RV.problem}` : ''}`;
+    : `Brain · ${RV.cards.length} card${RV.cards.length === 1 ? '' : 's'}${RV.truncated ? ' (Brain gave only the first ones)' : ''}${[RV.problem, RV.history].filter(Boolean).map(x => ` · ${x}`).join('')}`;
   rvShowPending();
   const previous = RV.cur, wanted = preferredCard ?? previous?.id;
   const c = RV.cur = q.dueNow.find(x => x.c.id === wanted)?.c ?? q.dueNow[0]?.c ?? null;
@@ -410,13 +489,18 @@ function rvDiff(typed: string, truth: string) {
   if (rvNorm(typed) === rvNorm(truth)) { const s = el('span', 'ok'); s.textContent = ' ✓ exact (accents ignored)'; d.append(s); }
 }
 export async function rvGrade(g: number) {
-  const c = RV.cur; if (!c || !RV.revealed) return;
+  const c = RV.cur; if (!c || !RV.revealed || RV.history) return;
   const ms = elapsed + (shownAt === undefined ? 0 : performance.now() - shownAt);
   rvRecord({ card: c.id, grade: g, duration_ms: Math.round(ms), mode: RV.mode });
   RV.done++; RV.undo.push(c.id); rvClearEntry(); void renderReview();
 }
-function rvUndo() { const id = RV.undo.pop(); if (!id) return; rvRecord({ card: id, grade: 0 }); RV.done = Math.max(0, RV.done - 1); rvClearEntry(id); void renderReview(); }
-function rvFlag(g: number) { if (!RV.cur) return; rvRecord({ card: RV.cur.id, grade: g }); rvClearEntry(); void renderReview(); }
+function rvUndo() {
+  if (RV.history) return;
+  const id = RV.undo.pop(), target = id && RV.hist.get(id)?.last;
+  if (!id || !target) return;
+  rvRecord({ card: id, grade: 0, undoes: target.id }); RV.done = Math.max(0, RV.done - 1); rvClearEntry(id); void renderReview();
+}
+function rvFlag(g: number) { if (!RV.cur || RV.history) return; rvRecord({ card: RV.cur.id, grade: g }); rvClearEntry(); void renderReview(); }
 function rvReload() { rvClearEntry(); void renderReview(false, true); }
 function rvSetMode(m: RvMode, auto?: boolean) {
   RV.mode = m; if (!auto) RV.touched = true;
@@ -502,14 +586,15 @@ async function rvAsk() {
 }
 export function registerReview(): void {
   // Reviews left from an earlier page go to Brain now, and whenever the browser is back online.
-  window.addEventListener('online', () => void rvSend());
-  if (outboxRead().length) void rvSend();
+  window.addEventListener('online', () => void rvSend(true));
+  if (outboxList().length) void rvSend(true);
   AGENT_TOOLS.push(
-    { name: 'list_due', description: 'Flashcards due now (FSRS-6 over the review log), with their state. deck (an id or a title) filters; limit defaults to 20.',
+    { name: 'list_due', description: 'Flashcards due now (FSRS-6 over the review log), with their state. deck (an id or a title; :all every card, the default, :none those in no deck) filters; limit defaults to 20.',
       inputSchema: { type: 'object', properties: { deck: { type: 'string' }, limit: { type: 'number' } } },
       run: async ({ deck, limit }: { deck?: string; limit?: number }) => {
         await rvLoad();
-        const id = deck ? rvDeckId(deck) : 'all';
+        if (RV.history) return `Brain's review history cannot be read: ${RV.history}`;
+        const id = deck ? rvDeckId(deck) : ALL;
         if (id === undefined) return `no single deck named ${deck}`;
         const q = rvQueue(id).dueNow.slice(0, +limit! || 20);
         return q.map(x => `${x.c.id} [${rvDeckNames(x.c)}] ${rvFront(x.c).slice(0, 80)} → ${rvAnswer(x.c).slice(0, 60)}${x.st ? ` (D ${x.st.d.toFixed(1)}, S ${x.st.s.toFixed(1)}d)` : ' (new)'}`).join('\n') || 'nothing due';

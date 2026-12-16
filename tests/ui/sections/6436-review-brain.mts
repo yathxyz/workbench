@@ -1,28 +1,10 @@
-import type { Page } from 'playwright-core';
-import { ORIGIN, newDaemonPage } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
-import { ReviewBrain, basic, uuid, type FakeDeck } from '../review-brain.mts';
+import { ReviewBrain, basic, grade, logOf, open, pickDeck, reveal, reviewPage, text, uuid, type FakeDeck } from '../review-brain.mts';
 import { check, section, sleep, until } from '../shared.mts';
 
 // Review reads its cards, decks and reviews from Brain through wb-web and edwind, and keeps the reviews it makes
 // in the browser until Brain has them.
 const DAY = 86400000;
-async function reviewPage(): Promise<Page> {
-  const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
-  await p.goto(ORIGIN + '/');
-  await p.waitForFunction(() => window.__canvas?.BOOTED);
-  return p;
-}
-const open = (p: Page, target?: Record<string, string>) => p.evaluate(target => window.__canvas.openView('review', target), target);
-const text = (p: Page, selector: string) => p.locator(selector).innerText();
-const pickDeck = (p: Page, title: string) => p.evaluate(id => window.__canvas.openView('review', { kind: 'deck', id }), title);
-const reveal = async (p: Page) => { await p.locator('#v-review').focus(); await p.keyboard.press('Space'); await p.locator('#rv-grades').waitFor(); };
-const grade = async (p: Page, front: string, key = '3') => {
-  await p.locator('#rv-face').getByText(front, { exact: true }).waitFor();
-  await reveal(p); await p.keyboard.press(key);
-};
-const logOf = (p: Page, card: string) => p.evaluate(card => window.__canvas.RV.log.filter((r: ReviewLine) => r.card === card), card);
 
 await section('Review says plainly when Brain cannot be read or has no cards', async () => {
   const p = await reviewPage();
@@ -62,7 +44,7 @@ await section('The deck picker lists Brain decks, a card under each of its decks
       options.join('|') === 'all decks|Greek (aaaaaaaa)|Greek (bbbbbbbb)|Maths|no deck', options);
     check('All decks counts each active card once, and leaves out a card that is not active', await text(p, '#rv-due') === '4');
     const due = async (deck: string) => { await p.locator('#rv-deck').selectOption(deck); await p.waitForFunction(deck => window.__canvas.RV.deck === deck, deck); return [await text(p, '#rv-due'), await text(p, '#rv-face')]; };
-    const [inA, inMaths, inNone] = [await due(greekA.id), await due(maths.id), await due('none')];
+    const [inA, inMaths, inNone] = [await due(greekA.id), await due(maths.id), await due(':none')];
     check('A card in two decks appears under each', inA[0] === '1' && inA[1] === 'alpha' && inMaths[0] === '2', { inA, inMaths });
     check('"no deck" holds the card in none', inNone[0] === '1' && inNone[1] === 'beta', inNone);
     await pickDeck(p, 'Maths');
@@ -107,7 +89,7 @@ await section('Reviews are read page by page and scheduled by when they were mad
   // Received late-first: the again (day 10) came before the easy (day 0).
   brain.seed({ card: cards[0].id, grade: 1, reviewed_at: at(10 * DAY) });
   brain.seed({ card: cards[0].id, grade: 4, reviewed_at: at(0) });
-  // The undo was made a minute after the grade it undoes, and came first.
+  // An undo Brain received before any review of its card has nothing to undo, whatever its time.
   brain.seed({ card: cards[1].id, grade: 0, reviewed_at: at(120000) });
   brain.seed({ card: cards[1].id, grade: 3, reviewed_at: at(60000) });
   // Made at one time: Brain's cursor order decides, compared as numbers (9 before 10).
@@ -122,11 +104,12 @@ await section('Reviews are read page by page and scheduled by when they were mad
     const state = await p.evaluate(card => {
       const { RV, FSRS } = window.__canvas, log = RV.log.filter((r: ReviewLine) => r.card === card);
       const shown = [...document.querySelectorAll('#rv-state span')].map(s => s.textContent);
-      return { shown: shown[shown.indexOf('stability S') + 1], sorted: FSRS.state(log).s.toFixed(2) + ' d', received: FSRS.state([...log].reverse()).s.toFixed(2) + ' d', grades: log.map((r: ReviewLine) => r.grade).join() };
+      const byTime = [...log].sort((a: ReviewLine, b: ReviewLine) => Date.parse(a.reviewed_at) - Date.parse(b.reviewed_at));
+      return { shown: shown[shown.indexOf('stability S') + 1], sorted: FSRS.state(byTime).s.toFixed(2) + ' d', received: FSRS.state(log).s.toFixed(2) + ' d', grades: log.map((r: ReviewLine) => r.grade).join() };
     }, cards[0].id);
-    check('The scheduler reads a card\'s reviews by reviewed_at', state.grades === '4,1' && state.shown === state.sorted && state.sorted !== state.received, state);
-    const isNew = async (deck: string) => { await pickDeck(p, deck); await p.locator('#rv-state').getByText('state').waitFor(); return (await text(p, '#rv-state')).includes('new') && await text(p, '#rv-due') === '1'; };
-    check('An undo made after its grade retracts it, whichever Brain received first', await isNew('undone'));
+    check('The log keeps Brain\'s order and the scheduler reads it by reviewed_at', state.grades === '1,4' && state.shown === state.sorted && state.sorted !== state.received, state);
+    const isNew = async (deck: string) => { await pickDeck(p, deck); await p.locator('#rv-state span').first().waitFor(); return (await text(p, '#rv-state')).includes('new') && await text(p, '#rv-due') === '1'; };
+    check('An undo is matched in the order Brain received it: one received first undoes nothing', !await isNew('undone'));
     check('Reviews made at one time follow Brain\'s cursors as numbers', await isNew('tied'));
     check('Every page of reviews is read on load', (await logOf(p, cards[3].id)).length === 250 && brain.afters.length >= 2 && brain.afters[0] === '0', brain.afters);
     const last = brain.reviews.at(-1)!.cursor, reads = brain.afters.length;
