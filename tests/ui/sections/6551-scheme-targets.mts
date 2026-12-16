@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { H, dpage, settled } from '../daemon.mts';
+import { ReviewBrain, basic, uuid } from '../review-brain.mts';
 import { artifactContent, check, section, until } from '../shared.mts';
 
 function fixtureNotes() {
@@ -48,11 +49,11 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
   try {
     await p.emulateMedia({ reducedMotion: 'reduce' });
     await p.waitForFunction(() => window.__perf?.frame?.online);
-    await p.route('**/api/cards', r => r.fulfill({ json: { root: 'fixtures', cards: [
-      { id: 'scheme-review-river', kind: 'type', file: 'fixtures/geography.md', deck: 'geography', front: 'Which river flows through Paris?', back: 'Seine' },
-      { id: 'scheme-review-element', kind: 'type', file: 'fixtures/chemistry.md', deck: 'chemistry', front: question, back: 'Hydrogen' },
-    ] } }));
-    await p.route('**/api/reviews', r => r.fulfill({ json: { reviews: [] } }));
+    const decks = [{ id: uuid(101), title: 'geography' }, { id: uuid(102), title: 'chemistry' }];
+    await new ReviewBrain([
+      basic(1, 'Which river flows through Paris?', 'Seine', { decks: [decks[0].id], props: { card_kind: 'type' } }),
+      basic(2, question, 'Hydrogen', { decks: [decks[1].id], props: { card_kind: 'type' } }),
+    ], decks).install(p);
     await p.route('**/api/brain/tasks?*', r => r.fulfill({ json: { tasks: [task] } }));
     await p.route('**/api/brain/changes', r => r.fulfill({ status: 204 }));
     const files = {
@@ -126,8 +127,8 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
     const deck = { kind: 'deck', id: 'chemistry' }, answer = p.locator('#rv-typein');
     await open('review', deck);
     await p.locator('#rv-face').getByText(question, { exact: true }).waitFor();
-    check('Scheme Review opens the requested deck rather than the first indexed card',
-      await p.locator('#rv-deck').inputValue() === deck.id && await p.locator('#rv-due').innerText() === '1');
+    check('Scheme Review opens the deck named by its title rather than the first card',
+      await p.locator('#rv-deck').inputValue() === decks[1].id && await p.locator('#rv-due').innerText() === '1');
     await answer.fill('Hydrogen');
     await open('review', deck);
     await answer.press('Enter');

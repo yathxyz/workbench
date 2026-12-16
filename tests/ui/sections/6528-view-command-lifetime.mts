@@ -1,5 +1,6 @@
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
-import { check, section } from '../shared.mts';
+import { ReviewBrain, basic } from '../review-brain.mts';
+import { check, section, until } from '../shared.mts';
 import type { Page } from 'playwright-core';
 
 const fixture = { kind: 'buffer', text: 'fixture', x: 100, y: 120, w: 360, h: 220 };
@@ -91,13 +92,9 @@ await section('Navigator deletion and undo belong to this board', async () => {
 await section('A named Review action cannot update the retained current card from Graph', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
-  const writes: ReviewLine[] = [];
+  const card = basic(1, 'Review fixture', 'answer'), brain = new ReviewBrain([card]), writes = brain.reviews;
   try {
-    await p.route('**/api/cards', r => r.fulfill({ json: { cards: [{ id: 'review-fixture', deck: 'test', kind: 'basic', front: 'Review fixture', back: 'answer', file: 'fixture.md', src: 'Fixture' }], root: 'fixture' } }));
-    await p.route('**/api/reviews', r => {
-      if (r.request().method() === 'POST') writes.push(...r.request().postDataJSON().reviews);
-      return r.fulfill({ json: { reviews: writes } });
-    });
+    await brain.install(p);
     await board(p); await open(p, 'review');
     await p.getByText('Review fixture', { exact: true }).waitFor();
     await open(p, 'graph');
@@ -106,10 +103,12 @@ await section('A named Review action cannot update the retained current card fro
       try { await L.call('call-interactively', [L.intern(name)]); } catch { /* Scope may reject the command. */ }
     }, name);
     await run('wb-review-bury');
-    check('Named invocation cannot append a bury record after leaving Review', writes.length === 0, writes);
+    check('Named invocation cannot append a bury record after leaving Review', writes.length === 0 && brain.posts.length === 0 &&
+      await p.evaluate(() => window.__canvas.RV.log.length) === 0, writes);
     if (writes.length) return;
     await open(p, 'review'); await run('wb-review-bury');
-    check('The same command buries the actual Review card while Review is live', writes.length === 1 && writes[0].g === -2 && writes[0].card === 'review-fixture', writes);
+    await until(() => writes.length);
+    check('The same command buries the actual Review card while Review is live', writes.length === 1 && writes[0].grade === -2 && writes[0].card === card.id, writes);
   } finally { await p.close(); }
 });
 

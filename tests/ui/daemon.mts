@@ -74,6 +74,9 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
 const daemonPageOptions = { viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' } as const;
 interface DaemonPageOptions { isolated?: boolean }
 
+/* A browser context of its own, for a section that wants two tabs sharing storage and nothing else. */
+export const newDaemonContext = (): Promise<BrowserContext> => state.browser.newContext(daemonPageOptions);
+
 export async function newDaemonPage({ isolated }: DaemonPageOptions = {}): Promise<Page> {
   // Playwright's page.clock installs on the entire context, including future pages.
   // Browser.newPage owns its context, so closing the fixture page also removes its clock.

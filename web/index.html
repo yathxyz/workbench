@@ -131,7 +131,8 @@
       <span class="rv-stat">due <b id="rv-due">0</b> · new <b id="rv-new">0</b> · learnt <b id="rv-learnt">0</b> · done <b id="rv-done">0</b></span>
       <label>retention <input id="rv-ret" type="range" min="0.70" max="0.97" step="0.01" value="0.90"> <span id="rv-retv" class="rv-stat">0.90</span></label>
       <span class="muted" id="rv-source"></span>
-      <button class="tb" id="rv-reload" title="Re-read cards and the log">↻</button>
+      <span class="muted" id="rv-pending" role="status" hidden></span>
+      <button class="tb" id="rv-reload" title="Re-read cards, decks and new reviews from Brain">↻</button>
     </header>
     <main class="rv-main">
       <div class="rv-modes" id="rv-modes"><span>Answer by</span>
@@ -145,7 +146,7 @@
         <div class="rv-inkwrap" id="rv-inkwrap" hidden><canvas id="rv-ink" aria-label="Draw your answer"></canvas><div class="rv-ghost" id="rv-ghost" hidden></div><div class="rv-hint">pen, finger or mouse · <a id="rv-clearink" href="#">clear</a></div></div>
         <div class="rv-answer" id="rv-answer" hidden></div>
         <div class="rv-ai" id="rv-ai" hidden></div>
-        <div class="rv-done" id="rv-done-box" hidden><p>Nothing due in this deck.</p><p class="muted">Grade a few cards Again to see them return, add cards (the assistant has create_flashcard), or move the retention slider.</p></div>
+        <div class="rv-done" id="rv-done-box" hidden><p id="rv-done-head">Nothing due in this deck.</p><p class="muted" id="rv-done-hint"></p></div>
       </div>
       <button class="rv-reveal tb" id="rv-reveal">Show answer</button>
       <div class="rv-grades" id="rv-grades" hidden>
@@ -153,12 +154,12 @@
         <button class="g3" data-g="3"><b>Good</b><small id="rv-iv3"></small></button><button class="g4" data-g="4"><b>Easy</b><small id="rv-iv4"></small></button>
       </div>
       <div class="rv-actions">
-        <button class="tb" id="rv-undo">undo</button><button class="tb" id="rv-suspend">suspend</button><button class="tb" id="rv-bury">bury</button><button class="tb" id="rv-open">open source</button><button class="tb" id="rv-ask">ask the assistant</button></div>
+        <button class="tb" id="rv-undo">undo</button><button class="tb" id="rv-suspend">suspend</button><button class="tb" id="rv-bury">bury</button><button class="tb" id="rv-open">open record</button><button class="tb" id="rv-ask">ask the assistant</button></div>
     </main>
     <aside class="rv-side">
-      <section><h4>Source block · <span id="rv-srcfile"></span></h4><pre id="rv-src"></pre></section>
+      <section><h4>Brain record · <span id="rv-srcfile"></span></h4><pre id="rv-src"></pre></section>
       <section><h4>FSRS-6 state</h4><div class="rv-kv" id="rv-state"></div><p class="muted">Derived from the log with the FSRS-6 default parameters; the daemon can fit the 21 parameters to an Anki revlog later.</p></section>
-      <section><h4>Review log · <span id="rv-logfile"></span></h4><div class="rv-log" id="rv-log"></div><p class="muted">Append-only. Scheduling state is recomputed from these lines, never stored in the note.</p></section>
+      <section><h4>Review log · <span id="rv-logfile"></span></h4><div class="rv-log" id="rv-log"></div><p class="muted">Append-only. Scheduling state is recomputed from these lines, never stored on the card.</p></section>
     </aside>
   </div>
 </section>

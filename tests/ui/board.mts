@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { artifactContent, artifactFrame, check, serveWebFixture, shot, sleep, state, until, watchErrors, webFixtureHost } from './shared.mts';
 import { H, api, dpage, newTerm, settled } from './daemon.mts';
 import { boardFiles, seedBoardFiles } from './board-files.mts';
+import { ReviewBrain, basic, uuid } from './review-brain.mts';
 
 const { browser } = state;
 const project = await seedBoardFiles();
@@ -152,35 +152,37 @@ check('A bare host and numeric port in the address bar opens the HTTPS destinati
 await addressInput.fill('javascript:123'); await addressInput.press('Enter');
 check('A script scheme with numeric content is still refused', await addressInput.inputValue() === '' && await webCard.locator('iframe').getAttribute('src') === null);
 await p.evaluate(() => { for (const n of Object.values<BoardNode>(window.__canvas.S.nodes)) if (n.kind === 'web' || n.kind === 'sketch') window.__canvas.removeNode(n.id); });
-// review view
 const appendNote = async (path: string, text: string) => {
   const res = await api('/api/notes/append', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, text }) });
   if (!res.ok) throw new Error(`Writing ${path}: ${res.status} ${await res.text()}`);
 };
-await appendNote('roam/deck.md', Array.from({ length: 10 }, (_, i) => `## Review question ${i} ^card${i}\ncard:: basic\ndeck:: fixture\nback:: excellence virtue\n`).join('\n'));
-await p.waitForFunction(async () => (await (await fetch('/api/cards')).json()).cards?.length === 10);
+// review view: Brain's cards, answered in the page (tests/ui/review-brain.mts)
+const reviewDeck = { id: uuid(100), title: 'fixture' };
+const reviewBrain = new ReviewBrain(Array.from({ length: 10 }, (_, i) => basic(i + 1, `Review question ${i}`, 'excellence virtue', { decks: [reviewDeck.id] })), [reviewDeck]);
+await reviewBrain.install(p);
 await p.evaluate(() => window.__canvas.setView('review'));
 await p.waitForFunction(() => document.querySelector('#rv-face')?.textContent?.includes('Review question'));
 check('review shows a card', (await p.textContent('#rv-face'))!.trim().length > 0 && (await p.textContent('#rv-due')) === '10', await p.textContent('#rv-due'));
 await p.keyboard.press('Space'); await sleep(200);
 check('reveal shows answer and intervals', !(await p.$eval('#rv-answer', (e: HTMLElement) => e.hidden)) && (await p.textContent('#rv-iv3'))!.length > 0);
-await p.keyboard.press('3'); await sleep(300);
-st = await p.evaluate(async () => ({ log: (await (await fetch('/api/reviews')).json()).reviews, due: document.querySelector('#rv-due')!.textContent, done: document.querySelector('#rv-done')!.textContent }));
-check('grade appends a log line', st.log?.length === 1 && st.log[0].g === 3 && st.due === '9' && st.done === '1', JSON.stringify(st));
-check('grade reaches the review log for this host', fs.existsSync(path.join(H.notesDir, '.reviews', H.host + '.jsonl')));
-await p.keyboard.press('u'); await sleep(300);
-st = await p.evaluate(async () => ({ log: (await (await fetch('/api/reviews')).json()).reviews.length, due: document.querySelector('#rv-due')!.textContent }));
+await p.keyboard.press('3');
+await until(() => reviewBrain.reviews.length === 1);
+st = { log: reviewBrain.reviews, due: await p.textContent('#rv-due'), done: await p.textContent('#rv-done') };
+check('grade sends a review to Brain', st.log.length === 1 && st.log[0].grade === 3 && st.due === '9' && st.done === '1', JSON.stringify(st));
+check('a review carries Brain\'s fields only, with a UUID of its own', /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(st.log[0].id) &&
+  Object.keys(reviewBrain.posts[0][0]).sort().join() === 'card,duration_ms,grade,id,mode,reviewed_at', reviewBrain.posts[0]);
+await p.keyboard.press('u');
+await until(() => reviewBrain.reviews.length === 2);
+st = { log: reviewBrain.reviews.length, due: await p.textContent('#rv-due') };
 check('undo retracts', st.log === 2 && st.due === '10', JSON.stringify(st));
 await p.click('#rv-modes button[data-mode="type"]'); await sleep(200); await p.fill('#rv-typein', 'excellence virtue'); await p.keyboard.press('Enter'); await sleep(200);
 check('type mode diff', (await p.textContent('#rv-diff'))!.includes('excellence'));
 await p.click('#rv-modes button[data-mode="pen"]'); await sleep(300);
 check('pen mode canvas', !(await p.$eval('#rv-inkwrap', (e: HTMLElement) => e.hidden)));
 // list_due tool
-const due = await p.evaluate(async () => window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'list_due').run({ limit: 3 }));
-check('list_due tool', due.split('\n').length === 3, due);
-const cf = await p.evaluate(async () => window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'create_flashcard').run({ front: 'Q?', back: 'A', deck: 'test' }));
-const created = await until(async () => (await (await api('/api/cards')).json()).cards?.find((c: { front: string; deck: string; back: string }) => c.front === 'Q?' && c.deck === 'test' && c.back === 'A'));
-check('create_flashcard writes the requested front and back to the notes file', /^written to roam\/inbox\/cards\.md as \^/.test(cf) && created?.file === 'roam/inbox/cards.md', cf);
+const due = await p.evaluate(async () => window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'list_due').run({ limit: 3, deck: 'fixture' }));
+check('list_due tool takes a deck by title', due.split('\n').length === 3 && due.includes('[fixture]'), due);
+check('the assistant has no create_flashcard tool', await p.evaluate(() => !window.__canvas.AGENT_TOOLS.some((t: AgentTool) => t.name === 'create_flashcard')));
 // N78's view is not conditional on the optional mesh API.
 await p.evaluate(() => window.__canvas.setView('agents'));
 check('N78: Agents is available without the mesh API', await p.evaluate(() => window.__canvas.S.view === 'agents' && !document.querySelector<HTMLElement>('#v-agents')!.hidden && !window.__canvas.INFO?.mesh));

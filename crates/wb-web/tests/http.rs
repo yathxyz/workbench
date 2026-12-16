@@ -417,7 +417,13 @@ async fn the_api_surface_of_m0() {
     assert_eq!(sessions.json(), json!({"host": "testhost", "sessions": []}));
 
     // Without editSocket the notes routes are 503, as while edwind is down.
-    for path in ["/api/nodes", "/api/links", "/api/cards"] {
+    for path in [
+        "/api/nodes",
+        "/api/links",
+        "/api/cards",
+        "/api/decks",
+        "/api/reviews",
+    ] {
         let res = web.req("GET", path).send().await;
         assert_eq!(res.status, 503, "{path}");
         assert_eq!(res.header("cache-control"), Some("no-store"), "{path}");
