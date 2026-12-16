@@ -95,12 +95,12 @@ async function rvGet(path: string): Promise<Answer> {
   } catch { return { ok: false, status: 0, body: {} }; }
 }
 /* Why an answer is not Brain's data, in a sentence. */
-function rvWhy(a: Answer): string {
+function rvWhy(a: Answer, doing = 'read'): string {
   const said = typeof a.body.error === 'string' ? a.body.error : '';
   if (a.body.condition === 'brain-unavailable') return `Brain is unavailable: ${said}`;
   if (a.body.condition === 'brain-refused') return `Brain refused: ${said}`;
   if (!a.status) return 'Workbench cannot be reached';
-  return `Brain cannot be read (${said || 'HTTP ' + a.status})`;
+  return `Brain cannot be ${doing} (${said || 'HTTP ' + a.status})`;
 }
 const text = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
@@ -222,13 +222,13 @@ async function rvSendAll() {
       rvChanged(); continue;
     }
     if (!a.status || a.body.condition === 'brain-unavailable' || [502, 503, 504].includes(a.status)) {
-      RV.blocked = rvWhy(a); rvShowPending();
+      RV.blocked = rvWhy(a, 'written'); rvShowPending();
       delay = Math.min(RETRY_MAX, delay ? delay * 2 : RETRY_FIRST);
       retry = setTimeout(() => void rvSend(), delay);
       return;
     }
     // A refusal of the whole request: kept, and tried again on the next grade, load or reconnection.
-    RV.blocked = rvWhy(a); rvShowPending();
+    RV.blocked = rvWhy(a, 'written'); rvShowPending();
     return;
   }
 }
