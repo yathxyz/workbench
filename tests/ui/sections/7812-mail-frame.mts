@@ -25,7 +25,11 @@ const samples = (R: string): Sample[] => [
   { name: 'meta refresh', html: `<meta http-equiv="refresh" content="1;url=${R}/refresh"><meta name="viewport" content="width=device-width"><p>wait</p>`,
     targets: [], kept: ['meta[name=viewport]'], removed: ['meta[http-equiv=refresh]'] },
   { name: 'iframe, srcdoc, object and embed', html: `<iframe src="${R}/frame"></iframe><iframe srcdoc="<a href='${R}/srcdoc-link'>inner</a><meta http-equiv='refresh' content='1;url=${R}/srcdoc-refresh'><img src='${R}/srcdoc-image.png'>"></iframe><object data="${R}/object"></object><embed src="${R}/embed">`,
-    targets: [], kept: ['iframe[src]', 'iframe[srcdoc]', 'object', 'embed'] },
+    targets: [], removed: ['iframe', 'object', 'embed'] },
+  { name: 'nested frame elements', html: `<p>frames</p><portal src="${R}/portal"></portal><fencedframe src="${R}/fenced"></fencedframe><object data="data:text/html,<a href='${R}/object-data'>o</a>" type="text/html"></object><embed src="data:text/html,<a href='${R}/embed-data'>e</a>" type="text/html">`,
+    targets: [], removed: ['portal', 'fencedframe', 'object', 'embed'] },
+  { name: 'SVG animation of a link target', html: `<svg width="120" height="30"><a><set attributeName="href" to="${R}/smil-set"/><animate attributeName="xlink:href" values="${R}/smil-animate" dur="1s"/><animate attributeName="opacity" values="1;0.9" dur="1s"/><text x="5" y="20">animated</text></a></svg>`,
+    targets: [], kept: ['animate[attributeName=opacity]'], removed: ['set', 'animate[attributeName="xlink:href"]'] },
   { name: 'javascript: and data: links', html: `<a href="javascript:top.postMessage('ran:javascript', '*')">run</a> <a href="data:text/html,<script>top.postMessage('ran:data', '*')</script>">data</a> <a href="${R}/login" target="_blank" ping="${R}/ping">https://www.example.org/</a> <a name="top">no target</a>`,
     targets: [`javascript:top.postMessage('ran:javascript', '*')`, `data:text/html,<script>top.postMessage('ran:data', '*')</script>`, `${R}/login`],
     kept: ['a[target=_blank]', 'a[name=top]'] },
@@ -150,6 +154,9 @@ await section('Mail frame: inert strip, empty sandbox, closed network', async ()
     await refused('ill-formed Unicode', '<p>\ud800</p>', /well-formed/);
     await refused('a part over 2 MiB', 'x'.repeat(limit + 1), /2 MiB/);
     check('Mail strip accepts a part of exactly 2 MiB', !(await prepare(p, 'x'.repeat(limit))).error);
+    const frameset = `<html><head><title>frames</title></head><frameset cols="50%,50%"><frame src="${R}/frame-left"><frame src="data:text/html,<a href='${R}/frame-data'>f</a>"></frameset></html>`;
+    const fs = await prepare(p, frameset, { name: 'frameset', html: frameset, targets: [], removed: ['frameset', 'frame'] });
+    check('Mail strip: a frameset document loses its frames', !fs.error && Object.values(fs.removed!).every(Boolean) && fs.left!.length === 0, fs);
     const mutated = await prepare(p, mutating(R));
     check('Mail strip refuses markup that parses differently again, or leaves nothing after the second parse',
       mutated.error ? /parsed again/.test(mutated.error) : mutated.left!.length === 0, mutated);
@@ -167,8 +174,7 @@ await section('Mail frame: inert strip, empty sandbox, closed network', async ()
     check('The mail frame document carries the mail policy', policy === csp, policy);
     check('The mail HTML is not in the Workbench document', !(await p.evaluate(t => document.documentElement.outerHTML.includes(t), TOKEN)));
     check('The mail frame shows the mail', await locator.locator('p', { hasText: TOKEN }).count().catch(() => 0) > 0);
-    const nested = await locator.frameLocator('iframe[srcdoc]').locator('a').count().catch(() => 0);
-    console.log('Nested srcdoc frame rendered:', nested > 0);
+    check('No nested frame renders in the mail frame', await locator.locator('iframe, frame, frameset, object, embed, portal, fencedframe').count() === 0 && frame.childFrames().length === 0, frame.childFrames().map(c => c.url()));
     const clicked = await clickAll(p, locator);
     await sleep(2500);   // past the one-second refreshes
     check('Clicks reach the mail frame', clicked >= 8, clicked);
@@ -176,6 +182,13 @@ await section('Mail frame: inert strip, empty sandbox, closed network', async ()
     check('No script or handler in the mail ran', (await ran()).length === 0, await ran());
     check('No script in the mail changed its document', await locator.locator('body[data-ran]').count().catch(() => -1) === 0);
     check('Clicking links and submitting forms did not navigate the mail frame', frame.url() === 'about:srcdoc' && !frame.isDetached(), frame.url());
+    await unmount();
+
+    await mount(frameset, false);
+    const fsFrame = await shown();
+    await sleep(1500);
+    check('A frameset mail renders no frame and sends no request',
+      fsFrame.frame.childFrames().length === 0 && await fsFrame.locator.locator('frame, frameset').count() === 0 && closed(), { child: fsFrame.frame.childFrames().map(c => c.url()), ...leaks() });
     await unmount();
 
     // Without the strip, the policy, the empty sandbox and the outer frame-src 'none' alone must

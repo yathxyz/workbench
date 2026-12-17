@@ -25,10 +25,16 @@ function visit(root: Element, selector: string, f: (el: Element) => void): void 
   }
 }
 
-/** Remove what could navigate or load from outside the policy. Returns the removed link targets and how many changes were made. */
+/** Remove what could navigate, load or nest a document outside the policy. Returns the removed link targets and how many changes were made. */
 export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; changes: number } {
   let changes = 0;
-  visit(root, 'link, meta[http-equiv], base', e => { e.remove(); changes++; });
+  // Nested frames would render markup this strip never parses (srcdoc) or load it (src, data).
+  visit(root, 'link, meta[http-equiv], base, iframe, frame, frameset, object, embed, portal, fencedframe', e => { e.remove(); changes++; });
+  // SVG animation could put a removed link target back.
+  visit(root, 'set, animate', e => {
+    if (!/^\s*(?:xlink:)?href\s*$/.test(e.getAttribute('attributeName') ?? '')) return;
+    e.remove(); changes++;
+  });
   const targets: MailTarget[] = [];
   visit(root, 'a, area', e => {
     const href = e.getAttribute('href') ?? e.getAttributeNS(XLINK_NS, 'href');
