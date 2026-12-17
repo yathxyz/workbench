@@ -23,6 +23,7 @@ import { artHead, artMount, artPublish, dbLoad, HOSTS, htmlBlocks, newArtifact, 
 import { newSketch, newWeb, sketchClear, sketchCopy, sketchInk, sketchPng, sketchSvg, webUrlOk } from '../cards/create';
 import { clipRecall, copyItems, imagesOnCanvas, imgUrl, pasteData, pasteItems, pasteText } from '../cards/images';
 import { MAIL_CSP, mountMailPane, prepareMailHtml, stripMailHtml } from '../cards/mail';
+import { mailLink, mismatchWarning, textHosts } from '../cards/mail-links';
 import { newArtifactFromFile, pdfFind, pdfFromPath, pdfGo, pdfPeek, pdfQuote, pdfSel, pdfsOnCanvas, pdfText, pdfUrl,
   pdfWhere, peekGo } from '../cards/pdf';
 import { MOTION } from './dom';
@@ -60,7 +61,7 @@ export function registerDebug(): void {
   Object.defineProperty(window.__canvas, 'activeId', { get: () => activeId });   // Object.assign would copy a getter's value once
   Object.defineProperty(window.__canvas, 'spaceHeld', { get: () => space });
   Object.assign(window.__canvas, { openView });
-  Object.assign(window.__canvas, { mail: { MAIL_CSP, mountMailPane, prepareMailHtml, stripMailHtml } });   // mounted directly by its UI check
+  Object.assign(window.__canvas, { mail: { MAIL_CSP, mountMailPane, prepareMailHtml, stripMailHtml, mailLink, mismatchWarning, textHosts } });   // mounted directly by its UI check
   Object.assign(window.__canvas, { DESK, deskGo, deskSend, deskList, deskAt, deskPin, deskDelete, deskOff, deskPinned, serialize, activate, viewKey, winLoad,
     OVL, RING, OVW, deskTile, deskPromote, deskSticky, deskLayout, deskOpenFolder, attnNext, attnBad, ovlToggle, ovlSend, ovwOpen, ringOpen, deskItems,
     deskPlace, deskBack, deskColumns, columnsShow, deskColumnOf, deskRevert, deskSaveState, deskDescribe, WIN, perspSwitch,

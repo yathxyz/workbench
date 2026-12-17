@@ -2,8 +2,11 @@ import { ask, type AskChoices } from '../board/connection';
 import { toast } from './chrome';
 import { installKeyHelp } from './describe';
 import { callCommand, keymap } from './host-keys';
+import { prepareMailHtml, type PreparedMail } from '../cards/mail';
+import { editorLayout } from '../views/editor-layout';
+import { LayoutMail, type MailInfo } from '../views/layout-mail';
 import { mapViews, viewById, watchViews, type BoardView } from '../views/registry';
-import { openView, VIEW, viewNavigation } from '../views/switch';
+import { openView, openViewOn, VIEW, viewNavigation } from '../views/switch';
 
 export type CommandName = `wb-${string}`;
 type TextArgument = { string: string; initial?: () => string; argument?: () => string | undefined };
@@ -263,6 +266,30 @@ function decodeTarget(L: EdwinLisp, target: unknown): JsonObject {
   return record(target, 0);
 }
 
+// A message's headers for wb-show-mail-html: at most these four, each one string as Edwin's
+// notmuch-show-html-part bounds them. They stay hostile text; the pane escapes and clips them.
+const MAIL_INFO_KEYS = { subject: 'subject', from: 'from', date: 'date', 'message-id': 'messageId' } as const;
+const MAIL_INFO_TEXT = 1024;
+function decodeMailInfo(L: EdwinLisp, info: unknown): MailInfo {
+  const bad = (why: string): never => L.signal('user-error', 'wb-show-mail-html: ' + why);
+  const result = { subject: '', from: '', date: '', messageId: '' }, seen = new Set<string>();
+  let cells = Object.keys(MAIL_INFO_KEYS).length;
+  while (info !== L.NIL) {
+    if (!(info instanceof L.Pair)) return bad('INFO must be a proper list');
+    if (--cells < 0) return bad('INFO has too many entries');
+    const pair = info.car;
+    if (!(pair instanceof L.Pair)) return bad('INFO must be an association list');
+    const key = pair.car instanceof L.Sym ? pair.car.name : pair.car;
+    if (typeof key !== 'string' || !Object.hasOwn(MAIL_INFO_KEYS, key)) return bad('INFO keys are subject, from, date and message-id');
+    if (seen.has(key)) return bad('duplicate INFO key');
+    seen.add(key);
+    if (typeof pair.cdr !== 'string' || pair.cdr.length > MAIL_INFO_TEXT) return bad(`each INFO value must be a string of at most ${MAIL_INFO_TEXT} characters`);
+    result[MAIL_INFO_KEYS[key as keyof typeof MAIL_INFO_KEYS]] = pair.cdr.toWellFormed();
+    info = info.cdr;
+  }
+  return result;
+}
+
 const viewIds: AskChoices = { read: () => mapViews(v => v.id), watch: watchViews };
 
 export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
@@ -285,6 +312,18 @@ export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
       return true;
     });
   Ed.defineKey(keymap('extended'), extendedKeys('wb-open-view'), L.intern('wb-open-view'));
+  L.D('wb-show-mail-html', 'HTML INFO', 'Show the HTML mail part HTML in an Editor layout tab, with no script and no network, and its links listed beside it. ' +
+    'INFO is an alist of subject, from, date and message-id strings. The tab is in memory only. Return #t when dispatched; signal user-error if HTML cannot be shown.', args => {
+    const [html, info] = args;
+    if (args.length !== 2 || typeof html !== 'string') return L.signal('user-error', 'wb-show-mail-html expects an HTML string and an INFO alist');
+    const fields = decodeMailInfo(L, info);
+    let mail: PreparedMail;
+    try { mail = prepareMailHtml(html); } catch (e) { return L.signal('user-error', e instanceof Error ? e.message : String(e)); }
+    const page = new LayoutMail(mail, fields);
+    // As wb-open-view: a request from synchronous Scheme. openViewOn displays any failure.
+    void openViewOn('editor-layout', () => editorLayout.showMail(page)).catch(() => page.close());
+    return true;
+  });
   const runtime = { L, Ed };
   for (const publish of definitions.values()) publish(runtime);
   for (const bind of bindings) bind(runtime);

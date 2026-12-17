@@ -184,6 +184,22 @@ export async function openView(id: string, target?: JsonObject): Promise<void> {
   }
 }
 
+/** Open a view on something the host itself made, outside the public target vocabulary: deliver puts it there. */
+export async function openViewOn(id: ViewName, deliver: () => void | Promise<void>): Promise<void> {
+  endVisit();
+  try {
+    if (!S) throw new Error('The board is still loading');
+    const next = viewById(id);
+    if (!next) throw new Error(`Unknown view: ${id}`);
+    hashCancelRestore();
+    showView(next, true);
+    await deliver();
+  } catch (e) {
+    toast(isolatedText(e instanceof Error ? e.message : String(e)), 6000);
+    throw e;
+  }
+}
+
 function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
   if (changed || targeted) { cancelKeySurface(); ++viewNavigation; }

@@ -4,20 +4,25 @@ import { FrParkedViewPosition, type TextRef } from '../pages/edwin';
 import { toast } from '../shell/chrome';
 import { checkedFile, stillAtSearchPoint, type SearchPoint } from './checked-file';
 import { LayoutArtifact } from './layout-artifact';
+import { LayoutMail, mailLabel } from './layout-mail';
 import { LayoutText, moveTextRef, sameText, textLabel, textRef } from './layout-text';
 import type { ViewContext } from './registry';
 import { advanceViewNavigation } from './switch';
 import { targetKind } from './targets';
 
 export const layoutTabKinds = ['file', 'page', 'buffer', 'scratch', 'artifact'] as const;
-type Target = TextRef | { kind: 'artifact'; id: string };
+// A mail tab is the host's own: never a public target, never saved, closed by a reload.
+type MailRef = { kind: 'mail'; id: string; label: string };
+type Target = TextRef | { kind: 'artifact'; id: string } | MailRef;
 type SavedTab = { target: Target; pos?: number; line?: number; start?: number };
-interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; parked?: FrParkedViewPosition; searchPoint?: SearchPoint; artifact?: LayoutArtifact }
+interface Tab { state: SavedTab; button: HTMLButtonElement; panel: HTMLElement; text?: LayoutText; parked?: FrParkedViewPosition; searchPoint?: SearchPoint; artifact?: LayoutArtifact; mail?: LayoutMail }
 const TAB_LIMIT = 64;
 const NO_TABS = 'No open tabs. Choose a file or open a scratch tab.';
-const label = (ref: Target) => ref.kind === 'artifact' ? S.nodes[ref.id]?.name ?? ref.id : textLabel(ref);
+const label = (ref: Target) => ref.kind === 'mail' ? ref.label : ref.kind === 'artifact' ? S.nodes[ref.id]?.name ?? ref.id : textLabel(ref);
 const targetOf = (t: JsonObject): Target => t.kind === 'artifact' ? { kind: 'artifact', id: t.id as string } : textRef(t);
-const same = (a: Target, b: Target) => a.kind === 'artifact' ? b.kind === 'artifact' && a.id === b.id : b.kind !== 'artifact' && sameText(a, b);
+const same = (a: Target, b: Target) => a.kind === 'artifact' || a.kind === 'mail' ? b.kind === a.kind && a.id === b.id
+  : b.kind !== 'artifact' && b.kind !== 'mail' && sameText(a, b);
+const saved = (tab: Tab) => tab.state.target.kind !== 'mail';
 export const recordValue = (x: JsonValue | undefined): x is JsonObject => !!x && typeof x === 'object' && !Array.isArray(x);
 const offset = (v: JsonValue | undefined) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
 const relabel = (tab: Tab) => { const name = label(tab.state.target); if (tab.button.textContent !== name) tab.button.textContent = name; };
@@ -66,7 +71,7 @@ export class LayoutGroup {
     }
     tab.panel.hidden = tab.panel.inert = true;
     tab.text?.close(); tab.text?.element.remove(); tab.text = undefined;
-    tab.artifact?.hide(); tab.button.setAttribute('aria-selected', 'false');
+    tab.artifact?.hide(); tab.mail?.hide(); tab.button.setAttribute('aria-selected', 'false');
   }
   private async display(tab: Tab, focus: boolean, requested?: JsonObject) {
     if (this.current && this.current !== tab) this.park(this.current);
@@ -74,7 +79,10 @@ export class LayoutGroup {
     tab.button.setAttribute('aria-selected', 'true'); tab.panel.hidden = tab.panel.inert = false;
     const target = tab.state.target;
     tab.button.textContent = label(target);
-    if (target.kind === 'artifact') {
+    if (target.kind === 'mail') {
+      if (!tab.mail!.element.isConnected) tab.panel.append(tab.mail!.element);
+      tab.mail!.show(); if (focus) tab.button.focus({ preventScroll: true });
+    } else if (target.kind === 'artifact') {
       if (!tab.artifact) { tab.artifact = new LayoutArtifact(this.ctx, target.id); tab.panel.append(tab.artifact.element); }
       tab.artifact.show(); if (focus) tab.button.focus({ preventScroll: true });
     } else {
@@ -112,6 +120,18 @@ export class LayoutGroup {
     }
     const opening = this.display(tab, focus, request); this.changed(); await opening;
   }
+  /** Open one prepared HTML mail part in a new tab of this group. */
+  async openMail(mail: LayoutMail) {
+    if (this.current) this.capture(this.current);
+    if (this.tabs.length >= TAB_LIMIT) {
+      if (this.current?.panel.hidden) this.show();
+      mail.close();
+      throw new Error(`This group already has ${TAB_LIMIT} tabs`);
+    }
+    const tab = this.append({ target: { kind: 'mail', id: uid('mail-'), label: mailLabel(mail.info) } });
+    tab.mail = mail;
+    const opening = this.display(tab, true); this.changed(); await opening;
+  }
   async select(index: number) {
     if (!Number.isInteger(index) || !this.tabs[index]) throw new Error('No such editor tab');
     advanceViewNavigation();
@@ -128,7 +148,8 @@ export class LayoutGroup {
     advanceViewNavigation();
     const index = this.tabs.indexOf(tab); this.tabs.splice(index, 1);
     clearParked(tab);
-    tab.text?.close(); tab.artifact?.close(); tab.panel.remove(); tab.button.remove(); this.current = undefined;
+    tab.text?.close(); tab.artifact?.close(); tab.mail?.close(); tab.mail = undefined;
+    tab.panel.remove(); tab.button.remove(); this.current = undefined;
     this.changed();
     if (this.tabs.length) return this.select(Math.min(index, this.tabs.length - 1));
     this.empty.textContent = NO_TABS;
@@ -136,10 +157,13 @@ export class LayoutGroup {
   }
   snapshot(): JsonObject {
     if (this.current) this.capture(this.current);
-    return { selected: this.current ? this.tabs.indexOf(this.current) : -1, tabs: this.tabs.map(savedTab) };
+    // Mail tabs are never saved. A selected one saves the nearest saved tab before it.
+    const kept = this.tabs.filter(saved), at = this.current ? this.tabs.indexOf(this.current) : -1;
+    const selected = at < 0 ? -1 : kept.length ? Math.max(0, kept.indexOf(this.tabs.slice(0, at + 1).findLast(saved) ?? kept[0])) : -1;
+    return { selected, tabs: kept.map(savedTab) };
   }
   selectedState(): JsonObject {
-    if (!this.current) return { tabs: [], selected: -1 };
+    if (!this.current || !saved(this.current)) return { tabs: [], selected: -1 };
     this.capture(this.current);
     return { selected: 0, tabs: [savedTab(this.current)] };
   }
@@ -181,7 +205,7 @@ export class LayoutGroup {
     let changed = false;
     for (const tab of this.tabs) {
       tab.text?.followMove(map);
-      if (tab.state.target.kind === 'artifact') continue;
+      if (tab.state.target.kind === 'artifact' || tab.state.target.kind === 'mail') continue;
       const target = moveTextRef(tab.state.target, map);
       if (target === tab.state.target) continue;
       tab.state = { ...tab.state, target }; relabel(tab); changed = true;
@@ -194,7 +218,7 @@ export class LayoutGroup {
   show() { if (this.current) void this.display(this.current, false).catch(() => {}); }
   hide() { if (this.current) this.park(this.current); }
   dispose() {
-    for (const tab of this.tabs) { clearParked(tab); tab.text?.close(); tab.artifact?.close(); }
+    for (const tab of this.tabs) { clearParked(tab); tab.text?.close(); tab.artifact?.close(); tab.mail?.close(); }
     this.element.remove();
   }
 }
