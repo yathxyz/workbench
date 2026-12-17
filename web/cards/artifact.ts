@@ -10,7 +10,7 @@ import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes'
 import { approveArtifactPins } from './artifact-author';
 import { dbDocument, dbFits, dbJsonSize, dbWritePath } from './artifact-db-json';
 import { requestArtifactLink } from './artifact-link';
-import { admitArtifactPublication, artifactIsStandalone, ARTIFACT_CSP, inspectArtifactHtml, prepareArtifactHtml,
+import { admitArtifactPublication, artifactIsStandalone, ARTIFACT_CSP, EMBEDDING_DOC, inspectArtifactHtml, prepareArtifactHtml,
   type ArtifactDependencies, type ArtifactFiles } from './artifact-policy';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, clipboardHeld, el, store, uid, visibleControls } from '../core/dom';
@@ -54,10 +54,6 @@ function wrapFragment(root: HTMLHtmlElement, bridge: string, standalone: boolean
   head.insertAdjacentHTML('afterbegin', `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}"><meta charset="utf-8">${defaults}<script>${bridge.replace(/<\/script/gi, '<\\/script')}</script>`);
   return '<!doctype html>' + root.outerHTML;
 }
-// The parent must constrain the opaque child's navigations. A policy inside
-// the child alone ceases to apply when another document replaces it.
-const EMBEDDING_DOC = `<!doctype html><meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
-<style>html,body { height:100%; margin:0 } iframe { position:absolute; inset:0; width:100%; height:100%; border:0 }</style><body></body>`;
 const artTheme = () => (S.theme === 'light' || S.theme === 'dark') ? S.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 interface ArtPane { n: ArtifactNode; L: LiveEntry; open: ViewContext['open']; inView: () => boolean; content?: HTMLIFrameElement; window?: Window; revision?: string }
 // One read of the source per node; each presentation gets its own opaque document and port.

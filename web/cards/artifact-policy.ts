@@ -22,11 +22,15 @@ function requireIntegrity(url: string, integrity: string): void {
   }
 }
 
+// The outer document of an artifact or mail frame. The parent must constrain the opaque child's navigations. A policy inside
+// the child alone ceases to apply when another document replaces it.
+export const EMBEDDING_DOC = `<!doctype html><meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
+<style>html,body { height:100%; margin:0 } iframe { position:absolute; inset:0; width:100%; height:100%; border:0 }</style><body></body>`;
 export const artifactIsStandalone = (html: string): boolean => /^\s*<!doctype\b/i.test(html);
 
 // HTML fragment parsing in an inert *template contents owner document*, not a DOMParser
 // document (which can load resources). None of these nodes is ever adopted into the host.
-function readArtifactHtml(source: string): HTMLHtmlElement {
+export function readArtifactHtml(source: string): HTMLHtmlElement {
   const doc = document.createElement('template').content.ownerDocument;
   const root = doc.createElement('html');
   root.innerHTML = source;

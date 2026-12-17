@@ -73,7 +73,7 @@ for (const [phase, args, files] of phases) {
 await browser.close();
 // serviceWorkers: 'block' is an init script that touches navigator.serviceWorker in every frame; in a sandboxed web or
 // artifact frame without allow-same-origin that read throws. The error is Playwright's, not the page's.
-const realErrors = errors.filter(e => !/favicon|net::ERR|Failed to load resource|WebSocket connection to|Refused to (connect|frame|load)|Content Security Policy|Unrecognized Content-Security-Policy directive 'webrtc'|manifest|sw\.js|ERR_FILE_NOT_FOUND|Failed to read the 'serviceWorker' property from 'Navigator'/.test(e));
+const realErrors = errors.filter(e => !/favicon|net::ERR|Failed to load resource|WebSocket connection to|Refused to (connect|frame|load|execute the redirect specified via '<meta http-equiv='refresh')|Content Security Policy|Unrecognized Content-Security-Policy directive 'webrtc'|manifest|sw\.js|ERR_FILE_NOT_FOUND|Failed to read the 'serviceWorker' property from 'Navigator'|^console: Blocked opening '[^']*' in a new window because the request was made in a sandboxed frame whose 'allow-popups'|^console: Blocked (?:script execution in 'about:srcdoc' because the document's|form submission to '[^']*' because the form's) frame is sandboxed/.test(e));
 check('no page errors', realErrors.length === 0, realErrors.slice(0, 6).join('\n'));
 console.log('FAILS:', fails); console.log('SKIPS:', skips);
 if (fails.length) console.log(hlog.slice(-1500));
