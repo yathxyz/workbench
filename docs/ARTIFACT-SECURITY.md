@@ -38,6 +38,13 @@ Each artifact document sits inside a host-controlled embedding document. None ca
 - Artifact and DB requests require server-valid IDs (1–64 ASCII letters, digits, underscores or hyphens) before route construction. These reads and writes never follow redirects. An imported card with an invalid ID is not run.
 - Artifact documents must be bounded JSON. Limits apply to the merged document and the aggregate artifact store before mutation. Rejection leaves the last savable value intact; an underscore-prefixed document key is user data, not a runtime field.
 
+## Mail frames
+
+- An HTML mail part (`web/cards/mail.ts`) is hostile markup and runs no script. It uses the artifact embedding document (`frame-src 'none'`) around an inner frame with an empty `sandbox` and `MAIL_CSP`, which allows inline style and `data:` images and fonts and no network at all.
+- The host parses the mail only in an inert template document, including template contents, and removes every `link`, `meta http-equiv` and `base`, the `href` and `xlink:href` of every `a` and `area`, and every `action` and `formaction`. It removes nothing else; the sandbox and policy stop scripts, handlers, remote images, CSS loads, forms, refresh and nested frames. Removed link targets are returned to the host, in document order.
+- A part over 2,097,152 code units, an ill-formed string, or markup whose serialisation parses into something that would need stripping again is refused.
+- UI check 7812 mounts the pane directly with a loopback receiver: no request reaches it, with or without the strip.
+
 ## Known limits
 
 - The suite’s Chromium 153.0.8010.12 reports `webrtc` as an unrecognized CSP directive. Its loopback receiver observed STUN traffic from the sandbox despite `webrtc 'block'`. Do not rely on zero network egress in this build. Workbench does not substitute a JavaScript shim. Firefox and WebKit were not exercised by this suite.
