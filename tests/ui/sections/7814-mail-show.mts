@@ -141,7 +141,7 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     const addressBox = await pane.locator('.mail-link').nth(9).locator('.mail-link-address').evaluate(e => ({ height: e.clientHeight, scrolls: e.scrollHeight > e.clientHeight }));
     check('Very long text is clipped; a very long address is shown in full in a bounded scrolling box, with its length; one over 8192 cannot be opened',
       at(9).text.length <= 201 && at(9).text.endsWith('…') && at(9).address === `${R}/long?${longQuery} (${`${R}/long?${longQuery}`.length} characters)` &&
-      addressBox.height <= 160 && addressBox.scrolls && at(9).buttons.length === 0 && /too long/.test(at(9).note) && at(10).buttons[0] === 'Open…',
+      addressBox.height <= 160 && addressBox.scrolls && at(9).buttons.length === 0 && /over 8192 characters; it is not reviewed, opened or copied/.test(at(9).note) && at(10).buttons[0] === 'Open…',
       [at(9).text.length, at(9).address.length, addressBox, at(9).note]);
     check('Bidi and control characters in link text are shown escaped, and the host it names is still found',
       at(11).text.includes('\\u202E') && at(11).text.includes('\\u0007') && at(11).text.includes('\\u200B') === false && at(11).mismatch && at(11).warning.includes('www.example.org'), at(11));
@@ -172,6 +172,60 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     check('An IPv4 address in link text is compared too', judged.ip.mismatch && !judged.sameIp.mismatch, [judged.ip, judged.sameIp]);
     check('www., addresses and IDN hosts in their own form match; prose names no host',
       !judged.www.mismatch && !judged.email.mismatch && !judged.idn.mismatch && judged.idn.hosts[0]?.startsWith('xn--') && !judged.prose.mismatch && judged.prose.textHosts.length === 0, judged);
+
+    // Review findings: the flag must not give false comfort. Labels are set as markup.
+    const review5 = await p.evaluate(() => {
+      const mail = window.__canvas.mail, t = document.createElement('template');
+      const judge = (href: string, label: string) => {
+        t.innerHTML = '<a></a>'; const a = t.content.firstElementChild!; a.setAttribute('href', href); a.innerHTML = label;
+        const l = mail.mailLink({ element: a, href }); return { mismatch: l.mismatch, textHosts: l.textHosts, hosts: l.hosts, warning: mail.mismatchWarning(l), text: l.text };
+      };
+      const other = 'https://other.test/';
+      return {
+        finalDot: judge('https://bank.test./', 'bank.test'),
+        finalDotWww: judge('https://www.bank.test./', 'bank.test.'),
+        dropped: Object.fromEntries(['site.xn--p1ai', 'pay.\u092d\u093e\u0930\u0924', 'alice@localhost', '[2001:db8::1]', '\u201cbank.test\u201d', '//bank.test', '[see bank.test]', '[bank.test][1]', 'bank.test[x]']
+          .map(label => [label, judge(other, label)])),
+        authority: judge(other, 'bank.test/path@other.test'),
+        bidi: judge('https://knab.test/', '\u202eknab\u202c.test'),
+        hidden: judge('https://otherbank.test/', '<span hidden>other</span>bank.test'),
+        recipients: judge('mailto:alice@bank.test,bob@other.test', 'alice@bank.test'),
+        oneRecipient: judge('mailto:alice@bank.test', 'alice@bank.test'),
+        manyRecipients: (() => { const href = 'mailto:' + Array.from({ length: 17 }, (_, i) => `r${i}@example.org`).join(); t.innerHTML = '<a></a>';
+          const a = t.content.firstElementChild!; a.setAttribute('href', href); a.textContent = 'Write to us';
+          const l = mail.mailLink({ element: a, href }); return { action: l.action, address: l.address, note: l.note }; })(),
+        rtlProse: judge('https://example.org/', '\u05e9\u05dc\u05d5\u05dd\u200f \u05e2\u05d5\u05dc\u05dd'),
+      };
+    });
+    check('C: a final dot on either side is the same host', !review5.finalDot.mismatch && !review5.finalDotWww.mismatch, [review5.finalDot, review5.finalDotWww]);
+    check('D: punycode and IDN TLDs, user@localhost, IPv6, curly quotes and //host in link text are compared',
+      Object.values(review5.dropped).every(r => r.mismatch), review5.dropped);
+    check('E: the host is read from the authority, before any @ in the path', review5.authority.mismatch && review5.authority.textHosts.includes('bank.test'), review5.authority);
+    check('F: direction controls in an address-like label are flagged and shown', review5.bidi.mismatch && /direction/.test(review5.bidi.warning) && review5.bidi.text.includes('\u202e') && at(11).text.includes('\\u202E') && at(11).mismatch, review5.bidi);
+    check('G: text in hidden descendants is not read as the label', review5.hidden.mismatch && review5.hidden.text === 'bank.test', review5.hidden);
+    check('H: a mailto: whose recipients include hosts the label does not name is flagged', review5.recipients.mismatch && /other\.test/.test(review5.recipients.warning) && !review5.oneRecipient.mismatch, [review5.recipients, review5.oneRecipient]);
+    check('A: a mailto: with more than 16 recipients is not copied', review5.manyRecipients.action === 'none' && !review5.manyRecipients.address &&
+      /More than 16 recipients/.test(review5.manyRecipients.note), review5.manyRecipients);
+    check('F: direction marks in prose that names no host are not flagged', !review5.rtlProse.mismatch, review5.rtlProse);
+
+    // A and B: the cost of building rows for hostile targets and labels, measured directly.
+    const cost = await p.evaluate(({ R }) => {
+      const mail = window.__canvas.mail, t = document.createElement('template');
+      t.innerHTML = `<a href="mailto:${'a,'.repeat(900_000)}">x</a>`;
+      const wide = t.content.firstElementChild!;
+      let start = performance.now();
+      const a = mail.mailLink({ element: wide, href: wide.getAttribute('href')! });
+      const aMs = performance.now() - start;
+      const deep = document.createElement('template');
+      deep.innerHTML = `${`<span href="${R}/nested">`.repeat(450)}${'<br>'.repeat(400_000)}x${'</span>'.repeat(450)}`;
+      const spans = [...deep.content.querySelectorAll('span')];
+      start = performance.now();
+      const b = spans.map(element => mail.mailLink({ element, href: `${R}/nested` }));
+      const bMs = performance.now() - start;
+      return { aMs, bMs, aNote: a.note, aAction: a.action, bIncomplete: b.every(l => l.incomplete) };
+    }, { R });
+    check('A and B: rows for a 900,000-recipient mailto: and 450 deeply nested labels take under 200 ms', cost.aMs + cost.bMs < 200 &&
+      cost.aAction === 'none' && /not reviewed/.test(cost.aNote) && cost.bIncomplete, cost);
 
     await sleep(1500);
     check('Showing the mail and its Links list sent no request', hits.length === 0, hits);
@@ -247,6 +301,31 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     } finally { await opened.close(); }
     await p.bringToFront();
 
+    // I: Deny is focused each time; Open accepts the keyboard only for a fresh keydown that began on it.
+    await openButton(2).click(); await dialog.waitFor();
+    await accept.focus(); await deny.click();
+    await openButton(2).click(); await dialog.waitFor();
+    const denyAgain = await deny.evaluate(b => document.activeElement === b);
+    await deny.click();
+    // An Enter held down from the row: its repeats reach Open once focus moves there.
+    await openButton(2).focus();
+    await p.keyboard.down('Enter');
+    await dialog.waitFor();
+    await accept.focus();
+    await p.keyboard.down('Enter'); await p.keyboard.down('Enter');
+    await p.keyboard.up('Enter');
+    await sleep(300);
+    const heldOpened = pages() !== before || hits.length !== 1;
+    // A keydown that began elsewhere and a synthetic keyboard-style click are refused too.
+    await accept.evaluate(b => b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 })));
+    const syntheticOpened = pages() !== before || hits.length !== 1;
+    const [keyed] = await Promise.all([p.context().waitForEvent('page', { timeout: 5000 }), (async () => { await accept.focus(); await p.keyboard.press('Enter'); })()]);
+    try { await keyed.getByText(`${TOKEN}-opened`).waitFor(); } finally { await keyed.close(); }
+    await p.bringToFront();
+    check('I: the review focuses Deny every time; a held Enter cannot confirm; a fresh Enter on Open does',
+      denyAgain && !heldOpened && !syntheticOpened && hits.filter(h => h.url !== '/favicon.ico').map(h => h.url).join() === '/spoof,/plain',
+      { denyAgain, heldOpened, syntheticOpened, hits });
+
     // Nothing of the mail reaches the board or device state, and a reload closes the tab.
     await p.evaluate(() => window.__canvas.openView('canvas'));
     await p.evaluate(() => window.__canvas.openView('editor-layout'));
@@ -263,6 +342,27 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     await p.evaluate(() => window.__canvas.openView('editor-layout'));
     await sleep(500);
     check('A reload closes the mail tab', await mailTabs().count() === 0 && await p.locator('.layout-mail').count() === 0);
+
+    // A and B: hostile link targets and labels must not stall the list.
+    const timed = async (name: string, html: string, expect: (rows: (Row & { incomplete: boolean })[]) => boolean) => {
+      const start = Date.now();
+      const r = await show(html, [['subject', name]]);
+      const rows = await until(async () => {
+        const list = await p.locator('#v-editor-layout .layout-mail:visible .mail-link').evaluateAll(list => list.map(row => ({
+          text: row.querySelector('.mail-link-text')?.textContent ?? '', note: row.querySelector('.mail-link-note')?.textContent ?? '',
+          host: row.querySelector('.mail-link-host')?.textContent ?? '', mismatch: (row as HTMLElement).dataset.mismatch === 'true',
+          buttons: [...row.querySelectorAll('button')].map(b => b.textContent ?? ''), incomplete: (row as HTMLElement).dataset.incomplete === 'true',
+        })));
+        return list.length ? list : undefined;
+      }, 20000, 50) as (Row & { incomplete: boolean })[] | undefined;
+      const ms = Date.now() - start;
+      check(`${name}: the Links list is shown within 10 s (took ${ms} ms)`, r.result === true && !!rows && ms < 10000 && expect(rows), { ms, rows: rows?.slice(0, 2), r });
+      await p.evaluate(() => window.__canvas.FR.L.ev(window.__canvas.FR.L.read('(wb-layout-close-tab)')));
+    };
+    await timed('A: a mailto: with 900,000 recipients', `<a href="mailto:${'a,'.repeat(900_000)}">x</a>`,
+      rows => rows.length === 1 && rows[0].buttons.length === 0 && /not reviewed/.test(rows[0].note));
+    await timed('B: 450 nested elements with href around 400,000 <br>', `${`<span href="${R}/nested">`.repeat(450)}${'<br>'.repeat(400_000)}x${'</span>'.repeat(450)}`,
+      rows => rows.length === 450 && rows.every(r => r.incomplete));
   } finally {
     await p.evaluate(ids => { for (const id of ids) { const n = window.__canvas.S?.nodes[id]; if (n) window.__canvas.removeNode(n); } }, nodes).catch(() => {});
     await p.close();

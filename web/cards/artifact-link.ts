@@ -33,13 +33,22 @@ function reviewLink(url: URL, source: LinkSource, current: () => boolean, dismis
   dialog.onclose = () => { if (!dialog.open) dismiss(); };
   dialog.oncancel = event => { event.preventDefault(); dismiss(); };
   deny.onclick = dismiss;
+  // A keyboard click on Open counts only after a fresh keydown that began on Open while the dialog
+  // was showing, so a key held from elsewhere, or its repeats, cannot confirm. Pointer clicks
+  // (detail > 0) need no keydown.
+  let keyed = false;
+  confirm.onkeydown = event => { keyed = event.isTrusted && !event.repeat && (event.key === 'Enter' || event.key === ' '); };
+  confirm.onblur = () => { keyed = false; };
   confirm.onclick = event => {
-    if (!event.isTrusted || !dialog.matches(':modal')) return;
+    const fromKey = event.detail === 0, armed = keyed;
+    keyed = false;
+    if (!event.isTrusted || !dialog.matches(':modal') || (fromKey && !armed)) return;
     if (!current()) return dismiss();
     dismiss();
     window.open(href, '_blank', 'noopener,noreferrer');
   };
   dialog.showModal();
+  deny.focus();
 }
 
 // One pending link at a time, dismissed by its source's life, a hidden document or its TTL.
@@ -54,7 +63,8 @@ function hold(permitted: () => boolean, life: AbortSignal, release: () => void):
     life.removeEventListener('abort', dismiss);
     document.removeEventListener('visibilitychange', visibility);
     release();
-    dialog.onclose = dialog.oncancel = $('#artifact-link-open', dialog)!.onclick = $('#artifact-link-deny', dialog)!.onclick = null;
+    const confirm = $('#artifact-link-open', dialog)!;
+    dialog.onclose = dialog.oncancel = confirm.onclick = confirm.onkeydown = confirm.onblur = $('#artifact-link-deny', dialog)!.onclick = null;
     dialog.close();
     for (const id of ['name', 'id', 'address', 'host', 'warning']) $('#artifact-link-' + id, dialog)!.textContent = '';
   };
