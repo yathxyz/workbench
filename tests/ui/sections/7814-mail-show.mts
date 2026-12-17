@@ -38,7 +38,7 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     }, `${path.basename(dir)}/caller.md`);
     nodes.push(source);
     await p.waitForFunction(id => !!window.__canvas.live[id]?.frame, source);
-    await p.evaluate(() => { (window as any).__mailRan = []; addEventListener('message', e => (window as any).__mailRan.push(String(e.data))); });
+    await p.evaluate(() => { (window as any).__mailRan = []; addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('ran:')) (window as any).__mailRan.push(e.data); }); });
 
     // Evaluate in the page frame, as Edwin's H command will: HTML and INFO bound to variables.
     const show = (html: string, info: [string, string][], form = '(wb-show-mail-html wb-test-mail-html wb-test-mail-info)') =>
