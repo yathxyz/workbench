@@ -3,6 +3,7 @@ import { nodeList } from '../core/state';
 import { openPicker } from '../shell/palette';
 import { commandButton, layoutCommand, sizeControl, type SizeControl } from './layout-commands';
 import { LayoutGroup, layoutTabKinds } from './layout-group';
+import type { LayoutMail } from './layout-mail';
 import { LayoutPanel } from './layout-panel';
 import { createLayoutSidebar, readLayoutSidebar, type LayoutSidebar, type SavedSidebar } from './layout-sidebar';
 import { LayoutSplits } from './layout-splits';
@@ -122,6 +123,11 @@ class EditorLayout implements BoardView {
     } else {
       this.panel.show(); return this.group.open(target);
     }
+  }
+  /** Show one HTML mail part in a new tab of the active group (wb-show-mail-html). */
+  showMail(mail: LayoutMail) {
+    this.splits.show(true); this.panel.show();
+    return this.group.openMail(mail);
   }
   syncBoard() { if (this.entered) this.splits.syncBoard(); }
   hide() {

@@ -114,8 +114,12 @@ function mountMailFrame(element: HTMLElement, mail: PreparedMail, title: string)
 
 export interface MailPane extends MailFrame { readonly targets: readonly MailTarget[] }
 
+/** Mount mail that prepareMailHtml returned. */
+export function mountPreparedMail(element: HTMLElement, mail: PreparedMail): MailPane {
+  return { targets: mail.targets, ...mountMailFrame(element, mail, 'HTML from this message') };
+}
+
 /** Mount one HTML mail part in element. Throws, before anything is mounted, if it cannot be shown. */
 export function mountMailPane(element: HTMLElement, html: string): MailPane {
-  const mail = prepareMailHtml(html);
-  return { targets: mail.targets, ...mountMailFrame(element, mail, 'HTML from this message') };
+  return mountPreparedMail(element, prepareMailHtml(html));
 }

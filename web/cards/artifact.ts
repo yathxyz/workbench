@@ -653,7 +653,7 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
   }
   if (m.t === 'link') {
     const permitted = () => current() && revisionOf(n) === conn.revision && visiblePane(p);
-    if (permitted()) requestArtifactLink(m.href, n, permitted, (conn.navigationLife ??= new AbortController()).signal);
+    if (permitted()) requestArtifactLink(m.href, { kind: 'Artifact', get name() { return n.name; }, id: n.id }, permitted, (conn.navigationLife ??= new AbortController()).signal);
     return;
   }
   if (m.t === 'touch') {

@@ -312,9 +312,11 @@
 <dialog id="artifact-link-dialog" class="tk-dialog" aria-labelledby="artifact-link-title" aria-describedby="artifact-link-details">
   <h3 id="artifact-link-title">Open the requested link?</h3>
   <div id="artifact-link-details" dir="ltr">
-    <p>Artifact name: <bdi id="artifact-link-name" dir="auto"></bdi></p>
-    <p>Artifact ID: <bdi id="artifact-link-id" dir="ltr"></bdi></p>
+    <p><span id="artifact-link-name-label">Artifact name</span>: <bdi id="artifact-link-name" dir="auto"></bdi></p>
+    <p><span id="artifact-link-id-label">Artifact ID</span>: <bdi id="artifact-link-id" dir="ltr"></bdi></p>
     <p>Address: <bdi id="artifact-link-address" dir="ltr"></bdi></p>
+    <p>Host: <bdi id="artifact-link-host" dir="ltr"></bdi></p>
+    <p id="artifact-link-warning" class="link-warning" role="alert" hidden></p>
   </div>
   <div class="ex-btns"><button class="tb" id="artifact-link-deny" autofocus>Deny</button><button class="tb" id="artifact-link-open">Open in new tab</button></div>
 </dialog>
