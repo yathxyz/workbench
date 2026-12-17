@@ -28,6 +28,15 @@ function visit(root: Element, selector: string, f: (el: Element) => void): void 
 /** Remove what could navigate, load or nest a document outside the policy. Returns the removed link targets and how many changes were made. */
 export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; changes: number } {
   let changes = 0;
+  // Every link target in document order, href before xlink:href, before any subtree is removed.
+  // A link or base address loads or resolves rather than links, and is not listed.
+  const targets: MailTarget[] = [];
+  visit(root, '*', e => {
+    if (e.localName === 'link' || e.localName === 'base') return;
+    const href = e.getAttribute('href'), xlink = e.getAttributeNS(XLINK_NS, 'href');
+    if (href !== null) targets.push({ element: e, href });
+    if (xlink !== null) targets.push({ element: e, href: xlink });
+  });
   // Nested frames would render markup this strip never parses (srcdoc) or load it (src, data).
   visit(root, 'link, meta[http-equiv], base, iframe, frame, frameset, object, embed, portal, fencedframe', e => { e.remove(); changes++; });
   // SVG animation could put a removed link target back.
@@ -35,37 +44,53 @@ export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; c
     if (!/^\s*(?:xlink:)?href\s*$/.test(e.getAttribute('attributeName') ?? '')) return;
     e.remove(); changes++;
   });
-  const targets: MailTarget[] = [];
-  visit(root, 'a, area', e => {
-    const href = e.getAttribute('href') ?? e.getAttributeNS(XLINK_NS, 'href');
-    if (href === null) return;
-    targets.push({ element: e, href });
-    e.removeAttribute('href'); e.removeAttributeNS(XLINK_NS, 'href'); changes++;
+  // Link targets on every element in every namespace (HTML, SVG, MathML), and form targets.
+  visit(root, '*', e => {
+    for (const attr of Array.from(e.attributes)) {
+      const target = (attr.localName === 'href' && (attr.namespaceURI === null || attr.namespaceURI === XLINK_NS)) ||
+        (attr.namespaceURI === null && (attr.localName === 'action' || attr.localName === 'formaction'));
+      if (target) { e.removeAttributeNode(attr); changes++; }
+    }
   });
-  visit(root, '[action], [formaction]', e => { e.removeAttribute('action'); e.removeAttribute('formaction'); changes++; });
   return { targets, changes };
 }
 
+const POLICY_HEAD = `<meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="${MAIL_CSP}">`;
+// The two http-equiv metas of POLICY_HEAD, which a strip of the finished document removes.
+const POLICY_CHANGES = 2;
+
+/** Mail ready for the frame: produced only by prepareMailHtml. */
+export interface PreparedMail { readonly doc: string; readonly targets: readonly MailTarget[] }
+const prepared = new WeakSet<PreparedMail>();
+
 /** The frame's srcdoc: the stripped mail with the policy first in its head. Throws if the mail cannot be shown. */
-export function prepareMailHtml(html: string): { doc: string; targets: MailTarget[] } {
+export function prepareMailHtml(html: string): PreparedMail {
   if (html.length > MAIL_HTML_LIMIT) throw new Error('The HTML part is over 2 MiB, too large to open as a page.');
   if (!html.isWellFormed()) throw new Error('The HTML part is not well-formed Unicode.');
-  let root = readArtifactHtml(html);
+  const root = readArtifactHtml(html);
   const { targets } = stripMailHtml(root);
-  // The frame parses the serialised copy again. Markup that parses into something new the
-  // second time (mutation through foreign content) is refused rather than stripped twice.
-  root = readArtifactHtml('<!doctype html>' + root.outerHTML);
-  if (stripMailHtml(root).changes) throw new Error('The HTML part changes when parsed again; it is not shown.');
   const head = root.querySelector<HTMLHeadElement>(':scope > head') ?? root.ownerDocument.createElement('head');
   if (root.firstChild !== head) root.prepend(head);
-  head.insertAdjacentHTML('afterbegin', `<meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="${MAIL_CSP}">`);
-  return { doc: '<!doctype html>' + root.outerHTML, targets };
+  head.insertAdjacentHTML('afterbegin', POLICY_HEAD);
+  // A document whose frameset was removed still parses with a body.
+  if (!root.querySelector(':scope > body')) root.append(root.ownerDocument.createElement('body'));
+  // The frame parses this exact string. Refuse markup whose parse does not serialise back to it
+  // (mutation through foreign content, misnested forms), and anything a second strip would change.
+  const doc = '<!doctype html>' + root.outerHTML;
+  const again = readArtifactHtml(doc);
+  if ('<!doctype html>' + again.outerHTML !== doc || stripMailHtml(again).changes !== POLICY_CHANGES) {
+    throw new Error('The HTML part changes when parsed again; it is not shown.');
+  }
+  const result = { doc, targets };
+  prepared.add(result);
+  return result;
 }
 
 export interface MailFrame { focus(): void; close(): void }
 
-/** Show a prepared document: the artifact embedding document, then an inner frame with an empty sandbox. */
-export function mountMailFrame(element: HTMLElement, doc: string, title: string): MailFrame {
+// Show prepared mail: the artifact embedding document, then an inner frame with an empty sandbox.
+function mountMailFrame(element: HTMLElement, mail: PreparedMail, title: string): MailFrame {
+  if (!prepared.has(mail)) throw new Error('Mail must be prepared before it is shown.');
   const outer = el('iframe', 'mail-frame'); outer.title = title; outer.referrerPolicy = 'no-referrer';
   let inner: HTMLIFrameElement | undefined;
   outer.onload = () => {
@@ -76,7 +101,7 @@ export function mountMailFrame(element: HTMLElement, doc: string, title: string)
     inner = host.createElement('iframe');
     inner.className = 'mail-content'; inner.title = title; inner.referrerPolicy = 'no-referrer';
     inner.setAttribute('sandbox', '');
-    inner.srcdoc = doc;
+    inner.srcdoc = mail.doc;
     host.body.append(inner);
   };
   outer.srcdoc = EMBEDDING_DOC;
@@ -91,6 +116,6 @@ export interface MailPane extends MailFrame { readonly targets: readonly MailTar
 
 /** Mount one HTML mail part in element. Throws, before anything is mounted, if it cannot be shown. */
 export function mountMailPane(element: HTMLElement, html: string): MailPane {
-  const { doc, targets } = prepareMailHtml(html);
-  return { targets, ...mountMailFrame(element, doc, 'HTML from this message') };
+  const mail = prepareMailHtml(html);
+  return { targets: mail.targets, ...mountMailFrame(element, mail, 'HTML from this message') };
 }

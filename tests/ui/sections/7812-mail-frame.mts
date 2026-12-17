@@ -9,6 +9,24 @@ import { dpage } from '../daemon.mts';
 // the synthetic hostile mail points at a loopback receiver, which must see no request at all.
 type Sample = { name: string; html: string; targets: string[]; kept?: string[]; removed?: string[] };
 // Markup whose serialisation parses into new elements (mutation through MathML foreign content).
+// A typical table-layout newsletter: must be shown, not refused.
+const newsletter = (R: string) => `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Weekly notes</title>
+<style type="text/css">body { margin: 0; padding: 0; } table td { border-collapse: collapse; } @media only screen and (max-width: 600px) { .col { width: 100% !important; } }</style>
+<!--[if mso]><style>table { border-collapse: collapse; }</style><![endif]--></head>
+<body style="margin:0;padding:0;background-color:#f4f4f4;"><center>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f4f4f4"><tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;">
+<tr><td style="padding:10px;font-size:12px;" align="right"><a href="${R}/news/web-view" style="color:#666;">View in browser</a></td></tr>
+<tr><td><a href="${R}/news/article-1"><img src="${R}/news/header.png" width="600" alt="Weekly notes" style="display:block;border:0;"></a></td></tr>
+<tr><td class="col" style="padding:20px;font-family:Arial,sans-serif;font-size:16px;line-height:24px;color:#333;"><h1 style="margin:0 0 10px;">This week</h1>
+<p>Hello reader,<br>here is what happened.</p><ul><li><a href="${R}/news/article-1">First article</a> &mdash; a summary&nbsp;of it.</li><li><a href="${R}/news/article-2">Second article</a></li></ul>
+<p>Reply to <a href="mailto:editor@example.org">editor@example.org</a>.</p></td></tr>
+<tr><td style="padding:20px;font-size:11px;color:#999;" align="center">Example Org, 1 Example Street<br><a href="${R}/news/unsubscribe?u=reader@example.org">Unsubscribe</a>
+<img src="${R}/news/open.gif?u=reader@example.org" width="1" height="1" alt="" style="display:none"></td></tr>
+</table></td></tr></table></center></body></html>`;
+// Markup whose stripped serialisation parses into a different tree (misnested forms).
+const misnested = '<form><div></form><form>text</form></div>';
 const mutating = (R: string) => `<math><mtext><table><mglyph><style><a href="${R}/math-style">x</a><img src="${R}/math.png" onerror="top.postMessage('ran:mxss', '*')"></style></mglyph></table></mtext></math>`;
 type Prepared = { error?: string; targets?: string[]; head?: string[]; csp?: string | null; left?: string[]; kept?: Record<string, boolean>; removed?: Record<string, boolean> };
 
@@ -38,7 +56,13 @@ const samples = (R: string): Sample[] => [
   { name: 'base', html: `<base href="${R}/base/"><a href="relative.html">relative</a><img src="relative.png" alt="">`,
     targets: ['relative.html'], removed: ['base'] },
   { name: 'SVG with script and links', html: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="60" onload="top.postMessage('ran:svg-onload', '*')"><script>top.postMessage('ran:svg-script', '*')</script><a href="${R}/svg-href"><text x="5" y="20">first</text></a><a xlink:href="${R}/svg-xlink"><text x="5" y="45">second</text></a><image href="${R}/svg-image.png" width="10" height="10"/></svg>`,
-    targets: [`${R}/svg-href`, `${R}/svg-xlink`], kept: ['svg script', 'svg image'] },
+    targets: [`${R}/svg-href`, `${R}/svg-xlink`, `${R}/svg-image.png`], kept: ['svg script', 'svg image'] },
+  { name: 'MathML link', html: `<math><mrow href="${R}/math-href"><mi>x</mi></mrow></math>`, targets: [`${R}/math-href`], kept: ['math mrow'] },
+  { name: 'href and xlink:href on one link', html: `<svg width="120" height="30"><a href="${R}/both-href" xlink:href="${R}/both-xlink"><text x="5" y="20">both</text></a></svg>`,
+    targets: [`${R}/both-href`, `${R}/both-xlink`] },
+  { name: 'link inside a removed object', html: `<object data="${R}/object-outer"><a href="${R}/inside-object">fallback</a></object>`, targets: [`${R}/inside-object`], removed: ['object'] },
+  { name: 'ordinary newsletter', html: newsletter(R), targets: [`${R}/news/web-view`, `${R}/news/article-1`, `${R}/news/article-1`, `${R}/news/article-2`, 'mailto:editor@example.org', `${R}/news/unsubscribe?u=reader@example.org`],
+    kept: ['table[role=presentation]', `img[src="${R}/news/header.png"]`, 'td[style]', 'style'] },
   { name: 'link prefetch, preconnect and stylesheet', html: `<link rel="stylesheet" href="${R}/style.css"><link rel="dns-prefetch" href="//prefetch.example.org"><link rel="preconnect" href="${R}"><link rel="prefetch" href="${R}/prefetch"><link rel="icon" href="${R}/icon.png"><p>links</p>`,
     targets: [], removed: ['link'] },
   { name: 'image map area', html: `<map name="m"><area shape="rect" coords="0,0,40,40" href="${R}/area" alt="area"></map><img usemap="#m" src="data:," width="40" height="40" alt="map">`,
@@ -70,7 +94,7 @@ function prepare(p: Page, html: string, sample?: Sample): Promise<Prepared> {
     const left = [
       ...all('link, base').map(e => e.outerHTML),
       ...metas.slice(2).map(e => e.outerHTML),
-      ...all('a, area').filter(e => e.hasAttribute('href') || e.hasAttributeNS('http://www.w3.org/1999/xlink', 'href')).map(e => e.outerHTML),
+      ...all('*').filter(e => e.hasAttribute('href') || e.hasAttributeNS('http://www.w3.org/1999/xlink', 'href')).map(e => e.outerHTML),
       ...all('[action], [formaction]').map(e => e.outerHTML),
     ];
     return {
@@ -126,7 +150,22 @@ await section('Mail frame: inert strip, empty sandbox, closed network', async ()
     if (!raw) { const pane = (window as any).__mailPane = mail.mountMailPane(holder, html); return pane.targets.length as number; }
     // The markup without the strip, under the same policy and frames.
     const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="${mail.MAIL_CSP}"></head><body>${html}</body></html>`;
-    (window as any).__mailPane = mail.mountMailFrame(holder, doc, 'Unstripped mail fixture');
+    // Built here as the pane builds its frames: only prepared mail can reach the pane's own.
+    const probe = mail.mountMailPane(holder, '<p>probe</p>');
+    const embedding = holder.querySelector<HTMLIFrameElement>('iframe.mail-frame')!.srcdoc;
+    probe.close();
+    const outer = document.createElement('iframe');
+    outer.className = 'mail-frame'; outer.referrerPolicy = 'no-referrer';
+    outer.onload = () => {
+      const host = outer.contentDocument;
+      if (host?.URL !== 'about:srcdoc') return;
+      outer.onload = null;
+      const inner = host.createElement('iframe');
+      inner.className = 'mail-content'; inner.referrerPolicy = 'no-referrer'; inner.setAttribute('sandbox', ''); inner.srcdoc = doc;
+      host.body.append(inner);
+    };
+    outer.srcdoc = embedding; holder.append(outer);
+    (window as any).__mailPane = { close: () => outer.remove() };
     return 0;
   }, { html, raw });
   const unmount = () => p.evaluate(() => { (window as any).__mailPane.close(); document.querySelector('#mail-fixture')!.remove(); });
@@ -157,6 +196,8 @@ await section('Mail frame: inert strip, empty sandbox, closed network', async ()
     const frameset = `<html><head><title>frames</title></head><frameset cols="50%,50%"><frame src="${R}/frame-left"><frame src="data:text/html,<a href='${R}/frame-data'>f</a>"></frameset></html>`;
     const fs = await prepare(p, frameset, { name: 'frameset', html: frameset, targets: [], removed: ['frameset', 'frame'] });
     check('Mail strip: a frameset document loses its frames', !fs.error && Object.values(fs.removed!).every(Boolean) && fs.left!.length === 0, fs);
+    const reparsed = await prepare(p, misnested);
+    check('Mail strip refuses markup that reparses into a different tree with nothing to strip', /parsed again/.test(reparsed.error ?? ''), reparsed);
     const mutated = await prepare(p, mutating(R));
     check('Mail strip refuses markup that parses differently again, or leaves nothing after the second parse',
       mutated.error ? /parsed again/.test(mutated.error) : mutated.left!.length === 0, mutated);

@@ -41,9 +41,9 @@ Each artifact document sits inside a host-controlled embedding document. None ca
 ## Mail frames
 
 - An HTML mail part (`web/cards/mail.ts`) is hostile markup and runs no script. It uses the artifact embedding document (`frame-src 'none'`) around an inner frame with an empty `sandbox` and `MAIL_CSP`, which allows inline style and `data:` images and fonts and no network at all.
-- The host parses the mail only in an inert template document, including template contents, and removes every `link`, `meta http-equiv`, `base` and nested frame (`iframe`, `frame`, `frameset`, `object`, `embed`, `portal`, `fencedframe`), every SVG `set` or `animate` of `href` or `xlink:href`, the `href` and `xlink:href` of every `a` and `area`, and every `action` and `formaction`. It removes nothing else; the sandbox and policy stop scripts, handlers, remote images, CSS loads, forms and refresh. Removed link targets are returned to the host, in document order.
-- A part over 2,097,152 code units, an ill-formed string, or markup whose serialisation parses into something that would need stripping again is refused.
-- UI check 7812 mounts the pane directly with a loopback receiver: no request reaches it, with or without the strip.
+- The host parses the mail only in an inert template document, including template contents, and removes every `link`, `meta http-equiv`, `base` and nested frame (`iframe`, `frame`, `frameset`, `object`, `embed`, `portal`, `fencedframe`), every SVG `set` or `animate` of `href` or `xlink:href`, every `href` and `xlink:href` on any element in any namespace, and every `action` and `formaction`. It removes nothing else; the sandbox and policy stop scripts, handlers, remote images, CSS loads, forms and refresh. Every link target (except on `link` and `base`) is collected before anything is removed and returned to the host in document order, `href` before `xlink:href`.
+- A part over 2,097,152 code units or an ill-formed string is refused. The frame gets the exact string that was checked: the stripped tree with the policy head, serialised. It is refused unless parsing it inertly and serialising again gives the same string and a second strip changes nothing but the policy head.
+- Only prepared mail can be mounted. UI check 7812 mounts the pane directly with a loopback receiver: no request reaches it, with or without the strip.
 
 ## Known limits
 
