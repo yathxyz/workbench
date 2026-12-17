@@ -831,6 +831,7 @@ path.stroke.picked { stroke: var(--accent); stroke-width: 2.5px; vector-effect: 
 .mail-links ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .mail-link { display: grid; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .mail-link-address, .mail-link-host, .mail-link-note { color: var(--muted); }
+.mail-link-address { max-height: 6em; overflow: auto; }
 .mail-link p { margin: 0; }
 .mail-link > button { justify-self: start; }
 .mail-link-warning, .link-warning { color: var(--err); font-weight: 600; }

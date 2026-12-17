@@ -138,9 +138,11 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     check('Text naming a host is marked even when the target has none', at(5).mismatch && /no host/.test(at(5).warning), at(5));
     check('An address with a user name is marked and cannot be opened',
       at(8).mismatch && at(8).buttons.length === 0 && /user name/.test(at(8).note) && at(8).host === 'Host: 127.0.0.1', at(8));
-    check('Very long text and addresses are clipped in the row, with the length named; one over 8192 cannot be opened',
-      at(9).text.length <= 201 && at(9).text.endsWith('…') && at(9).address.includes(`(${`${R}/long?${longQuery}`.length} characters)`) &&
-      at(9).address.length < 400 && at(9).buttons.length === 0 && /too long/.test(at(9).note) && at(10).buttons[0] === 'Open…', [at(9).text.length, at(9).address.length, at(9).note]);
+    const addressBox = await pane.locator('.mail-link').nth(9).locator('.mail-link-address').evaluate(e => ({ height: e.clientHeight, scrolls: e.scrollHeight > e.clientHeight }));
+    check('Very long text is clipped; a very long address is shown in full in a bounded scrolling box, with its length; one over 8192 cannot be opened',
+      at(9).text.length <= 201 && at(9).text.endsWith('…') && at(9).address === `${R}/long?${longQuery} (${`${R}/long?${longQuery}`.length} characters)` &&
+      addressBox.height <= 160 && addressBox.scrolls && at(9).buttons.length === 0 && /too long/.test(at(9).note) && at(10).buttons[0] === 'Open…',
+      [at(9).text.length, at(9).address.length, addressBox, at(9).note]);
     check('Bidi and control characters in link text are shown escaped, and the host it names is still found',
       at(11).text.includes('\\u202E') && at(11).text.includes('\\u0007') && at(11).text.includes('\\u200B') === false && at(11).mismatch && at(11).warning.includes('www.example.org'), at(11));
     check('An image link uses its alt text; an area uses its alt', at(12).text === 'Logo of example.net' && at(12).mismatch && at(13).text === 'Area' && !at(13).mismatch, [at(12), at(13)]);
@@ -160,11 +162,14 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
         email: judge('https://example.org/contact', 'Write to support@example.org.'),
         idn: judge('http://bücher.example/', 'bücher.example'),
         prose: judge('http://evil.example.net/', 'Click here to read more'),
+        ip: judge('http://127.0.0.1/', 'Router at 192.168.0.1'),
+        sameIp: judge('http://127.0.0.1/admin', '127.0.0.1/admin'),
       };
     });
     check('A homograph in link text is a different (punycode) host', judged.homograph.mismatch && judged.homograph.textHosts[0]?.startsWith('xn--'), judged.homograph);
     check('Invisible and fullwidth characters do not hide the host the text shows', judged.invisible.mismatch && judged.invisible.textHosts[0] === 'www.example.com' &&
       judged.fullwidth.mismatch && judged.fullwidth.textHosts[0] === 'example.com', [judged.invisible, judged.fullwidth]);
+    check('An IPv4 address in link text is compared too', judged.ip.mismatch && !judged.sameIp.mismatch, [judged.ip, judged.sameIp]);
     check('www., addresses and IDN hosts in their own form match; prose names no host',
       !judged.www.mismatch && !judged.email.mismatch && !judged.idn.mismatch && judged.idn.hosts[0]?.startsWith('xn--') && !judged.prose.mismatch && judged.prose.textHosts.length === 0, judged);
 

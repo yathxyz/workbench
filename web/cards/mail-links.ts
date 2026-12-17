@@ -11,7 +11,6 @@ import type { MailTarget } from './mail';
 
 export const LINK_TEXT_LIMIT = 200;    // characters of visible text shown per row
 export const LINK_ROW_LIMIT = 500;     // rows rendered; the rest are counted
-const ADDRESS_SHOWN = 300;             // characters of an address shown in a row; the dialog shows all of it
 const TEXT_SCANNED = 4096;             // code units of link text searched for addresses
 
 export interface MailLink {
@@ -40,7 +39,7 @@ function visibleText(e: Element): string {
 function asciiHost(name: string): string | undefined {
   try { return new URL('http://' + name + '/').hostname.replace(/\.$/, '') || undefined; } catch { return; }
 }
-const DOMAIN = /^(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,62}[\p{L}\p{N}])?\.)+\p{L}{2,63}\.?$/u;
+const DOMAIN = /^(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,62}[\p{L}\p{N}])?\.)+\p{L}{2,63}\.?$|^\d{1,3}(?:\.\d{1,3}){3}$/u;
 
 /** The hosts that link text names: URLs with a scheme, addresses (user@host) and dotted domain names. */
 export function textHosts(text: string): string[] {
@@ -110,9 +109,10 @@ export function renderMailLinks(heading: HTMLElement, list: HTMLElement, targets
     const link = mailLink(target), row = el('li', 'mail-link');
     const text = el('div', 'mail-link-text');
     text.append(link.text ? isolatedText(link.text) : el('em', null, 'No link text'));
+    // The full target, in a bounded scrolling box: the mail's 2 MiB cap bounds it.
     const address = el('div', 'mail-link-address');
-    address.append(isolatedText(clip(link.href, ADDRESS_SHOWN), 'ltr'));
-    if (link.href.length > ADDRESS_SHOWN) address.append(` (${link.href.length} characters)`);
+    address.append(isolatedText(link.href, 'ltr'));
+    if (link.href.length > 300) address.append(` (${link.href.length} characters)`);
     const host = el('div', 'mail-link-host', 'Host: ' + (link.hosts.map(h => visibleControls(h)).join(', ') || 'none'));
     row.append(text, address, host);
     const warning = mismatchWarning(link);
