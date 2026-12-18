@@ -1336,7 +1336,7 @@ Three parts follow from that, and each stands alone: the API listener (§3.8.1, 
 
 ```json
 "api": {
-  "listen": "198.51.100.2:8091",
+  "listen": "198.51.100.2:8092",
   "clients": {
     "devbox-agents": {"tokenFile": "/run/credentials/workbench-web.service/api-devbox-agents", "scopes": ["events"], "host": "devbox", "address": "198.51.100.2"},
     "laptop-agents": {"tokenFile": "/run/credentials/workbench-web.service/api-laptop-agents", "scopes": ["events"], "host": "laptop", "address": "198.51.100.7"},

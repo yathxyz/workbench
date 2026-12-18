@@ -133,12 +133,12 @@ In Kanidm, map `workbench_access` to the authorized group for `workbench-cli` an
 Send the resulting **access token** as `Authorization: Bearer <token>`; both the token's group-granted scope and an exact `username` match are required.
 `read` lets this app inspect sessions but not steer them; grant `control` separately if needed.
 
-Keep port 8091 private: **the only public path to it must be through a TLS reverse proxy that sets the marker on every upstream request, overwriting any value supplied by the caller**.
+Keep the API port (default 8092) private: **the only public path to it must be through a TLS reverse proxy that sets the marker on every upstream request, overwriting any value supplied by the caller**.
 For example, route a separate public API hostname with Caddy:
 
 ```
 api.example.org {
-    reverse_proxy 192.0.2.2:8091 {
+    reverse_proxy 192.0.2.2:8092 {
         header_up X-Workbench-Edge 1
     }
 }

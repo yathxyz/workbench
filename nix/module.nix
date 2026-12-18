@@ -599,8 +599,8 @@ in
       };
       port = mkOption {
         type = types.port;
-        default = 8091;
-        description = "TCP port the API listens on.";
+        default = 8092;
+        description = "TCP port the API listens on. The default avoids 8091, edwin's services.edwind.front.port default.";
       };
       openFirewall = mkOption {
         type = types.bool;
@@ -891,6 +891,23 @@ in
           || cfg.api.port != cfg.port
           || parseListenAddress cfg.api.listenAddress != parseListenAddress cfg.listenAddress;
         message = "services.workbench.api must not listen where the browser's listener does.";
+      }
+      {
+        # edwin's module is optional here: read its front only when the host imported it.
+        assertion =
+          let
+            edwind = lib.attrByPath [ "services" "edwind" ] null config;
+            front = parseListenAddress edwind.front.address;
+          in
+          !apiEnabled
+          || edwind == null
+          || !(edwind.enable && edwind.front.enable)
+          || edwind.front.port != cfg.api.port
+          || (
+            front != parseListenAddress cfg.api.listenAddress
+            && !(lib.elem front [ "0.0.0.0" "0:0:0:0:0:0:0:0" ])
+          );
+        message = "services.workbench.api.port must differ from services.edwind.front.port on the same address.";
       }
       {
         assertion = lib.all (c: c.host != null || !lib.elem "events" c.scopes) (

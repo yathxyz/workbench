@@ -353,6 +353,27 @@ in
         clients."Workbench.CLI" = oauthClient;
       };
       badOidcUrl = [ "services.workbench.api.oidc.introspectionUrl" ];
+      edwindFront = workbench: {
+        imports = [ edwin.nixosModules.edwind ];
+        services.edwind = {
+          enable = true;
+          user = "alice";
+          notesDir = "/home/alice/notes";
+          front = {
+            enable = true;
+            address = "192.0.2.2";
+            publicOrigin = "https://edwin.example.org";
+            trustedProxy = "192.0.2.1";
+            proxySecretFile = "/run/secrets/edwin-proxy-secret";
+          };
+        };
+        services.workbench = lib.recursiveUpdate workbench {
+          api.clients.owner = {
+            tokenFile = "/run/secrets/workbench-api-owner";
+            scopes = [ "read" ];
+          };
+        };
+      };
       expect = {
         valid = [ ];
         ipv6Upstream = [ ];
@@ -383,6 +404,8 @@ in
         oidcOnly = [ ];
         oidcMixed = [ ];
         oidcSameBind = [ "services.workbench.api must not listen" ];
+        edwindFrontClash = [ "services.workbench.api.port must differ from services.edwind.front.port" ];
+        edwindFrontApart = [ ];
         oidcWildcard = [ "services.workbench.api.listenAddress" ];
         oidcNoClients = [ "services.workbench.api.oidc.clients must contain" ];
         oidcInvalid = [
@@ -474,7 +497,7 @@ in
           scopes = [ "events" ];
         };
         apiListen.services.workbench = {
-          port = 8091;
+          port = 8092;
           api.clients.owner = {
             tokenFile = "/run/secrets/workbench-api-owner";
             scopes = [ "read" ];
@@ -498,6 +521,9 @@ in
           oidc = oidc // { introspectionUrl = "http://127.0.0.1:8000/introspect"; };
           port = 8090;
         };
+        # Edwin's front defaults to 8091; the API's default no longer collides with it.
+        edwindFrontClash = edwindFront { api.port = 8091; };
+        edwindFrontApart = edwindFront { };
         oidcWildcard.services.workbench.api = {
           oidc = oidc // { introspectionUrl = "https://[2001:db8::1]:8443/introspect"; };
           listenAddress = "0.0.0.0";
@@ -577,8 +603,8 @@ in
     ];
     assert systems.oidcOnly.config.systemd.services.workbench-web.serviceConfig.LoadCredential
       == off.systemd.services.workbench-web.serviceConfig.LoadCredential;
-    assert lib.hasInfix "--dport 8091 -j nixos-fw-accept" systems.oidcOnly.config.networking.firewall.extraCommands;
-    assert !(lib.hasInfix "--dport 8091 " systems.oidcMixed.config.networking.firewall.extraCommands);
+    assert lib.hasInfix "--dport 8092 -j nixos-fw-accept" systems.oidcOnly.config.networking.firewall.extraCommands;
+    assert !(lib.hasInfix "--dport 8092 " systems.oidcMixed.config.networking.firewall.extraCommands);
     pkgs.runCommand "workbench-module" { nativeBuildInputs = [ pkgs.jq ]; } (
       if lib.all lib.id (lib.attrValues matches) then
         ''
@@ -591,7 +617,7 @@ in
           jq -e '.brain == {url:"https://brain.example.org/services/brain/", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
           jq -e 'has("api") | not' ${webJson systems.valid}
           jq -e '(.api | has("oidc") | not) and (.api.clients.owner.tokenFile == "/run/credentials/workbench-web.service/api-owner")' ${webJson systems.api}
-          jq -e --argjson oidc ${lib.escapeShellArg (builtins.toJSON oidc)} '.api == {listen:"192.0.2.2:8091", clients:{}, oidc:$oidc}' ${webJson systems.oidcOnly}
+          jq -e --argjson oidc ${lib.escapeShellArg (builtins.toJSON oidc)} '.api == {listen:"192.0.2.2:8092", clients:{}, oidc:$oidc}' ${webJson systems.oidcOnly}
           jq -e '(.api.oidc | has("edgeHeader") | not) and .api.clients.reporter.host == "laptop"' ${webJson systems.oidcMixed}
           jq -e '
             .root == "/var/lib/wb-agent/work" and .git == "/etc/workbench/bin/git"
