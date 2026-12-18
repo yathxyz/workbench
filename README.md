@@ -12,7 +12,7 @@ A browser canvas of terminal and agent cards for one user on one host.
 On a trusted single-user Linux machine, **`nix run .`** starts the complete application on loopback.
 It opens the board and prints a one-time sign-in link. `--no-open` skips the desktop opener. No system service or reverse proxy is needed. Never share the link or forward the listener.
 For a served installation, the proxy authenticates the human and wb-web authenticates the proxy.
-See [Running Workbench](docs/running.md) for state directories, ports, sign-in and path-prefix deployment.
+See [Running Workbench](docs/running.md) for state directories, ports, sign-in, an optional Brain or agent hub for the local launcher, and path-prefix deployment.
 
 [docs/DESIGN.md](docs/DESIGN.md) is the full design: protocol, threat model, units and tests.
 

@@ -25,6 +25,11 @@ An unused link and a signed-in browser stop working when the launch ends. Restar
 | `--no-open` | Skip the desktop opener; stdout still receives the one-time URL. Use this on headless machines. |
 | `--host NAME` | Logical host / board file stem, default machine hostname; use a stable name when moving a board. |
 | `--agents FILE` | Optional JSON object in `hub.json`'s `agents` format (`label`, absolute `argv`, optional non-secret `env` per name); default no adapters. |
+| `--brain-url URL`, `--brain-token-file FILE` | Optional, together: the Brain behind Tasks and Records, as `brain.{url,tokenFile}` does for a served Workbench. The URL is an HTTP(S) base URL without credentials, query or fragment; like the served module, plain HTTP is accepted for any host, so use it only on a trusted network. Without them the Brain views report Brain as not configured. |
+| `--agent-hub-url URL`, `--agent-hub-token-file FILE`, `--agent-hub-steer` | Optional, together: edwind's `agentHub`, the Workbench API that Edwin's agent-session views read (edwind's token rule: 64 lowercase hex characters). HTTPS, or plain HTTP only to a loopback host. `--agent-hub-steer` lets Edwin steer those sessions, including answering permission requests. |
+
+A token is given only as a file path, never as a value: the file must be an absolute path to an existing regular file that neither group nor others can read (`chmod 600`), or the launcher refuses to start.
+The launcher checks only the file's metadata and writes the path into the generated config; wb-web reads the Brain token and edwind the agent-hub token, each time they need it. The Brain token file is also added to edwind's refused paths, and edwind protects its own agent-hub token file.
 
 Each launch uses a new random `wb-….localhost` hostname, **even at a fixed port**: cookies belong to hosts, not ports, and tabs on one origin share cookies. Use the hostname as printed.
 Board files and notes persist; browser-origin preferences do not carry over to the new host.

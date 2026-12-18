@@ -273,6 +273,7 @@ in
         ${python} -I ${../tests/local_dirs.py} ${localTools}
         ${python} -I ${../tests/local_startup.py} ${localTools}
         ${python} -I ${../tests/local_lifetime.py} ${python} -I ${localTools}/local.py
+        ${python} -I ${../tests/local_settings.py} ${localTools} ${self.apps.${system}.default.program}
         export PATH="${opener}/bin:$PATH"
         exec ${pkgs.nodejs}/bin/node ${../tests/ui/local.mts} ${self.apps.${system}.default.program}
       '';
