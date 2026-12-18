@@ -12,7 +12,7 @@ A browser canvas of terminal and agent cards for one user on one host.
 On a trusted single-user Linux machine, **`nix run .`** starts the complete application on loopback.
 It opens the board and prints a one-time sign-in link. `--no-open` skips the desktop opener. No system service or reverse proxy is needed. Never share the link or forward the listener.
 For a served installation, the proxy authenticates the human and wb-web authenticates the proxy.
-See [Running Workbench](docs/running.md) for state directories, ports, sign-in and path-prefix deployment.
+See [Running Workbench](docs/running.md) for state directories, ports, sign-in, an optional Brain or agent hub for the local launcher, and path-prefix deployment.
 
 [docs/DESIGN.md](docs/DESIGN.md) is the full design: protocol, threat model, units and tests.
 
@@ -133,12 +133,12 @@ In Kanidm, map `workbench_access` to the authorized group for `workbench-cli` an
 Send the resulting **access token** as `Authorization: Bearer <token>`; both the token's group-granted scope and an exact `username` match are required.
 `read` lets this app inspect sessions but not steer them; grant `control` separately if needed.
 
-Keep port 8091 private: **the only public path to it must be through a TLS reverse proxy that sets the marker on every upstream request, overwriting any value supplied by the caller**.
+Keep the API port (default 8092) private: **the only public path to it must be through a TLS reverse proxy that sets the marker on every upstream request, overwriting any value supplied by the caller**.
 For example, route a separate public API hostname with Caddy:
 
 ```
 api.example.org {
-    reverse_proxy 192.0.2.2:8091 {
+    reverse_proxy 192.0.2.2:8092 {
         header_up X-Workbench-Edge 1
     }
 }
