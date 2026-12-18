@@ -6,6 +6,8 @@ tokens, which only wb-web and edwind read.
 """
 
 import argparse
+import contextlib
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -63,6 +65,13 @@ class Refusals(unittest.TestCase):
             good = secret(root / 'good', BRAIN_TOKEN)
             group = secret(root / 'group', BRAIN_TOKEN, 0o640)
             world = secret(root / 'world', BRAIN_TOKEN, 0o604)
+            writable = secret(root / 'writable', BRAIN_TOKEN, 0o620)
+            link = root / 'link'
+            link.symlink_to(good)
+            shared = root / 'shared'
+            shared.mkdir()
+            shared.chmod(0o777)  # writable by others, not sticky
+            exposed = secret(shared / 'token', BRAIN_TOKEN)
             url = 'https://brain.invalid/'
             cases = {
                 'must be given together': [('--brain-url', url)],
@@ -70,8 +79,21 @@ class Refusals(unittest.TestCase):
                 'must be an absolute path': [('--brain-url', url), ('--brain-token-file', 'good')],
                 'No such file': [('--brain-url', url), ('--brain-token-file', root / 'missing')],
                 'is not a regular file': [('--brain-url', url), ('--brain-token-file', root)],
-                'readable by group or others': [('--brain-url', url), ('--brain-token-file', group)],
-                'readable by group or others ': [('--brain-url', url), ('--brain-token-file', world)],
+                'readable or writable by group or others': [('--brain-url', url), ('--brain-token-file', group)],
+                'readable or writable by group or others ': [('--brain-url', url), ('--brain-token-file', world)],
+                'readable or writable by group or others  ': [('--brain-url', url),
+                                                              ('--brain-token-file', writable)],
+                'is a symlink': [('--brain-url', url), ('--brain-token-file', link)],
+                'not owned by the current user': [('--brain-url', url), ('--brain-token-file', '/etc/passwd')],
+                'in a directory others can write to': [('--brain-url', url), ('--brain-token-file', exposed)],
+                'without a trailing slash or empty component': [('--brain-url', url),
+                                                                ('--brain-token-file', f'{good}/')],
+                'without a trailing slash or empty component ': [('--brain-url', url),
+                                                                 ('--brain-token-file', f'{root}//good')],
+                'must name a host': [('--brain-url', 'https://:443/'), ('--brain-token-file', good)],
+                'must name a host ': [('--agent-hub-url', 'https://:443'), ('--agent-hub-token-file', good)],
+                'sends the token in clear': [('--brain-url', 'http://192.0.2.1/'), ('--brain-token-file', good)],
+                'needs --brain-url': [('--brain-allow-http',)],
                 'without credentials, query, or fragment': [('--brain-url', 'https://u:p@brain.invalid/'),
                                                             ('--brain-token-file', good)],
                 'without credentials, query, or fragment ': [('--brain-url', 'https://brain.invalid/?a=b'),
@@ -99,10 +121,15 @@ class Configs(unittest.TestCase):
         def runtime_file(self, name, text):
             self.files[name] = json.loads(text)
 
-    def generate(self, root, brain=(None, None), hub=(None, None), steer=False):
-        args = argparse.Namespace(host='h', agents=None, brain_url=brain[0], brain_token_file=brain[1],
-                                  agent_hub_url=hub[0], agent_hub_token_file=hub[1], agent_hub_steer=steer)
-        local.check_services(args)
+    def generate(self, root, brain=(None, None), hub=(None, None), steer=False, allow_http=False):
+        args = argparse.Namespace(host='h', agents=None, brain_url=brain[0],
+                                  brain_token_file=brain[1] and str(brain[1]), brain_allow_http=allow_http,
+                                  agent_hub_url=hub[0], agent_hub_token_file=hub[1] and str(hub[1]),
+                                  agent_hub_steer=steer)
+        warnings = io.StringIO()
+        with contextlib.redirect_stderr(warnings):
+            local.check_services(args)
+        self.warnings = warnings.getvalue()
         dirs = self.Dirs(root)
         os.environ.setdefault('WB_WEB_ROOT', str(root))
         os.environ.setdefault('WB_EDWIN_WEB_ROOT', str(root))
@@ -121,15 +148,26 @@ class Configs(unittest.TestCase):
             root = Path(tmp)
             brain = secret(root / 'brain', BRAIN_TOKEN)
             hub = secret(root / 'hub', HUB_TOKEN)
-            files = self.generate(root, ('http://192.0.2.1:8000/brain/', brain), ('http://[::1]:9/', hub), True)
+            files = self.generate(root, ('http://192.0.2.1:8000/brain/', brain), ('http://[::1]:9/', hub), True,
+                                  allow_http=True)
             web, edit = files['wb-web.json'], files['edwind.json']
-            # Plain HTTP beyond loopback is accepted for the Brain, as on a served Workbench.
+            # Plain HTTP beyond loopback needs the explicit flag and warns once.
+            self.assertEqual(self.warnings.count('\n'), 1)
+            self.assertIn('plain HTTP to 192.0.2.1', self.warnings)
             self.assertEqual(web['brain'], {'url': 'http://192.0.2.1:8000/brain/', 'tokenFile': str(brain)})
             self.assertEqual(edit['agentHub'], {'url': 'http://[::1]:9/', 'tokenFile': str(hub), 'steer': True})
             self.assertIn(str(brain), edit['refusePaths'])
-            text = json.dumps(files)
+            text = json.dumps(files) + self.warnings
             self.assertNotIn(BRAIN_TOKEN, text)
             self.assertNotIn(HUB_TOKEN, text)
+
+    def test_loopback_http_needs_no_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            brain = secret(root / 'brain', BRAIN_TOKEN)
+            files = self.generate(root, ('http://localhost:8000/', brain))
+            self.assertEqual(files['wb-web.json']['brain']['url'], 'http://localhost:8000/')
+            self.assertEqual(self.warnings, '')
 
 
 class Recorder(BaseHTTPRequestHandler):

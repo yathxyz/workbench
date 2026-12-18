@@ -78,9 +78,12 @@ def service_url(value, name):
             or any(c in value for c in "\\?#") or any(c.isspace() or not c.isprintable() for c in value)):
         raise ValueError(f"{name} must be an absolute HTTP(S) base URL without credentials, query, or fragment")
     try:
-        urlsplit(value).port
+        parts = urlsplit(value)
+        parts.port
     except ValueError:
         raise ValueError(f"{name} has an invalid host or port") from None
+    if not parts.hostname:
+        raise ValueError(f"{name} must name a host")
     return value
 
 
@@ -93,18 +96,29 @@ def is_loopback(url):
 
 
 def token_file(path, name):
-    """Check a token file by its metadata only; the launcher never opens it."""
-    if not path.is_absolute():
-        raise ValueError(f"{name} must be an absolute path")
+    """Check a token file by its metadata only; the launcher never opens it.
+
+    The daemons reopen the path later, so this guards against mistakes; it is not a guarantee.
+    """
+    parts = path.split("/")
+    if not path.startswith("/") or path.endswith("/") or "" in parts[1:]:
+        raise ValueError(f"{name} must be an absolute path without a trailing slash or empty component")
     try:
-        info = os.stat(path)
+        info = os.lstat(path)
+        parent = os.stat(os.path.dirname(path))
     except OSError as e:
         raise ValueError(f"{name} {path}: {e.strerror}") from None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"{name} {path} is a symlink; give the file itself")
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"{name} {path} is not a regular file")
-    if info.st_mode & 0o044:
-        raise ValueError(f"{name} {path} is readable by group or others; chmod 600 it")
-    return str(path)
+    if info.st_uid != os.geteuid():
+        raise ValueError(f"{name} {path} is not owned by the current user")
+    if info.st_mode & 0o066:
+        raise ValueError(f"{name} {path} is readable or writable by group or others; chmod 600 it")
+    if parent.st_mode & 0o022 and not parent.st_mode & stat.S_ISVTX:
+        raise ValueError(f"{name} {path} is in a directory others can write to")
+    return path
 
 
 def check_services(args):
@@ -118,6 +132,15 @@ def check_services(args):
     if args.agent_hub_url and urlsplit(args.agent_hub_url).scheme.lower() != "https" \
             and not is_loopback(args.agent_hub_url):
         raise ValueError("--agent-hub-url must use HTTPS unless its host is loopback (edwind's rule)")
+    if args.brain_allow_http and not args.brain_url:
+        raise ValueError("--brain-allow-http needs --brain-url")
+    if args.brain_url and urlsplit(args.brain_url).scheme.lower() != "https" \
+            and not is_loopback(args.brain_url):
+        if not args.brain_allow_http:
+            raise ValueError("--brain-url uses plain HTTP to a non-loopback host, which sends the token "
+                             "in clear; use HTTPS, or --brain-allow-http on a trusted network")
+        print("workbench-local: warning: the Brain token goes over plain HTTP to "
+              f"{urlsplit(args.brain_url).hostname}", file=sys.stderr)
     if args.agent_hub_steer and not args.agent_hub_url:
         raise ValueError("--agent-hub-steer needs --agent-hub-url")
 
@@ -252,16 +275,20 @@ def main():
     parser.add_argument("--no-open", action="store_true", help="print the link without opening a browser")
     parser.add_argument("--agents", type=Path, help="JSON object of optional hub agent definitions")
     parser.add_argument("--brain-url", metavar="URL",
-                        help="Brain HTTP(S) base URL for Workbench's Tasks and Records views; as on a served "
-                             "Workbench, plain HTTP is accepted for any host: use it only on a trusted network")
-    parser.add_argument("--brain-token-file", type=Path, metavar="FILE",
-                        help="absolute path of the Brain bearer token file (mode 600 or stricter); "
-                             "wb-web reads it, the launcher does not")
+                        help="Brain HTTP(S) base URL for Workbench's Tasks and Records views; "
+                             "HTTPS, or HTTP to a loopback host unless --brain-allow-http")
+    parser.add_argument("--brain-token-file", metavar="FILE",
+                        help="absolute path of your own Brain bearer token file, mode 600 or 400, not a "
+                             "symlink; wb-web reads it, the launcher does not")
+    parser.add_argument("--brain-allow-http", action="store_true",
+                        help="allow plain HTTP to a non-loopback Brain (the token travels in clear); "
+                             "only on a trusted network")
     parser.add_argument("--agent-hub-url", metavar="URL",
                         help="Workbench API URL for Edwin's agent-session views (edwind agentHub); "
                              "HTTPS, or HTTP to a loopback host")
-    parser.add_argument("--agent-hub-token-file", type=Path, metavar="FILE",
-                        help="absolute path of the agent hub token file (mode 600 or stricter); edwind reads it")
+    parser.add_argument("--agent-hub-token-file", metavar="FILE",
+                        help="absolute path of your own agent hub token file, mode 600 or 400, not a "
+                             "symlink; edwind reads it")
     parser.add_argument("--agent-hub-steer", action="store_true",
                         help="let Edwin steer agent-hub sessions, including answering permission requests")
     args = parser.parse_args()

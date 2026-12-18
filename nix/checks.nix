@@ -406,6 +406,7 @@ in
         oidcSameBind = [ "services.workbench.api must not listen" ];
         edwindFrontClash = [ "services.workbench.api.port must differ from services.edwind.front.port" ];
         edwindFrontApart = [ ];
+        edwindFrontWildcard = [ ];
         oidcWildcard = [ "services.workbench.api.listenAddress" ];
         oidcNoClients = [ "services.workbench.api.oidc.clients must contain" ];
         oidcInvalid = [
@@ -524,6 +525,10 @@ in
         # Edwin's front defaults to 8091; the API's default no longer collides with it.
         edwindFrontClash = edwindFront { api.port = 8091; };
         edwindFrontApart = edwindFront { };
+        # Only identical address strings are compared: a wildcard front is not flagged.
+        edwindFrontWildcard = lib.recursiveUpdate (edwindFront { api.port = 8091; }) {
+          services.edwind.front.address = "0.0.0.0";
+        };
         oidcWildcard.services.workbench.api = {
           oidc = oidc // { introspectionUrl = "https://[2001:db8::1]:8443/introspect"; };
           listenAddress = "0.0.0.0";

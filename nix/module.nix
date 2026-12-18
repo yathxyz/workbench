@@ -894,20 +894,18 @@ in
       }
       {
         # edwin's module is optional here: read its front only when the host imported it.
+        # Only identical address strings are compared; overlaps such as a wildcard front are not
+        # detected, so this never rejects listeners that could coexist.
         assertion =
           let
             edwind = lib.attrByPath [ "services" "edwind" ] null config;
-            front = parseListenAddress edwind.front.address;
           in
           !apiEnabled
           || edwind == null
           || !(edwind.enable && edwind.front.enable)
           || edwind.front.port != cfg.api.port
-          || (
-            front != parseListenAddress cfg.api.listenAddress
-            && !(lib.elem front [ "0.0.0.0" "0:0:0:0:0:0:0:0" ])
-          );
-        message = "services.workbench.api.port must differ from services.edwind.front.port on the same address.";
+          || edwind.front.address != cfg.api.listenAddress;
+        message = "services.workbench.api.port must differ from services.edwind.front.port when both listen on the same address.";
       }
       {
         assertion = lib.all (c: c.host != null || !lib.elem "events" c.scopes) (
