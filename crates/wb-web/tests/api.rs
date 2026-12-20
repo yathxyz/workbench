@@ -2571,3 +2571,591 @@ async fn readers_see_current_session_policy() {
         assert_eq!(session["state"], "idle");
     }
 }
+
+/// One JSON-RPC message to `POST /v1/mcp` with `token`.
+async fn mcp(api: &Api, token: &str, msg: Value) -> Resp {
+    api.req("POST", "/v1/mcp", token)
+        .body(msg.to_string())
+        .send()
+        .await
+}
+
+/// A `tools/call`'s whole JSON-RPC answer, by the reader.
+async fn mcp_call(api: &Api, name: &str, args: Value) -> Value {
+    let msg = json!({"jsonrpc": "2.0", "id": "c", "method": "tools/call",
+                     "params": {"name": name, "arguments": args}});
+    let res = mcp(api, READER, msg).await;
+    assert_eq!(res.status, 200);
+    res.json()
+}
+
+/// A tool's one text block, parsed; the call must have succeeded.
+async fn mcp_doc(api: &Api, name: &str, args: Value) -> Value {
+    let answer = mcp_call(api, name, args).await;
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let content = answer["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1, "{answer}");
+    assert_eq!(content[0]["type"], "text");
+    serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// Every hub request the API made is a connection's start or a read-only `acp.open`.
+fn only_reads(api: &Api) {
+    for (_, req) in api.hub.requests() {
+        assert!(
+            matches!(
+                req,
+                HubRequest::Hello { .. }
+                    | HubRequest::Watch { .. }
+                    | HubRequest::AcpOpen { spawn: None, .. }
+            ),
+            "{req:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_speaks_the_gateways_json_rpc() {
+    let api = Api::start().await;
+    let rpc = |method: &str, params: Value| json!({"jsonrpc": "2.0", "id": "tools-workbench", "method": method, "params": params});
+
+    let res = mcp(
+        &api,
+        READER,
+        rpc(
+            "initialize",
+            json!({"protocolVersion": "2024-11-05", "capabilities": {}}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.header("content-type"), Some("application/json"));
+    assert_eq!(res.header("cache-control"), Some("no-store"));
+    let init = res.json();
+    assert_eq!(init["id"], "tools-workbench");
+    assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(init["result"]["capabilities"], json!({"tools": {}}));
+    assert_eq!(init["result"]["serverInfo"]["name"], "workbench");
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("not instructions")
+    );
+    let other = mcp(
+        &api,
+        READER,
+        rpc("initialize", json!({"protocolVersion": "1999-01-01"})),
+    )
+    .await;
+    assert_eq!(other.json()["result"]["protocolVersion"], "2025-06-18");
+
+    let ping = mcp(
+        &api,
+        READER,
+        json!({"jsonrpc": "2.0", "id": 7, "method": "ping"}),
+    )
+    .await;
+    assert_eq!(
+        ping.json(),
+        json!({"jsonrpc": "2.0", "id": 7, "result": {}})
+    );
+
+    let list = mcp(&api, READER, rpc("tools/list", json!({}))).await.json();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["agents", "agent"]);
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+        assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool}");
+        assert!(tool["description"].as_str().unwrap().len() > 100, "{tool}");
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+    assert_eq!(tools[1]["inputSchema"]["required"], json!(["id"]));
+
+    // A notification has no answer.
+    let res = mcp(
+        &api,
+        READER,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    assert_eq!((res.status, res.body.len()), (202, 0));
+
+    // (what, message, code): JSON-RPC errors, with HTTP 200 so the gateway passes them on.
+    let errors = [
+        (
+            "an unknown method",
+            rpc("resources/list", json!({})),
+            -32601,
+        ),
+        ("no method", json!({"jsonrpc": "2.0", "id": 1}), -32600),
+        (
+            "an unknown tool",
+            rpc("tools/call", json!({"name": "nope"})),
+            -32602,
+        ),
+        ("no tool name", rpc("tools/call", json!({})), -32602),
+        (
+            "arguments not an object",
+            rpc("tools/call", json!({"name": "agents", "arguments": []})),
+            -32602,
+        ),
+        (
+            "an unknown argument",
+            rpc(
+                "tools/call",
+                json!({"name": "agents", "arguments": {"all": true}}),
+            ),
+            -32602,
+        ),
+        (
+            "include_ended not a boolean",
+            rpc(
+                "tools/call",
+                json!({"name": "agents", "arguments": {"include_ended": "yes"}}),
+            ),
+            -32602,
+        ),
+        (
+            "agent without id",
+            rpc("tools/call", json!({"name": "agent", "arguments": {}})),
+            -32602,
+        ),
+        (
+            "agent with a numeric id",
+            rpc(
+                "tools/call",
+                json!({"name": "agent", "arguments": {"id": 5}}),
+            ),
+            -32602,
+        ),
+        ("a batch", json!([rpc("ping", json!({}))]), -32600),
+    ];
+    for (what, msg, code) in errors {
+        let res = mcp(&api, READER, msg).await;
+        assert_eq!(res.status, 200, "{what}");
+        let body = res.json();
+        assert_eq!(body["jsonrpc"], "2.0", "{what}");
+        assert_eq!(body["error"]["code"], code, "{what}: {body}");
+        assert!(body.get("result").is_none(), "{what}");
+    }
+    let res = api.req("POST", "/v1/mcp", READER).body("{").send().await;
+    assert_eq!(res.status, 400);
+    assert_eq!(res.json()["error"]["code"], -32700);
+
+    // No event stream, and nothing a browser sends.
+    let res = api.req("GET", "/v1/mcp", READER).send().await;
+    assert_eq!(res.status, 405);
+    let res = api
+        .req("POST", "/v1/mcp", READER)
+        .set("Origin", "https://example.org")
+        .body(rpc("ping", json!({})).to_string())
+        .send()
+        .await;
+    assert_eq!(
+        (res.status, res.json()),
+        (403, json!({"error": "origin not allowed"}))
+    );
+    only_reads(&api);
+}
+
+#[tokio::test]
+async fn mcp_needs_a_token_with_the_read_scope() {
+    let api = Api::start().await;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+    let call =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "agents"}})
+            .to_string();
+    for body in [&ping, &call] {
+        // No token, an unknown one, another scheme: 401 before the body is read.
+        let no_token = Req::to(api.addr, "POST", "/v1/mcp").body(body.clone());
+        let res = no_token.send().await;
+        assert_eq!(
+            (res.status, res.header("www-authenticate")),
+            (401, Some("Bearer"))
+        );
+        let res = api
+            .req("POST", "/v1/mcp", &"0".repeat(64))
+            .body(body.clone())
+            .send()
+            .await;
+        assert_eq!(res.status, 401);
+        assert_eq!(res.json(), json!({"error": "unauthorized"}));
+        let res = Req::to(api.addr, "POST", "/v1/mcp")
+            .set("Authorization", &format!("Basic {READER}"))
+            .body(body.clone())
+            .send()
+            .await;
+        assert_eq!(res.status, 401);
+        // A host's events token has no read scope, here as on /v1/sessions.
+        let res = api
+            .req("POST", "/v1/mcp", AGENTS)
+            .from(AGENTS_ADDR)
+            .body(body.clone())
+            .send()
+            .await;
+        assert_eq!(
+            (res.status, res.json()),
+            (403, json!({"error": "forbidden"}))
+        );
+        for token in [READER, OWNER] {
+            let res = api
+                .req("POST", "/v1/mcp", token)
+                .body(body.clone())
+                .send()
+                .await;
+            assert_eq!(res.status, 200, "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn mcp_reaches_no_action() {
+    let hub = FakeHub::start();
+    hub.set_sessions(vec![summary("a1", "testhost")]);
+    let api = Api::without_hub(hub).await;
+    api.web.wait_hub("up").await;
+    // The names of the API's actions are not tools here.
+    for name in [
+        "prompt",
+        "cancel",
+        "permission",
+        "elicitation",
+        "mode",
+        "config",
+        "task",
+        "policy",
+        "revive",
+        "kill",
+        "create",
+        "events",
+        "sessions",
+    ] {
+        let answer = mcp_call(&api, name, json!({"id": "a1", "text": "rm -rf /"})).await;
+        assert_eq!(answer["error"]["code"], -32602, "{name}");
+    }
+    let doc = mcp_doc(&api, "agents", json!({"include_ended": true})).await;
+    assert_eq!(doc["sessions"][0]["id"], "a1");
+    only_reads(&api);
+    assert!(
+        api.hub
+            .requests()
+            .iter()
+            .all(|(_, r)| !matches!(r, HubRequest::AcpOpen { .. }))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
+    use wb_proto::hub::{Fault, FaultCode, Last, LastError};
+
+    let hub = FakeHub::start();
+    // Working on a task, a permission pending.
+    let mut working = summary("a1", "testhost");
+    {
+        let a = working.acp.as_mut().unwrap();
+        a.activity = Activity::Turn;
+        a.title = Some("Fix the flaky test".into());
+        a.task = Some("workbench#44".into());
+        a.head_seq = 9;
+        a.pending = vec![Pending {
+            req: 8,
+            kind: PendingKind::Permission,
+            title: "Run cargo test\n--all".into(),
+            ts: EPOCH + 8,
+        }];
+    }
+    working.updated_at = EPOCH + 9_000;
+    // Its last turn failed, unseen.
+    let mut failed = summary("a2", "testhost");
+    failed.acp.as_mut().unwrap().last = Some(Last {
+        seq: 3,
+        ts: EPOCH + 3,
+        outcome: "error".into(),
+        error: Some(LastError {
+            code: "agent_error".into(),
+            message: "rate limited".into(),
+        }),
+    });
+    // Ended and not revivable; listed only on request.
+    let mut ended = summary("a3", "testhost");
+    ended.alive = false;
+    ended.acp.as_mut().unwrap().revivable = false;
+    ended.fault = Some(Fault {
+        code: FaultCode::JournalWrite,
+        message: "disk full".into(),
+    });
+    hub.set_sessions(vec![
+        working,
+        failed,
+        ended,
+        pty_summary("p1", EPOCH, true, true),
+    ]);
+    let api = Api::without_hub(hub).await;
+    api.web.wait_hub("up").await;
+
+    // An agent on another host, as its reporter sends it.
+    let post = |payload: Value| {
+        let mut ev = json!({"harness": "omp", "at": EPOCH + 5_000, "task": "brain:t-1",
+                            "repoRoot": "/home/alice/proj/x", "repo": "alice/x",
+                            "worktree": null, "branch": "main", "wbSession": "p1"});
+        ev["payload"] = payload;
+        api.req("POST", "/v1/events", AGENTS)
+            .from(AGENTS_ADDR)
+            .body(ev.to_string())
+    };
+    let events = [
+        json!({"session_id": "o-1", "kind": "start", "model": "gpt-5", "cwd": "/home/alice/proj/x"}),
+        json!({"session_id": "o-1", "kind": "prompt", "text": "update the docs"}),
+        json!({"session_id": "o-1", "kind": "turn_end", "text": format!("Done: {}", "é".repeat(400))}),
+        json!({"session_id": "o-1", "kind": "prompt", "text": "and the changelog"}),
+        json!({"session_id": "o-1", "kind": "question", "text": "Which version?"}),
+    ];
+    for ev in events {
+        assert_eq!(post(ev).send().await.status, 204);
+    }
+
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    assert!(doc["generated_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(doc["hub"], "up");
+    assert_eq!(
+        (&doc["total"], &doc["ended_not_listed"]),
+        (&json!(3), &json!(1))
+    );
+    assert!(doc.get("cut").is_none());
+    let sessions = doc["sessions"].as_array().unwrap();
+    let ids: Vec<&str> = sessions.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    let observed_id = ids[1].to_owned();
+    assert!(observed_id.starts_with("o_"), "{ids:?}");
+    // Most recently active first; the terminal is no agent session.
+    assert_eq!((ids[0], ids[2], ids.len()), ("a1", "a2", 3));
+    assert_eq!(
+        sessions[0],
+        json!({
+            "id": "a1", "kind": "hub", "title": "Fix the flaky test", "host": "testhost",
+            "harness": "claude", "state": "waiting for permission",
+            "pending": {"kind": "permission", "summary": "Run cargo test --all"},
+            "task": "workbench#44", "cwd": "/home/alice/src",
+            "started_at": "2023-11-14T22:13:20Z", "last_activity_at": "2023-11-14T22:13:29Z",
+        })
+    );
+    assert_eq!(sessions[2]["state"], "failed");
+    assert_eq!(sessions[2]["last_error"], "rate limited");
+    let o = &sessions[1];
+    assert_eq!(o["kind"], "observed");
+    assert_eq!(o["host"], "devbox");
+    assert_eq!(
+        (&o["harness"], &o["model"]),
+        (&json!("omp"), &json!("gpt-5"))
+    );
+    assert_eq!(o["state"], "waiting for an answer");
+    assert_eq!(
+        o["pending"],
+        json!({"kind": "question", "summary": "Which version?"})
+    );
+    assert_eq!(
+        (&o["task"], &o["hub_session"]),
+        (&json!("brain:t-1"), &json!("p1"))
+    );
+    assert_eq!(
+        (&o["repo"], &o["branch"]),
+        (&json!("alice/x"), &json!("main"))
+    );
+    assert!(o.get("worktree").is_none(), "null is left out: {o}");
+    assert_eq!(o["last_prompt"], "and the changelog");
+    let message = o["last_message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Done: é") && message.ends_with('…') && message.len() <= 400,
+        "{message}"
+    );
+    assert_eq!(o["started_at"], "2023-11-14T22:13:25Z");
+
+    let all = mcp_doc(&api, "agents", json!({"include_ended": true})).await;
+    let last = all["sessions"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["id"], &last["state"]),
+        (&json!("a3"), &json!("failed"))
+    );
+    assert_eq!(last["last_error"], "disk full");
+    assert!(all.get("ended_not_listed").is_none());
+
+    // An observed session in detail: its tail.
+    let one = mcp_doc(&api, "agent", json!({"id": observed_id})).await;
+    assert_eq!(one["session"]["id"], observed_id.as_str());
+    let recent: Vec<&str> = one["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert_eq!(recent.len(), 5, "{recent:?}");
+    assert_eq!(recent[1], "2023-11-14T22:13:25Z prompt: update the docs");
+    assert!(
+        recent[4].ends_with("question: Which version?"),
+        "{recent:?}"
+    );
+
+    // A hub session in detail: its journal, read back with a bounded `since`.
+    let before = api.hub.requests().len();
+    let sent = tokio::spawn(
+        api.req("POST", "/v1/mcp", READER)
+            .body(
+                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "agent", "arguments": {"id": "a1"}}})
+                .to_string(),
+            )
+            .send(),
+    );
+    let (conn, asked) = api.asked_after(before).await;
+    assert_eq!(
+        asked,
+        HubRequest::AcpOpen {
+            rid: 1,
+            sid: "a1".into(),
+            since: 0,
+            epoch: None,
+            spawn: None
+        }
+    );
+    api.hub.send(
+        conn,
+        HubMessage::ok(1, &open_reply("a1", "testhost", false)),
+    );
+    let chunk = |t: &str| EventBody::Update {
+        update: json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}),
+        session_id: None,
+    };
+    let journal = [
+        EventBody::Prompt {
+            prompt: vec![json!({"type": "text", "text": "fix the flaky test"})],
+            submission_id: None,
+        },
+        chunk("I will run "),
+        chunk("the tests."),
+        EventBody::Update {
+            update: json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run cargo test --all"}),
+            session_id: None,
+        },
+        EventBody::Permission {
+            tool_call: json!({"title": "Run cargo test --all"}),
+            options: vec![],
+        },
+    ];
+    for (i, body) in journal.into_iter().enumerate() {
+        let seq = i as u64 + 1;
+        let ev = Box::new(JournalEvent {
+            seq,
+            ts: EPOCH + seq * 1000,
+            body,
+        });
+        api.hub.send(
+            conn,
+            HubMessage::AcpEv {
+                sid: "a1".into(),
+                ev,
+            },
+        );
+    }
+    api.hub.send(
+        conn,
+        HubMessage::AcpReplayed {
+            sid: "a1".into(),
+            head: 5,
+            truncated: false,
+        },
+    );
+    let res = sent.await.unwrap();
+    let text = res.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let one: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(one["session"]["last_message"], "I will run the tests.");
+    assert_eq!(one["session"]["state"], "waiting for permission");
+    assert_eq!(
+        one["recent"],
+        json!([
+            "2023-11-14T22:13:21Z prompt: fix the flaky test",
+            "2023-11-14T22:13:22Z message: I will run the tests.",
+            "2023-11-14T22:13:24Z tool: Run cargo test --all",
+            "2023-11-14T22:13:25Z permission: Run cargo test --all",
+        ])
+    );
+
+    // An unknown id, and a terminal, are no agent sessions.
+    for id in ["nope", "p1"] {
+        let answer = mcp_call(&api, "agent", json!({"id": id})).await;
+        assert_eq!(answer["result"]["isError"], true, "{id}");
+        assert_eq!(
+            answer["result"]["content"][0]["text"],
+            format!("no agent session {id}")
+        );
+    }
+    only_reads(&api);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_answers_are_bounded() {
+    let api = Api::start().await;
+    let long = "€".repeat(2000);
+    // Under the registry's own 2 KiB limit for repository fields.
+    let mid = "€".repeat(500);
+    for i in 0..60 {
+        let id = format!("s-{i}");
+        for (kind, text) in [
+            ("prompt", long.as_str()),
+            ("turn_end", long.as_str()),
+            ("tool_start", ""),
+        ] {
+            let ev = json!({"harness": "omp", "at": EPOCH + i, "repoRoot": mid, "repo": mid,
+                            "worktree": mid, "branch": mid, "task": "brain:t-1",
+                            "payload": {"session_id": id, "kind": kind, "text": text,
+                                        "cwd": format!("/{long}"), "model": long,
+                                        "tool": {"name": long, "input": long}}});
+            let res = api
+                .req("POST", "/v1/events", AGENTS)
+                .from(AGENTS_ADDR)
+                .body(ev.to_string())
+                .send()
+                .await;
+            assert_eq!(res.status, 204);
+        }
+    }
+    let answer = mcp_call(&api, "agents", json!({})).await;
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 64 << 10, "{}", text.len());
+    let doc: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(doc["total"], 60);
+    let shown = doc["sessions"].as_array().unwrap().len();
+    assert!((1..=50).contains(&shown), "{shown}");
+    assert_eq!(
+        doc["cut"],
+        format!("{shown} of 60 sessions listed; the rest are older")
+    );
+    for s in doc["sessions"].as_array().unwrap() {
+        assert!(s["last_message"].as_str().unwrap().len() <= 400);
+        for key in [
+            "title",
+            "cwd",
+            "repo",
+            "branch",
+            "worktree",
+            "model",
+            "current_tool",
+        ] {
+            let v = s[key].as_str().unwrap_or_else(|| panic!("{key}: {s}"));
+            assert!(v.len() <= 200 && v.ends_with('…'), "{key}: {v}");
+        }
+    }
+    // Newest first.
+    assert_eq!(doc["sessions"][0]["started_at"], "2023-11-14T22:13:20Z");
+    let id = doc["sessions"][0]["id"].as_str().unwrap().to_owned();
+    let one = mcp_call(&api, "agent", json!({"id": id})).await;
+    let text = one["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 64 << 10);
+    let one: Value = serde_json::from_str(text).unwrap();
+    for line in one["recent"].as_array().unwrap() {
+        assert!(line.as_str().unwrap().len() <= 300 + 40, "{line}");
+    }
+}

@@ -275,19 +275,42 @@ async fn events(
     ApiQuery(query): ApiQuery<EventsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let sid = sid_of(id)?;
+    let r = replay(&api.app, &sid, query.since.unwrap_or(0)).await?;
+    Ok(Json(json!({
+        "sid": sid,
+        "epoch": r.reply.summary.created_at,
+        "head": r.head,
+        "from": r.reply.from,
+        "reset": r.reply.reset,
+        "truncated": r.truncated,
+        "events": r.events,
+    })))
+}
+
+/// An ACP session's journal after `since`, as `acp.replayed` closed it.
+pub(super) struct Replay {
+    pub reply: AcpOpenReply,
+    pub head: u64,
+    pub truncated: bool,
+    pub events: Vec<JournalEvent>,
+}
+
+/// `acp.open` without `spawn`, read up to `acp.replayed`; the connection then closes,
+/// which detaches it. Nothing runs.
+pub(super) async fn replay(app: &AppState, sid: &str, since: u64) -> Result<Replay, ApiError> {
     let open = HubRequest::AcpOpen {
         rid: RID,
-        sid: sid.clone(),
-        since: query.since.unwrap_or(0),
+        sid: sid.to_owned(),
+        since,
         epoch: None,
         spawn: None,
     };
-    let replay = async {
-        let (mut conn, _) = connect(&api.app).await?;
+    let read = async {
+        let (mut conn, _) = connect(app).await?;
         let reply = conn.request(&open, RID).await.map_err(call_error)?;
         let reply: AcpOpenReply =
             serde_json::from_value(Value::Object(reply)).map_err(|_| bad_reply())?;
-        let mut events: Vec<Box<JournalEvent>> = Vec::new();
+        let mut events: Vec<JournalEvent> = Vec::new();
         loop {
             match conn.recv().await {
                 // An unknown kind decodes without its payload, so it is left out, as
@@ -295,29 +318,25 @@ async fn events(
                 Some(HubMessage::AcpEv { ev, .. }) if ev.body == EventBody::Unknown => {
                     tracing::warn!(seq = ev.seq, "unknown journal event not returned");
                 }
-                Some(HubMessage::AcpEv { ev, .. }) => events.push(ev),
+                Some(HubMessage::AcpEv { ev, .. }) => events.push(*ev),
                 Some(HubMessage::AcpReplayed {
                     head, truncated, ..
                 }) => {
-                    return Ok(json!({
-                        "sid": sid,
-                        "epoch": reply.summary.created_at,
-                        "head": head,
-                        "from": reply.from,
-                        "reset": reply.reset,
-                        "truncated": truncated,
-                        "events": events,
-                    }));
+                    return Ok(Replay {
+                        reply,
+                        head,
+                        truncated,
+                        events,
+                    });
                 }
                 Some(_) => {}
                 None => return Err(unavailable()),
             }
         }
     };
-    let body = timeout(REPLY_TIMEOUT, replay)
+    timeout(REPLY_TIMEOUT, read)
         .await
-        .unwrap_or_else(|_| Err(silent()))?;
-    Ok(Json(body))
+        .unwrap_or_else(|_| Err(silent()))
 }
 
 fn bad_reply() -> ApiError {

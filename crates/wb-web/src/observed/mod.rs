@@ -20,7 +20,8 @@ use wb_proto::hub::normalize_task;
 use wb_proto::state::State;
 
 use crate::util::{atomic_write, now_ms};
-use normalize::{Event, excerpt, normalize};
+pub(crate) use normalize::excerpt;
+use normalize::{Event, normalize};
 
 pub const OBS_SESSIONS_MAX: usize = 256;
 pub const OBS_TEXT_MAX: usize = 2 << 10;

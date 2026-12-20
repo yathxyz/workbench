@@ -5,6 +5,7 @@
 //! 401 before it can learn whether a path exists.
 
 mod listener;
+mod mcp;
 mod observed;
 mod oidc;
 mod sessions;
@@ -220,6 +221,7 @@ async fn save(registry: &Registry) {
 fn router(state: ApiState) -> Router {
     let v1 = Router::new()
         .merge(sessions::routes())
+        .merge(mcp::routes())
         .merge(observed::routes())
         .merge(stream::routes());
     Router::new()

@@ -47,7 +47,7 @@ pub(super) fn valid_session_id(s: &str) -> bool {
 
 /// `s` cut to at most `max` bytes, `…` included, without cutting a character. `max`
 /// must be at least 6.
-pub(super) fn excerpt(s: &str, max: usize) -> String {
+pub(crate) fn excerpt(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }

@@ -1415,6 +1415,7 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `GET /v1/observed` | read | `{sessions:[ObservedSession]}` (§3.8.3), live first, then by `lastAt`, newest first. |
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
 | `GET /v1/stream` | read | Server-sent events (§3.8.4). |
+| `POST /v1/mcp` | read | A read-only MCP server for a gateway, rules below. One JSON-RPC message per request, answered with JSON and no event stream; `GET` is 405. |
 | `POST /v1/sessions` | control | Starts an ACP agent. Body `{agent, cwd, host?, sid?, config?: {optionId: string\|boolean}, task?: string, policy?: Policy, worktree?: {branch, base?}}`. `sid` defaults to `api_` and 16 random hex digits. `host` absent, or the hub's own, starts it on the hub's host; another name must be one of the hub's `hosts` as its hello lists them, else 400 "no host H" (so a hub that predates §3.8.5 is never asked). 201 `{sid, session: Summary+state, configErrors:[{id, value, code, error}]}`; configuration and worktree rules below. A sid that an agent session has is 409 "session exists", and one that a shell has is 409 with the hub's `kind_mismatch`; that session is left as it is. Policy validation, including all regex compilation and limits, precedes spawn; invalid policy is 400 "bad body". |
 | `POST /v1/sessions/{sid}/prompt` | control | Body `{text, epoch?, submissionId?}` or `{blocks:[ContentBlock], epoch?, submissionId?}`, exactly one of `text` and `blocks`; `text` becomes one text block. Without `submissionId` this is `acp.prompt`. With it, this is `acp.submit_prompt`, `epoch` is required, and `text` must not be empty. 200 `{}`. |
 | `GET /v1/sessions/{sid}/epochs/{epoch}/prompt_receipts/{submissionId}` | control | `{accepted:true}` for accepted submissions, `{accepted:false}` for authoritative absence, or non-2xx when the history or dispatch outcome is unavailable. Uses the same token scope as submitting a prompt, even for a retired incarnation. |
@@ -1436,6 +1437,19 @@ A body that is not the JSON the endpoint takes, an unknown key included, is 400 
 A sid the control connection has not heard of is 404 "no session S" for `GET /v1/sessions/{sid}`, `POST /v1/sessions/{sid}/config` without a caller-supplied epoch, and `POST /v1/sessions/{sid}/policy`; DELETE asks the hub because a sid may have a creation in progress before its first Summary.
 The other endpoints ask the hub and answer with its error.
 The API starts no PTY and sends no PTY input: a shell on the mesh is what ssh is for.
+
+**The MCP endpoint.**
+It answers `initialize` (echoing a `protocolVersion` among `2025-06-18`, `2025-03-26` and `2024-11-05`, else the first, with `instructions`), `ping`, `tools/list` and `tools/call`, statelessly; the gateway forwards these with a bearer token as it does to brain's `POST /mcp`.
+A message without `id` is a notification: 202 with an empty body.
+Every other answer is HTTP 200 with a JSON-RPC result or error: `-32601` for an unknown method, `-32600` for a message that is not one object with a string `method`, `-32602` for an unknown tool or bad arguments; a body that is not JSON is 400 with `-32700`.
+A request with an `Origin` header is 403 "origin not allowed", since no browser is a client.
+There are two tools, both annotated `readOnlyHint: true`, each answering one text block that holds one JSON document with `generated_at` (RFC 3339 UTC) and `hub` (the hub's status):
+- `agents {include_ended?: boolean}`: the ACP sessions of the hub (`kind: "hub"`) and the observed sessions (`kind: "observed"`), live first, then by last activity, newest first; terminals are left out. Ended ones (hub: not alive; observed: `endedAt` set) are counted in `ended_not_listed` unless `include_ended` is true. `total` counts the sessions that match; at most 50 are listed.
+- `agent {id}`: one session by its id, the hub's sids looked up before the observed ids, with `recent`, up to 20 lines `"<time> <kind>: <text>"`, oldest first. For a hub session they come from its last 400 journal events, read as `GET /v1/sessions/{sid}/events` reads them, with one streamed message's chunks joined; its `last_message` comes from there too. An id that is neither is a tool error (`isError: true`).
+
+A session carries only the fields known of it: `id`, `kind`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `task`, `repo`, `branch`, `worktree`, `cwd`, `started_at`, `last_activity_at` (for the hub, the Summary's `updatedAt`), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
+`state` is §3.4.6's in plain words: `running` "working", `idle` "idle", `waiting_permission` "waiting for permission", `waiting_input` "waiting for an answer", `done` "finished its turn", `error` "failed", `detached` "stopped", `exited` "ended".
+Texts are put on one line and cut at a character boundary with `…`: messages and prompts to 400 bytes, activity lines to 300, the rest to 200. A document over 64 KiB loses its last sessions or oldest activity lines, and `cut` says how many remain.
 
 **Binding an action to the session the client saw.**
 Pass the observed `createdAt` as `epoch` (unsigned integer); a mismatch is HTTP 409 with `code:"stale"`, and nothing is sent to or changed in the replacement session.
