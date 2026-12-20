@@ -33,7 +33,7 @@ use tokio::sync::Mutex;
 
 use crate::AppState;
 use crate::http::{ApiError, ApiQuery, Body, Param, not_found};
-use crate::util::{atomic_create, atomic_write, sanitize_sid};
+use crate::util::{atomic_create, atomic_write, sanitize_sid, utc};
 
 /// The largest artifact or db PUT, in bytes (the board's cap).
 pub const ARTIFACT_MAX: usize = 32 << 20;
@@ -307,27 +307,6 @@ fn now_utc() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_secs());
     utc(secs)
-}
-
-/// `secs` since the epoch as `YYYY-MM-DDTHH:MM:SS` (UTC).
-fn utc(secs: u64) -> String {
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    // Howard Hinnant's civil-from-days.
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
-        rem / 3600,
-        rem / 60 % 60,
-        rem % 60
-    )
 }
 
 #[derive(Serialize)]
@@ -795,13 +774,6 @@ mod tests {
             Outcome::Conflict { head } => panic!("conflict at {head:?}"),
             Outcome::Bad(m) => panic!("bad: {m}"),
         }
-    }
-
-    #[test]
-    fn utc_formats_the_epoch_and_a_leap_day() {
-        assert_eq!(utc(0), "1970-01-01T00:00:00");
-        assert_eq!(utc(951_825_600), "2000-02-29T12:00:00");
-        assert_eq!(utc(1_792_368_000), "2026-10-19T00:00:00");
     }
 
     #[test]
