@@ -185,7 +185,7 @@ fn tools() -> Value {
             "name": "agents",
             "description": "Lists the coding-agent sessions Workbench knows on the owner's machines: \
     those its hub runs (kind \"hub\") and those agents on other hosts report (kind \"observed\"; \
-    hub_session names the hub session an observed one runs in, so the two are one agent). Each entry \
+    hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session has parent, that session's id, and subagent_type). Each entry \
     gives what is known of: host, agent program (harness) and model, state in plain words (working, \
     idle, waiting for permission, waiting for an answer, finished its turn, failed, stopped, ended), \
     a pending permission request or question, its task, repository, branch, worktree or directory, \
@@ -209,7 +209,7 @@ fn tools() -> Value {
         {
             "name": "agent",
             "description": "One coding-agent session in more detail, by the id agents gave: the \
-    same fields as agents, its last message, and its most recent activity (prompts, messages, tool \
+    same fields as agents (a worker still names its parent), its last message, and its most recent activity (prompts, messages, tool \
     calls, permission requests, errors) as up to 20 short plain-text lines, oldest first. The answer \
     is one JSON document; a cut text ends with … and a cut list says so. An id that is no session is \
     an error.",

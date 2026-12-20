@@ -2996,6 +2996,35 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
         "{recent:?}"
     );
 
+    // A worker of that session names its parent by the id the listing gives, and its
+    // agent type; the parent and the hub sessions carry neither.
+    let worker_event = json!({"harness": "omp", "at": EPOCH + 6_000,
+        "payload": {"session_id": "o-1", "kind": "subagent_start",
+                    "agent_id": "w1", "agent_type": "general-purpose"}});
+    let res = api
+        .req("POST", "/v1/events", AGENTS)
+        .from(AGENTS_ADDR)
+        .body(worker_event.to_string())
+        .send()
+        .await;
+    assert_eq!(res.status, 204);
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let sessions = doc["sessions"].as_array().unwrap();
+    let worker = sessions
+        .iter()
+        .find(|s| s["parent"] == observed_id.as_str())
+        .unwrap_or_else(|| panic!("no worker in {doc}"));
+    assert_eq!(worker["subagent_type"], "general-purpose");
+    for s in sessions.iter().filter(|s| s["id"] != worker["id"]) {
+        assert!(s.get("parent").is_none(), "{s}");
+        assert!(s.get("subagent_type").is_none(), "{s}");
+    }
+    let one = mcp_doc(&api, "agent", json!({"id": worker["id"]})).await;
+    assert_eq!(
+        (&one["session"]["parent"], &one["session"]["subagent_type"]),
+        (&json!(observed_id), &json!("general-purpose"))
+    );
+
     // A hub session in detail: its journal, read back with a bounded `since`.
     let before = api.hub.requests().len();
     let sent = tokio::spawn(
