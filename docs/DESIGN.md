@@ -1505,6 +1505,7 @@ An observed session is what the harnesses report about one agent session: a reco
   "harness": "claude",
   "at": 1763300000123,
   "wbSession": "n_k3m9x2",
+  "parent": { "harness": "omp", "session_id": "launcher-1" },
   "attach": { "kind": "claude", "id": "deadbeef" },
   "pid": 4242, "pidStart": 98765432,
   "projectRoot": "/home/alice/proj/x",
@@ -1517,6 +1518,11 @@ An observed session is what the harnesses report about one agent session: a reco
 - `harness` matches `^[a-z0-9-]{1,32}$`. Every other field but `payload` is optional and may be `null`; unknown fields are ignored.
 - `at` is the sender's wall clock in ms; absent, or later than the server's, it is the server's.
 - `wbSession` is the sender's `$WB_SESSION`, kept only when it is a sid (`^[A-Za-z0-9_-]{1,64}$`): the agent runs under the hub as that session.
+- `parent` names the session that started this one: `{harness, session_id, host?}` in the envelope, with the same harness and session ID rules as the event itself.
+  An omitted `host` means the reporting client's host; an explicit host must equal that same host, even if another host is known to Workbench.
+  For a top-level session, the first report with a valid parent fixes its observed ID on the record, even if that parent has not been reported, has ended or has been removed.
+  Later reports cannot change it; malformed references, self-parenting and references that would close a cycle through records already in the registry are ignored without refusing the event.
+  A report with `agent_id` ignores this field and its subagent still names its own top-level session as parent.
 - `task` is an optional task reference with the same validation as `SpawnAcp.task` and the envelope's 2,048-byte string limit before trimming.
   A valid string replaces the previous task; an empty trimmed string clears it.
   An absent, null or invalid value leaves the task unchanged; the rest of the report is processed.
@@ -1529,6 +1535,9 @@ An observed session is what the harnesses report about one agent session: a reco
 - **Refused with 400**, the registry unchanged: a body that is not such an object, a bad `harness`, `session_id` or `agent_id`, an unknown `kind` in a neutral event.
 - The host is the client's `host` (§3.8.1).
 
+`GET /v1/observed` and MCP `agents` still list live sessions first and the most recently active first.
+For ties, a top-level record sorts immediately before its same-session subagents; a reported parent does not override the activity order.
+
 ```ts
 type ObsKind = 'start'|'prompt'|'tool_start'|'tool_end'|'tool_fail'|'permission'|'permission_done'
              |'question'|'turn_end'|'subagent_start'|'subagent_end'|'note'|'end';
@@ -1536,7 +1545,7 @@ interface ObservedSession {
   id: string;            // "o_" + the first 16 hex digits of sha256(key)
   key: string;           // `${host}/${harness}/${sessionId}`, or `…/${sessionId}/${agentId}` for a subagent
   host: string; harness: string; sessionId: string;
-  parent: string|null;   // the id of the session that started this one; presently reported for subagents
+  parent: string|null;   // the observed id of the session that started this one, if known
   agentType: string|null;
   wbSession: string|null; pid: number|null; transcriptPath: string|null;
   attach: null|{kind:'claude'; id:string}|{kind:'tmux'; socket:string; pane:number};
@@ -1626,12 +1635,12 @@ The names in the codex column are those of the codex release the fixtures were t
 - on the registry's own host, a record with a `pid` whose `/proc/<pid>/stat` is gone or has another start time ends `process_gone`;
 - a record silent for `OBS_SILENT_END` ends `silent`;
 - a `start` from the same host, harness, pid and start time as another live top-level record ends that one `replaced`;
-- a parent's end ends its subagents `parent_ended`;
+- ending a top-level record ends its same-session subagents `parent_ended`, not any separate sessions that named it as their parent;
 - any event other than `end` makes an ended record live again;
 - an ended record is dropped `OBS_ENDED_KEEP` after `endedAt`. A host has at most `OBS_SESSIONS_MAX` records: at that many, its oldest ended one goes first, else its live one with the oldest `lastAt`. A host never makes room among another's records, so one that sends a flood of sessions loses only its own.
 
 **Persistence.** `<stateDir>/observed.json` (0600, atomic), `{"v":1,"sessions":[…]}`, written at most every `OBS_SAVE_EVERY` while something changed, when a shutdown begins, and once more after the last request has ended; that last save is missed when connections outlive the shutdown grace. So prompt excerpts are on disk. A file that does not parse, or has another `v`, is renamed `observed.json.bad-<ms>` with a warning, and the registry starts empty. A sweep runs right after loading.
-Old stored records without `attach` or the four repository fields load those fields as null; responses always serialize them. Events without repository fields and old records group by `project`, unchanged.
+The parent ID is saved with each record. Old stored records without `parent`, `attach` or the four repository fields load missing fields as null; responses always serialize them. Events without repository fields and old records group by `project`, unchanged.
 
 **Opening the existing terminal.** A spawning browser `/pty` `open` can name `attach:<ObservedSession.id>` instead of `cmd`; the presence of both fields, even `cmd:""` or `cmd:null`, is refused. The web looks the record up; it refuses an unset `attachCommand`, an unknown or ended record, a record without `attach`, and any unsafe address. It revalidates the command path, attach fields and host (`^[A-Za-z0-9.-]{1,64}$`, containing no `..`) at the command boundary, including records loaded from disk. The hub's default shell runs `<attachCommand> <host>:claude:<id>` or `<attachCommand> <host>:tmux:<pane>:<socket>`; a browser shell override is ignored for attachment. For example, `/run/current-system/sw/bin/attach-agent devbox:claude:deadbeef` or `/run/current-system/sw/bin/attach-agent devbox:tmux:7:/tmp/tmux-1000/default`. Every address matches `^[A-Za-z0-9.-]+:[a-z]+:[A-Za-z0-9._/:-]+$` and contains no `..`; the latter prevents nushell's multi-dot path expansion. Both shell words are unquoted and contain no shell syntax. The command receives exactly **one argument**, the address, and carries the terminal over **stdio**; it chooses how to reach that host. Closing the terminal detaches the viewer and must leave the agent running. Without `spawn:true`, `attach` is ignored and the existing no-spawn rule holds.
 An implementation can run `claude attach ID` or `tmux -S SOCKET attach-session -t %PANE`, locally or over ssh to HOST. It must detach on close rather than end that underlying session.

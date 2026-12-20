@@ -6,6 +6,7 @@ mod normalize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::ops::Bound::{Included, Unbounded};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,7 +22,7 @@ use wb_proto::state::State;
 
 use crate::util::{atomic_write, now_ms};
 pub(crate) use normalize::excerpt;
-use normalize::{Event, normalize};
+use normalize::{Event, normalize, valid_session_id};
 
 pub const OBS_SESSIONS_MAX: usize = 256;
 pub const OBS_TEXT_MAX: usize = 2 << 10;
@@ -342,13 +343,9 @@ impl Entry {
         self.s.state = derive(&self.s, self.facts.turn);
     }
 
-    /// Whether `self` is a live subagent of the top-level record `top`.
-    fn is_live_child_of(&self, top: &ObservedSession) -> bool {
-        self.is_live()
-            && self.s.parent.is_some()
-            && self.s.host == top.host
-            && self.s.harness == top.harness
-            && self.s.session_id == top.session_id
+    /// A reported parent does not make a session a harness subagent.
+    fn is_top_level(&self) -> bool {
+        self.s.key.split('/').nth(3).is_none()
     }
 }
 
@@ -380,6 +377,7 @@ fn id_of(key: &str) -> String {
 /// The optional envelope metadata of an event.
 struct Envelope {
     at: u64,
+    parent: Option<Value>,
     wb_session: Option<String>,
     /// Outer `None` leaves the task alone; `Some(None)` clears it.
     task: Option<Option<String>>,
@@ -397,6 +395,7 @@ struct Envelope {
 impl Envelope {
     fn read(body: &mut Map<String, Value>, now_ms: u64) -> Self {
         let task = body.remove("task").and_then(read_task);
+        let parent = body.remove("parent");
         let str_of = |k: &str| body.get(k).and_then(Value::as_str);
         Self {
             // Never later than this clock: a sender cannot date its records ahead of
@@ -405,6 +404,7 @@ impl Envelope {
                 .get("at")
                 .and_then(Value::as_u64)
                 .map_or(now_ms, |at| at.min(now_ms)),
+            parent,
             wb_session: str_of("wbSession")
                 .filter(|s| crate::util::sanitize_sid(s) == *s && !s.is_empty())
                 .map(str::to_owned),
@@ -445,6 +445,23 @@ fn valid_harness(s: &str) -> bool {
     (1..=32).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The reporting token may only name a parent on its own host.
+fn read_parent(host: &str, value: &Value) -> Option<String> {
+    let parent = value.as_object()?;
+    if parent.get("host").is_some_and(|v| v.as_str() != Some(host)) {
+        return None;
+    }
+    let harness = parent
+        .get("harness")?
+        .as_str()
+        .filter(|h| valid_harness(h))?;
+    let sid = parent
+        .get("session_id")?
+        .as_str()
+        .filter(|s| valid_session_id(s))?;
+    Some(id_of(&format!("{host}/{harness}/{sid}")))
 }
 
 #[derive(Default)]
@@ -506,6 +523,24 @@ impl Inner {
         }
     }
 
+    fn find_id(&self, id: &str) -> Option<&Entry> {
+        self.records.values().find(|e| e.s.id == id)
+    }
+
+    fn accepts_parent<'a>(&'a self, id: &str, mut parent: &'a str) -> bool {
+        // Missing parents are allowed. Bound the walk even if the saved file had a cycle.
+        for _ in 0..=self.records.len() {
+            if parent == id {
+                return false;
+            }
+            let Some(next) = self.find_id(parent).and_then(|e| e.s.parent.as_deref()) else {
+                return true;
+            };
+            parent = next;
+        }
+        false
+    }
+
     /// Ends the live record `key`, and with a top-level one its live subagents.
     fn end(&mut self, key: &str, reason: EndReason, at: u64) {
         let Some(e) = self.records.get_mut(key).filter(|e| e.is_live()) else {
@@ -517,13 +552,15 @@ impl Inner {
         e.s.tool = None;
         e.facts.turn = Turn::None;
         e.refresh();
-        let top = (e.s.parent.is_none()).then(|| e.s.clone());
+        let top = e.is_top_level();
         self.touch(key);
-        if let Some(top) = top {
+        if top {
+            let prefix = format!("{key}/");
             let children: Vec<String> = self
                 .records
-                .iter()
-                .filter(|(_, c)| c.is_live_child_of(&top))
+                .range::<str, _>((Included(prefix.as_str()), Unbounded))
+                .take_while(|(k, _)| k.starts_with(&prefix))
+                .filter(|(_, c)| c.is_live())
                 .map(|(k, _)| k.clone())
                 .collect();
             for k in children {
@@ -540,10 +577,20 @@ impl Inner {
             None => (top_key, None),
         };
         let at = env.at;
-        if !self.records.contains_key(&key) {
+        let existing = self.records.get(&key);
+        let new_id = existing.is_none().then(|| id_of(&key));
+        let reported_parent = env.parent.as_ref().and_then(|value| {
+            if parent_key.is_some() || existing.is_some_and(|e| e.s.parent.is_some()) {
+                return None;
+            }
+            let id = existing.map(|e| &e.s.id).or(new_id.as_ref())?;
+            let parent = read_parent(host, value)?;
+            self.accepts_parent(id, &parent).then_some(parent)
+        });
+        if let Some(id) = new_id {
             self.shrink(host, OBS_SESSIONS_MAX - 1);
             let s = ObservedSession {
-                id: id_of(&key),
+                id,
                 key: key.clone(),
                 host: host.to_owned(),
                 harness: harness.to_owned(),
@@ -594,6 +641,7 @@ impl Inner {
                 *slot = v;
             }
         };
+        take(&mut s.parent, reported_parent);
         take(&mut s.cwd, ev.cwd);
         take(&mut s.transcript_path, ev.transcript_path);
         take(&mut s.model, ev.model);
@@ -689,7 +737,7 @@ impl Inner {
             s.tail.drain(..extra);
         }
         e.refresh();
-        let replaces = (ev.kind == ObsKind::Start && e.s.parent.is_none())
+        let replaces = (ev.kind == ObsKind::Start && e.is_top_level())
             .then(|| e.s.pid.zip(e.facts.pid_start))
             .flatten();
         self.touch(&key);
@@ -703,7 +751,7 @@ impl Inner {
                 .filter(|(k, o)| {
                     **k != key
                         && o.is_live()
-                        && o.s.parent.is_none()
+                        && o.is_top_level()
                         && o.s.host == host
                         && o.s.harness == harness
                         && o.s.pid == Some(pid)
@@ -892,17 +940,24 @@ impl Registry {
         let mut all: Vec<ObservedSession> = inner.records.values().map(|e| e.s.clone()).collect();
         drop(inner);
         all.sort_by(|a, b| {
-            (a.ended_at.is_some(), b.last_at, &a.id).cmp(&(b.ended_at.is_some(), a.last_at, &b.id))
+            (a.ended_at.is_some(), b.last_at)
+                .cmp(&(b.ended_at.is_some(), a.last_at))
+                // Same-session subagents share their top-level record's activity time
+                // when they report. Group those ties by session, with the top first.
+                .then_with(|| {
+                    (&a.host, &a.harness, &a.session_id, &a.key).cmp(&(
+                        &b.host,
+                        &b.harness,
+                        &b.session_id,
+                        &b.key,
+                    ))
+                })
         });
         all
     }
 
     pub fn get(&self, id: &str) -> Option<ObservedSession> {
-        self.lock()
-            .records
-            .values()
-            .find(|e| e.s.id == id)
-            .map(|e| e.s.clone())
+        self.lock().find_id(id).map(|e| e.s.clone())
     }
 
     /// The ending rules of §3.8.3.

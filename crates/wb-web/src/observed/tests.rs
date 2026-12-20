@@ -362,17 +362,18 @@ fn subagent_events_go_to_the_subagent_record() {
     assert_eq!(sub.last_message.as_deref(), Some("3 hits"));
     assert!(top(&f.reg).ended_at.is_none());
 
-    // A parent's end ends its live subagents, and only those.
+    // A session that has a reported parent still ends its own subagents.
     feed(
         &f.reg,
-        &[
-            (
-                "SubagentStart",
-                json!({"agent_id": "a2", "agent_type": "x"}),
-            ),
-            ("SessionEnd", json!({"reason": "other"})),
-        ],
+        &[(
+            "SubagentStart",
+            json!({"agent_id": "a2", "agent_type": "x"}),
+        )],
     );
+    let mut end = claude("s1", T0 + 5, "SessionEnd", json!({"reason": "other"}));
+    end["parent"] = json!({"harness": "omp", "session_id": "launcher"});
+    f.reg.ingest(HOST, end, NOW).unwrap();
+    assert_eq!(top(&f.reg).parent, Some(id_of("devbox/omp/launcher")));
     let a1 = by_key(&f.reg, "devbox/claude/s1/a1");
     let a2 = by_key(&f.reg, "devbox/claude/s1/a2");
     assert_eq!(a1.end_reason, Some(EndReason::SessionEnd));
@@ -388,6 +389,7 @@ fn a_start_from_the_same_process_replaces_the_session() {
         let mut ev = claude(sid, T0, "SessionStart", json!({"source": "clear"}));
         ev["pid"] = json!(pid);
         ev["pidStart"] = json!(pid_start);
+        ev["parent"] = json!({"harness": "omp", "session_id": "launcher"});
         f.reg.ingest(host, ev, NOW).unwrap();
     };
     start("s1", PID, START, HOST);
@@ -775,6 +777,138 @@ fn neutral_events_from_an_unknown_harness() {
 }
 
 #[test]
+fn neutral_batch_worker_reports_title_model_and_outcome() {
+    let f = fx();
+    for (sid, reason) in [("one", "ok"), ("two", "failed")] {
+        f.reg
+            .ingest(
+                HOST,
+                json!({"harness": "omp", "payload": {
+                    "session_id": sid, "kind": "prompt", "text": "Build the docs", "model": "m1"
+                }}),
+                NOW,
+            )
+            .unwrap();
+        let key = format!("devbox/omp/{sid}");
+        let started = by_key(&f.reg, &key);
+        assert_eq!(started.title, "Build the docs");
+        assert_eq!(started.model.as_deref(), Some("m1"));
+        assert_eq!(started.state, State::Running);
+        f.reg
+            .ingest(
+                HOST,
+                json!({"harness": "omp", "payload": {
+                    "session_id": sid, "kind": "end", "reason": reason
+                }}),
+                NOW,
+            )
+            .unwrap();
+        let ended = by_key(&f.reg, &key);
+        assert_eq!(ended.state, State::Exited);
+        assert_eq!(ended.end_reason, Some(EndReason::SessionEnd));
+        assert_eq!(ended.tail.last().unwrap().text, reason);
+    }
+}
+
+#[test]
+fn first_valid_reported_parent_sticks_even_if_unseen() {
+    let f = fx();
+    let post = |parent: Value| {
+        let mut ev = claude("s1", T0, "SessionStart", json!({}));
+        ev["parent"] = parent;
+        f.reg.ingest(HOST, ev, NOW).unwrap();
+        top(&f.reg)
+    };
+    feed(&f.reg, &[("SessionStart", json!({}))]);
+    assert_eq!(top(&f.reg).parent, None);
+    for invalid in [
+        json!(false),
+        json!({"harness": 5, "session_id": "launcher"}),
+        json!({"harness": "Omp", "session_id": "launcher"}),
+        json!({"harness": "omp", "session_id": []}),
+        json!({"harness": "omp", "session_id": "invalid/id"}),
+        json!({"harness": "omp"}),
+        json!({"harness": "omp", "session_id": "launcher", "host": null}),
+        json!({"harness": "claude", "session_id": "s1"}),
+    ] {
+        let prev = top(&f.reg).counts.events;
+        let s = post(invalid);
+        assert_eq!(s.parent, None);
+        assert_eq!(s.counts.events, prev + 1);
+    }
+    let launcher = json!({"harness": "omp", "session_id": "launcher"});
+    let parent = post(launcher).parent;
+    assert_eq!(parent, Some(id_of("devbox/omp/launcher")));
+    assert_eq!(
+        post(json!({"harness": "omp", "session_id": "another"})).parent,
+        parent
+    );
+
+    // A separate session is not ended or touched when its reported parent reports.
+    f.reg
+        .ingest(
+            HOST,
+            json!({"harness": "omp", "at": T0 + 1, "payload": {
+                "session_id": "launcher", "kind": "end"
+            }}),
+            NOW,
+        )
+        .unwrap();
+    let child = top(&f.reg);
+    assert_eq!(child.parent, parent);
+    assert_eq!((child.ended_at, child.last_at), (None, T0));
+}
+
+#[test]
+fn reported_parent_does_not_close_a_cycle() {
+    let f = fx();
+    let post = |sid: &str, parent: &str| {
+        f.reg
+            .ingest(
+                HOST,
+                json!({"harness": "omp", "parent": {"harness": "omp", "session_id": parent},
+                       "payload": {"session_id": sid, "kind": "start"}}),
+                NOW,
+            )
+            .unwrap();
+        by_key(&f.reg, &format!("devbox/omp/{sid}"))
+    };
+    let a = post("a", "b");
+    let b = post("b", "a");
+    assert_eq!(a.parent.as_deref(), Some(b.id.as_str()));
+    assert_eq!(b.parent, None);
+    let b = post("b", "c");
+    let c = post("c", "a");
+    assert_eq!(b.parent.as_deref(), Some(c.id.as_str()));
+    assert_eq!(c.parent, None);
+}
+
+#[test]
+fn reported_parent_can_name_an_ended_or_swept_session() {
+    let f = fx();
+    f.reg
+        .ingest(HOST, claude("s1", T0, "SessionEnd", json!({})), NOW)
+        .unwrap();
+    let when = T0 + OBS_ENDED_KEEP.as_millis() as u64;
+    let post = |sid: &str, now| {
+        f.reg
+            .ingest(
+                HOST,
+                json!({"harness": "omp", "parent": {"harness": "claude", "session_id": "s1"},
+                       "payload": {"session_id": sid, "kind": "start"}}),
+                now,
+            )
+            .unwrap();
+        by_key(&f.reg, &format!("devbox/omp/{sid}")).parent
+    };
+    let parent = top(&f.reg).id;
+    assert_eq!(post("before", NOW).as_deref(), Some(parent.as_str()));
+    f.reg.sweep(when);
+    assert!(f.reg.get(&parent).is_none());
+    assert_eq!(post("after", when).as_deref(), Some(parent.as_str()));
+}
+
+#[test]
 fn envelope_fields_are_untrusted() {
     let f = fx();
     let mut ev = claude("s1", T0, "SessionStart", json!({"host": "evil"}));
@@ -1134,6 +1268,34 @@ fn save_and_load_round_trip() {
     f.process(PID, START + 1);
     again.sweep(T0 + 12);
     assert_eq!(top(&again).end_reason, Some(EndReason::ProcessGone));
+}
+
+#[test]
+fn reported_parent_survives_storage_and_old_records_default_to_null() {
+    let f = fx();
+    f.process(PID, START);
+    let parent = |sid: &str| {
+        let mut ev = claude("s1", T0, "SessionStart", json!({}));
+        ev["parent"] = json!({"harness": "omp", "session_id": sid});
+        ev
+    };
+    f.reg.ingest(HOST, parent("launcher"), NOW).unwrap();
+    f.reg.save().unwrap();
+    let loaded = f.reload(T0 + 1);
+    loaded.ingest(HOST, parent("other"), NOW).unwrap();
+    assert_eq!(top(&loaded).parent, Some(id_of("devbox/omp/launcher")));
+
+    let path = f.dir.path().join(FILE);
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["sessions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("parent");
+    fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let old = f.reload(T0 + 1);
+    assert_eq!(top(&old).parent, None);
+    old.ingest(HOST, parent("other"), NOW).unwrap();
+    assert_eq!(top(&old).parent, Some(id_of("devbox/omp/other")));
 }
 
 #[test]

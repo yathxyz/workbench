@@ -19,7 +19,7 @@ pub fn routes() -> Router<ApiState> {
         .route("/observed/{id}", get(one))
 }
 
-/// Files one event under the client's host; a host named in the event is ignored.
+/// Files one event with the client's host as both its source and the only allowed parent host.
 async fn ingest(
     Events(client): Events,
     State(api): State<ApiState>,
