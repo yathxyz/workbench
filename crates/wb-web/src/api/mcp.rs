@@ -185,7 +185,7 @@ fn tools() -> Value {
             "name": "agents",
             "description": "Lists the coding-agent sessions Workbench knows on the owner's machines: \
     those its hub runs (kind \"hub\") and those agents on other hosts report (kind \"observed\"; \
-    hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session has parent, that session's id, and subagent_type). Each entry \
+    hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session can name that session's id as parent and have a subagent_type). Each entry \
     gives what is known of: host, agent program (harness) and model, state in plain words (working, \
     idle, waiting for permission, waiting for an answer, finished its turn, failed, stopped, ended), \
     a pending permission request or question, its task, repository, branch, worktree or directory, \

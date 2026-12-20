@@ -21,10 +21,11 @@ use wb_proto::journal::{EventBody, JournalEvent};
 use wb_proto::policy::Policy;
 
 const EPOCH: u64 = 1_700_000_000_000;
-/// The tokens of the three clients [`Api::start`] configures.
+/// The tokens of the clients [`Api::start`] configures.
 const OWNER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const READER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const AGENTS: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+const LAPTOP_AGENTS: &str = "4444444444444444444444444444444444444444444444444444444444444444";
 /// The only address the `agents` client's token is taken from.
 const AGENTS_ADDR: &str = "127.0.0.9";
 
@@ -64,6 +65,11 @@ impl Api {
                 "scopes": ["events"],
                 "host": "devbox",
                 "address": AGENTS_ADDR,
+            },
+            "laptop-agents": {
+                "tokenFile": file("laptop-agents", LAPTOP_AGENTS),
+                "scopes": ["events"],
+                "host": "laptop",
             },
         });
         let web = Web::start_with(&hub.path, |cfg| {
@@ -2597,6 +2603,116 @@ async fn mcp_doc(api: &Api, name: &str, args: Value) -> Value {
     assert_eq!(content.len(), 1, "{answer}");
     assert_eq!(content[0]["type"], "text");
     serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn reported_parents_are_visible_in_rest_and_mcp() {
+    let api = Api::start().await;
+    let post = |event: Value| {
+        api.req("POST", "/v1/events", AGENTS)
+            .from(AGENTS_ADDR)
+            .body(event.to_string())
+    };
+    for event in [
+        json!({"harness": "claude", "at": EPOCH, "payload": {
+            "session_id": "launcher", "hook_event_name": "SessionStart"
+        }}),
+        json!({"harness": "omp", "at": EPOCH + 1,
+               "parent": {"harness": "claude", "session_id": "launcher"},
+               "payload": {"session_id": "worker", "kind": "start"}}),
+        json!({"harness": "omp", "at": EPOCH + 2,
+               "parent": {"harness": "claude", "session_id": "launcher"},
+               "payload": {"session_id": "worker", "agent_id": "worker", "kind": "subagent_start"}}),
+        json!({"harness": "omp", "at": EPOCH + 2,
+               "payload": {"session_id": "worker.1", "kind": "start"}}),
+    ] {
+        assert_eq!(post(event).send().await.status, 204);
+    }
+    let list = api.get("/v1/observed").await.json();
+    let sessions = list["sessions"].as_array().unwrap();
+    let keys: Vec<_> = sessions
+        .iter()
+        .map(|s| s["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "devbox/omp/worker",
+            "devbox/omp/worker/worker",
+            "devbox/omp/worker.1",
+            "devbox/claude/launcher"
+        ]
+    );
+    assert_eq!(sessions[0]["parent"], sessions[3]["id"]);
+    assert_eq!(sessions[1]["parent"], sessions[0]["id"]);
+
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let mcp_sessions = doc["sessions"].as_array().unwrap();
+    let ids: Vec<_> = mcp_sessions.iter().map(|s| &s["id"]).collect();
+    assert_eq!(ids, sessions.iter().map(|s| &s["id"]).collect::<Vec<_>>());
+    assert_eq!(mcp_sessions[0]["parent"], sessions[3]["id"]);
+    assert_eq!(mcp_sessions[1]["parent"], sessions[0]["id"]);
+    let one = mcp_doc(&api, "agent", json!({"id": sessions[0]["id"]})).await;
+    assert_eq!(one["session"]["parent"], sessions[3]["id"]);
+}
+
+#[tokio::test]
+async fn an_events_token_can_only_name_a_parent_on_its_host() {
+    fn find<'a>(doc: &'a Value, key: &str) -> &'a Value {
+        doc["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == key)
+            .unwrap()
+    }
+
+    let api = Api::start().await;
+    let post = |token, addr, event: Value| {
+        api.req("POST", "/v1/events", token)
+            .from(addr)
+            .body(event.to_string())
+    };
+    let start = json!({"harness": "omp", "payload": {"session_id": "launcher", "kind": "start"}});
+    assert_eq!(
+        post(LAPTOP_AGENTS, "127.0.0.1", start.clone())
+            .send()
+            .await
+            .status,
+        204
+    );
+    assert_eq!(post(AGENTS, AGENTS_ADDR, start).send().await.status, 204);
+    let list = || async { api.get("/v1/observed").await.json() };
+
+    // The top-level host is also untrusted and cannot make the cross-host parent valid.
+    let mut event = json!({"harness": "omp", "host": "laptop",
+        "parent": {"harness": "omp", "session_id": "launcher", "host": "laptop"},
+        "payload": {"session_id": "worker", "kind": "start"}});
+    assert_eq!(
+        post(AGENTS, AGENTS_ADDR, event.clone()).send().await.status,
+        204
+    );
+    let doc = list().await;
+    assert_eq!(find(&doc, "devbox/omp/worker")["parent"], Value::Null);
+
+    // Malformed optional metadata also leaves the event accepted.
+    event["parent"] = json!({"harness": "omp", "session_id": "launcher", "host": 7});
+    assert_eq!(
+        post(AGENTS, AGENTS_ADDR, event.clone()).send().await.status,
+        204
+    );
+    assert_eq!(
+        find(&list().await, "devbox/omp/worker")["parent"],
+        Value::Null
+    );
+
+    event["parent"]["host"] = json!("devbox");
+    assert_eq!(post(AGENTS, AGENTS_ADDR, event).send().await.status, 204);
+    let doc = list().await;
+    assert_eq!(
+        find(&doc, "devbox/omp/worker")["parent"],
+        find(&doc, "devbox/omp/launcher")["id"]
+    );
 }
 
 /// Every hub request the API made is a connection's start or a read-only `acp.open`.
