@@ -32,7 +32,8 @@ const LIST_MAX: usize = 50;
 const RECENT_MAX: usize = 20;
 /// Journal events read back for a hub session's recent activity.
 const REPLAY_EVENTS: u64 = 400;
-/// The serialised JSON document of one tool answer, in bytes at most.
+/// One tool answer's JSON document, in bytes at most once it is escaped as the text of
+/// the JSON-RPC answer.
 const ANSWER_MAX: usize = 64 << 10;
 /// Text caps, in bytes; a cut text ends with `…`.
 const MESSAGE_MAX: usize = 400;
@@ -425,11 +426,17 @@ fn agents(app: &AppState, include_ended: bool) -> String {
             );
         }
         let text = Value::Object(doc.clone()).to_string();
-        if text.len() <= ANSWER_MAX || sessions.is_empty() {
+        if fits(&text) || sessions.is_empty() {
             return text;
         }
         sessions.pop();
     }
+}
+
+/// Whether `text` stays within [`ANSWER_MAX`] as a JSON string, its quotes, backslashes
+/// and control characters escaped.
+fn fits(text: &str) -> bool {
+    Value::String(text.to_owned()).to_string().len() <= ANSWER_MAX
 }
 
 /// One session in detail, or `None` when no session has the id. Hub sessions are looked
@@ -446,6 +453,11 @@ async fn agent(app: &AppState, id: &str) -> Option<String> {
         let mut session = entry.fields;
         match replay(app, id, head.saturating_sub(REPLAY_EVENTS)).await {
             Ok(r) => {
+                // The newest event, not the Summary's change time, which a viewer
+                // attaching, as this replay does, also moves.
+                if let Some(ev) = r.events.last() {
+                    session.insert("last_activity_at".into(), rfc3339(ev.ts).into());
+                }
                 let lines = activity(&r.events);
                 if let Some((_, _, text)) = lines.iter().rev().find(|(_, k, _)| *k == "message") {
                     session.insert("last_message".into(), line(text, MESSAGE_MAX).into());
@@ -490,7 +502,7 @@ async fn agent(app: &AppState, id: &str) -> Option<String> {
             );
         }
         let text = Value::Object(doc.clone()).to_string();
-        if text.len() <= ANSWER_MAX || keep == 0 {
+        if fits(&text) || keep == 0 {
             return Some(text);
         }
         keep -= 1;

@@ -3072,6 +3072,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
         .to_owned();
     let one: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(one["session"]["last_message"], "I will run the tests.");
+    // The newest event, not the Summary's change time.
+    assert_eq!(one["session"]["last_activity_at"], "2023-11-14T22:13:25Z");
     assert_eq!(one["session"]["state"], "waiting for permission");
     assert_eq!(
         one["recent"],
@@ -3098,9 +3100,11 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_answers_are_bounded() {
     let api = Api::start().await;
-    let long = "€".repeat(2000);
+    // Quotes and backslashes are escaped twice in the answer: once in the document,
+    // once more as the text of the JSON-RPC answer.
+    let long = "\"\\€".repeat(700);
     // Under the registry's own 2 KiB limit for repository fields.
-    let mid = "€".repeat(500);
+    let mid = "\"\\€".repeat(300);
     for i in 0..60 {
         let id = format!("s-{i}");
         for (kind, text) in [
@@ -3122,9 +3126,15 @@ async fn mcp_answers_are_bounded() {
             assert_eq!(res.status, 204);
         }
     }
-    let answer = mcp_call(&api, "agents", json!({})).await;
+    let call = |name: &str, args: Value| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": name, "arguments": args}})
+    };
+    let res = mcp(&api, READER, call("agents", json!({}))).await;
+    // The whole HTTP answer: the escaped document and the JSON-RPC envelope.
+    assert!(res.body.len() <= (64 << 10) + 100, "{}", res.body.len());
+    let answer = res.json();
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.len() <= 64 << 10, "{}", text.len());
     let doc: Value = serde_json::from_str(text).unwrap();
     assert_eq!(doc["total"], 60);
     let shown = doc["sessions"].as_array().unwrap().len();
@@ -3151,9 +3161,10 @@ async fn mcp_answers_are_bounded() {
     // Newest first.
     assert_eq!(doc["sessions"][0]["started_at"], "2023-11-14T22:13:20Z");
     let id = doc["sessions"][0]["id"].as_str().unwrap().to_owned();
-    let one = mcp_call(&api, "agent", json!({"id": id})).await;
+    let res = mcp(&api, READER, call("agent", json!({"id": id}))).await;
+    assert!(res.body.len() <= (64 << 10) + 100, "{}", res.body.len());
+    let one = res.json();
     let text = one["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.len() <= 64 << 10);
     let one: Value = serde_json::from_str(text).unwrap();
     for line in one["recent"].as_array().unwrap() {
         assert!(line.as_str().unwrap().len() <= 300 + 40, "{line}");
