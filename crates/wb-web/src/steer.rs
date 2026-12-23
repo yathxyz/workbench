@@ -412,7 +412,7 @@ mod tests {
     /// The host `devbox` runs the session `s` and its sub-agent `a1`.
     fn world() -> World {
         let dir = tempfile::tempdir().unwrap();
-        let registry = Registry::load(dir.path(), "hub", dir.path(), 0);
+        let registry = Registry::load(dir.path(), "hub", dir.path(), 0, Default::default());
         let w = World {
             steer: Steer::default(),
             registry,
