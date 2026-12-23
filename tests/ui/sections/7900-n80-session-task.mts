@@ -39,7 +39,7 @@ await section('N80', async () => {
     check('N80: the default groups by repository and a session without a task adds no detail line',
       await group('link') === 'n80/one' && await group('none') === 'n80/one' && await group('other') === 'n80/two' && !await taskValue.count());
     check('N80: repository headers supply the root labels, including an empty repository name',
-      !await repoLabel('link') && !await repoLabel('other') && await group('empty') === '' && await group('literal') === 'No task');
+      (await repoLabel('link')).startsWith('one') && (await repoLabel('other')).startsWith('two') && !await repoLabel('empty') && await group('empty') === '' && await group('literal') === 'No task');
     const literalRepo = await headings.filter({ hasText: /^No task$/ }).elementHandle();
     await row('link').click();
     const short = await row('link').locator('.mesh-task').evaluate(e => ({ text: e.textContent, clipped: e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis' }));
@@ -50,11 +50,11 @@ await section('N80', async () => {
     const heads = await headings.allTextContents();
     check('N80: g groups the same task across repositories and labels both roots',
       await group('link') === url && await group('other') === url && heads.filter(h => h === url).length === 1
-      && (await repoLabel('link')).includes('n80/one') && (await repoLabel('other')).includes('n80/two'), heads);
+      && (await repoLabel('link')).startsWith('one') && (await repoLabel('other')).startsWith('two'), heads);
     check('N80: descendants stay in the root task group and only the cross-repository child repeats a repository label',
       await group('same-child') === url && await group('cross-child') === url
       && await row('same-child').getAttribute('data-depth') === '1' && await row('cross-child').getAttribute('data-depth') === '1'
-      && !await repoLabel('same-child') && (await repoLabel('cross-child')).includes('n80/two'));
+      && !await repoLabel('same-child') && (await repoLabel('cross-child')).startsWith('two'));
     check('N80: literal "No task" and the last taskless group have distinct headings, neither reused from repository mode',
       await group('literal') === 'No task' && !await inLastGroup('literal') && heads.filter(h => h === 'No task').length === 2
       && heads.at(-1) === 'No task' && await inLastGroup('none') && await inLastGroup('empty')
@@ -63,8 +63,8 @@ await section('N80', async () => {
     await toggle();
     check('N80: g restores repository groups, labels and nesting',
       await group('link') === 'n80/one' && await group('other') === 'n80/two' && await group('empty') === ''
-      && !await repoLabel('link') && !await repoLabel('other') && !await repoLabel('same-child')
-      && await group('cross-child') === 'n80/one' && (await repoLabel('cross-child')).includes('n80/two'));
+      && (await repoLabel('link')).startsWith('one') && (await repoLabel('other')).startsWith('two') && !await repoLabel('same-child')
+      && await group('cross-child') === 'n80/one' && (await repoLabel('cross-child')).startsWith('two'));
 
     for (const text of ['javascript:alert(1)', '<b>not markup</b>', https + '/ followed by words']) {
       await report('link', { task: text }, 'note');

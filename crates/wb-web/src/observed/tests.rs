@@ -1785,3 +1785,33 @@ fn a_running_session_says_what_it_does() {
     let omp = by_key(&f.reg, "devbox/omp/o1");
     assert_eq!(omp.doing.as_deref(), Some("Running the tests"));
 }
+
+#[test]
+fn a_worker_that_hands_back_its_report_has_ended() {
+    let f = fx();
+    let hand_back = |agent: Option<&str>, success: bool| {
+        let mut call = json!({"tool_name": "SubagentHandback",
+            "tool_input": {"message": "3 hits"}, "tool_response": {"success": success}});
+        if let Some(agent) = agent {
+            call["agent_id"] = json!(agent);
+        }
+        feed(&f.reg, &[("PostToolUse", call)]);
+    };
+    // As from a worker in the foreground: neither a start nor a stop.
+    let work = ("PreToolUse", json!({"agent_id": "a1", "tool_name": "WebFetch"}));
+    feed(&f.reg, std::slice::from_ref(&work));
+    let worker = || by_key(&f.reg, "devbox/claude/s1/a1");
+    hand_back(Some("a1"), false);
+    assert_eq!(worker().state, State::Running);
+    hand_back(Some("a1"), true);
+    assert_eq!(worker().state, State::Exited);
+    assert_eq!(worker().last_message.as_deref(), Some("3 hits"));
+    // The stop of one in the background comes after it.
+    feed(&f.reg, &[("SubagentStop", json!({"agent_id": "a1"}))]);
+    assert_eq!(worker().state, State::Exited);
+    // Given new work, it runs again.
+    feed(&f.reg, &[work]);
+    assert_eq!(worker().state, State::Running);
+    hand_back(None, true);
+    assert!(top(&f.reg).ended_at.is_none());
+}

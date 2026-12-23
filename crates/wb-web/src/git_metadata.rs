@@ -204,6 +204,12 @@ fn resolve(base: &Path, value: &str) -> io::Result<PathBuf> {
     fs::canonicalize(base.join(value))
 }
 
+/// The name and the root of the repository that `dir` of this host is in.
+pub fn repo_at(dir: &Path) -> Option<(String, String)> {
+    let found = derive(dir).ok()?;
+    found.repo.zip(found.repo_root)
+}
+
 fn derive(cwd: &Path) -> io::Result<Metadata> {
     let cwd = fs::canonicalize(cwd)?;
     if !cwd.is_dir() {

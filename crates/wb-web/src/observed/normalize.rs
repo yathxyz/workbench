@@ -44,6 +44,9 @@ pub(super) struct Event {
     pub doing: Option<String>,
     /// The worker that a call starts, or has started.
     pub starts: Option<Starts>,
+    /// A worker gave its report to its caller, which ends its run. A worker in the
+    /// foreground sends no stop after it.
+    pub hands_back: bool,
     /// The background work a `Stop` says is still running.
     pub background: Vec<Reported>,
     pub tail: String,
@@ -218,6 +221,7 @@ pub(super) fn normalize(harness: &str, payload: &Map<String, Value>) -> Result<E
         tool: None,
         doing: None,
         starts: None,
+        hands_back: false,
         background: Vec::new(),
         tail: String::new(),
     };
@@ -263,6 +267,14 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
             ev.kind = ObsKind::ToolEnd;
             ev.starts = starts(p);
             ev.tail = tool().map(|t| t.name).unwrap_or_default();
+            ev.hands_back = harness == "claude"
+                && ev.agent_id.is_some()
+                && ev.tail == "SubagentHandback"
+                && p.get("tool_response").and_then(|r| r.get("success")) != Some(&Value::Bool(false));
+            if ev.hands_back {
+                let input = p.get("tool_input").and_then(Value::as_object);
+                ev.text = input.and_then(|input| text(input, "message"));
+            }
         }
         "posttoolusefailure" => {
             ev.kind = ObsKind::ToolFail;

@@ -1450,12 +1450,13 @@ There are two tools, both annotated `readOnlyHint: true`, each answering one tex
 - `agents {include_ended?: boolean}`: the ACP sessions of the hub (`kind: "hub"`) and the observed sessions (`kind: "observed"`), live first, then by last activity, newest first; a session counts as active as those below it and stands before them; terminals are left out. Ended ones (hub: not alive; observed: `endedAt` set) are counted in `ended_not_listed` unless `include_ended` is true. `total` counts the sessions that match; at most 200 are listed. When they do not fit into 64 KiB, the last ones first lose `last_prompt` and `last_message`, and only then are left out; `cut` says so.
 - `agent {id}`: one session by its id, the hub's sids looked up before the observed ids, or by its number as written or spoken (§3.8.3), with `recent`, up to 20 lines `"<time> <kind>: <text>"`, oldest first. For a hub session they come from its last 400 journal events, read as `GET /v1/sessions/{sid}/events` reads them (attached as a viewer until `acp.replayed`), with one streamed message's chunks joined; its `last_message` comes from there too. An id or number that names nothing is a tool error, never a near match (`isError: true`).
 
-A session carries only the fields known of it: `id`, `kind`, `number`, `spoken`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `doing`, `task`, `repo`, `branch`, `worktree`, `cwd`, `started_at`, `background`, `last_activity_at` (for a hub session in `agents`, the Summary's `updatedAt`, which a viewer attaching also moves; in `agent`, the time of its newest journal event), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
+A session carries only the fields known of it: `id`, `kind`, `number`, `spoken`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `doing`, `task`, `repo`, `branch`, `worktree`, `works_in` (the name of `worksIn`, §3.8.3), `cwd`, `started_at`, `background`, `last_activity_at` (for a hub session in `agents`, the Summary's `updatedAt`, which a viewer attaching also moves; in `agent`, the time of its newest journal event), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
 `title` and `subagent_type` follow "What a session is called" (§3.8.3); an id is never a title.
 `doing` is what a session at work does now, as in the observed record; a hub session takes it from the record of the same agent.
 `state` is §3.4.6's in plain words: `running` "working", `idle` "idle", `waiting_permission` "waiting for permission", `waiting_input` "waiting for an answer", `done` "finished its turn", `error` "failed", `detached` "stopped", `exited` "ended", `background` "waiting on a process", or "waiting on another agent" when all of the work is subagents or workflows.
 In that last state, `background: {as_of, tasks: [{type, description, first_seen}], cut?}` says what the session waits on as of its last stop; the work may have ended since.
 A hub session that is `done` or `idle` takes the state and `background` of the top-level observed session on its host that names it as `wbSession`, the one with the latest `lastAt` if there are several, when that one is in `background`.
+A session that is `done` or `idle`, or "waiting on another agent", says "waiting for N helpers" while N of the sessions directly below it are not done; one with such sessions below it counts as not done itself.
 Texts are put on one line and cut at a character boundary with `…`: messages and prompts to 400 bytes, activity lines to 300, the rest to 200. A document longer than 64 KiB once escaped as the text of the answer loses its last sessions or oldest activity lines, and `cut` says how many remain.
 
 **Binding an action to the session the client saw.**
@@ -1630,6 +1631,19 @@ These hand-written filesystem fixtures are normative (paths are absolute unless 
 | `end` | `SessionEnd` | – | ended `session_end` |
 
 The names in the codex column are those of the codex release the fixtures were taken from; the fixtures are normative, and each one names the source it was taken from. Every event also sets `lastAt`, adds to `counts.events` and to the tail, and takes `cwd`, `transcriptPath`, `model`, `permissionMode`, `wbSession`, `attach`, `pid` and `projectRoot` when it carries valid values. The four repository fields follow the replacement-set rule above. `pending` is cleared by any later event of the same record except `note` and `permission`. An event with an `agent_id` goes to the subagent's record, keyed `sessionId/agentId` with `parent` set, and also sets the parent's `lastAt`.
+
+**A hand-back.**
+A claude subagent whose `SubagentHandback` call succeeded has given its report, so that `tool_end` ends its record and its message becomes `lastMessage`.
+A subagent in the foreground sends no `SubagentStop` after it; one in the background does, which changes nothing more.
+New work makes the record live again.
+
+**Where a subagent works.**
+A harness reports a subagent in the folder of the session that started it, so `worksIn {repo, repoRoot}` goes by the folders its calls name.
+Each claude `PreToolUse` of a subagent on the server's own host names one: the first absolute folder its command changes to, else the folder of its file, else its `cwd`; one under `/tmp` is ignored.
+The server finds that folder's repository as it does for a hub session, a worktree counting as its main repository, after the request is answered.
+The repository named most often is `worksIn`, from three calls on; at a tie the current one stays.
+When more than 60 calls are counted, all counts are halved, so that a subagent can move on.
+The field is absent when nothing is known, and always for other hosts.
 
 **State**, first match wins; the table tests are normative. `error` and `detached` are never produced.
 

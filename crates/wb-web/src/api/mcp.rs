@@ -190,9 +190,9 @@ fn tools() -> Value {
     refers to a session by its number, 12 or 12a for its first worker, which he may \
     say as spoken gives it (12 Alpha); it never changes. Each entry \
     gives what is known of: host, agent program (harness) and model, state in plain words (working, \
-    idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, \
+    idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, waiting for N helpers, \
     finished its turn, failed, stopped, ended), a pending permission request or question, the background \
-    work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, \
+    work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, the repository a worker really works in (works_in: its directory is only where it was started), \
     start and last-activity times in UTC, and for observed sessions an excerpt of the last prompt and \
     message. Live sessions come first, most recently active first; ended ones are left out unless \
     include_ended is true. The answer is one JSON document; a cut text ends with … and a cut list \
@@ -262,10 +262,12 @@ fn put(m: &mut Map<String, Value>, key: &str, value: Option<&str>, max: usize) {
     }
 }
 
+const WAITS_ON_AGENT: &str = "waiting on another agent";
+
 /// Says that a session whose turn is over waits on the background work it left.
 fn put_background(m: &mut Map<String, Value>, b: &Background) {
     if b.agents_only {
-        m.insert("state".into(), "waiting on another agent".into());
+        m.insert("state".into(), WAITS_ON_AGENT.into());
     } else {
         m.insert("state".into(), plain(SessionState::Background).into());
     }
@@ -297,7 +299,12 @@ struct Entry {
 
 /// A hub session's entry; `None` for a terminal, which is no agent session. The hub does
 /// not know of background work: the `observed` record of the same agent says it.
-fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Option<Entry> {
+fn hub_entry(
+    app: &AppState,
+    s: &Summary,
+    observed: &[ObservedSession],
+    helpers: &HashMap<&str, usize>,
+) -> Option<Entry> {
     let a = s.acp.as_ref().filter(|_| s.kind == Kind::Acp)?;
     let mut m = Map::new();
     m.insert("id".into(), s.sid.clone().into());
@@ -324,6 +331,12 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     {
         put_background(&mut m, b);
     }
+    // The hub does not know of background work, so its own state is never that.
+    let known = own.map_or(state, |o| match o.state {
+        SessionState::Background if state != SessionState::Running => o.state,
+        _ => state,
+    });
+    put_helpers(&mut m, known, own.and_then(|o| helpers.get(o.id.as_str())));
     if state == SessionState::Running {
         put(
             &mut m,
@@ -369,7 +382,44 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     })
 }
 
-fn observed_entry(s: &ObservedSession) -> Entry {
+/// How many workers each session has that are not done yet, by the session's id. One whose
+/// own workers are not done is not either.
+fn helpers(observed: &[ObservedSession]) -> HashMap<&str, usize> {
+    let by_id: HashMap<&str, &ObservedSession> = (observed.iter())
+        .filter(|o| o.ended_at.is_none())
+        .map(|o| (o.id.as_str(), o))
+        .collect();
+    let mut busy = HashSet::new();
+    let mut count = HashMap::new();
+    for o in by_id.values() {
+        let mut at = *o;
+        if matches!(at.state, SessionState::Done | SessionState::Idle) {
+            continue;
+        }
+        while busy.insert(at.id.as_str())
+            && let Some(up) = at.parent.as_deref().and_then(|p| by_id.get(p))
+        {
+            *count.entry(up.id.as_str()).or_default() += 1;
+            at = up;
+        }
+    }
+    count
+}
+
+/// Says of a session whose turn is over that it waits for its workers.
+fn put_helpers(m: &mut Map<String, Value>, state: SessionState, n: Option<&usize>) {
+    let over = match state {
+        SessionState::Done | SessionState::Idle => true,
+        SessionState::Background => m["state"] == WAITS_ON_AGENT,
+        _ => false,
+    };
+    if let Some(n) = n.filter(|_| over) {
+        let s = if *n == 1 { "" } else { "s" };
+        m.insert("state".into(), format!("waiting for {n} helper{s}").into());
+    }
+}
+
+fn observed_entry(s: &ObservedSession, helpers: &HashMap<&str, usize>) -> Entry {
     let mut m = Map::new();
     m.insert("id".into(), s.id.clone().into());
     m.insert("kind".into(), "observed".into());
@@ -388,6 +438,7 @@ fn observed_entry(s: &ObservedSession) -> Entry {
     {
         put_background(&mut m, b);
     }
+    put_helpers(&mut m, s.state, helpers.get(s.id.as_str()));
     if let Some(p) = &s.pending {
         let (kind, summary) = match p.kind {
             ObsPending::Permission => (
@@ -416,6 +467,8 @@ fn observed_entry(s: &ObservedSession) -> Entry {
     put(&mut m, "repo", s.repo.as_deref(), FIELD_MAX);
     put(&mut m, "branch", s.branch.as_deref(), FIELD_MAX);
     put(&mut m, "worktree", s.worktree.as_deref(), FIELD_MAX);
+    let works_in = s.works_in.as_ref().map(|w| w.repo.as_str());
+    put(&mut m, "works_in", works_in, FIELD_MAX);
     put(&mut m, "cwd", s.cwd.as_deref(), FIELD_MAX);
     m.insert("started_at".into(), rfc3339(s.started_at).into());
     m.insert("last_activity_at".into(), rfc3339(s.last_at).into());
@@ -455,11 +508,12 @@ fn observed_sessions(app: &AppState) -> Vec<ObservedSession> {
 fn agents(app: &AppState, include_ended: bool) -> String {
     let (hub, hub_sessions) = hub_status(app);
     let observed = observed_sessions(app);
+    let helpers = helpers(&observed);
     let mut all: Vec<Entry> = hub_sessions
         .iter()
-        .filter_map(|s| hub_entry(app, s, &observed))
+        .filter_map(|s| hub_entry(app, s, &observed, &helpers))
         .collect();
-    all.extend(observed.iter().map(observed_entry));
+    all.extend(observed.iter().map(|s| observed_entry(s, &helpers)));
     let ended_hidden = if include_ended {
         0
     } else {
@@ -577,8 +631,10 @@ async fn agent(app: &AppState, said: &str) -> Option<String> {
     doc.insert("hub".into(), hub.into());
     let recent: Vec<String>;
     let hub_session = hub_sessions.iter().find(|s| s.sid == *id);
+    let all = observed_sessions(app);
+    let helpers = helpers(&all);
     if let Some((s, entry)) =
-        hub_session.and_then(|s| Some((s, hub_entry(app, s, &observed_sessions(app))?)))
+        hub_session.and_then(|s| Some((s, hub_entry(app, s, &all, &helpers)?)))
     {
         let head = s.acp.as_ref().map_or(0, |a| a.head_seq);
         let mut session = entry.fields;
@@ -611,7 +667,7 @@ async fn agent(app: &AppState, said: &str) -> Option<String> {
         doc.insert("session".into(), session.into());
     } else {
         let s = observed(id)?;
-        doc.insert("session".into(), observed_entry(&s).fields.into());
+        doc.insert("session".into(), observed_entry(&s, &helpers).fields.into());
         recent = s
             .tail
             .iter()

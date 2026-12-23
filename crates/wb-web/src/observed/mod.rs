@@ -2,6 +2,7 @@
 //! from the hook events that hosts send, kept in memory and in `observed.json`.
 
 mod normalize;
+mod place;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -24,6 +25,8 @@ use crate::number::{Number, Numbers};
 use crate::util::{atomic_write, now_ms};
 use normalize::{Event, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
+use place::Places;
+pub(crate) use place::{WorksIn, place};
 
 pub const OBS_SESSIONS_MAX: usize = 256;
 pub const OBS_TEXT_MAX: usize = 2 << 10;
@@ -229,6 +232,9 @@ pub struct ObservedSession {
     pub worktree: Option<String>,
     #[serde(default, deserialize_with = "de_metadata")]
     pub branch: Option<String>,
+    /// Where a worker works, by the folders its calls name; known on this host only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_in: Option<WorksIn>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     #[serde(
@@ -372,6 +378,8 @@ struct Facts {
     /// keeps its age over the turns taken while it runs.
     #[serde(default)]
     background_seen: BTreeMap<String, u64>,
+    #[serde(default)]
+    places: Places,
 }
 
 /// A record and its facts, saved as one flat object.
@@ -706,6 +714,7 @@ impl Inner {
                 repo: None,
                 worktree: None,
                 branch: None,
+                works_in: None,
                 project: String::new(),
                 model: None,
                 permission_mode: None,
@@ -811,6 +820,10 @@ impl Inner {
                 s.counts.tools += 1;
                 if ev.kind == ObsKind::ToolFail {
                     s.counts.tool_failures += 1;
+                }
+                if ev.hands_back {
+                    take(&mut s.last_message, ev.text);
+                    end = true;
                 }
             }
             ObsKind::Permission | ObsKind::Question => {
@@ -1142,6 +1155,21 @@ impl Registry {
             // Its own files are the last word, also when they give no type.
             e.facts.typed |= name;
             if changed {
+                inner.touch(&key);
+            }
+        }
+    }
+
+    /// Counts a call of the worker `id` in the repository `at`.
+    pub fn works(&self, id: &str, at: WorksIn) {
+        let mut inner = self.lock();
+        let Some(key) = inner.find_id(id).map(|e| e.s.key.clone()) else {
+            return;
+        };
+        if let Some(e) = inner.records.get_mut(&key) {
+            let now = e.facts.places.count(at, e.s.works_in.as_ref());
+            if now != e.s.works_in {
+                e.s.works_in = now;
                 inner.touch(&key);
             }
         }

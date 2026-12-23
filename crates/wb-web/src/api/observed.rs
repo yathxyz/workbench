@@ -8,8 +8,9 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::{ApiState, Events, Read};
+use crate::git_metadata;
 use crate::http::{ApiError, Body, Param};
-use crate::observed::ObservedSession;
+use crate::observed::{ObservedSession, WorksIn, place};
 use crate::title;
 use crate::util::now_ms;
 
@@ -33,8 +34,17 @@ async fn ingest(
     let host = client.host.as_deref().unwrap_or_default();
     let runs_in = event["wbSession"].as_str().map(str::to_owned);
     let before = runs_in.as_deref().and_then(|sid| api.app.title_of(sid));
-    let id = api.registry.ingest(host, event, now_ms()).map_err(bad)?;
     let here = host == api.app.cfg.host;
+    let place = if here { place(&event) } else { None };
+    let id = api.registry.ingest(host, event, now_ms()).map_err(bad)?;
+    if let Some(dir) = place {
+        let (registry, id) = (api.registry.clone(), id.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Some((repo, repo_root)) = git_metadata::repo_at(&dir) {
+                registry.works(&id, WorksIn { repo, repo_root });
+            }
+        });
+    }
     // The event is filed whether or not a title is found.
     tokio::spawn(async move {
         if here {

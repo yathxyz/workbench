@@ -60,11 +60,12 @@ export function meshRows(includeSid?: string): MeshRow[] {
   const rows = new Map<string, MeshRow>(), aliases = new Map<string, MeshRow>(), joined = new Set<string>(), top: MeshRow[] = [];
   for (const o of Object.values(observed)) {
     const sess = obsSess(o, hub), acp = sess?.kind === 'acp' ? sess : null, ended = o.endedAt != null; if (sess) joined.add(sess.sid);
-    const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: o.repo || o.project,
+    const at = o.worksIn && o.worksIn.repoRoot !== o.repoRoot ? { ...o.worksIn, worktree: null, branch: null } : o;   // not in the folder it was started in
+    const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: at.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
-      repoRoot: o.repoRoot || null, worktree: o.worktree || null, branch: o.branch || null,
+      repoRoot: at.repoRoot || null, worktree: at.worktree || null, branch: at.branch || null,
       parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
-      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [] };
+      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], helpers: 0 };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
   for (const s of Object.values(hub)) if ((s.kind === 'acp' || s.sid === includeSid) && !joined.has(s.sid)) {
@@ -72,7 +73,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
       task: s.acp?.task ?? null,
       repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
-      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
+      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [], helpers: 0 });
   }
   for (const r of rows.values()) aliases.set(r.id, r);
   const parents = new Map<string, MeshRow>();
@@ -92,21 +93,29 @@ export function meshRows(includeSid?: string): MeshRow[] {
     for (const id of path) done.add(id);
   }
   for (const r of rows.values()) (parents.get(r.id)?.kids || top).push(r);
+  top.forEach(waitsForHelpers);
   return top;
+}
+// One whose own turn is over is not done while a helper is not. Says whether `r` is still at work.
+function waitsForHelpers(r: MeshRow): boolean {
+  const n = r.kids.filter(waitsForHelpers).length;
+  if (!r.live) return false;
+  if (n && (r.state === 'done' || r.state === 'idle' || r.state === 'background' && r.obs?.background?.agentsOnly)) { r.state = 'background'; r.helpers = n; }
+  return r.state !== 'done' && r.state !== 'idle';
 }
 export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.flatMap(r => [r, ...meshFlat(r.kids)]); }
 export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
 export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
 export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
 // A session whose turn is over but whose background work still ran, as of its last stop: nothing tells when that work ends.
-const meshState = (r: MeshRow): string => r.state !== 'background' ? r.state.replace(/_/g, ' ') : r.obs?.background?.agentsOnly ? 'waiting on another agent' : 'waiting on a process';
+const meshState = (r: MeshRow): string => r.state !== 'background' ? r.state.replace(/_/g, ' ') : r.helpers ? `waiting for ${r.helpers} helper${r.helpers === 1 ? '' : 's'}` : r.obs?.background?.agentsOnly ? 'waiting on another agent' : 'waiting on a process';
 // What a session is doing, in one line.
 export function meshDoing(r: MeshRow): string {
   const o = r.obs, p = o?.pending, line = (...xs: (string | null | undefined)[]) => xs.filter(Boolean).join(' ').split('\n')[0].slice(0, 120);
   if (!r.live) return 'ended' + (o?.endReason && o.endReason !== 'session_end' ? ' (' + o.endReason.replace(/_/g, ' ') + ')' : '');
   if (ACP_BAD.has(r.state)) { const what = line(p?.tool, p?.input || p?.message) || line(r.sess?.acp?.pending?.[0]?.title) || line(r.sess?.fault?.message); return meshWants(r.state) + (what ? ': ' + what : ''); }
   if (r.state === 'running') return line(o?.doing) || (o?.tool ? line(o.tool.name, o.tool.input) : 'working');
-  const b = r.state === 'background' && o?.background;
+  const b = r.state === 'background' && !r.helpers && o?.background;
   if (b) return meshState(r) + ' as of ' + hhmm(b.at) + ': ' + line(b.tasks[0].description || b.tasks[0].type) + (b.total > 1 ? ' and ' + (b.total - 1) + ' more' : '');
   return r.state === 'done' ? 'finished' : meshState(r);
 }
@@ -155,7 +164,7 @@ function meshAttr(e: HTMLElement, name: string, value: string): void {
 function meshRowText(e: HTMLElement, text: string): void {
   if (e.textContent !== text) e.textContent = text;
 }
-function meshFill(row: HTMLElement, r: MeshRow, depth: number, showRepo: boolean, visible: Set<string>): void {
+function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: boolean, visible: Set<string>): void {
   meshAttr(row, 'class', 'mesh-row' + (r.live ? '' : ' ended') + (meshBad(r) ? ' bad' : '') + (r.id === MESH.open ? ' on' : ''));
   const d = String(depth);
   if (row.dataset.depth !== d) { row.dataset.depth = d; row.style.setProperty('--d', d); }
@@ -174,7 +183,7 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showRepo: boolean
   set('.mesh-doing', busy ? doing : '', busy ? doing : '');
   set('.mesh-state', [...(depth ? [] : ['@' + r.host]), ...(busy ? [] : [doing])].map(s => ' · ' + s).join(''));
   const worktree = r.worktree?.replace(/\/+$/, '').split('/').pop() || '', branch = r.branch && r.branch !== r.worktree ? r.branch : '';
-  set('.mesh-repo', showRepo ? meshShort(r.repo) + ' · ' : '', r.repo);
+  set('.mesh-repo', showProject ? meshShort(r.repo.split('/').pop()!) + ' · ' : '', r.repo);
   set('.mesh-worktree', worktree ? meshShort(worktree) + ' · ' : '', r.worktree || '');
   set('.mesh-branch', branch ? meshShort(branch) + ' · ' : '', r.branch || '');
   const toggle = $('.mesh-collapse', row) as HTMLButtonElement, collapsed = MESH.collapsed.has(r.id), descendants = meshFlat(r.kids).filter(k => MESH.ended || k.live || k.id === MESH.open);
@@ -466,13 +475,13 @@ export function meshRender(commit = false): void {
     const key = byTask ? r.task : r.repo, group = groups.get(key);
     if (group) group.push(r); else groups.set(key, [r]);
   }
-  const lines: { r: MeshRow; d: number; showRepo: boolean; head?: string | null }[] = [];
-  // A repository heading supplies context throughout its tree; in task mode only the immediate parent does.
-  const walk = (r: MeshRow, d: number, contextRepo: string | null, head?: string | null) => {
-    lines.push({ r, d, showRepo: r.repo !== contextRepo && (!byTask || !!r.repo), head });
-    if (!MESH.collapsed.has(r.id)) r.kids.filter(shown).sort(order).forEach(k => walk(k, d + 1, byTask ? r.repo : contextRepo));
+  const lines: { r: MeshRow; d: number; showProject: boolean; head?: string | null }[] = [];
+  // Every session names its project, and a helper does when it works in another one than its parent.
+  const walk = (r: MeshRow, d: number, parentRepo: string | null, head?: string | null) => {
+    lines.push({ r, d, showProject: !!r.repo && r.repo !== parentRepo, head });
+    if (!MESH.collapsed.has(r.id)) r.kids.filter(shown).sort(order).forEach(k => walk(k, d + 1, r.repo));
   };
-  for (const [name, rows] of groups) rows.forEach((r, i) => walk(r, 0, byTask ? null : r.repo, i ? undefined : name));
+  for (const [name, rows] of groups) rows.forEach((r, i) => walk(r, 0, null, i ? undefined : name));
   MESH_PANE.rows = lines.map(l => l.r.id);
   const visible = new Set(MESH_PANE.rows), present = new Set(flat.map(r => r.id));
   if (!target && (!MESH.open || !visible.has(MESH.open))) MESH.open = lines[0]?.r.id || null;
@@ -506,7 +515,7 @@ export function meshRender(commit = false): void {
     $('#mesh-detail')!.replaceChildren(el('p', 'muted', target ? 'Session ' + target.id + ' is no longer available.' : 'Select a session.'));
     if (!target) $('#v-agents')!.classList.remove('detail-open');
   }
-  lines.forEach(l => meshFill(MESH_ROWS.get(l.r.id)!, l.r, l.d, l.showRepo, visible));
+  lines.forEach(l => meshFill(MESH_ROWS.get(l.r.id)!, l.r, l.d, l.showProject, visible));
 }
 // Open the Agents view, selecting the named session without adding a card.
 export function meshOpen(id?: string | null): void {
