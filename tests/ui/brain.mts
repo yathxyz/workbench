@@ -111,6 +111,7 @@ export async function startBrain(token: string, loopback: string) {
   prior(record);
   priorRevisions.get(record.id)![0]!.title = 'Earlier café record title';
   record.updated_at = recordDate(++record.revision);
+  const journal = [{ id: taskRef(0x8157).id, date: today, tz: 'UTC', occurred_at: today + 'T00:00:00+00:00', title: 'Fixture day', body: 'Fixture journal text.', tags: [], revision: 1 }];
   let noteWritesAvailable = true, recordSearchAvailable = true;
   function broadcast(op: Change['op'], t: Task) {
     changes.push({ cursor: String(startCursor + BigInt(changes.length + 1)), op, id: t.id, at: t.updated_at });
@@ -218,6 +219,18 @@ export async function startBrain(token: string, loopback: string) {
         if (forDay.length) dated[day] = forDay.map(t => ({ ...t, why: (['due', 'scheduled'] as const).filter(k => sameDay(t, k, day)).join('+') }));
       }
       return json(r, 200, { overdue, dated, next: rows.filter(t => t.props.state === 'next' && !t.props.due && !t.props.scheduled) });
+    }
+    if (method === 'GET' && path === '/v1/journal') {
+      if ([...query.keys()].some(k => !['date', 'to', 'tz', 'limit'].includes(k))) return unsupported(r, 'journal parameters');
+      const from = query.get('date')!, to = query.get('to') ?? from;
+      const entries = journal.filter(e => e.date >= from && e.date <= to).map(({ body, ...e }) => ({ ...e, snippet: body.slice(0, 240) }));
+      return json(r, 200, { entries, next_cursor: null });
+    }
+    if (method === 'GET' && path === '/v1/due') {
+      if ([...query.keys()].some(k => !['limit', 'tz'].includes(k))) return unsupported(r, 'due parameters');
+      const card = { id: taskRef(0x8160).id, front: 'Fixture question', back: 'Fixture answer', extra: null, decks: [], state: 'new', due_at: null,
+        last_reviewed_at: null, reps: 0, lapses: 0, next: {} };
+      return json(r, 200, { now: today, counts: { due: 0, new: 1, learning: 0, reviewed_today: 0, total: 1 }, cards: [card].slice(0, Number(query.get('limit') ?? 20)) });
     }
     if (method === 'GET' && path === '/v1/changes') {
       if ([...query.keys()].some(k => !['after', 'kind', 'wait', 'limit'].includes(k))) return unsupported(r, 'change feed parameters');

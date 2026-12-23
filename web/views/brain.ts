@@ -10,6 +10,13 @@ export type BrainTask = {
   owner?: string; owner_title?: string; created_by?: string; created_by_title?: string; why?: string; warning?: string; date_list_ended?: boolean;
 };
 type BrainAgenda = { overdue: BrainTask[]; dated: Record<string, BrainTask[]>; next: BrainTask[] };
+type BrainJournal = {
+  entries: { id: string; date: string; occurred_at: string; title: string | null; body: string; truncated: boolean }[]; truncated: boolean;
+};
+type BrainDue = {
+  counts: { due: number; new: number; learning: number; reviewed_today: number; total: number };
+  cards: { id: string; front: string | null; back: string | null; decks: { id: string; title: string | null }[]; state: 'new' | 'learning' | 'review'; due_at: string | null }[];
+};
 export type BrainFields = { title?: string; body?: string; state?: string; priority?: string | null; due?: string | null; scheduled?: string | null; tags?: string[]; add_tags?: string[]; remove_tags?: string[] };
 export type BrainFilter = { q: string; tag: string; state: string };
 export type BrainRecordRow = {
@@ -41,6 +48,7 @@ async function recordRequest(route: 'records' | 'held-notes', id: string, signal
   if (!validBrainId(record.id) || record.id.toLowerCase() !== id.toLowerCase()) throw new Error('Brain returned a different record.');
   return record;
 }
+const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 export const brainClient = {
   records(q: string, signal?: AbortSignal): Promise<BrainRecordList> {
     return request('records?' + new URLSearchParams({ q }), 'GET', undefined, signal);
@@ -75,10 +83,20 @@ export const brainClient = {
       if (truncated || page.length < limit) return { tasks: [...tasks.values()], truncated };
     }
   },
-  agenda(from: string, days: number, tag?: string) {
+  agenda(from: string, days: number, tag?: string, signal?: AbortSignal) {
     const params = new URLSearchParams({ from, days: String(days) });
     if (tag) params.set('tag', tag);
-    return request<BrainAgenda>('agenda?' + params);
+    return request<BrainAgenda>('agenda?' + params, 'GET', undefined, signal);
+  },
+  journal(date: string, to?: string, signal?: AbortSignal) {
+    const params = new URLSearchParams({ date, tz: timeZone() });
+    if (to) params.set('to', to);
+    return request<BrainJournal>('journal?' + params, 'GET', undefined, signal);
+  },
+  due(limit?: number, signal?: AbortSignal) {
+    const params = new URLSearchParams({ tz: timeZone() });
+    if (limit) params.set('limit', String(limit));
+    return request<BrainDue>('due?' + params, 'GET', undefined, signal);
   },
   saveTask(fields: BrainFields, base?: Pick<BrainTask, 'id' | 'revision'>) {
     return base ? request<BrainTask>('tasks/' + encodeURIComponent(base.id), 'PATCH', { ...fields, expect_revision: base.revision })

@@ -23,6 +23,10 @@ Each artifact document sits inside a host-controlled embedding document. None ca
 - Use the artifact card's **Manage artifact permissions** button to review individual decisions for its current revision. Both the request and management dialogs are native host controls, not commands, hints or palette choices. Only trusted activation of the displayed **Allow** button can grant a capability. Management opens on **Close**; closing it or pressing Escape leaves decisions unchanged.
 - Consent UI separates the artifact ID and requested action from untrusted names and target text. Control and bidirectional formatting characters are shown as escapes, not interpreted as instructions for displaying the prompt.
 
+- The `<meta name="wb-capabilities">` declaration in an artifact's HTML is read only when the owner publishes it. A page that publishes itself with `artifact` cannot widen its own declaration. Declaring is not a grant: it decides only what the page may ask for.
+- `brain` is never declared by default. It has three fixed reads (agenda, journal, due flashcards) with validated dates and counts, no write, and no way to name another Brain route or a tag. The host makes the request; the page never sees the credential. Withdrawing the grant cancels a read under way.
+- A page with a `brain` grant can pass what it read to its other granted capabilities, such as a `sample` prompt, a published version or a download, and see the WebRTC limit below. Declare only what the page needs beside `brain`.
+
 ## Foreground actions
 
 - Hidden panes cannot request foreground actions. An artifact tab is visible only when selected in a visible editor group. Switching away from a tab or full-size artifact view retains its frame but dismisses its pending navigation and cancels outstanding foreground calls. A visible but unfocused pane may request navigation with a grant. Keyboard handoff requires a focused host document whose active element is the visible iframe.

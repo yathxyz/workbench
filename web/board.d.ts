@@ -448,7 +448,7 @@ interface BootError { kind: 'net' | 'signed_out' | 'forbidden' | 'http' | 'not_j
 interface DaemonInfo {
   host: string; home: string;
   board?: string;                      // the configured board file, not its mutable ETag
-  edit?: boolean; mesh?: boolean; attach?: boolean; editUp?: boolean; sample?: boolean; models?: unknown; notes?: string; notesExists?: boolean;
+  edit?: boolean; mesh?: boolean; brain?: boolean; attach?: boolean; editUp?: boolean; sample?: boolean; models?: unknown; notes?: string; notesExists?: boolean;
   state?: string; artifactOrigin?: string;
   agents?: { name: string; label: string }[];
   shells?: string[]; defaultShell?: string;

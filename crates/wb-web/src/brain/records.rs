@@ -9,7 +9,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::{
-    Brain, Error, NoQuery, REQUEST_TIMEOUT, configured, present, response_bytes, write_body,
+    Brain, Error, NoQuery, REQUEST_TIMEOUT, configured, empty_if_null, present, response_bytes,
+    write_body,
 };
 use crate::AppState;
 use crate::http::{ApiQuery, Body, Param};
@@ -17,10 +18,13 @@ use crate::http::{ApiQuery, Body, Param};
 const SEARCH: &str = "v1/search";
 const TITLES: &str = "v1/titles";
 const NODES: &str = "v1/nodes";
+const JOURNAL: &str = "v1/journal";
 const QUERY_MAX: usize = 200;
 const RECORD_LIMIT: usize = 50;
 const TITLE_LIMIT: usize = 200; // Brain's maximum; many of these may be projections.
-const HELD_READS: usize = 4;
+const NODE_READS: usize = 4; // at a time
+const SNIPPET_CHARS: usize = 240; // Brain's journal excerpt; a shorter one is the whole text.
+const JOURNAL_CHARS: usize = 16_000; // of one entry's text
 const HISTORY_LIMIT: usize = 20;
 const LIST_BYTES: usize = 1 << 20;
 const NODE_BYTES: usize = 4 << 20;
@@ -32,6 +36,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/brain/records/by-org-id", get(by_org_id))
         .route("/brain/records/by-markdown-id", get(by_markdown_id))
         .route("/brain/records/{id}", get(detail))
+        .route("/brain/journal", get(journal))
         .route("/brain/held-notes", get(held))
         .route("/brain/held-notes/{id}", patch(save))
 }
@@ -46,6 +51,14 @@ struct SearchQuery {
 #[serde(deny_unknown_fields)]
 struct IdentifierQuery {
     value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JournalQuery {
+    date: String,
+    to: Option<String>,
+    tz: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -118,6 +131,38 @@ struct RecordDetail {
     held: bool,
     links: Vec<Link>,
     history: Option<Vec<Revision>>,
+}
+
+#[derive(Deserialize)]
+struct WireJournal {
+    entries: Vec<JournalRow>,
+    next_cursor: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct JournalRow {
+    id: RecordId,
+    date: String,
+    occurred_at: String,
+    title: Option<String>,
+    #[serde(default, deserialize_with = "empty_if_null")]
+    snippet: String,
+}
+
+#[derive(Serialize)]
+struct Journal {
+    entries: Vec<JournalEntry>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct JournalEntry {
+    id: RecordId,
+    date: String,
+    occurred_at: String,
+    title: Option<String>,
+    body: String,
+    truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -404,6 +449,70 @@ async fn by_identifier(
     get_history(brain, &token, node).await
 }
 
+async fn journal(
+    State(app): State<AppState>,
+    ApiQuery(query): ApiQuery<JournalQuery>,
+) -> Result<Json<Journal>, Error> {
+    let brain = configured(&app)?;
+    let limit = RECORD_LIMIT.to_string();
+    let url = brain.filtered_url(
+        JOURNAL,
+        [
+            ("date", Some(&query.date)),
+            ("to", query.to.as_deref()),
+            ("tz", query.tz.as_deref()),
+            ("limit", Some(&limit)),
+        ],
+    );
+    let token = brain.token().await?;
+    timeout(REQUEST_TIMEOUT, async {
+        let WireJournal {
+            entries: mut rows,
+            next_cursor,
+        } = ask(brain, &token, url, LIST_BYTES, None).await?;
+        let truncated = next_cursor.is_some() || rows.len() > RECORD_LIMIT;
+        rows.truncate(RECORD_LIMIT);
+        let mut reads = stream::iter(
+            rows.into_iter()
+                .map(|row| journal_entry(brain, &token, row)),
+        )
+        .buffered(NODE_READS);
+        let mut entries = Vec::new();
+        while let Some(entry) = reads.next().await {
+            match entry {
+                Ok(entry) => entries.push(entry),
+                // Deleted or hidden since the list was read.
+                Err(Error::RecordNotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Json(Journal { entries, truncated }))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
+/// Brain lists an excerpt. Only an entry that fills it needs a read of its own.
+async fn journal_entry(brain: &Brain, token: &str, row: JournalRow) -> Result<JournalEntry, Error> {
+    let mut body = row.snippet;
+    if body.chars().count() >= SNIPPET_CHARS {
+        let node: WireRecord<String, IgnoredAny> = get_record(brain, token, row.id).await?;
+        body = node.body.unwrap_or_default();
+    }
+    let cut = body.char_indices().nth(JOURNAL_CHARS).map(|(at, _)| at);
+    if let Some(at) = cut {
+        body.truncate(at);
+    }
+    Ok(JournalEntry {
+        id: row.id,
+        date: row.date,
+        occurred_at: row.occurred_at,
+        title: row.title,
+        body,
+        truncated: cut.is_some(),
+    })
+}
+
 async fn held(
     State(app): State<AppState>,
     ApiQuery(_): ApiQuery<NoQuery>,
@@ -426,7 +535,7 @@ async fn held(
             stream::iter(candidates.into_iter().take(RECORD_LIMIT).map(|candidate| {
                 get_record::<IgnoredAny, IgnoredAny>(brain, &token, candidate.id)
             }))
-            .buffered(HELD_READS);
+            .buffered(NODE_READS);
         let mut records = Vec::new();
         while let Some(node) = reads.next().await {
             match node {

@@ -586,6 +586,6 @@ export function registerPdf(): void {
   // start watching file-backed artifacts that were on the board at load, and new ones as they mount
   AGENT_TOOLS.push(
     { name: 'open_web', description: 'Open a web page as a browser-window node on the canvas.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] }, run: ({ url }: { url: string }) => { if (!normUrl(url)) throw new Error('only http and https URLs open in a web node'); const n = newWeb(url); return `opened ${n.name}`; } },
-    { name: 'artifact_from_file', description: 'Show an HTML file as an artifact node that reloads whenever the file changes.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }, run: async ({ path }: { path: string }) => { const n = await newArtifactFromFile(path); if (!n) throw new Error('an HTML file path is required'); return `showing ${path} as ${n.name}`; } },
+    { name: 'artifact_from_file', description: 'Show an HTML file as an artifact node that reloads whenever the file changes. The file declares the capabilities it may ask for with <meta name="wb-capabilities" content="db brain">.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }, run: async ({ path }: { path: string }) => { const n = await newArtifactFromFile(path); if (!n) throw new Error('an HTML file path is required'); return `showing ${path} as ${n.name}`; } },
   );
 }
