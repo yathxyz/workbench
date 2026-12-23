@@ -1721,6 +1721,28 @@ This is a reader, not attach, resume or rewind.
   It comes from the response's `message.id` in Claude Code, which stores one response as several records, and is one record in omp.
 - Only newline-terminated records count. A record over 16 MiB or malformed JSON is a visible gap. Only message records, prompts queued during a turn and compactions are shown; Claude Code's log of its API requests in the same file is not. History is indexed incrementally; replacing or shortening the file starts a new index. A branch is evidence from the stored predecessor links, not a claim about a harness's in-memory active leaf.
 
+**Forking a reported session at a point: what each harness can do.**
+Tried in December 2026 with throwaway sessions; the original's file was compared by hash before and after.
+A fork copies the conversation up to an entry into a new session; no harness puts files back.
+
+- *Claude Code* (2.1.348, through `claude-agent-acp` 0.118.0, which the hub already runs): yes, and without a model call.
+  ACP `session/fork {sessionId,cursorId,cwd,mcpServers}` with `cursorId:"after:<record uuid>"` starts a live session that knows exactly the records up to that one, and leaves the original byte for byte as it was.
+  So the hub needs no second program: the fork is an ordinary hub session from its first moment, with the same prompts, permissions and revive.
+  `claude --resume-session-at` does the same on the command line, but then the hub would have to load the result.
+  A cursor must be a user or assistant record on the conversation's current branch; a compaction's own record, an attachment and an entry on an abandoned branch are refused.
+  An entry from before a compaction works, and gives back the whole context of that time.
+  A cut between a call and its result is accepted and leaves a call without an answer, so the hub's caller must cut after the last result of the round.
+  The fork takes the permission mode that the original last recorded, `bypassPermissions` too, and the model of the settings, not the original's; both can be set before the first prompt.
+  Remote Control connects by itself where the settings ask for it.
+- *omp* (19.6.1): not through the hub as it is.
+  Its ACP `session/fork` copies the whole session and takes no entry.
+  Its RPC mode has `fork {entryId}`, but the process must first open the session (`switch_session`), and that appends a `session_activation` record to the original, which must not change.
+  It would take a copy of the file, a second program in the hub and a load of the result.
+- *Codex* (`codex-acp` 2.16.0): its `session/fork` cuts at the end of a turn only (read in its source, not tried).
+  Workbench reads no Codex history, so there is no entry to choose.
+- *A helper's transcript*: a subagent has no session of its own, so nothing can resume or fork it.
+  What can be forked is the session that started it, at the call that did; `trail` and `parent` lead there.
+
 #### 3.8.4 `GET /v1/stream`
 
 Server-sent events, each `event: <name>` with one line of JSON as `data`:
