@@ -294,10 +294,11 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
 
   function shut() { box?.remove(); box = undefined; }
+  function leaveBox() { shut(); list.focus({ preventScroll: true }); }
   function context(s: Visit, { node: n }: Line) {
     return load(s, async signal => {
       const read: ReadContext = query => s.read({ ...query }, new AbortController().signal);
-      const made = await contextBox(n, read, () => { shut(); list.focus({ preventScroll: true }); });
+      const made = await contextBox(n, read, leaveBox);
       signal.throwIfAborted();
       shut(); box = made; controls.before(made);
       showPoint(s); made.querySelector('button')!.focus();
@@ -538,7 +539,8 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
   bind('message', 'Last message', s => jump(s, 'message'), '] m', '[ m');
   bind('follow', 'Toggle Follow', s => s.follow ? pause() : visit(s, {}, true), 'f');
-  bind('back', 'Back to parent or sessions', back, 'b', 'ESC');
+  bind('back', 'Back to parent or sessions', back, 'b');
+  bind('escape', 'Close what the model had here, or go back', s => box ? leaveBox() : back(s), 'ESC');
   bind('copy-link', 'Copy link to entry', s => copyText(location.origin + location.pathname + s.link()), 'y');
   bind('refresh', 'Refresh around entry', refresh, 'r');
   const seeking = (id: string, doc: string, action: () => unknown, ...keys: string[]) => {

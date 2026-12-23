@@ -47,6 +47,7 @@ await section('What the model had at an entry', async () => {
     }
     await page.keyboard.press('Escape');
     await box.waitFor({ state: 'detached' });
+    check('Escape closes the box and leaves the session open', await row(7).isVisible());
     // The two calls of the finished step are folded into one line.
     await page.locator('.at-row[data-id="-2"] .at-line').click();
     await page.locator('.at-row[data-id="2"] .at-line').click();

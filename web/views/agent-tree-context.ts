@@ -59,6 +59,5 @@ export async function contextBox(node: TreeNode, read: ReadContext, close: () =>
   head.append(el('strong', '', 'What the model had here'), el('span', 'muted', context.unknown ? '' : where), shut);
   box.append(head, ...(context.unknown ? [el('div', '', `Not known: ${context.unknown}.`)]
     : [entries(context, after => read({ context: node.id, after })), ...facts(context)]));
-  box.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
   return box;
 }
