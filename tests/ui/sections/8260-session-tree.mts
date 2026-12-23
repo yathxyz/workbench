@@ -18,7 +18,7 @@ await section('Read the exact observed worker, without attaching', async () => {
     method: 'POST', headers: { ...token('near'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ harness: 'claude', payload: { session_id: sid, transcript_path: root, hook_event_name: hook, agent_id, prompt: 'Review the patch' } }),
   });
-  const message = (role: string, content: unknown, extra = {}) => ({ message: { role, content }, ...extra });
+  const message = (role: string, content: unknown, extra = {}) => ({ type: role, message: { role, content }, ...extra });
   const call = (name: string, id: string, input = {}) => message('assistant', [{ type: 'tool_use', name, id, input }]);
   const result = (tool_use_id: string, content: string, is_error = false, extra = {}) =>
     message('user', [{ type: 'tool_result', tool_use_id, content, is_error }], extra);
@@ -33,7 +33,9 @@ await section('Read the exact observed worker, without attaching', async () => {
       call('Edit', 'edit', { file_path: 'config.toml' }), result('edit', 'Read-only file', true),
       call('Bash', 'shell', { command: 'printf test' }), result('shell', 'literal <button>\n' + 'x'.repeat(540) + ' end of output'),
       ...spawn('alpha'), call('AskUserQuestion', 'ask', { questions: ['Keep this change?'] }), message('assistant', 'Current answer'));
-    append(path.join(children, 'agent-alpha.jsonl'), message('user', 'Check the config'), ...spawn('beta'));
+    // Beta is a foreground worker that still runs: only its metadata names the call.
+    append(path.join(children, 'agent-alpha.jsonl'), message('user', 'Check the config', { isSidechain: true, parentUuid: null }), call('Agent', 'running'));
+    fs.writeFileSync(path.join(children, 'agent-beta.meta.json'), JSON.stringify({ toolUseId: 'running' }));
     append(path.join(children, 'agent-beta.jsonl'), message('assistant', 'Leaf worker answer'));
     await post('UserPromptSubmit'); await post('SubagentStart', 'alpha');
     await page.waitForFunction(sid => Object.values<ObservedSession>(window.__canvas.OBS).some(s => s.sessionId === sid && !s.parent), sid);
@@ -71,10 +73,11 @@ await section('Read the exact observed worker, without attaching', async () => {
     await press('G'); await point(12);
     await press('k', 'k'); await point(10);
     await press('Enter'); await page.getByText('Check the config', { exact: false }).first().waitFor();
-    await point(4); await press('Enter');
+    check('A worker’s task is not shown as the owner’s words', await page.locator(row(1)).textContent().then(s => s?.includes('Task from the parent agent')));
+    await point(3); await press('Enter');
     await page.locator('#agent-tree-list').filter({ hasText: 'Leaf worker answer' }).waitFor();
-    await press('b'); await point(4); await press('b'); await point(10);
-    check('Back crosses two worker levels to the same call site', await page.locator(row(10)).textContent().then(s => s?.includes('alpha')));
+    await press('b'); await point(3); await press('b'); await point(10);
+    check('Enter reaches a worker that still runs, and Back crosses two levels to the same call site', await page.locator(row(10)).textContent().then(s => s?.includes('alpha')));
     const top = () => page.locator('#agent-tree-list').evaluate(e => e.scrollTop);
     const before = await top();
     append(root, ...Array.from({ length: 12 }, (_, i) => message('assistant', 'Update ' + i)));
@@ -87,7 +90,8 @@ await section('Read the exact observed worker, without attaching', async () => {
     check('Follow advances to the new end', (await page.locator(row(25)).textContent())?.includes('Followed answer'));
     const phone = await state.browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, serviceWorkers: 'block' });
     try {
-      await phone.goto(ORIGIN + '/#agent-tree=' + id + '&node=10');
+      const link = (node: string) => ORIGIN + '/#' + new URLSearchParams({ 'agent-tree': id, node });
+      await phone.goto(link(tree.nodes[9].key));
       await phone.locator(row(10) + '[aria-selected=true]').waitFor();
       await shot(phone, 'session-tree-phone');
       await phone.locator(row(10) + ' .at-line').tap();
@@ -96,6 +100,9 @@ await section('Read the exact observed worker, without attaching', async () => {
       await phone.locator(row(10) + '[aria-selected=true]').waitFor();
       check('A cold phone link opens the named worker reference and touch Back restores it',
         await phone.locator('#agent-tree').evaluate(e => e.getBoundingClientRect().right <= innerWidth + 1));
+      await phone.goto(link('gone.0'));
+      await phone.locator('.at-notice').filter({ hasText: 'The linked entry is not in this transcript' }).waitFor();
+      check('A link to an entry that is gone says so and shows the end', await phone.locator(row(25) + '[aria-selected=true]').isVisible());
     } finally { await phone.close(); }
   } finally {
     await page.close(); await post('SessionEnd'); fs.rmSync(bucket, { recursive: true, force: true });

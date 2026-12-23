@@ -7,8 +7,8 @@ import { TreeWindow, type BodyChunk, type TreeNode, type TreePage, type TreeRow 
 import { hashLeaveAddress } from './navigator';
 import type { ViewContext } from './registry';
 
-interface Address { id: string; agent?: string; node?: number }
-interface Anchor { id: number; offset: number; top: number }
+interface Address { id: string; agent?: string; node?: string }
+interface Anchor { key?: string; offset: number; top: number }
 type Query = Record<string, string | number>;
 type Jump = 'first' | 'last' | 'message' | 'question' | 'error' | 'edit';
 
@@ -19,13 +19,13 @@ export function agentTreeTarget(): JsonObject | undefined {
   const params = new URLSearchParams(location.hash.slice(1));
   const target: JsonObject = { kind: 'agent-tree', id: params.get('agent-tree')! };
   if (params.has('agent')) target.agent = params.get('agent')!;
-  if (params.has('node')) target.node = Number(params.get('node'));
+  if (params.has('node')) target.node = params.get('node')!;
   return target;
 }
 function fragment({ id, agent, node }: Address): string {
   const params = new URLSearchParams({ 'agent-tree': id });
   if (agent) params.set('agent', agent);
-  if (node) params.set('node', String(node));
+  if (node) params.set('node', node);
   return '#' + params;
 }
 
@@ -33,12 +33,15 @@ class Visit extends TreeWindow {
   address: Address;
   anchor?: Anchor;
   constructor(address: Address) { super(); this.address = address; }
-  link() { return fragment({ ...this.address, node: this.point || this.address.node }); }
+  get key() { return this.nodes.get(this.point)?.key ?? this.address.node; }
+  link() { return fragment({ ...this.address, node: this.key }); }
 
   async read<T>(query: Query, signal: AbortSignal): Promise<T> {
     const { id, agent } = this.address, params = new URLSearchParams();
     if (agent) params.set('agent', agent);
     for (const [k, v] of Object.entries(query)) params.set(k, String(v));
+    // Positions count in the index that this page came from.
+    if (['around', 'children', 'body', 'from'].some(k => k in query)) params.set('revision', this.revision);
     const path = `/api/observed/${encodeURIComponent(id)}/tree` + (params.size ? '?' + params : '');
     const response = await fetch(appPath(path), { signal, cache: 'no-store', redirect: 'error' });
     if (!response.ok) throw new Error(response.status === 404 ? 'Agent or entry not available.'
@@ -134,11 +137,12 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     const top = list.scrollTop;
     for (const { node } of rows) {
       const e = painted.get(node.id)!.element;
-      if (e.offsetTop + e.offsetHeight > top) return { id: node.id, offset: top - e.offsetTop, top };
+      if (e.offsetTop + e.offsetHeight > top) return { key: node.key, offset: top - e.offsetTop, top };
     }
-    return { top, offset: 0, id: 0 };
+    return { top, offset: 0 };
   }
   function status(s: Visit) {
+    if (notice.textContent !== s.notice) notice.textContent = s.notice;
     const n = Math.max(0, s.total - s.seen);
     position.textContent = s.revision ? `${s.point} / ${s.total}` : '';
     unread.hidden = !n; unread.textContent = n ? `${n} new` : '';
@@ -163,7 +167,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     if (selected) list.setAttribute('aria-activedescendant', selected.id); else list.removeAttribute('aria-activedescendant');
     status(s);
     if (anchor) {
-      const e = painted.get(anchor.id)?.element;
+      const row = rows.find(r => r.node.key === anchor.key), e = row && painted.get(row.node.id)!.element;
       list.scrollTop = e ? e.offsetTop + anchor.offset : anchor.top;
     } else if (selected) {
       const bottom = selected.offsetTop + Math.min(selected.offsetHeight, list.clientHeight);
@@ -191,7 +195,6 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     const keep = new Set(content);
     for (const e of Array.from(list.children)) if (!keep.has(e as HTMLElement)) e.remove();
     content.forEach((e, i) => { if (list.children[i] !== e) list.insertBefore(e, list.children[i] || null); });
-    notice.textContent = s.notice;
     showPoint(s, anchor);
   }
 
@@ -211,10 +214,8 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     return load(s, async signal => {
       const page = await s.read<TreePage>(query, signal);
       if (query.jump && !page.target && page.total) { toast('No matching entry.'); return; }
-      const located = typeof query.around === 'number' && page.nodes.some(n => n.id === query.around);
-      const point = located ? query.around as number : page.target ?? page.nodes.at(-1)?.id ?? 0;
-      s.replace(page, point); s.follow = follow;
-      if (query.around && query.around !== point) s.notice = `Entry #${query.around} is no longer available. ` + s.notice;
+      s.replace(page, page.target ?? page.nodes.at(-1)?.id ?? 0); s.follow = follow;
+      if (query.node && !page.target) s.notice = 'The linked entry is not in this transcript. This is its end. ' + s.notice;
       paint(s);
     });
   }
@@ -249,7 +250,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     if (step < 0 && (!old || old.offsets.length < 2) || step > 0 && old?.next == null) return;
     const offsets = !old ? [0] : step < 0 ? old.offsets.slice(0, -1) : [...old.offsets, old.next!];
     return load(s, async signal => {
-      const chunk = await s.read<BodyChunk>({ body: n.id, revision: s.revision, offset: offsets.at(-1)! }, signal);
+      const chunk = await s.read<BodyChunk>({ body: n.id, offset: offsets.at(-1)! }, signal);
       s.bodies.set(n.id, { ...chunk, offsets }); paint(s);
     });
   }
@@ -258,7 +259,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     if (!n.children) return body(s, n);
     if (!expanded && missing === n.children) return children(s, n.id);
     if (expanded) s.bodies.delete(n.id);
-    s.folds.set(n.id, !expanded); paint(s);
+    s.folds.set(n.key, !expanded); paint(s);
   }
   function select(s: Visit, id: number) {
     s.point = id;
@@ -284,26 +285,29 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
 
   function refresh(s: Visit) {
-    const id = s.point || s.address.node;
-    return visit(s, id ? { around: id } : {});
+    return visit(s, s.key ? { node: s.key } : {});
   }
   function poll() {
     const s = current;
     if (!s?.revision || request || document.hidden) return;
     void load(s, async signal => {
       const delta = await s.read<TreePage>({ since: s.revision }, signal);
-      if (!delta.reset && delta.revision === s.revision) return;
       if (!delta.reset) {
-        const changed = s.update(delta);
+        const changed = delta.revision !== s.revision && s.update(delta);
         if (changed) paint(s, s.follow ? undefined : remember()); else status(s);
         return;
       }
       // A missed window need not mean a lost place. Resolve the old point,
       // then the nearest remaining owner, before accepting a new tail.
-      const id = !s.follow && s.ancestors().reverse().find(n => n.id <= delta.total)?.id;
-      const page = id && !delta.nodes.some(n => n.id === id) ? await s.read<TreePage>({ around: id }, signal) : delta;
-      const point = id || page.target || page.nodes.at(-1)?.id || 0;
-      const anchor = s.follow ? undefined : remember(), moved = !s.follow && point !== s.point;
+      const lost = s.follow ? [] : s.ancestors().reverse();
+      let page = delta, found: TreeNode | undefined;
+      for (const { key } of lost) {
+        const around = await s.read<TreePage>({ node: key }, signal);
+        found = around.nodes.find(n => n.key === key);
+        if (found) { page = around; break; }
+      }
+      const point = found?.id ?? page.target ?? page.nodes.at(-1)?.id ?? 0;
+      const anchor = s.follow ? undefined : remember(), moved = !!lost.length && found?.key !== lost[0].key;
       s.bodies.clear(); s.seen = Math.min(s.seen, page.total);
       s.replace(page, point);
       s.notice = (moved ? 'The original entry is gone. ' : '') + (delta.notice || page.notice || 'Transcript refreshed.');
@@ -348,7 +352,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     close(); returnToList(s.address.id);
   }
   function open(t: JsonObject) {
-    const address: Address = { id: t.id as string, agent: t.agent as string | undefined, node: t.node as number | undefined };
+    const address: Address = { id: t.id as string, agent: t.agent as string | undefined, node: t.node as string | undefined };
     const hash = fragment(address);
     if (location.hash !== hash) history.replaceState(null, '', hash);
     if (parents.at(-1)?.link() === hash) { activate(parents.pop()!); return; }

@@ -1,7 +1,9 @@
 // A page is a window of source records plus their owners, not a slice of a
 // pre-indented transcript. In particular a result can arrive many calls later.
+// An id is a position in one index of the transcript and can change when that is
+// rebuilt (another generation). The key names the same entry in all of them.
 export interface TreeNode {
-  id: number; parent: number | null;
+  id: number; key: string; parent: number | null;
   kind: 'turn' | 'message' | 'tool' | 'result' | 'agent' | 'error' | 'gap' | 'note';
   label: string; summary: string; body: boolean; children: number; errors: number; open: number;
   question: boolean; edit: boolean; error: boolean; branch?: number; agent?: string; observed?: string;
@@ -26,7 +28,7 @@ export class TreeWindow {
   scope?: ChildPage;
   readonly nodes = new Map<number, TreeNode>();
   readonly bodies = new Map<number, BodyChunk & { offsets: number[] }>();
-  readonly folds = new Map<number, boolean>();
+  readonly folds = new Map<string, boolean>();
   private readonly path = new Set<number>();
 
   // A move among visible rows doesn't change any folds. A jump reveals only
@@ -36,7 +38,7 @@ export class TreeWindow {
     const node = this.nodes.get(id);
     if (node?.kind === 'turn') this.path.add(id);
     for (let p = node?.parent; p; p = this.nodes.get(p)?.parent) {
-      this.path.add(p); this.folds.delete(p);
+      this.path.add(p); this.folds.delete(this.nodes.get(p)?.key ?? '');
     }
   }
 
@@ -110,7 +112,7 @@ export class TreeWindow {
         const kids = groups.get(n.id);
         const automatic = this.path.has(n.id) || (!n.branch && n.kind !== 'turn' &&
           (n.kind !== 'tool' || !!n.errors || !!n.open || !!kids?.some(k => k.kind === 'agent')));
-        const expanded = !!n.children && (this.folds.get(n.id) ?? automatic);
+        const expanded = !!n.children && (this.folds.get(n.key) ?? automatic);
         const level = depth + Number(!!n.branch);
         rows.push({ node: n, depth: level, expanded, missing: n.children - (kids?.length ?? 0) });
         if (expanded) visit(n.id, level + Number(n.kind === 'turn' || n.kind === 'tool'));

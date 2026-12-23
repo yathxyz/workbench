@@ -74,7 +74,7 @@ export function targetKind(target: JsonObject): string {
     if (key.endsWith('?') || (!schema.includes(key) && !schema.includes(key + '?'))) throw new Error(`Unexpected ${target.kind} field: ${key}`);
     const value = target[key];
     const valid = key === 'days' ? typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
-      : key === 'epoch' || key === 'pos' || key === 'line' || key === 'node' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' || key === 'node' ? 1 : 0)
+      : key === 'epoch' || key === 'pos' || key === 'line' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' ? 1 : 0)
       : key === 'q' ? validBrainQuery(value)
       : key === 'tags' ? validCaptureTags(value)
       : typeof value === 'string' && (value.length > 0 || key === 'text') && value.length <= 8192 && !value.includes('\0');
