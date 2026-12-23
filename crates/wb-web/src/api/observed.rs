@@ -30,7 +30,11 @@ async fn ingest(
     let event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
     // Config validation gives every client with the events scope a host.
     let host = client.host.as_deref().unwrap_or_default();
-    api.registry.ingest(host, event, now_ms()).map_err(bad)?;
+    let id = api.registry.ingest(host, event, now_ms()).map_err(bad)?;
+    if host == api.app.cfg.host {
+        // It reads a file. The event is filed whether or not that works.
+        tokio::task::spawn_blocking(move || api.app.trees.name(&api.registry, &id));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

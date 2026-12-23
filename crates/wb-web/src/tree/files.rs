@@ -1,21 +1,36 @@
 //! Local transcript names come from untrusted reports, not from the tree query.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, fstat, openat};
 use serde_json::Value;
 
-use crate::observed::{OBS_TEXT_MAX, ObservedSession, valid_session_id};
+use crate::observed::{OBS_TEXT_MAX, ObservedSession, excerpt, valid_session_id};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_DEPTH: usize = 32;
 const MAX_WORKERS: usize = 1024;
 const MAX_META: u64 = 64 << 10;
+const MAX_JOURNAL: u64 = 16 << 20;
+
+/// What the files beside a worker's transcript say of it. omp writes none.
+#[derive(Default)]
+pub(super) struct Meta {
+    pub name: Option<String>,
+    pub agent_type: Option<String>,
+    /// The call that started it, and the worker which made that call.
+    pub call: Option<String>,
+    pub parent: Option<String>,
+    /// The workflow run it belongs to.
+    pub run: Option<String>,
+    pub finished: bool,
+}
 
 pub(super) struct Sources {
     claude: PathBuf,
@@ -80,7 +95,7 @@ impl Sources {
         let location = self.locate(session)?;
         let pinned = match (location.agent, agent) {
             (registered, requested) if registered == requested => location.pin(location.file)?,
-            (None, Some(id)) if valid_id(id) => location.child(id, session.harness == "claude")?,
+            (None, Some(id)) if valid_id(id) => location.child(id, session.harness == "claude")?.1,
             _ => return Err(denied()),
         };
         reopen(&pinned)
@@ -130,15 +145,67 @@ impl Sources {
         (ids, true)
     }
 
-    /// The tool call that started a Claude worker. Claude Code writes it beside the
-    /// worker's transcript at the start; the call's own result can be hours away.
-    pub(super) fn call_of(&self, session: &ObservedSession, id: &str) -> Option<String> {
-        let location = self.locate(session).ok()?;
-        let name = format!("subagents/agent-{id}.meta.json");
-        let file = reopen(&location.pin(&location.stem.join(name)).ok()?).ok()?;
-        let meta: Value = serde_json::from_reader(file.take(MAX_META)).ok()?;
-        Some(meta["toolUseId"].as_str()?.to_owned())
+    /// A worker's transcript, whichever of the session's agents started it, and its metadata.
+    /// Claude Code writes that at the start; the call's own result can be hours away.
+    pub(super) fn worker(&self, session: &ObservedSession, id: &str) -> io::Result<(File, Meta)> {
+        let location = self.locate(session)?;
+        if !valid_id(id) {
+            return Err(denied());
+        }
+        let (path, pinned) = location.child(id, session.harness == "claude")?;
+        let mut meta = Meta::default();
+        if let Ok(file) = location.pin(&path.with_extension("meta.json"))
+            && let Ok(m) = serde_json::from_reader::<_, Value>(reopen(&file)?.take(MAX_META))
+        {
+            let text = |name: &str| m[name].as_str().map(|s| excerpt(s.trim(), 160));
+            meta = Meta {
+                name: text("description").filter(|s| !s.is_empty()),
+                agent_type: text("agentType"),
+                call: text("toolUseId"),
+                parent: text("parentAgentId"),
+                finished: m["finished"] == true,
+                run: None,
+            };
+        }
+        let runs = location.stem.join("subagents/workflows");
+        meta.run =
+            (path.strip_prefix(runs).ok()).and_then(|p| p.parent()?.to_str().map(str::to_owned));
+        Ok((reopen(&pinned)?, meta))
     }
+
+    /// The workers of a run which have returned a result, from its journal.
+    pub(super) fn returned(&self, session: &ObservedSession, run: &str) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        let Ok(location) = self.locate(session) else {
+            return ids;
+        };
+        let path = location.stem.join("subagents/workflows").join(run);
+        let journal = location
+            .pin(&path.join("journal.jsonl"))
+            .and_then(|f| reopen(&f));
+        if let Ok(file) = journal {
+            for line in BufReader::new(file.take(MAX_JOURNAL)).lines() {
+                let Ok(line) = line else { break };
+                // The results themselves can be long; most lines need no decoding.
+                if line.contains("\"result\"")
+                    && let Ok(row) = serde_json::from_str::<Value>(&line)
+                    && row["type"] == "result"
+                    && let Some(id) = row["agentId"].as_str()
+                {
+                    ids.insert(id.to_owned());
+                }
+            }
+        }
+        ids
+    }
+}
+
+/// The first or last `max` bytes of a transcript.
+pub(super) fn part(file: &File, len: u64, max: usize, last: bool) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; len.min(max as u64) as usize];
+    let start = if last { len - bytes.len() as u64 } else { 0 };
+    file.read_exact_at(&mut bytes, start)?;
+    Ok(bytes)
 }
 
 /// Opens the checked inode, never the (possibly replaced) directory entry.
@@ -265,18 +332,16 @@ impl Location<'_> {
         Ok(file)
     }
 
-    fn candidate(&self, dir: &mut PathBuf, name: &str) -> io::Result<Option<File>> {
-        dir.push(name);
-        let result = self.pin(dir);
-        dir.pop();
-        match result {
-            Ok(file) => Ok(Some(file)),
+    fn candidate(&self, dir: &Path, name: &str) -> io::Result<Option<(PathBuf, File)>> {
+        let path = dir.join(name);
+        match self.pin(&path) {
+            Ok(file) => Ok(Some((path, file))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
     }
 
-    fn child(&self, id: &str, claude: bool) -> io::Result<File> {
+    fn child(&self, id: &str, claude: bool) -> io::Result<(PathBuf, File)> {
         let mut dir = self.stem.to_owned();
         let name = if claude {
             dir.push("subagents");
@@ -284,7 +349,7 @@ impl Location<'_> {
         } else {
             format!("{id}.jsonl")
         };
-        let mut found = self.candidate(&mut dir, &name)?;
+        let mut found = self.candidate(&dir, &name)?;
         if claude {
             dir.push("workflows");
         }
@@ -302,7 +367,7 @@ impl Location<'_> {
         name: &str,
         recurse: Option<usize>,
         left: &mut usize,
-        found: &mut Option<File>,
+        found: &mut Option<(PathBuf, File)>,
     ) -> io::Result<()> {
         let entries = match self.entries(dir) {
             Ok(entries) => entries,
@@ -472,7 +537,8 @@ mod tests {
         let sub = root.with_extension("").join("subagents");
         put(&home.path().join("meta"), r#"{"toolUseId":"t"}"#);
         symlink(home.path().join("meta"), sub.join("agent-x.meta.json")).unwrap();
-        assert_eq!(sources.call_of(&s, "x"), None);
+        put(&sub.join("agent-x.jsonl"), "x");
+        assert!(sources.worker(&s, "x").unwrap().1.call.is_none());
         for id in ["link", "hard", "fifo"] {
             assert!(sources.open(&s, Some(id)).is_err());
         }

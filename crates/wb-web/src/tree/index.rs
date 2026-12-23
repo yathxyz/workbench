@@ -9,14 +9,23 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use super::files::{Sources, valid_id};
-use super::record::{PARENT_TASK, blocks, key};
+use super::files::{Sources, part, valid_id};
+use super::record::{Block, Doing, PARENT_TASK, blocks, key, latest, task, time};
 use super::{Kind, Node};
 use crate::observed::{ObsKind, ObservedSession, excerpt};
+use crate::util::now_ms;
 
 /// An image in a tool result is stored twice, so a record is often over 1 MiB.
 pub(super) const RECORD_MAX: usize = 16 << 20;
 const SUMMARY_MAX: usize = 192;
+/// What the owner and the agent say is read, not scanned.
+const TEXT_MAX: usize = 700;
+/// Workers are not records: they appear when their file does, wherever their call stands.
+/// Their ids lie above every record's, so the ids of records stay the order of the file.
+const WORKERS: usize = 1_000_000_000;
+/// Enough of a worker's end to hold its last call, even beside a long result.
+pub(super) const END_BYTES: usize = 256 << 10;
+const QUIET_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Default)]
 struct Link {
@@ -32,9 +41,21 @@ struct Location {
     block: usize,
 }
 
+struct Worker {
+    node: Node,
+    /// By its transcript or its run. Its metadata says it anew each time, because a
+    /// message can set a finished worker to work again.
+    finished: bool,
+    len: u64,
+    /// The index's tick when this last changed.
+    tick: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Index {
     pub rows: Vec<Node>,
+    workers: Vec<Worker>,
+    pub tick: usize,
     locations: Vec<Location>,
     links: HashMap<Box<str>, Link>,
     calls: HashMap<Box<str>, usize>,
@@ -43,6 +64,9 @@ pub(super) struct Index {
     spawning: HashMap<Box<str>, usize>,
     workflows: Vec<(usize, String)>,
     last: Link,
+    /// The model response read last, and its first row. Claude Code writes one response as
+    /// several records, with the results of its earlier calls between them.
+    step: (Box<str>, usize),
     /// The worker's task was seen. Notices can come before it.
     tasked: bool,
     /// A record was skipped, so the next unknown parent is probably that one.
@@ -111,14 +135,111 @@ impl Index {
         id
     }
 
-    fn agent(&mut self, call: usize, id: &str) {
-        if valid_id(id) && self.agents.insert((call, id.to_owned())) {
-            let mut node = Node::new(Kind::Agent, "Agent", id);
-            node.agent = Some(id.to_owned());
-            node.parent = Some(call);
-            node.key = format!("{}/{id}", self.rows[call - 1].key);
-            self.push(node, Location::default());
+    pub fn node(&self, id: usize) -> Option<&Node> {
+        match id.checked_sub(WORKERS) {
+            Some(n) => self.workers.get(n).map(|w| &w.node),
+            None => self.rows.get(id.checked_sub(1)?),
         }
+    }
+
+    /// The workers that are new or changed since a tick.
+    pub fn workers(&self, since: usize) -> impl Iterator<Item = &Node> {
+        (self.workers.iter().filter(move |w| w.tick > since)).map(|w| &w.node)
+    }
+
+    fn hire(&mut self, call: usize, mut node: Node) {
+        self.tick += 1;
+        self.rows[call - 1].children += 1;
+        node.id = WORKERS + self.workers.len();
+        node.parent = Some(call);
+        node.at = self.rows[call - 1].at;
+        self.workers.push(Worker {
+            node,
+            finished: false,
+            len: 0,
+            tick: self.tick,
+        });
+    }
+
+    fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
+        if valid_id(id) && self.agents.insert((call, id.to_owned())) {
+            let mut node = Node::new(Kind::Agent, agent_type.unwrap_or("Agent"), id);
+            node.agent = Some(id.to_owned());
+            node.key = format!("{}/{id}", self.rows[call - 1].key);
+            self.hire(call, node);
+        }
+    }
+
+    /// Names the workers and looks at what they do.
+    fn look(&mut self, sources: &Sources, session: &ObservedSession) {
+        let mut returned = HashMap::new();
+        for w in &mut self.workers {
+            let Some(id) = w.node.agent.clone() else {
+                continue;
+            };
+            let Ok((file, meta)) = sources.worker(session, &id) else {
+                continue;
+            };
+            let Ok((len, modified)) = extent(&file) else {
+                continue;
+            };
+            let mut node = w.node.clone();
+            if w.len == 0 {
+                let call = &self.rows[node.parent.unwrap_or(1) - 1];
+                let start = || task(&part(&file, len, END_BYTES, false).ok()?);
+                let name = (meta.name)
+                    .or_else(|| {
+                        let own = matches!(&*call.label, "Agent" | "Task");
+                        own.then(|| call.summary.clone())
+                    })
+                    // An omp worker's id is a name that its parent gave it.
+                    .or_else(|| match session.harness == "omp" {
+                        true => Some(format!("{id}: {}", start()?)),
+                        false => start(),
+                    });
+                node.summary = name.unwrap_or_else(|| id.clone());
+                if let Some(kind) = meta.agent_type {
+                    node.label = kind;
+                }
+            }
+            let fresh = len != w.len || state(false, modified).is_some();
+            if let Some(run) = meta.run {
+                if !w.finished && fresh {
+                    let done = returned.entry(run);
+                    let done = done.or_insert_with_key(|run| sources.returned(session, run));
+                    w.finished = done.contains(&id);
+                }
+            } else if len != w.len {
+                w.finished = false;
+            }
+            if len != w.len
+                && let Ok(end) = part(&file, len, END_BYTES, true)
+                && let Some((doing, stopped)) = latest(&end)
+            {
+                node.doing = Some(doing);
+                w.finished |= stopped;
+            }
+            w.len = len;
+            let finished = w.finished || meta.finished;
+            node.state = state(finished, modified);
+            node.took = (node.at.filter(|_| finished)).and_then(|at| modified.checked_sub(at));
+            if node != w.node {
+                self.tick += 1;
+                w.tick = self.tick;
+                w.node = node;
+            }
+        }
+    }
+
+    /// What this agent did last.
+    pub fn doing(&self) -> Option<Doing> {
+        let last = |n: &&Node| matches!(n.kind, Kind::Tool | Kind::Message | Kind::Error);
+        self.rows.iter().rev().find(last).map(|n| Doing {
+            label: n.label.clone(),
+            summary: n.summary.clone(),
+            at: n.at,
+            done: n.kind != Kind::Tool || n.state.is_some(),
+        })
     }
 
     fn spawn(&mut self, call: usize, row: &Value) {
@@ -126,7 +247,7 @@ impl Index {
         match self.rows[call - 1].label.as_str() {
             "Agent" | "Task" => {
                 if let Some(id) = key(&result["agentId"]) {
-                    self.agent(call, id);
+                    self.agent(call, id, None);
                 }
             }
             "Workflow" => {
@@ -142,7 +263,7 @@ impl Index {
                 for list in ["results", "progress"] {
                     for worker in details[list].as_array().into_iter().flatten().take(256) {
                         if let Some(id) = key(&worker["id"]) {
-                            self.agent(call, id);
+                            self.agent(call, id, key(&worker["agent"]));
                         }
                     }
                 }
@@ -172,6 +293,8 @@ impl Index {
             .filter(|_| row["subtype"] != "compact_boundary")
             .or_else(|| row.get("parentId"));
         let parts = blocks(row);
+        let round = (row["message"]["role"] == "assistant")
+            .then(|| key(&row["message"]["id"]).unwrap_or(&own));
         let mut branch = None;
         let mut link = match parent {
             None => self.last,
@@ -205,7 +328,8 @@ impl Index {
                 part.label = "Context";
             }
             loc.block = i;
-            let mut node = Node::new(part.kind, part.label, &part.text);
+            let mut node = Node::of(&part);
+            node.at = time(row);
             node.key = format!("{own}.{i}");
             node.branch = branch.take();
             node.error = part.error;
@@ -217,6 +341,10 @@ impl Index {
                 _ if heading => {}
                 Kind::Result => {
                     call = part.call.and_then(|id| self.calls.get(id)).copied();
+                    if let Some(tool) = call.map(|id| &mut self.rows[id - 1]) {
+                        tool.state = Some(if part.error { "failed" } else { "done" });
+                        tool.took = node.at.zip(tool.at).and_then(|(b, a)| b.checked_sub(a));
+                    }
                     part.call.and_then(|id| self.spawning.remove(id));
                     node.parent = call.or(link.turn);
                     if call.is_none() {
@@ -238,6 +366,12 @@ impl Index {
                     node.open = usize::from(matches!(part.label, "AskUserQuestion" | "ask"));
                 }
                 _ => node.parent = link.turn,
+            }
+            if let Some(round) = round {
+                if *self.step.0 != *round {
+                    self.step = (round.into(), self.rows.len() + 1);
+                }
+                node.step = Some(self.step.1);
             }
             let id = self.push(node, loc);
             if heading {
@@ -346,29 +480,36 @@ impl Index {
         for (call, run) in self.workflows.clone() {
             let (ids, all) = sources.workers(session, Some(&run));
             for id in ids {
-                self.agent(call, &id);
+                self.agent(call, &id, None);
             }
             if !all && self.agents.insert((call, String::new())) {
-                let key = format!("{}/more", self.rows[call - 1].key);
-                self.gap("Too many workers to list them all", Some(call), key);
+                let text = "Too many workers to list them all";
+                let mut node = Node::new(Kind::Gap, "History gap", text);
+                node.key = format!("{}/more", self.rows[call - 1].key);
+                self.hire(call, node);
             }
         }
         if !self.spawning.is_empty() {
+            let known = |s: &Self, id: &str| {
+                (s.workers.iter()).any(|w| w.node.agent.as_deref() == Some(id))
+            };
             for id in sources.workers(session, None).0 {
-                if let Some(call) = sources.call_of(session, &id)
-                    && let Some(&call) = self.spawning.get(call.as_str())
+                if !known(self, &id)
+                    && let Ok((_, meta)) = sources.worker(session, &id)
+                    && let Some(&call) = meta.call.and_then(|c| self.spawning.get(&*c))
                 {
-                    self.agent(call, &id);
+                    self.agent(call, &id, None);
                 }
             }
         }
+        self.look(sources, session);
         Ok(())
     }
 
     pub fn body(&self, file: &File, id: usize) -> io::Result<String> {
-        let loc = self.locations[id - 1];
+        let loc = self.locations.get(id - 1).copied().unwrap_or_default();
         if loc.len == 0 {
-            return Ok(self.rows[id - 1].summary.clone());
+            return Ok(self.node(id).map(|n| n.summary.clone()).unwrap_or_default());
         }
         let mut buf = vec![0; loc.len];
         file.read_exact_at(&mut buf, loc.start)?;
@@ -378,6 +519,60 @@ impl Index {
             .nth(loc.block)
             .map(|p| p.text.into_owned())
             .ok_or_else(|| io::Error::other("record changed"))
+    }
+
+    /// A window of the records behind a row, byte for byte: its own, then its results'.
+    /// Also whether more follows.
+    pub fn raw(
+        &self,
+        file: &File,
+        id: usize,
+        from: u64,
+        max: usize,
+    ) -> io::Result<(Vec<u8>, bool)> {
+        let results = (self.rows[id - 1..].iter())
+            .filter(|n| n.id == id || n.kind == Kind::Result && n.parent == Some(id));
+        let mut lines: Vec<(u64, u64)> = results
+            .map(|n| self.locations[n.id - 1])
+            .filter(|loc| loc.len > 0)
+            .map(|loc| (loc.start, loc.len as u64))
+            .collect();
+        lines.dedup();
+        let (mut skip, mut out) = (from, Vec::new());
+        for (start, len) in lines {
+            if skip >= len {
+                skip -= len;
+                continue;
+            }
+            let room = (max - out.len()) as u64;
+            if room == 0 {
+                return Ok((out, true));
+            }
+            let mut bytes = vec![0; (len - skip).min(room) as usize];
+            file.read_exact_at(&mut bytes, start + skip)?;
+            out.extend(bytes);
+            if len - skip > room {
+                return Ok((out, true));
+            }
+            skip = 0;
+        }
+        Ok((out, false))
+    }
+}
+
+/// A transcript's length, and when it was last written.
+pub(super) fn extent(file: &File) -> io::Result<(u64, u64)> {
+    let meta = file.metadata()?;
+    let since = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH);
+    let modified = since.unwrap_or_default().as_millis() as u64;
+    Ok((meta.len(), modified))
+}
+
+/// Nothing tells when a worker was killed: after an hour without a word, say nothing.
+pub(super) fn state(finished: bool, modified: u64) -> Option<&'static str> {
+    match finished {
+        true => Some("done"),
+        false => (now_ms().saturating_sub(modified) < QUIET_MS).then_some("running"),
     }
 }
 
@@ -390,6 +585,7 @@ impl Node {
             id: 0,
             key: String::new(),
             parent: None,
+            step: None,
             kind,
             label: excerpt(label, 80),
             summary: if body {
@@ -397,6 +593,7 @@ impl Node {
             } else {
                 summary
             },
+            text: None,
             body,
             children: 0,
             errors: usize::from(error),
@@ -404,9 +601,23 @@ impl Node {
             question: kind == Kind::Turn,
             edit: false,
             error,
+            at: None,
+            took: None,
+            state: None,
+            doing: None,
             branch: None,
             agent: None,
             observed: None,
         }
+    }
+
+    pub(super) fn of(part: &Block) -> Self {
+        let says = part.headline.as_deref().unwrap_or(&part.text).trim();
+        let mut node = Self::new(part.kind, part.label, says);
+        if matches!(part.kind, Kind::Turn | Kind::Message) || part.label == PARENT_TASK {
+            node.text = Some(excerpt(says, TEXT_MAX)).filter(|t| *t != node.summary);
+        }
+        node.body |= says != part.text;
+        node
     }
 }

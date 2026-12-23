@@ -1,6 +1,7 @@
 //! A bounded projection shared by the authenticated page and the read-only mesh
 //! API. The registry, not a path in a request, selects the transcript.
 mod files;
+mod find;
 mod index;
 mod record;
 #[cfg(test)]
@@ -20,17 +21,22 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
-use crate::observed::{Registry, id_of};
+use crate::observed::{ObservedSession, Registry, id_of};
 use files::{Sources, valid_id};
-use index::Index;
+use find::{Hit, Turn, Words};
+use index::{Index, extent, state};
+use record::Doing;
 
 const PAGE: usize = 64;
+const PAGE_MAX: usize = 256;
+/// Of one call on a page; `children` lists the rest.
+const WORKERS_SHOWN: usize = 64;
 const BODY_BYTES: usize = 16 << 10;
 const CACHED_FILES: usize = 64;
-/// Under 1 KiB each. The file just read is kept even if it has more on its own.
+/// About 1 KiB each at most. The file just read is kept even if it has more on its own.
 const CACHED_ROWS: usize = 200_000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Turn,
@@ -43,16 +49,23 @@ enum Kind {
     Note,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 struct Node {
-    /// The position in this index. A new index may count differently; `key` names the
-    /// same entry in both.
+    /// A record's position in this index; workers count apart, above all records. A new
+    /// index may count differently; `key` names the same entry in both.
     id: usize,
     key: String,
     parent: Option<usize>,
+    /// On what the agent said and called: the first of these in the same model response,
+    /// so in the same round of its loop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<usize>,
     kind: Kind,
     label: String,
     summary: String,
+    /// What the owner or the agent says, with its lines, where `summary` cuts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
     body: bool,
     children: usize,
     errors: usize,
@@ -60,6 +73,15 @@ struct Node {
     question: bool,
     edit: bool,
     error: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    took: Option<u64>,
+    /// Of a call: absent until its result. Of a worker: absent when not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doing: Option<Doing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     branch: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +108,16 @@ enum Direction {
     Prev,
 }
 
+/// A filter on what `find` looks through.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Only {
+    You,
+    Agent,
+    Error,
+    Edit,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Query {
@@ -99,8 +131,34 @@ pub(crate) struct Query {
     direction: Option<Direction>,
     since: Option<String>,
     body: Option<usize>,
+    raw: Option<usize>,
     revision: Option<String>,
     offset: Option<usize>,
+    limit: Option<usize>,
+    find: Option<String>,
+    kind: Option<Only>,
+}
+
+/// The agent whose transcript this is, for a heading above the page.
+#[derive(Default, Serialize)]
+struct Head {
+    name: String,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    agent_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doing: Option<Doing>,
+    /// From the session down to the agent that started this one.
+    trail: Vec<Step>,
+}
+
+#[derive(Serialize)]
+struct Step {
+    name: String,
+    observed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -112,6 +170,7 @@ enum Answer {
         target: Option<usize>,
         nodes: Vec<Node>,
         ancestors: Vec<Node>,
+        agent: Box<Head>,
         reset: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         notice: Option<&'static str>,
@@ -119,6 +178,12 @@ enum Answer {
     Body {
         text: String,
         next: Option<usize>,
+    },
+    Found {
+        revision: String,
+        total: usize,
+        hits: Vec<Hit>,
+        more: bool,
     },
 }
 
@@ -137,18 +202,22 @@ fn missing() -> ApiError {
 
 impl Query {
     fn validate(&self) -> Result<(), ApiError> {
-        let modes = [self.around, self.children, self.body]
+        let modes = [self.around, self.children, self.body, self.raw]
             .into_iter()
             .flatten()
             .count()
             + usize::from(self.jump.is_some())
             + usize::from(self.node.is_some())
-            + usize::from(self.since.is_some());
+            + usize::from(self.since.is_some())
+            + usize::from(self.find.is_some());
         if modes > 1
+            || self.kind.is_some() && self.find.is_none()
+            || (self.find.as_ref()).is_some_and(|text| text.len() > find::TEXT_MAX)
+            || (self.limit).is_some_and(|n| !(1..=PAGE_MAX).contains(&n))
             || self.after.is_some() && self.children.is_none()
             || (self.from.is_some() || self.direction.is_some()) && self.jump.is_none()
-            || self.body.is_some() && self.revision.is_none()
-            || self.offset.is_some() && self.body.is_none()
+            || self.body.or(self.raw).is_some() && self.revision.is_none()
+            || self.offset.is_some() && self.body.or(self.raw).is_none()
             || self.agent.as_deref().is_some_and(|s| !valid_id(s))
         {
             return Err(bad());
@@ -158,8 +227,75 @@ impl Query {
 }
 
 impl Index {
+    /// The position in the file that an id belongs to.
+    fn place(&self, id: usize) -> usize {
+        match self.node(id) {
+            Some(n) if id > self.rows.len() => n.parent.unwrap_or(0),
+            _ => id,
+        }
+    }
+
+    fn find(&self, text: &str, only: Option<Only>, limit: usize) -> (Vec<Hit>, bool) {
+        let words = Words::new(text);
+        let wanted = |n: &Node| match only {
+            Some(Only::You) => n.question,
+            Some(Only::Agent) => n.kind == Kind::Agent,
+            Some(Only::Error) => n.error,
+            Some(Only::Edit) => n.edit,
+            None => !text.trim().is_empty() || n.question,
+        };
+        let line = |n: &Node| match n.kind {
+            Kind::Tool | Kind::Agent => format!("{} {}", n.label, n.summary),
+            _ => n.text.as_ref().unwrap_or(&n.summary).replace('\n', " "),
+        };
+        let mut found: Vec<(f32, usize, &Node, Vec<usize>)> = Vec::new();
+        for n in self
+            .rows
+            .iter()
+            .chain(self.workers(0))
+            .filter(|n| wanted(n))
+        {
+            if let Some((score, marks)) = words.find(&line(n)) {
+                // Between equal matches, what was said or who did it says more than output.
+                let bonus = match n.kind {
+                    Kind::Turn | Kind::Agent => 4.0,
+                    Kind::Message => 2.0,
+                    Kind::Result | Kind::Note => -4.0,
+                    _ => 0.0,
+                };
+                found.push((score + bonus, self.place(n.id), n, marks));
+            }
+        }
+        found.sort_by(|a, b| match text.trim().is_empty() {
+            true => b.1.cmp(&a.1),
+            false => b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)),
+        });
+        let more = found.len() > limit;
+        found.truncate(limit);
+        let hits = found.into_iter().map(|(_, _, n, marks)| {
+            let (line, marks) = find::show(&line(n), &marks);
+            let mut top = n;
+            while let Some(up) = top.parent.and_then(|id| self.node(id)) {
+                top = up;
+            }
+            Hit {
+                node: n.clone(),
+                line,
+                marks,
+                turn: (top.id != n.id).then(|| Turn {
+                    id: top.id,
+                    key: top.key.clone(),
+                    summary: top.summary.clone(),
+                }),
+            }
+        });
+        (hits.collect(), more)
+    }
+
     fn jump(&self, jump: Jump, q: &Query) -> Option<usize> {
         let total = self.rows.len();
+        // A worker stands where its call does.
+        let from = q.from.map(|id| self.place(id));
         let matches = |n: &&Node| match jump {
             Jump::Question => n.question,
             Jump::Edit => n.edit,
@@ -175,10 +311,10 @@ impl Index {
                 .rev()
                 .find(|n| matches!(n.kind, Kind::Turn | Kind::Message)),
             _ if matches!(q.direction, Some(Direction::Prev)) => {
-                let before = q.from.map_or(total, |n| n.saturating_sub(1).min(total));
+                let before = from.map_or(total, |n| n.saturating_sub(1).min(total));
                 self.rows[..before].iter().rev().find(matches)
             }
-            _ => self.rows[q.from.unwrap_or(0).min(total)..]
+            _ => self.rows[from.unwrap_or(0).min(total)..]
                 .iter()
                 .find(matches),
         }
@@ -191,21 +327,60 @@ impl Index {
         file: Option<&File>,
         registry: &Registry,
         root: &str,
+        head: Head,
     ) -> Result<Answer, ApiError> {
         let total = self.rows.len();
-        let revision = format!("{}:{total}", self.generation);
-        let cursor = |r: &str| {
-            r.split_once(':').and_then(|(g, n)| {
-                (g == self.generation)
-                    .then(|| n.parse::<usize>().ok().filter(|v| *v <= total))
-                    .flatten()
-            })
+        let limit = q.limit.unwrap_or(PAGE);
+        let revision = format!("{}:{total}.{}", self.generation, self.tick);
+        let cursor = |r: &str| -> Option<(usize, usize)> {
+            let (rows, tick) = r
+                .strip_prefix(&*self.generation)?
+                .strip_prefix(':')?
+                .split_once('.')?;
+            let at = (rows.parse().ok()?, tick.parse().ok()?);
+            (at.0 <= total && at.1 <= self.tick).then_some(at)
         };
         // The positions in a query count in the index of the page they came from.
         let known = match q.revision.as_deref() {
-            Some(r) => cursor(r).ok_or_else(stale)?,
+            Some(r) => cursor(r).ok_or_else(stale)?.0,
             None => total,
         };
+        if let Some(text) = &q.find {
+            let (hits, more) = self.find(text, q.kind, limit.min(PAGE));
+            let hits = hits.into_iter().map(|mut hit| {
+                self.observe(&mut hit.node, registry, root);
+                hit
+            });
+            return Ok(Answer::Found {
+                revision,
+                total,
+                hits: hits.collect(),
+                more,
+            });
+        }
+        if let Some(id) = q.raw {
+            // A worker is no record; the call that started it is.
+            let id = self.place(id);
+            if id == 0 || id > known {
+                return Err(bad());
+            }
+            let start = q.offset.unwrap_or(0) as u64;
+            let (mut bytes, more) = match file {
+                Some(file) => self.raw(file, id, start, BODY_BYTES).map_err(|_| stale())?,
+                None => (Vec::new(), false),
+            };
+            if let Err(e) = std::str::from_utf8(&bytes) {
+                // A page ends between characters, so only a wrong offset starts within one.
+                if e.valid_up_to() == 0 {
+                    return Err(bad());
+                }
+                bytes.truncate(e.valid_up_to());
+            }
+            return Ok(Answer::Body {
+                next: more.then_some(start as usize + bytes.len()),
+                text: String::from_utf8(bytes).map_err(|_| bad())?,
+            });
+        }
         if let Some(id) = q.body {
             if id == 0 || id > known {
                 return Err(bad());
@@ -229,41 +404,69 @@ impl Index {
             .since
             .as_deref()
             .and_then(cursor)
-            .filter(|n| total - *n <= PAGE);
+            .filter(|(n, _)| total - *n <= limit);
         let reset = q.since.is_some() && delta.is_none();
-        let (target, selected): (_, Vec<&Node>) = if let Some(n) = delta {
+        let (target, selected): (_, Vec<&Node>) = if let Some((n, _)) = delta {
             (None, self.rows[n..].iter().collect())
         } else if let Some(parent) = q.children {
-            if parent > total {
+            if parent != 0 && self.node(parent).is_none() {
                 return Err(bad());
             }
-            let start = q.after.unwrap_or(0).min(total);
-            let page: Vec<_> = self.rows[start..]
+            let after = q.after.unwrap_or(0);
+            let page: Vec<_> = self.rows[after.min(total)..]
                 .iter()
+                .chain(self.workers(0).filter(|n| n.id > after))
                 .filter(|n| n.parent.unwrap_or(0) == parent)
-                .take(PAGE)
+                .take(limit)
                 .collect();
             (page.first().map(|n| n.id), page)
         } else {
             let target = match (q.jump, &q.node) {
                 (Some(j), _) => self.jump(j, q),
-                (_, Some(key)) => self.rows.iter().find(|n| n.key == *key).map(|n| n.id),
-                _ => q.around.or(Some(total)).filter(|n| (1..=total).contains(n)),
+                (_, Some(key)) => {
+                    let mut all = self.rows.iter().chain(self.workers(0));
+                    all.find(|n| n.key == *key).map(|n| n.id)
+                }
+                _ => q.around.or(Some(total)).filter(|n| self.node(*n).is_some()),
             };
             let start = target
-                .unwrap_or(total)
-                .saturating_sub(PAGE / 2 + 1)
-                .min(total.saturating_sub(PAGE));
-            (target, self.rows[start..].iter().take(PAGE).collect())
+                .map_or(total, |id| self.place(id))
+                .saturating_sub(limit / 2 + 1)
+                .min(total.saturating_sub(limit));
+            (target, self.rows[start..].iter().take(limit).collect())
         };
-        // Include updated ancestor counts in a delta. Parent chains are bounded
-        // by construction: turn -> tool -> result or worker.
+        // The workers of the calls on the page come with them, and in a delta those that
+        // changed. Include updated ancestor counts too. Parent chains are bounded by
+        // construction: turn -> tool -> result or worker.
         let mut path = BTreeSet::new();
-        for n in &selected {
+        let shown: BTreeSet<usize> = (selected.iter())
+            .flat_map(|n| {
+                [
+                    Some(n.id),
+                    n.parent,
+                    n.parent.and_then(|p| self.node(p)?.parent),
+                ]
+            })
+            .flatten()
+            .collect();
+        let mut crew: Vec<&Node> = Vec::new();
+        let mut counts = std::collections::HashMap::new();
+        for n in self.workers(delta.map_or(0, |d| d.1)) {
+            let count = counts.entry(n.parent).or_insert(0);
+            let wanted = Some(n.id) == target
+                || delta.is_some()
+                || n.parent.is_some_and(|p| shown.contains(&p)) && *count < WORKERS_SHOWN;
+            if wanted && !shown.contains(&n.id) {
+                *count += 1;
+                crew.push(n);
+            }
+        }
+        path.extend(crew.iter().map(|n| n.id));
+        for n in selected.iter().chain(&crew) {
             let mut up = n.parent;
             while let Some(id) = up {
                 path.insert(id);
-                up = self.rows[id - 1].parent;
+                up = self.node(id).and_then(|n| n.parent);
             }
             if let Some(id) = n.branch {
                 path.insert(id);
@@ -271,12 +474,7 @@ impl Index {
         }
         let project = |node: &Node| {
             let mut n = node.clone();
-            if let Some(agent) = &node.agent {
-                let id = id_of(&format!("{root}/{agent}"));
-                if registry.get(&id).is_some() {
-                    n.observed = Some(id);
-                }
-            }
+            self.observe(&mut n, registry, root);
             n
         };
         let nodes = selected
@@ -288,7 +486,7 @@ impl Index {
             .collect();
         let ancestors = path
             .into_iter()
-            .map(|id| project(&self.rows[id - 1]))
+            .filter_map(|id| self.node(id).map(project))
             .collect();
         Ok(Answer::Page {
             revision,
@@ -296,11 +494,19 @@ impl Index {
             target,
             nodes,
             ancestors,
+            agent: Box::new(head),
             reset,
             notice: file
                 .is_none()
                 .then_some("History is not available here. Showing recent observed activity."),
         })
+    }
+
+    fn observe(&self, node: &mut Node, registry: &Registry, root: &str) {
+        if let Some(agent) = &node.agent {
+            let id = id_of(&format!("{root}/{agent}"));
+            node.observed = registry.get(&id).map(|_| id);
+        }
     }
 }
 
@@ -395,7 +601,8 @@ impl Reader {
             let mut index = entry.lock().unwrap_or_else(|e| e.into_inner());
             if index.update(&mut file, &self.sources, &session).is_ok() {
                 self.fit(&entry, index.rows.len());
-                return index.answer(q, Some(&file), registry, &root);
+                let head = self.head(registry, &session, &root, agent, &index);
+                return index.answer(q, Some(&file), registry, &root, head);
             }
         }
         // Never substitute a parent's transcript or its observed messages for
@@ -405,7 +612,95 @@ impl Reader {
         {
             session.tail.clear();
         }
-        Index::tail(&session).answer(q, None, registry, &root)
+        let index = Index::tail(&session);
+        let head = self.head(registry, &session, &root, agent, &index);
+        index.answer(q, None, registry, &root, head)
+    }
+
+    /// Gives an observed worker the name its parent gave it, in place of its type.
+    pub(crate) fn name(&self, registry: &Registry, id: &str) {
+        if let Some(s) = registry.get(id)
+            && s.agent_type.as_ref() == Some(&s.title)
+            && let Some(agent) = s.key.split('/').nth(3)
+            && let Ok((_, meta)) = self.sources.worker(&s, agent)
+            && let Some(name) = meta.name
+        {
+            registry.entitle(id, &name);
+        }
+    }
+
+    fn head(
+        &self,
+        registry: &Registry,
+        session: &ObservedSession,
+        root: &str,
+        agent: Option<&str>,
+        index: &Index,
+    ) -> Head {
+        let top = id_of(root);
+        let told = |s: &ObservedSession| {
+            let state = serde_json::to_value(s.state).ok()?;
+            state.as_str().map(str::to_owned)
+        };
+        let mut head = Head {
+            doing: index.doing(),
+            ..Head::default()
+        };
+        let Some(agent) = agent else {
+            head.name = session.title.clone();
+            head.state = told(session);
+            return head;
+        };
+        let own = registry.get(&id_of(&format!("{root}/{agent}")));
+        let look = self.sources.worker(session, agent).ok();
+        let meta = look.as_ref().map(|(_, meta)| meta);
+        head.name = (meta.and_then(|m| m.name.clone()))
+            .or_else(|| {
+                let task = index.rows.iter().find(|n| n.label == record::PARENT_TASK)?;
+                Some(crate::observed::excerpt(&task.summary, 120))
+            })
+            .or_else(|| own.as_ref().map(|s| s.title.clone()))
+            .unwrap_or_else(|| agent.to_owned());
+        head.agent_type = (meta.and_then(|m| m.agent_type.clone()))
+            .or_else(|| own.as_ref().and_then(|s| s.agent_type.clone()));
+        // Its files know better than the last event whether it is done.
+        head.state = look.as_ref().and_then(|(file, meta)| {
+            let (len, modified) = extent(file).ok()?;
+            let returned = |run| self.sources.returned(session, run).contains(agent);
+            let stopped = || {
+                let end = files::part(file, len, index::END_BYTES, true).ok()?;
+                record::latest(&end).map(|(_, stopped)| stopped)
+            };
+            let finished = meta.finished
+                || meta.run.as_deref().is_some_and(returned)
+                || stopped() == Some(true);
+            state(finished, modified).map(str::to_owned)
+        });
+        if head.state.as_deref() != Some("done") {
+            head.state = own.as_ref().and_then(told).or(head.state);
+        }
+        // The metadata names only the agent that started it, so climb.
+        let mut up = meta.and_then(|m| m.parent.clone());
+        while let Some(id) = up.take().filter(|_| head.trail.len() < 16) {
+            let Ok((_, meta)) = self.sources.worker(session, &id) else {
+                break;
+            };
+            head.trail.push(Step {
+                name: meta.name.unwrap_or_else(|| id.clone()),
+                observed: top.clone(),
+                agent: Some(id),
+            });
+            up = meta.parent;
+        }
+        head.trail.push(Step {
+            name: registry
+                .get(&top)
+                .map_or_else(|| "Session".to_owned(), |s| s.title),
+            observed: top,
+            agent: None,
+        });
+        head.trail.reverse();
+        head
     }
 }
 

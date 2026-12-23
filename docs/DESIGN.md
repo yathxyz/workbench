@@ -1661,6 +1661,8 @@ The parent ID is saved with each record. Old stored records without `parent`, `a
 **Opening the existing terminal.** A spawning browser `/pty` `open` can name `attach:<ObservedSession.id>` instead of `cmd`; the presence of both fields, even `cmd:""` or `cmd:null`, is refused. The web looks the record up; it refuses an unset `attachCommand`, an unknown or ended record, a record without `attach`, and any unsafe address. It revalidates the command path, attach fields and host (`^[A-Za-z0-9.-]{1,64}$`, containing no `..`) at the command boundary, including records loaded from disk. The hub's default shell runs `<attachCommand> <host>:claude:<id>` or `<attachCommand> <host>:tmux:<pane>:<socket>`; a browser shell override is ignored for attachment. For example, `/run/current-system/sw/bin/attach-agent devbox:claude:deadbeef` or `/run/current-system/sw/bin/attach-agent devbox:tmux:7:/tmp/tmux-1000/default`. Every address matches `^[A-Za-z0-9.-]+:[a-z]+:[A-Za-z0-9._/:-]+$` and contains no `..`; the latter prevents nushell's multi-dot path expansion. Both shell words are unquoted and contain no shell syntax. The command receives exactly **one argument**, the address, and carries the terminal over **stdio**; it chooses how to reach that host. Closing the terminal detaches the viewer and must leave the agent running. Without `spawn:true`, `attach` is ignored and the existing no-spawn rule holds.
 An implementation can run `claude attach ID` or `tmux -S SOCKET attach-session -t %PANE`, locally or over ssh to HOST. It must detach on close rather than end that underlying session.
 
+A subagent's `title` is its type until `agent-ID.meta.json` beside its transcript names it; wb-web reads that for its own host's sessions when an event arrives.
+
 **Limits** (wb-web, `api` and `observed`): `API_CONNS_MAX` 256, `REFUSALS_LOGGED` 60, `API_BODY_MAX` 1 MiB, `OBS_SESSIONS_MAX` 256 a host, `OBS_TEXT_MAX` 2 KiB, `OBS_TAIL` 20, `OBS_BACKGROUND` 20, `OBS_SWEEP` 10 s, `OBS_SAVE_EVERY` 5 s, `OBS_SILENT_END` 12 h, `OBS_ENDED_KEEP` 6 h, `OBS_PUSH_EVERY` 500 ms.
 
 **Reading a reported session.**
@@ -1676,10 +1678,47 @@ This is a reader, not attach, resume or rewind.
 
 - With no query, open at the end. `?around=42` centers on a node, and `?node=KEY` on the one with that `key`; `target` is null and the page is the end when there is none. `?children=42&after=59` lists direct children with IDs greater than 59; omit `after` for the first page and use `children=0` for roots.
 - `?jump=first`, `?jump=last` and `?jump=message` select the beginning, end and last conversational message. `?jump=question&direction=next&from=42` finds the next owner prompt, excluding the starting node. Substitute `error` or `edit`, or `direction=prev` to go backwards. Without `from`, start outside the corresponding end.
-- A page is `{revision,total,target,nodes,ancestors,reset,notice?}`. `revision` is an opaque string, `total` the number of nodes, `target` the selected numeric ID or null when no match, `nodes` at most 64 rows in source order. `ancestors` supplies surrounding turn, call and fork context outside the window. Keep a client-side selection and folds by ID, not array offset.
-- Each row is `{id,key,parent,kind,label,summary,body,children,errors,open,question,edit,error,branch?,agent?,observed?}`. IDs are positions, start at 1 and hold for one indexed generation, the part of `revision` before `:`. `key` is opaque and names the same entry in every generation: use it for links and to find a place again after a reset. Give the page's `revision` with an ID to get 409 instead of another entry when the generation changed. `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `turn` is the owner's own words; what the harness or another agent wrote as a user message is a `note`, labelled `Notice`, `Agent message`, `Task from the parent agent` or `Context`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A Claude worker appears under its call while it still runs, from the `toolUseId` in its `agent-ID.meta.json`. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
-- `?since=REV` returns new rows and updated ancestor summaries, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
-- `body:true` means the one-line summary is not the whole text. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
+- `?find=TEXT` searches the whole history, not just a page, and answers `{revision,total,hits,more}`.
+  Each word of TEXT (at most 200 bytes, 8 words) must match, in any order; a word matches when its letters occur in order, close together and not all strewn singly, so `wgtest` finds "WireGuard test".
+  Letters in a row, at the start of a word and at the start of the text score higher, by the weights of the Ctrl-K palette.
+  It searches what a row shows (`text`, else `summary`, with the name of a tool or a worker's type before it), not outputs beyond their summary.
+  `hits` holds at most 64, best first and among equals the newest first; `more` says that there were others.
+  A hit is `{node,line,marks,turn?}`: `node` is a row as on a page, `line` the text that matched, cut to start shortly before the first match, `marks` the matched positions in `line` in UTF-16 units, and `turn` the `{id,key,summary}` of the entry that heads it.
+  `&kind=you`, `agent`, `error` or `edit` looks only at the owner's prompts, workers, failures or edits.
+  An empty TEXT lists the newest first: those of `kind`, or without it the owner's prompts.
+  To show a hit in its place, ask for `?around=` its `node.id`.
+- `&limit=N` (1 to 256, default 64) sets how many rows a page may hold, or a search up to its 64.
+- A page is `{revision,total,target,nodes,ancestors,agent,reset,notice?}`.
+  `revision` is an opaque string, `total` the number of records, `target` the selected numeric ID or null when no match, `nodes` at most `limit` rows in source order.
+  `ancestors` supplies the turn, call and fork context outside the window, and the workers of the calls on the page: up to 64 of each call, the rest through `?children=`.
+  Keep a client-side selection and folds by ID, not array offset.
+- Workers are not records, because their files appear at any time and wherever their call stands.
+  They have IDs above every record's, do not count in `total`, and never are the `target` of `last`, so the end of the page is the newest record.
+  `?around=`, `?node=`, `?children=` and `from` accept them.
+- `agent` in a page says whose history it is: `{name,type?,state?,doing?,trail}`.
+  `doing` is the last thing it did, `{label,summary,at?,done}`, with `done:false` while a call has no result.
+  `trail` lists the agents above it from the session down, each `{name,observed,agent?}` with the ID and the `agent` value that open it.
+- Each row is `{id,key,parent,step?,kind,label,summary,text?,body,children,errors,open,question,edit,error,at?,took?,state?,doing?,branch?,agent?,observed?}`. IDs are positions, start at 1 and hold for one indexed generation, the part of `revision` before `:`. `key` is opaque and names the same entry in every generation: use it for links and to find a place again after a reset. Give the page's `revision` with an ID to get 409 instead of another entry when the generation changed. `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `turn` is the owner's own words; what the harness or another agent wrote as a user message is a `note`, labelled `Notice`, `Agent message`, `Task from the parent agent` or `Context`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A Claude worker appears under its call while it still runs, from the `toolUseId` in its `agent-ID.meta.json`. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
+- `summary` is one line that says what the row is.
+  For a call that is its stated purpose (`description`, omp's `i`), else the path, pattern, address or other main field; for a notice its `<summary>`; for a message between agents the sender and the first line.
+  `text` is present where the owner or the agent says more than fits in `summary`: up to 700 bytes with their lines.
+  `at` is when it was written and `took` how long a call or worker took, both in milliseconds.
+- `state` of a call is `done` or `failed`, and absent until its result.
+  A worker is `done` by its metadata, its workflow's journal or omp's stop reason, else `running` while its file was written in the last hour; it is absent when neither is known, as nothing records that a worker was killed.
+  A message can set a worker that was `done` to `running` again.
+  A worker's `summary` is its description, else its call's, else the start of its task, else its ID; `label` is its type and `doing` is as above.
+- `?since=REV` returns new rows, updated ancestor summaries, and in `ancestors` the workers that changed, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
+- `body:true` means that `summary` is not the whole text; for a call the whole is its command, or its input as `name: value` lines. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
+- `?raw=42&revision=REV` returns the stored JSON behind a row in the same `{text,next}`, with the same bound, paging and 409 as `body`.
+  The text is JSONL, byte for byte as in the transcript: the record's line, and for a call the lines of its results after it.
+  A worker gives the lines of the call that started it.
+  Rows that share a record give the same line; a gap, a skipped record and the observed tail give an empty text.
+  A line can hold metadata that no row shows.
+- `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
+  Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.
+  Results and workers have none; they belong to the step of their call (`parent`).
+  A step has no text when the agent only made calls.
+  It comes from the response's `message.id` in Claude Code, which stores one response as several records, and is one record in omp.
 - Only newline-terminated records count. A record over 16 MiB or malformed JSON is a visible gap. Only message records, prompts queued during a turn and compactions are shown; Claude Code's log of its API requests in the same file is not. History is indexed incrementally; replacing or shortening the file starts a new index. A branch is evidence from the stored predecessor links, not a claim about a harness's in-memory active leaf.
 
 #### 3.8.4 `GET /v1/stream`

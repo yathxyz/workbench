@@ -2,14 +2,19 @@
 //! decoded JSON record only until its summaries and file coordinates are indexed.
 use std::borrow::Cow;
 
+use serde::Serialize;
 use serde_json::Value;
 
-use super::Kind;
+use super::{Kind, Node};
+use crate::observed::excerpt;
+use crate::util::from_utc;
 
 pub(super) struct Block<'a> {
     pub kind: Kind,
     pub label: &'a str,
     pub text: Cow<'a, str>,
+    /// The one line to show for it, where that is not simply how the text starts.
+    pub headline: Option<String>,
     pub call: Option<&'a str>,
     pub error: bool,
 }
@@ -20,6 +25,7 @@ impl<'a> Block<'a> {
             kind,
             label,
             text: text.into(),
+            headline: None,
             call: None,
             error: kind == Kind::Error,
         }
@@ -57,6 +63,152 @@ fn result<'a>(block: &'a Value, call: &str, failed: &str) -> Block<'a> {
     result
 }
 
+/// The input fields that say what a call does, best first, by tool.
+/// Claude Code asks its agents for a `description`; omp calls it `i`.
+const SAYS: [(&[&str], &[&str]); 4] = [
+    (
+        &[
+            "read",
+            "write",
+            "edit",
+            "multiedit",
+            "notebookedit",
+            "apply_patch",
+        ],
+        &["file_path", "path", "notebook_path"],
+    ),
+    (
+        &["grep", "glob", "websearch", "web_search", "toolsearch"],
+        &["pattern", "query"],
+    ),
+    (&["webfetch"], &["url"]),
+    (&["sendmessage"], &["summary", "message"]),
+];
+const SAYS_ANY: &[&str] = &[
+    "description",
+    "i",
+    "title",
+    "summary",
+    "command",
+    "query",
+    "pattern",
+    "url",
+    "file_path",
+    "path",
+    "message",
+    "prompt",
+    "skill",
+    "topic",
+    "name",
+    "code",
+];
+
+fn first_line(text: &str) -> &str {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines.next().unwrap_or_default()
+}
+
+/// What a call does, on one line.
+fn headline(name: &str, input: &Value, cwd: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let own = SAYS.iter().find(|(names, _)| names.contains(&&*lower));
+    let mut fields = own.map_or(&[][..], |(_, f)| f).iter().chain(SAYS_ANY);
+    let Some(says) =
+        fields.find_map(|f| input[f].as_str().map(first_line).filter(|s| !s.is_empty()))
+    else {
+        if let Some(q) = input["questions"][0]["question"].as_str() {
+            return first_line(q).to_owned();
+        }
+        // The script of a workflow opens with its own description.
+        if let Some(script) = input["script"].as_str()
+            && let Some((_, rest)) = script.split_once("description:")
+            && let rest = rest.trim_start()
+            && let Some(quote) = rest.chars().next().filter(|c| "'\"`".contains(*c))
+            && let Some((text, _)) = rest[1..].split_once(quote)
+        {
+            return first_line(text).to_owned();
+        }
+        return readable(input).replace('\n', ", ");
+    };
+    let near = |path: &str| {
+        let inside = path.strip_prefix(cwd).and_then(|p| p.strip_prefix('/'));
+        inside
+            .filter(|_| !cwd.is_empty())
+            .unwrap_or(path)
+            .to_owned()
+    };
+    match (&*lower, input["path"].as_str(), input["to"].as_str()) {
+        ("grep" | "glob", Some(path), _) => format!("{says} in {}", near(path)),
+        ("sendmessage", _, Some(to)) => format!("to {to}: {says}"),
+        _ => near(says),
+    }
+}
+
+/// An input as `name: value` lines, with the long values last.
+fn readable(input: &Value) -> String {
+    let Some(map) = input.as_object() else {
+        return output(input).into_owned();
+    };
+    let mut fields: Vec<_> = map.iter().map(|(k, v)| (k, output_one(v))).collect();
+    // Read an edit in the order it happens.
+    fields.sort_by_key(|(k, v)| (v.contains('\n'), k.starts_with("new")));
+    let line = |(k, v): &(&String, Cow<str>)| match v.contains('\n') {
+        true => format!("{k}:\n{v}"),
+        false => format!("{k}: {v}"),
+    };
+    fields.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn output_one(value: &Value) -> Cow<'_, str> {
+    (value.as_str()).map_or_else(|| value.to_string().into(), Cow::from)
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    Some(text.split_once(open)?.1.split_once(close)?.0.trim())
+}
+
+/// What a message under the user role says: not its markup, nor what it quotes.
+fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
+    match label {
+        "Notice" => between(text, "<summary>", "</summary>").map(|s| {
+            (s.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\""))
+            .replace("&amp;", "&")
+        }),
+        "Agent message" => {
+            let body = origin["body"].as_str().unwrap_or(text);
+            let mut lines = body.lines().map(str::trim).filter(|l| {
+                // The harness's own sentence above the message.
+                !l.is_empty() && !l.starts_with("The coordinator sent a message")
+            });
+            let says = lines.next()?;
+            Some(match origin["name"].as_str().filter(|n| !n.is_empty()) {
+                Some(name) => format!("{name}: {says}"),
+                None => says.to_owned(),
+            })
+        }
+        "You" => {
+            let mut rest = text.trim_start();
+            if rest.starts_with("<command-") {
+                let part = |tag: &str| between(rest, &format!("<{tag}>"), &format!("</{tag}>"));
+                let args = part("command-args").unwrap_or_default();
+                return Some(format!("{} {args}", part("command-name")?));
+            }
+            if rest.starts_with("<!--") {
+                rest = rest.split_once("-->")?.1;
+            }
+            let own = rest.lines().skip_while(|l| {
+                let l = l.trim_start();
+                l.is_empty() || l.starts_with('>')
+            });
+            let own = own.collect::<Vec<_>>().join("\n");
+            Some(own).filter(|s| !s.trim().is_empty())
+        }
+        _ => None,
+    }
+}
+
 /// Who wrote the text of a user record. The harness files its own notices and other
 /// agents' messages under the user role; only the owner's words are "You".
 fn speaker(row: &Value, source: &Value) -> &'static str {
@@ -88,8 +240,7 @@ fn text(part: &Value) -> Option<&str> {
         .or_else(|| part["text"].as_str().filter(|_| part["type"] == "text"))
 }
 
-// A body read uses precisely the same block numbering as the indexer. No
-// raw-record endpoint: the rest of the line can contain unrelated metadata.
+// A body read uses precisely the same block numbering as the indexer.
 // Other record types may repeat messages (Claude Code logs its API requests
 // in the same file), so a role alone does not make a record conversation.
 pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
@@ -133,16 +284,22 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
                 Some(label) => (Kind::Note, label),
                 None => (Kind::Message, "Assistant"),
             };
-            out.push(Block::new(kind, label, text));
+            let mut block = Block::new(kind, label, text);
+            block.headline = gist(label, text, &source["origin"]);
+            out.push(block);
         } else if matches!(b["type"].as_str(), Some("tool_use" | "toolCall")) {
             let name = key(&b["name"]).unwrap_or("Tool");
             let input = b.get("input").unwrap_or(&b["arguments"]);
-            let text = if name.eq_ignore_ascii_case("bash") && input["command"].is_string() {
-                output(&input["command"])
-            } else {
-                output(input)
+            let text = match input["command"].as_str().or(input["code"].as_str()) {
+                Some(command) => command.into(),
+                None => Cow::from(readable(input)),
             };
             let mut tool = Block::new(Kind::Tool, name, text);
+            tool.headline = Some(headline(
+                name,
+                input,
+                row["cwd"].as_str().unwrap_or_default(),
+            ));
             tool.call = key(&b["id"]);
             out.push(tool);
         } else if b["type"] == "tool_result" {
@@ -157,4 +314,59 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
         ));
     }
     out
+}
+
+/// The last thing a transcript's end says was done.
+#[derive(Clone, PartialEq, Serialize)]
+pub(super) struct Doing {
+    pub label: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// Its result is in, or it has none to wait for.
+    pub done: bool,
+}
+
+pub(super) fn time(row: &Value) -> Option<u64> {
+    row["timestamp"].as_str().and_then(from_utc)
+}
+
+/// Reads whole records back from the end; also whether omp says the agent stopped there.
+pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
+    let (mut done, mut stopped, mut first) = (false, false, true);
+    for line in bytes.rsplit(|b| *b == b'\n').take(64) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let parts = blocks(&row);
+        let Some(last) = parts.last() else { continue };
+        if std::mem::take(&mut first) {
+            stopped = row["message"]["stopReason"] == "stop";
+        }
+        match last.kind {
+            Kind::Result => done = true,
+            Kind::Tool | Kind::Message | Kind::Error => {
+                let node = Node::of(last);
+                let doing = Doing {
+                    label: node.label,
+                    summary: node.summary,
+                    at: time(&row),
+                    done: done || last.kind != Kind::Tool,
+                };
+                return Some((doing, stopped));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How the task of a worker starts, from the start of its transcript.
+pub(super) fn task(bytes: &[u8]) -> Option<String> {
+    bytes.split(|b| *b == b'\n').take(64).find_map(|line| {
+        let row = serde_json::from_slice::<Value>(line).ok()?;
+        let parts = blocks(&row);
+        let task = parts.iter().find(|p| p.label == PARENT_TASK)?;
+        Some(excerpt(first_line(&task.text), 120))
+    })
 }

@@ -76,6 +76,12 @@ impl Fixture {
     }
 }
 
+/// The workers that came with a page.
+fn crew(page: &Value) -> Vec<&Value> {
+    let ancestors = page["ancestors"].as_array().unwrap().iter();
+    ancestors.filter(|n| n["kind"] == "agent").collect()
+}
+
 fn owner(id: &str, text: &str) -> Value {
     json!({"uuid":id,"parentUuid":null,"type":"user","message":{"role":"user","content":text}})
 }
@@ -171,8 +177,11 @@ fn workflow_workers_are_separate_targets_even_when_their_parent_is_flattened() {
     }
     f.register("claude", "here", Some("beta"));
     let delta = f.get(json!({"since":before["revision"]}));
-    assert_eq!(delta["nodes"].as_array().unwrap().len(), 2);
-    for node in delta["nodes"].as_array().unwrap() {
+    assert_eq!(delta["nodes"], json!([]));
+    assert_eq!(delta["total"], 3);
+    let workers = crew(&delta);
+    assert_eq!(workers.len(), 2);
+    for node in workers {
         assert_eq!(node["parent"], 2);
         assert_eq!(
             f.get(json!({"agent":node["agent"]}))["nodes"][0]["summary"],
@@ -200,9 +209,10 @@ fn omp_title_branches_and_batched_task_results() {
     f.add(json!({"id":"d","parentId":"a","type":"message","message":{"role":"assistant","content":"different answer"}}));
     let page = f.get(json!({}));
     assert_eq!(page["nodes"][0]["summary"], "review");
-    assert_eq!(page["nodes"][5]["branch"], 1);
+    assert_eq!(page["nodes"][3]["branch"], 1);
     let kids = f.get(json!({"children":2}));
     assert_eq!(kids["nodes"][0]["summary"], "done");
+    assert_eq!(kids["nodes"].as_array().unwrap().len(), 3);
     assert_eq!(kids["nodes"][1]["agent"], "Alpha");
     assert_eq!(kids["nodes"][2]["agent"], "Beta");
 }
@@ -440,34 +450,58 @@ fn a_key_finds_its_entry_after_positions_moved() {
     f.get(json!({}));
     f.add(json!({"uuid":"c","parentUuid":"b","message":{"role":"assistant","content":"linked"}}));
     let before = f.get(json!({}));
-    let keys: Vec<Value> = before["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n["key"].clone())
-        .collect();
-    assert_eq!(keys[4], "c.0");
-    f.reader.cache.lock().unwrap().clear();
-    for (i, key) in keys.iter().enumerate() {
-        let page = f.get(json!({"node":key}));
-        let id = page["target"].as_u64().unwrap() as usize;
-        assert_eq!(
-            page["nodes"][id - 1]["summary"],
-            before["nodes"][i]["summary"]
-        );
-    }
-    assert_ne!(
-        f.get(json!({"node":"c.0"}))["target"],
-        before["nodes"][4]["id"]
+    let mut nodes = before["nodes"].as_array().unwrap().clone();
+    // Positions count the records alone, whenever the worker's file appeared.
+    assert_eq!(
+        (&nodes[3]["key"], &nodes[3]["id"]),
+        (&json!("c.0"), &json!(4))
     );
+    nodes.extend(crew(&before).into_iter().cloned());
+    assert_eq!(nodes.len(), 5);
+    f.reader.cache.lock().unwrap().clear();
+    for node in nodes {
+        let page = f.get(json!({"node":node["key"]}));
+        let found = (page["nodes"].as_array().unwrap().iter())
+            .chain(crew(&page))
+            .find(|n| n["id"] == page["target"]);
+        assert_eq!(found.unwrap()["summary"], node["summary"]);
+    }
     assert_eq!(f.get(json!({"node":"c.9"}))["target"], Value::Null);
-    let old = serde_json::from_value(json!({"around":5,"revision":before["revision"]})).unwrap();
+    let old = serde_json::from_value(json!({"around":4,"revision":before["revision"]})).unwrap();
     let error = f
         .reader
         .query(&f.registry, "here", &f.id, &old)
         .err()
         .unwrap();
     assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
+}
+
+#[test]
+fn the_end_is_the_newest_record_whatever_workers_an_older_call_has() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[{"type":"tool_use","name":"Workflow","id":"w","input":{}}]}}));
+    f.add(json!({"uuid":"b","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w","content":"launched"}]},"toolUseResult":{"runId":"wf_one"}}));
+    f.add(owner("q2", "and now"));
+    let dir = f.file.with_extension("").join("subagents/workflows/wf_one");
+    fs::create_dir_all(&dir).unwrap();
+    let early = f.get(json!({}));
+    f.add(json!({"uuid":"c","parentUuid":"q2","message":{"role":"assistant","content":"newest"}}));
+    for n in 0..3 {
+        fs::write(dir.join(format!("agent-w{n}.jsonl")), "").unwrap();
+    }
+    for query in [json!({}), json!({"jump":"last"}), json!({"jump":"message"})] {
+        let page = f.get(query);
+        assert_eq!((&page["total"], &page["target"]), (&json!(5), &json!(5)));
+        assert_eq!(page["nodes"][4]["summary"], "newest");
+    }
+    // Older call, newer files: only the record is new. The workers come along.
+    let delta = f.get(json!({"since":early["revision"]}));
+    assert_eq!(delta["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(crew(&delta).len(), 3);
+    // From a worker, the next question is the one after its call.
+    let worker = &crew(&delta)[2]["id"];
+    assert_eq!(f.get(json!({"jump":"question","from":worker}))["target"], 4);
 }
 
 #[test]
@@ -488,17 +522,278 @@ fn a_running_worker_is_linked_before_its_result() {
         fs::write(dir.join(format!("agent-{id}.meta.json")), meta.to_string()).unwrap();
     }
     let delta = f.get(json!({"since":before["revision"]}));
-    assert_eq!(delta["nodes"].as_array().unwrap().len(), 1);
-    assert_eq!(delta["nodes"][0]["agent"], "mine");
-    assert_eq!(delta["nodes"][0]["parent"], 2);
+    let workers = crew(&delta);
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0]["agent"], "mine");
+    assert_eq!(workers[0]["parent"], 2);
     assert_eq!(
         f.get(json!({"agent":"mine"}))["nodes"][0]["summary"],
         "mine"
     );
     f.add(json!({"uuid":"r","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"done"}]},"toolUseResult":{"agentId":"mine"}}));
     let page = f.get(json!({}));
-    assert_eq!(page["total"], 4);
-    assert_eq!(page["nodes"][3]["kind"], "result");
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["nodes"][2]["kind"], "result");
+    assert_eq!(crew(&page).len(), 1);
+}
+
+fn worker(f: &Fixture, dir: &str, id: &str, meta: Value, rows: &[Value]) -> PathBuf {
+    let dir = f.file.with_extension("").join("subagents").join(dir);
+    fs::create_dir_all(&dir).unwrap();
+    let rows: Vec<_> = rows.iter().map(|r| format!("{r}\n")).collect();
+    let path = dir.join(format!("agent-{id}.jsonl"));
+    fs::write(&path, rows.concat()).unwrap();
+    fs::write(path.with_extension("meta.json"), meta.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn workers_have_a_name_a_state_and_the_last_thing_they_did() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    let call = |name: &str, input: Value| json!({"uuid":name,"parentUuid":"q","timestamp":"2026-03-19T13:14:12.000Z","message":{"role":"assistant","content":[{"type":"tool_use","name":name,"id":name,"input":input}]}});
+    f.add(call(
+        "Agent",
+        json!({"description":"Check the lock","prompt":"Read it all"}),
+    ));
+    f.add(call("Workflow", json!({})));
+    f.add(json!({"uuid":"b","parentUuid":"Workflow","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"Workflow","content":"launched"}]},"toolUseResult":{"runId":"wf_one"}}));
+    let task = json!({"type":"user","isSidechain":true,"message":{"role":"user","content":"Read it all\nand more"}});
+    let bash = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","id":"t","input":{"command":"cargo test","description":"Run the tests"}}]}});
+    let meta =
+        json!({"agentType":"general-purpose","description":"Check the lock","toolUseId":"Agent"});
+    let file = worker(&f, "", "one", meta.clone(), &[task.clone(), bash]);
+    worker(
+        &f,
+        "workflows/wf_one",
+        "two",
+        json!({"agentType":"workflow-subagent","description":"judge:1"}),
+        &[],
+    );
+    worker(&f, "workflows/wf_one", "three", json!({}), &[task]);
+    worker(
+        &f,
+        "",
+        "deep",
+        json!({"description":"Look closer","parentAgentId":"one"}),
+        &[owner("d", "x")],
+    );
+    let find = |page: &Value, id: &str| {
+        let all = crew(page);
+        (*all.iter().find(|n| n["agent"] == id).unwrap()).clone()
+    };
+    let page = f.get(json!({}));
+    let one = find(&page, "one");
+    assert_eq!(
+        (&one["summary"], &one["label"]),
+        (&json!("Check the lock"), &json!("general-purpose"))
+    );
+    assert_eq!(one["state"], "running");
+    assert_eq!(
+        one["doing"],
+        json!({"label":"Bash","summary":"Run the tests","done":false})
+    );
+    assert_eq!(find(&page, "two")["summary"], "judge:1");
+    assert_eq!(find(&page, "three")["summary"], "Read it all");
+    assert_eq!(find(&page, "three")["state"], "running");
+
+    let journal = f
+        .file
+        .with_extension("")
+        .join("subagents/workflows/wf_one/journal.jsonl");
+    fs::write(journal, "{\"type\":\"started\",\"agentId\":\"three\"}\n{\"type\":\"result\",\"agentId\":\"two\",\"result\":\"x\"}\n").unwrap();
+    let state =
+        |meta: &Value| fs::write(file.with_extension("meta.json"), meta.to_string()).unwrap();
+    let mut done = meta.clone();
+    done["finished"] = json!(true);
+    state(&done);
+    let delta = f.get(json!({"since":page["revision"]}));
+    assert_eq!(crew(&delta).len(), 2, "only those that changed");
+    assert_eq!(find(&delta, "one")["state"], "done");
+    assert!(find(&delta, "one")["took"].is_u64());
+    assert_eq!(find(&delta, "two")["state"], "done");
+    // A message to a finished worker sets it to work again.
+    state(&meta);
+    assert_eq!(find(&f.get(json!({})), "one")["state"], "running");
+
+    let head = f.get(json!({"agent":"deep"}))["agent"].clone();
+    assert_eq!(head["name"], "Look closer");
+    assert_eq!(head["trail"][1]["name"], "Check the lock");
+    assert_eq!(head["trail"][1]["agent"], "one");
+    assert_eq!(head["trail"][0]["observed"], f.id);
+    assert_eq!(
+        f.get(json!({"agent":"one"}))["agent"]["doing"]["summary"],
+        "Run the tests"
+    );
+    assert_eq!(f.get(json!({"agent":"two"}))["agent"]["state"], "done");
+}
+
+#[test]
+fn an_observed_worker_takes_the_name_its_parent_gave_it() {
+    let f = Fixture::new("claude");
+    let ingest = || {
+        let event = json!({"harness":"claude","payload":{"session_id":"test","agent_id":"one","agent_type":"Explore",
+            "transcript_path":f.file,"hook_event_name":"SubagentStart"}});
+        let id = f.registry.ingest("here", event, 1).unwrap();
+        f.reader.name(&f.registry, &id);
+        f.registry.get(&id).unwrap().title
+    };
+    assert_eq!(ingest(), "Explore");
+    worker(&f, "", "one", json!({"description":"Find the lock"}), &[]);
+    assert_eq!(ingest(), "Find the lock");
+    worker(&f, "", "one", json!({"description":"Another"}), &[]);
+    assert_eq!(ingest(), "Find the lock");
+}
+
+#[test]
+fn rows_say_what_happened_and_the_body_has_it_all() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "> an earlier answer\n\nLook at this\nand that"));
+    let tools = [
+        (
+            json!({"name":"Bash","input":{"command":"grep -r x | wc","description":"Count the uses"}}),
+            "Count the uses",
+            "grep -r x | wc",
+        ),
+        (
+            json!({"name":"Edit","input":{"file_path":"/w/src/a.rs","old_string":"one\ntwo","new_string":"three\nfour"}}),
+            "src/a.rs",
+            "file_path: /w/src/a.rs\nold_string:\none\ntwo\nnew_string:\nthree\nfour",
+        ),
+        (
+            json!({"name":"Grep","input":{"pattern":"fn main","path":"/w/src"}}),
+            "fn main in src",
+            "path: /w/src\npattern: fn main",
+        ),
+        (
+            json!({"name":"WebFetch","input":{"url":"https://example.org","prompt":"Read"}}),
+            "https://example.org",
+            "prompt: Read\nurl: https://example.org",
+        ),
+        (
+            json!({"name":"SendMessage","input":{"to":"one","message":"stop\nnow"}}),
+            "to one: stop",
+            "to: one\nmessage:\nstop\nnow",
+        ),
+        (
+            json!({"name":"Workflow","input":{"script":"export const meta = { name: 'x', description: 'Judge both' }"}}),
+            "Judge both",
+            "script: export const meta = { name: 'x', description: 'Judge both' }",
+        ),
+        (
+            json!({"name":"mcp__a__b","input":{"count":3,"on":true}}),
+            "count: 3, on: true",
+            "count: 3\non: true",
+        ),
+    ];
+    for (tool, _, _) in &tools {
+        let mut tool = tool.clone();
+        tool["type"] = json!("tool_use");
+        f.add(json!({"parentUuid":"q","cwd":"/w","message":{"role":"assistant","content":[tool]}}));
+    }
+    let from = |origin: Value, text: &str| json!({"parentUuid":"q","origin":origin,"message":{"role":"user","content":text}});
+    f.add(from(
+        json!({"kind":"task-notification"}),
+        "<task-notification>\n<summary>Build &amp; test done</summary>\n</task-notification>",
+    ));
+    f.add(from(
+        json!({"kind":"peer","name":"Reviewer","body":"\nTwo problems\nin it"}),
+        "<agent-message from=\"x\">Two problems</agent-message>",
+    ));
+    f.add(from(
+        json!({"kind":"coordinator"}),
+        "The coordinator sent a message while you were working:\nFix it",
+    ));
+    f.add(from(json!({"kind":"human"}), "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>now</command-args>"));
+    let page = f.get(json!({}));
+    let nodes = &page["nodes"];
+    assert_eq!(nodes[0]["summary"], "Look at this and that");
+    assert_eq!(nodes[0]["text"], "Look at this\nand that");
+    let body = |id: usize| f.get(json!({"body":id,"revision":page["revision"]}))["text"].clone();
+    assert!(body(1).as_str().unwrap().starts_with("> an earlier"));
+    for (i, (_, summary, text)) in tools.iter().enumerate() {
+        assert_eq!(nodes[i + 1]["summary"], *summary);
+        assert_eq!(nodes[i + 1]["body"], summary != text);
+        assert_eq!(body(i + 2), *text);
+    }
+    let rest: Vec<_> = (8..12)
+        .map(|i| nodes[i]["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rest,
+        [
+            "Build & test done",
+            "Reviewer: Two problems",
+            "Fix it",
+            "/compact now"
+        ]
+    );
+    assert!(body(9).as_str().unwrap().starts_with("<task-notification>"));
+}
+
+#[test]
+fn find_ranks_marks_and_places_its_hits() {
+    let f = Fixture::new("claude");
+    f.add(owner("q1", "Set up the tunnel"));
+    f.add(json!({"uuid":"a","parentUuid":"q1","timestamp":"2026-03-19T13:14:12.000Z","message":{"role":"assistant","content":[
+        {"type":"tool_use","id":"t","name":"Bash","input":{"command":"x","description":"Run the WireGuard test"}},
+        {"type":"tool_use","id":"u","name":"Edit","input":{"file_path":"wg/test.nix"}}]}}));
+    f.add(json!({"uuid":"b","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"no route","is_error":true}]}}));
+    f.add(owner("q2", "Is it done?"));
+    let found = |q: Value| f.get(q)["hits"].as_array().unwrap().clone();
+    let hits = found(json!({"find":"wgtest"}));
+    assert_eq!(hits.len(), 2);
+    let bash = hits.iter().find(|h| h["node"]["label"] == "Bash").unwrap();
+    assert_eq!(bash["line"], "Bash Run the WireGuard test");
+    assert_eq!(bash["marks"].as_array().unwrap().len(), 6);
+    assert_eq!(bash["turn"]["summary"], "Set up the tunnel");
+    assert!(bash["node"]["at"].is_u64());
+    assert_eq!(found(json!({"find":"test bash"})).len(), 1);
+    assert_eq!(found(json!({"find":"zzz"})).len(), 0);
+    // A filter alone lists the newest first.
+    let kind = |k: &str| found(json!({"find":"","kind":k}));
+    assert_eq!(kind("you")[0]["node"]["summary"], "Is it done?");
+    assert_eq!(kind("you").len(), 2);
+    assert_eq!(kind("error")[0]["node"]["summary"], "no route");
+    assert_eq!(kind("edit").len(), 1);
+    assert_eq!(kind("agent").len(), 0);
+    let page = f.get(json!({"find":"","limit":1}));
+    assert_eq!(
+        (page["hits"].as_array().unwrap().len(), &page["more"]),
+        (1, &json!(true))
+    );
+    for bad in [
+        json!({"kind":"you"}),
+        json!({"find":"x","jump":"last"}),
+        json!({"find":"x".repeat(201)}),
+        json!({"limit":0}),
+        json!({"limit":257}),
+    ] {
+        assert!(
+            serde_json::from_value::<Query>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn calls_carry_their_duration_and_outcome() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(json!({"uuid":"a","parentUuid":"q","timestamp":"2026-03-19T13:14:12.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"x"}}]}}));
+    let before = f.get(json!({}));
+    assert_eq!(before["nodes"][1]["state"], Value::Null);
+    assert_eq!(before["agent"]["doing"]["done"], false);
+    f.add(json!({"uuid":"b","parentUuid":"a","timestamp":"2026-03-19T13:14:15.250Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"y"}]}}));
+    let delta = f.get(json!({"since":before["revision"]}));
+    let call = &delta["ancestors"][1];
+    assert_eq!(
+        (&call["state"], &call["took"]),
+        (&json!("done"), &json!(3250))
+    );
+    assert_eq!(delta["agent"]["doing"]["done"], true);
 }
 
 #[test]
@@ -551,4 +846,85 @@ fn measure_first_page() {
         bytes.len(),
         peak()
     );
+}
+
+#[test]
+fn a_step_is_one_model_response_however_it_is_stored() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    let said = |id: &str, up: &str, response: &str, block: Value| json!({"uuid":id,"parentUuid":up,"message":{"id":response,"role":"assistant","content":[block]}});
+    let call = |id: &str| json!({"type":"tool_use","id":id,"name":"Bash","input":{}});
+    let result = |id: &str| json!({"parentUuid":id,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"x"}]}});
+    f.add(said(
+        "t",
+        "q",
+        "msg_1",
+        json!({"type":"text","text":"First"}),
+    ));
+    f.add(said("c1", "t", "msg_1", call("c1")));
+    // The first call can answer before the second is written.
+    f.add(result("c1"));
+    f.add(said("c2", "c1", "msg_1", call("c2")));
+    f.add(said("c3", "c2", "msg_2", call("c3")));
+    f.add(json!({"uuid":"e","parentUuid":"c3","message":{"role":"assistant","content":[{"type":"text","text":"Done"}, call("c4")]}}));
+    let page = f.get(json!({}));
+    let steps: Vec<_> = (page["nodes"].as_array().unwrap().iter())
+        .map(|n| n["step"].as_u64())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            None,
+            Some(2),
+            Some(2),
+            None,
+            Some(2),
+            Some(6),
+            Some(7),
+            Some(7)
+        ]
+    );
+}
+
+#[test]
+fn raw_gives_the_exact_lines_of_a_call_and_its_results() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    let call =
+        |id: &str| json!({"type":"tool_use","id":id,"name":"Agent","input":{"b":1,"a":"漢"}});
+    f.add(json!({"uuid":"a","unknown":[1.50],"message":{"role":"assistant","content":[call("t"), call("u")]}}));
+    worker(&f, "", "one", json!({"toolUseId":"t"}), &[]);
+    f.add(json!({"uuid":"r","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"u","content":"漢".repeat(9000)}]}}));
+    f.add(json!({"uuid":"s","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"short"}]},"toolUseResult":{"agentId":"one"}}));
+    let page = f.get(json!({}));
+    let raw = |id: &Value| {
+        let (mut text, mut offset, mut pages) = (String::new(), json!(0), 0);
+        while !offset.is_null() {
+            let part = f.get(json!({"raw":id,"revision":page["revision"],"offset":offset}));
+            let more = part["text"].as_str().unwrap();
+            assert!(!more.is_empty() && more.len() <= BODY_BYTES);
+            text.push_str(more);
+            offset = part["next"].clone();
+            pages += 1;
+        }
+        (text, pages)
+    };
+    let file = fs::read_to_string(&f.file).unwrap();
+    let lines: Vec<&str> = file.split_inclusive('\n').collect();
+    assert_eq!(raw(&json!(1)), (lines[0].to_owned(), 1));
+    assert_eq!(raw(&json!(2)), ([lines[1], lines[3]].concat(), 1));
+    let (long, pages) = raw(&json!(3));
+    assert_eq!(long, [lines[1], lines[2]].concat());
+    assert!(pages > 1);
+    assert_eq!(raw(&json!(5)).0, lines[3]);
+    // A worker is shown by the call that started it.
+    assert_eq!(raw(&crew(&page)[0]["id"]), raw(&json!(2)));
+    for bad in [json!({"raw":1}), json!({"raw":1,"body":1,"revision":"x"})] {
+        assert!(
+            serde_json::from_value::<Query>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
 }

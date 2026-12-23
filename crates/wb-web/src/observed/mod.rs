@@ -338,7 +338,7 @@ enum Turn {
 struct Facts {
     pid_start: Option<u64>,
     turn: Turn,
-    /// The title came from a prompt.
+    /// The title came from a prompt, or from whoever started this subagent.
     titled: bool,
     /// When each background task of the last stop was first reported, by its id: a task
     /// keeps its age over the turns taken while it runs.
@@ -978,9 +978,10 @@ impl Registry {
         self.0.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Folds one event (the whole POST body, already parsed JSON) filed under `host`.
-    /// `Err(message)` means 400 with that message and the registry unchanged.
-    pub fn ingest(&self, host: &str, event: Value, now_ms: u64) -> Result<(), String> {
+    /// Folds one event (the whole POST body, already parsed JSON) filed under `host`, and
+    /// says whose it was. `Err(message)` means 400 with that message and the registry
+    /// unchanged.
+    pub fn ingest(&self, host: &str, event: Value, now_ms: u64) -> Result<String, String> {
         let Value::Object(mut body) = event else {
             return Err("bad event".into());
         };
@@ -993,8 +994,25 @@ impl Registry {
             return Err("bad event".into());
         };
         let ev = normalize(harness, payload)?;
+        let key = match &ev.agent_id {
+            Some(agent) => format!("{host}/{harness}/{}/{agent}", ev.session_id),
+            None => format!("{host}/{harness}/{}", ev.session_id),
+        };
         self.lock().apply(host, harness, env, ev);
-        Ok(())
+        Ok(id_of(&key))
+    }
+
+    /// Names a record for good.
+    pub fn entitle(&self, id: &str, title: &str) {
+        let mut inner = self.lock();
+        let Some(key) = inner.find_id(id).map(|e| e.s.key.clone()) else {
+            return;
+        };
+        if let Some(e) = inner.records.get_mut(&key) {
+            e.s.title = excerpt(title, TITLE_MAX);
+            e.facts.titled = true;
+        }
+        inner.touch(&key);
     }
 
     /// Live records first, then by `lastAt`, newest first.
