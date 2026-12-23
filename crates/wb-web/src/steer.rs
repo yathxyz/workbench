@@ -71,8 +71,9 @@ pub struct Receipt {
 }
 
 impl Receipt {
-    fn settled(&self) -> bool {
-        self.agent.state != Fate::Queued && self.parent.is_none_or(|p| p.state != Fate::Queued)
+    /// Whether the mod is still to fetch it.
+    fn waits(&self) -> bool {
+        self.taken_at.is_none() && self.agent.state == Fate::Queued
     }
 }
 
@@ -182,7 +183,7 @@ impl Inner {
         self.entries.retain(|e| registry.get(&e.target).is_some());
         for i in 0..self.entries.len() {
             let entry = &self.entries[i];
-            if entry.receipt.settled() || self.asks(&entry.session, now) {
+            if self.asks(&entry.session, now) {
                 continue;
             }
             let ended = registry
@@ -207,6 +208,15 @@ impl Inner {
 impl Steer {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Settles what waits for a session that has ended; called before each event, which may
+    /// be the one that resumes it.
+    pub fn sweep(&self, registry: &Registry, now: u64) {
+        let mut inner = self.lock();
+        if inner.entries.iter().any(|e| e.receipt.waits()) {
+            inner.settle(registry, now);
+        }
     }
 
     /// Queues `message` for the record `id`; the same key and text again is the same message.
@@ -251,7 +261,7 @@ impl Steer {
                 format!("cannot be steered: {reason}"),
             ));
         }
-        let waiting = |e: &&Entry| e.session == session && e.receipt.taken_at.is_none();
+        let waiting = |e: &&Entry| e.session == session && e.receipt.waits();
         if inner.entries.iter().filter(waiting).count() >= STEER_WAITING_MAX {
             return Err(refuse(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -259,8 +269,9 @@ impl Steer {
             ));
         }
         if inner.entries.len() >= STEER_MESSAGES_MAX {
-            let settled = inner.entries.iter().position(|e| e.receipt.settled());
-            let Some(oldest) = settled else {
+            // The notice to a parent at rest may never settle, so it does not count here.
+            let settled = |e: &Entry| e.receipt.agent.state != Fate::Queued;
+            let Some(oldest) = inner.entries.iter().position(settled) else {
                 return Err(refuse(
                     StatusCode::TOO_MANY_REQUESTS,
                     "too many messages wait",
@@ -319,8 +330,9 @@ impl Steer {
             return Vec::new();
         }
         let mut inner = self.lock();
-        inner.asked.insert(session.clone(), now);
+        // First, so that what a session missed is not handed to it when it is resumed.
         inner.settle(registry, now);
+        inner.asked.insert(session.clone(), now);
         let mut handover = Vec::new();
         for entry in inner.entries.iter_mut().filter(|e| e.session == session) {
             let receipt = &mut entry.receipt;
@@ -330,7 +342,7 @@ impl Steer {
                 if let Some((leg, state)) = receipt.parent.as_mut().zip(held.parent) {
                     leg.set(state, now);
                 }
-            } else if receipt.taken_at.is_none() {
+            } else if receipt.waits() {
                 handover.push(Handover {
                     id: receipt.id.clone(),
                     agent_id: entry.agent_id.clone(),
@@ -507,6 +519,27 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_session_is_not_handed_what_it_missed() {
+        let resume = |w: &World, at| {
+            w.steer.sweep(&w.registry, at);
+            w.event("SessionStart", json!({"source": "resume"}), at);
+        };
+        let w = world();
+        w.ask(json!([]), 1);
+        for i in 0..STEER_WAITING_MAX {
+            w.send(&session(), &format!("k{i}"), 1).unwrap();
+        }
+        w.event("SessionEnd", json!({"reason": "other"}), 2);
+        // Nobody looked at the receipts in between.
+        resume(&w, 2 * SILENT);
+        assert!(w.ask(json!([]), 2 * SILENT).is_empty());
+        assert_eq!(w.fates(&session(), 2 * SILENT)[0], (Fate::Missed, None));
+        // What was missed does not wait, so there is room again.
+        let id = w.send(&session(), "new", 2 * SILENT).unwrap().id;
+        assert_eq!(w.ask(json!([]), 2 * SILENT), [id]);
+    }
+
+    #[test]
     fn waiting_messages_and_receipts_are_bounded() {
         let w = world();
         w.ask(json!([]), 1);
@@ -521,10 +554,12 @@ mod tests {
         let w = world();
         for i in 0..=STEER_MESSAGES_MAX {
             w.ask(json!([]), 1);
-            let id = w.send(&session(), &format!("k{i}"), 1).unwrap().id;
-            w.ask(json!([{"id": id, "agent": "handed"}]), 1);
+            // Its parent never wakes to hear of it.
+            let id = w.send(&agent(), &format!("k{i}"), 1).unwrap().id;
+            let held = json!([{"id": id, "agent": "handed", "parent": "queued"}]);
+            w.ask(held, 1);
         }
-        let Ok(kept) = w.steer.receipts(&w.registry, &session(), 1) else {
+        let Ok(kept) = w.steer.receipts(&w.registry, &agent(), 1) else {
             panic!("no receipts");
         };
         assert_eq!(kept.messages.len(), STEER_MESSAGES_MAX);

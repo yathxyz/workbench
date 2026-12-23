@@ -109,6 +109,25 @@ await section('N77', async () => {
     await steer([{ id: given.id, agent: 'handed' }]);
     const handed = await says(/handed to the agent \d\d:\d\d/);
     await shot(D, 'agents-steer');
+    // an answer lost on the way: the text and its key outlive a look at another agent, and it is not sent twice
+    const keys: string[] = [];
+    await D.route('**/api/observed/*/message', async route => {
+      keys.push(route.request().postDataJSON().key);
+      if (keys.length === 1) await route.abort(); else await route.continue();
+    });
+    await box.locator('textarea').fill('once'); await box.locator('button').click();
+    const unanswered = await says(/may have arrived/);
+    await D.locator('.mesh-row', { hasText: 'explorer' }).click();
+    await until(async () => /explorer/.test(await D.locator('#mesh-detail h3').textContent() || ''));
+    await D.locator('.mesh-row', { hasText: 'test it' }).click();
+    await box.locator('form').waitFor({ state: 'visible', timeout: 8000 });
+    const kept = await box.locator('textarea').inputValue();
+    await box.locator('button').click();
+    await says(/once.*queued/s);
+    const waiting = (await steer([])).map(m => m.text).join();
+    await D.unroute('**/api/observed/*/message');
+    check('N77: a message whose answer was lost may have arrived, and goes under the same key after a look at another agent',
+      !!unanswered && kept === 'once' && keys.length === 2 && keys[0] === keys[1] && waiting === 'once', JSON.stringify({ unanswered, kept, keys, waiting }));
     await claude({ hook_event_name: 'SessionEnd' });
     const gone2 = await says(/Cannot be messaged from here: it has ended/);
     check('N77: the detail sends the owner\'s message to a session whose mod asks for it, follows its receipt, and says why another cannot be sent one',

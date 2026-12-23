@@ -33,7 +33,9 @@ async fn ingest(
     let event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
     // Config validation gives every client with the events scope a host.
     let host = client.host.as_deref().unwrap_or_default();
-    api.registry.ingest(host, event, now_ms()).map_err(bad)?;
+    let now = now_ms();
+    api.app.steer.sweep(&api.registry, now);
+    api.registry.ingest(host, event, now).map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
