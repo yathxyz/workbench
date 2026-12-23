@@ -236,6 +236,7 @@ impl Index {
         let last = |n: &&Node| matches!(n.kind, Kind::Tool | Kind::Message | Kind::Error);
         self.rows.iter().rev().find(last).map(|n| Doing {
             label: n.label.clone(),
+            does: n.does,
             summary: n.summary.clone(),
             at: n.at,
             done: n.kind != Kind::Tool || n.state.is_some(),
@@ -353,16 +354,7 @@ impl Index {
                 }
                 Kind::Tool => {
                     node.parent = link.turn;
-                    node.edit = matches!(
-                        part.label,
-                        "Write"
-                            | "Edit"
-                            | "MultiEdit"
-                            | "NotebookEdit"
-                            | "write"
-                            | "edit"
-                            | "apply_patch"
-                    );
+                    node.edit = part.does == Some("edit");
                     node.open = usize::from(matches!(part.label, "AskUserQuestion" | "ask"));
                 }
                 _ => node.parent = link.turn,
@@ -587,6 +579,7 @@ impl Node {
             parent: None,
             step: None,
             kind,
+            does: None,
             label: excerpt(label, 80),
             summary: if body {
                 summary.replace(['\n', '\r'], " ")
@@ -618,6 +611,7 @@ impl Node {
             node.text = Some(excerpt(says, TEXT_MAX)).filter(|t| *t != node.summary);
         }
         node.body |= says != part.text;
+        node.does = part.does;
         node
     }
 }

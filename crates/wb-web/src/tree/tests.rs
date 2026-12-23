@@ -591,7 +591,7 @@ fn workers_have_a_name_a_state_and_the_last_thing_they_did() {
     assert_eq!(one["state"], "running");
     assert_eq!(
         one["doing"],
-        json!({"label":"Bash","summary":"Run the tests","done":false})
+        json!({"does":"run","label":"Bash","summary":"Run the tests","done":false})
     );
     assert_eq!(find(&page, "two")["summary"], "judge:1");
     assert_eq!(find(&page, "three")["summary"], "Read it all");

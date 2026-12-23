@@ -1,5 +1,6 @@
 //! A bounded projection shared by the authenticated page and the read-only mesh
 //! API. The registry, not a path in a request, selects the transcript.
+mod does;
 mod files;
 mod find;
 mod index;
@@ -61,6 +62,9 @@ struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     step: Option<usize>,
     kind: Kind,
+    /// Of a call: `run`, `read`, `search`, `edit`, `web`, `message`, `helper` or `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    does: Option<&'static str>,
     label: String,
     summary: String,
     /// What the owner or the agent says, with its lines, where `summary` cuts it.

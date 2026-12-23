@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::does::does;
 use super::{Kind, Node};
 use crate::observed::excerpt;
 use crate::util::from_utc;
@@ -15,6 +16,8 @@ pub(super) struct Block<'a> {
     pub text: Cow<'a, str>,
     /// The one line to show for it, where that is not simply how the text starts.
     pub headline: Option<String>,
+    /// What a call does.
+    pub does: Option<&'static str>,
     pub call: Option<&'a str>,
     pub error: bool,
 }
@@ -26,6 +29,7 @@ impl<'a> Block<'a> {
             label,
             text: text.into(),
             headline: None,
+            does: None,
             call: None,
             error: kind == Kind::Error,
         }
@@ -300,6 +304,7 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
                 input,
                 row["cwd"].as_str().unwrap_or_default(),
             ));
+            tool.does = Some(does(name, input));
             tool.call = key(&b["id"]);
             out.push(tool);
         } else if b["type"] == "tool_result" {
@@ -320,6 +325,8 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
 #[derive(Clone, PartialEq, Serialize)]
 pub(super) struct Doing {
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub does: Option<&'static str>,
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
@@ -349,6 +356,7 @@ pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
                 let node = Node::of(last);
                 let doing = Doing {
                     label: node.label,
+                    does: node.does,
                     summary: node.summary,
                     at: time(&row),
                     done: done || last.kind != Kind::Tool,
