@@ -79,8 +79,13 @@ await section('N80', async () => {
       const hubRow = P.locator(`#mesh-list .mesh-row[data-id="${sid}"]`);
       await hubRow.waitFor();
       check('N80: a hub-only ACP row shows its task', await hubRow.locator('.mesh-task').textContent() === hub);
+      await hubRow.click();
+      const viewer = await P.locator('#mesh-detail .mesh-live').elementHandle();
       await report('joined', { wbSession: sid, task: observed });
-      await row('joined').click(); await P.getByRole('button', { name: 'Details', exact: true }).click();
+      await hubRow.waitFor({ state: 'detached' });
+      check('N80: a selected hub session stays selected, with its viewer, when its first report joins it',
+        /(^| )on( |$)/.test(await row('joined').getAttribute('class') || '') && await viewer!.evaluate(e => e.isConnected));
+      await P.getByRole('button', { name: 'Details', exact: true }).click();
       check('N80: the joined row and detail prefer the hub task to the observed task',
         !await hubRow.count() && await row('joined').locator('.mesh-task').textContent() === hub && await taskValue.locator('a').getAttribute('href') === hub);
       await toggle();
