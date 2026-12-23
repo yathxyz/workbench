@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
+use crate::number::Number;
 use crate::observed::{ObservedSession, Registry, id_of};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
@@ -148,6 +149,12 @@ pub(crate) struct Query {
 #[derive(Default, Serialize)]
 struct Head {
     name: String,
+    /// The observed session read, also when it was asked for by its number.
+    observed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spoken: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     agent_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -665,14 +672,19 @@ impl Reader {
         };
         let mut head = Head {
             doing: index.doing(),
+            observed: session.id.clone(),
             ..Head::default()
         };
         let Some(agent) = agent else {
             head.name = session.title.clone();
+            (head.number, head.spoken) = (session.number.clone(), session.spoken.clone());
             head.state = told(session);
             return head;
         };
         let own = registry.get(&id_of(&format!("{root}/{agent}")));
+        if let Some(own) = &own {
+            (head.number, head.spoken) = (own.number.clone(), own.spoken.clone());
+        }
         let look = self.sources.worker(session, agent).ok();
         let meta = look.as_ref().map(|(_, meta)| meta);
         head.name = (meta.and_then(|m| m.name.clone()))
@@ -728,6 +740,12 @@ impl Reader {
 async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiError> {
     let answer = tokio::task::spawn_blocking(move || {
         let observed = app.observed.as_ref().ok_or_else(missing)?;
+        let id = match observed.registry.get(&id) {
+            Some(_) => id,
+            None => Number::read(&id)
+                .and_then(|n| observed.registry.numbered(&n))
+                .ok_or_else(missing)?,
+        };
         app.trees
             .query(&observed.registry, &app.cfg.host, &id, &query)
     })

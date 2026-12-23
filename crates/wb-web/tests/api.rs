@@ -3106,6 +3106,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
     let api = Api::without_hub(hub).await;
     api.web.wait_hub("up").await;
 
+    numbered(&api, "a1").await;
+
     // An agent on another host, as its reporter sends it.
     let post = |payload: Value| {
         let mut ev = json!({"harness": "omp", "at": EPOCH + 5_000, "task": "brain:t-1",
@@ -3144,7 +3146,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
     assert_eq!(
         sessions[0],
         json!({
-            "id": "a1", "kind": "hub", "title": "Fix the flaky test", "host": "testhost",
+            "id": "a1", "kind": "hub", "number": "1", "spoken": "1",
+            "title": "Fix the flaky test", "host": "testhost",
             "harness": "claude", "state": "waiting for permission",
             "pending": {"kind": "permission", "summary": "Run cargo test --all"},
             "task": "workbench#44", "cwd": "/home/alice/src",
@@ -3501,6 +3504,168 @@ async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
     .expect("the titles of the tasks");
 }
 
+/// Waits until the first start has numbered `sid`.
+async fn numbered(api: &Api, sid: &str) {
+    let path = format!("/v1/sessions/{sid}");
+    timeout(WAIT, async {
+        while api.get(&path).await.json()["number"].is_null() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the first numbers");
+}
+
+/// One number for one agent, the same in every list, and taken as written or spoken.
+#[tokio::test]
+async fn a_session_is_found_by_its_number() {
+    let hub = FakeHub::start();
+    let mut younger = summary("a-younger", "devbox");
+    younger.created_at = EPOCH + 10;
+    let mut shell = summary("shell", "devbox");
+    (shell.kind, shell.acp) = (wb_proto::hub::Kind::Pty, None);
+    hub.set_sessions(vec![younger, summary("older", "devbox"), shell]);
+    let api = Api::without_hub(hub).await;
+    api.web.wait_hub("up").await;
+    let numbers = async || {
+        let list = api.get("/v1/sessions").await.json();
+        let rows = list["sessions"].as_array().unwrap().iter();
+        rows.map(|s| (s["sid"].to_string(), s["number"].clone()))
+            .collect::<Vec<_>>()
+    };
+    numbered(&api, "a-younger").await;
+    let mut all = numbers().await;
+    all.sort_by_key(|(sid, _)| sid.clone());
+    let all: Vec<Value> = all.into_iter().map(|(_, n)| n).collect();
+    assert_eq!(all, [json!("2"), json!("1"), Value::Null]);
+
+    let at = EPOCH + 20;
+    for payload in [
+        json!({"session_id": "c-1", "hook_event_name": "SessionStart"}),
+        json!({"session_id": "c-1", "agent_id": "w", "agent_type": "Explore", "hook_event_name": "SubagentStart"}),
+    ] {
+        let event =
+            json!({"harness": "claude", "at": at, "wbSession": "older", "payload": payload});
+        let post = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+        assert_eq!(post.body(event.to_string()).send().await.status, 204);
+    }
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let mut listed: Vec<String> = (doc["sessions"].as_array().unwrap().iter())
+        .map(|s| format!("{} {} {}", s["number"], s["spoken"], s["kind"]).replace('"', ""))
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["1 1 hub", "1 1 observed", "1a 1 Alpha observed", "2 2 hub"]
+    );
+    for (said, title) in [
+        ("1a", "Explore"),
+        ("1 alpha", "Explore"),
+        ("One Alfa", "Explore"),
+    ] {
+        let doc = mcp_doc(&api, "agent", json!({"id": said})).await;
+        assert_eq!(doc["session"]["title"], title, "{said}");
+    }
+    // One of the hub: its journal is asked for.
+    let ask = mcp_call(&api, "agent", json!({"id": "2"}));
+    assert!(timeout(Duration::from_millis(500), ask).await.is_err());
+    let asked = |(_, r): &(_, HubRequest)| matches!(r, HubRequest::AcpOpen { sid, .. } if sid == "a-younger");
+    assert!(api.hub.requests().iter().any(asked));
+    let worker = mcp_doc(&api, "agent", json!({"id": "1a"})).await["session"]["id"].clone();
+    let tree = api.get("/v1/observed/1%20alpha/tree").await.json();
+    assert_eq!(
+        (&tree["agent"]["observed"], &tree["agent"]["number"]),
+        (&worker, &json!("1a"))
+    );
+    for none in ["1b", "1 bravo", "3", "1 alpha 1", "alpha"] {
+        let answer = mcp_call(&api, "agent", json!({"id": none})).await;
+        assert_eq!(answer["result"]["isError"], true, "{none}");
+        let path = format!("/v1/observed/{}/tree", none.replace(' ', "%20"));
+        assert_eq!(api.get(&path).await.status, 404, "{none}");
+    }
+}
+
+/// wb-web started again and again on one state directory, at first one from before the numbers.
+#[tokio::test]
+async fn numbers_outlive_a_restart_and_start_on_an_old_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let start = async || {
+        let dir = state.path().to_owned();
+        let api = Api::configured(FakeHub::start(), |cfg| cfg["stateDir"] = json!(dir)).await;
+        api.web.wait_hub("up").await;
+        api
+    };
+    let begin = async |api: &Api, id: &str, at: u64| {
+        let event =
+            json!({"harness": "omp", "at": at, "payload": {"session_id": id, "kind": "start"}});
+        let post = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+        assert_eq!(post.body(event.to_string()).send().await.status, 204);
+    };
+    let numbers = async |api: &Api| {
+        let mut all: Vec<(String, String)> = Vec::new();
+        let list = api.get("/v1/observed").await.json();
+        for s in list["sessions"].as_array().unwrap() {
+            all.push((
+                s["sessionId"].as_str().unwrap().into(),
+                s["number"].as_str()?.into(),
+            ));
+        }
+        all.sort();
+        Some(all)
+    };
+    let stop = async |mut api: Api| {
+        api.web.sigterm();
+        assert!(api.web.wait_exit().await.success());
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+
+    let api = start().await;
+    begin(&api, "young", now - 1_000).await;
+    begin(&api, "old", now - 2_000).await;
+    stop(api).await;
+    // As the version before left it.
+    let (saved, given) = (
+        state.path().join("observed.json"),
+        state.path().join("numbers.jsonl"),
+    );
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    for s in doc["sessions"].as_array_mut().unwrap() {
+        s.as_object_mut()
+            .unwrap()
+            .retain(|k, _| k != "number" && k != "spoken");
+    }
+    std::fs::write(&saved, doc.to_string()).unwrap();
+    std::fs::remove_file(&given).unwrap();
+
+    let api = start().await;
+    let first = timeout(WAIT, async {
+        loop {
+            match numbers(&api).await {
+                Some(all) => break all,
+                None => sleep(Duration::from_millis(20)).await,
+            }
+        }
+    });
+    let mut want = vec![
+        ("old".to_owned(), "1".to_owned()),
+        ("young".into(), "2".into()),
+    ];
+    assert_eq!(first.await.expect("running sessions are numbered"), want);
+    assert_eq!(
+        std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    stop(api).await;
+
+    let api = start().await;
+    assert_eq!(numbers(&api).await.unwrap(), want);
+    begin(&api, "alone", now).await;
+    want.insert(0, ("alone".into(), "3".into()));
+    assert_eq!(numbers(&api).await.unwrap(), want);
+}
+
 /// A subagent's records as Claude Code 2 writes them: the file that says what it was
 /// started for can appear a moment after the event that says it started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3511,7 +3676,8 @@ async fn a_subagent_is_named_by_a_file_that_comes_after_its_start() {
     std::fs::create_dir_all(&workers).unwrap();
     let transcript = project.join("s-1.jsonl");
     // As text: Claude Code puts the type first, serde_json perhaps not.
-    let ai = |title: &str| format!(r#"{{"type":"ai-title","aiTitle":"{title}","sessionId":"s-1"}}"#);
+    let ai =
+        |title: &str| format!(r#"{{"type":"ai-title","aiTitle":"{title}","sessionId":"s-1"}}"#);
     let own = |title: &str| {
         format!(r#"{{"type":"custom-title","customTitle":"{title}","sessionId":"s-1"}}"#)
     };

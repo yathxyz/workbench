@@ -37,6 +37,7 @@ let
       ../tools/strip.mts
       ../docs/DESIGN.md
       ../crates/wb-proto/tests/fixtures/design-policies.json
+      ../crates/wb-web/src/number/said.json
     ];
   };
   # fast-check for the address properties and the TypeScript tools: dev dependencies pinned in
@@ -189,7 +190,7 @@ in
     cp -r ${typed} src && chmod -R u+w src && cd src
     ln -s ${devDeps}/node_modules tools/node_modules
     for p in web web/tsconfig.sw.json tests; do node tools/node_modules/typescript/bin/tsc -p $p; done
-    node --test tests/design-policies.test.mts
+    node --test tests/design-policies.test.mts tests/number.test.mts
     touch $out
   '';
 

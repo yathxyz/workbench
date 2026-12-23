@@ -22,7 +22,7 @@ fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let proc_root = dir.path().join("proc");
     fs::create_dir(&proc_root).unwrap();
-    let reg = Registry::load(dir.path(), HOST, &proc_root, T0);
+    let reg = Registry::load(dir.path(), HOST, &proc_root, T0, Default::default());
     Fx {
         dir,
         proc_root,
@@ -32,7 +32,13 @@ fn fx() -> Fx {
 
 impl Fx {
     fn reload(&self, now: u64) -> Registry {
-        Registry::load(self.dir.path(), HOST, &self.proc_root, now)
+        Registry::load(
+            self.dir.path(),
+            HOST,
+            &self.proc_root,
+            now,
+            Default::default(),
+        )
     }
 
     /// A process `pid` started at `start`, in the fake `/proc`.

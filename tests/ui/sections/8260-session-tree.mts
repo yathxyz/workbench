@@ -62,6 +62,9 @@ await section('Read the exact observed worker, without attaching', async () => {
     await helperRow.waitFor();
     check('A running helper is listed by what it was started for and says what it does now', await helperRow.locator('b').textContent() === 'Check the config'
       && !!(await helperRow.locator('.mesh-harness').textContent())?.includes('reviewer'), await helperRow.textContent());
+    const number = await page.locator(`#mesh-list [data-id="${id}"] .num`).textContent();
+    check('A worker has the number of its session with a letter', /^\d+$/.test(number || '') && await helperRow.locator('.num').textContent() === number + 'a'
+      && await helperRow.locator('.num').getAttribute('title') === number + ' Alpha', number);
     await shot(page, 'agent-titles');
     await page.locator(`#mesh-list [data-id="${id}"] .mesh-tree`).click();
     await point(18);
@@ -136,6 +139,13 @@ await section('Read the exact observed worker, without attaching', async () => {
       await phone.goto(link('gone.0'));
       await phone.locator('.at-notice').filter({ hasText: 'The linked entry is not in this transcript' }).waitFor();
       check('A link to an entry that is gone says so and shows the end', await phone.locator(row(31) + '[aria-selected=true]').isVisible());
+      const spoken = (said: string) => phone.goto(ORIGIN + '/#' + new URLSearchParams({ 'agent-tree': said }));
+      await spoken(number + ' Alfa');
+      await phone.locator('#agent-tree strong').filter({ hasText: 'Check the config' }).waitFor();
+      check('A session is addressed by its number as one says it', await phone.locator('#agent-tree .at-header .num').textContent() === number + 'a');
+      await spoken(number + ' zulu');
+      await phone.locator('.at-notice').filter({ hasText: `No such session: ${number}z.` }).waitFor();
+      check('A number that names nothing opens nothing', await phone.locator('.at-row').count() === 0);
     } finally { await phone.close(); }
     await press('g', 'g'); await point(1); await press(']', 'q'); await point(3);
     const note = page.locator('.at-notice'), polls = (url: URL) => url.pathname.endsWith('/tree') && url.searchParams.has('since');
@@ -154,6 +164,13 @@ await section('Read the exact observed worker, without attaching', async () => {
     await page.locator('.pi.sel').filter({ hasText: 'Check the config' }).waitFor(); await press('Enter');
     await page.locator('#agent-tree strong').filter({ hasText: 'Check the config' }).waitFor();
     check('An agent at any depth is found from the Agents view', true);
+    await press('b'); await page.locator('#mesh-list').waitFor();
+    await press('/'); await page.keyboard.type(number + ' bravo');
+    await page.locator('#pal-list').filter({ hasText: `No such session: ${number}b.` }).waitFor();
+    await press('Control+a'); await page.keyboard.type(number + ' alpha');
+    await page.locator('.pi.sel').filter({ hasText: 'Check the config' }).waitFor();
+    check('The finder takes a spoken number for that agent alone', await page.locator('#pal-list .pi').count() === 1);
+    await press('Enter'); await page.locator('#agent-tree strong').filter({ hasText: 'Check the config' }).waitFor();
   } finally {
     await page.close(); await post('SessionEnd'); fs.rmSync(bucket, { recursive: true, force: true });
   }

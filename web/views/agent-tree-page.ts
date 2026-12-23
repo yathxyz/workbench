@@ -12,7 +12,7 @@ export interface TreeNode {
   question: boolean; edit: boolean; error: boolean; at?: number; took?: number; state?: 'done' | 'failed' | 'running';
   doing?: Doing; branch?: number; agent?: string; observed?: string;
 }
-export interface AgentHead { name: string; type?: string; state?: string; doing?: Doing; trail: { name: string; observed: string; agent?: string }[] }
+export interface AgentHead { observed: string; name: string; number?: string; spoken?: string; type?: string; state?: string; doing?: Doing; trail: { name: string; observed: string; agent?: string }[] }
 export interface TreePage {
   revision: string; total: number; target: number | null; nodes: TreeNode[]; ancestors: TreeNode[]; agent: AgentHead;
   reset: boolean; notice?: string;

@@ -673,7 +673,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let proc_root = dir.path().join("proc");
-            let registry = Registry::load(dir.path(), "local", &proc_root, 1);
+            let registry = Registry::load(dir.path(), "local", &proc_root, 1, Default::default());
             registry
                 .ingest(
                     host,
@@ -690,7 +690,7 @@ mod tests {
             let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             stored["sessions"][0]["attach"] = attachment;
             std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
-            let registry = Registry::load(dir.path(), "local", &proc_root, 2);
+            let registry = Registry::load(dir.path(), "local", &proc_root, 2, Default::default());
             assert_eq!(
                 attach_command(Some("/bin/a"), Some(&registry), &id),
                 Err("invalid terminal attachment address"),

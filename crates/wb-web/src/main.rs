@@ -19,6 +19,7 @@ mod hub;
 mod info;
 mod listeners;
 mod notes;
+mod number;
 mod observed;
 mod relay_acp;
 mod relay_edit;
@@ -86,6 +87,8 @@ pub struct App {
     /// The observed sessions (design §3.8.3); `None` without `api`.
     pub observed: Option<Observed>,
     trees: tree::Reader,
+    /// The number of every session, for good.
+    pub numbers: Arc<number::Numbers>,
     /// The titles of the tasks that sessions work on.
     tasks: title::Tasks,
     /// Local Git facts shared by all page/API surfaces.
@@ -114,6 +117,10 @@ impl App {
         let mut value = hub::with_state(summary);
         if let Some(title) = self.title(summary) {
             value["title"] = title.into();
+        }
+        if let Some(number) = self.numbers.of_hub(summary) {
+            value["number"] = number.to_string().into();
+            value["spoken"] = number.spoken().into();
         }
         let enrich = |repo_root: Option<&str>,
                       repo: Option<&str>,
@@ -153,6 +160,18 @@ impl App {
             ),
             Source::None => enrich(None, None, None, None, None),
         }
+    }
+
+    /// The session with the number `said`, written or spoken: the id of the hub's, or
+    /// else of the observed one. There is no nearest: one digit off is another agent.
+    pub fn numbered(&self, said: &str) -> Option<String> {
+        let number = number::Number::read(said)?;
+        let hub = self.hub.sessions();
+        let own = |s: &&Arc<Summary>| self.numbers.of_hub(s).as_ref() == Some(&number);
+        hub.iter().find(own).map(|s| s.sid.clone()).or_else(|| {
+            let registry = &self.observed.as_ref()?.registry;
+            registry.numbered(&number)
+        })
     }
 
     /// Resolves once shutdown has begun.
@@ -281,7 +300,8 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
     let (feed, _) = broadcast::channel(FEED_CAPACITY);
-    let hub = hub::spawn_control(cfg.hub_socket.clone(), feed.clone());
+    let numbers = Arc::new(number::Numbers::load(&cfg.state_dir));
+    let hub = hub::spawn_control(cfg.hub_socket.clone(), feed.clone(), numbers.clone());
     let edit = cfg
         .edit_socket
         .clone()
@@ -289,7 +309,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
     let observed = cfg
         .api
         .is_some()
-        .then(|| Observed::load(&cfg.state_dir, &cfg.host))
+        .then(|| Observed::load(&cfg.state_dir, &cfg.host, numbers.clone()))
         .transpose()?;
     let (stop, shutdown) = watch::channel(false);
     let brain = cfg.brain.as_ref().map(brain::Brain::new);
@@ -303,6 +323,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         feed,
         observed,
         trees: tree::Reader::local(),
+        numbers,
         tasks: title::Tasks::default(),
         git_metadata: git_metadata::Cache::default(),
         board_lock: Arc::default(),
@@ -312,6 +333,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
     });
     tokio::spawn(git_metadata::refresh(app.clone()));
     tokio::spawn(title::follow(app.clone()));
+    tokio::spawn(number::start(app.clone()));
     if app.brain.is_some() {
         tokio::spawn(brain::follow(app.clone()));
     }

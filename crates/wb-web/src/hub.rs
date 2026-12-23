@@ -24,6 +24,7 @@ use wb_proto::line;
 use wb_proto::state::derive;
 
 use crate::http::{End, close};
+use crate::number::Numbers;
 use crate::util::{jitter, next_backoff};
 use crate::{AppState, FeedMsg};
 
@@ -449,7 +450,11 @@ pub fn with_state(summary: &Summary) -> Value {
 
 /// Starts the control connection task (§3.2.10). Every status change, session change
 /// and forget is also sent on `feed`.
-pub fn spawn_control(path: PathBuf, feed: broadcast::Sender<FeedMsg>) -> HubHandle {
+pub fn spawn_control(
+    path: PathBuf,
+    feed: broadcast::Sender<FeedMsg>,
+    numbers: Arc<Numbers>,
+) -> HubHandle {
     let state = Arc::new(Mutex::new(HubState {
         status: HubStatus::Down,
         sessions: BTreeMap::new(),
@@ -458,6 +463,7 @@ pub fn spawn_control(path: PathBuf, feed: broadcast::Sender<FeedMsg>) -> HubHand
     let control = Control {
         state: state.clone(),
         feed,
+        numbers,
     };
     tokio::spawn(control.run(path, calls_rx));
     HubHandle { state, calls }
@@ -466,6 +472,7 @@ pub fn spawn_control(path: PathBuf, feed: broadcast::Sender<FeedMsg>) -> HubHand
 struct Control {
     state: Arc<Mutex<HubState>>,
     feed: broadcast::Sender<FeedMsg>,
+    numbers: Arc<Numbers>,
 }
 
 impl Control {
@@ -570,6 +577,7 @@ impl Control {
         match msg {
             HubMessage::Session { session } => {
                 let session = Arc::<Summary>::from(session);
+                self.numbers.hub(&session);
                 let mut state = self.state();
                 let old = state
                     .sessions
@@ -618,6 +626,9 @@ impl Control {
     }
 
     fn set(&self, new: HubStatus, sessions: BTreeMap<String, Arc<Summary>>) {
+        let mut by_age: Vec<_> = sessions.values().collect();
+        by_age.sort_by_key(|s| s.created_at);
+        by_age.into_iter().for_each(|s| self.numbers.hub(s));
         let mut state = self.state();
         let old = std::mem::replace(&mut state.sessions, sessions);
         let changed = state.status != new;

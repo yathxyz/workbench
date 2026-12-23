@@ -5,6 +5,7 @@ import { folderPath, fullPath, kidsOf, stashed } from '../canvas/layout';
 import { jumpBuffer, jumpNode, PLACE } from '../canvas/nodes';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { $, $$, clamp, el, GRID } from '../core/dom';
+import { readNumber } from '../core/number';
 import { frameList, live, nodeList, pathOf, S } from '../core/state';
 import { bufferAddress, colIndex, fmtAddr, resolveBufferAddress } from '../pages/address';
 import { openPage } from '../pages/links';
@@ -114,8 +115,12 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
 }
 function rank(list: PaletteItem[], ql: string, searchNames = false): PaletteItem[] {
   if (!ql) return list.slice(0, 60);
-  const scored: (PaletteItem & { score: number })[] = [];
+  const scored: (PaletteItem & { score: number })[] = [], number = readNumber(ql);
+  // "12" and "twelve alpha" are an address: that agent or none. "ten" may also be a word of a title.
+  const address = number && (/^\d/.test(ql) || /[a-z]/.test(number));
   for (const it of list) {
+    if (number && it.number === number) { scored.push({ ...it, score: 1e6 }); continue; }
+    if (address && it.number !== undefined) continue;
     const title = fuzzyItem(ql, it);
     const name = searchNames && it.name && it.name !== it.l ? fuzzy(ql, it.name) : null;
     const nameScore = name ? name.score + (ql === it.name ? 30 : -1) : -Infinity;
@@ -180,12 +185,14 @@ export function renderPalette() {
   palItems.forEach((it, i) => {
     const d = el('div', 'pi' + (i === palSel ? ' sel' : '')); d.setAttribute('role', 'option');
     d.innerHTML = '<span class="k"></span><span class="l"></span><span class="s"></span><kbd class="pk"></kbd>';
-    $('.k', d)!.textContent = it.k || ''; $('.l', d)!.append(hl(it.l, it.idx)); $('.s', d)!.textContent = it.s || '';
+    $('.k', d)!.textContent = it.k || ''; $('.l', d)!.append(...(it.number ? [el('span', 'num', it.number)] : []), hl(it.l, it.idx)); $('.s', d)!.textContent = it.s || '';
     if (it.name) d.dataset.command = it.name;
     d.onclick = () => runItem(it);
     list.append(d);
   });
-  if (!palItems.length) list.append(Object.assign(el('div', 'pal-hint'), { innerHTML: 'No match. Type <code>&gt;</code> for commands, or a path, <code>Folder/B3</code>, <code>page › heading ¶2</code>, <code>page#anchor</code>, <code>@x,y</code>.' }));
+  const number = PICK?.items.some(it => it.number !== undefined) && readNumber(($('#pal-in') as HTMLInputElement).value);
+  if (!palItems.length && number) list.append(el('div', 'pal-hint', `No such session: ${number}.`));
+  else if (!palItems.length) list.append(Object.assign(el('div', 'pal-hint'), { innerHTML: 'No match. Type <code>&gt;</code> for commands, or a path, <code>Folder/B3</code>, <code>page › heading ¶2</code>, <code>page#anchor</code>, <code>@x,y</code>.' }));
   refreshPaletteKeys();
 }
 async function runItem(it: PaletteItem) {

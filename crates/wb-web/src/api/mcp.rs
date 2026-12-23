@@ -185,7 +185,9 @@ fn tools() -> Value {
             "name": "agents",
             "description": "Lists the coding-agent sessions Workbench knows on the owner's machines: \
     those its hub runs (kind \"hub\") and those agents on other hosts report (kind \"observed\"; \
-    hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session can name that session's id as parent and have a subagent_type). Each entry \
+    hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session can name that session's id as parent and have a subagent_type). The owner \
+    refers to a session by its number, 12 or 12a for its first worker, which he may \
+    say as spoken gives it (12 Alpha); it never changes. Each entry \
     gives what is known of: host, agent program (harness) and model, state in plain words (working, \
     idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, \
     finished its turn, failed, stopped, ended), a pending permission request or question, the background \
@@ -209,15 +211,15 @@ fn tools() -> Value {
         },
         {
             "name": "agent",
-            "description": "One coding-agent session in more detail, by the id agents gave: the \
+            "description": "One coding-agent session in more detail, by the id agents gave or by its number: the \
     same fields as agents (a worker still names its parent), its last message, and its most recent activity (prompts, messages, tool \
     calls, permission requests, errors) as up to 20 short plain-text lines, oldest first. The answer \
-    is one JSON document; a cut text ends with … and a cut list says so. An id that is no session is \
-    an error.",
+    is one JSON document; a cut text ends with … and a cut list says so. An id or number that is no session is \
+    an error: never take a near one instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string", "description": "The session's id, as agents gave it."},
+                    "id": {"type": "string", "description": "The session's id, as agents gave it, or its number as written (12a1) or spoken (12 alpha 1)."},
                 },
                 "required": ["id"],
                 "additionalProperties": false,
@@ -300,6 +302,9 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     m.insert("id".into(), s.sid.clone().into());
     m.insert("kind".into(), "hub".into());
     let enriched = app.session_summary(s);
+    for key in ["number", "spoken"] {
+        put(&mut m, key, enriched[key].as_str(), FIELD_MAX);
+    }
     put(&mut m, "title", enriched["title"].as_str(), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&a.agent), FIELD_MAX);
@@ -367,6 +372,8 @@ fn observed_entry(s: &ObservedSession) -> Entry {
     let mut m = Map::new();
     m.insert("id".into(), s.id.clone().into());
     m.insert("kind".into(), "observed".into());
+    put(&mut m, "number", s.number.as_deref(), FIELD_MAX);
+    put(&mut m, "spoken", s.spoken.as_deref(), FIELD_MAX);
     put(&mut m, "title", Some(&s.title), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&s.harness), FIELD_MAX);
@@ -499,15 +506,21 @@ fn fits(text: &str) -> bool {
     Value::String(text.to_owned()).to_string().len() <= ANSWER_MAX
 }
 
-/// One session in detail, or `None` when no session has the id. Hub sessions are looked
-/// up first, then observed ones.
-async fn agent(app: &AppState, id: &str) -> Option<String> {
+/// One session in detail, or `None` when no session has the id or number `said`. Hub
+/// sessions are looked up first, then observed ones.
+async fn agent(app: &AppState, said: &str) -> Option<String> {
     let (hub, hub_sessions) = hub_status(app);
+    let observed = |id: &str| app.observed.as_ref()?.registry.get(id);
+    let known = hub_sessions.iter().any(|s| s.sid == said) || observed(said).is_some();
+    let id = &match known {
+        true => said.to_owned(),
+        false => app.numbered(said)?,
+    };
     let mut doc = Map::new();
     doc.insert("generated_at".into(), rfc3339(now_ms()).into());
     doc.insert("hub".into(), hub.into());
     let recent: Vec<String>;
-    let hub_session = hub_sessions.iter().find(|s| s.sid == id);
+    let hub_session = hub_sessions.iter().find(|s| s.sid == *id);
     if let Some((s, entry)) =
         hub_session.and_then(|s| Some((s, hub_entry(app, s, &observed_sessions(app))?)))
     {
@@ -541,7 +554,7 @@ async fn agent(app: &AppState, id: &str) -> Option<String> {
         }
         doc.insert("session".into(), session.into());
     } else {
-        let s = app.observed.as_ref()?.registry.get(id)?;
+        let s = observed(id)?;
         doc.insert("session".into(), observed_entry(&s).fields.into());
         recent = s
             .tail

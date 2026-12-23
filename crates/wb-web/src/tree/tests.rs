@@ -30,7 +30,7 @@ impl Fixture {
             sources: Sources::new(home),
             cache: Mutex::default(),
         };
-        let registry = Registry::load(home, "here", &home.join("proc"), 1);
+        let registry = Registry::load(home, "here", &home.join("proc"), 1, Default::default());
         let id = id_of(&format!("here/{harness}/test"));
         let f = Self {
             _dir: dir,

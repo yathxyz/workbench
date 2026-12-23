@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 use wb_proto::hub::normalize_task;
 use wb_proto::state::State;
 
+use crate::number::{Number, Numbers};
 use crate::util::{atomic_write, now_ms};
 use normalize::{Event, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
@@ -201,6 +202,11 @@ impl Attach {
 #[serde(rename_all = "camelCase")]
 pub struct ObservedSession {
     pub id: String,
+    /// Its place among all agents, and that as one says it ([`crate::number`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoken: Option<String>,
     pub key: String,
     pub host: String,
     pub harness: String,
@@ -250,6 +256,13 @@ pub struct ObservedSession {
     pub last_message: Option<String>,
     pub counts: Counts,
     pub tail: Vec<TailLine>,
+}
+
+impl ObservedSession {
+    fn set_number(&mut self, number: Option<Number>) {
+        self.number = number.as_ref().map(Number::to_string);
+        self.spoken = number.as_ref().map(Number::spoken);
+    }
 }
 
 /// Persisted metadata is untrusted too; invalid optional fields do not lose a record.
@@ -314,14 +327,14 @@ pub struct Observed {
 
 impl Observed {
     /// Loads the registry from `state_dir`, which is created if need be.
-    pub fn load(state_dir: &Path, host: &str) -> Result<Observed> {
+    pub fn load(state_dir: &Path, host: &str, numbers: Arc<Numbers>) -> Result<Observed> {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(state_dir)
             .with_context(|| format!("cannot create {}", state_dir.display()))?;
         Ok(Observed {
-            registry: Registry::load(state_dir, host, Path::new("/proc"), now_ms()),
+            registry: Registry::load(state_dir, host, Path::new("/proc"), now_ms(), numbers),
             changes: broadcast::channel(CHANGES_CAPACITY).0,
         })
     }
@@ -559,6 +572,7 @@ struct Inner {
     /// so records that come and go between two drains cost a stream nothing.
     told: BTreeSet<String>,
     unsaved: bool,
+    numbers: Arc<Numbers>,
 }
 
 impl Inner {
@@ -674,6 +688,8 @@ impl Inner {
             self.shrink(host, OBS_SESSIONS_MAX - 1);
             let s = ObservedSession {
                 id,
+                number: None,
+                spoken: None,
                 key: key.clone(),
                 host: host.to_owned(),
                 harness: harness.to_owned(),
@@ -735,6 +751,9 @@ impl Inner {
             take(&mut s.agent_type, ev.agent_type);
         }
         take(&mut s.wb_session, env.wb_session);
+        if s.number.is_none() {
+            s.set_number(self.numbers.observed(s));
+        }
         if let Some(task) = env.task {
             s.task = task;
         }
@@ -1026,14 +1045,24 @@ impl Registry {
     /// (rename to `observed.json.bad-<ms>`, warn, start empty), then runs a sweep at `now_ms`.
     /// `host` is the registry's own host (pid liveness applies only to records of this host);
     /// `proc_root` is `/proc` in production and a fake directory in tests.
-    pub fn load(state_dir: &Path, host: &str, proc_root: &Path, now_ms: u64) -> Registry {
+    pub fn load(
+        state_dir: &Path,
+        host: &str,
+        proc_root: &Path,
+        now_ms: u64,
+        numbers: Arc<Numbers>,
+    ) -> Registry {
         let path = state_dir.join(FILE);
-        let mut inner = Inner::default();
+        let mut inner = Inner {
+            numbers,
+            ..Inner::default()
+        };
         match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<FileIn>(&bytes) {
                 Ok(file) if file.v == FILE_VERSION => {
                     for mut e in file.sessions {
                         e.s.id = id_of(&e.s.key);
+                        e.s.set_number(inner.numbers.of(&e.s.id));
                         e.refresh();
                         inner.records.insert(e.s.key.clone(), e);
                     }
@@ -1161,6 +1190,27 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<ObservedSession> {
         self.lock().find_id(id).map(|e| e.s.clone())
+    }
+
+    /// Gives the records that have none their number.
+    pub fn number(&self) {
+        let mut inner = self.lock();
+        let without = inner.records.iter().filter(|(_, e)| e.s.number.is_none());
+        let keys: Vec<String> = without.map(|(k, _)| k.clone()).collect();
+        let numbers = inner.numbers.clone();
+        for key in keys {
+            if let Some(e) = inner.records.get_mut(&key) {
+                e.s.set_number(numbers.observed(&e.s));
+                inner.touch(&key);
+            }
+        }
+    }
+
+    /// The id of the record with `number`.
+    pub fn numbered(&self, number: &Number) -> Option<String> {
+        let (inner, number) = (self.lock(), Some(number.to_string()));
+        let found = inner.records.values().find(|e| e.s.number == number);
+        found.map(|e| e.s.id.clone())
     }
 
     /// The ending rules of §3.8.3.

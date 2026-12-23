@@ -1,5 +1,6 @@
 import { copyText } from '../board/connection';
 import { $, el } from '../core/dom';
+import { readNumber } from '../core/number';
 import { appPath } from '../core/urls';
 import { toast } from '../shell/chrome';
 import { hl } from '../shell/palette';
@@ -36,6 +37,8 @@ class Visit extends TreeWindow {
   address: Address;
   anchor?: Anchor;
   constructor(address: Address) { super(); this.address = address; }
+  // A number led here: from now on this is the session's own id.
+  replace(page: TreePage, point: number) { super.replace(page, point); this.address = { ...this.address, id: page.agent.observed }; }
   get key() { return this.nodes.get(Math.abs(this.point))?.key ?? this.address.node; }
   link() { return fragment({ ...this.address, node: this.key }); }
   is(a: Address) { return this.address.id === a.id && (this.address.agent ?? '') === (a.agent ?? ''); }
@@ -48,7 +51,8 @@ class Visit extends TreeWindow {
     if (['around', 'children', 'body', 'raw', 'from'].some(k => k in query) && this.revision) params.set('revision', this.revision);
     const path = `/api/observed/${encodeURIComponent(id)}/tree` + (params.size ? '?' + params : '');
     const response = await fetch(appPath(path), { signal, cache: 'no-store', redirect: 'error' });
-    if (!response.ok) throw new Error(response.status === 404 ? 'Agent or entry not available.'
+    const number = this.revision ? null : readNumber(id);
+    if (!response.ok) throw new Error(response.status === 404 ? number ? `No such session: ${number}.` : 'Agent or entry not available.'
       : response.status === 409 ? 'The transcript changed. Refresh to read this entry.' : `Cannot read transcript (HTTP ${response.status}).`);
     const result = await response.json();
     signal.throwIfAborted();
@@ -63,7 +67,7 @@ export interface AgentTree { active(): boolean; open(target: JsonObject): void; 
 
 export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => void): AgentTree {
   const layout = $('.mesh-layout')!, panel = el('section'), list = el('div');
-  const header = el('div', 'at-header'), trail = el('nav', 'at-trail'), title = el('strong'), state = el('span', 'at-status');
+  const header = el('div', 'at-header'), trail = el('nav', 'at-trail'), number = el('span', 'num'), title = el('strong'), state = el('span', 'at-status');
   const now = el('div', 'at-now'), notice = el('div', 'at-notice'), controls = el('div', 'at-controls');
   const input = el('input'), field = el('label', 'at-field'), found = el('div'), kinds = el('div', 'at-kinds'), hits = el('div', 'at-hits');
   const follow = button('Follow', 'follow', undefined, 'Follow new activity'), unread = button('', 'last');
@@ -77,7 +81,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   field.append(icon('search'), input, el('kbd', null, '/'));
   found.id = 'at-found'; found.hidden = true; hits.id = 'at-hits'; hits.setAttribute('role', 'listbox'); hits.setAttribute('aria-label', 'Found');
   found.append(kinds, hits);
-  header.append(button('‹', 'back', undefined, 'Back to parent or sessions'), trail, title, state, field, follow,
+  header.append(button('‹', 'back', undefined, 'Back to parent or sessions'), trail, number, title, state, field, follow,
     button('Link', 'copy-link', undefined, 'Copy link to this entry'));
   const jumps = [['question', 'You', 'q'], ['error', 'Errors', 'e'], ['edit', 'Edits', 'd']] as const;
   const names = { question: 'prompt', error: 'error', edit: 'edit' };
@@ -110,6 +114,8 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   function status(s: Visit) {
     const { head } = s, n = Math.max(0, s.total - s.seen);
     if (notice.textContent !== s.notice) notice.textContent = s.notice;
+    panel.dataset.observed = s.address.id;
+    number.textContent = head?.number ?? ''; number.title = head?.spoken ?? '';
     title.textContent = title.title = head?.name ?? '';
     const crumbs = (head?.trail ?? []).flatMap(step => {
       const b = el('button', 'tb', step.name); b.title = step.name;
@@ -448,7 +454,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     close(); returnToList(s.address.id);
   }
   function open(t: JsonObject) {
-    const address: Address = { id: t.id as string, agent: t.agent as string | undefined, node: t.node as string | undefined };
+    const address: Address = { id: readNumber(t.id as string) ?? t.id as string, agent: t.agent as string | undefined, node: t.node as string | undefined };
     const hash = fragment(address);
     if (location.hash !== hash) history.replaceState(null, '', hash);
     const at = parents.findLastIndex(p => p.link() === hash);

@@ -448,6 +448,7 @@ interface ObservedSession {
   repoRoot?: string | null; repo?: string | null; worktree?: string | null; branch?: string | null;
   model: string | null; permissionMode: string | null;
   task?: string;
+  number?: string; spoken?: string;    // its short permanent number, 12a1, and as one says it
   title: string; state: SessionState;
   startedAt: number; lastAt: number; endedAt: number | null;
   endReason: null | 'session_end' | 'process_gone' | 'silent' | 'replaced' | 'parent_ended';
@@ -464,6 +465,7 @@ interface ObservedSession {
    or a hub agent session that no harness reports. */
 interface MeshRow {
   id: string; host: string; harness: string; project: string; repo: string; title: string;
+  number?: string; spoken?: string;
   task: string | null;
   repoRoot: string | null; worktree: string | null; branch: string | null; parent: string | null;
   state: SessionState; since: number; at: number; live: boolean;
@@ -475,6 +477,7 @@ type PtyExitReason = 'exited' | 'killed' | 'hub_restart' | 'spawn_failed';
 interface SessionSummary {
   sid: string; kind: 'pty' | 'acp'; host: string;
   title?: string;                      // what every list calls it: the server decides
+  number?: string; spoken?: string;    // agent sessions only
   createdAt: number; updatedAt: number; alive: boolean; viewers: number; cwd: string | null;
   parent?: string | null;
   projectRoot?: string | null; project?: string | null;
@@ -642,6 +645,7 @@ interface AgentTool extends AgentToolSpec {
 interface PaletteItem {
   k?: string;                          // its kind or group (a picker's plain choices have none)
   l: string;                           // its label
+  number?: string;                     // an agent's; empty when it has none yet
   s?: string;                          // a secondary line
   facts?: string;                      // what else a search matches, for less than the label
   name?: string; argument?: string | number; place?: BoardPoint | null;

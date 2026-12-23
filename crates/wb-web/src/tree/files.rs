@@ -483,7 +483,7 @@ mod tests {
     use crate::observed::Registry;
 
     fn session(home: &Path, harness: &str, path: &Path) -> ObservedSession {
-        let registry = Registry::load(home, "here", home, 0);
+        let registry = Registry::load(home, "here", home, 0, Default::default());
         let event = json!({
             "harness": harness,
             "payload": {"hook_event_name": "SessionStart", "kind": "start",

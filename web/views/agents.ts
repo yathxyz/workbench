@@ -6,6 +6,7 @@ import { ACP_BAD, AcpBackend, adoptOrphan, agentLabel, vtext } from '../cards/ag
 import { webUrlOk } from '../cards/create';
 import { PtyBackend } from '../cards/terminal';
 import { $, clamp, el } from '../core/dom';
+import { readNumber } from '../core/number';
 import { live, S } from '../core/state';
 import { openPicker } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
@@ -62,7 +63,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: o.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: o.repoRoot || null, worktree: o.worktree || null, branch: o.branch || null,
-      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
+      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: acp?.number ?? o.number, spoken: acp?.spoken ?? o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
       since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [] };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
@@ -71,7 +72,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
       task: s.acp?.task ?? null,
       repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
-      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
+      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
   }
   for (const r of rows.values()) aliases.set(r.id, r);
   const parents = new Map<string, MeshRow>();
@@ -115,7 +116,7 @@ export function agentItems(ahead = 2): PaletteItem[] {
   if (!context) return [];
   const rank = (r: MeshRow) => !r.live ? 0 : meshSeverity(r) < 5 ? 2 : 1;
   return meshFlat().sort((a, b) => rank(b) - rank(a) || b.at - a.at).map(r => ({
-    k: r.live ? meshState(r) : 'ended', l: r.title, score: rank(r) * ahead,
+    k: r.live ? meshState(r) : 'ended', l: r.title, number: r.number ?? '', score: rank(r) * ahead,
     s: [r.obs?.agentType !== r.title && r.obs?.agentType, r.project, r.host, agoShort(r.at)].filter(Boolean).join(' · '),
     facts: [r.obs?.agentType, r.task, r.project, r.repo, r.host, r.harness, r.live ? meshState(r) : 'ended', r.branch].filter(Boolean).join(' '),
     run: () => r.obs ? context.open('agents', { kind: 'agent-tree', id: r.obs.id }) : meshOpen(r.id),
@@ -123,11 +124,12 @@ export function agentItems(ahead = 2): PaletteItem[] {
 }
 function meshRowEl(r: MeshRow): HTMLElement {
   const row = el('div', 'mesh-row'), main = el('div', 'mesh-main'), sub = el('span', 'mesh-sub'), details = el('span', 'mesh-context');
-  const toggle = el('button', 'mini mesh-collapse'), go = el('button', 'mini mesh-canvas', '↗');
+  const toggle = el('button', 'mini mesh-collapse'), name = el('div', 'mesh-name'), go = el('button', 'mini mesh-canvas', '↗');
   row.dataset.id = r.id; row.setAttribute('role', 'listitem');
   details.append(el('span', 'mesh-repo'), el('span', 'mesh-worktree'), el('span', 'mesh-branch'));
   sub.append(details, el('span', 'mesh-harness'), el('span', 'mesh-model'), el('span', 'mesh-state'));
-  main.append(el('b'), el('span', 'mesh-doing'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
+  name.append(el('span', 'num'), el('b'));
+  main.append(name, el('span', 'mesh-doing'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
   toggle.dataset.command = 'wb-agents-toggle-descendants'; toggle.dataset.commandArg = r.id;
   toggle.onclick = e => {
     e.stopPropagation();
@@ -163,7 +165,7 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showRepo: boolean
   const set = (sel: string, text: string, title?: string) => {
     const e = $(sel, row)!; meshRowText(e, text); if (title !== undefined) meshAttr(e, 'title', title);
   };
-  set('b', r.title, r.title); set('.mesh-at', agoShort(r.at));
+  set('.num', r.number ?? '', r.spoken); set('b', r.title, r.title); set('.mesh-at', agoShort(r.at));
   set('.mesh-task', r.task || '', r.task || '');
   const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType && r.obs.agentType !== r.title ? r.harness + '/' + r.obs.agentType : r.harness;
   set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? ' · ' + meshShort(model) : '', model);
@@ -228,6 +230,7 @@ function meshInfo(box: HTMLElement, r: MeshRow): void {
 }
 function meshHeader(r: MeshRow): void {
   const box = $('#mesh-detail')!, title = $('h3', box)!, meta = $('.mesh-meta', box)!, b = live.$agents?.backend;
+  const number = $('.num', box)!; meshRowText(number, r.number ?? ''); number.title = r.spoken ?? '';
   if (title.textContent !== r.title) title.textContent = r.title; title.title = r.title;
   const values = [r.harness, meshConfig(r, 'model') || r.obs?.model, r.host, r.obs?.cwd || r.sess?.cwd,
     b instanceof AcpBackend ? b.mode() || r.obs?.permissionMode : r.obs?.permissionMode, r.live ? r.state === 'background' ? meshState(r) : r.state : 'ended'];
@@ -394,7 +397,7 @@ function meshDetail(r: MeshRow): void {
   back.dataset.command = 'wb-agents-back';
   toggle.onclick = () => runCommand('wb-agents-toggle-details');
   back.onclick = () => runCommand('wb-agents-back');
-  head.append(el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
+  head.append(el('span', 'num'), el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
 }
 function targetRow(r: MeshRow, t: SessionTarget): boolean {
   if (t.kind === 'observed') return r.obs?.id === t.id;
@@ -513,6 +516,9 @@ export function meshOpen(id?: string | null): void {
   void context.open('agents', { kind: 'agent-row', id }).catch(() => {});
 }
 export function openSessionTarget(t: JsonObject): void {
+  const number = typeof t.id === 'string' && readNumber(t.id), named = number ? meshFlat().find(r => r.number === number) : undefined;
+  // A session that nothing reports has no tree.
+  if (named) t = t.kind === 'agent-tree' && !named.obs ? { kind: 'agent-row', id: named.id } : { ...t, id: named.id };
   if (t.kind === 'agent-tree') {
     if (!agentTree.active()) meshHide();
     agentTree.open(t);
@@ -563,7 +569,7 @@ export function mountAgents(ctx: ViewContext): void {
   command('wb-agents-enter', 'Open or focus the selected session', meshEnter, 'RET');
   command('wb-agents-back', 'Go back to the session list', meshBack, 'ESC');
   command('wb-agents-source', 'Switch between Transcript and Terminal', meshSwitchSource, 't');
-  command('wb-agents-find', 'Find an agent', () => openPicker('Find an agent by name, type, task, project, host or state', agentItems(1000)), '/');
+  command('wb-agents-find', 'Find an agent', () => openPicker('Find an agent by number, name, type, task, project, host or state', agentItems(1000)), '/');
   command('wb-agents-group', 'Group sessions by task or repository', meshToggleGrouping, 'g');
   commands.register('wb-agents-focus-request', 'Agents: Inspect the current request', () => {
     const b = meshViewer()?.backend;
