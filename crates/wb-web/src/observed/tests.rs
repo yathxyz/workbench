@@ -1798,7 +1798,10 @@ fn a_worker_that_hands_back_its_report_has_ended() {
         feed(&f.reg, &[("PostToolUse", call)]);
     };
     // As from a worker in the foreground: neither a start nor a stop.
-    let work = ("PreToolUse", json!({"agent_id": "a1", "tool_name": "WebFetch"}));
+    let work = (
+        "PreToolUse",
+        json!({"agent_id": "a1", "tool_name": "WebFetch"}),
+    );
     feed(&f.reg, std::slice::from_ref(&work));
     let worker = || by_key(&f.reg, "devbox/claude/s1/a1");
     hand_back(Some("a1"), false);

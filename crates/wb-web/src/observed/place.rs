@@ -31,9 +31,12 @@ pub(crate) fn place(event: &Value) -> Option<PathBuf> {
     }
     let input = &payload["tool_input"];
     let file = || Path::new(input["file_path"].as_str()?).parent();
-    let dir = (input["command"].as_str().and_then(changes_to).map(Path::new))
-        .or_else(file)
-        .or_else(|| payload["cwd"].as_str().map(Path::new))?;
+    let dir = (input["command"]
+        .as_str()
+        .and_then(changes_to)
+        .map(Path::new))
+    .or_else(file)
+    .or_else(|| payload["cwd"].as_str().map(Path::new))?;
     let fits = dir.is_absolute() && dir.as_os_str().len() <= OBS_TEXT_MAX;
     (fits && !dir.starts_with("/tmp")).then(|| dir.to_owned())
 }

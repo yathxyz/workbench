@@ -270,7 +270,8 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
             ev.hands_back = harness == "claude"
                 && ev.agent_id.is_some()
                 && ev.tail == "SubagentHandback"
-                && p.get("tool_response").and_then(|r| r.get("success")) != Some(&Value::Bool(false));
+                && p.get("tool_response").and_then(|r| r.get("success"))
+                    != Some(&Value::Bool(false));
             if ev.hands_back {
                 let input = p.get("tool_input").and_then(Value::as_object);
                 ev.text = input.and_then(|input| text(input, "message"));

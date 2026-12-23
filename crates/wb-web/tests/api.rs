@@ -3780,7 +3780,13 @@ async fn a_worker_shows_the_repository_that_its_calls_are_in() {
     };
     let cd = json!({"tool_name": "Bash",
         "tool_input": {"command": format!("cd {}/src && ls", tree.display())}});
-    send(OWN_AGENTS, "UserPromptSubmit", None, json!({"prompt": "go"})).await;
+    send(
+        OWN_AGENTS,
+        "UserPromptSubmit",
+        None,
+        json!({"prompt": "go"}),
+    )
+    .await;
     for token in [OWN_AGENTS, LAPTOP_AGENTS] {
         for _ in 0..3 {
             send(token, "PreToolUse", Some("a1"), cd.clone()).await;
@@ -3812,7 +3818,10 @@ async fn a_worker_shows_the_repository_that_its_calls_are_in() {
         rows.iter().find(|s| s["id"] == id).unwrap().clone()
     };
     let main = "testhost/claude/s-1";
-    assert_eq!(state("testhost/claude/s-1/a1").await["works_in"], "last-frame");
+    assert_eq!(
+        state("testhost/claude/s-1/a1").await["works_in"],
+        "last-frame"
+    );
     assert_eq!(state(main).await["state"], "working");
     send(OWN_AGENTS, "Stop", None, json!({})).await;
     assert_eq!(state(main).await["state"], "waiting for 1 helper");
