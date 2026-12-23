@@ -1,6 +1,6 @@
 # Which Edwin data views could Workbench replace?
 
-Scope: [Edwin 0.22.0, as pinned in `flake.lock`](https://github.com/yathxyz/edwin/tree/fca6d38f4fad0c76484896e3000d276a8e3fe020). Edwin paths below are relative to that revision; Workbench paths are relative to this repository.
+Scope: [Edwin 0.23.0, as pinned in `flake.lock`](https://github.com/yathxyz/edwin/tree/cdde7264fd49a09ce21dfe2dec02721a99ef5d5c). Edwin paths below are relative to that revision; Workbench paths are relative to this repository.
 `console/manifest.json` identifies the browser modules; `scm/`, `server/`, and `native/` also matter: a browser command can display a buffer produced by the daemon, or be unavailable without the desktop host.
 “Replace” below means retire a **hosted presentation**. A browser route is not a replacement for a disconnected desktop or terminal, an API credential, a daemon command, or the data those commands maintain.
 
@@ -74,7 +74,7 @@ Markdown editing, key help, completion prompts, calculator echoes and Babel eval
 
 ## Changes since 0.9.0
 
-- Scope and link moved to Edwin 0.22.0 (`fca6d38`), the `flake.lock` pin.
+- Scope and link moved to Edwin 0.23.0 (`cdde726`), the `flake.lock` pin.
 - Brain command sources: commands moved from `src/brain.ts` to `scm/brain-agenda.scm`, `scm/brain-nodes.scm` and `scm/brain-notes.scm`; `src/brain.ts` keeps the Brain calls.
 - `setCliNote` no longer exists; held notes are written by `setHeldNote` and saved by `saveNote` (`src/brain.ts`).
 - `brain-status` is a command in `scm/brain-agenda.scm`; the login command is `brain-login` in `scm/brain.scm`.
