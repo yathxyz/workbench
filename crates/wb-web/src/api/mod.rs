@@ -27,7 +27,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{MissedTickBehavior, interval};
 
@@ -140,6 +140,9 @@ pub struct Api {
     pub changes: broadcast::Sender<Change>,
     /// What is used of each provider's subscription.
     usage: usage::Usage,
+    /// How many workers' folders are looked up at once. A call that finds none free is
+    /// not counted; the next one says the same.
+    lookups: Arc<Semaphore>,
 }
 
 pub type ApiState = Arc<Api>;
@@ -164,6 +167,7 @@ pub(crate) fn start(
         registry,
         changes,
         usage: usage::Usage::default(),
+        lookups: Arc::new(Semaphore::new(4)),
     });
     tracing::info!("api listening on {}", listener.local_addr()?);
     let service = router(api.clone()).into_make_service_with_connect_info::<Peer>();

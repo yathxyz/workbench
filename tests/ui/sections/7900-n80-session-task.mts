@@ -3,7 +3,7 @@ import { TMP, check, section, shot, skip, state, until } from '../shared.mts';
 import { H, dpage, settled } from '../daemon.mts';
 
 await section('N80', async () => {
-  const P = await dpage(), sid = 'n80_task_acp', https = `https://${new URL(P.url()).host}`;
+  const P = await dpage(), sid = 'n80_task_acp', linked = 'n80_linked_acp', https = `https://${new URL(P.url()).host}`;
   const url = https + '/issues/' + 'a'.repeat(210);
   const headers = { Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim(), 'Content-Type': 'application/json' };
   const api = async (path: string, method: string, body?: Record<string, unknown>) => {
@@ -24,7 +24,7 @@ await section('N80', async () => {
   const repoLabel = (name: string) => row(name).locator('.mesh-repo').innerText();
   const taskValue = P.locator('#mesh-info .mesh-kv').filter({ has: P.getByText('task', { exact: true }) }).locator('code');
   const toggle = () => P.locator('#mesh-list').press('g');
-  let created = false;
+  const created: string[] = [];
   try {
     await report('link', { repo: 'n80/one', task: url });
     await report('other', { repo: 'n80/two', task: url });
@@ -74,8 +74,17 @@ await section('N80', async () => {
     }
 
     if (state.STUB) {
+      await api('/sessions', 'POST', { sid: linked, agent: 'stub', cwd: TMP }); created.push(linked);
+      const linkedRow = P.locator(`#mesh-list .mesh-row[data-id="${linked}"]`);
+      await linkedRow.waitFor();
+      await P.evaluate(id => window.__canvas.meshOpen(id), linked);
+      const linkedViewer = await P.locator(`#mesh-list .mesh-row.on[data-id="${linked}"]`).waitFor().then(() => P.locator('#mesh-detail .mesh-live').elementHandle());
+      await report('linked', { wbSession: linked });
+      await linkedRow.waitFor({ state: 'detached' });
+      check('N80: one that was opened by its address does so too',
+        /(^| )on( |$)/.test(await row('linked').getAttribute('class') || '') && await linkedViewer!.evaluate(e => e.isConnected));
       const hub = new URL('/issues/44', P.url()).href, observed = 'observed fallback';
-      await api('/sessions', 'POST', { sid, agent: 'stub', cwd: TMP, task: hub }); created = true;
+      await api('/sessions', 'POST', { sid, agent: 'stub', cwd: TMP, task: hub }); created.push(sid);
       const hubRow = P.locator(`#mesh-list .mesh-row[data-id="${sid}"]`);
       await hubRow.waitFor();
       check('N80: a hub-only ACP row shows its task', await hubRow.locator('.mesh-task').textContent() === hub);
@@ -109,7 +118,7 @@ await section('N80', async () => {
     } else skip('N80 joined ACP', 'no `stub` agent in /api/info.agents');
   } finally {
     await P.evaluate(() => window.__canvas.setView('canvas'));
-    if (created) await api('/sessions/' + sid + '?forget=true', 'DELETE');
+    for (const id of created) await api('/sessions/' + id + '?forget=true', 'DELETE');
     for (const name of reports) await report(name, {}, 'end');
     await settled(P); await P.close();
   }

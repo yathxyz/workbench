@@ -829,7 +829,10 @@ impl Inner {
         if !e.facts.typed {
             take(&mut s.agent_type, ev.agent_type);
         }
-        take(&mut s.wb_session, env.wb_session);
+        // A worker without a parent would pass for the agent that the hub runs.
+        if key == top_key || s.parent.is_some() {
+            take(&mut s.wb_session, env.wb_session);
+        }
         if let Some(task) = env.task {
             s.task = task;
         }

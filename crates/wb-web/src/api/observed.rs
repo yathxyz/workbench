@@ -66,9 +66,12 @@ async fn ingest(
     let now = now_ms();
     let file = || api.registry.ingest(host, event, now);
     let id = (api.app.steer.before(&api.registry, now, file)).map_err(bad)?;
-    if let Some(dir) = place {
+    if let Some(dir) = place
+        && let Ok(lookup) = api.lookups.clone().try_acquire_owned()
+    {
         let (registry, id) = (api.registry.clone(), id.clone());
         tokio::task::spawn_blocking(move || {
+            let _lookup = lookup;
             if let Some((repo, repo_root)) = git_metadata::repo_at(&dir) {
                 registry.works(&id, WorksIn { repo, repo_root });
             }
