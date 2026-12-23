@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
+use super::context::{Record, What};
 use super::files::{Sources, part, valid_id};
 use super::record::{Block, Doing, PARENT_TASK, blocks, key, latest, task, time};
 use super::{Kind, Node};
@@ -28,9 +29,10 @@ pub(super) const END_BYTES: usize = 256 << 10;
 const QUIET_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Default)]
-struct Link {
+pub(super) struct Link {
     turn: Option<usize>,
     point: Option<usize>,
+    pub record: Option<usize>,
     continued: bool,
 }
 
@@ -57,7 +59,10 @@ pub(super) struct Index {
     workers: Vec<Worker>,
     pub tick: usize,
     locations: Vec<Location>,
-    links: HashMap<Box<str>, Link>,
+    pub records: Vec<Record>,
+    /// Where the session started.
+    pub cwd: Option<String>,
+    pub links: HashMap<Box<str>, Link>,
     calls: HashMap<Box<str>, usize>,
     agents: HashSet<(usize, String)>,
     /// Agent calls without a result yet: their workers may be running.
@@ -133,6 +138,16 @@ impl Index {
         self.rows.push(node);
         self.locations.push(location);
         id
+    }
+
+    /// The record a row comes from, if that has an id.
+    pub fn record_of(&self, row: usize) -> Option<usize> {
+        let after = self.records.partition_point(|r| r.rows.start < row);
+        let record = after.checked_sub(1)?;
+        self.records[record]
+            .rows
+            .contains(&(row - 1))
+            .then_some(record)
     }
 
     pub fn node(&self, id: usize) -> Option<&Node> {
@@ -295,7 +310,11 @@ impl Index {
         let parts = blocks(row);
         let round = (row["message"]["role"] == "assistant")
             .then(|| key(&row["message"]["id"]).unwrap_or(&own));
+        if self.cwd.is_none() {
+            self.cwd = row["cwd"].as_str().map(str::to_owned);
+        }
         let mut branch = None;
+        let mut broken = false;
         let mut link = match parent {
             None => self.last,
             Some(Value::Null) => Link::default(),
@@ -314,6 +333,7 @@ impl Index {
                     self.last
                 }
                 None => {
+                    broken = true;
                     if !parts.is_empty() {
                         self.gap("Missing parent record", None, format!("{own}.gap"));
                     }
@@ -322,6 +342,7 @@ impl Index {
             },
         };
         link.continued = false;
+        let first = self.rows.len();
         for (i, mut part) in parts.into_iter().enumerate() {
             let task = part.label == PARENT_TASK;
             if task && std::mem::replace(&mut self.tasked, true) {
@@ -391,6 +412,15 @@ impl Index {
             }
         }
         if let Some(id) = native {
+            self.records.push(Record {
+                before: link.record,
+                broken,
+                what: What::of(row),
+                start: loc.start,
+                len: loc.len,
+                rows: first..self.rows.len(),
+            });
+            link.record = Some(self.records.len() - 1);
             self.links.insert(id.into(), link);
         }
         self.last = link;

@@ -1,0 +1,274 @@
+//! A new session from an entry of a reported one (design §3.8.3). The hub's agent copies
+//! the conversation up to there, and the owner's prompt goes on from it. The original is
+//! only read.
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use tokio::time::timeout;
+use wb_proto::hub::{
+    AcpFacts, AcpOpenReply, ConfigOption, ConfigValue, ErrorCode, ForkFrom, HubRequest,
+    PromptContent, SpawnAcp, Summary, WorktreeRequest,
+};
+use wb_proto::limits::{GIT_TIMEOUT, GIT_WORKTREE_TIMEOUT};
+
+use crate::AppState;
+use crate::api::sessions::{bad_reply, call_error, connect, require_worktree, silent};
+use crate::http::{ApiError, Body, Param};
+use crate::hub::{HubConn, REPLY_TIMEOUT, acp_open_timeout};
+use crate::observed::ForkedFrom;
+use crate::tree::{FORK_TEXT_MAX, Point};
+use crate::util::now_ms;
+
+const KEY_MAX: usize = 128;
+const RID: u64 = 1;
+/// The hub's name for Claude Code, whose sessions are the only ones to fork.
+const AGENT: &str = "claude";
+/// The mode a fork starts in, whatever the original's was: it asks before it acts.
+const MODE: &str = "default";
+/// The name of the one prompt that comes with a fork.
+const FIRST: &str = "fork";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    /// The entry's `key`, and the revision of the page it was seen on.
+    node: String,
+    revision: String,
+    text: String,
+    /// Names the request: the same one again is the same fork.
+    key: String,
+    #[serde(default, deserialize_with = "WorktreeRequest::deserialize_option")]
+    worktree: Option<WorktreeRequest>,
+}
+
+fn refuse(status: StatusCode, message: impl Into<String>) -> ApiError {
+    ApiError::new(status, message)
+}
+
+impl Request {
+    fn read(body: &[u8]) -> Result<Self, ApiError> {
+        let bad = |message: String| refuse(StatusCode::BAD_REQUEST, message);
+        let request: Self = serde_json::from_slice(body).map_err(|_| bad("bad body".into()))?;
+        if request.text.trim().is_empty() || request.text.len() > FORK_TEXT_MAX {
+            return Err(bad(format!("text must be 1 to {FORK_TEXT_MAX} bytes")));
+        }
+        if request.key.is_empty() || request.key.len() > KEY_MAX {
+            return Err(bad(format!("key must be 1 to {KEY_MAX} bytes")));
+        }
+        if request.worktree.as_ref().is_some_and(|w| !w.valid()) {
+            return Err(bad("invalid worktree branch or base".into()));
+        }
+        Ok(request)
+    }
+
+    /// The new session's id, which the same request finds again.
+    fn sid(&self, id: &str) -> String {
+        let digest = Sha256::digest(json!([id, self.node, self.key]).to_string());
+        digest[..12].iter().fold("fork_".to_owned(), |mut sid, b| {
+            sid.push_str(&format!("{b:02x}"));
+            sid
+        })
+    }
+}
+
+/// What the owner's page asks, behind the browser's floor (relative to `/api`).
+pub fn routes() -> Router<AppState> {
+    Router::new().route(
+        "/observed/{id}/fork",
+        post(
+            |State(app): State<AppState>, Param(id): Param<String>, Body(body): Body| async move {
+                start(app, id, &body).await
+            },
+        ),
+    )
+}
+
+/// Starts the fork, sends its prompt, and links it to the entry it came from.
+pub async fn start(
+    app: AppState,
+    id: String,
+    body: &[u8],
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let request = Request::read(body)?;
+    let sid = request.sid(&id);
+    let (reader, observed) = (app.clone(), id.clone());
+    let (node, revision) = (request.node.clone(), request.revision.clone());
+    let point = tokio::task::spawn_blocking(move || {
+        let missing = || refuse(StatusCode::NOT_FOUND, "no such observed session");
+        let registry = &reader.observed.as_ref().ok_or_else(missing)?.registry;
+        (reader.trees).point(registry, &reader.cfg.host, &observed, &node, &revision)
+    })
+    .await
+    .map_err(|_| refuse(StatusCode::INTERNAL_SERVER_ERROR, "cannot read session"))??;
+
+    let config = config(&point);
+    let mut wait = acp_open_timeout(config.len()) + REPLY_TIMEOUT * 3;
+    if request.worktree.is_some() {
+        wait += GIT_TIMEOUT * 11 + GIT_WORKTREE_TIMEOUT * 2;
+    }
+    let made = async {
+        let (mut conn, info) = connect(&app).await?;
+        if !(info.acp_fork && info.acp_config && info.prompt_receipts) {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "the hub is too old to fork a session; restart it",
+            ));
+        }
+        if request.worktree.is_some() {
+            require_worktree(&info)?;
+        }
+        let open = HubRequest::AcpOpen {
+            rid: RID,
+            sid: sid.clone(),
+            since: 0,
+            epoch: None,
+            spawn: Some(SpawnAcp {
+                agent: AGENT.into(),
+                cwd: point.cwd.clone(),
+                host: None,
+                config,
+                worktree: request.worktree.clone(),
+                task: None,
+                fork: point.last.as_ref().map(|last| ForkFrom {
+                    session: point.session.session_id.clone(),
+                    cursor: format!("after:{last}"),
+                }),
+                policy: None,
+            }),
+        };
+        let reply: AcpOpenReply =
+            serde_json::from_value(Value::Object(call(&mut conn, &open).await?))
+                .map_err(|_| bad_reply())?;
+        let sent = send(&app, &mut conn, &request, &point, &id, &sid, &reply).await;
+        // What the hub refused has no prompt and never will: leave nothing half made.
+        if reply.new && sent.as_ref().is_err_and(|e| !e.unsure()) {
+            let kill = HubRequest::AcpKill {
+                rid: RID,
+                sid: sid.clone(),
+                forget: true,
+                epoch: Some(reply.summary.created_at),
+            };
+            if call(&mut conn, &kill).await.is_err() {
+                tracing::warn!(sid, "a fork without its prompt was not removed");
+            }
+        }
+        sent.map(|observed| (reply, observed))
+    };
+    let (reply, observed) = timeout(wait, made)
+        .await
+        .unwrap_or_else(|_| Err(silent()))?;
+    let status = match reply.new {
+        true => StatusCode::CREATED,
+        false => StatusCode::OK,
+    };
+    Ok((
+        status,
+        Json(json!({
+            "sid": sid,
+            "observed": observed,
+            "session": app.session_summary(&reply.summary),
+            "configErrors": reply.config_errors,
+        })),
+    ))
+}
+
+/// The mode last, so that nothing after it changes it.
+fn config(point: &Point) -> Vec<ConfigOption> {
+    let model = point.model.as_ref().map(|model| ("model", model.as_str()));
+    let option = |(id, value): (&str, &str)| ConfigOption {
+        id: id.into(),
+        value: ConfigValue::String(value.into()),
+    };
+    (model.into_iter().chain([("mode", MODE)]))
+        .map(option)
+        .collect()
+}
+
+async fn call(conn: &mut HubConn, req: &HubRequest) -> Result<Map<String, Value>, ApiError> {
+    conn.request(req, RID).await.map_err(call_error)
+}
+
+/// Links the open session to its origin and gives it the prompt, unless it has that
+/// already. Returns the id of its record.
+async fn send(
+    app: &AppState,
+    conn: &mut HubConn,
+    request: &Request,
+    point: &Point,
+    id: &str,
+    sid: &str,
+    reply: &AcpOpenReply,
+) -> Result<String, ApiError> {
+    let Summary {
+        created_at: epoch,
+        acp: Some(acp),
+        cwd,
+        ..
+    } = &reply.summary
+    else {
+        return Err(bad_reply());
+    };
+    let submission_id = FIRST.to_owned();
+    let receipt = HubRequest::AcpPromptReceipt {
+        rid: RID,
+        sid: sid.to_owned(),
+        epoch: *epoch,
+        submission_id: submission_id.clone(),
+    };
+    let sent = !reply.new && call(conn, &receipt).await?["accepted"] == true;
+    if !sent {
+        ready(acp, reply)?;
+    }
+    let session = acp.agent_session_id.as_deref().ok_or_else(bad_reply)?;
+    let registry = &app.observed.as_ref().ok_or_else(bad_reply)?.registry;
+    let from = ForkedFrom {
+        observed: id.to_owned(),
+        node: point.key.clone(),
+        summary: point.summary.clone(),
+    };
+    let observed = registry
+        .forked(&point.session, session, sid, cwd, from, now_ms())
+        .map_err(|_| bad_reply())?;
+    // Sent before: the hub answers the same text with the same receipt, and refuses another.
+    let submit = HubRequest::AcpSubmitPrompt {
+        rid: RID,
+        sid: sid.to_owned(),
+        epoch: *epoch,
+        submission_id,
+        content: PromptContent::Text {
+            text: request.text.clone(),
+        },
+    };
+    call(conn, &submit).await?;
+    Ok(observed)
+}
+
+/// Nothing is asked of a session that is not known to ask before it acts.
+fn ready(acp: &AcpFacts, reply: &AcpOpenReply) -> Result<(), ApiError> {
+    let failed = |message: String| Err(refuse(StatusCode::BAD_GATEWAY, message));
+    if let Some(error) = acp.last.as_ref().and_then(|last| last.error.as_ref()) {
+        return failed(format!("the fork did not start: {}", error.message));
+    }
+    if let Some(e) = reply.config_errors.iter().find(|e| e.id == "mode") {
+        return failed(format!(
+            "the fork did not start in mode {MODE}: {}",
+            e.error
+        ));
+    }
+    if acp.mode_id.as_deref() != Some(MODE) || acp.agent_session_id.is_none() {
+        if reply.new {
+            return failed(format!("the fork did not start in mode {MODE}"));
+        }
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "the fork is still starting; send it again",
+        )
+        .code(ErrorCode::Busy));
+    }
+    Ok(())
+}

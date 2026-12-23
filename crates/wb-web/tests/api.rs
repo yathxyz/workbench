@@ -26,6 +26,7 @@ const OWNER: &str = "11111111111111111111111111111111111111111111111111111111111
 const READER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const AGENTS: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 const LAPTOP_AGENTS: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+const LOCAL_AGENTS: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 /// The only address the `agents` client's token is taken from.
 const AGENTS_ADDR: &str = "127.0.0.9";
 
@@ -70,6 +71,11 @@ impl Api {
                 "tokenFile": file("laptop-agents", LAPTOP_AGENTS),
                 "scopes": ["events"],
                 "host": "laptop",
+            },
+            "local-agents": {
+                "tokenFile": file("local-agents", LOCAL_AGENTS),
+                "scopes": ["events"],
+                "host": "testhost",
             },
         });
         let web = Web::start_with(&hub.path, |cfg| {
@@ -620,6 +626,7 @@ async fn a_post_starts_an_agent() {
             config: Vec::new(),
             worktree: None,
             task: None,
+            fork: None,
             policy: None,
         })
     );
@@ -2259,6 +2266,248 @@ async fn events_become_observed_sessions() {
     let saved: Value = serde_json::from_slice(&saved).unwrap();
     assert_eq!(saved["v"], 1);
     assert_eq!(saved["sessions"].as_array().unwrap().len(), 2);
+}
+
+/// A finished turn of a session that ran without permission checks, reported from this
+/// host. Returns its observed id, and the revision its tree is at.
+async fn reported(api: &Api) -> (String, String) {
+    let dir = api.web.dir.path().join(".claude/projects/-work");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("old.jsonl");
+    let rows = [
+        json!({"uuid": "u1", "parentUuid": null, "type": "user", "cwd": "/work",
+               "permissionMode": "bypassPermissions",
+               "message": {"role": "user", "content": "start here"}}),
+        json!({"uuid": "a1", "parentUuid": "u1", "type": "assistant",
+               "message": {"role": "assistant", "id": "m1", "model": "claude-haiku-4-5",
+                           "content": [{"type": "text", "text": "started"}]}}),
+        json!({"uuid": "u2", "parentUuid": "a1", "type": "user",
+               "message": {"role": "user", "content": "go left"}}),
+    ];
+    let rows = rows.map(|row| format!("{row}\n"));
+    std::fs::write(&file, rows.concat()).unwrap();
+    let event = json!({"harness": "claude", "payload": {
+        "session_id": "old", "cwd": "/work", "hook_event_name": "UserPromptSubmit",
+        "prompt": "go left", "transcript_path": file}});
+    let sent = api.req("POST", "/v1/events", LOCAL_AGENTS);
+    assert_eq!(sent.body(event.to_string()).send().await.status, 204);
+    let list = api.get("/v1/observed").await.json();
+    let id = list["sessions"][0]["id"].as_str().unwrap().to_owned();
+    let tree = api.get(&format!("/v1/observed/{id}/tree")).await.json();
+    (id, tree["revision"].as_str().unwrap().to_owned())
+}
+
+/// The hub's part in one request that starts a fork.
+struct ForkHub<'a> {
+    api: &'a Api,
+    conn: usize,
+    seen: usize,
+}
+
+impl ForkHub<'_> {
+    async fn next(&mut self) -> HubRequest {
+        let (conn, asked) = self.api.asked_after(self.seen).await;
+        let all = self.api.hub.requests();
+        self.seen += 1
+            + (all[self.seen..].iter())
+                .position(|(_, r)| *r == asked)
+                .unwrap();
+        self.conn = conn;
+        asked
+    }
+
+    fn answer(&self, asked: &HubRequest, reply: impl FnOnce(u64) -> HubMessage) {
+        self.api.hub.send(self.conn, reply(rid_of(asked)));
+    }
+}
+
+fn forked_reply(sid: &str, new: bool) -> AcpOpenReply {
+    let mut reply = open_reply(sid, "testhost", new);
+    reply.summary.cwd = "/work".into();
+    reply.summary.acp.as_mut().unwrap().agent_session_id = Some("new".into());
+    reply
+}
+
+#[tokio::test]
+async fn a_fork_starts_at_an_entry_and_is_linked_to_it() {
+    let api = Api::start().await;
+    let (id, revision) = reported(&api).await;
+    let before = std::fs::read(api.web.dir.path().join(".claude/projects/-work/old.jsonl"));
+    let body = json!({"node": "u2.0", "revision": revision, "text": "go right", "key": "k1"});
+    let post = |body: &Value| {
+        let path = format!("/v1/observed/{id}/fork");
+        api.req("POST", &path, OWNER).body(body.to_string())
+    };
+    let mut hub = ForkHub {
+        api: &api,
+        conn: 0,
+        seen: api.hub.requests().len(),
+    };
+    let sent = tokio::spawn(post(&body).send());
+    let open = hub.next().await;
+    let HubRequest::AcpOpen {
+        sid,
+        spawn: Some(spawn),
+        ..
+    } = &open
+    else {
+        panic!("{open:?}");
+    };
+    assert_eq!(
+        serde_json::to_value(spawn).unwrap(),
+        json!({"agent": "claude", "cwd": "/work",
+               "config": [{"id": "model", "value": "claude-haiku-4-5"},
+                          {"id": "mode", "value": "default"}],
+               "fork": {"session": "old", "cursor": "after:a1"}})
+    );
+    hub.answer(&open, |rid| HubMessage::ok(rid, &forked_reply(sid, true)));
+    let submit = hub.next().await;
+    let HubRequest::AcpSubmitPrompt {
+        epoch,
+        submission_id,
+        content,
+        ..
+    } = &submit
+    else {
+        panic!("{submit:?}");
+    };
+    assert_eq!((*epoch, submission_id.as_str()), (EPOCH, "fork"));
+    assert_eq!(json!(content), json!({"text": "go right"}));
+    hub.answer(&submit, ok);
+    let res = sent.await.unwrap();
+    assert_eq!(res.status, 201, "{}", res.json());
+    let made = res.json();
+    assert_eq!(made["sid"], json!(sid));
+    assert_eq!(made["session"]["sid"], json!(sid));
+    assert_eq!(made["configErrors"], json!([]));
+
+    let observed = made["observed"].as_str().unwrap();
+    let new = api.get(&format!("/v1/observed/{observed}")).await.json();
+    assert_eq!(new["key"], "testhost/claude/new");
+    assert_eq!(new["parent"], json!(id));
+    assert_eq!(new["wbSession"], json!(sid));
+    assert_eq!(
+        new["forkedFrom"],
+        json!({"observed": id, "node": "u2.0", "summary": "go left"})
+    );
+
+    // The same request again asks what became of it, and starts nothing.
+    let sent = tokio::spawn(post(&body).send());
+    let open = hub.next().await;
+    assert!(matches!(&open, HubRequest::AcpOpen { sid: again, .. } if again == sid));
+    let mut old = forked_reply(sid, false);
+    old.summary.acp.as_mut().unwrap().mode_id = Some("acceptEdits".into());
+    hub.answer(&open, |rid| HubMessage::ok(rid, &old));
+    let receipt = hub.next().await;
+    assert!(matches!(&receipt, HubRequest::AcpPromptReceipt { .. }));
+    hub.answer(&receipt, |rid| {
+        HubMessage::ok(rid, &json!({"accepted": true}))
+    });
+    let submit = hub.next().await;
+    assert!(matches!(&submit, HubRequest::AcpSubmitPrompt { .. }));
+    hub.answer(&submit, ok);
+    let res = sent.await.unwrap();
+    assert_eq!(
+        (res.status, &res.json()["observed"]),
+        (200, &json!(observed))
+    );
+
+    let after = std::fs::read(api.web.dir.path().join(".claude/projects/-work/old.jsonl"));
+    assert_eq!(before.unwrap(), after.unwrap());
+}
+
+#[tokio::test]
+async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
+    let api = Api::start().await;
+    let (id, revision) = reported(&api).await;
+    let mut hub = ForkHub {
+        api: &api,
+        conn: 0,
+        seen: api.hub.requests().len(),
+    };
+    for (new, key) in [(true, "a"), (false, "b")] {
+        let body = json!({"node": "u1.0", "revision": revision, "text": "x", "key": key});
+        let path = format!("/v1/observed/{id}/fork");
+        let req = api.req("POST", &path, OWNER).body(body.to_string());
+        let sent = tokio::spawn(req.send());
+        let open = hub.next().await;
+        // Before the first message there is nothing to copy.
+        let HubRequest::AcpOpen {
+            sid,
+            spawn: Some(SpawnAcp { fork: None, .. }),
+            ..
+        } = &open
+        else {
+            panic!("{open:?}");
+        };
+        let mut reply = forked_reply(sid, new);
+        reply.summary.acp.as_mut().unwrap().mode_id = Some("bypassPermissions".into());
+        hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+        let next = hub.next().await;
+        if new {
+            assert!(
+                matches!(&next, HubRequest::AcpKill { sid: s, forget: true, epoch: Some(EPOCH), .. } if s == sid),
+                "{next:?}"
+            );
+            hub.answer(&next, ok);
+        } else {
+            assert!(matches!(&next, HubRequest::AcpPromptReceipt { .. }));
+            hub.answer(&next, |rid| {
+                HubMessage::ok(rid, &json!({"accepted": false}))
+            });
+        }
+        let res = sent.await.unwrap();
+        assert_eq!(res.status, if new { 502 } else { 409 }, "{}", res.json());
+        assert_eq!(api.hub.requests().len(), hub.seen, "nothing more was asked");
+    }
+    let list = api.get("/v1/observed").await.json();
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_fork_is_refused_before_anything_starts() {
+    let api = Api::start().await;
+    let (id, revision) = reported(&api).await;
+    let path = format!("/v1/observed/{id}/fork");
+    let good = json!({"node": "a1.0", "revision": revision, "text": "x", "key": "k"});
+    let with = |name: &str, value: Value| {
+        let mut body = good.clone();
+        body[name] = value;
+        body.to_string()
+    };
+    for (status, body) in [
+        (400, with("text", json!(" \n"))),
+        (400, with("text", json!("x".repeat(64 * 1024 + 1)))),
+        (400, with("key", json!(""))),
+        (400, with("cwd", json!("/elsewhere"))),
+        (400, with("mode", json!("bypassPermissions"))),
+        (400, with("worktree", json!({"branch": "../x"}))),
+        (409, with("node", json!("gone.0"))),
+        (409, with("revision", json!("1-1:9.1"))),
+    ] {
+        let res = api.req("POST", &path, OWNER).body(body.clone());
+        let res = res.send().await;
+        assert_eq!(res.status, status, "{body}: {}", res.json());
+    }
+    let res = api.req("POST", &path, READER).body(good.to_string());
+    assert_eq!(res.send().await.status, 403);
+    let missing = api.req("POST", "/v1/observed/o_0000000000000000/fork", OWNER);
+    assert_eq!(missing.body(good.to_string()).send().await.status, 404);
+    only_reads(&api);
+
+    let api = Api::start_with(Hello {
+        acp_fork: false,
+        ..Hello::default()
+    })
+    .await;
+    let (_, revision) = reported(&api).await;
+    let mut body = good;
+    body["revision"] = json!(revision);
+    let res = api.req("POST", &path, OWNER).body(body.to_string());
+    let res = res.send().await;
+    assert_eq!(res.status, 400);
+    assert!(res.json()["error"].as_str().unwrap().contains("too old"));
+    only_reads(&api);
 }
 
 /// Reads `ws` until a message with `t == want` arrives; the others are skipped.

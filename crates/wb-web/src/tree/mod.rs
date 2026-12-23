@@ -1,5 +1,6 @@
 //! A bounded projection shared by the authenticated page and the read-only mesh
 //! API. The registry, not a path in a request, selects the transcript.
+mod context;
 mod files;
 mod find;
 mod index;
@@ -22,6 +23,7 @@ use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
 use crate::observed::{ObservedSession, Registry, id_of};
+use context::{Attachments, Compacted, Draft, Tokens};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
 use index::{Index, extent, state};
@@ -32,6 +34,8 @@ const PAGE_MAX: usize = 256;
 /// Of one call on a page; `children` lists the rest.
 const WORKERS_SHOWN: usize = 64;
 const BODY_BYTES: usize = 16 << 10;
+/// Longest prompt that a fork takes, in bytes.
+pub(crate) const FORK_TEXT_MAX: usize = 64 << 10;
 const CACHED_FILES: usize = 64;
 /// About 1 KiB each at most. The file just read is kept even if it has more on its own.
 const CACHED_ROWS: usize = 200_000;
@@ -132,6 +136,7 @@ pub(crate) struct Query {
     since: Option<String>,
     body: Option<usize>,
     raw: Option<usize>,
+    context: Option<usize>,
     revision: Option<String>,
     offset: Option<usize>,
     limit: Option<usize>,
@@ -179,12 +184,51 @@ enum Answer {
         text: String,
         next: Option<usize>,
     },
+    Context {
+        revision: String,
+        /// The last entry that counts; null before the first message.
+        last: Option<Box<Node>>,
+        total: usize,
+        nodes: Vec<Node>,
+        /// What to give as `after` for the next page.
+        next: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<Tokens>,
+        attached: Attachments,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compacted: Option<Compacted>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        draft: Option<Draft>,
+        fork: Possible,
+    },
     Found {
         revision: String,
         total: usize,
         hits: Vec<Hit>,
         more: bool,
     },
+}
+
+/// Whether a new session can start from an entry.
+#[derive(Serialize)]
+struct Possible {
+    possible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+/// An entry of a session as a place to start a new one from.
+pub(crate) struct Point {
+    pub session: ObservedSession,
+    /// Where that started.
+    pub cwd: String,
+    /// The harness's id of the last record that the new session keeps; none keeps nothing.
+    pub last: Option<String>,
+    /// The model that spoke last up to there.
+    pub model: Option<String>,
+    /// The entry, for the link back to it.
+    pub key: String,
+    pub summary: String,
 }
 
 fn bad() -> ApiError {
@@ -202,10 +246,17 @@ fn missing() -> ApiError {
 
 impl Query {
     fn validate(&self) -> Result<(), ApiError> {
-        let modes = [self.around, self.children, self.body, self.raw]
-            .into_iter()
-            .flatten()
-            .count()
+        let place = self.body.or(self.raw).or(self.context);
+        let modes = [
+            self.around,
+            self.children,
+            self.body,
+            self.raw,
+            self.context,
+        ]
+        .into_iter()
+        .flatten()
+        .count()
             + usize::from(self.jump.is_some())
             + usize::from(self.node.is_some())
             + usize::from(self.since.is_some())
@@ -214,9 +265,9 @@ impl Query {
             || self.kind.is_some() && self.find.is_none()
             || (self.find.as_ref()).is_some_and(|text| text.len() > find::TEXT_MAX)
             || (self.limit).is_some_and(|n| !(1..=PAGE_MAX).contains(&n))
-            || self.after.is_some() && self.children.is_none()
+            || self.after.is_some() && self.children.or(self.context).is_none()
             || (self.from.is_some() || self.direction.is_some()) && self.jump.is_none()
-            || self.body.or(self.raw).is_some() && self.revision.is_none()
+            || place.is_some() && self.revision.is_none()
             || self.offset.is_some() && self.body.or(self.raw).is_none()
             || self.agent.as_deref().is_some_and(|s| !valid_id(s))
         {
@@ -233,6 +284,51 @@ impl Index {
             Some(n) if id > self.rows.len() => n.parent.unwrap_or(0),
             _ => id,
         }
+    }
+
+    fn revision(&self) -> String {
+        format!("{}:{}.{}", self.generation, self.rows.len(), self.tick)
+    }
+
+    /// The rows and the tick that a revision of this generation had.
+    fn cursor(&self, revision: &str) -> Option<(usize, usize)> {
+        let (rows, tick) = revision
+            .strip_prefix(&*self.generation)?
+            .strip_prefix(':')?
+            .split_once('.')?;
+        let at = (rows.parse().ok()?, tick.parse().ok()?);
+        (at.0 <= self.rows.len() && at.1 <= self.tick).then_some(at)
+    }
+
+    /// Why no session can start from this history, whatever the entry.
+    fn unforkable(session: &ObservedSession, agent: Option<&str>) -> Option<&'static str> {
+        if agent.is_some() {
+            return Some(
+                "a subagent has no session of its own; fork the session that started it, at the call that did",
+            );
+        }
+        match session.harness.as_str() {
+            "claude" => None,
+            "omp" => Some("omp cannot fork at an entry without changing the original"),
+            _ => Some("only Claude Code can fork at an entry"),
+        }
+    }
+
+    /// The last record of a fork at a row.
+    fn fork_at(
+        &self,
+        id: usize,
+        session: &ObservedSession,
+        agent: Option<&str>,
+    ) -> Result<Option<usize>, &'static str> {
+        if let Some(reason) = Self::unforkable(session, agent) {
+            return Err(reason);
+        }
+        let last = self.cut(self.place(id))?.last;
+        if last.is_some_and(|r| !self.current(r)) {
+            return Err("it is on a branch that the session has left");
+        }
+        Ok(last)
     }
 
     fn find(&self, text: &str, only: Option<Only>, limit: usize) -> (Vec<Hit>, bool) {
@@ -328,18 +424,12 @@ impl Index {
         registry: &Registry,
         root: &str,
         head: Head,
+        fork: impl Fn(usize) -> Possible,
     ) -> Result<Answer, ApiError> {
         let total = self.rows.len();
         let limit = q.limit.unwrap_or(PAGE);
-        let revision = format!("{}:{total}.{}", self.generation, self.tick);
-        let cursor = |r: &str| -> Option<(usize, usize)> {
-            let (rows, tick) = r
-                .strip_prefix(&*self.generation)?
-                .strip_prefix(':')?
-                .split_once('.')?;
-            let at = (rows.parse().ok()?, tick.parse().ok()?);
-            (at.0 <= total && at.1 <= self.tick).then_some(at)
-        };
+        let revision = self.revision();
+        let cursor = |r: &str| self.cursor(r);
         // The positions in a query count in the index of the page they came from.
         let known = match q.revision.as_deref() {
             Some(r) => cursor(r).ok_or_else(stale)?.0,
@@ -356,6 +446,46 @@ impl Index {
                 total,
                 hits: hits.collect(),
                 more,
+            });
+        }
+        if let Some(id) = q.context {
+            let id = self.place(id);
+            if id == 0 || id > known {
+                return Err(bad());
+            }
+            // Without the file, or when nothing stands there, there is only the reason.
+            let cut = file.and_then(|_| self.cut(id).ok());
+            let (context, draft) = match file.zip(cut) {
+                Some((file, cut)) => {
+                    let draft = cut.own.then(|| self.draft(file, id)).transpose();
+                    let context = self.context(file, cut.last).map_err(|_| stale())?;
+                    let last = cut.last.and_then(|r| self.last_row(r));
+                    (Some((context, last)), draft.map_err(|_| stale())?)
+                }
+                None => (None, None),
+            };
+            let (context, last) = context.unwrap_or_default();
+            let show = |n: &Node| {
+                let mut n = n.clone();
+                self.observe(&mut n, registry, root);
+                n
+            };
+            let after = q.after.unwrap_or(0);
+            let mut rest = context.entries.iter().filter(|n| **n > after);
+            let nodes: Vec<Node> = (rest.by_ref().take(limit))
+                .map(|n| show(&self.rows[n - 1]))
+                .collect();
+            return Ok(Answer::Context {
+                revision,
+                last: last.map(|n| Box::new(show(n))),
+                total: context.entries.len(),
+                next: rest.next().and(nodes.last()).map(|n| n.id),
+                nodes,
+                tokens: context.tokens,
+                attached: context.attached,
+                compacted: context.compacted,
+                draft,
+                fork: fork(id),
             });
         }
         if let Some(id) = q.raw {
@@ -518,6 +648,19 @@ struct Entry {
     rows: usize,
 }
 
+/// A history that was found: its index is up to date, and `file` is missing when there is
+/// only the observed tail.
+struct Reading<'a> {
+    index: &'a Index,
+    file: Option<&'a File>,
+    session: &'a ObservedSession,
+    /// The key of its session's record.
+    root: &'a str,
+    agent: Option<&'a str>,
+}
+
+const AWAY: &str = "its history is not available here";
+
 pub(crate) struct Reader {
     sources: Sources,
     cache: Mutex<VecDeque<Entry>>,
@@ -571,6 +714,65 @@ impl Reader {
         q: &Query,
     ) -> Result<Answer, ApiError> {
         q.validate()?;
+        self.with(registry, host, id, q.agent.as_deref(), |at| {
+            let head = self.head(registry, at.session, at.root, at.agent, at.index);
+            let fork = |id| {
+                let reason = match at.file {
+                    Some(_) => at.index.fork_at(id, at.session, at.agent).err(),
+                    None => Some(AWAY),
+                };
+                Possible {
+                    possible: reason.is_none(),
+                    reason,
+                }
+            };
+            at.index.answer(q, at.file, registry, at.root, head, fork)
+        })
+    }
+
+    /// Where a new session from the entry `key` starts, or why there can be none.
+    pub(crate) fn point(
+        &self,
+        registry: &Registry,
+        host: &str,
+        id: &str,
+        key: &str,
+        revision: &str,
+    ) -> Result<Point, ApiError> {
+        let refuse = |reason| {
+            let text = format!("cannot be forked: {reason}");
+            ApiError::new(StatusCode::CONFLICT, text)
+        };
+        self.with(registry, host, id, None, |at| {
+            let file = at.file.ok_or_else(|| refuse(AWAY))?;
+            let known = at.index.cursor(revision).ok_or_else(stale)?.0;
+            let mut rows = at.index.rows[..known].iter().chain(at.index.workers(0));
+            let node = rows.find(|n| n.key == key).ok_or_else(stale)?;
+            let last = at.index.fork_at(node.id, at.session, at.agent);
+            let last = last.map_err(refuse)?;
+            let native = last.map(|r| at.index.native(file, r)).transpose();
+            let (last, model) = native.map_err(|_| stale())?.unzip();
+            Ok(Point {
+                session: at.session.clone(),
+                cwd: (at.index.cwd.clone())
+                    .ok_or_else(|| refuse("its transcript names no directory"))?,
+                last,
+                model: model.flatten(),
+                key: node.key.clone(),
+                summary: node.summary.clone(),
+            })
+        })
+    }
+
+    /// Reads the history of a record, or of a worker of its session.
+    fn with<T>(
+        &self,
+        registry: &Registry,
+        host: &str,
+        id: &str,
+        agent: Option<&str>,
+        read: impl FnOnce(Reading) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
         let mut session = registry.get(id).ok_or_else(missing)?;
         let root = format!(
             "{}/{}/{}",
@@ -581,7 +783,7 @@ impl Reader {
             .strip_prefix(&root)
             .and_then(|s| s.strip_prefix('/'))
             .map(str::to_owned);
-        let agent = q.agent.as_deref().or(own.as_deref());
+        let agent = agent.or(own.as_deref());
         if let Some(agent) = agent {
             if let Some(child) = registry.get(&id_of(&format!("{root}/{agent}"))) {
                 session = child;
@@ -601,8 +803,13 @@ impl Reader {
             let mut index = entry.lock().unwrap_or_else(|e| e.into_inner());
             if index.update(&mut file, &self.sources, &session).is_ok() {
                 self.fit(&entry, index.rows.len());
-                let head = self.head(registry, &session, &root, agent, &index);
-                return index.answer(q, Some(&file), registry, &root, head);
+                return read(Reading {
+                    index: &index,
+                    file: Some(&file),
+                    session: &session,
+                    root: &root,
+                    agent,
+                });
             }
         }
         // Never substitute a parent's transcript or its observed messages for
@@ -612,9 +819,13 @@ impl Reader {
         {
             session.tail.clear();
         }
-        let index = Index::tail(&session);
-        let head = self.head(registry, &session, &root, agent, &index);
-        index.answer(q, None, registry, &root, head)
+        read(Reading {
+            index: &Index::tail(&session),
+            file: None,
+            session: &session,
+            root: &root,
+            agent,
+        })
     }
 
     /// Gives an observed worker the name its parent gave it, in place of its type.

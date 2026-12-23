@@ -11,6 +11,7 @@ mod board;
 mod brain;
 mod config;
 mod edit_client;
+mod fork;
 mod fsapi;
 mod git_metadata;
 mod host;

@@ -7,7 +7,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
-use super::{ApiState, Events, Read};
+use super::{ApiState, Control, Events, Read};
 use crate::http::{ApiError, Body, Param};
 use crate::observed::ObservedSession;
 use crate::util::now_ms;
@@ -18,6 +18,7 @@ pub fn routes() -> Router<ApiState> {
         .route("/observed", get(list))
         .route("/observed/{id}", get(one))
         .route("/observed/{id}/tree", get(crate::tree::mesh))
+        .route("/observed/{id}/fork", post(fork))
 }
 
 /// Files one event with the client's host as both its source and the only allowed parent host.
@@ -36,6 +37,15 @@ async fn ingest(
         tokio::task::spawn_blocking(move || api.app.trees.name(&api.registry, &id));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn fork(
+    _: Control,
+    State(api): State<ApiState>,
+    Param(id): Param<String>,
+    Body(body): Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    crate::fork::start(api.app.clone(), id, &body).await
 }
 
 async fn list(_: Read, State(api): State<ApiState>) -> Json<Value> {

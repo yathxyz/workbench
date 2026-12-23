@@ -928,3 +928,284 @@ fn raw_gives_the_exact_lines_of_a_call_and_its_results() {
         );
     }
 }
+
+fn said(id: &str, parent: &str, response: &str, block: Value) -> Value {
+    json!({"uuid":id, "parentUuid":parent, "type":"assistant", "message":{
+        "role":"assistant", "id":response, "model":"claude-haiku-4-5", "content":[block],
+        "usage":{"input_tokens":3, "cache_read_input_tokens":40,
+                 "cache_creation_input_tokens":7, "output_tokens":5}}})
+}
+
+fn call(id: &str) -> Value {
+    json!({"type":"tool_use", "id":id, "name":"Bash", "input":{"command":"true"}})
+}
+
+fn returned(id: &str, parent: &str, call: &str) -> Value {
+    json!({"uuid":id, "parentUuid":parent, "type":"user", "message":{"role":"user", "content":[
+        {"type":"tool_result", "tool_use_id":call, "content":"done"}]}})
+}
+
+fn prompt(id: &str, parent: &str, text: &str) -> Value {
+    json!({"uuid":id, "parentUuid":parent, "type":"user", "cwd":"/work",
+           "message":{"role":"user", "content":text}})
+}
+
+fn attach(id: &str, parent: &str, attachment: Value) -> Value {
+    json!({"uuid":id, "parentUuid":parent, "type":"attachment", "attachment":attachment})
+}
+
+/// A round of two calls made at once, a second prompt, a compaction and a third prompt.
+fn long(f: &Fixture) {
+    for row in [
+        json!({"uuid":"u1", "parentUuid":null, "type":"user", "cwd":"/start",
+               "message":{"role":"user", "content":"first"}}),
+        attach(
+            "i1",
+            "u1",
+            json!({"type":"instructions", "files":[{"path":"/start/CLAUDE.md", "content":"secret"}]}),
+        ),
+        said("a1", "i1", "m1", call("c1")),
+        said("a2", "a1", "m1", call("c2")),
+        returned("r1", "a1", "c1"),
+        returned("r2", "a2", "c2"),
+        said("a3", "r2", "m2", json!({"type":"text", "text":"both done"})),
+        prompt("u2", "a3", "second"),
+        said("a4", "u2", "m3", json!({"type":"text", "text":"yes"})),
+        json!({"uuid":"b", "parentUuid":null, "logicalParentUuid":"gone", "type":"system",
+               "subtype":"compact_boundary", "content":"Conversation compacted",
+               "compactMetadata":{"trigger":"auto", "preTokens":900, "postTokens":90,
+                                  "preservedMessages":{"uuids":["a4"]}}}),
+        json!({"uuid":"s", "parentUuid":"b", "type":"user", "isCompactSummary":true,
+               "message":{"role":"user", "content":"what happened so far"}}),
+        attach("f1", "s", json!({"type":"file", "filename":"/start/a.rs"})),
+        prompt("u3", "f1", "third"),
+        said("a5", "u3", "m4", json!({"type":"text", "text":"fine"})),
+    ] {
+        f.add(row);
+    }
+}
+
+impl Fixture {
+    fn context(&self, key: &str) -> Value {
+        let page = self.get(json!({"node":key}));
+        assert!(page["target"].is_u64(), "no {key}");
+        self.get(json!({"context":page["target"], "revision":page["revision"]}))
+    }
+
+    fn point(&self, key: &str) -> Result<Point, String> {
+        let page = self.get(json!({}));
+        let revision = page["revision"].as_str().unwrap();
+        self.reader
+            .point(&self.registry, "here", &self.id, key, revision)
+            .map_err(|e| format!("{e:?}"))
+    }
+}
+
+/// The keys of a context's entries.
+fn keys(context: &Value) -> Vec<&str> {
+    let nodes = context["nodes"].as_array().unwrap().iter();
+    nodes.map(|n| n["key"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn a_context_ends_with_the_round_of_its_entry() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let round = ["u1.0", "a1.0", "a2.0", "r1.0", "r2.0"];
+    for key in &round[1..] {
+        let context = f.context(key);
+        assert_eq!(keys(&context), round, "{key}");
+        assert_eq!(context["last"]["key"], "r2.0");
+        assert_eq!(context["fork"], json!({"possible":true}));
+        assert_eq!(context["draft"], Value::Null);
+        assert_eq!(
+            context["tokens"],
+            json!({"input":50, "output":5, "node":3}),
+            "from the records"
+        );
+        assert_eq!(
+            context["attached"],
+            json!({"total":1, "items":[{"kind":"instructions", "path":"/start/CLAUDE.md"}]})
+        );
+        assert_eq!(context["compacted"], Value::Null);
+        assert_eq!(f.point(key).unwrap().last.as_deref(), Some("r2"));
+    }
+    // The end of the page is where the next one starts.
+    let page = f.get(json!({"node":"r2.0"}));
+    let ask = |after: usize| {
+        f.get(json!({"context":page["target"], "revision":page["revision"], "limit":3, "after":after}))
+    };
+    let first = ask(0);
+    assert_eq!((keys(&first).len(), &first["total"]), (3, &json!(5)));
+    let rest = ask(first["next"].as_u64().unwrap() as usize);
+    assert_eq!(keys(&rest), &round[3..]);
+    assert_eq!(rest["next"], Value::Null);
+}
+
+#[test]
+fn an_own_message_stands_for_what_was_before_it() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let second = f.context("u2.0");
+    assert_eq!(second["last"]["key"], "a3.0");
+    assert_eq!(second["total"], 6);
+    assert_eq!(
+        second["draft"],
+        json!({"text":"second", "cut":false, "files":0})
+    );
+    let point = f.point("u2.0").unwrap();
+    assert_eq!(point.last.as_deref(), Some("a3"));
+    assert_eq!(point.model.as_deref(), Some("claude-haiku-4-5"));
+    // Where the session started, not where a later prompt was given.
+    assert_eq!(point.cwd, "/start");
+    assert_eq!((&*point.key, &*point.summary), ("u2.0", "second"));
+
+    let first = f.context("u1.0");
+    assert_eq!((&first["last"], &first["total"]), (&Value::Null, &json!(0)));
+    assert_eq!(first["draft"]["text"], "first");
+    assert_eq!(first["fork"]["possible"], true);
+    assert_eq!(first["tokens"], Value::Null);
+    assert_eq!(f.point("u1.0").unwrap().last, None);
+}
+
+#[test]
+fn a_context_after_a_compaction_is_its_summary_and_what_it_kept() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let after = ["a4.0", "b.0", "s.0"];
+    for key in ["b.0", "s.0", "u3.0"] {
+        let context = f.context(key);
+        assert_eq!(keys(&context), after, "{key}");
+        assert_eq!(context["last"]["key"], "s.0");
+        // The last response was given before it, so its count says nothing here.
+        assert_eq!(context["tokens"], Value::Null);
+        assert_eq!(
+            context["compacted"],
+            json!({"node":9, "entries":7, "trigger":"auto", "tokensBefore":900, "tokensAfter":90})
+        );
+        assert_eq!(f.point(key).unwrap().last.as_deref(), Some("s"));
+    }
+    let end = f.context("a5.0");
+    assert_eq!(keys(&end), ["a4.0", "b.0", "s.0", "u3.0", "a5.0"]);
+    assert_eq!(end["tokens"]["node"], 12);
+    assert_eq!(end["attached"]["items"][0]["path"], "/start/a.rs");
+    assert_eq!(end["attached"]["total"], 1);
+    // Before it, everything is still there.
+    let old = f.context("a4.0");
+    assert_eq!(
+        (&old["total"], &old["compacted"]),
+        (&json!(8), &Value::Null)
+    );
+    assert_eq!(old["fork"]["possible"], true);
+}
+
+#[test]
+fn places_that_no_session_can_start_from_say_why() {
+    let f = Fixture::new("claude");
+    long(&f);
+    // The owner went back to before the third prompt, and then asked for something else.
+    f.add(prompt("u4", "s", "another way"));
+    f.add(said("a6", "u4", "m5", call("c9")));
+    let why = |key: &str| {
+        let context = f.context(key);
+        assert_eq!(context["fork"]["possible"], false);
+        let reason = context["fork"]["reason"].as_str().unwrap().to_owned();
+        let refused = f.point(key).err().unwrap();
+        assert!(refused.contains(&reason), "{refused}");
+        reason
+    };
+    assert!(why("a5.0").contains("has left"));
+    assert!(why("a6.0").contains("no result yet"));
+    assert_eq!(f.context("u4.0")["fork"]["possible"], true);
+    f.add(returned("r9", "a6", "c9"));
+    assert_eq!(f.point("a6.0").unwrap().last.as_deref(), Some("r9"));
+    f.add(attach(
+        "q",
+        "r9",
+        json!({"type":"queued_command", "prompt":"and this", "origin":{"kind":"human"}}),
+    ));
+    f.add(attach(
+        "n",
+        "q",
+        json!({"type":"queued_command", "prompt":"a notice", "origin":{"kind":"task-notification"}}),
+    ));
+    assert_eq!(f.point("q.0").unwrap().last.as_deref(), Some("r9"));
+    assert_eq!(f.context("q.0")["draft"]["text"], "and this");
+    assert!(why("n.0").contains("running turn"));
+    f.add(prompt("lost", "nowhere", "after a gap"));
+    assert!(why("lost.0").contains("not in the transcript"));
+    assert!(why("lost.gap").contains("nothing is stored"));
+}
+
+#[test]
+fn a_point_needs_a_revision_of_this_history() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let old = f.get(json!({}))["revision"].as_str().unwrap().to_owned();
+    let at = |key: &str, revision: &str| {
+        let point = (f.reader).point(&f.registry, "here", &f.id, key, revision);
+        point.err().map(|e| e.into_response().status())
+    };
+    // More of the same history changes nothing about an entry.
+    f.add(prompt("u4", "a5", "fourth"));
+    assert_eq!(at("u2.0", &old), None);
+    assert_eq!(at("u4.0", &old), Some(StatusCode::CONFLICT));
+    assert_eq!(at("nothing.0", &old), Some(StatusCode::CONFLICT));
+    fs::write(&f.file, format!("{}\n", owner("u2", "other"))).unwrap();
+    assert_eq!(at("u2.0", &old), Some(StatusCode::CONFLICT));
+}
+
+#[test]
+fn a_worker_and_another_harness_have_a_context_but_no_fork() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let dir = f.file.with_extension("").join("subagents");
+    fs::create_dir_all(&dir).unwrap();
+    let mut task = owner("w1", "look around");
+    task["isSidechain"] = json!(true);
+    fs::write(dir.join("agent-w.jsonl"), format!("{task}\n")).unwrap();
+    let page = f.get(json!({"agent":"w"}));
+    let context = f.get(json!({"agent":"w", "context":1, "revision":page["revision"]}));
+    assert_eq!(keys(&context), ["w1.0"]);
+    let reason = context["fork"]["reason"].as_str().unwrap();
+    assert!(reason.contains("no session of its own"), "{reason}");
+
+    let f = Fixture::new("omp");
+    for (id, parent, text) in [("e1", Value::Null, "one"), ("e2", json!("e1"), "two")] {
+        f.add(
+            json!({"type":"message", "id":id, "parentId":parent, "message":{
+            "role":"assistant", "content":[{"type":"text", "text":text}],
+            "usage":{"input":10, "cacheRead":5, "output":2}}}),
+        );
+    }
+    f.add(
+        json!({"type":"compaction", "id":"c", "parentId":"e2", "summary":"so far",
+                 "firstKeptEntryId":"e2", "tokensBefore":70}),
+    );
+    let context = f.context("c.0");
+    assert_eq!(keys(&context), ["e2.0", "c.0"]);
+    assert_eq!(context["compacted"]["entries"], 1);
+    assert_eq!(context["compacted"]["tokensBefore"], 70);
+    assert!(context["fork"]["reason"].as_str().unwrap().contains("omp"));
+    assert_eq!(f.context("e2.0")["tokens"]["input"], 15);
+}
+
+#[test]
+fn a_draft_is_what_the_owner_typed() {
+    let f = Fixture::new("claude");
+    f.add(owner("u1", "<command-message>x</command-message>\n<command-name>/plan</command-name>\n<command-args>the garden</command-args>"));
+    let mut parts = prompt("u2", "u1", "");
+    parts["message"]["content"] = json!([
+        {"type":"text", "text":"look:\n here"}, {"type":"image", "source":{}},
+        {"type":"text", "text":"and there"}]);
+    f.add(parts);
+    f.add(prompt("u3", "u2", &"é".repeat(FORK_TEXT_MAX)));
+    assert_eq!(f.context("u1.0")["draft"]["text"], "/plan the garden");
+    assert_eq!(
+        f.context("u2.0")["draft"],
+        json!({"text":"look:\n here\n\nand there", "cut":false, "files":1})
+    );
+    let long = &f.context("u3.0")["draft"];
+    assert_eq!(long["cut"], true);
+    assert_eq!(long["text"].as_str().unwrap().len(), FORK_TEXT_MAX);
+}

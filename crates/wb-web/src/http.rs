@@ -23,6 +23,7 @@ use crate::AppState;
 
 /// `{"error": message}` with `Cache-Control: no-store`; an error the hub gave also
 /// carries its `code` (design §3.8.1).
+#[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     message: String,
@@ -36,6 +37,14 @@ impl ApiError {
             message: message.into(),
             code: None,
         }
+    }
+
+    /// Whether it leaves open what became of the request.
+    pub fn unsure(&self) -> bool {
+        matches!(
+            self.status,
+            StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+        )
     }
 
     /// Adds the hub's error code as `code`.

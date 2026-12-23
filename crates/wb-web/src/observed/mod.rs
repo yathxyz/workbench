@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, de};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use wb_proto::hub::normalize_task;
@@ -194,6 +194,17 @@ impl Attach {
     }
 }
 
+/// The entry of another session that a session started from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkedFrom {
+    /// The record of that session, which may be gone.
+    pub observed: String,
+    /// The entry's `key` in its tree, and what its row says.
+    pub node: String,
+    pub summary: String,
+}
+
 /// One observed session, as the API shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,6 +215,8 @@ pub struct ObservedSession {
     pub harness: String,
     pub session_id: String,
     pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
     pub agent_type: Option<String>,
     pub wb_session: Option<String>,
     #[serde(default)]
@@ -637,6 +650,7 @@ impl Inner {
                 harness: harness.to_owned(),
                 session_id: ev.session_id.clone(),
                 parent: parent_key.as_deref().map(id_of),
+                forked_from: None,
                 agent_type: None,
                 wb_session: None,
                 attach: None,
@@ -1000,6 +1014,34 @@ impl Registry {
         };
         self.lock().apply(host, harness, env, ev);
         Ok(id_of(&key))
+    }
+
+    /// Files the start of a session that Workbench forked from `from`, so that it is known
+    /// where that came from; its own hooks report the rest. Returns its id.
+    pub fn forked(
+        &self,
+        source: &ObservedSession,
+        session_id: &str,
+        wb_session: &str,
+        cwd: &str,
+        from: ForkedFrom,
+        now_ms: u64,
+    ) -> Result<String, String> {
+        let event = json!({
+            "harness": source.harness,
+            "wbSession": wb_session,
+            "parent": {"harness": source.harness, "session_id": source.session_id},
+            "payload": {"session_id": session_id, "cwd": cwd,
+                        "hook_event_name": "SessionStart", "source": "fork"},
+        });
+        let id = self.ingest(&source.host, event, now_ms)?;
+        let mut inner = self.lock();
+        let key = format!("{}/{}/{session_id}", source.host, source.harness);
+        if let Some(e) = inner.records.get_mut(&key) {
+            e.s.forked_from = Some(from);
+        }
+        inner.touch(&key);
+        Ok(id)
     }
 
     /// Names a record for good.

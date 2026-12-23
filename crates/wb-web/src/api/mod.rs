@@ -8,7 +8,7 @@ mod listener;
 mod mcp;
 mod observed;
 mod oidc;
-mod sessions;
+pub(crate) mod sessions;
 mod stream;
 
 use std::collections::BTreeSet;
