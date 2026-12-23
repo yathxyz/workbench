@@ -152,6 +152,7 @@ let
         trustedProxy
         host
         attachCommand
+        jobsDir
         boardsDir
         notesDir
         ;
@@ -477,6 +478,18 @@ in
         Command that opens an observed agent's existing terminal. The absolute path must match
         ^/[A-Za-z0-9._/+-]+$. It gets one argument, host:claude:id or host:tmux:pane:socket,
         and carries the terminal over stdio. Closing it must leave the agent running.
+      '';
+    };
+
+    jobsDir = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/run/user/1000/heavy/jobs";
+      description = ''
+        Directory in which a queue of heavy commands on this host says who waits and who runs, so that
+        the MCP tools can show which agent session waits for which. It has one file per job, named by the
+        process id: {"pid", "session", "lane", "state": "waiting" or "running", "since"}, with the session
+        id of the agent's harness and the time in seconds.
       '';
     };
 

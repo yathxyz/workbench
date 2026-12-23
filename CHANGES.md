@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The MCP tools `agents` and `agent` say who waits for whom and what a working session does. `waits` lists what a session waits for: the owner, its helpers, or a place in the server's queue of heavy commands, with the ids of the sessions that hold it. `activity` says whether a command, another tool or helpers run, since when, and how many calls it made in each of the last ten minutes. The queue is read from the directory that the new option `jobsDir` names.
 - A helper that another helper started now stands below that helper in Agents, to any depth, with the number that says so: 12a1 below 12a, then 12a1a. Until now every helper was put right below the session. This goes by what Claude Code writes about each helper and by the call that started it, and `parent` on `POST /v1/events` takes an `agent_id` to name a helper. Numbers given before stay as they are.
 - A session or helper that has ended stays in its place in Agents and in the MCP tools while a helper below it still runs.
 - Steps that Claude Code takes by itself, such as shortening a conversation, no longer appear as ended helpers without a name. They took up numbers, and so much room that finished helpers were dropped early.

@@ -157,7 +157,7 @@ pub async fn refresh(app: crate::AppState) {
 }
 
 /// Nonblocking open plus post-open file-type check avoids FIFO/device reads.
-fn read(path: &Path) -> io::Result<String> {
+pub(crate) fn read(path: &Path) -> io::Result<String> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }

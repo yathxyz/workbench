@@ -3,6 +3,7 @@
 
 mod normalize;
 mod place;
+mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -27,6 +28,7 @@ use normalize::{Event, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
 use place::Places;
 pub(crate) use place::{WorksIn, place};
+pub(crate) use work::Work;
 
 pub const OBS_SESSIONS_MAX: usize = 256;
 pub const OBS_TEXT_MAX: usize = 2 << 10;
@@ -318,6 +320,11 @@ impl ObservedSession {
         }
     }
 
+    /// A reported parent does not make a session a harness subagent.
+    pub fn is_top_level(&self) -> bool {
+        self.key.split('/').nth(3).is_none()
+    }
+
     fn set_number(&mut self, number: Option<Number>) {
         self.number = number.as_ref().map(Number::to_string);
         self.spoken = number.as_ref().map(Number::spoken);
@@ -437,6 +444,8 @@ struct Facts {
     background_seen: BTreeMap<String, u64>,
     #[serde(default)]
     places: Places,
+    #[serde(skip)]
+    work: Work,
 }
 
 /// A call that starts a worker.
@@ -512,11 +521,6 @@ impl Entry {
         let changed = self.s.agent_type.as_ref() != Some(&kind);
         self.s.agent_type = Some(kind);
         changed
-    }
-
-    /// A reported parent does not make a session a harness subagent.
-    fn is_top_level(&self) -> bool {
-        self.s.key.split('/').nth(3).is_none()
     }
 }
 
@@ -753,7 +757,7 @@ impl Inner {
         e.s.tool = None;
         e.facts.turn = Turn::None;
         e.refresh();
-        let top = e.is_top_level();
+        let top = e.s.is_top_level();
         self.touch(key);
         if top {
             let prefix = format!("{key}/");
@@ -812,6 +816,7 @@ impl Inner {
         let s = &mut e.s;
         s.last_at = at;
         s.counts.events += 1;
+        e.facts.work.heard(at);
         let take = |slot: &mut Option<String>, v: Option<String>| {
             if v.is_some() {
                 *slot = v;
@@ -856,9 +861,15 @@ impl Inner {
         }
         let mut end = false;
         match ev.kind {
-            ObsKind::Start | ObsKind::Note | ObsKind::PermissionDone => {}
+            ObsKind::Start | ObsKind::Note => {}
+            // A call that was refused does not run, and nothing else says that it is over.
+            ObsKind::PermissionDone if ev.call.is_some() => {
+                e.facts.work.end(ev.call.as_deref(), at);
+            }
+            ObsKind::PermissionDone => {}
             ObsKind::Prompt => {
                 e.facts.turn = Turn::Running;
+                e.facts.work.turn(at);
                 s.counts.prompts += 1;
                 if !e.facts.titled
                     && let Some(line) = ev
@@ -873,12 +884,17 @@ impl Inner {
                 s.doing = None;
             }
             ObsKind::ToolStart => {
+                if let Some(t) = &ev.tool {
+                    let (tool, label) = (t.name.clone(), ev.doing.clone());
+                    e.facts.work.start(ev.call, tool, label, at);
+                }
                 s.tool = ev.tool;
                 s.doing = ev.doing;
                 e.facts.turn = Turn::Running;
             }
             ObsKind::ToolEnd | ObsKind::ToolFail => {
                 s.tool = None;
+                e.facts.work.end(ev.call.as_deref(), at);
                 s.counts.tools += 1;
                 if ev.kind == ObsKind::ToolFail {
                     s.counts.tool_failures += 1;
@@ -904,6 +920,7 @@ impl Inner {
             }
             ObsKind::TurnEnd => {
                 e.facts.turn = Turn::Ended;
+                e.facts.work.turn(at);
                 s.tool = None;
                 take(&mut s.last_message, ev.text);
                 let seen = std::mem::take(&mut e.facts.background_seen);
@@ -955,7 +972,7 @@ impl Inner {
         let Some(e) = self.records.get_mut(&key) else {
             return;
         };
-        let replaces = (ev.kind == ObsKind::Start && e.is_top_level())
+        let replaces = (ev.kind == ObsKind::Start && e.s.is_top_level())
             .then(|| e.s.pid.zip(e.facts.pid_start))
             .flatten();
         self.touch(&key);
@@ -969,7 +986,7 @@ impl Inner {
                 .filter(|(k, o)| {
                     **k != key
                         && o.is_live()
-                        && o.is_top_level()
+                        && o.s.is_top_level()
                         && o.s.host == host
                         && o.s.harness == harness
                         && o.s.pid == Some(pid)
@@ -998,7 +1015,7 @@ impl Inner {
         let mut line = vec![key.to_owned()];
         while let Some(up) = (line.last().and_then(|k| self.records.get(k)))
             .and_then(|e| self.find_id(e.s.parent.as_deref()?))
-            .filter(|e| !e.is_top_level() && e.s.number.is_none() && !line.contains(&e.s.key))
+            .filter(|e| !e.s.is_top_level() && e.s.number.is_none() && !line.contains(&e.s.key))
         {
             line.push(up.s.key.clone());
         }
@@ -1417,6 +1434,14 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<ObservedSession> {
         self.lock().find_id(id).map(|e| e.s.clone())
+    }
+
+    /// What each session is known to do now, by its id.
+    pub fn work(&self) -> HashMap<String, Work> {
+        let inner = self.lock();
+        let live = inner.records.values().filter(|e| e.is_live());
+        live.map(|e| (e.s.id.clone(), e.facts.work.clone()))
+            .collect()
     }
 
     /// Gives the records that have none their number.

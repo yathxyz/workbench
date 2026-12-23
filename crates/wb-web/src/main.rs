@@ -21,6 +21,7 @@ mod listeners;
 mod notes;
 mod number;
 mod observed;
+mod queue;
 mod relay_acp;
 mod relay_edit;
 mod relay_pty;

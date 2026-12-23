@@ -58,6 +58,9 @@ pub struct Config {
     pub api: Option<ApiConfig>,
     /// Opens an observed agent's existing terminal through the hub's default shell.
     pub attach_command: Option<String>,
+    /// Where the queue of this host's heavy commands says who waits and who runs
+    /// ([`crate::queue`]).
+    pub jobs_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -370,6 +373,9 @@ impl Config {
         }
         if let Some(root) = &self.edwin_web_root {
             ensure!(root.is_absolute(), "edwinWebRoot must be an absolute path");
+        }
+        if let Some(dir) = &self.jobs_dir {
+            ensure!(dir.is_absolute(), "jobsDir must be an absolute path");
         }
         if let Some(command) = &self.attach_command {
             ensure!(

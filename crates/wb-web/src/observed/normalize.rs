@@ -40,6 +40,8 @@ pub(super) struct Event {
     /// The prompt, the last assistant message, or the message of a request or note.
     pub text: Option<String>,
     pub tool: Option<Tool>,
+    /// The id of the call that starts or ends.
+    pub call: Option<String>,
     /// What a call that starts does, on one line.
     pub doing: Option<String>,
     /// The worker that a call starts, or has started.
@@ -228,6 +230,7 @@ pub(super) fn normalize(harness: &str, payload: &Map<String, Value>) -> Result<E
         permission_mode: text(payload, "permission_mode"),
         text: None,
         tool: None,
+        call: None,
         doing: None,
         starts: None,
         hands_back: false,
@@ -265,6 +268,7 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         }
         "pretooluse" => {
             ev.kind = ObsKind::ToolStart;
+            ev.call = text(p, "tool_use_id");
             ev.tool = tool();
             ev.doing = ev.tool.as_ref().and_then(|t| {
                 let input = p.get("tool_input").unwrap_or(&Value::Null);
@@ -275,6 +279,7 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         }
         "posttooluse" => {
             ev.kind = ObsKind::ToolEnd;
+            ev.call = text(p, "tool_use_id");
             ev.starts = starts(p);
             ev.tail = tool().map(|t| t.name).unwrap_or_default();
             ev.stops = stops(p);
@@ -290,6 +295,7 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         }
         "posttoolusefailure" => {
             ev.kind = ObsKind::ToolFail;
+            ev.call = text(p, "tool_use_id");
             let name = tool().map(|t| t.name);
             ev.tail = join(name.as_deref(), text(p, "error").as_deref());
         }
@@ -321,6 +327,7 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         }
         "permissiondenied" => {
             ev.kind = ObsKind::PermissionDone;
+            ev.call = text(p, "tool_use_id");
             let name = tool().map(|t| t.name);
             ev.tail = join(name.as_deref(), text(p, "reason").as_deref());
         }
