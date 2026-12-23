@@ -468,7 +468,7 @@ export async function focusFlights(p: Page, shell: string) {
     }, { id, shell });
     check('N50: interrupting Back with a focus tab returns to the destination when the tab is hidden', back.away.x !== back.before.x && back.after.x === back.before.x && back.after.y === back.before.y && back.after.width === back.before.width, JSON.stringify(back));
 
-    const addrs = await p.evaluate(id => { const C = window.__canvas; return [C.addrOf(C.S.nodes[id]), C.addrOf(C.kidsOf(null).find((n: BoardNode) => n.kind === 'frame')), 'board:/']; }, id);
+    const addrs = await p.evaluate(id => { const C = window.__canvas; return [C.addrOf(C.S.nodes[id]), C.addrOf(Object.values<BoardNode>(C.S.nodes).find(n => n.kind === 'frame' && !n.in)!), 'board:/']; }, id);
     const geometry = () => p.evaluate(id => { const C = window.__canvas; const r = C.live[id].el.getBoundingClientRect(); return { world: document.getElementById('world')!.style.transform, w: r.width, h: r.height, focus: C.FOCUS.cur }; }, id);
     for (const target of addrs) {
       await p.evaluate(target => { const C = window.__canvas; C.focusHide(); C.goAddr(target, false); }, target);

@@ -26,7 +26,9 @@ await section('Canvas controls use the same commands as keys and Scheme', async 
     check('Shift-click applies the cascading command to that folder’s descendants', (await modes()).join() === 'tile,tile');
     await folder.locator('.fshape').click();
     check('The shape control changes the exact folder', await folder.evaluate(e => e.classList.contains('shape-box')));
-    await p.evaluate(id => { const C = window.__canvas; C.jumpFolder(C.S.nodes[id]); C.S.cam.z *= 0.6; C.applyCam(); C.activate(null); }, ids.outer);
+    await p.evaluate(id => { const C = window.__canvas; C.jumpFolder(C.S.nodes[id]); }, ids.outer);
+    await p.waitForFunction(() => !window.__canvas.LOD.busy());   // the jump lands on a later frame, also with reduced motion
+    await p.evaluate(() => { const C = window.__canvas; C.S.cam.z *= 0.6; C.applyCam(); C.activate(null); });
     const zoom = () => p.evaluate(() => window.__canvas.S.cam.z), far = await zoom();
     await folder.locator('.fico').dblclick();
     await p.waitForFunction(far => window.__canvas.S.cam.z > far, far);

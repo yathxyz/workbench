@@ -367,7 +367,6 @@ function resizeWith(handle: HTMLElement | null, n: BoardNode, minW: number, minH
     surface.addEventListener('pointermove', mv); surface.addEventListener('pointerup', up); surface.addEventListener('lostpointercapture', up);
   });
 }
-// whether a pointer is down: a camera move waits for it to come up, so a drag that starts with a click never slides
 export function deactivate() {
   pdfQuoteJump?.finish();
   if (!activeId) return;
