@@ -1,5 +1,6 @@
 //! A bounded projection shared by the authenticated page and the read-only mesh
 //! API. The registry, not a path in a request, selects the transcript.
+mod context;
 mod does;
 mod files;
 mod find;
@@ -24,6 +25,7 @@ use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
 use crate::number::Number;
 use crate::observed::{ObservedSession, Registry, id_of};
+use context::{Attachments, Compacted, Tokens};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
 use index::{Index, extent, state};
@@ -138,6 +140,7 @@ pub(crate) struct Query {
     since: Option<String>,
     body: Option<usize>,
     raw: Option<usize>,
+    context: Option<usize>,
     revision: Option<String>,
     offset: Option<usize>,
     limit: Option<usize>,
@@ -191,6 +194,23 @@ enum Answer {
         text: String,
         next: Option<usize>,
     },
+    Context {
+        revision: String,
+        /// The last entry that counts; null before the first message.
+        last: Option<Box<Node>>,
+        total: usize,
+        nodes: Vec<Node>,
+        /// What to give as `after` for the next page.
+        next: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<Tokens>,
+        attached: Attachments,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compacted: Option<Compacted>,
+        /// Why nothing can be said of this entry; everything else is empty then.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unknown: Option<&'static str>,
+    },
     Found {
         revision: String,
         total: usize,
@@ -214,10 +234,17 @@ fn missing() -> ApiError {
 
 impl Query {
     fn validate(&self) -> Result<(), ApiError> {
-        let modes = [self.around, self.children, self.body, self.raw]
-            .into_iter()
-            .flatten()
-            .count()
+        let place = self.body.or(self.raw).or(self.context);
+        let modes = [
+            self.around,
+            self.children,
+            self.body,
+            self.raw,
+            self.context,
+        ]
+        .into_iter()
+        .flatten()
+        .count()
             + usize::from(self.jump.is_some())
             + usize::from(self.node.is_some())
             + usize::from(self.since.is_some())
@@ -226,9 +253,9 @@ impl Query {
             || self.kind.is_some() && self.find.is_none()
             || (self.find.as_ref()).is_some_and(|text| text.len() > find::TEXT_MAX)
             || (self.limit).is_some_and(|n| !(1..=PAGE_MAX).contains(&n))
-            || self.after.is_some() && self.children.is_none()
+            || self.after.is_some() && self.children.or(self.context).is_none()
             || (self.from.is_some() || self.direction.is_some()) && self.jump.is_none()
-            || self.body.or(self.raw).is_some() && self.revision.is_none()
+            || place.is_some() && self.revision.is_none()
             || self.offset.is_some() && self.body.or(self.raw).is_none()
             || self.agent.as_deref().is_some_and(|s| !valid_id(s))
         {
@@ -368,6 +395,41 @@ impl Index {
                 total,
                 hits: hits.collect(),
                 more,
+            });
+        }
+        if let Some(id) = q.context {
+            let id = self.place(id);
+            if id == 0 || id > known {
+                return Err(bad());
+            }
+            let cut = file.ok_or("its history is not available here");
+            let (context, last, unknown) = match cut.and_then(|file| Ok((file, self.cut(id)?))) {
+                Ok((file, last)) => {
+                    let context = self.context(file, last).map_err(|_| stale())?;
+                    (context, last.and_then(|r| self.last_row(r)), None)
+                }
+                Err(reason) => (Default::default(), None, Some(reason)),
+            };
+            let show = |n: &Node| {
+                let mut n = n.clone();
+                self.observe(&mut n, registry, root);
+                n
+            };
+            let after = q.after.unwrap_or(0);
+            let mut rest = context.entries.iter().filter(|n| **n > after);
+            let nodes: Vec<Node> = (rest.by_ref().take(limit))
+                .map(|n| show(&self.rows[n - 1]))
+                .collect();
+            return Ok(Answer::Context {
+                revision,
+                last: last.map(|n| Box::new(show(n))),
+                total: context.entries.len(),
+                next: rest.next().and(nodes.last()).map(|n| n.id),
+                nodes,
+                tokens: context.tokens,
+                attached: context.attached,
+                compacted: context.compacted,
+                unknown,
             });
         }
         if let Some(id) = q.raw {
