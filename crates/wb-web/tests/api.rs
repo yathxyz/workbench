@@ -2664,9 +2664,10 @@ async fn reported_parents_are_visible_in_rest_and_mcp() {
     let doc = mcp_doc(&api, "agents", json!({})).await;
     let mcp_sessions = doc["sessions"].as_array().unwrap();
     let ids: Vec<_> = mcp_sessions.iter().map(|s| &s["id"]).collect();
-    assert_eq!(ids, sessions.iter().map(|s| &s["id"]).collect::<Vec<_>>());
-    assert_eq!(mcp_sessions[0]["parent"], sessions[3]["id"]);
-    assert_eq!(mcp_sessions[1]["parent"], sessions[0]["id"]);
+    // Here each stands after its parent, so that a cut list keeps the parent.
+    assert_eq!(ids, [2, 3, 0, 1].map(|i| &sessions[i]["id"]));
+    assert_eq!(mcp_sessions[2]["parent"], sessions[3]["id"]);
+    assert_eq!(mcp_sessions[3]["parent"], sessions[0]["id"]);
     let one = mcp_doc(&api, "agent", json!({"id": sessions[0]["id"]})).await;
     assert_eq!(one["session"]["parent"], sessions[3]["id"]);
 }
@@ -3381,13 +3382,16 @@ async fn mcp_answers_are_bounded() {
     let doc: Value = serde_json::from_str(text).unwrap();
     assert_eq!(doc["total"], 60);
     let shown = doc["sessions"].as_array().unwrap().len();
-    assert!((1..=50).contains(&shown), "{shown}");
+    assert!((1..60).contains(&shown), "{shown}");
     assert_eq!(
         doc["cut"],
-        format!("{shown} of 60 sessions listed; the rest are older")
+        format!(
+            "{shown} of 60 sessions listed; the rest are older; the last {shown} listed are \
+             without last_prompt and last_message, which agent gives"
+        )
     );
     for s in doc["sessions"].as_array().unwrap() {
-        assert!(s["last_message"].as_str().unwrap().len() <= 400);
+        assert!(s.get("last_message").is_none());
         for key in [
             "title",
             "cwd",
@@ -3409,6 +3413,7 @@ async fn mcp_answers_are_bounded() {
     let one = res.json();
     let text = one["result"]["content"][0]["text"].as_str().unwrap();
     let one: Value = serde_json::from_str(text).unwrap();
+    assert!(one["session"]["last_prompt"].as_str().unwrap().len() <= 400);
     for line in one["recent"].as_array().unwrap() {
         assert!(line.as_str().unwrap().len() <= 300 + 40, "{line}");
     }
