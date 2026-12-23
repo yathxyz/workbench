@@ -464,6 +464,11 @@ export function meshRender(commit = false): void {
   const target = openedTarget;
   const all = meshRows(target?.kind !== 'observed' ? target?.id : undefined), flat = meshFlat(all), waiting = new Map<string, boolean>(), groups = new Map<string | null, MeshRow[]>();
   if (target) MESH.open = flat.find(r => targetRow(r, target))?.id ?? null;
+  else if (MESH.open && !flat.some(r => r.id === MESH.open)) {
+    // A hub session that starts to report becomes the row of its record: the selection and its viewer stay.
+    const joined = flat.find(r => r.sess?.sid === MESH.open);
+    if (joined) { if (MESH_PANE.row === MESH.open) MESH_PANE.row = joined.id; MESH.open = joined.id; }
+  }
   const waits = (r: MeshRow): boolean => {
     const cached = waiting.get(r.id); if (cached != null) return cached;
     const value = meshBad(r) || r.kids.some(waits); waiting.set(r.id, value); return value;
