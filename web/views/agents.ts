@@ -8,6 +8,7 @@ import { PtyBackend } from '../cards/terminal';
 import { $, clamp, el } from '../core/dom';
 import { live, S } from '../core/state';
 import { runCommand } from '../shell/view-commands';
+import { mountAgentTree, type AgentTree } from './agent-tree';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
@@ -17,6 +18,7 @@ import { setMeshW, wireMeshGrip } from './tasks';
 // ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)
 export { OBS, sessionClient };
 let context: ViewContext;
+let agentTree: AgentTree;
 type SessionTarget = { kind: 'session' | 'observed' | 'agent-row'; id: string; epoch?: number; source?: string };
 let openedTarget: SessionTarget | undefined;
 const viewers: Partial<Record<'$agents' | '$agentsAttach', SessionViewer>> = {};
@@ -121,6 +123,12 @@ function meshRowEl(r: MeshRow): HTMLElement {
   go.title = 'Show its card on the canvas';
   go.dataset.command = 'wb-agents-show-on-canvas'; go.dataset.commandArg = r.id;
   go.onclick = e => { e.stopPropagation(); runCommand('wb-agents-show-on-canvas', r.id); };
+  if (r.obs) {
+    const tree = el('button', 'mini mesh-tree', 'Tree');
+    tree.title = 'Read this agent’s tree'; tree.dataset.command = 'wb-agents-tree'; tree.dataset.commandArg = r.id;
+    tree.onclick = e => { e.stopPropagation(); runCommand('wb-agents-tree', r.id); };
+    row.append(tree);
+  }
   row.onclick = () => meshSelect(r.id, true);
   return row;
 }
@@ -230,6 +238,7 @@ function meshUnmount(slot: '$agents' | '$agentsAttach'): void {
   viewer.detach();
 }
 export function meshHide(): void {
+  agentTree.close();
   meshUnmount('$agents'); MESH_PANE.node = null;
   const helper = live.$agentsAttach;
   if (!helper) return;
@@ -261,7 +270,7 @@ function meshAttachReason(r: MeshRow): string {
 const meshClaude = (r: MeshRow) => r.obs?.harness === 'claude' || r.obs?.attach?.kind === 'claude';
 
 function meshActionRow(id = MESH_PANE.row ?? undefined): MeshRow | undefined {
-  if (VIEW === 'agents' && id) return meshFlat(meshRows(id)).find(r => r.id === id);
+  if (VIEW === 'agents' && id && !agentTree.active()) return meshFlat(meshRows(id)).find(r => r.id === id);
 }
 
 function meshToggleDescendants(id?: string): void {
@@ -421,7 +430,7 @@ function meshEnter(): void {
 }
 export function meshRender(commit = false): void {
   const box = $('#mesh-list');
-  if (!box || VIEW !== 'agents' || context.signal.aborted) return;
+  if (!box || VIEW !== 'agents' || context.signal.aborted || agentTree.active()) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
   const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.id === MESH.open;
   const target = openedTarget;
@@ -488,6 +497,11 @@ export function meshOpen(id?: string | null): void {
   void context.open('agents', { kind: 'agent-row', id }).catch(() => {});
 }
 export function openSessionTarget(t: JsonObject): void {
+  if (t.kind === 'agent-tree') {
+    if (!agentTree.active()) meshHide();
+    agentTree.open(t);
+    return;
+  }
   let target: SessionTarget;
   if (t.kind === 'session') {
     const s = context.sessions.resolve(t.sid as string, t.epoch as number | undefined, t.source as string | undefined);
@@ -499,6 +513,7 @@ export function openSessionTarget(t: JsonObject): void {
   }
   // Changing rows clears the selection in meshDetail. A presentation of the
   // same row keeps any explicit Terminal choice without committing a new one.
+  agentTree.close();
   meshSelect(target.id, false, target);
 }
 // The graph follows the mesh: a session that starts or ends moves the layout, a change of state or title only redraws.
@@ -518,7 +533,11 @@ export function mountAgents(ctx: ViewContext): void {
   wireMeshGrip(ctx);
   const ended = $<HTMLInputElement>('#mesh-ended')!;
   const { commands } = ctx;
-  const hasRow = () => MESH_PANE.row !== null;
+  agentTree = mountAgentTree(ctx, id => {
+    if (OBS[id]) meshSelect(id, false, { kind: 'observed', id }); else meshRender();
+    meshBack();
+  });
+  const hasRow = () => MESH_PANE.row !== null && !agentTree.active();
   const command = (name: `wb-agents-${string}`, doc: string, action: () => void, ...keys: string[]) => {
     commands.register(name, doc, action, undefined, undefined, 'agents');
     for (const key of keys) commands.bind('agents', key, name);
@@ -552,6 +571,11 @@ export function mountAgents(ctx: ViewContext): void {
     commands.bind('mesh-grip', key, name);
   }
   const rowId = { optional: 'string' } as const;
+  commands.register('wb-agents-tree', 'Agents: Read the selected agent’s tree', (id?: string) => {
+    const row = meshActionRow(id);
+    if (row?.obs) return ctx.open('agents', { kind: 'agent-tree', id: row.obs.id });
+  }, rowId, () => !!meshActionRow()?.obs, 'agents');
+  commands.bind('agents', 'T', 'wb-agents-tree');
   ctx.commands.bind('agents-composer', 'ESC', 'wb-agents-back');
   ctx.commands.register('wb-agents-toggle-ended', 'Agents: Toggle ended sessions', () => {
     ended.checked = MESH.ended = !MESH.ended; meshRender();

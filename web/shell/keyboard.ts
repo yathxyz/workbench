@@ -133,7 +133,8 @@ export function activeKeymaps(key?: string, ctx = keyContext()): EdwinKeymap[] {
     return maps;
   }
   if (a?.matches('#mesh-grip')) add('mesh-grip');
-  if (view !== 'editor-layout') add(view);
+  if (view === 'agents' && $('#agent-tree:not([hidden])')) add('agent-tree');
+  else if (view !== 'editor-layout') add(view);
   add(place); add('global');
   return maps;
 }

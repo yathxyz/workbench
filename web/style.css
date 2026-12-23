@@ -758,6 +758,69 @@ body.tree-open[data-view="canvas"] #tree-pane { display: flex; }
   .ag-reader-actions { display: flex; justify-content: flex-start; gap: 4px; padding-block: 2px; }
   .ag-reader-actions .tb { min-width: 44px; height: 44px; padding-inline: 4px; font-size: 12px; }
 }
+
+/* Read-only agent tree. Keep the point and the controls separate from the
+   scrolling transcript; a changed unread count must not resize the window. */
+.mesh-tree { flex: none; color: var(--accent); }
+#agent-tree { display: flex; flex-direction: column; height: 100%; background: var(--panel); font: 13px/1.45 var(--mono); }
+#agent-tree .tb { flex: none; }
+#agent-tree .tb:hover, .mesh-tree:hover { color: var(--accent); background: var(--accent-nuanced); }
+.at-header, .at-trail, .at-controls, .at-notice { display: flex; align-items: center; gap: 6px; flex: none; padding: 5px 10px; }
+.at-header, .at-controls { background: var(--bg); }
+.at-header, .at-trail { border-bottom: 1px solid var(--line); }
+.at-header strong { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
+.at-header .tb, .at-controls .tb, #agent-tree-new { border: 1px solid var(--line); }
+.at-trail { padding-block: 0; min-height: 34px; font-size: 12px; color: var(--muted); }
+.at-position { flex: none; }
+.at-path { flex: 1; min-width: 0; white-space: nowrap; overflow: auto; scrollbar-width: none; }
+.at-path .tb { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.at-path .tb, #agent-tree-new, .at-line .tb, #agent-tree-list > .tb { color: var(--accent); }
+#agent-tree-new { background: var(--accent-soft); }
+.at-notice { color: var(--warn); background: var(--panel-2); overflow: auto; max-height: 12vh; overflow-wrap: anywhere; }
+.at-notice:empty, .at-badges:empty { display: none; }
+#agent-tree-list { flex: 1; min-height: 0; position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; outline-offset: -1px; }
+#agent-tree-list > .tb, #agent-tree-list > p { display: block; margin-inline: auto; text-align: center; }
+.at-row { --at-inset: min(calc(var(--at-level) * 2ch), 24%); padding-inline: var(--at-inset) 10px; border-left: 3px solid transparent; }
+.at-row[data-kind=turn] { border-top: 1px solid var(--dot); }
+.at-row.at-path-row { background: var(--accent-nuanced); border-left-color: var(--accent); }
+.at-row[aria-selected=true] { border-left-color: var(--cursor); }
+.at-row[aria-selected=true], .at-row[aria-selected=true] .at-line { background: var(--active-line); }
+.at-row:not([aria-selected=true]) .at-line:hover { background: var(--panel-2); }
+.at-line, .at-badges { display: flex; align-items: center; gap: 6px; }
+.at-line { cursor: pointer; min-height: 32px; }
+.at-line > .tb, .at-leaf { width: 30px; text-align: center; flex: none; }
+.at-leaf, .at-badges, .at-summary { color: var(--muted); }
+.at-text { flex: 1 1 14ch; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.at-text .tb { vertical-align: middle; }
+.at-row[aria-selected=true] .at-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.at-row[aria-selected=true] .at-summary, .at-row[data-kind=message] .at-summary { color: var(--fg); }
+.at-label { font-weight: 600; }
+.at-row[data-kind=turn] .at-label, .at-question .at-label { color: var(--pipe); }
+.at-row[data-kind=agent] .at-label, .at-edit { color: var(--ref); }
+.at-failure .at-label, .at-errors { color: var(--err); }
+.at-row[data-kind=gap] .at-label, .at-open { color: var(--warn); }
+.at-badges { font-size: 11.5px; flex-wrap: wrap; justify-content: flex-end; max-width: 55%; }
+.at-badges span { overflow-wrap: anywhere; }
+.at-body { margin: 0 0 6px 30px; padding: 6px 10px; border-left: 1px solid var(--line); background: var(--panel); }
+.at-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; font: inherit; }
+.at-controls { border-top: 1px solid var(--line); justify-content: center; padding-bottom: max(5px, env(safe-area-inset-bottom)); }
+.at-pair { display: flex; }
+.at-pair .tb + .tb { border-left: 0; }
+@container (width < 700px) {
+  .mesh-tree, #agent-tree .tb { min-width: 44px; height: 44px; padding-inline: 5px; }
+  .at-header, .at-trail, .at-controls { padding-inline: 4px; gap: 3px; }
+  .at-trail { min-height: 44px; }
+  .at-line { min-height: 44px; gap: 3px; flex-wrap: wrap; }
+  .at-row { --at-inset: min(calc(var(--at-level) * 1.25ch), 15%); padding-right: 4px; }
+  .at-leaf { width: 44px; }
+  .at-text { flex-basis: calc(100% - 50px); }
+  .at-body, .at-badges { margin-left: 47px; }
+  .at-badges { justify-content: flex-start; max-width: calc(100% - 47px); }
+  .at-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #agent-tree .at-controls .tb { font-size: 12px; padding-inline: 2px; }
+  #agent-tree .at-pair .tb + .tb { flex: 1; }
+}
+
 #side-term .xterm { padding: 8px 6px 6px 10px; height: 100%; box-sizing: border-box; }
 
 #v-ranger { display: flex; flex-direction: column; font: 13px var(--mono); }

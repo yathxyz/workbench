@@ -24,6 +24,7 @@ import { MODE, toast } from '../shell/chrome';
 import { keyEvent } from '../shell/host-keys';
 import { askName, fuzzy } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
+import { agentTreeTarget } from './agent-tree';
 import { ED, edOpen } from './editor';
 import { followFile } from './file-links';
 import { focusView, type ViewContext } from './registry';
@@ -752,13 +753,17 @@ export function hashSync(addr?: string | null, push?: boolean): void {
 export function hashInit(): void {
   const start = readHash(), a = parseAddr(start);
   HASH.last = start;
-  if (a?.kind === 'note' && a.path && !NOTES.at) {
+  const tree = agentTreeTarget();
+  if (tree) setView('agents', tree);
+  else if (a?.kind === 'note' && a.path && !NOTES.at) {
     HASH.pending = start; notesReady().then(() => hashRestore('note'), hashCancelRestore);
   } else if (a && !goAddr(start, false) && a.kind === 'board') HASH.pending = start;
   if (HASH.pending) setTimeout(hashCancelRestore, 5000);   // only boot can arm a restore
   addEventListener('hashchange', e => {
     if (e.newURL !== location.href) return; // A later navigation already superseded this event.
     hashCancelRestore();
+    const tree = agentTreeTarget();
+    if (tree) { setView('agents', tree); return; }
     const addr = readHash();
     if (addr === HASH.last) return;
     HASH.last = addr;

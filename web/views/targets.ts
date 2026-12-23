@@ -5,6 +5,7 @@ const fields: Record<string, readonly string[]> = {
   brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos', 'tags?'],
   'brain-search': ['q'], 'org-id': ['id'], 'markdown-id': ['id'], 'held-note': ['id'], 'held-notes': [],
   session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
+  'agent-tree': ['id', 'agent?', 'node?'],
   node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
 };
 
@@ -73,7 +74,7 @@ export function targetKind(target: JsonObject): string {
     if (key.endsWith('?') || (!schema.includes(key) && !schema.includes(key + '?'))) throw new Error(`Unexpected ${target.kind} field: ${key}`);
     const value = target[key];
     const valid = key === 'days' ? typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
-      : key === 'epoch' || key === 'pos' || key === 'line' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' ? 1 : 0)
+      : key === 'epoch' || key === 'pos' || key === 'line' || key === 'node' ? typeof value === 'number' && Number.isSafeInteger(value) && value >= (key === 'line' || key === 'node' ? 1 : 0)
       : key === 'q' ? validBrainQuery(value)
       : key === 'tags' ? validCaptureTags(value)
       : typeof value === 'string' && (value.length > 0 || key === 'text') && value.length <= 8192 && !value.includes('\0');
@@ -82,6 +83,7 @@ export function targetKind(target: JsonObject): string {
   for (const key of schema) if (!key.endsWith('?') && !Object.hasOwn(target, key)) throw new Error(`Missing ${target.kind} field: ${key}`);
   if ((target.kind === 'brain' || target.kind === 'held-note') && !validBrainId(target.id))
     throw new Error('Expected the full Brain record ID.');
+  if (target.kind === 'agent-tree' && !/^[\w-]+$/.test(target.id as string)) throw new Error('Invalid observed session ID.');
   if (target.kind === 'org-id' && !validOrgId(target.id)) throw new Error('Invalid Org identifier.');
   if (target.kind === 'markdown-id' && !validMarkdownId(target.id)) throw new Error('Invalid Markdown identifier.');
   if (target.kind === 'agenda') {
