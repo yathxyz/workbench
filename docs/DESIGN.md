@@ -1415,6 +1415,7 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `GET /v1/sessions/{sid}/capture?lines=N` | read | A PTY session's text, `{sid, text}`: the last `N` lines (default 200, clamped to 1..=`CAPTURE_MAX`). A sid that is not a PTY is the hub's error under the status map of §3.8.1. |
 | `GET /v1/observed` | read | `{sessions:[ObservedSession]}` (§3.8.3), live first, then by `lastAt`, newest first. |
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
+| `GET /v1/observed/{id}/tree` | read | A page, change set or body from this observed session's history (§3.8.3); 404 for an unknown observation. |
 | `GET /v1/stream` | read | Server-sent events (§3.8.4). |
 | `POST /v1/mcp` | read | A read-only MCP server for a gateway, rules below. One JSON-RPC message per request, answered with JSON and no event stream; `GET` is 405. |
 | `POST /v1/sessions` | control | Starts an ACP agent. Body `{agent, cwd, host?, sid?, config?: {optionId: string\|boolean}, task?: string, policy?: Policy, worktree?: {branch, base?}}`. `sid` defaults to `api_` and 16 random hex digits. `host` absent, or the hub's own, starts it on the hub's host; another name must be one of the hub's `hosts` as its hello lists them, else 400 "no host H" (so a hub that predates §3.8.5 is never asked). 201 `{sid, session: Summary+state, configErrors:[{id, value, code, error}]}`; configuration and worktree rules below. A sid that an agent session has is 409 "session exists", and one that a shell has is 409 with the hub's `kind_mismatch`; that session is left as it is. Policy validation, including all regex compilation and limits, precedes spawn; invalid policy is 400 "bad body". |
@@ -1661,6 +1662,25 @@ The parent ID is saved with each record. Old stored records without `parent`, `a
 An implementation can run `claude attach ID` or `tmux -S SOCKET attach-session -t %PANE`, locally or over ssh to HOST. It must detach on close rather than end that underlying session.
 
 **Limits** (wb-web, `api` and `observed`): `API_CONNS_MAX` 256, `REFUSALS_LOGGED` 60, `API_BODY_MAX` 1 MiB, `OBS_SESSIONS_MAX` 256 a host, `OBS_TEXT_MAX` 2 KiB, `OBS_TAIL` 20, `OBS_BACKGROUND` 20, `OBS_SWEEP` 10 s, `OBS_SAVE_EVERY` 5 s, `OBS_SILENT_END` 12 h, `OBS_ENDED_KEEP` 6 h, `OBS_PUSH_EVERY` 500 ms.
+
+**Reading a reported session.**
+`GET /v1/observed/{id}/tree` takes the observed `id` (not a path or harness session ID).
+The authenticated board serves the same query at `GET /api/observed/{id}/tree`.
+Only local Claude Code and omp records with a registered transcript in the harness's session directory can supply history.
+The default roots are `$HOME/.claude/projects` and `$HOME/.omp/agent/sessions` of wb-web; `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` override their respective parent directories.
+The root filename must match the registration; child IDs select only files of that session, including Claude Workflow workers.
+Links, special files, ambiguous child names and escapes from the directory are refused.
+Remote, missing and unreadable histories give the observed tail with a `notice`, never a different agent's history.
+A caller can read command lines and output here; neither MCP tool gains access to this reader.
+This is a reader, not attach, resume or rewind.
+
+- With no query, open at the end. `?around=42` centers on a node. `?children=42&after=59` lists direct children with IDs greater than 59; omit `after` for the first page and use `children=0` for roots.
+- `?jump=first`, `?jump=last` and `?jump=message` select the beginning, end and last conversational message. `?jump=question&direction=next&from=42` finds the next owner prompt, excluding the starting node. Substitute `error` or `edit`, or `direction=prev` to go backwards. Without `from`, start outside the corresponding end.
+- A page is `{revision,total,target,nodes,ancestors,reset,notice?}`. `revision` is an opaque string, `total` the number of nodes, `target` the selected numeric ID or null when no match, `nodes` at most 64 rows in source order. `ancestors` supplies surrounding turn, call and fork context outside the window. Keep a client-side selection and folds by ID, not array offset.
+- Each row is `{id,parent,kind,label,summary,body,children,errors,open,question,edit,error,branch?,agent?,observed?}`. IDs start at 1 in the indexed generation; `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
+- `?since=REV` returns new rows and updated ancestor summaries, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
+- `body:true` means the one-line summary is not the whole text. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
+- Only newline-terminated records count. A record over 1 MiB or malformed JSON is a visible gap. History is indexed incrementally; replacing or shortening the file starts a new index. A branch is evidence from the stored predecessor links, not a claim about a harness's in-memory active leaf.
 
 #### 3.8.4 `GET /v1/stream`
 
@@ -1963,6 +1983,12 @@ A replay starting inside a thought resets that thought's fold because its first 
 In the Agents list, `g` toggles grouping of root rows between repository (default) and task, keeping descendants with their parent and roots without a task in one last group in task mode (F-A51).
 In task groups, each root row shows its repository, and a nested row shows its repository when it differs from its parent's.
 Like the Details disclosure, grouping is local to this page and resets on reload.
+
+On a reported row `T` or the Tree button opens the read-only session tree (§3.8.3).
+The board link `#agent-tree=OBSERVED_ID&node=42` selects that node; omit `node` to start at the end, and include `&agent=WORKER` for an in-session worker without its own observation.
+`j`/`k` move, `h`/`l` close or open and move to parent or child, Tab folds, Enter opens the body or worker, and `b` returns.
+`g g` and `G` go to the ends; `]` or `[` followed by `q`, `e` or `d` jumps forward or back to an owner prompt, error or edit; `m` after either prefix finds the last message.
+New activity is counted without moving point unless `f` enables Follow.
 
 ---
 
