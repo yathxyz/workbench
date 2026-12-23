@@ -183,17 +183,15 @@ impl Inner {
         self.entries.retain(|e| registry.get(&e.target).is_some());
         for i in 0..self.entries.len() {
             let entry = &self.entries[i];
-            if self.asks(&entry.session, now) {
-                continue;
-            }
             let ended = registry
                 .get(&entry.session)
                 .is_none_or(|s| s.ended_at.is_some());
             let fate = match (entry.receipt.taken_at, ended) {
-                (Some(_), _) => Fate::Unknown,
+                // At once: the session may be resumed while its mod still counts as asking.
                 (None, true) => Fate::Missed,
-                // The host may only be out of reach.
-                (None, false) => continue,
+                (Some(_), _) if !self.asks(&entry.session, now) => Fate::Unknown,
+                // The mod can still say, or the host may only be out of reach.
+                _ => continue,
             };
             let receipt = &mut self.entries[i].receipt;
             for leg in [Some(&mut receipt.agent), receipt.parent.as_mut()] {
@@ -524,19 +522,22 @@ mod tests {
             w.steer.sweep(&w.registry, at);
             w.event("SessionStart", json!({"source": "resume"}), at);
         };
-        let w = world();
-        w.ask(json!([]), 1);
-        for i in 0..STEER_WAITING_MAX {
-            w.send(&session(), &format!("k{i}"), 1).unwrap();
+        // Also within the time that its mod counts as asking.
+        for back in [3, 2 * SILENT] {
+            let w = world();
+            w.ask(json!([]), 1);
+            for i in 0..STEER_WAITING_MAX {
+                w.send(&session(), &format!("k{i}"), 1).unwrap();
+            }
+            w.event("SessionEnd", json!({"reason": "other"}), 2);
+            // Nobody looked at the receipts in between.
+            resume(&w, back);
+            assert!(w.ask(json!([]), back).is_empty());
+            assert_eq!(w.fates(&session(), back)[0], (Fate::Missed, None));
+            // What was missed does not wait, so there is room again.
+            let id = w.send(&session(), "new", back).unwrap().id;
+            assert_eq!(w.ask(json!([]), back), [id]);
         }
-        w.event("SessionEnd", json!({"reason": "other"}), 2);
-        // Nobody looked at the receipts in between.
-        resume(&w, 2 * SILENT);
-        assert!(w.ask(json!([]), 2 * SILENT).is_empty());
-        assert_eq!(w.fates(&session(), 2 * SILENT)[0], (Fate::Missed, None));
-        // What was missed does not wait, so there is room again.
-        let id = w.send(&session(), "new", 2 * SILENT).unwrap().id;
-        assert_eq!(w.ask(json!([]), 2 * SILENT), [id]);
     }
 
     #[test]
