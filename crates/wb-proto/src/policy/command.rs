@@ -243,6 +243,61 @@ fn assignment(word: &str) -> bool {
         && bytes.all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
 }
 
+/// Whether a command that starts with `name` can be decided without asking.
+pub(super) fn decidable(name: &str) -> bool {
+    if name.is_empty() || name.contains(['*', '?', '[', '=']) {
+        return false;
+    }
+    // Complete bash/POSIX builtin and keyword classification; cd is modeled below.
+    match name {
+        "echo" | "printf" | "true" | "false" | "test" | "[" | "pwd" | "cd" => {}
+        "." | ":" | "alias" | "bg" | "bind" | "break" | "builtin" | "caller" | "chdir"
+        | "command" | "compgen" | "complete" | "compopt" | "continue" | "declare" | "dirs"
+        | "disown" | "enable" | "eval" | "exec" | "exit" | "export" | "fc" | "fg" | "getopts"
+        | "hash" | "help" | "history" | "jobs" | "kill" | "let" | "local" | "logout"
+        | "mapfile" | "popd" | "pushd" | "read" | "readarray" | "readonly" | "return" | "set"
+        | "shift" | "shopt" | "source" | "suspend" | "times" | "trap" | "type" | "typeset"
+        | "ulimit" | "umask" | "unalias" | "unset" | "wait" | "if" | "then" | "else" | "elif"
+        | "fi" | "case" | "esac" | "for" | "select" | "while" | "until" | "do" | "done" | "in"
+        | "function" | "time" | "{" | "}" | "!" | "[[" | "]]" | "coproc" => return false,
+        _ => {}
+    }
+    // Convenience only: program dispatch and argument conventions need rule author trust.
+    let base = Path::new(name).file_name().and_then(|base| base.to_str());
+    base.is_some_and(|base| {
+        !matches!(
+            base,
+            "sh" | "bash"
+                | "dash"
+                | "zsh"
+                | "ksh"
+                | "fish"
+                | "env"
+                | "nice"
+                | "nohup"
+                | "timeout"
+                | "time"
+                | "xargs"
+                | "busybox"
+                | "sudo"
+                | "doas"
+                | "su"
+                | "watch"
+                | "stdbuf"
+                | "setsid"
+                | "chroot"
+                | "unshare"
+                | "nsenter"
+                | "flock"
+                | "strace"
+                | "ltrace"
+                | "parallel"
+                | "ssh"
+                | "script"
+        )
+    })
+}
+
 fn classify(simple: &Simple<'_>) -> Option<(usize, bool)> {
     let mut index = 0;
     for word in &simple.args {
@@ -275,54 +330,7 @@ fn classify(simple: &Simple<'_>) -> Option<(usize, bool)> {
         index += 1;
     }
     let name = simple.args.get(index)?.text.as_ref();
-    if name.is_empty() || name.contains(['*', '?', '[']) {
-        return None;
-    }
-    // Complete bash/POSIX builtin and keyword classification; cd is modeled below.
-    match name {
-        "echo" | "printf" | "true" | "false" | "test" | "[" | "pwd" | "cd" => {}
-        "." | ":" | "alias" | "bg" | "bind" | "break" | "builtin" | "caller" | "chdir"
-        | "command" | "compgen" | "complete" | "compopt" | "continue" | "declare" | "dirs"
-        | "disown" | "enable" | "eval" | "exec" | "exit" | "export" | "fc" | "fg" | "getopts"
-        | "hash" | "help" | "history" | "jobs" | "kill" | "let" | "local" | "logout"
-        | "mapfile" | "popd" | "pushd" | "read" | "readarray" | "readonly" | "return" | "set"
-        | "shift" | "shopt" | "source" | "suspend" | "times" | "trap" | "type" | "typeset"
-        | "ulimit" | "umask" | "unalias" | "unset" | "wait" | "if" | "then" | "else" | "elif"
-        | "fi" | "case" | "esac" | "for" | "select" | "while" | "until" | "do" | "done" | "in"
-        | "function" | "time" | "{" | "}" | "!" | "[[" | "]]" | "coproc" => return None,
-        _ => {}
-    }
-    // Convenience only: program dispatch and argument conventions need rule author trust.
-    if matches!(
-        Path::new(name).file_name()?.to_str()?,
-        "sh" | "bash"
-            | "dash"
-            | "zsh"
-            | "ksh"
-            | "fish"
-            | "env"
-            | "nice"
-            | "nohup"
-            | "timeout"
-            | "time"
-            | "xargs"
-            | "busybox"
-            | "sudo"
-            | "doas"
-            | "su"
-            | "watch"
-            | "stdbuf"
-            | "setsid"
-            | "chroot"
-            | "unshare"
-            | "nsenter"
-            | "flock"
-            | "strace"
-            | "ltrace"
-            | "parallel"
-            | "ssh"
-            | "script"
-    ) {
+    if !decidable(name) {
         return None;
     }
     // Bash's printing and variable-test extensions can mutate shell resolution state.
