@@ -661,12 +661,12 @@ fn rows_say_what_happened_and_the_body_has_it_all() {
             "file_path: /w/src/a.rs\nold_string:\none\ntwo\nnew_string:\nthree\nfour",
         ),
         (
-            json!({"name":"Grep","input":{"pattern":"fn main","path":"/w/src"}}),
+            json!({"name":"Grep","input":{"path":"/w/src","pattern":"fn main"}}),
             "fn main in src",
             "path: /w/src\npattern: fn main",
         ),
         (
-            json!({"name":"WebFetch","input":{"url":"https://example.org","prompt":"Read"}}),
+            json!({"name":"WebFetch","input":{"prompt":"Read","url":"https://example.org"}}),
             "https://example.org",
             "prompt: Read\nurl: https://example.org",
         ),
