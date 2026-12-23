@@ -15,6 +15,7 @@ import { ago as agoShort } from './agent-tree-rows';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
+import { steerBox } from './steer';
 import { VIEW } from './switch';
 import { setMeshW, wireMeshGrip } from './tasks';
 
@@ -398,6 +399,8 @@ function meshDetail(r: MeshRow): void {
   toggle.onclick = () => runCommand('wb-agents-toggle-details');
   back.onclick = () => runCommand('wb-agents-back');
   head.append(el('span', 'num'), el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
+  // The hub prompts its own agents itself.
+  if (r.obs && r.sess?.kind !== 'acp') box.append(steerBox(r.obs.id));
 }
 function targetRow(r: MeshRow, t: SessionTarget): boolean {
   if (t.kind === 'observed') return r.obs?.id === t.id;

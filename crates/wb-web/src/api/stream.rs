@@ -162,6 +162,7 @@ mod tests {
             brain: None,
             feed: tx.clone(),
             observed: None,
+            steer: Default::default(),
             trees: crate::tree::Reader::local(),
             numbers: Default::default(),
             tasks: crate::title::Tasks::default(),

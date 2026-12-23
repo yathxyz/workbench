@@ -28,6 +28,7 @@ mod routes;
 mod rpc;
 mod sample;
 mod static_files;
+mod steer;
 mod title;
 mod tree;
 mod util;
@@ -54,6 +55,7 @@ use crate::hub::{HubHandle, HubStatus};
 use crate::observed::Observed;
 use crate::rpc::Pages;
 use crate::static_files::Assets;
+use crate::steer::Steer;
 
 /// What any module may publish to every `/rpc` client (W-1).
 #[derive(Clone, Debug)]
@@ -86,6 +88,8 @@ pub struct App {
     pub feed: broadcast::Sender<FeedMsg>,
     /// The observed sessions (design §3.8.3); `None` without `api`.
     pub observed: Option<Observed>,
+    /// The owner's messages to them.
+    pub steer: Steer,
     trees: tree::Reader,
     /// The number of every session, for good.
     pub numbers: Arc<number::Numbers>,
@@ -322,6 +326,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         brain,
         feed,
         observed,
+        steer: Steer::default(),
         trees: tree::Reader::local(),
         numbers,
         tasks: title::Tasks::default(),
