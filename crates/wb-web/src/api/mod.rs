@@ -10,6 +10,7 @@ mod observed;
 mod oidc;
 mod sessions;
 mod stream;
+mod usage;
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -45,7 +46,7 @@ pub const API_BODY_MAX: usize = 1 << 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
-    /// Send session events.
+    /// Send session events and usage readings.
     Events,
     /// Read sessions, events, and hub info.
     Read,
@@ -137,6 +138,8 @@ pub struct Api {
     pub registry: Registry,
     /// Every change of the registry, for the event streams.
     pub changes: broadcast::Sender<Change>,
+    /// What is used of each provider's subscription.
+    usage: usage::Usage,
 }
 
 pub type ApiState = Arc<Api>;
@@ -160,6 +163,7 @@ pub(crate) fn start(
         oidc,
         registry,
         changes,
+        usage: usage::Usage::default(),
     });
     tracing::info!("api listening on {}", listener.local_addr()?);
     let service = router(api.clone()).into_make_service_with_connect_info::<Peer>();
@@ -223,7 +227,8 @@ fn router(state: ApiState) -> Router {
         .merge(sessions::routes())
         .merge(mcp::routes())
         .merge(observed::routes())
-        .merge(stream::routes());
+        .merge(stream::routes())
+        .merge(usage::routes());
     Router::new()
         .nest("/v1", v1)
         .method_not_allowed_fallback(method_not_allowed)

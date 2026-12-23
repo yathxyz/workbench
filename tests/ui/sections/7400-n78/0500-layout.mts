@@ -50,16 +50,17 @@ export default async function run({
     const docked = await layout(), dockDetail = await D.locator('#mesh-detail').isVisible(), dockList = await D.locator('.mesh-side').isVisible();
     await D.getByRole('button', { name: '← Sessions', exact: true }).click();
     const dockBack = !await D.locator('#mesh-detail').isVisible() && await D.locator('.mesh-side').isVisible();
-    const dockListFits = await D.locator('#v-agents').evaluate(e => [...e.querySelectorAll('*')].every(child => { const r = child.getBoundingClientRect(); return !r.width || !r.height || r.right <= e.getBoundingClientRect().right + 1; }));
+    // A row's last line ends in an ellipsis where it is too long: what is cut off there is not visible.
+    const dockSpill = await D.locator('#v-agents').evaluate(e => [...e.querySelectorAll('*:not(.mesh-sub *)')].filter(child => { const r = child.getBoundingClientRect(); return r.width && r.height && r.right > e.getBoundingClientRect().right + 1; }).map(child => child.className || child.tagName));
     await row(id).click(); await liveIdle();
     await D.evaluate(() => window.__canvas.toggleDockTerm());
     await D.waitForSelector('#mesh-grip', { state: 'visible' });
     const undocked = await widths(), undockedLayout = await layout();
     check('N78: 900×700 with the default 400px dock shows one contained pane with Sessions back; closing the dock restores both columns',
-      docked.width === 500 && docked.inside && docked.overflow.length === 0 && dockDetail && !dockList && dockBack && dockListFits
+      docked.width === 500 && docked.inside && docked.overflow.length === 0 && dockDetail && !dockList && dockBack && !dockSpill.length
       && await D.locator('.mesh-side').isVisible() && await D.locator('#mesh-detail').isVisible() && !await D.locator('.mesh-back').isVisible()
       && undocked.list >= 200 && undocked.pane >= 360 && undockedLayout.inside && undockedLayout.overflow.length === 0,
-      JSON.stringify({ docked, dockDetail, dockList, dockBack, dockListFits, undocked, undockedLayout }));
+      JSON.stringify({ docked, dockDetail, dockList, dockBack, dockSpill, undocked, undockedLayout }));
     const before = await widths(), savedBefore = await D.evaluate(() => window.__canvas.S.meshW), heldGrip = (await D.locator('#mesh-grip').boundingBox())!;
     await D.mouse.move(heldGrip.x + heldGrip.width / 2, heldGrip.y + 100); await D.mouse.down(); await D.mouse.move(before.list + 70, heldGrip.y + 100, { steps: 8 });
     const changed = await widths(), dragPrompt = 'During drag: ' + prompt.slice(13);

@@ -319,6 +319,8 @@ async fn scopes_paths_and_methods_are_checked_after_the_token() {
         ),
         ("POST", "/v1/events", READER, 403, json!("forbidden")),
         ("POST", "/v1/events", OWNER, 403, json!("forbidden")),
+        ("POST", "/v1/usage", READER, 403, json!("forbidden")),
+        ("GET", "/v1/usage", OWNER, 405, json!("method not allowed")),
         // The scope comes before the body and the sid.
         (
             "POST",
@@ -2894,7 +2896,7 @@ async fn mcp_speaks_the_gateways_json_rpc() {
     let list = mcp(&api, READER, rpc("tools/list", json!({}))).await.json();
     let tools = list["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["agents", "agent"]);
+    assert_eq!(names, ["agents", "agent", "usage"]);
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
         assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool}");
@@ -2960,6 +2962,14 @@ async fn mcp_speaks_the_gateways_json_rpc() {
             ),
             -32602,
         ),
+        (
+            "usage with an argument",
+            rpc(
+                "tools/call",
+                json!({"name": "usage", "arguments": {"provider": "codex"}}),
+            ),
+            -32602,
+        ),
         ("a batch", json!([rpc("ping", json!({}))]), -32600),
     ];
     for (what, msg, code) in errors {
@@ -2988,6 +2998,54 @@ async fn mcp_speaks_the_gateways_json_rpc() {
         (403, json!({"error": "origin not allowed"}))
     );
     only_reads(&api);
+}
+
+#[tokio::test]
+async fn mcp_gives_the_usage_a_host_reported() {
+    let api = Api::start().await;
+    let empty = mcp_doc(&api, "usage", json!({})).await;
+    assert_eq!(empty["providers"], json!([]));
+    assert_eq!(empty.get("reported_at"), None);
+
+    let send = |body: Value| {
+        api.req("POST", "/v1/usage", AGENTS)
+            .from(AGENTS_ADDR)
+            .body(body.to_string())
+            .send()
+    };
+    let res = send(json!({"providers": [
+        {"provider": "codex", "measuredAt": 1_798_041_832_135_u64,
+         "windows": [{"window": "7d", "minutes": 10080, "usedPercent": 4.0, "resetsAt": 1_798_326_151_000_u64}]},
+        {"provider": "opencode-go", "error": "no-numbers"},
+        {"provider": "clinepass", "measuredAt": 1_797_410_250_462_u64,
+         "windows": [{"window": "5h", "minutes": 300, "usedPercent": 0, "resetsAt": null}]},
+    ]}))
+    .await;
+    assert_eq!((res.status, res.body.len()), (204, 0));
+    let refused =
+        send(json!({"providers": [{"provider": "codex", "email": "a@example.org"}]})).await;
+    assert_eq!(
+        (refused.status, refused.json()),
+        (400, json!({"error": "bad body"}))
+    );
+
+    let doc = mcp_doc(&api, "usage", json!({})).await;
+    assert!(doc["reported_at"].is_string());
+    let codex = &doc["providers"][1];
+    assert!(codex["age_seconds"].is_u64(), "{codex}");
+    assert_eq!(codex["measured_at"], "2026-12-23T16:03:52Z");
+    assert_eq!(
+        codex["windows"],
+        json!([{"window": "7d", "minutes": 10080, "used_percent": 4.0, "resets_at": "2026-12-26T23:02:31Z"}])
+    );
+    assert_eq!(
+        doc["providers"][0]["windows"],
+        json!([{"window": "5h", "minutes": 300, "used_percent": 0.0}])
+    );
+    assert_eq!(
+        doc["providers"][2],
+        json!({"provider": "opencode-go", "error": "no-numbers", "windows": []})
+    );
 }
 
 #[tokio::test]
