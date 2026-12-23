@@ -47,6 +47,8 @@ pub(super) struct Event {
     /// A worker gave its report to its caller, which ends its run. A worker in the
     /// foreground sends no stop after it.
     pub hands_back: bool,
+    /// The worker that a call has stopped, which says nothing of that itself.
+    pub stops: Option<String>,
     /// The background work a `Stop` says is still running.
     pub background: Vec<Reported>,
     pub tail: String,
@@ -157,6 +159,13 @@ fn starts(p: &Map<String, Value>) -> Option<Starts> {
     })
 }
 
+/// The task a finished `TaskStop` call names. It can also be a command, which no record has.
+fn stops(p: &Map<String, Value>) -> Option<String> {
+    (p.get("tool_name")?.as_str()? == "TaskStop").then_some(())?;
+    let id = p.get("tool_input")?.get("task_id")?.as_str()?;
+    valid_session_id(id).then(|| id.to_owned())
+}
+
 /// `a: b`, or whichever of them is present.
 fn join(a: Option<&str>, b: Option<&str>) -> String {
     match (a, b) {
@@ -222,6 +231,7 @@ pub(super) fn normalize(harness: &str, payload: &Map<String, Value>) -> Result<E
         doing: None,
         starts: None,
         hands_back: false,
+        stops: None,
         background: Vec::new(),
         tail: String::new(),
     };
@@ -267,6 +277,7 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
             ev.kind = ObsKind::ToolEnd;
             ev.starts = starts(p);
             ev.tail = tool().map(|t| t.name).unwrap_or_default();
+            ev.stops = stops(p);
             ev.hands_back = harness == "claude"
                 && ev.agent_id.is_some()
                 && ev.tail == "SubagentHandback"

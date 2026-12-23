@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A helper that another helper started now stands below that helper in Agents, to any depth, with the number that says so: 12a1 below 12a, then 12a1a. Until now every helper was put right below the session. This goes by what Claude Code writes about each helper and by the call that started it, and `parent` on `POST /v1/events` takes an `agent_id` to name a helper. Numbers given before stay as they are.
+- A session or helper that has ended stays in its place in Agents and in the MCP tools while a helper below it still runs.
+- Steps that Claude Code takes by itself, such as shortening a conversation, no longer appear as ended helpers without a name. They took up numbers, and so much room that finished helpers were dropped early.
+- A helper that was stopped with `TaskStop` no longer reads as running.
 - Every session in Agents names its project on its row, and a helper does when it works in another project than the session that started it. Claude Code reports a helper in its parent's folder, so for helpers on the server's own host this goes by the folders their calls name. It is `worksIn` in `GET /v1/observed` and `works_in` in the MCP tools.
 - A session whose own turn is over while its helpers still work says "waiting for 3 helpers" and no longer "finished its turn", in Agents and in the MCP tools. A helper that has handed back its report has ended, also one in the foreground, which used to stay in the list as working.
 - Every agent session has a short permanent number, as in a slip box: 12 is a session, 12a its first worker, 12a1 that one's first. It stands before the title in Agents, in the finder and at the head of a session, and is `number` in the API and the MCP tools, with `spoken` ("12 Alpha 1") beside it. The finder, the MCP tool `agent` and the address `#agent-tree=12a` take it as written or as spoken: "12 alpha 1", "twelve bravo". Sessions that exist at the first start are numbered by age; the numbers are kept in `numbers.jsonl` in wb-web's state directory, which belongs in a backup.

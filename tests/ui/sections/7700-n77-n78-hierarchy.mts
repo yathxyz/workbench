@@ -195,8 +195,10 @@ await section('N77/N78 hierarchy', async () => {
     await P.evaluate((id: string) => window.__canvas.meshOpen(id), ids.two);
     await row('two').click();
     await report('deep', { kind: 'end' });
-    const promoted = await until(() => row('waiting').getAttribute('data-depth').then(d => d === '0'), 8000);
-    check('N77: a child of an ended, hidden parent is promoted to its own repository root', !!promoted && !await row('deep').count() && await group('waiting') === 'example/waiting');
+    const ended = await until(() => row('deep').evaluate(e => e.classList.contains('ended')), 8000);
+    check('N77: an ended parent keeps its place while its child runs', !!ended && await row('deep').getAttribute('data-depth') === '2' && await row('waiting').getAttribute('data-depth') === '3' && await group('waiting') === repo);
+    await report('waiting', { kind: 'end' });
+    check('N77: an ended parent goes when nothing below it runs', !!await until(async () => !await row('deep').count() && !await row('waiting').count(), 8000));
   } finally {
     await P.evaluate(() => window.__canvas.setView('canvas'));
     await meshApi('/sessions/' + sid + '?forget=true', 'DELETE');

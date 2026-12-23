@@ -22,7 +22,9 @@ use super::{ApiState, Read};
 use crate::AppState;
 use crate::http::{ApiError, Body};
 use crate::hub::HubStatus;
-use crate::observed::{Background, ObservedSession, PendingKind as ObsPending, excerpt};
+use crate::observed::{
+    Background, ObservedSession, PendingKind as ObsPending, above_live, excerpt,
+};
 use crate::util::{now_ms, rfc3339};
 
 /// The protocol versions `initialize` agrees to, newest first.
@@ -195,7 +197,7 @@ fn tools() -> Value {
     work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, the repository a worker really works in (works_in: its directory is only where it was started), \
     start and last-activity times in UTC, and for observed sessions an excerpt of the last prompt and \
     message. Live sessions come first, most recently active first; ended ones are left out unless \
-    include_ended is true. The answer is one JSON document; a cut text ends with … and a cut list \
+    include_ended is true or a worker below them still runs. The answer is one JSON document; a cut text ends with … and a cut list \
     says so. Call agent with an id for one session's recent activity.",
             "inputSchema": {
                 "type": "object",
@@ -385,15 +387,13 @@ fn hub_entry(
 /// How many workers each session has that are not done yet, by the session's id. One whose
 /// own workers are not done is not either.
 fn helpers(observed: &[ObservedSession]) -> HashMap<&str, usize> {
-    let by_id: HashMap<&str, &ObservedSession> = (observed.iter())
-        .filter(|o| o.ended_at.is_none())
-        .map(|o| (o.id.as_str(), o))
-        .collect();
+    let by_id: HashMap<&str, &ObservedSession> =
+        observed.iter().map(|o| (o.id.as_str(), o)).collect();
     let mut busy = HashSet::new();
     let mut count = HashMap::new();
     for o in by_id.values() {
         let mut at = *o;
-        if matches!(at.state, SessionState::Done | SessionState::Idle) {
+        if at.ended_at.is_some() || matches!(at.state, SessionState::Done | SessionState::Idle) {
             continue;
         }
         while busy.insert(at.id.as_str())
@@ -518,7 +518,9 @@ fn agents(app: &AppState, include_ended: bool) -> String {
         0
     } else {
         let before = all.len();
-        all.retain(|e| !e.ended);
+        // One that has ended stays while a worker below it runs, which names it as parent.
+        let above = above_live(observed.iter());
+        all.retain(|e| !e.ended || e.fields["id"].as_str().is_some_and(|id| above.contains(id)));
         before - all.len()
     };
     let all = ordered(all);

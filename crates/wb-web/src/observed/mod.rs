@@ -4,7 +4,7 @@
 mod normalize;
 mod place;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::ops::Bound::{Included, Unbounded};
@@ -265,6 +265,59 @@ pub struct ObservedSession {
 }
 
 impl ObservedSession {
+    /// A record that knows nothing yet but whose it is.
+    pub(crate) fn blank(
+        host: &str,
+        harness: &str,
+        session_id: &str,
+        agent: Option<&str>,
+        at: u64,
+    ) -> Self {
+        let top = format!("{host}/{harness}/{session_id}");
+        // Neither id holds a `/`, so no two records share a key.
+        let key = agent.map_or_else(|| top.clone(), |a| format!("{top}/{a}"));
+        Self {
+            id: id_of(&key),
+            number: None,
+            spoken: None,
+            key,
+            host: host.to_owned(),
+            harness: harness.to_owned(),
+            session_id: session_id.to_owned(),
+            parent: agent.map(|_| id_of(&top)),
+            agent_type: None,
+            wb_session: None,
+            attach: None,
+            pid: None,
+            transcript_path: None,
+            cwd: None,
+            project_root: None,
+            repo_root: None,
+            repo: None,
+            worktree: None,
+            branch: None,
+            works_in: None,
+            project: String::new(),
+            model: None,
+            permission_mode: None,
+            task: None,
+            title: String::new(),
+            state: State::Idle,
+            started_at: at,
+            last_at: at,
+            ended_at: None,
+            end_reason: None,
+            tool: None,
+            doing: None,
+            pending: None,
+            background: None,
+            last_prompt: None,
+            last_message: None,
+            counts: Counts::default(),
+            tail: Vec::new(),
+        }
+    }
+
     fn set_number(&mut self, number: Option<Number>) {
         self.number = number.as_ref().map(Number::to_string);
         self.spoken = number.as_ref().map(Number::spoken);
@@ -371,15 +424,28 @@ struct Facts {
     /// type's place, so once the type is known no event replaces it.
     #[serde(default)]
     typed: bool,
-    /// The workers its running calls start, by description and type, until each is known.
+    /// The parent is the one that started this worker, not only the session it is in.
     #[serde(default)]
-    starting: Vec<(String, Option<String>)>,
+    placed: bool,
+    /// Its calls of this turn that start a worker, until that worker reports.
+    #[serde(default)]
+    calls: Vec<Call>,
     /// When each background task of the last stop was first reported, by its id: a task
     /// keeps its age over the turns taken while it runs.
     #[serde(default)]
     background_seen: BTreeMap<String, u64>,
     #[serde(default)]
     places: Places,
+}
+
+/// A call that starts a worker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Call {
+    description: String,
+    agent_type: Option<String>,
+    /// The worker, once the call's result has named it.
+    agent: Option<String>,
 }
 
 /// A record and its facts, saved as one flat object.
@@ -405,7 +471,7 @@ impl Entry {
         }
         if self.facts.turn != Turn::Running {
             s.doing = None;
-            self.facts.starting.clear();
+            self.facts.calls.clear();
         }
         s.project = s
             .project_root
@@ -551,8 +617,27 @@ fn valid_harness(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// The ids of all sessions that have a live one below them, at any depth.
+pub(crate) fn above_live<'a>(
+    all: impl Iterator<Item = &'a ObservedSession> + Clone,
+) -> HashSet<&'a str> {
+    let by_id: HashMap<&str, &ObservedSession> = all.clone().map(|s| (s.id.as_str(), s)).collect();
+    let mut above = HashSet::new();
+    for s in all.filter(|s| s.ended_at.is_none()) {
+        let mut at = s;
+        while let Some(up) = at.parent.as_deref()
+            && above.insert(up)
+            && let Some(next) = by_id.get(up)
+        {
+            at = next;
+        }
+    }
+    above
+}
+
+/// The keys of the session a report names as `parent` and of its helper, if it names one.
 /// The reporting token may only name a parent on its own host.
-fn read_parent(host: &str, value: &Value) -> Option<String> {
+fn read_parent(host: &str, value: &Value) -> Option<(String, Option<String>)> {
     let parent = value.as_object()?;
     if parent.get("host").is_some_and(|v| v.as_str() != Some(host)) {
         return None;
@@ -565,7 +650,11 @@ fn read_parent(host: &str, value: &Value) -> Option<String> {
         .get("session_id")?
         .as_str()
         .filter(|s| valid_session_id(s))?;
-    Some(id_of(&format!("{host}/{harness}/{sid}")))
+    let top = format!("{host}/{harness}/{sid}");
+    let helper = (parent.get("agent_id").and_then(Value::as_str))
+        .filter(|a| valid_session_id(a))
+        .map(|a| format!("{top}/{a}"));
+    Some((top, helper))
 }
 
 #[derive(Default)]
@@ -604,16 +693,21 @@ impl Inner {
         }
     }
 
-    /// The record of `host` to drop first: its oldest ended one, else its live one
-    /// quiet longest.
+    /// The record of `host` to drop first: its oldest ended one, one that a live one is
+    /// below only after the others, else its live one quiet longest.
     fn victim(&self, host: &str) -> Option<String> {
+        let above = above_live(self.records.values().map(|e| &e.s));
         let of_host = || self.records.iter().filter(|(_, e)| e.s.host == host);
         let ended = of_host()
-            .filter_map(|(k, e)| e.s.ended_at.map(|t| (t, k)))
+            .filter_map(|(k, e)| {
+                e.s.ended_at
+                    .map(|t| (above.contains(e.s.id.as_str()), t, k))
+            })
             .min();
         ended
-            .or_else(|| of_host().map(|(k, e)| (e.s.last_at, k)).min())
-            .map(|(_, k)| k.clone())
+            .map(|(_, _, k)| k)
+            .or_else(|| of_host().map(|(k, e)| (e.s.last_at, k)).min().map(|m| m.1))
+            .cloned()
     }
 
     /// Drops records of `host` until it has at most `max`. A host makes room among
@@ -676,66 +770,31 @@ impl Inner {
 
     fn apply(&mut self, host: &str, harness: &str, env: Envelope, mut ev: Event) {
         let top_key = format!("{host}/{harness}/{}", ev.session_id);
-        let (key, parent_key) = match &ev.agent_id {
-            // Neither id holds a `/`, so no two records share a key.
-            Some(a) => (format!("{top_key}/{a}"), Some(top_key.clone())),
-            None => (top_key.clone(), None),
-        };
+        let parent_key = ev.agent_id.is_some().then(|| top_key.clone());
+        let blank = ObservedSession::blank(
+            host,
+            harness,
+            &ev.session_id,
+            ev.agent_id.as_deref(),
+            env.at,
+        );
+        let key = blank.key.clone();
         let at = env.at;
-        let existing = self.records.get(&key);
-        let new_id = existing.is_none().then(|| id_of(&key));
-        let reported_parent = env.parent.as_ref().and_then(|value| {
-            if parent_key.is_some() || existing.is_some_and(|e| e.s.parent.is_some()) {
-                return None;
+        if !self.records.contains_key(&key) {
+            // Claude Code sends a stop, and nothing else, for what it does by itself,
+            // such as shortening a conversation: that is no worker.
+            if ev.kind == ObsKind::SubagentEnd {
+                return;
             }
-            let id = existing.map(|e| &e.s.id).or(new_id.as_ref())?;
-            let parent = read_parent(host, value)?;
-            self.accepts_parent(id, &parent).then_some(parent)
-        });
-        if let Some(id) = new_id {
             self.shrink(host, OBS_SESSIONS_MAX - 1);
-            let s = ObservedSession {
-                id,
-                number: None,
-                spoken: None,
-                key: key.clone(),
-                host: host.to_owned(),
-                harness: harness.to_owned(),
-                session_id: ev.session_id.clone(),
-                parent: parent_key.as_deref().map(id_of),
-                agent_type: None,
-                wb_session: None,
-                attach: None,
-                pid: None,
-                transcript_path: None,
-                cwd: None,
-                project_root: None,
-                repo_root: None,
-                repo: None,
-                worktree: None,
-                branch: None,
-                works_in: None,
-                project: String::new(),
-                model: None,
-                permission_mode: None,
-                task: None,
-                title: String::new(),
-                state: State::Idle,
-                started_at: at,
-                last_at: at,
-                ended_at: None,
-                end_reason: None,
-                tool: None,
-                doing: None,
-                pending: None,
-                background: None,
-                last_prompt: None,
-                last_message: None,
-                counts: Counts::default(),
-                tail: Vec::new(),
-            };
             let facts = Facts::default();
-            self.records.insert(key.clone(), Entry { s, facts });
+            self.records.insert(key.clone(), Entry { s: blank, facts });
+            if let Some(agent) = &ev.agent_id {
+                self.meet(&top_key, &key, agent, ev.agent_type.as_deref());
+            }
+        }
+        if let Some(value) = &env.parent {
+            self.take_parent(host, &top_key, &key, value);
         }
         let Some(e) = self.records.get_mut(&key) else {
             return;
@@ -751,7 +810,6 @@ impl Inner {
                 *slot = v;
             }
         };
-        take(&mut s.parent, reported_parent);
         take(&mut s.cwd, ev.cwd);
         take(&mut s.transcript_path, ev.transcript_path);
         take(&mut s.model, ev.model);
@@ -760,9 +818,6 @@ impl Inner {
             take(&mut s.agent_type, ev.agent_type);
         }
         take(&mut s.wb_session, env.wb_session);
-        if s.number.is_none() {
-            s.set_number(self.numbers.observed(s));
-        }
         if let Some(task) = env.task {
             s.task = task;
         }
@@ -881,7 +936,15 @@ impl Inner {
             s.tail.drain(..extra);
         }
         e.refresh();
-        self.name_worker(&top_key, &key, ev.kind, ev.starts);
+        if e.s.number.is_none() {
+            self.number(&key);
+        }
+        if let Some(starts) = ev.starts {
+            self.call(&top_key, &key, ev.kind, starts);
+        }
+        if let Some(agent) = ev.stops {
+            self.end(&format!("{top_key}/{agent}"), EndReason::SessionEnd, at);
+        }
         let Some(e) = self.records.get_mut(&key) else {
             return;
         };
@@ -922,51 +985,158 @@ impl Inner {
         }
     }
 
-    /// Names a worker by the call that started it. The call's result says which worker
-    /// that is; before it, a worker that starts takes the only call it can come from.
-    /// Whose files are on this host needs none of this ([`crate::tree::Reader::name`]).
-    fn name_worker(&mut self, top: &str, key: &str, kind: ObsKind, starts: Option<Starts>) {
-        let Some(session) = self.records.get_mut(top) else {
+    /// Gives the record `key` and the helpers above it that have none their numbers, from
+    /// the top down, as a number starts with that of the parent.
+    fn number(&mut self, key: &str) {
+        let mut line = vec![key.to_owned()];
+        while let Some(up) = (line.last().and_then(|k| self.records.get(k)))
+            .and_then(|e| self.find_id(e.s.parent.as_deref()?))
+            .filter(|e| !e.is_top_level() && e.s.number.is_none() && !line.contains(&e.s.key))
+        {
+            line.push(up.s.key.clone());
+        }
+        for key in line.iter().rev() {
+            if let Some(e) = self.records.get_mut(key) {
+                e.s.set_number(self.numbers.observed(&e.s));
+                self.touch(key);
+            }
+        }
+    }
+
+    /// Takes the `parent` that a report names. For a main session the first valid one
+    /// stays; a worker can only be told which agent of its own session started it.
+    fn take_parent(&mut self, host: &str, top: &str, key: &str, value: &Value) {
+        let Some((session, helper)) = read_parent(host, value) else {
             return;
         };
-        let starting = &mut session.facts.starting;
-        let (worker, name, of_type, exact) = match (kind, starts) {
-            (ObsKind::ToolStart, Some(s)) => {
-                if starting.len() < OBS_STARTING {
-                    starting.push((s.description, s.agent_type));
-                }
-                return;
+        let known = helper.filter(|h| self.records.contains_key(h));
+        if key != top {
+            // One that names a helper not known here says no more than the session does.
+            let agent = value.get("agent_id").is_some_and(|a| !a.is_null());
+            if session == top && (known.is_some() || !agent) {
+                self.place(key, &known.unwrap_or(session));
             }
-            (ObsKind::ToolEnd, Some(s)) => {
-                if let Some(i) = starting.iter().position(|(d, _)| *d == s.description) {
-                    starting.remove(i);
-                }
-                let Some(agent) = s.agent else { return };
-                (format!("{top}/{agent}"), s.description, s.agent_type, true)
-            }
-            (ObsKind::SubagentStart, _) => {
-                let told = self.records.get(key).and_then(|e| e.s.agent_type.clone());
-                let Some(session) = self.records.get_mut(top) else {
-                    return;
-                };
-                let starting = &mut session.facts.starting;
-                // What it is for may stand in the type's place.
-                let by_name = starting.iter().position(|(d, _)| Some(d) == told.as_ref());
-                let fits = |of: &Option<String>| of.is_none() || *of == told;
-                let mut fitting = starting.iter().enumerate().filter(|(_, (_, t))| fits(t));
-                let i = match (by_name, fitting.next(), fitting.next()) {
-                    (Some(i), ..) | (None, Some((i, _)), None) => i,
-                    _ => return,
-                };
-                let (name, of_type) = starting.remove(i);
-                (key.to_owned(), name, of_type, false)
-            }
-            _ => return,
+            return;
+        }
+        let parent = id_of(known.as_deref().unwrap_or(&session));
+        let free = (self.records.get(key))
+            .is_some_and(|e| e.s.parent.is_none() && self.accepts_parent(&e.s.id, &parent));
+        if free && let Some(e) = self.records.get_mut(key) {
+            e.s.parent = Some(parent);
+        }
+    }
+
+    /// Puts the worker `key` below the agent `parent` that started it, once.
+    fn place(&mut self, key: &str, parent: &str) {
+        let parent = id_of(parent);
+        let Some(e) = self.records.get(key).filter(|e| !e.facts.placed) else {
+            return;
         };
-        if let Some(e) = self.records.get_mut(&worker)
-            && (e.set_type(of_type) | e.entitle(&name, exact))
+        if !self.accepts_parent(&e.s.id, &parent) {
+            return;
+        }
+        if let Some(e) = self.records.get_mut(key) {
+            e.facts.placed = true;
+            e.s.parent = Some(parent);
+            self.touch(key);
+        }
+    }
+
+    /// Finds the call that started the new worker `agent`, among those of all agents of
+    /// its session, and takes its name and its parent from there. A result that names the
+    /// worker is certain; before that it is the only call it can come from. Whose files are
+    /// on this host needs none of this ([`crate::tree::Reader::name`]).
+    fn meet(&mut self, top: &str, key: &str, agent: &str, told: Option<&str>) {
+        let below = format!("{top}/");
+        let agents = self.records.get_key_value(top).into_iter().chain(
+            self.records
+                .range::<str, _>((Included(below.as_str()), Unbounded))
+                .take_while(|(k, _)| k.starts_with(&below)),
+        );
+        let calls: Vec<(&String, usize, &Call)> = agents
+            .flat_map(|(k, e)| {
+                e.facts
+                    .calls
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, c)| (k, i, c))
+            })
+            .collect();
+        let pick = |fits: &dyn Fn(&Call) -> bool| -> Vec<_> {
+            calls.iter().filter(|(_, _, c)| fits(c)).collect()
+        };
+        let exact = pick(&|c| c.agent.as_deref() == Some(agent));
+        // What it is for may stand in the type's place.
+        let by_name = pick(&|c| c.agent.is_none() && Some(c.description.as_str()) == told);
+        let by_type = pick(&|c| {
+            c.agent.is_none() && (c.agent_type.is_none() || c.agent_type.as_deref() == told)
+        });
+        let sure = !exact.is_empty();
+        let (fitting, named) = match (sure, by_name.is_empty()) {
+            (true, _) => (exact, true),
+            (_, false) => (by_name, true),
+            _ => {
+                let one = by_type.len() == 1;
+                (by_type, one)
+            }
+        };
+        let Some((caller, i, _)) = fitting.first().map(|(k, i, c)| ((*k).clone(), *i, c)) else {
+            return;
+        };
+        let one_caller = fitting.iter().all(|(k, ..)| **k == caller);
+        if one_caller {
+            let parent = id_of(&caller);
+            if let Some(e) = self.records.get_mut(key) {
+                e.s.parent = Some(parent);
+                e.facts.placed = sure;
+            }
+        }
+        if named && let Some(from) = self.records.get_mut(&caller) {
+            let call = from.facts.calls.remove(i);
+            self.introduce(key, call, sure);
+        }
+    }
+
+    /// Gives a worker the name and type in the call that started it.
+    fn introduce(&mut self, key: &str, call: Call, sure: bool) {
+        if let Some(e) = self.records.get_mut(key)
+            && (e.set_type(call.agent_type) | e.entitle(&call.description, sure))
         {
-            self.touch(&worker);
+            e.refresh();
+            self.touch(key);
+        }
+    }
+
+    /// Keeps what the agent `caller` calls a worker for, and tells the worker once the
+    /// result names it. The result can come before the worker's first report.
+    fn call(&mut self, top: &str, caller: &str, kind: ObsKind, starts: Starts) {
+        let Some(from) = self.records.get_mut(caller) else {
+            return;
+        };
+        let calls = &mut from.facts.calls;
+        let mut call = Call {
+            description: starts.description,
+            agent_type: starts.agent_type,
+            agent: None,
+        };
+        if kind == ObsKind::ToolEnd {
+            let open =
+                (calls.iter()).position(|c| c.agent.is_none() && c.description == call.description);
+            if let Some(i) = open {
+                calls.remove(i);
+            }
+            let Some(agent) = starts.agent else { return };
+            let worker = format!("{top}/{agent}");
+            if self.records.contains_key(&worker) {
+                self.place(&worker, caller);
+                return self.introduce(&worker, call, true);
+            }
+            call.agent = Some(agent);
+        }
+        if let Some(from) = self.records.get_mut(caller)
+            && from.facts.calls.len() < OBS_STARTING
+        {
+            from.facts.calls.push(call);
         }
     }
 
@@ -994,12 +1164,14 @@ impl Inner {
             self.end(&k, reason, now_ms);
         }
         let keep = OBS_ENDED_KEEP.as_millis() as u64;
+        let above = above_live(self.records.values().map(|e| &e.s));
         let expired: Vec<String> = self
             .records
             .iter()
             .filter(|(_, e)| {
                 e.s.ended_at
                     .is_some_and(|t| now_ms.saturating_sub(t) >= keep)
+                    && !above.contains(e.s.id.as_str())
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -1175,10 +1347,31 @@ impl Registry {
         }
     }
 
-    /// Whether the worker has the name and the type its harness gave it.
+    /// Whether the worker has the name, the type and the parent its harness gave it.
     pub fn known(&self, id: &str) -> bool {
         let inner = self.lock();
-        (inner.find_id(id)).is_some_and(|e| e.facts.named && e.facts.typed)
+        (inner.find_id(id)).is_some_and(|e| e.facts.named && e.facts.typed && e.facts.placed)
+    }
+
+    /// Whether it is known which agent started the worker `agent` of a session.
+    pub fn placed(&self, key: &str) -> bool {
+        (self.lock().records.get(key)).is_some_and(|e| e.facts.placed)
+    }
+
+    /// Puts the worker `id` below `parent`, a helper of the same session, or below the
+    /// session itself.
+    pub fn place(&self, id: &str, parent: Option<&str>) {
+        let mut inner = self.lock();
+        let Some(key) = inner.find_id(id).map(|e| e.s.key.clone()) else {
+            return;
+        };
+        let Some((top, _)) = key.rsplit_once('/').filter(|(top, _)| top.contains('/')) else {
+            return;
+        };
+        let parent = parent.map_or_else(|| top.to_owned(), |p| format!("{top}/{p}"));
+        if inner.records.contains_key(&parent) {
+            inner.place(&key, &parent);
+        }
     }
 
     /// The title, if it has one, of the agent in the hub session `sid` of `host`: the
@@ -1225,12 +1418,8 @@ impl Registry {
         let mut inner = self.lock();
         let without = inner.records.iter().filter(|(_, e)| e.s.number.is_none());
         let keys: Vec<String> = without.map(|(k, _)| k.clone()).collect();
-        let numbers = inner.numbers.clone();
         for key in keys {
-            if let Some(e) = inner.records.get_mut(&key) {
-                e.s.set_number(numbers.observed(&e.s));
-                inner.touch(&key);
-            }
+            inner.number(&key);
         }
     }
 

@@ -65,7 +65,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: at.repoRoot || null, worktree: at.worktree || null, branch: at.branch || null,
       parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
-      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], helpers: 0 };
+      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], helpers: 0, holds: false };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
   for (const s of Object.values(hub)) if ((s.kind === 'acp' || s.sid === includeSid) && !joined.has(s.sid)) {
@@ -73,14 +73,14 @@ export function meshRows(includeSid?: string): MeshRow[] {
     rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
       task: s.acp?.task ?? null,
       repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
-      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [], helpers: 0 });
+      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [], helpers: 0, holds: false });
   }
   for (const r of rows.values()) aliases.set(r.id, r);
   const parents = new Map<string, MeshRow>();
   for (const r of rows.values()) {
     const up = r.parent ? aliases.get(r.parent) : undefined;
     r.parent = up?.id || r.parent;   // retain ended/unknown lineage for the detail facts
-    if (up?.live && up !== r) parents.set(r.id, up);
+    if (up && up !== r) parents.set(r.id, up);
   }
   // Break cycles before building children, including cycles through a joined hub sid alias.
   const done = new Set<string>();
@@ -92,14 +92,17 @@ export function meshRows(includeSid?: string): MeshRow[] {
     }
     for (const id of path) done.add(id);
   }
-  for (const r of rows.values()) (parents.get(r.id)?.kids || top).push(r);
+  // One that has ended keeps its place while anything below it runs: a helper outlives the one that started it.
+  const holds = new Set<MeshRow>();
+  for (const r of rows.values()) if (r.live) for (let up = parents.get(r.id); up && !holds.has(up); up = parents.get(up.id)) holds.add(up);
+  for (const r of rows.values()) { r.holds = holds.has(r); (parents.get(r.id)?.kids || top).push(r); }
   top.forEach(waitsForHelpers);
   return top;
 }
 // One whose own turn is over is not done while a helper is not. Says whether `r` is still at work.
 function waitsForHelpers(r: MeshRow): boolean {
   const n = r.kids.filter(waitsForHelpers).length;
-  if (!r.live) return false;
+  if (!r.live) return n > 0;
   if (n && (r.state === 'done' || r.state === 'idle' || r.state === 'background' && r.obs?.background?.agentsOnly)) { r.state = 'background'; r.helpers = n; }
   return r.state !== 'done' && r.state !== 'idle';
 }
@@ -186,7 +189,7 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
   set('.mesh-repo', showProject ? meshShort(r.repo.split('/').pop()!) + ' · ' : '', r.repo);
   set('.mesh-worktree', worktree ? meshShort(worktree) + ' · ' : '', r.worktree || '');
   set('.mesh-branch', branch ? meshShort(branch) + ' · ' : '', r.branch || '');
-  const toggle = $('.mesh-collapse', row) as HTMLButtonElement, collapsed = MESH.collapsed.has(r.id), descendants = meshFlat(r.kids).filter(k => MESH.ended || k.live || k.id === MESH.open);
+  const toggle = $('.mesh-collapse', row) as HTMLButtonElement, collapsed = MESH.collapsed.has(r.id), descendants = meshFlat(r.kids).filter(k => MESH.ended || k.live || k.holds || k.id === MESH.open);
   const label = (collapsed ? 'Expand' : 'Collapse') + ' descendants';
   toggle.toggleAttribute('hidden', !descendants.length); meshRowText(toggle, collapsed ? '▸' : '▾');
   meshAttr(toggle, 'title', label); meshAttr(toggle, 'aria-label', label); meshAttr(toggle, 'aria-expanded', String(!collapsed));
@@ -460,7 +463,7 @@ export function meshRender(commit = false): void {
   const box = $('#mesh-list');
   if (!box || VIEW !== 'agents' || context.signal.aborted || agentTree.active()) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
-  const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.id === MESH.open;
+  const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.holds || r.id === MESH.open;
   const target = openedTarget;
   const all = meshRows(target?.kind !== 'observed' ? target?.id : undefined), flat = meshFlat(all), waiting = new Map<string, boolean>(), groups = new Map<string | null, MeshRow[]>();
   if (target) MESH.open = flat.find(r => targetRow(r, target))?.id ?? null;
@@ -468,7 +471,7 @@ export function meshRender(commit = false): void {
     const cached = waiting.get(r.id); if (cached != null) return cached;
     const value = meshBad(r) || r.kids.some(waits); waiting.set(r.id, value); return value;
   };
-  const rank = (r: MeshRow) => waits(r) ? 0 : !r.live ? 3 : r.state === 'running' || r.state === 'background' ? 1 : 2;
+  const rank = (r: MeshRow) => waits(r) ? 0 : !r.live && !r.holds ? 3 : r.state === 'running' || r.state === 'background' ? 1 : 2;
   const order = (a: MeshRow, b: MeshRow) => rank(a) - rank(b) || b.since - a.since || a.id.localeCompare(b.id);
   const byTask = meshByTask.checked;
   for (const r of all.filter(shown).sort((a, b) => (byTask ? Number(!a.task) - Number(!b.task) : 0) || order(a, b))) {

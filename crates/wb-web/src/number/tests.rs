@@ -301,3 +301,135 @@ fn a_torn_line_is_dropped_and_no_number_is_given_that_cannot_be_kept() {
     numbers.all(&[], &[]);
     assert_eq!(starts(&reg, "a", 1, json!({})), None);
 }
+
+/// A hook of Claude Code in the session `s`, by its helper `agent` or by itself.
+fn hook(reg: &Registry, agent: Option<&str>, name: &str, more: Value) -> String {
+    let mut payload = json!({"session_id": "s", "agent_id": agent, "agent_type": "general-purpose", "hook_event_name": name});
+    (payload.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+    let event = json!({"harness": "claude", "at": 9, "payload": payload});
+    reg.ingest("h", event, 9).unwrap()
+}
+
+/// The two hooks of a call by `caller` that starts `worker`, as `what`.
+fn call(reg: &Registry, caller: Option<&str>, worker: &str, what: &str) -> [Value; 2] {
+    let input = json!({"description": what, "subagent_type": "general-purpose", "prompt": "x"});
+    let before = json!({"tool_name": "Agent", "tool_input": input});
+    let mut after = before.clone();
+    after["tool_response"] = json!({"status": "async_launched", "agentId": worker});
+    hook(reg, caller, "PreToolUse", before.clone());
+    [before, after]
+}
+
+/// `NUMBER<PARENT'S NUMBER` of the helper `agent`.
+fn place_of(reg: &Registry, agent: &str) -> String {
+    let all = reg.list();
+    let s = (all.iter().find(|s| s.key == format!("h/claude/s/{agent}"))).unwrap();
+    let up = all.iter().find(|p| Some(&p.id) == s.parent.as_ref());
+    let number = |s: &ObservedSession| s.number.clone().unwrap_or_default();
+    format!("{}<{}", number(s), up.map(number).unwrap_or_default())
+}
+
+#[test]
+fn helpers_of_helpers_are_numbered_at_any_depth() {
+    let f = fx();
+    hook(&f.reg, None, "UserPromptSubmit", json!({"prompt": "go"}));
+    let chain = ["l1", "l2", "l3", "l4", "l5", "l6", "l7"];
+    let mut caller = None;
+    for (i, worker) in chain.into_iter().enumerate() {
+        // In turn: the result names the worker before its first report, or not until later.
+        let [_, after] = call(&f.reg, caller, worker, &format!("Level {}", i + 1));
+        let mut hooks = [("PostToolUse", caller, after), ("SubagentStart", Some(worker), json!({}))];
+        if i % 2 == 1 {
+            hooks.reverse();
+        }
+        for (name, agent, more) in hooks {
+            hook(&f.reg, agent, name, more);
+        }
+        caller = Some(worker);
+    }
+    // A second one at the third level, and at the first.
+    for (caller, worker) in [(Some("l2"), "m3"), (None, "m1")] {
+        let [_, after] = call(&f.reg, caller, worker, "Beside it");
+        hook(&f.reg, caller, "PostToolUse", after);
+        hook(&f.reg, Some(worker), "SubagentStart", json!({}));
+    }
+    let want = [
+        ("l1", "1a<1"),
+        ("l2", "1a1<1a"),
+        ("l3", "1a1a<1a1"),
+        ("l4", "1a1a1<1a1a"),
+        ("l5", "1a1a1a<1a1a1"),
+        ("l6", "1a1a1a1<1a1a1a"),
+        ("l7", "1a1a1a1a<1a1a1a1"),
+        ("m3", "1a1b<1a1"),
+        ("m1", "1b<1"),
+    ];
+    let places = |reg: &Registry| want.map(|(agent, _)| (agent, place_of(reg, agent)));
+    let want = want.map(|(agent, at)| (agent, at.to_owned()));
+    assert_eq!(places(&f.reg), want);
+    f.reg.save().unwrap();
+    assert_eq!(places(&start(f.dir.path(), 9).1), want);
+    // A helper in the middle ends, and what is below it stays where it is.
+    hook(&f.reg, Some("l3"), "SubagentStop", json!({}));
+    assert_eq!(places(&f.reg), want);
+}
+
+#[test]
+fn a_helper_has_a_number_at_its_first_report_whoever_started_it() {
+    let f = fx();
+    hook(&f.reg, None, "UserPromptSubmit", json!({"prompt": "go"}));
+    // Nothing says who started it: the session, and a number at once.
+    hook(&f.reg, Some("a"), "SubagentStart", json!({}));
+    assert_eq!(place_of(&f.reg, "a"), "1a<1");
+    // The session and a helper both start one of this kind: neither is guessed.
+    let [_, late] = call(&f.reg, Some("a"), "b", "One");
+    let [_, other] = call(&f.reg, None, "c", "Two");
+    hook(&f.reg, Some("b"), "SubagentStart", json!({}));
+    assert_eq!(place_of(&f.reg, "b"), "1b<1");
+    // The result says it later, also after a restart. The row moves; a number never changes.
+    f.reg.save().unwrap();
+    let reg = start(f.dir.path(), 9).1;
+    assert_eq!(place_of(&reg, "b"), "1b<1");
+    hook(&reg, Some("a"), "PostToolUse", late);
+    assert_eq!(place_of(&reg, "b"), "1b<1a");
+    hook(&reg, None, "PostToolUse", other);
+    hook(&reg, Some("c"), "SubagentStart", json!({}));
+    assert_eq!(place_of(&reg, "c"), "1c<1");
+    // What is known is not told anew by a later call that names it.
+    let [_, wrong] = call(&reg, Some("c"), "b", "Three");
+    hook(&reg, Some("c"), "PostToolUse", wrong);
+    assert_eq!(place_of(&reg, "b"), "1b<1a");
+}
+
+#[test]
+fn a_report_can_name_the_helper_that_started_it() {
+    let f = fx();
+    hook(&f.reg, None, "UserPromptSubmit", json!({"prompt": "go"}));
+    hook(&f.reg, Some("a"), "SubagentStart", json!({}));
+    let named = |agent: &str, parent: Value| {
+        let payload = json!({"session_id": "s", "agent_id": agent, "hook_event_name": "SubagentStart"});
+        let event = json!({"harness": "claude", "at": 9, "parent": parent, "payload": payload});
+        f.reg.ingest("h", event, 9).unwrap();
+        place_of(&f.reg, agent)
+    };
+    let by = |sid: &str, agent: Value| json!({"harness": "claude", "session_id": sid, "agent_id": agent});
+    assert_eq!(named("b", by("s", json!("a"))), "1a1<1a");
+    assert_eq!(named("c", by("s", json!("b"))), "1a1a<1a1");
+    // Itself, one that is not known, another session and no name at all: the session.
+    for (i, (agent, parent)) in [
+        ("d", by("s", json!("d"))),
+        ("e", by("s", json!("nobody"))),
+        ("f", by("other", json!("a"))),
+        ("g", by("s", json!(null))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let letter = ["b", "c", "d", "e"][i];
+        assert_eq!(named(agent, parent), format!("1{letter}<1"), "{agent}");
+    }
+    // A worker of another program below a helper, or below the session if that is unknown.
+    let worker = |sid: &str, agent: &str| starts(&f.reg, sid, 9, json!({"parent": by("s", json!(agent))}));
+    assert_eq!(worker("x", "c"), Some("1a1a1".into()));
+    assert_eq!(worker("y", "nobody"), Some("1f".into()));
+}

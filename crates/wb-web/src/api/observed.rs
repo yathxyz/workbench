@@ -29,13 +29,35 @@ async fn ingest(
     Body(body): Body,
 ) -> Result<StatusCode, ApiError> {
     let bad = |message: String| ApiError::new(StatusCode::BAD_REQUEST, message);
-    let event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
+    let mut event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
     // Config validation gives every client with the events scope a host.
     let host = client.host.as_deref().unwrap_or_default();
     let runs_in = event["wbSession"].as_str().map(str::to_owned);
     let before = runs_in.as_deref().and_then(|sid| api.app.title_of(sid));
     let here = host == api.app.cfg.host;
     let place = if here { place(&event) } else { None };
+    if here && event["harness"] == "claude" && event["payload"]["agent_id"].is_string() {
+        let app = api.app.clone();
+        let registry = api.registry.clone();
+        let look = move || {
+            let payload = &event["payload"];
+            let id = |k: &str| payload[k].as_str().unwrap_or_default();
+            let key = format!(
+                "{}/claude/{}/{}",
+                app.cfg.host,
+                id("session_id"),
+                id("agent_id")
+            );
+            if !registry.placed(&key)
+                && let Some(parent) = app.trees.parent(payload)
+            {
+                event["parent"] = parent;
+            }
+            event
+        };
+        event = (tokio::task::spawn_blocking(look).await)
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?;
+    }
     let id = api.registry.ingest(host, event, now_ms()).map_err(bad)?;
     if let Some(dir) = place {
         let (registry, id) = (api.registry.clone(), id.clone());

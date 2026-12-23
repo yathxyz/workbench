@@ -1818,3 +1818,85 @@ fn a_worker_that_hands_back_its_report_has_ended() {
     hand_back(None, true);
     assert!(top(&f.reg).ended_at.is_none());
 }
+
+#[test]
+fn a_stop_of_what_never_started_is_no_worker() {
+    let f = fx();
+    let stop = |agent: &str| ("SubagentStop", json!({"agent_id": agent, "agent_type": "", "last_assistant_message": "<summary>"}));
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            stop("inner"),
+            ("SubagentStart", json!({"agent_id": "a1", "agent_type": "x"})),
+            stop("a1"),
+        ],
+    );
+    let keys: Vec<String> = f.reg.list().into_iter().map(|s| s.key).collect();
+    assert_eq!(keys, ["devbox/claude/s1", "devbox/claude/s1/a1"]);
+    assert!(by_key(&f.reg, "devbox/claude/s1/a1").ended_at.is_some());
+}
+
+#[test]
+fn a_worker_that_is_stopped_has_ended_and_its_own_go_on() {
+    let f = fx();
+    let own = json!({"harness": "claude", "session_id": "s1", "agent_id": "a1"});
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            ("SubagentStart", json!({"agent_id": "a1", "agent_type": "x"})),
+        ],
+    );
+    let mut below = claude("s1", T0 + 3, "SubagentStart", json!({"agent_id": "a2", "agent_type": "x"}));
+    below["parent"] = own;
+    f.reg.ingest(HOST, below, NOW).unwrap();
+    // A command that is stopped is no worker.
+    for task in ["b0123", "a1"] {
+        assert!(by_key(&f.reg, "devbox/claude/s1/a1").ended_at.is_none());
+        let stop = json!({"tool_name": "TaskStop", "tool_input": {"task_id": task}, "tool_response": {"task_id": task}});
+        feed(&f.reg, &[("PreToolUse", stop.clone()), ("PostToolUse", stop)]);
+    }
+    let ended = |agent: &str| by_key(&f.reg, &format!("devbox/claude/s1/{agent}")).end_reason;
+    assert_eq!((ended("a1"), ended("a2")), (Some(EndReason::SessionEnd), None));
+    assert_eq!(f.reg.list().len(), 3);
+
+    // It is kept as long as one below it lives.
+    let keep = OBS_ENDED_KEEP.as_millis() as u64;
+    f.process(PID, START);
+    f.reg.sweep(T0 + 10 + keep);
+    assert_eq!(f.reg.list().len(), 3);
+    let stop = json!({"agent_id": "a2", "agent_type": "x"});
+    f.reg.ingest(HOST, claude("s1", T0 + 20, "SubagentStop", stop), NOW).unwrap();
+    f.reg.sweep(T0 + 10 + keep);
+    let left: Vec<String> = f.reg.list().into_iter().map(|s| s.key).collect();
+    assert_eq!(left, ["devbox/claude/s1", "devbox/claude/s1/a2"]);
+}
+
+#[test]
+fn eviction_takes_a_parent_of_the_living_after_the_other_ended() {
+    let f = fx();
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            ("SubagentStart", json!({"agent_id": "a1", "agent_type": "x"})),
+        ],
+    );
+    let mut below = claude("s1", T0 + 3, "SubagentStart", json!({"agent_id": "a2", "agent_type": "x"}));
+    below["parent"] = json!({"harness": "claude", "session_id": "s1", "agent_id": "a1"});
+    f.reg.ingest(HOST, below, NOW).unwrap();
+    feed(&f.reg, &[("SubagentStop", json!({"agent_id": "a1"}))]);
+    // The others end later, and still go first.
+    for i in 0..2 * OBS_SESSIONS_MAX as u64 {
+        let sid = format!("n{i}");
+        for hook in ["SessionStart", "SessionEnd"] {
+            let mut ev = claude(&sid, T0 + 10 + i, hook, json!({}));
+            ev.as_object_mut().unwrap().remove("pid");
+            f.reg.ingest(HOST, ev, NOW).unwrap();
+        }
+    }
+    assert_eq!(f.reg.list().len(), OBS_SESSIONS_MAX);
+    let a1 = by_key(&f.reg, "devbox/claude/s1/a1");
+    assert_eq!(by_key(&f.reg, "devbox/claude/s1/a2").parent, Some(a1.id));
+}

@@ -1526,11 +1526,19 @@ An observed session is what the harnesses report about one agent session: a reco
 - `harness` matches `^[a-z0-9-]{1,32}$`. Every other field but `payload` is optional and may be `null`; unknown fields are ignored.
 - `at` is the sender's wall clock in ms; absent, or later than the server's, it is the server's.
 - `wbSession` is the sender's `$WB_SESSION`, kept only when it is a sid (`^[A-Za-z0-9_-]{1,64}$`): the agent runs under the hub as that session.
-- `parent` names the session that started this one: `{harness, session_id, host?}` in the envelope, with the same harness and session ID rules as the event itself.
+- `parent` names the session that started this one: `{harness, session_id, agent_id?, host?}` in the envelope, with the same harness and ID rules as the event itself.
+  `agent_id` names a helper of that session as the one that started it; when no record of that helper exists, the session stands for it.
   An omitted `host` means the reporting client's host; an explicit host must equal that same host, even if another host is known to Workbench.
   For a top-level session, the first report with a valid parent fixes its observed ID on the record, even if that parent has not been reported, has ended or has been removed.
   Later reports cannot change it; malformed references, self-parenting and references that would close a cycle through records already in the registry are ignored without refusing the event.
-  A report with `agent_id` ignores this field and its subagent still names its own top-level session as parent.
+  In a report with `agent_id`, `parent` can only name the reporting session itself, or with its own `agent_id` another helper of it; anything else is ignored.
+- A helper's parent is the agent that started it, at any depth, by the first of these that is known, and stays then:
+  1. the `parent` of a report; for a Claude Code session of its own host wb-web fills it in from `parentAgentId` in `agent-ID.meta.json` when the report has none;
+  2. the result of an `Agent` call, of the session or of any helper in it, that names the helper;
+  3. provisionally, the running `Agent` calls it can come from, by description or type, when one agent made them all;
+  4. provisionally, the session.
+
+  A provisional parent is replaced when 1 or 2 become known, also for records from before this rule.
 - `task` is an optional task reference with the same validation as `SpawnAcp.task` and the envelope's 2,048-byte string limit before trimming.
   A valid string replaces the previous task; an empty trimmed string clears it.
   An absent, null or invalid value leaves the task unchanged; the rest of the report is processed.
@@ -1672,7 +1680,9 @@ No hook tells when a task ends, so it is what was true at `at`, and every reader
 - a `start` from the same host, harness, pid and start time as another live top-level record ends that one `replaced`;
 - ending a top-level record ends its same-session subagents `parent_ended`, not any separate sessions that named it as their parent;
 - any event other than `end` makes an ended record live again;
-- an ended record is dropped `OBS_ENDED_KEEP` after `endedAt`. A host has at most `OBS_SESSIONS_MAX` records: at that many, its oldest ended one goes first, else its live one with the oldest `lastAt`. A host never makes room among another's records, so one that sends a flood of sessions loses only its own.
+- the result of a Claude Code `TaskStop` call ends the helper it names, for which no hook comes; the helpers below that one run on, and so do their records;
+- a `subagent_end` for a helper without a record is ignored: Claude Code sends one, and nothing before it, for steps it takes by itself, such as shortening a conversation;
+- an ended record is dropped `OBS_ENDED_KEEP` after `endedAt`. A host has at most `OBS_SESSIONS_MAX` records: at that many, its oldest ended one goes first, else its live one with the oldest `lastAt`. An ended record with a live one below it, at any depth, is not dropped for its age, and for room only after the other ended ones. A host never makes room among another's records, so one that sends a flood of sessions loses only its own.
 
 **Persistence.** `<stateDir>/observed.json` (0600, atomic), `{"v":1,"sessions":[…]}`, written at most every `OBS_SAVE_EVERY` while something changed, when a shutdown begins, and once more after the last request has ended; that last save is missed when connections outlive the shutdown grace. So prompt excerpts are on disk. A file that does not parse, or has another `v`, is renamed `observed.json.bad-<ms>` with a warning, and the registry starts empty. A sweep runs right after loading.
 The parent ID is saved with each record. Old stored records without `parent`, `attach` or the four repository fields load missing fields as null; responses always serialize them. Events without repository fields and old records group by `project`, unchanged.
@@ -1701,7 +1711,7 @@ A session has a short permanent number, as in a slip box: a main session a whole
   A session that an observed record joins (`wbSession`) is one agent with one number, whichever is known first; a second main session in the same place gets its own.
   A new session under an old sid (another `createdAt`) is another session.
 - A worker is numbered below the parent that is known at its first report; that parent gets a number too when it never reported.
-  A parent named later changes nothing.
+  A parent that becomes known later moves the row and leaves the number.
 - At the first start without the file, all sessions known then are numbered by the time they started, parents before workers.
   This waits up to 10 s for the hub; sessions that come meanwhile take part.
 - `<stateDir>/numbers.jsonl` (0600) holds a line `{"id":…,"number":[12,1],"in"?:"HOST/SID"}` for each session, `id` being the observed id or `SID@createdAt`, and is only ever appended to.
