@@ -162,6 +162,7 @@ mod tests {
             brain: None,
             feed: tx.clone(),
             observed: None,
+            trees: crate::tree::Reader::local(),
             git_metadata: Default::default(),
             board_lock: Default::default(),
             pages: Default::default(),

@@ -27,6 +27,7 @@ mod routes;
 mod rpc;
 mod sample;
 mod static_files;
+mod tree;
 mod util;
 mod websock;
 
@@ -83,6 +84,7 @@ pub struct App {
     pub feed: broadcast::Sender<FeedMsg>,
     /// The observed sessions (design §3.8.3); `None` without `api`.
     pub observed: Option<Observed>,
+    trees: tree::Reader,
     /// Local Git facts shared by all page/API surfaces.
     pub git_metadata: git_metadata::Cache,
     /// Serialises board provisioning and writes.
@@ -293,6 +295,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         brain,
         feed,
         observed,
+        trees: tree::Reader::local(),
         git_metadata: git_metadata::Cache::default(),
         board_lock: Arc::default(),
         pages: Pages::default(),

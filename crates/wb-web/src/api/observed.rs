@@ -17,6 +17,7 @@ pub fn routes() -> Router<ApiState> {
         .route("/events", post(ingest))
         .route("/observed", get(list))
         .route("/observed/{id}", get(one))
+        .route("/observed/{id}/tree", get(crate::tree::mesh))
 }
 
 /// Files one event with the client's host as both its source and the only allowed parent host.

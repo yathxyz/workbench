@@ -21,8 +21,8 @@ use wb_proto::hub::normalize_task;
 use wb_proto::state::State;
 
 use crate::util::{atomic_write, now_ms};
-pub(crate) use normalize::excerpt;
-use normalize::{Event, normalize, valid_session_id};
+use normalize::{Event, normalize};
+pub(crate) use normalize::{excerpt, valid_session_id};
 
 pub const OBS_SESSIONS_MAX: usize = 256;
 pub const OBS_TEXT_MAX: usize = 2 << 10;
@@ -409,7 +409,7 @@ fn derive(s: &ObservedSession, turn: Turn) -> State {
 }
 
 /// `"o_"` and the first 16 hex digits of sha256(`key`).
-fn id_of(key: &str) -> String {
+pub(crate) fn id_of(key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
     let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     format!("o_{hex}")

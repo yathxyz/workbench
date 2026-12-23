@@ -54,7 +54,7 @@ pub(super) struct Reported {
 }
 
 /// Whether `s` is a session id or agent id: `^[A-Za-z0-9._:-]{1,128}$`.
-pub(super) fn valid_session_id(s: &str) -> bool {
+pub(crate) fn valid_session_id(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
