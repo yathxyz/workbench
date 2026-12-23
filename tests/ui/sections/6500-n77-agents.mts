@@ -30,7 +30,7 @@ await section('N77', async () => {
       C.meshOpen(); await new Promise(r => setTimeout(r, 400));
       out.pane = { view: C.S.view, hidden: document.querySelector<HTMLElement>('#v-agents')!.hidden, sum: document.querySelector('#mesh-sum')!.textContent };
       out.groups = $$('#mesh-list .mesh-group').map(e => e.textContent).filter(t => t === 'beta' || t === 'alpha');
-      out.rows = $$('#mesh-list .mesh-row').filter(e => !!C.OBS[e.dataset.id!]).map(e => ({ id: e.dataset.id, cls: e.className, title: e.querySelector('b')!.textContent, sub: e.querySelector('.mesh-sub')!.textContent, d: e.style.getPropertyValue('--d'), card: !!e.querySelector('.mesh-canvas:not([hidden])') }));
+      out.rows = $$('#mesh-list .mesh-row').filter(e => !!C.OBS[e.dataset.id!]).map(e => ({ id: e.dataset.id, cls: e.className, title: e.querySelector('b')!.textContent, sub: e.querySelector('.mesh-main')!.textContent, d: e.style.getPropertyValue('--d'), card: !!e.querySelector('.mesh-canvas:not([hidden])') }));
       out.ids = ids;
       document.querySelector<HTMLElement>(`#mesh-list .mesh-row[data-id="${ids.a2}"]`)!.click();
       out.detail = document.querySelector('#mesh-detail')?.textContent; out.sameRow = document.querySelector('#mesh-list .mesh-row.on')?.getAttribute('data-id');
@@ -76,7 +76,7 @@ await section('N77', async () => {
     const stop = (tasks: Record<string, unknown>[]) => claude({ hook_event_name: 'Stop', background_tasks: tasks });
     const said = async (state: SessionState, agentsOnly?: boolean) => {
       const id = await until(() => D.evaluate(({ state, agentsOnly }) => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1' && o.state === state && o.background?.agentsOnly === agentsOnly)?.id, { state, agentsOnly }), 8000);
-      return D.evaluate((id: string) => { const C = window.__canvas; C.meshOpen(id); const row = document.querySelector(`#mesh-list .mesh-row[data-id="${id}"]`); return { sub: row?.querySelector('.mesh-sub')?.textContent || '', dot: row?.querySelector('.dot')?.className || '', detail: document.querySelector('#mesh-detail')?.textContent || '' }; }, id || '');
+      return D.evaluate((id: string) => { const C = window.__canvas; C.meshOpen(id); const row = document.querySelector(`#mesh-list .mesh-row[data-id="${id}"]`); return { sub: row?.querySelector('.mesh-main')?.textContent || '', dot: row?.querySelector('.dot')?.className || '', detail: document.querySelector('#mesh-detail')?.textContent || '' }; }, id || '');
     };
     await claude({ hook_event_name: 'UserPromptSubmit', prompt: 'test it' });
     await stop([{ id: 'b1', type: 'shell', status: 'running', description: 'Run the tests', command: 'TOKEN=x make test' }]);

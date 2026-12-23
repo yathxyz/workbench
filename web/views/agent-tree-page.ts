@@ -1,124 +1,186 @@
-// A page is a window of source records plus their owners, not a slice of a
-// pre-indented transcript. In particular a result can arrive many calls later.
-// An id is a position in one index of the transcript and can change when that is
-// rebuilt (another generation). The key names the same entry in all of them.
+// The loaded part of a transcript: one unbroken run of its records, which grows at
+// both ends, plus the owners and workers of those records. The reader sees turns, the
+// agent's steps in them, and the calls of each step. An id is a position in one index
+// of the transcript and can change when that is rebuilt (another generation). The key
+// names the same entry in all of them, so everything the reader did hangs on keys.
+export type Does = 'read' | 'search' | 'edit' | 'run' | 'web' | 'message' | 'helper' | 'other';
+export interface Doing { label: string; does?: Does; summary: string; at?: number; done: boolean }
 export interface TreeNode {
-  id: number; key: string; parent: number | null;
+  id: number; key: string; parent: number | null; step?: number;
   kind: 'turn' | 'message' | 'tool' | 'result' | 'agent' | 'error' | 'gap' | 'note';
-  label: string; summary: string; body: boolean; children: number; errors: number; open: number;
-  question: boolean; edit: boolean; error: boolean; branch?: number; agent?: string; observed?: string;
+  does?: Does; label: string; summary: string; text?: string; body: boolean; children: number; errors: number; open: number;
+  question: boolean; edit: boolean; error: boolean; at?: number; took?: number; state?: 'done' | 'failed' | 'running';
+  doing?: Doing; branch?: number; agent?: string; observed?: string;
 }
+export interface AgentHead { name: string; type?: string; state?: string; doing?: Doing; trail: { name: string; observed: string; agent?: string }[] }
 export interface TreePage {
-  revision: string; total: number; target: number | null; nodes: TreeNode[]; ancestors: TreeNode[];
+  revision: string; total: number; target: number | null; nodes: TreeNode[]; ancestors: TreeNode[]; agent: AgentHead;
   reset: boolean; notice?: string;
 }
-export interface BodyChunk { text: string; next: number | null }
-export interface ChildPage { parent: number; after: number[] }
-export interface TreeRow { node: TreeNode; depth: number; expanded: boolean; missing: number }
+export interface Hit { node: TreeNode; line: string; marks: number[]; turn?: { id: number; key: string; summary: string } }
+export interface Chunk { text: string; next: number | null }
+export interface Part extends Chunk { id: number; title: string }
+/* The whole text of a row, or its stored records. */
+export interface Detail { raw: boolean; parts: Part[]; children: number }
+/* Finished steps without words, or the calls after a step's words, on one line. */
+export interface Run { tools: TreeNode[]; steps: number; cut: boolean; open: boolean }
+/* One visible row. A run's id is the negative of its first call's. */
+export interface Line {
+  id: number; node: TreeNode; level: number;
+  start: boolean;       // the first row of a step
+  folded?: boolean;     // a turn's
+  run?: Run;
+  results?: TreeNode[]; // of a call
+  more?: number;        // workers of this call not loaded
+  above?: number;       // records before the window, which begins here
+}
+
+const WINDOW = 2000;
+const isWorker = (n: TreeNode) => n.kind === 'agent' || n.id >= 1e9;
 
 export class TreeWindow {
   revision = '';
   total = 0;
   seen = 0;
-  first = 0;
+  first = 1;
   last = 0;
   point = 0;
   notice = '';
   follow = false;
-  scope?: ChildPage;
+  head?: AgentHead;
   readonly nodes = new Map<number, TreeNode>();
-  readonly bodies = new Map<number, BodyChunk & { offsets: number[] }>();
-  readonly folds = new Map<string, boolean>();
-  private readonly path = new Set<number>();
+  readonly details = new Map<string, Detail>();
+  readonly folded = new Set<string>();   // turns
+  readonly opened = new Set<string>();   // calls whose run is open
+  /* The row that shows a record: itself, its call, its run or its turn. */
+  readonly place = new Map<number, number>();
+  // The step in progress stays unfolded. This moves with a follower only: a fold that
+  // closed under a parked reader would pull the text away.
+  private tail = Infinity;
 
-  // A move among visible rows doesn't change any folds. A jump reveals only
-  // its owners, overriding even a manual fold if it would hide the destination.
-  private reveal(id: number) {
-    this.path.clear();
-    const node = this.nodes.get(id);
-    if (node?.kind === 'turn') this.path.add(id);
-    for (let p = node?.parent; p; p = this.nodes.get(p)?.parent) {
-      this.path.add(p); this.folds.delete(this.nodes.get(p)?.key ?? '');
-    }
+  replace(page: TreePage, point: number) {
+    if (!this.revision) this.seen = page.total;
+    this.nodes.clear(); this.tail = Infinity;
+    for (const n of [...page.ancestors, ...page.nodes]) this.nodes.set(n.id, n);
+    this.first = page.nodes[0]?.id ?? 1; this.last = page.nodes.at(-1)?.id ?? 0;
+    this.total = page.total; this.revision = page.revision; this.head = page.agent;
+    this.notice = page.notice ?? ''; this.point = point;
+    if (this.last === this.total) { this.settle(); this.seen = this.total; }
   }
 
-  ancestors(id = this.point): TreeNode[] {
-    const path: TreeNode[] = [];
-    for (let n = this.nodes.get(id); n; n = n.parent ? this.nodes.get(n.parent) : undefined) path.push(n);
-    return path.reverse();
+  // Keeps the revision: this page tells nothing of what changed outside it.
+  extend(page: TreePage): boolean {
+    const from = page.nodes[0]?.id ?? 0, to = page.nodes.at(-1)?.id ?? 0, up = from < this.first;
+    if (!from || from > this.last + 1 || to < this.first - 1) return false;
+    for (const n of [...page.ancestors, ...page.nodes]) this.nodes.set(n.id, n);
+    this.first = Math.min(this.first, from); this.last = Math.max(this.last, to);
+    this.total = Math.max(this.total, this.last);
+    this.trim(up);
+    if (this.last === this.total && this.tail === Infinity) this.settle();
+    return true;
   }
 
-  replace(page: TreePage, point: number, scope?: ChildPage) {
-    this.nodes.clear();
-    for (const n of page.ancestors) this.nodes.set(n.id, n);
-    for (const n of page.nodes) this.nodes.set(n.id, n);
-    this.scope = scope;
-    this.first = page.nodes[0]?.id ?? 0; this.last = page.nodes.at(-1)?.id ?? 0;
-    for (const id of this.bodies.keys()) if (this.revision !== page.revision || !this.nodes.has(id)) this.bodies.delete(id);
-    if (!this.revision || point === page.total) this.seen = page.total;
-    this.total = page.total; this.revision = page.revision; this.notice = page.notice ?? '';
-    this.point = point; this.reveal(point);
-  }
-
-  // Don't insert new rows above or below a parked viewport. Still update the
-  // existing summaries and folded counts. A follower keeps just the last page
-  // and its owners, including owners carried across the page boundary.
+  // New records join a window that reaches the end; the reader stays where he is.
   update(delta: TreePage): boolean {
-    const advance = this.follow && delta.total > this.total;
+    const end = this.last === this.total;
     let changed = false;
-    const merge = (n: TreeNode) => {
-      if (!advance && !this.nodes.has(n.id)) return;
-      if (!n.body) this.bodies.delete(n.id);
+    for (const n of [...delta.ancestors, ...delta.nodes]) {
+      if (!end && !this.nodes.has(n.id) && !(isWorker(n) && this.nodes.has(n.parent!))) continue;
       this.nodes.set(n.id, n); changed = true;
-    };
-    delta.ancestors.forEach(merge); delta.nodes.forEach(merge);
-    this.revision = delta.revision; this.total = delta.total;
-    if (delta.notice) this.notice = delta.notice;
-    if (advance) {
-      this.last = this.point = this.seen = this.total;
-      this.first = Math.max(1, this.total - 63);
-      const keep = new Set<number>();
-      for (let id = this.first; id <= this.last; id++) keep.add(id);
-      // Set iteration includes newly discovered ancestors and fork points.
-      for (const id of keep) {
-        const node = this.nodes.get(id);
-        if (node?.parent) keep.add(node.parent);
-        if (node?.branch) keep.add(node.branch);
-      }
-      for (const id of this.nodes.keys()) if (!keep.has(id)) { this.nodes.delete(id); this.bodies.delete(id); }
-      this.reveal(this.point);
-    } else if (changed) {
-      // Resolving a question can make its tool eligible for automatic folding.
-      // It must not fold over a reader who moved into it in the meantime.
-      for (let p = this.nodes.get(this.point)?.parent; p; p = this.nodes.get(p)?.parent) this.path.add(p);
+    }
+    this.revision = delta.revision; this.total = delta.total; this.head = delta.agent;
+    this.notice = delta.notice ?? this.notice;
+    if (end) this.last = this.total;
+    if (this.follow && end) {
+      if (this.seen !== this.total) this.point = this.total;
+      this.seen = this.total; this.settle(); this.trim(false);
     }
     return changed;
   }
 
-  rows(): TreeRow[] {
-    const groups = new Map<number, TreeNode[]>();
-    for (const n of this.nodes.values()) {
-      const parent = n.parent && this.nodes.has(n.parent) ? n.parent : 0;
-      const group = groups.get(parent);
-      if (group) group.push(n); else groups.set(parent, [n]);
+  private settle() {
+    let id = this.last;
+    while (id >= this.first && !this.nodes.get(id)?.step) id--;
+    this.tail = this.nodes.get(id)?.step ?? Infinity;
+  }
+
+  private trim(bottom: boolean) {
+    if (this.last - this.first < WINDOW) return;
+    if (bottom) this.last = this.first + WINDOW - 1; else this.first = this.last - WINDOW + 1;
+    const keep = new Set<number>();
+    for (let id = this.first; id <= this.last; id++) keep.add(id);
+    // Set iteration includes the owners found on the way.
+    for (const id of keep) { const parent = this.nodes.get(id)?.parent; if (parent) keep.add(parent); }
+    for (const [id, n] of this.nodes) if (!keep.has(id) && !(isWorker(n) && keep.has(n.parent!))) this.nodes.delete(id);
+  }
+
+  // A jump opens what hides its destination.
+  reveal(id: number) {
+    for (let n = this.nodes.get(id); n; n = n.parent ? this.nodes.get(n.parent) : undefined) {
+      if (n.kind === 'tool' && !n.errors) this.opened.add(n.key);
+      if (n.id !== id) this.folded.delete(n.key);
     }
-    const rows: TreeRow[] = [];
-    const visit = (parent: number, depth: number) => {
-      const group = groups.get(parent); if (!group) return;
-      // Forks sit above the continuation, without turning a linear conversation
-      // into a staircase. Only parent edges determine ownership and folding.
-      group.sort((a, b) => (a.branch ?? a.id) - (b.branch ?? b.id) || a.id - b.id);
-      for (const n of group) {
-        const kids = groups.get(n.id);
-        const automatic = this.path.has(n.id) || (!n.branch && n.kind !== 'turn' &&
-          (n.kind !== 'tool' || !!n.errors || !!n.open || !!kids?.some(k => k.kind === 'agent')));
-        const expanded = !!n.children && (this.folds.get(n.key) ?? automatic);
-        const level = depth + Number(!!n.branch);
-        rows.push({ node: n, depth: level, expanded, missing: n.children - (kids?.length ?? 0) });
-        if (expanded) visit(n.id, level + Number(n.kind === 'turn' || n.kind === 'tool'));
-      }
+  }
+
+  lines(): Line[] {
+    this.place.clear();
+    const seen = new Set<TreeNode>(), kids = new Map<number, TreeNode[]>(), tops: TreeNode[] = [];
+    const add = (n: TreeNode) => {
+      if (seen.has(n)) return;
+      seen.add(n);
+      const owner = n.parent ? this.nodes.get(n.parent) : undefined;
+      if (!owner) { tops.push(n); return; }
+      add(owner);
+      const group = kids.get(owner.id);
+      if (group) group.push(n); else kids.set(owner.id, [n]);
     };
-    visit(0, 0);
-    return rows;
+    for (let id = this.first; id <= this.last; id++) { const n = this.nodes.get(id); if (n) add(n); }
+    for (const n of this.nodes.values()) if (isWorker(n) && seen.has(this.nodes.get(n.parent!)!)) add(n);
+    const order = (a: TreeNode, b: TreeNode) => a.id - b.id;
+    tops.sort(order); for (const group of kids.values()) group.sort(order);
+
+    const out: Line[] = [];
+    let above = this.first > 1 ? this.first - 1 : 0;
+    const emit = (line: Line, ...shows: TreeNode[]) => {
+      if (above && line.node.id >= this.first) { line.above = above; above = 0; }
+      out.push(line);
+      for (const n of [line.node, ...shows]) this.place.set(n.id, line.id);
+    };
+    const call = (n: TreeNode, level: number, start: boolean) => {
+      const own = kids.get(n.id) ?? [], workers = own.filter(isWorker), results = own.filter(k => !isWorker(k));
+      const alone = workers.length === 1 && /^(agent|task)$/i.test(n.label);
+      if (!alone) emit({ id: n.id, node: n, level, start, results, more: workers.length >= 64 ? n.children - own.length : 0 }, ...results);
+      workers.forEach((w, i) => emit({ id: w.id, node: w, level: alone ? level : level + 1, start: start && alone && !i }, ...(alone ? [n, ...results] : [])));
+    };
+    for (const top of tops) {
+      const own = kids.get(top.id) ?? [], folded = this.folded.has(top.key), heads = top.kind === 'turn' || !!own.length;
+      if (top.kind === 'tool') { call(top, 0, true); continue; }
+      emit({ id: top.id, node: top, level: 0, start: !!top.step, folded: heads ? folded : undefined });
+      if (folded) { for (const n of own) for (const k of [n, ...(kids.get(n.id) ?? [])]) this.place.set(k.id, top.id); continue; }
+      const loud = new Set(own.filter(n => n.kind === 'tool' && (!n.state || n.open || n.branch || kids.get(n.id)?.some(isWorker))).map(n => n.step));
+      let run: TreeNode[] = [], step: number | undefined;
+      const flush = () => {
+        const tools = run; run = [];
+        if (!tools.length) return;
+        const first = tools[0], fold = tools.length > 1, open = tools.some(n => this.opened.has(n.key));
+        if (fold) {
+          const run = { tools, open, steps: new Set(tools.map(n => n.step)).size,
+            cut: first.id <= this.first && this.first > 1 || tools.at(-1)!.id >= this.last && this.last < this.total };
+          emit({ id: -first.id, node: first, level: 1, start: true, run }, ...tools.flatMap(n => [n, ...(kids.get(n.id) ?? [])]));
+        }
+        // What failed is in sight even when its step is folded.
+        let last: number | undefined;
+        for (const n of tools) if (!fold || open || n.errors) { call(n, fold ? 2 : 1, n.step !== last); last = n.step; }
+      };
+      for (const n of own) {
+        if (n.kind === 'tool' && !loud.has(n.step) && n.step! < this.tail) { run.push(n); step = n.step; continue; }
+        flush();
+        const start = !!n.step && n.step !== step;
+        if (n.kind === 'tool') call(n, 1, start); else emit({ id: n.id, node: n, level: 1, start });
+        step = n.step ?? step;
+      }
+      flush();
+    }
+    return out;
   }
 }

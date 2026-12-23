@@ -7,8 +7,10 @@ import { webUrlOk } from '../cards/create';
 import { PtyBackend } from '../cards/terminal';
 import { $, clamp, el } from '../core/dom';
 import { live, S } from '../core/state';
+import { openPicker } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
 import { mountAgentTree, type AgentTree } from './agent-tree';
+import { ago as agoShort } from './agent-tree-rows';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
@@ -60,7 +62,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: o.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: o.repoRoot || null, worktree: o.worktree || null, branch: o.branch || null,
-      parent: o.parent || sess?.parent || null, title: o.title, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
+      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
       since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [] };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
@@ -69,7 +71,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
       task: s.acp?.task ?? null,
       repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
-      title: s.acp?.title || card?.name || (s.kind === 'pty' ? s.sid : agent), state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
+      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
   }
   for (const r of rows.values()) aliases.set(r.id, r);
   const parents = new Map<string, MeshRow>();
@@ -97,24 +99,35 @@ export const meshName = (r: { harness: string; project: string }): string => r.h
 export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
 // A session whose turn is over but whose background work still ran, as of its last stop: nothing tells when that work ends.
 const meshState = (r: MeshRow): string => r.state !== 'background' ? r.state.replace(/_/g, ' ') : r.obs?.background?.agentsOnly ? 'waiting on another agent' : 'waiting on a process';
-const agoShort = (t: number): string => { const s = Math.max(0, Date.now() - t) / 1000; return s < 60 ? 'now' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
 // What a session is doing, in one line.
 export function meshDoing(r: MeshRow): string {
   const o = r.obs, p = o?.pending, line = (...xs: (string | null | undefined)[]) => xs.filter(Boolean).join(' ').split('\n')[0].slice(0, 120);
   if (!r.live) return 'ended' + (o?.endReason && o.endReason !== 'session_end' ? ' (' + o.endReason.replace(/_/g, ' ') + ')' : '');
   if (ACP_BAD.has(r.state)) { const what = line(p?.tool, p?.input || p?.message) || line(r.sess?.acp?.pending?.[0]?.title) || line(r.sess?.fault?.message); return meshWants(r.state) + (what ? ': ' + what : ''); }
-  if (r.state === 'running') return o?.tool ? line(o.tool.name, o.tool.input) : 'working';
+  if (r.state === 'running') return line(o?.doing) || (o?.tool ? line(o.tool.name, o.tool.input) : 'working');
   const b = r.state === 'background' && o?.background;
   if (b) return meshState(r) + ' as of ' + hhmm(b.at) + ': ' + line(b.tasks[0].description || b.tasks[0].type) + (b.total > 1 ? ' and ' + (b.total - 1) + ' more' : '');
   return r.state === 'done' ? 'finished' : meshState(r);
+}
+// Every agent at any depth, for the finder and the palette. `ahead` is what an agent that
+// works or waits scores before one that is idle, and that one before an ended one.
+export function agentItems(ahead = 2): PaletteItem[] {
+  if (!context) return [];
+  const rank = (r: MeshRow) => !r.live ? 0 : meshSeverity(r) < 5 ? 2 : 1;
+  return meshFlat().sort((a, b) => rank(b) - rank(a) || b.at - a.at).map(r => ({
+    k: r.live ? meshState(r) : 'ended', l: r.title, score: rank(r) * ahead,
+    s: [r.obs?.agentType !== r.title && r.obs?.agentType, r.project, r.host, agoShort(r.at)].filter(Boolean).join(' · '),
+    facts: [r.obs?.agentType, r.task, r.project, r.repo, r.host, r.harness, r.live ? meshState(r) : 'ended', r.branch].filter(Boolean).join(' '),
+    run: () => r.obs ? context.open('agents', { kind: 'agent-tree', id: r.obs.id }) : meshOpen(r.id),
+  }));
 }
 function meshRowEl(r: MeshRow): HTMLElement {
   const row = el('div', 'mesh-row'), main = el('div', 'mesh-main'), sub = el('span', 'mesh-sub'), details = el('span', 'mesh-context');
   const toggle = el('button', 'mini mesh-collapse'), go = el('button', 'mini mesh-canvas', '↗');
   row.dataset.id = r.id; row.setAttribute('role', 'listitem');
   details.append(el('span', 'mesh-repo'), el('span', 'mesh-worktree'), el('span', 'mesh-branch'));
-  sub.append(details, el('span', 'mesh-harness'), ' · ', el('span', 'mesh-model'), el('span', 'mesh-doing'));
-  main.append(el('b'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
+  sub.append(details, el('span', 'mesh-harness'), el('span', 'mesh-model'), el('span', 'mesh-state'));
+  main.append(el('b'), el('span', 'mesh-doing'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
   toggle.dataset.command = 'wb-agents-toggle-descendants'; toggle.dataset.commandArg = r.id;
   toggle.onclick = e => {
     e.stopPropagation();
@@ -152,9 +165,12 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showRepo: boolean
   };
   set('b', r.title, r.title); set('.mesh-at', agoShort(r.at));
   set('.mesh-task', r.task || '', r.task || '');
-  const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType ? r.harness + '/' + r.obs.agentType : r.harness;
-  set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? meshShort(model) + ' · ' : '', model);
-  set('.mesh-doing', [...(depth ? [] : ['@' + r.host]), meshDoing(r)].join(' · '));
+  const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType && r.obs.agentType !== r.title ? r.harness + '/' + r.obs.agentType : r.harness;
+  set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? ' · ' + meshShort(model) : '', model);
+  // What it does now has its own line; that it is over needs none.
+  const doing = meshDoing(r), busy = r.live && meshSeverity(r) < 5;
+  set('.mesh-doing', busy ? doing : '', busy ? doing : '');
+  set('.mesh-state', [...(depth ? [] : ['@' + r.host]), ...(busy ? [] : [doing])].map(s => ' · ' + s).join(''));
   const worktree = r.worktree?.replace(/\/+$/, '').split('/').pop() || '', branch = r.branch && r.branch !== r.worktree ? r.branch : '';
   set('.mesh-repo', showRepo ? meshShort(r.repo) + ' · ' : '', r.repo);
   set('.mesh-worktree', worktree ? meshShort(worktree) + ' · ' : '', r.worktree || '');
@@ -547,6 +563,7 @@ export function mountAgents(ctx: ViewContext): void {
   command('wb-agents-enter', 'Open or focus the selected session', meshEnter, 'RET');
   command('wb-agents-back', 'Go back to the session list', meshBack, 'ESC');
   command('wb-agents-source', 'Switch between Transcript and Terminal', meshSwitchSource, 't');
+  command('wb-agents-find', 'Find an agent', () => openPicker('Find an agent by name, type, task, project, host or state', agentItems(1000)), '/');
   command('wb-agents-group', 'Group sessions by task or repository', meshToggleGrouping, 'g');
   commands.register('wb-agents-focus-request', 'Agents: Inspect the current request', () => {
     const b = meshViewer()?.backend;
@@ -616,6 +633,9 @@ export function mountAgents(ctx: ViewContext): void {
   }, undefined, () => !!killTarget(), 'agents');
   ctx.commands.register('wb-agents-open-terminal', 'Agents: Open terminal', meshOpenManualTerminal, undefined, hasRow, 'agents');
   ctx.commands.register('wb-agents-retry-terminal', 'Agents: Retry terminal attachment', meshRetryTerminal, undefined, hasRow, 'agents');
+  const find = $('#mesh-find')!;
+  find.dataset.command = find.dataset.keyTip = 'wb-agents-find';
+  find.addEventListener('click', () => runCommand('wb-agents-find'), { signal });
   ended.dataset.command = 'wb-agents-toggle-ended'; meshByTask.dataset.command = 'wb-agents-group';
   ended.addEventListener('change', () => { ended.checked = MESH.ended; runCommand('wb-agents-toggle-ended'); }, { signal });
   meshByTask.addEventListener('change', () => { meshByTask.checked = !meshByTask.checked; runCommand('wb-agents-group'); }, { signal });

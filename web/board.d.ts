@@ -452,6 +452,7 @@ interface ObservedSession {
   startedAt: number; lastAt: number; endedAt: number | null;
   endReason: null | 'session_end' | 'process_gone' | 'silent' | 'replaced' | 'parent_ended';
   tool: { name: string; input: string | null } | null;
+  doing?: string;                      // the headline of its turn's newest call, kept between two calls
   pending: { kind: 'permission' | 'question'; tool: string | null; input: string | null; message: string | null; at: number } | null;
   // what its last stop, at `at`, left running; `since` is the first stop that named the task
   background: { at: number; agentsOnly: boolean; total: number; tasks: { type: string; description: string | null; since: number }[] } | null;
@@ -473,6 +474,7 @@ type PtyExitReason = 'exited' | 'killed' | 'hub_restart' | 'spawn_failed';
 /* The hub's facts about one session, PTY or ACP (SESS[sid]). */
 interface SessionSummary {
   sid: string; kind: 'pty' | 'acp'; host: string;
+  title?: string;                      // what every list calls it: the server decides
   createdAt: number; updatedAt: number; alive: boolean; viewers: number; cwd: string | null;
   parent?: string | null;
   projectRoot?: string | null; project?: string | null;
@@ -641,9 +643,11 @@ interface PaletteItem {
   k?: string;                          // its kind or group (a picker's plain choices have none)
   l: string;                           // its label
   s?: string;                          // a secondary line
+  facts?: string;                      // what else a search matches, for less than the label
   name?: string; argument?: string | number; place?: BoardPoint | null;
   run?: () => unknown;
-  score?: number; keepOpen?: boolean;
+  score?: number;                      // added to its match
+  keepOpen?: boolean;
   idx?: number[];                      // the label's characters fuzzy() matched
 }
 /* A bar across the top of the board (BARS, line 354): text and its buttons, each a handler or a URL. */

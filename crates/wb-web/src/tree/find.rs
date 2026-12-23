@@ -1,7 +1,7 @@
 //! Fuzzy search over an index. The weights are those of the palette's `fuzzy`
-//! (web/shell/palette.ts), so both rank alike: runs, word starts and prefixes win.
-//! Unlike a title, a long text holds almost any letters in order, so a word's
-//! letters must also stay close together.
+//! (web/shell/palette.ts): runs, word starts and prefixes win.
+//! Unlike a title, a long text holds almost any letters in order. So a word's letters
+//! must stay close together, and a word found whole counts far above strewn letters.
 use serde::Serialize;
 
 use super::Node;
@@ -71,7 +71,7 @@ fn best(word: &[char], text: &[char]) -> Option<(f32, Vec<usize>)> {
             if marks.last().is_some_and(|last| last + 1 == i) {
                 score += 5.0;
             }
-            if i == 0 || text[i - 1].is_whitespace() || "/-_›.:#@(".contains(text[i - 1]) {
+            if i == 0 || !text[i - 1].is_alphanumeric() {
                 score += 8.0;
             }
             marks.push(i);
@@ -84,9 +84,11 @@ fn best(word: &[char], text: &[char]) -> Option<(f32, Vec<usize>)> {
         if marks.len() < word.len() || (word.len() > 2 && score < word.len() as f32 * 3.0) {
             continue;
         }
-        if start == 0 && marks.len() == marks[marks.len() - 1] + 1 {
-            score += 12.0;
+        let gaps = marks[marks.len() - 1] - start + 1 - word.len();
+        if gaps == 0 {
+            score += word.len() as f32 * 3.0 + if start == 0 { 12.0 } else { 0.0 };
         }
+        score -= gaps as f32 * 0.5;
         score -= text.len().min(200) as f32 * 0.03 + start.min(60) as f32 * 0.2;
         if best.as_ref().is_none_or(|(s, _)| score > *s) {
             best = Some((score, marks));
@@ -131,9 +133,12 @@ mod tests {
     fn letters_in_order_with_gaps_and_words_in_any_order() {
         assert!(score("wgtest", "Run the WireGuard test").is_some());
         assert!(score("test wire", "Run the WireGuard test").is_some());
+        assert!(score("bttn", "a literal <button>").is_some());
         assert!(score("tsetgw", "Run the WireGuard test").is_none());
         assert!(score("wgtest nix", "Run the WireGuard test").is_none());
         assert!(score("test", "The test passed") > score("test", "The best attempt"));
+        let strewn = "Merge Workbench, tag both releases";
+        assert!(score("worktree", "All four worktrees are clean") > score("worktree", strewn));
         assert!(score("eater", "the last time she wrote").is_none());
         // The letters are there, but a paragraph apart.
         let far = format!("w{}g{}test", " ".repeat(40), " ".repeat(40));
