@@ -50,6 +50,7 @@ fn summary(sid: &str, head_seq: u64) -> Summary {
             head_seq,
             seen_seq: 0,
             title: None,
+            brief: None,
             mode_id: Some("default".into()),
             config_options: None,
             managed_worktree: None,
@@ -442,7 +443,7 @@ async fn hello_carries_state_and_session_and_info_omits_an_unchanged_session() {
                 "seenSeq": 0, "title": null, "modeId": "default",
                 "configOptions": null, "workerClone": false,
             },
-            "state": state,
+            "state": state, "title": "claude · src",
             "repoRoot": null, "repo": null, "worktree": null, "branch": null,
             "projectRoot": null, "project": "src",
         })

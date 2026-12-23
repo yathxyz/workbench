@@ -5,6 +5,7 @@ import { folderPath, fullPath, kidsOf, stashed } from '../canvas/layout';
 import { jumpBuffer, jumpNode, PLACE } from '../canvas/nodes';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { $, $$, clamp, el, GRID } from '../core/dom';
+import { readNumber } from '../core/number';
 import { frameList, live, nodeList, pathOf, S } from '../core/state';
 import { bufferAddress, colIndex, fmtAddr, resolveBufferAddress } from '../pages/address';
 import { openPage } from '../pages/links';
@@ -13,6 +14,7 @@ import { toast } from './chrome';
 import { type ClipboardTarget, clipboardTargetAt, withClipboardTarget } from './clipboard-actions';
 import { rows, shortcuts } from './host-keys';
 import { viewCommands } from './view-commands';
+import { agentItems } from '../views/agents';
 import { askEditorPage, edOpen } from '../views/editor';
 import { setView, VIEW } from '../views/switch';
 
@@ -30,6 +32,19 @@ export function fuzzy(q: string, s: string): { score: number; idx: number[] } | 
   if (qi < q.length) return null;
   if (t.startsWith(q)) score += 12;
   return { score: score - t.length * 0.03 - idx[0] * 0.2, idx };
+}
+// Several words narrow a search: each must match the label, or for less the item's facts.
+function fuzzyItem(q: string, it: PaletteItem): ReturnType<typeof fuzzy> {
+  const whole = fuzzy(q, it.l);
+  if (whole) return whole;
+  const words = q.split(/\s+/), out = { score: 0, idx: [] as number[] };
+  if (words.length === 1 && !it.facts) return null;
+  for (const word of words) {
+    const m = fuzzy(word, it.l), fact = m || !it.facts ? null : fuzzy(word, it.facts);
+    if (!m && !fact) return null;
+    out.score += m ? m.score : fact!.score / 2; out.idx.push(...m?.idx ?? []);
+  }
+  return out;
 }
 export function cmd(name: `wb-${string}`, title: string, run: () => unknown, when?: () => unknown): void {
   viewCommands.register(name, title, run, undefined, when);
@@ -72,6 +87,7 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
     for (const a of pageAnchors(n)) if (a.label) cands.push({ k: 'anchor', l: `${n.name}#${a.label}`, s: fmtAddr(bufferAddress(n, pst, a.pos)), run: () => jumpBuffer(n, a.pos) });
   }
   for (const [name, v] of Object.entries(S.views)) cands.push({ k: 'view', l: name, s: `saved view · ${Math.round(v.z * 100)}%`, run: onCanvas(() => { leaveFocus(); pushHistory(); animateTo(v); }) });
+  cands.push(...agentItems());
   if (!ql) {
     const recent: PaletteItem[] = [];
     if (commands.length) for (const name of recentCommandNames()) {
@@ -99,13 +115,15 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
 }
 function rank(list: PaletteItem[], ql: string, searchNames = false): PaletteItem[] {
   if (!ql) return list.slice(0, 60);
-  const scored: (PaletteItem & { score: number })[] = [];
+  const scored: (PaletteItem & { score: number })[] = [], number = readNumber(ql);
   for (const it of list) {
-    const title = fuzzy(ql, it.l);
+    if (number && it.number === number) { scored.push({ ...it, score: 1e6 }); continue; }
+    if (number && it.number !== undefined) continue;   // a number is that agent or none
+    const title = fuzzyItem(ql, it);
     const name = searchNames && it.name && it.name !== it.l ? fuzzy(ql, it.name) : null;
     const nameScore = name ? name.score + (ql === it.name ? 30 : -1) : -Infinity;
     if (nameScore > (title?.score ?? -Infinity)) scored.push({ ...it, s: it.s ?? it.name, score: nameScore });
-    else if (title) scored.push({ ...it, idx: title.idx, score: title.score + (it.name ? 0 : 0.5) });
+    else if (title) scored.push({ ...it, idx: title.idx, score: title.score + (it.name ? 0 : 0.5) + (it.score ?? 0) });
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, 60);
 }
@@ -151,7 +169,7 @@ export function closeOverlays() {
   });
   const p = PLACE.at; if (p) setTimeout(() => { if (PLACE.at === p) PLACE.at = null; });   // a pick made from the closing palette runs first
 }
-function hl(text: string, idx?: number[]): DocumentFragment {
+export function hl(text: string, idx?: number[]): DocumentFragment {
   const f = document.createDocumentFragment(); if (!idx?.length) { f.append(text); return f; }
   const set = new Set(idx); let buf = '';
   for (let i = 0; i < text.length; i++) {
@@ -165,12 +183,14 @@ export function renderPalette() {
   palItems.forEach((it, i) => {
     const d = el('div', 'pi' + (i === palSel ? ' sel' : '')); d.setAttribute('role', 'option');
     d.innerHTML = '<span class="k"></span><span class="l"></span><span class="s"></span><kbd class="pk"></kbd>';
-    $('.k', d)!.textContent = it.k || ''; $('.l', d)!.append(hl(it.l, it.idx)); $('.s', d)!.textContent = it.s || '';
+    $('.k', d)!.textContent = it.k || ''; $('.l', d)!.append(...(it.number ? [el('span', 'num', it.number)] : []), hl(it.l, it.idx)); $('.s', d)!.textContent = it.s || '';
     if (it.name) d.dataset.command = it.name;
     d.onclick = () => runItem(it);
     list.append(d);
   });
-  if (!palItems.length) list.append(Object.assign(el('div', 'pal-hint'), { innerHTML: 'No match. Type <code>&gt;</code> for commands, or a path, <code>Folder/B3</code>, <code>page › heading ¶2</code>, <code>page#anchor</code>, <code>@x,y</code>.' }));
+  const number = PICK?.items.some(it => it.number !== undefined) && readNumber(($('#pal-in') as HTMLInputElement).value);
+  if (!palItems.length && number) list.append(el('div', 'pal-hint', `No such session: ${number}.`));
+  else if (!palItems.length) list.append(Object.assign(el('div', 'pal-hint'), { innerHTML: 'No match. Type <code>&gt;</code> for commands, or a path, <code>Folder/B3</code>, <code>page › heading ¶2</code>, <code>page#anchor</code>, <code>@x,y</code>.' }));
   refreshPaletteKeys();
 }
 async function runItem(it: PaletteItem) {

@@ -336,6 +336,18 @@ async fn ask<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)
 }
 
+/// The title of the record that `reference` names: an id, or `scheme:value`.
+pub(super) async fn title(brain: &Brain, reference: &str) -> Result<Option<String>, Error> {
+    #[derive(Deserialize)]
+    struct Titled {
+        title: Option<String>,
+    }
+    let token = brain.token().await?;
+    let url = node_url(brain, reference);
+    let node: Titled = ask(brain, &token, url, NODE_BYTES, None).await?;
+    Ok(node.title)
+}
+
 async fn search(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<SearchQuery>,

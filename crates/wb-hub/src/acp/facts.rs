@@ -20,6 +20,9 @@ pub struct Facts {
     pub pending: Vec<Pending>,
     pub last: Option<Last>,
     pub title: Option<String>,
+    /// The first line of the first prompt.
+    #[serde(default)]
+    pub brief: Option<String>,
     pub mode_id: Option<String>,
     pub modes: Option<Value>,
     pub config_options: Option<Value>,
@@ -43,6 +46,7 @@ impl Default for Facts {
             pending: Vec::new(),
             last: None,
             title: None,
+            brief: None,
             mode_id: None,
             modes: None,
             config_options: None,
@@ -95,7 +99,12 @@ impl Facts {
                 }
             }
             EventBody::Authenticate { .. } => self.activity = Activity::Setup,
-            EventBody::Prompt { .. } => self.activity = Activity::Turn,
+            EventBody::Prompt { prompt, .. } => {
+                self.activity = Activity::Turn;
+                if self.brief.is_none() {
+                    self.brief = first_line(prompt);
+                }
+            }
             EventBody::Update { update, .. } => return self.apply_update(update),
             EventBody::TurnEnd { stop_reason } => {
                 self.activity = Activity::None;
@@ -288,6 +297,14 @@ fn wire<T: serde::Serialize>(code: &T) -> String {
         Ok(Value::String(s)) => s,
         _ => "unknown".into(),
     }
+}
+
+/// The first line of a prompt's own text that says something, cut as a title.
+fn first_line(prompt: &[Value]) -> Option<String> {
+    let texts = prompt.iter().filter_map(|b| b.get("text")?.as_str());
+    let line = texts.flat_map(str::lines).map(str::trim);
+    let line = { line }.find(|l| !l.is_empty())?;
+    Some(line.chars().take(PENDING_TITLE_CHARS).collect())
 }
 
 /// A title cut to `PENDING_TITLE_CHARS` characters; empty if absent or not a string.
@@ -803,6 +820,33 @@ mod tests {
         );
         assert_eq!(f.usage, Some(json!({"used": 5, "size": 100, "cost": null})));
         assert_eq!(f.activity, Activity::None);
+    }
+
+    #[test]
+    fn the_brief_is_the_first_line_of_the_first_prompt() {
+        let prompt = |texts: &[&str]| EventBody::Prompt {
+            prompt: (texts.iter())
+                .map(|t| json!({"type": "text", "text": t}))
+                .collect(),
+            submission_id: None,
+        };
+        let image = EventBody::Prompt {
+            prompt: vec![json!({"type": "image", "data": "x"})],
+            submission_id: None,
+        };
+        assert_eq!(fold(vec![image.clone()]).brief, None);
+        let f = fold(vec![
+            image,
+            prompt(&["\n", " Name them \nand more"]),
+            prompt(&["Next"]),
+        ]);
+        assert_eq!(f.brief.as_deref(), Some("Name them"));
+        let long = fold(vec![prompt(&["é".repeat(300).as_str()])]);
+        assert_eq!(long.brief, Some("é".repeat(PENDING_TITLE_CHARS)));
+        // Facts stored by an older hub have none.
+        let mut old = serde_json::to_value(&f).unwrap();
+        old.as_object_mut().unwrap().remove("brief");
+        assert_eq!(serde_json::from_value::<Facts>(old).unwrap().brief, None);
     }
 
     #[test]

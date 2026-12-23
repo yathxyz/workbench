@@ -30,7 +30,7 @@ await section('N77', async () => {
       C.meshOpen(); await new Promise(r => setTimeout(r, 400));
       out.pane = { view: C.S.view, hidden: document.querySelector<HTMLElement>('#v-agents')!.hidden, sum: document.querySelector('#mesh-sum')!.textContent };
       out.groups = $$('#mesh-list .mesh-group').map(e => e.textContent).filter(t => t === 'beta' || t === 'alpha');
-      out.rows = $$('#mesh-list .mesh-row').filter(e => !!C.OBS[e.dataset.id!]).map(e => ({ id: e.dataset.id, cls: e.className, title: e.querySelector('b')!.textContent, sub: e.querySelector('.mesh-sub')!.textContent, d: e.style.getPropertyValue('--d'), card: !!e.querySelector('.mesh-canvas:not([hidden])') }));
+      out.rows = $$('#mesh-list .mesh-row').filter(e => !!C.OBS[e.dataset.id!]).map(e => ({ id: e.dataset.id, cls: e.className, title: e.querySelector('b')!.textContent, sub: e.querySelector('.mesh-main')!.textContent, d: e.style.getPropertyValue('--d'), card: !!e.querySelector('.mesh-canvas:not([hidden])') }));
       out.ids = ids;
       document.querySelector<HTMLElement>(`#mesh-list .mesh-row[data-id="${ids.a2}"]`)!.click();
       out.detail = document.querySelector('#mesh-detail')?.textContent; out.sameRow = document.querySelector('#mesh-list .mesh-row.on')?.getAttribute('data-id');
@@ -48,7 +48,7 @@ await section('N77', async () => {
     check('N77: /api/info says the mesh is there; the Agents view and the graph toggle exist; the events were taken', before.mesh === true && before.agents && !before.toggle && before.obs === 0 && sent.every(s => s === 204), JSON.stringify({ before, sent }));
     check('N77: the Agents view lists the mesh by project, the session that waits first, a subagent under its session',
       st.pane.view === 'agents' && !st.pane.hidden && /sessions on \d+ hosts? · 1 waiting for you$/.test(st.pane.sum) && String(st.groups) === 'beta,alpha' && st.rows.length === 4 && st.rows[0].id === ids.a2 && /\bbad\b/.test(st.rows[0].cls)
-      && /needs permission: Bash make docs/.test(st.rows[0].sub) && st.rows[0].sub.includes('@' + far) && row(ids['a1/sub'])?.d === '1' && /pi\/explorer/.test(row(ids['a1/sub'])?.sub) && st.rows.findIndex((r: { id: string }) => r.id === ids['a1/sub']) === st.rows.findIndex((r: { id: string }) => r.id === ids.a1) + 1, JSON.stringify(st));
+      && /needs permission: Bash make docs/.test(st.rows[0].sub) && st.rows[0].sub.includes('@' + far) && row(ids['a1/sub'])?.d === '1' && row(ids['a1/sub'])?.title === 'explorer' && st.rows.findIndex((r: { id: string }) => r.id === ids['a1/sub']) === st.rows.findIndex((r: { id: string }) => r.id === ids.a1) + 1, JSON.stringify(st));
     check('N77: a click opens the detail pane; a session in a shell card of this board has the way to its card', st.sameRow === ids.a2 && /write the docs/.test(st.detail || '') && /Started in a terminal the hub cannot reach/.test(st.detail || '') && row(ids.b1)?.card === true && row(ids.a1)?.card === false, JSON.stringify({ detail: st.detail, rows: st.rows }));
     check('N77: the status line counts the mesh and the Attention list names the session that waits', st.chip === 'mesh 4 · 1 waiting' && st.counts.mesh === 4 && st.counts.meshWaiting === 1 && st.attn.length === 1 && st.attn[0].key === 'obs:' + ids.a2 && st.attn[0].name === 'pi in beta needs permission' && st.attn[0].meta.startsWith('@' + far), JSON.stringify({ chip: st.chip, counts: st.counts, attn: st.attn }));
     check('N77: the graph has the hosts, the projects and the sessions: a subagent off its session, a project shared by two hosts, the shell card tied to its session',
@@ -76,7 +76,7 @@ await section('N77', async () => {
     const stop = (tasks: Record<string, unknown>[]) => claude({ hook_event_name: 'Stop', background_tasks: tasks });
     const said = async (state: SessionState, agentsOnly?: boolean) => {
       const id = await until(() => D.evaluate(({ state, agentsOnly }) => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1' && o.state === state && o.background?.agentsOnly === agentsOnly)?.id, { state, agentsOnly }), 8000);
-      return D.evaluate((id: string) => { const C = window.__canvas; C.meshOpen(id); const row = document.querySelector(`#mesh-list .mesh-row[data-id="${id}"]`); return { sub: row?.querySelector('.mesh-sub')?.textContent || '', dot: row?.querySelector('.dot')?.className || '', detail: document.querySelector('#mesh-detail')?.textContent || '' }; }, id || '');
+      return D.evaluate((id: string) => { const C = window.__canvas; C.meshOpen(id); const row = document.querySelector(`#mesh-list .mesh-row[data-id="${id}"]`); return { sub: row?.querySelector('.mesh-main')?.textContent || '', dot: row?.querySelector('.dot')?.className || '', detail: document.querySelector('#mesh-detail')?.textContent || '' }; }, id || '');
     };
     await claude({ hook_event_name: 'UserPromptSubmit', prompt: 'test it' });
     await stop([{ id: 'b1', type: 'shell', status: 'running', description: 'Run the tests', command: 'TOKEN=x make test' }]);

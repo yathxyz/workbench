@@ -157,6 +157,7 @@ mod tests {
             head_seq: 10,
             seen_seq: 10,
             title: None,
+            brief: None,
             mode_id: None,
             config_options: None,
             managed_worktree: None,

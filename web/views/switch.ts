@@ -64,7 +64,7 @@ const VIEW_TARGETS: Record<StaticViewName, readonly string[]> = {
   'editor-layout': layoutTargets,
   records: recordTargets,
   image: [],
-  outline: ['node'], tasks: ['brain', 'agenda', 'task-capture'], review: ['deck'], agents: ['session', 'observed', 'agent-row'],
+  outline: ['node'], tasks: ['brain', 'agenda', 'task-capture'], review: ['deck'], agents: ['session', 'observed', 'agent-row', 'agent-tree'],
 };
 const ARTIFACT_VIEW = 'artifact:';
 

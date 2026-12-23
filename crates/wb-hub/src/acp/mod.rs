@@ -1857,6 +1857,7 @@ impl Acp {
                 head_seq: facts.head_seq,
                 seen_seq: self.meta.seen_seq,
                 title: facts.title.clone(),
+                brief: facts.brief.clone(),
                 mode_id: facts.mode_id.clone(),
                 policy: facts.policy.clone(),
                 config_options: facts.config_options.clone(),

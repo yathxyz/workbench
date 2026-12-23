@@ -4,6 +4,7 @@
 //! read; no method reaches an action of the hub or the registry.
 
 use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 
 use axum::Json;
 use axum::Router;
@@ -27,7 +28,7 @@ use crate::util::{now_ms, rfc3339};
 /// The protocol versions `initialize` agrees to, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Sessions one `agents` answer lists at most.
-const LIST_MAX: usize = 50;
+const LIST_MAX: usize = 200;
 /// Lines of recent activity one `agent` answer gives at most.
 const RECENT_MAX: usize = 20;
 /// Journal events read back for a hub session's recent activity.
@@ -185,7 +186,9 @@ fn tools() -> Value {
             "name": "agents",
             "description": "Lists the coding-agent sessions Workbench knows on the owner's machines: \
     those its hub runs (kind \"hub\") and those agents on other hosts report (kind \"observed\"; \
-    hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session can name that session's id as parent and have a subagent_type). Each entry \
+    hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session can name that session's id as parent and have a subagent_type). The owner \
+    refers to a session by its number, 12 or 12a for its first worker, which he may \
+    say as spoken gives it (12 Alpha); it never changes. Each entry \
     gives what is known of: host, agent program (harness) and model, state in plain words (working, \
     idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, \
     finished its turn, failed, stopped, ended), a pending permission request or question, the background \
@@ -209,15 +212,15 @@ fn tools() -> Value {
         },
         {
             "name": "agent",
-            "description": "One coding-agent session in more detail, by the id agents gave: the \
+            "description": "One coding-agent session in more detail, by the id agents gave or by its number: the \
     same fields as agents (a worker still names its parent), its last message, and its most recent activity (prompts, messages, tool \
     calls, permission requests, errors) as up to 20 short plain-text lines, oldest first. The answer \
-    is one JSON document; a cut text ends with … and a cut list says so. An id that is no session is \
-    an error.",
+    is one JSON document; a cut text ends with … and a cut list says so. An id or number that is no session is \
+    an error: never take a near one instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string", "description": "The session's id, as agents gave it."},
+                    "id": {"type": "string", "description": "The session's id, as agents gave it, or its number as written (12a1) or spoken (12 alpha 1)."},
                 },
                 "required": ["id"],
                 "additionalProperties": false,
@@ -299,22 +302,35 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     let mut m = Map::new();
     m.insert("id".into(), s.sid.clone().into());
     m.insert("kind".into(), "hub".into());
-    put(&mut m, "title", a.title.as_deref(), FIELD_MAX);
+    let enriched = app.session_summary(s);
+    for key in ["number", "spoken"] {
+        put(&mut m, key, enriched[key].as_str(), FIELD_MAX);
+    }
+    put(&mut m, "title", enriched["title"].as_str(), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&a.agent), FIELD_MAX);
     let state = derive(s);
     m.insert("state".into(), plain(state).into());
+    let own = (observed.iter())
+        .filter(|o| o.wb_session.as_ref() == Some(&s.sid) && o.host == s.host)
+        // A subagent inherits the hub session it runs in.
+        .filter(|o| o.parent.is_none())
+        // An older record may still be live: only the latest speaks for the agent.
+        .max_by_key(|o| o.last_at);
     if matches!(state, SessionState::Done | SessionState::Idle)
-        && let Some(b) = (observed.iter())
-            .filter(|o| o.wb_session.as_ref() == Some(&s.sid) && o.host == s.host)
-            // A subagent inherits the hub session it runs in.
-            .filter(|o| o.parent.is_none())
-            // An older record may still be live: only the latest speaks for the agent.
-            .max_by_key(|o| o.last_at)
+        && let Some(b) = own
             .filter(|o| o.state == SessionState::Background)
             .and_then(|o| o.background.as_ref())
     {
         put_background(&mut m, b);
+    }
+    if state == SessionState::Running {
+        put(
+            &mut m,
+            "doing",
+            own.and_then(|o| o.doing.as_deref()),
+            FIELD_MAX,
+        );
     }
     // A permission first, as the state names it.
     let pending = a
@@ -333,7 +349,6 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
         m.insert("pending".into(), pm.into());
     }
     put(&mut m, "task", a.task.as_deref(), FIELD_MAX);
-    let enriched = app.session_summary(s);
     for key in ["repo", "branch", "worktree"] {
         put(&mut m, key, enriched[key].as_str(), FIELD_MAX);
     }
@@ -358,6 +373,8 @@ fn observed_entry(s: &ObservedSession) -> Entry {
     let mut m = Map::new();
     m.insert("id".into(), s.id.clone().into());
     m.insert("kind".into(), "observed".into());
+    put(&mut m, "number", s.number.as_deref(), FIELD_MAX);
+    put(&mut m, "spoken", s.spoken.as_deref(), FIELD_MAX);
     put(&mut m, "title", Some(&s.title), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&s.harness), FIELD_MAX);
@@ -394,6 +411,7 @@ fn observed_entry(s: &ObservedSession) -> Entry {
         };
         put(&mut m, "current_tool", Some(&tool), FIELD_MAX);
     }
+    put(&mut m, "doing", s.doing.as_deref(), FIELD_MAX);
     put(&mut m, "task", s.task.as_deref(), FIELD_MAX);
     put(&mut m, "repo", s.repo.as_deref(), FIELD_MAX);
     put(&mut m, "branch", s.branch.as_deref(), FIELD_MAX);
@@ -449,7 +467,7 @@ fn agents(app: &AppState, include_ended: bool) -> String {
         all.retain(|e| !e.ended);
         before - all.len()
     };
-    all.sort_by_key(|e| (e.ended, Reverse(e.last)));
+    let all = ordered(all);
     let total = all.len();
     let mut doc = Map::new();
     doc.insert("generated_at".into(), rfc3339(now_ms()).into());
@@ -463,24 +481,79 @@ fn agents(app: &AppState, include_ended: bool) -> String {
         .take(LIST_MAX)
         .map(|e| e.fields.into())
         .collect();
-    loop {
-        doc.insert("sessions".into(), Value::Array(sessions.clone()));
-        if sessions.len() < total {
-            doc.insert(
-                "cut".into(),
-                format!(
-                    "{} of {total} sessions listed; the rest are older",
-                    sessions.len()
-                )
-                .into(),
-            );
-        }
-        let text = Value::Object(doc.clone()).to_string();
-        if fits(&text) || sessions.is_empty() {
-            return text;
-        }
-        sessions.pop();
+    let bare = shorten(&mut sessions);
+    let mut cut = Vec::new();
+    if sessions.len() < total {
+        let n = sessions.len();
+        cut.push(format!(
+            "{n} of {total} sessions listed; the rest are older"
+        ));
     }
+    if bare > 0 {
+        cut.push(format!(
+            "the last {bare} listed are without last_prompt and last_message, which agent gives"
+        ));
+    }
+    if !cut.is_empty() {
+        doc.insert("cut".into(), cut.join("; ").into());
+    }
+    doc.insert("sessions".into(), sessions.into());
+    Value::Object(doc).to_string()
+}
+
+/// Live ones first, then by last activity, newest first; a session counts as active as
+/// those below it, and stands before them, so that a cut never takes it first.
+fn ordered(all: Vec<Entry>) -> Vec<Entry> {
+    let named = |e: &Entry, key: &str| e.fields.get(key)?.as_str().map(str::to_owned);
+    let at: HashMap<_, _> = (all.iter().enumerate())
+        .filter_map(|(i, e)| Some((named(e, "id")?, i)))
+        .collect();
+    let up: Vec<Option<usize>> = (all.iter())
+        .map(|e| at.get(&named(e, "parent")?).copied())
+        .collect();
+    let mut keys: Vec<_> = (all.iter())
+        .map(|e| (e.ended, Reverse(e.last), 0))
+        .collect();
+    for (i, e) in all.iter().enumerate() {
+        let (mut seen, mut last) = (HashSet::from([i]), i);
+        while let Some(above) = up[last].filter(|i| seen.insert(*i)) {
+            keys[above].0 &= e.ended;
+            keys[above].1 = keys[above].1.min(Reverse(e.last));
+            last = above;
+        }
+        keys[i].2 = seen.len();
+    }
+    let mut both: Vec<_> = keys.into_iter().zip(all).collect();
+    both.sort_by_key(|(key, _)| *key);
+    both.into_iter().map(|(_, e)| e).collect()
+}
+
+/// Makes `sessions` fit one answer: from the end, first without their long texts, then
+/// not at all. Gives how many of those left have lost their texts.
+fn shorten(sessions: &mut Vec<Value>) -> usize {
+    /// For the rest of the document.
+    const HEAD: usize = 1 << 10;
+    let size = |v: &Value| Value::String(v.to_string()).to_string().len();
+    let mut total: usize = sessions.iter().map(size).sum();
+    let mut bare = 0;
+    for s in sessions.iter_mut().rev() {
+        if total + HEAD <= ANSWER_MAX {
+            break;
+        }
+        total -= size(s);
+        if let Some(m) = s.as_object_mut() {
+            m.retain(|k, _| k != "last_prompt" && k != "last_message");
+        }
+        total += size(s);
+        bare += 1;
+    }
+    while total + HEAD > ANSWER_MAX
+        && let Some(s) = sessions.pop()
+    {
+        total -= size(&s);
+        bare -= 1;
+    }
+    bare
 }
 
 /// Whether `text` stays within [`ANSWER_MAX`] as a JSON string, its quotes, backslashes
@@ -489,15 +562,21 @@ fn fits(text: &str) -> bool {
     Value::String(text.to_owned()).to_string().len() <= ANSWER_MAX
 }
 
-/// One session in detail, or `None` when no session has the id. Hub sessions are looked
-/// up first, then observed ones.
-async fn agent(app: &AppState, id: &str) -> Option<String> {
+/// One session in detail, or `None` when no session has the id or number `said`. Hub
+/// sessions are looked up first, then observed ones.
+async fn agent(app: &AppState, said: &str) -> Option<String> {
     let (hub, hub_sessions) = hub_status(app);
+    let observed = |id: &str| app.observed.as_ref()?.registry.get(id);
+    let known = hub_sessions.iter().any(|s| s.sid == said) || observed(said).is_some();
+    let id = &match known {
+        true => said.to_owned(),
+        false => app.numbered(said)?,
+    };
     let mut doc = Map::new();
     doc.insert("generated_at".into(), rfc3339(now_ms()).into());
     doc.insert("hub".into(), hub.into());
     let recent: Vec<String>;
-    let hub_session = hub_sessions.iter().find(|s| s.sid == id);
+    let hub_session = hub_sessions.iter().find(|s| s.sid == *id);
     if let Some((s, entry)) =
         hub_session.and_then(|s| Some((s, hub_entry(app, s, &observed_sessions(app))?)))
     {
@@ -531,7 +610,7 @@ async fn agent(app: &AppState, id: &str) -> Option<String> {
         }
         doc.insert("session".into(), session.into());
     } else {
-        let s = app.observed.as_ref()?.registry.get(id)?;
+        let s = observed(id)?;
         doc.insert("session".into(), observed_entry(&s).fields.into());
         recent = s
             .tail
@@ -641,6 +720,56 @@ fn blocks_text(blocks: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(id: &str, parent: Option<&str>, ended: bool, last: u64) -> Entry {
+        let text = "\"".repeat(MESSAGE_MAX);
+        let fields = json!({"id": id, "parent": parent, "last_prompt": text, "last_message": text});
+        Entry {
+            ended,
+            last,
+            fields: fields.as_object().unwrap().clone(),
+        }
+    }
+
+    #[test]
+    fn a_parent_is_listed_before_its_workers() {
+        let all = vec![
+            entry("ended", None, true, 99),
+            entry("leaf", Some("worker"), false, 50),
+            entry("other", None, false, 40),
+            entry("worker", Some("main"), false, 5),
+            entry("main", None, true, 1),
+            entry("lost", Some("gone"), false, 30),
+            entry("a", Some("b"), false, 3),
+            entry("b", Some("a"), false, 2),
+        ];
+        let ids: Vec<_> = (ordered(all).iter())
+            .map(|e| e.fields["id"].as_str().unwrap().to_owned())
+            .collect();
+        let want = ["main", "worker", "leaf", "other", "lost", "a", "b", "ended"];
+        assert_eq!(ids, want);
+    }
+
+    #[test]
+    fn long_texts_go_before_sessions_do() {
+        let some = |n: usize| -> Vec<Value> {
+            (0..n)
+                .map(|i| entry(&i.to_string(), None, false, 1).fields.into())
+                .collect()
+        };
+        let mut few = some(10);
+        assert_eq!((shorten(&mut few), few), (0, some(10)));
+        let mut more = some(LIST_MAX);
+        let bare = shorten(&mut more);
+        assert_eq!(more.len(), LIST_MAX);
+        assert!(bare > 0 && bare < LIST_MAX);
+        assert!(more[LIST_MAX - bare - 1]["last_prompt"].is_string());
+        assert!(more[LIST_MAX - bare].get("last_prompt").is_none());
+        assert!(fits(&json!({ "sessions": more }).to_string()));
+        let mut most = some(5000);
+        assert_eq!(shorten(&mut most), most.len());
+        assert!(!most.is_empty() && fits(&json!({ "sessions": most }).to_string()));
+    }
 
     fn ev(seq: u64, body: EventBody) -> JournalEvent {
         JournalEvent { seq, ts: seq, body }

@@ -148,7 +148,7 @@ mod tests {
         let (_stop, shutdown) = watch::channel(false);
         let (_changes, observed) = broadcast::channel(8);
         let app = std::sync::Arc::new(crate::App {
-            hub: crate::hub::spawn_control(cfg.hub_socket.clone(), tx.clone()),
+            hub: crate::hub::spawn_control(cfg.hub_socket.clone(), tx.clone(), Default::default()),
             assets: crate::static_files::Assets::load(&cfg.web_root, None).unwrap(),
             floor: crate::auth::Floor {
                 access: crate::auth::Access::Local(crate::auth::LocalLogin::new(
@@ -163,6 +163,9 @@ mod tests {
             feed: tx.clone(),
             observed: None,
             steer: Default::default(),
+            trees: crate::tree::Reader::local(),
+            numbers: Default::default(),
+            tasks: crate::title::Tasks::default(),
             git_metadata: Default::default(),
             board_lock: Default::default(),
             pages: Default::default(),
