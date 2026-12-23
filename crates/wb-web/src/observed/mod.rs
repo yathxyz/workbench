@@ -781,9 +781,10 @@ impl Inner {
         let key = blank.key.clone();
         let at = env.at;
         if !self.records.contains_key(&key) {
-            // Claude Code sends a stop, and nothing else, for what it does by itself,
-            // such as shortening a conversation: that is no worker.
-            if ev.kind == ObsKind::SubagentEnd {
+            // Claude Code sends a stop without a type, and nothing else, for what it does
+            // by itself, such as shortening a conversation: that is no worker.
+            let typed = ev.agent_type.as_ref().is_some_and(|t| !t.is_empty());
+            if ev.kind == ObsKind::SubagentEnd && !typed {
                 return;
             }
             self.shrink(host, OBS_SESSIONS_MAX - 1);

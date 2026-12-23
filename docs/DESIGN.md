@@ -1681,7 +1681,7 @@ No hook tells when a task ends, so it is what was true at `at`, and every reader
 - ending a top-level record ends its same-session subagents `parent_ended`, not any separate sessions that named it as their parent;
 - any event other than `end` makes an ended record live again;
 - the result of a Claude Code `TaskStop` call ends the helper it names, for which no hook comes; the helpers below that one run on, and so do their records;
-- a `subagent_end` for a helper without a record is ignored: Claude Code sends one, and nothing before it, for steps it takes by itself, such as shortening a conversation;
+- a `subagent_end` without an agent type for a helper without a record is ignored: Claude Code sends one, and nothing before it, for steps it takes by itself, such as shortening a conversation;
 - an ended record is dropped `OBS_ENDED_KEEP` after `endedAt`. A host has at most `OBS_SESSIONS_MAX` records: at that many, its oldest ended one goes first, else its live one with the oldest `lastAt`. An ended record with a live one below it, at any depth, is not dropped for its age, and for room only after the other ended ones. A host never makes room among another's records, so one that sends a flood of sessions loses only its own.
 
 **Persistence.** `<stateDir>/observed.json` (0600, atomic), `{"v":1,"sessions":[…]}`, written at most every `OBS_SAVE_EVERY` while something changed, when a shutdown begins, and once more after the last request has ended; that last save is missed when connections outlive the shutdown grace. So prompt excerpts are on disk. A file that does not parse, or has another `v`, is renamed `observed.json.bad-<ms>` with a warning, and the registry starts empty. A sweep runs right after loading.

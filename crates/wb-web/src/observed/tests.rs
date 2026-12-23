@@ -1835,6 +1835,10 @@ fn a_stop_of_what_never_started_is_no_worker() {
     let keys: Vec<String> = f.reg.list().into_iter().map(|s| s.key).collect();
     assert_eq!(keys, ["devbox/claude/s1", "devbox/claude/s1/a1"]);
     assert!(by_key(&f.reg, "devbox/claude/s1/a1").ended_at.is_some());
+    // One with a type ran, and its start was missed.
+    let missed = json!({"agent_id": "a2", "agent_type": "x"});
+    feed(&f.reg, &[("SubagentStop", missed)]);
+    assert!(by_key(&f.reg, "devbox/claude/s1/a2").ended_at.is_some());
 }
 
 #[test]
