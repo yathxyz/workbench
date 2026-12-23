@@ -22,7 +22,7 @@ fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let proc_root = dir.path().join("proc");
     fs::create_dir(&proc_root).unwrap();
-    let reg = Registry::load(dir.path(), HOST, &proc_root, T0);
+    let reg = Registry::load(dir.path(), HOST, &proc_root, T0, Default::default());
     Fx {
         dir,
         proc_root,
@@ -32,7 +32,13 @@ fn fx() -> Fx {
 
 impl Fx {
     fn reload(&self, now: u64) -> Registry {
-        Registry::load(self.dir.path(), HOST, &self.proc_root, now)
+        Registry::load(
+            self.dir.path(),
+            HOST,
+            &self.proc_root,
+            now,
+            Default::default(),
+        )
     }
 
     /// A process `pid` started at `start`, in the fake `/proc`.
@@ -1670,4 +1676,112 @@ fn git_metadata_accepts_exact_utf8_byte_limit() {
     ] {
         assert_eq!(value.unwrap().len(), OBS_TEXT_MAX);
     }
+}
+
+/// `Agent` calls as Claude Code's hooks report them, with a result for a worker that
+/// runs in the background.
+#[test]
+fn a_worker_is_named_by_the_call_that_started_it() {
+    let f = fx();
+    let call = |description: &str, kind: &str| {
+        json!({"tool_name": "Agent", "tool_use_id": "toolu_1", "tool_input": {
+        "description": description, "prompt": "SECRET brief", "subagent_type": kind, "run_in_background": true}})
+    };
+    let started = |description: &str, kind: &str, id: &str| {
+        let mut done = call(description, kind);
+        done["tool_response"] = json!({"isAsync": true, "status": "async_launched", "agentId": id,
+            "description": description, "prompt": "SECRET brief", "outputFile": "/tmp/x"});
+        done
+    };
+    let worker = |id: &str, kind: &str| json!({"agent_id": id, "agent_type": kind});
+    let title = |id: &str| by_key(&f.reg, &format!("devbox/claude/s1/{id}")).title;
+    let general = "general-purpose";
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            ("PreToolUse", call("Read the hub", "Explore")),
+            ("PreToolUse", call("Build the page", general)),
+            // Only one call can have started this one.
+            ("SubagentStart", worker("a1", "Explore")),
+            ("PreToolUse", call("Write the tests", general)),
+            // Either call can have started this one, so nothing is guessed.
+            ("SubagentStart", worker("a2", general)),
+        ],
+    );
+    assert_eq!(
+        (title("a1"), title("a2")),
+        ("Read the hub".into(), general.into())
+    );
+    feed(
+        &f.reg,
+        &[("PostToolUse", started("Write the tests", general, "a2"))],
+    );
+    assert_eq!(title("a2"), "Write the tests");
+    feed(
+        &f.reg,
+        &[
+            ("SubagentStart", worker("a3", general)),
+            ("Stop", json!({})),
+            // The call that never got a result is over with its turn.
+            ("UserPromptSubmit", json!({"prompt": "again"})),
+            ("SubagentStart", worker("a4", general)),
+        ],
+    );
+    assert_eq!(
+        (title("a3"), title("a4")),
+        ("Build the page".into(), general.into())
+    );
+    // A reporter may send what a worker is for in the place of its type.
+    let kind = |id: &str| by_key(&f.reg, &format!("devbox/claude/s1/{id}")).agent_type;
+    feed(
+        &f.reg,
+        &[
+            ("PreToolUse", call("Check the links", general)),
+            ("PreToolUse", call("Check the text", general)),
+            ("SubagentStart", worker("a5", "Check the text")),
+            ("PreToolUse", worker("a5", "Check the text")),
+            ("SubagentStart", worker("a6", "Something else")),
+        ],
+    );
+    assert_eq!(
+        (title("a5"), kind("a5")),
+        ("Check the text".into(), Some(general.into()))
+    );
+    assert_eq!(title("a6"), "Something else");
+    assert!(
+        !serde_json::to_string(&f.reg.list())
+            .unwrap()
+            .contains("SECRET")
+    );
+}
+
+#[test]
+fn a_running_session_says_what_it_does() {
+    let f = fx();
+    let doing = || top(&f.reg).doing;
+    let bash = json!({"tool_name": "Bash", "tool_input": {"command": "nix build", "description": "Building the page"}});
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            ("PreToolUse", bash.clone()),
+        ],
+    );
+    assert_eq!(doing().as_deref(), Some("Building the page"));
+    // Between two calls it is still about the last one.
+    feed(&f.reg, &[("PostToolUse", bash)]);
+    assert_eq!(doing().as_deref(), Some("Building the page"));
+    let read =
+        json!({"tool_name": "Read", "tool_input": {"file_path": "/home/alice/proj/x/src/a.rs"}});
+    feed(&f.reg, &[("PreToolUse", read)]);
+    assert_eq!(doing().as_deref(), Some("a.rs"));
+    feed(&f.reg, &[("Stop", json!({}))]);
+    assert_eq!(doing(), None);
+    // omp names a call's purpose in the call itself.
+    let event = json!({"harness": "omp", "at": T0, "payload": {"session_id": "o1", "kind": "tool_start",
+        "tool": {"name": "bash", "input": {"i": "Running the tests", "command": "cargo test"}}}});
+    f.reg.ingest(HOST, event, NOW).unwrap();
+    let omp = by_key(&f.reg, "devbox/omp/o1");
+    assert_eq!(omp.doing.as_deref(), Some("Running the tests"));
 }

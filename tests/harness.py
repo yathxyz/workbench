@@ -316,7 +316,7 @@ class Harness:
                 with os.fdopen(fd, "w") as f:
                     f.write(secrets.token_hex(32) + "\n")
                 self.api_tokens[name] = str(path)
-                clients[name] = {"tokenFile": str(path), "scopes": ["events", "control"] if name == "near" else ["events"], "host": client_host}
+                clients[name] = {"tokenFile": str(path), "scopes": ["events", "read", "control"] if name == "near" else ["events"], "host": client_host}
             self.web_config["api"] = {"listen": "%s:%d" % self.api_addr, "clients": clients}
         self.hub_json = self.write_json("hub.json", self.hub_config)
         self.web_json = self.write_json("web.json", self.web_config)

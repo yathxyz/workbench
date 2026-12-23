@@ -40,9 +40,23 @@ pub(super) struct Event {
     /// The prompt, the last assistant message, or the message of a request or note.
     pub text: Option<String>,
     pub tool: Option<Tool>,
+    /// What a call that starts does, on one line.
+    pub doing: Option<String>,
+    /// The worker that a call starts, or has started.
+    pub starts: Option<Starts>,
     /// The background work a `Stop` says is still running.
     pub background: Vec<Reported>,
     pub tail: String,
+}
+
+/// A Claude Code call that gives work to another agent.
+#[derive(Debug, PartialEq)]
+pub(super) struct Starts {
+    /// The parent's name for the work, never the prompt itself.
+    pub description: String,
+    pub agent_type: Option<String>,
+    /// The worker's id, which only the call's result knows.
+    pub agent: Option<String>,
 }
 
 /// One background task as a `Stop` hook reports it, without its command line.
@@ -54,7 +68,7 @@ pub(super) struct Reported {
 }
 
 /// Whether `s` is a session id or agent id: `^[A-Za-z0-9._:-]{1,128}$`.
-pub(super) fn valid_session_id(s: &str) -> bool {
+pub(crate) fn valid_session_id(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
@@ -113,6 +127,31 @@ fn input_excerpt(v: &Value) -> Option<String> {
         ),
         other => Some(as_text(other)),
     }
+}
+
+/// What the call `name` with `input` does, on one line.
+fn says(name: &str, input: &Value, cwd: Option<&str>) -> Option<String> {
+    let says = crate::tree::headline(name, input, cwd.unwrap_or_default());
+    let says = tail_line(says.trim());
+    (!says.is_empty()).then_some(says)
+}
+
+fn starts(p: &Map<String, Value>) -> Option<Starts> {
+    let input = p.get("tool_input")?.as_object()?;
+    let of = |m: &Map<String, Value>, key: &str| {
+        text(m, key)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let result = p.get("tool_response").and_then(Value::as_object);
+    matches!(p.get("tool_name")?.as_str()?, "Agent" | "Task").then_some(())?;
+    Some(Starts {
+        description: of(input, "description")?,
+        agent_type: of(input, "subagent_type"),
+        agent: result
+            .and_then(|r| of(r, "agentId"))
+            .filter(|id| valid_session_id(id)),
+    })
 }
 
 /// `a: b`, or whichever of them is present.
@@ -177,6 +216,8 @@ pub(super) fn normalize(harness: &str, payload: &Map<String, Value>) -> Result<E
         permission_mode: text(payload, "permission_mode"),
         text: None,
         tool: None,
+        doing: None,
+        starts: None,
         background: Vec::new(),
         tail: String::new(),
     };
@@ -211,10 +252,16 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         "pretooluse" => {
             ev.kind = ObsKind::ToolStart;
             ev.tool = tool();
+            ev.doing = ev.tool.as_ref().and_then(|t| {
+                let input = p.get("tool_input").unwrap_or(&Value::Null);
+                says(&t.name, input, ev.cwd.as_deref())
+            });
+            ev.starts = starts(p);
             ev.tail = tool_tail(ev.tool.as_ref());
         }
         "posttooluse" => {
             ev.kind = ObsKind::ToolEnd;
+            ev.starts = starts(p);
             ev.tail = tool().map(|t| t.name).unwrap_or_default();
         }
         "posttoolusefailure" => {
@@ -300,6 +347,12 @@ fn neutral(p: &Map<String, Value>, ev: &mut Event) -> Result<(), String> {
             input: t.get("input").and_then(input_excerpt),
         })
     });
+    if ev.kind == ObsKind::ToolStart {
+        ev.doing = ev.tool.as_ref().and_then(|t| {
+            let input = p.get("tool").and_then(|t| t.get("input"));
+            says(&t.name, input.unwrap_or(&Value::Null), ev.cwd.as_deref())
+        });
+    }
     let reason = text(p, "reason");
     let tool_name = ev.tool.as_ref().map(|t| t.name.as_str());
     ev.tail = match ev.kind {

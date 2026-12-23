@@ -1,0 +1,775 @@
+//! A bounded projection shared by the authenticated page and the read-only mesh
+//! API. The registry, not a path in a request, selects the transcript.
+mod does;
+mod files;
+mod find;
+mod index;
+mod record;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeSet, VecDeque};
+use std::fs::File;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::AppState;
+use crate::api::{ApiState, Read};
+use crate::http::{ApiError, ApiQuery, Param, no_store};
+use crate::number::Number;
+use crate::observed::{ObservedSession, Registry, id_of};
+use files::{Sources, valid_id};
+use find::{Hit, Turn, Words};
+use index::{Index, extent, state};
+use record::Doing;
+pub(crate) use record::headline;
+
+const PAGE: usize = 64;
+const PAGE_MAX: usize = 256;
+/// Of one call on a page; `children` lists the rest.
+const WORKERS_SHOWN: usize = 64;
+const BODY_BYTES: usize = 16 << 10;
+const CACHED_FILES: usize = 64;
+/// About 1 KiB each at most. The file just read is kept even if it has more on its own.
+const CACHED_ROWS: usize = 200_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Turn,
+    Message,
+    Tool,
+    Result,
+    Agent,
+    Error,
+    Gap,
+    Note,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+struct Node {
+    /// A record's position in this index; workers count apart, above all records. A new
+    /// index may count differently; `key` names the same entry in both.
+    id: usize,
+    key: String,
+    parent: Option<usize>,
+    /// On what the agent said and called: the first of these in the same model response,
+    /// so in the same round of its loop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<usize>,
+    kind: Kind,
+    /// Of a call: `run`, `read`, `search`, `edit`, `web`, `message`, `helper` or `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    does: Option<&'static str>,
+    label: String,
+    summary: String,
+    /// What the owner or the agent says, with its lines, where `summary` cuts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    body: bool,
+    children: usize,
+    errors: usize,
+    open: usize,
+    question: bool,
+    edit: bool,
+    error: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    took: Option<u64>,
+    /// Of a call: absent until its result. Of a worker: absent when not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doing: Option<Doing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Jump {
+    First,
+    Last,
+    Message,
+    Question,
+    Error,
+    Edit,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Next,
+    Prev,
+}
+
+/// A filter on what `find` looks through.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Only {
+    You,
+    Agent,
+    Error,
+    Edit,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Query {
+    agent: Option<String>,
+    around: Option<usize>,
+    node: Option<String>,
+    children: Option<usize>,
+    after: Option<usize>,
+    jump: Option<Jump>,
+    from: Option<usize>,
+    direction: Option<Direction>,
+    since: Option<String>,
+    body: Option<usize>,
+    raw: Option<usize>,
+    revision: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    find: Option<String>,
+    kind: Option<Only>,
+}
+
+/// The agent whose transcript this is, for a heading above the page.
+#[derive(Default, Serialize)]
+struct Head {
+    name: String,
+    /// The observed session read, also when it was asked for by its number.
+    observed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spoken: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    agent_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doing: Option<Doing>,
+    /// From the session down to the agent that started this one.
+    trail: Vec<Step>,
+}
+
+#[derive(Serialize)]
+struct Step {
+    name: String,
+    observed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Answer {
+    Page {
+        revision: String,
+        total: usize,
+        target: Option<usize>,
+        nodes: Vec<Node>,
+        ancestors: Vec<Node>,
+        agent: Box<Head>,
+        reset: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<&'static str>,
+    },
+    Body {
+        text: String,
+        next: Option<usize>,
+    },
+    Found {
+        revision: String,
+        total: usize,
+        hits: Vec<Hit>,
+        more: bool,
+    },
+}
+
+fn bad() -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "invalid tree query")
+}
+fn stale() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "transcript changed; request the page again",
+    )
+}
+fn missing() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "no such observed session")
+}
+
+impl Query {
+    fn validate(&self) -> Result<(), ApiError> {
+        let modes = [self.around, self.children, self.body, self.raw]
+            .into_iter()
+            .flatten()
+            .count()
+            + usize::from(self.jump.is_some())
+            + usize::from(self.node.is_some())
+            + usize::from(self.since.is_some())
+            + usize::from(self.find.is_some());
+        if modes > 1
+            || self.kind.is_some() && self.find.is_none()
+            || (self.find.as_ref()).is_some_and(|text| text.len() > find::TEXT_MAX)
+            || (self.limit).is_some_and(|n| !(1..=PAGE_MAX).contains(&n))
+            || self.after.is_some() && self.children.is_none()
+            || (self.from.is_some() || self.direction.is_some()) && self.jump.is_none()
+            || self.body.or(self.raw).is_some() && self.revision.is_none()
+            || self.offset.is_some() && self.body.or(self.raw).is_none()
+            || self.agent.as_deref().is_some_and(|s| !valid_id(s))
+        {
+            return Err(bad());
+        }
+        Ok(())
+    }
+}
+
+impl Index {
+    /// The position in the file that an id belongs to.
+    fn place(&self, id: usize) -> usize {
+        match self.node(id) {
+            Some(n) if id > self.rows.len() => n.parent.unwrap_or(0),
+            _ => id,
+        }
+    }
+
+    fn find(&self, text: &str, only: Option<Only>, limit: usize) -> (Vec<Hit>, bool) {
+        let words = Words::new(text);
+        let wanted = |n: &Node| match only {
+            Some(Only::You) => n.question,
+            Some(Only::Agent) => n.kind == Kind::Agent,
+            Some(Only::Error) => n.error,
+            Some(Only::Edit) => n.edit,
+            None => !text.trim().is_empty() || n.question,
+        };
+        let line = |n: &Node| match n.kind {
+            Kind::Tool | Kind::Agent => format!("{} {}", n.label, n.summary),
+            _ => n.text.as_ref().unwrap_or(&n.summary).replace('\n', " "),
+        };
+        let mut found: Vec<(f32, usize, &Node, Vec<usize>)> = Vec::new();
+        for n in self
+            .rows
+            .iter()
+            .chain(self.workers(0))
+            .filter(|n| wanted(n))
+        {
+            if let Some((score, marks)) = words.find(&line(n)) {
+                // Between equal matches, what was said or who did it says more than output.
+                let bonus = match n.kind {
+                    Kind::Turn | Kind::Agent => 4.0,
+                    Kind::Message => 2.0,
+                    Kind::Result | Kind::Note => -4.0,
+                    _ => 0.0,
+                };
+                found.push((score + bonus, self.place(n.id), n, marks));
+            }
+        }
+        found.sort_by(|a, b| match text.trim().is_empty() {
+            true => b.1.cmp(&a.1),
+            false => b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)),
+        });
+        let more = found.len() > limit;
+        found.truncate(limit);
+        let hits = found.into_iter().map(|(_, _, n, marks)| {
+            let (line, marks) = find::show(&line(n), &marks);
+            let mut top = n;
+            while let Some(up) = top.parent.and_then(|id| self.node(id)) {
+                top = up;
+            }
+            Hit {
+                node: n.clone(),
+                line,
+                marks,
+                turn: (top.id != n.id).then(|| Turn {
+                    id: top.id,
+                    key: top.key.clone(),
+                    summary: top.summary.clone(),
+                }),
+            }
+        });
+        (hits.collect(), more)
+    }
+
+    fn jump(&self, jump: Jump, q: &Query) -> Option<usize> {
+        let total = self.rows.len();
+        // A worker stands where its call does.
+        let from = q.from.map(|id| self.place(id));
+        let matches = |n: &&Node| match jump {
+            Jump::Question => n.question,
+            Jump::Edit => n.edit,
+            Jump::Error => n.error,
+            _ => false,
+        };
+        match jump {
+            Jump::First => self.rows.first(),
+            Jump::Last => self.rows.last(),
+            Jump::Message => self
+                .rows
+                .iter()
+                .rev()
+                .find(|n| matches!(n.kind, Kind::Turn | Kind::Message)),
+            _ if matches!(q.direction, Some(Direction::Prev)) => {
+                let before = from.map_or(total, |n| n.saturating_sub(1).min(total));
+                self.rows[..before].iter().rev().find(matches)
+            }
+            _ => self.rows[from.unwrap_or(0).min(total)..]
+                .iter()
+                .find(matches),
+        }
+        .map(|n| n.id)
+    }
+
+    fn answer(
+        &self,
+        q: &Query,
+        file: Option<&File>,
+        registry: &Registry,
+        root: &str,
+        head: Head,
+    ) -> Result<Answer, ApiError> {
+        let total = self.rows.len();
+        let limit = q.limit.unwrap_or(PAGE);
+        let revision = format!("{}:{total}.{}", self.generation, self.tick);
+        let cursor = |r: &str| -> Option<(usize, usize)> {
+            let (rows, tick) = r
+                .strip_prefix(&*self.generation)?
+                .strip_prefix(':')?
+                .split_once('.')?;
+            let at = (rows.parse().ok()?, tick.parse().ok()?);
+            (at.0 <= total && at.1 <= self.tick).then_some(at)
+        };
+        // The positions in a query count in the index of the page they came from.
+        let known = match q.revision.as_deref() {
+            Some(r) => cursor(r).ok_or_else(stale)?.0,
+            None => total,
+        };
+        if let Some(text) = &q.find {
+            let (hits, more) = self.find(text, q.kind, limit.min(PAGE));
+            let hits = hits.into_iter().map(|mut hit| {
+                self.observe(&mut hit.node, registry, root);
+                hit
+            });
+            return Ok(Answer::Found {
+                revision,
+                total,
+                hits: hits.collect(),
+                more,
+            });
+        }
+        if let Some(id) = q.raw {
+            // A worker is no record; the call that started it is.
+            let id = self.place(id);
+            if id == 0 || id > known {
+                return Err(bad());
+            }
+            let start = q.offset.unwrap_or(0) as u64;
+            let (mut bytes, more) = match file {
+                Some(file) => self.raw(file, id, start, BODY_BYTES).map_err(|_| stale())?,
+                None => (Vec::new(), false),
+            };
+            if let Err(e) = std::str::from_utf8(&bytes) {
+                // A page ends between characters, so only a wrong offset starts within one.
+                if e.valid_up_to() == 0 {
+                    return Err(bad());
+                }
+                bytes.truncate(e.valid_up_to());
+            }
+            return Ok(Answer::Body {
+                next: more.then_some(start as usize + bytes.len()),
+                text: String::from_utf8(bytes).map_err(|_| bad())?,
+            });
+        }
+        if let Some(id) = q.body {
+            if id == 0 || id > known {
+                return Err(bad());
+            }
+            let text = if let Some(file) = file {
+                self.body(file, id).map_err(|_| stale())?
+            } else {
+                self.rows[id - 1].summary.clone()
+            };
+            let start = q.offset.unwrap_or(0);
+            if !text.is_char_boundary(start) {
+                return Err(bad());
+            }
+            let end = text.floor_char_boundary((start + BODY_BYTES).min(text.len()));
+            return Ok(Answer::Body {
+                text: text[start..end].to_owned(),
+                next: (end < text.len()).then_some(end),
+            });
+        }
+        let delta = q
+            .since
+            .as_deref()
+            .and_then(cursor)
+            .filter(|(n, _)| total - *n <= limit);
+        let reset = q.since.is_some() && delta.is_none();
+        let (target, selected): (_, Vec<&Node>) = if let Some((n, _)) = delta {
+            (None, self.rows[n..].iter().collect())
+        } else if let Some(parent) = q.children {
+            if parent != 0 && self.node(parent).is_none() {
+                return Err(bad());
+            }
+            let after = q.after.unwrap_or(0);
+            let page: Vec<_> = self.rows[after.min(total)..]
+                .iter()
+                .chain(self.workers(0).filter(|n| n.id > after))
+                .filter(|n| n.parent.unwrap_or(0) == parent)
+                .take(limit)
+                .collect();
+            (page.first().map(|n| n.id), page)
+        } else {
+            let target = match (q.jump, &q.node) {
+                (Some(j), _) => self.jump(j, q),
+                (_, Some(key)) => {
+                    let mut all = self.rows.iter().chain(self.workers(0));
+                    all.find(|n| n.key == *key).map(|n| n.id)
+                }
+                _ => q.around.or(Some(total)).filter(|n| self.node(*n).is_some()),
+            };
+            let start = target
+                .map_or(total, |id| self.place(id))
+                .saturating_sub(limit / 2 + 1)
+                .min(total.saturating_sub(limit));
+            (target, self.rows[start..].iter().take(limit).collect())
+        };
+        // The workers of the calls on the page come with them, and in a delta those that
+        // changed. Include updated ancestor counts too. Parent chains are bounded by
+        // construction: turn -> tool -> result or worker.
+        let mut path = BTreeSet::new();
+        let shown: BTreeSet<usize> = (selected.iter())
+            .flat_map(|n| {
+                [
+                    Some(n.id),
+                    n.parent,
+                    n.parent.and_then(|p| self.node(p)?.parent),
+                ]
+            })
+            .flatten()
+            .collect();
+        let mut crew: Vec<&Node> = Vec::new();
+        let mut counts = std::collections::HashMap::new();
+        for n in self.workers(delta.map_or(0, |d| d.1)) {
+            let count = counts.entry(n.parent).or_insert(0);
+            let wanted = Some(n.id) == target
+                || delta.is_some()
+                || n.parent.is_some_and(|p| shown.contains(&p)) && *count < WORKERS_SHOWN;
+            if wanted && !shown.contains(&n.id) {
+                *count += 1;
+                crew.push(n);
+            }
+        }
+        path.extend(crew.iter().map(|n| n.id));
+        for n in selected.iter().chain(&crew) {
+            let mut up = n.parent;
+            while let Some(id) = up {
+                path.insert(id);
+                up = self.node(id).and_then(|n| n.parent);
+            }
+            if let Some(id) = n.branch {
+                path.insert(id);
+            }
+        }
+        let project = |node: &Node| {
+            let mut n = node.clone();
+            self.observe(&mut n, registry, root);
+            n
+        };
+        let nodes = selected
+            .into_iter()
+            .map(|n| {
+                path.remove(&n.id);
+                project(n)
+            })
+            .collect();
+        let ancestors = path
+            .into_iter()
+            .filter_map(|id| self.node(id).map(project))
+            .collect();
+        Ok(Answer::Page {
+            revision,
+            total,
+            target,
+            nodes,
+            ancestors,
+            agent: Box::new(head),
+            reset,
+            notice: file
+                .is_none()
+                .then_some("History is not available here. Showing recent observed activity."),
+        })
+    }
+
+    fn observe(&self, node: &mut Node, registry: &Registry, root: &str) {
+        if let Some(agent) = &node.agent {
+            let id = id_of(&format!("{root}/{agent}"));
+            node.observed = registry.get(&id).map(|_| id);
+        }
+    }
+}
+
+// Keep the lock that chooses a cache entry out of all disk operations. Cloned
+// handles let two readers of the same file share a single incremental scan.
+struct Entry {
+    key: String,
+    index: Arc<Mutex<Index>>,
+    rows: usize,
+}
+
+pub(crate) struct Reader {
+    sources: Sources,
+    cache: Mutex<VecDeque<Entry>>,
+}
+
+impl Reader {
+    pub(crate) fn local() -> Self {
+        Self {
+            sources: Sources::local(),
+            cache: Mutex::default(),
+        }
+    }
+
+    fn cache(&self) -> MutexGuard<'_, VecDeque<Entry>> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn entry(&self, key: String) -> Arc<Mutex<Index>> {
+        let mut cache = self.cache();
+        let entry = cache
+            .iter()
+            .position(|e| e.key == key)
+            .and_then(|i| cache.remove(i))
+            .unwrap_or_else(|| Entry {
+                key,
+                index: Arc::default(),
+                rows: 0,
+            });
+        let index = entry.index.clone();
+        cache.push_front(entry);
+        cache.truncate(CACHED_FILES);
+        index
+    }
+
+    /// Drops the indexes unused for longest until the rest fit.
+    fn fit(&self, index: &Arc<Mutex<Index>>, rows: usize) {
+        let mut cache = self.cache();
+        if let Some(entry) = cache.iter_mut().find(|e| Arc::ptr_eq(&e.index, index)) {
+            entry.rows = rows;
+        }
+        while cache.len() > 1 && cache.iter().map(|e| e.rows).sum::<usize>() > CACHED_ROWS {
+            cache.pop_back();
+        }
+    }
+
+    fn query(
+        &self,
+        registry: &Registry,
+        host: &str,
+        id: &str,
+        q: &Query,
+    ) -> Result<Answer, ApiError> {
+        q.validate()?;
+        let mut session = registry.get(id).ok_or_else(missing)?;
+        let root = format!(
+            "{}/{}/{}",
+            session.host, session.harness, session.session_id
+        );
+        let own = session
+            .key
+            .strip_prefix(&root)
+            .and_then(|s| s.strip_prefix('/'))
+            .map(str::to_owned);
+        let agent = q.agent.as_deref().or(own.as_deref());
+        if let Some(agent) = agent {
+            if let Some(child) = registry.get(&id_of(&format!("{root}/{agent}"))) {
+                session = child;
+            }
+            if session.transcript_path.is_none()
+                || own.is_some() && session.key != format!("{root}/{agent}")
+            {
+                session.transcript_path =
+                    registry.get(&id_of(&root)).and_then(|r| r.transcript_path);
+            }
+        }
+        if session.host == host
+            && let Ok(mut file) = self.sources.open(&session, agent)
+        {
+            let key = format!("{root}/{}", agent.unwrap_or_default());
+            let entry = self.entry(key);
+            let mut index = entry.lock().unwrap_or_else(|e| e.into_inner());
+            if index.update(&mut file, &self.sources, &session).is_ok() {
+                self.fit(&entry, index.rows.len());
+                let head = self.head(registry, &session, &root, agent, &index);
+                return index.answer(q, Some(&file), registry, &root, head);
+            }
+        }
+        // Never substitute a parent's transcript or its observed messages for
+        // a child for which there is no report.
+        if let Some(agent) = agent
+            && session.key != format!("{root}/{agent}")
+        {
+            session.tail.clear();
+        }
+        let index = Index::tail(&session);
+        let head = self.head(registry, &session, &root, agent, &index);
+        index.answer(q, None, registry, &root, head)
+    }
+
+    /// Gives an observed session the title in its own files: a worker the description it
+    /// was started with, a session the name its owner or its harness gave it. Returns
+    /// whether to look again soon, as the file about a worker can come just after the
+    /// event that says it started.
+    pub(crate) fn name(&self, registry: &Registry, id: &str) -> bool {
+        let Some(s) = registry.get(id) else {
+            return false;
+        };
+        let Some(agent) = s.key.split('/').nth(3) else {
+            if let Some((title, own)) = self.sources.title(&s) {
+                registry.entitle(id, &title, own, None);
+            }
+            return false;
+        };
+        if registry.known(id) {
+            return false;
+        }
+        let meta = self.sources.worker(&s, agent).map(|(_, m)| m);
+        let named = match meta.map(|m| (m.name, m.agent_type)) {
+            Ok((Some(name), kind)) => {
+                registry.entitle(id, &name, true, kind);
+                true
+            }
+            _ => false,
+        };
+        !named && s.harness == "claude" && s.counts.events <= 1
+    }
+
+    fn head(
+        &self,
+        registry: &Registry,
+        session: &ObservedSession,
+        root: &str,
+        agent: Option<&str>,
+        index: &Index,
+    ) -> Head {
+        let top = id_of(root);
+        let told = |s: &ObservedSession| {
+            let state = serde_json::to_value(s.state).ok()?;
+            state.as_str().map(str::to_owned)
+        };
+        let mut head = Head {
+            doing: index.doing(),
+            observed: session.id.clone(),
+            ..Head::default()
+        };
+        let Some(agent) = agent else {
+            head.name = session.title.clone();
+            (head.number, head.spoken) = (session.number.clone(), session.spoken.clone());
+            head.state = told(session);
+            return head;
+        };
+        let own = registry.get(&id_of(&format!("{root}/{agent}")));
+        if let Some(own) = &own {
+            (head.number, head.spoken) = (own.number.clone(), own.spoken.clone());
+        }
+        let look = self.sources.worker(session, agent).ok();
+        let meta = look.as_ref().map(|(_, meta)| meta);
+        head.name = (meta.and_then(|m| m.name.clone()))
+            .or_else(|| {
+                let task = index.rows.iter().find(|n| n.label == record::PARENT_TASK)?;
+                Some(crate::observed::excerpt(&task.summary, 120))
+            })
+            .or_else(|| own.as_ref().map(|s| s.title.clone()))
+            .unwrap_or_else(|| agent.to_owned());
+        head.agent_type = (meta.and_then(|m| m.agent_type.clone()))
+            .or_else(|| own.as_ref().and_then(|s| s.agent_type.clone()));
+        // Its files know better than the last event whether it is done.
+        head.state = look.as_ref().and_then(|(file, meta)| {
+            let (len, modified) = extent(file).ok()?;
+            let returned = |run| self.sources.returned(session, run).contains(agent);
+            let stopped = || {
+                let end = files::part(file, len, index::END_BYTES, true).ok()?;
+                record::latest(&end).map(|(_, stopped)| stopped)
+            };
+            let finished = meta.finished
+                || meta.run.as_deref().is_some_and(returned)
+                || stopped() == Some(true);
+            state(finished, modified).map(str::to_owned)
+        });
+        if head.state.as_deref() != Some("done") {
+            head.state = own.as_ref().and_then(told).or(head.state);
+        }
+        // The metadata names only the agent that started it, so climb.
+        let mut up = meta.and_then(|m| m.parent.clone());
+        while let Some(id) = up.take().filter(|_| head.trail.len() < 16) {
+            let Ok((_, meta)) = self.sources.worker(session, &id) else {
+                break;
+            };
+            head.trail.push(Step {
+                name: meta.name.unwrap_or_else(|| id.clone()),
+                observed: top.clone(),
+                agent: Some(id),
+            });
+            up = meta.parent;
+        }
+        head.trail.push(Step {
+            name: registry
+                .get(&top)
+                .map_or_else(|| "Session".to_owned(), |s| s.title),
+            observed: top,
+            agent: None,
+        });
+        head.trail.reverse();
+        head
+    }
+}
+
+async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiError> {
+    let answer = tokio::task::spawn_blocking(move || {
+        let observed = app.observed.as_ref().ok_or_else(missing)?;
+        let id = match observed.registry.get(&id) {
+            Some(_) => id,
+            None => Number::read(&id)
+                .and_then(|n| observed.registry.numbered(&n))
+                .ok_or_else(missing)?,
+        };
+        app.trees
+            .query(&observed.registry, &app.cfg.host, &id, &query)
+    })
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "cannot read session"))??;
+    Ok(no_store(Json(answer).into_response()))
+}
+
+pub(crate) async fn mesh(
+    _: Read,
+    State(api): State<ApiState>,
+    Param(id): Param<String>,
+    ApiQuery(query): ApiQuery<Query>,
+) -> Result<Response, ApiError> {
+    read(api.app.clone(), id, query).await
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new().route(
+        "/observed/{id}/tree",
+        get(
+            |State(app): State<AppState>,
+             Param(id): Param<String>,
+             ApiQuery(q): ApiQuery<Query>| read(app, id, q),
+        ),
+    )
+}

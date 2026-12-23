@@ -317,7 +317,7 @@ struct Deck {
     title: Option<String>,
 }
 
-enum Error {
+pub(crate) enum Error {
     NotConfigured,
     Unavailable,
     BadRequest(&'static str),
@@ -439,6 +439,14 @@ impl Brain {
         Ok(client
             .request(method, url)
             .header(header::ACCEPT, "application/json"))
+    }
+
+    /// The title of a record, `None` when there is no such record to see.
+    pub(crate) async fn title(&self, reference: &str) -> Result<Option<String>, Error> {
+        match records::title(self, reference).await {
+            Err(Error::RecordNotFound) => Ok(None),
+            title => title,
+        }
     }
 
     async fn token(&self) -> Result<String, Error> {

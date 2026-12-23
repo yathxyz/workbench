@@ -39,7 +39,7 @@ export class LayoutPanel {
     this.element.hidden = this.element.inert = true; this.toggle.setAttribute('aria-controls', this.element.id);
     const add = layoutCommand(ctx, 'open-session', 'Open session in panel', () => {
       const rows = Object.values(ctx.sessions.list().hub).filter(s => s.alive && ctx.sessions.canAttach(s));
-      openPicker('Open session in panel', rows.map(s => ({ k: s.kind, l: s.acp?.title || s.sid,
+      openPicker('Open session in panel', rows.map(s => ({ k: s.kind, l: s.title || s.sid,
         s: [s.sid, s.host, s.state].join(' · '), run: () => ctx.open('editor-layout', { kind: 'session', source: s.host, sid: s.sid, epoch: s.createdAt }),
       })));
     });

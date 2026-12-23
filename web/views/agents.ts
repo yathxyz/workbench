@@ -6,8 +6,12 @@ import { ACP_BAD, AcpBackend, adoptOrphan, agentLabel, vtext } from '../cards/ag
 import { webUrlOk } from '../cards/create';
 import { PtyBackend } from '../cards/terminal';
 import { $, clamp, el } from '../core/dom';
+import { readNumber } from '../core/number';
 import { live, S } from '../core/state';
+import { openPicker } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
+import { mountAgentTree, type AgentTree } from './agent-tree';
+import { ago as agoShort } from './agent-tree-rows';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
@@ -17,6 +21,7 @@ import { setMeshW, wireMeshGrip } from './tasks';
 // ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)
 export { OBS, sessionClient };
 let context: ViewContext;
+let agentTree: AgentTree;
 type SessionTarget = { kind: 'session' | 'observed' | 'agent-row'; id: string; epoch?: number; source?: string };
 let openedTarget: SessionTarget | undefined;
 const viewers: Partial<Record<'$agents' | '$agentsAttach', SessionViewer>> = {};
@@ -58,7 +63,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: o.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: o.repoRoot || null, worktree: o.worktree || null, branch: o.branch || null,
-      parent: o.parent || sess?.parent || null, title: o.title, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
+      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
       since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [] };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
@@ -67,7 +72,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
       task: s.acp?.task ?? null,
       repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
-      title: s.acp?.title || card?.name || (s.kind === 'pty' ? s.sid : agent), state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
+      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [] });
   }
   for (const r of rows.values()) aliases.set(r.id, r);
   const parents = new Map<string, MeshRow>();
@@ -95,24 +100,36 @@ export const meshName = (r: { harness: string; project: string }): string => r.h
 export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
 // A session whose turn is over but whose background work still ran, as of its last stop: nothing tells when that work ends.
 const meshState = (r: MeshRow): string => r.state !== 'background' ? r.state.replace(/_/g, ' ') : r.obs?.background?.agentsOnly ? 'waiting on another agent' : 'waiting on a process';
-const agoShort = (t: number): string => { const s = Math.max(0, Date.now() - t) / 1000; return s < 60 ? 'now' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
 // What a session is doing, in one line.
 export function meshDoing(r: MeshRow): string {
   const o = r.obs, p = o?.pending, line = (...xs: (string | null | undefined)[]) => xs.filter(Boolean).join(' ').split('\n')[0].slice(0, 120);
   if (!r.live) return 'ended' + (o?.endReason && o.endReason !== 'session_end' ? ' (' + o.endReason.replace(/_/g, ' ') + ')' : '');
   if (ACP_BAD.has(r.state)) { const what = line(p?.tool, p?.input || p?.message) || line(r.sess?.acp?.pending?.[0]?.title) || line(r.sess?.fault?.message); return meshWants(r.state) + (what ? ': ' + what : ''); }
-  if (r.state === 'running') return o?.tool ? line(o.tool.name, o.tool.input) : 'working';
+  if (r.state === 'running') return line(o?.doing) || (o?.tool ? line(o.tool.name, o.tool.input) : 'working');
   const b = r.state === 'background' && o?.background;
   if (b) return meshState(r) + ' as of ' + hhmm(b.at) + ': ' + line(b.tasks[0].description || b.tasks[0].type) + (b.total > 1 ? ' and ' + (b.total - 1) + ' more' : '');
   return r.state === 'done' ? 'finished' : meshState(r);
 }
+// Every agent at any depth, for the finder and the palette. `ahead` is what an agent that
+// works or waits scores before one that is idle, and that one before an ended one.
+export function agentItems(ahead = 2): PaletteItem[] {
+  if (!context) return [];
+  const rank = (r: MeshRow) => !r.live ? 0 : meshSeverity(r) < 5 ? 2 : 1;
+  return meshFlat().sort((a, b) => rank(b) - rank(a) || b.at - a.at).map(r => ({
+    k: r.live ? meshState(r) : 'ended', l: r.title, number: r.number ?? '', score: rank(r) * ahead,
+    s: [r.obs?.agentType !== r.title && r.obs?.agentType, r.project, r.host, agoShort(r.at)].filter(Boolean).join(' · '),
+    facts: [r.obs?.agentType, r.task, r.project, r.repo, r.host, r.harness, r.live ? meshState(r) : 'ended', r.branch].filter(Boolean).join(' '),
+    run: () => r.obs ? context.open('agents', { kind: 'agent-tree', id: r.obs.id }) : meshOpen(r.id),
+  }));
+}
 function meshRowEl(r: MeshRow): HTMLElement {
   const row = el('div', 'mesh-row'), main = el('div', 'mesh-main'), sub = el('span', 'mesh-sub'), details = el('span', 'mesh-context');
-  const toggle = el('button', 'mini mesh-collapse'), go = el('button', 'mini mesh-canvas', '↗');
+  const toggle = el('button', 'mini mesh-collapse'), name = el('div', 'mesh-name'), go = el('button', 'mini mesh-canvas', '↗');
   row.dataset.id = r.id; row.setAttribute('role', 'listitem');
   details.append(el('span', 'mesh-repo'), el('span', 'mesh-worktree'), el('span', 'mesh-branch'));
-  sub.append(details, el('span', 'mesh-harness'), ' · ', el('span', 'mesh-model'), el('span', 'mesh-doing'));
-  main.append(el('b'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
+  sub.append(details, el('span', 'mesh-harness'), el('span', 'mesh-model'), el('span', 'mesh-state'));
+  name.append(el('span', 'num'), el('b'));
+  main.append(name, el('span', 'mesh-doing'), sub, el('span', 'mesh-task'), el('span', 'mesh-collapsed')); row.append(toggle, el('i', 'dot'), main, el('span', 'mesh-at'), go);
   toggle.dataset.command = 'wb-agents-toggle-descendants'; toggle.dataset.commandArg = r.id;
   toggle.onclick = e => {
     e.stopPropagation();
@@ -121,6 +138,12 @@ function meshRowEl(r: MeshRow): HTMLElement {
   go.title = 'Show its card on the canvas';
   go.dataset.command = 'wb-agents-show-on-canvas'; go.dataset.commandArg = r.id;
   go.onclick = e => { e.stopPropagation(); runCommand('wb-agents-show-on-canvas', r.id); };
+  if (r.obs) {
+    const tree = el('button', 'mini mesh-tree', 'Tree');
+    tree.title = 'Read this agent’s tree'; tree.dataset.command = 'wb-agents-tree'; tree.dataset.commandArg = r.id;
+    tree.onclick = e => { e.stopPropagation(); runCommand('wb-agents-tree', r.id); };
+    row.append(tree);
+  }
   row.onclick = () => meshSelect(r.id, true);
   return row;
 }
@@ -142,11 +165,14 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showRepo: boolean
   const set = (sel: string, text: string, title?: string) => {
     const e = $(sel, row)!; meshRowText(e, text); if (title !== undefined) meshAttr(e, 'title', title);
   };
-  set('b', r.title, r.title); set('.mesh-at', agoShort(r.at));
+  set('.num', r.number ?? '', r.spoken); set('b', r.title, r.title); set('.mesh-at', agoShort(r.at));
   set('.mesh-task', r.task || '', r.task || '');
-  const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType ? r.harness + '/' + r.obs.agentType : r.harness;
-  set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? meshShort(model) + ' · ' : '', model);
-  set('.mesh-doing', [...(depth ? [] : ['@' + r.host]), meshDoing(r)].join(' · '));
+  const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType && r.obs.agentType !== r.title ? r.harness + '/' + r.obs.agentType : r.harness;
+  set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? ' · ' + meshShort(model) : '', model);
+  // What it does now has its own line; that it is over needs none.
+  const doing = meshDoing(r), busy = r.live && meshSeverity(r) < 5;
+  set('.mesh-doing', busy ? doing : '', busy ? doing : '');
+  set('.mesh-state', [...(depth ? [] : ['@' + r.host]), ...(busy ? [] : [doing])].map(s => ' · ' + s).join(''));
   const worktree = r.worktree?.replace(/\/+$/, '').split('/').pop() || '', branch = r.branch && r.branch !== r.worktree ? r.branch : '';
   set('.mesh-repo', showRepo ? meshShort(r.repo) + ' · ' : '', r.repo);
   set('.mesh-worktree', worktree ? meshShort(worktree) + ' · ' : '', r.worktree || '');
@@ -204,6 +230,7 @@ function meshInfo(box: HTMLElement, r: MeshRow): void {
 }
 function meshHeader(r: MeshRow): void {
   const box = $('#mesh-detail')!, title = $('h3', box)!, meta = $('.mesh-meta', box)!, b = live.$agents?.backend;
+  const number = $('.num', box)!; meshRowText(number, r.number ?? ''); number.title = r.spoken ?? '';
   if (title.textContent !== r.title) title.textContent = r.title; title.title = r.title;
   const values = [r.harness, meshConfig(r, 'model') || r.obs?.model, r.host, r.obs?.cwd || r.sess?.cwd,
     b instanceof AcpBackend ? b.mode() || r.obs?.permissionMode : r.obs?.permissionMode, r.live ? r.state === 'background' ? meshState(r) : r.state : 'ended'];
@@ -230,6 +257,7 @@ function meshUnmount(slot: '$agents' | '$agentsAttach'): void {
   viewer.detach();
 }
 export function meshHide(): void {
+  agentTree.close();
   meshUnmount('$agents'); MESH_PANE.node = null;
   const helper = live.$agentsAttach;
   if (!helper) return;
@@ -261,7 +289,7 @@ function meshAttachReason(r: MeshRow): string {
 const meshClaude = (r: MeshRow) => r.obs?.harness === 'claude' || r.obs?.attach?.kind === 'claude';
 
 function meshActionRow(id = MESH_PANE.row ?? undefined): MeshRow | undefined {
-  if (VIEW === 'agents' && id) return meshFlat(meshRows(id)).find(r => r.id === id);
+  if (VIEW === 'agents' && id && !agentTree.active()) return meshFlat(meshRows(id)).find(r => r.id === id);
 }
 
 function meshToggleDescendants(id?: string): void {
@@ -369,7 +397,7 @@ function meshDetail(r: MeshRow): void {
   back.dataset.command = 'wb-agents-back';
   toggle.onclick = () => runCommand('wb-agents-toggle-details');
   back.onclick = () => runCommand('wb-agents-back');
-  head.append(el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
+  head.append(el('span', 'num'), el('h3', '', r.title), el('div', 'ex-btns'), toggle, el('div', 'mesh-meta'), info); box.replaceChildren(back, head, el('div', 'mesh-viewers'));
 }
 function targetRow(r: MeshRow, t: SessionTarget): boolean {
   if (t.kind === 'observed') return r.obs?.id === t.id;
@@ -421,7 +449,7 @@ function meshEnter(): void {
 }
 export function meshRender(commit = false): void {
   const box = $('#mesh-list');
-  if (!box || VIEW !== 'agents' || context.signal.aborted) return;
+  if (!box || VIEW !== 'agents' || context.signal.aborted || agentTree.active()) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
   const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.id === MESH.open;
   const target = openedTarget;
@@ -488,6 +516,14 @@ export function meshOpen(id?: string | null): void {
   void context.open('agents', { kind: 'agent-row', id }).catch(() => {});
 }
 export function openSessionTarget(t: JsonObject): void {
+  const number = typeof t.id === 'string' && readNumber(t.id), named = number ? meshFlat().find(r => r.number === number) : undefined;
+  // A session that nothing reports has no tree.
+  if (named) t = t.kind === 'agent-tree' && !named.obs ? { kind: 'agent-row', id: named.id } : { ...t, id: named.id };
+  if (t.kind === 'agent-tree') {
+    if (!agentTree.active()) meshHide();
+    agentTree.open(t);
+    return;
+  }
   let target: SessionTarget;
   if (t.kind === 'session') {
     const s = context.sessions.resolve(t.sid as string, t.epoch as number | undefined, t.source as string | undefined);
@@ -499,6 +535,7 @@ export function openSessionTarget(t: JsonObject): void {
   }
   // Changing rows clears the selection in meshDetail. A presentation of the
   // same row keeps any explicit Terminal choice without committing a new one.
+  agentTree.close();
   meshSelect(target.id, false, target);
 }
 // The graph follows the mesh: a session that starts or ends moves the layout, a change of state or title only redraws.
@@ -518,7 +555,11 @@ export function mountAgents(ctx: ViewContext): void {
   wireMeshGrip(ctx);
   const ended = $<HTMLInputElement>('#mesh-ended')!;
   const { commands } = ctx;
-  const hasRow = () => MESH_PANE.row !== null;
+  agentTree = mountAgentTree(ctx, id => {
+    if (OBS[id]) meshSelect(id, false, { kind: 'observed', id }); else meshRender();
+    meshBack();
+  });
+  const hasRow = () => MESH_PANE.row !== null && !agentTree.active();
   const command = (name: `wb-agents-${string}`, doc: string, action: () => void, ...keys: string[]) => {
     commands.register(name, doc, action, undefined, undefined, 'agents');
     for (const key of keys) commands.bind('agents', key, name);
@@ -528,6 +569,7 @@ export function mountAgents(ctx: ViewContext): void {
   command('wb-agents-enter', 'Open or focus the selected session', meshEnter, 'RET');
   command('wb-agents-back', 'Go back to the session list', meshBack, 'ESC');
   command('wb-agents-source', 'Switch between Transcript and Terminal', meshSwitchSource, 't');
+  command('wb-agents-find', 'Find an agent', () => openPicker('Find an agent by number, name, type, task, project, host or state', agentItems(1000)), '/');
   command('wb-agents-group', 'Group sessions by task or repository', meshToggleGrouping, 'g');
   commands.register('wb-agents-focus-request', 'Agents: Inspect the current request', () => {
     const b = meshViewer()?.backend;
@@ -552,6 +594,11 @@ export function mountAgents(ctx: ViewContext): void {
     commands.bind('mesh-grip', key, name);
   }
   const rowId = { optional: 'string' } as const;
+  commands.register('wb-agents-tree', 'Agents: Read the selected agent’s tree', (id?: string) => {
+    const row = meshActionRow(id);
+    if (row?.obs) return ctx.open('agents', { kind: 'agent-tree', id: row.obs.id });
+  }, rowId, () => !!meshActionRow()?.obs, 'agents');
+  commands.bind('agents', 'T', 'wb-agents-tree');
   ctx.commands.bind('agents-composer', 'ESC', 'wb-agents-back');
   ctx.commands.register('wb-agents-toggle-ended', 'Agents: Toggle ended sessions', () => {
     ended.checked = MESH.ended = !MESH.ended; meshRender();
@@ -592,6 +639,9 @@ export function mountAgents(ctx: ViewContext): void {
   }, undefined, () => !!killTarget(), 'agents');
   ctx.commands.register('wb-agents-open-terminal', 'Agents: Open terminal', meshOpenManualTerminal, undefined, hasRow, 'agents');
   ctx.commands.register('wb-agents-retry-terminal', 'Agents: Retry terminal attachment', meshRetryTerminal, undefined, hasRow, 'agents');
+  const find = $('#mesh-find')!;
+  find.dataset.command = find.dataset.keyTip = 'wb-agents-find';
+  find.addEventListener('click', () => runCommand('wb-agents-find'), { signal });
   ended.dataset.command = 'wb-agents-toggle-ended'; meshByTask.dataset.command = 'wb-agents-group';
   ended.addEventListener('change', () => { ended.checked = MESH.ended; runCommand('wb-agents-toggle-ended'); }, { signal });
   meshByTask.addEventListener('change', () => { meshByTask.checked = !meshByTask.checked; runCommand('wb-agents-group'); }, { signal });

@@ -136,6 +136,25 @@ pub fn utc(secs: u64) -> String {
     )
 }
 
+/// Milliseconds since the epoch of a `YYYY-MM-DDTHH:MM:SS[.mmm]Z` from this epoch on.
+pub fn from_utc(s: &str) -> Option<u64> {
+    let (time, ms) = match s.strip_suffix('Z')?.split_once('.') {
+        Some((time, ms)) if ms.len() == 3 => (time, ms.parse().ok()?),
+        Some(_) => return None,
+        None => (s.strip_suffix('Z')?, 0),
+    };
+    let n = |a: usize, b: usize| time.get(a..b)?.parse::<u64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    if time.len() != 19 || y < 1970 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Hinnant's days-from-civil, the inverse of `utc`.
+    let y = y - u64::from(m <= 2);
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = (365 * y + y / 4 - y / 100 + y / 400 + doy).checked_sub(719_468)?;
+    Some((days * 86_400 + n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?) * 1000 + ms)
+}
+
 /// `ms` since the epoch as RFC 3339 UTC, to the second: `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn rfc3339(ms: u64) -> String {
     format!("{}Z", utc(ms / 1000))
@@ -151,6 +170,27 @@ mod tests {
         assert_eq!(utc(951_825_600), "2000-02-29T12:00:00");
         assert_eq!(utc(1_792_368_000), "2026-10-19T00:00:00");
         assert_eq!(rfc3339(1_792_368_000_999), "2026-10-19T00:00:00Z");
+    }
+
+    #[test]
+    fn from_utc_is_the_inverse() {
+        for secs in [0, 951_825_600, 951_868_799, 1_709_251_199, 1_792_368_000] {
+            assert_eq!(from_utc(&rfc3339(secs * 1000)), Some(secs * 1000));
+            assert_eq!(
+                from_utc(&format!("{}.042Z", utc(secs))),
+                Some(secs * 1000 + 42)
+            );
+        }
+        for bad in [
+            "",
+            "Z",
+            "2026-10-19",
+            "2026-13-01T00:00:00Z",
+            "1969-12-31T23:59:59Z",
+            "2026-10-19T00:00:00é",
+        ] {
+            assert_eq!(from_utc(bad), None, "{bad}");
+        }
     }
 
     #[test]

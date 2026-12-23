@@ -21,6 +21,7 @@ const BODY_MAX: usize = 1 << 20;
 pub fn app(state: AppState) -> Router {
     let api = Router::new()
         .merge(info::routes())
+        .merge(crate::tree::routes())
         .merge(board::routes())
         .merge(fsapi::routes())
         .merge(notes::routes())

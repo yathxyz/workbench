@@ -79,7 +79,7 @@ export const sessionClient = {
   attach(at: HTMLElement, ref: SessionRef, name?: string, visible?: () => boolean): SessionViewer {
     const s = resolve(ref.sid, ref.epoch, ref.source);
     if (!canAttach(s)) throw new Error('No session viewer on ' + s.host);
-    const base = { id: s.sid, name: name ?? s.acp?.title ?? s.sid, x: 0, y: 0, w: 560, h: 520 };
+    const base = { id: s.sid, name: name ?? s.title ?? s.sid, x: 0, y: 0, w: 560, h: 520 };
     return mountViewer(at, s.kind === 'acp' ? { ...base, kind: 'acp', agent: s.acp?.agent || '', cwd: s.cwd || '' }
       : { ...base, kind: 'term', backend: 'pty', env: {} }, ref, visible);
   },

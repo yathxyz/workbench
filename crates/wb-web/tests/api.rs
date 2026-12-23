@@ -7,12 +7,15 @@
 mod common;
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
+use axum::Json;
+use axum::http::StatusCode;
 use common::{FakeHub, Hello, Req, Resp, WAIT, Web, next_json, pty_summary};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use wb_proto::hub::{
     AcpFacts, AcpOpenReply, AcpSessionInfo, Activity, Agent, ErrorCode, Host, HubMessage,
     HubRequest, Kind, ManagedWorktree, Pending, PendingKind, SpawnAcp, Summary, WorktreeRequest,
@@ -26,6 +29,7 @@ const OWNER: &str = "11111111111111111111111111111111111111111111111111111111111
 const READER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const AGENTS: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 const LAPTOP_AGENTS: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+const OWN_AGENTS: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 /// The only address the `agents` client's token is taken from.
 const AGENTS_ADDR: &str = "127.0.0.9";
 
@@ -51,6 +55,10 @@ impl Api {
 
     /// Does not wait for the hub, so `hub` may be one that is already stopped.
     async fn without_hub(hub: FakeHub) -> Api {
+        Api::configured(hub, |_| {}).await
+    }
+
+    async fn configured(hub: FakeHub, edit: impl FnOnce(&mut Value)) -> Api {
         let tokens = tempfile::tempdir().unwrap();
         let file = |name: &str, token: &str| {
             let path = tokens.path().join(name);
@@ -71,9 +79,15 @@ impl Api {
                 "scopes": ["events"],
                 "host": "laptop",
             },
+            "own-agents": {
+                "tokenFile": file("own-agents", OWN_AGENTS),
+                "scopes": ["events"],
+                "host": "testhost",
+            },
         });
         let web = Web::start_with(&hub.path, |cfg| {
             cfg["api"] = json!({"listen": "127.0.0.2:0", "clients": clients});
+            edit(cfg);
         });
         let addr = web.api_addr().await;
         Api {
@@ -183,6 +197,7 @@ fn summary(sid: &str, host: &str) -> Summary {
             head_seq: 3,
             seen_seq: 0,
             title: None,
+            brief: None,
             mode_id: Some("default".into()),
             config_options: None,
             managed_worktree: None,
@@ -2649,9 +2664,10 @@ async fn reported_parents_are_visible_in_rest_and_mcp() {
     let doc = mcp_doc(&api, "agents", json!({})).await;
     let mcp_sessions = doc["sessions"].as_array().unwrap();
     let ids: Vec<_> = mcp_sessions.iter().map(|s| &s["id"]).collect();
-    assert_eq!(ids, sessions.iter().map(|s| &s["id"]).collect::<Vec<_>>());
-    assert_eq!(mcp_sessions[0]["parent"], sessions[3]["id"]);
-    assert_eq!(mcp_sessions[1]["parent"], sessions[0]["id"]);
+    // Here each stands after its parent, so that a cut list keeps the parent.
+    assert_eq!(ids, [2, 3, 0, 1].map(|i| &sessions[i]["id"]));
+    assert_eq!(mcp_sessions[2]["parent"], sessions[3]["id"]);
+    assert_eq!(mcp_sessions[3]["parent"], sessions[0]["id"]);
     let one = mcp_doc(&api, "agent", json!({"id": sessions[0]["id"]})).await;
     assert_eq!(one["session"]["parent"], sessions[3]["id"]);
 }
@@ -3091,6 +3107,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
     let api = Api::without_hub(hub).await;
     api.web.wait_hub("up").await;
 
+    numbered(&api, "a1").await;
+
     // An agent on another host, as its reporter sends it.
     let post = |payload: Value| {
         let mut ev = json!({"harness": "omp", "at": EPOCH + 5_000, "task": "brain:t-1",
@@ -3129,7 +3147,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
     assert_eq!(
         sessions[0],
         json!({
-            "id": "a1", "kind": "hub", "title": "Fix the flaky test", "host": "testhost",
+            "id": "a1", "kind": "hub", "number": "1", "spoken": "1",
+            "title": "Fix the flaky test", "host": "testhost",
             "harness": "claude", "state": "waiting for permission",
             "pending": {"kind": "permission", "summary": "Run cargo test --all"},
             "task": "workbench#44", "cwd": "/home/alice/src",
@@ -3363,13 +3382,16 @@ async fn mcp_answers_are_bounded() {
     let doc: Value = serde_json::from_str(text).unwrap();
     assert_eq!(doc["total"], 60);
     let shown = doc["sessions"].as_array().unwrap().len();
-    assert!((1..=50).contains(&shown), "{shown}");
+    assert!((1..60).contains(&shown), "{shown}");
     assert_eq!(
         doc["cut"],
-        format!("{shown} of 60 sessions listed; the rest are older")
+        format!(
+            "{shown} of 60 sessions listed; the rest are older; the last {shown} listed are \
+             without last_prompt and last_message, which agent gives"
+        )
     );
     for s in doc["sessions"].as_array().unwrap() {
-        assert!(s["last_message"].as_str().unwrap().len() <= 400);
+        assert!(s.get("last_message").is_none());
         for key in [
             "title",
             "cwd",
@@ -3391,7 +3413,339 @@ async fn mcp_answers_are_bounded() {
     let one = res.json();
     let text = one["result"]["content"][0]["text"].as_str().unwrap();
     let one: Value = serde_json::from_str(text).unwrap();
+    assert!(one["session"]["last_prompt"].as_str().unwrap().len() <= 400);
     for line in one["recent"].as_array().unwrap() {
         assert!(line.as_str().unwrap().len() <= 300 + 40, "{line}");
     }
+}
+
+/// The titles of the sessions in the connector's list and in the page's, by id.
+async fn titles(api: &Api) -> (Value, Value) {
+    let by_id = |list: &Value, id: &str| -> Value {
+        let rows = list.as_array().unwrap().iter();
+        rows.map(|s| (s[id].as_str().unwrap().to_owned(), s["title"].clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    let doc = mcp_doc(api, "agents", json!({})).await;
+    let hub = api.get("/v1/sessions").await.json();
+    (
+        by_id(&doc["sessions"], "id"),
+        by_id(&hub["sessions"], "sid"),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
+    use axum::extract::Path;
+    use axum::routing::get;
+
+    const TASK: &str = "018f0000-0000-7000-8000-00000000002a";
+    let node = |Path(id): Path<String>| async move {
+        match id.as_str() {
+            "task:42" => (StatusCode::OK, Json(json!({"title": "Name the workers"}))),
+            TASK => (StatusCode::OK, Json(json!({"title": "Tell them apart"}))),
+            _ => (StatusCode::NOT_FOUND, Json(json!({"error": "no node"}))),
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let brain = axum::Router::new().route("/v1/nodes/{id}", get(node));
+    tokio::spawn(async move { axum::serve(listener, brain).await });
+
+    let named = |sid: &str, task: &str, title: &str, brief: &str| {
+        let said = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        let mut s = summary(sid, "devbox");
+        let acp = s.acp.as_mut().unwrap();
+        (acp.task, acp.title, acp.brief) = (said(task), said(title), said(brief));
+        s
+    };
+    let hub = FakeHub::start();
+    hub.set_sessions(vec![
+        named("number", "task:42", "Agent's title", "The brief"),
+        named("id", &format!("task:{TASK}"), "", "The brief"),
+        named("words", "Fix the flaky test", "Agent's title", ""),
+        named("gone", "task:7", "Agent's title", "The brief"),
+        named("other", "workbench#44", "", "The brief"),
+        named("told", "", "", "The brief"),
+        named("bare", "", "", ""),
+    ]);
+    let key = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(key.path(), "secret\n").unwrap();
+    let api = Api::configured(hub, |cfg| {
+        cfg["brain"] = json!({"url": format!("http://{addr}"), "tokenFile": key.path()});
+    })
+    .await;
+    api.web.wait_hub("up").await;
+    // The agent in this one says more of itself than the hub knows.
+    let event = json!({"harness": "claude", "wbSession": "told", "payload": {
+        "session_id": "c-1", "hook_event_name": "UserPromptSubmit", "prompt": "Its first prompt\nand more"}});
+    let post = api
+        .req("POST", "/v1/events", AGENTS)
+        .from(AGENTS_ADDR)
+        .body(event.to_string());
+    assert_eq!(post.send().await.status, 204);
+
+    let want = json!({
+        "number": "Name the workers", "id": "Tell them apart", "words": "Fix the flaky test",
+        "gone": "Agent's title", "other": "The brief", "told": "Its first prompt",
+        "bare": "claude · src",
+    });
+    timeout(WAIT, async {
+        loop {
+            let (mut connector, page) = titles(&api).await;
+            connector
+                .as_object_mut()
+                .unwrap()
+                .retain(|id, _| !id.starts_with("o_"));
+            assert_eq!(connector, page);
+            if page == want {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the titles of the tasks");
+}
+
+/// Waits until the first start has numbered `sid`.
+async fn numbered(api: &Api, sid: &str) {
+    let path = format!("/v1/sessions/{sid}");
+    timeout(WAIT, async {
+        while api.get(&path).await.json()["number"].is_null() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the first numbers");
+}
+
+/// One number for one agent, the same in every list, and taken as written or spoken.
+#[tokio::test]
+async fn a_session_is_found_by_its_number() {
+    let hub = FakeHub::start();
+    let mut younger = summary("a-younger", "devbox");
+    younger.created_at = EPOCH + 10;
+    let mut shell = summary("shell", "devbox");
+    (shell.kind, shell.acp) = (wb_proto::hub::Kind::Pty, None);
+    hub.set_sessions(vec![younger, summary("older", "devbox"), shell]);
+    let api = Api::without_hub(hub).await;
+    api.web.wait_hub("up").await;
+    let numbers = async || {
+        let list = api.get("/v1/sessions").await.json();
+        let rows = list["sessions"].as_array().unwrap().iter();
+        rows.map(|s| (s["sid"].to_string(), s["number"].clone()))
+            .collect::<Vec<_>>()
+    };
+    numbered(&api, "a-younger").await;
+    let mut all = numbers().await;
+    all.sort_by_key(|(sid, _)| sid.clone());
+    let all: Vec<Value> = all.into_iter().map(|(_, n)| n).collect();
+    assert_eq!(all, [json!("2"), json!("1"), Value::Null]);
+
+    let at = EPOCH + 20;
+    for payload in [
+        json!({"session_id": "c-1", "hook_event_name": "SessionStart"}),
+        json!({"session_id": "c-1", "agent_id": "w", "agent_type": "Explore", "hook_event_name": "SubagentStart"}),
+    ] {
+        let event =
+            json!({"harness": "claude", "at": at, "wbSession": "older", "payload": payload});
+        let post = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+        assert_eq!(post.body(event.to_string()).send().await.status, 204);
+    }
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let mut listed: Vec<String> = (doc["sessions"].as_array().unwrap().iter())
+        .map(|s| format!("{} {} {}", s["number"], s["spoken"], s["kind"]).replace('"', ""))
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["1 1 hub", "1 1 observed", "1a 1 Alpha observed", "2 2 hub"]
+    );
+    for (said, title) in [
+        ("1a", "Explore"),
+        ("1 alpha", "Explore"),
+        ("One Alfa", "Explore"),
+    ] {
+        let doc = mcp_doc(&api, "agent", json!({"id": said})).await;
+        assert_eq!(doc["session"]["title"], title, "{said}");
+    }
+    // One of the hub: its journal is asked for.
+    let ask = mcp_call(&api, "agent", json!({"id": "2"}));
+    assert!(timeout(Duration::from_millis(500), ask).await.is_err());
+    let asked = |(_, r): &(_, HubRequest)| matches!(r, HubRequest::AcpOpen { sid, .. } if sid == "a-younger");
+    assert!(api.hub.requests().iter().any(asked));
+    let worker = mcp_doc(&api, "agent", json!({"id": "1a"})).await["session"]["id"].clone();
+    let tree = api.get("/v1/observed/1%20alpha/tree").await.json();
+    assert_eq!(
+        (&tree["agent"]["observed"], &tree["agent"]["number"]),
+        (&worker, &json!("1a"))
+    );
+    for none in ["1b", "1 bravo", "3", "1 alpha 1", "alpha"] {
+        let answer = mcp_call(&api, "agent", json!({"id": none})).await;
+        assert_eq!(answer["result"]["isError"], true, "{none}");
+        let path = format!("/v1/observed/{}/tree", none.replace(' ', "%20"));
+        assert_eq!(api.get(&path).await.status, 404, "{none}");
+    }
+}
+
+/// wb-web started again and again on one state directory, at first one from before the numbers.
+#[tokio::test]
+async fn numbers_outlive_a_restart_and_start_on_an_old_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let start = async || {
+        let dir = state.path().to_owned();
+        let api = Api::configured(FakeHub::start(), |cfg| cfg["stateDir"] = json!(dir)).await;
+        api.web.wait_hub("up").await;
+        api
+    };
+    let begin = async |api: &Api, id: &str, at: u64| {
+        let event =
+            json!({"harness": "omp", "at": at, "payload": {"session_id": id, "kind": "start"}});
+        let post = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+        assert_eq!(post.body(event.to_string()).send().await.status, 204);
+    };
+    let numbers = async |api: &Api| {
+        let mut all: Vec<(String, String)> = Vec::new();
+        let list = api.get("/v1/observed").await.json();
+        for s in list["sessions"].as_array().unwrap() {
+            all.push((
+                s["sessionId"].as_str().unwrap().into(),
+                s["number"].as_str()?.into(),
+            ));
+        }
+        all.sort();
+        Some(all)
+    };
+    let stop = async |mut api: Api| {
+        api.web.sigterm();
+        assert!(api.web.wait_exit().await.success());
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+
+    let api = start().await;
+    begin(&api, "young", now - 1_000).await;
+    begin(&api, "old", now - 2_000).await;
+    stop(api).await;
+    // As the version before left it.
+    let (saved, given) = (
+        state.path().join("observed.json"),
+        state.path().join("numbers.jsonl"),
+    );
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    for s in doc["sessions"].as_array_mut().unwrap() {
+        s.as_object_mut()
+            .unwrap()
+            .retain(|k, _| k != "number" && k != "spoken");
+    }
+    std::fs::write(&saved, doc.to_string()).unwrap();
+    std::fs::remove_file(&given).unwrap();
+
+    let api = start().await;
+    let first = timeout(WAIT, async {
+        loop {
+            match numbers(&api).await {
+                Some(all) => break all,
+                None => sleep(Duration::from_millis(20)).await,
+            }
+        }
+    });
+    let mut want = vec![
+        ("old".to_owned(), "1".to_owned()),
+        ("young".into(), "2".into()),
+    ];
+    assert_eq!(first.await.expect("running sessions are numbered"), want);
+    assert_eq!(
+        std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    stop(api).await;
+
+    let api = start().await;
+    assert_eq!(numbers(&api).await.unwrap(), want);
+    begin(&api, "alone", now).await;
+    want.insert(0, ("alone".into(), "3".into()));
+    assert_eq!(numbers(&api).await.unwrap(), want);
+}
+
+/// A subagent's records as Claude Code 2 writes them: the file that says what it was
+/// started for can appear a moment after the event that says it started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subagent_is_named_by_a_file_that_comes_after_its_start() {
+    let api = Api::start().await;
+    let project = api.web.transcripts().join("-home-alice-x");
+    let workers = project.join("s-1/subagents");
+    std::fs::create_dir_all(&workers).unwrap();
+    let transcript = project.join("s-1.jsonl");
+    // As text: Claude Code puts the type first, serde_json perhaps not.
+    let ai =
+        |title: &str| format!(r#"{{"type":"ai-title","aiTitle":"{title}","sessionId":"s-1"}}"#);
+    let own = |title: &str| {
+        format!(r#"{{"type":"custom-title","customTitle":"{title}","sessionId":"s-1"}}"#)
+    };
+    std::fs::write(&transcript, format!("{}\n", ai("Tell workers apart"))).unwrap();
+    let send = async |hook: &str, extra: Value| {
+        let mut payload = json!({"session_id": "s-1", "transcript_path": transcript,
+            "cwd": "/home/alice/x", "hook_event_name": hook});
+        (payload.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        let event = json!({"harness": "claude", "payload": payload});
+        let post = api
+            .req("POST", "/v1/events", OWN_AGENTS)
+            .body(event.to_string());
+        assert_eq!(post.send().await.status, 204);
+    };
+    let becomes = async |key: &str, want: &str| {
+        timeout(WAIT, async {
+            loop {
+                let list = api.get("/v1/observed").await.json();
+                let rows = list["sessions"].as_array().unwrap();
+                let row = rows.iter().find(|s| s["key"] == key).unwrap().clone();
+                if row["title"] == want {
+                    break row;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{key} is not titled {want}"))
+    };
+    let (main, sub) = ("testhost/claude/s-1", "testhost/claude/s-1/a1b2c3");
+    send(
+        "UserPromptSubmit",
+        json!({"prompt": "every row says general-purpose"}),
+    )
+    .await;
+    becomes(main, "Tell workers apart").await;
+
+    std::fs::write(workers.join("agent-a1b2c3.jsonl"), "").unwrap();
+    // Its reporter may already send what it is for, in the type's place.
+    let worker = |kind: &str| json!({"agent_id": "a1b2c3", "agent_type": kind});
+    let start = worker("general-purpose");
+    send("SubagentStart", start).await;
+    becomes(sub, "general-purpose").await;
+    sleep(Duration::from_millis(200)).await;
+    let meta = json!({"agentType": "general-purpose", "description": "Build the page",
+        "toolUseId": "toolu_1", "name": "", "spawnDepth": 1});
+    std::fs::write(workers.join("agent-a1b2c3.meta.json"), meta.to_string()).unwrap();
+    becomes(sub, "Build the page").await;
+    send("PreToolUse", worker("Build the page")).await;
+    let row = becomes(sub, "Build the page").await;
+    assert_eq!(row["agentType"], "general-purpose");
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let listed = doc["sessions"].as_array().unwrap().iter();
+    let listed: Vec<_> = listed.map(|s| (&s["title"], &s["subagent_type"])).collect();
+    assert!(listed.contains(&(&json!("Build the page"), &json!("general-purpose"))));
+
+    // The name its owner gives it holds, whatever its harness makes up later.
+    let rows = format!("{}\n{}\n", own("The naming"), ai("Something else"));
+    std::fs::write(&transcript, rows).unwrap();
+    send("Stop", json!({})).await;
+    becomes(main, "The naming").await;
+    std::fs::write(&transcript, format!("{}\n", ai("Something else"))).unwrap();
+    send("UserPromptSubmit", json!({"prompt": "go on"})).await;
+    sleep(Duration::from_millis(300)).await;
+    becomes(main, "The naming").await;
 }

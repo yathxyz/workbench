@@ -1,3 +1,5 @@
+import { readNumber } from '../core/number';
+
 // The public address vocabulary. Values describe data, never actions or live objects.
 const fields: Record<string, readonly string[]> = {
   file: ['path', 'line?', 'pos?'], page: ['id', 'pos?'], buffer: ['id'], scratch: ['id'],
@@ -5,6 +7,7 @@ const fields: Record<string, readonly string[]> = {
   brain: ['id'], agenda: ['arrangement', 'from?', 'days?'], 'task-capture': ['text', 'path?', 'page?', 'pos', 'tags?'],
   'brain-search': ['q'], 'org-id': ['id'], 'markdown-id': ['id'], 'held-note': ['id'], 'held-notes': [],
   session: ['sid', 'source?', 'epoch?'], observed: ['id'], 'agent-row': ['id'],
+  'agent-tree': ['id', 'agent?', 'node?'],
   node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
 };
 
@@ -82,6 +85,7 @@ export function targetKind(target: JsonObject): string {
   for (const key of schema) if (!key.endsWith('?') && !Object.hasOwn(target, key)) throw new Error(`Missing ${target.kind} field: ${key}`);
   if ((target.kind === 'brain' || target.kind === 'held-note') && !validBrainId(target.id))
     throw new Error('Expected the full Brain record ID.');
+  if (target.kind === 'agent-tree' && !/^[\w-]+$/.test(target.id as string) && !readNumber(target.id as string)) throw new Error('Invalid observed session ID.');
   if (target.kind === 'org-id' && !validOrgId(target.id)) throw new Error('Invalid Org identifier.');
   if (target.kind === 'markdown-id' && !validMarkdownId(target.id)) throw new Error('Invalid Markdown identifier.');
   if (target.kind === 'agenda') {

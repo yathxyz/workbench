@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{ApiState, Events, Read};
 use crate::http::{ApiError, Body, Param};
 use crate::observed::ObservedSession;
+use crate::title;
 use crate::util::now_ms;
 
 pub fn routes() -> Router<ApiState> {
@@ -17,6 +18,7 @@ pub fn routes() -> Router<ApiState> {
         .route("/events", post(ingest))
         .route("/observed", get(list))
         .route("/observed/{id}", get(one))
+        .route("/observed/{id}/tree", get(crate::tree::mesh))
 }
 
 /// Files one event with the client's host as both its source and the only allowed parent host.
@@ -29,7 +31,21 @@ async fn ingest(
     let event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
     // Config validation gives every client with the events scope a host.
     let host = client.host.as_deref().unwrap_or_default();
-    api.registry.ingest(host, event, now_ms()).map_err(bad)?;
+    let runs_in = event["wbSession"].as_str().map(str::to_owned);
+    let before = runs_in.as_deref().and_then(|sid| api.app.title_of(sid));
+    let id = api.registry.ingest(host, event, now_ms()).map_err(bad)?;
+    let here = host == api.app.cfg.host;
+    // The event is filed whether or not a title is found.
+    tokio::spawn(async move {
+        if here {
+            title::find(&api.app, id).await;
+        }
+        if let Some(sid) = runs_in
+            && api.app.title_of(&sid) != before
+        {
+            api.app.tell(&sid);
+        }
+    });
     Ok(StatusCode::NO_CONTENT)
 }
 
