@@ -3,7 +3,6 @@ import { el, isolatedText, visibleControls } from '../core/dom';
 import { activeId, S } from '../core/state';
 import { fsHostId, fsIdent, fsSplit, hostByUrl, hostOf, processHost } from '../places/filesystem';
 import { FOCUS } from '../places/focus';
-import { WS } from '../places/workspace';
 import { runCommand, type CommandName } from '../shell/view-commands';
 import { layoutCommand } from './layout-commands';
 import { FS_PREFIX, keyToAddr, RG, rgDirectory, rgEntries, rgParent } from './navigator';
@@ -26,8 +25,6 @@ function currentPlace(): string {
   if (previous === 'view:ranger' && (RG.dir.startsWith(FS_PREFIX) || S.nodes[RG.dir]?.kind === 'frame')) return RG.dir;
   const focus = FOCUS.cur && S.nodes[FOCUS.cur];
   if (focus) { const dir = nodeDirectory(focus); if (dir) return dir; }
-  const workspace = WS.cur && S.nodes[WS.cur];
-  if (workspace) return nodeDirectory(workspace) || workspace.id;
   const active = activeId && S.nodes[activeId];
   return (active && nodeDirectory(active)) || fsKey('~', null);
 }

@@ -9,7 +9,6 @@ import { frameList, live, nodeList, pathOf, S } from '../core/state';
 import { bufferAddress, colIndex, fmtAddr, resolveBufferAddress } from '../pages/address';
 import { openPage } from '../pages/links';
 import { pageAnchors, pageState } from '../pages/text-doc';
-import { deskOff } from '../places/desks';
 import { toast } from './chrome';
 import { type ClipboardTarget, clipboardTargetAt, withClipboardTarget } from './clipboard-actions';
 import { rows, shortcuts } from './host-keys';
@@ -66,7 +65,7 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
   m = raw.match(/^@\s*(-?\d+)\s*,\s*(-?\d+)$/);
   if (m) out.push({ k: 'point', l: `@${m[1]},${m[2]}`, s: 'world coordinates', score: 1e6, run: onCanvas(() => { leaveFocus(); pushHistory(); animateTo(camTarget(+m[1] - 200, +m[2] - 150, 400, 300, cam().z)); }) });
   const cands: PaletteItem[] = [];
-  for (const n of nodeList()) cands.push({ k: n.kind === 'term' ? 'shell' : n.kind === 'buffer' ? 'page' : n.kind, l: pathOf(n.id), s: (folderPath(n) ? folderPath(n) + '/' : '') + (deskOff(n) ? ' (not on this desk)' : stashed(n) ? ' (in a deck)' : ''), run: () => (n.kind === 'buffer' && VIEW === 'editor' ? edOpen(n) : jumpNode(n)) });
+  for (const n of nodeList()) cands.push({ k: n.kind === 'term' ? 'shell' : n.kind === 'buffer' ? 'page' : n.kind, l: pathOf(n.id), s: (folderPath(n) ? folderPath(n) + '/' : '') + (stashed(n) ? ' (in a deck)' : ''), run: () => (n.kind === 'buffer' && VIEW === 'editor' ? edOpen(n) : jumpNode(n)) });
   for (const f of frameList()) cands.push({ k: 'folder', l: fullPath(f) + '/', s: `${f.mode || 'free'} · ${kidsOf(f.id).length} item(s)`, run: () => jumpFolder(f) });
   for (const n of nodeList()) {
     const pst = n.kind === 'buffer' && pageState(n); if (!pst) continue;

@@ -1313,7 +1313,6 @@ Nothing else is inherited: no `NOTIFY_SOCKET`, `INVOCATION_ID`, `JOURNAL_STREAM`
 - **Exit codes:** 0 ok, 1 err, 2 usage, 7 no page (`no_page`; edwind spec §13.1).
 - **Messages:** `wb: cannot reach wb-web at <path> (<errno>)` and `wb: no Workbench page is open`.
 - **Commands:** `wb` does not offer `list_hosts`, `host_folder`, `host_status`, `list_tmux` or `adopt_tmux`, and `create_node` does not accept `kind=agent`.
-- **Desks** (§10.8 D3): `wb desk ls`, `wb desk go N` and `wb desk send N [PATH]... [--keep] [--follow]` are the tools `list_desks`, `go_to_desk` and `send_to_desk`, sent as one `cmd` like `wb TOOL`; N is one digit 0-9. `wb desk query [N] WORD...` is `query_desk` (F-A38): the words, joined with spaces, are the query, and a lone digit 1-8 first is the desk.
 - **Open a file** (F-A27, F-A39): `open_file {file, line?}` opens a host file as an Edwin page card in the leader tab, or focuses its existing card. `file` is absolute or uses `~` for the home directory. An explicit `line` is a positive integer, clamped to the last line; omitting it leaves point where a click would. The result is `{file, line}` with the supplied path and the effective line. The tool uses the click opener and returns its refusals as tool errors. Call it with `wb open_file --json '{"file":"~/notes.md","line":12}'`.
 
 ### 3.8 The mesh: API, observed sessions, remote hosts
@@ -1798,7 +1797,7 @@ The stream ends when wb-web shuts down.
 
 ## 6. Frontend (`web/`)
 
-The board is served by wb-web. An empty store or Reset Board opens the seed board; a server without an edit socket displays pages read-only. Camera, desks, workspaces and focus tabs remain per-device state.
+The board is served by wb-web. An empty store or Reset Board opens the seed board; a server without an edit socket displays pages read-only. The camera, the perspective, focus tabs, recent places and the scratch overlay remain per-device state.
 
 The view switcher lists peer presentations of the same data, including each stored HTML artifact by name.
 Switching presentations does not copy the target to the canvas.
@@ -1906,11 +1905,11 @@ Decided by the user on 2026-10-14 from the exploration page "Keyboard navigation
 | transient | the palette, a dialog, hints, arrange mode | `palette`, `dialog`, `hints`, `arrange`; hints and arrange swallow every key they do not bind |
 | interior | the card or field that has the keyboard: `term`, `page`, `text`, `control` (a focused button), `frame` (web card, artifact), `edwin` (an Edwin frame, `.edwin-frame`, in frames mode: F-A24) | none: an interior declares the keys it needs, and those end the walk there |
 | view | the visible peer view | Named Edwin maps, including `wb-canvas-map`, `wb-ranger-map`, `wb-tasks-map`, `wb-review-map`, `wb-graph-map`, `wb-agents-map` and `wb-editor-layout-map` |
-| place | board, workspace, focus tab | `board`, `workspace`, `tab` (empty; desks bind here, §10.8) |
+| place | board, focus tab | `board`, `tab` (empty) |
 | global | everywhere | `global` |
 
 **Rules.** The `web-keys` flake check exercises the dispatched bindings in the browser against the shipped runtime.
-- **K1.** A keymap binds a key once. Behaviour that depends on state is one command that branches (`esc` steps out of the tool, the selection, the focus tab, the workspace, the tag filter, in that order).
+- **K1.** A keymap binds a key once. Behaviour that depends on state is one command that branches (`esc` steps out of the tool, the selection, the scratch overlay, the focus tab, the tag filter, in that order).
 - **K2.** A key an interior needs never reaches an outer layer, and a key a shell, page or text field gives up is bound in `global` (else the card lost it for nothing).
 - **K3.** Leader Esc is bound to `leave`: one way out of every card. It extends the edwind spec's R9.7 ("Leader then Esc … leaves the card") from Edwin frames to every card.
 - No keymap binds a leader choice, and none binds a key the browser keeps (C-w C-t C-n C-S-w C-S-t C-S-n C-TAB C-S-TAB C-<prior> C-<next> C-q and the s- forms).
@@ -2142,39 +2141,23 @@ N12-N15 were written anew for M5-F.
 
 v1 was built in milestones M0 to M5 between 2026-10-11 and 2026-10-19. Their work packages (`Mn-X` in this document: file ownership, interfaces, exit criteria) are history now; they are in `git show 03cad1e:docs/DESIGN.md`, §10.1 to §10.7. The dogfood period that M5's exit started was dropped on 2026-10-16. §10.8 and §10.9 keep their numbers.
 
-### 10.8 Desks: the canvas as a multi-desktop (frontend only, after v1's fixes)
-**Goal:** temporary arrangements of cards, switched from the keyboard as desktops are in KDE or i3, without moving anything on the board. Decided by the user on 2026-10-14 from the exploration page "Canvas Desks" (https://claude.ai/artifact/HmeEVCYMGFriqeRT3YTmrh).
+### 10.8 Places on the canvas (frontend only)
+**Goal:** one Board, and a few ways to look at it from the keyboard that never move its cards.
+The number is kept; until 2026-12-23 this section described desks, and an entered folder was a workspace.
+Both were removed (N58 and N60 cover what stays), and the old text is in `git show ca1fb6e:docs/DESIGN.md`.
 
-**Model.**
-- A **desk** is a named arrangement of some cards with a slot (1-8), its own rectangle per member and a layout policy (`free`, `tile`, `columns`). A card can be on several desks. Members are cards or folders; a folder brings its subtree.
-- **Desk 0 is the Board**: every card at its node position. Board `nodes` keep only the Board's geometry; desks are records in the board (`desks`, `sticky`).
-- **Slot 9 is the attention desk**, a smart desk (`state:bad`, tiled). Other smart desks are queries (`tag:`, `host:`, `kind:`, `board:`); a perspective is a place beside the Board (D3), and the Board stays as made.
-- The current desk, the previous desk, the recent-places ring and a camera per desk are per device (F-A22's storage), with a per-window override in `sessionStorage`.
-
-**Decisions (2026-10-14).**
-1. The new layer is called **desk**. "Workspace" stays for an entered folder until D2 makes it "open folder as desk".
-2. Leader `0`-`9` and `Alt-Shift-0`-`9` go to desks. Top-level folders lose their positional numbers.
-3. A new desk is **scratch** (this device only, removed when empty and left) until it is pinned into the board. Pinned desks keep a saved state that revert returns to.
-4. On a desk other than the Board, non-members are **hidden**, not dimmed (as a deck's cards are: `visibility: hidden`, so a hidden terminal keeps its size).
-
-**Phases.** Each starts after the previous one's PR is merged.
-
-| Phase | Content |
-|---|---|
-| D0 | F-A22: per-device view state; a perspective saves the manual layout (N51) |
-| D1 | F-A24 (N56): desk records in the board; a desk swap on a Board snapshot, with the serializer writing Board geometry; non-members hidden; the pager in the mode line; leader digits, `` ` ``, `m`/`M` send (and follow), the `d` submap (new, rename, pin, take off, also on, which desks, delete); scratch and pinned lifetimes; new cards join the desk, spawned cards their parent's desks |
-| D2 | Promote a card to the Board's place it has on the desk; sticky cards on every desk; the `tile` layout. The overview (leader `g`: arrows move, letters search, digits jump) on far-zoom snapshots; the recent-places ring (leader `w`) over desks, focus tabs and views; the attention desk and pager badges, with the F-A15 key (leader `!`) crossing desks; the scratch overlay on leader `x`. F-A28 (N58); leader `d b` promote, `d s` sticky, `d t` tile, `d o` open a folder as a desk. Perspectives as smart desks moved to D3: it needs the perspective engine to build on a copy instead of the Board's folders |
-| D3 | Perspectives as smart desks (they stop rewriting the Board); the `columns` layout; revert; one desk per window (`BroadcastChannel`); `wb desk ls`, `go` and `send` over `web.sock`; the agent tools `list_desks` and `send_to_desk`. F-A29 (N60). A perspective is a place beside the Board rather than a numbered desk, and its engine still builds in the page, only while it is shown; `go_to_desk` was added for `wb desk go`. The query desks of the Model (`tag:`, `host:`, `kind:`, `board:`) were not built here |
-| Query desks | F-A38 (N70): the Model's query desks, with `state:` and `name:` too; leader `d q`, the agent tool `query_desk`, `wb desk query`. Board cards only: tasks and notes are brain's |
-
-**Keys** (settled with §6.4):
-- Leader `0`-`9` and Alt-Shift-`0`-`9` select desks; Alt-Shift-0 is `M-)`.
-- D1 took leader `` ` ``, `m`, `M` and the `d` prefix. D2 took leader `g` (overview), `w` (recent places), `x` (scratch overlay), `!`, `m x`, and `d b`, `d s`, `d t`, `d o`; the overview and ring own transient maps. D3 took `d u` (revert) and `d w` (keep); `d t` cycles free, tile, columns. Query desks took `d q`.
-- The scratch overlay does not take ``Ctrl-` ``: that key is the dock, and the only key a shell gives up (K2), so it must stay one toggle that works inside a terminal. The overlay goes on leader `x`.
-- The F-A15 key (next item that needs attention) is leader `!`; on the canvas `!` stays "fit everything", which is a different context.
+- **Folders** arrange cards: free, stack, pack or tile. Return, or a double-click on a folder's icon, fits the folder in the view.
+- **The overview** (leader `g`) draws the Board's folders and cards small. Letters search the names, Backspace takes a letter back, Return goes to the first match, a click goes to that item, Esc stays.
+- **Recent places** (leader `w`) is a ring of perspectives (the Board is the manual one), focus tabs and views, most recent first.
+- **The scratch overlay** holds cards off the Board. Leader `m x` puts the selected cards in or takes them out, and leader `x` shows them over the screen and hides them. A save always writes the cards' own Board positions.
+- **A perspective** (leader `v`) builds its folders only while it is shown, keeps its own camera, and gives the Board back exactly.
+- **Leader `!`** (F-A15) goes to the next card that needs a look. On the canvas `!` stays "fit everything", which is a different context.
+- The perspective and its cameras, the ring and the overlay's cards are per device (F-A22's storage).
+- A saved board's `desks`, `sticky` and `ws` fields are ignored, and the next save drops them.
+- The scratch overlay does not take ``Ctrl-` ``: that key is the dock, and the only key a shell gives up (K2), so it must stay one toggle that works inside a terminal.
 
 ### 10.9 Keys: one context per key (frontend only)
-**Goal:** every place reachable from the keyboard, and no key with two meanings in one context (§6.4). Decided by the user on 2026-10-14: the leader stays Ctrl-Space; C-k and C-j go to the program in a shell; hints on `f` on the board and leader `;` anywhere; the canvas digits stay free for desks.
+**Goal:** every place reachable from the keyboard, and no key with two meanings in one context (§6.4). Decided by the user on 2026-10-14: the leader stays Ctrl-Space; C-k and C-j go to the program in a shell; hints on `f` on the board and leader `;` anywhere.
 
 | Phase | Content |
 |---|---|

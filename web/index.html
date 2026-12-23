@@ -260,10 +260,9 @@
 
 <div id="pick-chip" hidden><span id="pick-n"></span><button class="mini" data-act="delete" data-key-tip="wb-selection-remove" data-tip="Remove the selection: ink, shapes and cards">Delete</button><button class="mini" data-act="sketch" title="Turn the selected ink into a sketch card: it gets an address, tags and arrows">Sketch card</button><button class="mini" data-act="png" title="Copy the selected ink as PNG (transparent), for Krita or another program">PNG</button><button class="mini" data-act="svg" title="Copy the selected ink as SVG paths, for Krita, Inkscape or another program">SVG</button><button class="mini" data-act="compact" data-key-tip="wb-compact" data-tip="Pack the selected items into tight rows">Compact</button><button class="mini" data-act="clear" title="Clear the selection">✕</button></div>
 
-<div id="ws-bar" hidden role="status"><span id="ws-name"></span><button class="mini" id="ws-up" data-key-tip="wb-workspace-leave" data-tip="Leave this workspace">⇱ Leave</button><span class="ws-hint">Click a dimmed folder to go there</span></div>
 <div id="status">
   <button class="stc" id="st-net" hidden></button>
-  <span id="st-desk" title="Desks"></span><span id="st-ws" title="Workspace you are in"></span><span id="st-addr" title="Canvas address under the pointer">–</span>
+  <span id="st-addr" title="Canvas address under the pointer">–</span>
   <span id="st-buf"><span id="st-buf-text">Click in a buffer to see its cursor address</span><button id="st-copy" class="mini" hidden>Copy</button></span>
   <span id="st-host" title="Host status: hosts up, agents, due cards, attention. Each is a click."></span>
   <span id="st-zoom">100%</span>
@@ -384,9 +383,7 @@
           <dt>Pan and zoom</dt><dd>Drag the empty canvas to pan. Middle-drag or Alt-drag pans even over a terminal or editor; Ctrl-scroll zooms. Drag a pane edge to resize it, or double-click the edge to reset it.</dd>
           <dt>Boundaries</dt><dd>Items on one level never overlap: after a drop, resize, unfold or creation, the others move aside and the folder grows to fit. The “keep a boundary” command toggles this.</dd>
           <dt>Folder modes</dt><dd>◻ free, ▦ pack (rows), ⊞ tile (a golden-ratio spiral), ❐ stack (a deck). Shift-click a mode button to apply it to nested folders too. Click ⊞ on a tiled folder to cycle aspect ratios.</dd>
-          <dt>Workspaces</dt><dd>Click ⌂ on a folder tab to make that folder the desktop. Other top-level folders dim; the ⇱ Leave bar takes you back, or click a dimmed folder to switch to it.</dd>
-          <dt>Desks</dt><dd>Each desk shows its own arrangement of cards. The Board keeps its original layout. A desk starts on this device only; pin it to store it in the board. A desk can be free, tiled or arranged in full-height columns.</dd>
-          <dt>Recent places and scratch</dt><dd>The recent places picker steps through desks, focus tabs and views. The scratch overlay holds cards off every desk until you open it. The attention desk tiles cards that need a look.</dd>
+          <dt>Recent places and scratch</dt><dd>The recent places picker steps through perspectives, focus tabs and views. The scratch overlay holds cards off the Board until you open it.</dd>
           <dt>Perspectives</dt><dd>Group the board by process tree, filesystem, tags, journal or page links. Switching back to the manual perspective restores your original folders and positions.</dd>
           <dt>Drawing and selection</dt><dd>A stylus always writes; its eraser end erases. Ink on a page sticks to its line. Drag the area tool or Shift-drag to select ink, shapes and cards. Shift-click a header to add or remove a card. The selection chip can turn selected ink into a sketch card.</dd>
           <dt>Tags</dt><dd><code>#agent</code> can mark a terminal running an agent. <code>#aggregator</code> makes a node a container for what it spawns. Click a tag to filter.</dd>

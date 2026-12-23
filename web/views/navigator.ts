@@ -20,7 +20,6 @@ import { pageState } from '../pages/text-doc';
 import { allHosts, fsHost, fsHostId, fsHostKey, fsSplit, ghostOpen, hFetch, hostByUrl, hostKey, type FsPath } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
-import { WS, wsApply, wsEnter } from '../places/workspace';
 import { MODE, toast } from '../shell/chrome';
 import { keyEvent } from '../shell/host-keys';
 import { askName, fuzzy } from '../shell/palette';
@@ -395,8 +394,8 @@ function registerNavigatorCommands({ commands }: ViewContext) {
       const n = rgCur().e?.n; if (n?.kind === 'frame') { setMode(n, mode); renderRanger(); }
     }, ...keys);
   }
-  command('focus', 'Navigator: enter the selected workspace or focus the card', () => {
-    const n = rgCur().e?.n; if (n) n.kind === 'frame' ? wsEnter(n) : focusOpen(n);
+  command('focus', 'Navigator: fit the selected folder in the canvas or focus the card', () => {
+    const n = rgCur().e?.n; if (n) focusOpen(n);
   }, 'f');
   commands.bind('ranger', '] d', 'wb-journal-next-day');
   commands.bind('ranger', '[ d', 'wb-journal-previous-day');
@@ -443,7 +442,7 @@ export function addrOf(n: BoardNode | null | undefined): string {
   if (n.kind === 'frame' && n.derived === 'process') return S.nodes[n.owner!] ? addrOf(S.nodes[n.owner!]) : 'board:/' + n.name;
   if (S.manual && perspCur() !== 'manual') {   // inside a derived perspective the board address is still the manual one
     const parts: string[] = []; let cur = S.manual.in[n.id], g = 0;
-    while (cur && g++ < 40) { const f = S.manual.frames![cur] || S.nodes[cur]; if (!f) break; parts.unshift(f.name); cur = S.manual.in[cur]; }
+    while (cur && g++ < 40) { const f = S.manual.frames[cur] || S.nodes[cur]; if (!f) break; parts.unshift(f.name); cur = S.manual.in[cur]; }
     return 'board:/' + [...parts, n.name].join('/');
   }
   return 'board:/' + (n.kind === 'frame' ? fullPath(n) : (folderPath(n) ? folderPath(n) + '/' : '') + n.name);
@@ -713,7 +712,6 @@ export function goAddr(addr: string, push = true): boolean {
       const focused = document.activeElement;
       if (activeId && focused instanceof HTMLElement && live[activeId]?.el?.contains(focused)) focused.blur();
       deactivate();
-      if (WS.cur) { WS.last = WS.cur; WS.cur = null; wsApply(); }
     }
   }
   else setView('ranger', { kind: 'address', addr: r.addr });
@@ -737,7 +735,7 @@ export function hashRestore(kind: 'note' | 'board'): void {
   HASH.pending = '';
   if (readHash() === addr && (kind !== 'board' || addrToKey(addr))) goAddr(addr, false);
 }
-export function currentAddr(): string { if (VIEW === 'ranger') return keyToAddr(RG.dir); const n = activeId && S.nodes[activeId]; return n ? addrOf(n) : (WS.cur && S.nodes[WS.cur] ? addrOf(S.nodes[WS.cur]) : 'board:/'); }
+export function currentAddr(): string { if (VIEW === 'ranger') return keyToAddr(RG.dir); const n = activeId && S.nodes[activeId]; return n ? addrOf(n) : 'board:/'; }
 export function hashSync(addr?: string | null, push?: boolean): void {
   // Back/Forward and fragment links change location before hashchange runs.
   // The canvas still describes the old entry in that interval.

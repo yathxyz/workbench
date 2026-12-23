@@ -1,5 +1,5 @@
 import { bootFetch, type BootFetched, bootScreen, resetBootTries } from './connection';
-import { bindBoardScope, camLoad, cleanBoard, dirty, SAVE, serialize, viewLoad, viewSave } from './persistence';
+import { bindBoardScope, camLoad, cleanBoard, dirty, OVL, RING, SAVE, serialize, viewLoad, viewSave } from './persistence';
 import { INFO, Rpc, setDaemonInfo, setRpc } from './rpc';
 import { attnFocus } from './shell-tools';
 import { applyCam, cam, camTarget, s2w } from '../canvas/camera';
@@ -14,11 +14,10 @@ import { FR, frameList, inkColor, live, nodeList, S, setBoard, setBoardEtag, set
 import { appPath } from '../core/urls';
 import { frBoot } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
-import { deskRestore, winInit } from '../places/desks';
 import { perspEdgesRebuild } from '../places/filesystem';
 import { focusRestoreTabs } from '../places/focus';
-import { PERSP_NAMES, perspChip, perspCur, perspSet } from '../places/perspectives';
-import { wsRestore } from '../places/workspace';
+import { PERSP, PERSP_NAMES, perspChip, perspCur, perspSet } from '../places/perspectives';
+import { RING_MAX } from '../places/ring';
 import { detectMode, setTheme, sideTab, toast, toggleDock } from '../shell/chrome';
 import { hashInit, RG } from '../views/navigator';
 import { viewById } from '../views/registry';
@@ -110,10 +109,10 @@ export async function boot() {
   setStoredCamera(S.cam); S.cam = camLoad() || { x: 0, y: 0, z: 1, ...(S.cam as Partial<Cam>) };
   // F-A22: the view comes from this device; a board from before it lends its own view once, and one saved inside a
   // perspective is turned back into the manual layout here.
-  const view: Partial<BoardViewState> = viewLoad() || { ws: S.ws, focusTabs: S.focusTabs, persp: S.persp };
-  const gone = cleanBoard(S, view.scratch);
+  const view: Partial<BoardViewState> = viewLoad() || { focusTabs: S.focusTabs, persp: S.persp };
+  const gone = cleanBoard(S);
   if (gone.size && view.ring) view.ring = view.ring.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
-  delete S.manual; S.persp = 'manual'; S.ws = view.ws || null; S.focusTabs = Array.isArray(view.focusTabs) ? view.focusTabs : [];
+  delete S.manual; S.persp = 'manual'; S.focusTabs = Array.isArray(view.focusTabs) ? view.focusTabs : [];
   // Persisted artifact destinations must exist when Edwin publishes commands, before the user's init.
   syncArtifactViews();
   // Only wait for the local command runtime, never the first /edit connection.
@@ -145,9 +144,11 @@ export async function boot() {
   ($$('.needs-mesh') as HTMLElement[]).forEach(e => { e.hidden = !INFO?.mesh; });
   sideTab();
   detectMode();
+  PERSP.cams = view.perspCams || {};
+  RING.list = Array.isArray(view.ring) ? view.ring.filter(k => typeof k === 'string').slice(0, RING_MAX) : [];
+  OVL.ids = Array.isArray(view.overlay) ? view.overlay.filter(id => S.nodes[id] && S.nodes[id].kind !== 'frame') : [];
   if (view.persp && view.persp !== 'manual' && PERSP_NAMES[view.persp]) { perspSet(view.persp, true); if (perspCur() === 'fs') setTimeout(() => { perspEdgesRebuild(); renderLinks(); }, 300); }
-  deskRestore(view); winInit();
-  wsRestore(); focusRestoreTabs();
+  restack(); focusRestoreTabs();
   setBooted(true); SAVE.lastJson = serialize(); viewSave();
   hashInit();   // navigate the mounted board before a later user action can take over
 }

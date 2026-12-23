@@ -4,7 +4,7 @@ import { INFO, Rpc, RPC } from '../board/rpc';
 import { AGENT_TOOLS } from '../board/tools';
 import { activate, mount, placeFrame, renderTree, updateTitle } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
-import { ancestors, depthOf, descendants, FICON, foldTarget, fullPath, kidsOf, LABEL_H, PAD, relayout, renumber, restack,
+import { depthOf, descendants, FICON, foldTarget, fullPath, kidsOf, LABEL_H, PAD, relayout, renumber, restack,
   SEP, setMode } from '../canvas/layout';
 import { addNode, jumpNode } from '../canvas/nodes';
 import { adopt, findFolder, layoutSnap } from '../canvas/selection';
@@ -14,7 +14,6 @@ import { FR, frameList, live, nodeList, S } from '../core/state';
 import { appPath, appWsUrl } from '../core/urls';
 import { frMoved } from '../pages/edwin';
 import { PERSP, perspCur } from './perspectives';
-import { WS } from './workspace';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { followFile } from '../views/file-links';
@@ -121,9 +120,7 @@ export function fsSplit(raw: string): FsPath {
 export function hostFrames(url: string): FrameNode[] { return frameList().filter(f => f.host && hostRes(f.host)?.url === url); }
 export function hostDown(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (!c.down) { c.down = true; c.since = Date.now(); for (const f of hostFrames(h.url)) placeFrame(f); } }
 export function hostUp(h: Host): void { const c = HOSTCONN[h.url] || (HOSTCONN[h.url] = {}); if (c.down) { c.down = false; for (const f of hostFrames(h.url)) placeFrame(f); toast('@' + h.name + ' is reachable again.'); } }
-// reconnect policy (the user's default): automatic, with backoff, for shells inside the open workspace; elsewhere a shell parks
-// until ↻ on the folder tab, the palette, or entering that workspace
-export function hostAuto(n: BoardNode): boolean { const f = WS.cur && S.nodes[WS.cur]; return !!f && (n.id === f.id || ancestors(n).some(a => a.id === f.id)); }
+// A shell whose host went away parks until ↻ on the folder tab or the palette reconnects it.
 export function hostRetry(url: string, loud?: boolean): number {
   let k = 0;
   for (const n of nodeList()) { const b = live[n.id]?.backend; if (b?.reconnect && n.hostUrl === url && b.parked) { b.reconnect(); k++; } }

@@ -36,7 +36,7 @@ await section('N73', async () => {
     const pageErrors: string[] = []; D.on('pageerror', e => pageErrors.push(e.message));
     const st = await D.evaluate(async (file: string) => {
       const C = window.__canvas, S = C.S, out: Record<string, any> = {}; // any: each step's findings, read by the checks below
-      if (C.WS.cur) C.wsLeave(); if (C.DESK.cur) C.deskGo(0, true); C.pickClear();
+      C.pickClear();
       const until = async <T,>(f: () => T, n = 150) => { for (let i = 0; i < n; i++) { const v = f(); if (v) return v; await new Promise(r => setTimeout(r, 100)); } return null; };
       const n = C.pdfFromPath(file), L = () => C.live[n.id]?.pdf;
       C.jumpNode(n); await new Promise(r => setTimeout(r, 900));

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ORIGIN, api, settled } from '../daemon.mts';
 import { check, section, state, watchErrors } from '../shared.mts';
 
-await section('Retired cards in a saved board', async () => {
+await section('Retired cards and fields in a saved board', async () => {
   const fixture = JSON.parse(readFileSync(new URL('../retired-board.json', import.meta.url), 'utf8'));
   const get = () => api('/api/board');
   async function put(body: object) {
@@ -23,7 +23,7 @@ await section('Retired cards in a saved board', async () => {
   const remoteInk = { ...fixture.strokes[0], id: 'remote-ink', owner: 'picture' };
   const inkOn = (id: string) => p.locator(`.node[data-id="${id}"] > .ink > path`).evaluateAll(paths => paths.map(path => path.getAttribute('data-id')));
   function expectBoard(b: typeof fixture, stage: 'boot' | 'adopt' | 'edit') {
-    assert.ok(!('fs' in b) && !('chat' in b));
+    assert.ok(['fs', 'chat', 'desks', 'sticky', 'ws'].every(k => !(k in b)));
     assert.deepEqual(b.rgBookmarks, stage === 'boot' ? { a: 'sheet', c: 'tab' } : remoteBookmarks);
     assert.deepEqual(Object.keys(b.nodes).sort(), stage === 'boot' ? ['picture', 'quote', 'sheet', 'tab'] : ['picture', 'quote', 'sheet']);
     assert.equal(b.nodes.picture.src, fixture.nodes.picture.src); assert.equal(b.nodes.picture.at, undefined);
@@ -31,8 +31,7 @@ await section('Retired cards in a saved board', async () => {
     assert.equal(b.nodes.sheet.name, stage === 'boot' ? 'drawing' : 'remote drawing');
     assert.deepEqual(b.nodes.quote.src, fixture.nodes.quote.src); assert.equal(b.nodes.quote.text, 'ink study');
     assert.deepEqual(b.edges, [fixture.edges[0]]); assert.deepEqual(b.views, stage === 'boot' ? fixture.views : remoteViews);
-    assert.deepEqual(b.desks[0].members, { sheet: null }); assert.deepEqual(b.desks[0].saved.members, { quote: null });
-    assert.deepEqual(b.sticky, ['sheet']); assert.deepEqual(b.strokes[0], stage === 'boot' ? fixture.strokes[0] : remoteInk);
+    assert.deepEqual(b.strokes[0], stage === 'boot' ? fixture.strokes[0] : remoteInk);
     assert.deepEqual(b.strokes[1], { ...fixture.strokes[1], owner: null, pts: [[81,503,0.2],[91,523,0.7]] });
     assert.deepEqual(b.strokes[2], { ...fixture.strokes[2], owner: null, pts: [[11,92,0.2],[13,94,0.7]] });
     assert.equal(b.shapes[1].b, undefined); assert.deepEqual([b.shapes[1].x2, b.shapes[1].y2], [12,95]);
@@ -64,6 +63,6 @@ await section('Retired cards in a saved board', async () => {
     await p.waitForFunction(tag => window.__canvas.BOARD_ETAG === tag, marksTag);
     assert.deepEqual(await p.evaluate(() => window.__canvas.RG.bm), remoteBookmarks); expectBoard(await snapshot(), 'edit');
     await p.reload(); await booted(); expectBoard(await snapshot(), 'edit');
-    check('Retired cards are pruned on boot, remote adoption, save and reload without losing the remaining board', (await tabs()).join() === 'sheet');
+    check('Retired cards and fields are pruned on boot, remote adoption, save and reload without losing the remaining board', (await tabs()).join() === 'sheet');
   } finally { await p.close(); await put(previous); }
 });

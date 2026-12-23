@@ -13,10 +13,9 @@ async function board(p: Page, geometry = false) {
   const edges = geometry ? [{ id: 'test-edge', type: 'pipe', from: 'first', to: 'second' }] : [];
   const shapes = geometry ? [{ id: 'test-shape', type: 'rect', seed: 1, color: 'ink', x: 600, y: 480, w: 200, h: 90, text: 'Shape fixture' }] : [];
   const strokes = geometry ? [{ id: 'test-stroke', owner: 'sketch', color: 'ink', sim: true, size: 2, pts: [[23, 45, 0.6], [60, 53, 0.6], [90, 60, 0.6]] }] : [];
-  const desks = geometry ? [{ slot: 1, name: 'Desk fixture', members: { first: null } }] : [];
   const headers = { etag: '"view-command-fixture"', 'x-workbench-board-scope': 'view-command-fixture' };
   await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET'
-    ? { json: { v: 5, nodes, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges, strokes, shapes, desks }, headers }
+    ? { json: { v: 5, nodes, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges, strokes, shapes }, headers }
     : { status: 204, headers }));
   await p.goto(ORIGIN + '/');
   await p.waitForFunction(() => window.__canvas?.BOOTED && window.L?.get('wb-ranger-map'));
@@ -214,7 +213,7 @@ await section('Tasks Save belongs to its open form even when Brain goes offline'
   } finally { await p.close(); }
 });
 
-await section('Named geometry and desk removal share one undo operation', async () => {
+await section('Named geometry removals share one undo operation', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
   const dialog = p.locator('dialog:modal');
@@ -232,11 +231,5 @@ await section('Named geometry and desk removal share one undo operation', async 
       await p.keyboard.press('Control+z');
       check(`Canvas undo restores the ${list} entry`, await exists());
     }
-    await p.locator('#st-desk [data-slot="1"]').click();
-    await nameCommand(p, 'wb-desk-delete');
-    const desk = p.locator('#st-desk [data-slot="1"]');
-    check('Removing the desk leaves its cards on the board', !await desk.count() && await hasFirst(p) && !await dialog.isVisible());
-    await nameCommand(p, 'wb-selection-undo-remove');
-    check('The restored desk appears in the pager', await desk.isVisible());
   } finally { await p.close(); }
 });

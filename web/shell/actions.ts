@@ -1,4 +1,4 @@
-import { DESK, dirty } from '../board/persistence';
+import { dirty, OVL } from '../board/persistence';
 import { inkBox } from '../board/tools';
 import { SNAP } from '../canvas/arrangement';
 import { animateTo, cam, GLIDE, s2w, w2s } from '../canvas/camera';
@@ -6,17 +6,15 @@ import { activate, nodeResized } from '../canvas/cards';
 import { renderEdges, renderLinks } from '../canvas/edges';
 import { clearPinch, newPage, PEN, pointers } from '../canvas/input';
 import { LABEL_H, moveTree, relayout, renumber, restack, setMode, stashed } from '../canvas/layout';
-import { adopt, layoutSnap, layoutUndo, PICKED, SEL } from '../canvas/selection';
+import { adopt, layoutSnap, layoutUndo, PICKED, SEL, selectedNodes } from '../canvas/selection';
 import { renderShapes, selectShape } from '../canvas/shapes';
 import { HOSTS } from '../cards/artifact';
 import { $, $$, clamp, el, uid } from '../core/dom';
-import { activeId, FR, live, pathOf, S, VH, viewport, VW } from '../core/state';
+import { activeId, FR, live, S, VH, viewport, VW } from '../core/state';
 import { frLeave } from '../pages/edwin';
-import { deskAt, deskList, deskName, deskPinned, deskTargets } from '../places/desks';
 import { setModeCascade } from '../places/filesystem';
 import { FOCUS } from '../places/focus';
 import { perspCur } from '../places/perspectives';
-import { WS } from '../places/workspace';
 import { refreshKeyLabels, toast } from './chrome';
 import { editorClipboardTarget, registerClipboardActions, terminalClipboardTarget } from './clipboard-actions';
 import { cancelBoardTransients, keyContext, sameKeyOwner, sameKeyView, type KeyOwner } from './keyboard';
@@ -60,12 +58,10 @@ export function leaderOpen(map = leaderMap(), artifact: HTMLIFrameElement | null
   LEADER.on = true; LEADER.prefix = map; wk.hidden = false; wk.replaceChildren();
   const prefix = map.name?.slice(3, -4);
   const t = el('div', 'wk-title');
-  const desks = '  ·  0 Board' + deskList().map(d => '  ·  ' + deskName(d)).join(''), n = deskTargets().length + ' item(s)';
   t.textContent = prefix === 'leader-v' ? 'Perspective (now: ' + perspCur() + ')'
-    : prefix === 'leader-m' ? 'Send ' + n + ' to desk' + desks : prefix === 'leader-M' ? 'Send ' + n + ' to desk and go there' + desks : prefix === 'leader-da' ? 'Also on desk (' + n + ')' + desks
-    : prefix === 'leader-d' ? 'Desk ' + deskName(deskAt(DESK.cur)) + (DESK.cur && !deskPinned(deskAt(DESK.cur)) ? ' (this device)' : '')
+    : prefix === 'leader-m' ? 'Move ' + selectedNodes().length + ' item(s)  ·  ' + OVL.ids.length + ' in the scratch overlay'
     : map !== leaderMap() ? (prefix || 'Prefix')
-    : LEADERS[leaderName()].label + '  ·  desk ' + deskName(deskAt(DESK.cur)) + (WS.cur && S.nodes[WS.cur] ? '  ·  workspace ' + pathOf(WS.cur) : '') + (FOCUS.tabs.length ? '  ·  ' + FOCUS.tabs.length + ' tab(s)' : '') + (LEADER.owner?.interior ? '  ·  Esc leaves the card' : '');
+    : LEADERS[leaderName()].label + (FOCUS.tabs.length ? '  ·  ' + FOCUS.tabs.length + ' tab(s)' : '') + (LEADER.owner?.interior ? '  ·  Esc leaves the card' : '');
   wk.append(t);
   for (const r of rows(map)) { const s = el('span'), b = el('b'); b.textContent = r.keys; s.append(b, r.label); wk.append(s); }
   if (map === leaderMap()) { const s = el('span'), b = el('b'); b.textContent = 'leader'; s.append(b, 'send the key through'); wk.append(s); }

@@ -61,7 +61,7 @@ async function rootSelection(p: Page, shell: string) {
   check('N50: root navigation clears the page row and all its heading highlights', tree.before === 3 && tree.after === 0, JSON.stringify(tree));
 }
 
-async function interruptedQuote(p: Page, id: string, shell: string, action: 'card' | 'fit' | 'workspace') {
+async function interruptedQuote(p: Page, id: string, shell: string, action: 'card' | 'fit') {
   const result = await p.evaluate(async ({ id, shell, quote, action }) => {
     const C = window.__canvas, n = C.S.nodes[id], P: PdfLive = C.live[id].pdf;
     async function wait<T>(stage: string, promise: Promise<T>, ms = 2000): Promise<T> {
@@ -81,7 +81,6 @@ async function interruptedQuote(p: Page, id: string, shell: string, action: 'car
     let scrolled = false, focused = false;
     const saveFocus = P.scroll.focus, scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
     try {
-      if (action === 'workspace') C.wsEnter(C.wsTop()[0], true);
       C.pdfGo(n, 0, 0, true);
       C.jumpRef({ ...quote, src: { node: id, page: 1 } }, done.resolve);
       await wait('entering lookup', entered.promise, 2000);
@@ -89,9 +88,8 @@ async function interruptedQuote(p: Page, id: string, shell: string, action: 'car
       Object.defineProperty(scroll, 'scrollTop', { configurable: true, get: () => scrollTop.get!.call(scroll), set: top => { if (top > 0) scrolled = true; scrollTop.set!.call(scroll, top); } });
       scroll.focus = function (options) { focused = true; saveFocus.call(this, options); };
       if (action === 'fit') await window.L.call('wb-fit');
-      else if (action === 'workspace') C.wsLeave();
       else C.goAddr(C.addrOf(C.S.nodes[shell]), false);
-      const navigated = action === 'card' ? C.activeId === shell : action === 'workspace' ? C.WS.cur === null : C.LOD.busy();
+      const navigated = action === 'card' ? C.activeId === shell : C.LOD.busy();
       resume.resolve(text);
       await wait('settling the interrupted jump', done.promise, 2000);
       await wait('draining the released lookup', new Promise<void>(resolve => requestAnimationFrame(() => resolve())), 2000);
@@ -470,7 +468,7 @@ export async function focusFlights(p: Page, shell: string) {
     }, { id, shell });
     check('N50: interrupting Back with a focus tab returns to the destination when the tab is hidden', back.away.x !== back.before.x && back.after.x === back.before.x && back.after.y === back.before.y && back.after.width === back.before.width, JSON.stringify(back));
 
-    const addrs = await p.evaluate(id => { const C = window.__canvas; return [C.addrOf(C.S.nodes[id]), C.addrOf(C.wsTop()[0]), 'board:/']; }, id);
+    const addrs = await p.evaluate(id => { const C = window.__canvas; return [C.addrOf(C.S.nodes[id]), C.addrOf(C.kidsOf(null).find((n: BoardNode) => n.kind === 'frame')), 'board:/']; }, id);
     const geometry = () => p.evaluate(id => { const C = window.__canvas; const r = C.live[id].el.getBoundingClientRect(); return { world: document.getElementById('world')!.style.transform, w: r.width, h: r.height, focus: C.FOCUS.cur }; }, id);
     for (const target of addrs) {
       await p.evaluate(target => { const C = window.__canvas; C.focusHide(); C.goAddr(target, false); }, target);
@@ -505,7 +503,7 @@ export async function focusFlights(p: Page, shell: string) {
     const selected = await visits.jsonValue();
     check('N50: a queued fragment superseded by the board root never selects the stale card', selected[0] === null && selected[1] === null, JSON.stringify(selected));
 
-    for (const action of ['card', 'fit', 'workspace'] as const) await interruptedQuote(p, id, shell, action);
+    for (const action of ['card', 'fit'] as const) await interruptedQuote(p, id, shell, action);
 
     const saved = { x: 400, y: -600, z: 0.35 }, point = '@1024,2048', name = 'n50-saved';
     const run = async (q: string) => {

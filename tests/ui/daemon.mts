@@ -162,4 +162,4 @@ export const palLabels = (p: import('playwright-core').Page) => p.evaluate(() =>
 export const pageText = (p: import('playwright-core').Page, id: string) => p.evaluate((id): string => window.__canvas.pageText(id), id);
 
 export const boardState = (p: Page) => p.evaluate(() => ({ view: document.body.dataset.view, palette: !document.getElementById('palette')!.hidden, tree: document.body.classList.contains('tree-open'),
-  dock: document.body.classList.contains('side-open'), ws: window.__canvas.WS.cur, leader: !document.getElementById('which-key')!.hidden }));
+  dock: document.body.classList.contains('side-open'), leader: !document.getElementById('which-key')!.hidden }));

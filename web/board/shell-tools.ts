@@ -9,9 +9,9 @@ import { detachedPtys, type DetachedPty } from '../cards/session-undo';
 import { $, el, uid } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
 import { freeSpot } from '../pages/links';
-import { attnBad, attnNext, deskAttnTick, deskPager, deskQueryTick } from '../places/desks';
 import { allHosts, fsHostId, hFetch, hostByName, hostByUrl, HOSTCONN, processHost } from '../places/filesystem';
-import { focusOpen } from '../places/focus';
+import { FOCUS, focusOpen } from '../places/focus';
+import { ovlOff } from '../places/ring';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
@@ -47,7 +47,7 @@ function availableOrphan(s: SessionSummary | undefined): s is SessionSummary {
 }
 const routedOrphanPrefix = 'orphan:routed:';
 const routedOrphanKey = (e: DetachedPty) => routedOrphanPrefix + JSON.stringify([e.url, e.sid, e.epoch]);
-const routedSidOccupied = (sid: string) => !!S.nodes[sid] || !!S.manual?.frames?.[sid] || !!live[sid];
+const routedSidOccupied = (sid: string) => !!S.nodes[sid] || !!S.manual?.frames[sid] || !!live[sid];
 function adoptRoutedOrphan(e: DetachedPty): void {
   if (routedSidOccupied(e.sid)) return toast('A card already uses that session id.');
   const host = hostByUrl(e.url, true);
@@ -112,6 +112,19 @@ export function attnSeen(): void {
 // A notification's click (sw.ts posts {t:'focus', sid}, or opens /?focus=SID): the card full screen.
 export function attnFocus(sid: string | null): void { attnSeen(); const n = sid && S?.nodes[sid]; if (n) focusOpen(n); else if (sid && OBS[sid]) meshOpen(sid); }
 export function attnCount(): number { try { return attnItems().length; } catch { return 0; } }
+// Cards that need a look; one kept in the hidden scratch overlay waits there until the overlay is shown.
+const attnCards = () => attnItems().filter(it => it.attn === 'bad' && it.n && S.nodes[it.n.id] && it.n.kind !== 'frame' && !ovlOff(S.nodes[it.n.id]));
+export function attnBad(): Set<string> { try { return new Set(attnCards().map(it => it.n!.id)); } catch { return new Set(); } }
+// F-A15 (leader !): the next card that needs a look, after the active one, in Attention's order. Non-card items stay in the
+// Attention list: stepping must not open or adopt anything.
+export function attnNext(only?: (n: BoardNode) => boolean) {
+  const items = attnCards().filter(it => !only || only(S.nodes[it.n!.id]));
+  if (!items.length) return toast(attnCount() ? 'No card needs a look; the Attention list (palette: Attention) has the rest.' : 'Nothing needs a look.');
+  const i = items.findIndex(it => it.n!.id === (FOCUS.cur || activeId)), it = items[(i + 1) % items.length], n = S.nodes[it.n!.id];
+  if (MODE.v === 'phone') focusOpen(n);   // F-A13
+  else jumpNode(n);
+  toast(`${it.name} (${items.indexOf(it) + 1} of ${items.length})`);
+}
 export function statusCounts(): StatusCounts {
   const hosts = allHosts(), down = hosts.filter(h => HOSTCONN[h.url]?.down).length;
   const acps = nodeList().filter(n => n.kind === 'acp'), st = (n: BoardNode) => SESS[n.id]?.state;
@@ -131,7 +144,6 @@ export function statusRender(): void {
   });
   if (INFO?.mesh) add('mesh ' + c.mesh + (c.meshWaiting ? ' · ' + c.meshWaiting + ' waiting' : ''), c.mesh + ' agent session(s) on the hosts of the mesh' + (c.meshWaiting ? ', ' + c.meshWaiting + ' waiting for you' : '') + '. Click: the Agents view (F-A48).', c.meshWaiting ? 'bad' : '', () => runCommand('wb-show-mesh-attention'));
   if (c.due != null) add('▦ ' + c.due, c.due + ' flashcard(s) due. Click: review.', c.due ? 'warn' : '', () => runCommand('wb-view-review'));
-  deskAttnTick(); deskQueryTick(); deskPager();
   const a = attnCount(), cards = attnBad().size;   // F-A15: with cards that need a look the chip steps through them; else it opens the list
   add('! ' + a, a ? a + ' item(s) need a look. Click: ' + (cards ? 'the next card that needs a look (Shift-click: the Attention list).' : 'the Attention list (addresses).') : 'Nothing needs a look.', a ? 'bad' : '', e => {
     runCommand(cards && !e.shiftKey ? 'wb-attn-next' : 'wb-show-attention');
