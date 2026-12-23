@@ -803,6 +803,20 @@ body.tree-open[data-view="canvas"] #tree-pane { display: flex; }
 .at-badges span { overflow-wrap: anywhere; }
 .at-body { margin: 0 0 6px 30px; padding: 6px 10px; border-left: 1px solid var(--line); background: var(--panel); }
 .at-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; font: inherit; }
+.at-fork { flex: none; max-height: 60%; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--accent); background: var(--panel-2); }
+.at-fork-head, .at-fork-actions { display: flex; align-items: center; gap: 8px; }
+.at-fork-head span { flex: 1; min-width: 0; }
+.at-fork .tb { border: 1px solid var(--line); }
+.at-fork-context { font-size: 12px; }
+.at-fork-context ol, .at-fork-context ul { max-height: 24vh; overflow: auto; margin: 2px 0 4px; padding-left: 6ch; }
+.at-fork-context li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.at-fork form { display: flex; flex-direction: column; gap: 6px; }
+.at-fork textarea, .at-fork input { min-width: 0; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line); background: var(--buf-bg); color: var(--fg); font: inherit; }
+.at-fork textarea { resize: vertical; }
+.at-fork input { flex: 0 1 40ch; }
+.at-fork [type=submit] { margin-left: auto; color: var(--accent); }
+.at-fork-warning { color: var(--warn); font-size: 12px; }
+.at-fork-status:empty { display: none; }
 .at-controls { border-top: 1px solid var(--line); justify-content: center; padding-bottom: max(5px, env(safe-area-inset-bottom)); }
 .at-pair { display: flex; }
 .at-pair .tb + .tb { border-left: 0; }

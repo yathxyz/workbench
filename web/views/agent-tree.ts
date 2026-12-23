@@ -4,6 +4,7 @@ import { appPath } from '../core/urls';
 import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
 import { TreeWindow, type BodyChunk, type TreeNode, type TreePage, type TreeRow } from './agent-tree-page';
+import { forkBox, type ReadContext } from './fork';
 import { hashLeaveAddress } from './navigator';
 import type { ViewContext } from './registry';
 
@@ -41,7 +42,7 @@ class Visit extends TreeWindow {
     if (agent) params.set('agent', agent);
     for (const [k, v] of Object.entries(query)) params.set(k, String(v));
     // Positions count in the index that this page came from.
-    if (['around', 'children', 'body', 'from'].some(k => k in query)) params.set('revision', this.revision);
+    if (['around', 'children', 'body', 'from', 'context'].some(k => k in query)) params.set('revision', this.revision);
     const path = `/api/observed/${encodeURIComponent(id)}/tree` + (params.size ? '?' + params : '');
     const response = await fetch(appPath(path), { signal, cache: 'no-store', redirect: 'error' });
     if (!response.ok) throw new Error(response.status === 404 ? 'Agent or entry not available.'
@@ -115,7 +116,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   unread.id = 'agent-tree-new'; unread.setAttribute('aria-live', 'polite');
   notice.setAttribute('role', 'status');
   header.append(button('← Back', 'back', undefined, 'Back to parent or sessions'), title,
-    button('Copy link', 'copy-link', undefined, 'Copy link to this entry'), follow);
+    button('Fork', 'fork', undefined, 'Fork a new session from here'), button('Copy link', 'copy-link', undefined, 'Copy link to this entry'), follow);
   trail.append(position, path, unread);
   const jumps = [['question', 'Prompt', 'q'], ['error', 'Error', 'e'], ['edit', 'Edit', 'd']] as const;
   for (const [kind, label] of jumps) {
@@ -128,6 +129,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     button('End', 'last', undefined, 'Last entry'));
   panel.append(header, trail, notice, list, controls); $('#v-agents')!.append(panel);
 
+  let box: HTMLElement | undefined;
   let current: Visit | undefined, request: AbortController | undefined, timer = 0, expectedTop = 0;
   const parents: Visit[] = [];
   let rows: TreeRow[] = [];
@@ -284,6 +286,18 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     if (child) select(s, child.node.id); else return children(s, n.id);
   }
 
+  function unfork() { box?.remove(); box = undefined; }
+  function fork(s: Visit, { node: n }: TreeRow) {
+    return load(s, async signal => {
+      const read: ReadContext = query => s.read({ ...query }, new AbortController().signal);
+      const made = await forkBox(s.address.id, n, read, sid => { void ctx.open('agents', { kind: 'agent-row', id: sid }); },
+        () => { unfork(); list.focus({ preventScroll: true }); });
+      signal.throwIfAborted();
+      unfork(); box = made; controls.before(made);
+      showPoint(s); (made.querySelector('textarea') || made.querySelector('button'))!.focus();
+    });
+  }
+
   function refresh(s: Visit) {
     return visit(s, s.key ? { node: s.key } : {});
   }
@@ -320,7 +334,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     if (document.body.classList.contains('side-open') && (innerWidth <= 760 || document.body.dataset.mode === 'phone')) {
       runCommand('wb-side-close');
     }
-    cancel(); current = s; layout.hidden = true; panel.hidden = false;
+    cancel(); unfork(); current = s; layout.hidden = true; panel.hidden = false;
     const { id, agent } = s.address;
     const name = ctx.sessions.list().observed[id]?.title;
     const labels = [...parents, s].map(v => v.address.agent || ctx.sessions.list().observed[v.address.id]?.title || v.address.id);
@@ -342,7 +356,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
   function close() {
     if (!current) return;
-    cancel(); clearInterval(timer); timer = 0; current = undefined; parents.length = 0;
+    cancel(); unfork(); clearInterval(timer); timer = 0; current = undefined; parents.length = 0;
     rows = []; painted.clear(); list.replaceChildren(); path.replaceChildren();
     panel.hidden = true; layout.hidden = false;
     if (location.hash.startsWith('#agent-tree=')) hashLeaveAddress();
@@ -402,6 +416,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   at('body', 'Show or hide full text', (s, row) => body(s, row.node));
   at('prev-body', 'Previous text', (s, row) => body(s, row.node, -1));
   at('next-body', 'More text', (s, row) => body(s, row.node, 1));
+  at('fork', 'Fork a new session from here', fork, 'F');
   bind('earlier', 'Earlier entries', s => page(s, -1), '<prior>');
   bind('later', 'Later entries', s => page(s, 1), '<next>');
   bind('first', 'First entry', s => jump(s, 'first'), 'g g', '<home>');
