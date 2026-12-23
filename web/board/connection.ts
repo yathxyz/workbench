@@ -98,7 +98,7 @@ type SessShownFn = typeof sessShown & { last?: string };
 export function sessShown(): void {
   statusRender(); meshRender(); graphMesh();
   const shown = S ? nodeList().filter(n => n.kind === 'acp').map(n => n.id + ' ' + badgeOf(n) + ' ' + SESS[n.id]?.state).join('\n')
-    + '\n' + meshFlat().filter(obsWaits).map(r => r.id + ' ' + r.state + ' ' + r.title).join('\n') : '';   // the Attention list names these too (F-A47)
+    + '\n' + meshFlat().filter(r => obsWaits(r) || r.state === 'background' && r.card).map(r => r.id + ' ' + r.state + ' ' + r.title).join('\n') : '';   // the Attention list names these too (F-A47)
   if (shown === (sessShown as SessShownFn).last) return;
   (sessShown as SessShownFn).last = shown; renderTree();
   if (VIEW === 'outline') renderOutline(); else if (VIEW === 'ranger') renderRanger();

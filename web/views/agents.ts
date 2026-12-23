@@ -89,6 +89,8 @@ export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.
 export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
 export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
 export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
+// A session whose turn is over but whose background work still ran, as of its last stop: nothing tells when that work ends.
+const meshState = (r: MeshRow): string => r.state !== 'background' ? r.state.replace(/_/g, ' ') : r.obs?.background?.agentsOnly ? 'waiting on another agent' : 'waiting on a process';
 const agoShort = (t: number): string => { const s = Math.max(0, Date.now() - t) / 1000; return s < 60 ? 'now' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
 // What a session is doing, in one line.
 export function meshDoing(r: MeshRow): string {
@@ -96,7 +98,9 @@ export function meshDoing(r: MeshRow): string {
   if (!r.live) return 'ended' + (o?.endReason && o.endReason !== 'session_end' ? ' (' + o.endReason.replace(/_/g, ' ') + ')' : '');
   if (ACP_BAD.has(r.state)) { const what = line(p?.tool, p?.input || p?.message) || line(r.sess?.acp?.pending?.[0]?.title) || line(r.sess?.fault?.message); return meshWants(r.state) + (what ? ': ' + what : ''); }
   if (r.state === 'running') return o?.tool ? line(o.tool.name, o.tool.input) : 'working';
-  return r.state === 'done' ? 'finished' : r.state.replace(/_/g, ' ');
+  const b = r.state === 'background' && o?.background;
+  if (b) return meshState(r) + ' as of ' + hhmm(b.at) + ': ' + line(b.tasks[0].description || b.tasks[0].type) + (b.total > 1 ? ' and ' + (b.total - 1) + ' more' : '');
+  return r.state === 'done' ? 'finished' : meshState(r);
 }
 function meshRowEl(r: MeshRow): HTMLElement {
   const row = el('div', 'mesh-row'), main = el('div', 'mesh-main'), sub = el('span', 'mesh-sub'), details = el('span', 'mesh-context');
@@ -152,11 +156,11 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showRepo: boolean
     const worst = descendants.reduce((a, b) => meshSeverity(b) < meshSeverity(a) ? b : a);
     meshAttr(summary, 'data-count', String(descendants.length)); meshAttr(summary, 'data-hidden', String(descendants.filter(x => !visible.has(x.id)).length));
     meshAttr(summary, 'data-state', worst.live ? worst.state : 'exited');
-    meshRowText(summary, `${descendants.length} descendant${descendants.length === 1 ? '' : 's'} · ${meshBad(worst) ? meshWants(worst.state) : worst.live ? worst.state.replace(/_/g, ' ') : 'ended'}`);
+    meshRowText(summary, `${descendants.length} descendant${descendants.length === 1 ? '' : 's'} · ${meshBad(worst) ? meshWants(worst.state) : worst.live ? meshState(worst) : 'ended'}`);
   }
   $('.mesh-canvas', row)!.toggleAttribute('hidden', !r.card);
 }
-const meshSeverity = (r: MeshRow): number => !r.live ? 7 : r.state === 'error' ? 0 : r.state === 'waiting_permission' ? 1 : r.state === 'waiting_input' ? 2 : r.state === 'running' ? 3 : r.state === 'done' ? 5 : 4;
+const meshSeverity = (r: MeshRow): number => !r.live ? 7 : r.state === 'error' ? 0 : r.state === 'waiting_permission' ? 1 : r.state === 'waiting_input' ? 2 : r.state === 'running' ? 3 : r.state === 'background' ? 4 : r.state === 'done' ? 6 : 5;
 const meshShort = (s: string): string => s.length > 32 ? s.slice(0, 15) + '…' + s.slice(-16) : s;
 function meshConfig(r: MeshRow, category: string): string {
   const b = MESH_PANE.row === r.id ? live.$agents?.backend : r.sess && live[r.sess.sid]?.backend, opts = b?.session?.configOptions;
@@ -183,7 +187,12 @@ function meshInfo(box: HTMLElement, r: MeshRow): void {
     const d = el('div', 'mesh-kv'), go = el('button', 'mesh-parent', parent.title);
     go.title = parent.id; go.onclick = () => meshSelect(parent.id); d.append(el('span', '', 'started by'), go); out.push(d);
   }
-  kv('waiting', meshBad(r) && meshDoing(r)); kv('prompt', o?.lastPrompt); kv('reply', o?.lastMessage);
+  kv('waiting', meshBad(r) && meshDoing(r));
+  const work = r.state === 'background' && o?.background;
+  if (work) kv('waiting on', `As of its last stop, ${hhmm(work.at)}; it may have ended since.\n`
+    + work.tasks.map(t => t.type + (t.description ? ': ' + t.description : '') + ', first seen ' + hhmm(t.since)).join('\n')
+    + (work.total > work.tasks.length ? `\nand ${work.total - work.tasks.length} more` : ''));
+  kv('prompt', o?.lastPrompt); kv('reply', o?.lastMessage);
   kv('started', new Date(r.since).toLocaleString()); kv('last active', new Date(r.at).toLocaleString());
   if (o) kv('counts', o.counts.prompts + ' prompt(s), ' + o.counts.tools + ' tool call(s)' + (o.counts.toolFailures ? ', ' + o.counts.toolFailures + ' failed' : ''));
   if (o?.tail.length) out.push(el('pre', '', o.tail.slice(-12).map(t => hhmm(t.at) + ' ' + t.kind.replace(/_/g, ' ') + (t.text ? ' ' + t.text : '')).join('\n')));
@@ -193,7 +202,7 @@ function meshHeader(r: MeshRow): void {
   const box = $('#mesh-detail')!, title = $('h3', box)!, meta = $('.mesh-meta', box)!, b = live.$agents?.backend;
   if (title.textContent !== r.title) title.textContent = r.title; title.title = r.title;
   const values = [r.harness, meshConfig(r, 'model') || r.obs?.model, r.host, r.obs?.cwd || r.sess?.cwd,
-    b instanceof AcpBackend ? b.mode() || r.obs?.permissionMode : r.obs?.permissionMode, r.live ? r.state : 'ended'];
+    b instanceof AcpBackend ? b.mode() || r.obs?.permissionMode : r.obs?.permissionMode, r.live ? r.state === 'background' ? meshState(r) : r.state : 'ended'];
   const parts = values.flatMap((v, i) => {
     if (!v) return []; const s = el('span', i === 3 ? 'mesh-folder' : ''); s.title = v;
     if (i === 3) { const path = el('bdi', '', v); path.dir = 'ltr'; s.append(path); } else s.textContent = v;
@@ -418,7 +427,7 @@ export function meshRender(commit = false): void {
     const cached = waiting.get(r.id); if (cached != null) return cached;
     const value = meshBad(r) || r.kids.some(waits); waiting.set(r.id, value); return value;
   };
-  const rank = (r: MeshRow) => waits(r) ? 0 : !r.live ? 3 : r.state === 'running' ? 1 : 2;
+  const rank = (r: MeshRow) => waits(r) ? 0 : !r.live ? 3 : r.state === 'running' || r.state === 'background' ? 1 : 2;
   const order = (a: MeshRow, b: MeshRow) => rank(a) - rank(b) || b.since - a.since || a.id.localeCompare(b.id);
   const byTask = meshByTask.checked;
   for (const r of all.filter(shown).sort((a, b) => (byTask ? Number(!a.task) - Number(!b.task) : 0) || order(a, b))) {

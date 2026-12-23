@@ -6,6 +6,9 @@ use super::{OBS_TEXT_MAX, ObsKind, Tool};
 
 /// Longest tail line, in bytes.
 pub(super) const TAIL_MAX: usize = 240;
+/// Longest id or type, and longest description, of a background task, in bytes.
+const TASK_KIND_MAX: usize = 64;
+const TASK_TEXT_MAX: usize = 240;
 /// The harnesses whose payload is their hook's stdin, unchanged.
 const NATIVE: [&str; 2] = ["claude", "codex"];
 /// The tool input fields that stand for the whole input, first present wins.
@@ -35,7 +38,17 @@ pub(super) struct Event {
     /// The prompt, the last assistant message, or the message of a request or note.
     pub text: Option<String>,
     pub tool: Option<Tool>,
+    /// The background work a `Stop` says is still running.
+    pub background: Vec<Reported>,
     pub tail: String,
+}
+
+/// One background task as a `Stop` hook reports it, without its command line.
+#[derive(Debug, PartialEq)]
+pub(super) struct Reported {
+    pub id: String,
+    pub kind: String,
+    pub description: Option<String>,
 }
 
 /// Whether `s` is a session id or agent id: `^[A-Za-z0-9._:-]{1,128}$`.
@@ -109,6 +122,26 @@ fn join(a: Option<&str>, b: Option<&str>) -> String {
     }
 }
 
+/// The well-formed entries of a `Stop`'s `background_tasks`. A command line may hold
+/// secrets, so a description that only repeats it is left out too.
+fn background(p: &Map<String, Value>) -> Vec<Reported> {
+    let tasks = p.get("background_tasks").and_then(Value::as_array);
+    tasks
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let str_of = |k: &str| t.get(k).and_then(Value::as_str);
+            Some(Reported {
+                id: excerpt(str_of("id")?, TASK_KIND_MAX),
+                kind: excerpt(str_of("type")?, TASK_KIND_MAX),
+                description: str_of("description")
+                    .filter(|d| !d.trim().is_empty() && Some(*d) != str_of("command"))
+                    .map(|d| excerpt(d, TASK_TEXT_MAX)),
+            })
+        })
+        .collect()
+}
+
 fn tool_tail(tool: Option<&Tool>) -> String {
     let name = tool.map(|t| t.name.as_str());
     join(name, tool.and_then(|t| t.input.as_deref()))
@@ -139,6 +172,7 @@ pub(super) fn normalize(harness: &str, payload: &Map<String, Value>) -> Result<E
         permission_mode: text(payload, "permission_mode"),
         text: None,
         tool: None,
+        background: Vec::new(),
         tail: String::new(),
     };
     if NATIVE.contains(&harness) {
@@ -216,6 +250,7 @@ fn native(p: &Map<String, Value>, ev: &mut Event) {
         }
         "stop" => {
             ev.kind = ObsKind::TurnEnd;
+            ev.background = background(p);
             ev.text = text(p, "last_assistant_message");
             ev.tail = ev.text.clone().unwrap_or_default();
         }
@@ -929,6 +964,44 @@ mod tests {
         for (input, want) in rows {
             assert_eq!(input_excerpt(&input).as_deref(), want, "{input}");
         }
+    }
+
+    #[test]
+    fn a_stop_names_its_background_work_without_command_lines() {
+        let task = |id: &str, kind: &str, description: Option<&str>| Reported {
+            id: id.into(),
+            kind: kind.into(),
+            description: description.map(str::to_owned),
+        };
+        let stop = |tasks: Value| {
+            let v =
+                json!({"session_id": "s", "hook_event_name": "Stop", "background_tasks": tasks});
+            norm("claude", v).unwrap().background
+        };
+        // The fields of `BackgroundTaskSummary` in Claude Code's type declarations.
+        let got = stop(json!([
+            {"id": "b1", "type": "shell", "status": "running", "description": "Run the tests", "command": "TOKEN=x cargo test"},
+            {"id": "b2", "type": "shell", "status": "running", "description": "TOKEN=x make", "command": "TOKEN=x make"},
+            {"id": "a1", "type": "subagent", "status": "running", "description": "Review", "agent_type": "general-purpose"},
+            {"type": "shell"}, {"id": "b3"}, {"id": 4, "type": "shell"}, "x", null,
+        ]));
+        assert_eq!(
+            got,
+            [
+                task("b1", "shell", Some("Run the tests")),
+                task("b2", "shell", None),
+                task("a1", "subagent", Some("Review")),
+            ]
+        );
+        assert_eq!(stop(json!({"id": "b1"})), []);
+        let long = "x".repeat(5000);
+        let got = stop(json!([{"id": long, "type": long, "description": long}]));
+        assert!(got[0].id.len() <= TASK_KIND_MAX && got[0].kind.len() <= TASK_KIND_MAX);
+        assert!(got[0].description.as_ref().unwrap().len() <= TASK_TEXT_MAX);
+        // Only the session's own stop says what still runs.
+        let v = json!({"session_id": "s", "agent_id": "a1", "hook_event_name": "SubagentStop",
+                       "background_tasks": [{"id": "b1", "type": "shell"}]});
+        assert_eq!(norm("claude", v).unwrap().background, []);
     }
 
     #[test]

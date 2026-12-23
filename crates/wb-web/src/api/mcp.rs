@@ -21,7 +21,7 @@ use super::{ApiState, Read};
 use crate::AppState;
 use crate::http::{ApiError, Body};
 use crate::hub::HubStatus;
-use crate::observed::{ObservedSession, PendingKind as ObsPending, excerpt};
+use crate::observed::{Background, ObservedSession, PendingKind as ObsPending, excerpt};
 use crate::util::{now_ms, rfc3339};
 
 /// The protocol versions `initialize` agrees to, newest first.
@@ -187,8 +187,9 @@ fn tools() -> Value {
     those its hub runs (kind \"hub\") and those agents on other hosts report (kind \"observed\"; \
     hub_session names the hub session an observed one runs in, so the two are one agent; a worker of another session can name that session's id as parent and have a subagent_type). Each entry \
     gives what is known of: host, agent program (harness) and model, state in plain words (working, \
-    idle, waiting for permission, waiting for an answer, finished its turn, failed, stopped, ended), \
-    a pending permission request or question, its task, repository, branch, worktree or directory, \
+    idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, \
+    finished its turn, failed, stopped, ended), a pending permission request or question, the background \
+    work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, \
     start and last-activity times in UTC, and for observed sessions an excerpt of the last prompt and \
     message. Live sessions come first, most recently active first; ended ones are left out unless \
     include_ended is true. The answer is one JSON document; a cut text ends with … and a cut list \
@@ -234,6 +235,7 @@ fn plain(state: SessionState) -> &'static str {
         SessionState::Running => "working",
         SessionState::WaitingPermission => "waiting for permission",
         SessionState::WaitingInput => "waiting for an answer",
+        SessionState::Background => "waiting on a process",
         SessionState::Done => "finished its turn",
         SessionState::Error => "failed",
         SessionState::Detached => "stopped",
@@ -257,6 +259,32 @@ fn put(m: &mut Map<String, Value>, key: &str, value: Option<&str>, max: usize) {
     }
 }
 
+/// Says that a session whose turn is over waits on the background work it left.
+fn put_background(m: &mut Map<String, Value>, b: &Background) {
+    if b.agents_only {
+        m.insert("state".into(), "waiting on another agent".into());
+    } else {
+        m.insert("state".into(), plain(SessionState::Background).into());
+    }
+    let tasks: Vec<Value> = (b.tasks.iter())
+        .map(|t| {
+            let mut tm = Map::new();
+            put(&mut tm, "type", Some(&t.kind), FIELD_MAX);
+            put(&mut tm, "description", t.description.as_deref(), FIELD_MAX);
+            tm.insert("first_seen".into(), rfc3339(t.since).into());
+            tm.into()
+        })
+        .collect();
+    let mut bm = Map::new();
+    bm.insert("as_of".into(), rfc3339(b.at).into());
+    if tasks.len() < b.total {
+        let cut = format!("{} of {} tasks listed", tasks.len(), b.total);
+        bm.insert("cut".into(), cut.into());
+    }
+    bm.insert("tasks".into(), tasks.into());
+    m.insert("background".into(), bm.into());
+}
+
 /// One session of a list, with what sorts it: ended last, then by last activity.
 struct Entry {
     ended: bool,
@@ -264,8 +292,9 @@ struct Entry {
     fields: Map<String, Value>,
 }
 
-/// A hub session's entry; `None` for a terminal, which is no agent session.
-fn hub_entry(app: &AppState, s: &Summary) -> Option<Entry> {
+/// A hub session's entry; `None` for a terminal, which is no agent session. The hub does
+/// not know of background work: the `observed` record of the same agent says it.
+fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Option<Entry> {
     let a = s.acp.as_ref().filter(|_| s.kind == Kind::Acp)?;
     let mut m = Map::new();
     m.insert("id".into(), s.sid.clone().into());
@@ -273,7 +302,18 @@ fn hub_entry(app: &AppState, s: &Summary) -> Option<Entry> {
     put(&mut m, "title", a.title.as_deref(), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&a.agent), FIELD_MAX);
-    m.insert("state".into(), plain(derive(s)).into());
+    let state = derive(s);
+    m.insert("state".into(), plain(state).into());
+    if matches!(state, SessionState::Done | SessionState::Idle)
+        && let Some(b) = (observed.iter())
+            .filter(|o| o.state == SessionState::Background)
+            .filter(|o| o.wb_session.as_ref() == Some(&s.sid) && o.host == s.host)
+            // A subagent inherits the hub session it runs in.
+            .find(|o| o.parent.is_none())
+            .and_then(|o| o.background.as_ref())
+    {
+        put_background(&mut m, b);
+    }
     // A permission first, as the state names it.
     let pending = a
         .pending
@@ -324,6 +364,11 @@ fn observed_entry(s: &ObservedSession) -> Entry {
     put(&mut m, "parent", s.parent.as_deref(), FIELD_MAX);
     put(&mut m, "hub_session", s.wb_session.as_deref(), FIELD_MAX);
     m.insert("state".into(), plain(s.state).into());
+    if s.state == SessionState::Background
+        && let Some(b) = &s.background
+    {
+        put_background(&mut m, b);
+    }
     if let Some(p) = &s.pending {
         let (kind, summary) = match p.kind {
             ObsPending::Permission => (
@@ -380,17 +425,20 @@ fn hub_status(app: &AppState) -> (&'static str, Vec<std::sync::Arc<Summary>>) {
     }
 }
 
-fn agents(app: &AppState, include_ended: bool) -> String {
-    let (hub, hub_sessions) = hub_status(app);
-    let mut all: Vec<Entry> = hub_sessions
-        .iter()
-        .filter_map(|s| hub_entry(app, s))
-        .collect();
-    let observed = app
-        .observed
+fn observed_sessions(app: &AppState) -> Vec<ObservedSession> {
+    app.observed
         .as_ref()
         .map(|o| o.registry.list())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn agents(app: &AppState, include_ended: bool) -> String {
+    let (hub, hub_sessions) = hub_status(app);
+    let observed = observed_sessions(app);
+    let mut all: Vec<Entry> = hub_sessions
+        .iter()
+        .filter_map(|s| hub_entry(app, s, &observed))
+        .collect();
     all.extend(observed.iter().map(observed_entry));
     let ended_hidden = if include_ended {
         0
@@ -448,7 +496,9 @@ async fn agent(app: &AppState, id: &str) -> Option<String> {
     doc.insert("hub".into(), hub.into());
     let recent: Vec<String>;
     let hub_session = hub_sessions.iter().find(|s| s.sid == id);
-    if let Some((s, entry)) = hub_session.and_then(|s| Some((s, hub_entry(app, s)?))) {
+    if let Some((s, entry)) =
+        hub_session.and_then(|s| Some((s, hub_entry(app, s, &observed_sessions(app))?)))
+    {
         let head = s.acp.as_ref().map_or(0, |a| a.head_seq);
         let mut session = entry.fields;
         match replay(app, id, head.saturating_sub(REPLAY_EVENTS)).await {
@@ -664,6 +714,7 @@ mod tests {
             (Running, "working"),
             (WaitingPermission, "waiting for permission"),
             (WaitingInput, "waiting for an answer"),
+            (Background, "waiting on a process"),
             (Done, "finished its turn"),
             (Error, "failed"),
             (Detached, "stopped"),

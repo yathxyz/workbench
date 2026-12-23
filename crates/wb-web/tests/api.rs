@@ -2657,6 +2657,77 @@ async fn reported_parents_are_visible_in_rest_and_mcp() {
 }
 
 #[tokio::test]
+async fn mcp_says_what_a_stopped_session_waits_on() {
+    use wb_proto::hub::Last;
+
+    // A hub session whose turn is over, unseen: finished, as far as the hub knows.
+    let finished = |sid: &str, host: &str| {
+        let mut s = summary(sid, host);
+        s.acp.as_mut().unwrap().last = Some(Last {
+            seq: 3,
+            ts: EPOCH,
+            outcome: "end_turn".into(),
+            error: None,
+        });
+        s
+    };
+    let hub = FakeHub::start();
+    hub.set_sessions(vec![finished("n1", "devbox"), finished("n2", "devbox")]);
+    let api = Api::without_hub(hub).await;
+    api.web.wait_hub("up").await;
+    let stop = |sid: &str, wb: Value, tasks: Value| {
+        let ev = json!({"harness": "claude", "at": EPOCH, "wbSession": wb, "payload": {
+            "session_id": sid, "hook_event_name": "Stop", "background_tasks": tasks}});
+        api.req("POST", "/v1/events", AGENTS)
+            .from(AGENTS_ADDR)
+            .body(ev.to_string())
+            .send()
+    };
+    let shell = json!([{"id": "b1", "type": "shell", "status": "running",
+                        "description": "Run the tests", "command": "TOKEN=x cargo test"}]);
+    let agents: Vec<Value> = (0..21)
+        .map(|i| json!({"id": format!("a{i}"), "type": "subagent", "description": "Review"}))
+        .collect();
+    assert_eq!(stop("s1", json!("n1"), shell).await.status, 204);
+    assert_eq!(stop("s2", Value::Null, json!(agents)).await.status, 204);
+    assert_eq!(stop("s3", json!("n2"), json!([])).await.status, 204);
+
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    assert!(!doc.to_string().contains("TOKEN"));
+    let find = |key: &str, value: &str| {
+        let sessions = doc["sessions"].as_array().unwrap();
+        let found = sessions.iter().find(|s| s[key] == value);
+        found.unwrap_or_else(|| panic!("no {key} {value} in {doc}"))
+    };
+    let work = json!({"as_of": "2023-11-14T22:13:20Z", "tasks": [
+        {"type": "shell", "description": "Run the tests", "first_seen": "2023-11-14T22:13:20Z"}]});
+    // The session's own record says it, and the hub's entry of the same agent.
+    for s in [find("hub_session", "n1"), find("id", "n1")] {
+        assert_eq!(s["state"], "waiting on a process", "{s}");
+        assert_eq!(s["background"], work, "{s}");
+    }
+    for s in [find("hub_session", "n2"), find("id", "n2")] {
+        assert_eq!(s["state"], "finished its turn", "{s}");
+        assert!(s.get("background").is_none(), "{s}");
+    }
+    let sessions = doc["sessions"].as_array().unwrap();
+    let waiting = (sessions.iter())
+        .find(|s| s["state"] == "waiting on another agent")
+        .unwrap_or_else(|| panic!("no agent waits on another in {doc}"));
+    assert_eq!(waiting["background"]["cut"], "20 of 21 tasks listed");
+    assert_eq!(waiting["background"]["tasks"].as_array().unwrap().len(), 20);
+
+    let one = mcp_doc(
+        &api,
+        "agent",
+        json!({"id": find("hub_session", "n1")["id"]}),
+    )
+    .await;
+    assert_eq!(one["session"]["state"], "waiting on a process");
+    assert_eq!(one["session"]["background"], work);
+}
+
+#[tokio::test]
 async fn an_events_token_can_only_name_a_parent_on_its_host() {
     fn find<'a>(doc: &'a Value, key: &str) -> &'a Value {
         doc["sessions"]

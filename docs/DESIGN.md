@@ -881,7 +881,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
 
 #### 3.4.6 Derived state: `wb_proto::state::derive(&Summary) -> State`
 
-`State` is one of: `idle`, `running`, `waiting_permission`, `waiting_input`, `done`, `error`, `exited`, `detached`. Only the web calls `derive`; the function is pure, and its table tests are normative.
+`State` is one of: `idle`, `running`, `waiting_permission`, `waiting_input`, `done`, `error`, `exited`, `detached`, and `background`, which `derive` never gives: only an observed session has it (§3.8.3). Only the web calls `derive`; the function is pure, and its table tests are normative.
 
 ```
 Both kinds:
@@ -1448,8 +1448,10 @@ There are two tools, both annotated `readOnlyHint: true`, each answering one tex
 - `agents {include_ended?: boolean}`: the ACP sessions of the hub (`kind: "hub"`) and the observed sessions (`kind: "observed"`), live first, then by last activity, newest first; terminals are left out. Ended ones (hub: not alive; observed: `endedAt` set) are counted in `ended_not_listed` unless `include_ended` is true. `total` counts the sessions that match; at most 50 are listed.
 - `agent {id}`: one session by its id, the hub's sids looked up before the observed ids, with `recent`, up to 20 lines `"<time> <kind>: <text>"`, oldest first. For a hub session they come from its last 400 journal events, read as `GET /v1/sessions/{sid}/events` reads them (attached as a viewer until `acp.replayed`), with one streamed message's chunks joined; its `last_message` comes from there too. An id that is neither is a tool error (`isError: true`).
 
-A session carries only the fields known of it: `id`, `kind`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `task`, `repo`, `branch`, `worktree`, `cwd`, `started_at`, `last_activity_at` (for a hub session in `agents`, the Summary's `updatedAt`, which a viewer attaching also moves; in `agent`, the time of its newest journal event), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
-`state` is §3.4.6's in plain words: `running` "working", `idle` "idle", `waiting_permission` "waiting for permission", `waiting_input` "waiting for an answer", `done` "finished its turn", `error` "failed", `detached` "stopped", `exited` "ended".
+A session carries only the fields known of it: `id`, `kind`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `task`, `repo`, `branch`, `worktree`, `cwd`, `started_at`, `background`, `last_activity_at` (for a hub session in `agents`, the Summary's `updatedAt`, which a viewer attaching also moves; in `agent`, the time of its newest journal event), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
+`state` is §3.4.6's in plain words: `running` "working", `idle` "idle", `waiting_permission` "waiting for permission", `waiting_input` "waiting for an answer", `done` "finished its turn", `error` "failed", `detached` "stopped", `exited` "ended", `background` "waiting on a process", or "waiting on another agent" when all of the work is subagents or workflows.
+In that last state, `background: {as_of, tasks: [{type, description, first_seen}], cut?}` says what the session waits on as of its last stop; the work may have ended since.
+A hub session that is `done` or `idle` takes the state and `background` of the top-level observed session on its host that names it as `wbSession`, when that one is in `background`.
 Texts are put on one line and cut at a character boundary with `…`: messages and prompts to 400 bytes, activity lines to 300, the rest to 200. A document longer than 64 KiB once escaped as the text of the answer loses its last sessions or oldest activity lines, and `cut` says how many remain.
 
 **Binding an action to the session the client saw.**
@@ -1561,6 +1563,8 @@ interface ObservedSession {
   endReason: null|'session_end'|'process_gone'|'silent'|'replaced'|'parent_ended';
   tool: {name: string; input: string|null}|null;
   pending: {kind: 'permission'|'question'; tool: string|null; input: string|null; message: string|null; at: number}|null;
+  background: {at: number; agentsOnly: boolean; total: number;   // the work its last stop, at `at`, left running; total counts all of it
+    tasks: {type: string; description: string|null; since: number}[]}|null;   // at most OBS_BACKGROUND; since: the first stop that named the task
   lastPrompt: string|null; lastMessage: string|null;
   counts: {events: number; prompts: number; tools: number; toolFailures: number; subagents: number};
   tail: {at: number; kind: ObsKind; text: string}[];   // newest last, at most OBS_TAIL
@@ -1614,7 +1618,7 @@ These hand-written filesystem fixtures are normative (paths are absolute unless 
 | `permission` | `PermissionRequest`; `Notification` of type `permission_prompt` when nothing is pending | `PermissionRequest` | `pending` |
 | `permission_done` | `PermissionDenied` | – | `pending` cleared |
 | `question` | `Notification` of type `elicitation_dialog` or `elicitation_url_dialog` | – | `pending{question}` |
-| `turn_end` | `Stop`; `StopFailure` (the tail line names the error) | `Stop` | the turn is over; `lastMessage` |
+| `turn_end` | `Stop`; `StopFailure` (the tail line names the error) | `Stop` | the turn is over; `lastMessage`; `background` from the `background_tasks` of a claude `Stop` |
 | `subagent_start` / `subagent_end` | `SubagentStart` / `SubagentStop` | `SubagentStart` / `SubagentStop` | the subagent's record |
 | `note` | `PreCompact`, other `Notification`s, any other name | `PreCompact`, `PostCompact`, any other name | the tail only |
 | `end` | `SessionEnd` | – | ended `session_end` |
@@ -1628,9 +1632,17 @@ The names in the codex column are those of the codex release the fixtures were t
 2. pending.kind = permission  -> waiting_permission
 3. pending.kind = question    -> waiting_input
 4. in a turn                  -> running
-5. the turn ended             -> done     (until the next prompt)
-6. otherwise                  -> idle
+5. the turn ended, background -> background
+6. the turn ended             -> done     (until the next prompt)
+7. otherwise                  -> idle
 ```
+
+**Background work.** Claude Code's `Stop` lists the work still in flight in `background_tasks`.
+The record keeps each task's type (64 bytes), its description (240 bytes) and the time of the first stop that named its id, never the `command`, and no description that only repeats it.
+`agentsOnly` holds when every task is a `subagent` or a `workflow`.
+`background` is null when the list is empty or absent; a new turn, the end of the session and the session going on in another process clear it.
+No hook tells when a task ends, so it is what was true at `at`, and every reader is told so.
+`StopFailure` carries no list, so a turn that failed reads `done` whatever it left running.
 
 **Ending.** A sweep runs every `OBS_SWEEP`:
 - on the registry's own host, a record with a `pid` whose `/proc/<pid>/stat` is gone or has another start time ends `process_gone`;
@@ -1646,7 +1658,7 @@ The parent ID is saved with each record. Old stored records without `parent`, `a
 **Opening the existing terminal.** A spawning browser `/pty` `open` can name `attach:<ObservedSession.id>` instead of `cmd`; the presence of both fields, even `cmd:""` or `cmd:null`, is refused. The web looks the record up; it refuses an unset `attachCommand`, an unknown or ended record, a record without `attach`, and any unsafe address. It revalidates the command path, attach fields and host (`^[A-Za-z0-9.-]{1,64}$`, containing no `..`) at the command boundary, including records loaded from disk. The hub's default shell runs `<attachCommand> <host>:claude:<id>` or `<attachCommand> <host>:tmux:<pane>:<socket>`; a browser shell override is ignored for attachment. For example, `/run/current-system/sw/bin/attach-agent devbox:claude:deadbeef` or `/run/current-system/sw/bin/attach-agent devbox:tmux:7:/tmp/tmux-1000/default`. Every address matches `^[A-Za-z0-9.-]+:[a-z]+:[A-Za-z0-9._/:-]+$` and contains no `..`; the latter prevents nushell's multi-dot path expansion. Both shell words are unquoted and contain no shell syntax. The command receives exactly **one argument**, the address, and carries the terminal over **stdio**; it chooses how to reach that host. Closing the terminal detaches the viewer and must leave the agent running. Without `spawn:true`, `attach` is ignored and the existing no-spawn rule holds.
 An implementation can run `claude attach ID` or `tmux -S SOCKET attach-session -t %PANE`, locally or over ssh to HOST. It must detach on close rather than end that underlying session.
 
-**Limits** (wb-web, `api` and `observed`): `API_CONNS_MAX` 256, `REFUSALS_LOGGED` 60, `API_BODY_MAX` 1 MiB, `OBS_SESSIONS_MAX` 256 a host, `OBS_TEXT_MAX` 2 KiB, `OBS_TAIL` 20, `OBS_SWEEP` 10 s, `OBS_SAVE_EVERY` 5 s, `OBS_SILENT_END` 12 h, `OBS_ENDED_KEEP` 6 h, `OBS_PUSH_EVERY` 500 ms.
+**Limits** (wb-web, `api` and `observed`): `API_CONNS_MAX` 256, `REFUSALS_LOGGED` 60, `API_BODY_MAX` 1 MiB, `OBS_SESSIONS_MAX` 256 a host, `OBS_TEXT_MAX` 2 KiB, `OBS_TAIL` 20, `OBS_BACKGROUND` 20, `OBS_SWEEP` 10 s, `OBS_SAVE_EVERY` 5 s, `OBS_SILENT_END` 12 h, `OBS_ENDED_KEEP` 6 h, `OBS_PUSH_EVERY` 500 ms.
 
 #### 3.8.4 `GET /v1/stream`
 

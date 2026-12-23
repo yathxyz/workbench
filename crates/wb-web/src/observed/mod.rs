@@ -27,6 +27,7 @@ use normalize::{Event, normalize, valid_session_id};
 pub const OBS_SESSIONS_MAX: usize = 256;
 pub const OBS_TEXT_MAX: usize = 2 << 10;
 pub const OBS_TAIL: usize = 20;
+pub const OBS_BACKGROUND: usize = 20;
 pub const OBS_SWEEP: Duration = Duration::from_secs(10);
 pub const OBS_SAVE_EVERY: Duration = Duration::from_secs(5);
 pub const OBS_SILENT_END: Duration = Duration::from_secs(12 * 3600);
@@ -98,6 +99,30 @@ pub struct Pending {
     pub input: Option<String>,
     pub message: Option<String>,
     pub at: u64,
+}
+
+/// One piece of background work a session waits on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundTask {
+    /// The harness's word for it: `shell`, `subagent`, `monitor`, `workflow`, …
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub description: Option<String>,
+    /// The first stop that reported it; it started some time before.
+    pub since: u64,
+}
+
+/// The work a session left running in the background, as its last stop reported it.
+/// Nothing says when a task ends, so it is a claim about `at`, not about now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Background {
+    pub at: u64,
+    /// All of it is other agents' work: subagents and workflows.
+    pub agents_only: bool,
+    pub total: usize,
+    /// The first [`OBS_BACKGROUND`] of them.
+    pub tasks: Vec<BackgroundTask>,
 }
 
 /// How many of each a record has seen.
@@ -210,6 +235,9 @@ pub struct ObservedSession {
     pub end_reason: Option<EndReason>,
     pub tool: Option<Tool>,
     pub pending: Option<Pending>,
+    /// Set only between turns, and only while some is known of.
+    #[serde(default)]
+    pub background: Option<Background>,
     pub last_prompt: Option<String>,
     pub last_message: Option<String>,
     pub counts: Counts,
@@ -250,6 +278,7 @@ fn de_state<'de, D: Deserializer<'de>>(d: D) -> Result<State, D::Error> {
         "running" => State::Running,
         "waiting_permission" => State::WaitingPermission,
         "waiting_input" => State::WaitingInput,
+        "background" => State::Background,
         "done" => State::Done,
         "error" => State::Error,
         "exited" => State::Exited,
@@ -308,6 +337,10 @@ struct Facts {
     turn: Turn,
     /// The title came from a prompt.
     titled: bool,
+    /// When each background task of the last stop was first reported, by its id: a task
+    /// keeps its age over the turns taken while it runs.
+    #[serde(default)]
+    background_seen: BTreeMap<String, u64>,
 }
 
 /// A record and its facts, saved as one flat object.
@@ -324,9 +357,13 @@ impl Entry {
         self.s.ended_at.is_none()
     }
 
-    /// Recomputes `project`, the fallback title and `state`.
+    /// Recomputes `project`, the fallback title and `state`; background work is dropped
+    /// once the turn that left it is no longer the last thing that happened.
     fn refresh(&mut self) {
         let s = &mut self.s;
+        if self.facts.turn != Turn::Ended {
+            s.background = None;
+        }
         s.project = s
             .project_root
             .as_deref()
@@ -362,6 +399,7 @@ fn derive(s: &ObservedSession, turn: Turn) -> State {
         (_, Some(p), _) if p.kind == PendingKind::Permission => State::WaitingPermission,
         (_, Some(_), _) => State::WaitingInput,
         (_, _, Turn::Running) => State::Running,
+        (_, _, Turn::Ended) if s.background.is_some() => State::Background,
         (_, _, Turn::Ended) => State::Done,
         _ => State::Idle,
     }
@@ -619,6 +657,7 @@ impl Inner {
                 end_reason: None,
                 tool: None,
                 pending: None,
+                background: None,
                 last_prompt: None,
                 last_message: None,
                 counts: Counts::default(),
@@ -663,6 +702,10 @@ impl Inner {
             s.attach = env.attach;
         }
         if env.pid.is_some() {
+            // The work ran under the process that is gone.
+            if (s.pid, e.facts.pid_start) != (env.pid, env.pid_start) {
+                s.background = None;
+            }
             s.pid = env.pid;
             e.facts.pid_start = env.pid_start;
         }
@@ -719,6 +762,25 @@ impl Inner {
                 e.facts.turn = Turn::Ended;
                 s.tool = None;
                 take(&mut s.last_message, ev.text);
+                let seen = std::mem::take(&mut e.facts.background_seen);
+                for t in ev.background.iter().take(OBS_BACKGROUND) {
+                    let since = seen.get(&t.id).copied().unwrap_or(at);
+                    e.facts.background_seen.insert(t.id.clone(), since);
+                }
+                s.background = (!ev.background.is_empty()).then(|| Background {
+                    at,
+                    agents_only: (ev.background.iter())
+                        .all(|t| matches!(t.kind.as_str(), "subagent" | "workflow")),
+                    total: ev.background.len(),
+                    tasks: (ev.background.into_iter())
+                        .take(OBS_BACKGROUND)
+                        .map(|t| BackgroundTask {
+                            since: e.facts.background_seen[&t.id],
+                            kind: t.kind,
+                            description: t.description,
+                        })
+                        .collect(),
+                });
             }
             ObsKind::SubagentStart => e.facts.turn = Turn::Running,
             ObsKind::SubagentEnd => {

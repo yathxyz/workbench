@@ -152,7 +152,7 @@ await section('A named Agents back action cannot dismiss a hidden session detail
       title: 'Agent fixture', state: 'running', startedAt: time, lastAt: time, tail: [],
       parent: null, agentType: null, wbSession: null, attach: null, pid: null, transcriptPath: null,
       cwd: null, projectRoot: null, model: null, permissionMode: null, endedAt: null, endReason: null,
-      tool: null, pending: null, lastPrompt: null, lastMessage: null,
+      tool: null, pending: null, background: null, lastPrompt: null, lastMessage: null,
       counts: { events: 0, prompts: 0, tools: 0, toolFailures: 0, subagents: 0 },
     };
     await p.routeWebSocket(/\/rpc$/, ws => ws.send(JSON.stringify({ t: 'observed', sessions: [session] })));
