@@ -208,18 +208,7 @@ let v10: any = await p.evaluate(() => {   // any: reused by each check for its o
   return { id: f.id, ys: ys.size, hs: hs.size, n: ks.length, cls, btn: !document.querySelector(`[data-id="${f.id}"] .fmodes [data-m="ribbon"]`), btns: document.querySelectorAll(`[data-id="${f.id}"] .fmodes button`).length };
 });
 check('v18.1: the ribbon mode button is gone (four mode buttons); the folder tiles', v10.n >= 2 && v10.cls && v10.btn && v10.btns === 4, JSON.stringify(v10));
-v10 = await p.evaluate(id => {
-  const C = window.__canvas, S = C.S; C.wsEnter(S.nodes[id], true);
-  const inside = new Set([id, ...Object.values<BoardNode>(S.nodes).filter(n => { let c = n; let g = 0; while (c && c.in && g++ < 20) { if (c.in === id) return true; c = S.nodes[c.in]; } return false; }).map(n => n.id)]);
-  const all = [...document.querySelectorAll<HTMLElement>('#world .node, #world .frame')];
-  const out = all.filter(e => e.classList.contains('outside')).length;
-  const wrong = all.filter(e => e.classList.contains('outside') === inside.has(e.dataset.id)).length;
-  return { inws: document.body.classList.contains('in-ws'), out, wrong, st: document.querySelector('#st-ws')!.textContent, saved: S.ws === id, top: C.wsTop().length };
-}, v10.id);
-check('enter workspace: outside dims, breadcrumb in the status bar, persisted', v10.inws && v10.out > 0 && v10.wrong === 0 && v10.st.includes('⌂') && v10.saved && v10.top >= 1, JSON.stringify(v10));
-await p.keyboard.press('Escape'); await sleep(700);
-v10 = await p.evaluate(() => ({ inws: document.body.classList.contains('in-ws'), out: document.querySelectorAll('.outside').length, st: document.querySelector('#st-ws')!.textContent, ws: window.__canvas.S.ws }));
-check('Esc leaves the workspace', !v10.inws && v10.out === 0 && v10.st === '' && !v10.ws, JSON.stringify(v10));
+await until(() => p.evaluate(() => !document.querySelector('#world .flip')));   // the tiled cards have settled
 v10 = await p.evaluate(async () => {
   const C = window.__canvas, S = C.S; const n = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'buffer' || n.kind === 'term')!;
   const before = { x: n.x, y: n.y, w: n.w, h: n.h };
@@ -354,7 +343,7 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   const native = (o: N65Menu, before: number) => !o.open && o.cm.length === before + 1 && o.cm.at(-1) === false;
   check('N65: right-click opens the palette at the pointer: a card’s actions with Delete, a folder’s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete is undoable',
     has(r.card, 'Delete', 'Tag…', 'Arrange: move and resize with the keys') && r.card.active === ids.n && Math.abs(r.card.x - pts.card.x) < 24 && Math.abs(r.card.y - pts.card.y) < 24
-      && has(r.folder, 'Free', 'Workspace', 'Delete the folder (its items move up one level)') && !r.folder.labels.some(l => /unreachable|List this directory|click twice/.test(l)) && r.folder.active === ids.f
+      && has(r.folder, 'Free', 'Delete the folder (its items move up one level)') && !r.folder.labels.some(l => /unreachable|List this directory|click twice/.test(l)) && r.folder.active === ids.f
       && has(r.bg, 'New page here', 'New shell here', 'New folder here', 'Fit everything') && has(r.inside, 'New page here')
       && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.deleted && r.restored,
     JSON.stringify({ pts, ...r }));
@@ -533,9 +522,6 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   }
 }
 await p.evaluate(() => (document.activeElement as HTMLElement | null)!.blur());
-await p.evaluate(() => { const C = window.__canvas; const f = C.wsTop()[0]; C.wsEnter(f, true); });
-await p.keyboard.press('Control+Space'); await sleep(120); await p.keyboard.press('u'); await sleep(700);
-check('leader u leaves the workspace', await p.evaluate(() => !window.__canvas.WS.cur && !document.body.classList.contains('in-ws')));
 // neighbours
 v10 = await p.evaluate(() => {
   const C = window.__canvas, S = C.S;
@@ -737,16 +723,14 @@ st = await p.evaluate(() => { const C = window.__canvas, LH = 32;
   const f = C.addNode({ kind: 'frame', name: 'aspect', mode: 'free', shape: 'folder', x: 6000, y: 6000, w: 900, h: 400 });
   [0, 1, 2].forEach(i => C.addNode({ kind: 'sketch', name: 'a' + i, in: f.id, x: 6000 + 40 + i * 250, y: 6060, w: 200, h: 140 }));
   const area0 = 900 * (400 + LH);
-  C.setMode(f, 'tile', true); const r = { first: f.aspect, ratio: f.w / (f.h + LH), want: C.screenAspect(), area: f.w * (f.h + LH) / area0, fid: f.id } as { ratio: number; before?: number[]; [k: string]: unknown };
+  C.setMode(f, 'tile', true); const r = { first: f.aspect, ratio: f.w / (f.h + LH), want: C.screenAspect(), area: f.w * (f.h + LH) / area0, fid: f.id } as { ratio: number; [k: string]: unknown };
   document.querySelector<HTMLElement>(`.frame[data-id="${f.id}"] .fmodes button[data-m="tile"]`)!.click(); r.second = f.aspect; r.r2 = f.w / f.h;
   C.setMode(f, 'tile', true); r.third = f.aspect; r.r3 = f.w / f.h; r.areaKept = f.w * f.h / (f.w * (f.h + LH)) > 0.9;
   r.panes = C.kidsOf(f.id).every((k: BoardNode) => k.x >= f.x && k.x + k.w <= f.x + f.w + 1 && k.y + k.h <= f.y + f.h + 1);
   for (let i = 0; i < C.ASPECTS.length - 2; i++) C.setMode(f, 'tile', true); r.wrapped = f.aspect;
   C.setMode(f, 'pack', true); r.afterPack = f.aspect; C.setMode(f, 'tile', true); r.again = f.aspect;
-  r.before = [f.w, f.h]; C.wsEnter(f, true); r.after = [f.w, f.h]; r.grown = f.w > r.before[0] && f.h > r.before[1] && f.w / (f.h + LH) > r.ratio - 0.02 && f.w / (f.h + LH) < r.ratio + 0.02; return r; });
-await sleep(600);
-{ const ws = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid], c = C.S.cam, a = C.camArea(); const r = { fillW: c.z * f.w / (a.vw * 0.88), fillH: c.z * (f.h + 32) / (a.vh * 0.86) }; C.wsLeave(); return r; }, st);
-  check('⊞ on a folder tiles it in the screen\'s ratio keeping its area; ⊞ again (click or setMode) cycles 16:9, 3:2 … and wraps to screen; pack forgets the ratio; Enter grows it to the screen and fills the view with it', st.grown && st.first === 'screen' && Math.abs(st.ratio - st.want) < 0.02 && Math.abs(st.area - 1) < 0.05 && st.second === '16:9' && Math.abs(st.r2 - 16 / 9) < 0.02 && st.third === '3:2' && Math.abs(st.r3 - 1.5) < 0.02 && st.panes && st.wrapped === 'screen' && st.afterPack === undefined && st.again === 'screen' && Math.abs(ws.fillW - 1) < 0.02 && Math.abs(ws.fillH - 1) < 0.02, JSON.stringify({ st, ws })); }
+  return r; });
+check('⊞ on a folder tiles it in the screen\'s ratio keeping its area; ⊞ again (click or setMode) cycles 16:9, 3:2 … and wraps to screen; pack forgets the ratio', st.first === 'screen' && Math.abs(st.ratio - st.want) < 0.02 && Math.abs(st.area - 1) < 0.05 && st.second === '16:9' && Math.abs(st.r2 - 16 / 9) < 0.02 && st.third === '3:2' && Math.abs(st.r3 - 1.5) < 0.02 && st.panes && st.wrapped === 'screen' && st.afterPack === undefined && st.again === 'screen', JSON.stringify(st));
 await sleep(500);
 st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fid]; C.jumpFolder(f); const r: Record<string, unknown> = {};
   const fe = document.querySelector(`.frame[data-id="${fid}"]`)!, tab = fe.querySelector('.ftab')!, k = C.kidsOf(fid)[0], ne = document.querySelector(`.node[data-id="${k.id}"]`)!;
@@ -756,18 +740,6 @@ st = await p.evaluate(({ fid }) => { const C = window.__canvas, f = C.S.nodes[fi
   C.zoomAt(innerWidth / 2, innerHeight / 2, 1 / 0.15); r.back = measure(); r.fid = fid; return r; }, st);
 check('a tab never runs past its folder: zoomed far out the tab is at most the folder\'s width, the mode buttons go (t-tiny), and a card\'s header keeps its buttons inside and drops its tags; zooming back restores both', st.z1.tw <= st.z1.fw + 2 && st.z1.modes !== 'none' && !st.z1.cls[0] && st.far.tw <= st.far.fw + 2 && st.far.modes === 'none' && st.far.tags === 'none' && st.far.btnsIn && st.far.cls.every(Boolean) && st.back.modes !== 'none' && st.back.tags !== 'none' && !st.back.cls[0], JSON.stringify(st));
 await p.evaluate(({ fid }) => { const C = window.__canvas; C.S.cam.z = 1; C.applyCam(); C.jumpFolder(C.S.nodes[fid]); }, st); await sleep(300);
-
-// ---- leaving a workspace ("no intuitive way to unfocus from a node, all other aggregators are hidden. What do I even press?")
-st = await p.evaluate(async () => { const C = window.__canvas, S = C.S, sl = (ms: number) => new Promise(r => setTimeout(r, ms));
-  const tops = Object.values<BoardNode>(S.nodes).filter((n): n is FrameNode => n.kind === 'frame' && !n.in); const f = tops[0], g = tops[1];
-  C.wsEnter(f, true); await sl(50);
-  const bar = document.querySelector<HTMLElement>('#ws-bar')!; const r: Record<string, unknown> = { barShown: !bar.hidden, name: document.querySelector('#ws-name')!.textContent, wsCur: document.querySelector(`.frame[data-id="${f.id}"]`)!.classList.contains('ws-cur'), fws: !!document.querySelector(`.frame[data-id="${f.id}"] .fws`), outsideG: document.querySelector(`.frame[data-id="${g.id}"]`)!.classList.contains('outside') };
-  document.querySelector<HTMLElement>('#ws-up')!.click(); r.afterLeave = C.WS.cur; r.barHidden = bar.hidden;
-  document.querySelector<HTMLElement>(`.frame[data-id="${f.id}"] .fws`)!.click(); r.viaTab = C.WS.cur === f.id;
-  document.querySelector(`.frame[data-id="${g.id}"] .fgrid`)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 7, pointerType: 'mouse', clientX: 10, clientY: 10 }));
-  await sl(50); r.afterClickOutside = C.WS.cur; r.wentThere = document.querySelector(`.frame[data-id="${g.id}"]`)!.classList.contains('active');
-  return r; });
-check('workspace: a bar at the top names it with a ⇱ Leave button that works; ⌂ on the tab enters; the other folders are dimmed and a click on one leaves the workspace and activates it', st.barShown && st.name.includes('⌂') && st.wsCur && st.fws && st.outsideG && st.afterLeave === null && st.barHidden && st.viaTab && st.afterClickOutside === null && st.wentThere, JSON.stringify(st));
 
 // ---- a rectangle selection to remove handwriting and nodes; the selection can become a node
 st = await p.evaluate(() => { const C = window.__canvas, S = C.S;

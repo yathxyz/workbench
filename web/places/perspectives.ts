@@ -1,4 +1,4 @@
-import { DESK, dirty, viewSave } from '../board/persistence';
+import { dirty, viewSave } from '../board/persistence';
 import { AGENT_TOOLS, n0 } from '../board/tools';
 import { applyCam, cam } from '../canvas/camera';
 import { mount, renderTree, updateAllTitles } from '../canvas/cards';
@@ -9,11 +9,9 @@ import { adopt, clearLayoutUndo } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
 import { $, el, uid } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, S, TODAY } from '../core/state';
-import { deskBoardOf, deskGo, deskPager, deskPlace } from './desks';
 import { fsCommonDir, fsFrameFor, fsIdent, type FsIdent, hostFrames, hostRes } from './filesystem';
 import { FOCUS, focusHide } from './focus';
 import { ovlHide, ovlNodes, ringNote } from './ring';
-import { WS, wsApply } from './workspace';
 import { leaderName, LEADERS } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { askName } from '../shell/palette';
@@ -25,13 +23,13 @@ import { VIEW } from '../views/switch';
 // ---- perspectives (user, 09:36): a folder is a view of one relation. The manual relation is the stored one; another
 // perspective derives folders from a different relation and shows them with the same layout engine. While a derived
 // perspective is shown, the manual relation and every position are kept in S.manual and restored exactly on return.
-/* The perspectives' state: whether one is being built, the fs hook on a cd, its edges, the link root and pending loads. */
-interface PerspState { building: boolean; onCwd: ((n: TermNode) => void) | null; fsReady: boolean; edges: Edge[]; linkRoot?: string; linkWait?: string }
-export const PERSP: PerspState = { building: false, onCwd: null, fsReady: true, edges: [] };
+/* The perspectives' state: whether one is being built, the fs hook on a cd, its edges, a camera per perspective, the link root and pending loads. */
+interface PerspState { building: boolean; onCwd: ((n: TermNode) => void) | null; fsReady: boolean; edges: Edge[]; cams: Partial<Record<PerspName, Cam>>; linkRoot?: string; linkWait?: string }
+export const PERSP: PerspState = { building: false, onCwd: null, fsReady: true, edges: [], cams: {} };
 export const PERSP_NAMES: Record<string, string | undefined> & Record<PerspName, string> = { manual: 'manual: folders as you made them', process: 'process: a shell and what it spawned', fs: 'filesystem: directories on each host', tag: 'tags: one folder per tag, copies under the others', journal: 'journal: year › month › day over the dated pages and journal files', link: 'links: pages under the page that links to them (from one root)' };
 export const perspCur = (): PerspName => S.persp || 'manual';
 function perspSnapshot(): void {
-  const snap: Required<PerspSnapshot> = { in: {}, pos: {}, order: {}, frames: {} };   // order: a derived folder renumbers what it takes in
+  const snap: PerspSnapshot = { in: {}, pos: {}, order: {}, frames: {} };   // order: a derived folder renumbers what it takes in
   for (const n of Object.values(S.nodes)) { snap.in[n.id] = n.in || null; snap.pos[n.id] = [n.x, n.y, n.w, n.h]; if ('order' in n) snap.order[n.id] = n.order!; }
   for (const f of frameList()) snap.frames[f.id] = f;
   S.manual = snap;
@@ -40,7 +38,7 @@ function perspSnapshot(): void {
 // manual folder and rectangle, no derived folders or ghosts. A node made inside a derived folder goes home as in perspClear.
 export function manualNodesOf(nodes: Record<string, BoardNode>, snap: PerspSnapshot): Record<string, BoardNode> {
   const out: Record<string, BoardNode> = {};
-  for (const [id, f] of Object.entries(snap.frames || {})) out[id] = f;
+  for (const [id, f] of Object.entries(snap.frames || {})) out[id] = f;   // an old saved board can lack them
   for (const n of Object.values(nodes)) {
     if (n.kind === 'ghost' || (n.kind === 'frame' && n.derived) || out[n.id]) continue;
     const c = { ...n };
@@ -53,12 +51,12 @@ export function manualNodesOf(nodes: Record<string, BoardNode>, snap: PerspSnaps
   }
   return out;
 }
-// What a save writes as nodes: a card shown in a focus tab keeps its place on the canvas, and a desk's or a perspective's
-// layout gives way to the Board's.
+// What a save writes as nodes: a card shown in a focus tab keeps its place on the canvas, and a perspective's layout gives
+// way to the Board's.
 export function manualNodes() {
-  let nodes = ovlNodes(S.nodes); const f = FOCUS.cur && FOCUS.rect && nodes[FOCUS.cur];
+  let nodes = S.nodes; const f = FOCUS.cur && FOCUS.rect && nodes[FOCUS.cur];
   if (f) nodes = { ...nodes, [f.id]: { ...f, ...FOCUS.rect } };
-  if (DESK.snap) return deskBoardOf(nodes);
+  nodes = ovlNodes(nodes);   // last: a tab opened from the scratch overlay remembers the card's place over the screen
   return perspCur() !== 'manual' && S.manual ? manualNodesOf(nodes, S.manual) : nodes;
 }
 export function perspClear(): void {
@@ -66,7 +64,7 @@ export function perspClear(): void {
   for (const f of frameList()) if (f.derived) { const L = live[f.id]; if (L) { L.el!.remove(); delete live[f.id]; } delete S.nodes[f.id]; }
   for (const n of nodeList()) if (n.kind === 'ghost') { const L = live[n.id]; if (L) { L.el!.remove(); delete live[n.id]; } delete S.nodes[n.id]; }
   PERSP.edges = [];
-  for (const [id, f] of Object.entries(snap.frames!)) if (!S.nodes[id]) { S.nodes[id] = f; mount(f); }
+  for (const [id, f] of Object.entries(snap.frames)) if (!S.nodes[id]) { S.nodes[id] = f; mount(f); }
   const landed = new Set<FrameNode>();
   for (const n of Object.values(S.nodes)) {
     if (n.id in snap.in) { const p = snap.in[n.id]; if (p && S.nodes[p]) n.in = p; else delete n.in; const [x, y, w, h] = snap.pos[n.id]; Object.assign(n, { x, y, w, h }); if (snap.order) { if (n.id in snap.order) n.order = snap.order[n.id]; else delete n.order; } }
@@ -127,23 +125,20 @@ export function perspSet(p: PerspName, quiet?: boolean): void {
   if (p === 'fs' && !PERSP.fsReady) { toast('The filesystem perspective comes in the next version.'); return; }
   if (p === 'link' && !PERSP.linkRoot) { const n = n0(); const e = n && n.kind === 'buffer' ? n.name : (linkEntities().map(e => [e, linkTargets(e).length] as const).sort((a, b) => b[1] - a[1])[0] || [])[0]?.title; if (!e) { toast('No page links to another yet.'); return; } PERSP.linkRoot = e; }
   const cur = perspCur(); if (cur === p) { if (!quiet) toast('Already in the ' + p + ' perspective.'); return; }
-  const from = deskPlace();
-  if (BOOTED) DESK.cams[from] = { ...cam() };
-  if (DESK.cur && p !== 'manual') deskGo(0, true);   // a perspective is a place beside the Board: a desk is left first
+  if (BOOTED) PERSP.cams[cur] = { ...cam() };
+  ringNote();   // the place being left
   perspSwitch(p);
-  if (BOOTED) {   // D3: the place left is the one leader ` returns to; each perspective keeps its own camera, as a desk does
-    DESK.prev = from;
-    const c = DESK.cams[deskPlace()]; if (c) { Object.assign(cam(), c); applyCam(); }
-    deskPager(); ringNote(); viewSave();
+  if (BOOTED) {   // each perspective keeps its own camera
+    const c = PERSP.cams[p]; if (c) { Object.assign(cam(), c); applyCam(); }
+    ringNote(); viewSave();
   }
-  if (!quiet) toast('Perspective ' + PERSP_NAMES[p] + (p === 'manual' ? '' : '. Dimmed items have no place in this relation; ' + LEADERS[leaderName()].label + ' 0 goes back to the Board.') + (p === 'fs' ? ' ☰ on a directory lists it.' : '') + (p === 'link' ? ' Root: ' + PERSP.linkRoot + ' (palette: Perspective: links from…).' : ''));
+  if (!quiet) toast('Perspective ' + PERSP_NAMES[p] + (p === 'manual' ? '' : '. Dimmed items have no place in this relation; ' + LEADERS[leaderName()].label + ' v m goes back to the Board.') + (p === 'fs' ? ' ☰ on a directory lists it.' : '') + (p === 'link' ? ' Root: ' + PERSP.linkRoot + ' (palette: Perspective: links from…).' : ''));
 }
 // Builds perspective p over the Board as it stands (or takes the Board back for manual). It rewrites the page's folders
-// only while that place is shown: perspClear puts every item back exactly, and a save writes the Board (manualNodes).
-export function perspSwitch(p: PerspName): void {
+// only while p is shown: perspClear puts every item back exactly, and a save writes the Board (manualNodes).
+function perspSwitch(p: PerspName): void {
   const cur = perspCur(); if (cur === p) return;
   if (FOCUS.cur) focusHide();
-  if (WS.cur) { WS.cur = null; WS.last = null; wsApply(false); }
   ovlHide();
   clearLayoutUndo();
   if (cur !== 'manual') perspClear();

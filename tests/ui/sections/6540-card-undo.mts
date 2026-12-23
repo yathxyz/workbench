@@ -45,8 +45,6 @@ await section('One removal undo restores a folder, a page, their arrangement and
     ];
     incoming.shapes = [{ id: 'pointer', type: 'arrow', color: 'ink', seed: 1, x1: 9, y1: 10, x2: 11, y2: 12,
       a: { id: 'note', dx: 13, dy: 17 }, b: { id: 'other', dx: 10, dy: 26 } }];
-    incoming.desks = [{ slot: 1, name: 'Shared', members: { note: [15, 25, 350, 230], child: null }, saved: { members: { folder: null, note: [35, 45, 360, 240] } } }];
-    incoming.sticky = ['note', 'loose'];
     await open(p, incoming);
     const before = await snapshot(p);
     await p.evaluate(() => { window.__canvas.pickToggle('folder', true); window.__canvas.pickToggle('note', true); });
@@ -74,10 +72,7 @@ await section('One removal undo restores a folder, a page, their arrangement and
       JSON.stringify(after.strokes) === JSON.stringify(before.strokes) && JSON.stringify(after.edges) === JSON.stringify(before.edges) &&
       JSON.stringify(after.shapes[0].a) === JSON.stringify(before.shapes[0].a) && after.shapes[0].x1 === before.shapes[0].x1 &&
       after.shapes[0].text === 'later annotation');
-    check('Undo restores shared and saved desk membership and sticky order without moving an unrelated card',
-      JSON.stringify(after.desks?.[0].members.note) === JSON.stringify(before.desks?.[0].members.note) &&
-      JSON.stringify(after.desks?.[0].saved?.members.note) === JSON.stringify(before.desks?.[0].saved?.members.note) &&
-      after.desks?.[0].saved?.members.folder === null && JSON.stringify(after.sticky) === JSON.stringify(before.sticky) &&
+    check('Undo does not move an unrelated card',
       after.nodes.loose.x === before.nodes.loose.x + 91 && after.nodes.loose.y === before.nodes.loose.y + 23);
     const mark = await p.evaluate(async () => {
       const c = window.__canvas, n = c.S.nodes.note as PageNode;
@@ -112,23 +107,12 @@ await section('The close button records one device-local undo, not a way to rewr
   } finally { await p.close(); }
 });
 
-await section('Card undo keeps separate Board, desk and scratch-overlay positions', async () => {
+await section('Card undo keeps the Board and scratch-overlay positions apart', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);
   try {
-    const desk = page('desk-card', 130, 170), overlay = page('overlay-card', 650, 220);
-    const incoming = board({ [desk.id]: desk, [overlay.id]: overlay });
-    incoming.desks = [{ slot: 1, name: 'Layout', members: { [desk.id]: [530, 330, 390, 240] } }];
-    await open(p, incoming);
-    await p.evaluate(() => window.__canvas.deskGo(1, true));
-    await closeCard(p, desk.id);
-    await p.evaluate(() => window.__canvas.deskGo(0, true));
-    await undo(p);
-    const fromDesk = await snapshot(p);
-    check('Undo after leaving the desk restores the Board and shared desk rectangles independently',
-      fromDesk.nodes[desk.id]?.x === desk.x && fromDesk.nodes[desk.id]?.y === desk.y &&
-      JSON.stringify(fromDesk.desks?.[0].members[desk.id]) === JSON.stringify(incoming.desks[0].members[desk.id]));
-
+    const overlay = page('overlay-card', 650, 220);
+    await open(p, board({ [overlay.id]: overlay }));
     await p.evaluate(id => {
       const c = window.__canvas;
       c.pickToggle(id, true); c.ovlSend(); c.ovlToggle();

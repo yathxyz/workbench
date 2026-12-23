@@ -30,6 +30,7 @@ mod records;
 
 const TASKS: &str = "v1/tasks";
 const AGENDA: &str = "v1/agenda";
+const DUE: &str = "v1/due";
 const CHANGES: &str = "v1/changes";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,6 +47,7 @@ pub fn routes() -> Router<AppState> {
         .route("/brain/tasks", get(list).post(create))
         .route("/brain/tasks/{id}", patch(update))
         .route("/brain/agenda", get(agenda))
+        .route("/brain/due", get(due))
         .route("/brain/changes", get(changes))
         .merge(records::routes())
 }
@@ -66,6 +68,13 @@ struct AgendaQuery {
     from: Option<String>,
     days: Option<String>,
     tag: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DueQuery {
+    limit: Option<String>,
+    tz: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -245,41 +254,67 @@ struct TaskList {
     tasks: Vec<Task>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum WireTaskList {
-    Envelope(TaskList),
-    Bare(Vec<Task>),
-}
-
 #[derive(Deserialize, Serialize)]
 struct Agenda {
-    overdue: Vec<AgendaTask>,
-    dated: BTreeMap<String, Vec<AgendaTask>>,
-    next: Vec<AgendaTask>,
+    overdue: Vec<Task>,
+    #[serde(deserialize_with = "by_date")]
+    dated: BTreeMap<String, Vec<Task>>,
+    next: Vec<Task>,
+}
+
+/// Brain lists the days as `[{date, tasks}]`; the browser looks them up by date. A task due and
+/// scheduled on one day comes as two rows in a row, and the browser gets it once.
+fn by_date<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<Task>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Day {
+        date: String,
+        tasks: Vec<Task>,
+    }
+
+    let mut days = Vec::<Day>::deserialize(deserializer)?;
+    for day in &mut days {
+        day.tasks.dedup_by(|row, kept| {
+            let same = row.id == kept.id;
+            if same {
+                kept.why = Some("due+scheduled".to_owned());
+            }
+            same
+        });
+    }
+    Ok(days.into_iter().map(|day| (day.date, day.tasks)).collect())
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(from = "WireAgendaTask")]
-struct AgendaTask(Task);
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum WireAgendaTask {
-    Flat(Task),
-    Wrapped { task: Task, why: Option<String> },
+struct Due {
+    counts: DueCounts,
+    cards: Vec<DueCard>,
 }
 
-impl From<WireAgendaTask> for AgendaTask {
-    fn from(row: WireAgendaTask) -> Self {
-        Self(match row {
-            WireAgendaTask::Flat(task) => task,
-            WireAgendaTask::Wrapped { mut task, why } => {
-                task.why = why.or(task.why);
-                task
-            }
-        })
-    }
+#[derive(Deserialize, Serialize)]
+struct DueCounts {
+    due: u64,
+    new: u64,
+    learning: u64,
+    reviewed_today: u64,
+    total: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DueCard {
+    id: String,
+    front: Option<String>,
+    back: Option<String>,
+    decks: Vec<Deck>,
+    state: String,
+    due_at: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Deck {
+    id: String,
+    title: Option<String>,
 }
 
 enum Error {
@@ -470,6 +505,12 @@ impl Brain {
         } else {
             error
         };
+        // The browser reads 401 as its own sign-in having ended, not as a refusal of the server's token.
+        let status = if status == StatusCode::UNAUTHORIZED {
+            StatusCode::FORBIDDEN
+        } else {
+            status
+        };
         Err(Error::Refused(status, error))
     }
 
@@ -600,13 +641,7 @@ async fn list(
             ("offset", query.offset.as_deref()),
         ],
     );
-    let request = brain.request(Method::GET, url)?;
-    let (status, rows) = brain.send(request).await?;
-    let tasks = match rows {
-        WireTaskList::Envelope(tasks) => tasks,
-        WireTaskList::Bare(tasks) => TaskList { tasks },
-    };
-    Ok((status, Json(tasks)))
+    brain.reply(brain.request(Method::GET, url)?).await
 }
 
 async fn create(
@@ -650,6 +685,18 @@ async fn agenda(
             ("from", query.from.as_deref()),
             ("days", query.days.as_deref()),
             ("tag", query.tag.as_deref()),
+        ],
+    );
+    brain.reply(brain.request(Method::GET, url)?).await
+}
+
+async fn due(State(app): State<AppState>, ApiQuery(query): ApiQuery<DueQuery>) -> Reply<Due> {
+    let brain = configured(&app)?;
+    let url = brain.filtered_url(
+        DUE,
+        [
+            ("limit", query.limit.as_deref()),
+            ("tz", query.tz.as_deref()),
         ],
     );
     brain.reply(brain.request(Method::GET, url)?).await

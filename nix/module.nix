@@ -699,7 +699,7 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-token";
-        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Tasks needs task access and the change feed. Records uses only the reads and held-note edits already permitted to this token; an unavailable operation does not obtain another credential.";
+        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Tasks needs task access and the change feed. The journal and due flashcards that an artifact may read need a token that is not limited to tasks. Records uses only the reads and held-note edits already permitted to this token; an unavailable operation does not obtain another credential.";
       };
     };
 

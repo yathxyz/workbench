@@ -1087,7 +1087,7 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 
 | Endpoint | Contract |
 |---|---|
-| `GET /api/info` | `{host, board, home, edit, mesh, editUp, sample, models, notes, notesExists, state, dist, tmux:false, artifactOrigin:null, agents:[{name,label}], shells:[name], defaultShell, hub:{status, version, build, proto, startedAt, stale}}`. `board` is the configured board file (§3.5.5); device settings belong to that board, not the host name (F-A22). `edit` is `true` when `web.json` has an `editSocket` (edwind spec R9.20: app.js then renders pages through Edwin frames over `/edit`); `editUp` is whether wb-web's own edwind connection is up right now (not cached). `mesh` is `true` when `web.json` has `api` (§3.8): `/rpc` then carries the observed sessions and the page shows them (F-A47). `shells` and `defaultShell` come from the hub's `hello`. While the hub is not up, `agents` and `shells` are `[]`, `defaultShell` is `null` (as it is when the hub reports an empty one), and `hub` carries `status` alone, plus `proto` for an incompatible hub (`version`, `build`, `startedAt` and `stale` are `null`). `sample`, `models` and `notesExists` come from edwind's `status` command (cached for 5 s); while edwind is not configured or not up they are `false`, `{}` and `false`. `dist` is `null` until the build artefact arrives. Drops `port`, `artifactPort`, `bind`. |
+| `GET /api/info` | `{host, board, home, edit, mesh, brain, editUp, sample, models, notes, notesExists, state, dist, tmux:false, artifactOrigin:null, agents:[{name,label}], shells:[name], defaultShell, hub:{status, version, build, proto, startedAt, stale}}`. `board` is the configured board file (§3.5.5); device settings belong to that board, not the host name (F-A22). `edit` is `true` when `web.json` has an `editSocket` (edwind spec R9.20: app.js then renders pages through Edwin frames over `/edit`); `editUp` is whether wb-web's own edwind connection is up right now (not cached). `mesh` is `true` when `web.json` has `api` (§3.8): `/rpc` then carries the observed sessions and the page shows them (F-A47). `brain` is `true` when `web.json` has `brain`. `shells` and `defaultShell` come from the hub's `hello`. While the hub is not up, `agents` and `shells` are `[]`, `defaultShell` is `null` (as it is when the hub reports an empty one), and `hub` carries `status` alone, plus `proto` for an incompatible hub (`version`, `build`, `startedAt` and `stale` are `null`). `sample`, `models` and `notesExists` come from edwind's `status` command (cached for 5 s); while edwind is not configured or not up they are `false`, `{}` and `false`. `dist` is `null` until the build artefact arrives. Drops `port`, `artifactPort`, `bind`. |
 | `GET /api/sessions` | `{host, sessions: Summary+state}`; 503 when the hub is down or incompatible |
 | `GET /api/status` | `{host, time, load, mem:{total, available}, uptime, disk:{total, free}, sessions:{alive, tmux:0, byState}, units, edit}`. Each host figure is `null` if it cannot be read, and `sessions` is all `null` while the hub is not up. `units` counts the cached systemd listing (`total`, `active`, `failed`, `failedNames` and `error`). `edit` is `{up:true, version, build, clients, buffers, journalBytes, imageGen, loopLagP95Ms, ackP95Ms}` from edwind's `status` command, and `null` while edwind is not configured or not up (edwind spec R15.11). |
 | `GET /api/pty/{id}/capture?lines=` | `{id, tmux:false, text}`. `lines` defaults to 200 and is clamped to 1..=1000; a non-integer gives 400 "bad query", and an id that sanitises to empty gives 400 "bad id". Hub `not_found` or `kind_mismatch` → 404; hub down → 503; no hub reply within 10 s → 504; any other hub error → 502. |
@@ -1101,7 +1101,9 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 | `GET /api/cards`, `GET /api/decks`, `GET /api/reviews?after=&limit=`, `POST /api/reviews` | Brain's flashcards, decks and reviews (brain API §14) through edwind, for the Review view: `brain-cards []` answers `{cards:[{id, title, props, tags, decks}], truncated}` (every page, edwind stops before its reply passes one protocol line); `brain-decks []` answers `{decks:[{id, kind, title, tags, cards}]}`; `brain-reviews [{after?, limit?}]` answers one page `{reviews:[{cursor, id, card, grade, reviewed_at, duration_ms, mode, created_by, created_by_title, received_at}], cursor}` in the order Brain received them (`after` digits, `limit` 1–200, else 400 here); `brain-reviews-add [{reviews}]` takes 1 to 500 reviews `{id, card, grade, reviewed_at, duration_ms?, mode?}` (400 here unless each is an object with a string `id`, `card` and `reviewed_at` and an integer `grade`), all or none, and answers `{reviews}`, a resent id as stored with `existing:true`. edwind gets 120 s for the cards and 30 s for the others, past its own 15 s wait on Brain. A Brain condition answers `{error, condition, status?, review?, unknownOutcome?}`: `brain-unavailable` 503, `brain-refused` with Brain's status when it is 400, 403, 404, 409, 413, 422 or 429 (a 401 is 403 here, as wb-web's own 401 means signed out) and 502 otherwise, `wrong-type-argument` 400. `review` is the 1-based index of the refused review, always a number. Other edwind errors and the 503 without edwind are as for the notes routes. |
 | `GET /api/brain/tasks?state=&tag=&q=&limit=&offset=` | Brain task list, `{tasks:[…]}`, with only the task fields used by the view; `q` is brain's search expression. |
 | `POST /api/brain/tasks`, `PATCH /api/brain/tasks/{id}` | Add or edit one brain task and return its stored result. Writes are size-limited and accept only title, body, state, priority, scheduled and deadline (`due`), plus `tags` on create or `add_tags` and `remove_tags` on edit. Edits require `expect_revision` and a full node id. Brain's JSON refusals retain their status and message, except that the credential is redacted. |
-| `GET /api/brain/agenda?from=&days=&tag=` | Brain's overdue, dated and undated next tasks, with stored dates only. The view intersects text and state matches from the task list; it does not reinterpret brain's search language. |
+| `GET /api/brain/agenda?from=&days=&tag=` | Brain's overdue, dated and undated next tasks, `{overdue, dated, next}`, with stored dates only. `dated` maps each date that has tasks to its rows; a task due and scheduled on the same day is one row, its `why` `due+scheduled`. The view intersects text and state matches from the task list; it does not reinterpret brain's search language. |
+| `GET /api/brain/journal?date=&to=&tz=` | Brain's journal entries of one day, or of `date` to `to` inclusive: `{entries:[{id, date, occurred_at, title, body, truncated}], truncated}`, at most 50 in time order. `tz` only sets the zone `occurred_at` is shown in. Brain lists a 240-character excerpt, so only an entry that fills it costs one more read (four at a time, all within the request's time limit); an entry that has gone meanwhile is left out. `body` is cut at 16,000 characters, and the entry's `truncated` says so. |
+| `GET /api/brain/due?limit=&tz=` | Brain's flashcards to review now (Brain 0.22 or later): `{counts:{due, new, learning, reviewed_today, total}, cards:[{id, front, back, decks:[{id, title}], state, due_at}]}`. `limit` is Brain's, 1 to 100, else 20; `tz` sets when the day begins. The counts are of everything due, whatever the limit. |
 | `GET /api/brain/changes` | Same-origin `text/event-stream` with `tasks` events (`ready`, `changed`, `unavailable`), not task data. One brain task-feed long poll serves every tab; the view re-reads snapshots on invalidation and periodically because tasks that become hidden leave no final feed event. |
 | `GET /api/brain/records?q=` | Brain search (`/v1/search`), accepting the service's query syntax including `kind:` and `tag:`. Blank means recent. At most 200 characters of query and 50 results. Returns `{records, truncated}`; rows include title, kind, tags, trust, and any matching snippet. |
 | `GET /api/brain/records/{id}`, `GET /api/brain/records/by-org-id?value=`, `GET /api/brain/records/by-markdown-id?value=` | One record by full node UUID or by an exact Brain identifier in the named scheme. A Markdown ID is 1–200 ASCII letters, digits, underscores or hyphens. Returns its text, revision, whether it is held, links (`forward: false` for backlinks), and up to 20 previous revisions' metadata (`history: null` if unavailable). Hidden, deleted and unknown records all answer 404. |
@@ -1313,7 +1315,6 @@ Nothing else is inherited: no `NOTIFY_SOCKET`, `INVOCATION_ID`, `JOURNAL_STREAM`
 - **Exit codes:** 0 ok, 1 err, 2 usage, 7 no page (`no_page`; edwind spec §13.1).
 - **Messages:** `wb: cannot reach wb-web at <path> (<errno>)` and `wb: no Workbench page is open`.
 - **Commands:** `wb` does not offer `list_hosts`, `host_folder`, `host_status`, `list_tmux` or `adopt_tmux`, and `create_node` does not accept `kind=agent`.
-- **Desks** (§10.8 D3): `wb desk ls`, `wb desk go N` and `wb desk send N [PATH]... [--keep] [--follow]` are the tools `list_desks`, `go_to_desk` and `send_to_desk`, sent as one `cmd` like `wb TOOL`; N is one digit 0-9. `wb desk query [N] WORD...` is `query_desk` (F-A38): the words, joined with spaces, are the query, and a lone digit 1-8 first is the desk.
 - **Open a file** (F-A27, F-A39): `open_file {file, line?}` opens a host file as an Edwin page card in the leader tab, or focuses its existing card. `file` is absolute or uses `~` for the home directory. An explicit `line` is a positive integer, clamped to the last line; omitting it leaves point where a click would. The result is `{file, line}` with the supplied path and the effective line. The tool uses the click opener and returns its refusals as tool errors. Call it with `wb open_file --json '{"file":"~/notes.md","line":12}'`.
 
 ### 3.8 The mesh: API, observed sessions, remote hosts
@@ -1798,7 +1799,7 @@ The stream ends when wb-web shuts down.
 
 ## 6. Frontend (`web/`)
 
-The board is served by wb-web. An empty store or Reset Board opens the seed board; a server without an edit socket displays pages read-only. Camera, desks, workspaces and focus tabs remain per-device state.
+The board is served by wb-web. An empty store or Reset Board opens the seed board; a server without an edit socket displays pages read-only. The camera, the perspective, focus tabs, recent places and the scratch overlay remain per-device state.
 
 The view switcher lists peer presentations of the same data, including each stored HTML artifact by name.
 Switching presentations does not copy the target to the canvas.
@@ -1840,6 +1841,8 @@ An artifact's document store accepts only bounded JSON objects: at most 64 KiB p
 Rejected writes leave the previous document and the rest of the board savable.
 When several artifacts share a name, `publish_artifact` requires the destination's `id`.
 To request navigation, an artifact declares `open`, obtains `const open = await wb.use("open")`, and calls, for example, `await open("editor", {kind: "file", path})`; an undeclared capability returns `null`, and a denied call rejects.
+An artifact declares its capabilities in its HTML: `<meta name="wb-capabilities" content="brain db">` is the exact set it may ask for, whichever way the owner publishes it (from a file, from HTML or the clipboard, from a page, with `publish_artifact`), and an unknown name stops the publication. Without the tag a new artifact gets `sample`, `artifact` and `db`, or the `capabilities` given to `publish_artifact`, and an existing one keeps what it had. A card torn out of a page always has `sample` and `db`.
+`brain` reads the owner's Brain, and nothing in it writes. `const brain = await wb.use("brain")` is `null` when the artifact does not declare it or the server has no Brain; otherwise it has three methods, which answer as the `/api/brain` routes do (§3.5.5): `brain.agenda({from, days})` (a `YYYY-MM-DD` date and 1 to 366 days), `brain.journal({date, to})` (`to` optional) and `brain.due({limit})` (optional, 1 to 100). The host adds this device's time zone to the last two.
 Only Graph can be shown directly by an artifact with an `open` grant.
 Other destinations, including the artifact's own full-size presentation and other artifact views, require a **View request**. The target does not open or start running until the owner reviews and confirms it.
 An authorized submission receives a receipt, not the result of looking up a target, whether a review is waiting, or what the owner decides.
@@ -1906,11 +1909,11 @@ Decided by the user on 2026-10-14 from the exploration page "Keyboard navigation
 | transient | the palette, a dialog, hints, arrange mode | `palette`, `dialog`, `hints`, `arrange`; hints and arrange swallow every key they do not bind |
 | interior | the card or field that has the keyboard: `term`, `page`, `text`, `control` (a focused button), `frame` (web card, artifact), `edwin` (an Edwin frame, `.edwin-frame`, in frames mode: F-A24) | none: an interior declares the keys it needs, and those end the walk there |
 | view | the visible peer view | Named Edwin maps, including `wb-canvas-map`, `wb-ranger-map`, `wb-tasks-map`, `wb-review-map`, `wb-graph-map`, `wb-agents-map` and `wb-editor-layout-map` |
-| place | board, workspace, focus tab | `board`, `workspace`, `tab` (empty; desks bind here, §10.8) |
+| place | board, focus tab | `board`, `tab` (empty) |
 | global | everywhere | `global` |
 
 **Rules.** The `web-keys` flake check exercises the dispatched bindings in the browser against the shipped runtime.
-- **K1.** A keymap binds a key once. Behaviour that depends on state is one command that branches (`esc` steps out of the tool, the selection, the focus tab, the workspace, the tag filter, in that order).
+- **K1.** A keymap binds a key once. Behaviour that depends on state is one command that branches (`esc` steps out of the tool, the selection, the scratch overlay, the focus tab, the tag filter, in that order).
 - **K2.** A key an interior needs never reaches an outer layer, and a key a shell, page or text field gives up is bound in `global` (else the card lost it for nothing).
 - **K3.** Leader Esc is bound to `leave`: one way out of every card. It extends the edwind spec's R9.7 ("Leader then Esc … leaves the card") from Edwin frames to every card.
 - No keymap binds a leader choice, and none binds a key the browser keeps (C-w C-t C-n C-S-w C-S-t C-S-n C-TAB C-S-TAB C-<prior> C-<next> C-q and the s- forms).
@@ -2142,39 +2145,23 @@ N12-N15 were written anew for M5-F.
 
 v1 was built in milestones M0 to M5 between 2026-10-11 and 2026-10-19. Their work packages (`Mn-X` in this document: file ownership, interfaces, exit criteria) are history now; they are in `git show 03cad1e:docs/DESIGN.md`, §10.1 to §10.7. The dogfood period that M5's exit started was dropped on 2026-10-16. §10.8 and §10.9 keep their numbers.
 
-### 10.8 Desks: the canvas as a multi-desktop (frontend only, after v1's fixes)
-**Goal:** temporary arrangements of cards, switched from the keyboard as desktops are in KDE or i3, without moving anything on the board. Decided by the user on 2026-10-14 from the exploration page "Canvas Desks" (https://claude.ai/artifact/HmeEVCYMGFriqeRT3YTmrh).
+### 10.8 Places on the canvas (frontend only)
+**Goal:** one Board, and a few ways to look at it from the keyboard that never move its cards.
+The number is kept; until 2026-12-23 this section described desks, and an entered folder was a workspace.
+Both were removed (N58 and N60 cover what stays), and the old text is in `git show ca1fb6e:docs/DESIGN.md`.
 
-**Model.**
-- A **desk** is a named arrangement of some cards with a slot (1-8), its own rectangle per member and a layout policy (`free`, `tile`, `columns`). A card can be on several desks. Members are cards or folders; a folder brings its subtree.
-- **Desk 0 is the Board**: every card at its node position. Board `nodes` keep only the Board's geometry; desks are records in the board (`desks`, `sticky`).
-- **Slot 9 is the attention desk**, a smart desk (`state:bad`, tiled). Other smart desks are queries (`tag:`, `host:`, `kind:`, `board:`); a perspective is a place beside the Board (D3), and the Board stays as made.
-- The current desk, the previous desk, the recent-places ring and a camera per desk are per device (F-A22's storage), with a per-window override in `sessionStorage`.
-
-**Decisions (2026-10-14).**
-1. The new layer is called **desk**. "Workspace" stays for an entered folder until D2 makes it "open folder as desk".
-2. Leader `0`-`9` and `Alt-Shift-0`-`9` go to desks. Top-level folders lose their positional numbers.
-3. A new desk is **scratch** (this device only, removed when empty and left) until it is pinned into the board. Pinned desks keep a saved state that revert returns to.
-4. On a desk other than the Board, non-members are **hidden**, not dimmed (as a deck's cards are: `visibility: hidden`, so a hidden terminal keeps its size).
-
-**Phases.** Each starts after the previous one's PR is merged.
-
-| Phase | Content |
-|---|---|
-| D0 | F-A22: per-device view state; a perspective saves the manual layout (N51) |
-| D1 | F-A24 (N56): desk records in the board; a desk swap on a Board snapshot, with the serializer writing Board geometry; non-members hidden; the pager in the mode line; leader digits, `` ` ``, `m`/`M` send (and follow), the `d` submap (new, rename, pin, take off, also on, which desks, delete); scratch and pinned lifetimes; new cards join the desk, spawned cards their parent's desks |
-| D2 | Promote a card to the Board's place it has on the desk; sticky cards on every desk; the `tile` layout. The overview (leader `g`: arrows move, letters search, digits jump) on far-zoom snapshots; the recent-places ring (leader `w`) over desks, focus tabs and views; the attention desk and pager badges, with the F-A15 key (leader `!`) crossing desks; the scratch overlay on leader `x`. F-A28 (N58); leader `d b` promote, `d s` sticky, `d t` tile, `d o` open a folder as a desk. Perspectives as smart desks moved to D3: it needs the perspective engine to build on a copy instead of the Board's folders |
-| D3 | Perspectives as smart desks (they stop rewriting the Board); the `columns` layout; revert; one desk per window (`BroadcastChannel`); `wb desk ls`, `go` and `send` over `web.sock`; the agent tools `list_desks` and `send_to_desk`. F-A29 (N60). A perspective is a place beside the Board rather than a numbered desk, and its engine still builds in the page, only while it is shown; `go_to_desk` was added for `wb desk go`. The query desks of the Model (`tag:`, `host:`, `kind:`, `board:`) were not built here |
-| Query desks | F-A38 (N70): the Model's query desks, with `state:` and `name:` too; leader `d q`, the agent tool `query_desk`, `wb desk query`. Board cards only: tasks and notes are brain's |
-
-**Keys** (settled with §6.4):
-- Leader `0`-`9` and Alt-Shift-`0`-`9` select desks; Alt-Shift-0 is `M-)`.
-- D1 took leader `` ` ``, `m`, `M` and the `d` prefix. D2 took leader `g` (overview), `w` (recent places), `x` (scratch overlay), `!`, `m x`, and `d b`, `d s`, `d t`, `d o`; the overview and ring own transient maps. D3 took `d u` (revert) and `d w` (keep); `d t` cycles free, tile, columns. Query desks took `d q`.
-- The scratch overlay does not take ``Ctrl-` ``: that key is the dock, and the only key a shell gives up (K2), so it must stay one toggle that works inside a terminal. The overlay goes on leader `x`.
-- The F-A15 key (next item that needs attention) is leader `!`; on the canvas `!` stays "fit everything", which is a different context.
+- **Folders** arrange cards: free, stack, pack or tile. Return, or a double-click on a folder's icon, fits the folder in the view.
+- **The overview** (leader `g`) draws the Board's folders and cards small. Letters search the names, Backspace takes a letter back, Return goes to the first match, a click goes to that item, Esc stays.
+- **Recent places** (leader `w`) is a ring of perspectives (the Board is the manual one), focus tabs and views, most recent first.
+- **The scratch overlay** holds cards off the Board. Leader `m x` puts the selected cards in or takes them out, and leader `x` shows them over the screen and hides them. A save always writes the cards' own Board positions.
+- **A perspective** (leader `v`) builds its folders only while it is shown, keeps its own camera, and gives the Board back exactly.
+- **Leader `!`** (F-A15) goes to the next card that needs a look. On the canvas `!` stays "fit everything", which is a different context.
+- The perspective and its cameras, the ring and the overlay's cards are per device (F-A22's storage).
+- A saved board's `desks`, `sticky` and `ws` fields are ignored, and the next save drops them.
+- The scratch overlay does not take ``Ctrl-` ``: that key is the dock, and the only key a shell gives up (K2), so it must stay one toggle that works inside a terminal.
 
 ### 10.9 Keys: one context per key (frontend only)
-**Goal:** every place reachable from the keyboard, and no key with two meanings in one context (§6.4). Decided by the user on 2026-10-14: the leader stays Ctrl-Space; C-k and C-j go to the program in a shell; hints on `f` on the board and leader `;` anywhere; the canvas digits stay free for desks.
+**Goal:** every place reachable from the keyboard, and no key with two meanings in one context (§6.4). Decided by the user on 2026-10-14: the leader stays Ctrl-Space; C-k and C-j go to the program in a shell; hints on `f` on the board and leader `;` anywhere.
 
 | Phase | Content |
 |---|---|

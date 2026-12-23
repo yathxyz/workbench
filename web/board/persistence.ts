@@ -18,16 +18,14 @@ import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
-import { deskApply, deskAt, deskList, deskPinned, deskRecord, deskRefresh, deskShapeDelta, deskSlotsFix, deskUnapply, validDesks } from '../places/desks';
 import { FOCUS, focusClose, focusGeometry, focusRememberRect } from '../places/focus';
-import { manualNodes, manualNodesOf, perspBuild, perspChip, perspClear, perspCur } from '../places/perspectives';
+import { manualNodes, manualNodesOf, PERSP, perspBuild, perspChip, perspClear, perspCur } from '../places/perspectives';
 import { ovlHide, ringRecord } from '../places/ring';
-import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
-import { hashRestore, RG } from '../views/navigator';
-import { syncArtifactViews } from '../views/switch';
+import { hashRestore, renderRanger, RG } from '../views/navigator';
+import { syncArtifactViews, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ persistence
 export let saveT: number | null = null, camT: number | null = null;
@@ -43,7 +41,7 @@ export function bindBoardScope(scope: string | null) {
   atRoot = mount === '/';
   browserBoardPrefix = 'wb-board:v1:' + JSON.stringify([mount, boardScope]) + ':';
 }
-// Browser storage and desk channels are origin-local already. Don't send this key to the daemon.
+// Browser storage is origin-local already. Don't send this key to the daemon.
 export const boardBrowserKey = (name: string): string => browserBoardPrefix + name;
 // Only passive preferences keep pre-split keys, and only at the root mount.
 const preferenceKey = (name: 'cam' | 'recent-commands') => atRoot ? `wb-${name}-${boardScope}` : boardBrowserKey(name);
@@ -74,41 +72,18 @@ export function rememberCommand(name: string): void {
   if (names.length > RECENT_COMMAND_LIMIT) names.pop();
   store.set(recentCommandKey(), JSON.stringify(names));
 }
-// The view is per device too (F-A22): the entered workspace, the focus tabs and the
-// perspective. The board keeps none of them, and inside a perspective it keeps the manual layout, so another device
-// opens the board as it was made.
-const VIEW_KEYS = ['view', 'ws', 'focusTabs', 'persp', 'manual', 'edPage'];
+// The view is per device too (F-A22): the focus tabs and the perspective. The board keeps none of
+// them, and inside a perspective it keeps the manual layout, so another device opens the board as it was made.
+const VIEW_KEYS = ['view', 'focusTabs', 'persp', 'manual', 'edPage'];
 export const viewKey = () => boardBrowserKey('view');
 export function viewLoad(): Partial<BoardViewState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(store.get(viewKey())!); if (v && typeof v === 'object') return v as Partial<BoardViewState>; } catch {} return null; }
 let viewSaveDeferred = false;
 export function viewSave() {
   if (!S || !BOOTED || !boardScope) return;
   if (ADOPTING) { viewSaveDeferred = true; return; }
-  store.set(viewKey(), JSON.stringify({ view: S.view, ws: S.ws || null, focusTabs: S.focusTabs || [], persp: perspCur(), desk: DESK.cur, prevDesk: DESK.prev, scratch: DESK.scratch, deskCams: DESK.cams, ring: RING.list, overlay: OVL.ids }));
-  winSave();
+  store.set(viewKey(), JSON.stringify({ view: S.view, focusTabs: S.focusTabs || [], persp: perspCur(), perspCams: PERSP.cams, ring: RING.list, overlay: OVL.ids }));
 }
-// Desks (§10.8): the current desk, the one before it, the scratch desks and a camera per desk are this device's. snap is the
-// Board's geometry while another desk is shown; mem is that desk's members. smart is the attention desk while it is shown;
-// promoted and relay are what a promote changed on the Board, settled when the desk is left (D2).
-export const DESK: { cur: number; prev: number | string; snap: PerspSnapshot | null; mem: Set<string>; scratch: Desk[]; cams: Record<string, Cam>; shapeIn: Map<string, string>; shapeOld: Set<string>; smart: Desk | null; tiled: string; promoted: Set<string>; relay: Set<string>; resizeT?: number } = { cur: 0, prev: 0 as number | string, snap: null as PerspSnapshot | null, mem: new Set<string>(), scratch: [] as Desk[], cams: {} as Record<string, Cam>, shapeIn: new Map<string, string>(), shapeOld: new Set<string>(), smart: null as Desk | null, tiled: '', promoted: new Set<string>(), relay: new Set<string>() };
-// D3: one desk per window. A window keeps its own desk in sessionStorage, over the device's. The windows
-// of this browser on one board tell each other which desk they show on a BroadcastChannel: going to a desk another window
-// shows swaps the two (xmonad's greedyView), and when two windows come up on one desk the one opened later gives way. A
-// send to a desk another window shows goes to that window, and the scratch desks follow the window that changed them.
-// The Board (0) and the perspectives may be in any number of windows.
-type DeskWinPost<M = DeskWinMsg> = M extends DeskWinMsg ? Omit<M, 'win' | 'since'> : never;
-export const WIN = { id: Math.random().toString(36).slice(2, 10), since: Date.now(), ch: null as BroadcastChannel | null, seen: new Map<string, { desk: number; since: number }>(), told: '', toldScratch: '', swapping: false,
-  others(slot: number): boolean { return !!this.who(slot); },
-  who(slot: number): string | null { if (!slot) return null; for (const [id, w] of this.seen) if (w.desk === slot) return id; return null; },
-  post(m: DeskWinPost): void { try { this.ch?.postMessage({ ...m, win: this.id, since: this.since }); } catch {} } };
-const winKey = () => boardBrowserKey('desk-window');
-export function winLoad(): Partial<BoardWinState> | null { if (!boardScope) return null; try { const v: unknown = JSON.parse(sessionStorage.getItem(winKey())!); if (v && typeof v === 'object') return v as Partial<BoardWinState>; } catch {} return null; }
-function winSave() {
-  try { sessionStorage.setItem(winKey(), JSON.stringify({ desk: DESK.cur, prevDesk: DESK.prev })); } catch {}
-  const d = String(DESK.cur); if (d !== WIN.told) { WIN.told = d; WIN.post({ t: 'desk', desk: DESK.cur }); }
-  const sc = JSON.stringify(DESK.scratch); if (sc !== WIN.toldScratch) { WIN.toldScratch = sc; WIN.post({ t: 'scratch', list: DESK.scratch }); }
-}
-// The recent-places ring (desks, focus tabs, views) and the scratch overlay's cards are this device's too (D2).
+// The recent-places ring (perspectives, focus tabs, views) and the scratch overlay's cards are this device's too.
 export const RING = { list: [] as PlaceKey[], on: false, sel: 1 };
 export const OVL = { ids: [] as string[], on: false, saved: {} as Record<string, { x: number; y: number; w: number; h: number; in: string | null }> };
 // A read-only page (no edwind: roMountPage) keeps its text and anchors on the node; each save refreshes the anchors'
@@ -126,15 +101,14 @@ export function syncBuffers() {
   }
 }
 export function serialize(): string {
-  syncBuffers(); if (DESK.cur) deskRecord();
-  const nodes = manualNodes(), shapes = DESK.snap ? S.shapes.map(sh => { const d = deskShapeDelta(sh); return d ? { ...sh, x: sh.x! + d[0], y: sh.y! + d[1] } : sh; }) : S.shapes;
+  syncBuffers();
+  const nodes = manualNodes();
   // JSON.stringify walks one board record and all its children before the next.
   // Only direct fields of that record are runtime slots; its children can contain user JSON.
   let record: unknown;
   return JSON.stringify(S, function (this: unknown, k: string, v: unknown) {
-    if (this === S && k === 'desks') return Array.isArray(v) ? validDesks(v) : undefined;
-    if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'shapes') return shapes; if (k === 'cam') return BOARD_CAM; }
-    if (this === nodes || this === S.strokes || this === shapes || this === S.edges) record = v;
+    if (this === S) { if (VIEW_KEYS.includes(k)) return undefined; if (k === 'nodes') return nodes; if (k === 'cam') return BOARD_CAM; }
+    if (this === nodes || this === S.strokes || this === S.shapes || this === S.edges) record = v;
     return k.startsWith('_') && (this === record || this === S || this === S.dockTerm) ? undefined : v;
   });
 }
@@ -149,7 +123,6 @@ export function boardWriteHeaders(tag = BOARD_ETAG): Record<string, string> {
 }
 export function save(): void {
   if (!S || !BOOTED) return;
-  if (DESK.cur) { deskRecord(); viewSave(); }   // a scratch desk's rectangles live in the view
   if (SAVE.paused || verifying) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
   if (SAVE.busy) { SAVE.again = true; return; }
   const json = serialize();
@@ -288,14 +261,13 @@ function dropPtyReports(n: TermNode & { fg?: string; cwdLive?: string }): void {
 
 // Clean the incoming board before mounting or reconciling live objects. Removing
 // a retired card here must never run a command or kill a session.
-export function cleanBoard(b: Board, scratch?: Desk[]) {
-  const legacy = b as Board & { chat?: unknown; fs?: unknown; recentCmds?: unknown };
+export function cleanBoard(b: Board) {
+  const legacy = b as Board & { chat?: unknown; fs?: unknown; recentCmds?: unknown; desks?: unknown; sticky?: unknown; ws?: unknown };
   const original = b.nodes;
   const gone = new Set<string>();
   if (legacy.chat && !b.nodes.chat) gone.add('chat');
-  delete legacy.chat; delete legacy.fs;
+  delete legacy.chat; delete legacy.fs; delete legacy.desks; delete legacy.sticky; delete legacy.ws;
   delete legacy.recentCmds;   // never seed device preferences from shared history
-  if (Array.isArray(b.desks)) b.desks = validDesks(b.desks); else delete b.desks;
   if (b.dockTerm) dropPtyReports(b.dockTerm);
   for (const id in b.nodes) {
     const n = b.nodes[id], kind: string = n.kind;
@@ -334,10 +306,6 @@ export function cleanBoard(b: Board, scratch?: Desk[]) {
     }
   }
   for (const id of gone) delete b.nodes[id];
-  for (const desks of [b.desks, scratch]) if (Array.isArray(desks)) for (const d of desks) {
-    if (d?.members) for (const id of gone) delete d.members[id];
-    if (d?.saved?.members) for (const id of gone) delete d.saved.members[id];
-  }
   for (const id in b.nodes) {
     const n = b.nodes[id];
     for (const key of ['in', 'spawnFrom', 'agg'] as const) if (n[key] && gone.has(n[key])) delete n[key];
@@ -349,7 +317,6 @@ export function cleanBoard(b: Board, scratch?: Desk[]) {
     if (n.kind === 'image' && n.at && gone.has(n.at.node)) delete n.at;
   }
   if (b.edges) b.edges = b.edges.filter(e => !gone.has(e.from) && !gone.has(e.to));
-  if (b.sticky) b.sticky = b.sticky.filter(id => !gone.has(id));
   return gone;
 }
 function sessionAttachmentChanged(a: BoardNode, b: BoardNode): boolean {
@@ -367,8 +334,7 @@ export function boardAdopt(b: Board): void {
   try {
     const p = perspCur(); if (p !== 'manual') { perspClear(); S.persp = 'manual'; }
     ovlHide();
-    const dk = deskAt(DESK.cur); if (dk) deskUnapply();   // the same for a desk: take the Board, then stand the desk up again
-    const gone = cleanBoard(b, DESK.scratch);
+    const gone = cleanBoard(b);
     if (gone.size) {
       prunePlaces(S, gone);
       OVL.ids = OVL.ids.filter(id => !gone.has(id));
@@ -406,22 +372,18 @@ export function boardAdopt(b: Board): void {
     S.views = b.views || {}; S.rgBookmarks = b.rgBookmarks; RG.bm = b.rgBookmarks || {};
     const inkOwners = new Set<string | null>();
     for (const s of S.strokes) inkOwners.add(s.owner); // repaint even if the owner's last stroke was erased
-    S.edges = b.edges || []; S.strokes = b.strokes || []; S.shapes = b.shapes || []; if (Array.isArray(b.desks)) S.desks = b.desks; else delete S.desks; if (Array.isArray(b.sticky)) S.sticky = b.sticky; else delete S.sticky; setStoredCamera(b.cam);
-    deskSlotsFix();
+    S.edges = b.edges || []; S.strokes = b.strokes || []; S.shapes = b.shapes || []; setStoredCamera(b.cam);
     frameList().filter(f => !live[f.id]).sort((x, y) => depthOf(x) - depthOf(y)).forEach(mount);
     nodeList().filter(n => !live[n.id]).forEach(mount);
     syncArtifactViews();
     frameList().forEach(placeFrame); nodeList().forEach(place);
     frameList().sort((x, y) => depthOf(y) - depthOf(x)).forEach(f => relayout(f));
-    if (p !== 'manual') { perspBuild(p); S.persp = p; perspChip(); wsApply(false); }
-    else if (WS.cur && gone.has(WS.cur)) wsApply(false);
-    if (dk) { const d = dk.smart ? dk : deskList().find(x => x === dk || (deskPinned(x) && x.slot === dk.slot)); if (d) { if (d.smart) DESK.smart = d; deskApply(d); } }   // a pinned desk comes back as the other device saved it
-    deskRefresh(true);
+    if (p !== 'manual') { perspBuild(p); S.persp = p; perspChip(); }
     const focused = FOCUS.cur && S.nodes[FOCUS.cur];
     if (focused) { focusRememberRect(focused); focusGeometry(focused); }
     refreshBlockCards();   // a page the other tab removed, restored or rewrote
     if (roChanged) scheduleCrossRefresh();   // backlinks and the views over the pages, as a local edit does
-    restack(); updateAllTitles(); renderTree(); renderLinks();
+    restack(); updateAllTitles(); renderTree(); renderLinks(); if (VIEW === 'ranger') renderRanger();
     for (const s of S.strokes) inkOwners.add(s.owner);
     inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();

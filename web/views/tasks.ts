@@ -10,7 +10,6 @@ import { pagePoint, pageState } from '../pages/text-doc';
 import { brainClient, BrainHttpError, type BrainTask, type BrainFields, type BrainFilter } from './brain';
 import type { ViewContext } from './registry';
 export { brainClient };
-import { wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender, meshViewer } from './agents';
@@ -715,7 +714,6 @@ export function wirePaneGrip() {
     ['compact', 'wb-compact'], ['clear', 'wb-selection-clear'], ['delete', 'wb-selection-remove'],
     ['sketch', 'wb-selection-sketch'], ['png', 'wb-ink-copy-png'], ['svg', 'wb-ink-copy-svg'],
   ] as const) $('#pick-chip [data-act=' + action + ']')!.onclick = () => runCommand(name);
-  const wu = $('#ws-up'); if (wu) wu.onclick = () => runCommand('wb-workspace-leave');
 }
 
 export function mountTasks(context: ViewContext): void {
@@ -814,7 +812,6 @@ export function registerTasks(): void {
   viewCommands.register('wb-side-close', 'Close the sidebar', () => toggleSide(false));
   viewCommands.register('wb-pane-reset', 'Side pane: reset width', () => setPaneW(PANE_W, true));
   viewCommands.register('wb-tree-reset-width', 'Folder tree: reset width', () => setTreeW(TREE_W, true));
-  viewCommands.register('wb-workspace-leave', 'Workspace: step out', wsLeave);
   $('#side-close')!.onclick = () => runCommand('wb-side-close');
   AGENT_TOOLS.push({
     name: 'read_pdf', description: 'Read the text of a PDF card, with "--- name p. N ---" page markers. from and to are page numbers (from 1; default: the page the reader is on and the nine after it). Scanned pages have no text.',

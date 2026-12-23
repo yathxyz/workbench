@@ -236,7 +236,14 @@
       presence: () => call('room', 'presence', {}), onPeers: (fn: BridgeRoomHandler) => { handlers.set('__peers', new Set([fn])); return () => handlers.delete('__peers'); }, join: () => call('room', 'join', {}),
     });
   }
-  const builders: Record<string, () => unknown> = { sample: makeSample, artifact: makeArtifact, self: makeArtifact, db: makeDb, permissions: makePermissions, downloads: makeDownloads, user: makeUser, room: makeRoom,
+  function makeBrain() {
+    return freeze({
+      agenda: ({ from, days }: { from: string; days: number }) => call('brain', 'agenda', { from, days }),
+      journal: ({ date, to }: { date: string; to?: string }) => call('brain', 'journal', { date, to }),
+      due: ({ limit }: { limit?: number } = {}) => call('brain', 'due', { limit }),
+    });
+  }
+  const builders: Record<string, () => unknown> = { sample: makeSample, artifact: makeArtifact, self: makeArtifact, db: makeDb, permissions: makePermissions, downloads: makeDownloads, user: makeUser, room: makeRoom, brain: makeBrain,
     open: () => freeze((view: string, target?: JsonObject) => call('open', 'open', { view, target })),
   };
 

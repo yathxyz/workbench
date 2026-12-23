@@ -10,7 +10,7 @@ await section('N75', async () => {
     D = await dpage(); await settled(D);
     const st = await D.evaluate(async () => {
       const C = window.__canvas, S = C.S, out: Record<string, any> = {}; // any: each step's findings, read by the checks below
-      if (C.WS.cur) C.wsLeave(); if (C.DESK.cur) C.deskGo(0, true); C.pickClear();
+      C.pickClear();
       const n = C.newSketch(); C.setTool('select');
       S.strokes.push({ id: 'n70a', color: 'red', size: 8, sim: true, owner: n.id, pts: [[20, 40, .5], [80, 70, .5], [160, 50, .5]] }, { id: 'n70b', color: 'ink', size: 6, sim: true, owner: n.id, pts: [[30, 120, .5], [140, 140, .5]] });
       C.renderInk(n.id);

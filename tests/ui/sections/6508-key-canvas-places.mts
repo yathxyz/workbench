@@ -26,10 +26,16 @@ await section('Canvas controls use the same commands as keys and Scheme', async 
     check('Shift-click applies the cascading command to that folder’s descendants', (await modes()).join() === 'tile,tile');
     await folder.locator('.fshape').click();
     check('The shape control changes the exact folder', await folder.evaluate(e => e.classList.contains('shape-box')));
-    await folder.locator('.fws').click();
-    check('A folder control opens that workspace', await p.evaluate(id => window.__canvas.WS.cur === id, ids.outer));
-    await p.locator('#ws-up').click();
-    check('Leave returns to the Board, without depending on the Escape priority order', await p.evaluate(() => window.__canvas.WS.cur === null));
+    await p.evaluate(id => { const C = window.__canvas; C.jumpFolder(C.S.nodes[id]); }, ids.outer);
+    await p.waitForFunction(() => !window.__canvas.LOD.busy());   // the jump lands on a later frame, also with reduced motion
+    await p.evaluate(() => { const C = window.__canvas; C.S.cam.z *= 0.6; C.applyCam(); C.activate(null); });
+    const zoom = () => p.evaluate(() => window.__canvas.S.cam.z), far = await zoom();
+    await folder.locator('.fico').dblclick();
+    await p.waitForFunction(far => window.__canvas.S.cam.z > far, far);
+    check('Double-click on a folder’s icon selects it and fits it in the view', await p.evaluate(id => {
+      const r = document.querySelector(`.frame[data-id="${id}"]`)!.getBoundingClientRect(), v = document.querySelector('#viewport')!.getBoundingClientRect();
+      return window.__canvas.activeId === id && r.left >= v.left && r.right <= v.right && r.top >= v.top && r.bottom <= v.bottom;
+    }, ids.outer));
 
     const tree = p.locator('#toggle-tree');
     if (!await p.locator('body').evaluate(e => e.classList.contains('tree-open'))) await tree.click();
@@ -109,20 +115,9 @@ await section('Canvas controls use the same commands as keys and Scheme', async 
     await address.fill('javascript:alert(1)'); await web.locator('.web-bar').getByRole('button', { name: 'Go' }).click();
     check('The Go button uses the same Web command and still refuses non-web URLs', await web.locator('.web-frame').getAttribute('src') === null);
 
-    await p.evaluate(image => {
-      const C = window.__canvas, n = C.S.nodes[image];
-      C.S.desks = [{ slot: 1, name: 'Command desk', members: { [image]: [n.x, n.y, n.w, n.h] } }];
-      C.deskGo(1);
-    }, ids.image);
-    const cur = () => p.evaluate(() => window.__canvas.DESK.cur);
-    await p.locator('#st-desk [data-slot="0"]').click();
-    check('The pager leaves the shown desk for the Board', await cur() === 0);
     await p.evaluate(() => window.__canvas.ovwOpen());
-    await p.locator('.ov-desk[data-slot="1"]').click();
-    check('An Overview tile switches to its desk', await cur() === 1);
-    await p.evaluate(() => window.__canvas.ringOpen());
-    await p.locator('#ring .rg-item').filter({ hasText: /desk · 0 Board/ }).click();
-    check('The chosen recent-place row returns to the Board', await cur() === 0);
+    await p.locator(`.ov-box[data-id="${ids.image}"]`).click();
+    check('An Overview box goes to its card', await p.evaluate(id => window.__canvas.activeId === id, ids.image) && await p.locator('#overview').count() === 0);
 
     await p.evaluate(({ image, web }) => { const C = window.__canvas; C.focusOpen(C.S.nodes[image]); C.focusOpen(C.S.nodes[web]); }, ids);
     const tabs = p.locator('#focus-tabs'), imageTab = tabs.getByRole('tab', { name: /Exact target image/ });

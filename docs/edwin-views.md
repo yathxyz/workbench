@@ -1,6 +1,6 @@
 # Which Edwin data views could Workbench replace?
 
-Scope: [Edwin 0.22.0, as pinned in `flake.lock`](https://github.com/yathxyz/edwin/tree/fca6d38f4fad0c76484896e3000d276a8e3fe020). Edwin paths below are relative to that revision; Workbench paths are relative to this repository.
+Scope: [Edwin 0.23.0, as pinned in `flake.lock`](https://github.com/yathxyz/edwin/tree/cdde7264fd49a09ce21dfe2dec02721a99ef5d5c). Edwin paths below are relative to that revision; Workbench paths are relative to this repository.
 `console/manifest.json` identifies the browser modules; `scm/`, `server/`, and `native/` also matter: a browser command can display a buffer produced by the daemon, or be unavailable without the desktop host.
 “Replace” below means retire a **hosted presentation**. A browser route is not a replacement for a disconnected desktop or terminal, an API credential, a daemon command, or the data those commands maintain.
 
@@ -22,7 +22,7 @@ Whether Edwin's hosted Brain and agent views should hand off to Workbench's own 
 
 ## Notes data in Workbench
 
-Canvas, Outline, desks and Graph lay out Workbench's board (`web/canvas/`, `web/places/`, `web/views/{outline,graph}.ts`); they do not read the notes index. The other notes views do, through edwind:
+Canvas, Outline and Graph lay out Workbench's board (`web/canvas/`, `web/places/`, `web/views/{outline,graph}.ts`); they do not read the notes index. The other notes views do, through edwind:
 
 - wb-web forwards `GET /api/nodes` and `GET /api/links` to edwind's `notes-nodes` and `notes-links`, `POST /api/journal` to `notes-journal` and `POST /api/notes/append` to `notes-append`, each as a `call` over `edit.sock` (`crates/wb-web/src/notes/mod.rs`, DESIGN §3.5.5). Without edwind every one is 503.
 - Navigator's notes tree, link counts and journal days come from those routes (`notesLoad`, `linksLoad`, `journalOpen` in `web/views/navigator.ts`); the shell's backlinks tool uses the same data (`web/board/shell-tools.ts`).
@@ -40,7 +40,7 @@ In Edwin these commands are defined in `server/notes.mts` over the shared rules 
 | Held-note buffers and `brain-new-note` (`scm/brain-notes.scm`; `noteBuffer`, `setHeldNote`, `saveNote` in `src/brain.ts`): editable text with revision-checked save. | `held-notes` lists recent visible held notes; `held-note` with a full UUID opens one in a local Edwin text frame. Saving changes only its body against the revision edited. A conflict keeps the draft alongside current service text. Projected records are not editable here. | Hand existing-note opens to Records when the Brain identity matches. Keep the new-note command: Workbench does not create notes, assign tags, or use Edwin’s note templates. |
 | `brain-status` (command in `scm/brain-agenda.scm`, buffer in `src/brain-status.ts`), `brain-login` (`scm/brain.scm`). | The native dashboard combines CLI identity, today's agenda, next and waiting tasks, recent notes and finished tasks. Tasks and Records show the Workbench service's data, not the desktop user's clearance or login session. | Keep the local dashboard and login; compare service identities explicitly before redirecting any Brain entry point. |
 | `journal-today` (`scm/notes-date.scm`), `markdown-unlinked-mentions` (`scm/markdown.scm`). | **Today** in Editor asks edwind for `journal/YYYY-MM-DD.md`; if unavailable it neither creates nor substitutes a board page. **Indexed mentions** asks edwind's notes index for up to 50 hits from `.md` files under the notes root and reports omissions. It checks the complete matching line before visiting; excerpts of lines over 256 UTF-16 units are preview-only. Board-page references are a separate list. | Hosted Edwin can use `wb-open-today` in Editor and `wb-editor-unlinked-mentions` on its matching note frame. Keep the native commands for other images and local files. |
-| Board endpoints (`src/board-endpoints.mts` and siblings; edwind: `server/notes.mts`; standalone: `notes-board-request`, `native/js/board-runtime.mts`): the Markdown corpus, task edits, journal and review log. | Canvas, Outline, desks and Graph use Workbench's board, not a copy of the notes index. Navigator, Today, Indexed mentions and page appends read edwind's endpoints ([Notes data in Workbench](#notes-data-in-workbench)). | Not a candidate: keep the endpoints in edwind and standalone Edwin. A collection of indexed notes is not a stored arrangement. |
+| Board endpoints (`src/board-endpoints.mts` and siblings; edwind: `server/notes.mts`; standalone: `notes-board-request`, `native/js/board-runtime.mts`): the Markdown corpus, task edits, journal and review log. | Canvas, Outline and Graph use Workbench's board, not a copy of the notes index. Navigator, Today, Indexed mentions and page appends read edwind's endpoints ([Notes data in Workbench](#notes-data-in-workbench)). | Not a candidate: keep the endpoints in edwind and standalone Edwin. A collection of indexed notes is not a stored arrangement. |
 
 Edwin 0.22's structured notes are Markdown. A closed YAML front matter block can give the file an `id:`; a heading can supply `{#id}`, inherited by its children (Edwin `docs/markdown.md`, `src/notes-parse.mts`). The Brain projector names these `markdown-id`, **not** `org-id` or record UUIDs. Workbench never searches the other namespaces on a miss. Org files can still be visited as text: `C-c C-o` follows Workbench links and the backlinks panel reads an entry's or file's `:ID:` property drawer. This does not restore Org mode, Org indexing, or `.org` journals.
 
@@ -74,7 +74,7 @@ Markdown editing, key help, completion prompts, calculator echoes and Babel eval
 
 ## Changes since 0.9.0
 
-- Scope and link moved to Edwin 0.22.0 (`fca6d38`), the `flake.lock` pin.
+- Scope and link moved to Edwin 0.23.0 (`cdde726`), the `flake.lock` pin.
 - Brain command sources: commands moved from `src/brain.ts` to `scm/brain-agenda.scm`, `scm/brain-nodes.scm` and `scm/brain-notes.scm`; `src/brain.ts` keeps the Brain calls.
 - `setCliNote` no longer exists; held notes are written by `setHeldNote` and saved by `saveNote` (`src/brain.ts`).
 - `brain-status` is a command in `scm/brain-agenda.scm`; the login command is `brain-login` in `scm/brain.scm`.

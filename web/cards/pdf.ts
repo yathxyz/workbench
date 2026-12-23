@@ -26,7 +26,7 @@ import { setView, VIEW } from '../views/switch';
 // with the first card, from vendor/pdfjs/; since v5 it has no eval path, and the build pins it (nix/web.nix).
 // Pages are boxes at the card's width, sized from the first page until each is read. Those in view (and half a card
 // around) get a bitmap at the camera's zoom, drawn again when the zoom settles; at most PDF_LIVE bitmaps stay per card
-// and PDF_LIVE_ALL in the tab, least recently seen first, and none at far zoom or off the desk. A text layer makes the
+// and PDF_LIVE_ALL in the tab, least recently seen first, and none at far zoom or hidden. A text layer makes the
 // text selectable. A link to a place in the file opens a peek: an image card of that place, which ⤴ takes back to it.
 // ❝ (q) makes the selection a quote card: a ref holding the page and the text around the quote (W3C TextQuoteSelector),
 // whose ↗ finds the text again, on another page too when the file changed. The reading position is in the card, so
@@ -156,7 +156,7 @@ function pdfPosSave(n: PdfNode) {
     if (turned) updateTitle(n);
   }, 700);
 }
-// one update for every pdf card, soon: after a scroll, a zoom, a resize, a desk change
+// one update for every pdf card, soon: after a scroll, a zoom, a resize
 export function pdfSoon(ms = 120) { clearTimeout(PDFJS.t); PDFJS.t = setTimeout(() => { PDFJS.t = null; PDFJS.tick++; for (const n of pdfs()) pdfUpdate(n); pdfBudget(); }, ms); }
 function pdfUpdate(n: PdfNode) {
   const P = live[n.id]?.pdf; if (!P?.doc || !P.pages.length || !P.w) return;
@@ -586,6 +586,6 @@ export function registerPdf(): void {
   // start watching file-backed artifacts that were on the board at load, and new ones as they mount
   AGENT_TOOLS.push(
     { name: 'open_web', description: 'Open a web page as a browser-window node on the canvas.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] }, run: ({ url }: { url: string }) => { if (!normUrl(url)) throw new Error('only http and https URLs open in a web node'); const n = newWeb(url); return `opened ${n.name}`; } },
-    { name: 'artifact_from_file', description: 'Show an HTML file as an artifact node that reloads whenever the file changes.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }, run: async ({ path }: { path: string }) => { const n = await newArtifactFromFile(path); if (!n) throw new Error('an HTML file path is required'); return `showing ${path} as ${n.name}`; } },
+    { name: 'artifact_from_file', description: 'Show an HTML file as an artifact node that reloads whenever the file changes. The file declares the capabilities it may ask for with <meta name="wb-capabilities" content="db brain">.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }, run: async ({ path }: { path: string }) => { const n = await newArtifactFromFile(path); if (!n) throw new Error('an HTML file path is required'); return `showing ${path} as ${n.name}`; } },
   );
 }

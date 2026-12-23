@@ -47,37 +47,6 @@ await section('The palette remembers command choices on this device for this boa
   } finally { await p.close(); }
 });
 
-await section('The desk pager uses validated numbered destinations', async () => {
-  const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
-  try {
-    const desk = (slot: string | number, name: string) => ({ slot, name, members: {} });
-    const invalid = [desk(0, 'Not the Board'), desk('3', 'Text number'), desk(3.5, 'Fractional number'), desk(9, 'Not Attention'), desk(10, 'Out of range')];
-    const data = { ...board(), desks: [desk(2, 'Pinned notes'), desk(2, 'Duplicate'), ...invalid] };
-    const headers = { etag: '"desk-destinations"', 'x-workbench-board-scope': 'desk-destinations' };
-    await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET' ? { json: data, headers } : { status: 204, headers }));
-    await p.goto(ORIGIN + '/'); await p.waitForFunction(() => window.__canvas?.BOOTED);
-    const pager = p.locator('#st-desk'), saved = () => p.evaluate(() => JSON.parse(window.__canvas.serialize()).desks.map((d: Desk) => d.slot + ' ' + d.name));
-    const buttons = () => pager.locator('button').allTextContents();
-    const initial = await buttons();
-    check('Only the first pinned desk at an integral slot 1–8 is shown at boot', initial.join(', ') === '0, 2 Pinned notes', initial);
-    check('Writing the board keeps only the validated pinned desk', (await saved()).join(', ') === '2 Pinned notes');
-    await pager.getByRole('button', { name: '2 Pinned notes', exact: true }).click();
-    const current = () => p.evaluate(() => window.__canvas.DESK.cur);
-    check('The valid pager button navigates to its numbered desk', await current() === 2);
-    await p.evaluate(() => window.L.call('wb-desk-go'));
-    const number = p.locator('#ask-in');
-    await number.fill('4.5'); await number.press('Enter');
-    check('A fractional destination is rejected instead of truncated at navigation', await current() === 2);
-
-    await p.evaluate(() => window.__canvas.deskGo(0, true));
-    await p.evaluate(incoming => window.__canvas.boardAdopt(incoming), { ...board(), desks: [desk(8, 'Pinned plans'), ...invalid] });
-    const adopted = await buttons();
-    check('A shared revision applies the same slot validation before the pager updates', adopted.join(', ') === '0, 8 Pinned plans', adopted);
-    check('Writing the adopted board cannot preserve invalid slots', (await saved()).join(', ') === '8 Pinned plans');
-  } finally { await p.close(); }
-});
-
 await section('The leader accepts only the configured key choices', async () => {
   const p = await newDaemonPage({ isolated: true });
   p.setDefaultTimeout(5000);

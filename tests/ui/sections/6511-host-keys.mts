@@ -4,7 +4,6 @@ import { check, section } from '../shared.mts';
 type Keys = [string, string][];
 const bindings = (keys: string, command: string): Keys => keys.split(' ').map(key => [key, command]);
 const directions = (keys: string, command: string): Keys => keys.split(' ').map((key, i) => [key, command + ['left', 'down', 'up', 'right'][i]]);
-const digits = (command: string, first = 0): Keys => Array.from({ length: 10 - first }, (_, i) => [String(i + first), command + (i + first)]);
 const browserKeys: Record<string, string> = {
   RET: 'Enter', TAB: 'Tab', DEL: 'Backspace', ESC: 'Escape', SPC: 'Space', '<deletechar>': 'Delete',
   '<left>': 'ArrowLeft', '<down>': 'ArrowDown', '<up>': 'ArrowUp', '<right>': 'ArrowRight',
@@ -27,7 +26,6 @@ await section('Static Workbench shortcuts dispatch their live Edwin commands', a
       ...bindings('C-k <super-k>', 'palette-open'), ...bindings('C-S-p <super-shift-p> :', 'palette-commands'), ...bindings('C-` C-j <super-j>', 'dock-toggle'),
       ['C-M-[', 'pane-wider'], ['C-M-]', 'pane-narrower'], ['M-b', 'tree-toggle'], ['ESC', 'esc'], ['?', 'help'],
       ...viewKeys.map((view, i): [string, string] => [`M-${i + 1}`, `view-${view}`]),
-      ...digits('desk-').map(([key, name]): [string, string] => [`Alt+Shift+Digit${key}`, name]),
     ];
     const nav = directions('h j k l', 'card-');
     const swap = directions('H J K L', 'card-swap').map(([key, cmd]): [string, string] => [key, cmd.slice(0, 9) + cmd[9].toUpperCase() + cmd.slice(10)]);
@@ -40,20 +38,19 @@ await section('Static Workbench shortcuts dispatch their live Edwin commands', a
     ];
     const graph: Keys = [...directions('h j k l', 'graph-'), ['RET', 'graph-open'], ['.', 'graph-actions'], ['f', 'hints']];
     const agents: Keys = [...bindings('j <down>', 'agents-next'), ...bindings('k <up>', 'agents-prev'), ['RET', 'agents-enter'], ['ESC', 'agents-back'], ['t', 'agents-source'], ['g', 'agents-group']];
-    const leader: Keys = [...nav, ...swap, ...fold, ...digits('desk-'), ['`', 'desk-prev'], ['g', 'overview'], ['w', 'ring'], ['x', 'overlay'], ['!', 'attn-next'],
-      ['u', 'up'], ['RET', 'card-enter'], ['f', 'card-tab'], ['q', 'tab-close'], ['n', 'tab-next'], ['p', 'tab-prev'], ['e', 'folder-free'], ['b', 'folder-pack'],
+    const leader: Keys = [...nav, ...swap, ...fold, ['g', 'overview'], ['w', 'ring'], ['x', 'overlay'], ['!', 'attn-next'],
+      ['u', 'focus-hide'], ['RET', 'card-enter'], ['f', 'card-tab'], ['q', 'tab-close'], ['n', 'tab-next'], ['p', 'tab-prev'], ['e', 'folder-free'], ['b', 'folder-pack'],
       ['t', 'folder-tile'], ['s', 'folder-stack'], ['E', 'folder-free*'], ['B', 'folder-pack*'], ['T', 'folder-tile*'], ['S', 'folder-stack*'], ['a', 'address'],
       ['o', 'optimise-board'], ['O', 'optimise-folder'], ['c', 'compact'], ['F', 'fullscreen'], ['z', 'fit'], ['#', 'tag'], [';', 'hints'], ['/', 'palette-open'], ['?', 'help'], ['ESC', 'leave'], ['C-g', 'cancel'],
     ];
     const leaderSub: [string, Keys][] = [
-      ['m', [...digits('desk-send-'), ['x', 'overlay-send']]], ['M', digits('desk-follow-')], ['d a', digits('desk-also-', 1)],
-      ['d', [['n', 'desk-new'], ['q', 'desk-query'], ['r', 'desk-rename'], ['p', 'desk-pin'], ['x', 'desk-off'], ['i', 'desk-which'], ['k', 'desk-delete'], ['b', 'desk-promote'], ['s', 'desk-sticky'], ['t', 'desk-layout'], ['o', 'desk-open'], ['u', 'desk-revert'], ['w', 'desk-keep']]],
+      ['m', [['x', 'overlay-send']]],
       ['v', [['m', 'persp-manual'], ['p', 'persp-process'], ['f', 'persp-fs'], ['t', 'persp-tag'], ['j', 'persp-journal'], ['l', 'persp-link']]],
       ['V', viewKeys.map((view, i) => [String(i + 1), `view-${view}`])],
     ];
     const transients: [string, Keys, string][] = [
-      ['overview', [...directions('<left> <down> <up> <right>', 'overview-'), ['RET', 'overview-go'], ['ESC', 'overview-close'], ['DEL', 'overview-back'], ...digits('overview-')], 'overview-close'],
-      ['ring', [...bindings('w TAB <down> <right>', 'ring-next'), ...bindings('W S-TAB <up> <left>', 'ring-prev'), ...bindings('RET SPC', 'ring-go'), ['ESC', 'ring-close'], ...digits('ring-', 1)], 'ring-close'],
+      ['overview', [['RET', 'overview-go'], ['ESC', 'overview-close'], ['DEL', 'overview-back']], 'overview-close'],
+      ['ring', [...bindings('w TAB <down> <right>', 'ring-next'), ...bindings('W S-TAB <up> <left>', 'ring-prev'), ...bindings('RET SPC', 'ring-go'), ['ESC', 'ring-close'], ...Array.from({ length: 9 }, (_, i): [string, string] => [String(i + 1), `ring-${i + 1}`])], 'ring-close'],
       ['hints', [['ESC', 'hints-cancel'], ['DEL', 'hints-back']], 'hints-cancel'],
       ['arrange', [...directions('h j k l', 'arrange-'), ['H', 'arrange-narrower'], ['J', 'arrange-taller'], ['K', 'arrange-shorter'], ['L', 'arrange-wider'], ...bindings('RET m', 'arrange-done'), ['ESC', 'arrange-cancel']], 'arrange-cancel'],
       ['help', [['ESC', 'overlay-close']], 'overlay-close'],

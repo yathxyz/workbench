@@ -1,4 +1,4 @@
-import { DESK, dirty } from '../board/persistence';
+import { dirty } from '../board/persistence';
 import { cam, s2w, w2s } from './camera';
 import { hashSeed } from './edges';
 import { renderInk } from './ink';
@@ -9,7 +9,6 @@ import { pickChip, SEL } from './selection';
 import { clamp, svgEl, uid, V } from '../core/dom';
 import { inkColor, S, shapesSvg, tool, viewport } from '../core/state';
 import { nodeAt } from '../pages/address';
-import { deskOff, deskRestoreShape, deskShapeDelta, deskShapeFrame } from '../places/desks';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 
@@ -18,8 +17,8 @@ export const SHAPE_TOOLS = new Set(['rect', 'diamond', 'ellipse', 'arrow', 'text
 export let rsShapes: import('roughjs/bin/svg').RoughSVG | null = null, selShape: string | null = null;
 export function selectShape(value: typeof selShape): void { selShape = value; }
 function anyById(id: string): BoardNode | Shape | null { return S.nodes[id] || S.shapes.find(s => s.id === id) || null; }
-function nodeOwner(id: string): BoardNode | undefined { return S.nodes[id] || S.manual?.frames?.[id]; }
-function bindingTarget(id: string): BoardNode | Shape | undefined { return anyById(id) ?? S.manual?.frames?.[id]; }
+function nodeOwner(id: string): BoardNode | undefined { return S.nodes[id] || S.manual?.frames[id]; }
+function bindingTarget(id: string): BoardNode | Shape | undefined { return anyById(id) ?? S.manual?.frames[id]; }
 export function arrowEnds(s: Shape) {
   const end = (b: ShapeBinding | null | undefined, x: number, y: number) => { const o = b && anyById(b.id); return o ? [o.x! + b!.dx, o.y! + b!.dy] : [x, y]; };
   const [x1, y1] = end(s.a, s.x1!, s.y1!), [x2, y2] = end(s.b, s.x2!, s.y2!);
@@ -55,10 +54,6 @@ function drawShape(s: Shape): SVGElement {
 }
 // Sketch shapes go into a deck with their folder; an arrow hides when either end is in a deck.
 export function shapeHidden(s: Shape): boolean {
-  if (DESK.cur) {   // on a desk: the shapes of its folders, and what is drawn there; a Board arrow shows only with both ends
-    if (s.type !== 'arrow') { const f = deskShapeFrame(s); if (f ? deskOff(f) : DESK.shapeOld.has(s.id)) return true; }
-    else if (DESK.shapeOld.has(s.id) && !(s.a && s.b)) return true;
-  }
   if (s.in && S.nodes[s.in] && ((S.nodes[s.in] as FrameNode).mode === 'stack' || stashed(S.nodes[s.in]))) return true;
   if (s.type === 'arrow') for (const e of [s.a, s.b]) { if (!e) continue; const nd = S.nodes[e.id], sh = !nd && S.shapes.find(x => x.id === e.id); if ((nd && stashed(nd)) || (sh && shapeHidden(sh))) return true; }
   return false;
@@ -163,27 +158,18 @@ export function geometryRemoval(): GeometryRemoval {
       }));
     }
     if (shapes.length) {
-      const removed = new Set(shapes), ids = new Set<string>(), snap = DESK.snap;
+      const removed = new Set(shapes), ids = new Set<string>();
       for (const sh of shapes) ids.add(sh.id);
       const rebind = detachArrowEnds(ids, removed);
-      const captured = new Map(shapes.map(sh => {
-        const frame = snap && deskShapeFrame(sh);
-        const id = sh.in || (snap && (DESK.shapeIn.get(sh.id) ?? frame?.id));
-        const delta = frame && deskShapeDelta(sh, frame);
-        const board = sh.type === 'arrow' ? null : { x: sh.x + (delta?.[0] ?? 0), y: sh.y + (delta?.[1] ?? 0) };
-        return [sh, { id, owner: id ? nodeOwner(id) : undefined, board, validate: captureBindings(sh) }] as const;
-      }));
+      const captured = new Map(shapes.map(sh => [sh, { owner: sh.in ? nodeOwner(sh.in) : undefined, validate: captureBindings(sh) }] as const));
       const reinsert = extractOrdered(S.shapes, removed);
       for (const sh of shapes) { SEL.shapes.delete(sh.id); if (selShape === sh.id) selShape = null; }
       renderShapes(); drewShapes = true;
       batches.push((claim, bindings) => {
         reinsert(S.shapes, sh => {
           if (!claim(sh.id)) return false;
-          const { id, owner, board, validate } = captured.get(sh)!;
-          const lost = !!id && (!owner || nodeOwner(id) !== owner), sameDesk = snap === DESK.snap;
-          if (lost) delete sh.in;
-          if (board) { sh.x = board.x; sh.y = board.y; }
-          if (DESK.snap && (!sameDesk || (board && (owner || lost)))) deskRestoreShape(sh, lost ? null : sameDesk ? owner : undefined);
+          const { owner, validate } = captured.get(sh)!;
+          if (sh.in && (!owner || nodeOwner(sh.in) !== owner)) delete sh.in;
           if (validate) bindings.push(validate);
           return true;
         });

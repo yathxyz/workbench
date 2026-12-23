@@ -10,7 +10,7 @@ import { addNode, jumpBuffer, jumpNode, viewCenterWorld } from '../canvas/nodes'
 import { approveArtifactPins } from './artifact-author';
 import { dbDocument, dbFits, dbJsonSize, dbWritePath } from './artifact-db-json';
 import { requestArtifactLink } from './artifact-link';
-import { admitArtifactPublication, artifactIsStandalone, ARTIFACT_CSP, EMBEDDING_DOC, inspectArtifactHtml, prepareArtifactHtml,
+import { admitArtifactPublication, artifactCapabilities, artifactIsStandalone, ARTIFACT_CSP, EMBEDDING_DOC, inspectArtifactHtml, prepareArtifactHtml,
   type ArtifactDependencies, type ArtifactFiles } from './artifact-policy';
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, clipboardHeld, el, store, uid, visibleControls } from '../core/dom';
@@ -23,14 +23,15 @@ import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { askName, openPicker } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
+import { brainClient } from '../views/brain';
 import type { BoardView, ViewContext } from '../views/registry';
 import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setView, validateArtifactViewRequest, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
 // routing model requests to the daemon.
-const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room', 'open'];
-const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data' };
+const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room', 'open', 'brain'];
+const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data', brain: 'read your agenda, journal and due flashcards from Brain' };
 export const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
 export const ARTIFACT_KEYBOARD_HANDOFF = 'wb-artifact-keyboard-handoff';
 let bridgeLoad: Promise<string> | undefined;
@@ -65,7 +66,7 @@ const sourceStamp = (n: ArtifactNode) => {
   const page = n.block && S.nodes[n.block.page];
   return JSON.stringify([n.head, n.file, n.fileMtime, n.block, n.capabilities, page?.kind === 'buffer' && page.buf]);
 };
-const declared = (n: ArtifactNode, cap: string) => CAPS_ALL.includes(cap) && Object.hasOwn(n.capabilities || {}, cap);
+const declared = (n: ArtifactNode, cap: string) => CAPS_ALL.includes(cap) && Object.hasOwn(n.capabilities || {}, cap) && (cap !== 'brain' || !!INFO?.brain);
 // Match wb-web's node_id, before the URL parser ever sees board data.
 const artifactId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64 && !/[^A-Za-z0-9_-]/.test(id);
 const INVALID_ID = 'Invalid artifact ID (use 1–64 ASCII letters, digits, underscores or hyphens).';
@@ -184,6 +185,14 @@ async function publishArtifact(n: ArtifactNode, { html, files }: ArtPublishInput
   return writeArtifact(n, { html, files }, head, dependencies, capabilities, signal, publisher);
 }
 
+function declaredBy(page: string | undefined): Record<string, object> | undefined {
+  const names = page === undefined ? undefined : artifactCapabilities(page);
+  return names && Object.fromEntries(names.map(name => {
+    if (!CAPS_ALL.includes(name)) throw new Error(`Unknown artifact capability in wb-capabilities: ${name}.`);
+    return [name, DEFAULT_CAPS[name] ?? {}];
+  }));
+}
+
 function patchArtifactFiles(base: ArtContent | undefined, patch: NonNullable<ArtPublishInput['files']>): ArtifactFiles {
   const files: ArtifactFiles = Object.assign(Object.create(null), base?.files ?? (base && { 'index.html': { text: base.html } }));
   for (const [path, value] of Object.entries(patch)) {
@@ -196,6 +205,11 @@ function patchArtifactFiles(base: ArtContent | undefined, patch: NonNullable<Art
 
 async function writeArtifact(n: ArtifactNode, { html, files }: ArtPublishInput, head: string | undefined,
   dependencies: ArtifactDependencies | undefined, capabilities?: Record<string, object>, signal?: AbortSignal, publisher?: ArtPublisher): Promise<ArtPublished> {
+  // Only the owner's publishes read the page's own declaration: a page that publishes itself cannot widen what it may ask for.
+  if (!publisher) {
+    const page = html ?? files?.['index.html'];
+    capabilities = declaredBy(typeof page === 'string' ? page : page?.text) ?? capabilities;
+  }
   const source = sources.get(n)!;
   source.publishing++;
   if (publisher) publishers.set(n, publisher.call); else publishers.delete(n);
@@ -468,6 +482,7 @@ const connections = new WeakMap<MessagePort, ArtConnection>();
 interface ArtSampleArgs { input?: unknown; modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: { name: string; description: string; inputSchema: JsonObject }[] }
 interface ArtPermArgs { name: string; names?: string[] }
 interface ArtRoomArgs { type: string; payload: unknown }
+interface ArtBrainArgs { from: string; days: number; date: string; to?: string; limit?: number }
 // What the host answers a failed call with.
 interface ArtCallError { code: string; message: string; text?: string }
 const PERMISSION_WITHDRAWN: ArtCallError = { code: 'not_granted', message: 'Permission withdrawn' };
@@ -552,6 +567,8 @@ function artDbReadArgs(method: string, a: unknown) {
       (q.orderBy[1] === 'asc' || q.orderBy[1] === 'desc')) &&
     (q.limit == null || typeof q.limit === 'number' && Number.isSafeInteger(q.limit) && q.limit > 0);
 }
+const artDay = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
+const artCount = (v: unknown, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= max;
 function artArgsShape(cap: string, method: string, a: unknown): a is Record<string, unknown> {
   switch (cap) {
     case 'permissions':
@@ -598,6 +615,10 @@ function artArgsShape(cap: string, method: string, a: unknown): a is Record<stri
     case 'room':
       if (method === 'emit') return artShape(a, 'type', 'payload') && artString(a.type, 128);
       return ['join', 'presence'].includes(method) && artShape(a);
+    case 'brain':
+      if (method === 'agenda') return artShape(a, 'from', 'days') && artDay(a.from) && artCount(a.days, 366);
+      if (method === 'journal') return artShape(a, 'date', 'to') && artDay(a.date) && (a.to === undefined || artDay(a.to));
+      return method === 'due' && artShape(a, 'limit') && (a.limit === undefined || artCount(a.limit, 100));
     default: return false;
   }
 }
@@ -822,6 +843,11 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
         return ok(true);
       }
       return ok(m.method === 'presence' ? [{ id: 'local' }] : true);
+    }
+    if (cap === 'brain') {
+      const { from, days, date, to, limit } = rawArgs as unknown as ArtBrainArgs;
+      return ok(await (method === 'agenda' ? brainClient.agenda(from, days, undefined, signal)
+        : method === 'journal' ? brainClient.journal(date, to, signal) : brainClient.due(limit, signal)));
     }
   } catch (e) {
     if (stopWatch) release();
@@ -1356,7 +1382,7 @@ export function registerArtifact(): void {
     if (ev.origin !== 'null' || !p?.revision || p.L.port || p.content?.contentWindow !== ev.source || S.nodes[p.n.id] !== p.n) { port.close(); return; }
     const { n, L } = p; L.port = port; L.hello = true; L.notice!.hidden = true; clearTimeout(L.helloT);
     connections.set(port, { live: new Map(), life: new AbortController(), revision: p.revision, calls: 0, watches: 0 });
-    const served = [...new Set([...Object.keys(n.capabilities || {}).filter(c => CAPS_ALL.includes(c)), 'permissions'])];
+    const served = [...new Set([...CAPS_ALL.filter(c => declared(n, c)), 'permissions'])];
     if (served.includes('artifact')) served.push('self');
     port.onmessage = e => hostCall(p, port, e.data);
     port.postMessage({ t: 'hello', contract: '0.2.75', served, keys: { leader: leaderKeyName() }, canvasTouch: L === live[n.id] });
@@ -1364,7 +1390,7 @@ export function registerArtifact(): void {
   });
   AGENT_TOOLS.push(
     { name: 'publish_artifact', description: 'Publish an HTML fragment with a title to an artifact. Identify an update by id, or by a unique name. New content requires new permission decisions. Set asView to show the result full-size.',
-      inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, html: { type: 'string' }, capabilities: { type: 'object', description: 'e.g. {"sample":{"images":true},"db":{}}' }, asView: { type: 'boolean' } }, required: ['html'] },
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, html: { type: 'string' }, capabilities: { type: 'object', description: 'e.g. {"sample":{"images":true},"db":{}}; <meta name="wb-capabilities" content="sample db"> in the HTML takes precedence' }, asView: { type: 'boolean' } }, required: ['html'] },
       run: async ({ id, name, html, capabilities, asView }: { id?: string; name?: string; html: string; capabilities?: Record<string, object>; asView?: boolean }) => {
         let ex: ArtifactNode | undefined;
         if (id !== undefined) {

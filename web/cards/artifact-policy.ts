@@ -50,6 +50,11 @@ export function readArtifactHtml(source: string): HTMLHtmlElement {
   return root;
 }
 
+/** The capabilities a page declares in <meta name="wb-capabilities" content="db brain">, or undefined without one. */
+export function artifactCapabilities(html: string): string[] | undefined {
+  return readArtifactHtml(html).querySelector('meta[name="wb-capabilities"]')?.getAttribute('content')?.split(/\s+/).filter(Boolean);
+}
+
 type Kind = 'script' | 'style';
 function artifactExternalSource(el: Element): { kind: Kind; attr: 'src' | 'href'; url: string } | undefined {
   if (el.namespaceURI !== HTML_NS) return;

@@ -52,7 +52,7 @@ await section('N67', async () => {
   }
 
   // Hold the index across the action; the view at boot matters for navigation within the same view.
-  for (const action of ['open', 'address', 'desk', 'click', 'arrow', 'file', 'timeout', 'reject']) {
+  for (const action of ['open', 'address', 'click', 'arrow', 'file', 'timeout', 'reject']) {
     const tab = await state.browser.newPage({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' }); watchErrors(tab);
     await tab.clock.install();
     const view = action === 'file' ? 'editor' : ['click', 'arrow'].includes(action) ? 'ranger' : 'canvas';
@@ -70,11 +70,10 @@ await section('N67', async () => {
       ] } });
     });
     try {
-      const place = () => tab.evaluate(() => ({ view: document.body.dataset.view, desk: window.__canvas.DESK.cur, dir: window.__canvas.RG.dir, row: document.querySelector<HTMLElement>('#rg-cur .rg-row.on')?.dataset.key, file: window.__canvas.ED.node?.id }));
+      const place = () => tab.evaluate(() => ({ view: document.body.dataset.view, dir: window.__canvas.RG.dir, row: document.querySelector<HTMLElement>('#rg-cur .rg-row.on')?.dataset.key, file: window.__canvas.ED.node?.id }));
       await tab.goto(ORIGIN + '/#note:Cold%20note'); await tab.waitForFunction(() => window.__canvas?.BOOTED);
       const initial = await place();
       if (action === 'address') await tab.evaluate(() => window.__canvas.goAddr('tag:', true));
-      if (action === 'desk') await tab.evaluate(() => window.__canvas.deskGo(7));
       if (action === 'click') await tab.locator('#rg-cur .rg-row:not(.on)').first().click();
       if (action === 'arrow') await tab.keyboard.press('ArrowDown');
       if (action === 'file') await tab.locator('#ed-list .ed-item:not(.on)').first().click();
@@ -87,7 +86,7 @@ await section('N67', async () => {
       if (action !== 'reject') await tab.waitForFunction(() => window.__canvas.addrToKey('note:Cold note') === 'note:cold');
       await tab.clock.runFor(action === 'reject' ? 1600 : 600);
       const after = await place();
-      const reached = action === 'address' ? before.dir === 'tag:' : action === 'desk' ? before.desk === 7
+      const reached = action === 'address' ? before.dir === 'tag:'
         : action === 'file' ? !!before.file && before.file !== initial.file : ['click', 'arrow'].includes(action) ? !!before.row && before.row !== initial.row : true;
       check('N67: cold note restore: ' + action, action === 'open' ? after.dir === 'note:cold'
         : reached && JSON.stringify(before) === JSON.stringify(after) && (!['timeout', 'reject'].includes(action) || !tab.url().includes('#note:')), JSON.stringify({ initial, before, after }));

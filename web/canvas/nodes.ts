@@ -1,5 +1,5 @@
 import { ask } from '../board/connection';
-import { DESK, dirty, OVL, viewSave } from '../board/persistence';
+import { dirty, OVL, viewSave } from '../board/persistence';
 import { animateTo, cam, camTarget, cancelCardFlight, lastLod, leaveFocus, pushHistory, s2w, w2s } from './camera';
 import { activate, deactivate, mount, mountRestored, renderTree, updateAllTitles } from './cards';
 import { extractEdges, flowPipe, renderEdges, renderLinks } from './edges';
@@ -19,10 +19,8 @@ import { frAnchorAdd, frBufNow, frBufOf, frEdit, frFocus, frUnmount, frWhenWrita
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roAnchorAdd, roScrollTo, roSelection, roText } from '../pages/readonly';
 import { pageAnchors, pageEdit, pagePoint, pageState, TextDoc } from '../pages/text-doc';
-import { captureScratchDeskRestore, deskAt, deskJoin, deskList, deskOff, deskPager, isSticky } from '../places/desks';
 import { FOCUS, focusClose, focusRestoreTabs } from '../places/focus';
 import { manualNodes, PERSP } from '../places/perspectives';
-import { WS, wsApply } from '../places/workspace';
 import { toast } from '../shell/chrome';
 import { nativeConfirm } from '../shell/confirm';
 import { edOpen, edSyncPage } from '../views/editor';
@@ -39,7 +37,6 @@ export function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
   if (!n.in || !S.nodes[n.in]) delete n.in;
   if (n.in && (S.nodes[n.in] as FrameNode).mode === 'pack') n.order = 1e9;
   if (n._spawn !== false) n._spawn = true;   // made in this page: its first open may spawn (SEC-2), unless adopted; `_` keys are never saved
-  deskJoin(n as BoardNode);
   S.nodes[n.id] = n as BoardNode; mount(n as BoardNode);
   if (n.kind === 'artifact') registerArtifactView(n as ArtifactNode);
   const ne = live[n.id]?.el;   // R5: a card made now scales and fades in (not the cards a perspective builds)
@@ -89,8 +86,8 @@ function refreshAfterCards(nodes: BoardNode[]) {
     edSyncPage(); editorLayout.syncBoard(); scheduleCrossRefresh();
     pages.forEach(blockCardsChanged);
   }
-  if (WS.cur) wsApply(false); else viewSave();
-  restack(); renderLinks(); updateAllTitles(); renderTree(); deskPager(); pickChip();
+  viewSave();
+  restack(); renderLinks(); updateAllTitles(); renderTree(); pickChip();
 }
 
 type OverlayParent = { n: BoardNode; ovl: typeof OVL.saved[string]; old: string; up: string | null };
@@ -130,11 +127,11 @@ export function removeCards(nodes: BoardNode[]): () => void {
   const same = (id: string) => !!S.nodes[id] && S.nodes[id] === original.get(id);
   // A perspective stashes manual folders separately from the folders it shows.
   const manualFolder = (id: string) => {
-    const n = S.manual?.frames?.[id] ?? S.nodes[id];
+    const n = S.manual?.frames[id] ?? S.nodes[id];
     return n?.kind === 'frame' && !n.derived ? n : undefined;
   };
-  const snap = DESK.snap, manual = S.manual, overlay = OVL.saved;
-  const stored = snap || manual || OVL.on ? manualNodes() : null;
+  const manual = S.manual, overlay = OVL.saved;
+  const stored = manual || OVL.on ? manualNodes() : null;
   const cards = nodes.map(n => {
     const shown = { ...geometry(n), ...(FOCUS.cur === n.id ? FOCUS.rect : null) };
     const overlayRect = overlay[n.id];
@@ -145,24 +142,7 @@ export function removeCards(nodes: BoardNode[]): () => void {
     return { n, shown, underOverlay, overlaid: !!overlayRect, base, baseFolder, z: live[n.id]?.el.style.zIndex, session: captureCardSession(n, live[n.id]) };
   });
   for (const n of nodes) quietPty(live[n.id]);
-  const desks = [...deskList(), ...(DESK.smart ? [DESK.smart] : [])], shownDesk = deskAt(DESK.cur);
-  const memberships = desks.flatMap(d => {
-    const record = d.saved;
-    const members = cards.flatMap(({ n: { id }, underOverlay: r }) => {
-      const mem: BoardRect | null | undefined = d === shownDesk && DESK.mem.has(id) ? [r.x, r.y, r.w, r.h] : d.members[id];
-      const saved = record?.members[id];
-      delete d.members[id];
-      if (record) delete record.members[id];
-      return mem === undefined && saved === undefined ? [] : [{ id, mem, saved }];
-    });
-    if (!members.length) return [];
-    const revive = DESK.scratch.includes(d) && !Object.keys(d.members).length && members.some(m => m.mem !== undefined)
-      ? captureScratchDeskRestore(d) : null;
-    return [{ d, members, record, revive }];
-  });
   const restoreTabs = FOCUS.tabs.some(id => ids.has(id)) ? extractOrdered([...FOCUS.tabs], ids) : null;
-  const restoreSticky = S.sticky && extractOrdered(S.sticky, ids);
-  if (!S.sticky?.length) delete S.sticky;
   const restoreOverlay = extractOrdered(OVL.ids, ids);
   const restoreEdges = extractEdges(new Set(S.edges.filter(e => ids.has(e.from) || ids.has(e.to))));
   const restoreStrokes = extractOrdered(S.strokes, new Set(S.strokes.filter(s => {
@@ -185,19 +165,18 @@ export function removeCards(nodes: BoardNode[]): () => void {
     return p || null;
   };
   const liveParent = (id: string) => gone.get(id)?.in;
-  // A desk or overlay can be showing a different folder from the one on the Board.
-  const hidden = snap || manual;
+  // A perspective or the overlay can be showing a different folder from the one on the Board.
   const hiddenParents: { n: BoardNode; old: string; up: string | null }[] = [];
   const overlayParents: OverlayParent[] = [];
   for (const n of remaining) {
     const id = n.id;
-    const old = hidden?.in[id];
+    const old = manual?.in[id];
     const ovl = overlay[id];
     if (old && ids.has(old)) {
-      const up = lift(old, key => hidden!.in[key]);
-      hidden!.in[id] = up;
+      const up = lift(old, key => manual!.in[key]);
+      manual!.in[id] = up;
       hiddenParents.push({ n, old, up });
-    } else if (!hidden && n.in && ids.has(n.in)) {
+    } else if (!manual && n.in && ids.has(n.in)) {
       hiddenParents.push({ n, old: n.in, up: lift(n.in, liveParent) });
     }
     if (ovl?.in && ids.has(ovl.in)) {
@@ -220,9 +199,8 @@ export function removeCards(nodes: BoardNode[]): () => void {
   for (const n of nodes) {
     unmountCard(n);
     const { id } = n;
-    delete S.nodes[id]; delete OVL.saved[id]; PICKED.delete(id); DESK.mem.delete(id);
-    if (snap) { delete snap.pos[id]; delete snap.in[id]; delete snap.order[id]; }
-    if (manual) { delete manual.pos[id]; delete manual.in[id]; delete manual.order[id]; if (manual.frames) delete manual.frames[id]; }
+    delete S.nodes[id]; delete OVL.saved[id]; PICKED.delete(id);
+    if (manual) { delete manual.pos[id]; delete manual.in[id]; delete manual.order[id]; delete manual.frames[id]; }
   }
   for (const p of [...parents].sort((a, b) => depthOf(b) - depthOf(a))) relayout(p, true);
 
@@ -232,7 +210,7 @@ export function removeCards(nodes: BoardNode[]): () => void {
   });
   const shapeLayout = shapes.flatMap((sh, i) => {
     const apply = changedFields(sh, beforeShapes[i], (k, old) => k === 'in'
-      ? typeof old !== 'string' || same(old) : snap === DESK.snap && manual === S.manual);
+      ? typeof old !== 'string' || same(old) : manual === S.manual);
     return apply ? [{ sh, apply }] : [];
   });
   refreshAfterCards(nodes);
@@ -251,25 +229,8 @@ export function removeCards(nodes: BoardNode[]): () => void {
       (manual === S.manual || n.kind !== 'ghost' && !(n.kind === 'frame' && n.derived))).map(({ n }) => n.id));
     if (!restored.size) return;
     for (const n of nodes) if (restored.has(n.id)) S.nodes[n.id] = n;
-    const currentDesk = deskAt(DESK.cur);
-    for (const { d, members, record, revive } of memberships) {
-      if (deskAt(d.slot) !== d && !(revive && members.some(m => m.mem !== undefined && restored.has(m.id)) && revive())) continue;
-      for (const { id, mem, saved } of members) {
-        if (!restored.has(id)) continue;
-        if (mem !== undefined && !Object.hasOwn(d.members, id)) {
-          d.members[id] = mem;
-          if (d === currentDesk) DESK.mem.add(id);
-        }
-        if (saved !== undefined && record && d.saved === record && !Object.hasOwn(record.members, id)) record.members[id] = saved;
-      }
-    }
-    if (restoreSticky) {
-      const sticky = S.sticky || (S.sticky = []);
-      restoreSticky(sticky, id => restored.has(id) && !sticky.includes(id));
-      if (!sticky.length) delete S.sticky;
-    }
     restoreOverlay(OVL.ids, id => restored.has(id) && !OVL.ids.includes(id));
-    const newBase = DESK.snap || S.manual, samePlace = snap === DESK.snap && manual === S.manual;
+    const newBase = S.manual, samePlace = manual === S.manual;
     for (const { n, shown, underOverlay, overlaid, base, baseFolder } of cards) if (restored.has(n.id)) {
       const id = n.id;
       const baseParent = baseFolder && manualFolder(baseFolder.id) === baseFolder ? baseFolder : null;
@@ -279,28 +240,11 @@ export function removeCards(nodes: BoardNode[]): () => void {
         newBase.pos[id] = [base.x, base.y, base.w, base.h];
         newBase.in[id] = baseParent?.id ?? null;
         if (base.order !== undefined) newBase.order[id] = base.order;
-        if (newBase.frames && n.kind === 'frame' && !n.derived) newBase.frames[id] = n;
-      }
-      if (!samePlace) {
-        const r = currentDesk?.members[id];
-        if (r) [n.x, n.y, n.w, n.h] = r;
+        if (n.kind === 'frame' && !n.derived) newBase.frames[id] = n;
       }
       if (OVL.on && OVL.ids.includes(id)) {
         OVL.saved[id] = { x: n.x, y: n.y, w: n.w, h: n.h, in: n.in || null };
         if (overlaid) setGeometry(n, shown, same); else delete n.in;
-      }
-    }
-    if (!samePlace && currentDesk) for (const n of nodes) {
-      if (!restored.has(n.id) || !n.in) continue;
-      if (DESK.mem.has(n.id) || isSticky(n)) {
-        if (deskOff(S.nodes[n.in])) delete n.in;
-      } else {
-        for (let p: BoardNode | undefined = S.nodes[n.in]; p; p = p.in ? S.nodes[p.in] : undefined) {
-          if (!DESK.mem.has(p.id)) continue;
-          const r = DESK.snap?.pos[p.id];
-          if (r) { n.x += p.x - r[0]; n.y += p.y - r[1]; }
-          break;
-        }
       }
     }
     for (const { n, old, up } of hiddenParents) {
@@ -308,7 +252,7 @@ export function removeCards(nodes: BoardNode[]): () => void {
       if (S.nodes[n.id] !== n || !parent || manualFolder(old) !== parent) continue;
       const id = n.id;
       if (newBase && (newBase.in[id] || null) === up) newBase.in[id] = old;
-      else if (!samePlace && !OVL.saved[id] && (n.in || null) === up && S.nodes[old] === parent && !deskOff(parent)) n.in = old;
+      else if (!samePlace && !OVL.saved[id] && (n.in || null) === up && S.nodes[old] === parent) n.in = old;
     }
     for (const { n, ovl, old, up } of overlayParents) {
       if (S.nodes[n.id] !== n || !same(old)) continue;
@@ -329,7 +273,6 @@ export function removeCards(nodes: BoardNode[]): () => void {
       mountRestored(n);
       const e = live[n.id].el;
       if (z) e.style.zIndex = z;
-      e.classList.toggle('sticky', isSticky(n));
       e.classList.toggle('ovl', OVL.on && OVL.ids.includes(n.id));
     }
     if (restoreTabs) {

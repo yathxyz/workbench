@@ -6,7 +6,7 @@ import { updateTitle } from '../canvas/cards';
 import { retag } from '../canvas/tags';
 import { forgetDetachedPty, restoredAttachment, type DetachedPty } from './session-undo';
 import { activeId, live, pathOf, S } from '../core/state';
-import { cwdMoved, hostAuto, hostDown, hostUp, hWs, processHost, rpcFor } from '../places/filesystem';
+import { cwdMoved, hostDown, hostUp, hWs, processHost, rpcFor } from '../places/filesystem';
 import { meshRender } from '../views/agents';
 import { VIEW } from '../views/switch';
 
@@ -197,8 +197,7 @@ export class PtyBackend implements CardBackend, Wakeable {
       if (this.attachment && this.final) return;
       if (h) {
         hostDown(h);
-        if (hostAuto(this.n)) { this.tries = (this.tries || 0) + 1; this.timer = setTimeout(() => this.connect(), Math.min(15000, 1200 * 2 ** Math.min(this.tries, 4))); }
-        else { this.parked = true; this.write(`\r\n\x1b[2m[@${plain(h.name)} is unreachable. ↻ on the folder tab, or entering the workspace, reconnects.]\x1b[0m\r\n`); }
+        this.parked = true; this.write(`\r\n\x1b[2m[@${plain(h.name)} is unreachable. ↻ on the folder tab reconnects.]\x1b[0m\r\n`);
         return;
       }
       // §3.5.4: 1000/1008/1009 are final and keep the card's state; 1013 waits for the hub; the rest back off.

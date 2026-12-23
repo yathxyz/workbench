@@ -16,8 +16,6 @@ pub const USAGE: &str = "usage: wb buf ls [--json]
        wb repl [--json]
        wb tools [--socket PATH]
        wb TOOL [--json INPUT] [KEY=VALUE]... [KEY:=JSON]... [--timeout SECS] [--socket PATH]
-       wb desk ls | go N | send N [PATH]... [--keep] [--follow] [--timeout SECS] [--socket PATH]
-       wb desk query [N] WORD... [--timeout SECS] [--socket PATH]
 ";
 
 /// Board tools that `wb` does not run (W-14): hosts and tmux.
@@ -30,7 +28,7 @@ pub const DROPPED_TOOLS: &[&str] = &[
 ];
 
 /// Command words, which are never tool names.
-const COMMANDS: &[&str] = &["buf", "eval", "edit", "repl", "tools", "desk"];
+const COMMANDS: &[&str] = &["buf", "eval", "edit", "repl", "tools"];
 
 /// True when `name` matches `^[a-z][a-z0-9_]*$`.
 pub fn is_tool_name(name: &str) -> bool {
@@ -410,7 +408,6 @@ pub fn parse(argv: &[String]) -> Result<Args, Usage> {
                 json: false,
             })
         }
-        "desk" => parse_desk(rest),
         "-h" | "--help" | "help" => Err(usage("")),
         other if is_tool_name(other) && !COMMANDS.contains(&other) => parse_tool(other, rest),
         other => Err(usage(format!("unknown command {other:?}"))),
@@ -464,91 +461,6 @@ fn timeout(s: &Split) -> Result<Option<u64>, Usage> {
             secs => Ok(Some(secs)),
         },
     }
-}
-
-/// A desk number: one digit, 0 (the Board) to 9 (the attention desk).
-fn desk_number(arg: &str) -> Result<Value, Usage> {
-    match arg.parse::<u8>() {
-        Ok(n) if n <= 9 && arg.len() == 1 => Ok(Value::from(n)),
-        _ => Err(usage(format!("a desk is a digit 0-9, got {arg:?}"))),
-    }
-}
-
-/// `wb desk ls`, `wb desk go N`, `wb desk send N [PATH]... [--keep] [--follow]` and
-/// `wb desk query [N] WORD...`: the board tools `list_desks`, `go_to_desk`, `send_to_desk`
-/// (DESIGN §10.8, D3) and `query_desk` (F-A38), run as `wb TOOL` runs them. The query's
-/// words are joined with spaces; a lone digit first is the desk.
-fn parse_desk(argv: &[String]) -> Result<Args, Usage> {
-    let (sub, rest) = argv
-        .split_first()
-        .ok_or_else(|| usage("desk needs ls, go, send or query"))?;
-    refuse_url_token(rest)?;
-    let s = Split::new(rest, &["--timeout", "--socket"])?;
-    let mut fields = Vec::new();
-    let tool = match sub.as_str() {
-        "ls" => {
-            s.check(&["--timeout", "--socket"])?;
-            s.exactly(0, "no arguments after desk ls")?;
-            "list_desks"
-        }
-        "go" => {
-            s.check(&["--timeout", "--socket"])?;
-            s.exactly(1, "one desk number 0-9 after desk go")?;
-            fields.push(("desk".to_owned(), desk_number(&s.pos[0])?));
-            "go_to_desk"
-        }
-        "send" => {
-            s.check(&["--keep", "--follow", "--timeout", "--socket"])?;
-            let (n, paths) = s
-                .pos
-                .split_first()
-                .ok_or_else(|| usage("desk send needs a desk number 0-9"))?;
-            fields.push(("desk".to_owned(), desk_number(n)?));
-            if !paths.is_empty() {
-                let items = paths.iter().cloned().map(Value::String).collect();
-                fields.push(("items".to_owned(), Value::Array(items)));
-            }
-            for flag in ["keep", "follow"] {
-                if s.has(&format!("--{flag}")) {
-                    fields.push((flag.to_owned(), Value::Bool(true)));
-                }
-            }
-            "send_to_desk"
-        }
-        "query" => {
-            s.check(&["--timeout", "--socket"])?;
-            let mut words = &s.pos[..];
-            if let Some((n, rest)) = words.split_first()
-                && n.len() == 1
-                && n.as_bytes()[0].is_ascii_digit()
-            {
-                match desk_number(n)? {
-                    Value::Number(k) if (1..=8).contains(&k.as_u64().unwrap_or(0)) => {
-                        fields.push(("desk".to_owned(), Value::Number(k)));
-                    }
-                    _ => return Err(usage("a query desk is one of desks 1-8")),
-                }
-                words = rest;
-            }
-            fields.push(("query".to_owned(), Value::String(words.join(" "))));
-            "query_desk"
-        }
-        other => {
-            return Err(usage(format!(
-                "unknown desk command {other:?}: ls, go, send or query"
-            )));
-        }
-    };
-    Ok(Args {
-        cmd: Command::Tool(ToolCall {
-            tool: tool.to_owned(),
-            json: None,
-            fields,
-            timeout: timeout(&s)?,
-            socket: socket(&s)?,
-        }),
-        json: false,
-    })
 }
 
 fn parse_buf(argv: &[String]) -> Result<Args, Usage> {
@@ -1074,80 +986,8 @@ mod tests {
     }
 
     #[test]
-    fn desk_commands_are_the_desk_tools() {
-        let c = call(&["desk", "ls"]);
-        assert_eq!(
-            (c.tool.as_str(), c.input(None).unwrap()),
-            ("list_desks", Map::new())
-        );
-        let c = call(&["desk", "go", "3", "--socket", "/s.sock"]);
-        assert_eq!(c.tool, "go_to_desk");
-        assert_eq!(c.input(None).unwrap(), obj(serde_json::json!({"desk": 3})));
-        assert_eq!(c.socket, Some("/s.sock".into()));
-        let c = call(&[
-            "desk",
-            "send",
-            "4",
-            "notes/plan",
-            "work/",
-            "--follow",
-            "--timeout=9",
-        ]);
-        assert_eq!(c.tool, "send_to_desk");
-        assert_eq!(
-            c.input(None).unwrap(),
-            obj(serde_json::json!({"desk": 4, "items": ["notes/plan", "work/"], "follow": true}))
-        );
-        assert_eq!(c.timeout, Some(9));
-        let c = call(&["desk", "send", "0", "--keep"]);
-        assert_eq!(
-            c.input(None).unwrap(),
-            obj(serde_json::json!({"desk": 0, "keep": true}))
-        );
-        let c = call(&["desk", "query", "3", "kind:agent", "-state:done"]);
-        assert_eq!(c.tool, "query_desk");
-        assert_eq!(
-            c.input(None).unwrap(),
-            obj(serde_json::json!({"desk": 3, "query": "kind:agent -state:done"}))
-        );
-        let c = call(&["desk", "query", "tag:review"]);
-        assert_eq!(
-            c.input(None).unwrap(),
-            obj(serde_json::json!({"query": "tag:review"}))
-        );
-        // `--` lets a path start with a dash
-        assert_eq!(
-            call(&["desk", "send", "2", "--", "--odd"]).fields[1].1,
-            serde_json::json!(["--odd"])
-        );
-        for argv in [
-            &["desk"][..],
-            &["desk", "ls", "x"][..],
-            &["desk", "go"][..],
-            &["desk", "go", "10"][..],
-            &["desk", "go", "-1"][..],
-            &["desk", "go", "03"][..],
-            &["desk", "go", "1", "2"][..],
-            &["desk", "go", "1", "--keep"][..],
-            &["desk", "send"][..],
-            &["desk", "send", "x", "a"][..],
-            &["desk", "send", "1", "--json", "{}"][..],
-            &["desk", "send", "1", "--timeout", "0"][..],
-            &["desk", "move", "1"][..],
-            &["desk", "query", "9", "kind:agent"][..],
-            &["desk", "query", "0", "kind:agent"][..],
-            &["desk", "query", "kind:agent", "--keep"][..],
-            &["desk", "ls", "--url", "http://h"][..],
-        ] {
-            assert!(pv(argv).is_err(), "{argv:?} should be a usage error");
-        }
-    }
-
-    #[test]
     fn usage_lists_the_tool_commands() {
         assert!(USAGE.contains("wb tools [--socket PATH]"));
-        assert!(USAGE.contains("wb desk ls | go N | send N [PATH]..."));
-        assert!(USAGE.contains("wb desk query [N] WORD..."));
         assert!(USAGE.contains(
             "wb TOOL [--json INPUT] [KEY=VALUE]... [KEY:=JSON]... [--timeout SECS] [--socket PATH]"
         ));

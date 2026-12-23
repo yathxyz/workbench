@@ -128,21 +128,21 @@ export function camArea(): { left: number; top: number; vw: number; vh: number }
   const left = document.body.classList.contains('tree-open') && VW() > 900 ? (S?.treeW || TREE_W) + 16 : 0;  // the folder tree floats over the left edge
   const top = 56, bottom = 34; return { left, top, vw: VW() - left, vh: VH() - top - bottom };
 }
-export const screenAspect = () => { const a = camArea(); return (a.vw * 0.88) / (a.vh * 0.86); };   // w : h of what a workspace fit shows
+export const screenAspect = () => { const a = camArea(); return (a.vw * 0.88) / (a.vh * 0.86); };   // w : h of what a fit shows
 export function camTarget(x: number, y: number, w: number, h: number, maxZ = 1): Cam {
   const { left, top, vw, vh } = camArea();
   const z = clamp(Math.min(maxZ, vw * 0.88 / w, vh * 0.86 / h), 0.08, 3);
   return { z, x: x + w / 2 - (left + vw / 2) / z, y: y + h / 2 - (top + vh / 2) / z };
 }
 export function fitAll(navigate = true) {
-  if (navigate) { pdfQuoteJump?.finish(); leaveFocus(); }   // explicit board navigation, not an automatic desk fit
+  if (navigate) { pdfQuoteJump?.finish(); leaveFocus(); }   // explicit board navigation, not an automatic fit
   const items = Object.values(S.nodes).filter(n => !stashed(n));
   if (!items.length) return;
   const x0 = Math.min(...items.map(n => n.x)), y0 = Math.min(...items.map(n => n.y - (n.kind === 'frame' ? LABEL_H : 0)));
   const x1 = Math.max(...items.map(n => n.x + n.w)), y1 = Math.max(...items.map(n => n.y + n.h));
   const t = camTarget(x0 - 30, y0 - 30, x1 - x0 + 60, y1 - y0 + 60, 1);
   if (navigate) { pushHistory(); animateTo(t); }
-  else if (FOCUS.cur) FOCUS.saved = t;   // use the new fit when the tab returns to the desk
+  else if (FOCUS.cur) FOCUS.saved = t;   // use the new fit when the tab returns to the canvas
   else { Object.assign(cam(), t); applyCam(); }
 }
 

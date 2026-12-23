@@ -56,12 +56,19 @@ async fn upstream(req: Request) -> Response {
                 let mut legacy = task();
                 legacy["id"] = json!("0194a000-0000-7000-8000-000000000002");
                 legacy["number"] = json!(9_007_199_254_740_993u64);
-                return Json(json!([task(), legacy])).into_response();
+                return Json(json!({"tasks": [task(), legacy]})).into_response();
             }
             Some("q=redirect") => {
                 return (
                     StatusCode::TEMPORARY_REDIRECT,
                     [(header::LOCATION, "/tools/brain/redirect-target")],
+                )
+                    .into_response();
+            }
+            Some("q=unknown-token") => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error": "bad token"})),
                 )
                     .into_response();
             }
@@ -72,9 +79,28 @@ async fn upstream(req: Request) -> Response {
         ("GET", "/redirect-target") => return Json(json!({ "tasks": [] })).into_response(),
         ("GET", "/v1/agenda") => {
             assert_eq!(req.uri().query(), Some("from=2026-12-01&days=7&tag=work"));
+            // Brain's rows are whole task records, with why (and day, once overdue) among the fields.
+            let row = |fields: Value| {
+                let mut row = task();
+                row["props"]["ical_extra"] = json!({"X-FIXTURE": "1"});
+                for (key, value) in fields.as_object().unwrap() {
+                    row[key] = value.clone();
+                }
+                row
+            };
             return Json(json!({
-                "overdue": [], "dated": { "2026-12-01": [{"task": task(), "why": "due"}] }, "next": []
-            })).into_response();
+                "from": "2026-12-01", "days": 7,
+                "overdue": [row(json!({"why": "scheduled", "day": "2026-11-30"}))],
+                "dated": [
+                    {"date": "2026-12-01", "tasks": [row(json!({"why": "due"}))]},
+                    {"date": "2026-12-03", "tasks": [
+                        row(json!({"why": "due", "occurs_at": "2026-12-03"})),
+                        row(json!({"why": "scheduled"})),
+                    ]},
+                ],
+                "next": [row(json!({}))],
+            }))
+            .into_response();
         }
         ("POST", "/v1/tasks") => {
             let bytes = axum::body::to_bytes(req.into_body(), 1024).await.unwrap();
@@ -127,10 +153,28 @@ async fn brain_proxies_only_the_task_route_contract() {
         .req("GET", "/api/brain/agenda?from=2026-12-01&days=7&tag=work")
         .send()
         .await;
-    let row = &response.json()["dated"]["2026-12-01"][0];
+    assert_eq!(response.status, 200);
+    let agenda = response.json();
+    let row = &agenda["dated"]["2026-12-01"][0];
     assert_eq!(row["id"], ID);
     assert_eq!(row["number"], NUMBER);
     assert_eq!(row["why"], "due");
+    assert_eq!(row["body"], "");
+    assert_eq!(row["props"], json!({"state": "todo", "due": "2026-12-01"}));
+    assert_eq!(agenda["dated"]["2026-12-03"].as_array().unwrap().len(), 1);
+    assert_eq!(agenda["dated"]["2026-12-03"][0]["why"], "due+scheduled");
+    assert_eq!(agenda["dated"].as_object().unwrap().len(), 2);
+    assert_eq!(agenda["overdue"][0]["why"], "scheduled");
+    assert!(agenda["overdue"][0].get("day").is_none());
+    assert!(agenda["next"][0].get("why").is_none());
+
+    // Not 401, which the browser takes for the end of its own sign-in.
+    let response = web
+        .req("GET", "/api/brain/tasks?q=unknown-token")
+        .send()
+        .await;
+    assert_eq!(response.status, 403);
+    assert_eq!(response.json(), json!({"error": "bad token"}));
 
     let patch = format!("/api/brain/tasks/{ID}");
     let response = web
@@ -669,4 +713,167 @@ async fn only_current_held_notes_can_be_saved_by_body_and_revision() {
             "revision": 5, "links": [], "history": null,
         })
     );
+}
+
+fn journal_row(id: &str, snippet: &str) -> Value {
+    json!({
+        "id": id, "title": "Evening", "date": "2026-12-10", "tz": "Europe/Paris",
+        "occurred_at": "2026-12-10T00:00:00+01:00", "tags": ["not returned"], "revision": 1,
+        "snippet": snippet,
+    })
+}
+
+async fn day_upstream(req: Request) -> Response {
+    assert_eq!(
+        req.headers()[header::AUTHORIZATION],
+        format!("Bearer {FIRST}")
+    );
+    assert_eq!(req.method(), "GET");
+    let query = req.uri().query();
+    let json = match req.uri().path() {
+        "/v1/changes" => {
+            return (StatusCode::FORBIDDEN, Json(json!({"error": "no feed"}))).into_response();
+        }
+        "/v1/journal" => match query {
+            Some("date=2026-12-10&to=2026-12-12&tz=Europe%2FParis&limit=50") => json!({
+                "entries": [
+                    journal_row(ID, "Short ✓"),
+                    journal_row(HELD_ID, &"é".repeat(240)),
+                    journal_row(HIDDEN_ID, &"x".repeat(240)),
+                ],
+                "next_cursor": "not returned",
+            }),
+            Some("date=2026-02-30&limit=50") => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "not a real date"})),
+                )
+                    .into_response();
+            }
+            Some("date=2026-12-11&limit=50") => return "x".repeat((1 << 20) + 1).into_response(),
+            other => panic!("unexpected journal query: {other:?}"),
+        },
+        // Only an entry that fills Brain's excerpt is read whole.
+        path if path == format!("/v1/nodes/{HELD_ID}") => {
+            let mut record = node(HELD_ID, "note", "Evening");
+            record["body"] = json!("é".repeat(16_001));
+            record
+        }
+        path if path == format!("/v1/nodes/{HIDDEN_ID}") => {
+            return (StatusCode::NOT_FOUND, Json(json!({"error": "hidden"}))).into_response();
+        }
+        "/v1/due" => match query {
+            Some("limit=2&tz=Europe%2FParis") => json!({
+                "now": UPDATED,
+                "counts": {"due": 1, "new": 8, "learning": 0, "reviewed_today": 5, "total": 924},
+                "cards": [
+                    {"id": ID, "front": "Q", "back": "A", "extra": "not returned",
+                     "decks": [{"id": HELD_ID, "title": "learn::go"}], "state": "review",
+                     "due_at": UPDATED, "last_reviewed_at": UPDATED, "reps": 3, "lapses": 0,
+                     "next": {"1": 600}},
+                    {"id": HIDDEN_ID, "front": "New", "back": null, "extra": null, "decks": [],
+                     "state": "new", "due_at": null, "last_reviewed_at": null, "reps": 0,
+                     "lapses": 0, "next": {"1": 600}},
+                ],
+            }),
+            Some("tz=nowhere") => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "tz must name an IANA time zone"})),
+                )
+                    .into_response();
+            }
+            None => return "x".repeat((16 << 20) + 1).into_response(),
+            other => panic!("unexpected due query: {other:?}"),
+        },
+        path => panic!("unexpected request: {path}"),
+    };
+    Json(json).into_response()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn brain_journal_and_due_cards_carry_only_bounded_page_fields() {
+    let addr =
+        listen(Router::new().nest("/tools/brain", Router::new().fallback(day_upstream))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = configured(dir.path(), addr, "/tools/brain");
+    let info = web.req("GET", "/api/info").send().await;
+    assert_eq!(info.json()["brain"], true);
+
+    let journal = web
+        .req(
+            "GET",
+            "/api/brain/journal?date=2026-12-10&to=2026-12-12&tz=Europe/Paris",
+        )
+        .send()
+        .await;
+    assert_eq!(journal.status, 200);
+    assert_eq!(journal.header("cache-control"), Some("no-store"));
+    let at = "2026-12-10T00:00:00+01:00";
+    assert_eq!(
+        journal.json(),
+        json!({"entries": [
+            {"id": ID, "date": "2026-12-10", "occurred_at": at, "title": "Evening",
+             "body": "Short ✓", "truncated": false},
+            {"id": HELD_ID, "date": "2026-12-10", "occurred_at": at, "title": "Evening",
+             "body": "é".repeat(16_000), "truncated": true},
+        ], "truncated": true})
+    );
+
+    let due = web
+        .req("GET", "/api/brain/due?limit=2&tz=Europe/Paris")
+        .send()
+        .await;
+    assert_eq!(due.status, 200);
+    assert_eq!(
+        due.json(),
+        json!({
+            "counts": {"due": 1, "new": 8, "learning": 0, "reviewed_today": 5, "total": 924},
+            "cards": [
+                {"id": ID, "front": "Q", "back": "A", "decks": [{"id": HELD_ID, "title": "learn::go"}],
+                 "state": "review", "due_at": UPDATED},
+                {"id": HIDDEN_ID, "front": "New", "back": null, "decks": [], "state": "new", "due_at": null},
+            ],
+        })
+    );
+
+    for path in [
+        "/api/brain/journal",
+        "/api/brain/journal?date=2026-12-10&date=2026-12-11",
+        "/api/brain/journal?date=2026-12-10&limit=200",
+        "/api/brain/journal?date=2026-02-30",
+        "/api/brain/due?new=9999",
+        "/api/brain/due?deck=any",
+        "/api/brain/due?tz=nowhere",
+    ] {
+        assert_eq!(web.req("GET", path).send().await.status, 400, "{path}");
+    }
+    for path in ["/api/brain/journal?date=2026-12-11", "/api/brain/due"] {
+        let oversized = web.req("GET", path).send().await;
+        assert_eq!(oversized.status, 503, "{path}");
+        assert_eq!(oversized.json()["code"], "brain_unavailable");
+        let outside = web
+            .req("GET", path)
+            .without("X-Workbench-Proxy-Secret")
+            .send()
+            .await;
+        assert_eq!(outside.status, 403, "{path}");
+        assert_eq!(web.req("POST", path).send().await.status, 405, "{path}");
+    }
+    assert!(!web.log().contains(FIRST));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn brain_reads_say_when_brain_is_not_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Web::start(&dir.path().join("no-hub"));
+    assert_eq!(
+        web.req("GET", "/api/info").send().await.json()["brain"],
+        false
+    );
+    for path in ["/api/brain/journal?date=2026-12-10", "/api/brain/due"] {
+        let response = web.req("GET", path).send().await;
+        assert_eq!(response.status, 503, "{path}");
+        assert_eq!(response.json()["code"], "brain_not_configured");
+    }
 }

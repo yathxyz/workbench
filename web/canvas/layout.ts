@@ -1,14 +1,13 @@
 import { dirty } from '../board/persistence';
 import { optimise, type OptimiseFn } from './arrangement';
-import { animateTo, cam, camTarget, s2w, screenAspect } from './camera';
+import { cam, s2w, screenAspect } from './camera';
 import { activate, place, placeFrame, renderTree } from './cards';
 import { renderLinks } from './edges';
 import { jumpNode } from './nodes';
 import { layoutSnap, renderDeck } from './selection';
 import { $, clamp, MOTION, reduceMotion } from '../core/dom';
 import { activeId, frameList, framesEl, live, nodesEl, S, viewport, world } from '../core/state';
-import { deskOff, ovlOff } from '../places/desks';
-import { WS } from '../places/workspace';
+import { ovlOff } from '../places/ring';
 import { toast } from '../shell/chrome';
 import { onCanvas } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
@@ -30,7 +29,7 @@ export const kidsOf = (fid: string): BoardNode[] => Object.values(S.nodes).filte
 export const byOrder = (a: BoardNode, b: BoardNode): number => (a.order ?? 0) - (b.order ?? 0) || a.y - b.y || a.x - b.x;
 export function descendants(fid: string, out: BoardNode[] = []): BoardNode[] { for (const k of kidsOf(fid)) { out.push(k); if (k.kind === 'frame') descendants(k.id, out); } return out; }
 export function ancestors(n: BoardNode): FrameNode[] { const out: FrameNode[] = []; let cur = n.in, g = 0; while (cur && S.nodes[cur] && g++ < 32) { out.push(S.nodes[cur] as FrameNode); cur = S.nodes[cur].in; } return out; }
-export const stashed = (n: BoardNode): boolean => deskOff(n) || ovlOff(n) || ancestors(n).some(a => a.mode === 'stack');
+export const stashed = (n: BoardNode): boolean => ovlOff(n) || ancestors(n).some(a => a.mode === 'stack');
 export const visibleOf = (n: BoardNode): BoardNode => ancestors(n).reverse().find(a => a.mode === 'stack') || n;
 export const depthOf = (n: BoardNode): number => ancestors(n).length;
 export const folderPath = (n: BoardNode): string => ancestors(n).reverse().map(a => a.name).join('/');
@@ -193,9 +192,9 @@ export function tileFolder(f: FrameNode) {
     else { const avail = h - TGAP, a = Math.round(avail * r); k.tile = { axis, avail, first: i === 0 }; if (side === 0 || side === 1) { put(k, x, y, w, a); y += a + TGAP; } else { put(k, x, y + avail - a + TGAP, w, a); } h = avail - a; }
   });
 }
-// a tiled folder has an aspect ratio: the first is the screen's own, so Enter (workspace) fills the viewport with its
+// a tiled folder has an aspect ratio: the first is the screen's own, so Enter, which fits it in the view, fills the viewport with its
 // panes; ⊞ on an already tiled folder (or `wb mode F tile` again) steps to the next. Each step keeps the folder's area
-// and its top-left corner, and the panes retile. 'screen' counts the tab row, as the workspace fit does.
+// and its top-left corner, and the panes retile. 'screen' counts the tab row, as that fit does.
 export const ASPECTS: FolderAspect[] = [{ name: 'screen', lh: LABEL_H }, { name: '16:9', r: 16 / 9 }, { name: '3:2', r: 3 / 2 }, { name: '4:3', r: 4 / 3 }, { name: '1:1', r: 1 }, { name: '3:4', r: 3 / 4 }, { name: '9:16', r: 9 / 16 }];
 export function aspectSize(f: FrameNode, a: FolderAspect) {
   const lh = a.lh || 0, r = a.r || screenAspect(), area = Math.max(f.w, 320) * (Math.max(f.h, 200) + lh);
@@ -214,9 +213,8 @@ export function tileAspect(f: BoardNode | null | undefined, a: FolderAspect | st
   aspectSize(f, a); tileFolder(f); placeFrame(f);
   SEP.keep = f; if (p) relayout(p); else separate(null, f); SEP.keep = null;
   restack(); renderLinks(); dirty();
-  if (WS.cur === f.id) animateTo(camTarget(f.x, f.y - LABEL_H, f.w, f.h + LABEL_H, 1));
   const i = ASPECTS.indexOf(a);
-  if (!quiet) toast(`${f.name}: ${a.name === 'screen' ? 'the screen\'s ratio (Enter fills the view with it)' : a.name} · ${i + 1} of ${ASPECTS.length}. ⊞ again for the next.`);
+  if (!quiet) toast(`${f.name}: ${a.name === 'screen' ? 'the screen\'s ratio (Enter fits it in the view)' : a.name} · ${i + 1} of ${ASPECTS.length}. ⊞ again for the next.`);
 }
 export function tileAspectCycle(f: FrameNode, quiet?: boolean) { const i = ASPECTS.findIndex(a => a.name === f.aspect); tileAspect(f, ASPECTS[(i + 1) % ASPECTS.length], quiet); }
 // lay out a folder's own contents after its size was set from outside (a tile), without growing it
@@ -262,7 +260,7 @@ export function setMode(f: FrameNode, m: FrameMode, quiet?: boolean) {
   if (m === 'tile') { const p = f.in && S.nodes[f.in] as FrameNode | undefined; if (!p || p.mode !== 'tile') aspectSize(f, ASPECTS[0]); } else delete f.aspect;   // a tiled folder starts at the screen's ratio
   f.mode = m;
   SEP.keep = f; relayout(f, true); SEP.keep = null; restack(); renderTree(); renderLinks(); dirty();
-  if (!quiet) toast(m === 'stack' ? `${f.name} stacked: ${kidsOf(f.id).length} card(s). Drag a card out, or double-click to spread.` : m === 'tile' ? `${f.name} tiled in the screen's ratio: Enter fills the view with its panes; ⊞ again cycles 16:9, 3:2, 4:3, 1:1… Drag a pane's edge for its share.` : m === 'pack' ? `${f.name} packed: items flow into rows. Drop between two to insert.` : `${f.name} is free: items stay where you drop them.`);
+  if (!quiet) toast(m === 'stack' ? `${f.name} stacked: ${kidsOf(f.id).length} card(s). Drag a card out, or double-click to spread.` : m === 'tile' ? `${f.name} tiled in the screen's ratio: Enter fits it in the view; ⊞ again cycles 16:9, 3:2, 4:3, 1:1… Drag a pane's edge for its share.` : m === 'pack' ? `${f.name} packed: items flow into rows. Drop between two to insert.` : `${f.name} is free: items stay where you drop them.`);
 }
 export function restack() {
   for (const n of Object.values(S.nodes)) live[n.id]?.el!.classList.toggle('stashed', stashed(n));

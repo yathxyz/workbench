@@ -5,7 +5,6 @@ import { viewport } from '../core/state';
 import { FOCUS } from '../places/focus';
 import { OVW, ovwClose, ovwType } from '../places/overview';
 import { ringDone } from '../places/ring';
-import { WS } from '../places/workspace';
 import { ARR, arrangeDone, HINTS, hintsClose, hintsType, LEADER, leaderClose, leaderCurrent, leaderKey, leaderKeyName, leaderOpen } from './actions';
 import { cancelKeyDescription, readDescriptionKey } from './describe';
 import { invoke, keyEvent, keyName, leaderMap, macKeys, passKey } from './host-keys';
@@ -60,7 +59,7 @@ export interface KeyOwner {
   interior: KeyInterior;
   view: ViewName;
   navigation: number;
-  place: 'tab' | 'workspace' | 'board';
+  place: 'tab' | 'board';
 }
 
 function nativeFocusOwnsKey(key: string, { interior, active, transient }: KeyOwner, leading = false): boolean {
@@ -86,7 +85,7 @@ export function keyContext(): KeyOwner {
   const transient = foreground ? (foreground.id === 'palette' ? 'palette' : 'dialog')
     : interior && interior !== 'control' ? null
     : HINTS.on ? 'hints' : ARR.on ? 'arrange' : OVW.on ? 'overview' : RING.on ? 'ring' : null;
-  return { active, modal, foreground, transient, interior, view: VIEW, navigation: viewNavigation, place: FOCUS.cur ? 'tab' : WS.cur ? 'workspace' : 'board' };
+  return { active, modal, foreground, transient, interior, view: VIEW, navigation: viewNavigation, place: FOCUS.cur ? 'tab' : 'board' };
 }
 
 export const sameKeyView = (a: KeyOwner, b: KeyOwner) => a.view === b.view && a.navigation === b.navigation;
