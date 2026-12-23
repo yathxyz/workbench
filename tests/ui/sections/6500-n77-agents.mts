@@ -71,6 +71,55 @@ await section('N77', async () => {
     await report('far', { session_id: 'a1', kind: 'permission', cwd: '/srv/alpha', text: 'run the tests', tool: { name: 'Bash', input: { command: 'make test' } } });
     const listed = await D.waitForSelector(`#rg-cur .rg-row[data-key="obs:${ids.a1}"]`, { timeout: 8000 }).then(() => true, () => false);
     check('N77: an Attention list that is open takes a session that starts to wait', listed, JSON.stringify(await D.evaluate(() => [...document.querySelectorAll<HTMLElement>('#rg-cur .rg-row')].map(r => r.dataset.key))));
+    // a claude session whose turn is over waits on the background work its last stop left
+    const claude = (payload: Record<string, unknown>, more: Record<string, unknown> = {}) => report('near', { session_id: 'c1', cwd: '/srv/alpha', ...payload }, { harness: 'claude', ...more });
+    const stop = (tasks: Record<string, unknown>[]) => claude({ hook_event_name: 'Stop', background_tasks: tasks });
+    const said = async (state: SessionState, agentsOnly?: boolean) => {
+      const id = await until(() => D.evaluate(({ state, agentsOnly }) => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1' && o.state === state && o.background?.agentsOnly === agentsOnly)?.id, { state, agentsOnly }), 8000);
+      return D.evaluate((id: string) => { const C = window.__canvas; C.meshOpen(id); const row = document.querySelector(`#mesh-list .mesh-row[data-id="${id}"]`); return { sub: row?.querySelector('.mesh-sub')?.textContent || '', dot: row?.querySelector('.dot')?.className || '', detail: document.querySelector('#mesh-detail')?.textContent || '' }; }, id || '');
+    };
+    await claude({ hook_event_name: 'UserPromptSubmit', prompt: 'test it' });
+    await stop([{ id: 'b1', type: 'shell', status: 'running', description: 'Run the tests', command: 'TOKEN=x make test' }]);
+    const onProcess = await said('background', false);
+    // an agent card the hub calls finished, joined to that session (made up here: no agent runs), and the same without the work
+    const finished = await D.evaluate(() => {
+      const C = window.__canvas, o = Object.values<ObservedSession>(C.OBS).find(o => o.sessionId === 'c1')!, sid = 'n77card';
+      const names = () => C.attnItems().filter((i: RgEntry) => i.key === sid).map((i: RgEntry) => i.name);
+      const was = { wbSession: o.wbSession, state: o.state };
+      C.S.nodes[sid] = { id: sid, kind: 'acp', name: 'n77 agent', agent: 'claude', x: 0, y: 0, w: 1, h: 1 }; C.SESS[sid] = { sid, kind: 'acp', host: o.host, state: 'done', alive: true };
+      try { o.wbSession = sid; const waiting = names(); o.state = 'done'; return { waiting, done: names() }; }
+      finally { Object.assign(o, was); delete C.S.nodes[sid]; delete C.SESS[sid]; }
+    });
+    await stop([{ id: 'a1', type: 'subagent', status: 'running', description: 'Review the diff' }]);
+    const onAgent = await said('background', true);
+    await claude({ hook_event_name: 'UserPromptSubmit', prompt: 'go on' });
+    const working = await said('running');
+    await stop([]);
+    const over = await said('done');
+    // the open Attention list, with two agent cards the hub calls finished (made up here too): the one whose latest session waits is not in it
+    const cards = ['n77a', 'n77b'];
+    await D.evaluate(({ cards, host }) => {
+      const C = window.__canvas;
+      for (const sid of cards) { C.S.nodes[sid] = { id: sid, kind: 'acp', name: sid, agent: 'claude', x: 0, y: 0, w: 1, h: 1 }; C.SESS[sid] = { sid, kind: 'acp', host, state: 'done', alive: true }; }
+      C.setView('ranger'); C.rgGo('attn:');
+    }, { cards, host: await D.evaluate(() => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1')!.host) });
+    const finishedCards = () => D.evaluate(cards => [...document.querySelectorAll<HTMLElement>('#rg-cur .rg-row')].map(r => r.dataset.key).filter(k => cards.includes(k!)).join(), cards);
+    const lists = async (want: string) => await until(async () => await finishedCards() === want, 8000) ? want : 'not ' + want + ' but ' + await finishedCards();
+    const work = [{ id: 'b2', type: 'shell', status: 'running', description: 'Build' }], moves: string[] = [];
+    try {
+      await claude({ hook_event_name: 'Stop', background_tasks: work }, { wbSession: 'n77a' }); moves.push(await lists('n77b'));
+      await claude({ hook_event_name: 'Stop', background_tasks: work }, { wbSession: 'n77b' }); moves.push(await lists('n77a'));
+      await claude({ session_id: 'c2', hook_event_name: 'Stop', background_tasks: [] }, { wbSession: 'n77b' }); moves.push(await lists('n77a,n77b'));
+    } finally {
+      await D.evaluate(cards => { const C = window.__canvas; for (const sid of cards) { delete C.S.nodes[sid]; delete C.SESS[sid]; } }, cards);
+    }
+    check('N77: an open Attention list follows the work from one agent card to another, and only the latest session of a card speaks for it', moves.join(' | ') === 'n77b | n77a | n77a,n77b', JSON.stringify(moves));
+    await claude({ hook_event_name: 'SessionEnd' }); await claude({ session_id: 'c2', hook_event_name: 'SessionEnd' });
+    check('N77: a session that stopped with background work says what it waits on as of that stop, and never the command',
+      /waiting on a process as of \d\d:\d\d: Run the tests/.test(onProcess.sub) && /st-background/.test(onProcess.dot) && /As of its last stop, \d\d:\d\d; it may have ended since\.\s*shell: Run the tests, first seen \d\d:\d\d/.test(onProcess.detail) && !/TOKEN|finished/.test(onProcess.sub + onProcess.detail)
+      && /waiting on another agent as of \d\d:\d\d: Review the diff/.test(onAgent.sub), JSON.stringify({ onProcess, onAgent }));
+    check('N77: the next prompt makes it working and a stop without background work finished', /working/.test(working.sub) && /finished/.test(over.sub) && !/waiting on/.test(working.detail + over.detail), JSON.stringify({ working, over }));
+    check('N77: Attention does not call an agent card finished while its session waits on background work', finished.waiting.length === 0 && String(finished.done) === 'n77 agent finished', JSON.stringify(finished));
     // the host's cap drops the ended record, and observed_gone takes it out of the page
     for (let i = 0; i < 260; i++) await report('far', { session_id: 'f' + i, kind: 'prompt', cwd: '/srv/gamma', text: 'task ' + i });
     const dropped = await until(() => D.evaluate(({ id, far }) => { const C = window.__canvas, peers = Object.values<ObservedSession>(C.OBS).filter(o => o.host === far); return !C.OBS[id] && peers.length === 256 && peers.some(o => o.sessionId === 'f259'); }, { id: ids.a2, far }), 15000);

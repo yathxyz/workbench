@@ -16,6 +16,9 @@ pub enum State {
     Running,
     WaitingPermission,
     WaitingInput,
+    /// The turn is over but work it left in the background still ran. Only the web's
+    /// observed sessions have it: a Summary does not say.
+    Background,
     Done,
     Error,
     Exited,

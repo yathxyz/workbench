@@ -88,11 +88,23 @@ fn feed(reg: &Registry, events: &[(&str, Value)]) {
 /// Hook events by name, with their fields beyond the common ones.
 type Events = Vec<(&'static str, Value)>;
 
+/// The extra fields of a `Stop` that left `tasks`, each `(id, type)`, running.
+fn left(tasks: &[(&str, &str)]) -> Value {
+    let tasks: Vec<Value> = (tasks.iter())
+        .map(|(id, kind)| {
+            json!({"id": id, "type": kind, "status": "running",
+                   "description": format!("about {id}"), "command": "SECRET=1 make"})
+        })
+        .collect();
+    json!({"background_tasks": tasks})
+}
+
 #[test]
 fn state_table() {
     use State::*;
     let none = || json!({});
     let prompt = || ("UserPromptSubmit", json!({"prompt": "go"}));
+    let waiting = || ("Stop", left(&[("b1", "shell")]));
     let rows: Vec<(&str, Events, State)> = vec![
         ("started", vec![("SessionStart", none())], Idle),
         ("prompted", vec![prompt()], Running),
@@ -135,6 +147,53 @@ fn state_table() {
         ),
         ("turn over", vec![prompt(), ("Stop", none())], Done),
         (
+            "turn over, nothing in the background",
+            vec![prompt(), ("Stop", left(&[]))],
+            Done,
+        ),
+        (
+            "turn over, work in the background",
+            vec![prompt(), waiting()],
+            Background,
+        ),
+        (
+            "idle notification keeps waiting on the work",
+            vec![
+                prompt(),
+                waiting(),
+                (
+                    "Notification",
+                    json!({"message": "m", "notification_type": "idle_prompt"}),
+                ),
+            ],
+            Background,
+        ),
+        (
+            "asking permission comes before the work",
+            vec![prompt(), waiting(), ("PermissionRequest", edit())],
+            WaitingPermission,
+        ),
+        (
+            "next prompt while the work runs",
+            vec![prompt(), waiting(), prompt()],
+            Running,
+        ),
+        (
+            "woken without a prompt",
+            vec![prompt(), waiting(), ("PreToolUse", edit())],
+            Running,
+        ),
+        (
+            "next stop without the work",
+            vec![prompt(), waiting(), ("Stop", left(&[]))],
+            Done,
+        ),
+        (
+            "ended while the work runs",
+            vec![prompt(), waiting(), ("SessionEnd", none())],
+            Exited,
+        ),
+        (
             "next prompt",
             vec![prompt(), ("Stop", none()), prompt()],
             Running,
@@ -176,6 +235,86 @@ fn state_table() {
         feed(&f.reg, &events);
         assert_eq!(top(&f.reg).state, want, "{name}");
     }
+}
+
+#[test]
+fn background_work_is_kept_as_the_last_stop_told_it() {
+    let f = fx();
+    let send =
+        |at: u64, hook: &str, extra: Value| f.reg.ingest(HOST, claude("s1", at, hook, extra), NOW);
+    send(T0, "Stop", left(&[("b1", "shell"), ("a1", "subagent")])).unwrap();
+    let task = |kind: &str, id: &str, since: u64| BackgroundTask {
+        kind: kind.into(),
+        description: Some(format!("about {id}")),
+        since,
+    };
+    let s = top(&f.reg);
+    let want = Background {
+        at: T0,
+        agents_only: false,
+        total: 2,
+        tasks: vec![task("shell", "b1", T0), task("subagent", "a1", T0)],
+    };
+    assert_eq!(s.background, Some(want));
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["state"], "background");
+    assert_eq!(v["background"]["agentsOnly"], false);
+    assert_eq!(v["background"]["tasks"][0]["type"], "shell");
+    assert!(!v.to_string().contains("SECRET"));
+
+    // A new turn hides it; the next stop still knows how long the task has been there.
+    send(T0 + 1, "UserPromptSubmit", json!({"prompt": "go on"})).unwrap();
+    assert_eq!(top(&f.reg).background, None);
+    let agents = left(&[("a1", "subagent"), ("w1", "workflow")]);
+    send(T0 + 2, "Stop", agents).unwrap();
+    let want = Background {
+        at: T0 + 2,
+        agents_only: true,
+        total: 2,
+        tasks: vec![task("subagent", "a1", T0), task("workflow", "w1", T0 + 2)],
+    };
+    assert_eq!(top(&f.reg).background, Some(want.clone()));
+
+    // It survives a restart, and a file from before it existed still loads.
+    f.process(PID, START);
+    f.reg.save().unwrap();
+    let again = f.reload(T0 + 3);
+    assert_eq!(top(&again).background, Some(want));
+    assert_eq!(top(&again).state, State::Background);
+    let path = f.dir.path().join(FILE);
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = file["sessions"][0].as_object_mut().unwrap();
+    assert!(old.remove("background").is_some() && old.remove("backgroundSeen").is_some());
+    old["state"] = json!("done");
+    fs::write(&path, file.to_string()).unwrap();
+    assert_eq!(top(&f.reload(T0 + 3)).state, State::Done);
+
+    // The same session in another process: the work went with the old one.
+    let mut resumed = claude("s1", T0 + 4, "SessionStart", json!({"source": "resume"}));
+    resumed["pid"] = json!(PID + 1);
+    f.reg.ingest(HOST, resumed, NOW).unwrap();
+    assert_eq!(top(&f.reg).background, None);
+    assert_eq!(top(&f.reg).state, State::Done);
+
+    // At most OBS_BACKGROUND are kept, and the number of all.
+    let ids: Vec<String> = (0..50).map(|i| format!("w{i}")).collect();
+    let many: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "workflow")).collect();
+    send(T0 + 5, "Stop", left(&many)).unwrap();
+    let b = top(&f.reg).background.unwrap();
+    assert_eq!((b.total, b.tasks.len()), (50, OBS_BACKGROUND));
+
+    // One that was not shown keeps its age when it is.
+    send(T0 + 6, "Stop", left(&many[OBS_BACKGROUND..])).unwrap();
+    let b = top(&f.reg).background.unwrap();
+    assert!(b.tasks.iter().all(|t| t.since == T0 + 5), "{b:?}");
+    // The ages known are bounded too.
+    let ids: Vec<String> = (0..300).map(|i| format!("m{i}")).collect();
+    let many: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "shell")).collect();
+    send(T0 + 7, "Stop", left(&many)).unwrap();
+    f.reg.save().unwrap();
+    let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let seen = file["sessions"][0]["backgroundSeen"].as_object().unwrap();
+    assert_eq!(seen.len(), OBS_BACKGROUND_SEEN);
 }
 
 #[test]

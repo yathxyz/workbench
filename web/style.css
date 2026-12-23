@@ -709,6 +709,7 @@ body.tree-open[data-view="canvas"] #tree-pane { display: flex; }
 .mesh-row:hover { background: var(--panel-2); } .mesh-row.on { background: var(--accent-soft); } .mesh-row.ended { opacity: .55; }
 .mesh-row .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .mesh-row .dot.st-running { background: var(--info); } .mesh-row .dot.st-waiting_permission, .mesh-row .dot.st-waiting_input { background: var(--warn); } .mesh-row .dot.st-error { background: var(--err); } .mesh-row .dot.st-done { background: var(--ok); }
+.mesh-row .dot.st-background { background: transparent; box-shadow: inset 0 0 0 2px var(--info); }
 .mesh-row .dot.st-exited, .mesh-row .dot.st-detached { background: transparent; box-shadow: inset 0 0 0 1px var(--muted); }
 .mesh-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mesh-main b, .mesh-sub, .mesh-task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mesh-main b { font-weight: 600; }

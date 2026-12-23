@@ -431,8 +431,8 @@ interface DaemonInfo {
 
 // ---- sessions: what the hub knows (SESS line 366)
 
-/* A session's state, from the hub's summary. */
-type SessionState = 'idle' | 'running' | 'waiting_permission' | 'waiting_input' | 'done' | 'error' | 'exited' | 'detached';
+/* A session's state, from the hub's summary; only an observed session is in 'background'. */
+type SessionState = 'idle' | 'running' | 'waiting_permission' | 'waiting_input' | 'background' | 'done' | 'error' | 'exited' | 'detached';
 /* What an event of an observed session was (§3.8.3). */
 type ObsKind = 'start' | 'prompt' | 'tool_start' | 'tool_end' | 'tool_fail' | 'permission' | 'permission_done'
   | 'question' | 'turn_end' | 'subagent_start' | 'subagent_end' | 'note' | 'end';
@@ -453,6 +453,8 @@ interface ObservedSession {
   endReason: null | 'session_end' | 'process_gone' | 'silent' | 'replaced' | 'parent_ended';
   tool: { name: string; input: string | null } | null;
   pending: { kind: 'permission' | 'question'; tool: string | null; input: string | null; message: string | null; at: number } | null;
+  // what its last stop, at `at`, left running; `since` is the first stop that named the task
+  background: { at: number; agentsOnly: boolean; total: number; tasks: { type: string; description: string | null; since: number }[] } | null;
   lastPrompt: string | null; lastMessage: string | null;
   counts: { events: number; prompts: number; tools: number; toolFailures: number; subagents: number };
   tail: { at: number; kind: ObsKind; text: string }[];

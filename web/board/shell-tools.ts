@@ -15,7 +15,7 @@ import { ovlOff } from '../places/ring';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits } from '../views/agents';
+import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits, sessObs } from '../views/agents';
 import { addrOf, backlinksOfTitle, FS_PREFIX, journalOpen, journalStep, linkEntity, linksLoad, linkTargets, notesLoad } from '../views/navigator';
 import { RV, rvQueue } from '../views/review';
 import { setView } from '../views/switch';
@@ -70,7 +70,8 @@ export function attnItems(): RgEntry[] {
     if (s.state === 'waiting_permission') items.push({ ...it, name: n.name + ' needs permission', attn: 'bad', meta: a?.pending?.find(p => p.kind === 'permission')?.title || '' });
     else if (s.state === 'waiting_input') items.push({ ...it, name: n.name + ' asks a question', attn: 'bad', meta: a?.pending?.[0]?.title || '' });
     else if (s.state === 'error') items.push({ ...it, name: n.name + ' failed', attn: 'bad', meta: s.fault?.message || a?.last?.error?.message || a?.last?.outcome || '' });
-    else if (s.state === 'done') items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
+    // The hub calls a session finished when its turn is over; the harness's own report knows of work it left running.
+    else if (s.state === 'done' && sessObs(s)?.state !== 'background') items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
   }
   const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: () => runCommand('wb-revive-all-agents') });   // F-A14
   if (S) for (const s of Object.values(SESS)) if (availableOrphan(s))

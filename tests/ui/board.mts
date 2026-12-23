@@ -208,6 +208,7 @@ let v10: any = await p.evaluate(() => {   // any: reused by each check for its o
   return { id: f.id, ys: ys.size, hs: hs.size, n: ks.length, cls, btn: !document.querySelector(`[data-id="${f.id}"] .fmodes [data-m="ribbon"]`), btns: document.querySelectorAll(`[data-id="${f.id}"] .fmodes button`).length };
 });
 check('v18.1: the ribbon mode button is gone (four mode buttons); the folder tiles', v10.n >= 2 && v10.cls && v10.btn && v10.btns === 4, JSON.stringify(v10));
+await p.evaluate(() => new Promise(requestAnimationFrame));   // the tiled cards start to move in the next frame
 await until(() => p.evaluate(() => !document.querySelector('#world .flip')));   // the tiled cards have settled
 v10 = await p.evaluate(async () => {
   const C = window.__canvas, S = C.S; const n = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'buffer' || n.kind === 'term')!;
