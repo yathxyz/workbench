@@ -2056,7 +2056,7 @@ The page holds at most 2,000 records and loads more as the reader nears either e
 `J`, or the `{ }` button of the selected row, shows the stored records.
 `g g` and `G` go to the ends; `]` or `[` followed by `q`, `e` or `d` jumps forward or back to an owner prompt, error or edit; `m` after either prefix finds the last message.
 `/` or the search field finds entries in the whole session, also in closed folds.
-Up and Down, or `C-n` and `C-p`, show each hit in its place with only what hides it open; Enter stays there and Escape returns to the earlier place.
+Up and Down, or `C-k` and `C-j` as in the palette (the browser keeps `C-n`), show each hit in its place with only what hides it open; Enter stays there and Escape returns to the earlier place.
 In the Agents list `/` finds an agent at any depth by name, type, task, project, host or state, those at work first; the palette finds them too.
 At the end the page follows new activity; moving away stops that, and then new records are only counted until `f` or `G`.
 

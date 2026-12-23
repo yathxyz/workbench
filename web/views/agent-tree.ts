@@ -526,7 +526,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   };
   ctx.commands.register(name('find'), 'Agent tree: Find in this session', find, undefined, active, 'agents');
   ctx.commands.bind('agent-tree', '/', name('find'));
-  seeking('find-next', 'Next match', () => choose(1), '<down>', 'C-n', 'C-j');
+  seeking('find-next', 'Next match', () => choose(1), '<down>', 'C-j');
   seeking('find-prev', 'Previous match', () => choose(-1), '<up>', 'C-p', 'C-k');
   seeking('find-accept', 'Go to the match', accept, 'RET');
   seeking('find-close', 'Return to where you were', leaveSearch, 'ESC');

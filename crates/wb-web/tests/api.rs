@@ -3510,9 +3510,11 @@ async fn a_subagent_is_named_by_a_file_that_comes_after_its_start() {
     let workers = project.join("s-1/subagents");
     std::fs::create_dir_all(&workers).unwrap();
     let transcript = project.join("s-1.jsonl");
-    let ai = |title: &str| json!({"type": "ai-title", "aiTitle": title, "sessionId": "s-1"});
-    let own =
-        |title: &str| json!({"type": "custom-title", "customTitle": title, "sessionId": "s-1"});
+    // As text: Claude Code puts the type first, serde_json perhaps not.
+    let ai = |title: &str| format!(r#"{{"type":"ai-title","aiTitle":"{title}","sessionId":"s-1"}}"#);
+    let own = |title: &str| {
+        format!(r#"{{"type":"custom-title","customTitle":"{title}","sessionId":"s-1"}}"#)
+    };
     std::fs::write(&transcript, format!("{}\n", ai("Tell workers apart"))).unwrap();
     let send = async |hook: &str, extra: Value| {
         let mut payload = json!({"session_id": "s-1", "transcript_path": transcript,
