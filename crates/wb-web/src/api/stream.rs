@@ -163,6 +163,7 @@ mod tests {
             feed: tx.clone(),
             observed: None,
             trees: crate::tree::Reader::local(),
+            tasks: crate::title::Tasks::default(),
             git_metadata: Default::default(),
             board_lock: Default::default(),
             pages: Default::default(),

@@ -27,6 +27,7 @@ mod routes;
 mod rpc;
 mod sample;
 mod static_files;
+mod title;
 mod tree;
 mod util;
 mod websock;
@@ -85,6 +86,8 @@ pub struct App {
     /// The observed sessions (design §3.8.3); `None` without `api`.
     pub observed: Option<Observed>,
     trees: tree::Reader,
+    /// The titles of the tasks that sessions work on.
+    tasks: title::Tasks,
     /// Local Git facts shared by all page/API surfaces.
     pub git_metadata: git_metadata::Cache,
     /// Serialises board provisioning and writes.
@@ -99,14 +102,18 @@ pub struct App {
 
 pub type AppState = Arc<App>;
 
+fn basename(path: &str) -> Option<&str> {
+    Path::new(path).file_name()?.to_str()
+}
+
 impl App {
     /// Local worker checkouts supply only the facts recorded by the hub.
     pub fn session_summary(&self, summary: &Summary) -> Value {
         use git_metadata::Source;
 
         let mut value = hub::with_state(summary);
-        fn basename(path: &str) -> Option<&str> {
-            Path::new(path).file_name()?.to_str()
+        if let Some(title) = self.title(summary) {
+            value["title"] = title.into();
         }
         let enrich = |repo_root: Option<&str>,
                       repo: Option<&str>,
@@ -296,6 +303,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         feed,
         observed,
         trees: tree::Reader::local(),
+        tasks: title::Tasks::default(),
         git_metadata: git_metadata::Cache::default(),
         board_lock: Arc::default(),
         pages: Pages::default(),
@@ -303,6 +311,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         sockets: watch::channel(0).0,
     });
     tokio::spawn(git_metadata::refresh(app.clone()));
+    tokio::spawn(title::follow(app.clone()));
     if app.brain.is_some() {
         tokio::spawn(brain::follow(app.clone()));
     }

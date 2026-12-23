@@ -21,7 +21,7 @@ use wb_proto::hub::normalize_task;
 use wb_proto::state::State;
 
 use crate::util::{atomic_write, now_ms};
-use normalize::{Event, normalize};
+use normalize::{Event, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
 
 pub const OBS_SESSIONS_MAX: usize = 256;
@@ -31,6 +31,8 @@ pub const OBS_BACKGROUND: usize = 20;
 /// Of how many background tasks a record knows the age: more than it shows, as one not
 /// shown now may be at the next stop.
 const OBS_BACKGROUND_SEEN: usize = 256;
+/// How many calls that start a worker a session is remembered to run at once.
+const OBS_STARTING: usize = 32;
 pub const OBS_SWEEP: Duration = Duration::from_secs(10);
 pub const OBS_SAVE_EVERY: Duration = Duration::from_secs(5);
 pub const OBS_SILENT_END: Duration = Duration::from_secs(12 * 3600);
@@ -237,6 +239,9 @@ pub struct ObservedSession {
     pub ended_at: Option<u64>,
     pub end_reason: Option<EndReason>,
     pub tool: Option<Tool>,
+    /// What the turn that runs did last, or is doing: the headline of its newest call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
     pub pending: Option<Pending>,
     /// Set only between turns, and only while some is known of.
     #[serde(default)]
@@ -340,6 +345,16 @@ struct Facts {
     turn: Turn,
     /// The title came from a prompt, or from whoever started this subagent.
     titled: bool,
+    /// The name is the one its harness or its owner gave it: nothing weaker replaces it.
+    #[serde(default)]
+    named: bool,
+    /// The type is the harness's own. A reporter may send what a worker is for in the
+    /// type's place, so once the type is known no event replaces it.
+    #[serde(default)]
+    typed: bool,
+    /// The workers its running calls start, by description and type, until each is known.
+    #[serde(default)]
+    starting: Vec<(String, Option<String>)>,
     /// When each background task of the last stop was first reported, by its id: a task
     /// keeps its age over the turns taken while it runs.
     #[serde(default)]
@@ -367,6 +382,10 @@ impl Entry {
         if self.facts.turn != Turn::Ended {
             s.background = None;
         }
+        if self.facts.turn != Turn::Running {
+            s.doing = None;
+            self.facts.starting.clear();
+        }
         s.project = s
             .project_root
             .as_deref()
@@ -381,6 +400,29 @@ impl Entry {
             );
         }
         self.s.state = derive(&self.s, self.facts.turn);
+    }
+
+    /// Takes a title over a weaker one: its own `name`, or else words that stand for it.
+    fn entitle(&mut self, title: &str, name: bool) -> bool {
+        let title = excerpt(title, TITLE_MAX);
+        if title.is_empty() || !name && self.facts.named {
+            return false;
+        }
+        let changed = self.s.title != title;
+        self.s.title = title;
+        self.facts.titled = true;
+        self.facts.named |= name;
+        changed
+    }
+
+    fn set_type(&mut self, kind: Option<String>) -> bool {
+        let Some(kind) = kind.filter(|k| !k.is_empty()) else {
+            return false;
+        };
+        self.facts.typed = true;
+        let changed = self.s.agent_type.as_ref() != Some(&kind);
+        self.s.agent_type = Some(kind);
+        changed
     }
 
     /// A reported parent does not make a session a harness subagent.
@@ -614,8 +656,8 @@ impl Inner {
         let top_key = format!("{host}/{harness}/{}", ev.session_id);
         let (key, parent_key) = match &ev.agent_id {
             // Neither id holds a `/`, so no two records share a key.
-            Some(a) => (format!("{top_key}/{a}"), Some(top_key)),
-            None => (top_key, None),
+            Some(a) => (format!("{top_key}/{a}"), Some(top_key.clone())),
+            None => (top_key.clone(), None),
         };
         let at = env.at;
         let existing = self.records.get(&key);
@@ -659,6 +701,7 @@ impl Inner {
                 ended_at: None,
                 end_reason: None,
                 tool: None,
+                doing: None,
                 pending: None,
                 background: None,
                 last_prompt: None,
@@ -688,7 +731,9 @@ impl Inner {
         take(&mut s.transcript_path, ev.transcript_path);
         take(&mut s.model, ev.model);
         take(&mut s.permission_mode, ev.permission_mode);
-        take(&mut s.agent_type, ev.agent_type);
+        if !e.facts.typed {
+            take(&mut s.agent_type, ev.agent_type);
+        }
         take(&mut s.wb_session, env.wb_session);
         if let Some(task) = env.task {
             s.task = task;
@@ -735,9 +780,11 @@ impl Inner {
                     e.facts.titled = true;
                 }
                 s.last_prompt = ev.text;
+                s.doing = None;
             }
             ObsKind::ToolStart => {
                 s.tool = ev.tool;
+                s.doing = ev.doing;
                 e.facts.turn = Turn::Running;
             }
             ObsKind::ToolEnd | ObsKind::ToolFail => {
@@ -802,6 +849,10 @@ impl Inner {
             s.tail.drain(..extra);
         }
         e.refresh();
+        self.name_worker(&top_key, &key, ev.kind, ev.starts);
+        let Some(e) = self.records.get_mut(&key) else {
+            return;
+        };
         let replaces = (ev.kind == ObsKind::Start && e.is_top_level())
             .then(|| e.s.pid.zip(e.facts.pid_start))
             .flatten();
@@ -836,6 +887,54 @@ impl Inner {
                 p.s.counts.subagents += 1;
             }
             self.touch(&pk);
+        }
+    }
+
+    /// Names a worker by the call that started it. The call's result says which worker
+    /// that is; before it, a worker that starts takes the only call it can come from.
+    /// Whose files are on this host needs none of this ([`crate::tree::Reader::name`]).
+    fn name_worker(&mut self, top: &str, key: &str, kind: ObsKind, starts: Option<Starts>) {
+        let Some(session) = self.records.get_mut(top) else {
+            return;
+        };
+        let starting = &mut session.facts.starting;
+        let (worker, name, of_type, exact) = match (kind, starts) {
+            (ObsKind::ToolStart, Some(s)) => {
+                if starting.len() < OBS_STARTING {
+                    starting.push((s.description, s.agent_type));
+                }
+                return;
+            }
+            (ObsKind::ToolEnd, Some(s)) => {
+                if let Some(i) = starting.iter().position(|(d, _)| *d == s.description) {
+                    starting.remove(i);
+                }
+                let Some(agent) = s.agent else { return };
+                (format!("{top}/{agent}"), s.description, s.agent_type, true)
+            }
+            (ObsKind::SubagentStart, _) => {
+                let told = self.records.get(key).and_then(|e| e.s.agent_type.clone());
+                let Some(session) = self.records.get_mut(top) else {
+                    return;
+                };
+                let starting = &mut session.facts.starting;
+                // What it is for may stand in the type's place.
+                let by_name = starting.iter().position(|(d, _)| Some(d) == told.as_ref());
+                let fits = |of: &Option<String>| of.is_none() || *of == told;
+                let mut fitting = starting.iter().enumerate().filter(|(_, (_, t))| fits(t));
+                let i = match (by_name, fitting.next(), fitting.next()) {
+                    (Some(i), ..) | (None, Some((i, _)), None) => i,
+                    _ => return,
+                };
+                let (name, of_type) = starting.remove(i);
+                (key.to_owned(), name, of_type, false)
+            }
+            _ => return,
+        };
+        if let Some(e) = self.records.get_mut(&worker)
+            && (e.set_type(of_type) | e.entitle(&name, exact))
+        {
+            self.touch(&worker);
         }
     }
 
@@ -1002,17 +1101,38 @@ impl Registry {
         Ok(id_of(&key))
     }
 
-    /// Names a record for good.
-    pub fn entitle(&self, id: &str, title: &str) {
+    /// Titles a record: by its own `name`, or else by words that stand for it until it
+    /// has one. A worker's `kind` is its type as its harness has it.
+    pub fn entitle(&self, id: &str, title: &str, name: bool, kind: Option<String>) {
         let mut inner = self.lock();
         let Some(key) = inner.find_id(id).map(|e| e.s.key.clone()) else {
             return;
         };
         if let Some(e) = inner.records.get_mut(&key) {
-            e.s.title = excerpt(title, TITLE_MAX);
-            e.facts.titled = true;
+            let changed = e.set_type(kind) | e.entitle(title, name);
+            // Its own files are the last word, also when they give no type.
+            e.facts.typed |= name;
+            if changed {
+                inner.touch(&key);
+            }
         }
-        inner.touch(&key);
+    }
+
+    /// Whether the worker has the name and the type its harness gave it.
+    pub fn known(&self, id: &str) -> bool {
+        let inner = self.lock();
+        (inner.find_id(id)).is_some_and(|e| e.facts.named && e.facts.typed)
+    }
+
+    /// The title, if it has one, of the agent in the hub session `sid` of `host`: the
+    /// latest record that is no subagent, which inherits the session it runs in.
+    pub fn title_in(&self, host: &str, sid: &str) -> Option<String> {
+        let inner = self.lock();
+        let own = (inner.records.values())
+            .filter(|e| e.s.host == host && e.s.wb_session.as_deref() == Some(sid))
+            .filter(|e| e.s.parent.is_none())
+            .max_by_key(|e| e.s.last_at)?;
+        own.facts.titled.then(|| own.s.title.clone())
     }
 
     /// Live records first, then by `lastAt`, newest first.

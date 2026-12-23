@@ -299,22 +299,32 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     let mut m = Map::new();
     m.insert("id".into(), s.sid.clone().into());
     m.insert("kind".into(), "hub".into());
-    put(&mut m, "title", a.title.as_deref(), FIELD_MAX);
+    let enriched = app.session_summary(s);
+    put(&mut m, "title", enriched["title"].as_str(), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&a.agent), FIELD_MAX);
     let state = derive(s);
     m.insert("state".into(), plain(state).into());
+    let own = (observed.iter())
+        .filter(|o| o.wb_session.as_ref() == Some(&s.sid) && o.host == s.host)
+        // A subagent inherits the hub session it runs in.
+        .filter(|o| o.parent.is_none())
+        // An older record may still be live: only the latest speaks for the agent.
+        .max_by_key(|o| o.last_at);
     if matches!(state, SessionState::Done | SessionState::Idle)
-        && let Some(b) = (observed.iter())
-            .filter(|o| o.wb_session.as_ref() == Some(&s.sid) && o.host == s.host)
-            // A subagent inherits the hub session it runs in.
-            .filter(|o| o.parent.is_none())
-            // An older record may still be live: only the latest speaks for the agent.
-            .max_by_key(|o| o.last_at)
+        && let Some(b) = own
             .filter(|o| o.state == SessionState::Background)
             .and_then(|o| o.background.as_ref())
     {
         put_background(&mut m, b);
+    }
+    if state == SessionState::Running {
+        put(
+            &mut m,
+            "doing",
+            own.and_then(|o| o.doing.as_deref()),
+            FIELD_MAX,
+        );
     }
     // A permission first, as the state names it.
     let pending = a
@@ -333,7 +343,6 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
         m.insert("pending".into(), pm.into());
     }
     put(&mut m, "task", a.task.as_deref(), FIELD_MAX);
-    let enriched = app.session_summary(s);
     for key in ["repo", "branch", "worktree"] {
         put(&mut m, key, enriched[key].as_str(), FIELD_MAX);
     }
@@ -394,6 +403,7 @@ fn observed_entry(s: &ObservedSession) -> Entry {
         };
         put(&mut m, "current_tool", Some(&tool), FIELD_MAX);
     }
+    put(&mut m, "doing", s.doing.as_deref(), FIELD_MAX);
     put(&mut m, "task", s.task.as_deref(), FIELD_MAX);
     put(&mut m, "repo", s.repo.as_deref(), FIELD_MAX);
     put(&mut m, "branch", s.branch.as_deref(), FIELD_MAX);

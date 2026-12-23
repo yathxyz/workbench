@@ -7,12 +7,15 @@
 mod common;
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
+use axum::Json;
+use axum::http::StatusCode;
 use common::{FakeHub, Hello, Req, Resp, WAIT, Web, next_json, pty_summary};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use wb_proto::hub::{
     AcpFacts, AcpOpenReply, AcpSessionInfo, Activity, Agent, ErrorCode, Host, HubMessage,
     HubRequest, Kind, ManagedWorktree, Pending, PendingKind, SpawnAcp, Summary, WorktreeRequest,
@@ -26,6 +29,7 @@ const OWNER: &str = "11111111111111111111111111111111111111111111111111111111111
 const READER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const AGENTS: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 const LAPTOP_AGENTS: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+const OWN_AGENTS: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 /// The only address the `agents` client's token is taken from.
 const AGENTS_ADDR: &str = "127.0.0.9";
 
@@ -51,6 +55,10 @@ impl Api {
 
     /// Does not wait for the hub, so `hub` may be one that is already stopped.
     async fn without_hub(hub: FakeHub) -> Api {
+        Api::configured(hub, |_| {}).await
+    }
+
+    async fn configured(hub: FakeHub, edit: impl FnOnce(&mut Value)) -> Api {
         let tokens = tempfile::tempdir().unwrap();
         let file = |name: &str, token: &str| {
             let path = tokens.path().join(name);
@@ -71,9 +79,15 @@ impl Api {
                 "scopes": ["events"],
                 "host": "laptop",
             },
+            "own-agents": {
+                "tokenFile": file("own-agents", OWN_AGENTS),
+                "scopes": ["events"],
+                "host": "testhost",
+            },
         });
         let web = Web::start_with(&hub.path, |cfg| {
             cfg["api"] = json!({"listen": "127.0.0.2:0", "clients": clients});
+            edit(cfg);
         });
         let addr = web.api_addr().await;
         Api {
@@ -183,6 +197,7 @@ fn summary(sid: &str, host: &str) -> Summary {
             head_seq: 3,
             seen_seq: 0,
             title: None,
+            brief: None,
             mode_id: Some("default".into()),
             config_options: None,
             managed_worktree: None,
@@ -3394,4 +3409,170 @@ async fn mcp_answers_are_bounded() {
     for line in one["recent"].as_array().unwrap() {
         assert!(line.as_str().unwrap().len() <= 300 + 40, "{line}");
     }
+}
+
+/// The titles of the sessions in the connector's list and in the page's, by id.
+async fn titles(api: &Api) -> (Value, Value) {
+    let by_id = |list: &Value, id: &str| -> Value {
+        let rows = list.as_array().unwrap().iter();
+        rows.map(|s| (s[id].as_str().unwrap().to_owned(), s["title"].clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    let doc = mcp_doc(api, "agents", json!({})).await;
+    let hub = api.get("/v1/sessions").await.json();
+    (
+        by_id(&doc["sessions"], "id"),
+        by_id(&hub["sessions"], "sid"),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
+    use axum::extract::Path;
+    use axum::routing::get;
+
+    const TASK: &str = "018f0000-0000-7000-8000-00000000002a";
+    let node = |Path(id): Path<String>| async move {
+        match id.as_str() {
+            "task:42" => (StatusCode::OK, Json(json!({"title": "Name the workers"}))),
+            TASK => (StatusCode::OK, Json(json!({"title": "Tell them apart"}))),
+            _ => (StatusCode::NOT_FOUND, Json(json!({"error": "no node"}))),
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let brain = axum::Router::new().route("/v1/nodes/{id}", get(node));
+    tokio::spawn(async move { axum::serve(listener, brain).await });
+
+    let named = |sid: &str, task: &str, title: &str, brief: &str| {
+        let said = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        let mut s = summary(sid, "devbox");
+        let acp = s.acp.as_mut().unwrap();
+        (acp.task, acp.title, acp.brief) = (said(task), said(title), said(brief));
+        s
+    };
+    let hub = FakeHub::start();
+    hub.set_sessions(vec![
+        named("number", "task:42", "Agent's title", "The brief"),
+        named("id", &format!("task:{TASK}"), "", "The brief"),
+        named("words", "Fix the flaky test", "Agent's title", ""),
+        named("gone", "task:7", "Agent's title", "The brief"),
+        named("other", "workbench#44", "", "The brief"),
+        named("told", "", "", "The brief"),
+        named("bare", "", "", ""),
+    ]);
+    let key = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(key.path(), "secret\n").unwrap();
+    let api = Api::configured(hub, |cfg| {
+        cfg["brain"] = json!({"url": format!("http://{addr}"), "tokenFile": key.path()});
+    })
+    .await;
+    api.web.wait_hub("up").await;
+    // The agent in this one says more of itself than the hub knows.
+    let event = json!({"harness": "claude", "wbSession": "told", "payload": {
+        "session_id": "c-1", "hook_event_name": "UserPromptSubmit", "prompt": "Its first prompt\nand more"}});
+    let post = api
+        .req("POST", "/v1/events", AGENTS)
+        .from(AGENTS_ADDR)
+        .body(event.to_string());
+    assert_eq!(post.send().await.status, 204);
+
+    let want = json!({
+        "number": "Name the workers", "id": "Tell them apart", "words": "Fix the flaky test",
+        "gone": "Agent's title", "other": "The brief", "told": "Its first prompt",
+        "bare": "claude · src",
+    });
+    timeout(WAIT, async {
+        loop {
+            let (mut connector, page) = titles(&api).await;
+            connector
+                .as_object_mut()
+                .unwrap()
+                .retain(|id, _| !id.starts_with("o_"));
+            assert_eq!(connector, page);
+            if page == want {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the titles of the tasks");
+}
+
+/// A subagent's records as Claude Code 2 writes them: the file that says what it was
+/// started for can appear a moment after the event that says it started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subagent_is_named_by_a_file_that_comes_after_its_start() {
+    let api = Api::start().await;
+    let project = api.web.transcripts().join("-home-alice-x");
+    let workers = project.join("s-1/subagents");
+    std::fs::create_dir_all(&workers).unwrap();
+    let transcript = project.join("s-1.jsonl");
+    let ai = |title: &str| json!({"type": "ai-title", "aiTitle": title, "sessionId": "s-1"});
+    let own =
+        |title: &str| json!({"type": "custom-title", "customTitle": title, "sessionId": "s-1"});
+    std::fs::write(&transcript, format!("{}\n", ai("Tell workers apart"))).unwrap();
+    let send = async |hook: &str, extra: Value| {
+        let mut payload = json!({"session_id": "s-1", "transcript_path": transcript,
+            "cwd": "/home/alice/x", "hook_event_name": hook});
+        (payload.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        let event = json!({"harness": "claude", "payload": payload});
+        let post = api
+            .req("POST", "/v1/events", OWN_AGENTS)
+            .body(event.to_string());
+        assert_eq!(post.send().await.status, 204);
+    };
+    let becomes = async |key: &str, want: &str| {
+        timeout(WAIT, async {
+            loop {
+                let list = api.get("/v1/observed").await.json();
+                let rows = list["sessions"].as_array().unwrap();
+                let row = rows.iter().find(|s| s["key"] == key).unwrap().clone();
+                if row["title"] == want {
+                    break row;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{key} is not titled {want}"))
+    };
+    let (main, sub) = ("testhost/claude/s-1", "testhost/claude/s-1/a1b2c3");
+    send(
+        "UserPromptSubmit",
+        json!({"prompt": "every row says general-purpose"}),
+    )
+    .await;
+    becomes(main, "Tell workers apart").await;
+
+    std::fs::write(workers.join("agent-a1b2c3.jsonl"), "").unwrap();
+    // Its reporter may already send what it is for, in the type's place.
+    let worker = |kind: &str| json!({"agent_id": "a1b2c3", "agent_type": kind});
+    let start = worker("general-purpose");
+    send("SubagentStart", start).await;
+    becomes(sub, "general-purpose").await;
+    sleep(Duration::from_millis(200)).await;
+    let meta = json!({"agentType": "general-purpose", "description": "Build the page",
+        "toolUseId": "toolu_1", "name": "", "spawnDepth": 1});
+    std::fs::write(workers.join("agent-a1b2c3.meta.json"), meta.to_string()).unwrap();
+    becomes(sub, "Build the page").await;
+    send("PreToolUse", worker("Build the page")).await;
+    let row = becomes(sub, "Build the page").await;
+    assert_eq!(row["agentType"], "general-purpose");
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let listed = doc["sessions"].as_array().unwrap().iter();
+    let listed: Vec<_> = listed.map(|s| (&s["title"], &s["subagent_type"])).collect();
+    assert!(listed.contains(&(&json!("Build the page"), &json!("general-purpose"))));
+
+    // The name its owner gives it holds, whatever its harness makes up later.
+    let rows = format!("{}\n{}\n", own("The naming"), ai("Something else"));
+    std::fs::write(&transcript, rows).unwrap();
+    send("Stop", json!({})).await;
+    becomes(main, "The naming").await;
+    std::fs::write(&transcript, format!("{}\n", ai("Something else"))).unwrap();
+    send("UserPromptSubmit", json!({"prompt": "go on"})).await;
+    sleep(Duration::from_millis(300)).await;
+    becomes(main, "The naming").await;
 }

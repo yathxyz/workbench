@@ -27,6 +27,7 @@ use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
 use index::{Index, extent, state};
 use record::Doing;
+pub(crate) use record::headline;
 
 const PAGE: usize = 64;
 const PAGE_MAX: usize = 256;
@@ -621,16 +622,32 @@ impl Reader {
         index.answer(q, None, registry, &root, head)
     }
 
-    /// Gives an observed worker the name its parent gave it, in place of its type.
-    pub(crate) fn name(&self, registry: &Registry, id: &str) {
-        if let Some(s) = registry.get(id)
-            && s.agent_type.as_ref() == Some(&s.title)
-            && let Some(agent) = s.key.split('/').nth(3)
-            && let Ok((_, meta)) = self.sources.worker(&s, agent)
-            && let Some(name) = meta.name
-        {
-            registry.entitle(id, &name);
+    /// Gives an observed session the title in its own files: a worker the description it
+    /// was started with, a session the name its owner or its harness gave it. Returns
+    /// whether to look again soon, as the file about a worker can come just after the
+    /// event that says it started.
+    pub(crate) fn name(&self, registry: &Registry, id: &str) -> bool {
+        let Some(s) = registry.get(id) else {
+            return false;
+        };
+        let Some(agent) = s.key.split('/').nth(3) else {
+            if let Some((title, own)) = self.sources.title(&s) {
+                registry.entitle(id, &title, own, None);
+            }
+            return false;
+        };
+        if registry.known(id) {
+            return false;
         }
+        let meta = self.sources.worker(&s, agent).map(|(_, m)| m);
+        let named = match meta.map(|m| (m.name, m.agent_type)) {
+            Ok((Some(name), kind)) => {
+                registry.entitle(id, &name, true, kind);
+                true
+            }
+            _ => false,
+        };
+        !named && s.harness == "claude" && s.counts.events <= 1
     }
 
     fn head(

@@ -113,7 +113,7 @@ fn first_line(text: &str) -> &str {
 }
 
 /// What a call does, on one line.
-fn headline(name: &str, input: &Value, cwd: &str) -> String {
+pub(crate) fn headline(name: &str, input: &Value, cwd: &str) -> String {
     let lower = name.to_ascii_lowercase();
     let own = SAYS.iter().find(|(names, _)| names.contains(&&*lower));
     let mut fields = own.map_or(&[][..], |(_, f)| f).iter().chain(SAYS_ANY);
@@ -155,7 +155,7 @@ fn readable(input: &Value) -> String {
     };
     let mut fields: Vec<_> = map.iter().map(|(k, v)| (k, output_one(v))).collect();
     // Read an edit in the order it happens.
-    fields.sort_by_key(|(k, v)| (v.contains('\n'), k.starts_with("new")));
+    fields.sort_by_key(|(k, v)| (v.contains('\n'), k.starts_with("new"), *k));
     let line = |(k, v): &(&String, Cow<str>)| match v.contains('\n') {
         true => format!("{k}:\n{v}"),
         false => format!("{k}: {v}"),
