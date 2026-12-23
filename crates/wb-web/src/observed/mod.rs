@@ -409,7 +409,7 @@ fn derive(s: &ObservedSession, turn: Turn) -> State {
 }
 
 /// `"o_"` and the first 16 hex digits of sha256(`key`).
-fn id_of(key: &str) -> String {
+pub(crate) fn id_of(key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
     let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     format!("o_{hex}")

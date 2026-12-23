@@ -3395,3 +3395,173 @@ async fn mcp_answers_are_bounded() {
         assert!(line.as_str().unwrap().len() <= 300 + 40, "{line}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_steers_an_observed_agent() {
+    let api = Api::start().await;
+    let event = async |name: &str, more: Value| {
+        let mut payload = json!({"session_id": "s-1", "hook_event_name": name, "cwd": "/x"});
+        let more = more.as_object().unwrap().clone();
+        payload.as_object_mut().unwrap().extend(more);
+        let body = json!({"harness": "claude", "payload": payload});
+        let req = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+        assert_eq!(req.body(body.to_string()).send().await.status, 204);
+    };
+    event("SessionStart", json!({"source": "startup"})).await;
+    event("SubagentStart", json!({"agent_id": "a1"})).await;
+    // One session started by another is still a session, not a sub-agent.
+    let started = json!({
+        "harness": "claude",
+        "parent": {"harness": "claude", "sessionId": "s-1"},
+        "payload": {"session_id": "s-2", "hook_event_name": "SessionStart", "cwd": "/x"},
+    });
+    let req = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+    assert_eq!(req.body(started.to_string()).send().await.status, 204);
+    let list = api.get("/v1/observed").await.json();
+    let id = |key: &str| {
+        let mut sessions = list["sessions"].as_array().unwrap().iter();
+        let found = sessions.find(|s| s["key"] == key).unwrap();
+        found["id"].as_str().unwrap().to_owned()
+    };
+    let (session, agent) = (id("devbox/claude/s-1"), id("devbox/claude/s-1/a1"));
+    let started = id("devbox/claude/s-2");
+
+    let send = async |token: &str, id: &str, body: Value| {
+        let path = format!("/v1/observed/{id}/message");
+        let req = api.req("POST", &path, token);
+        let res = req.body(body.to_string()).send().await;
+        (res.status, res.json())
+    };
+    let ask = async |token: &str, session: &str, held: Value| {
+        let body = json!({"sessionId": session, "held": held});
+        let mut req = api.req("POST", "/v1/steer", token);
+        if token == AGENTS {
+            req = req.from(AGENTS_ADDR);
+        }
+        let res = req.body(body.to_string()).send().await;
+        (res.status, res.json())
+    };
+    let receipts = async |id: &str| api.get(&format!("/v1/observed/{id}/messages")).await.json();
+    let hello = json!({"text": " Use <b>tabs</b>\n", "key": "k1"});
+
+    // Until a mod asks for the session there is nobody to hand a message to.
+    let (status, body) = send(OWNER, &agent, hello.clone()).await;
+    assert_eq!(status, 409);
+    let reason = body["error"].as_str().unwrap();
+    assert!(reason.starts_with("cannot be steered: "), "{reason}");
+    assert_eq!(receipts(&agent).await["steerable"], false);
+    let nothing = (200, json!({"messages": []}));
+    assert_eq!(ask(AGENTS, "s-1", json!([])).await, nothing);
+    assert_eq!(
+        receipts(&agent).await,
+        json!({"steerable": true, "reason": null, "messages": []})
+    );
+
+    // Scopes: only `control` sends, only `events` fetches.
+    assert_eq!(send(READER, &agent, hello.clone()).await.0, 403);
+    assert_eq!(send(LAPTOP_AGENTS, &agent, hello.clone()).await.0, 403);
+    assert_eq!(ask(OWNER, "s-1", json!([])).await.0, 403);
+    let path = format!("/v1/observed/{agent}/messages");
+    let req = api.req("GET", &path, AGENTS).from(AGENTS_ADDR);
+    assert_eq!(req.send().await.status, 403);
+
+    // The text is taken as it is, once for a key.
+    let (status, sent) = send(OWNER, &agent, hello.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(sent["text"], hello["text"]);
+    assert_eq!(
+        (&sent["agent"]["state"], &sent["parent"]["state"]),
+        (&json!("queued"), &json!("queued"))
+    );
+    assert_eq!(
+        send(OWNER, &agent, hello.clone()).await,
+        (200, sent.clone())
+    );
+    let (status, _) = send(OWNER, &agent, json!({"text": "other", "key": "k1"})).await;
+    assert_eq!(status, 409);
+    // The key is the record's own.
+    let (status, main) = send(OWNER, &session, json!({"text": "other", "key": "k1"})).await;
+    assert_eq!((status, &main["parent"]), (200, &Value::Null));
+    ask(AGENTS, "s-2", json!([])).await;
+    let (status, other) = send(OWNER, &started, json!({"text": "third", "key": "k"})).await;
+    assert_eq!((status, &other["parent"]), (200, &Value::Null));
+
+    for bad in [
+        json!({"text": " \n", "key": "k2"}),
+        json!({"text": "x".repeat((8 << 10) + 1), "key": "k2"}),
+        json!({"text": "x", "key": ""}),
+        json!({"text": "x"}),
+        json!({"text": "x", "key": "k2", "asUser": true}),
+    ] {
+        assert_eq!(send(OWNER, &agent, bad).await.0, 400);
+    }
+    assert_eq!(
+        send(OWNER, "o_0000000000000000", hello.clone()).await.0,
+        404
+    );
+
+    // Another host names the same session and gets nothing, nor may it report on it.
+    let foreign = json!([{"id": sent["id"], "agent": "handed", "parent": "handed"}]);
+    assert_eq!(ask(LAPTOP_AGENTS, "s-1", foreign).await, nothing);
+    assert_eq!(receipts(&agent).await["messages"], json!([sent]));
+
+    let (_, got) = ask(AGENTS, "s-1", json!([])).await;
+    let expected = json!({"messages": [
+        {"id": sent["id"], "agentId": "a1", "text": hello["text"]},
+        {"id": main["id"], "agentId": null, "text": "other"},
+    ]});
+    assert_eq!(got, expected);
+    // Fetched, then with the agent, its parent still to be told.
+    let held = |agent: &str, parent: &str| {
+        json!([
+            {"id": sent["id"], "agent": agent, "parent": parent},
+            {"id": main["id"], "agent": "handed"},
+        ])
+    };
+    assert_eq!(ask(AGENTS, "s-1", held("handed", "queued")).await, nothing);
+    let now = receipts(&agent).await["messages"][0].clone();
+    assert!(now["takenAt"].is_u64());
+    assert_eq!(
+        (&now["agent"]["state"], &now["parent"]["state"]),
+        (&json!("handed"), &json!("queued"))
+    );
+    ask(AGENTS, "s-1", held("handed", "handed")).await;
+    let now = receipts(&agent).await["messages"][0].clone();
+    assert_eq!(now["parent"]["state"], "handed");
+    assert_eq!(
+        receipts(&session).await["messages"][0]["agent"]["state"],
+        "handed"
+    );
+
+    // The page's own door, behind the browser's floor.
+    let res = api
+        .web
+        .req("GET", &format!("/api/observed/{agent}/messages"))
+        .send()
+        .await;
+    assert_eq!((res.status, &res.json()["messages"][0]), (200, &now));
+    let page = json!({"text": "from the page", "key": "k3"}).to_string();
+    let path = format!("/api/observed/{agent}/message");
+    let res = api.web.req("POST", &path).body(page.clone()).send().await;
+    assert_eq!(
+        (res.status, &res.json()["agent"]["state"]),
+        (200, &json!("queued"))
+    );
+    let res = api
+        .web
+        .req("POST", &path)
+        .set("Origin", "http://evil.example")
+        .body(page)
+        .send()
+        .await;
+    assert_eq!(res.status, 403);
+
+    // An agent that ended takes nothing more.
+    event("SubagentStop", json!({"agent_id": "a1"})).await;
+    let (status, body) = send(OWNER, &agent, json!({"text": "late", "key": "k4"})).await;
+    assert_eq!(
+        (status, body),
+        (409, json!({"error": "cannot be steered: it has ended"}))
+    );
+    assert_eq!(receipts(&agent).await["reason"], "it has ended");
+}

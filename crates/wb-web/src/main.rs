@@ -27,6 +27,7 @@ mod routes;
 mod rpc;
 mod sample;
 mod static_files;
+mod steer;
 mod util;
 mod websock;
 
@@ -51,6 +52,7 @@ use crate::hub::{HubHandle, HubStatus};
 use crate::observed::Observed;
 use crate::rpc::Pages;
 use crate::static_files::Assets;
+use crate::steer::Steer;
 
 /// What any module may publish to every `/rpc` client (W-1).
 #[derive(Clone, Debug)]
@@ -83,6 +85,8 @@ pub struct App {
     pub feed: broadcast::Sender<FeedMsg>,
     /// The observed sessions (design §3.8.3); `None` without `api`.
     pub observed: Option<Observed>,
+    /// The owner's messages to them.
+    pub steer: Steer,
     /// Local Git facts shared by all page/API surfaces.
     pub git_metadata: git_metadata::Cache,
     /// Serialises board provisioning and writes.
@@ -293,6 +297,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         brain,
         feed,
         observed,
+        steer: Steer::default(),
         git_metadata: git_metadata::Cache::default(),
         board_lock: Arc::default(),
         pages: Pages::default(),

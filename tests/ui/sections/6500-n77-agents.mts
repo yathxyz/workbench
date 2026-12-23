@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { check, section, until } from '../shared.mts';
+import { check, section, shot, until } from '../shared.mts';
 import { H, dpage, forgetFixtureSession, newTerm, settled } from '../daemon.mts';
 
 // N77 (F-A47): the mesh in the page (harness --api). Sessions that harnesses report from two hosts list in the Agents
@@ -96,6 +96,23 @@ await section('N77', async () => {
     const working = await said('running');
     await stop([]);
     const over = await said('done');
+    // the owner's message to it (the mod inside Claude Code is played here), and what became of it
+    const steer = async (held: Record<string, unknown>[]) => (await (await fetch(H.api + '/v1/steer', { method: 'POST', headers: { Authorization: 'Bearer ' + token('near'), 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: 'c1', held }) })).json()).messages as { id: string; agentId: string | null; text: string }[];
+    const box = D.locator('#mesh-detail .mesh-steer'), says = (words: RegExp) => until(async () => { const t = await box.textContent(); return words.test(t || '') && t; }, 8000);
+    const noMod = await says(/Cannot be messaged from here: no running Claude Code/), closed = await box.locator('form').isHidden();
+    await steer([]);
+    await box.locator('form').waitFor({ state: 'visible', timeout: 8000 });
+    await box.locator('textarea').fill('use tabs\nplease'); await box.locator('textarea').press('j');
+    await box.locator('button').click();
+    const queued = await says(/pleasej.*queued/s), cleared = await box.locator('textarea').inputValue();
+    const [given] = await steer([]);
+    await steer([{ id: given.id, agent: 'handed' }]);
+    const handed = await says(/handed to the agent \d\d:\d\d/);
+    await shot(D, 'agents-steer');
+    await claude({ hook_event_name: 'SessionEnd' });
+    const gone2 = await says(/Cannot be messaged from here: it has ended/);
+    check('N77: the detail sends the owner\'s message to a session whose mod asks for it, follows its receipt, and says why another cannot be sent one',
+      !!noMod && closed && !!queued && cleared === '' && given.agentId === null && given.text === 'use tabs\npleasej' && !!handed && !!gone2, JSON.stringify({ noMod, closed, queued, cleared, given, handed, gone2 }));
     // the open Attention list, with two agent cards the hub calls finished (made up here too): the one whose latest session waits is not in it
     const cards = ['n77a', 'n77b'];
     await D.evaluate(({ cards, host }) => {

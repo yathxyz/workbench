@@ -162,6 +162,7 @@ mod tests {
             brain: None,
             feed: tx.clone(),
             observed: None,
+            steer: Default::default(),
             git_metadata: Default::default(),
             board_lock: Default::default(),
             pages: Default::default(),

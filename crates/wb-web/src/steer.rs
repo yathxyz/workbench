@@ -1,0 +1,533 @@
+//! The owner's messages to observed sessions (design §3.8.3): held in memory until the
+//! `owner-steer` mod inside that Claude Code session fetches them and says what became
+//! of each. A restart drops them all.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::extract::State as AxumState;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::AppState;
+use crate::http::{ApiError, Body, Param};
+use crate::observed::{ObservedSession, Registry, id_of};
+use crate::util::now_ms;
+
+/// Longest message, in bytes.
+pub const STEER_TEXT_MAX: usize = 8 << 10;
+const STEER_KEY_MAX: usize = 128;
+/// Messages of one session that may wait to be fetched.
+pub const STEER_WAITING_MAX: usize = 16;
+/// Messages held in all; the oldest settled ones make room.
+pub const STEER_MESSAGES_MAX: usize = 512;
+/// A mod that has not asked for this long is taken to be gone. It asks every 3 s.
+pub const STEER_SILENT: Duration = Duration::from_secs(20);
+
+/// What became of a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fate {
+    /// Waits for the agent's next step.
+    Queued,
+    /// A request of the agent to its model carried it.
+    Handed,
+    /// The agent ended first.
+    Missed,
+    Unknown,
+}
+
+/// A fate and since when it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Leg {
+    pub state: Fate,
+    pub at: u64,
+}
+
+impl Leg {
+    fn set(&mut self, state: Fate, at: u64) {
+        if self.state != state {
+            *self = Leg { state, at };
+        }
+    }
+}
+
+/// One message as its sender sees it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub id: String,
+    pub key: String,
+    pub text: String,
+    pub at: u64,
+    /// When the mod said it holds the message.
+    pub taken_at: Option<u64>,
+    pub agent: Leg,
+    /// The notice to the agent that started this one; `None` for a session itself.
+    pub parent: Option<Leg>,
+}
+
+impl Receipt {
+    fn settled(&self) -> bool {
+        self.agent.state != Fate::Queued && self.parent.is_none_or(|p| p.state != Fate::Queued)
+    }
+}
+
+struct Entry {
+    /// The record the message is for, and the one of its session.
+    target: String,
+    session: String,
+    agent_id: Option<String>,
+    receipt: Receipt,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// When a mod last asked for a session's messages, by the session's record id.
+    asked: HashMap<String, u64>,
+    entries: VecDeque<Entry>,
+    next: u64,
+}
+
+#[derive(Default)]
+pub struct Steer(Mutex<Inner>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    text: String,
+    key: String,
+}
+
+/// The messages sent to one record, and why it takes no more when it does not.
+#[derive(Debug, Serialize)]
+pub struct Receipts {
+    pub steerable: bool,
+    pub reason: Option<&'static str>,
+    pub messages: Vec<Receipt>,
+}
+
+/// The mod's request: its session, and everything it still holds with its fate so far.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Ask {
+    session_id: String,
+    held: Vec<Held>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Held {
+    id: String,
+    agent: Fate,
+    parent: Option<Fate>,
+}
+
+/// A message on its way to the mod.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Handover {
+    id: String,
+    /// The sub-agent it is for; `None` for the session itself.
+    agent_id: Option<String>,
+    text: String,
+}
+
+fn refuse(status: StatusCode, message: impl Into<String>) -> ApiError {
+    ApiError::new(status, message)
+}
+
+fn find(registry: &Registry, id: &str) -> Result<ObservedSession, ApiError> {
+    registry
+        .get(id)
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such observed session"))
+}
+
+/// The record id of the session `record` belongs to, and the agent's own id when it is a
+/// sub-agent. The key says so: a session's `parent` may be one that merely started it.
+fn session_of(record: &ObservedSession) -> (String, Option<&str>) {
+    let session = format!("{}/{}/{}", record.host, record.harness, record.session_id);
+    let agent = record
+        .key
+        .strip_prefix(&session)
+        .and_then(|rest| rest.strip_prefix('/'));
+    (id_of(&session), agent)
+}
+
+impl Inner {
+    fn asks(&self, session: &str, now: u64) -> bool {
+        self.asked
+            .get(session)
+            .is_some_and(|at| now.saturating_sub(*at) <= STEER_SILENT.as_millis() as u64)
+    }
+
+    /// Why `record`, of the session `session`, cannot be steered.
+    fn reason(&self, record: &ObservedSession, session: &str, now: u64) -> Option<&'static str> {
+        if record.ended_at.is_some() {
+            Some("it has ended")
+        } else if !self.asks(session, now) {
+            Some("no running Claude Code with the owner-steer mod asks for its messages")
+        } else {
+            None
+        }
+    }
+
+    /// Drops what no longer belongs to a record, and settles what no mod can any more:
+    /// one that was fetched may have arrived, one that was not has not.
+    fn settle(&mut self, registry: &Registry, now: u64) {
+        self.asked.retain(|id, _| registry.get(id).is_some());
+        self.entries.retain(|e| registry.get(&e.target).is_some());
+        for i in 0..self.entries.len() {
+            let entry = &self.entries[i];
+            if entry.receipt.settled() || self.asks(&entry.session, now) {
+                continue;
+            }
+            let ended = registry
+                .get(&entry.session)
+                .is_none_or(|s| s.ended_at.is_some());
+            let fate = match (entry.receipt.taken_at, ended) {
+                (Some(_), _) => Fate::Unknown,
+                (None, true) => Fate::Missed,
+                // The host may only be out of reach.
+                (None, false) => continue,
+            };
+            let receipt = &mut self.entries[i].receipt;
+            for leg in [Some(&mut receipt.agent), receipt.parent.as_mut()] {
+                if let Some(leg) = leg.filter(|leg| leg.state == Fate::Queued) {
+                    leg.set(fate, now);
+                }
+            }
+        }
+    }
+}
+
+impl Steer {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues `message` for the record `id`; the same key and text again is the same message.
+    pub fn send(
+        &self,
+        registry: &Registry,
+        id: &str,
+        message: Message,
+        now: u64,
+    ) -> Result<Receipt, ApiError> {
+        let Message { text, key } = message;
+        if text.trim().is_empty() || text.len() > STEER_TEXT_MAX {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                format!("text must be 1 to {STEER_TEXT_MAX} bytes"),
+            ));
+        }
+        if key.is_empty() || key.len() > STEER_KEY_MAX {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                format!("key must be 1 to {STEER_KEY_MAX} bytes"),
+            ));
+        }
+        let record = find(registry, id)?;
+        let mut inner = self.lock();
+        inner.settle(registry, now);
+        let known = |e: &&Entry| e.target == record.id && e.receipt.key == key;
+        if let Some(entry) = inner.entries.iter().find(known) {
+            return if entry.receipt.text == text {
+                Ok(entry.receipt.clone())
+            } else {
+                Err(refuse(
+                    StatusCode::CONFLICT,
+                    "this key was used for another text",
+                ))
+            };
+        }
+        let (session, agent_id) = session_of(&record);
+        if let Some(reason) = inner.reason(&record, &session, now) {
+            return Err(refuse(
+                StatusCode::CONFLICT,
+                format!("cannot be steered: {reason}"),
+            ));
+        }
+        let waiting = |e: &&Entry| e.session == session && e.receipt.taken_at.is_none();
+        if inner.entries.iter().filter(waiting).count() >= STEER_WAITING_MAX {
+            return Err(refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many messages wait for this session",
+            ));
+        }
+        if inner.entries.len() >= STEER_MESSAGES_MAX {
+            let settled = inner.entries.iter().position(|e| e.receipt.settled());
+            let Some(oldest) = settled else {
+                return Err(refuse(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too many messages wait",
+                ));
+            };
+            inner.entries.remove(oldest);
+        }
+        inner.next += 1;
+        let queued = Leg {
+            state: Fate::Queued,
+            at: now,
+        };
+        let receipt = Receipt {
+            // Unique across restarts, so a mod never takes one for another.
+            id: format!("m_{now:x}_{:x}", inner.next),
+            key,
+            text,
+            at: now,
+            taken_at: None,
+            agent: queued,
+            parent: agent_id.is_some().then_some(queued),
+        };
+        inner.entries.push_back(Entry {
+            session,
+            agent_id: agent_id.map(str::to_owned),
+            target: record.id,
+            receipt: receipt.clone(),
+        });
+        Ok(receipt)
+    }
+
+    pub fn receipts(&self, registry: &Registry, id: &str, now: u64) -> Result<Receipts, ApiError> {
+        let record = find(registry, id)?;
+        let mut inner = self.lock();
+        inner.settle(registry, now);
+        let reason = inner.reason(&record, &session_of(&record).0, now);
+        Ok(Receipts {
+            steerable: reason.is_none(),
+            reason,
+            messages: inner
+                .entries
+                .iter()
+                .filter(|e| e.target == record.id)
+                .map(|e| e.receipt.clone())
+                .collect(),
+        })
+    }
+
+    /// Files what the mod says of the messages it holds, and hands over the others. A
+    /// message is offered until the mod says it holds it, so a lost answer loses nothing;
+    /// one it held and no longer lists was lost with the mod.
+    pub fn exchange(&self, registry: &Registry, host: &str, ask: &Ask, now: u64) -> Vec<Handover> {
+        // Only `host`'s own sessions: the id is made from the client's host.
+        let session = id_of(&format!("{host}/claude/{}", ask.session_id));
+        if registry.get(&session).is_none() {
+            return Vec::new();
+        }
+        let mut inner = self.lock();
+        inner.asked.insert(session.clone(), now);
+        inner.settle(registry, now);
+        let mut handover = Vec::new();
+        for entry in inner.entries.iter_mut().filter(|e| e.session == session) {
+            let receipt = &mut entry.receipt;
+            if let Some(held) = ask.held.iter().find(|h| h.id == receipt.id) {
+                receipt.taken_at.get_or_insert(now);
+                receipt.agent.set(held.agent, now);
+                if let Some((leg, state)) = receipt.parent.as_mut().zip(held.parent) {
+                    leg.set(state, now);
+                }
+            } else if receipt.taken_at.is_none() {
+                handover.push(Handover {
+                    id: receipt.id.clone(),
+                    agent_id: entry.agent_id.clone(),
+                    text: receipt.text.clone(),
+                });
+            } else {
+                for leg in [Some(&mut receipt.agent), receipt.parent.as_mut()] {
+                    if let Some(leg) = leg.filter(|leg| leg.state == Fate::Queued) {
+                        leg.set(Fate::Unknown, now);
+                    }
+                }
+            }
+        }
+        handover
+    }
+}
+
+/// A request body as `T`, or 400.
+pub fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "bad body"))
+}
+
+/// The page's two operations, behind the browser's floor (relative to `/api`).
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/observed/{id}/message", post(send))
+        .route("/observed/{id}/messages", get(receipts))
+}
+
+fn registry(app: &AppState) -> Result<&Registry, ApiError> {
+    match &app.observed {
+        Some(observed) => Ok(&observed.registry),
+        None => Err(refuse(StatusCode::NOT_FOUND, "no such observed session")),
+    }
+}
+
+async fn send(
+    AxumState(app): AxumState<AppState>,
+    Param(id): Param<String>,
+    Body(body): Body,
+) -> Result<Json<Receipt>, ApiError> {
+    let receipt = app
+        .steer
+        .send(registry(&app)?, &id, parse(&body)?, now_ms())?;
+    Ok(Json(receipt))
+}
+
+async fn receipts(
+    AxumState(app): AxumState<AppState>,
+    Param(id): Param<String>,
+) -> Result<Json<Receipts>, ApiError> {
+    Ok(Json(app.steer.receipts(registry(&app)?, &id, now_ms())?))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const SILENT: u64 = STEER_SILENT.as_millis() as u64;
+
+    struct World {
+        steer: Steer,
+        registry: Registry,
+        _dir: tempfile::TempDir,
+    }
+
+    /// The host `devbox` runs the session `s` and its sub-agent `a1`.
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::load(dir.path(), "hub", dir.path(), 0);
+        let w = World {
+            steer: Steer::default(),
+            registry,
+            _dir: dir,
+        };
+        w.event("SessionStart", json!({"source": "startup"}), 0);
+        w.event("SubagentStart", json!({"agent_id": "a1"}), 0);
+        w
+    }
+
+    impl World {
+        fn event(&self, name: &str, more: serde_json::Value, at: u64) {
+            let mut payload = json!({"session_id": "s", "hook_event_name": name, "cwd": "/x"});
+            let more = more.as_object().unwrap().clone();
+            payload.as_object_mut().unwrap().extend(more);
+            self.registry
+                .ingest(
+                    "devbox",
+                    json!({"harness": "claude", "payload": payload}),
+                    at,
+                )
+                .unwrap();
+        }
+
+        fn ask(&self, held: serde_json::Value, now: u64) -> Vec<String> {
+            let ask = json!({"sessionId": "s", "held": held});
+            let ask = serde_json::from_value(ask).unwrap();
+            self.steer
+                .exchange(&self.registry, "devbox", &ask, now)
+                .into_iter()
+                .map(|m| m.id)
+                .collect()
+        }
+
+        fn send(&self, id: &str, key: &str, now: u64) -> Result<Receipt, StatusCode> {
+            let message = Message {
+                text: "stop that".into(),
+                key: key.into(),
+            };
+            self.steer
+                .send(&self.registry, id, message, now)
+                .map_err(|e| axum::response::IntoResponse::into_response(e).status())
+        }
+
+        fn fates(&self, id: &str, now: u64) -> Vec<(Fate, Option<Fate>)> {
+            let Ok(receipts) = self.steer.receipts(&self.registry, id, now) else {
+                panic!("no receipts of {id}");
+            };
+            let fates = |r: &Receipt| (r.agent.state, r.parent.map(|p| p.state));
+            receipts.messages.iter().map(fates).collect()
+        }
+    }
+
+    fn session() -> String {
+        id_of("devbox/claude/s")
+    }
+
+    fn agent() -> String {
+        id_of("devbox/claude/s/a1")
+    }
+
+    #[test]
+    fn a_message_is_offered_until_the_mod_holds_it() {
+        let w = world();
+        w.ask(json!([]), 1);
+        let id = w.send(&agent(), "k", 2).unwrap().id;
+        assert_eq!(w.ask(json!([]), 3), std::slice::from_ref(&id));
+        // The answer was lost: it is offered again.
+        assert_eq!(w.ask(json!([]), 4), std::slice::from_ref(&id));
+        let held = json!([{"id": id, "agent": "queued", "parent": "queued"}]);
+        assert!(w.ask(held, 5).is_empty());
+        // The mod was loaded anew and forgot it: it may have arrived, so it is not sent twice.
+        assert!(w.ask(json!([]), 6).is_empty());
+        let lost = (Fate::Unknown, Some(Fate::Unknown));
+        assert_eq!(w.fates(&agent(), 7), [lost]);
+    }
+
+    #[test]
+    fn a_silent_mod_leaves_what_it_fetched_unknown_and_a_late_word_corrects_it() {
+        let w = world();
+        w.ask(json!([]), 1);
+        let id = w.send(&session(), "k", 1).unwrap().id;
+        let held = |agent: &str| json!([{"id": id, "agent": agent}]);
+        w.ask(held("queued"), 2);
+        assert_eq!(w.fates(&session(), 2 + SILENT), [(Fate::Queued, None)]);
+        assert_eq!(w.fates(&session(), 3 + SILENT), [(Fate::Unknown, None)]);
+        w.ask(held("handed"), 4 + SILENT);
+        assert_eq!(w.fates(&session(), 5 + SILENT), [(Fate::Handed, None)]);
+    }
+
+    #[test]
+    fn a_message_never_fetched_is_missed_once_its_session_has_ended() {
+        let w = world();
+        w.ask(json!([]), 1);
+        w.send(&agent(), "k", 1).unwrap();
+        // The host may be out of reach for a while.
+        let queued = (Fate::Queued, Some(Fate::Queued));
+        assert_eq!(w.fates(&agent(), 10 * SILENT), [queued]);
+        w.event("SessionEnd", json!({"reason": "other"}), 10 * SILENT);
+        let missed = (Fate::Missed, Some(Fate::Missed));
+        assert_eq!(w.fates(&agent(), 10 * SILENT), [missed]);
+    }
+
+    #[test]
+    fn waiting_messages_and_receipts_are_bounded() {
+        let w = world();
+        w.ask(json!([]), 1);
+        for i in 0..STEER_WAITING_MAX {
+            w.send(&agent(), &format!("k{i}"), 1).unwrap();
+        }
+        let refused = Err(StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(w.send(&session(), "more", 1), refused);
+        // The same message again takes no room.
+        assert!(w.send(&agent(), "k0", 1).is_ok());
+
+        let w = world();
+        for i in 0..=STEER_MESSAGES_MAX {
+            w.ask(json!([]), 1);
+            let id = w.send(&session(), &format!("k{i}"), 1).unwrap().id;
+            w.ask(json!([{"id": id, "agent": "handed"}]), 1);
+        }
+        let Ok(kept) = w.steer.receipts(&w.registry, &session(), 1) else {
+            panic!("no receipts");
+        };
+        assert_eq!(kept.messages.len(), STEER_MESSAGES_MAX);
+        assert_eq!(kept.messages[0].key, "k1");
+    }
+}
