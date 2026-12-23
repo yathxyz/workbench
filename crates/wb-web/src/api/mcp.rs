@@ -306,10 +306,12 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     m.insert("state".into(), plain(state).into());
     if matches!(state, SessionState::Done | SessionState::Idle)
         && let Some(b) = (observed.iter())
-            .filter(|o| o.state == SessionState::Background)
             .filter(|o| o.wb_session.as_ref() == Some(&s.sid) && o.host == s.host)
             // A subagent inherits the hub session it runs in.
-            .find(|o| o.parent.is_none())
+            .filter(|o| o.parent.is_none())
+            // An older record may still be live: only the latest speaks for the agent.
+            .max_by_key(|o| o.last_at)
+            .filter(|o| o.state == SessionState::Background)
             .and_then(|o| o.background.as_ref())
     {
         put_background(&mut m, b);

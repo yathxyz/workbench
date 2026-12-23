@@ -15,7 +15,7 @@ import { ovlOff } from '../places/ring';
 import { MODE, toast } from '../shell/chrome';
 import { cmd } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits } from '../views/agents';
+import { meshBad, meshDoing, meshFlat, meshName, meshOpen, meshWants, OBS, obsWaits, sessObs } from '../views/agents';
 import { addrOf, backlinksOfTitle, FS_PREFIX, journalOpen, journalStep, linkEntity, linksLoad, linkTargets, notesLoad } from '../views/navigator';
 import { RV, rvQueue } from '../views/review';
 import { setView } from '../views/switch';
@@ -60,9 +60,7 @@ function adoptRoutedOrphan(e: DetachedPty): void {
 }
 // the status line: counts that are each a click to the matching place; the Attention query lists the same items
 export function attnItems(): RgEntry[] {
-  const items: RgEntry[] = [], mesh = meshFlat();
-  // The hub calls a session finished when its turn is over; the harness's own report knows of work it left running.
-  const working = new Set(mesh.filter(r => r.state === 'background').map(r => r.sess?.sid));
+  const items: RgEntry[] = [];
   for (const h of allHosts()) if (HOSTCONN[h.url]?.down) items.push({ key: FS_PREFIX + '@' + fsHostId(h) + ':~', name: '@' + h.name + ' unreachable', kind: 'iattn', attn: 'bad', dir: false, meta: 'host down', go: () => runCommand('wb-host-reconnect', h.url) });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.dead && live[n.id].backend!.exitReason !== 'hub_restart') items.push({ key: n.id, name: n.name + ' ended', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'shell exited' });
   for (const n of nodeList()) if (n.kind === 'term' && live[n.id]?.backend?.parked) items.push({ key: n.id, name: n.name + ' parked', kind: 'iattn', attn: 'bad', n, dir: false, meta: 'host unreachable' });
@@ -72,7 +70,8 @@ export function attnItems(): RgEntry[] {
     if (s.state === 'waiting_permission') items.push({ ...it, name: n.name + ' needs permission', attn: 'bad', meta: a?.pending?.find(p => p.kind === 'permission')?.title || '' });
     else if (s.state === 'waiting_input') items.push({ ...it, name: n.name + ' asks a question', attn: 'bad', meta: a?.pending?.[0]?.title || '' });
     else if (s.state === 'error') items.push({ ...it, name: n.name + ' failed', attn: 'bad', meta: s.fault?.message || a?.last?.error?.message || a?.last?.outcome || '' });
-    else if (s.state === 'done' && !working.has(n.id)) items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
+    // The hub calls a session finished when its turn is over; the harness's own report knows of work it left running.
+    else if (s.state === 'done' && sessObs(s)?.state !== 'background') items.push({ ...it, name: n.name + ' finished', attn: '', meta: agentLabel(n.agent) });
   }
   const det = agentsDetached().length; if (det) items.push({ key: 'attn:detached', name: det + ' agent' + (det === 1 ? '' : 's') + ' detached', kind: 'iattn', attn: '', dir: false, meta: 'Enter: revive all', go: () => runCommand('wb-revive-all-agents') });   // F-A14
   if (S) for (const s of Object.values(SESS)) if (availableOrphan(s))
@@ -81,7 +80,7 @@ export function attnItems(): RgEntry[] {
     const key = routedOrphanKey(e);
     items.push({ key, name: `Detached routed shell ${e.sid}`, kind: 'iattn', attn: 'bad', dir: false, meta: e.url, go: () => runCommand('wb-adopt-orphan', key) });
   }
-  for (const r of mesh.filter(obsWaits))   // F-A47: a session some harness reports; an agent card that waits is listed above. In a card, the card is the place
+  for (const r of meshFlat().filter(obsWaits))   // F-A47: a session some harness reports; an agent card that waits is listed above. In a card, the card is the place
     items.push({ key: 'obs:' + r.id, name: meshName(r) + ' ' + meshWants(r.state), kind: 'iattn', attn: 'bad', dir: false, meta: '@' + r.host + ' · ' + meshDoing(r), ...(r.card ? { n: r.card } : { go: () => meshOpen(r.id) }) });
   const due = RV.loaded ? rvQueue().dueNow.length : 0; if (due) items.push({ key: 'attn:review', name: due + ' card' + (due === 1 ? '' : 's') + ' due', kind: 'iattn', attn: '', dir: false, meta: 'review', go: () => runCommand('wb-view-review') });
   return items;

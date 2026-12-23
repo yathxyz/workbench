@@ -302,6 +302,19 @@ fn background_work_is_kept_as_the_last_stop_told_it() {
     send(T0 + 5, "Stop", left(&many)).unwrap();
     let b = top(&f.reg).background.unwrap();
     assert_eq!((b.total, b.tasks.len()), (50, OBS_BACKGROUND));
+
+    // One that was not shown keeps its age when it is.
+    send(T0 + 6, "Stop", left(&many[OBS_BACKGROUND..])).unwrap();
+    let b = top(&f.reg).background.unwrap();
+    assert!(b.tasks.iter().all(|t| t.since == T0 + 5), "{b:?}");
+    // The ages known are bounded too.
+    let ids: Vec<String> = (0..300).map(|i| format!("m{i}")).collect();
+    let many: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "shell")).collect();
+    send(T0 + 7, "Stop", left(&many)).unwrap();
+    f.reg.save().unwrap();
+    let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let seen = file["sessions"][0]["backgroundSeen"].as_object().unwrap();
+    assert_eq!(seen.len(), OBS_BACKGROUND_SEEN);
 }
 
 #[test]

@@ -2672,23 +2672,28 @@ async fn mcp_says_what_a_stopped_session_waits_on() {
         s
     };
     let hub = FakeHub::start();
-    hub.set_sessions(vec![finished("n1", "devbox"), finished("n2", "devbox")]);
+    hub.set_sessions(["n1", "n2", "n3"].map(|sid| finished(sid, "devbox")).into());
     let api = Api::without_hub(hub).await;
     api.web.wait_hub("up").await;
-    let stop = |sid: &str, wb: Value, tasks: Value| {
-        let ev = json!({"harness": "claude", "at": EPOCH, "wbSession": wb, "payload": {
+    let stop_at = |at: u64, sid: &str, wb: Value, tasks: Value| {
+        let ev = json!({"harness": "claude", "at": at, "wbSession": wb, "payload": {
             "session_id": sid, "hook_event_name": "Stop", "background_tasks": tasks}});
         api.req("POST", "/v1/events", AGENTS)
             .from(AGENTS_ADDR)
             .body(ev.to_string())
             .send()
     };
+    let stop = |sid: &str, wb: Value, tasks: Value| stop_at(EPOCH, sid, wb, tasks);
     let shell = json!([{"id": "b1", "type": "shell", "status": "running",
                         "description": "Run the tests", "command": "TOKEN=x cargo test"}]);
     let agents: Vec<Value> = (0..21)
         .map(|i| json!({"id": format!("a{i}"), "type": "subagent", "description": "Review"}))
         .collect();
-    assert_eq!(stop("s1", json!("n1"), shell).await.status, 204);
+    assert_eq!(stop("s1", json!("n1"), shell.clone()).await.status, 204);
+    // Two sessions in one hub session: the older one's work is not the current one's.
+    assert_eq!(stop("s4", json!("n3"), shell).await.status, 204);
+    let current = stop_at(EPOCH + 1, "s5", json!("n3"), json!([]));
+    assert_eq!(current.await.status, 204);
     assert_eq!(stop("s2", Value::Null, json!(agents)).await.status, 204);
     assert_eq!(stop("s3", json!("n2"), json!([])).await.status, 204);
 
@@ -2706,7 +2711,11 @@ async fn mcp_says_what_a_stopped_session_waits_on() {
         assert_eq!(s["state"], "waiting on a process", "{s}");
         assert_eq!(s["background"], work, "{s}");
     }
-    for s in [find("hub_session", "n2"), find("id", "n2")] {
+    for s in [
+        find("hub_session", "n2"),
+        find("id", "n2"),
+        find("id", "n3"),
+    ] {
         assert_eq!(s["state"], "finished its turn", "{s}");
         assert!(s.get("background").is_none(), "{s}");
     }

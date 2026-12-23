@@ -1451,7 +1451,7 @@ There are two tools, both annotated `readOnlyHint: true`, each answering one tex
 A session carries only the fields known of it: `id`, `kind`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `task`, `repo`, `branch`, `worktree`, `cwd`, `started_at`, `background`, `last_activity_at` (for a hub session in `agents`, the Summary's `updatedAt`, which a viewer attaching also moves; in `agent`, the time of its newest journal event), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
 `state` is §3.4.6's in plain words: `running` "working", `idle` "idle", `waiting_permission` "waiting for permission", `waiting_input` "waiting for an answer", `done` "finished its turn", `error` "failed", `detached` "stopped", `exited` "ended", `background` "waiting on a process", or "waiting on another agent" when all of the work is subagents or workflows.
 In that last state, `background: {as_of, tasks: [{type, description, first_seen}], cut?}` says what the session waits on as of its last stop; the work may have ended since.
-A hub session that is `done` or `idle` takes the state and `background` of the top-level observed session on its host that names it as `wbSession`, when that one is in `background`.
+A hub session that is `done` or `idle` takes the state and `background` of the top-level observed session on its host that names it as `wbSession`, the one with the latest `lastAt` if there are several, when that one is in `background`.
 Texts are put on one line and cut at a character boundary with `…`: messages and prompts to 400 bytes, activity lines to 300, the rest to 200. A document longer than 64 KiB once escaped as the text of the answer loses its last sessions or oldest activity lines, and `cut` says how many remain.
 
 **Binding an action to the session the client saw.**
@@ -1638,7 +1638,9 @@ The names in the codex column are those of the codex release the fixtures were t
 ```
 
 **Background work.** Claude Code's `Stop` lists the work still in flight in `background_tasks`.
-The record keeps each task's type (64 bytes), its description (240 bytes) and the time of the first stop that named its id, never the `command`, and no description that only repeats it.
+The record keeps each task's type (64 bytes), its description (240 bytes) and the time of the first stop that named its id, never the `command`, and no description that contains it.
+It knows that time for the first 256 tasks of a stop, though it shows `OBS_BACKGROUND`; a task whose id is longer than 128 bytes is ignored.
+The field is read from claude only.
 `agentsOnly` holds when every task is a `subagent` or a `workflow`.
 `background` is null when the list is empty or absent; a new turn, the end of the session and the session going on in another process clear it.
 No hook tells when a task ends, so it is what was true at `at`, and every reader is told so.

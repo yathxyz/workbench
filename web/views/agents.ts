@@ -32,6 +32,10 @@ export function obsSess(o: ObservedSession, hub = context.sessions.list().hub): 
   const s = hub[o.wbSession];
   return s && s.host === o.host ? s : null;
 }
+// What a hub session's own harness says of it: the latest of the records that name it, since an older one may still be live.
+export function sessObs(s: SessionSummary): ObservedSession | undefined {
+  return Object.values(OBS).filter(o => obsSess(o)?.sid === s.sid).sort((a, b) => b.lastAt - a.lastAt)[0];
+}
 export function obsPut(o: ObservedSession | undefined, was = o && OBS[o.id]?.state): void {
   if (!o?.id) return;
   OBS[o.id] = o; meshChanged();

@@ -28,6 +28,9 @@ pub const OBS_SESSIONS_MAX: usize = 256;
 pub const OBS_TEXT_MAX: usize = 2 << 10;
 pub const OBS_TAIL: usize = 20;
 pub const OBS_BACKGROUND: usize = 20;
+/// Of how many background tasks a record knows the age: more than it shows, as one not
+/// shown now may be at the next stop.
+const OBS_BACKGROUND_SEEN: usize = 256;
 pub const OBS_SWEEP: Duration = Duration::from_secs(10);
 pub const OBS_SAVE_EVERY: Duration = Duration::from_secs(5);
 pub const OBS_SILENT_END: Duration = Duration::from_secs(12 * 3600);
@@ -763,7 +766,7 @@ impl Inner {
                 s.tool = None;
                 take(&mut s.last_message, ev.text);
                 let seen = std::mem::take(&mut e.facts.background_seen);
-                for t in ev.background.iter().take(OBS_BACKGROUND) {
+                for t in ev.background.iter().take(OBS_BACKGROUND_SEEN) {
                     let since = seen.get(&t.id).copied().unwrap_or(at);
                     e.facts.background_seen.insert(t.id.clone(), since);
                 }

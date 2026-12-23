@@ -13,7 +13,7 @@ import { appPath } from '../core/urls';
 import { frWarnBeforeUnload } from '../pages/edwin';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits } from '../views/agents';
+import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits, sessObs } from '../views/agents';
 import { renderRanger } from '../views/navigator';
 import { renderOutline } from '../views/outline';
 import { VIEW } from '../views/switch';
@@ -97,8 +97,8 @@ type SessTimerFn = typeof sessChanged & { t?: number };
 type SessShownFn = typeof sessShown & { last?: string };
 export function sessShown(): void {
   statusRender(); meshRender(); graphMesh();
-  const shown = S ? nodeList().filter(n => n.kind === 'acp').map(n => n.id + ' ' + badgeOf(n) + ' ' + SESS[n.id]?.state).join('\n')
-    + '\n' + meshFlat().filter(r => obsWaits(r) || r.state === 'background' && r.card).map(r => r.id + ' ' + r.state + ' ' + r.title).join('\n') : '';   // the Attention list names these too (F-A47)
+  const shown = S ? nodeList().filter(n => n.kind === 'acp').map(n => n.id + ' ' + badgeOf(n) + ' ' + SESS[n.id]?.state + ' ' + (SESS[n.id] && sessObs(SESS[n.id])?.state)).join('\n')
+    + '\n' + meshFlat().filter(obsWaits).map(r => r.id + ' ' + r.sess?.sid + ' ' + r.state + ' ' + r.title).join('\n') : '';   // the Attention list names these too (F-A47)
   if (shown === (sessShown as SessShownFn).last) return;
   (sessShown as SessShownFn).last = shown; renderTree();
   if (VIEW === 'outline') renderOutline(); else if (VIEW === 'ranger') renderRanger();

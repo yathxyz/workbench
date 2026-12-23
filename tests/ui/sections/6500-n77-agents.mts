@@ -72,7 +72,7 @@ await section('N77', async () => {
     const listed = await D.waitForSelector(`#rg-cur .rg-row[data-key="obs:${ids.a1}"]`, { timeout: 8000 }).then(() => true, () => false);
     check('N77: an Attention list that is open takes a session that starts to wait', listed, JSON.stringify(await D.evaluate(() => [...document.querySelectorAll<HTMLElement>('#rg-cur .rg-row')].map(r => r.dataset.key))));
     // a claude session whose turn is over waits on the background work its last stop left
-    const claude = (payload: Record<string, unknown>) => report('near', { session_id: 'c1', cwd: '/srv/alpha', ...payload }, { harness: 'claude' });
+    const claude = (payload: Record<string, unknown>, more: Record<string, unknown> = {}) => report('near', { session_id: 'c1', cwd: '/srv/alpha', ...payload }, { harness: 'claude', ...more });
     const stop = (tasks: Record<string, unknown>[]) => claude({ hook_event_name: 'Stop', background_tasks: tasks });
     const said = async (state: SessionState, agentsOnly?: boolean) => {
       const id = await until(() => D.evaluate(({ state, agentsOnly }) => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1' && o.state === state && o.background?.agentsOnly === agentsOnly)?.id, { state, agentsOnly }), 8000);
@@ -96,7 +96,25 @@ await section('N77', async () => {
     const working = await said('running');
     await stop([]);
     const over = await said('done');
-    await claude({ hook_event_name: 'SessionEnd' });
+    // the open Attention list, with two agent cards the hub calls finished (made up here too): the one whose latest session waits is not in it
+    const cards = ['n77a', 'n77b'];
+    await D.evaluate(({ cards, host }) => {
+      const C = window.__canvas;
+      for (const sid of cards) { C.S.nodes[sid] = { id: sid, kind: 'acp', name: sid, agent: 'claude', x: 0, y: 0, w: 1, h: 1 }; C.SESS[sid] = { sid, kind: 'acp', host, state: 'done', alive: true }; }
+      C.setView('ranger'); C.rgGo('attn:');
+    }, { cards, host: await D.evaluate(() => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1')!.host) });
+    const finishedCards = () => D.evaluate(cards => [...document.querySelectorAll<HTMLElement>('#rg-cur .rg-row')].map(r => r.dataset.key).filter(k => cards.includes(k!)).join(), cards);
+    const lists = async (want: string) => await until(async () => await finishedCards() === want, 8000) ? want : 'not ' + want + ' but ' + await finishedCards();
+    const work = [{ id: 'b2', type: 'shell', status: 'running', description: 'Build' }], moves: string[] = [];
+    try {
+      await claude({ hook_event_name: 'Stop', background_tasks: work }, { wbSession: 'n77a' }); moves.push(await lists('n77b'));
+      await claude({ hook_event_name: 'Stop', background_tasks: work }, { wbSession: 'n77b' }); moves.push(await lists('n77a'));
+      await claude({ session_id: 'c2', hook_event_name: 'Stop', background_tasks: [] }, { wbSession: 'n77b' }); moves.push(await lists('n77a,n77b'));
+    } finally {
+      await D.evaluate(cards => { const C = window.__canvas; for (const sid of cards) { delete C.S.nodes[sid]; delete C.SESS[sid]; } }, cards);
+    }
+    check('N77: an open Attention list follows the work from one agent card to another, and only the latest session of a card speaks for it', moves.join(' | ') === 'n77b | n77a | n77a,n77b', JSON.stringify(moves));
+    await claude({ hook_event_name: 'SessionEnd' }); await claude({ session_id: 'c2', hook_event_name: 'SessionEnd' });
     check('N77: a session that stopped with background work says what it waits on as of that stop, and never the command',
       /waiting on a process as of \d\d:\d\d: Run the tests/.test(onProcess.sub) && /st-background/.test(onProcess.dot) && /As of its last stop, \d\d:\d\d; it may have ended since\.\s*shell: Run the tests, first seen \d\d:\d\d/.test(onProcess.detail) && !/TOKEN|finished/.test(onProcess.sub + onProcess.detail)
       && /waiting on another agent as of \d\d:\d\d: Review the diff/.test(onAgent.sub), JSON.stringify({ onProcess, onAgent }));
