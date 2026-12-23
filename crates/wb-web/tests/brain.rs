@@ -66,7 +66,10 @@ async fn upstream(req: Request) -> Response {
                     .into_response();
             }
             Some("q=unknown-token") => {
-                return (StatusCode::UNAUTHORIZED, Json(json!({"error": "bad token"})))
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error": "bad token"})),
+                )
                     .into_response();
             }
             Some("q=malformed") => return Json(json!({"not_tasks": []})).into_response(),

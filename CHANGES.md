@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A card opened as a focus tab from the scratch overlay keeps its place on the Board: a save wrote the place it had over the screen. Recent places also lists the place you left, so the Board is there after the first tab.
 - The agenda in Tasks works with Brain again. Workbench read the days as an object keyed by date, but Brain sends a list of `{date, tasks}`, so every agenda answered "Brain is unavailable". A task due and scheduled on the same day shows once, with both reasons.
 - An artifact can read the agenda, the journal and the flashcards due from Brain, once it declares the new `brain` capability and the owner allows it for that exact version on that device: `const brain = await wb.use("brain")`, then `brain.agenda({from, days})`, `brain.journal({date, to})` and `brain.due({limit})`. It cannot write. The journal and due cards come from the new `GET /api/brain/journal` and `GET /api/brain/due`; due cards need Brain 0.22, and both need a token that is not limited to tasks.
 - An artifact's HTML can declare its capabilities with `<meta name="wb-capabilities" content="brain db">`, so a page made from a file, from pasted HTML or from an Edwin page can ask for more, or for less, than the default set.

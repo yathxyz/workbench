@@ -43,6 +43,7 @@ export function focusGeometry(n: BoardNode) {
 }
 export function focusShow(id: string) {
   const n = S.nodes[id]; if (!n || n.kind === 'frame') return;
+  ringNote();   // the place being left, as setView does
   if (VIEW !== 'canvas') setView('canvas');
   const flight = camStop(false, id);
   if (!FOCUS.cur) FOCUS.saved = { ...(flight?.target ?? cam()) };

@@ -24,8 +24,8 @@ import { ovlHide, ringRecord } from '../places/ring';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
-import { hashRestore, RG } from '../views/navigator';
-import { syncArtifactViews } from '../views/switch';
+import { hashRestore, renderRanger, RG } from '../views/navigator';
+import { syncArtifactViews, VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ persistence
 export let saveT: number | null = null, camT: number | null = null;
@@ -383,7 +383,7 @@ export function boardAdopt(b: Board): void {
     if (focused) { focusRememberRect(focused); focusGeometry(focused); }
     refreshBlockCards();   // a page the other tab removed, restored or rewrote
     if (roChanged) scheduleCrossRefresh();   // backlinks and the views over the pages, as a local edit does
-    restack(); updateAllTitles(); renderTree(); renderLinks();
+    restack(); updateAllTitles(); renderTree(); renderLinks(); if (VIEW === 'ranger') renderRanger();
     for (const s of S.strokes) inkOwners.add(s.owner);
     inkOwners.forEach(renderInk);
     SAVE.lastJson = serialize();

@@ -6,7 +6,7 @@ import { GAP, KIND_GLYPH, placeAny, restack } from '../canvas/layout';
 import { pickClear, selectedNodes } from '../canvas/selection';
 import { $, el } from '../core/dom';
 import { BOOTED, live, nextZ, nodesEl, S } from '../core/state';
-import { FOCUS, focusHide, focusShow } from './focus';
+import { FOCUS, focusGeometry, focusHide, focusRememberRect, focusShow } from './focus';
 import { PERSP_NAMES, perspCur, perspSet } from './perspectives';
 import { leaderName, LEADERS } from '../shell/actions';
 import { toast } from '../shell/chrome';
@@ -94,6 +94,7 @@ function ovlPut(id: string) {   // one card back to the place it had before the 
   const n = S.nodes[id], s = OVL.saved[id]; delete OVL.saved[id]; live[id]?.el!.classList.remove('ovl');
   if (!n || !s) return;
   Object.assign(n, { x: s.x, y: s.y, w: s.w, h: s.h }); if (s.in && S.nodes[s.in]) n.in = s.in; else delete n.in; placeAny(n);
+  if (FOCUS.cur === id) { focusRememberRect(n); focusGeometry(n); }   // its tab stays, and closes onto this place
 }
 export function ovlHide() {
   if (!OVL.on) return;

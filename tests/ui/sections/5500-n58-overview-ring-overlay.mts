@@ -13,18 +13,19 @@ await section('N58', async () => {
       const f = C.addNode({ kind: 'frame', mode: 'free', name: 'n58-folder', in: null, x: 30000, y: 30000, w: 700, h: 500 });
       const a = C.addNode({ kind: 'sketch', name: 'n58-inside', in: f.id, x: 30040, y: 30060, w: 300, h: 200 });
       const o = C.addNode({ kind: 'sketch', name: 'n58-loose', in: null, x: 31000, y: 30000, w: 320, h: 240 });
-      C.pickClear(); (document.activeElement as HTMLElement | null)?.blur?.(); return [f.id, a.id, o.id]; });
-    const [f, a, o] = ids;
+      const e = C.addNode({ kind: 'frame', mode: 'free', name: 'n58-empty', in: null, x: 30000, y: 31000, w: 700, h: 500 });   // no card covers it in the overview
+      C.pickClear(); (document.activeElement as HTMLElement | null)?.blur?.(); return [f.id, a.id, o.id, e.id]; });
+    const [, a, o, e] = ids;
     const active = () => D!.evaluate(() => ({ id: window.__canvas.activeId, open: !!document.querySelector('#overview'), view: document.body.dataset.view, tab: window.__canvas.FOCUS.cur }));
     await leader(D, 'g');
     const boxes = await D.evaluate(ids => ids.map(id => document.querySelector(`#overview .ov-box[data-id="${id}"]`)?.classList.contains('f')), ids);
     await D.keyboard.type('n58-loosx'); await D.keyboard.press('Backspace');
     const hits = await D.evaluate(() => [...document.querySelectorAll<HTMLElement>('#overview .ov-box.hit')].map(b => b.dataset.id));
     await D.keyboard.press('Enter'); const found = await active();
-    await leader(D, 'g'); await D.locator(`#overview .ov-box[data-id="${f}"]`).click({ position: { x: 2, y: 2 } }); const folder = await active();
+    await leader(D, 'g'); await D.locator(`#overview .ov-box[data-id="${e}"]`).click({ position: { x: 2, y: 2 } }); const folder = await active();
     await leader(D, 'g'); await D.keyboard.press('Escape'); const stayed = await active();
     check('N58: leader g draws the Board with its folders and cards; letters mark the matches and Backspace takes one back; Enter goes to the match, a click to a folder, Esc stays',
-      boxes.join() === 'true,false,false' && hits.join() === o && found.id === o && !found.open && folder.id === f && !folder.open && stayed.id === f && !stayed.open,
+      boxes.join() === 'true,false,false,true' && hits.join() === o && found.id === o && !found.open && folder.id === e && !folder.open && stayed.id === e && !stayed.open,
       JSON.stringify({ boxes, hits, found, folder, stayed }));
 
     await D.evaluate(id => window.__canvas.focusOpen(window.__canvas.S.nodes[id]), a);
@@ -47,6 +48,12 @@ await section('N58', async () => {
     const after = await D.evaluate(id => window.__canvas.stashed(window.__canvas.S.nodes[id]), o), o1 = await rect(D, o);
     check('N58: leader m x puts a card in the scratch overlay (hidden on the Board); leader x shows it inside the view while a save keeps its place; leader x hides it at that place',
       hid && !shown.st && shown.inView && JSON.stringify(shown.saved) === JSON.stringify(o0) && after && JSON.stringify(o1) === JSON.stringify(o0), JSON.stringify({ hid, shown, after, o0, o1 }));
+    const inTab = await D.evaluate(id => { const C = window.__canvas, n = C.S.nodes[id], place = (m: BoardNode) => [m.x, m.y, m.w, m.h];
+      C.ovlToggle(); C.focusOpen(n); const saved = place(JSON.parse(C.serialize()).nodes[id]);
+      C.ovlToggle(); const stays = C.FOCUS.cur === id, hidden = place(JSON.parse(C.serialize()).nodes[id]);
+      C.focusClose(id); return { saved, stays, hidden, closed: place(n) }; }, o);
+    check('N58: a scratch card opened as a focus tab keeps its Board place in a save, when the overlay hides under it, and when the tab closes',
+      inTab.stays && [inTab.saved, inTab.hidden, inTab.closed].every(r => JSON.stringify(r) === JSON.stringify(o0)), JSON.stringify({ o0, ...inTab }));
     await D.evaluate(id => { const C = window.__canvas; C.pickClear(); C.activate(id); C.ovlSend(); }, o);   // out again
 
     const tid = (await newTerm(D, 'n58'))!; ids.push(tid);

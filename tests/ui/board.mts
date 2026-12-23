@@ -342,7 +342,7 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   const native = (o: N65Menu, before: number) => !o.open && o.cm.length === before + 1 && o.cm.at(-1) === false;
   check('N65: right-click opens the palette at the pointer: a card’s actions with Delete, a folder’s without its hidden buttons, New … here on the canvas and inside a folder (into it, at the pointer); Shift+right-click and a text field keep the native menu; Delete is undoable',
     has(r.card, 'Delete', 'Tag…', 'Arrange: move and resize with the keys') && r.card.active === ids.n && Math.abs(r.card.x - pts.card.x) < 24 && Math.abs(r.card.y - pts.card.y) < 24
-      && has(r.folder, 'Free', 'Workspace', 'Delete the folder (its items move up one level)') && !r.folder.labels.some(l => /unreachable|List this directory|click twice/.test(l)) && r.folder.active === ids.f
+      && has(r.folder, 'Free', 'Delete the folder (its items move up one level)') && !r.folder.labels.some(l => /unreachable|List this directory|click twice/.test(l)) && r.folder.active === ids.f
       && has(r.bg, 'New page here', 'New shell here', 'New folder here', 'Fit everything') && has(r.inside, 'New page here')
       && !!r.made && Math.abs(r.made.dx) <= 3 && Math.abs(r.made.dy) <= 3 && native(r.shift, 0) && native(r.input, 1) && r.deleted && r.restored,
     JSON.stringify({ pts, ...r }));

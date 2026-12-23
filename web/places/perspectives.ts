@@ -38,7 +38,7 @@ function perspSnapshot(): void {
 // manual folder and rectangle, no derived folders or ghosts. A node made inside a derived folder goes home as in perspClear.
 export function manualNodesOf(nodes: Record<string, BoardNode>, snap: PerspSnapshot): Record<string, BoardNode> {
   const out: Record<string, BoardNode> = {};
-  for (const [id, f] of Object.entries(snap.frames)) out[id] = f;
+  for (const [id, f] of Object.entries(snap.frames || {})) out[id] = f;   // an old saved board can lack them
   for (const n of Object.values(nodes)) {
     if (n.kind === 'ghost' || (n.kind === 'frame' && n.derived) || out[n.id]) continue;
     const c = { ...n };
@@ -54,8 +54,9 @@ export function manualNodesOf(nodes: Record<string, BoardNode>, snap: PerspSnaps
 // What a save writes as nodes: a card shown in a focus tab keeps its place on the canvas, and a perspective's layout gives
 // way to the Board's.
 export function manualNodes() {
-  let nodes = ovlNodes(S.nodes); const f = FOCUS.cur && FOCUS.rect && nodes[FOCUS.cur];
+  let nodes = S.nodes; const f = FOCUS.cur && FOCUS.rect && nodes[FOCUS.cur];
   if (f) nodes = { ...nodes, [f.id]: { ...f, ...FOCUS.rect } };
+  nodes = ovlNodes(nodes);   // last: a tab opened from the scratch overlay remembers the card's place over the screen
   return perspCur() !== 'manual' && S.manual ? manualNodesOf(nodes, S.manual) : nodes;
 }
 export function perspClear(): void {
@@ -125,6 +126,7 @@ export function perspSet(p: PerspName, quiet?: boolean): void {
   if (p === 'link' && !PERSP.linkRoot) { const n = n0(); const e = n && n.kind === 'buffer' ? n.name : (linkEntities().map(e => [e, linkTargets(e).length] as const).sort((a, b) => b[1] - a[1])[0] || [])[0]?.title; if (!e) { toast('No page links to another yet.'); return; } PERSP.linkRoot = e; }
   const cur = perspCur(); if (cur === p) { if (!quiet) toast('Already in the ' + p + ' perspective.'); return; }
   if (BOOTED) PERSP.cams[cur] = { ...cam() };
+  ringNote();   // the place being left
   perspSwitch(p);
   if (BOOTED) {   // each perspective keeps its own camera
     const c = PERSP.cams[p]; if (c) { Object.assign(cam(), c); applyCam(); }
