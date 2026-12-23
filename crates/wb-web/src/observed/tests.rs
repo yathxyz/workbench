@@ -1904,3 +1904,38 @@ fn eviction_takes_a_parent_of_the_living_after_the_other_ended() {
     let a1 = by_key(&f.reg, "devbox/claude/s1/a1");
     assert_eq!(by_key(&f.reg, "devbox/claude/s1/a2").parent, Some(a1.id));
 }
+
+#[test]
+fn a_worker_that_comes_back_closes_no_circle() {
+    let f = fx();
+    let up = |agent: Option<&str>| json!({"harness": "claude", "session_id": "s1", "agent_id": agent});
+    let send = |at: u64, hook: &str, agent: Option<&str>, parent: Value| {
+        let more = json!({"agent_id": agent, "agent_type": "x", "prompt": "go"});
+        let mut ev = claude("s1", at, hook, more);
+        ev["parent"] = parent;
+        f.reg.ingest(HOST, ev, NOW).unwrap();
+    };
+    f.process(PID, START);
+    let keep = OBS_ENDED_KEEP.as_millis() as u64;
+    send(T0, "UserPromptSubmit", None, Value::Null);
+    send(T0 + 1, "SubagentStart", Some("a"), up(None));
+    send(T0 + 2, "SubagentStart", Some("b"), up(Some("a")));
+    send(T0 + 3, "SubagentStop", Some("a"), Value::Null);
+    send(T0 + 1000, "SubagentStop", Some("b"), Value::Null);
+    f.reg.sweep(T0 + 10 + keep);
+    assert_eq!(f.reg.list().len(), 2);
+    // The session says that the helper of its lost helper started it.
+    send(T0 + 1001, "UserPromptSubmit", None, up(Some("b")));
+    send(T0 + 1002, "PreToolUse", Some("a"), Value::Null);
+    let all = f.reg.list();
+    for s in &all {
+        let mut at = s;
+        for _ in 0..all.len() {
+            match all.iter().find(|p| Some(&p.id) == at.parent.as_ref()) {
+                Some(up) => at = up,
+                None => break,
+            }
+        }
+        assert!(!all.iter().any(|p| Some(&p.id) == at.parent.as_ref()), "{} is in a circle", s.key);
+    }
+}

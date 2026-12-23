@@ -433,3 +433,25 @@ fn a_report_can_name_the_helper_that_started_it() {
     assert_eq!(worker("x", "c"), Some("1a1a1".into()));
     assert_eq!(worker("y", "nobody"), Some("1f".into()));
 }
+
+#[test]
+fn what_a_report_says_goes_before_what_a_call_says() {
+    let f = fx();
+    hook(&f.reg, None, "UserPromptSubmit", json!({"prompt": "go"}));
+    for agent in ["a", "b"] {
+        hook(&f.reg, Some(agent), "SubagentStart", json!({}));
+    }
+    // The turn of a helper is over before the one it started reports.
+    for worker in ["c", "d"] {
+        let [_, after] = call(&f.reg, Some("b"), worker, worker);
+        hook(&f.reg, Some("b"), "PostToolUse", after);
+    }
+    hook(&f.reg, Some("b"), "SubagentStop", json!({}));
+    hook(&f.reg, Some("c"), "SubagentStart", json!({}));
+    assert_eq!(place_of(&f.reg, "c"), "1b1<1b");
+    let payload = json!({"session_id": "s", "agent_id": "d", "hook_event_name": "SubagentStart"});
+    let parent = json!({"harness": "claude", "session_id": "s", "agent_id": "a"});
+    let event = json!({"harness": "claude", "at": 9, "parent": parent, "payload": payload});
+    f.reg.ingest("h", event, 9).unwrap();
+    assert_eq!(place_of(&f.reg, "d"), "1a1<1a");
+}

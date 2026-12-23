@@ -423,8 +423,8 @@ fn observed_entry(s: &ObservedSession, helpers: &HashMap<&str, usize>) -> Entry 
     let mut m = Map::new();
     m.insert("id".into(), s.id.clone().into());
     m.insert("kind".into(), "observed".into());
-    put(&mut m, "number", s.number.as_deref(), FIELD_MAX);
-    put(&mut m, "spoken", s.spoken.as_deref(), FIELD_MAX);
+    put(&mut m, "number", s.number.as_deref(), usize::MAX);
+    put(&mut m, "spoken", s.spoken.as_deref(), usize::MAX);
     put(&mut m, "title", Some(&s.title), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&s.harness), FIELD_MAX);

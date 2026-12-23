@@ -189,7 +189,7 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
   set('.mesh-repo', showProject ? meshShort(r.repo.split('/').pop()!) + ' · ' : '', r.repo);
   set('.mesh-worktree', worktree ? meshShort(worktree) + ' · ' : '', r.worktree || '');
   set('.mesh-branch', branch ? meshShort(branch) + ' · ' : '', r.branch || '');
-  const toggle = $('.mesh-collapse', row) as HTMLButtonElement, collapsed = MESH.collapsed.has(r.id), descendants = meshFlat(r.kids).filter(k => MESH.ended || k.live || k.holds || k.id === MESH.open);
+  const toggle = $('.mesh-collapse', row) as HTMLButtonElement, collapsed = MESH.collapsed.has(r.id), descendants = meshFlat(r.kids).filter(shown);
   const label = (collapsed ? 'Expand' : 'Collapse') + ' descendants';
   toggle.toggleAttribute('hidden', !descendants.length); meshRowText(toggle, collapsed ? '▸' : '▾');
   meshAttr(toggle, 'title', label); meshAttr(toggle, 'aria-label', label); meshAttr(toggle, 'aria-expanded', String(!collapsed));
@@ -459,11 +459,13 @@ function meshFocus(): void {
 function meshEnter(): void {
   $('#v-agents')!.classList.add('detail-open'); meshRender(true); meshFocus();
 }
+const holdsOpen = (r: MeshRow): boolean => r.id === MESH.open || r.kids.some(holdsOpen);
+// An ended row shows on request, and else only as the open one or as a parent of one that shows.
+const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.holds || holdsOpen(r);
 export function meshRender(commit = false): void {
   const box = $('#mesh-list');
   if (!box || VIEW !== 'agents' || context.signal.aborted || agentTree.active()) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
-  const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.holds || r.id === MESH.open;
   const target = openedTarget;
   const all = meshRows(target?.kind !== 'observed' ? target?.id : undefined), flat = meshFlat(all), waiting = new Map<string, boolean>(), groups = new Map<string | null, MeshRow[]>();
   if (target) MESH.open = flat.find(r => targetRow(r, target))?.id ?? null;
@@ -471,7 +473,7 @@ export function meshRender(commit = false): void {
     const cached = waiting.get(r.id); if (cached != null) return cached;
     const value = meshBad(r) || r.kids.some(waits); waiting.set(r.id, value); return value;
   };
-  const rank = (r: MeshRow) => waits(r) ? 0 : !r.live && !r.holds ? 3 : r.state === 'running' || r.state === 'background' ? 1 : 2;
+  const rank = (r: MeshRow): number => waits(r) ? 0 : !r.live ? Math.min(3, ...r.kids.map(rank)) : r.state === 'running' || r.state === 'background' ? 1 : 2;
   const order = (a: MeshRow, b: MeshRow) => rank(a) - rank(b) || b.since - a.since || a.id.localeCompare(b.id);
   const byTask = meshByTask.checked;
   for (const r of all.filter(shown).sort((a, b) => (byTask ? Number(!a.task) - Number(!b.task) : 0) || order(a, b))) {
@@ -553,7 +555,13 @@ export function openSessionTarget(t: JsonObject): void {
 // The graph follows the mesh: a session that starts or ends moves the layout, a change of state or title only redraws.
 export function graphMesh(): void {
   if (VIEW !== 'graph' || !INFO?.mesh || !($('#g-mesh') as HTMLInputElement).checked) return;
-  const rows = meshFlat().filter(r => r.live), topo = rows.map(r => [r.id, r.host, r.repo, r.parent || '', r.card?.id || ''].join(' ')).join('\n'), sig = topo + '\n' + rows.map(r => r.state + ' ' + r.title).join('\n');
+  const rows: MeshRow[] = [], places: string[] = [];
+  const walk = (r: MeshRow, up: string) => {
+    if (r.live) { rows.push(r); places.push([r.id, r.host, r.repo, up, r.card?.id || ''].join(' ')); }
+    r.kids.forEach(k => walk(k, r.live ? r.id : up));
+  };
+  meshRows().forEach(r => walk(r, ''));
+  const topo = places.join('\n'), sig = topo + '\n' + rows.map(r => r.state + ' ' + r.title).join('\n');
   const sel = rows.find(r => 'mesh:' + r.id === G.sel), pre = sel && $('#g-card pre');
   if (sig !== MESH.graph) { const moved = topo !== MESH.topo; MESH.graph = sig; MESH.topo = topo; graphRebuild(moved); if (G.sel && (moved || G.sel.startsWith('mesh:'))) graphSelect(G.sel); }   // the open card names its neighbours
   else if (sel && pre && pre.textContent !== meshText(sel)) pre.textContent = meshText(sel);   // its text in place: the card's buttons stay under the pointer

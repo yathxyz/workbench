@@ -427,7 +427,8 @@ struct Facts {
     /// The parent is the one that started this worker, not only the session it is in.
     #[serde(default)]
     placed: bool,
-    /// Its calls of this turn that start a worker, until that worker reports.
+    /// Its calls that start a worker, until that worker reports: those of this turn, and
+    /// those whose result has named the worker.
     #[serde(default)]
     calls: Vec<Call>,
     /// When each background task of the last stop was first reported, by its id: a task
@@ -471,7 +472,8 @@ impl Entry {
         }
         if self.facts.turn != Turn::Running {
             s.doing = None;
-            self.facts.calls.clear();
+            // What a result has named can still report.
+            self.facts.calls.retain(|c| c.agent.is_some());
         }
         s.project = s
             .project_root
@@ -771,7 +773,7 @@ impl Inner {
     fn apply(&mut self, host: &str, harness: &str, env: Envelope, mut ev: Event) {
         let top_key = format!("{host}/{harness}/{}", ev.session_id);
         let parent_key = ev.agent_id.is_some().then(|| top_key.clone());
-        let blank = ObservedSession::blank(
+        let mut blank = ObservedSession::blank(
             host,
             harness,
             &ev.session_id,
@@ -780,7 +782,8 @@ impl Inner {
         );
         let key = blank.key.clone();
         let at = env.at;
-        if !self.records.contains_key(&key) {
+        let new = !self.records.contains_key(&key);
+        if new {
             // Claude Code sends a stop without a type, and nothing else, for what it does
             // by itself, such as shortening a conversation: that is no worker.
             let typed = ev.agent_type.as_ref().is_some_and(|t| !t.is_empty());
@@ -788,14 +791,17 @@ impl Inner {
                 return;
             }
             self.shrink(host, OBS_SESSIONS_MAX - 1);
+            // One that comes back can by now be above its own session.
+            let fits = |p: &String| self.accepts_parent(&blank.id, p);
+            blank.parent = blank.parent.take().filter(fits);
             let facts = Facts::default();
             self.records.insert(key.clone(), Entry { s: blank, facts });
-            if let Some(agent) = &ev.agent_id {
-                self.meet(&top_key, &key, agent, ev.agent_type.as_deref());
-            }
         }
         if let Some(value) = &env.parent {
             self.take_parent(host, &top_key, &key, value);
+        }
+        if let Some(agent) = ev.agent_id.as_deref().filter(|_| new) {
+            self.meet(&top_key, &key, agent, ev.agent_type.as_deref());
         }
         let Some(e) = self.records.get_mut(&key) else {
             return;
@@ -1015,7 +1021,7 @@ impl Inner {
             // One that names a helper not known here says no more than the session does.
             let agent = value.get("agent_id").is_some_and(|a| !a.is_null());
             if session == top && (known.is_some() || !agent) {
-                self.place(key, &known.unwrap_or(session));
+                self.place(key, &known.unwrap_or(session), true);
             }
             return;
         }
@@ -1027,8 +1033,9 @@ impl Inner {
         }
     }
 
-    /// Puts the worker `key` below the agent `parent` that started it, once.
-    fn place(&mut self, key: &str, parent: &str) {
+    /// Puts the worker `key` below the agent `parent` that started it: once, if that is
+    /// `sure`.
+    fn place(&mut self, key: &str, parent: &str, sure: bool) {
         let parent = id_of(parent);
         let Some(e) = self.records.get(key).filter(|e| !e.facts.placed) else {
             return;
@@ -1037,7 +1044,7 @@ impl Inner {
             return;
         }
         if let Some(e) = self.records.get_mut(key) {
-            e.facts.placed = true;
+            e.facts.placed = sure;
             e.s.parent = Some(parent);
             self.touch(key);
         }
@@ -1086,11 +1093,7 @@ impl Inner {
         };
         let one_caller = fitting.iter().all(|(k, ..)| **k == caller);
         if one_caller {
-            let parent = id_of(&caller);
-            if let Some(e) = self.records.get_mut(key) {
-                e.s.parent = Some(parent);
-                e.facts.placed = sure;
-            }
+            self.place(key, &caller, sure);
         }
         if named && let Some(from) = self.records.get_mut(&caller) {
             let call = from.facts.calls.remove(i);
@@ -1129,15 +1132,17 @@ impl Inner {
             let Some(agent) = starts.agent else { return };
             let worker = format!("{top}/{agent}");
             if self.records.contains_key(&worker) {
-                self.place(&worker, caller);
+                self.place(&worker, caller, true);
                 return self.introduce(&worker, call, true);
             }
             call.agent = Some(agent);
         }
-        if let Some(from) = self.records.get_mut(caller)
-            && from.facts.calls.len() < OBS_STARTING
-        {
-            from.facts.calls.push(call);
+        if let Some(from) = self.records.get_mut(caller) {
+            let calls = &mut from.facts.calls;
+            if calls.len() == OBS_STARTING {
+                calls.remove(0);
+            }
+            calls.push(call);
         }
     }
 
@@ -1371,7 +1376,7 @@ impl Registry {
         };
         let parent = parent.map_or_else(|| top.to_owned(), |p| format!("{top}/{p}"));
         if inner.records.contains_key(&parent) {
-            inner.place(&key, &parent);
+            inner.place(&key, &parent, true);
         }
     }
 

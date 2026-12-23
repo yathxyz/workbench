@@ -36,7 +36,8 @@ async fn ingest(
     let before = runs_in.as_deref().and_then(|sid| api.app.title_of(sid));
     let here = host == api.app.cfg.host;
     let place = if here { place(&event) } else { None };
-    if here && event["harness"] == "claude" && event["payload"]["agent_id"].is_string() {
+    let told = event["parent"]["agent_id"].is_string();
+    if here && !told && event["harness"] == "claude" && event["payload"]["agent_id"].is_string() {
         let app = api.app.clone();
         let registry = api.registry.clone();
         let look = move || {
