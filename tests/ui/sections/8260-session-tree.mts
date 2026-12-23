@@ -29,7 +29,7 @@ await section('Read the exact observed worker, without attaching', async () => {
   const press = async (...keys: string[]) => { for (const key of keys) await page.keyboard.press(key); };
   try {
     fs.mkdirSync(children, { recursive: true });
-    append(root, message('user', 'Old question'), message('assistant', 'Old answer'), message('user', 'Review the patch'),
+    append(root, message('user', 'Old question'), message('assistant', 'Old answer'), message('user', 'Review the patch', { uuid: 'review' }),
       call('Edit', 'edit', { file_path: 'config.toml' }), result('edit', 'Read-only file', true),
       call('Bash', 'shell', { command: 'printf test' }), result('shell', 'literal <button>\n' + 'x'.repeat(540) + ' end of output'),
       ...spawn('alpha'), call('AskUserQuestion', 'ask', { questions: ['Keep this change?'] }), message('assistant', 'Current answer'));
@@ -104,6 +104,18 @@ await section('Read the exact observed worker, without attaching', async () => {
       await phone.locator('.at-notice').filter({ hasText: 'The linked entry is not in this transcript' }).waitFor();
       check('A link to an entry that is gone says so and shows the end', await phone.locator(row(25) + '[aria-selected=true]').isVisible());
     } finally { await phone.close(); }
+    await press('g', 'g'); await point(1); await press(']', 'q'); await point(3);
+    const note = page.locator('.at-notice'), polls = (url: URL) => url.pathname.endsWith('/tree') && url.searchParams.has('since');
+    await page.route(polls, route => route.fulfill({ status: 503 }));
+    await note.filter({ hasText: /\S/ }).waitFor({ timeout: 12000 });
+    await page.unroute(polls);
+    await note.filter({ hasNotText: /\S/ }).waitFor({ state: 'attached', timeout: 12000 });
+    check('A failed update is reported until the next one succeeds', await page.locator(row(3) + '[aria-selected=true]').isVisible());
+    fs.writeFileSync(root + '.new', JSON.stringify(message('user', 'Earlier question')) + '\n' + fs.readFileSync(root, 'utf8'));
+    fs.renameSync(root + '.new', root);
+    await page.locator(row(4) + '[aria-selected=true]').waitFor({ timeout: 12000 });
+    check('A replaced transcript keeps the reader on the same entry at its new position',
+      (await page.locator(row(4)).textContent())?.includes('Review the patch') && !(await note.textContent())?.includes('is gone'));
   } finally {
     await page.close(); await post('SessionEnd'); fs.rmSync(bucket, { recursive: true, force: true });
   }
