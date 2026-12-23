@@ -505,6 +505,12 @@ impl Brain {
         } else {
             error
         };
+        // The browser reads 401 as its own sign-in having ended, not as a refusal of the server's token.
+        let status = if status == StatusCode::UNAUTHORIZED {
+            StatusCode::FORBIDDEN
+        } else {
+            status
+        };
         Err(Error::Refused(status, error))
     }
 

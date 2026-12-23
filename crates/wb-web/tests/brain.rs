@@ -65,6 +65,10 @@ async fn upstream(req: Request) -> Response {
                 )
                     .into_response();
             }
+            Some("q=unknown-token") => {
+                return (StatusCode::UNAUTHORIZED, Json(json!({"error": "bad token"})))
+                    .into_response();
+            }
             Some("q=malformed") => return Json(json!({"not_tasks": []})).into_response(),
             Some("q=large") => return "x".repeat((16 << 20) + 1).into_response(),
             other => panic!("unexpected task-list query: {other:?}"),
@@ -160,6 +164,14 @@ async fn brain_proxies_only_the_task_route_contract() {
     assert_eq!(agenda["overdue"][0]["why"], "scheduled");
     assert!(agenda["overdue"][0].get("day").is_none());
     assert!(agenda["next"][0].get("why").is_none());
+
+    // Not 401, which the browser takes for the end of its own sign-in.
+    let response = web
+        .req("GET", "/api/brain/tasks?q=unknown-token")
+        .send()
+        .await;
+    assert_eq!(response.status, 403);
+    assert_eq!(response.json(), json!({"error": "bad token"}));
 
     let patch = format!("/api/brain/tasks/{ID}");
     let response = web
