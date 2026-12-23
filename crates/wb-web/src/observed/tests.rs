@@ -1951,6 +1951,7 @@ fn a_worker_that_comes_back_closes_no_circle() {
         let more = json!({"agent_id": agent, "agent_type": "x", "prompt": "go"});
         let mut ev = claude("s1", at, hook, more);
         ev["parent"] = parent;
+        ev["wbSession"] = "w1".into();
         f.reg.ingest(HOST, ev, NOW).unwrap();
     };
     f.process(PID, START);
@@ -1965,6 +1966,8 @@ fn a_worker_that_comes_back_closes_no_circle() {
     // The session says that the helper of its lost helper started it.
     send(T0 + 1001, "UserPromptSubmit", None, up(Some("b")));
     send(T0 + 1002, "PreToolUse", Some("a"), Value::Null);
+    let a = by_key(&f.reg, "devbox/claude/s1/a");
+    assert_eq!((a.parent, a.wb_session), (None, None));
     let all = f.reg.list();
     for s in &all {
         let mut at = s;

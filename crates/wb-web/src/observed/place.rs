@@ -41,15 +41,16 @@ pub(crate) fn place(event: &Value) -> Option<PathBuf> {
     (fits && !dir.starts_with("/tmp")).then(|| dir.to_owned())
 }
 
-/// The first absolute folder that `command` changes to.
+/// The first absolute folder that `command` changes to. A quoted one that holds a
+/// character that ends a command is passed over.
 fn changes_to(command: &str) -> Option<&str> {
     command
         .split([';', '&', '|', '(', '\n'])
         .filter_map(|part| part.trim_start().strip_prefix("cd "))
         .map(str::trim_start)
-        .map(|to| match to.chars().next() {
-            Some(q @ ('"' | '\'')) => to[1..].split(q).next().unwrap_or_default(),
-            _ => to.split([' ', '\t', ')']).next().unwrap_or_default(),
+        .filter_map(|to| match to.chars().next() {
+            Some(q @ ('"' | '\'')) => Some(to[1..].split_once(q)?.0),
+            _ => to.split([' ', '\t', ')']).next(),
         })
         .find(|to| to.starts_with('/'))
 }
@@ -104,6 +105,7 @@ mod tests {
         assert_eq!(cd("cd src && cd /srv/x"), "/srv/x");
         assert_eq!(cd("abcd /srv/x; ls"), "/home/a");
         assert_eq!(cd("cd '"), "/home/a");
+        assert_eq!(cd("cd '/srv/R&D' && make"), "/home/a");
         assert_eq!(call(json!({"file_path": "/srv/x/a.rs"})).unwrap(), "/srv/x");
         assert_eq!(call(json!({"command": "cd /tmp/x"})), None);
         // The main agent's own folder is reported as it is.
