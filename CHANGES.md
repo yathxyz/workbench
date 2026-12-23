@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A session selected in Agents right after its start stays selected when its first report arrives; the list used to jump to the first row.
+- An agent that gets its name while it is being opened in Agents keeps it. A copy sent a moment earlier could arrive later and put the old name back until the agent's next change.
 - Every session in Agents names its project on its row, and a helper does when it works in another project than the session that started it. Claude Code reports a helper in its parent's folder, so for helpers on the server's own host this goes by the folders their calls name. It is `worksIn` in `GET /v1/observed` and `works_in` in the MCP tools.
 - A session whose own turn is over while its helpers still work says "waiting for 3 helpers" and no longer "finished its turn", in Agents and in the MCP tools. A helper that has handed back its report has ended, also one in the foreground, which used to stay in the list as working.
 - Every agent session has a short permanent number, as in a slip box: 12 is a session, 12a its first worker, 12a1 that one's first. It stands before the title in Agents, in the finder and at the head of a session, and is `number` in the API and the MCP tools, with `spoken` ("12 Alpha 1") beside it. The finder, the MCP tool `agent` and the address `#agent-tree=12a` take it as written or as spoken: "12 alpha 1", "twelve bravo". Sessions that exist at the first start are numbered by age; the numbers are kept in `numbers.jsonl` in wb-web's state directory, which belongs in a backup.

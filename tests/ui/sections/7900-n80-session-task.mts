@@ -85,6 +85,19 @@ await section('N80', async () => {
       await hubRow.waitFor({ state: 'detached' });
       check('N80: a selected hub session stays selected, with its viewer, when its first report joins it',
         /(^| )on( |$)/.test(await row('joined').getAttribute('class') || '') && await viewer!.evaluate(e => e.isConnected));
+      const named = await until(async () => await row('joined').count() === 1);
+      const late = await P.evaluate(id => {
+        const { SESS, live } = window.__canvas, viewer = live.$agents!.backend as InstanceType<typeof window.__canvas.AcpBackend>, told = SESS[id];
+        viewer.setInfo({ ...told, title: 'before its name' } as AcpInfo);
+        const same = [SESS[id].title, viewer.sum!.title];
+        viewer.setInfo({ ...told, title: 'a later one', updatedAt: told.updatedAt + 1 } as AcpInfo);
+        const later = SESS[id].title;
+        viewer.setInfo({ ...told, updatedAt: told.updatedAt + 1 } as AcpInfo);
+        SESS[id] = viewer.sum = told;
+        return { same, later };
+      }, sid);
+      check('N80: a late copy of the same publication does not bring back the title from before, and a later one is taken',
+        named && late.same.every(t => t === 'N80 joined') && late.later === 'a later one', late);
       await P.getByRole('button', { name: 'Details', exact: true }).click();
       check('N80: the joined row and detail prefer the hub task to the observed task',
         !await hubRow.count() && await row('joined').locator('.mesh-task').textContent() === hub && await taskValue.locator('a').getAttribute('href') === hub);
