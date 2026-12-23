@@ -4,14 +4,12 @@ import { activate } from '../canvas/cards';
 import { renderLinks } from '../canvas/edges';
 import { KIND_GLYPH, placeAny, relayout, stashed } from '../canvas/layout';
 import { jumpNode } from '../canvas/nodes';
-import { reveal } from '../canvas/selection';
+import { jumpFolder, reveal } from '../canvas/selection';
 import { pdfLayout, pdfSoon } from '../cards/pdf';
 import { $, el } from '../core/dom';
 import { FR, live, S, VH, VW } from '../core/state';
 import { frFocus } from '../pages/edwin';
-import { deskReveal } from './desks';
 import { ringNote } from './ring';
-import { wsEnter } from './workspace';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { advanceViewFocusIntent, setView, VIEW, viewFocusIntent } from '../views/switch';
 
@@ -46,7 +44,6 @@ export function focusGeometry(n: BoardNode) {
 export function focusShow(id: string) {
   const n = S.nodes[id]; if (!n || n.kind === 'frame') return;
   if (VIEW !== 'canvas') setView('canvas');
-  deskReveal(n);
   const flight = camStop(false, id);
   if (!FOCUS.cur) FOCUS.saved = { ...(flight?.target ?? cam()) };
   else if (FOCUS.cur !== id) focusRestoreNode();
@@ -62,7 +59,7 @@ function focusRestoreNode() {
   L?.el!.classList.remove('focused'); document.body.classList.remove('focus');
   FOCUS.cur = null; FOCUS.rect = null;
 }
-export function focusOpen(n: BoardNode | null | undefined) { if (!n || n.kind === 'frame') return wsEnter(n); if (!FOCUS.tabs.includes(n.id)) FOCUS.tabs.push(n.id); focusShow(n.id); }
+export function focusOpen(n: BoardNode | null | undefined) { if (!n) return; if (n.kind === 'frame') return jumpFolder(n); if (!FOCUS.tabs.includes(n.id)) FOCUS.tabs.push(n.id); focusShow(n.id); }
 // Enter on the active card puts the keyboard in it where it stands: a shell's cursor, an agent's composer, a page's
 // text, a web card's address. A card that is off screen, in a closed deck or drawn as a far-zoom snapshot is brought
 // into view at reading size first. A card with no text input opens as a focus tab, as Shift-Enter does for any card.

@@ -1,4 +1,4 @@
-import { DESK, dirty } from '../board/persistence';
+import { dirty } from '../board/persistence';
 import { inkBox } from '../board/tools';
 import { animateTo, camTarget, leaveFocus, pushHistory, s2w } from './camera';
 import { activate, badgeOf, dragWith, renderTree, updateAllTitles } from './cards';
@@ -10,8 +10,7 @@ import { addNode, removeCards } from './nodes';
 import { clearRemoval, ignoreRemoval, rememberRemoval } from './removal';
 import { arrowEnds, removeGeometry, renderShapes, shapeHidden } from './shapes';
 import { $, el, HDR } from '../core/dom';
-import { frameList, live, S, shapesSvg, viewport } from '../core/state';
-import { deskColumnsAfter, deskReveal } from '../places/desks';
+import { activeId, frameList, live, S, shapesSvg, viewport } from '../core/state';
 import { fsDrop, hostKey, hostOf } from '../places/filesystem';
 import { PERSP, perspCur } from '../places/perspectives';
 import { toast } from '../shell/chrome';
@@ -34,6 +33,8 @@ export function pickToggle(id: string, on?: boolean) {
   live[id]?.el!.classList.toggle('picked', on); pickChip();
 }
 export function pickClear() { for (const id of PICKED) live[id]?.el!.classList.remove('picked'); PICKED.clear(); SEL.strokes.clear(); SEL.shapes.clear(); renderPicked(); pickChip(); }
+// What a command on the selection acts on: the picked items, else the active one.
+export function selectedNodes(): BoardNode[] { return (PICKED.size ? [...PICKED] : activeId ? [activeId] : []).map(id => S.nodes[id]).filter(Boolean); }
 export function pickChip() {
   const c = $('#pick-chip'); if (!c) return;
   const ids = [...PICKED].filter(id => S.nodes[id]), ns = SEL.strokes.size, nh = SEL.shapes.size;
@@ -43,8 +44,8 @@ export function pickChip() {
   const show = (act: string, on: boolean) => { const b = $(`[data-act=${act}]`, c); if (b) b.hidden = !on; };
   show('compact', ids.length > 0); show('sketch', ns > 0); show('png', ns > 0); show('svg', ns > 0);
 }
-// Hidden ink is not picked or erased: the Board's loose ink on a desk, a hidden card's ink.
-export const inkHidden = (st: Stroke) => st.owner ? !!S.nodes[st.owner] && stashed(S.nodes[st.owner]) : !!DESK.cur;
+// A hidden card's ink is not picked or erased.
+export const inkHidden = (st: Stroke) => !!st.owner && !!S.nodes[st.owner] && stashed(S.nodes[st.owner]);
 // everything whose box lies fully inside the world rectangle a..b: cards and folders (tab included), ink strokes (board or
 // folder ink; ink anchored to a page line stays), drawn shapes (an arrow needs both ends inside)
 export function pickInRect(a: BoardPoint, b: BoardPoint) {
@@ -178,7 +179,7 @@ export function compact(which: 'selection' | 'all') {
   toast(`Compacted ${ids ? ids.length + ' item(s)' : 'the board'}. Ctrl-Z undoes.`);
 }
 // Show something that sits inside stacked folders: spread each enclosing deck, outermost first.
-export function reveal(n: BoardNode) { deskReveal(n); for (const a of ancestors(n).reverse()) if (a.mode === 'stack') setMode(a, a.prevMode || 'free', true); }
+export function reveal(n: BoardNode) { for (const a of ancestors(n).reverse()) if (a.mode === 'stack') setMode(a, a.prevMode || 'free', true); }
 function slotOrder(t: FrameNode, n: BoardNode, w: BoardPoint) {
   renumber(t);
   const sib = kidsOf(t.id).filter(k => k !== n).sort(byOrder);
@@ -232,7 +233,7 @@ export function startFolderDrag(ev: PointerEvent, handle: HTMLElement, n: FrameN
   const inside = new Set([n.id, ...descendants(n.id).map(d => d.id)]);
   const shapes = S.shapes.filter(s => s.type !== 'arrow' && (s.in ? inside.has(s.in) : n.mode !== 'stack' && s.x >= b.x0 && s.y >= b.y0 && s.x + s.w <= b.x1 && s.y + s.h <= b.y1));
   dragWith(ev, handle, [...items, ...shapes] as BoardPoint[], e => { items.forEach(placeAny); renderLinks(); hoverDrop(e, n, skip); },
-    e => { if (n.x === b.x0 && n.y === b.y0 + LABEL_H) return clearDrop(); dropInto(n, e, skip); items.forEach(m => scheduleLineInk(m.id)); deskColumnsAfter(n); });
+    e => { if (n.x === b.x0 && n.y === b.y0 + LABEL_H) return clearDrop(); dropInto(n, e, skip); items.forEach(m => scheduleLineInk(m.id)); });
 }
 export function renderDeck(n: FrameNode) {
   const L = live[n.id], d = L && $('.deck', L.el) as (HTMLElement & { _sig?: string }) | null; if (!d) return;

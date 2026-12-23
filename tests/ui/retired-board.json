@@ -32,6 +32,6 @@
     {"id":"ghost-arrow","type":"arrow","seed":4,"color":"ink","x1":0,"y1":0,"b":{"id":"processGhost","dx":2,"dy":5},"x2":0,"y2":0}
   ],
   "desks": [{"slot":1,"name":"work","members":{"sheet":null,"generation":null},"saved":{"members":{"quote":null,"oldQuote":null}}}],
-  "sticky": ["oldAgent","sheet"], "focusTabs": ["sheet","oldQuote","oldAgent","tab"],
+  "sticky": ["oldAgent","sheet"], "ws": "unitFolder", "focusTabs": ["sheet","oldQuote","oldAgent","tab"],
   "views": {"home":{"x":0,"y":0,"z":1}}, "cam":{"x":0,"y":0,"z":1}, "side":false
 }

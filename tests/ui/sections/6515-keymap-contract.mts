@@ -10,13 +10,13 @@ await section('Shipped Edwin keymaps', async () => {
       // including unnamed nested prefixes (ranger registers, layout key sequences, etc.).
       const populated = [
         'global', 'canvas', 'graph', 'agents', 'ranger', 'review', 'tasks', 'editor-layout',
-        'leader', 'leader-m', 'leader-M', 'leader-d', 'leader-da', 'leader-v', 'extended', 'views',
+        'leader', 'leader-m', 'leader-v', 'extended', 'views',
         'palette', 'dialog', 'hints', 'overview', 'ring', 'arrange', 'pdf', 'term',
         'ranger-filter', 'review-typein', 'tasks-quick', 'graph-search', 'mesh-grip',
         'agent-composer', 'agents-composer', 'agent-prompt-mode', 'agent-transcript-mode',
         'card-title', 'shape-label',
       ];
-      const overridable = ['board', 'workspace', 'tab', 'text', 'outline', 'editor'];
+      const overridable = ['board', 'tab', 'text', 'outline', 'editor'];
       const reserved = new Set([
         'C-w', 'C-t', 'C-n', 'C-S-w', 'C-S-t', 'C-S-n', 'C-TAB', 'C-S-TAB',
         'C-<prior>', 'C-<next>', 'C-q', 'C-l', 'C-r',
@@ -47,17 +47,13 @@ await section('Shipped Edwin keymaps', async () => {
         const map = L.get(name);
         if (map instanceof Ed.Keymap) { L.resetOps(); visit(map, map, new Set(), ''); }
       }
-      const global = L.get('wb-global-map'), leader = L.get('wb-leader-map');
-      const workspaceDigits = global instanceof Ed.Keymap ? Array.from({ length: 10 }, (_, n) => n).filter(n => {
-        const binding = L.call('lookup-key', [global, `M-${n}`]);
-        return binding instanceof L.Sym && /^wb-(?:workspace|ws)-/.test(binding.name);
-      }) : [];
-      return { missing, collisions, invalid, workspaceDigits,
+      const leader = L.get('wb-leader-map');
+      return { missing, collisions, invalid,
         leave: leader instanceof Ed.Keymap && L.call('lookup-key', [leader, 'ESC']) === L.intern('wb-leave') };
     });
     check('Every host, view, text, and editor namespace offers its actual Edwin map', !result.missing.length, result.missing);
     check('Each shipped sequence resolves to a live interactive command, and no prefix is cyclic', !result.invalid.length, result.invalid);
     check('Shipped commands do not collide with browser accelerators or any leader gesture', !result.collisions.length, result.collisions);
-    check('The leader retains a universal Escape; view shortcuts are not old workspace digits', result.leave && !result.workspaceDigits.length, result);
+    check('The leader retains a universal Escape', result.leave, result);
   } finally { await p.close(); }
 });

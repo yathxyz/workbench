@@ -4,19 +4,19 @@ import { type TailPage } from '../acp.mts';
 
 const { browser } = state;
 
-// N51: the view is per device (F-A22). The entered workspace, the focus tabs and the perspective stay out of the board
+// N51: the view is per device (F-A22). The focus tabs and the perspective stay out of the board
 // file; a perspective saves the manual layout; a device inside a perspective takes another device's move and keeps it.
 await section('N51', async () => {
   const ctx2 = await browser.newContext({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });
   const devB = async () => { const p = await ctx2.newPage(); watchErrors(p); await p.goto(ORIGIN + '/'); await until(() => p.evaluate(() => window.__canvas?.BOOTED)); return p; };
-  const viewOf = (p: TailPage) => p.evaluate(() => { const C = window.__canvas; return { ws: C.WS.cur, tabs: [...C.FOCUS.tabs], persp: C.S.persp || 'manual', derived: Object.values<BoardNode & { derived?: FrameDerived }>(C.S.nodes).filter(n => n.derived || n.kind === 'ghost').length }; });
-  const VK = ['view', 'edPage', 'ws', 'focusTabs', 'persp', 'manual'];
+  const viewOf = (p: TailPage) => p.evaluate(() => { const C = window.__canvas; return { tabs: [...C.FOCUS.tabs], persp: C.S.persp || 'manual', derived: Object.values<BoardNode & { derived?: FrameDerived }>(C.S.nodes).filter(n => n.derived || n.kind === 'ghost').length }; });
+  const VK = ['view', 'edPage', 'focusTabs', 'persp', 'manual'];
   let B: TailPage | undefined, D: TailPage | undefined;
   try {
     D = await dpage(); await settled(D);
     const mine = await D.evaluate(() => { const C = window.__canvas, S = C.S; C.perspSet('manual', true); C.focusHide();
-      const f = C.wsTop()[0], n = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'buffer' && !C.stashed(n));
-      C.wsEnter(f, true); const rect = [n!.x, n!.y, n!.w, n!.h]; C.focusOpen(n); C.dirty(); return { f: f.id, n: n!.id, rect }; });
+      const n = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'buffer' && !C.stashed(n));
+      const rect = [n!.x, n!.y, n!.w, n!.h]; C.focusOpen(n); C.dirty(); return { n: n!.id, rect }; });
     await sleep(800); await settled(D);
     let disk = boardFile()!;
     const shown = await D.evaluate((id: string) => { const C = window.__canvas, n = C.S.nodes[id], r = [n.x, n.y, n.w, n.h]; C.focusHide(); return { cur: id, r }; }, mine.n);
@@ -28,9 +28,9 @@ await section('N51', async () => {
     const b1 = await viewOf(B);
     await D.reload(); await until(() => D!.evaluate(() => window.__canvas?.BOOTED)); await sleep(500);
     const a1 = await viewOf(D);
-    check('N51: workspace and focus tabs stay on the device: not in the board file, not on another device, back after a reload',
-      VK.every(k => !(k in disk)) && b1.ws === null && !b1.tabs.length && a1.ws === mine.f && a1.tabs.includes(mine.n), JSON.stringify({ keys: VK.filter(k => k in disk), b1, a1, mine }));
-    const before = await D.evaluate(() => { const C = window.__canvas, S = C.S; C.wsLeave(); C.focusClose(C.FOCUS.tabs[0]);
+    check('N51: focus tabs stay on the device: not in the board file, not on another device, back after a reload',
+      VK.every(k => !(k in disk)) && !b1.tabs.length && a1.tabs.includes(mine.n), JSON.stringify({ keys: VK.filter(k => k in disk), b1, a1, mine }));
+    const before = await D.evaluate(() => { const C = window.__canvas, S = C.S; C.focusClose(C.FOCUS.tabs[0]);
       const n = Object.values<BoardNode>(S.nodes).find(n => n.kind === 'buffer'); C.setTags(n, ['n51']);
       const pos = Object.fromEntries(Object.values<BoardNode>(S.nodes).map(n => [n.id, [n.in || null, n.x, n.y, n.w, n.h, n.order ?? null]]));
       C.perspSet('tag', true); return pos; });

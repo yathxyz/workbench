@@ -9,7 +9,7 @@
 type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };
 /* A JSON object. */
 type JsonObject = { [k: string]: JsonValue };
-/* A card rectangle as desks and perspective snapshots store it: [x, y, w, h]. */
+/* A card rectangle as a perspective snapshot stores it: [x, y, w, h]. */
 type BoardRect = [number, number, number, number];
 /* The camera: world offset and zoom (S.cam, S.views[name], G.cam). */
 interface Cam { x: number; y: number; z: number }
@@ -34,11 +34,7 @@ interface Board {
   views: Record<string, Cam>;          // saved camera bookmarks by name
   cam: Cam;
   fresh?: boolean;                     // a board just seeded, not yet touched
-  // desks (v17)
-  desks?: Desk[];
-  sticky?: string[];                   // ids shown on every desk
-  // view keys: stripped on save (VIEW_KEYS), kept per window in BoardViewState
-  ws?: string | null;                  // the folder the workspace view is in
+  // view keys: stripped on save (VIEW_KEYS), kept per device in BoardViewState
   focusTabs?: string[];
   persp?: PerspName;
   manual?: PerspSnapshot;              // the manual layout, saved while a derived perspective shows
@@ -229,45 +225,23 @@ interface ArrowShape extends ShapeBase { type: 'arrow'; x?: number; y?: number; 
 /* An arrow end bound to a card, at an offset from its corner. */
 interface ShapeBinding { id: string; dx: number; dy: number }
 
-// ---- desks and per-window view state (DESK line 162, WIN line 167, RING/OVL lines 180-181)
+// ---- perspectives and per-device view state
 
-/* A desk: a numbered layout of members with their rectangles (null: on the desk, where it is). */
-interface Desk {
-  slot: number; name: string;
-  members: Record<string, BoardRect | null>;
-  layout?: 'tile' | 'columns';
-  smart?: 'attn';                      // a smart desk filled by the Attention query
-  query?: string;                      // a query desk: its members are the cards this query matches
-  saved?: { members: Record<string, BoardRect | null>; layout?: 'tile' | 'columns' };
-}
-/* A saved arrangement: each node's folder, rectangle and order, plus derived folders (S.manual, desk snapshots). */
+/* A saved arrangement: each node's folder, rectangle and order, plus the folders themselves (S.manual). */
 interface PerspSnapshot {
   in: Record<string, string | null>;
   pos: Record<string, BoardRect>;
   order: Record<string, number>;
-  frames?: Record<string, FrameNode>;
+  frames: Record<string, FrameNode>;
 }
-/* A place the ring and overlay remember: 'view:X', 'tab:ID', 'persp:X' or 'desk:N'. */
+/* A place the ring remembers: 'view:X', 'tab:ID' or 'persp:X'. */
 type PlaceKey = string;
 /* Device view settings for one board. */
 interface BoardViewState {
   view?: ViewName;
-  ws: string | null; focusTabs: string[]; persp: PerspName;
-  desk: number | string | null; prevDesk: number | string | null;
-  scratch: Desk[]; deskCams: Record<string, Cam>; ring: PlaceKey[]; overlay: PlaceKey[];
+  focusTabs: string[]; persp: PerspName; perspCams: Partial<Record<PerspName, Cam>>;
+  ring: PlaceKey[]; overlay: string[];
 }
-/* A window's own desk on this board. */
-interface BoardWinState { desk: number | string | null; prevDesk: number | string | null }
-/* Messages between windows of one board on the desk BroadcastChannel. */
-type DeskWinMsg = { win: string; since: number } & (
-  | { t: 'desk'; desk: number | string | null }
-  | { t: 'scratch'; list: Desk[] }
-  | { t: 'swap'; to: string; from: number | string | null; desk: number | string | null }
-  | { t: 'send'; to: string; slot: number; items: Record<string, BoardRect | null> }
-  | { t: 'hello'; desk: number | string | null }
-  | { t: 'here'; desk: number | string | null }
-  | { t: 'bye' }
-);
 
 // ---- live: the runtime side of each card (const live, line 30; mountNode line 2139, mountFrame line 1527)
 

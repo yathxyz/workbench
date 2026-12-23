@@ -9,7 +9,6 @@ import { $, clamp, cssVar, el, MONO } from '../core/dom';
 import { frameList, nodeList, pathOf, S } from '../core/state';
 import { findPage, openPage } from '../pages/links';
 import { focusOpen } from '../places/focus';
-import { wsEnter } from '../places/workspace';
 import { cardActions } from '../shell/actions';
 import { browserOwnsKey } from '../shell/keyboard';
 import { label } from '../shell/host-keys';
@@ -256,8 +255,7 @@ export function graphSelect(id: string | null) {
   if (g.kind === 'buffer') B('Open in editor', 'wb-graph-open');
   if (row) B('Show in the Agents view', 'wb-graph-open');
   if (g.ref) B('Show on canvas', g.kind === 'buffer' ? 'wb-graph-show-on-canvas' : 'wb-graph-open');
-  if (g.ref?.kind === 'frame') B('Enter as workspace', 'wb-graph-enter-workspace');
-  else if (g.ref) B('Open as tab', 'wb-graph-open-focus-tab');
+  if (g.ref && g.ref.kind !== 'frame') B('Open as tab', 'wb-graph-open-focus-tab');
   const hint = el('div', 'gc-hint', 'Neighbours of ' + g.label + ' are bright; the rest is dimmed. ');
   hint.append(el('span', 'gc-key'), '✕ or a click on empty space will show all.');
   card.append(head, pre, ...(nb.length ? [links] : []), acts, hint);
@@ -314,9 +312,6 @@ export function mountGraph(context: ViewContext): void {
   context.commands.register('wb-graph-show-on-canvas', 'Graph: Show on canvas', () => {
     const ref = withRef(); if (ref) return context.open('canvas', { kind: 'node', id: ref.id });
   }, undefined, withRef, 'graph');
-  context.commands.register('wb-graph-enter-workspace', 'Graph: Enter as workspace', () => {
-    const ref = withRef(); if (ref?.kind === 'frame') { setView('canvas'); wsEnter(ref); }
-  }, undefined, () => withRef()?.kind === 'frame', 'graph');
   context.commands.register('wb-graph-open-focus-tab', 'Graph: Open as tab', () => {
     const ref = withRef(); if (ref && ref.kind !== 'frame') { setView('canvas'); focusOpen(ref); }
   }, undefined, () => { const ref = withRef(); return ref && ref.kind !== 'frame'; }, 'graph');

@@ -14,7 +14,7 @@ await section('N63', async () => {
     await serveWebFixture(D, webUrl);
     const st = await D.evaluate(async webUrl => {
       const C = window.__canvas, S = C.S, out: Record<string, any> = {}; // any: each step's findings, read by the checks below
-      if (C.WS.cur) C.wsLeave(); if (C.DESK.cur) C.deskGo(0, true); C.pickClear(); (document.activeElement as HTMLElement | null)?.blur?.();
+      C.pickClear(); (document.activeElement as HTMLElement | null)?.blur?.();
       const png = (w: number, h: number) => new Promise<File>(r => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g!.fillStyle = '#c03'; g!.fillRect(0, 0, w, h); c.toBlob(b => r(new File([b!], 'red.png', { type: 'image/png' })), 'image/png'); });
       const paste = (dt: DataTransfer, target: HTMLElement = document.body) => { const e = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); target.dispatchEvent(e); return e.defaultPrevented; };
       const images = () => Object.values<BoardNode>(S.nodes).filter(n => n.kind === 'image');

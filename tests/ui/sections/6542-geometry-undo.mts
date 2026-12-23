@@ -26,8 +26,7 @@ async function openBoard(p: Page) {
     { id: 'loose', owner: null, color: 'ink', sim: true, size: 3, pts: [[420, 400, 0.5], [440, 401, 0.5], [460, 404, 0.5]] },
     { id: 'last-line', owner: 'sketch', color: 'blue', sim: true, size: 4, pts: [[25, 70, 0.5], [65, 75, 0.5], [93, 80, 0.5]] },
   ];
-  const desks: Desk[] = [{ slot: 1, name: 'Pinned', members: { first: [420, 250, 300, 160] }, saved: { members: { first: [250, 200, 320, 150] } } }];
-  const json = { v: 5, nodes, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges, strokes, shapes, desks };
+  const json = { v: 5, nodes, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges, strokes, shapes };
   const headers = { etag: '"geometry-undo"', 'x-workbench-board-scope': 'geometry-undo' };
   await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET' ? { json, headers } : { status: 204, headers }));
   await p.goto(ORIGIN + '/');
@@ -84,56 +83,6 @@ await section('Geometry removal preserves order, arrow anchors, edge type and ex
     check('One eraser gesture can remove an anchor and then its now detached arrow', !(await snapshot(p)).shapes.some(s => s.id === 'anchor' || s.id === 'arrow'));
     await undo(p);
     check('One undo of that gesture restores both items and their relationship', isDeepStrictEqual((await snapshot(p)).shapes, before.shapes));
-  } finally { await p.close(); }
-});
-
-await section('Desk undo restores current and saved arrangements, pin, and camera without overwriting a reused slot', async () => {
-  const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
-  try {
-    await openBoard(p);
-    const scratch = await p.evaluate(() => {
-      const C = window.__canvas;
-      C.deskSend(2, { items: [C.S.nodes.second] }); C.deskGo(2, true);
-      C.moveTree(C.S.nodes.second, 55, 61);
-      Object.assign(C.S.cam, { x: 17, y: 26, z: 0.7 }); C.applyCam();
-      C.serialize();
-      return { members: C.deskAt(2).members, cam: C.S.cam };
-    });
-    await command(p, 'wb-desk-delete');
-    check('Removing a scratch desk returns to the Board and keeps its card', await p.evaluate(() => {
-      const C = window.__canvas; return C.DESK.cur === 0 && !C.deskAt(2) && C.S.nodes.second.x === 430;
-    }) && !await p.locator('dialog:modal').count());
-    await undo(p);
-    const scratchBack = await p.evaluate(() => {
-      const C = window.__canvas; const d = C.deskAt(2);
-      if (!d) return null;
-      C.deskGo(2, true);
-      return { members: d.members, cam: C.S.cam, pinned: C.deskPinned(d), inFile: (JSON.parse(C.serialize()).desks as Desk[]).some(x => x.slot === 2) };
-    });
-    check('A restored scratch desk has its edited rectangles and camera but stays device-local', !!scratchBack && !scratchBack.pinned && !scratchBack.inFile &&
-      isDeepStrictEqual(scratchBack.members, scratch.members) && isDeepStrictEqual(scratchBack.cam, scratch.cam));
-
-    const pinned = await p.evaluate(() => {
-      const C = window.__canvas;
-      C.deskGo(1, true); C.moveTree(C.S.nodes.first, 19, 27);
-      Object.assign(C.S.cam, { x: 31, y: 42, z: 0.8 }); C.applyCam();
-      return { desk: (JSON.parse(C.serialize()).desks as Desk[]).find(d => d.slot === 1), cam: C.S.cam };
-    });
-    await command(p, 'wb-desk-delete');
-    const gone = await snapshot(p);
-    check('Removing a pinned desk saves the Board without its arrangement or disturbing its cards', !gone.desks?.some(d => d.slot === 1) && gone.nodes.first?.x === 100);
-    await p.evaluate(() => { const C = window.__canvas; C.deskSend(1, { items: [C.S.nodes.second] }); });
-    await undo(p);
-    const pinnedBack = await p.evaluate(() => {
-      const C = window.__canvas; const reused = C.deskAt(1), restored = (JSON.parse(C.serialize()).desks as Desk[]).find(d => d.name === 'Pinned');
-      if (!restored) return null;
-      C.deskGo(restored.slot, true);
-      return { desk: restored, cam: C.S.cam, preserved: !!reused?.members.second && !C.deskPinned(reused), slots: C.deskList().map((d: Desk) => d.slot) };
-    });
-    check('Undo places the original pinned desk in a free slot, retaining both arrangements and its camera', !!pinnedBack && pinnedBack.preserved && pinnedBack.desk.slot !== 1 &&
-      new Set(pinnedBack.slots).size === pinnedBack.slots.length && isDeepStrictEqual(pinnedBack.desk.members, pinned.desk?.members) &&
-      isDeepStrictEqual(pinnedBack.desk.saved, pinned.desk?.saved) && isDeepStrictEqual(pinnedBack.cam, pinned.cam));
   } finally { await p.close(); }
 });
 

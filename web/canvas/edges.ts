@@ -5,7 +5,6 @@ import { ignoreRemoval, rememberRemoval } from './removal';
 import { extractOrdered, renderShapes } from './shapes';
 import { svgEl, V } from '../core/dom';
 import { edgesSvg, S } from '../core/state';
-import { deskOff } from '../places/desks';
 import { PERSP } from '../places/perspectives';
 import { runCommand, viewCommands } from '../shell/view-commands';
 
@@ -37,7 +36,7 @@ export function renderEdges() {
   const rs = rsEdges || (rsEdges = V.rough.svg(edgesSvg));
   const out = [];
   for (const e of [...S.edges, ...PERSP.edges]) {
-    let a = S.nodes[e.from], b = S.nodes[e.to]; if (!a || !b || deskOff(a) || deskOff(b)) continue;
+    let a = S.nodes[e.from], b = S.nodes[e.to]; if (!a || !b) continue;
     a = visibleOf(a); b = visibleOf(b); if (a === b) continue;  // items in a stacked folder connect to its deck
     const [p1, c1, c2, p2] = edgeGeom(a, b);
     const key = [p1.x, p1.y, c1.x, c1.y, c2.x, c2.y, p2.x, p2.y, e.type, e.persp ? 1 : 0, (FLOWING.get(e.id) || 0) > Date.now() ? 1 : 0].join();

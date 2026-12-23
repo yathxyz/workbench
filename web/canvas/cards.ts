@@ -1,5 +1,5 @@
 import { copyText, SESS } from '../board/connection';
-import { DESK, dirty } from '../board/persistence';
+import { dirty } from '../board/persistence';
 import { cam, lastLod } from './camera';
 import { registerEdges, renderEdges, renderLinks } from './edges';
 import { renderInk } from './ink';
@@ -20,10 +20,7 @@ import { bufferAddress, colName, fmtAddr } from '../pages/address';
 import { frMountPage, frSchedule } from '../pages/edwin';
 import { roMountPage } from '../pages/readonly';
 import { pagePoint, pageState } from '../pages/text-doc';
-import { columnsShow, deskColumnOf, deskColumnsAfter } from '../places/desks';
 import { fsExpand, ghostOpen, HOSTCONN, hostRes, mountGhost } from '../places/filesystem';
-import { FOCUS } from '../places/focus';
-import { WS, wsEnter, wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
 import { askName, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
@@ -62,7 +59,6 @@ function mountFrame(n: FrameNode) {
     + '<button class="hb" data-m="tile" title="Tile: items fill the folder like panes in a tiling window manager; resize the folder to resize them">⊞</button>'
     + '<button class="hb" data-m="stack" title="Stack: collapse everything into a deck of cards">❐</button></span>'
     + '<button class="hb fshape" title="Change the shape: folder, box, round">◐</button>'
-    + '<button class="hb fws" title="Workspace: enter this folder or step out of it">⌂</button>'
     + '<button class="hb fdel" title="Delete folder; its items move up one level">✕</button></div>'
     + '<div class="fgrid"></div><div class="fcols"></div><div class="frows"></div><div class="deck" hidden></div><div class="rse" title="Drag: width"></div><div class="rsb" title="Drag: height"></div><div class="rs" title="Drag to resize the folder. Packed: items re-flow and shrink to fit; small enough and they stack. Tiled: panes retile."></div>';
   const ink = svgEl('svg', { class: 'ink' }); e.append(ink);
@@ -80,10 +76,9 @@ function mountFrame(n: FrameNode) {
   });
   wireCardButton($('.fre', e)!, 'wb-host-reconnect', n.id);
   wireCardButton($('.fls', e)!, 'wb-folder-list', n.id);
-  wireCardButton($('.fws', e)!, 'wb-workspace-toggle', n.id);
   wireCardButton($('.fshape', e)!, 'wb-folder-shape', n.id);
   name.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-card-rename-inline', n.id); };
-  $('.fico', e)!.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-card-enter', n.id); }; $('.fico', e)!.title = 'Double-click: enter this folder as a workspace';
+  $('.fico', e)!.ondblclick = ev => { ev.stopPropagation(); runCommand('wb-card-enter', n.id); }; $('.fico', e)!.title = 'Double-click: fit this folder in the view';
   label.addEventListener('pointerdown', ev => {
     const t = ev.target as HTMLElement;
     if (ev.button !== 0 || t.closest('button') || name.isContentEditable) return;
@@ -367,13 +362,12 @@ function resizeWith(handle: HTMLElement | null, n: BoardNode, minW: number, minH
     const up = (e: PointerEvent) => {
       if (e.pointerId !== id) return;
       surface.removeEventListener('pointermove', mv); surface.removeEventListener('pointerup', up); surface.removeEventListener('lostpointercapture', up);
-      RESIZING.n = null; if (onEnd) onEnd(); SEP.keep = n; if (n.in && S.nodes[n.in]) relayout(S.nodes[n.in] as FrameNode, true); else separate(null, n); SEP.keep = null; deskColumnsAfter(n); restack(); renderLinks(); dirty();
+      RESIZING.n = null; if (onEnd) onEnd(); SEP.keep = n; if (n.in && S.nodes[n.in]) relayout(S.nodes[n.in] as FrameNode, true); else separate(null, n); SEP.keep = null; restack(); renderLinks(); dirty();
     };
     surface.addEventListener('pointermove', mv); surface.addEventListener('pointerup', up); surface.addEventListener('lostpointercapture', up);
   });
 }
 // whether a pointer is down: a camera move waits for it to come up, so a drag that starts with a click never slides
-const PDOWN: { on: boolean; then: (() => void) | null } = { on: false, then: null };
 export function deactivate() {
   pdfQuoteJump?.finish();
   if (!activeId) return;
@@ -392,10 +386,6 @@ export function activate(id: string) {
   if (L.el!.parentNode === nodesEl && +L.el!.style.zIndex < topZ) L.el!.style.zIndex = nextZ() as unknown as string;
   $$('#tp-list .tp-row').forEach(r => r.classList.toggle('on', r.dataset.id === id));
   L.backend?.maybeSeen?.();
-  if (DESK.cur && VIEW === 'canvas' && !FOCUS.cur) {   // a columns desk scrolls to the selected column; under a pointer, once it is up (a drag first)
-    const go = () => { if (activeId === id) columnsShow(deskColumnOf(S.nodes[id])); };
-    if (PDOWN.on) PDOWN.then = go; else go();
-  }
 }
 function wireNode(n: BoardNode, L: MountedLive, port: HTMLElement, rs: HTMLElement) {
   L.el.addEventListener('pointerdown', () => activate(n.id));
@@ -405,7 +395,7 @@ function wireNode(n: BoardNode, L: MountedLive, port: HTMLElement, rs: HTMLEleme
     ev.preventDefault();
     if (ev.shiftKey) { ev.stopPropagation(); pickToggle(n.id); return; }
     const moved = { x: n.x, y: n.y };
-    dragWith(ev, t.classList.contains('name') ? t : L.hdr, [n], e => { place(n); renderLinks(); hoverDrop(e, n); }, e => { if (n.x !== moved.x || n.y !== moved.y) { dropInto(n, e); deskColumnsAfter(n); } else clearDrop(); });
+    dragWith(ev, t.classList.contains('name') ? t : L.hdr, [n], e => { place(n); renderLinks(); hoverDrop(e, n); }, e => { if (n.x !== moved.x || n.y !== moved.y) dropInto(n, e); else clearDrop(); });
   });
   L.lod.addEventListener('pointerdown', ev => {  // far out, the snapshot card is the handle
     if (ev.button !== 0) return; ev.preventDefault(); activate(n.id);
@@ -454,7 +444,6 @@ function registerCardCommands() {
   folder('wb-folder-list', 'Filesystem: list the active directory as ghost entries', async n => { await fsExpand(n); });
   folder('wb-folder-shape', 'Folder: change shape', n => { n.shape = FSHAPES[(FSHAPES.indexOf(n.shape || 'folder') + 1) % FSHAPES.length]; placeFrame(n); dirty(); });
   folder('wb-folder-spread', 'Folder: spread a stacked deck', n => { if (n.mode === 'stack') setMode(n, n.prevMode || 'free'); });
-  folder('wb-workspace-toggle', 'Workspace: enter the folder or step out of it', n => { if (WS.cur === n.id) wsLeave(); else wsEnter(n); });
   viewCommands.register('wb-card-rename-inline', 'Edit a card or folder name in place', id => {
     const n = target(id), L = n && live[n.id], label = L && $(n.kind === 'frame' ? '.fname' : '.name', L.el);
     if (label) rename(n, label);
@@ -565,6 +554,4 @@ export function registerCards(): void {
   $('#toggle-tree')!.onclick = () => runCommand('wb-tree-toggle');
   $('#tp-close')!.onclick = () => runCommand('wb-tree-close');
   $('#tp-new')!.onclick = () => runCommand('wb-new-folder');
-  document.addEventListener('pointerdown', () => { PDOWN.on = true; PDOWN.then = null; }, true);
-  for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => { PDOWN.on = false; const f = PDOWN.then; PDOWN.then = null; if (f) setTimeout(f, 0); }, true);
 }

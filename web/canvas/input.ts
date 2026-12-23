@@ -16,7 +16,6 @@ import { appPath } from '../core/urls';
 import { focusEnd, openToday } from '../pages/links';
 import { pageSetText } from '../pages/text-doc';
 import { FOCUS } from '../places/focus';
-import { WS, wsLeave } from '../places/workspace';
 import { toast } from '../shell/chrome';
 import { nativeConfirm } from '../shell/confirm';
 import { askName, onCanvas, openPicker } from '../shell/palette';
@@ -207,12 +206,6 @@ export function registerInput(): void {
     const eraserButton = pen && (ev.button === 5 || (ev.buttons & 32));
     const drawTool = tool === 'pen' || tool === 'erase';
     const onNode = (ev.target as Element).closest('.node');
-    if (WS.cur && ev.button === 0 && (ev.target as Element).closest('.outside')) {   // a dimmed item outside the workspace is the way out: click it to leave and go there
-      ev.preventDefault(); ev.stopPropagation();
-      const o = (ev.target as Element).closest<HTMLElement>('.outside')!, n = S.nodes[o.dataset.id!]; wsLeave();
-      if (n) { activate(n.id); animateTo(camTarget(n.x, n.kind === 'frame' ? n.y - LABEL_H : n.y, n.w, n.h + (n.kind === 'frame' ? LABEL_H : 0), 1)); }
-      return;
-    }
     if (tool === 'area' && ev.button === 0 && !eraserButton && !isChrome(ev.target)) { ev.preventDefault(); ev.stopPropagation(); marquee(ev); return; }   // the rectangle wins over cards and the pen
     let draw: boolean | number = false;
     if (pen) draw = drawTool || eraserButton || (!onNode && !isChrome(ev.target));

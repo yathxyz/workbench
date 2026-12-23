@@ -93,7 +93,7 @@ export function commitStroke(pts: [number, number, number][], sim: boolean, size
 }
 function eraseAt(clientX: number, clientY: number, tx: GeometryRemoval) {
   const r = vpRect(), w = s2w(clientX - r.left, clientY - r.top), thr = 9 / cam().z;
-  const shapeHit = S.shapes.filter(s => {   // only what is shown: a desk or a closed deck hides the rest
+  const shapeHit = S.shapes.filter(s => {   // only what is shown: a closed deck or the scratch overlay hides the rest
     if (shapeHidden(s)) return false;
     if (s.type !== 'arrow') return w.x >= s.x - thr && w.x <= s.x + s.w + thr && w.y >= s.y - thr && w.y <= s.y + s.h + thr;
     const { x1, y1, x2, y2 } = arrowEnds(s), dx = x2 - x1, dy = y2 - y1, t = clamp(((w.x - x1) * dx + (w.y - y1) * dy) / (dx * dx + dy * dy || 1), 0, 1);

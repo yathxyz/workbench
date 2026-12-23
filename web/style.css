@@ -965,26 +965,7 @@ body.tree-open #persp-chip, body.tree-open #tag-chip { left: calc(50% + var(--tr
 .frame.m-stack.packed .deck { display: none; }
 .frame.m-stack.packed { border-bottom: 2px solid var(--line); border-radius: var(--radius); }
 .frame.m-stack.packed > .flabel .ftab { background: var(--panel-2); }
-/* ---- workspaces, focus tabs, which-key, ribbon */
-body.in-ws .node.outside, body.in-ws .frame.outside { opacity: .16; cursor: pointer; }   /* clickable: a click leaves the workspace and goes there */
-body.in-ws .node.outside *, body.in-ws .frame.outside * { pointer-events: none; }
-#ws-bar { position: fixed; top: 54px; left: calc((100% - var(--side-w, 0px)) / 2); transform: translateX(-50%); z-index: 120; display: flex; gap: 10px; align-items: center; padding: 4px 8px 4px 12px;
-  background: var(--panel); border: 1.5px solid var(--accent); border-radius: var(--radius); box-shadow: var(--shadow); font: 600 13px var(--mono); color: var(--accent); white-space: nowrap; }
-#ws-bar[hidden] { display: none; }
-#ws-bar .ws-hint { font-weight: 400; color: var(--muted); }
-#ws-bar .mini { font: 600 12px var(--mono); padding: 3px 10px; border-radius: var(--radius); }
-.frame.ws-cur > .flabel .fws { opacity: 1; color: var(--accent); }
-@media (max-width: 640px) { #ws-bar .ws-hint { display: none; } }
-#st-ws { color: var(--accent); font-weight: 600; }
-#st-ws:empty { display: none; }
-/* desks (§10.8): the pager in the mode line; the Board's loose ink is not on another desk */
-#st-desk { display: flex; gap: 2px; }
-#st-desk:empty { display: none; }
-#st-desk .dk { font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: 3px; padding: 0 5px; cursor: pointer; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#st-desk .dk:hover { border-color: var(--modeline-border); }
-#st-desk .dk.on { background: var(--accent); color: var(--bg, #fff); font-weight: 600; }
-#st-desk .dk.scratch { font-style: italic; }
-body.on-desk #ink-world { display: none; }
+/* ---- focus tabs, which-key, ribbon */
 #focus-tabs { position: absolute; left: 0; right: 0; top: 56px; height: 34px; z-index: 40; display: flex; gap: 4px; align-items: flex-end; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line); box-sizing: border-box; overflow-x: auto; }
 #focus-tabs .ft { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; font: 500 12px var(--mono); color: var(--muted); background: transparent; border: 1px solid transparent; border-bottom: 0; border-radius: var(--radius); cursor: pointer; white-space: nowrap; }
 #focus-tabs .ft.on { color: var(--fg); background: var(--bg); border-color: var(--line); }
@@ -1090,27 +1071,16 @@ body.tree-open[data-view="canvas"] #which-key { left: calc(50% + var(--tree-w, 2
 .ro-text { flex: 1; min-height: 0; margin: 0; padding: 8px 10px 24px; font: 13px/1.55 var(--mono); color: var(--fg); white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; user-select: text; }
 #ed-host:has(> .ed-ro) { display: flex; flex-direction: column; }
 #ed-host .ed-ro { max-width: 72ch; width: 100%; margin: 0 auto; padding: 28px 24px 40vh; font-size: 14px; line-height: 1.6; box-sizing: border-box; }
-/* desks D2: pager badges and the attention desk, sticky cards, the scratch overlay, the overview, the recent-places ring */
-#st-desk .dk[data-bad]::after { content: attr(data-bad); margin-left: 3px; padding: 0 4px; border-radius: 6px; font-size: 0.85em; background: var(--err); color: var(--bg); }
-#st-desk .dk.attn { color: var(--err); font-weight: 600; }
-#st-desk .dk.away { text-decoration: underline dotted; }   /* shown in another window (D3) */
-#st-desk .dk.persp { font-style: italic; }
-.node.sticky > .hdr { box-shadow: inset 3px 0 0 var(--accent); }
+/* the scratch overlay, the overview, the recent-places ring */
 .node.ovl { box-shadow: var(--shadow), 0 0 0 2px var(--accent); }
 #overview { position: fixed; inset: 0; z-index: 210; background: var(--scrim); overflow: auto; padding: 8vh 24px 24px; }
 #overview .ov-head { color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; margin: 0 auto 14px; max-width: 900px; text-align: center; }
-#overview .ov-grid { display: grid; grid-template-columns: repeat(auto-fill, 264px); gap: 14px; justify-content: center; }
-#overview .ov-desk { background: var(--panel); border: 2px solid var(--line); border-radius: var(--radius); padding: 6px 10px 10px; cursor: pointer; }
-#overview .ov-desk.cur { border-style: dashed; }
-#overview .ov-desk.sel { border-color: var(--accent); border-style: solid; }
-#overview .ov-desk.miss { opacity: .45; }
-#overview .ov-title { font-weight: 600; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#overview .ov-map { position: relative; width: 240px; height: 140px; overflow: hidden; }
-#overview .ov-box { position: absolute; box-sizing: border-box; border: 1px solid var(--stroke); background: var(--bg); font-size: 9px; line-height: 11px; padding: 1px 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#overview .ov-map { position: relative; margin: 0 auto; overflow: hidden; }
+#overview .ov-box { position: absolute; box-sizing: border-box; border: 1px solid var(--stroke); background: var(--bg); font-size: 9px; line-height: 11px; padding: 1px 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+#overview .search .ov-box:not(.hit) { opacity: .45; }
 #overview .ov-box.f { background: none; border-style: dashed; }
 #overview .ov-box.hit { border-color: var(--accent); background: var(--accent-soft); }
 #overview .ov-box.bad { border-color: var(--err); }
-#overview .ov-box.sticky { border-left-width: 3px; border-left-color: var(--accent); }
 #ring { position: fixed; z-index: 210; left: 50%; top: 22vh; transform: translateX(-50%); display: flex; flex-direction: column; gap: 2px; min-width: 300px; max-width: 80vw;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px; }
 #ring .rg-item { padding: 4px 10px; border-radius: var(--radius); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

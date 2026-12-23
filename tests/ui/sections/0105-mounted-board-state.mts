@@ -95,16 +95,10 @@ await section('One board scope at two same-origin mounts', async () => {
       assert.equal(await decide(other, otherFrame, 'deny'), 'denied');
       check('Denying at the other mount does not withdraw the original mount’s Allow', await permission(ownFrame) === 'granted');
     }
-
-    await owner.evaluate(() => window.__canvas.deskGo(7, true));
-    const away = '#st-desk .dk.away[data-slot="7"]';
-    await peer.locator(away).waitFor();
-    check('A scratch desk and its occupied-window indicator sync within a mount, not between mounts',
-      !(await other.locator('#st-desk .dk[data-slot="7"]').count()));
   } finally {
     await Promise.all([other.close(), peer.close()]);
     if (id) {
-      await owner.evaluate(id => { const C = window.__canvas; C.deskGo(0, true); C.removeNode(id); }, id);
+      await owner.evaluate(id => { window.__canvas.removeNode(id); }, id);
       await settled(owner);
     }
     await context.close();

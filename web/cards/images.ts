@@ -14,7 +14,6 @@ import { clamp, clipboardHeld, el, HDR, store, uid } from '../core/dom';
 import { BOOTED, clean, FR, inkColor, S, tool, viewport } from '../core/state';
 import { appPath, appUrl } from '../core/urls';
 import { frBufOf } from '../pages/edwin';
-import { deskColumnsAfter } from '../places/desks';
 import { activeNode } from '../shell/actions';
 import { toast } from '../shell/chrome';
 import { keyContext } from '../shell/keyboard';
@@ -108,7 +107,7 @@ export function mountImage(n: ImageNode, L: LiveEntry) {
     if (tool !== 'select' || ev.button !== 0 || ev.shiftKey) return;
     ev.preventDefault(); activate(n.id);
     const moved = { x: n.x, y: n.y };
-    dragWith(ev, L.body!, [n], e => { place(n); renderLinks(); hoverDrop(e, n); }, e => { if (n.x !== moved.x || n.y !== moved.y) { dropInto(n, e); deskColumnsAfter(n); } else clearDrop(); });
+    dragWith(ev, L.body!, [n], e => { place(n); renderLinks(); hoverDrop(e, n); }, e => { if (n.x !== moved.x || n.y !== moved.y) dropInto(n, e); else clearDrop(); });
   });
 }
 async function imageBlobOf(n: { blob?: unknown; src?: unknown }): Promise<Blob> {
