@@ -179,6 +179,13 @@ await section('Read the exact observed worker, without attaching', async () => {
     await page.locator('.pi.sel').filter({ hasText: 'Check the config' }).waitFor();
     check('The finder takes a spoken number for that agent alone', await page.locator('#pal-list .pi').count() === 1);
     await press('Enter'); await page.locator('#agent-tree strong').filter({ hasText: 'Check the config' }).waitFor();
+    const running = page.locator('#agent-tree .at-status [data-state=running]');
+    await running.waitFor();
+    // Its last record has been read by now, so that no new one brings the news.
+    await page.waitForResponse(r => r.url().includes('since='));
+    await post('SubagentStop', 'alpha');
+    await running.waitFor({ state: 'detached', timeout: 12000 });
+    check('An open tree says that its agent has ended without a new record', true);
   } finally {
     await page.close(); await post('SessionEnd'); fs.rmSync(bucket, { recursive: true, force: true });
   }
