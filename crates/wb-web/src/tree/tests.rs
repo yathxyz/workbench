@@ -30,7 +30,7 @@ impl Fixture {
             sources: Sources::new(home),
             cache: Mutex::default(),
         };
-        let registry = Registry::load(home, "here", &home.join("proc"), 1);
+        let registry = Registry::load(home, "here", &home.join("proc"), 1, Default::default());
         let id = id_of(&format!("here/{harness}/test"));
         let f = Self {
             _dir: dir,
@@ -591,7 +591,7 @@ fn workers_have_a_name_a_state_and_the_last_thing_they_did() {
     assert_eq!(one["state"], "running");
     assert_eq!(
         one["doing"],
-        json!({"label":"Bash","summary":"Run the tests","done":false})
+        json!({"does":"run","label":"Bash","summary":"Run the tests","done":false})
     );
     assert_eq!(find(&page, "two")["summary"], "judge:1");
     assert_eq!(find(&page, "three")["summary"], "Read it all");
@@ -1208,4 +1208,40 @@ fn a_draft_is_what_the_owner_typed() {
     let long = &f.context("u3.0")["draft"];
     assert_eq!(long["cut"], true);
     assert_eq!(long["text"].as_str().unwrap().len(), FORK_TEXT_MAX);
+}
+
+#[test]
+fn a_session_takes_the_title_in_its_transcript() {
+    let title = |harness: &str, rows: &[Value]| {
+        let f = Fixture::new(harness);
+        fs::write(&f.file, "").unwrap();
+        for row in rows {
+            f.add(row.clone());
+        }
+        let before = f.registry.get(&f.id).unwrap().title;
+        assert!(!f.reader.name(&f.registry, &f.id));
+        let after = f.registry.get(&f.id).unwrap().title;
+        (after != before).then_some(after)
+    };
+    let ai = json!({"type":"ai-title","aiTitle":"Guessed","sessionId":"test"});
+    let own = json!({"type":"custom-title","customTitle":"Renamed","sessionId":"test"});
+    let agent = json!({"type":"agent-name","agentName":"Scout","sessionId":"test"});
+    let quoted = owner(
+        "q",
+        "\"type\":\"custom-title\",\"customTitle\":\"Not this\"",
+    );
+    assert_eq!(title("claude", std::slice::from_ref(&quoted)), None);
+    let of = |rows: &[&Value]| {
+        let rows: Vec<_> = rows.iter().map(|r| (*r).clone()).collect();
+        title("claude", &rows).unwrap()
+    };
+    assert_eq!(of(&[&ai, &quoted]), "Guessed");
+    assert_eq!(of(&[&agent, &ai]), "Scout");
+    assert_eq!(of(&[&own, &agent, &ai]), "Renamed");
+    let omp = |title: &str| json!({"type":"title","v":1,"title":title,"updatedAt":"x","pad":"   "});
+    assert_eq!(
+        title("omp", &[omp("Fix the build")]).as_deref(),
+        Some("Fix the build")
+    );
+    assert_eq!(title("omp", &[omp("")]), None);
 }

@@ -813,6 +813,9 @@ pub struct AcpFacts {
     pub head_seq: u64,
     pub seen_seq: u64,
     pub title: Option<String>,
+    /// The first line of its first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
     pub mode_id: Option<String>,
     pub config_options: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

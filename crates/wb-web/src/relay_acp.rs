@@ -696,6 +696,7 @@ mod tests {
                 head_seq,
                 seen_seq: 0,
                 title: None,
+                brief: None,
                 mode_id: None,
                 config_options: None,
                 managed_worktree: None,

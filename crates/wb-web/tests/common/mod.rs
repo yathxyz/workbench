@@ -135,8 +135,7 @@ impl Web {
             .arg("--config")
             .arg(&cfg_path)
             .env("PATH", path)
-            // Never the developer's own transcripts.
-            .env("CLAUDE_CONFIG_DIR", dir.path().join(".claude"))
+            .env("CLAUDE_CONFIG_DIR", dir.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -170,6 +169,11 @@ impl Web {
             dir,
             log,
         }
+    }
+
+    /// Where it looks for Claude Code's transcripts.
+    pub fn transcripts(&self) -> PathBuf {
+        self.dir.path().join("projects")
     }
 
     /// The fixture's `web.sock`.

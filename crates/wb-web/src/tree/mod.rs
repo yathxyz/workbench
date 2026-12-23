@@ -1,6 +1,7 @@
 //! A bounded projection shared by the authenticated page and the read-only mesh
 //! API. The registry, not a path in a request, selects the transcript.
 mod context;
+mod does;
 mod files;
 mod find;
 mod index;
@@ -22,12 +23,14 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
+use crate::number::Number;
 use crate::observed::{ObservedSession, Registry, id_of};
 use context::{Attachments, Compacted, Draft, Tokens};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
 use index::{Index, extent, state};
 use record::Doing;
+pub(crate) use record::headline;
 
 const PAGE: usize = 64;
 const PAGE_MAX: usize = 256;
@@ -65,6 +68,9 @@ struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     step: Option<usize>,
     kind: Kind,
+    /// Of a call: `run`, `read`, `search`, `edit`, `web`, `message`, `helper` or `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    does: Option<&'static str>,
     label: String,
     summary: String,
     /// What the owner or the agent says, with its lines, where `summary` cuts it.
@@ -148,6 +154,12 @@ pub(crate) struct Query {
 #[derive(Default, Serialize)]
 struct Head {
     name: String,
+    /// The observed session read, also when it was asked for by its number.
+    observed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spoken: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     agent_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -828,16 +840,32 @@ impl Reader {
         })
     }
 
-    /// Gives an observed worker the name its parent gave it, in place of its type.
-    pub(crate) fn name(&self, registry: &Registry, id: &str) {
-        if let Some(s) = registry.get(id)
-            && s.agent_type.as_ref() == Some(&s.title)
-            && let Some(agent) = s.key.split('/').nth(3)
-            && let Ok((_, meta)) = self.sources.worker(&s, agent)
-            && let Some(name) = meta.name
-        {
-            registry.entitle(id, &name);
+    /// Gives an observed session the title in its own files: a worker the description it
+    /// was started with, a session the name its owner or its harness gave it. Returns
+    /// whether to look again soon, as the file about a worker can come just after the
+    /// event that says it started.
+    pub(crate) fn name(&self, registry: &Registry, id: &str) -> bool {
+        let Some(s) = registry.get(id) else {
+            return false;
+        };
+        let Some(agent) = s.key.split('/').nth(3) else {
+            if let Some((title, own)) = self.sources.title(&s) {
+                registry.entitle(id, &title, own, None);
+            }
+            return false;
+        };
+        if registry.known(id) {
+            return false;
         }
+        let meta = self.sources.worker(&s, agent).map(|(_, m)| m);
+        let named = match meta.map(|m| (m.name, m.agent_type)) {
+            Ok((Some(name), kind)) => {
+                registry.entitle(id, &name, true, kind);
+                true
+            }
+            _ => false,
+        };
+        !named && s.harness == "claude" && s.counts.events <= 1
     }
 
     fn head(
@@ -855,14 +883,19 @@ impl Reader {
         };
         let mut head = Head {
             doing: index.doing(),
+            observed: session.id.clone(),
             ..Head::default()
         };
         let Some(agent) = agent else {
             head.name = session.title.clone();
+            (head.number, head.spoken) = (session.number.clone(), session.spoken.clone());
             head.state = told(session);
             return head;
         };
         let own = registry.get(&id_of(&format!("{root}/{agent}")));
+        if let Some(own) = &own {
+            (head.number, head.spoken) = (own.number.clone(), own.spoken.clone());
+        }
         let look = self.sources.worker(session, agent).ok();
         let meta = look.as_ref().map(|(_, meta)| meta);
         head.name = (meta.and_then(|m| m.name.clone()))
@@ -918,6 +951,12 @@ impl Reader {
 async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiError> {
     let answer = tokio::task::spawn_blocking(move || {
         let observed = app.observed.as_ref().ok_or_else(missing)?;
+        let id = match observed.registry.get(&id) {
+            Some(_) => id,
+            None => Number::read(&id)
+                .and_then(|n| observed.registry.numbered(&n))
+                .ok_or_else(missing)?,
+        };
         app.trees
             .query(&observed.registry, &app.cfg.host, &id, &query)
     })

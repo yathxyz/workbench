@@ -18,6 +18,9 @@ const MAX_DEPTH: usize = 32;
 const MAX_WORKERS: usize = 1024;
 const MAX_META: u64 = 64 << 10;
 const MAX_JOURNAL: u64 = 16 << 20;
+/// Where a transcript says its title: near its end, or in its first record.
+const TITLE_TAIL: usize = 256 << 10;
+const TITLE_HEAD: usize = 4 << 10;
 
 /// What the files beside a worker's transcript say of it. omp writes none.
 #[derive(Default)]
@@ -99,6 +102,18 @@ impl Sources {
             _ => return Err(denied()),
         };
         reopen(&pinned)
+    }
+
+    /// The title a session's own transcript gives it, and whether its owner chose it.
+    pub(super) fn title(&self, session: &ObservedSession) -> Option<(String, bool)> {
+        let file = self.open(session, None).ok()?;
+        let len = file.metadata().ok()?.len();
+        match session.harness.as_str() {
+            // Claude Code repeats its title records as the transcript grows.
+            "claude" => claude_title(&part(&file, len, TITLE_TAIL, true).ok()?),
+            // omp keeps room for one in the first record.
+            _ => omp_title(&part(&file, len, TITLE_HEAD, false).ok()?),
+        }
     }
 
     /// The Claude workers with a transcript, directly under the session or in a workflow
@@ -198,6 +213,55 @@ impl Sources {
         }
         ids
     }
+}
+
+fn claude_title(tail: &[u8]) -> Option<(String, bool)> {
+    let mut found = [None, None, None];
+    for line in tail
+        .rsplit(|b| *b == b'\n')
+        .filter(|l| l.len() <= TITLE_HEAD)
+    {
+        let kinds = [
+            ("custom-title", "customTitle"),
+            ("agent-name", "agentName"),
+            ("ai-title", "aiTitle"),
+        ];
+        // Most lines are about something else and need no decoding.
+        let start = String::from_utf8_lossy(&line[..line.len().min(64)]);
+        if !kinds.iter().any(|(kind, _)| start.contains(kind)) {
+            continue;
+        }
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        for (slot, (kind, field)) in found.iter_mut().zip(kinds) {
+            if slot.is_none() && row["type"] == kind {
+                *slot = said(&row[field]);
+            }
+        }
+        if found[0].is_some() {
+            break;
+        }
+    }
+    let [custom, agent, ai] = found;
+    (custom.or(agent).map(|t| (t, true))).or(ai.map(|t| (t, false)))
+}
+
+fn omp_title(head: &[u8]) -> Option<(String, bool)> {
+    let line = head.split(|b| *b == b'\n').next()?;
+    let row: Value = serde_json::from_slice(line).ok()?;
+    let title = said(&row["title"]).filter(|_| row["type"] == "title")?;
+    Some((title, true))
+}
+
+/// A title that says something, on one line.
+fn said(title: &Value) -> Option<String> {
+    let line = title
+        .as_str()?
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty());
+    line.map(str::to_owned)
 }
 
 /// The first or last `max` bytes of a transcript.
@@ -419,7 +483,7 @@ mod tests {
     use crate::observed::Registry;
 
     fn session(home: &Path, harness: &str, path: &Path) -> ObservedSession {
-        let registry = Registry::load(home, "here", home, 0);
+        let registry = Registry::load(home, "here", home, 0, Default::default());
         let event = json!({
             "harness": harness,
             "payload": {"hook_event_name": "SessionStart", "kind": "start",

@@ -53,10 +53,10 @@ await section('Fork an observed session from an entry', async () => {
     await page.keyboard.press('Shift+F');
     check('What was written is kept when the box is closed', await text.inputValue() === 'Now make it green');
     await page.keyboard.press('Escape');
-    await page.keyboard.press('Home');
-    await row(1).waitFor();
-    await page.keyboard.press('ArrowRight');
+    // The two calls of the finished step are folded into one line.
+    await page.locator('.at-row[data-id="-2"] .at-line').click();
     await page.locator('.at-row[data-id="2"] .at-line').click();
+    await row(2).waitFor();
     await page.keyboard.press('Shift+F');
     await box.filter({ hasText: 'where the round of #2 ends' }).waitFor();
     check('Another entry goes on after the whole round, with an empty draft',

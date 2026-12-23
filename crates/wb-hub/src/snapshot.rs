@@ -29,6 +29,7 @@ const SUMMARY_TEXT_BYTES: usize = 32 << 10;
 const _: () = assert!(
     6 * (16 * SUMMARY_TEXT_BYTES + ARGV_BYTES_MAX + TASK_MAX)
         + SUMMARY_PENDING_MAX * (6 * PENDING_TITLE_CHARS + 128)
+        + 6 * PENDING_TITLE_CHARS
         + ACP_CONFIG_OPTIONS_BYTES
         + POLICY_MAX
         + 4096

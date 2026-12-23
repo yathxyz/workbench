@@ -114,6 +114,7 @@ export function activeKeymaps(key?: string, ctx = keyContext()): EdwinKeymap[] {
   if (interior === 'text') {
     if (a?.matches('#g-q')) add('graph-search');
     else if (a?.matches('#rg-filter')) add('ranger-filter');
+    else if (a?.matches('#at-find')) add('agent-tree-find');
     else if (a?.matches('#tk-brain-quick')) add('tasks-quick');
     else if (a?.matches('#rv-typein')) add('review-typein');
     else if (a?.matches(COMPOSER)) {

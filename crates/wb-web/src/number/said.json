@@ -1,0 +1,9 @@
+[
+  ["12", "12"], [" 7 ", "7"], ["12a", "12a"], ["12A1", "12a1"], ["12 a 1", "12a1"], ["12aa", "12aa"], ["12 zz", "12zz"],
+  ["12 alpha", "12a"], ["12 Alfa", "12a"], ["12 alpha 1", "12a1"], ["12 bravo 3 charlie", "12b3c"], ["12bravo3charlie", "12b3c"],
+  ["12 alpha alpha", "12aa"], ["12 Alpha Zulu 26 Bravo", "12az26b"],
+  ["4 juliett", "4j"], ["4 Juliet", "4j"], ["4 x-ray 2", "4x2"], ["4 xray 2", "4x2"], ["4 X ray", "4x"],
+  ["twelve alpha one", "12a1"], ["twenty", "20"], ["sixteen alpha six", "16a6"],
+  ["", null], ["alpha", null], ["a1", null], ["0", null], ["012", null], ["12a0", null], ["12 3", null], ["twelve 3", null], ["twenty one", null],
+  ["12 alpa", null], ["12 alphax", null], ["12 a alpha", null], ["12-", null], ["12.1", null], ["12abcd", null], ["99999999999", null], ["o_0123456789abcdef", null]
+]
