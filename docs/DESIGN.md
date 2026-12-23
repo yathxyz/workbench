@@ -207,6 +207,7 @@ flake.nix flake.lock   (inputs: nixpkgs, edwin = github:yathxyz/edwin)
    - `acpConfig:true` advertises ordered startup configuration and live configuration requests. Missing or false means unsupported; clients must not infer support from the version or build. Older hubs ignore an unknown `SpawnAcp.config`, so the web refuses a non-empty batch unless the connected hub advertises support.
    - `acpWorktree:true` advertises local ACP worktree management and is sent only when `git` is configured (§3.7.2); absent or false means unsupported.
    - `acpTask:true` advertises support for both `SpawnAcp.task` and `acp.set_task`; absent or false means unsupported.
+   - `acpFork:true` advertises `SpawnAcp.fork`; absent or false means unsupported.
    - `sessionActionEpoch:true` advertises the action preconditions in §3.2.7; do not send them to a hub that omits it or reports false, since older hubs ignore unknown fields.
    - `acpIncarnationActions:true` extends epoch enforcement to `acp.revive` and `acp.authenticate`; `sessionActionEpoch` alone does not cover them.
 2. The client answers within `HELLO_TIMEOUT` with `{"t":"hello","proto":1,"client":"wb-web/0.1.0"}`, or it is closed.
@@ -387,9 +388,13 @@ Otherwise, when a request fails several checks, the first in this list applies:
 - Cwd precedence: the cwd of a live `cwdFrom`, then `cwd`, then `$HOME`. A missing or non-directory cwd falls back to `$HOME`.
 - `env`: at most 32 entries. Keys match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`, values are ≤ 4096 bytes, and keys the hub sets cannot be overridden.
 
-**`SpawnAcp`** = `{agent, cwd: absolute existing directory, config?: ConfigOption[], task?: string, policy?: Policy, worktree?: {branch: string, base?: string}}` (remote `host` rules in §3.8.5).
+**`SpawnAcp`** = `{agent, cwd: absolute existing directory, config?: ConfigOption[], task?: string, policy?: Policy, worktree?: {branch: string, base?: string}, fork?: {session: string, cursor: string}}` (remote `host` rules in §3.8.5).
 - **`ConfigValue`** is a JSON string or boolean, never a number, null, array or object. **`ConfigOption`** = `{id: string, value: ConfigValue}`. The optional `config` array is ordered: at most 16 entries, with distinct ids. The hub rejects an invalid batch with `bad_request` before spawning. Absent or empty `config` preserves the old asynchronous open behaviour; serializers omit the empty array.
 - **`ConfigError`** = `{id: string, value: ConfigValue, code: ErrorCode, error: string}`. `AcpOpenReply.configErrors` reports failed entries in input order, retaining their requested values and a required hub error code. It is omitted when empty and defaults to an empty array when absent. These errors belong only to the initiating open reply, not to the session facts or later attaches.
+- **`fork`** starts the agent's session from a place in another one: the hub sends ACP `session/fork {sessionId: session, cursorId: cursor, cwd, mcpServers: []}` in place of `session/new`, then applies `config` as for a new session.
+  `session` and `cursor` are the agent's own names, 1 to 256 bytes, and local only.
+  An agent that does not advertise `sessionCapabilities.fork`, or refuses the cursor, ends the setup with `setup_error`; nothing is started in its place.
+  The journal's `session` record says `via: "fork"`, after a notice that names the place.
 - **Managed worktree (F-A52, default local identity).** A request with `worktree` requires a local agent and an absolute `cwd` inside a non-bare git checkout, including a subdirectory of a linked worktree, but not a submodule.
   The same rule applies to `branch` and `base`: 1–255 ASCII bytes in `[A-Za-z0-9._/-]`, not `HEAD`, no initial `-`, no `..`, and no empty slash-separated component or component starting with `.` or ending with `.lock`.
   Invalid names are `bad_request` before git runs.
@@ -673,7 +678,7 @@ This is not a quota on the number of sessions or their total storage.
 | e | Payload | Written when |
 |---|---|---|
 | `spawn` | `pid, via: "new"\|"revive"` | the agent process started |
-| `session` | `via: "new"\|"resume"\|"load", sessionId, modes?, configOptions?` | setup succeeded |
+| `session` | `via: "new"\|"fork"\|"resume"\|"load", sessionId, modes?, configOptions?` | setup succeeded |
 | `setup_error` | `code: auth_required\|agent_error\|timeout\|revive_failed\|spawn_failed\|agent_exited\|interrupted, message, rpc?` | setup failed or was cut. An exec failure writes this with no `spawn`/`exit`. |
 | `authenticate` | `methodId` | an accepted `acp.authenticate`; activity re-enters `setup` |
 | `prompt` | `prompt` | a prompt was accepted for enqueue |
@@ -1415,7 +1420,8 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `GET /v1/sessions/{sid}/capture?lines=N` | read | A PTY session's text, `{sid, text}`: the last `N` lines (default 200, clamped to 1..=`CAPTURE_MAX`). A sid that is not a PTY is the hub's error under the status map of §3.8.1. |
 | `GET /v1/observed` | read | `{sessions:[ObservedSession]}` (§3.8.3), live first, then by `lastAt`, newest first. |
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
-| `GET /v1/observed/{id}/tree` | read | A page, change set or body from this observed session's history (§3.8.3); 404 for an unknown observation. |
+| `GET /v1/observed/{id}/tree` | read | A page, change set, body or context from this observed session's history (§3.8.3); 404 for an unknown observation. |
+| `POST /v1/observed/{id}/fork` | control | Body `{node, revision, text, key, worktree?}`: a new session from an entry of this one, with its first prompt (§3.8.3). 201 with `{sid, observed, session, configErrors}`. |
 | `GET /v1/stream` | read | Server-sent events (§3.8.4). |
 | `POST /v1/mcp` | read | A read-only MCP server for a gateway, rules below. One JSON-RPC message per request, answered with JSON and no event stream; `GET` is 405. |
 | `POST /v1/sessions` | control | Starts an ACP agent. Body `{agent, cwd, host?, sid?, config?: {optionId: string\|boolean}, task?: string, policy?: Policy, worktree?: {branch, base?}}`. `sid` defaults to `api_` and 16 random hex digits. `host` absent, or the hub's own, starts it on the hub's host; another name must be one of the hub's `hosts` as its hello lists them, else 400 "no host H" (so a hub that predates §3.8.5 is never asked). 201 `{sid, session: Summary+state, configErrors:[{id, value, code, error}]}`; configuration and worktree rules below. A sid that an agent session has is 409 "session exists", and one that a shell has is 409 with the hub's `kind_mismatch`; that session is left as it is. Policy validation, including all regex compilation and limits, precedes spawn; invalid policy is 400 "bad body". |
@@ -1674,7 +1680,7 @@ The root filename must match the registration; child IDs select only files of th
 Links, special files, ambiguous child names and escapes from the directory are refused.
 Remote, missing and unreadable histories give the observed tail with a `notice`, never a different agent's history.
 A caller can read command lines and output here; neither MCP tool gains access to this reader.
-This is a reader, not attach, resume or rewind.
+This is a reader, not attach, resume or rewind; `POST …/fork` below starts another session.
 
 - With no query, open at the end. `?around=42` centers on a node, and `?node=KEY` on the one with that `key`; `target` is null and the page is the end when there is none. `?children=42&after=59` lists direct children with IDs greater than 59; omit `after` for the first page and use `children=0` for roots.
 - `?jump=first`, `?jump=last` and `?jump=message` select the beginning, end and last conversational message. `?jump=question&direction=next&from=42` finds the next owner prompt, excluding the starting node. Substitute `error` or `edit`, or `direction=prev` to go backwards. Without `from`, start outside the corresponding end.
@@ -1714,6 +1720,17 @@ This is a reader, not attach, resume or rewind.
   A worker gives the lines of the call that started it.
   Rows that share a record give the same line; a gap, a skipped record and the observed tail give an empty text.
   A line can hold metadata that no row shows.
+- `?context=42&revision=REV` says what the model had in front of it at an entry: `{revision,last,total,nodes,next,tokens?,attached,compacted?,draft?,fork}`.
+  At one of the owner's own messages that is what was there before it, and `draft` is its text as he typed it: `{text,cut,files}`, at most 64 KiB, with the number of files or pictures that it leaves out.
+  At any other entry it is everything up to the end of its round, with the results of all calls made at once.
+  `last` is the last entry that counts, null before the first message.
+  `nodes` holds the entries that count, oldest first, `limit` at a time: only its branch, and after a compaction only the summary and what that kept.
+  `total` is their number, and `next` goes into `&after=` for the next page.
+  `tokens` is `{input,output,node}` as the last model response there recorded them, `input` with everything read from or written to the cache.
+  It is absent when no response since the compaction has them; nothing is estimated.
+  `attached` is `{total,items}` with at most 64 `{kind,path}`, newest first, where `kind` is `instructions`, `skill` or `file`: what Claude Code records as attached, not the files that a tool read, nor the system prompt and the tools, which no record holds.
+  `compacted` is `{node,at?,entries,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away.
+  `fork` is `{possible,reason?}`.
 - `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
   Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.
   Results and workers have none; they belong to the step of their call (`parent`).
@@ -1742,6 +1759,33 @@ A fork copies the conversation up to an entry into a new session; no harness put
   Workbench reads no Codex history, so there is no entry to choose.
 - *A helper's transcript*: a subagent has no session of its own, so nothing can resume or fork it.
   What can be forked is the session that started it, at the call that did; `trail` and `parent` lead there.
+
+**Forking a reported session.**
+`POST /v1/observed/{id}/fork` (scope `control`), and the page's `POST /api/observed/{id}/fork` with the same body and answers, starts a new hub session from an entry and sends its first prompt.
+
+- The body is `{node,revision,text,key,worktree?}` and nothing else.
+  `node` is the entry's `key`, not its position, and `revision` that of the page or context it was read from.
+  `text` is 1 to 65,536 bytes and not blank; `key` is 1 to 128 bytes and names the request.
+  `worktree` is as in `POST /v1/sessions`; the page offers its `branch`.
+- 409 when the history is no longer the one that `revision` counts in, or the entry is not in it: read again.
+  More entries at the end change nothing about an earlier one, so they are no reason to refuse.
+  409 "cannot be forked: …" gives the `reason` of `?context=`: a subagent, another harness, an entry on a branch that the session has left, a call without its result, a history that is not on this host.
+- The fork keeps what `?context=` shows: at the owner's message everything before it, else everything to the end of the round.
+  Before the first message there is nothing to keep, and the session starts empty.
+- It runs the hub's agent `claude` in the directory where the original started, or in the new worktree.
+  It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and no prompt is sent to a session that does not report that mode.
+  A new session that fails there is removed, with 502 and the reason; one with a new worktree is only stopped, so that `DELETE /v1/sessions/{sid}/worktree` still knows it.
+  It gets the model that spoke last at that point, found among the agent's choices by value or by name (`claude-haiku-4-5` is "Haiku 4.5"); if that fails, `configErrors` says so and the settings' model answers.
+  Remote Control and everything else come from Claude Code's own settings.
+- No file is put back, and the page says so before the prompt is sent.
+- The answer is 201 with `{sid,observed,session,configErrors}`: the hub session, the ID of its record here and its `Summary`.
+  The same `node` and `key` are the same fork: the answer is 200, and the prompt is not sent again.
+  Another `text` under them is 409.
+  So after a 503, a 504 or no answer, send the same again.
+- The new record has `forkedFrom: {observed,node,summary}`, the original's ID with the entry's key and line, kept with the record.
+  It is not a `parent`: the fork does not end with the original.
+  The Agents view shows it below the original while that is live, and its details lead back to the entry.
+- A hub without `acpFork`, `acpConfig` or prompt receipts is 400: restart it on this version.
 
 #### 3.8.4 `GET /v1/stream`
 

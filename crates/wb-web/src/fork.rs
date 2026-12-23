@@ -11,15 +11,15 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::timeout;
 use wb_proto::hub::{
-    AcpFacts, AcpOpenReply, ConfigOption, ConfigValue, ErrorCode, ForkFrom, HubRequest,
-    PromptContent, SpawnAcp, Summary, WorktreeRequest,
+    AcpOpenReply, ConfigError, ConfigOption, ConfigValue, ErrorCode, ForkFrom, HubRequest,
+    PromptContent, SpawnAcp, WorktreeRequest,
 };
 use wb_proto::limits::{GIT_TIMEOUT, GIT_WORKTREE_TIMEOUT};
 
 use crate::AppState;
 use crate::api::sessions::{bad_reply, call_error, connect, require_worktree, silent};
 use crate::http::{ApiError, Body, Param};
-use crate::hub::{HubConn, REPLY_TIMEOUT, acp_open_timeout};
+use crate::hub::{CallError, HubConn, REPLY_TIMEOUT, acp_open_timeout};
 use crate::observed::ForkedFrom;
 use crate::tree::{FORK_TEXT_MAX, Point};
 use crate::util::now_ms;
@@ -106,8 +106,8 @@ pub async fn start(
     .await
     .map_err(|_| refuse(StatusCode::INTERNAL_SERVER_ERROR, "cannot read session"))??;
 
-    let config = config(&point);
-    let mut wait = acp_open_timeout(config.len()) + REPLY_TIMEOUT * 3;
+    // The mode while opening, then the model.
+    let mut wait = acp_open_timeout(2) + REPLY_TIMEOUT * 3;
     if request.worktree.is_some() {
         wait += GIT_TIMEOUT * 11 + GIT_WORKTREE_TIMEOUT * 2;
     }
@@ -131,7 +131,10 @@ pub async fn start(
                 agent: AGENT.into(),
                 cwd: point.cwd.clone(),
                 host: None,
-                config,
+                config: vec![ConfigOption {
+                    id: "mode".into(),
+                    value: ConfigValue::String(MODE.into()),
+                }],
                 worktree: request.worktree.clone(),
                 task: None,
                 fork: point.last.as_ref().map(|last| ForkFrom {
@@ -141,16 +144,17 @@ pub async fn start(
                 policy: None,
             }),
         };
-        let reply: AcpOpenReply =
+        let mut reply: AcpOpenReply =
             serde_json::from_value(Value::Object(call(&mut conn, &open).await?))
                 .map_err(|_| bad_reply())?;
-        let sent = send(&app, &mut conn, &request, &point, &id, &sid, &reply).await;
-        // What the hub refused has no prompt and never will: leave nothing half made.
+        let sent = send(&app, &mut conn, &request, &point, &id, &sid, &mut reply).await;
+        // What the hub refused has no prompt and never will: leave nothing half made, but
+        // keep the record of a worktree, with which it can be removed.
         if reply.new && sent.as_ref().is_err_and(|e| !e.unsure()) {
             let kill = HubRequest::AcpKill {
                 rid: RID,
                 sid: sid.clone(),
-                forget: true,
+                forget: request.worktree.is_none(),
                 epoch: Some(reply.summary.created_at),
             };
             if call(&mut conn, &kill).await.is_err() {
@@ -177,16 +181,69 @@ pub async fn start(
     ))
 }
 
-/// The mode last, so that nothing after it changes it.
-fn config(point: &Point) -> Vec<ConfigOption> {
-    let model = point.model.as_ref().map(|model| ("model", model.as_str()));
-    let option = |(id, value): (&str, &str)| ConfigOption {
-        id: id.into(),
-        value: ConfigValue::String(value.into()),
+/// The value under which the agent offers a model, and whether that is its model now. The
+/// records say `claude-haiku-4-5` where the choice is `haiku`, named "Haiku 4.5".
+fn offered(options: &Value, model: &str) -> Option<(String, bool)> {
+    let option = (options.as_array()?.iter()).find(|o| o["id"] == "model")?;
+    let choices = option["options"].as_array()?.iter();
+    let choices = choices.flat_map(|c| match c["options"].as_array() {
+        Some(group) => group.as_slice(),
+        None => std::slice::from_ref(c),
+    });
+    let named = |c: &Value| {
+        let name = c["name"].as_str().unwrap_or_default().to_lowercase();
+        format!("claude-{}", name.replace([' ', '.'], "-")) == model
     };
-    (model.into_iter().chain([("mode", MODE)]))
-        .map(option)
-        .collect()
+    let mut by_name = None;
+    for choice in choices {
+        if choice["value"] == model {
+            by_name = Some(choice);
+            break;
+        }
+        by_name = by_name.or_else(|| named(choice).then_some(choice));
+    }
+    let value = by_name?["value"].as_str()?;
+    Some((value.to_owned(), option["currentValue"] == value))
+}
+
+/// Goes on with the model that spoke last at the point; if not, says so.
+async fn keep_model(
+    conn: &mut HubConn,
+    model: &str,
+    sid: &str,
+    reply: &mut AcpOpenReply,
+) -> Result<(), ApiError> {
+    let options = reply.summary.acp.as_ref();
+    let options = options.and_then(|acp| acp.config_options.as_ref());
+    let refused = match options.and_then(|o| offered(o, model)) {
+        Some((_, true)) => return Ok(()),
+        Some((value, false)) => {
+            let set = HubRequest::AcpSetConfigOption {
+                rid: RID,
+                sid: sid.to_owned(),
+                epoch: reply.summary.created_at,
+                check_epoch_first: false,
+                config_id: "model".into(),
+                value: value.into(),
+            };
+            match conn.request(&set, RID).await {
+                Ok(_) => return Ok(()),
+                Err(CallError::Refused(code, error)) => (code, error),
+                Err(e) => return Err(call_error(e)),
+            }
+        }
+        None => (
+            ErrorCode::BadOption,
+            format!("the agent does not offer {model}"),
+        ),
+    };
+    reply.config_errors.push(ConfigError {
+        id: "model".into(),
+        value: ConfigValue::String(model.to_owned()),
+        code: refused.0,
+        error: refused.1,
+    });
+    Ok(())
 }
 
 async fn call(conn: &mut HubConn, req: &HubRequest) -> Result<Map<String, Value>, ApiError> {
@@ -202,29 +259,26 @@ async fn send(
     point: &Point,
     id: &str,
     sid: &str,
-    reply: &AcpOpenReply,
+    reply: &mut AcpOpenReply,
 ) -> Result<String, ApiError> {
-    let Summary {
-        created_at: epoch,
-        acp: Some(acp),
-        cwd,
-        ..
-    } = &reply.summary
-    else {
-        return Err(bad_reply());
-    };
+    let epoch = reply.summary.created_at;
     let submission_id = FIRST.to_owned();
     let receipt = HubRequest::AcpPromptReceipt {
         rid: RID,
         sid: sid.to_owned(),
-        epoch: *epoch,
+        epoch,
         submission_id: submission_id.clone(),
     };
     let sent = !reply.new && call(conn, &receipt).await?["accepted"] == true;
     if !sent {
-        ready(acp, reply)?;
+        ready(reply)?;
+        if let Some(model) = &point.model {
+            keep_model(conn, model, sid, reply).await?;
+        }
     }
-    let session = acp.agent_session_id.as_deref().ok_or_else(bad_reply)?;
+    let session = reply.summary.acp.as_ref();
+    let session = session.and_then(|acp| acp.agent_session_id.as_deref());
+    let session = session.ok_or_else(bad_reply)?;
     let registry = &app.observed.as_ref().ok_or_else(bad_reply)?.registry;
     let from = ForkedFrom {
         observed: id.to_owned(),
@@ -232,13 +286,20 @@ async fn send(
         summary: point.summary.clone(),
     };
     let observed = registry
-        .forked(&point.session, session, sid, cwd, from, now_ms())
+        .forked(
+            &point.session,
+            session,
+            sid,
+            &reply.summary.cwd,
+            from,
+            now_ms(),
+        )
         .map_err(|_| bad_reply())?;
     // Sent before: the hub answers the same text with the same receipt, and refuses another.
     let submit = HubRequest::AcpSubmitPrompt {
         rid: RID,
         sid: sid.to_owned(),
-        epoch: *epoch,
+        epoch,
         submission_id,
         content: PromptContent::Text {
             text: request.text.clone(),
@@ -249,7 +310,8 @@ async fn send(
 }
 
 /// Nothing is asked of a session that is not known to ask before it acts.
-fn ready(acp: &AcpFacts, reply: &AcpOpenReply) -> Result<(), ApiError> {
+fn ready(reply: &AcpOpenReply) -> Result<(), ApiError> {
+    let acp = reply.summary.acp.as_ref().ok_or_else(bad_reply)?;
     let failed = |message: String| Err(refuse(StatusCode::BAD_GATEWAY, message));
     if let Some(error) = acp.last.as_ref().and_then(|last| last.error.as_ref()) {
         return failed(format!("the fork did not start: {}", error.message));
@@ -259,6 +321,9 @@ fn ready(acp: &AcpFacts, reply: &AcpOpenReply) -> Result<(), ApiError> {
             "the fork did not start in mode {MODE}: {}",
             e.error
         ));
+    }
+    if !reply.summary.alive {
+        return failed("the fork ended before its prompt".into());
     }
     if acp.mode_id.as_deref() != Some(MODE) || acp.agent_session_id.is_none() {
         if reply.new {
@@ -271,4 +336,29 @@ fn ready(acp: &AcpFacts, reply: &AcpOpenReply) -> Result<(), ApiError> {
         .code(ErrorCode::Busy));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_model_is_found_among_the_agents_choices() {
+        let options = json!([
+            {"id": "mode", "currentValue": "default", "options": []},
+            {"id": "model", "currentValue": "opus", "options": [
+                {"value": "default", "name": "Default (recommended)"},
+                {"value": "opus", "name": "Opus 4.8"},
+                {"name": "More", "options": [
+                    {"value": "haiku", "name": "Haiku 4.5"},
+                    {"value": "claude-sonnet-4-20250514", "name": "Sonnet 4"}]}]},
+        ]);
+        let find = |model| offered(&options, model);
+        assert_eq!(find("claude-haiku-4-5"), Some(("haiku".into(), false)));
+        assert_eq!(find("claude-opus-4-8"), Some(("opus".into(), true)));
+        let dated = "claude-sonnet-4-20250514";
+        assert_eq!(find(dated), Some((dated.into(), false)));
+        assert_eq!(find("claude-opus-4"), None);
+        assert_eq!(offered(&json!([]), "claude-opus-4-8"), None);
+    }
 }

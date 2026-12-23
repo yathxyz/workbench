@@ -2356,11 +2356,22 @@ async fn a_fork_starts_at_an_entry_and_is_linked_to_it() {
     assert_eq!(
         serde_json::to_value(spawn).unwrap(),
         json!({"agent": "claude", "cwd": "/work",
-               "config": [{"id": "model", "value": "claude-haiku-4-5"},
-                          {"id": "mode", "value": "default"}],
+               "config": [{"id": "mode", "value": "default"}],
                "fork": {"session": "old", "cursor": "after:a1"}})
     );
-    hub.answer(&open, |rid| HubMessage::ok(rid, &forked_reply(sid, true)));
+    let mut reply = forked_reply(sid, true);
+    reply.summary.acp.as_mut().unwrap().config_options = Some(json!([
+        {"id": "model", "currentValue": "opus", "options": [
+            {"value": "opus", "name": "Opus 4.8"}, {"value": "haiku", "name": "Haiku 4.5"}]}
+    ]));
+    hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+    let model = hub.next().await;
+    assert!(
+        matches!(&model, HubRequest::AcpSetConfigOption { config_id, value, .. }
+            if config_id == "model" && value == "haiku"),
+        "{model:?}"
+    );
+    hub.answer(&model, refusal(ErrorCode::Internal, "not today"));
     let submit = hub.next().await;
     let HubRequest::AcpSubmitPrompt {
         epoch,
@@ -2379,12 +2390,17 @@ async fn a_fork_starts_at_an_entry_and_is_linked_to_it() {
     let made = res.json();
     assert_eq!(made["sid"], json!(sid));
     assert_eq!(made["session"]["sid"], json!(sid));
-    assert_eq!(made["configErrors"], json!([]));
+    let failed = &made["configErrors"][0];
+    assert_eq!(
+        (&failed["id"], &failed["error"]),
+        (&json!("model"), &json!("not today"))
+    );
 
     let observed = made["observed"].as_str().unwrap();
     let new = api.get(&format!("/v1/observed/{observed}")).await.json();
     assert_eq!(new["key"], "testhost/claude/new");
-    assert_eq!(new["parent"], json!(id));
+    // It ends, and stands, by itself.
+    assert_eq!(new["parent"], Value::Null);
     assert_eq!(new["wbSession"], json!(sid));
     assert_eq!(
         new["forkedFrom"],

@@ -1027,16 +1027,20 @@ impl Registry {
         from: ForkedFrom,
         now_ms: u64,
     ) -> Result<String, String> {
+        let key = format!("{}/{}/{session_id}", source.host, source.harness);
+        if let Some(e) = self.lock().records.get(&key)
+            && e.s.forked_from.is_some()
+        {
+            return Ok(e.s.id.clone());
+        }
         let event = json!({
             "harness": source.harness,
             "wbSession": wb_session,
-            "parent": {"harness": source.harness, "session_id": source.session_id},
             "payload": {"session_id": session_id, "cwd": cwd,
                         "hook_event_name": "SessionStart", "source": "fork"},
         });
         let id = self.ingest(&source.host, event, now_ms)?;
         let mut inner = self.lock();
-        let key = format!("{}/{}/{session_id}", source.host, source.harness);
         if let Some(e) = inner.records.get_mut(&key) {
             e.s.forked_from = Some(from);
         }
