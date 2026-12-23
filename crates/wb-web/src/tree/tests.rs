@@ -54,7 +54,11 @@ impl Fixture {
             .unwrap();
     }
 
-    fn add(&self, row: Value) {
+    fn add(&self, mut row: Value) {
+        // Both kinds of Claude message record name their role as the type.
+        if row["type"].is_null() {
+            row["type"] = row["message"]["role"].clone();
+        }
         writeln!(
             OpenOptions::new().append(true).open(&self.file).unwrap(),
             "{row}"
@@ -192,7 +196,7 @@ fn omp_title_branches_and_batched_task_results() {
     f.add(json!({"type":"session","id":"test","version":3}));
     f.add(json!({"id":"a","parentId":null,"type":"message","message":{"role":"user","content":"review"}}));
     f.add(json!({"id":"b","parentId":"a","type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"task","arguments":{}}]}}));
-    f.add(json!({"id":"c","parentId":"b","type":"message","message":{"role":"toolResult","toolCallId":"call","content":[{"type":"text","text":"done"}],"details":{"results":[{"id":"Alpha"},{"id":"Beta"}]}}}));
+    f.add(json!({"id":"c","parentId":"b","type":"message","message":{"role":"toolResult","toolCallId":"call","content":[{"type":"text","text":"done"}],"details":{"results":[],"progress":[{"id":"Alpha"},{"id":"Beta"}]}}}));
     f.add(json!({"id":"d","parentId":"a","type":"message","message":{"role":"assistant","content":"different answer"}}));
     let page = f.get(json!({}));
     assert_eq!(page["nodes"][0]["summary"], "review");
@@ -207,7 +211,7 @@ fn omp_title_branches_and_batched_task_results() {
 fn oversized_and_incomplete_lines_do_not_hide_later_records_or_split_utf8() {
     let f = Fixture::new("claude");
     let long = "漢".repeat(9000);
-    fs::write(&f.file, vec![b'x'; 2 << 20]).unwrap();
+    fs::write(&f.file, vec![b'x'; index::RECORD_MAX + 2]).unwrap();
     assert_eq!(f.get(json!({}))["total"], 0);
     writeln!(OpenOptions::new().append(true).open(&f.file).unwrap()).unwrap();
     f.add(owner("q", &long));
@@ -276,6 +280,241 @@ fn unregistered_remote_and_unreadable_sources_cannot_return_local_contents() {
             .unwrap()
             .contains("observed only")
     );
+}
+
+fn labels(page: &Value) -> Vec<(&str, &str)> {
+    let nodes = page["nodes"].as_array().unwrap().iter();
+    nodes
+        .map(|n| (n["kind"].as_str().unwrap(), n["label"].as_str().unwrap()))
+        .collect()
+}
+
+#[test]
+fn logged_api_requests_are_not_conversation() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{}}]}}));
+    for message in [
+        json!({"role":"user","content":[{"type":"text","text":"go"}]}),
+        json!({"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{}}]}),
+        json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}),
+    ] {
+        f.add(json!({"type":"api-request-blob","hash":"h","sessionId":"test","message":message}));
+    }
+    f.add(json!({"uuid":"r","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}}));
+    let page = f.get(json!({}));
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["nodes"][2]["parent"], 2);
+}
+
+#[test]
+fn only_the_owners_words_are_you() {
+    let f = Fixture::new("claude");
+    let from = |kind: &str, text: &str, meta: bool| {
+        json!({"parentUuid":null,"isMeta":meta,"origin":{"kind":kind},
+               "message":{"role":"user","content":text}})
+    };
+    let queued = |kind: &str, prompt: Value| json!({"type":"attachment","attachment":{"type":"queued_command","prompt":prompt,"origin":{"kind":kind}}});
+    f.add(from("human", "typed", false));
+    f.add(from("task-notification", "done", false));
+    f.add(from("peer", "hello", true));
+    f.add(from("unclassified", "reminder", true));
+    f.add(queued("human", json!("also this")));
+    f.add(queued("human", json!([{"type":"text","text":"and this"}])));
+    f.add(queued("task-notification", json!("done too")));
+    f.add(json!({"type":"attachment","attachment":{"type":"task_status"}}));
+    f.add(json!({"parentUuid":null,"isSidechain":true,"message":{"role":"user","content":"Check it"}}));
+    f.add(
+        json!({"parentUuid":"gone","isSidechain":true,"message":{"role":"user","content":"more"}}),
+    );
+    let page = f.get(json!({}));
+    assert_eq!(
+        labels(&page),
+        [
+            ("turn", "You"),
+            ("note", "Notice"),
+            ("note", "Agent message"),
+            ("note", "Context"),
+            ("turn", "You"),
+            ("turn", "You"),
+            ("note", "Notice"),
+            ("note", "Task from the parent agent"),
+            ("gap", "History gap"),
+            ("note", "Context"),
+        ]
+    );
+    assert_eq!(page["nodes"][6]["parent"], 6);
+    assert_eq!(page["nodes"][7]["parent"], Value::Null);
+    assert_eq!(f.get(json!({"jump":"question","from":1}))["target"], 5);
+}
+
+#[test]
+fn a_workers_task_heads_it_after_queued_notices() {
+    let f = Fixture::new("claude");
+    f.add(json!({"uuid":"n","parentUuid":null,"isSidechain":true,"type":"attachment","attachment":{"type":"queued_command","prompt":"done","origin":{"kind":"task-notification"}}}));
+    f.add(json!({"uuid":"t","parentUuid":"n","isSidechain":true,"message":{"role":"user","content":"Check it"}}));
+    f.add(json!({"uuid":"a","parentUuid":"t","isSidechain":true,"message":{"role":"assistant","content":"on it"}}));
+    f.add(json!({"uuid":"c","parentUuid":"a","isSidechain":true,"message":{"role":"user","content":"more"}}));
+    let page = f.get(json!({}));
+    assert_eq!(
+        labels(&page),
+        [
+            ("note", "Notice"),
+            ("note", "Task from the parent agent"),
+            ("message", "Assistant"),
+            ("note", "Context"),
+        ]
+    );
+    assert!(page["nodes"][1]["parent"].is_null());
+    assert_eq!(page["nodes"][2]["parent"], 2);
+    assert_eq!(page["nodes"][3]["parent"], 2);
+}
+
+#[test]
+fn omp_attribution_names_the_speaker() {
+    let f = Fixture::new("omp");
+    for message in [
+        json!({"role":"user","attribution":"agent","content":"Do this"}),
+        json!({"role":"user","attribution":"agent","steering":true,"content":"and that"}),
+        json!({"role":"user","attribution":"user","content":"stop"}),
+    ] {
+        f.add(json!({"type":"message","message":message}));
+    }
+    f.add(json!({"type":"compaction","id":"c","summary":"so far"}));
+    f.add(json!({"type":"custom_message","id":"d","content":"hidden"}));
+    assert_eq!(
+        labels(&f.get(json!({}))),
+        [
+            ("note", "Task from the parent agent"),
+            ("note", "Agent message"),
+            ("turn", "You"),
+            ("note", "Compacted"),
+        ]
+    );
+}
+
+#[test]
+fn a_compaction_stays_in_its_turn() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":"before"}}));
+    f.add(json!({"uuid":"b","parentUuid":null,"logicalParentUuid":"a","type":"system","subtype":"compact_boundary","content":"Conversation compacted"}));
+    f.add(json!({"uuid":"s","parentUuid":"b","isCompactSummary":true,"message":{"role":"user","content":"so far"}}));
+    f.add(json!({"uuid":"c","parentUuid":"s","message":{"role":"assistant","content":"after"}}));
+    f.add(json!({"uuid":"d","parentUuid":null,"logicalParentUuid":"never stored","type":"system","subtype":"compact_boundary","content":"Conversation compacted"}));
+    let page = f.get(json!({}));
+    assert_eq!(page["total"], 6);
+    assert_eq!(page["nodes"][2]["label"], "Compacted");
+    for n in 1..6 {
+        assert_eq!(page["nodes"][n]["parent"], 1);
+        assert!(page["nodes"][n]["branch"].is_null());
+    }
+}
+
+#[test]
+fn a_skipped_record_does_not_end_its_turn() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{}}]}}));
+    // Common with images, and read in full.
+    f.add(json!({"uuid":"b","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"x".repeat(2 << 20)}]}}));
+    f.add(json!({"uuid":"c","parentUuid":"b","message":{"role":"user","content":"x".repeat(index::RECORD_MAX)}}));
+    f.add(json!({"uuid":"d","parentUuid":"c","message":{"role":"assistant","content":"rest"}}));
+    let page = f.get(json!({}));
+    assert_eq!(page["total"], 5);
+    assert_eq!(page["nodes"][2]["parent"], 2);
+    assert_eq!(page["nodes"][3]["kind"], "gap");
+    assert_eq!(page["nodes"][3]["parent"], 1);
+    assert_eq!(page["nodes"][4]["parent"], 1);
+}
+
+#[test]
+fn a_key_finds_its_entry_after_positions_moved() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[{"type":"tool_use","name":"Workflow","id":"w","input":{}}]}}));
+    f.add(json!({"uuid":"b","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w","content":"launched"}]},"toolUseResult":{"runId":"wf_one"}}));
+    let dir = f.file.with_extension("").join("subagents/workflows/wf_one");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("agent-alpha.jsonl"), "").unwrap();
+    f.get(json!({}));
+    f.add(json!({"uuid":"c","parentUuid":"b","message":{"role":"assistant","content":"linked"}}));
+    let before = f.get(json!({}));
+    let keys: Vec<Value> = before["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["key"].clone())
+        .collect();
+    assert_eq!(keys[4], "c.0");
+    f.reader.cache.lock().unwrap().clear();
+    for (i, key) in keys.iter().enumerate() {
+        let page = f.get(json!({"node":key}));
+        let id = page["target"].as_u64().unwrap() as usize;
+        assert_eq!(
+            page["nodes"][id - 1]["summary"],
+            before["nodes"][i]["summary"]
+        );
+    }
+    assert_ne!(
+        f.get(json!({"node":"c.0"}))["target"],
+        before["nodes"][4]["id"]
+    );
+    assert_eq!(f.get(json!({"node":"c.9"}))["target"], Value::Null);
+    let old = serde_json::from_value(json!({"around":5,"revision":before["revision"]})).unwrap();
+    let error = f
+        .reader
+        .query(&f.registry, "here", &f.id, &old)
+        .err()
+        .unwrap();
+    assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
+}
+
+#[test]
+fn a_running_worker_is_linked_before_its_result() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[{"type":"tool_use","name":"Agent","id":"t","input":{}}]}}));
+    let before = f.get(json!({}));
+    let dir = f.file.with_extension("").join("subagents");
+    fs::create_dir_all(&dir).unwrap();
+    for (id, call) in [("mine", "t"), ("nested", "elsewhere")] {
+        fs::write(
+            dir.join(format!("agent-{id}.jsonl")),
+            format!("{}\n", owner("w", id)),
+        )
+        .unwrap();
+        let meta = json!({"agentType":"general-purpose","toolUseId":call});
+        fs::write(dir.join(format!("agent-{id}.meta.json")), meta.to_string()).unwrap();
+    }
+    let delta = f.get(json!({"since":before["revision"]}));
+    assert_eq!(delta["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["nodes"][0]["agent"], "mine");
+    assert_eq!(delta["nodes"][0]["parent"], 2);
+    assert_eq!(
+        f.get(json!({"agent":"mine"}))["nodes"][0]["summary"],
+        "mine"
+    );
+    f.add(json!({"uuid":"r","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"done"}]},"toolUseResult":{"agentId":"mine"}}));
+    let page = f.get(json!({}));
+    assert_eq!(page["total"], 4);
+    assert_eq!(page["nodes"][3]["kind"], "result");
+}
+
+#[test]
+fn the_cache_is_bounded_by_files_and_by_rows() {
+    let f = Fixture::new("claude");
+    let key = |n: usize| n.to_string();
+    for n in 0..CACHED_FILES + 1 {
+        f.reader.entry(key(n));
+    }
+    assert_eq!(f.reader.cache().len(), CACHED_FILES);
+    let last = f.reader.entry(key(CACHED_FILES));
+    f.reader.fit(&last, CACHED_ROWS);
+    assert_eq!(f.reader.cache().len(), CACHED_FILES);
+    let newest = f.reader.entry("new".into());
+    f.reader.fit(&newest, 1);
+    assert_eq!(f.reader.cache().len(), 1);
 }
 
 #[test]

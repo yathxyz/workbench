@@ -2,18 +2,20 @@
 
 use std::env;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, fstat, openat};
+use serde_json::Value;
 
 use crate::observed::{OBS_TEXT_MAX, ObservedSession, valid_session_id};
 
-const MAX_ENTRIES: usize = 1024;
+const MAX_ENTRIES: usize = 4096;
 const MAX_DEPTH: usize = 32;
-const MAX_WORKERS: usize = 256;
+const MAX_WORKERS: usize = 1024;
+const MAX_META: u64 = 64 << 10;
 
 pub(super) struct Sources {
     claude: PathBuf,
@@ -81,41 +83,67 @@ impl Sources {
             (None, Some(id)) if valid_id(id) => location.child(id, session.harness == "claude")?,
             _ => return Err(denied()),
         };
-        // Reopen the checked inode, never the (possibly replaced) directory entry.
-        File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
+        reopen(&pinned)
     }
 
-    pub(super) fn workflow_agents(&self, session: &ObservedSession, run: &str) -> Vec<String> {
-        if session.harness != "claude" || !valid_id(run) {
-            return Vec::new();
+    /// The Claude workers with a transcript, directly under the session or in a workflow
+    /// run, and whether that is all of them.
+    pub(super) fn workers(
+        &self,
+        session: &ObservedSession,
+        run: Option<&str>,
+    ) -> (Vec<String>, bool) {
+        let mut ids = Vec::new();
+        if session.harness != "claude" || !run.is_none_or(valid_id) {
+            return (ids, true);
         }
         let Ok(location) = self.locate(session) else {
-            return Vec::new();
+            return (ids, true);
         };
-        let mut path = location.stem.join("subagents/workflows");
-        path.push(run);
+        let mut path = location.stem.join("subagents");
+        if let Some(run) = run {
+            path.push("workflows");
+            path.push(run);
+        }
         let Ok(entries) = location.entries(&path) else {
-            return Vec::new();
+            return (ids, true);
         };
-        let mut ids = Vec::new();
-        for entry in entries.take(MAX_ENTRIES).flatten() {
+        for (n, entry) in entries.flatten().enumerate() {
+            if n == MAX_ENTRIES {
+                return (ids, false);
+            }
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
             if let Some(id) = claude_agent(name) {
+                if ids.len() == MAX_WORKERS {
+                    return (ids, false);
+                }
                 path.push(name);
                 if location.pin(&path).is_ok() {
                     ids.push(id.to_owned());
                 }
                 path.pop();
-                if ids.len() == MAX_WORKERS {
-                    break;
-                }
             }
         }
         ids.sort_unstable();
-        ids
+        (ids, true)
     }
+
+    /// The tool call that started a Claude worker. Claude Code writes it beside the
+    /// worker's transcript at the start; the call's own result can be hours away.
+    pub(super) fn call_of(&self, session: &ObservedSession, id: &str) -> Option<String> {
+        let location = self.locate(session).ok()?;
+        let name = format!("subagents/agent-{id}.meta.json");
+        let file = reopen(&location.pin(&location.stem.join(name)).ok()?).ok()?;
+        let meta: Value = serde_json::from_reader(file.take(MAX_META)).ok()?;
+        Some(meta["toolUseId"].as_str()?.to_owned())
+    }
+}
+
+/// Opens the checked inode, never the (possibly replaced) directory entry.
+fn reopen(pinned: &File) -> io::Result<File> {
+    File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
 }
 
 fn denied() -> io::Error {
@@ -355,8 +383,8 @@ mod tests {
         put(&run.join("agent-?.jsonl"), "bad id");
         put(&sub.join("workflows/r2/agent-d.jsonl"), "d");
         let mut s = session(home.path(), "claude", &root);
-        assert_eq!(sources.workflow_agents(&s, "r1"), ["b", "c"]);
-        assert!(sources.workflow_agents(&s, "../r1").is_empty());
+        assert_eq!(sources.workers(&s, Some("r1")).0, ["b", "c"]);
+        assert!(sources.workers(&s, Some("../r1")).0.is_empty());
         assert_eq!(
             io::read_to_string(sources.open(&s, None).unwrap()).unwrap(),
             "root"
@@ -372,6 +400,22 @@ mod tests {
         assert_eq!(io::read_to_string(file).unwrap(), "c");
         assert!(sources.open(&s, Some("b")).is_err());
         assert!(sources.open(&s, None).is_err());
+    }
+
+    #[test]
+    fn a_listing_says_when_it_is_cut() {
+        let home = tempdir().unwrap();
+        let sources = Sources::new(home.path());
+        let root = sources.claude.join("bucket/s_1.jsonl");
+        let sub = root.with_extension("").join("subagents");
+        for n in 0..=MAX_WORKERS {
+            put(&sub.join(format!("agent-{n}.jsonl")), "");
+        }
+        let s = session(home.path(), "claude", &root);
+        let (ids, all) = sources.workers(&s, None);
+        assert_eq!((ids.len(), all), (MAX_WORKERS, false));
+        fs::remove_file(sub.join("agent-0.jsonl")).unwrap();
+        assert!(sources.workers(&s, None).1);
     }
 
     #[test]
@@ -424,7 +468,11 @@ mod tests {
         symlink(&outside, run.join("agent-link.jsonl")).unwrap();
         fs::hard_link(&outside, run.join("agent-hard.jsonl")).unwrap();
         rustix::fs::mkfifoat(CWD, run.join("agent-fifo.jsonl"), Mode::RUSR).unwrap();
-        assert!(sources.workflow_agents(&s, "r1").is_empty());
+        assert!(sources.workers(&s, Some("r1")).0.is_empty());
+        let sub = root.with_extension("").join("subagents");
+        put(&home.path().join("meta"), r#"{"toolUseId":"t"}"#);
+        symlink(home.path().join("meta"), sub.join("agent-x.meta.json")).unwrap();
+        assert_eq!(sources.call_of(&s, "x"), None);
         for id in ["link", "hard", "fifo"] {
             assert!(sources.open(&s, Some(id)).is_err());
         }

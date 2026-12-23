@@ -57,27 +57,67 @@ fn result<'a>(block: &'a Value, call: &str, failed: &str) -> Block<'a> {
     result
 }
 
+/// Who wrote the text of a user record. The harness files its own notices and other
+/// agents' messages under the user role; only the owner's words are "You".
+fn speaker(row: &Value, source: &Value) -> &'static str {
+    let m = &row["message"];
+    match source["origin"]["kind"].as_str() {
+        Some("human") => "You",
+        Some("task-notification") => "Notice",
+        Some("peer" | "coordinator") => "Agent message",
+        Some(_) => "Context",
+        None if source["isMeta"] == true || row["isCompactSummary"] == true => "Context",
+        None if m["attribution"] == "agent" && m["steering"] == true => "Agent message",
+        None if m["attribution"] == "agent" => PARENT_TASK,
+        // The index keeps this for the first one in a transcript; the rest are Context.
+        None if row["isSidechain"] == true => PARENT_TASK,
+        None => "You",
+    }
+}
+
+pub(super) const PARENT_TASK: &str = "Task from the parent agent";
+
+fn parts(content: &Value) -> &[Value] {
+    content
+        .as_array()
+        .map_or(std::slice::from_ref(content), Vec::as_slice)
+}
+
+fn text(part: &Value) -> Option<&str> {
+    part.as_str()
+        .or_else(|| part["text"].as_str().filter(|_| part["type"] == "text"))
+}
+
 // A body read uses precisely the same block numbering as the indexer. No
 // raw-record endpoint: the rest of the line can contain unrelated metadata.
+// Other record types may repeat messages (Claude Code logs its API requests
+// in the same file), so a role alone does not make a record conversation.
 pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
     let m = &row["message"];
-    let role = m["role"].as_str().or_else(|| row["type"].as_str());
-    match role {
-        Some("toolResult") => return vec![result(m, "toolCallId", "isError")],
-        Some("error") => return vec![Block::new(Kind::Error, "Error", output(m))],
-        Some("user" | "assistant") => {}
+    let (role, content, source) = match row["type"].as_str() {
+        Some("user" | "assistant" | "message") => (m["role"].as_str(), &m["content"], row),
+        // What the owner types during a turn is stored only as an attachment.
+        Some("attachment") if row["attachment"]["type"] == "queued_command" => {
+            let queued = &row["attachment"];
+            (Some("user"), &queued["prompt"], queued)
+        }
+        Some("system") if row["subtype"] == "compact_boundary" => {
+            return vec![Block::new(Kind::Note, "Compacted", output(&row["content"]))];
+        }
+        Some("compaction") => {
+            return vec![Block::new(Kind::Note, "Compacted", output(&row["summary"]))];
+        }
         _ => return Vec::new(),
-    }
-    let owner = role == Some("user") && row["isMeta"] != true && row["isCompactSummary"] != true;
+    };
+    let user = match role {
+        Some("toolResult") => return vec![result(m, "toolCallId", "isError")],
+        Some("user") => Some(speaker(row, source)),
+        Some("assistant") => None,
+        _ => return Vec::new(),
+    };
     let error = row["isApiErrorMessage"] == true || m["stopReason"] == "error";
-    let mut first = true;
     let mut out = Vec::new();
-    let content = &m["content"];
-    let parts = content
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_else(|| std::slice::from_ref(content));
-    for b in parts {
+    for b in parts(content) {
         if out.len() == 1024 {
             out.push(Block::new(
                 Kind::Gap,
@@ -86,21 +126,14 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             ));
             break;
         }
-        if let Some(text) = b
-            .as_str()
-            .or_else(|| b["text"].as_str().filter(|_| b["type"] == "text"))
-        {
-            let (kind, label) = if error {
-                (Kind::Error, "Error")
-            } else if owner && first {
-                (Kind::Turn, "You")
-            } else if role == Some("user") {
-                (Kind::Note, if owner { "You" } else { "Context" })
-            } else {
-                (Kind::Message, "Assistant")
+        if let Some(text) = text(b) {
+            let (kind, label) = match user {
+                _ if error => (Kind::Error, "Error"),
+                Some("You") if out.is_empty() => (Kind::Turn, "You"),
+                Some(label) => (Kind::Note, label),
+                None => (Kind::Message, "Assistant"),
             };
             out.push(Block::new(kind, label, text));
-            first = false;
         } else if matches!(b["type"].as_str(), Some("tool_use" | "toolCall")) {
             let name = key(&b["name"]).unwrap_or("Tool");
             let input = b.get("input").unwrap_or(&b["arguments"]);
@@ -114,7 +147,6 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             out.push(tool);
         } else if b["type"] == "tool_result" {
             out.push(result(b, "tool_use_id", "is_error"));
-            first = false;
         }
     }
     if error && out.is_empty() {

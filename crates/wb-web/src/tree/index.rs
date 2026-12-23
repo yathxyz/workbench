@@ -10,11 +10,12 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 use super::files::{Sources, valid_id};
-use super::record::{blocks, key};
+use super::record::{PARENT_TASK, blocks, key};
 use super::{Kind, Node};
 use crate::observed::{ObsKind, ObservedSession, excerpt};
 
-const RECORD_MAX: usize = 1 << 20;
+/// An image in a tool result is stored twice, so a record is often over 1 MiB.
+pub(super) const RECORD_MAX: usize = 16 << 20;
 const SUMMARY_MAX: usize = 192;
 
 #[derive(Clone, Copy, Default)]
@@ -38,8 +39,14 @@ pub(super) struct Index {
     links: HashMap<Box<str>, Link>,
     calls: HashMap<Box<str>, usize>,
     agents: HashSet<(usize, String)>,
+    /// Agent calls without a result yet: their workers may be running.
+    spawning: HashMap<Box<str>, usize>,
     workflows: Vec<(usize, String)>,
     last: Link,
+    /// The worker's task was seen. Notices can come before it.
+    tasked: bool,
+    /// A record was skipped, so the next unknown parent is probably that one.
+    skipped: bool,
     pub generation: String,
     identity: (u64, u64),
     modified: Option<SystemTime>,
@@ -55,6 +62,7 @@ impl Index {
             ..Self::default()
         };
         let mut turn = None;
+        let (mut at, mut nth) = (0, 0);
         for line in &s.tail {
             let (kind, label) = match line.kind {
                 ObsKind::Prompt => (Kind::Turn, "You"),
@@ -69,6 +77,10 @@ impl Index {
             }
             // The observed tail is already excerpted. There is no file body.
             node.summary = line.text.clone();
+            // The tail is a window that slides under its positions.
+            nth = if line.at == at { nth + 1 } else { 0 };
+            at = line.at;
+            node.key = format!("{at}.{nth}");
             node.body = false;
             let id = index.push(node, Location::default());
             if kind == Kind::Turn {
@@ -104,6 +116,7 @@ impl Index {
             let mut node = Node::new(Kind::Agent, "Agent", id);
             node.agent = Some(id.to_owned());
             node.parent = Some(call);
+            node.key = format!("{}/{id}", self.rows[call - 1].key);
             self.push(node, Location::default());
         }
     }
@@ -124,9 +137,11 @@ impl Index {
                 }
             }
             "task" => {
-                if let Some(results) = row["message"]["details"]["results"].as_array() {
-                    for result in results.iter().take(256) {
-                        if let Some(id) = key(&result["id"]) {
+                // A task in the background answers at once, with its workers as progress.
+                let details = &row["message"]["details"];
+                for list in ["results", "progress"] {
+                    for worker in details[list].as_array().into_iter().flatten().take(256) {
+                        if let Some(id) = key(&worker["id"]) {
                             self.agent(call, id);
                         }
                     }
@@ -136,16 +151,26 @@ impl Index {
         }
     }
 
-    fn gap(&mut self, text: &str) -> usize {
-        self.push(
-            Node::new(Kind::Gap, "History gap", text),
-            Location::default(),
-        )
+    fn gap(&mut self, text: &str, parent: Option<usize>, key: String) {
+        let mut node = Node::new(Kind::Gap, "History gap", text);
+        node.parent = parent;
+        node.key = key;
+        self.push(node, Location::default());
+    }
+
+    fn skip(&mut self, text: &str) {
+        self.gap(text, self.last.turn, format!("@{}", self.end));
+        self.skipped = true;
     }
 
     fn record(&mut self, row: &Value, mut loc: Location) {
         let native = key(&row["uuid"]).or_else(|| key(&row["id"]));
-        let parent = row.get("parentUuid").or_else(|| row.get("parentId"));
+        let own = native.map_or_else(|| format!("@{}", loc.start), str::to_owned);
+        // A compaction starts a new chain. It continues the record above it; its
+        // logicalParentUuid is either that one or one that was never stored.
+        let parent = (row.get("parentUuid"))
+            .filter(|_| row["subtype"] != "compact_boundary")
+            .or_else(|| row.get("parentId"));
         let parts = blocks(row);
         let mut branch = None;
         let mut link = match parent {
@@ -161,26 +186,38 @@ impl Index {
                     }
                     *previous
                 }
+                None if self.skipped => {
+                    self.skipped = false;
+                    self.last
+                }
                 None => {
                     if !parts.is_empty() {
-                        self.gap("Missing parent record");
+                        self.gap("Missing parent record", None, format!("{own}.gap"));
                     }
                     Link::default()
                 }
             },
         };
         link.continued = false;
-        for (i, part) in parts.into_iter().enumerate() {
+        for (i, mut part) in parts.into_iter().enumerate() {
+            let task = part.label == PARENT_TASK;
+            if task && std::mem::replace(&mut self.tasked, true) {
+                part.label = "Context";
+            }
             loc.block = i;
             let mut node = Node::new(part.kind, part.label, &part.text);
+            node.key = format!("{own}.{i}");
             node.branch = branch.take();
             node.error = part.error;
             node.errors = usize::from(node.error);
             let mut call = None;
+            // A worker's task heads its transcript as an owner's prompt heads a turn.
+            let heading = part.kind == Kind::Turn || part.label == PARENT_TASK;
             match part.kind {
-                Kind::Turn => {}
+                _ if heading => {}
                 Kind::Result => {
                     call = part.call.and_then(|id| self.calls.get(id)).copied();
+                    part.call.and_then(|id| self.spawning.remove(id));
                     node.parent = call.or(link.turn);
                     if call.is_none() {
                         node.label.push_str(" (call unavailable)");
@@ -203,7 +240,7 @@ impl Index {
                 _ => node.parent = link.turn,
             }
             let id = self.push(node, loc);
-            if part.kind == Kind::Turn {
+            if heading {
                 link.turn = Some(id);
             }
             link.point = Some(id);
@@ -211,6 +248,9 @@ impl Index {
                 && let Some(cid) = part.call
             {
                 self.calls.insert(cid.into(), id);
+                if matches!(part.label, "Agent" | "Task") {
+                    self.spawning.insert(cid.into(), id);
+                }
             }
             if let Some(call) = call {
                 self.spawn(call, row);
@@ -283,7 +323,7 @@ impl Index {
                     }
                 }
                 if n > RECORD_MAX {
-                    self.gap("Record exceeds 1 MiB");
+                    self.skip("Record exceeds 16 MiB");
                 } else if let Ok(row) = serde_json::from_slice(&buf) {
                     self.record(
                         &row,
@@ -294,7 +334,7 @@ impl Index {
                         },
                     );
                 } else {
-                    self.gap("Invalid transcript record");
+                    self.skip("Invalid transcript record");
                 }
                 self.end += n as u64;
             }
@@ -302,12 +342,24 @@ impl Index {
             self.length = length;
         }
         self.modified = modified;
-        // A workflow may add workers without appending to the root transcript.
-        for i in 0..self.workflows.len() {
-            let (call, run) = &self.workflows[i];
-            let call = *call;
-            for id in sources.workflow_agents(session, run) {
+        // Workers appear without an append to this transcript.
+        for (call, run) in self.workflows.clone() {
+            let (ids, all) = sources.workers(session, Some(&run));
+            for id in ids {
                 self.agent(call, &id);
+            }
+            if !all && self.agents.insert((call, String::new())) {
+                let key = format!("{}/more", self.rows[call - 1].key);
+                self.gap("Too many workers to list them all", Some(call), key);
+            }
+        }
+        if !self.spawning.is_empty() {
+            for id in sources.workers(session, None).0 {
+                if let Some(call) = sources.call_of(session, &id)
+                    && let Some(&call) = self.spawning.get(call.as_str())
+                {
+                    self.agent(call, &id);
+                }
             }
         }
         Ok(())
@@ -336,6 +388,7 @@ impl Node {
         let error = kind == Kind::Error;
         Self {
             id: 0,
+            key: String::new(),
             parent: None,
             kind,
             label: excerpt(label, 80),

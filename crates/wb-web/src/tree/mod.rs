@@ -8,7 +8,7 @@ mod tests;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -26,7 +26,9 @@ use index::Index;
 
 const PAGE: usize = 64;
 const BODY_BYTES: usize = 16 << 10;
-const CACHED_FILES: usize = 6;
+const CACHED_FILES: usize = 64;
+/// Under 1 KiB each. The file just read is kept even if it has more on its own.
+const CACHED_ROWS: usize = 200_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,7 +45,10 @@ enum Kind {
 
 #[derive(Clone, Serialize)]
 struct Node {
+    /// The position in this index. A new index may count differently; `key` names the
+    /// same entry in both.
     id: usize,
+    key: String,
     parent: Option<usize>,
     kind: Kind,
     label: String,
@@ -86,6 +91,7 @@ enum Direction {
 pub(crate) struct Query {
     agent: Option<String>,
     around: Option<usize>,
+    node: Option<String>,
     children: Option<usize>,
     after: Option<usize>,
     jump: Option<Jump>,
@@ -136,11 +142,12 @@ impl Query {
             .flatten()
             .count()
             + usize::from(self.jump.is_some())
+            + usize::from(self.node.is_some())
             + usize::from(self.since.is_some());
         if modes > 1
             || self.after.is_some() && self.children.is_none()
             || (self.from.is_some() || self.direction.is_some()) && self.jump.is_none()
-            || self.revision.is_some() != self.body.is_some()
+            || self.body.is_some() && self.revision.is_none()
             || self.offset.is_some() && self.body.is_none()
             || self.agent.as_deref().is_some_and(|s| !valid_id(s))
         {
@@ -194,8 +201,12 @@ impl Index {
                     .flatten()
             })
         };
+        // The positions in a query count in the index of the page they came from.
+        let known = match q.revision.as_deref() {
+            Some(r) => cursor(r).ok_or_else(stale)?,
+            None => total,
+        };
         if let Some(id) = q.body {
-            let known = q.revision.as_deref().and_then(cursor).ok_or_else(stale)?;
             if id == 0 || id > known {
                 return Err(bad());
             }
@@ -234,9 +245,10 @@ impl Index {
                 .collect();
             (page.first().map(|n| n.id), page)
         } else {
-            let target = match q.jump {
-                Some(j) => self.jump(j, q),
-                None => q.around.or(Some(total)).filter(|n| (1..=total).contains(n)),
+            let target = match (q.jump, &q.node) {
+                (Some(j), _) => self.jump(j, q),
+                (_, Some(key)) => self.rows.iter().find(|n| n.key == *key).map(|n| n.id),
+                _ => q.around.or(Some(total)).filter(|n| (1..=total).contains(n)),
             };
             let start = target
                 .unwrap_or(total)
@@ -294,10 +306,15 @@ impl Index {
 
 // Keep the lock that chooses a cache entry out of all disk operations. Cloned
 // handles let two readers of the same file share a single incremental scan.
-type Entries = VecDeque<(String, Arc<Mutex<Index>>)>;
+struct Entry {
+    key: String,
+    index: Arc<Mutex<Index>>,
+    rows: usize,
+}
+
 pub(crate) struct Reader {
     sources: Sources,
-    cache: Mutex<Entries>,
+    cache: Mutex<VecDeque<Entry>>,
 }
 
 impl Reader {
@@ -308,17 +325,36 @@ impl Reader {
         }
     }
 
+    fn cache(&self) -> MutexGuard<'_, VecDeque<Entry>> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn entry(&self, key: String) -> Arc<Mutex<Index>> {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let index = cache
+        let mut cache = self.cache();
+        let entry = cache
             .iter()
-            .position(|(k, _)| *k == key)
+            .position(|e| e.key == key)
             .and_then(|i| cache.remove(i))
-            .map(|(_, v)| v)
-            .unwrap_or_default();
-        cache.push_front((key, index.clone()));
+            .unwrap_or_else(|| Entry {
+                key,
+                index: Arc::default(),
+                rows: 0,
+            });
+        let index = entry.index.clone();
+        cache.push_front(entry);
         cache.truncate(CACHED_FILES);
         index
+    }
+
+    /// Drops the indexes unused for longest until the rest fit.
+    fn fit(&self, index: &Arc<Mutex<Index>>, rows: usize) {
+        let mut cache = self.cache();
+        if let Some(entry) = cache.iter_mut().find(|e| Arc::ptr_eq(&e.index, index)) {
+            entry.rows = rows;
+        }
+        while cache.len() > 1 && cache.iter().map(|e| e.rows).sum::<usize>() > CACHED_ROWS {
+            cache.pop_back();
+        }
     }
 
     fn query(
@@ -358,6 +394,7 @@ impl Reader {
             let entry = self.entry(key);
             let mut index = entry.lock().unwrap_or_else(|e| e.into_inner());
             if index.update(&mut file, &self.sources, &session).is_ok() {
+                self.fit(&entry, index.rows.len());
                 return index.answer(q, Some(&file), registry, &root);
             }
         }
