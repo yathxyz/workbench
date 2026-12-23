@@ -2091,6 +2091,22 @@ impl Stream {
         }
     }
 
+    /// The next event that says more than `told`, which it then replaces: a session is
+    /// told again when it gets its number, at a moment of its own.
+    async fn change(&mut self, told: &mut Value) -> (String, Value) {
+        loop {
+            let (name, data) = self.next().await.expect("the stream ended");
+            let mut plain = data.clone();
+            if let Some(fields) = plain.as_object_mut() {
+                fields.retain(|k, _| k != "number" && k != "spoken");
+            }
+            if plain != *told {
+                *told = plain;
+                return (name, data);
+            }
+        }
+    }
+
     /// The events up to and including the next `name`.
     async fn until(&mut self, name: &str) -> Vec<(String, Value)> {
         let mut events = Vec::new();
@@ -2120,20 +2136,22 @@ async fn the_stream_is_a_snapshot_and_then_every_change() {
     assert_eq!(snapshot[1].1["sid"], "a1");
     assert_eq!(snapshot[1].1["state"], "idle");
     assert_eq!(snapshot[2].1, json!({}));
+    let mut told = snapshot[1].1.clone();
+    (told.as_object_mut().unwrap()).retain(|k, _| k != "number" && k != "spoken");
 
     // A change, a new session and a forgotten one, as the hub tells its watchers.
     let mut busy = summary("a1", "testhost");
     busy.acp.as_mut().unwrap().activity = Activity::Turn;
     let session = Box::new(busy);
     api.hub.send(0, HubMessage::Session { session });
-    let (name, data) = stream.next().await.unwrap();
+    let (name, data) = stream.change(&mut told).await;
     assert_eq!(
         (name.as_str(), &data["state"]),
         ("session", &json!("running"))
     );
     let session = Box::new(summary("a2", "laptop"));
     api.hub.send(0, HubMessage::Session { session });
-    let (name, data) = stream.next().await.unwrap();
+    let (name, data) = stream.change(&mut told).await;
     assert_eq!(
         (name.as_str(), &data["host"]),
         ("session", &json!("laptop"))
@@ -2146,7 +2164,7 @@ async fn the_stream_is_a_snapshot_and_then_every_change() {
         },
     );
     assert_eq!(
-        stream.next().await.unwrap(),
+        stream.change(&mut told).await,
         ("gone".to_owned(), json!({"sid": "a2", "epoch": EPOCH}))
     );
 
