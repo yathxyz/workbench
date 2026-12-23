@@ -136,6 +136,7 @@ fn spawn(
             config,
             worktree: None,
             task: None,
+            fork: None,
             policy,
         }),
         _ => None,
@@ -615,6 +616,7 @@ mod tests {
                 config: Vec::new(),
                 worktree: None,
                 task: None,
+                fork: None,
                 policy: None,
             })
         );

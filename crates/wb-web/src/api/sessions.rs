@@ -85,11 +85,11 @@ fn unavailable() -> ApiError {
     ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "hub unavailable")
 }
 
-fn silent() -> ApiError {
+pub(crate) fn silent() -> ApiError {
     ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the hub did not answer")
 }
 
-fn call_error(e: CallError) -> ApiError {
+pub(crate) fn call_error(e: CallError) -> ApiError {
     match e {
         CallError::Unavailable => unavailable(),
         CallError::Timeout => silent(),
@@ -98,7 +98,7 @@ fn call_error(e: CallError) -> ApiError {
 }
 
 /// A hub connection for one request, and that connection's hello.
-async fn connect(app: &AppState) -> Result<(HubConn, HubInfo), ApiError> {
+pub(crate) async fn connect(app: &AppState) -> Result<(HubConn, HubInfo), ApiError> {
     hub_up(app)?;
     HubConn::connect(&app.cfg.hub_socket)
         .await
@@ -110,7 +110,7 @@ async fn connect(app: &AppState) -> Result<(HubConn, HubInfo), ApiError> {
         })
 }
 
-fn require_worktree(info: &HubInfo) -> Result<(), ApiError> {
+pub(crate) fn require_worktree(info: &HubInfo) -> Result<(), ApiError> {
     if info.acp_worktree {
         Ok(())
     } else {
@@ -339,7 +339,7 @@ pub(super) async fn replay(app: &AppState, sid: &str, since: u64) -> Result<Repl
         .unwrap_or_else(|_| Err(silent()))
 }
 
-fn bad_reply() -> ApiError {
+pub(crate) fn bad_reply() -> ApiError {
     ApiError::new(
         StatusCode::BAD_GATEWAY,
         "the hub's reply was not understood",
@@ -538,6 +538,7 @@ async fn create(
                 config,
                 worktree: body.worktree,
                 task: body.task,
+                fork: None,
                 policy: body.policy,
             }),
         };
@@ -1040,6 +1041,7 @@ mod tests {
             acp_config: true,
             acp_worktree: true,
             acp_task: true,
+            acp_fork: true,
             session_action_epoch: true,
             acp_incarnation_actions: true,
             prompt_receipts: true,

@@ -187,6 +187,7 @@ mod tests {
             acp_config: false,
             acp_worktree: false,
             acp_task: false,
+            acp_fork: false,
             session_action_epoch: false,
             acp_incarnation_actions: false,
             prompt_receipts: false,

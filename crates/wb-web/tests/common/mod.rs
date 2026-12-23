@@ -135,6 +135,8 @@ impl Web {
             .arg("--config")
             .arg(&cfg_path)
             .env("PATH", path)
+            // Never the developer's own transcripts.
+            .env("CLAUDE_CONFIG_DIR", dir.path().join(".claude"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -499,6 +501,7 @@ pub struct Hello {
     pub acp_config: Option<bool>,
     pub acp_worktree: Option<bool>,
     pub acp_task: Option<bool>,
+    pub acp_fork: bool,
     pub session_action_epoch: Option<bool>,
     pub prompt_receipts: Option<bool>,
     pub acp_incarnation_actions: Option<bool>,
@@ -517,6 +520,7 @@ impl Default for Hello {
             acp_config: Some(true),
             acp_worktree: Some(true),
             acp_task: Some(true),
+            acp_fork: true,
             session_action_epoch: Some(true),
             prompt_receipts: Some(true),
             acp_incarnation_actions: Some(true),
@@ -798,6 +802,7 @@ async fn serve(
         acp_config: acp_config.unwrap_or(false),
         acp_worktree: acp_worktree.unwrap_or(false),
         acp_task: acp_task.unwrap_or(false),
+        acp_fork: hello.acp_fork,
         session_action_epoch: session_action_epoch.unwrap_or(false),
         acp_incarnation_actions: acp_incarnation_actions.unwrap_or(false),
         prompt_receipts: prompt_receipts.unwrap_or(false),

@@ -980,6 +980,7 @@ fn acp_open_requests() {
                 config: Vec::new(),
                 worktree: None,
                 task: Some("issue 44".into()),
+                fork: None,
                 policy: None,
             })
         }
@@ -996,6 +997,20 @@ fn acp_open_requests() {
         panic!("{req:?}")
     };
     assert_eq!(spawn.host.as_deref(), Some("laptop"));
+
+    let req: HubRequest = round_trip(json!({
+        "t": "acp.open", "rid": 8, "sid": "n_agent1", "since": 0,
+        "spawn": {"agent": "claude", "cwd": "/home/alice/proj/x",
+                  "fork": {"session": "c0ffee", "cursor": "after:u7"}}
+    }));
+    let HubRequest::AcpOpen {
+        spawn: Some(spawn), ..
+    } = req
+    else {
+        panic!("{req:?}")
+    };
+    let from = spawn.fork.unwrap();
+    assert_eq!((&*from.session, &*from.cursor), ("c0ffee", "after:u7"));
 
     let req: HubRequest = round_trip(json!({
         "t": "acp.open", "rid": 9, "sid": "n_agent1", "since": 790,

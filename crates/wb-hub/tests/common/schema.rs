@@ -70,6 +70,15 @@ fn request(from: Side, method: &str, p: &Value) {
     match (from, method) {
         (Side::Client, "initialize") => conforms::<acp::InitializeRequest>(method, p),
         (Side::Client, "session/new") => conforms::<acp::NewSessionRequest>(method, p),
+        // Not in the schema yet: `session/new` with the session and the place to copy.
+        (Side::Client, "session/fork") => {
+            let mut new = p.clone();
+            for id in ["sessionId", "cursorId"] {
+                let id = new.as_object_mut().unwrap().remove(id);
+                assert!(id.is_some_and(|id| id.is_string()), "{p}");
+            }
+            conforms::<acp::NewSessionRequest>(method, &new);
+        }
         (Side::Client, "session/load") => conforms::<acp::LoadSessionRequest>(method, p),
         (Side::Client, "session/resume") => conforms::<acp::ResumeSessionRequest>(method, p),
         (Side::Client, "session/prompt") => conforms::<acp::PromptRequest>(method, p),
@@ -105,7 +114,9 @@ fn response(from: Side, method: &str, r: &Value) {
     let what = format!("{method} result");
     match (from, method) {
         (Side::Agent, "initialize") => conforms::<acp::InitializeResponse>(&what, r),
-        (Side::Agent, "session/new") => conforms::<acp::NewSessionResponse>(&what, r),
+        (Side::Agent, "session/new" | "session/fork") => {
+            conforms::<acp::NewSessionResponse>(&what, r)
+        }
         (Side::Agent, "session/load") => conforms::<acp::LoadSessionResponse>(&what, r),
         (Side::Agent, "session/resume") => conforms::<acp::ResumeSessionResponse>(&what, r),
         (Side::Agent, "session/prompt") => conforms::<acp::PromptResponse>(&what, r),

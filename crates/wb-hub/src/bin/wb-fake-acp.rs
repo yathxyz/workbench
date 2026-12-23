@@ -300,6 +300,7 @@ async fn main() -> ExitCode {
         delayed_config: None,
         config_step: 0,
         authenticated: false,
+        forked: false,
         titled: false,
         cancelled: false,
         turn: 0,
@@ -328,6 +329,8 @@ struct Fake {
     delayed_config: Option<Value>,
     config_step: u64,
     authenticated: bool,
+    /// The session came from `session/fork`.
+    forked: bool,
     /// The keyword mode titles the session on its first prompt.
     titled: bool,
     /// `session/cancel` arrived during the current turn.
@@ -375,6 +378,7 @@ impl Fake {
         match method {
             "initialize" => self.initialize(id),
             "session/new" => self.new_session(id, params),
+            "session/fork" => self.fork(id, params),
             "session/load" => self.load(id, params),
             "session/resume" => self.resume(id, params),
             "session/prompt" => {
@@ -425,7 +429,7 @@ impl Fake {
         let mut caps = json!({
             "loadSession": true,
             "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
-            "sessionCapabilities": {"resume": {}},
+            "sessionCapabilities": {"fork": {}, "resume": {}},
         });
         if self.scenario == Scenario::ReviveLoad {
             caps["sessionCapabilities"] = json!({});
@@ -490,6 +494,17 @@ impl Fake {
             result["configOptions"] = json!([null]);
         }
         self.reply(id, result);
+    }
+
+    /// Knows any session, but no cursor that says so.
+    fn fork(&mut self, id: Value, params: &Value) {
+        if params["cursorId"] == "after:unknown" {
+            return self.error(id, -32602, "The session has no cursor after:unknown");
+        }
+        // As Claude's: in the mode that the original was in, and with that as an option.
+        self.forked = true;
+        self.mode = "plan".into();
+        self.new_session(id, params);
     }
 
     fn load(&mut self, id: Value, params: &Value) {
@@ -580,6 +595,18 @@ impl Fake {
     }
 
     fn session_config_options(&self) -> Value {
+        let mut options = self.own_config_options();
+        if self.forked {
+            let modes = MODES.map(|(id, name, _)| json!({"value": id, "name": name}));
+            options.as_array_mut().unwrap().push(json!({
+                "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                "currentValue": self.mode, "options": modes,
+            }));
+        }
+        options
+    }
+
+    fn own_config_options(&self) -> Value {
         if !self.has_config() {
             return Self::config_options();
         }
@@ -622,6 +649,14 @@ impl Fake {
             };
             self.update(json!({"sessionUpdate": "config_option_update", "configOptions": options}));
             return self.reply(id, json!({"configOptions": options}));
+        }
+        if self.forked
+            && params["configId"] == "mode"
+            && let Some((mode, ..)) = MODES.iter().find(|(m, ..)| params["value"] == *m)
+        {
+            self.mode = (*mode).to_owned();
+            self.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}));
+            return self.reply(id, json!({"configOptions": self.session_config_options()}));
         }
         if !self.has_config() {
             return self.error(id, -32602, "No configuration offered");

@@ -1718,7 +1718,7 @@ export class AcpBackend implements CardBackend {
         this.session.configOptions = ev.configOptions;
         this.modeSeen = typeof mode === 'string' ? mode : undefined;
         this.syncStatus();
-        this.add({ k: 'note', text: ev.via === 'load' ? 'resumed via load' : ev.via === 'resume' ? 'resumed' : 'session ready' }); break;
+        this.add({ k: 'note', text: ev.via === 'load' ? 'resumed via load' : ev.via === 'resume' ? 'resumed' : ev.via === 'fork' ? 'forked: it knows the conversation up to the chosen point, which is not repeated here' : 'session ready' }); break;
       }
       case 'authenticate': this.add({ k: 'note', text: 'authenticating…' }); break;
       case 'mode':

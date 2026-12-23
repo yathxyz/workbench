@@ -3,6 +3,7 @@
 //! built message against the ACP schema crate by round trip (H-18).
 
 use serde_json::{Map, Value, json};
+use wb_proto::hub::ForkFrom;
 
 /// The only ACP version the hub speaks.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -91,6 +92,13 @@ pub fn initialize(id: u64) -> Value {
 
 pub fn new_session(id: u64, cwd: &str) -> Value {
     request(id, "session/new", json!({"cwd": cwd, "mcpServers": []}))
+}
+
+pub fn fork_session(id: u64, from: &ForkFrom, cwd: &str) -> Value {
+    let params = json!({
+        "sessionId": from.session, "cursorId": from.cursor, "cwd": cwd, "mcpServers": [],
+    });
+    request(id, "session/fork", params)
 }
 
 pub fn resume_session(id: u64, session_id: &str, cwd: &str) -> Value {

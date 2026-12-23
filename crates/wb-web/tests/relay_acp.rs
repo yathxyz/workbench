@@ -362,6 +362,7 @@ async fn spawn_fields_go_only_with_agent_and_cwd() {
                 config: Vec::new(),
                 worktree: None,
                 task: None,
+                fork: None,
                 policy: None,
             });
             // The id is sanitised to the sid alphabet; since and epoch pass through.

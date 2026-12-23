@@ -162,6 +162,7 @@ pub enum SpawnVia {
 #[serde(rename_all = "snake_case")]
 pub enum SessionVia {
     New,
+    Fork,
     Resume,
     Load,
     #[serde(other)]

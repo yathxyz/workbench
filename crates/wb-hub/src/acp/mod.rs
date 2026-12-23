@@ -35,8 +35,8 @@ use tokio::time::Instant;
 use tracing::{Instrument, error, info, info_span, warn};
 use wb_proto::hub::{
     AcpFacts, AcpOpenReply, AcpSessionInfo, Activity, ConfigError, ConfigOption, ErrorCode,
-    ExitReason, Fault, FaultCode, HubMessage, Kind, ManagedWorktree, PendingKind, PromptContent,
-    SpawnAcp, Summary, WorktreeRequest,
+    ExitReason, Fault, FaultCode, ForkFrom, HubMessage, Kind, ManagedWorktree, PendingKind,
+    PromptContent, SpawnAcp, Summary, WorktreeRequest,
 };
 use wb_proto::journal::{
     EventBody, JournalEvent, NoticeLevel, ResolvedBy, SessionVia, SetupErrorCode, SpawnVia,
@@ -67,6 +67,8 @@ use crate::{Ctx, lock, now_ms};
 
 /// Longest `cwd` of a spawn on another host, in bytes.
 const REMOTE_CWD_MAX: usize = 4096;
+/// Longest session id and cursor a fork may name.
+const FORK_ID_MAX: usize = 256;
 
 const INVALID_POLICY_NOTICE: &str = "stored permission policy is no longer valid and was cleared during replay; requests ask unless a later valid policy is set";
 
@@ -148,7 +150,7 @@ pub struct Open {
     pub viewer: Viewer,
     pub since: u64,
     pub epoch: Option<u64>,
-    pub spawn: Option<SpawnAcp>,
+    pub spawn: Option<Box<SpawnAcp>>,
     pub reply: Reply,
 }
 
@@ -245,6 +247,19 @@ pub fn open(
                 }
                 if ctx.cfg.git.is_none() {
                     return open.reply.err(ErrorCode::BadRequest, NO_WORKTREE_GIT);
+                }
+            }
+            if let Some(from) = &spawn.fork {
+                if spawn.host.as_ref().is_some_and(|h| *h != ctx.cfg.host) {
+                    return open
+                        .reply
+                        .err(ErrorCode::BadRequest, "forks are local only");
+                }
+                if [&from.session, &from.cursor]
+                    .iter()
+                    .any(|id| id.is_empty() || id.len() > FORK_ID_MAX)
+                {
+                    return open.reply.err(ErrorCode::BadRequest, "invalid fork");
                 }
             }
             spawn.task = match checked_task(spawn.task.take()) {
@@ -971,6 +986,8 @@ struct Acp {
     fault_exit: Option<(Option<i32>, Option<i32>, ExitReason)>,
     proc: Option<Proc>,
     startup_config: Option<StartupConfig>,
+    /// What the session starts from, for as long as it has none of its own.
+    fork: Option<ForkFrom>,
     worktree_op: Option<WorktreeOp>,
     /// The first kill of an unpublished checkout waits through its cleanup.
     create_kill: Option<Reply>,
@@ -1028,6 +1045,7 @@ impl Acp {
             fault_exit: None,
             proc: None,
             startup_config: None,
+            fork: None,
             worktree_op: None,
             create_kill: None,
             git: JoinSet::new(),
@@ -1395,7 +1413,7 @@ impl Acp {
     }
 
     async fn finish_create(&mut self, mut o: Open, managed_worktree: Option<ManagedWorktree>) {
-        let spawn = o.spawn.take().expect("validated creating open");
+        let spawn = *o.spawn.take().expect("validated creating open");
         let cwd = managed_worktree
             .as_ref()
             .map_or(spawn.cwd, |r| r.path.clone());
@@ -1409,6 +1427,7 @@ impl Acp {
             worker_clone: self.meta.worker_clone,
             ..Meta::default()
         };
+        self.fork = spawn.fork;
         self.policy = match spawn
             .policy
             .as_ref()
@@ -3344,11 +3363,22 @@ impl Acp {
     }
 
     /// The setup step after `initialize` or a successful `authenticate`: `session/new`
-    /// for a new agent, `session/resume` or `session/load` for a revive.
+    /// or `session/fork` for a new agent, `session/resume` or `session/load` for a revive.
     fn open_session(&mut self) {
         match self.proc.as_ref().map(|p| p.via) {
             Some(SpawnVia::Revive) => self.revive_step(None),
-            Some(_) => self.session_request(SessionVia::New),
+            Some(_) if self.fork.is_none() => self.session_request(SessionVia::New),
+            Some(_) if self.advertised("/agentCapabilities/sessionCapabilities/fork") => {
+                self.session_request(SessionVia::Fork);
+            }
+            Some(_) => {
+                self.record(EventBody::SetupError {
+                    code: SetupErrorCode::AgentError,
+                    message: "the agent does not offer session/fork".into(),
+                    rpc: None,
+                });
+                self.stop_failed_setup();
+            }
             None => {}
         }
     }
@@ -3393,7 +3423,9 @@ impl Acp {
         let cwd = self.meta.cwd.clone();
         let session = self.facts.agent_session_id.clone().unwrap_or_default();
         self.load_filter = via == SessionVia::Load;
+        let fork = self.fork.clone();
         let _ = self.request(Purpose::Session(via), |id| match via {
+            SessionVia::Fork => rpc::fork_session(id, &fork.expect("a fork's source"), &cwd),
             SessionVia::Resume => rpc::resume_session(id, &session, &cwd),
             SessionVia::Load => rpc::load_session(id, &session, &cwd),
             _ => rpc::new_session(id, &cwd),
@@ -3402,20 +3434,22 @@ impl Acp {
 
     fn session_result(&mut self, via: SessionVia, outcome: Result<Value, Value>) {
         self.load_filter = false;
+        let made = matches!(via, SessionVia::New | SessionVia::Fork);
         let result = match outcome {
             Ok(result) => result,
-            Err(e) if via == SessionVia::New || rpc_code(&e) == Some(AUTH_REQUIRED) => {
+            Err(e) if made || rpc_code(&e) == Some(AUTH_REQUIRED) => {
                 return self.setup_failed(e);
             }
             Err(e) => return self.revive_step(Some((via, e))),
         };
-        // Only `session/new` names the session; resume and load keep the known one.
-        let session_id = match via {
-            SessionVia::New => result
+        // Only a new session is named by the result; resume and load keep the known one.
+        let session_id = if made {
+            result
                 .get("sessionId")
                 .and_then(Value::as_str)
-                .map(str::to_owned),
-            _ => self.facts.agent_session_id.clone(),
+                .map(str::to_owned)
+        } else {
+            self.facts.agent_session_id.clone()
         };
         let Some(session_id) = session_id else {
             self.record(EventBody::SetupError {
@@ -3440,13 +3474,20 @@ impl Acp {
         }
         self.meta.agent_session_id = Some(session_id);
         self.save_meta_soon();
-        if via != SessionVia::New {
+        let notice = match self.fork.take() {
+            Some(from) => Some(format!(
+                "forked from session {} at {}",
+                from.session, from.cursor
+            )),
+            None => (!made).then(|| format!("revived via session/{}", via_name(via))),
+        };
+        if let Some(text) = notice {
             self.record(EventBody::Notice {
                 level: NoticeLevel::Info,
-                text: format!("revived via session/{}", via_name(via)),
+                text,
             });
         }
-        if via == SessionVia::New && self.startup_config.is_some() {
+        if made && self.startup_config.is_some() {
             self.advance_startup_config();
         }
     }
@@ -3867,6 +3908,7 @@ fn to_agent(kind: PendingKind, answer: Value) -> Value {
 
 fn via_name(via: SessionVia) -> &'static str {
     match via {
+        SessionVia::Fork => "fork",
         SessionVia::Resume => "resume",
         SessionVia::Load => "load",
         _ => "new",

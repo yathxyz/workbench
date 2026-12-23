@@ -187,6 +187,7 @@ fn hello(ctx: &Ctx) -> HubMessage {
         acp_config: true,
         acp_worktree: ctx.cfg.git.is_some(),
         acp_task: true,
+        acp_fork: true,
         session_action_epoch: true,
         acp_incarnation_actions: true,
         prompt_receipts: true,
@@ -630,7 +631,7 @@ impl Conn {
             viewer: self.viewer(),
             since,
             epoch,
-            spawn,
+            spawn: spawn.map(Box::new),
             reply: self.reply(rid).await,
         };
         self.opened.insert(sid.clone());

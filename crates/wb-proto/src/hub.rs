@@ -343,6 +343,10 @@ pub enum HubMessage {
         /// Whether the hub journals ACP task references. False from an older hub.
         #[serde(default)]
         acp_task: bool,
+        /// Whether a spawn may say `fork`. A hub without this would ignore it and start
+        /// an empty session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        acp_fork: bool,
         /// Guarded session actions check the caller's epoch before acting.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         session_action_epoch: bool,
@@ -607,6 +611,9 @@ pub struct SpawnAcp {
     /// Optional task reference for the new session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Start from a copy of another session of the agent's, on the hub's own host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<ForkFrom>,
     /// Permission rules used only when creating a session, not when attaching.
     #[serde(
         default,
@@ -614,6 +621,16 @@ pub struct SpawnAcp {
         skip_serializing_if = "Option::is_none"
     )]
     pub policy: Option<Policy>,
+}
+
+/// The conversation a new session starts with: that of `session` up to `cursor`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkFrom {
+    /// The agent's own id of the session to copy.
+    pub session: String,
+    /// The `cursorId` that `session/fork` takes; its form is the agent's.
+    pub cursor: String,
 }
 
 /// A branch to check out and, for a new branch, the revision to start it at.
