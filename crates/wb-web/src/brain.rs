@@ -254,41 +254,36 @@ struct TaskList {
     tasks: Vec<Task>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum WireTaskList {
-    Envelope(TaskList),
-    Bare(Vec<Task>),
-}
-
 #[derive(Deserialize, Serialize)]
 struct Agenda {
-    overdue: Vec<AgendaTask>,
-    dated: BTreeMap<String, Vec<AgendaTask>>,
-    next: Vec<AgendaTask>,
+    overdue: Vec<Task>,
+    #[serde(deserialize_with = "by_date")]
+    dated: BTreeMap<String, Vec<Task>>,
+    next: Vec<Task>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(from = "WireAgendaTask")]
-struct AgendaTask(Task);
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum WireAgendaTask {
-    Flat(Task),
-    Wrapped { task: Task, why: Option<String> },
-}
-
-impl From<WireAgendaTask> for AgendaTask {
-    fn from(row: WireAgendaTask) -> Self {
-        Self(match row {
-            WireAgendaTask::Flat(task) => task,
-            WireAgendaTask::Wrapped { mut task, why } => {
-                task.why = why.or(task.why);
-                task
-            }
-        })
+/// Brain lists the days as `[{date, tasks}]`; the browser looks them up by date. A task due and
+/// scheduled on one day comes as two rows in a row, and the browser gets it once.
+fn by_date<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<Task>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Day {
+        date: String,
+        tasks: Vec<Task>,
     }
+
+    let mut days = Vec::<Day>::deserialize(deserializer)?;
+    for day in &mut days {
+        day.tasks.dedup_by(|row, kept| {
+            let same = row.id == kept.id;
+            if same {
+                kept.why = Some("due+scheduled".to_owned());
+            }
+            same
+        });
+    }
+    Ok(days.into_iter().map(|day| (day.date, day.tasks)).collect())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -640,13 +635,7 @@ async fn list(
             ("offset", query.offset.as_deref()),
         ],
     );
-    let request = brain.request(Method::GET, url)?;
-    let (status, rows) = brain.send(request).await?;
-    let tasks = match rows {
-        WireTaskList::Envelope(tasks) => tasks,
-        WireTaskList::Bare(tasks) => TaskList { tasks },
-    };
-    Ok((status, Json(tasks)))
+    brain.reply(brain.request(Method::GET, url)?).await
 }
 
 async fn create(

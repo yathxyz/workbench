@@ -38,7 +38,7 @@ function taskRef(seq: number) {
 }
 
 // Only the Brain calls this UI makes, with 0.15 task numbers. The appendix leaves the list envelope and the
-// dated row layout implicit: this fixture uses {tasks} and a date-keyed map of full rows with why.
+// dated row layout implicit: as Brain does, this fixture sends {tasks} and a list of {date, tasks} of full rows with why, two for a task due and scheduled that day.
 // Search models just the fixture's quoted phrase and negative tag. Two seeded completions
 // model documented write results, not a general recurrence or checklist engine.
 export async function startBrain(token: string, loopback: string) {
@@ -212,11 +212,11 @@ export async function startBrain(token: string, loopback: string) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !Number.isFinite(Date.parse(from)) || !Number.isInteger(days) || days < 1 || days > 366) return error(r, 400, 'invalid agenda window');
       const rows = [...tasks.values()].filter(t => OPEN(t) && (!label || t.tags.includes(tag(label))));
       const overdue = rows.filter(t => (datePart(t.props.due ?? t.props.scheduled) ?? '9999') < from);
-      const dated: Record<string, (Task & { why: string })[]> = {};
+      const dated: { date: string; tasks: (Task & { why: string })[] }[] = [];
       for (let i = 0; i < days; i++) {
         const day = shift(from, i);
-        const forDay = rows.filter(t => sameDay(t, 'due', day) || sameDay(t, 'scheduled', day));
-        if (forDay.length) dated[day] = forDay.map(t => ({ ...t, why: (['due', 'scheduled'] as const).filter(k => sameDay(t, k, day)).join('+') }));
+        const forDay = rows.flatMap(t => (['due', 'scheduled'] as const).filter(k => sameDay(t, k, day)).map(why => ({ ...t, why })));
+        if (forDay.length) dated.push({ date: day, tasks: forDay });
       }
       return json(r, 200, { overdue, dated, next: rows.filter(t => t.props.state === 'next' && !t.props.due && !t.props.scheduled) });
     }

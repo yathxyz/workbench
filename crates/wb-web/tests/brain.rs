@@ -56,7 +56,7 @@ async fn upstream(req: Request) -> Response {
                 let mut legacy = task();
                 legacy["id"] = json!("0194a000-0000-7000-8000-000000000002");
                 legacy["number"] = json!(9_007_199_254_740_993u64);
-                return Json(json!([task(), legacy])).into_response();
+                return Json(json!({"tasks": [task(), legacy]})).into_response();
             }
             Some("q=redirect") => {
                 return (
@@ -72,9 +72,28 @@ async fn upstream(req: Request) -> Response {
         ("GET", "/redirect-target") => return Json(json!({ "tasks": [] })).into_response(),
         ("GET", "/v1/agenda") => {
             assert_eq!(req.uri().query(), Some("from=2026-12-01&days=7&tag=work"));
+            // Brain's rows are whole task records, with why (and day, once overdue) among the fields.
+            let row = |fields: Value| {
+                let mut row = task();
+                row["props"]["ical_extra"] = json!({"X-FIXTURE": "1"});
+                for (key, value) in fields.as_object().unwrap() {
+                    row[key] = value.clone();
+                }
+                row
+            };
             return Json(json!({
-                "overdue": [], "dated": { "2026-12-01": [{"task": task(), "why": "due"}] }, "next": []
-            })).into_response();
+                "from": "2026-12-01", "days": 7,
+                "overdue": [row(json!({"why": "scheduled", "day": "2026-11-30"}))],
+                "dated": [
+                    {"date": "2026-12-01", "tasks": [row(json!({"why": "due"}))]},
+                    {"date": "2026-12-03", "tasks": [
+                        row(json!({"why": "due", "occurs_at": "2026-12-03"})),
+                        row(json!({"why": "scheduled"})),
+                    ]},
+                ],
+                "next": [row(json!({}))],
+            }))
+            .into_response();
         }
         ("POST", "/v1/tasks") => {
             let bytes = axum::body::to_bytes(req.into_body(), 1024).await.unwrap();
@@ -127,10 +146,20 @@ async fn brain_proxies_only_the_task_route_contract() {
         .req("GET", "/api/brain/agenda?from=2026-12-01&days=7&tag=work")
         .send()
         .await;
-    let row = &response.json()["dated"]["2026-12-01"][0];
+    assert_eq!(response.status, 200);
+    let agenda = response.json();
+    let row = &agenda["dated"]["2026-12-01"][0];
     assert_eq!(row["id"], ID);
     assert_eq!(row["number"], NUMBER);
     assert_eq!(row["why"], "due");
+    assert_eq!(row["body"], "");
+    assert_eq!(row["props"], json!({"state": "todo", "due": "2026-12-01"}));
+    assert_eq!(agenda["dated"]["2026-12-03"].as_array().unwrap().len(), 1);
+    assert_eq!(agenda["dated"]["2026-12-03"][0]["why"], "due+scheduled");
+    assert_eq!(agenda["dated"].as_object().unwrap().len(), 2);
+    assert_eq!(agenda["overdue"][0]["why"], "scheduled");
+    assert!(agenda["overdue"][0].get("day").is_none());
+    assert!(agenda["next"][0].get("why").is_none());
 
     let patch = format!("/api/brain/tasks/{ID}");
     let response = web
