@@ -36,10 +36,10 @@ async fn ingest(
     // Config validation gives every client with the events scope a host.
     let host = client.host.as_deref().unwrap_or_default();
     let now = now_ms();
-    api.app.steer.sweep(&api.registry, now);
     let runs_in = event["wbSession"].as_str().map(str::to_owned);
     let before = runs_in.as_deref().and_then(|sid| api.app.title_of(sid));
-    let id = api.registry.ingest(host, event, now).map_err(bad)?;
+    let file = || api.registry.ingest(host, event, now);
+    let id = (api.app.steer.before(&api.registry, now, file)).map_err(bad)?;
     let here = host == api.app.cfg.host;
     // The event is filed whether or not a title is found.
     tokio::spawn(async move {

@@ -48,12 +48,13 @@ export function steerBox(id: string): HTMLElement {
   why.setAttribute('role', 'status'); list.setAttribute('role', 'status');
   form.append(text, send); box.append(form, why, list);
   const unanswered = 'No answer from Workbench: the message may have arrived. Sending the same text again does not send it twice.';
-  let failure = drafts.get(id)?.sent ? unanswered : '';
+  let failure = drafts.get(id)?.sent ? unanswered : '', asked = 0, shown = 0;
 
   const show = (r: Receipts) => {
     const held = new Set(r.messages.map(m => m.id));
     const lost = (seen.get(id) || []).filter(m => !held.has(m.id));
-    seen.set(id, [...lost, ...r.messages]);
+    const last = [...lost, ...r.messages].slice(-5);
+    seen.set(id, last);
     const draft = drafts.get(id), sent = draft?.sent;
     if (draft && sent && r.messages.some(m => m.key === sent.key)) {
       failure = '';
@@ -62,7 +63,7 @@ export function steerBox(id: string): HTMLElement {
     if (!drafts.has(id)) text.value = '';
     form.hidden = !r.steerable;
     why.textContent = r.reason ? 'Cannot be messaged from here: ' + r.reason + '.' : failure;
-    list.replaceChildren(...[...lost, ...r.messages].slice(-5).map(m => {
+    list.replaceChildren(...last.map(m => {
       const row = el('div'), words = el('span', '', m.text);
       const open = m.agent.state === 'queued' && !held.has(m.id);
       row.append(words, el('span', 'muted', open ? 'unknown: Workbench was restarted' : fate(m)));
@@ -71,13 +72,17 @@ export function steerBox(id: string): HTMLElement {
     }));
   };
   const refresh = async () => {
-    try { show(await call<Receipts>(id + '/messages')); }
+    const turn = ++asked;
+    // An answer that a later one has overtaken says nothing new.
+    try { const r = await call<Receipts>(id + '/messages'); if (turn > shown) { shown = turn; show(r); } }
     catch (e) { why.textContent = (e as Error).message; }
   };
   form.onsubmit = async e => {
     e.preventDefault();
     const words = text.value;
     if (!words.trim() || send.disabled) return;
+    // Another box of this record has sent it meanwhile.
+    if (!drafts.has(id)) { text.value = ''; return; }
     let sent = drafts.get(id)?.sent;
     if (sent?.text !== words) sent = { text: words, key: randomId() };
     drafts.set(id, { text: words, sent });

@@ -20,7 +20,7 @@ use crate::util::now_ms;
 /// Longest message, in bytes.
 pub const STEER_TEXT_MAX: usize = 8 << 10;
 const STEER_KEY_MAX: usize = 128;
-/// Messages of one session that may wait to be fetched.
+/// Messages of one session that may wait for their agent.
 pub const STEER_WAITING_MAX: usize = 16;
 /// Messages held in all; the oldest settled ones make room.
 pub const STEER_MESSAGES_MAX: usize = 512;
@@ -48,8 +48,9 @@ pub struct Leg {
 }
 
 impl Leg {
+    /// Handed and missed are final: a report that comes late does not undo them.
     fn set(&mut self, state: Fate, at: u64) {
-        if self.state != state {
+        if self.state != state && !matches!(self.state, Fate::Handed | Fate::Missed) {
             *self = Leg { state, at };
         }
     }
@@ -82,6 +83,8 @@ struct Entry {
     target: String,
     session: String,
     agent_id: Option<String>,
+    /// Whether a mod was given it, which may have it without having said so yet.
+    offered: bool,
     receipt: Receipt,
 }
 
@@ -177,7 +180,7 @@ impl Inner {
     }
 
     /// Drops what no longer belongs to a record, and settles what no mod can any more:
-    /// one that was fetched may have arrived, one that was not has not.
+    /// one that was given to a mod may have arrived, one that was not has not.
     fn settle(&mut self, registry: &Registry, now: u64) {
         self.asked.retain(|id, _| registry.get(id).is_some());
         self.entries.retain(|e| registry.get(&e.target).is_some());
@@ -188,6 +191,7 @@ impl Inner {
                 .is_none_or(|s| s.ended_at.is_some());
             let fate = match (entry.receipt.taken_at, ended) {
                 // At once: the session may be resumed while its mod still counts as asking.
+                (None, true) if entry.offered => Fate::Unknown,
                 (None, true) => Fate::Missed,
                 (Some(_), _) if !self.asks(&entry.session, now) => Fate::Unknown,
                 // The mod can still say, or the host may only be out of reach.
@@ -208,13 +212,14 @@ impl Steer {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Settles what waits for a session that has ended; called before each event, which may
-    /// be the one that resumes it.
-    pub fn sweep(&self, registry: &Registry, now: u64) {
+    /// Files an `event` after settling what waits for a session that has ended, as it may be
+    /// the one that resumes it. No other event comes between the two.
+    pub fn before<T>(&self, registry: &Registry, now: u64, event: impl FnOnce() -> T) -> T {
         let mut inner = self.lock();
         if inner.entries.iter().any(|e| e.receipt.waits()) {
             inner.settle(registry, now);
         }
+        event()
     }
 
     /// Queues `message` for the record `id`; the same key and text again is the same message.
@@ -259,7 +264,7 @@ impl Steer {
                 format!("cannot be steered: {reason}"),
             ));
         }
-        let waiting = |e: &&Entry| e.session == session && e.receipt.waits();
+        let waiting = |e: &&Entry| e.session == session && e.receipt.agent.state == Fate::Queued;
         if inner.entries.iter().filter(waiting).count() >= STEER_WAITING_MAX {
             return Err(refuse(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -296,6 +301,7 @@ impl Steer {
             session,
             agent_id: agent_id.map(str::to_owned),
             target: record.id,
+            offered: false,
             receipt: receipt.clone(),
         });
         Ok(receipt)
@@ -341,6 +347,7 @@ impl Steer {
                     leg.set(state, now);
                 }
             } else if receipt.waits() {
+                entry.offered = true;
                 handover.push(Handover {
                     id: receipt.id.clone(),
                     agent_id: entry.agent_id.clone(),
@@ -517,10 +524,26 @@ mod tests {
     }
 
     #[test]
+    fn a_message_given_to_a_mod_that_never_said_so_may_have_arrived() {
+        let w = world();
+        w.ask(json!([]), 1);
+        let id = w.send(&session(), "k", 1).unwrap().id;
+        assert_eq!(w.ask(json!([]), 2), std::slice::from_ref(&id));
+        w.event("SessionEnd", json!({"reason": "other"}), 3);
+        assert_eq!(w.fates(&session(), 3), [(Fate::Unknown, None)]);
+        // The mod's last word can still come, and one from before it changes nothing.
+        w.ask(json!([{"id": id, "agent": "handed"}]), 4);
+        w.ask(json!([{"id": id, "agent": "queued"}]), 5);
+        w.ask(json!([]), 6);
+        assert_eq!(w.fates(&session(), 6), [(Fate::Handed, None)]);
+    }
+
+    #[test]
     fn a_resumed_session_is_not_handed_what_it_missed() {
         let resume = |w: &World, at| {
-            w.steer.sweep(&w.registry, at);
-            w.event("SessionStart", json!({"source": "resume"}), at);
+            w.steer.before(&w.registry, at, || {
+                w.event("SessionStart", json!({"source": "resume"}), at)
+            });
         };
         // Also within the time that its mod counts as asking.
         for back in [3, 2 * SILENT] {
@@ -551,6 +574,12 @@ mod tests {
         assert_eq!(w.send(&session(), "more", 1), refused);
         // The same message again takes no room.
         assert!(w.send(&agent(), "k0", 1).is_ok());
+        // One that the mod holds still waits, until its agent has it.
+        let ids = w.ask(json!([]), 1);
+        w.ask(json!([{"id": ids[0], "agent": "queued"}]), 1);
+        assert_eq!(w.send(&session(), "more", 1), refused);
+        w.ask(json!([{"id": ids[0], "agent": "handed"}]), 1);
+        assert!(w.send(&session(), "more", 1).is_ok());
 
         let w = world();
         for i in 0..=STEER_MESSAGES_MAX {
