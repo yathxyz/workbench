@@ -338,7 +338,10 @@ fn helpers_of_helpers_are_numbered_at_any_depth() {
     for (i, worker) in chain.into_iter().enumerate() {
         // In turn: the result names the worker before its first report, or not until later.
         let [_, after] = call(&f.reg, caller, worker, &format!("Level {}", i + 1));
-        let mut hooks = [("PostToolUse", caller, after), ("SubagentStart", Some(worker), json!({}))];
+        let mut hooks = [
+            ("PostToolUse", caller, after),
+            ("SubagentStart", Some(worker), json!({})),
+        ];
         if i % 2 == 1 {
             hooks.reverse();
         }
@@ -407,7 +410,8 @@ fn a_report_can_name_the_helper_that_started_it() {
     hook(&f.reg, None, "UserPromptSubmit", json!({"prompt": "go"}));
     hook(&f.reg, Some("a"), "SubagentStart", json!({}));
     let named = |agent: &str, parent: Value| {
-        let payload = json!({"session_id": "s", "agent_id": agent, "hook_event_name": "SubagentStart"});
+        let payload =
+            json!({"session_id": "s", "agent_id": agent, "hook_event_name": "SubagentStart"});
         let event = json!({"harness": "claude", "at": 9, "parent": parent, "payload": payload});
         f.reg.ingest("h", event, 9).unwrap();
         place_of(&f.reg, agent)
@@ -429,7 +433,8 @@ fn a_report_can_name_the_helper_that_started_it() {
         assert_eq!(named(agent, parent), format!("1{letter}<1"), "{agent}");
     }
     // A worker of another program below a helper, or below the session if that is unknown.
-    let worker = |sid: &str, agent: &str| starts(&f.reg, sid, 9, json!({"parent": by("s", json!(agent))}));
+    let worker =
+        |sid: &str, agent: &str| starts(&f.reg, sid, 9, json!({"parent": by("s", json!(agent))}));
     assert_eq!(worker("x", "c"), Some("1a1a1".into()));
     assert_eq!(worker("y", "nobody"), Some("1f".into()));
 }

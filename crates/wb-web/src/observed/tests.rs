@@ -1048,6 +1048,11 @@ fn reported_parent_can_name_an_ended_or_swept_session() {
     };
     let parent = top(&f.reg).id;
     assert_eq!(post("before", NOW).as_deref(), Some(parent.as_str()));
+    // It stays while one below it lives.
+    f.reg.sweep(when);
+    assert!(f.reg.get(&parent).is_some());
+    let end = json!({"harness": "omp", "payload": {"session_id": "before", "kind": "end"}});
+    f.reg.ingest(HOST, end, NOW).unwrap();
     f.reg.sweep(when);
     assert!(f.reg.get(&parent).is_none());
     assert_eq!(post("after", when).as_deref(), Some(parent.as_str()));
@@ -1822,13 +1827,21 @@ fn a_worker_that_hands_back_its_report_has_ended() {
 #[test]
 fn a_stop_of_what_never_started_is_no_worker() {
     let f = fx();
-    let stop = |agent: &str| ("SubagentStop", json!({"agent_id": agent, "agent_type": "", "last_assistant_message": "<summary>"}));
+    let stop = |agent: &str| {
+        (
+            "SubagentStop",
+            json!({"agent_id": agent, "agent_type": "", "last_assistant_message": "<summary>"}),
+        )
+    };
     feed(
         &f.reg,
         &[
             ("UserPromptSubmit", json!({"prompt": "go"})),
             stop("inner"),
-            ("SubagentStart", json!({"agent_id": "a1", "agent_type": "x"})),
+            (
+                "SubagentStart",
+                json!({"agent_id": "a1", "agent_type": "x"}),
+            ),
             stop("a1"),
         ],
     );
@@ -1849,20 +1862,34 @@ fn a_worker_that_is_stopped_has_ended_and_its_own_go_on() {
         &f.reg,
         &[
             ("UserPromptSubmit", json!({"prompt": "go"})),
-            ("SubagentStart", json!({"agent_id": "a1", "agent_type": "x"})),
+            (
+                "SubagentStart",
+                json!({"agent_id": "a1", "agent_type": "x"}),
+            ),
         ],
     );
-    let mut below = claude("s1", T0 + 3, "SubagentStart", json!({"agent_id": "a2", "agent_type": "x"}));
+    let mut below = claude(
+        "s1",
+        T0 + 3,
+        "SubagentStart",
+        json!({"agent_id": "a2", "agent_type": "x"}),
+    );
     below["parent"] = own;
     f.reg.ingest(HOST, below, NOW).unwrap();
     // A command that is stopped is no worker.
     for task in ["b0123", "a1"] {
         assert!(by_key(&f.reg, "devbox/claude/s1/a1").ended_at.is_none());
         let stop = json!({"tool_name": "TaskStop", "tool_input": {"task_id": task}, "tool_response": {"task_id": task}});
-        feed(&f.reg, &[("PreToolUse", stop.clone()), ("PostToolUse", stop)]);
+        feed(
+            &f.reg,
+            &[("PreToolUse", stop.clone()), ("PostToolUse", stop)],
+        );
     }
     let ended = |agent: &str| by_key(&f.reg, &format!("devbox/claude/s1/{agent}")).end_reason;
-    assert_eq!((ended("a1"), ended("a2")), (Some(EndReason::SessionEnd), None));
+    assert_eq!(
+        (ended("a1"), ended("a2")),
+        (Some(EndReason::SessionEnd), None)
+    );
     assert_eq!(f.reg.list().len(), 3);
 
     // It is kept as long as one below it lives.
@@ -1871,7 +1898,9 @@ fn a_worker_that_is_stopped_has_ended_and_its_own_go_on() {
     f.reg.sweep(T0 + 10 + keep);
     assert_eq!(f.reg.list().len(), 3);
     let stop = json!({"agent_id": "a2", "agent_type": "x"});
-    f.reg.ingest(HOST, claude("s1", T0 + 20, "SubagentStop", stop), NOW).unwrap();
+    f.reg
+        .ingest(HOST, claude("s1", T0 + 20, "SubagentStop", stop), NOW)
+        .unwrap();
     f.reg.sweep(T0 + 10 + keep);
     let left: Vec<String> = f.reg.list().into_iter().map(|s| s.key).collect();
     assert_eq!(left, ["devbox/claude/s1", "devbox/claude/s1/a2"]);
@@ -1884,10 +1913,18 @@ fn eviction_takes_a_parent_of_the_living_after_the_other_ended() {
         &f.reg,
         &[
             ("UserPromptSubmit", json!({"prompt": "go"})),
-            ("SubagentStart", json!({"agent_id": "a1", "agent_type": "x"})),
+            (
+                "SubagentStart",
+                json!({"agent_id": "a1", "agent_type": "x"}),
+            ),
         ],
     );
-    let mut below = claude("s1", T0 + 3, "SubagentStart", json!({"agent_id": "a2", "agent_type": "x"}));
+    let mut below = claude(
+        "s1",
+        T0 + 3,
+        "SubagentStart",
+        json!({"agent_id": "a2", "agent_type": "x"}),
+    );
     below["parent"] = json!({"harness": "claude", "session_id": "s1", "agent_id": "a1"});
     f.reg.ingest(HOST, below, NOW).unwrap();
     feed(&f.reg, &[("SubagentStop", json!({"agent_id": "a1"}))]);
@@ -1908,7 +1945,8 @@ fn eviction_takes_a_parent_of_the_living_after_the_other_ended() {
 #[test]
 fn a_worker_that_comes_back_closes_no_circle() {
     let f = fx();
-    let up = |agent: Option<&str>| json!({"harness": "claude", "session_id": "s1", "agent_id": agent});
+    let up =
+        |agent: Option<&str>| json!({"harness": "claude", "session_id": "s1", "agent_id": agent});
     let send = |at: u64, hook: &str, agent: Option<&str>, parent: Value| {
         let more = json!({"agent_id": agent, "agent_type": "x", "prompt": "go"});
         let mut ev = claude("s1", at, hook, more);
@@ -1936,6 +1974,10 @@ fn a_worker_that_comes_back_closes_no_circle() {
                 None => break,
             }
         }
-        assert!(!all.iter().any(|p| Some(&p.id) == at.parent.as_ref()), "{} is in a circle", s.key);
+        assert!(
+            !all.iter().any(|p| Some(&p.id) == at.parent.as_ref()),
+            "{} is in a circle",
+            s.key
+        );
     }
 }

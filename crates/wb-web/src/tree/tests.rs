@@ -648,9 +648,12 @@ fn an_observed_worker_takes_the_name_its_parent_gave_it() {
 #[test]
 fn an_observed_worker_stands_below_the_one_that_started_it() {
     let f = Fixture::new("claude");
-    let payload = |agent: &str| json!({"session_id":"test","agent_id":agent,"agent_type":"Explore",
-        "transcript_path":f.file,"hook_event_name":"SubagentStart"});
-    let meta = |parent: Value| json!({"description":"Look","agentType":"Explore","parentAgentId":parent});
+    let payload = |agent: &str| {
+        json!({"session_id":"test","agent_id":agent,"agent_type":"Explore",
+        "transcript_path":f.file,"hook_event_name":"SubagentStart"})
+    };
+    let meta =
+        |parent: Value| json!({"description":"Look","agentType":"Explore","parentAgentId":parent});
     assert_eq!(f.reader.parent(&payload("one")), None);
     worker(&f, "", "one", meta(json!(null)), &[]);
     worker(&f, "", "two", meta(json!("one")), &[]);
