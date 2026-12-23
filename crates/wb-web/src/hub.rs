@@ -578,13 +578,7 @@ impl Control {
             HubMessage::Session { session } => {
                 let session = Arc::<Summary>::from(session);
                 self.numbers.hub(&session);
-                let mut state = self.state();
-                let old = state
-                    .sessions
-                    .insert(session.sid.clone(), Arc::clone(&session));
-                let _ = self.feed.send(FeedMsg::Session(session));
-                drop(state);
-                drop(old);
+                self.publish(session);
             }
             HubMessage::Gone { sid, epoch } => {
                 let mut state = self.state();
@@ -625,10 +619,34 @@ impl Control {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn publish(&self, session: Arc<Summary>) {
+        let mut state = self.state();
+        let old = state
+            .sessions
+            .insert(session.sid.clone(), Arc::clone(&session));
+        let _ = self.feed.send(FeedMsg::Session(Arc::clone(&session)));
+        drop(state);
+        drop(old);
+        self.number_late(&session);
+    }
+
+    /// The first numbering may have begun and read the sessions before this one was
+    /// among them.
+    fn number_late(&self, session: &Arc<Summary>) {
+        if self.numbers.hub(session) {
+            let state = self.state();
+            if let Some(now) = state.sessions.get(&session.sid) {
+                let _ = self.feed.send(FeedMsg::Session(Arc::clone(now)));
+            }
+        }
+    }
+
     fn set(&self, new: HubStatus, sessions: BTreeMap<String, Arc<Summary>>) {
-        let mut by_age: Vec<_> = sessions.values().collect();
+        let mut by_age: Vec<_> = sessions.values().cloned().collect();
         by_age.sort_by_key(|s| s.created_at);
-        by_age.into_iter().for_each(|s| self.numbers.hub(s));
+        for s in &by_age {
+            self.numbers.hub(s);
+        }
         let mut state = self.state();
         let old = std::mem::replace(&mut state.sessions, sessions);
         let changed = state.status != new;
@@ -642,12 +660,42 @@ impl Control {
             tracing::info!(status = name, "hub status");
         }
         drop(old);
+        for s in &by_age {
+            self.number_late(s);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The session comes while the first numbering begins, too late for its list.
+    #[test]
+    fn a_session_that_misses_the_first_numbering_is_numbered_and_told_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let numbers = Arc::new(Numbers::load(dir.path()));
+        let (feed, mut told) = broadcast::channel(8);
+        let state = HubState {
+            status: HubStatus::Down,
+            sessions: BTreeMap::new(),
+        };
+        let control = Control {
+            state: Arc::new(Mutex::new(state)),
+            feed,
+            numbers: numbers.clone(),
+        };
+        let session = crate::number::tests::hub("late", 5);
+        assert!(!numbers.hub(&session));
+        numbers.all(&[], &[]);
+        control.publish(session.clone());
+        assert_eq!(numbers.of_hub(&session).unwrap().to_string(), "1");
+        for _ in 0..2 {
+            assert!(matches!(told.try_recv(), Ok(FeedMsg::Session(s)) if s.sid == "late"));
+        }
+        control.publish(session);
+        assert!(told.try_recv().is_ok() && told.try_recv().is_err());
+    }
 
     #[test]
     fn builds_decide_staleness_when_both_sides_have_one() {

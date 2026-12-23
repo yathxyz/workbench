@@ -65,6 +65,14 @@ await section('Read the exact observed worker, without attaching', async () => {
     const number = await page.locator(`#mesh-list [data-id="${id}"] .num`).textContent();
     check('A worker has the number of its session with a letter', /^\d+$/.test(number || '') && await helperRow.locator('.num').textContent() === number + 'a'
       && await helperRow.locator('.num').getAttribute('title') === number + ' Alpha', number);
+    // A hub session made up here, whose number went to another agent in it.
+    const own = await page.evaluate(id => {
+      const C = window.__canvas, o = C.OBS[id], sid = 'tree-hub', was = o.wbSession;
+      C.SESS[sid] = { sid, kind: 'acp', host: o.host, state: 'idle', alive: true, number: '999', spoken: '999' };
+      try { o.wbSession = sid; const r = C.meshFlat().find((r: { id: string }) => r.id === id); return [r.sess.number, r.number, r.spoken]; }
+      finally { o.wbSession = was; delete C.SESS[sid]; }
+    }, id);
+    check('A reported session shows its own number, not that of the hub session it runs in', own.join() === ['999', number, number].join(), own);
     await shot(page, 'agent-titles');
     await page.locator(`#mesh-list [data-id="${id}"] .mesh-tree`).click();
     await point(18);

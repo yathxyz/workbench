@@ -188,6 +188,9 @@ fn plain(run: &str) -> Option<Vec<Part>> {
 struct Given {
     id: String,
     number: Number,
+    /// The `HOST/SID` of the hub that it is, or that this main session runs in.
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
 }
 
 #[derive(Default)]
@@ -200,6 +203,9 @@ struct Book {
     given: HashMap<String, Number>,
     /// How many each place has given to those below it; the top is the empty place.
     below: HashMap<Vec<u32>, u32>,
+    /// No count is below this: what an unusable line gave is not known, but no count
+    /// is above that of the lines written until then.
+    floor: u32,
     /// The latest session of the hub under each `HOST/SID`.
     hub: HashMap<String, String>,
     /// Numbers of observed sessions that run in a session of the hub not seen yet.
@@ -220,6 +226,10 @@ fn hub_id(s: &Summary) -> String {
     format!("{}@{}", s.sid, s.created_at)
 }
 
+fn of_hub(id: &str) -> bool {
+    id.contains('@')
+}
+
 impl Book {
     fn load(path: &Path) -> io::Result<Book> {
         let mut book = Book {
@@ -234,13 +244,23 @@ impl Book {
         // A last line without its end was never given out.
         let whole = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
         file.set_len(whole as u64)?;
-        for line in data[..whole]
-            .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-        {
-            match serde_json::from_slice::<Given>(line) {
-                Ok(g) if !g.number.0.is_empty() => book.note(g.id, g.number),
-                _ => tracing::warn!("numbers: a line of {} is unusable", path.display()),
+        // Who has each number, until both a session of the hub and the agent in it have it.
+        let mut held: HashMap<Number, Option<(bool, Option<String>)>> = HashMap::new();
+        for (line, i) in data[..whole].split_inclusive(|b| *b == b'\n').zip(1..) {
+            let given = serde_json::from_slice::<Given>(line).ok().filter(|g| {
+                let whole = !g.number.0.is_empty() && !g.number.0.contains(&0);
+                let own = held.get(&g.number).is_none_or(|by| {
+                    (by.as_ref()).is_some_and(|(hub, at)| *hub != of_hub(&g.id) && *at == g.at)
+                });
+                whole && own && !book.given.contains_key(&g.id)
+            });
+            if let Some(g) = given {
+                (held.entry(g.number.clone()).and_modify(|by| *by = None))
+                    .or_insert_with(|| Some((of_hub(&g.id), g.at.clone())));
+                book.note(g);
+            } else {
+                tracing::warn!("numbers: line {i} of {} is unusable", path.display());
+                book.floor = i;
             }
         }
         book.len = whole as u64;
@@ -248,19 +268,28 @@ impl Book {
         Ok(book)
     }
 
-    fn note(&mut self, id: String, number: Number) {
+    fn note(&mut self, Given { id, number, at }: Given) {
         if let Some((last, above)) = number.0.split_last() {
             let count = self.below.entry(above.to_vec()).or_default();
             *count = (*count).max(*last);
+        }
+        if let Some(at) = at {
+            if of_hub(&id) {
+                self.waiting.remove(&at);
+                self.hub.insert(at, id.clone());
+            } else if !self.hub.contains_key(&at) {
+                self.waiting.entry(at).or_insert_with(|| number.clone());
+            }
         }
         self.given.insert(id, number);
     }
 
     /// Gives `number` to `id`, once that is on disk.
-    fn give(&mut self, id: &str, number: Number) -> Option<Number> {
+    fn give(&mut self, id: &str, number: Number, at: Option<String>) -> Option<Number> {
         let given = Given {
             id: id.to_owned(),
             number,
+            at,
         };
         let mut line = serde_json::to_vec(&given).ok()?;
         line.push(b'\n');
@@ -274,25 +303,24 @@ impl Book {
         }
         self.len += line.len() as u64;
         let number = given.number.clone();
-        self.note(given.id, given.number);
+        self.note(given);
         Some(number)
     }
 
-    fn next(&mut self, id: &str, above: &[u32]) -> Option<Number> {
-        let n = self.below.get(above).copied().unwrap_or(0).checked_add(1)?;
-        self.give(id, Number([above, &[n]].concat()))
+    fn next(&self, above: &[u32]) -> Option<Number> {
+        let last = self.below.get(above).copied().unwrap_or(0).max(self.floor);
+        Some(Number([above, &[last.checked_add(1)?]].concat()))
     }
 
     fn hub(&mut self, s: &Summary) -> Option<Number> {
         let (id, at) = (hub_id(s), place(&s.host, &s.sid));
-        self.hub.insert(at.clone(), id.clone());
         if let Some(n) = self.given.get(&id) {
+            self.waiting.remove(&at);
+            self.hub.insert(at, id);
             return Some(n.clone());
         }
-        match self.waiting.remove(&at) {
-            Some(n) => self.give(&id, n),
-            None => self.next(&id, &[]),
-        }
+        let number = self.waiting.get(&at).cloned().or_else(|| self.next(&[]))?;
+        self.give(&id, number, Some(at))
     }
 
     /// The number of the main session `id`, which runs in the hub's session `at`. That is
@@ -306,15 +334,8 @@ impl Book {
             .and_then(|hub| Some((hub, self.given.get(hub)?.clone())))
             .filter(|(hub, n)| !self.given.iter().any(|(k, of)| of == n && k != *hub))
             .map(|(_, n)| n);
-        if let Some(n) = shared {
-            return self.give(id, n);
-        }
-        let known = hub.is_some();
-        let n = self.next(id, &[])?;
-        if let Some(at) = at.filter(|_| !known) {
-            self.waiting.entry(at).or_insert_with(|| n.clone());
-        }
-        Some(n)
+        let number = shared.or_else(|| self.next(&[]))?;
+        self.give(id, number, at)
     }
 
     fn observed(&mut self, o: &ObservedSession) -> Option<Number> {
@@ -329,7 +350,7 @@ impl Book {
         // session of the hub as its parent; of any other worker nothing says so.
         let same = o.key.split('/').nth(3).is_some();
         let above = self.main(parent, at.filter(|_| same))?;
-        self.next(&o.id, &above.0)
+        self.give(&o.id, self.next(&above.0)?, None)
     }
 }
 
@@ -351,12 +372,12 @@ impl Numbers {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Numbers a session of the hub. A terminal is no agent and has none.
-    pub fn hub(&self, s: &Summary) {
+    /// Numbers a session of the hub, and says whether it had none. A terminal is no agent
+    /// and gets none.
+    pub fn hub(&self, s: &Summary) -> bool {
         let mut book = self.lock();
-        if book.open && s.kind == Kind::Acp {
-            book.hub(s);
-        }
+        let new = book.open && s.kind == Kind::Acp && !book.given.contains_key(&hub_id(s));
+        book.open && s.kind == Kind::Acp && book.hub(s).is_some() && new
     }
 
     pub fn of_hub(&self, s: &Summary) -> Option<Number> {
@@ -374,7 +395,7 @@ impl Numbers {
     }
 
     /// Numbers all that are known, in the order they started, each parent before its workers.
-    fn all(&self, hub: &[Arc<Summary>], observed: &[ObservedSession]) {
+    pub fn all(&self, hub: &[Arc<Summary>], observed: &[ObservedSession]) {
         let mut book = self.lock();
         book.open = true;
         let of: HashMap<&str, &ObservedSession> =
@@ -446,4 +467,4 @@ pub async fn start(app: AppState) {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

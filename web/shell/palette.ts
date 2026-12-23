@@ -116,11 +116,9 @@ export function palSearch(q: string, includeCommands = true): PaletteItem[] {
 function rank(list: PaletteItem[], ql: string, searchNames = false): PaletteItem[] {
   if (!ql) return list.slice(0, 60);
   const scored: (PaletteItem & { score: number })[] = [], number = readNumber(ql);
-  // "12" and "twelve alpha" are an address: that agent or none. "ten" may also be a word of a title.
-  const address = number && (/^\d/.test(ql) || /[a-z]/.test(number));
   for (const it of list) {
     if (number && it.number === number) { scored.push({ ...it, score: 1e6 }); continue; }
-    if (address && it.number !== undefined) continue;
+    if (number && it.number !== undefined) continue;   // a number is that agent or none
     const title = fuzzyItem(ql, it);
     const name = searchNames && it.name && it.name !== it.l ? fuzzy(ql, it.name) : null;
     const nameScore = name ? name.score + (ql === it.name ? 30 : -1) : -Infinity;

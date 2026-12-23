@@ -63,7 +63,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: o.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: o.repoRoot || null, worktree: o.worktree || null, branch: o.branch || null,
-      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: acp?.number ?? o.number, spoken: acp?.spoken ?? o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
+      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
       since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [] };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }

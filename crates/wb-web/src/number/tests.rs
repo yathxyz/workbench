@@ -45,7 +45,7 @@ fn by(parent: &str) -> Value {
     json!({"parent": {"harness": "pi", "session_id": parent}})
 }
 
-fn hub(sid: &str, epoch: u64) -> Arc<Summary> {
+pub fn hub(sid: &str, epoch: u64) -> Arc<Summary> {
     let (acp, pty) = (
         json!({"agent": "claude", "agentSessionId": null, "revivable": true, "activity": "none", "pending": [],
             "last": null, "headSeq": 0, "seenSeq": 0, "title": null, "modeId": null, "configOptions": null}),
@@ -177,6 +177,75 @@ fn a_session_of_the_hub_and_its_record_are_one_agent() {
         (of(&kept, &one).unwrap(), of(&kept, &again).unwrap()),
         ("1".into(), "4".into())
     );
+    // Lines written before they told what runs where are all good.
+    let path = f.dir.path().join(FILE);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let old = (text.lines()).map(|l| {
+        format!(
+            "{}}}\n",
+            l.split_once(",\"in\"")
+                .map_or(&l[..l.len() - 1], |(l, _)| l)
+        )
+    });
+    std::fs::write(&path, old.collect::<String>()).unwrap();
+    let book = Numbers::load(f.dir.path());
+    let book = book.lock();
+    assert_eq!((book.floor, book.given.len()), (0, text.lines().count()));
+}
+
+#[test]
+fn a_record_waits_for_its_session_of_the_hub_over_restarts_and_failures() {
+    let f = fx();
+    let runs_in = json!({"wbSession": "job"});
+    assert_eq!(starts(&f.reg, "a", 1, runs_in.clone()).unwrap(), "1");
+    let (numbers, _) = start(f.dir.path(), 2);
+    let job = hub("job", 1);
+    let file = numbers.lock().file.take();
+    assert!(!numbers.hub(&job));
+    numbers.lock().file = file;
+    assert!(numbers.hub(&job));
+    assert_eq!(of(&numbers, &job).unwrap(), "1");
+
+    // The other way: the record comes before the hub has said again what runs in it.
+    let next = hub("next", 3);
+    numbers.hub(&next);
+    let (numbers, reg) = start(f.dir.path(), 4);
+    assert_eq!(
+        starts(&reg, "b", 4, json!({"wbSession": "next"})).unwrap(),
+        "2"
+    );
+    assert!(!numbers.hub(&next));
+    assert_eq!(starts(&reg, "c", 5, json!({})).unwrap(), "3");
+}
+
+#[test]
+fn a_damaged_line_gives_no_number_out_again() {
+    for (from, to) in [
+        // Not to be read, not a number, another's number, another number for the first.
+        ("\"number\":[3]", "\"number\":[#]"),
+        ("\"number\":[3]", "\"number\":[3,0]"),
+        ("\"number\":[3]", "\"number\":[1]"),
+        ("LAST", "FIRST"),
+    ] {
+        let f = fx();
+        for name in ["a", "b", "c"] {
+            starts(&f.reg, name, 1, json!({}));
+        }
+        let id = |name: &str| crate::observed::id_of(&format!("h/pi/{name}"));
+        let (from, to) = (
+            from.replace("LAST", &id("c")),
+            to.replace("FIRST", &id("a")),
+        );
+        let path = f.dir.path().join(FILE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&from));
+        std::fs::write(&path, text.replace(&from, &to)).unwrap();
+        std::fs::remove_file(f.dir.path().join("observed.json")).ok();
+        for (at, name, want) in [(2, "d", "4"), (3, "e", "5"), (4, "a", "1"), (5, "b", "2")] {
+            let (_, reg) = start(f.dir.path(), at);
+            assert_eq!(starts(&reg, name, at, json!({})).unwrap(), want, "{to}");
+        }
+    }
 }
 
 #[test]

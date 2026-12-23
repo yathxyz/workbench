@@ -1690,9 +1690,18 @@ A session has a short permanent number, as in a slip box: a main session a whole
   A parent named later changes nothing.
 - At the first start without the file, all sessions known then are numbered by the time they started, parents before workers.
   This waits up to 10 s for the hub; sessions that come meanwhile take part.
-- `<stateDir>/numbers.jsonl` (0600) holds a line `{"id":…,"number":[12,1]}` for each session, `id` being the observed id or `SID@createdAt`, and is only ever appended to.
+- `<stateDir>/numbers.jsonl` (0600) holds a line `{"id":…,"number":[12,1],"in"?:"HOST/SID"}` for each session, `id` being the observed id or `SID@createdAt`, and is only ever appended to.
+  `in` joins a session of the hub and the record in it, also over a restart between the two.
   A number counts once its line is on disk: a last line cut short is dropped, and a session whose line cannot be written has no number.
+  A whole line that is damaged, or contradicts an earlier one, is not used; the counts then go on above its place in the file, which no number given until then can have passed.
   Losing the file starts the numbers again at 1.
+- Accepted limits:
+  - Two servers on one state directory would give the same numbers.
+  - The directory is not synced, so a power cut just after the very first number can lose the file.
+  - The 18,279th child of one session (`1aaaa`) is shown but not found, as more than three plain letters are read as words.
+  - Every number ever given stays in memory, about 100 bytes each.
+  - An id of the hub that looks like a number goes before the number in the connector, and behind it on the page.
+  - A late report that names a sid of the hub is taken for the session that has that sid now.
 - Where a number is taken (the finder, `agent {id}`, the tree's path and address), it may be written or spoken; case, spaces and hyphens do not count.
   Spoken are the phonetic alphabet, with Alfa/Alpha, Juliett/Juliet and X-ray/Xray, and the words one to twenty: `12 alpha`, `12 bravo 3 charlie`, `twelve alpha alpha` for `12aa`.
   Two numbers in a row, a leading zero and any other word name nothing.
