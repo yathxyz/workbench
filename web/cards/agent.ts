@@ -1,4 +1,4 @@
-import { backoff, latestSummary, NET, netKick, SESS, sessPut, TOMBS, WAKE } from '../board/connection';
+import { acpSummary, backoff, latestSummary, NET, netKick, SESS, sessPut, TOMBS, WAKE } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { badgeOf, updateTitle } from '../canvas/cards';
@@ -1071,7 +1071,7 @@ export class AcpBackend implements CardBackend {
   setInfo(info: AcpInfo) {
     const { session, ...sum } = info;
     if (session) this.session = session;
-    this.sum = latestSummary(this.sum, sum); if (!this.L.viewerVisible) sessPut(this.sum); this.schedule();
+    this.sum = acpSummary(this.sum, sum); if (!this.L.viewerVisible) sessPut(this.sum); this.schedule();
   }
   refresh() {   // sessChanged: /rpc may carry a fresher summary of the same incarnation
     const s = SESS[this.n.id];
