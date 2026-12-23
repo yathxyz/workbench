@@ -313,7 +313,7 @@ fn hub_entry(
     m.insert("kind".into(), "hub".into());
     let enriched = app.session_summary(s);
     for key in ["number", "spoken"] {
-        put(&mut m, key, enriched[key].as_str(), FIELD_MAX);
+        put(&mut m, key, enriched[key].as_str(), usize::MAX);
     }
     put(&mut m, "title", enriched["title"].as_str(), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
