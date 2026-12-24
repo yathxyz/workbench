@@ -183,6 +183,11 @@ async fn make(
             };
             if call(&mut conn, &kill).await.is_err() {
                 tracing::warn!(sid, "a fork without its prompt was not removed");
+            } else if let Some(observed) = &app.observed
+                && let Some(acp) = &reply.summary.acp
+                && let Some(session) = &acp.agent_session_id
+            {
+                (observed.registry).fork_ended(&point.session, session, now_ms());
             }
         }
         sent.map(|observed| (reply, observed))
@@ -333,15 +338,7 @@ async fn send(
             text: request.text.clone(),
         },
     };
-    if let Err(error) = call(conn, &submit).await {
-        // Its agent is stopped, and may have no hook that says so.
-        if reply.new && !error.unsure() {
-            let end = json!({"harness": point.session.harness, "payload": {
-                "session_id": session, "hook_event_name": "SessionEnd", "reason": "other"}});
-            let _ = registry.ingest(&point.session.host, end, now_ms());
-        }
-        return Err(error);
-    }
+    call(conn, &submit).await?;
     Ok(observed)
 }
 

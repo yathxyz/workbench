@@ -2957,16 +2957,11 @@ impl Acp {
     }
 
     fn kill(&mut self, forget: bool, idle: bool, reply: Reply) {
-        if idle && (self.facts.activity != Activity::None || self.pending_prompt()) {
+        let waits = (self.receipts.as_ref()).is_some_and(|r| r.pending().is_some());
+        if idle && (self.facts.activity != Activity::None || waits) {
             return reply.err(ErrorCode::Busy, "it works again, so it was not ended");
         }
-        if forget
-            && self.proc.is_some()
-            && self
-                .receipts
-                .as_ref()
-                .is_some_and(|r| r.pending().is_some())
-        {
+        if forget && self.proc.is_some() && waits {
             return reply.err(ErrorCode::Busy, "a durably accepted prompt awaits dispatch");
         }
         self.probe();

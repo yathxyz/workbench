@@ -1554,6 +1554,18 @@ impl Registry {
         Ok(id)
     }
 
+    /// Ends the record that [`Self::forked`] made, if it did, of a fork that was stopped
+    /// before its prompt: its agent may have no hook that says so.
+    pub fn fork_ended(&self, source: &ObservedSession, session_id: &str, now_ms: u64) {
+        let key = format!("{}/{}/{session_id}", source.host, source.harness);
+        let made = |e: &Entry| e.s.forked_from.is_some();
+        if self.lock().records.get(&key).is_some_and(made) {
+            let end = json!({"harness": source.harness, "payload": {
+                "session_id": session_id, "hook_event_name": "SessionEnd", "reason": "other"}});
+            let _ = self.ingest(&source.host, end, now_ms);
+        }
+    }
+
     /// Files what the session of `key` says of itself at `at`, or with no `word` that what
     /// it said last still holds. `agent` is the number of the one it waits for.
     pub fn say(
