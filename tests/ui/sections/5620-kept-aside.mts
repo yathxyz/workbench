@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { check, section, shot, sleep, until } from '../shared.mts';
-import { H, barOf, dpage, pageText, settled } from '../daemon.mts';
+import { H, barOf, dpage, harnessCtl, pageText, settled } from '../daemon.mts';
 
 // N85: Edwin gives typed text that no longer fits the saved page to 'kept-aside'; both versions stay until the person has chosen.
 await section('typed text set aside', async () => {
@@ -67,6 +67,26 @@ await section('typed text set aside', async () => {
   await other.click('dialog.kept-aside button:text-is("Keep the saved page")'); await other.close();
   const closed = await until(() => p.evaluate(() => !document.querySelector('dialog.kept-aside') || null), 5000);
   check('N85: a choice made in another tab closes the comparison here', !!closed && await shown() === null && await stored() === 0, JSON.stringify({ closed, stored: await stored() }));
+
+  // The real event: edwind comes back with another history of the page than the one this text was typed on.
+  await p.evaluate((id: string) => { const C = window.__canvas; C.pageEdit(C.S.nodes[id], 0, 0, 'earlier words\n'); }, id);
+  await until(() => file().startsWith('earlier words\n'), 10000); await saved('before edwind stops');
+  await p.bringToFront(); await show(); await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await p.keyboard.press('Enter'); await until(() => p.evaluate(() => !!document.activeElement?.closest('.edwin-frame') || null), 5000);
+  await harnessCtl('stop edit'); await until(() => p.evaluate(() => !window.__perf?.frame?.online), 10000);
+  await p.keyboard.press('Shift+G'); await p.keyboard.press('Shift+A'); await p.keyboard.type('typed while it was away'); await p.keyboard.press('Escape');
+  const local = await pageText(p, id);
+  const buffers = path.join(path.dirname(H.stateDir), 'edit', 'buffers');
+  const journal = fs.readdirSync(buffers).map(f => path.join(buffers, f)).find(f => f.endsWith('.jsonl') && fs.readFileSync(f, 'utf8').includes('earlier words'))!;
+  fs.writeFileSync(journal, fs.readFileSync(journal, 'utf8').replaceAll('earlier words', 'another words'));
+  await harnessCtl('start edit');
+  const real = await until(shown, 30000); if (real) await open();
+  const sides = await p.evaluate(() => [...document.querySelectorAll('dialog.kept-aside pre')].map(e => e.textContent));
+  const mine = await p.evaluate(() => [...document.querySelectorAll('dialog.kept-aside section:last-child mark')].map(m => m.textContent));
+  if (real) { await shot(p, 'kept-aside-real'); await press('Put my marked lines below'); }
+  const both = await until(() => file().includes('another words') && file().includes('typed while it was away'), 10000);
+  check('N85: text typed while edwind was away, which came back with another history, is set aside, shown and can be put below', !!real?.includes('n85-page') && !!local?.includes('typed while it was away') &&
+    sides[1] === local && !!sides[0]?.startsWith('another words\n') && mine.length === 1 && mine[0].includes('typed while it was away') && !!both && !!await gone(), JSON.stringify({ real, local, sides, mine, file: file() }));
 
   await p.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
   await aside(typed);
