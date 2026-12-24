@@ -51,5 +51,26 @@ await section('N91 a late summary of a session', async () => {
     const set = await until(() => p.evaluate(sid => window.__canvas.SESS[sid]?.state === 'exited', back));
     check('N91: a later publication of the same session counts, though the clock was set back', !!set, JSON.stringify(await seen(back)));
 
+    // Forgotten while /rpc was away: the list on the next connection leaves it out, and the card's socket still had a summary under way.
+    const gone = 'late-forgotten', made = 'late-new';
+    rpc({ t: 'sessions', sessions: [info(gone, 5000, 1)] });
+    await open(gone); hello(info(gone, 5000, 1)); await heard(gone, 5000);
+    const before = (await seen(gone)).agents, was = rpcs.length;
+    await open(made);
+    await rpcs.at(-1)!.close({ code: 1011 });
+    if (!await until(() => rpcs.length > was)) throw new Error('/rpc did not come back');
+    hello(info(made, 6000, 1)); await heard(made, 6000);   // made on its own socket, before the list that does not have it yet
+    rpc({ t: 'sessions', sessions: [] });
+    await listed(gone, null); await listed(made, null);
+    acp.get(gone)!.send(JSON.stringify({ t: 'info', info: info(gone, 5000, 2, {}, 5001) }));
+    acp.get(gone)!.send(JSON.stringify({ t: 'ev', ev: { seq: 1, ts: 1, e: 'spawn', pid: 1, via: 'new' } }));
+    await p.waitForFunction(sid => window.__canvas.live[sid].backend.gone || window.__canvas.live[sid].backend.seq === 1, gone);
+    const away = await seen(gone);
+    check('N91: a session forgotten while the page was disconnected does not come back in its count', before === 1 && away.epoch === null && away.agents === 0, JSON.stringify({ before, away }));
+    acp.get(made)!.send(JSON.stringify({ t: 'info', info: info(made, 6000, 2, {}, 6001) }));
+    const kept = await until(async () => (await seen(made)).epoch === 6000);
+    check('N91: a session made on its own socket just before that list is not taken for a forgotten one', !!kept && (await seen(made)).agents === 1, JSON.stringify(await seen(made)));
+    rpc({ t: 'session', session: info(gone, 5000, 3, {}, 5002) });
+    check('N91: a session that /rpc lists again is back', !!await until(async () => (await seen(gone)).epoch === 5000), JSON.stringify(await seen(gone)));
   } finally { await p.close(); }
 });

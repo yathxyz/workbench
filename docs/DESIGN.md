@@ -1073,6 +1073,8 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 - `SESS[sid]` is upserted from `/rpc` and `/acp`.
 - `gone{sid, epoch}` deletes `SESS[sid]` only when `epoch` equals the entry's `createdAt`, and records a tombstone `(sid, epoch)`.
 - Later upserts carrying a tombstoned `(sid, createdAt)` are ignored.
+- An upsert with an earlier `createdAt` than the entry's is ignored: `createdAt` only rises, so it is of the session before (F-A61).
+- An upsert of a `(sid, createdAt)` that `/rpc` has listed and that its newest `sessions` leaves out is ignored until `/rpc` tells of it again (F-A61).
 
 #### 3.5.4 WebSocket close codes
 
