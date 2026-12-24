@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, section } from '../shared.mts';
+import { check, fail, section } from '../shared.mts';
 import { dpage, H, newTerm, tidied } from '../daemon.mts';
 
 await section('User focus during a delayed canvas jump', async () => {
@@ -86,7 +86,7 @@ await section('User focus during a delayed canvas jump', async () => {
           check('Tab supersedes a page jump before the camera lands', landed.id === 'viewport' && warmPoint === 0, { landed, warmPoint });
         }
       } catch (e) {
-        check(`Focus fixture: ${action}`, false, String(e));
+        fail(`Focus fixture: ${action}`, String(e));
       } finally {
         await gate.evaluate(g => g.release()); await gate.dispose();
         if (late) await p.evaluate(id => window.__canvas.removeNode(id), late);

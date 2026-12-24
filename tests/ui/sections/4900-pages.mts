@@ -1,7 +1,7 @@
 import { check, section, sleep, state, until, watchErrors } from '../shared.mts';
 import { ORIGIN, api, ctx, pageText, palLabels, record, settled } from '../daemon.mts';
 
-const { DAY } = state;
+const DAY = new Date().toLocaleDateString('sv');   // yyyy-mm-dd
 
 // The frame's DOM (R16.8: the checks name behaviours, this map names where each one shows): the text to click into, a
 // line, a completion candidate, a wiki link, the rendered ((ref)), a task keyword mark, the element whose colours the

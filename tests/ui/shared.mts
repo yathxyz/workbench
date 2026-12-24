@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { format } from 'node:util';
 import type { Browser, Frame, FrameLocator, Locator, Page } from 'playwright-core';
 
 // Types only: the globals the checks set in the page, and the artifact runtime's `wb` inside artifact frames.
@@ -25,10 +26,18 @@ export async function artifactFrame(outer: Locator): Promise<Frame> {
   return (await (await artifactContent(outer).owner().elementHandle()).contentFrame())!;
 }
 
+/* What one file of the suite did: the checks it ran, the printed failures, and the earlier files whose `state` it read. */
+export class FileRun {
+  checks = new Set<string>(); failed: string[] = []; needs = new Set<string>();
+  readonly name: string;
+  constructor(name: string) { this.name = name; }
+}
+export const runs: FileRun[] = [], outside = new FileRun('outside the sections');
+let current: FileRun | undefined;
+
 // Values passed from earlier checks, in run order.
 class UiState {
   browser!: Browser;
-  DAY!: string;
   A!: Page;
   T!: Page;
   tid!: string | null;
@@ -39,10 +48,26 @@ class UiState {
   STUCK = false;
   RECONNECT = false;
 }
-export const state = new UiState();
+// A file that reads what an earlier one set cannot be repeated alone, so each read is noted.
+const setBy = new Map<PropertyKey, string>();
+export const state = new Proxy(new UiState(), {
+  get(values, key) {
+    const from = setBy.get(key);
+    if (from && from !== current?.name) current?.needs.add(from);
+    return Reflect.get(values, key);
+  },
+  set(values, key, value) {
+    if (current) setBy.set(key, current.name);
+    return Reflect.set(values, key, value);
+  },
+});
+/* For a section that needs something earlier sections left which is not in `state`. */
+export const needsEarlier = (what: string): void => { current?.needs.add(what); };
 
-export const fails: string[] = [], skips: string[] = [];
-export const check = (name: string, ok: unknown, info: unknown = ''): void => { console.log((ok ? 'ok   ' : 'FAIL ') + name, ok ? '' : info); if (!ok) fails.push(name); };
+export const skips: string[] = [];
+/* A failure that has no passing form, such as a throw. Where there is one, use `check`: a repeat must then run it. */
+export const fail = (name: string, info: unknown = ''): void => { const text = format('FAIL ' + name, info); console.log(text); (current ?? outside).failed.push(text); };
+export const check = (name: string, ok: unknown, info: unknown = ''): void => { current?.checks.add(name); if (ok) console.log('ok   ' + name); else fail(name, info); };
 export const skip = (name: string, why: string): void => { console.log('skip ' + name + ': ' + why); skips.push(name); };
 export const sleep = (ms: number): Promise<void> => new Promise<void>(r => setTimeout(r, ms));
 /* What `f` gives once it is true, or its last answer after `ms` on a quiet machine. A check may run beside other
@@ -52,6 +77,7 @@ export const until = async <T,>(f: () => T | PromiseLike<T>, ms = 10000, step = 
 
 export const errors: string[] = [];
 export const watchErrors = (p: import('playwright-core').Page): void => {
+  p.on('crash', () => errors.push('a page crashed: ' + p.url()));
   p.on('pageerror', e => errors.push(String(e.stack || e)));
   p.on('console', m => { if (m.type() === 'error') { const loc = m.location(); errors.push(`console: ${m.text()}\n    at ${loc.url || p.url()}:${loc.lineNumber + 1}:${loc.columnNumber + 1}`); } });
 };
@@ -59,8 +85,9 @@ export const watchErrors = (p: import('playwright-core').Page): void => {
 // One failing step must not hide the checks after it (30 §10.1).
 export async function section<T>(name: string, f: () => T) {
   try { return await f(); }
-  catch (e) { check(name + ' (threw)', false, e instanceof Error ? e.stack : String(e)); }
+  catch (e) { threw(name, e); }
 }
+const threw = (name: string, e: unknown) => fail(name + ' (threw)', e instanceof Error ? e.stack : String(e));
 
 export function sectionFiles(directory: URL): URL[] {
   const entries = fs.readdirSync(directory, { withFileTypes: true });
@@ -70,18 +97,28 @@ export function sectionFiles(directory: URL): URL[] {
     if (sections.has(name) || /~$|^\.#|^\..*\.swp$/.test(name)) continue;
     if (entry.isFile() && name === 'fixtures.mts') continue;
     if (entry.isDirectory() && sections.has(name + '.mts')) continue; // steps beside their section module
-    check(`unexpected section entry: ${name}`, false);
+    fail(`unexpected section entry: ${name}`);
   }
   const names = [...sections].sort();
   for (let i = 1; i < names.length; i++) {
     const prefix = names[i].slice(0, 4);
-    if (names[i - 1].startsWith(prefix)) check(`duplicate section prefix ${prefix}: ${names[i - 1]}, ${names[i]}`, false);
+    if (names[i - 1].startsWith(prefix)) fail(`duplicate section prefix ${prefix}: ${names[i - 1]}, ${names[i]}`);
   }
   return names.map(name => new URL(encodeURIComponent(name), directory));
 }
 
-export function loadSection(file: URL) {
-  return section(path.basename(fileURLToPath(file)), () => import(file.href));
+export async function loadSection(file: URL) {
+  const name = path.basename(fileURLToPath(file)), outer = current;
+  current ??= new FileRun(name);
+  try { return await import(file.href); }
+  catch (e) {
+    // A file that does not load is no failure of its checks, and a repeat cannot help it.
+    if (e instanceof SyntaxError || e?.code === 'ERR_MODULE_NOT_FOUND') current = undefined;
+    threw(name, e);
+  } finally {
+    if (current && !outer) runs.push(current);
+    current = outer;
+  }
 }
 
 export function shot(page: Page, name: string) {

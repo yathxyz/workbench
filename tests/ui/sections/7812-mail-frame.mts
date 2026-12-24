@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Frame, FrameLocator, Page } from 'playwright-core';
-import { check, section, sleep } from '../shared.mts';
+import { check, fail, section, sleep } from '../shared.mts';
 import { dpage } from '../daemon.mts';
 
 // The mail pane (HTML mail as a Workbench page, step 4), mounted directly. Every remote address in
@@ -177,7 +177,7 @@ await section('Mail frame: inert strip, empty sandbox, closed network', async ()
     const all = samples(R);
     for (const sample of all) {
       const r = await prepare(p, sample.html, sample);
-      if (r.error) { check(`Mail strip: ${sample.name} is shown`, false, r.error); continue; }
+      if (r.error) { fail(`Mail strip: ${sample.name} is shown`, r.error); continue; }
       check(`Mail strip: ${sample.name}: removed targets in document order`, JSON.stringify(r.targets) === JSON.stringify(sample.targets), r.targets);
       check(`Mail strip: ${sample.name}: nothing that navigates or loads outside the policy is left`, r.left!.length === 0, r.left);
       check(`Mail strip: ${sample.name}: the policy is first in the head`,

@@ -11,7 +11,6 @@ await p.waitForFunction(() => window.__perf?.frame?.online);
 // The seed journal page uses the browser's local day.
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const NOW = new Date(), DAY = ymd(NOW), Y = DAY.slice(0, 4), YM = DAY.slice(0, 7), DAYP = DAY.replaceAll('-', '/'), PREV = ymd(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - 1));
-state.DAY = DAY;
 check('wb-web boots the board with edwind', await p.evaluate(() => !!window.__canvas.S && window.__canvas.INFO?.edit && window.__canvas.FR.on));
 await p.evaluate(() => window.__canvas.newArtifact('hello1'));
 await sleep(2500);

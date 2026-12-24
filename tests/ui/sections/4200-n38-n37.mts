@@ -1,4 +1,4 @@
-import { check, skip, sleep, state, until } from '../shared.mts';
+import { check, fail, skip, sleep, state, until } from '../shared.mts';
 import { forgetFixtureSession, hubCtl } from '../daemon.mts';
 import { acpClick, acpIdle, acpNew, acpSay, acpSent, acpShow, acpView, stubSection } from '../acp.mts';
 
@@ -23,7 +23,7 @@ await stubSection('N38', async () => {
 await stubSection('N37', async () => {
   const { AP, AID } = state;
   const b = N38;
-  if (!AID || !b) return check('N37: two stub cards to revive', false, 'N38 made no second card');
+  if (!AID || !b) return fail('N37: two stub cards to revive', 'N38 made no second card');
   const ids = [AID, b];
   if (!await hubCtl('stop')) return skip('N37', 'the harness did not acknowledge "stop hub"');
   await sleep(1000); await hubCtl('start');

@@ -355,7 +355,7 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
         return list.length ? list : undefined;
       }, 20000, 50) as (Row & { incomplete: boolean })[] | undefined;
       const ms = Date.now() - start;
-      check(`${name}: the Links list is shown within 10 s (took ${ms} ms)`, r.result === true && !!rows && ms < 10000 && expect(rows), { ms, rows: rows?.slice(0, 2), r });
+      check(`${name}: the Links list is shown within 10 s`, r.result === true && !!rows && ms < 10000 && expect(rows), { ms, rows: rows?.slice(0, 2), r });
       await p.evaluate(() => window.__canvas.FR.L.ev(window.__canvas.FR.L.read('(wb-layout-close-tab)')));
     };
     await timed('A: a mailto: with 900,000 recipients', `<a href="mailto:${'a,'.repeat(900_000)}">x</a>`,
