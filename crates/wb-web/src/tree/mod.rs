@@ -747,11 +747,13 @@ impl Reader {
             let blocks = record::blocks(&row);
             let own = blocks.iter().filter(|b| b.label == "You");
             let text = own.map(|b| b.text.as_ref()).collect::<Vec<_>>().join("\n");
-            if !text.is_empty() && !passed.as_ref().is_some_and(|p| text.starts_with(p)) {
+            if !text.is_empty() {
                 out.push((record::time(&row).unwrap_or_default(), text));
             }
         }
-        Ok(out.split_off(out.len().min(1)))
+        let mut out = out.split_off(out.len().min(1));
+        out.retain(|(_, text)| !passed.as_ref().is_some_and(|p| text.starts_with(p)));
+        Ok(out)
     }
 
     /// Gives an observed session the title in its own files: a worker the description it

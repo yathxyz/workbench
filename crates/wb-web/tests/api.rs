@@ -4188,6 +4188,9 @@ async fn a_session_finishes_with_a_closing_record() {
     let folders = json!({"folders": ["/srv/maps", "/srv/harbour"]});
     assert_eq!(checked, (200, folders));
     assert_eq!(ends().await, (json!(false), json!(true)));
+    // When the coordinator started it, the owner's first message is still theirs.
+    std::fs::write(&file, [&*passed, &asked].concat()).unwrap();
+    assert_eq!(finish(record(own), None).await.0, 200);
 
     let (status, body) = finish(record(own), Some("n1")).await;
     assert_eq!((status, &body["status"]["state"]), (200, &json!("working")));
