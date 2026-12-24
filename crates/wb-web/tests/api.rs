@@ -3767,8 +3767,8 @@ async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
                 .as_object_mut()
                 .unwrap()
                 .retain(|id, _| !id.starts_with("o_"));
-            assert_eq!(connector, page);
-            if page == want {
+            // Two calls: a title can come between them.
+            if connector == want && page == want {
                 break;
             }
             sleep(Duration::from_millis(50)).await;
@@ -4088,10 +4088,13 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
             json!({"pid": pid, "session": session, "lane": lane, "state": state, "since": since});
         std::fs::write(jobs.join(pid.to_string()), text.to_string()).unwrap();
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now_s = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let now = now_s();
     job("one", "big", "waiting", now);
     job("two", "big", "running", now - 60);
     job("two", "big", "running", now - 50);
@@ -4137,6 +4140,10 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
     send("three", "SubagentStart", Some("a1"), json!({})).await;
     let command = call("t3", "Bash", build.clone());
     send("three", "PreToolUse", Some("a1"), command).await;
+    // A job comes after its command, and this may be a later second than `now`.
+    let pid = alive.last().unwrap().id();
+    let text = json!({"pid": pid, "session": "three", "lane": "big", "state": "waiting", "since": now_s()});
+    std::fs::write(jobs.join(pid.to_string()), text.to_string()).unwrap();
     let (three, helps) = (row("three").await, row("general-purpose").await);
     assert_eq!(three["waits"].as_array().unwrap().len(), 1, "{three}");
     assert_eq!(
