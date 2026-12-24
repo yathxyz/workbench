@@ -576,7 +576,7 @@ function frEvent({ type, frame, buffer }: EdwinFrameEvent) {
 // An edit to replica B, from any origin: the block cards of the page it belongs to reload (F-A25). The page's cached
 // snapshot (snap) is written by the tab that made the edit; an edit from another tab ('remote') reaches this tab's
 // board with that tab's save, so writing it here too would only race the two saves. Disk, server and agent edits have
-// no tab: every tab writes, and snapOnly() settles the race.
+// no tab: every tab writes, and nothingToLose() settles the race.
 function frBufEdited(b: EdwinBuffer, origin: string) {
   if (!b.shared) return;
   const nodes = nodeList();
@@ -971,9 +971,10 @@ export function frAdopt(n: PageNode): Promise<string | null> {
     const L = live[n.id]; if (L) L.buf = b;
     const text = b!.text;
     for (const a of n.anchors || []) FR.localAnchors[a.id] = { buf: chosen, pos: relocate(text, a), label: a.label || undefined };   // until the buffer's meta lists them
+    const from = frInline(n);
     n.buf = chosen; n.snap = text.split('\n').slice(0, 12).join('\n'); delete n.text; delete n.anchors;
     console.log(`edwin: migrated page ${n.name} -> ${chosen}`);
-    frHold(n, chosen); clearTimeout(saveT); clearSaveTimer(); save(); frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
+    frHold(n, chosen, from); clearTimeout(saveT); clearSaveTimer(); save(); frSnapRefresh(n); scheduleCrossRefresh(); frSchedule();
     return chosen;
   })();
   FR.pending.set(n.id, p);
@@ -985,7 +986,9 @@ export function frAdopt(n: PageNode): Promise<string | null> {
 // crashed, the PUT failing or paused, a 412 left on the conflict bar) is linked again by the next load (R8.18) instead
 // of an edited file being taken for another text and the page moved to <slug>-2.md.
 function frHeld(id: string) { for (const h of FR.hold.values()) if (frBufNow(h.buf) === id) return true; return false; }
-function frHold(n: PageNode, buf: string) { let done!: (v?: unknown) => void; const p = new Promise(r => { done = r; }); FR.hold.set(n.id, { buf, p, done }); }
+// What a page without a file has on the board: its text and anchors.
+export const frInline = (n: PageNode): string => JSON.stringify([n.text || '', n.anchors || []]);
+function frHold(n: PageNode, buf: string, from: string) { let done!: (v?: unknown) => void; const p = new Promise(r => { done = r; }); FR.hold.set(n.id, { buf, from, p, done }); }
 export function frRelease(json: string) {
   const nodes: Record<string, { buf?: string } | undefined> = JSON.parse(json).nodes || {};
   for (const [id, h] of FR.hold) {
