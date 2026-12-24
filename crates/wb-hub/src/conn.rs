@@ -559,8 +559,11 @@ impl Conn {
                 rid,
                 sid,
                 forget,
+                idle,
                 epoch,
-            } => self.act(rid, sid, epoch, Act::Kill { forget }).await,
+            } => {
+                self.act(rid, sid, epoch, Act::Kill { forget, idle }).await;
+            }
             HubRequest::AcpRemoveWorktree { rid, sid } => {
                 self.act(rid, sid, None, Act::RemoveWorktree).await;
             }

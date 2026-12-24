@@ -348,7 +348,10 @@ impl Registry {
                     tx,
                     acp::Cmd::Act {
                         epoch,
-                        act: acp::Act::Kill { forget },
+                        act: acp::Act::Kill {
+                            forget,
+                            idle: false,
+                        },
                         reply,
                     },
                 )

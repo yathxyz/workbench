@@ -4,9 +4,10 @@ import { toast } from '../shell/chrome';
 import { count, entries, facts, type ReadContext } from './agent-tree-context';
 import type { TreeNode } from './agent-tree-page';
 
-// What was written for each entry, and the last request sent from there: the same again goes
-// under the same key, so a fork whose answer was lost is not started twice.
-const drafts = new Map<string, { text: string; branch: string; sent?: string; key?: string }>();
+// What was written for each entry, and the key of each request sent from there: the same again
+// goes under the same key, so a fork whose answer was lost is not started twice.
+interface Draft { text: string; branch: string; keys: Map<string, string>; unsure?: boolean }
+const drafts = new Map<string, Draft>();
 
 /** The compose box for a new session from an entry of the record `id` (§3.8.3); `opened` gets its hub id. */
 export async function forkBox(id: string, node: TreeNode, read: ReadContext, opened: (sid: string) => void, close: () => void): Promise<HTMLElement> {
@@ -36,8 +37,11 @@ export async function forkBox(id: string, node: TreeNode, read: ReadContext, ope
   branch.placeholder = 'New Git worktree: branch (optional)'; branch.setAttribute('aria-label', branch.placeholder);
   branch.value = kept?.branch ?? ''; branch.spellcheck = false; branch.autocapitalize = 'off';
   send.type = 'submit';
-  const keep = () => { drafts.set(slot, { ...drafts.get(slot), text: text.value, branch: branch.value }); };
-  text.oninput = branch.oninput = keep;
+  const keep = (): Draft => {
+    const now = { keys: new Map<string, string>(), ...drafts.get(slot), text: text.value, branch: branch.value };
+    drafts.set(slot, now); return now;
+  };
+  text.oninput = branch.oninput = () => { keep(); };
   const actions = el('div', 'at-fork-actions');
   actions.append(branch, send);
   form.append(text);
@@ -50,9 +54,8 @@ export async function forkBox(id: string, node: TreeNode, read: ReadContext, ope
     e.preventDefault();
     if (!text.value.trim() || send.disabled) return;
     const words = { text: text.value, worktree: branch.value.trim() ? { branch: branch.value.trim() } : undefined };
-    const sent = JSON.stringify(words), last = drafts.get(slot);
-    const key = last?.sent === sent ? last.key! : randomId();
-    drafts.set(slot, { text: text.value, branch: branch.value, sent, key });
+    const sent = JSON.stringify(words), last = keep(), key = last.keys.get(sent) ?? randomId();
+    last.keys.set(sent, key);
     send.disabled = true; said.textContent = 'Starting…';
     try {
       const response = await fetch(appPath(`/api/observed/${encodeURIComponent(id)}/fork`), {
@@ -63,9 +66,11 @@ export async function forkBox(id: string, node: TreeNode, read: ReadContext, ope
       if (response.ok && answer?.sid) {
         drafts.delete(slot); opened(answer.sid);
         for (const e of answer.configErrors) toast(`The fork does not use the same ${e.id}: ${e.error}`);
-      } else if (answer?.error && ![503, 504].includes(response.status)) said.textContent = `Not started: ${answer.error}.`;
+      } else if (answer?.error && ![503, 504].includes(response.status)) said.textContent = last.unsure
+        ? `${answer.error}. An earlier try may have started: look in Agents.` : `Not started: ${answer.error}.`;
       else throw new Error();
     } catch {
+      drafts.set(slot, { ...keep(), unsure: true });
       said.textContent = 'No answer from Workbench: the fork may have started. The same again does not start it twice.';
     } finally { send.disabled = false; }
   };

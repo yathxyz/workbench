@@ -974,6 +974,7 @@ async fn kill(
             sid,
             epoch: None,
             forget,
+            idle: false,
         },
         Some(Kind::Pty) => HubRequest::PtyKill {
             rid: RID,

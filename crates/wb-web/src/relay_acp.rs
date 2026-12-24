@@ -99,7 +99,12 @@ enum Browser {
         epoch: Option<u64>,
     },
     #[serde(rename = "kill")]
-    Kill { forget: bool, epoch: Option<u64> },
+    Kill {
+        forget: bool,
+        #[serde(default)]
+        idle: bool,
+        epoch: Option<u64>,
+    },
 }
 
 /// Splits a browser frame into its `rid` (any non-null JSON value, echoed verbatim on
@@ -384,7 +389,11 @@ impl Relay {
                 method_id,
                 epoch,
             },
-            Browser::Kill { forget, epoch } => {
+            Browser::Kill {
+                forget,
+                idle,
+                epoch,
+            } => {
                 if forget {
                     pending = Pending::Forget;
                 }
@@ -393,6 +402,7 @@ impl Relay {
                     sid,
                     epoch,
                     forget,
+                    idle,
                 }
             }
         };

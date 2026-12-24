@@ -574,7 +574,7 @@ type AcpClientMsg = { rid?: number } & (
   | { t: 'seen'; seq: number }
   | { t: 'revive'; epoch?: number }
   | { t: 'authenticate'; methodId: string; epoch?: number }
-  | { t: 'kill'; forget: boolean; epoch?: number }
+  | { t: 'kill'; forget: boolean; idle?: boolean; epoch?: number }
 );
 /* Hub to browser on /acp. */
 type AcpServerMsg =

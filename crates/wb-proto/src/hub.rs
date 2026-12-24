@@ -282,6 +282,9 @@ pub enum HubRequest {
         rid: u64,
         sid: String,
         forget: bool,
+        /// Only if no turn runs, at the moment it would end; `busy` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        idle: bool,
         #[serde(
             default,
             deserialize_with = "crate::policy::deserialize_optional",

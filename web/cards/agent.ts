@@ -1549,7 +1549,7 @@ export class AcpBackend implements CardBackend {
       if (!mounted() || navigation !== viewNavigation || this.ws !== ws || epoch !== targetEpoch() ||
           this.processVersion !== process || !!this.sum?.alive !== alive || !this.replayed || this.#ending)
         return toast(forget ? 'The session changed. Request a new session again.' : 'The session changed. Request termination again.');
-      if (!this.#send({ t: 'kill', forget, epoch }, { t: forget ? 'kill' : 'end' })) return;
+      if (!this.#send({ t: 'kill', forget, idle: over, epoch }, { t: forget ? 'kill' : 'end' })) return;
       if (forget) { this.restarting = true; this.ended = epoch; } else this.#ending = true;
       this.interruptPromptQueue(); this.schedule();
     });

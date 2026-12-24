@@ -189,6 +189,7 @@ pub enum Act {
     Authenticate(String),
     Kill {
         forget: bool,
+        idle: bool,
     },
     RemoveWorktree,
     #[cfg(test)]
@@ -2175,7 +2176,7 @@ impl Acp {
             }
             Act::Revive => self.revive(reply).await,
             Act::Authenticate(method_id) => self.authenticate(&method_id, reply),
-            Act::Kill { forget } => self.kill(forget, reply),
+            Act::Kill { forget, idle } => self.kill(forget, idle, reply),
             Act::RemoveWorktree => self.remove_worktree(reply),
         }
     }
@@ -2213,7 +2214,18 @@ impl Acp {
             return Err((ErrorCode::Busy, "startup configuration is being applied"));
         }
         let first = self.meta.first_prompt_mode.as_deref();
-        if first.is_some_and(|mode| !self.facts.in_mode(mode)) {
+        // One that is being changed is not known until the agent answers.
+        let changing = || {
+            self.proc.as_ref().is_some_and(|p| {
+                (p.outstanding.values()).any(|purpose| {
+                    matches!(
+                        purpose,
+                        Purpose::SetMode { .. } | Purpose::SetConfigOption { .. }
+                    )
+                })
+            })
+        };
+        if first.is_some_and(|mode| !self.facts.in_mode(mode) || changing()) {
             return Err((
                 ErrorCode::Conflict,
                 "the session is not in the mode that its first prompt needs",
@@ -2944,7 +2956,10 @@ impl Acp {
         }
     }
 
-    fn kill(&mut self, forget: bool, reply: Reply) {
+    fn kill(&mut self, forget: bool, idle: bool, reply: Reply) {
+        if idle && (self.facts.activity != Activity::None || self.pending_prompt()) {
+            return reply.err(ErrorCode::Busy, "it works again, so it was not ended");
+        }
         if forget
             && self.proc.is_some()
             && self
@@ -4151,7 +4166,7 @@ mod tests {
                 )
                 .await;
             assert_eq!(next_reply(&q).await["t"], "ok");
-            actor.kill(true, Reply::for_test(2, q.clone()));
+            actor.kill(true, false, Reply::for_test(2, q.clone()));
             assert_eq!(next_reply(&q).await["code"], "busy");
             actor.dispatch_pending_prompt().await;
             assert_eq!(
@@ -4516,7 +4531,10 @@ mod tests {
         let outq = Arc::new(OutQ::default());
         let cmd = Cmd::Act {
             epoch: Some(epoch),
-            act: Act::Kill { forget: true },
+            act: Act::Kill {
+                forget: true,
+                idle: false,
+            },
             reply: Reply::for_test(1, outq.clone()),
         };
         (cmd, outq)
@@ -5705,7 +5723,10 @@ mod tests {
             let q = Arc::new(OutQ::default());
             let cmd = Cmd::Act {
                 epoch: None,
-                act: Act::Kill { forget: true },
+                act: Act::Kill {
+                    forget: true,
+                    idle: false,
+                },
                 reply: Reply::for_test(1, q.clone()),
             };
             (cmd, q)
@@ -5746,7 +5767,13 @@ mod tests {
         let kill = Arc::new(OutQ::default());
         for (act, q) in [
             (Act::RemoveWorktree, &remove),
-            (Act::Kill { forget: false }, &kill),
+            (
+                Act::Kill {
+                    forget: false,
+                    idle: false,
+                },
+                &kill,
+            ),
         ] {
             actor
                 .command(Cmd::Act {

@@ -336,7 +336,7 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `acp.seen` | `sid, seq` | `{}` | `seenSeq = max(seenSeq, min(seq, headSeq))`, persisted |
 | `acp.revive` | `sid, epoch?` | `{}` once started | only the specified incarnation, when `!alive && revivable && fault == null`, else `stale`, `not_revivable` or `faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
 | `acp.authenticate` | `sid, methodId, epoch?` | `{}` after the agent answers | only the specified incarnation during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
-| `acp.kill` | `sid, forget, epoch?` | `{}` | Teardown stages in §3.4.5. **`forget:false`:** ok when the kill starts; the record stays, even if the agent was already dead. **`forget:true`:** ok only after exit, transcript and session-file deletion, and registry removal. `gone` goes to attachments and watchers. Keyed prompt receipts (§3.8) and managed checkouts are not transcripts. |
+| `acp.kill` | `sid, forget, idle?, epoch?` | `{}` | Teardown stages in §3.4.5. **`idle:true`:** `busy`, and nothing ends, while a turn runs or an accepted prompt waits. A hub from before F-A59 ignores it. **`forget:false`:** ok when the kill starts; the record stays, even if the agent was already dead. **`forget:true`:** ok only after exit, transcript and session-file deletion, and registry removal. `gone` goes to attachments and watchers. Keyed prompt receipts (§3.8) and managed checkouts are not transcripts. |
 | `acp.remove_worktree` | `sid` | `{}` | Verify `workbench-session` in the recorded checkout's private git directory, remove without force, then persist and publish the cleared record; an absent record is `not_found`, a running agent or dirty worktree is `conflict`. A missing checkout, missing marker or different sid clears the record without deletion and returns `not_found`: “session worktree already gone; record cleared; nothing deleted”. |
 
 **`list` and `watch` snapshots.**
@@ -398,7 +398,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
   The journal's `session` record says `via: "fork"`, after a notice that names the place.
   A hub that runs its agents as another user refuses it and says `acpFork: false`: the directory comes from a transcript, which such an agent could write, and the hub would copy that repository for it.
 - **`firstPromptMode`** is the mode that the session's first prompt needs.
-  The hub refuses that prompt with `conflict` while the session reports another mode or none, and holds back one it accepted before, also after a restart and a revive.
+  The hub refuses that prompt with `conflict` while the session reports another mode or none or a change of its settings is not answered yet, and holds back one it accepted before, also after a restart and a revive.
   It is kept in the session's record until the first prompt was sent.
   The agent can still change its mode between its last report and the prompt; ACP has no way to send both as one.
 - **Managed worktree (F-A52, default local identity).** A request with `worktree` requires a local agent and an absolute `cwd` inside a non-bare git checkout, including a subdirectory of a linked worktree, but not a submodule.
@@ -1002,7 +1002,7 @@ Client to server. An optional `rid` (any non-null JSON value) is echoed verbatim
 | `seen` | `seq` | `acp.seen` |
 | `revive` | `epoch?` | `acp.revive`; reader revive requires a guarded request |
 | `authenticate` | `methodId, epoch?` | `acp.authenticate`; native login uses the guarded form when supported |
-| `kill` | `forget, epoch?` | `acp.kill` with the supplied epoch. With `forget`, the web closes 1000 after the (late) `ok`. |
+| `kill` | `forget, idle?, epoch?` | `acp.kill` with the supplied epoch and `idle`. With `forget`, the web closes 1000 after the (late) `ok`. |
 
 Server to client:
 
@@ -1966,7 +1966,7 @@ A fork copies the conversation up to an entry into a new session; no harness put
 - The fork keeps what `?context=` shows: at the owner's message everything before it, else everything to the end of the round.
   Before the first message there is nothing to keep, and the session starts empty.
 - It runs the hub's agent `claude` in the directory where the original started, or in the new worktree.
-  It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and holds the first prompt until the session reports that mode (`firstPromptMode`).
+  It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and holds the first prompt until the session reports that mode and no change of it is under way (`firstPromptMode`).
   A new session that fails there is removed, with 502 and the reason; one with a new worktree is only stopped, so that `DELETE /v1/sessions/{sid}/worktree` still knows it.
   It gets the model that spoke last at that point, found among the agent's choices by value or by name (`claude-haiku-4-5` is "Haiku 4.5"); if that fails, `configErrors` says so and the settings' model answers.
   Remote Control and everything else come from Claude Code's own settings.

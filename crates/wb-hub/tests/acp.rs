@@ -2243,6 +2243,10 @@ fn hub_cancel_resolves_pending_and_ends_cancelled() {
     ready(&mut c, &hub, "a1", "cancel");
     assert_eq!(c.acp_prompt("a1", "go")["t"], "ok");
     let perm = c.event("a1", "permission");
+    // A page that has not heard of this turn yet ends nothing.
+    let finished = json!({"t": "acp.kill", "sid": "a1", "forget": false, "idle": true});
+    assert_eq!(c.request(finished.clone())["code"], "busy");
+    assert_eq!(c.summary("a1")["alive"], true);
     c.ok(json!({"t": "acp.cancel", "sid": "a1"}));
     let resolved = c.event("a1", "permission_resolved");
     assert_eq!(resolved["req"], perm["seq"]);
@@ -2265,6 +2269,8 @@ fn hub_cancel_resolves_pending_and_ends_cancelled() {
     let head = s["acp"]["headSeq"].clone();
     c.ok(json!({"t": "acp.cancel", "sid": "a1"}));
     assert_eq!(c.summary("a1")["acp"]["headSeq"], head);
+    c.ok(finished);
+    c.summary_until("a1", "the agent is dead", |s| s["alive"] == false);
     drop(c);
     fold_equals_live(&mut hub);
 }
@@ -2472,6 +2478,11 @@ fn hub_first_prompt_waits_for_its_mode_also_after_a_restart() {
     mode(&mut c, "plan");
     refused(&mut c);
     assert!(hub.received_calls("config", "session/prompt").is_empty());
+    mode(&mut c, "default");
+    // Another client changes it, and the agent has not answered yet.
+    c.send(&json!({"t": "acp.set_mode", "rid": 900, "sid": "a1", "modeId": "plan"}));
+    refused(&mut c);
+    assert_eq!(c.reply(900)["t"], "ok");
     mode(&mut c, "default");
     c.ok(submission(epoch, "fork", "go on"));
     c.event("a1", "turn_end");

@@ -1264,15 +1264,17 @@ fn acp_requests() {
                 sid: sid(),
                 epoch: None,
                 forget: true,
+                idle: false,
             },
         ),
         (
-            json!({"t": "acp.kill", "rid": 22, "sid": "n_agent1", "forget": false}),
+            json!({"t": "acp.kill", "rid": 22, "sid": "n_agent1", "forget": false, "idle": true}),
             HubRequest::AcpKill {
                 rid: 22,
                 sid: sid(),
                 epoch: None,
                 forget: false,
+                idle: true,
             },
         ),
         (

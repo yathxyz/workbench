@@ -178,6 +178,7 @@ async fn make(
                 rid: RID,
                 sid: sid.clone(),
                 forget: request.worktree.is_none(),
+                idle: false,
                 epoch: Some(reply.summary.created_at),
             };
             if call(&mut conn, &kill).await.is_err() {
@@ -332,7 +333,15 @@ async fn send(
             text: request.text.clone(),
         },
     };
-    call(conn, &submit).await?;
+    if let Err(error) = call(conn, &submit).await {
+        // Its agent is stopped, and may have no hook that says so.
+        if reply.new && !error.unsure() {
+            let end = json!({"harness": point.session.harness, "payload": {
+                "session_id": session, "hook_event_name": "SessionEnd", "reason": "other"}});
+            let _ = registry.ingest(&point.session.host, end, now_ms());
+        }
+        return Err(error);
+    }
     Ok(observed)
 }
 

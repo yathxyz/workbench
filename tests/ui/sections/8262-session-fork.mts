@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { H, dpage } from '../daemon.mts';
-import { check, section, shot } from '../shared.mts';
+import { check, section, shot, until } from '../shared.mts';
 
 await section('Fork an observed session from an entry', async () => {
   const page = await dpage(true, { isolated: true });
@@ -64,11 +64,16 @@ await section('Fork an observed session from an entry', async () => {
     await page.locator('.at-row[data-id="7"] .at-line').click();
     await page.keyboard.press('Shift+F');
     await box.filter({ hasText: 'before your message #7' }).waitFor();
-    // The answer to the first is lost on its way: the fork is there, and is not made again.
+    // The answer to the first is lost on its way: the fork is there, and is not made again,
+    // also after another text that never arrived.
     let lost = 0;
-    await page.route('**/fork', async route => { if (lost++) return route.continue(); await route.fetch(); await route.abort(); });
+    await page.route('**/fork', async route => { if (++lost > 2) return route.continue(); if (lost === 1) await route.fetch(); await route.abort(); });
     await text.press('Control+Enter');
     await box.filter({ hasText: 'does not start it twice' }).waitFor();
+    await text.fill('Now make it yellow');
+    await text.press('Control+Enter');
+    await until(() => lost === 2 && box.getByRole('button', { name: 'Start the fork' }).isEnabled(), 10000);
+    await text.fill('Now make it green');
     await text.press('Control+Enter');
     await page.locator('#mesh-detail .mesh-info').filter({ hasText: 'forked from' }).waitFor({ state: 'attached' });
     const forks = await page.evaluate(id => Object.values<ObservedSession>(window.__canvas.OBS).filter(s => s.forkedFrom?.observed === id), id);

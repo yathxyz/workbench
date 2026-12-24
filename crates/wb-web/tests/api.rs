@@ -2493,6 +2493,42 @@ async fn a_fork_is_made_to_its_end_when_whoever_asked_is_gone() {
 }
 
 #[tokio::test]
+async fn a_fork_whose_prompt_is_refused_does_not_stay_in_the_list_as_live() {
+    let api = Api::start().await;
+    let (id, revision) = reported(&api).await;
+    let mut hub = ForkHub {
+        api: &api,
+        conn: 0,
+        seen: api.hub.requests().len(),
+    };
+    let body = json!({"node": "a1.0", "revision": revision, "text": "x", "key": "k"});
+    let path = format!("/v1/observed/{id}/fork");
+    let req = api.req("POST", &path, OWNER).body(body.to_string());
+    let sent = tokio::spawn(req.send());
+    let open = hub.next().await;
+    let HubRequest::AcpOpen { sid, .. } = &open else {
+        panic!("{open:?}");
+    };
+    let reply = forked_reply(sid, true);
+    hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+    let submit = hub.next().await;
+    hub.answer(&submit, refusal(ErrorCode::NotAlive, "it ended"));
+    let receipt = hub.next().await;
+    hub.answer(&receipt, |rid| {
+        HubMessage::ok(rid, &json!({"accepted": false}))
+    });
+    let kill = hub.next().await;
+    assert!(matches!(&kill, HubRequest::AcpKill { .. }), "{kill:?}");
+    hub.answer(&kill, ok);
+    let res = sent.await.unwrap();
+    assert_eq!(res.status, 409, "{}", res.json());
+    let list = api.get("/v1/observed").await.json();
+    let new =
+        (list["sessions"].as_array().unwrap().iter()).find(|s| s["key"] == "testhost/claude/new");
+    assert!(new.is_some_and(|s| s["endedAt"].is_u64()), "{list}");
+}
+
+#[tokio::test]
 async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
     let api = Api::start().await;
     let (id, revision) = reported(&api).await;
