@@ -1252,6 +1252,7 @@ async fn actions_are_the_hubs_requests() {
                 sid: sid(),
                 epoch: None,
                 forget: true,
+                idle: false,
             },
         ),
         (
@@ -1263,6 +1264,7 @@ async fn actions_are_the_hubs_requests() {
                 sid: sid(),
                 epoch: None,
                 forget: false,
+                idle: false,
             },
         ),
     ];
