@@ -7,6 +7,7 @@ import { hl } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
 import { TreeWindow, type Chunk, type Detail, type Hit, type Line, type Part, type TreeNode, type TreePage } from './agent-tree-page';
 import { ago, doing, icon, makeRow, shows, stateMark, treeButton as button } from './agent-tree-rows';
+import { contextBox, type ReadContext } from './agent-tree-context';
 import { hashLeaveAddress } from './navigator';
 import type { ViewContext } from './registry';
 
@@ -48,7 +49,7 @@ class Visit extends TreeWindow {
     if (agent) params.set('agent', agent);
     for (const [k, v] of Object.entries(query)) params.set(k, String(v));
     // Positions count in the index that this page came from.
-    if (['around', 'children', 'body', 'raw', 'from'].some(k => k in query) && this.revision) params.set('revision', this.revision);
+    if (['around', 'children', 'body', 'raw', 'from', 'context'].some(k => k in query) && !params.has('revision') && this.revision) params.set('revision', this.revision);
     const path = `/api/observed/${encodeURIComponent(id)}/tree` + (params.size ? '?' + params : '');
     const response = await fetch(appPath(path), { signal, cache: 'no-store', redirect: 'error' });
     const number = this.revision ? null : readNumber(id);
@@ -82,7 +83,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   found.id = 'at-found'; found.hidden = true; hits.id = 'at-hits'; hits.setAttribute('role', 'listbox'); hits.setAttribute('aria-label', 'Found');
   found.append(kinds, hits);
   header.append(button('‹', 'back', undefined, 'Back to parent or sessions'), trail, number, title, state, field, follow,
-    button('Link', 'copy-link', undefined, 'Copy link to this entry'));
+    button('Context', 'context', undefined, 'What the model had in front of it here'), button('Link', 'copy-link', undefined, 'Copy link to this entry'));
   const jumps = [['question', 'You', 'q'], ['error', 'Errors', 'e'], ['edit', 'Edits', 'd']] as const;
   const names = { question: 'prompt', error: 'error', edit: 'edit' };
   for (const [kind, label, key] of jumps) {
@@ -94,6 +95,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   controls.append(button('First', 'first', undefined, 'First entry'), button('Newest', 'last', undefined, 'Newest entry, and follow'));
   panel.append(header, now, notice, found, list, unread, controls); $('#v-agents')!.append(panel);
 
+  let box: HTMLElement | undefined;
   let current: Visit | undefined, search: Search | undefined, request: AbortController | undefined, timer = 0, expectedTop = 0;
   const parents: Visit[] = [];
   let lines: Line[] = [];
@@ -291,6 +293,18 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     move(s, 1);
   }
 
+  function shut() { box?.remove(); box = undefined; }
+  function leaveBox() { shut(); list.focus({ preventScroll: true }); }
+  function context(s: Visit, { node: n }: Line) {
+    return load(s, async signal => {
+      const read: ReadContext = query => s.read({ ...query }, new AbortController().signal);
+      const made = await contextBox(n, read, leaveBox);
+      signal.throwIfAborted();
+      shut(); box = made; controls.before(made);
+      showPoint(s); made.querySelector('button')!.focus();
+    });
+  }
+
   function refresh(s: Visit) {
     s.details.clear();
     return visit(s, s.key ? { node: s.key } : {}, !s.key);
@@ -419,7 +433,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     if (document.body.classList.contains('side-open') && (innerWidth <= 760 || document.body.dataset.mode === 'phone')) {
       runCommand('wb-side-close');
     }
-    endSearch(); cancel(); current = s; layout.hidden = true; panel.hidden = false;
+    endSearch(); cancel(); shut(); current = s; layout.hidden = true; panel.hidden = false;
     panel.dataset.observed = s.address.id; panel.dataset.agent = s.address.agent || '';
     painted.clear(); list.replaceChildren(); paint(s, s.anchor); list.focus({ preventScroll: true });
     if (!timer) timer = setInterval(poll, 2500);
@@ -445,7 +459,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
   function close() {
     if (!current) return;
-    endSearch(); cancel(); clearInterval(timer); timer = 0; current = undefined; parents.length = 0;
+    endSearch(); cancel(); shut(); clearInterval(timer); timer = 0; current = undefined; parents.length = 0;
     lines = []; painted.clear(); list.replaceChildren(); trail.replaceChildren();
     panel.hidden = true; layout.hidden = false;
     if (location.hash.startsWith('#agent-tree=')) hashLeaveAddress();
@@ -514,6 +528,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   at('body', 'Show or hide full text', (s, line) => line.run ? fold(s, line) : read(s, line.node), 'o');
   at('raw', 'Show or hide the stored record', (s, line) => line.run || read(s, line.node, true), 'J');
   at('next-body', 'More text', (s, { node }) => more(s, node), 'm');
+  at('context', 'Show what the model had here', context, 'C');
   bind('earlier', 'One screen up', s => list.scrollTop > 0 ? screen(s, -1) : fill(-1), '<prior>');
   bind('later', 'One screen down', s => screen(s, 1), '<next>');
   bind('first', 'First entry', s => jump(s, 'first'), 'g g', '<home>');
@@ -524,7 +539,8 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
   bind('message', 'Last message', s => jump(s, 'message'), '] m', '[ m');
   bind('follow', 'Toggle Follow', s => s.follow ? pause() : visit(s, {}, true), 'f');
-  bind('back', 'Back to parent or sessions', back, 'b', 'ESC');
+  bind('back', 'Back to parent or sessions', back, 'b');
+  bind('escape', 'Close what the model had here, or go back', s => box ? leaveBox() : back(s), 'ESC');
   bind('copy-link', 'Copy link to entry', s => copyText(location.origin + location.pathname + s.link()), 'y');
   bind('refresh', 'Refresh around entry', refresh, 'r');
   const seeking = (id: string, doc: string, action: () => unknown, ...keys: string[]) => {

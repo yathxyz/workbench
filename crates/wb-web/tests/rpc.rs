@@ -125,10 +125,12 @@ async fn hub_status_and_sessions_follow_the_hub() {
                 epoch,
             },
         );
-        assert_eq!(
-            next_json(&mut rpc).await,
-            json!({"t": "gone", "sid": "s1", "epoch": epoch})
-        );
+        // A session is told again once its directory was looked up.
+        let mut told = next_json(&mut rpc).await;
+        while told == json!({"t": "session", "session": with_state(&s1, "idle")}) {
+            told = next_json(&mut rpc).await;
+        }
+        assert_eq!(told, json!({"t": "gone", "sid": "s1", "epoch": epoch}));
         if epoch == 4 {
             assert_eq!(
                 sessions_until(&web, |_| true).await["sessions"][0]["sid"],

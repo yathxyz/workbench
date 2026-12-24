@@ -1417,9 +1417,9 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `GET /v1/sessions/{sid}/capture?lines=N` | read | A PTY session's text, `{sid, text}`: the last `N` lines (default 200, clamped to 1..=`CAPTURE_MAX`). A sid that is not a PTY is the hub's error under the status map of §3.8.1. |
 | `GET /v1/observed` | read | `{sessions:[ObservedSession]}` (§3.8.3), live first, then by `lastAt`, newest first. |
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
+| `GET /v1/observed/{id}/tree` | read | A page, change set, body or context from this observed session's history (§3.8.3), also by its number; 404 for an unknown observation. |
 | `POST /v1/observed/{id}/message` | control | Body `{text, key}`: the owner's message to one observed session or sub-agent (§3.8.3). `text` is 1 to 8,192 bytes, not blank, and taken literally; `key` is 1 to 128 bytes. 200 with the receipt. The same key and text for the same record is the same message, as long as its receipt is held, and answers that; the key with another text is 409. 409 "cannot be steered: …" when the record has ended or no mod asks for its session's messages; 429 when 16 messages of the session wait for their agent; 404. |
 | `GET /v1/observed/{id}/messages` | read | `{steerable, reason, messages:[Receipt]}`, oldest first (§3.8.3); 404. |
-| `GET /v1/observed/{id}/tree` | read | A page, change set or body from this observed session's history (§3.8.3), also by its number; 404 for an unknown observation. |
 | `GET /v1/stream` | read | Server-sent events (§3.8.4). |
 | `POST /v1/mcp` | read | A read-only MCP server for a gateway, rules below. One JSON-RPC message per request, answered with JSON and no event stream; `GET` is 405. |
 | `POST /v1/sessions` | control | Starts an ACP agent. Body `{agent, cwd, host?, sid?, config?: {optionId: string\|boolean}, task?: string, policy?: Policy, worktree?: {branch, base?}}`. `sid` defaults to `api_` and 16 random hex digits. `host` absent, or the hub's own, starts it on the hub's host; another name must be one of the hub's `hosts` as its hello lists them, else 400 "no host H" (so a hub that predates §3.8.5 is never asked). 201 `{sid, session: Summary+state, configErrors:[{id, value, code, error}]}`; configuration and worktree rules below. A sid that an agent session has is 409 "session exists", and one that a shell has is 409 with the hub's `kind_mismatch`; that session is left as it is. Policy validation, including all regex compilation and limits, precedes spawn; invalid policy is 400 "bad body". |
@@ -1824,6 +1824,17 @@ This is a reader, not attach, resume or rewind.
   A worker gives the lines of the call that started it.
   Rows that share a record give the same line; a gap, a skipped record and the observed tail give an empty text.
   A line can hold metadata that no row shows.
+- `?context=42&revision=REV` says what the model had in front of it at an entry: `{revision,before,last,total,nodes,next,tokens?,attached,compacted?,unknown?}`.
+  At one of the owner's own messages that is what was there before it, and `before` is true.
+  At any other entry it is everything up to the end of its round, with the results of all calls made at once.
+  `last` is the last entry that counts, null before the first message.
+  `nodes` holds the entries that count, oldest first, `limit` at a time: only its branch, and after a compaction only the summary and what that kept.
+  `total` is their number, and `next` goes into `&after=` for the next page.
+  `tokens` is `{input,output,node}` as the last model response there recorded them, `input` with everything read from or written to the cache.
+  It is absent when no response since the compaction has them; nothing is estimated.
+  `attached` is `{total,items}` with at most 64 `{kind,path}`, newest first, where `kind` is `instructions`, `skill` or `file`: what Claude Code records as attached, not the files that a tool read, nor the system prompt and the tools.
+  `compacted` is `{node,at?,entries?,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away, not counting those that an earlier one took.
+  `unknown` says why nothing is known of an entry, with everything else empty: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, or the history is not on this host.
 - `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
   Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.
   Results and workers have none; they belong to the step of their call (`parent`).
