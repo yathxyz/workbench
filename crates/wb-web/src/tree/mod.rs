@@ -211,7 +211,7 @@ enum Answer {
         tokens: Option<Tokens>,
         attached: Attachments,
         #[serde(skip_serializing_if = "Option::is_none")]
-        compacted: Option<Compacted>,
+        compacted: Option<Box<Compacted>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         draft: Option<Draft>,
         fork: Possible,
@@ -233,6 +233,9 @@ struct Possible {
     possible: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    /// Where it runs, unless in a new worktree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
 }
 
 /// An entry of a session as a place to start a new one from.
@@ -332,23 +335,24 @@ impl Index {
         }
     }
 
-    /// The last record of a fork at a row.
+    /// The last record of a fork at a row, and the directory it runs in.
     fn fork_at(
         &self,
         id: usize,
         session: &ObservedSession,
         agent: Option<&str>,
-    ) -> Result<Option<usize>, &'static str> {
+    ) -> Result<(Option<usize>, String), &'static str> {
         if let Some(reason) = Self::unforkable(session, agent) {
             return Err(reason);
         }
         let last = self.cut(self.place(id))?;
-        match last {
-            Some(record) if !self.current(record)? => {
-                Err("it is on a branch that the session has left")
-            }
-            _ => Ok(last),
+        if let Some(record) = last
+            && !self.current(record)?
+        {
+            return Err("it is on a branch that the session has left");
         }
+        let cwd = self.cwd.clone();
+        Ok((last, cwd.ok_or("its transcript names no directory")?))
     }
 
     fn find(&self, text: &str, only: Option<Only>, limit: usize) -> (Vec<Hit>, bool) {
@@ -504,13 +508,14 @@ impl Index {
                 nodes,
                 tokens: context.tokens,
                 attached: context.attached,
-                compacted: context.compacted,
+                compacted: context.compacted.map(Box::new),
                 draft,
                 fork: match (fork(id), unknown) {
                     // It keeps what is shown here.
                     (f, Some(reason)) if f.possible => Possible {
                         possible: false,
                         reason: Some(reason),
+                        cwd: None,
                     },
                     (f, _) => f,
                 },
@@ -746,13 +751,14 @@ impl Reader {
         self.with(registry, host, id, q.agent.as_deref(), |at| {
             let head = self.head(registry, at.session, at.root, at.agent, at.index);
             let fork = |id| {
-                let reason = match at.file {
-                    Some(_) => at.index.fork_at(id, at.session, at.agent).err(),
-                    None => Some(AWAY),
+                let at = match at.file {
+                    Some(_) => at.index.fork_at(id, at.session, at.agent),
+                    None => Err(AWAY),
                 };
                 Possible {
-                    possible: reason.is_none(),
-                    reason,
+                    possible: at.is_ok(),
+                    reason: at.as_ref().err().copied(),
+                    cwd: at.ok().map(|(_, cwd)| cwd),
                 }
             };
             at.index.answer(q, at.file, registry, at.root, head, fork)
@@ -777,16 +783,19 @@ impl Reader {
             let known = at.index.cursor(revision).ok_or_else(stale)?.0;
             let mut rows = at.index.rows[..known].iter().chain(at.index.workers(0));
             let node = rows.find(|n| n.key == key).ok_or_else(stale)?;
-            let last = at.index.fork_at(node.id, at.session, at.agent);
-            let last = last.map_err(refuse)?;
+            let fork = at.index.fork_at(node.id, at.session, at.agent);
+            let (last, cwd) = fork.map_err(refuse)?;
+            // Its round has gone on since it was shown.
+            if last.is_some_and(|r| at.index.last_row(r).is_some_and(|n| n.id > known)) {
+                return Err(stale());
+            }
             let context = at.index.context(file, last).map_err(|_| stale())?;
             context.map_err(refuse)?;
             let native = last.map(|r| at.index.native(file, r)).transpose();
             let (last, model) = native.map_err(|_| stale())?.unzip();
             Ok(Point {
                 session: at.session.clone(),
-                cwd: (at.index.cwd.clone())
-                    .ok_or_else(|| refuse("its transcript names no directory"))?,
+                cwd,
                 last,
                 model: model.flatten(),
                 key: node.key.clone(),

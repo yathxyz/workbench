@@ -42,7 +42,7 @@ await section('Fork an observed session from an entry', async () => {
       await text.evaluate(e => e === document.activeElement));
     const said = (await box.textContent())!;
     check('The box says what the model has there, and that files are not rewound',
-      said.includes('6 entries') && said.includes('12,402 tokens') && said.includes('CLAUDE.md') && said.includes('Files are not rewound'), said);
+      said.includes('6 entries') && said.includes('12,402 tokens') && said.includes('CLAUDE.md') && said.includes('Files are not rewound') && said.includes('It runs in ' + work), said);
     await text.fill('Now make it green');
     for (const theme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: theme });

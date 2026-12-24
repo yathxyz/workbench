@@ -1048,7 +1048,7 @@ fn a_context_ends_with_the_round_of_its_entry() {
         let context = f.context(key);
         assert_eq!(keys(&context), round, "{key}");
         assert_eq!(context["last"]["key"], "r2.0");
-        assert_eq!(context["fork"], json!({"possible":true}));
+        assert_eq!(context["fork"], json!({"possible":true, "cwd":"/start"}));
         assert_eq!(context["draft"], Value::Null);
         assert_eq!(
             context["tokens"],

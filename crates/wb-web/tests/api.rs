@@ -2464,6 +2464,35 @@ async fn a_fork_starts_at_an_entry_and_is_linked_to_it() {
 }
 
 #[tokio::test]
+async fn a_fork_is_made_to_its_end_when_whoever_asked_is_gone() {
+    let api = Api::start().await;
+    let (id, revision) = reported(&api).await;
+    let mut hub = ForkHub {
+        api: &api,
+        conn: 0,
+        seen: api.hub.requests().len(),
+    };
+    let body = json!({"node": "a1.0", "revision": revision, "text": "x", "key": "k"});
+    let path = format!("/v1/observed/{id}/fork");
+    let req = api.req("POST", &path, OWNER).body(body.to_string());
+    let sent = tokio::spawn(req.send());
+    let open = hub.next().await;
+    sent.abort();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let HubRequest::AcpOpen { sid, .. } = &open else {
+        panic!("{open:?}");
+    };
+    let reply = forked_reply(sid, true);
+    hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+    let submit = hub.next().await;
+    assert!(
+        matches!(&submit, HubRequest::AcpSubmitPrompt { .. }),
+        "{submit:?}"
+    );
+    hub.answer(&submit, ok);
+}
+
+#[tokio::test]
 async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
     let api = Api::start().await;
     let (id, revision) = reported(&api).await;
@@ -2541,6 +2570,15 @@ async fn a_fork_is_refused_before_anything_starts() {
     assert_eq!(res.send().await.status, 403);
     let missing = api.req("POST", "/v1/observed/o_0000000000000000/fork", OWNER);
     assert_eq!(missing.body(good.to_string()).send().await.status, 404);
+    // The response goes on after the owner was shown its first record.
+    let file = api.web.dir.path().join("projects/-work/old.jsonl");
+    let more = json!({"uuid": "a2", "parentUuid": "a1", "type": "assistant",
+                      "message": {"role": "assistant", "id": "m1",
+                                  "content": [{"type": "text", "text": "and more"}]}});
+    let stored = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{stored}{more}\n")).unwrap();
+    let res = api.req("POST", &path, OWNER).body(good.to_string());
+    assert_eq!(res.send().await.status, 409);
     only_reads(&api);
 
     let api = Api::start_with(Hello {

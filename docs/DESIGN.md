@@ -1881,7 +1881,7 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
   `attached` is `{total,items}` with at most 64 `{kind,path}`, newest first, where `kind` is `instructions`, `skill` or `file`: what Claude Code records as attached, not the files that a tool read, nor the system prompt and the tools.
   `compacted` is `{node,at?,entries?,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away, not counting those that an earlier one took.
   `unknown` says why nothing is known of an entry, with everything else empty: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, a compaction kept only a part of a response, or the history is not on this host.
-  `fork` is `{possible,reason?}`.
+  `fork` is `{possible,reason?,cwd?}`, with the directory that a fork from there runs in.
 - `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
   Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.
   Results and workers have none; they belong to the step of their call (`parent`).
@@ -1922,7 +1922,7 @@ A fork copies the conversation up to an entry into a new session; no harness put
   `text` is 1 to 65,536 bytes and not blank; `key` is 1 to 128 bytes and names the request.
   `worktree` is as in `POST /v1/sessions`; the page offers its `branch`.
 - 409 when the history is no longer the one that `revision` counts in, or the entry is not in it: read again.
-  More entries at the end change nothing about an earlier one, so they are no reason to refuse.
+  More entries at the end change nothing about an earlier one, so they are no reason to refuse, unless they belong to the round that the fork would end with.
   409 "cannot be forked: …" gives the `reason` of `?context=`: a subagent, another harness, an entry whose history is on a branch that the session has left, a call without its result, a history that is not on this host.
 - The fork keeps what `?context=` shows: at the owner's message everything before it, else everything to the end of the round.
   Before the first message there is nothing to keep, and the session starts empty.
@@ -1935,8 +1935,9 @@ A fork copies the conversation up to an entry into a new session; no harness put
 - The answer is 201 with `{sid,observed,session,configErrors}`: the hub session, the ID of its record here and its `Summary`.
   The same `node` and `key` are the same fork: the answer is 200, and the prompt is not sent again.
   Another `text` under them is 409.
+  A fork is made to its end, or taken away again, also when whoever asked has gone, and one is made at a time.
   So after a 503, a 504 or no answer, send the same again.
-  After a restart of wb-web that is 409, as for every old `revision`; the fork, if it was made, is in the list.
+  After a restart of wb-web that is 409, as for every old `revision`, and so it is when the original has left that branch since; the fork, if it was made, is in the list.
 - The new record has `forkedFrom: {observed,node,summary}`, the original's ID with the entry's key and line, kept with the record.
   It is not a `parent`: the fork does not end with the original.
   The Agents view shows it below the original while that is live, and its details lead back to the entry.

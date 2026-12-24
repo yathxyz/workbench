@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 use wb_proto::hub::{
     AcpOpenReply, ConfigError, ConfigOption, ConfigValue, ErrorCode, ForkFrom, HubRequest,
@@ -32,6 +33,8 @@ const AGENT: &str = "claude";
 const MODE: &str = "default";
 /// The name of the one prompt that comes with a fork.
 const FIRST: &str = "fork";
+/// One fork is made at a time, so the same request again finds what the first one did.
+static MAKING: Mutex<()> = Mutex::const_new(());
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +98,20 @@ pub async fn start(
     body: &[u8],
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let request = Request::read(body)?;
+    // It goes on when whoever asked is gone, so that nothing stays half made.
+    let made = tokio::spawn(async move {
+        let _one = MAKING.lock().await;
+        make(app, id, request).await
+    });
+    made.await
+        .map_err(|_| refuse(StatusCode::INTERNAL_SERVER_ERROR, "cannot make the fork"))?
+}
+
+async fn make(
+    app: AppState,
+    id: String,
+    request: Request,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let sid = request.sid(&id);
     let (reader, observed) = (app.clone(), id.clone());
     let (node, revision) = (request.node.clone(), request.revision.clone());

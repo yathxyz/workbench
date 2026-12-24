@@ -43,7 +43,7 @@ export async function forkBox(id: string, node: TreeNode, read: ReadContext, ope
   form.append(text);
   const missing = [draft?.cut && 'the end of this long message', draft?.files && count(draft.files, 'attached file or picture', 'attached files or pictures')].filter(Boolean);
   if (missing.length) form.append(el('div', 'at-fork-warning', `Not in this draft: ${missing.join(' and ')}.`));
-  form.append(el('div', 'at-fork-warning', 'Files are not rewound: the new session finds them as they are now. It asks before it acts.'), actions);
+  form.append(el('div', 'at-fork-warning', 'Files are not rewound: the new session finds them as they are now. It asks before it acts.'), el('div', 'at-fork-warning', `It runs in ${context.fork.cwd}, or in a new worktree if you name a branch.`), actions);
   box.append(form, said);
 
   form.onsubmit = async e => {
@@ -63,7 +63,7 @@ export async function forkBox(id: string, node: TreeNode, read: ReadContext, ope
       if (response.ok && answer?.sid) {
         drafts.delete(slot); opened(answer.sid);
         for (const e of answer.configErrors) toast(`The fork does not use the same ${e.id}: ${e.error}`);
-      } else if (answer?.error) said.textContent = `Not started: ${answer.error}.`;
+      } else if (answer?.error && ![503, 504].includes(response.status)) said.textContent = `Not started: ${answer.error}.`;
       else throw new Error();
     } catch {
       said.textContent = 'No answer from Workbench: the fork may have started. The same again does not start it twice.';

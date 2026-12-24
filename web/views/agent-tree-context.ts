@@ -9,7 +9,7 @@ export interface Context {
   compacted?: { node: number; entries?: number; trigger?: string; tokensBefore?: number; tokensAfter?: number };
   unknown?: string;
   draft?: { text: string; cut: boolean; files: number };
-  fork: { possible: boolean; reason?: string };
+  fork: { possible: boolean; reason?: string; cwd?: string };
 }
 export type ReadContext = (query: { context: number; after?: number; revision?: string }) => Promise<Context>;
 
