@@ -105,7 +105,13 @@ impl Facts {
                     self.brief = first_line(prompt);
                 }
             }
-            EventBody::Update { update, .. } => return self.apply_update(update),
+            EventBody::Update { update, session_id } => {
+                // Another session's mode and options, such as those of a fork's origin.
+                let kind = update.get("sessionUpdate").and_then(Value::as_str);
+                let foreign = session_id.is_some()
+                    && matches!(kind, Some("current_mode_update" | "config_option_update"));
+                return !foreign && self.apply_update(update);
+            }
             EventBody::TurnEnd { stop_reason } => {
                 self.activity = Activity::None;
                 self.last = Some(Last {
@@ -891,6 +897,14 @@ mod tests {
         ));
         assert_eq!(f.mode_id.as_deref(), Some("default"));
         assert_eq!(f.modes.as_ref().unwrap()["currentModeId"], "default");
+        f.apply(&ev(
+            5,
+            EventBody::Update {
+                update: json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+                session_id: Some("another".into()),
+            },
+        ));
+        assert_eq!(f.mode_id.as_deref(), Some("default"));
     }
 
     #[test]
