@@ -3237,7 +3237,7 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
             "title": "Fix the flaky test", "host": "testhost",
             "harness": "claude", "state": "waiting for permission",
             "status": {"state": "needs_you", "since": "2023-11-14T22:13:20Z",
-                       "reason": "Run cargo test --all"},
+                       "reason": "a permission"},
             "waits": [{"kind": "owner", "for": [], "since": "2023-11-14T22:13:20Z",
                        "text": "a permission"}],
             "pending": {"kind": "permission", "summary": "Run cargo test --all"},

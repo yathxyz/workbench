@@ -1471,7 +1471,7 @@ A hub session has the status of the record it is joined with, unless the hub its
 - `queue`: a command of it waits for a place in the queue of this host's heavy commands; `for` are the sessions whose jobs run in the same lane, and `text` names the lane.
 - `helper`: `for` are the sessions counted in "waiting for N helpers", in the same cases.
 
-The queue is read from `jobsDir` in `web.json` at each look (§3.8.3): one file per job, named by the process id, `{pid, session, lane, state: "waiting"|"running", since}` with `session` the harness's session id and `since` in seconds; a file whose process is gone, or with a time that is still to come, is ignored.
+The queue is read from `jobsDir` in `web.json` at each look (§3.8.3): one file per job, named by the process id, `{pid, session, lane, state: "waiting"|"running", since}` with `session` the harness's session id and `since` in seconds; a file whose process is gone or started after the file was written, or with a time that is still to come, is ignored.
 Only sessions of the server's own host are looked for.
 A job names its session, not which of its agents gave it, so a waiting job is that of the agent of the session whose shell command was open when the job came, the newest such command if there are several.
 A waiting job that no open command explains runs in the background: the session itself waits for it once its turn is over, and until then nobody is said to wait.
@@ -1704,24 +1704,25 @@ No hook tells when a task ends, so it is what was true at `at`, and every reader
 The first rule that matches wins; the unit tests of `observed/status.rs` are normative.
 
 1. It ended: `ended`.
-2. A permission or a question of its own is open: `needs_you`. The reason names the tool or is the question, never the command.
+2. A permission or a question of its own is open: `needs_you`. The reason names the tool or is the question, never what a permission is for, which can hold a command.
 3. Its turn runs and a command of it waits in the queue of heavy commands: `queued`, with `place`, and in `for` the sessions whose jobs run in that lane.
-4. Its turn runs: `working`, unless it is silent: no event and no write to its transcript for 10 minutes on the server's own host, or no event for 60 minutes on another. A silent one still counts as working while a helper of it is not done, the process of its open command lives or a heavy command of it runs; else it is `stalled` since its last sign.
+4. Its turn runs: `working`, unless it is silent: no event and no write to its transcript for 10 minutes, or, where the server cannot see its transcript, no event for 60 minutes. A silent one still counts as working while a helper of it is not done, the process of its open command lives (after a restart of wb-web, until its next event, any command of it) or a heavy command of it runs; else it is `stalled` since its last sign.
 5. Its turn is over and a process it left does work, a heavy command of it runs, or a helper of it works: `working`, with those helpers in `for`.
 6. A job of it waits in the queue: `queued`.
 7. Its last turn failed: `stalled`, with the error as the reason.
-8. A helper of it is not done: `waiting`, with those helpers in `for`.
+8. A helper of it is not done: `waiting`, with those helpers in `for`. Here and in rule 5, one that ended stands for those below it: at work when one of them works, else not done.
 9. A process it left only waits, for less than 60 minutes: `waiting`.
 10. Otherwise `unsaid`: its turn is over and it did not say how things stand. The reason names an older waiting process with its age, a server left running, or that it was never asked anything.
 
 `since` starts again when the state changes, and for `needs_you`, `stalled` and `waiting` also when what it is about changes; another wording of the reason does not start it again.
-A record is saved and sent for a new state or a new matter, not for every look.
+Several things waited for count as the oldest of them. A record is saved for a new state or a new matter, and sent when anything of its status changes, not for every look.
 A list has the order needs you, stalled, did not say, in the queue and working, waiting, ended; a reader shows a state it does not know as its own word.
 The page and `agents` place a session as high as the highest below it.
 
 **A look at the host.** Every `OBS_SWEEP`, at a call of `agents` or `agent`, after a stop that left work behind, and once before the first answer, the server looks at its own host.
 - A command of Claude Code writes to `…/tasks/<id>.output`, and `<id>` is the one `background_tasks` names; the children of a session's process with such an output are its commands.
 - Below such a command, a program that is not a shell, a sleep or a filter does work; one that listens on a TCP port serves; when all are shells, sleeps and filters, it waits. In a loop that was seen to sleep, a program counts as work only once it has run for 10 seconds.
+- Looks run one at a time, and one that was asked for before the last one began is left out.
 - A task of the last stop for which nothing runs has ended, or is a watch without a process, and is not work.
 - Only the names, parents, start times, output paths and sockets of processes are read, never a command line.
 - A helper whose own file says that it finished, not earlier than 5 seconds before its last event, ends `session_end` at that time. A missing or unreadable file says nothing.

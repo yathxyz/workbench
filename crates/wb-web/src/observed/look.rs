@@ -39,6 +39,7 @@ const QUIET: [&str; 25] = [
     "tr",
     "zsh",
 ];
+const SHELLS: [&str; 6] = ["bash", "dash", "fish", "nu", "sh", "zsh"];
 const SLEEPERS: [&str; 2] = ["sleep", "inotifywait"];
 /// A loop that sleeps runs short commands in between, to see whether what it waits for
 /// is there: only one that lives this long is work.
@@ -60,6 +61,8 @@ pub(super) struct Command {
     pub task: Option<String>,
     pub started: u64,
     pub does: Does,
+    /// A shell runs it, as one runs each command.
+    pub shell: bool,
     /// It has been seen to sleep.
     slept: bool,
 }
@@ -160,6 +163,7 @@ pub(super) fn commands(
                 task,
                 started: root.started,
                 does,
+                shell: SHELLS.contains(&root.name.as_str()),
                 slept,
             });
         }
@@ -173,6 +177,12 @@ pub(super) fn slept(commands: &HashMap<u32, Vec<Command>>) -> HashSet<String> {
         .filter(|c| c.slept)
         .filter_map(|c| c.task.clone())
         .collect()
+}
+
+/// When the process `pid` started, in milliseconds.
+pub(crate) fn started(proc_root: &Path, pid: u32) -> Option<u64> {
+    let tick = rustix::param::clock_ticks_per_second();
+    Some(Process::read(proc_root, pid, boot(proc_root)?, tick)?.started)
 }
 
 /// When the host started, in milliseconds.

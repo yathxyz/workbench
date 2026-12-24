@@ -442,9 +442,9 @@ fn hub_stands(
 ) -> Status {
     let reason = |what: &str| Some(line(what, FIELD_MAX));
     let (is, reason) = match state {
-        SessionState::WaitingPermission | SessionState::WaitingInput => {
-            (Is::NeedsYou, asks.and_then(|(title, _)| reason(title)))
-        }
+        // What a permission is for can hold a command line.
+        SessionState::WaitingPermission => (Is::NeedsYou, reason("a permission")),
+        SessionState::WaitingInput => (Is::NeedsYou, asks.and_then(|(title, _)| reason(title))),
         SessionState::Error => {
             let what = format!("its last turn failed: {}", error.unwrap_or("an error"));
             (Is::Stalled, reason(&what))

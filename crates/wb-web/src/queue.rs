@@ -4,10 +4,11 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
 
-use crate::observed::{ObservedSession, Work};
+use crate::observed::{self, ObservedSession, SKEW, Work};
 
 /// How many files are looked at.
 const JOBS_MAX: usize = 512;
@@ -52,7 +53,13 @@ pub fn jobs(dir: &Path, proc_root: &Path, now: u64) -> Vec<Job> {
             let text = crate::git_metadata::read(&f.path()).ok()?;
             let job: Job = serde_json::from_str(&text).ok()?;
             let live = job.pid == pid && proc_root.join(pid.to_string()).exists();
-            (live && job.since() <= now).then_some(job)
+            // A process that is younger than the file only has the number of the one that
+            // left it.
+            let written = f.metadata().ok().and_then(|m| m.modified().ok());
+            let written = written.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            let other = (observed::started(proc_root, pid).zip(written))
+                .is_some_and(|(start, at)| start > at.as_millis() as u64 + SKEW);
+            (live && !other && job.since() <= now).then_some(job)
         })
         .collect();
     all.sort_by_key(|j| (j.since, j.pid));
@@ -104,7 +111,7 @@ pub fn waiting<'a>(
         };
         let who = (own.iter().copied())
             .filter_map(|o| Some((given(&o)?, o)))
-            .max_by_key(|(at, _)| *at)
+            .max_by_key(|(at, o)| (*at, o.id.as_str()))
             .map(|(_, o)| o)
             .or_else(|| top(&own).filter(|o| o.turn_is_over()));
         let Some(who) = who else { continue };
@@ -146,9 +153,12 @@ mod tests {
                 r#"{{"pid":{pid},"session":"s-1","lane":"big","state":"{state}","since":{since}}}"#
             )
         };
-        for pid in ["11", "12", "14", "15", "16", "18"] {
+        for pid in ["11", "12", "14", "15", "16", "18", "19"] {
             std::fs::create_dir(proc_root.path().join(pid)).unwrap();
         }
+        std::fs::write(proc_root.path().join("stat"), "btime 4000000000\n").unwrap();
+        let young = format!("19 (other) S 1{} 5 0\n", " 0".repeat(17));
+        std::fs::write(proc_root.path().join("19/stat"), young).unwrap();
         file("11", &job(11, "waiting", 9));
         file("12", &job(12, "running", 5));
         file("13", &job(13, "running", 5));
@@ -156,6 +166,7 @@ mod tests {
         file("15", &job(12, "running", 5));
         file("16", &job(16, "resting", 5));
         file("18", &job(18, "waiting", u64::MAX));
+        file("19", &job(19, "running", 5));
         file("11.new", &job(11, "running", 9));
         std::fs::create_dir(dir.path().join("17")).unwrap();
         let found = jobs(dir.path(), proc_root.path(), 9000);

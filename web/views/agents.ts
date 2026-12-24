@@ -59,7 +59,8 @@ function hubStatus(s: SessionSummary | null): RowStatus {
   const p = s?.acp?.pending?.[0], since = p?.ts ?? s?.updatedAt ?? 0;
   if (!s || !s.alive) return { state: 'ended', since };
   switch (s.state) {
-    case 'waiting_permission': case 'waiting_input': return { state: 'needs_you', since, reason: p?.title };
+    case 'waiting_permission': return { state: 'needs_you', since, reason: 'a permission' };
+    case 'waiting_input': return { state: 'needs_you', since, reason: p?.title };
     case 'error': return { state: 'stalled', since, reason: 'its last turn failed: ' + (s.fault?.message || s.acp?.last?.error?.message || 'an error') };
     case 'running': return { state: 'working', since };
     default: return { state: 'unsaid', since };

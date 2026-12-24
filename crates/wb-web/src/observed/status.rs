@@ -10,15 +10,15 @@ use super::look::{Command, Does, Seen};
 use super::{Entry, ObservedSession, PendingKind, Turn, excerpt};
 use crate::queue::{self, JobState, Waiting};
 
-/// How long a session at work may give no sign of life: on this host, where its files and
-/// processes are seen, and on another one.
-const SILENT_HERE: u64 = 10 * MINUTE;
-const SILENT_AWAY: u64 = 60 * MINUTE;
+/// How long a session at work may give no sign of life: one whose transcript is seen to
+/// grow, and any other.
+const SILENT_SEEN: u64 = 10 * MINUTE;
+const SILENT_UNSEEN: u64 = 60 * MINUTE;
 /// How long a loop that nobody declared counts as something waited for.
 const LOOP: u64 = 60 * MINUTE;
 const MINUTE: u64 = 60_000;
 /// A command starts a moment after its call, by clocks that differ a little.
-const SKEW: u64 = 2_000;
+pub(crate) const SKEW: u64 = 2_000;
 const REASON_MAX: usize = 200;
 
 /// In the order of a list.
@@ -142,10 +142,10 @@ struct Rules<'a> {
 
 /// What is known of the work a session left in the background.
 #[derive(Default)]
-struct Left {
+struct Left<'a> {
     works: Vec<String>,
-    /// What it waits for, and since when.
-    waits: Vec<(String, u64)>,
+    /// What it waits for, the id of that task, and since when.
+    waits: Vec<(String, &'a str, u64)>,
     serves: bool,
 }
 
@@ -166,8 +166,12 @@ impl<'a> Rules<'a> {
                 Some(Is::NeedsYou | Is::Stalled | Is::Queued | Is::Waiting) => {
                     waiting.push(kid.s.id.clone());
                 }
-                Some(Is::Ended) if self.alive_below(kid) => working.push(kid.s.id.clone()),
-                Some(Is::Unsaid | Is::Ended) | None => {}
+                Some(Is::Ended) => match self.below(kid) {
+                    Some(Is::Working) => working.push(kid.s.id.clone()),
+                    Some(_) => waiting.push(kid.s.id.clone()),
+                    None => {}
+                },
+                Some(Is::Unsaid) | None => {}
             }
         }
         let found = self.decide(e, working, waiting);
@@ -176,15 +180,17 @@ impl<'a> Rules<'a> {
         Some(state)
     }
 
-    fn alive_below(&self, e: &Entry) -> bool {
-        let below = self.kids.get(e.s.id.as_str()).into_iter().flatten();
-        below
-            .into_iter()
-            .any(|k| match self.found.get(k.s.id.as_str()).map(|f| f.state) {
-                None | Some(Is::Unsaid) => false,
-                Some(Is::Ended) => self.alive_below(k),
-                Some(_) => true,
-            })
+    /// What those below one that ended still do: `Working` when one works, `Waiting` when
+    /// all that are not done wait.
+    fn below(&self, e: &Entry) -> Option<Is> {
+        let kids = self.kids.get(e.s.id.as_str()).into_iter().flatten();
+        let all = kids.filter_map(|k| match self.found.get(k.s.id.as_str())?.state {
+            Is::Unsaid => None,
+            Is::Ended => self.below(k),
+            Is::Working => Some(Is::Working),
+            _ => Some(Is::Waiting),
+        });
+        all.min()
     }
 
     fn decide(&self, e: &Entry, working: Vec<String>, waiting: Vec<String>) -> Found {
@@ -226,17 +232,19 @@ impl<'a> Rules<'a> {
             return Found::new(Is::Stalled, Some(reason)).about("failed", None);
         }
         if !waiting.is_empty() {
+            // The oldest stands for them, so one more or less does not start the time again.
+            let oldest = waiting[0].clone();
             return Found::new(Is::Waiting, helpers(waiting.len(), "not done"))
                 .of(waiting)
-                .about("helpers", None);
+                .about(oldest, None);
         }
         let (young, old): (Vec<_>, Vec<_>) =
-            (left.waits.into_iter()).partition(|(_, since)| self.now < since + LOOP);
-        if let Some((what, _)) = young.first() {
-            return Found::new(Is::Waiting, Some(what.clone())).about("process", None);
+            (left.waits.into_iter()).partition(|(_, _, since)| self.now < since + LOOP);
+        if let Some((what, id, _)) = young.first() {
+            return Found::new(Is::Waiting, Some(what.clone())).about(*id, None);
         }
         let mut reasons = Vec::new();
-        if let Some(since) = old.iter().map(|(_, since)| *since).min() {
+        if let Some(since) = old.iter().map(|(_, _, since)| *since).min() {
             let hours = (self.now - since) / (60 * MINUTE);
             reasons.push(format!("left a process running for {hours} h"));
         }
@@ -252,11 +260,18 @@ impl<'a> Rules<'a> {
 
     fn running(&self, e: &Entry, helpers: bool) -> Found {
         let s = &e.s;
-        let here = s.host == self.host;
         let written = self.seen.files.get(&s.id).and_then(|f| f.written);
         let last = s.last_at.max(written.unwrap_or(0));
-        let limit = if here { SILENT_HERE } else { SILENT_AWAY };
+        let limit = if written.is_some() {
+            SILENT_SEEN
+        } else {
+            SILENT_UNSEEN
+        };
         let command = || {
+            // Not heard of since the web started: any command can be that of its open call.
+            if !e.facts.work.is_known() {
+                return !self.commands(s).is_empty();
+            }
             let since = (e.facts.work.open.iter())
                 .filter(|c| c.is_command())
                 .map(|c| c.since)
@@ -266,7 +281,11 @@ impl<'a> Rules<'a> {
         if self.now < last + limit || helpers || command() || self.runs_job(s) {
             return Found::new(Is::Working, None);
         }
-        let reason = if here { "no sign of life" } else { "no news" };
+        let reason = if written.is_some() {
+            "no sign of life"
+        } else {
+            "no news"
+        };
         Found::new(Is::Stalled, Some(reason.into())).about("silent", Some(last))
     }
 
@@ -286,7 +305,7 @@ impl<'a> Rules<'a> {
     }
 
     /// What runs of the background work that the last stop named.
-    fn left(&self, e: &Entry) -> Left {
+    fn left<'e>(&self, e: &'e Entry) -> Left<'e> {
         let s = &e.s;
         let mut left = Left::default();
         if self.runs_job(s) {
@@ -297,6 +316,8 @@ impl<'a> Rules<'a> {
         };
         let commands = self.commands(s);
         let looked = s.host == self.host && s.pid.is_some() && self.seen.at >= b.at;
+        // One of the commands could be a task without telling which.
+        let untold = commands.iter().any(|c| c.shell && c.task.is_none());
         for (t, id) in b.tasks.iter().zip(&e.facts.background_ids) {
             let agent = matches!(t.kind.as_str(), "subagent" | "workflow");
             let what = || {
@@ -307,13 +328,25 @@ impl<'a> Rules<'a> {
             let known = commands.iter().find(|c| c.task.as_ref() == Some(id));
             match known.map(|c| c.does) {
                 Some(Does::Works) => left.works.push(what()),
-                Some(Does::Waits) => left.waits.push((what(), t.since)),
+                Some(Does::Waits) => left.waits.push((what(), id, t.since)),
                 Some(Does::Serves) => left.serves = true,
                 // An agent has a row of its own, which says how it stands.
                 None if self.keys.contains(format!("{}/{id}", s.key).as_str()) => {}
                 // Nothing runs for it, so it ended, or is a watch without a process.
-                None if looked && !agent && commands.iter().all(|c| c.task.is_some()) => {}
-                None => left.waits.push((what(), t.since)),
+                None if looked && !agent && !untold => {}
+                None => left.waits.push((what(), id, t.since)),
+            }
+        }
+        // The record names only the first tasks of a stop.
+        for (id, since) in &e.facts.background_seen {
+            let known = commands.iter().find(|c| c.task.as_ref() == Some(id));
+            let Some(c) = known.filter(|_| !e.facts.background_ids.contains(id)) else {
+                continue;
+            };
+            match c.does {
+                Does::Works => left.works.push("a process".into()),
+                Does::Waits => left.waits.push(("a process".into(), id, *since)),
+                Does::Serves => left.serves = true,
             }
         }
         left
@@ -414,7 +447,11 @@ mod tests {
         }
 
         fn look(&self, now: u64) {
-            self.look_with(now, |_| OwnFile::default());
+            let transcript = OwnFile {
+                written: Some(0),
+                finished: None,
+            };
+            self.look_with(now, |_| transcript);
         }
 
         fn status(&self, key: &str) -> Status {
@@ -447,12 +484,12 @@ mod tests {
         f.hook(T0 + 5, "UserPromptSubmit", json!({"prompt": "go"}));
         assert_eq!(f.is("s-1"), (Is::Working, T0 + 5, None));
         f.hook(T0 + 9, "PreToolUse", json!({"tool_name": "Read"}));
-        f.look(T0 + 9 + SILENT_HERE - 1);
+        f.look(T0 + 9 + SILENT_SEEN - 1);
         assert_eq!(f.is("s-1"), (Is::Working, T0 + 5, None));
-        f.look(T0 + 9 + SILENT_HERE);
+        f.look(T0 + 9 + SILENT_SEEN);
         assert_eq!(f.is("s-1"), (Is::Stalled, T0 + 9, some("no sign of life")));
         // Its transcript grows, which no hook told.
-        let written = T0 + SILENT_HERE;
+        let written = T0 + SILENT_SEEN;
         f.look_with(written + 20, |_| OwnFile {
             written: Some(written),
             finished: None,
@@ -470,11 +507,11 @@ mod tests {
         f.task(20, "old", "sleep", T0 - 90_000);
         f.hook(T0, "PreToolUse", call);
         f.task(30, "b1", "cargo", T0 + 300);
-        f.look(T0 + 2 * SILENT_HERE);
+        f.look(T0 + 2 * SILENT_SEEN);
         assert_eq!(f.is("s-1").0, Is::Working);
         f.gone(30);
         f.gone(31);
-        f.look(T0 + 2 * SILENT_HERE);
+        f.look(T0 + 2 * SILENT_SEEN);
         assert_eq!(f.is("s-1").0, Is::Stalled);
     }
 
@@ -497,7 +534,7 @@ mod tests {
         );
         ask(T0 + 7, "b");
         assert_eq!(f.is("s-1").1, T0 + 7);
-        f.look(T0 + 5 * SILENT_AWAY);
+        f.look(T0 + 5 * SILENT_UNSEEN);
         assert_eq!(f.is("s-1").0, Is::NeedsYou);
     }
 
@@ -604,6 +641,123 @@ mod tests {
         assert_eq!(f.is("s-1/a1").0, Is::Ended);
     }
 
+    /// One that ended hands on what those below it do.
+    #[test]
+    fn a_blocked_worker_below_an_ended_one_is_no_work() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let start = |id: &str, up: Value, at: u64| {
+            let parent = json!({"harness": "claude", "session_id": "s-1", "agent_id": up});
+            let event = json!({"harness": "claude", "at": at, "pid": PID, "parent": parent,
+                "payload": {"session_id": "s-1", "hook_event_name": "SubagentStart", "agent_id": id}});
+            f.reg.ingest("here", event, at).unwrap()
+        };
+        let b = start("b", Value::Null, T0 + 1);
+        start("c", json!("b"), T0 + 2);
+        f.hook(T0 + 3, "Stop", json!({}));
+        f.hook(
+            T0 + 4,
+            "SubagentStop",
+            json!({"agent_id": "b", "agent_type": "x"}),
+        );
+        assert_eq!((f.is("s-1").0, f.is("s-1/b").0), (Is::Working, Is::Ended));
+        let ask = json!({"agent_id": "c", "tool_name": "Bash"});
+        f.hook(T0 + 5, "PermissionRequest", ask);
+        assert_eq!(f.is("s-1").0, Is::Waiting);
+        assert_eq!(f.status("s-1").ids, [b]);
+    }
+
+    #[test]
+    fn the_time_of_a_wait_is_that_of_the_oldest_thing() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        for (id, at) in [("a1", 1), ("a2", 2)] {
+            f.hook(T0 + at, "SubagentStart", json!({"agent_id": id}));
+            let ask = json!({"agent_id": id, "tool_name": "Bash"});
+            f.hook(T0 + at, "PermissionRequest", ask);
+        }
+        f.hook(T0 + 3, "Stop", json!({}));
+        assert_eq!(
+            f.is("s-1"),
+            (Is::Waiting, T0 + 3, some("2 helpers not done"))
+        );
+        f.hook(
+            T0 + 9,
+            "SubagentStop",
+            json!({"agent_id": "a1", "agent_type": "x"}),
+        );
+        assert_eq!(
+            f.is("s-1"),
+            (Is::Waiting, T0 + 9, some("1 helper not done"))
+        );
+    }
+
+    #[test]
+    fn a_late_report_takes_no_sign_of_life_away() {
+        let f = fx();
+        let id = f.on(
+            "away",
+            "s-1",
+            T0,
+            "UserPromptSubmit",
+            json!({"prompt": "go"}),
+        );
+        f.on(
+            "away",
+            "s-1",
+            T0 - 2 * SILENT_UNSEEN,
+            "PreCompact",
+            json!({}),
+        );
+        assert_eq!(f.reg.get(&id).unwrap().last_at, T0);
+    }
+
+    #[test]
+    fn every_task_counts_and_no_program_beside_them() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let ids: Vec<String> = (0..25).map(|i| format!("b{i}")).collect();
+        let tasks: Vec<_> = (ids.iter())
+            .map(|id| (id.as_str(), "shell", "Try"))
+            .collect();
+        f.task(20, "b24", "cargo", T0);
+        // A server that the session keeps for its own tools.
+        f.process(40, PID, "node", T0, "/dev/null");
+        f.hook(T0 + 9, "Stop", left(&tasks));
+        f.look(T0 + 20_000);
+        assert_eq!(f.is("s-1"), (Is::Working, T0 + 20_000, some("a process")));
+        f.gone(20);
+        f.gone(21);
+        f.look(T0 + 30_000);
+        assert_eq!(f.is("s-1").0, Is::Unsaid);
+        // A command that does not say which task it is could be one of them.
+        f.process(50, PID, "bash", T0, "/dev/null");
+        f.look(T0 + 40_000);
+        assert_eq!(f.is("s-1").0, Is::Waiting);
+    }
+
+    #[test]
+    fn a_restart_does_not_make_a_long_command_look_dead() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(
+            T0,
+            "PreToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": "x"}}),
+        );
+        f.task(30, "b1", "cargo", T0 + 300);
+        f.reg.save().unwrap();
+        let later = T0 + 2 * SILENT_UNSEEN;
+        let again = Registry::load(f.dir.path(), "here", &f.proc(), later, Default::default());
+        again.look(None, |_| OwnFile::default(), later);
+        let status = again.list()[0].status.clone().unwrap();
+        assert_eq!((status.state, status.since), (Is::Working, T0));
+        f.gone(30);
+        f.gone(31);
+        again.look(None, |_| OwnFile::default(), later);
+        assert_eq!(again.list()[0].status.as_ref().unwrap().state, Is::Stalled);
+    }
+
     #[test]
     fn a_failed_turn_is_stalled_until_the_next() {
         let f = fx();
@@ -673,9 +827,9 @@ mod tests {
             let s = f.reg.get(&id).unwrap().status.unwrap();
             (s.state, s.reason)
         };
-        f.look(T0 + SILENT_HERE);
+        f.look(T0 + SILENT_SEEN);
         assert_eq!(is(), (Is::Working, None));
-        f.look(T0 + SILENT_AWAY);
+        f.look(T0 + SILENT_UNSEEN);
         assert_eq!(is(), (Is::Stalled, some("no news")));
         f.on(
             "away",

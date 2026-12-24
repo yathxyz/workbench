@@ -145,6 +145,8 @@ pub struct Api {
     /// How many workers' folders are looked up at once. A call that finds none free is
     /// not counted; the next one says the same.
     lookups: Arc<Semaphore>,
+    /// Held during a look at this host.
+    looking: Mutex<()>,
 }
 
 pub type ApiState = Arc<Api>;
@@ -170,6 +172,7 @@ pub(crate) fn start(
         changes,
         usage: usage::Usage::default(),
         lookups: Arc::new(Semaphore::new(4)),
+        looking: Mutex::new(()),
     });
     // Before the first answer, which would else say how things stood before the stop.
     look_at_host(&api);
@@ -215,7 +218,7 @@ async fn tick(api: ApiState) {
             }
             _ = sweep.tick() => {
                 look(&api).await;
-                api.registry.sweep(now_ms());
+                end_over(&api.registry).await;
             }
             _ = saving.tick() => save(&api.registry).await,
         }
@@ -223,6 +226,12 @@ async fn tick(api: ApiState) {
 }
 
 fn look_at_host(api: &Api) {
+    let asked = now_ms();
+    // One at a time, for an older look must not replace a newer one.
+    let _one = api.looking.lock().unwrap_or_else(PoisonError::into_inner);
+    if api.registry.seen_at() > asked {
+        return;
+    }
     let jobs = api.app.cfg.jobs_dir.as_deref();
     let own = |s: &ObservedSession| api.app.trees.own(s);
     api.registry.look(jobs, own, now_ms());
@@ -233,6 +242,14 @@ async fn look(api: &ApiState) {
     let api = api.clone();
     if let Err(e) = spawn_blocking(move || look_at_host(&api)).await {
         tracing::warn!(error = %e, "sessions not looked at");
+    }
+}
+
+/// Ends the sessions that are over; that reads files too.
+async fn end_over(registry: &Registry) {
+    let registry = registry.clone();
+    if let Err(e) = spawn_blocking(move || registry.sweep(now_ms())).await {
+        tracing::warn!(error = %e, "sessions not swept");
     }
 }
 

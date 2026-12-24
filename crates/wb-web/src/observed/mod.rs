@@ -27,13 +27,13 @@ use wb_proto::state::State;
 use crate::number::{Number, Numbers};
 use crate::queue::{self, Job};
 use crate::util::{atomic_write, now_ms};
-pub(crate) use look::OwnFile;
 use look::Seen;
+pub(crate) use look::{OwnFile, started};
 use normalize::{Event, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
 use place::Places;
 pub(crate) use place::{WorksIn, place};
-pub(crate) use status::{Is, Status};
+pub(crate) use status::{Is, SKEW, Status};
 pub(crate) use work::Work;
 
 pub const OBS_SESSIONS_MAX: usize = 256;
@@ -840,7 +840,8 @@ impl Inner {
             ev.kind = ObsKind::Note;
         }
         let s = &mut e.s;
-        s.last_at = at;
+        // A report can come late.
+        s.last_at = s.last_at.max(at);
         s.counts.events += 1;
         e.facts.work.heard(at);
         let take = |slot: &mut Option<String>, v: Option<String>| {
@@ -1040,7 +1041,7 @@ impl Inner {
         if let Some(pk) = parent_key
             && let Some(p) = self.records.get_mut(&pk)
         {
-            p.s.last_at = at;
+            p.s.last_at = p.s.last_at.max(at);
             if ev.kind == ObsKind::SubagentStart {
                 p.s.counts.subagents += 1;
             }
@@ -1397,7 +1398,8 @@ impl Registry {
             host: host.to_owned(),
             proc_root: proc_root.to_owned(),
         }));
-        reg.sweep(now_ms);
+        // How each stands is worked out at the first look.
+        reg.lock().sweep(host, proc_root, now_ms);
         reg
     }
 
@@ -1596,6 +1598,11 @@ impl Registry {
         let left = inner.find_id(id).filter(|e| e.s.host == self.0.host);
         let left = left.and_then(|e| e.s.background.as_ref());
         left.is_some_and(|b| b.at > inner.seen.at)
+    }
+
+    /// When this host was last looked at.
+    pub fn seen_at(&self) -> u64 {
+        self.lock().seen.at
     }
 
     /// The queue of heavy commands, as the status of each session goes by it.
