@@ -31,11 +31,12 @@ await section('N86 one state for each agent', async () => {
     await post('work', 'PreToolUse', { tool_name: 'Bash', tool_input: { command: 'SECRET=x make', description: 'Compile it' } });
     await post('left', 'Stop', { background_tasks: [{ id: 'b1', type: 'shell', description: 'Run the tests', command: 'SECRET=x make test' }] });
     await page.evaluate(() => window.__canvas.meshOpen());
-    const first = await settled(all => all.length === 5 && all.map(r => r.name).join() === 'ask,fail,over,work,left');
     const says: Record<string, [RegExp, string]> = {
       ask: [/needs permission/, 'st-needs_you'], fail: [/stalled: its last turn failed: rate_limit/, 'st-stalled'], over: [/turn ended: All pages are built\./, 'st-turn_ended'],
       work: [/Compile it/, 'st-working'], left: [/waiting: Run the tests/, 'st-waiting'],
     };
+    // Before the states arrive, the rows stand in the same order by their age.
+    const first = await settled(all => all.map(r => r.name).join() === 'ask,fail,over,work,left' && all.every(r => says[r.name][0].test(r.text)));
     check('N86: each row says its one state, in the order needs you, stalled, turn ended, working, waiting',
       first.map(r => r.name).join() === 'ask,fail,over,work,left' && first.every(r => says[r.name][0].test(r.text) && r.dot.endsWith(says[r.name][1]) && !/SECRET/.test(r.text)), JSON.stringify(first));
     await shot(page, 'one-state');
