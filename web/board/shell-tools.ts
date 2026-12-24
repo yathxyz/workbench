@@ -96,7 +96,7 @@ export function reviveAll(): void {
 // F-A12: the out-of-page signal. An agent card whose session turns bad while this page is hidden counts in the title
 // ("(N) "), in the app badge where there is one, and in a notification tagged with its sid, whose click focuses this
 // page (or opens one) at the card full screen. Seen again when the page is visible. Desktop only for v1.
-export const ATTN_SIG = { unseen: new Set<string>(), base: document.title };
+export const ATTN_SIG = { unseen: new Set<string>(), finished: 0, base: document.title };
 export function attnSignal(sid: string, was: SessionState | undefined, now: SessionState, name = S?.nodes[sid]?.kind === 'acp' ? S.nodes[sid].name : ''): void {
   if (!name || was === undefined || ACP_BAD.has(was) || !ACP_BAD.has(now) || !document.hidden || MODE.v === 'phone' || ATTN_SIG.unseen.has(sid)) return;   // once per card until the page is seen
   ATTN_SIG.unseen.add(sid); attnTitle();
@@ -104,7 +104,7 @@ export function attnSignal(sid: string, was: SessionState | undefined, now: Sess
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
   navigator.serviceWorker.ready.then(r => r.showNotification(`${name} ${meshWants(now)}`, { tag: sid, body: 'Workbench · ' + (INFO?.host || location.host), data: { sid } })).catch(() => {});
 }
-function attnTitle(): void { const k = ATTN_SIG.unseen.size; document.title = (k ? `(${k}) ` : '') + ATTN_SIG.base; }
+export function attnTitle(): void { const k = ATTN_SIG.unseen.size + ATTN_SIG.finished; document.title = (k ? `(${k}) ` : '') + ATTN_SIG.base; }
 export function attnSeen(): void {
   if (!ATTN_SIG.unseen.size) return;
   ATTN_SIG.unseen.clear(); attnTitle();

@@ -5,19 +5,33 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{ApiState, Control, Events, Read};
 use crate::git_metadata;
 use crate::http::{ApiError, Body, Param};
-use crate::observed::{ObservedSession, WorksIn, place};
+use crate::number::Number;
+use crate::observed::{
+    ObservedSession, Says, Stops, WorksIn, closing, excerpt, place, valid_session_id,
+};
 use crate::steer::{self, Receipt, Receipts};
 use crate::title;
 use crate::util::now_ms;
 
+/// Of what a session says of itself, in characters.
+const DECLARED_MAX: usize = 200;
+/// Of what a session finished with.
+const RESULT_MAX: usize = 200;
+/// A session does not end under the hands of its owner: not so soon after they typed in it.
+const TYPED: u64 = 15 * 60_000;
+
 pub fn routes() -> Router<ApiState> {
     Router::new()
         .route("/events", post(ingest))
+        .route("/declare", post(declare))
+        .route("/declare/stop", post(stops))
+        .route("/finish", post(finish))
         .route("/observed", get(list))
         .route("/observed/{id}", get(one))
         .route("/observed/{id}/message", post(message))
@@ -94,6 +108,174 @@ async fn ingest(
         }
     });
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What a session says of itself (design §3.8.3).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Declared {
+    harness: String,
+    session_id: String,
+    at: Option<u64>,
+    /// Absent when what it said last still holds.
+    says: Option<Says>,
+    #[serde(default)]
+    text: String,
+    /// The number of the agent it waits for.
+    agent: Option<String>,
+}
+
+async fn declare(
+    Events(client): Events,
+    State(api): State<ApiState>,
+    Body(body): Body,
+) -> Result<Json<Value>, ApiError> {
+    let bad = |message: &str| ApiError::new(StatusCode::BAD_REQUEST, message);
+    let said: Declared = serde_json::from_slice(&body).map_err(|_| bad("bad body"))?;
+    let parts = said
+        .text
+        .split(|c: char| c.is_whitespace() || c.is_control());
+    let text = parts
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let word = match said.says {
+        Some(_) if text.is_empty() => return Err(bad("say it in a few words")),
+        Some(_) if text.chars().count() > DECLARED_MAX => {
+            return Err(bad(&format!("at most {DECLARED_MAX} characters")));
+        }
+        Some(says) => Some((says, text)),
+        None => None,
+    };
+    if said.says == Some(Says::Answered) {
+        return Err(bad("only its owner's words make it so"));
+    }
+    // The record of a helper is not of a session.
+    if !valid_session_id(&said.session_id) {
+        return Err(bad("bad sessionId"));
+    }
+    let agent = match &said.agent {
+        Some(_) if said.says != Some(Says::Waits) => {
+            return Err(bad("only one that waits names another agent"));
+        }
+        Some(name) => {
+            let number = Number::read(name);
+            Some(number.ok_or_else(|| bad(&format!("{name} is not the number of an agent")))?)
+        }
+        None => None,
+    };
+    let host = client.host.as_deref().unwrap_or_default();
+    let key = format!("{host}/{}/{}", said.harness, said.session_id);
+    let now = now_ms();
+    let at = said.at.map_or(now, |at| at.min(now));
+    let status = api.registry.say(&key, word, agent.as_ref(), (at, now));
+    let status = status.map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({"status": status})))
+}
+
+/// Whether the session that sends this stop is to be asked how things stand. The stop is
+/// not filed, so asking twice does no harm.
+async fn stops(
+    Events(client): Events,
+    State(api): State<ApiState>,
+    Body(body): Body,
+) -> Result<Json<Stops>, ApiError> {
+    let bad = |message: String| ApiError::new(StatusCode::BAD_REQUEST, message);
+    let event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
+    let host = client.host.as_deref().unwrap_or_default();
+    // What the stop left running may have begun since the last look.
+    super::look(&api).await;
+    let id = |k: &str| event[k].as_str().or(event["payload"][k].as_str());
+    let sid = id("session_id").unwrap_or_default().to_owned();
+    let key = format!("{host}/{}/{sid}", event["harness"].as_str().unwrap_or(""));
+    let mut stops = api.registry.stops(host, event, now_ms()).map_err(bad)?;
+    // Its owner may have written since it finished.
+    if stops.ends
+        && let Ok((s, _)) = api.registry.unfinished(&key, None)
+    {
+        stops.ends = !just_typed(&typed(&api, s).await?);
+    }
+    Ok(Json(stops))
+}
+
+/// What the owner typed into a session of this host, and when.
+async fn typed(api: &ApiState, s: ObservedSession) -> Result<Vec<(u64, String)>, ApiError> {
+    let app = api.app.clone();
+    let read =
+        tokio::task::spawn_blocking(move || app.trees.typed(&s, app.cfg.coordinator.as_deref()))
+            .await;
+    let read = read.ok().and_then(Result::ok);
+    let error = "Workbench cannot read this conversation";
+    read.ok_or_else(|| ApiError::new(StatusCode::CONFLICT, error))
+}
+
+fn just_typed(typed: &[(u64, String)]) -> bool {
+    let last = typed.iter().map(|(at, _)| *at).max();
+    last.is_some_and(|at| now_ms() < at + TYPED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Finishing {
+    harness: String,
+    session_id: String,
+    /// The text of its closing record.
+    record: String,
+    /// Where the record is saved. Without it only the check is made.
+    note: Option<String>,
+    /// The process of the session's command that asks.
+    pid: Option<u32>,
+}
+
+/// Whether a session may finish, and that it has: with its closing record saved as
+/// `note` it ends with this turn. A refusal names all that stands in the way.
+async fn finish(
+    Events(client): Events,
+    State(api): State<ApiState>,
+    Body(body): Body,
+) -> Result<Json<Value>, ApiError> {
+    let bad = |message: &str| ApiError::new(StatusCode::BAD_REQUEST, message);
+    let no = |message: String| ApiError::new(StatusCode::CONFLICT, message);
+    let said: Finishing = serde_json::from_slice(&body).map_err(|_| bad("bad body"))?;
+    if !valid_session_id(&said.session_id) {
+        return Err(bad("bad sessionId"));
+    }
+    let host = client.host.as_deref().unwrap_or_default();
+    if host != api.app.cfg.host {
+        return Err(no(
+            "only a session on Workbench's own host can finish".into()
+        ));
+    }
+    let key = format!("{host}/{}/{}", said.harness, said.session_id);
+    super::look(&api).await;
+    let (session, runs) = api.registry.unfinished(&key, said.pid).map_err(no)?;
+    let cwd = session.cwd.clone();
+    let typed = typed(&api, session).await?;
+    let now = now_ms();
+    if just_typed(&typed) {
+        let word = Some((Says::Answered, "answered you".to_owned()));
+        (api.registry.say(&key, word, None, (now, now))).map_err(no)?;
+        return Ok(Json(json!({"answered": true})));
+    }
+    let typed: Vec<String> = typed.into_iter().map(|(_, text)| text).collect();
+    let mut wrong: Vec<String> = runs.iter().map(|r| format!("still running: {r}")).collect();
+    let closing = closing::read(&said.record, &typed, api.app.cfg.coordinator.as_deref())
+        .map_err(|w| wrong.extend(w));
+    let closing = match closing {
+        Ok(closing) if wrong.is_empty() => closing,
+        _ => return Err(no(wrong.join("\n"))),
+    };
+    let Some(note) = said.note else {
+        let mut folders = closing.folders;
+        folders.extend(cwd);
+        return Ok(Json(json!({"folders": folders})));
+    };
+    let result = excerpt(&closing.result, RESULT_MAX);
+    let status = (api
+        .registry
+        .finish(&key, said.pid, (note, result), (now, now)))
+    .map_err(no)?;
+    Ok(Json(json!({"status": status})))
 }
 
 async fn list(_: Read, State(api): State<ApiState>) -> Json<Value> {

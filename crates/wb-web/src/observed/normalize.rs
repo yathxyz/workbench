@@ -55,6 +55,8 @@ pub(super) struct Event {
     pub failed: Option<String>,
     /// The background work a `Stop` says is still running.
     pub background: Vec<Reported>,
+    /// A hook had held the turn back that is over now.
+    pub held: bool,
     pub tail: String,
 }
 
@@ -243,6 +245,7 @@ pub(super) fn normalize(harness: &str, payload: &Map<String, Value>) -> Result<E
         stops: None,
         failed: None,
         background: Vec::new(),
+        held: false,
         tail: String::new(),
     };
     if NATIVE.contains(&harness) {
@@ -342,6 +345,7 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
             ev.kind = ObsKind::TurnEnd;
             if harness == "claude" {
                 ev.background = background(p);
+                ev.held = p.get("stop_hook_active") == Some(&Value::Bool(true));
             }
             ev.text = text(p, "last_assistant_message");
             ev.tail = ev.text.clone().unwrap_or_default();

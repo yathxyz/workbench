@@ -1,10 +1,12 @@
 //! The registry of observed sessions (design §3.8.3): records of agent sessions built
 //! from the hook events that hosts send, kept in memory and in `observed.json`.
 
+pub mod closing;
 mod look;
 mod normalize;
 mod place;
 mod status;
+mod word;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -29,11 +31,13 @@ use crate::queue::{self, Job};
 use crate::util::{atomic_write, now_ms};
 use look::Seen;
 pub(crate) use look::{OwnFile, started};
-use normalize::{Event, Starts, normalize};
+use normalize::{Event, Reported, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
 use place::Places;
 pub(crate) use place::{WorksIn, place};
 pub(crate) use status::{Is, SKEW, Status};
+use word::Word;
+pub(crate) use word::{Said, Says};
 pub(crate) use work::Work;
 
 pub const OBS_SESSIONS_MAX: usize = 256;
@@ -273,6 +277,12 @@ pub struct ObservedSession {
     /// What a list says of it: worked out anew at each event and each look at the host.
     #[serde(default)]
     pub status: Option<Status>,
+    /// The project it leads, by its hook at the end of a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<String>,
+    /// It led a project and ended without a closing record, and its owner has not seen it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
 }
 
 impl ObservedSession {
@@ -327,6 +337,8 @@ impl ObservedSession {
             counts: Counts::default(),
             tail: Vec::new(),
             status: None,
+            leads: None,
+            lost: false,
         }
     }
 
@@ -466,9 +478,55 @@ struct Facts {
     #[serde(default)]
     about: String,
     #[serde(default)]
+    word: Word,
+    #[serde(default)]
     places: Places,
     #[serde(skip)]
     work: Work,
+}
+
+impl Facts {
+    /// The turn of `s` is over; `held` when a hook had held it back.
+    fn turn_over(
+        &mut self,
+        s: &mut ObservedSession,
+        text: Option<String>,
+        failed: Option<String>,
+        (background, held): (Vec<Reported>, bool),
+        at: u64,
+    ) {
+        self.turn = Turn::Ended;
+        self.work.turn(at);
+        self.word.end(held, at);
+        s.tool = None;
+        if text.is_some() {
+            s.last_message = text;
+        }
+        self.failed = failed;
+        self.background_ids = (background.iter())
+            .take(OBS_BACKGROUND)
+            .map(|t| t.id.clone())
+            .collect();
+        let seen = std::mem::take(&mut self.background_seen);
+        for t in background.iter().take(OBS_BACKGROUND_SEEN) {
+            let since = seen.get(&t.id).copied().unwrap_or(at);
+            self.background_seen.insert(t.id.clone(), since);
+        }
+        s.background = (!background.is_empty()).then(|| Background {
+            at,
+            agents_only: (background.iter())
+                .all(|t| matches!(t.kind.as_str(), "subagent" | "workflow")),
+            total: background.len(),
+            tasks: (background.into_iter())
+                .take(OBS_BACKGROUND)
+                .map(|t| BackgroundTask {
+                    since: self.background_seen[&t.id],
+                    kind: t.kind,
+                    description: t.description,
+                })
+                .collect(),
+        });
+    }
 }
 
 /// A call that starts a worker.
@@ -572,6 +630,37 @@ pub(crate) fn id_of(key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
     let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     format!("o_{hex}")
+}
+
+/// Whether a session that stops is to be asked how things stand, and whether it said
+/// something before that could still hold.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Stops {
+    pub asks: bool,
+    pub again: bool,
+    /// Its closing record is saved and nothing of it runs: it is over.
+    pub ends: bool,
+}
+
+/// The key of the record an event of `host` is about, and what it says.
+fn read(host: &str, event: Value, now_ms: u64) -> Result<(String, Envelope, Event), String> {
+    let Value::Object(mut body) = event else {
+        return Err("bad event".into());
+    };
+    let env = Envelope::read(&mut body, now_ms);
+    let harness = match body.get("harness").and_then(Value::as_str) {
+        Some(h) if valid_harness(h) => h,
+        _ => return Err("bad harness".into()),
+    };
+    let Some(Value::Object(payload)) = body.get("payload") else {
+        return Err("bad event".into());
+    };
+    let ev = normalize(harness, payload)?;
+    let key = match &ev.agent_id {
+        Some(agent) => format!("{host}/{harness}/{}/{agent}", ev.session_id),
+        None => format!("{host}/{harness}/{}", ev.session_id),
+    };
+    Ok((key, env, ev))
 }
 
 /// The optional envelope metadata of an event.
@@ -800,6 +889,14 @@ impl Inner {
         }
     }
 
+    /// A session was stopped from outside.
+    fn lose(&mut self, key: &str) {
+        if let Some(e) = self.records.get_mut(key) {
+            let finished = e.facts.word.now().is_some_and(|w| w.note.is_some());
+            e.s.lost = e.s.leads.is_some() && !finished;
+        }
+    }
+
     fn apply(&mut self, host: &str, harness: &str, env: Envelope, mut ev: Event) {
         let top_key = format!("{host}/{harness}/{}", ev.session_id);
         let parent_key = ev.agent_id.is_some().then(|| top_key.clone());
@@ -886,10 +983,13 @@ impl Inner {
         if ev.kind != ObsKind::End && s.ended_at.is_some() {
             s.ended_at = None;
             s.end_reason = None;
+            s.lost = false;
         }
         if !matches!(ev.kind, ObsKind::Note | ObsKind::Permission) {
             s.pending = None;
         }
+        // Its owner closes it, or it goes on under another number, with another word.
+        let cut = ev.kind == ObsKind::End && ev.tail == "other";
         let mut end = false;
         match ev.kind {
             ObsKind::Start | ObsKind::Note => {}
@@ -901,6 +1001,7 @@ impl Inner {
             ObsKind::Prompt => {
                 e.facts.turn = Turn::Running;
                 e.facts.work.turn(at);
+                e.facts.word.begin(at);
                 s.counts.prompts += 1;
                 if !e.facts.titled
                     && let Some(line) = ev
@@ -921,6 +1022,9 @@ impl Inner {
                 }
                 s.tool = ev.tool;
                 s.doing = ev.doing;
+                if e.facts.turn != Turn::Running {
+                    e.facts.word.resume(at);
+                }
                 e.facts.turn = Turn::Running;
             }
             ObsKind::ToolEnd | ObsKind::ToolFail => {
@@ -950,34 +1054,8 @@ impl Inner {
                 });
             }
             ObsKind::TurnEnd => {
-                e.facts.turn = Turn::Ended;
-                e.facts.work.turn(at);
-                s.tool = None;
-                take(&mut s.last_message, ev.text);
-                e.facts.failed = ev.failed;
-                e.facts.background_ids = (ev.background.iter())
-                    .take(OBS_BACKGROUND)
-                    .map(|t| t.id.clone())
-                    .collect();
-                let seen = std::mem::take(&mut e.facts.background_seen);
-                for t in ev.background.iter().take(OBS_BACKGROUND_SEEN) {
-                    let since = seen.get(&t.id).copied().unwrap_or(at);
-                    e.facts.background_seen.insert(t.id.clone(), since);
-                }
-                s.background = (!ev.background.is_empty()).then(|| Background {
-                    at,
-                    agents_only: (ev.background.iter())
-                        .all(|t| matches!(t.kind.as_str(), "subagent" | "workflow")),
-                    total: ev.background.len(),
-                    tasks: (ev.background.into_iter())
-                        .take(OBS_BACKGROUND)
-                        .map(|t| BackgroundTask {
-                            since: e.facts.background_seen[&t.id],
-                            kind: t.kind,
-                            description: t.description,
-                        })
-                        .collect(),
-                });
+                let left = (ev.background, ev.held);
+                e.facts.turn_over(s, ev.text, ev.failed, left, at);
             }
             ObsKind::SubagentStart => e.facts.turn = Turn::Running,
             ObsKind::SubagentEnd => {
@@ -1018,6 +1096,9 @@ impl Inner {
         self.touch(&key);
         if end {
             self.end(&key, EndReason::SessionEnd, at);
+        }
+        if cut {
+            self.lose(&key);
         }
         if let Some((pid, start)) = replaces {
             let old: Vec<String> = self
@@ -1278,6 +1359,9 @@ impl Inner {
             .collect();
         for (k, reason) in ending {
             self.end(&k, reason, now_ms);
+            if reason == EndReason::ProcessGone {
+                self.lose(&k);
+            }
         }
         let keep = OBS_ENDED_KEEP.as_millis() as u64;
         let above = above_live(self.records.values().map(|e| &e.s));
@@ -1288,6 +1372,7 @@ impl Inner {
                 e.s.ended_at
                     .is_some_and(|t| now_ms.saturating_sub(t) >= keep)
                     && !above.contains(e.s.id.as_str())
+                    && !e.s.lost
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -1415,26 +1500,176 @@ impl Registry {
     /// says whose it was. `Err(message)` means 400 with that message and the registry
     /// unchanged.
     pub fn ingest(&self, host: &str, event: Value, now_ms: u64) -> Result<String, String> {
-        let Value::Object(mut body) = event else {
-            return Err("bad event".into());
-        };
-        let env = Envelope::read(&mut body, now_ms);
-        let harness = match body.get("harness").and_then(Value::as_str) {
-            Some(h) if valid_harness(h) => h,
-            _ => return Err("bad harness".into()),
-        };
-        let Some(Value::Object(payload)) = body.get("payload") else {
-            return Err("bad event".into());
-        };
-        let ev = normalize(harness, payload)?;
-        let key = match &ev.agent_id {
-            Some(agent) => format!("{host}/{harness}/{}/{agent}", ev.session_id),
-            None => format!("{host}/{harness}/{}", ev.session_id),
-        };
+        let (key, env, ev) = read(host, event, now_ms)?;
+        let harness = key.split('/').nth(1).unwrap_or_default();
         let mut inner = self.lock();
         inner.apply(host, harness, env, ev);
         inner.judge(&self.0.host, now_ms);
         Ok(id_of(&key))
+    }
+
+    /// Files what the session of `key` says of itself at `at`, or with no `word` that what
+    /// it said last still holds. `agent` is the number of the one it waits for.
+    pub fn say(
+        &self,
+        key: &str,
+        word: Option<(Says, String)>,
+        agent: Option<&Number>,
+        at: (u64, u64),
+    ) -> Result<Status, String> {
+        self.file(key, word, agent, None, at)
+    }
+
+    fn file(
+        &self,
+        key: &str,
+        word: Option<(Says, String)>,
+        agent: Option<&Number>,
+        note: Option<String>,
+        (at, now): (u64, u64),
+    ) -> Result<Status, String> {
+        let mut inner = self.lock();
+        let own = inner.records.get(key).filter(|e| e.is_live());
+        let own = own.ok_or("Workbench does not know this session")?;
+        let last = own.facts.word.last.clone();
+        if last.as_ref().is_some_and(|l| l.at > at) {
+            return Err("it has said something else since".into());
+        }
+        let mut said = match word {
+            Some((says, text)) => Said {
+                says,
+                text,
+                agent: None,
+                note,
+                since: at,
+                at,
+            },
+            None => Said {
+                at,
+                note,
+                ..last
+                    .clone()
+                    .ok_or("nothing was said yet that could still hold")?
+            },
+        };
+        if let Some(number) = agent {
+            let name = number.to_string();
+            let mut all = inner.records.values().filter(|e| e.is_live());
+            let other = all.find(|e| e.s.number.as_ref() == Some(&name));
+            let other = other.ok_or(format!("no live agent has the number {name}"))?;
+            if other.s.id == own.s.id {
+                return Err(format!("{name} is this session itself"));
+            }
+            said.agent = Some(other.s.id.clone());
+        }
+        let other = said.agent.as_deref().and_then(|id| inner.find_id(id));
+        if let Some(e) = other
+            && e.s.status.as_ref().map(|s| s.state) == Some(Is::Done)
+        {
+            let name = e.s.number.as_deref().unwrap_or("the other agent");
+            return Err(format!("{name} has said that it is done: look, and go on"));
+        }
+        if let Some(last) = last
+            && (last.says, &last.text, &last.agent) == (said.says, &said.text, &said.agent)
+        {
+            said.since = last.since;
+        }
+        if let Some(e) = inner.records.get_mut(key) {
+            e.facts.word.last = Some(said);
+        }
+        inner.unsaved = true;
+        inner.judge(&self.0.host, now);
+        let status = inner.records.get(key).and_then(|e| e.s.status.clone());
+        status.ok_or_else(|| "nothing is known of this session".into())
+    }
+
+    /// How the session that sends the stop `event` would stand by it, whether it is to be
+    /// asked. Changes nothing.
+    pub fn stops(&self, host: &str, event: Value, now: u64) -> Result<Stops, String> {
+        let leads = event["project"].as_str().filter(|p| closing::project(p));
+        let leads = leads.map(str::to_owned);
+        let (key, env, ev) = read(host, event, now)?;
+        let stop = ev.kind == ObsKind::TurnEnd;
+        if !(stop || ev.kind == ObsKind::Prompt) || ev.agent_id.is_some() {
+            return Err("not the stop of a session".into());
+        }
+        let mut inner = self.lock();
+        let own = inner.records.get_mut(&key).filter(|e| e.is_live());
+        let own = own.ok_or("Workbench does not know this session")?;
+        let led = own.s.leads == leads;
+        own.s.leads = leads;
+        let mut own = own.clone();
+        if !led {
+            inner.touch(&key);
+        }
+        if !stop {
+            return Ok(Stops::default());
+        }
+        own.s.pending = None;
+        let left = (ev.background, ev.held);
+        (own.facts).turn_over(&mut own.s, ev.text, ev.failed, left, env.at);
+        let others = inner.records.iter().filter(|(k, _)| **k != key);
+        let all = others.map(|(_, e)| e).chain([&own]);
+        let mut found = status::all(all, &inner.seen, &self.0.host, now);
+        let state = found.remove(own.s.id.as_str()).map(|f| f.state);
+        let word = own.facts.word.now();
+        let finished = word.is_some_and(|w| w.note.is_some());
+        Ok(Stops {
+            asks: match word {
+                Some(_) => finished && state != Some(Is::Done),
+                None => state == Some(Is::TurnEnded),
+            },
+            again: own.facts.word.last.is_some(),
+            ends: finished && state == Some(Is::Done),
+        })
+    }
+
+    /// A session, and what of it still runs or waits for its place, in words; `asks` is
+    /// the process of its command that asks.
+    pub fn unfinished(
+        &self,
+        key: &str,
+        asks: Option<u32>,
+    ) -> Result<(ObservedSession, Vec<String>), String> {
+        let inner = self.lock();
+        let own = inner.records.get(key).filter(|e| e.is_live());
+        let own = own.ok_or("Workbench does not know this session")?;
+        let commands = own.s.pid.and_then(|pid| inner.seen.commands.get(&pid));
+        let others = commands
+            .into_iter()
+            .flatten()
+            .filter(|c| Some(c.pid) != asks);
+        let tasks = others.filter_map(|c| c.task.as_ref());
+        let mut runs: Vec<String> = tasks.map(|id| format!("the command {id}")).collect();
+        let jobs = inner.seen.jobs.iter();
+        let jobs = jobs.filter(|j| j.session == own.s.session_id);
+        runs.extend(jobs.map(|j| format!("a heavy command in the {} lane", j.lane)));
+        let below = format!("{key}/");
+        let helpers = inner.records.iter().filter(|(k, e)| {
+            let state = e.s.status.as_ref().map(|s| s.state);
+            k.starts_with(&below) && e.is_live() && state.is_some_and(|s| !s.rests())
+        });
+        runs.extend(helpers.map(|(_, e)| {
+            let number = e.s.number.as_deref().unwrap_or_default();
+            format!("the helper {number} {}", e.s.title)
+        }));
+        Ok((own.s.clone(), runs))
+    }
+
+    /// A session has saved its closing record as `note`, and `text` is its result: it
+    /// ends with this turn.
+    pub fn finish(
+        &self,
+        key: &str,
+        asks: Option<u32>,
+        (note, text): (String, String),
+        at: (u64, u64),
+    ) -> Result<Status, String> {
+        let runs = self.unfinished(key, asks)?.1;
+        if !runs.is_empty() {
+            return Err(format!("still running: {}", runs.join(", ")));
+        }
+        self.file(key, Some((Says::Done, text)), None, Some(note), at)
     }
 
     /// Titles a record: by its own `name`, or else by words that stand for it until it
@@ -1533,6 +1768,16 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<ObservedSession> {
         self.lock().find_id(id).map(|e| e.s.clone())
+    }
+
+    /// The owner has seen that a session ended without a record.
+    pub fn seen(&self, id: &str) {
+        let mut inner = self.lock();
+        let key = inner.find_id(id).map(|e| e.s.key.clone());
+        if let Some(e) = key.as_ref().and_then(|k| inner.records.get_mut(k)) {
+            e.s.lost = false;
+            inner.touch(&key.unwrap_or_default());
+        }
     }
 
     /// What each session is known to do now, by its id.

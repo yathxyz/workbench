@@ -4019,6 +4019,258 @@ async fn a_subagent_is_named_by_a_file_that_comes_after_its_start() {
     becomes(main, "The naming").await;
 }
 
+/// What a session says of itself, and what is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_says_how_things_stand() {
+    let api = Api::without_hub(FakeHub::start()).await;
+    api.web.wait_hub("up").await;
+    let post = async |path: &str, token: &str, body: Value| {
+        let post = api.req("POST", path, token).body(body.to_string());
+        let res = post.send().await;
+        (
+            res.status,
+            if res.status == 204 {
+                Value::Null
+            } else {
+                res.json()
+            },
+        )
+    };
+    let event = |hook: &str| {
+        json!({"harness": "claude", "payload": {
+        "session_id": "s1", "hook_event_name": hook, "prompt": "go"}})
+    };
+    let say = async |extra: Value| {
+        let mut body = json!({"harness": "claude", "sessionId": "s1"});
+        (body.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        post("/v1/declare", OWN_AGENTS, body).await
+    };
+    let why = |(status, body): (u16, Value)| (status, body["error"].as_str().unwrap().to_owned());
+
+    let done = json!({"says": "done", "text": "Both\n pages\u{7} work"});
+    let (status, unknown) = why(say(done.clone()).await);
+    assert_eq!((status, unknown.contains("does not know")), (409, true));
+    let stop = post("/v1/declare/stop", OWN_AGENTS, event("Stop")).await;
+    assert_eq!(stop.0, 400);
+    assert_eq!(api.get("/v1/observed").await.json()["sessions"], json!([]));
+
+    assert_eq!(
+        post("/v1/events", OWN_AGENTS, event("UserPromptSubmit"))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(say(json!({})).await.0, 409);
+    let asked = post("/v1/declare/stop", OWN_AGENTS, event("Stop")).await;
+    assert_eq!(
+        asked,
+        (200, json!({"asks": true, "again": false, "ends": false}))
+    );
+    for (body, reason) in [
+        (json!({"says": "done"}), "few words"),
+        (
+            json!({"says": "done", "text": "x", "sessionId": "s1/a"}),
+            "sessionId",
+        ),
+        (json!({"says": "done", "text": "x".repeat(201)}), "200"),
+        (json!({"says": "maybe", "text": "x"}), "bad body"),
+        (
+            json!({"says": "done", "text": "x", "agent": "1"}),
+            "only one that waits",
+        ),
+        (
+            json!({"says": "waits", "text": "x", "agent": "me!"}),
+            "not the number",
+        ),
+    ] {
+        let (status, error) = why(say(body).await);
+        assert_eq!((status, error.contains(reason)), (400, true), "{error}");
+    }
+    let nobody = json!({"says": "waits", "text": "x", "agent": "999"});
+    assert_eq!(
+        why(say(nobody).await),
+        (409, "no live agent has the number 999".into())
+    );
+
+    assert_eq!(say(done).await.0, 200);
+    let asked = post("/v1/declare/stop", OWN_AGENTS, event("Stop")).await.1;
+    assert_eq!(
+        (&asked["asks"], &asked["again"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(post("/v1/events", OWN_AGENTS, event("Stop")).await.0, 204);
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let status = &doc["sessions"][0]["status"];
+    assert_eq!(
+        (&status["state"], &status["reason"]),
+        (&json!("done"), &json!("Both pages work"))
+    );
+    // It takes the scope that reports do.
+    for path in ["/v1/declare", "/v1/declare/stop"] {
+        assert_eq!(post(path, READER, event("Stop")).await.0, 403);
+    }
+}
+
+/// It finishes with a whole closing record, not under the hands of its owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_finishes_with_a_closing_record() {
+    let projects = tempfile::tempdir().unwrap();
+    std::fs::create_dir(projects.path().join("harbour")).unwrap();
+    std::fs::write(projects.path().join("harbour/SESSION"), "s1 /srv/harbour").unwrap();
+    let api = Api::configured(FakeHub::start(), |cfg| {
+        cfg["projectsDir"] = json!(projects.path());
+        cfg["coordinator"] = json!("Ada");
+    })
+    .await;
+    api.web.wait_hub("up").await;
+    let folder = api.web.transcripts().join("-srv-harbour");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("s1.jsonl");
+    let typed = |kind: &str, at: &str, text: &str| {
+        let row = json!({"type": "user", "timestamp": at, "origin": {"kind": kind},
+            "message": {"role": "user", "content": text}});
+        row.to_string() + "\n"
+    };
+    let old = "2026-01-02T03:04:05.000Z";
+    let start = typed("human", old, "Harbour map. Read your briefing and begin.");
+    let asked = typed("human", old, "Put the names on the piers.");
+    let other = typed("peer", old, "Make it blue.");
+    let passed = typed("human", old, "From Ada: Make it red.");
+    std::fs::write(&file, [&*start, &asked, &other, &passed].concat()).unwrap();
+    let post = async |path: &str, token: &str, body: Value| {
+        let res = api.req("POST", path, token).body(body.to_string());
+        let res = res.send().await;
+        let none = res.status == 204;
+        (res.status, if none { Value::Null } else { res.json() })
+    };
+    let event = |hook: &str| {
+        json!({"harness": "claude", "payload": {"session_id": "s1", "cwd": "/srv/harbour",
+            "transcript_path": file, "hook_event_name": hook, "prompt": "go"}})
+    };
+    let record = |quote: &str| {
+        format!(
+            "## Result\nThe map loads.\n## What needs the owner\nNothing\n\
+             ## What the owner asked\n\"{quote}\"\n## What we decided\nNothing.\n\
+             ## What we did not prove\nNothing.\n## What is open\nNothing.\n\
+             ## Where it is\n`/srv/maps`, branch `main`\n## What we learned\nNothing.\n"
+        )
+    };
+    let finish = async |record: String, note: Option<&str>| {
+        let body = json!({"harness": "claude", "sessionId": "s1", "record": record, "note": note});
+        post("/v1/finish", OWN_AGENTS, body).await
+    };
+    let ends = async || {
+        let mut stop = event("Stop");
+        stop["project"] = json!("harbour");
+        let stop = post("/v1/declare/stop", OWN_AGENTS, stop).await.1;
+        (stop["ends"].clone(), stop["asks"].clone())
+    };
+    let own = "Put the names on the piers.";
+
+    assert_eq!(finish(record(own), None).await.0, 409);
+    let begun = post("/v1/events", OWN_AGENTS, event("UserPromptSubmit")).await;
+    assert_eq!(begun.0, 204);
+    for (record, reason) in [
+        (record("Make it blue."), "did not type this"),
+        (record("Make it red."), "did not type this"),
+        (record("Read your briefing"), "did not type this"),
+        (
+            "## Result\nThe map loads.".into(),
+            "\"What is open\" is missing",
+        ),
+    ] {
+        let (status, body) = finish(record, Some("n1")).await;
+        let error = body["error"].as_str().unwrap();
+        assert_eq!((status, error.contains(reason)), (409, true), "{error}");
+    }
+    // The check alone ends nothing.
+    let checked = finish(record(own), None).await;
+    let folders = json!({"folders": ["/srv/maps", "/srv/harbour"]});
+    assert_eq!(checked, (200, folders));
+    assert_eq!(ends().await, (json!(false), json!(true)));
+    // When the coordinator started it, the owner's first message is still theirs.
+    std::fs::write(&file, [&*passed, &asked].concat()).unwrap();
+    assert_eq!(finish(record(own), None).await.0, 200);
+
+    let (status, body) = finish(record(own), Some("n1")).await;
+    assert_eq!((status, &body["status"]["state"]), (200, &json!("working")));
+    assert_eq!(ends().await, (json!(true), json!(false)));
+    // Its owner writes to it before it ends.
+    let late = typed("human", "2100-01-02T03:04:05.000Z", "Wait, one more thing.");
+    std::fs::write(&file, [&*start, &asked, &late].concat()).unwrap();
+    assert_eq!(ends().await.0, json!(false));
+    assert_eq!(
+        finish(record(own), None).await,
+        (200, json!({"answered": true}))
+    );
+    assert_eq!(ends().await, (json!(false), json!(false)));
+    assert_eq!(post("/v1/events", OWN_AGENTS, event("Stop")).await.0, 204);
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    let status = &doc["sessions"][0]["status"];
+    let says = (&status["state"], &status["reason"]);
+    assert_eq!(says, (&json!("turn_ended"), &json!("answered you")));
+    assert_eq!(post("/v1/finish", READER, json!({})).await.0, 403);
+
+    // One that is stopped without a record shows so until its owner has seen it.
+    let lost = async || {
+        let list = api.get("/v1/observed").await.json();
+        let s = &list["sessions"][0];
+        (
+            s["id"].as_str().unwrap().to_owned(),
+            s["lost"] == json!(true),
+        )
+    };
+    let seen = async |id: &str, body: Value| {
+        let path = format!("/api/finished/{id}");
+        let res = api.web.req("POST", &path).body(body.to_string());
+        res.send().await.status
+    };
+    let end = |reason: &str| {
+        let mut end = event("SessionEnd");
+        end["payload"]["reason"] = json!(reason);
+        end
+    };
+    let id = lost().await.0;
+    assert_eq!(seen(&id, json!({})).await, 404);
+    for (reason, is_lost) in [("prompt_input_exit", false), ("other", true)] {
+        let begun = post("/v1/events", OWN_AGENTS, event("UserPromptSubmit")).await;
+        assert_eq!((begun.0, lost().await.1), (204, false));
+        assert_eq!(post("/v1/events", OWN_AGENTS, end(reason)).await.0, 204);
+        assert_eq!(lost().await.1, is_lost, "{reason}");
+    }
+    // Nothing here opens it again, so it stays.
+    assert_eq!(seen(&id, json!({"text": "Go on."})).await, 409);
+    assert!(lost().await.1);
+    assert_eq!(seen(&id, json!({})).await, 200);
+    assert!(!lost().await.1);
+
+    // One that finished is not lost.
+    let begun = post("/v1/events", OWN_AGENTS, event("UserPromptSubmit")).await;
+    assert_eq!(begun.0, 204);
+    std::fs::write(&file, [&*start, &asked].concat()).unwrap();
+    assert_eq!(finish(record(own), Some("n1")).await.0, 200);
+    assert_eq!(ends().await.0, json!(true));
+    assert_eq!(post("/v1/events", OWN_AGENTS, end("other")).await.0, 204);
+    assert!(!lost().await.1);
+
+    // One that is stopped in its first turn has told with its prompt what it leads.
+    let first = |event: &str| {
+        json!({"harness": "claude", "project": "choir",
+            "payload": {"session_id": "first", "hook_event_name": event, "reason": "other"}})
+    };
+    let begun = post("/v1/events", OWN_AGENTS, first("UserPromptSubmit")).await;
+    assert_eq!(begun.0, 204);
+    let told = post("/v1/declare/stop", OWN_AGENTS, first("UserPromptSubmit")).await;
+    let nothing = json!({"asks": false, "again": false, "ends": false});
+    assert_eq!(told, (200, nothing));
+    let ended = post("/v1/events", OWN_AGENTS, first("SessionEnd")).await;
+    assert_eq!(ended.0, 204);
+    let list = api.get("/v1/observed").await.json();
+    let first = |s: &&Value| s["sessionId"] == "first";
+    let sessions = list["sessions"].as_array().unwrap();
+    assert_eq!(sessions.iter().find(first).unwrap()["lost"], json!(true));
+}
+
 /// Who waits for whom, and what each does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_says_what_it_waits_for_and_what_it_does() {

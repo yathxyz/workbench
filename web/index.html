@@ -30,7 +30,7 @@
 <div id="which-key" hidden></div>
 
 <div id="toolbar">
-  <div class="grp"><button class="tb" id="toggle-tree" data-key-tip="wb-tree-toggle" data-tip="Folder tree">Folders</button><button class="tb" id="view-name" data-chrome-command="wb-view-select" data-key-tip="wb-view-select" data-tip="Switch view">Canvas</button></div>
+  <div class="grp"><button class="tb" id="toggle-tree" data-key-tip="wb-tree-toggle" data-tip="Folder tree">Folders</button><button class="tb" id="view-name" data-chrome-command="wb-view-select" data-key-tip="wb-view-select" data-tip="Switch view">Canvas</button><button class="tb" id="finished-count" hidden title="Agents that finished, for you to read"></button></div>
   <button class="tb" id="grant-review" disabled title="Review a pending artifact permission request">Permissions</button>
   <button class="tb" id="navigation-review" disabled title="Review a pending artifact navigation request">View request</button>
   <button class="tb" id="artifact-link-review" hidden title="Review a pending artifact link">Link request</button>
@@ -242,6 +242,7 @@
   <div class="mesh-layout">
     <nav class="mesh-side" aria-label="Agent sessions">
       <div class="mesh-bar"><span id="mesh-sum"></span><button class="tb" id="mesh-find" data-tip="Find an agent">Find</button><label title="Group sessions by task instead of repository"><input type="checkbox" id="mesh-by-task" autocomplete="off"> By task</label><label title="Also list the sessions that have ended"><input type="checkbox" id="mesh-ended"> Ended</label></div>
+      <div id="mesh-finished" role="list" aria-label="Finished, for you to read" hidden><div class="mesh-group">Finished, for you to read</div><p class="fin-why muted" role="status" hidden></p></div>
       <div id="mesh-list" role="list" tabindex="0" aria-label="Sessions"></div>
     </nav>
     <div id="mesh-grip" role="separator" aria-orientation="vertical" aria-label="Session list width" aria-controls="mesh-list mesh-detail" tabindex="0" title="Drag to resize · double-click to reset"></div>

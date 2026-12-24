@@ -153,6 +153,8 @@ let
         host
         attachCommand
         jobsDir
+        projectsDir
+        coordinator
         boardsDir
         notesDir
         ;
@@ -175,6 +177,9 @@ let
       brain = {
         inherit (cfg.brain) url;
         tokenFile = "/run/credentials/workbench-web.service/brain-token";
+      }
+      // lib.optionalAttrs (cfg.brain.acknowledgeTokenFile != null) {
+        acknowledgeTokenFile = "/run/credentials/workbench-web.service/brain-acknowledge-token";
       };
     }
     # The mesh API (design §3.8.1): static token values never enter the store.
@@ -201,7 +206,11 @@ let
   apiEnabled = cfg.api.clients != { } || oidc != null;
   apiCredentials = lib.mapAttrsToList (name: c: "api-${name}:${c.tokenFile}") cfg.api.clients;
   brainEnabled = cfg.brain.url != null && cfg.brain.tokenFile != null;
-  brainCredentials = lib.optional brainEnabled "brain-token:${cfg.brain.tokenFile}";
+  brainCredentials =
+    lib.optional brainEnabled "brain-token:${cfg.brain.tokenFile}"
+    ++ lib.optional (
+      brainEnabled && cfg.brain.acknowledgeTokenFile != null
+    ) "brain-acknowledge-token:${cfg.brain.acknowledgeTokenFile}";
 
   edit = cfg.edit;
 
@@ -481,6 +490,30 @@ in
       '';
     };
 
+    projectsDir = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/home/dev/projects";
+      description = ''
+        Directory with one folder per project that an agent session leads. A finished session is opened again
+        with its open-again.sh PROJECT TEXT owner, which wb-web runs as services.workbench.user, with bash and tmux
+        on its path, when the owner goes on with it. PROJECT/SESSION names the session to open, and
+        PROJECT/CLOSING-RECORD.md is shown when Brain has only that the session finished.
+        Null shows the records without a way to go on.
+      '';
+    };
+
+    coordinator = mkOption {
+      type = types.nullOr (types.strMatching ".*[^[:space:]].*");
+      default = null;
+      example = "Ada";
+      description = ''
+        Name of the session that coordinates the others. A closing record may quote words of the owner that
+        this one passed on, when it names it, and a message that begins with "From NAME:" does not count as
+        typed by the owner. Null accepts only what the owner typed in the session itself.
+      '';
+    };
+
     jobsDir = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -714,6 +747,12 @@ in
         example = "/run/secrets/workbench-brain-token";
         description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Tasks needs task access and the change feed. The journal and due flashcards that an artifact may read need a token that is not limited to tasks. Records uses only the reads and held-note edits already permitted to this token; an unavailable operation does not obtain another credential.";
       };
+      acknowledgeTokenFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/run/secrets/workbench-brain-acknowledge-token";
+        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only to say that the owner has read a finished session's closing record. Its client acts as the owner and may acknowledge. Null shows the records without a way to mark them as read.";
+      };
     };
 
     # edwind, Edwin's text daemon, which the host runs (edwin's services.edwind). Spec: the edwind artifact, §15.
@@ -878,6 +917,12 @@ in
       {
         assertion = cfg.brain.tokenFile == null || lib.hasPrefix "/" cfg.brain.tokenFile;
         message = "services.workbench.brain.tokenFile must be an absolute path string.";
+      }
+      {
+        assertion =
+          cfg.brain.acknowledgeTokenFile == null
+          || (brainEnabled && lib.hasPrefix "/" cfg.brain.acknowledgeTokenFile);
+        message = "services.workbench.brain.acknowledgeTokenFile must be an absolute path string, set together with brain.url and brain.tokenFile.";
       }
       {
         assertion =
@@ -1172,7 +1217,13 @@ in
       stopIfChanged = false;
       restartTriggers = [ webJson ];
       startLimitIntervalSec = 0;
-      path = [ config.systemd.package ];
+      path = [
+        config.systemd.package
+      ]
+      ++ lib.optionals (cfg.projectsDir != null) [
+        pkgs.bash
+        pkgs.tmux
+      ];
       environment.RUST_LOG = cfg.logLevel;
       serviceConfig = {
         Type = "exec";

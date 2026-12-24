@@ -462,13 +462,14 @@ interface ObservedSession {
   counts: { events: number; prompts: number; tools: number; toolFailures: number; subagents: number };
   tail: { at: number; kind: ObsKind; text: string }[];
   status?: RowStatus | null;
+  leads?: string; lost?: boolean;      // the project it leads; it ended without a closing record and its owner has not seen it
 }
 /* The one state a list says of a session, worked out by the server. `for` are the sessions it
    waits for; a state that is not known here shows as its own word. */
 interface RowStatus {
-  state: 'needs_you' | 'stalled' | 'turn_ended' | 'queued' | 'working' | 'waiting' | 'idle' | 'done' | 'ended' | (string & {});
+  state: 'needs_you' | 'stalled' | 'unsaid' | 'turn_ended' | 'queued' | 'working' | 'waiting' | 'done' | 'idle' | 'ended' | (string & {});
   since: number; reason?: string; for?: string[]; place?: number;
-  left?: boolean;                      // beside turn_ended and idle: something it left still runs
+  left?: boolean;                      // beside unsaid, turn_ended, done and idle: something it left still runs
 }
 /* One row of the Agents view: an observed session joined to a same-host hub session,
    or a hub agent session that no harness reports. */
