@@ -21,7 +21,7 @@ import type { ViewContext } from './registry';
 
 // ------------------------------------------------------------------ graph view: pages and nodes as a link graph (Logseq-style)
 // A graph node: a board node, a folder, or a ghost for a link to no page.
-interface GraphNodeG { id: string; label: string; kind: NodeKind | 'folder' | 'host' | 'project' | 'session'; ref: BoardNode | null; deg: number; state?: SessionState }
+interface GraphNodeG { id: string; label: string; kind: NodeKind | 'folder' | 'host' | 'project' | 'session'; ref: BoardNode | null; deg: number; state?: RowStatus['state'] }
 export interface GraphEdgeG { a: string; b: string; type: string }
 interface GraphPosG { x: number; y: number; vx: number; vy: number }
 // The graph view's state: nodes, edges, simulated positions, its own camera and pointer state.

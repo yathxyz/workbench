@@ -178,13 +178,13 @@ impl<'a> Rules<'a> {
 
     fn alive_below(&self, e: &Entry) -> bool {
         let below = self.kids.get(e.s.id.as_str()).into_iter().flatten();
-        below.into_iter().any(|k| {
-            match self.found.get(k.s.id.as_str()).map(|f| f.state) {
+        below
+            .into_iter()
+            .any(|k| match self.found.get(k.s.id.as_str()).map(|f| f.state) {
                 None | Some(Is::Unsaid) => false,
                 Some(Is::Ended) => self.alive_below(k),
                 Some(_) => true,
-            }
-        })
+            })
     }
 
     fn decide(&self, e: &Entry, working: Vec<String>, waiting: Vec<String>) -> Found {
@@ -209,7 +209,8 @@ impl<'a> Rules<'a> {
                 .about(&w.lane, Some(w.since))
         });
         if e.facts.turn == Turn::Running {
-            return queued.unwrap_or_else(|| self.running(e, !working.is_empty() || !waiting.is_empty()));
+            return queued
+                .unwrap_or_else(|| self.running(e, !working.is_empty() || !waiting.is_empty()));
         }
         let left = self.left(e);
         if !left.works.is_empty() || !working.is_empty() {
@@ -298,7 +299,11 @@ impl<'a> Rules<'a> {
         let looked = s.host == self.host && s.pid.is_some() && self.seen.at >= b.at;
         for (t, id) in b.tasks.iter().zip(&e.facts.background_ids) {
             let agent = matches!(t.kind.as_str(), "subagent" | "workflow");
-            let what = || t.description.clone().unwrap_or_else(|| format!("a {}", t.kind));
+            let what = || {
+                t.description
+                    .clone()
+                    .unwrap_or_else(|| format!("a {}", t.kind))
+            };
             let known = commands.iter().find(|c| c.task.as_ref() == Some(id));
             match known.map(|c| c.does) {
                 Some(Does::Works) => left.works.push(what()),
@@ -459,7 +464,8 @@ mod tests {
     fn a_long_command_is_seen_as_long_as_its_process_lives() {
         let f = fx();
         f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
-        let call = json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "x"}});
+        let call =
+            json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "x"}});
         // One from before this call says nothing of it.
         f.task(20, "old", "sleep", T0 - 90_000);
         f.hook(T0, "PreToolUse", call);
@@ -478,10 +484,17 @@ mod tests {
         f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
         let ask = |at: u64, what: &str| {
             let input = json!({"command": format!("TOKEN={what}")});
-            f.hook(at, "PermissionRequest", json!({"tool_name": "Bash", "tool_input": input}));
+            f.hook(
+                at,
+                "PermissionRequest",
+                json!({"tool_name": "Bash", "tool_input": input}),
+            );
         };
         ask(T0 + 1, "a");
-        assert_eq!(f.is("s-1"), (Is::NeedsYou, T0 + 1, some("permission for Bash")));
+        assert_eq!(
+            f.is("s-1"),
+            (Is::NeedsYou, T0 + 1, some("permission for Bash"))
+        );
         ask(T0 + 7, "b");
         assert_eq!(f.is("s-1").1, T0 + 7);
         f.look(T0 + 5 * SILENT_AWAY);
@@ -511,7 +524,10 @@ mod tests {
         f.gone(20);
         f.gone(21);
         f.look(T0 + 30_000);
-        assert_eq!(f.is("s-1"), (Is::Waiting, T0 + 30_000, some("Wait for the job")));
+        assert_eq!(
+            f.is("s-1"),
+            (Is::Waiting, T0 + 30_000, some("Wait for the job"))
+        );
         f.look(T0 + 9 + LOOP);
         let old = some("left a process running for 1 h, left a server running");
         assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 9 + LOOP, old));
@@ -535,7 +551,13 @@ mod tests {
     fn a_job_waits_in_the_queue_only_while_its_process_lives() {
         let f = fx();
         f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
-        let other = f.on("here", "s-2", T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let other = f.on(
+            "here",
+            "s-2",
+            T0,
+            "UserPromptSubmit",
+            json!({"prompt": "go"}),
+        );
         f.job(50, "s-2", "running", T0);
         f.job(51, "s-3", "waiting", T0);
         f.job(52, "s-1", "waiting", T0 + 1000);
@@ -543,11 +565,17 @@ mod tests {
         f.hook(T0 + 2000, "Stop", left(&[("b1", "shell", "Tests")]));
         f.look(T0 + 3000);
         let s = f.status("s-1");
-        assert_eq!((s.state, s.since, s.place), (Is::Queued, T0 + 1000, Some(2)));
+        assert_eq!(
+            (s.state, s.since, s.place),
+            (Is::Queued, T0 + 1000, Some(2))
+        );
         assert_eq!((s.ids, s.reason), (vec![other], some("the big lane")));
         f.job(52, "s-1", "running", T0 + 4000);
         f.look(T0 + 5000);
-        assert_eq!(f.is("s-1"), (Is::Working, T0 + 5000, some("a heavy command")));
+        assert_eq!(
+            f.is("s-1"),
+            (Is::Working, T0 + 5000, some("a heavy command"))
+        );
         f.gone(52);
         f.look(T0 + 6000);
         assert_eq!(f.is("s-1").0, Is::Waiting);
@@ -566,7 +594,10 @@ mod tests {
         let mut ask = helper.clone();
         ask["tool_name"] = "Bash".into();
         f.hook(T0 + 4, "PermissionRequest", ask);
-        assert_eq!(f.is("s-1"), (Is::Waiting, T0 + 4, some("1 helper not done")));
+        assert_eq!(
+            f.is("s-1"),
+            (Is::Waiting, T0 + 4, some("1 helper not done"))
+        );
         assert_eq!(f.status("s-1").ids, [id]);
         f.hook(T0 + 5, "SubagentStop", helper);
         assert_eq!(f.is("s-1").0, Is::Unsaid);
@@ -596,7 +627,8 @@ mod tests {
         let answer = |id: &str, status: &str, at: u64| {
             let input = json!({"description": "Read a page", "subagent_type": "web-fetch"});
             let response = json!({"status": status, "agentId": id});
-            let call = json!({"tool_name": "Agent", "tool_input": input, "tool_response": response});
+            let call =
+                json!({"tool_name": "Agent", "tool_input": input, "tool_response": response});
             f.hook(at, "PostToolUse", call);
         };
         f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
@@ -604,7 +636,10 @@ mod tests {
         step("a2", T0 + 1);
         answer("a1", "completed", T0 + 2);
         answer("a2", "async_launched", T0 + 2);
-        assert_eq!((f.is("s-1/a1").0, f.is("s-1/a2").0), (Is::Ended, Is::Working));
+        assert_eq!(
+            (f.is("s-1/a1").0, f.is("s-1/a2").0),
+            (Is::Ended, Is::Working)
+        );
         // It was given more work.
         step("a1", T0 + 9);
         assert_eq!(f.is("s-1/a1").0, Is::Working);
@@ -627,7 +662,13 @@ mod tests {
     fn another_host_is_given_more_time_and_its_processes_are_not_known() {
         let f = fx();
         f.task(20, "b1", "cargo", T0);
-        let id = f.on("away", "s-1", T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let id = f.on(
+            "away",
+            "s-1",
+            T0,
+            "UserPromptSubmit",
+            json!({"prompt": "go"}),
+        );
         let is = || {
             let s = f.reg.get(&id).unwrap().status.unwrap();
             (s.state, s.reason)
@@ -636,7 +677,13 @@ mod tests {
         assert_eq!(is(), (Is::Working, None));
         f.look(T0 + SILENT_AWAY);
         assert_eq!(is(), (Is::Stalled, some("no news")));
-        f.on("away", "s-1", T0 + LOOP, "Stop", left(&[("b1", "shell", "Build")]));
+        f.on(
+            "away",
+            "s-1",
+            T0 + LOOP,
+            "Stop",
+            left(&[("b1", "shell", "Build")]),
+        );
         f.look(T0 + LOOP + 1);
         assert_eq!(is(), (Is::Waiting, some("Build")));
         f.look(T0 + 2 * LOOP);
@@ -654,7 +701,13 @@ mod tests {
         f.reg.save().unwrap();
         let before = f.status("s-1");
         let proc_root = f.proc();
-        let again = Registry::load(Path::new(f.dir.path()), "here", &proc_root, later, Default::default());
+        let again = Registry::load(
+            Path::new(f.dir.path()),
+            "here",
+            &proc_root,
+            later,
+            Default::default(),
+        );
         assert_eq!(again.list()[0].status.as_ref(), Some(&before));
         // A look that finds nothing new is no reason to write.
         again.look(None, |_| OwnFile::default(), later + 1);

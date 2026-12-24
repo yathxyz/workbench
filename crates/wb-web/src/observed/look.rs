@@ -139,9 +139,8 @@ pub(super) fn commands(
             let task = task(proc_root, root.pid);
             let slept = tree.iter().any(|p| SLEEPERS.contains(&p.name.as_str()))
                 || task.as_ref().is_some_and(|t| before.contains(t));
-            let quiet = |p: &Process| {
-                QUIET.contains(&p.name.as_str()) || slept && now < p.started + SHORT
-            };
+            let quiet =
+                |p: &Process| QUIET.contains(&p.name.as_str()) || slept && now < p.started + SHORT;
             let busy: Vec<_> = tree.into_iter().filter(|p| !quiet(p)).collect();
             let serves = |p: &&Process| {
                 let ports = ports.get_or_init(|| listening(proc_root));
