@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Typed text that no longer fits the saved page is kept, and the page says so. In rare cases, after a restart of the edit service, Edwin has to go back to the saved page. What was typed then went into a side buffer that a page card does not show and a reload removed. Now a bar offers both versions side by side, with the choice to keep the saved page, take the typed text, or put the differing lines below. The typed text stays in this browser until a choice is made. This needs Edwin 0.26.1.
 - Two tabs that open the same new board or page at the same moment no longer show "The board changed in another tab" for a change nobody made. Each tab had moved the page's text to the same file and took its own move for a conflicting change, and until the bar was answered the page took no typing in one of them.
 - After **Reset board** the old board stays in sight until the page has loaded again, and is not saved any more. It used to be taken away first, so a page error could follow, and refusing the reload left a page without a board.
 - The MCP tools `agents` and `agent` say who waits for whom and what a working session does. `waits` lists what a session waits for: the owner, its helpers, or a place in the server's queue of heavy commands, with the ids of the sessions that hold it. `activity` says whether a command, another tool or helpers run, since when, and how many calls it made in each of the last ten minutes. The queue is read from the directory that the new option `jobsDir` names.
