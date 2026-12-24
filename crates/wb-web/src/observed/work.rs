@@ -60,6 +60,10 @@ impl Work {
 
     pub fn start(&mut self, id: Option<String>, tool: String, label: Option<String>, at: u64) {
         self.heard(at);
+        // The same call reported twice.
+        if id.is_some() && self.open.iter().any(|c| c.id == id) {
+            return;
+        }
         if let Some(n) = self.calls.back_mut() {
             *n += 1;
         }
@@ -114,6 +118,7 @@ mod tests {
         let mut w = Work::default();
         w.turn(1);
         start(&mut w, "a", "Read", 2);
+        start(&mut w, "b", "Bash", 3);
         start(&mut w, "b", "Bash", 3);
         w.end(Some("b"), 4);
         assert_eq!(w.open.len(), 1);
