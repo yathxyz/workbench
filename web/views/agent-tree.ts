@@ -7,7 +7,8 @@ import { hl } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
 import { TreeWindow, type Chunk, type Detail, type Hit, type Line, type Part, type TreeNode, type TreePage } from './agent-tree-page';
 import { ago, doing, icon, makeRow, shows, stateMark, treeButton as button } from './agent-tree-rows';
-import { forkBox, type ReadContext } from './fork';
+import { contextBox, type ReadContext } from './agent-tree-context';
+import { forkBox } from './fork';
 import { hashLeaveAddress } from './navigator';
 import type { ViewContext } from './registry';
 
@@ -83,7 +84,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   found.id = 'at-found'; found.hidden = true; hits.id = 'at-hits'; hits.setAttribute('role', 'listbox'); hits.setAttribute('aria-label', 'Found');
   found.append(kinds, hits);
   header.append(button('‹', 'back', undefined, 'Back to parent or sessions'), trail, number, title, state, field, follow,
-    button('Fork', 'fork', undefined, 'Fork a new session from here'), button('Link', 'copy-link', undefined, 'Copy link to this entry'));
+    button('Context', 'context', undefined, 'What the model had in front of it here'), button('Fork', 'fork', undefined, 'Fork a new session from here'), button('Link', 'copy-link', undefined, 'Copy link to this entry'));
   const jumps = [['question', 'You', 'q'], ['error', 'Errors', 'e'], ['edit', 'Edits', 'd']] as const;
   const names = { question: 'prompt', error: 'error', edit: 'edit' };
   for (const [kind, label, key] of jumps) {
@@ -293,16 +294,19 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     move(s, 1);
   }
 
-  function unfork() { box?.remove(); box = undefined; }
-  function fork(s: Visit, { node: n }: Line) {
+  function shut() { box?.remove(); box = undefined; }
+  function leaveBox() { shut(); list.focus({ preventScroll: true }); }
+  function openBox(s: Visit, make: (read: ReadContext) => Promise<HTMLElement>) {
     return load(s, async signal => {
-      const read: ReadContext = query => s.read({ ...query }, new AbortController().signal);
-      const made = await forkBox(s.address.id, n, read, sid => { void ctx.open('agents', { kind: 'agent-row', id: sid }); },
-        () => { unfork(); list.focus({ preventScroll: true }); });
+      const made = await make(query => s.read({ ...query }, new AbortController().signal));
       signal.throwIfAborted();
-      unfork(); box = made; controls.before(made);
+      shut(); box = made; controls.before(made);
       showPoint(s); (made.querySelector('textarea') || made.querySelector('button'))!.focus();
     });
+  }
+  function context(s: Visit, { node }: Line) { return openBox(s, read => contextBox(node, read, leaveBox)); }
+  function fork(s: Visit, { node }: Line) {
+    return openBox(s, read => forkBox(s.address.id, node, read, sid => { void ctx.open('agents', { kind: 'agent-row', id: sid }); }, leaveBox));
   }
 
   function refresh(s: Visit) {
@@ -433,7 +437,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     if (document.body.classList.contains('side-open') && (innerWidth <= 760 || document.body.dataset.mode === 'phone')) {
       runCommand('wb-side-close');
     }
-    endSearch(); cancel(); unfork(); current = s; layout.hidden = true; panel.hidden = false;
+    endSearch(); cancel(); shut(); current = s; layout.hidden = true; panel.hidden = false;
     panel.dataset.observed = s.address.id; panel.dataset.agent = s.address.agent || '';
     painted.clear(); list.replaceChildren(); paint(s, s.anchor); list.focus({ preventScroll: true });
     if (!timer) timer = setInterval(poll, 2500);
@@ -459,7 +463,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
   function close() {
     if (!current) return;
-    endSearch(); cancel(); unfork(); clearInterval(timer); timer = 0; current = undefined; parents.length = 0;
+    endSearch(); cancel(); shut(); clearInterval(timer); timer = 0; current = undefined; parents.length = 0;
     lines = []; painted.clear(); list.replaceChildren(); trail.replaceChildren();
     panel.hidden = true; layout.hidden = false;
     if (location.hash.startsWith('#agent-tree=')) hashLeaveAddress();
@@ -528,6 +532,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   at('body', 'Show or hide full text', (s, line) => line.run ? fold(s, line) : read(s, line.node), 'o');
   at('raw', 'Show or hide the stored record', (s, line) => line.run || read(s, line.node, true), 'J');
   at('next-body', 'More text', (s, { node }) => more(s, node), 'm');
+  at('context', 'Show what the model had here', context, 'C');
   at('fork', 'Fork a new session from here', fork, 'F');
   bind('earlier', 'One screen up', s => list.scrollTop > 0 ? screen(s, -1) : fill(-1), '<prior>');
   bind('later', 'One screen down', s => screen(s, 1), '<next>');
@@ -539,7 +544,8 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   }
   bind('message', 'Last message', s => jump(s, 'message'), '] m', '[ m');
   bind('follow', 'Toggle Follow', s => s.follow ? pause() : visit(s, {}, true), 'f');
-  bind('back', 'Back to parent or sessions', back, 'b', 'ESC');
+  bind('back', 'Back to parent or sessions', back, 'b');
+  bind('escape', 'Close the box, or go back', s => box ? leaveBox() : back(s), 'ESC');
   bind('copy-link', 'Copy link to entry', s => copyText(location.origin + location.pathname + s.link()), 'y');
   bind('refresh', 'Refresh around entry', refresh, 'r');
   const seeking = (id: string, doc: string, action: () => unknown, ...keys: string[]) => {

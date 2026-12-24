@@ -1048,6 +1048,11 @@ fn reported_parent_can_name_an_ended_or_swept_session() {
     };
     let parent = top(&f.reg).id;
     assert_eq!(post("before", NOW).as_deref(), Some(parent.as_str()));
+    // It stays while one below it lives.
+    f.reg.sweep(when);
+    assert!(f.reg.get(&parent).is_some());
+    let end = json!({"harness": "omp", "payload": {"session_id": "before", "kind": "end"}});
+    f.reg.ingest(HOST, end, NOW).unwrap();
     f.reg.sweep(when);
     assert!(f.reg.get(&parent).is_none());
     assert_eq!(post("after", when).as_deref(), Some(parent.as_str()));
@@ -1784,4 +1789,198 @@ fn a_running_session_says_what_it_does() {
     f.reg.ingest(HOST, event, NOW).unwrap();
     let omp = by_key(&f.reg, "devbox/omp/o1");
     assert_eq!(omp.doing.as_deref(), Some("Running the tests"));
+}
+
+#[test]
+fn a_worker_that_hands_back_its_report_has_ended() {
+    let f = fx();
+    let hand_back = |agent: Option<&str>, success: bool| {
+        let mut call = json!({"tool_name": "SubagentHandback",
+            "tool_input": {"message": "3 hits"}, "tool_response": {"success": success}});
+        if let Some(agent) = agent {
+            call["agent_id"] = json!(agent);
+        }
+        feed(&f.reg, &[("PostToolUse", call)]);
+    };
+    // As from a worker in the foreground: neither a start nor a stop.
+    let work = (
+        "PreToolUse",
+        json!({"agent_id": "a1", "tool_name": "WebFetch"}),
+    );
+    feed(&f.reg, std::slice::from_ref(&work));
+    let worker = || by_key(&f.reg, "devbox/claude/s1/a1");
+    hand_back(Some("a1"), false);
+    assert_eq!(worker().state, State::Running);
+    hand_back(Some("a1"), true);
+    assert_eq!(worker().state, State::Exited);
+    assert_eq!(worker().last_message.as_deref(), Some("3 hits"));
+    // The stop of one in the background comes after it.
+    feed(&f.reg, &[("SubagentStop", json!({"agent_id": "a1"}))]);
+    assert_eq!(worker().state, State::Exited);
+    // Given new work, it runs again.
+    feed(&f.reg, &[work]);
+    assert_eq!(worker().state, State::Running);
+    hand_back(None, true);
+    assert!(top(&f.reg).ended_at.is_none());
+}
+
+#[test]
+fn a_stop_of_what_never_started_is_no_worker() {
+    let f = fx();
+    let stop = |agent: &str| {
+        (
+            "SubagentStop",
+            json!({"agent_id": agent, "agent_type": "", "last_assistant_message": "<summary>"}),
+        )
+    };
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            stop("inner"),
+            (
+                "SubagentStart",
+                json!({"agent_id": "a1", "agent_type": "x"}),
+            ),
+            stop("a1"),
+        ],
+    );
+    let keys: Vec<String> = f.reg.list().into_iter().map(|s| s.key).collect();
+    assert_eq!(keys, ["devbox/claude/s1", "devbox/claude/s1/a1"]);
+    assert!(by_key(&f.reg, "devbox/claude/s1/a1").ended_at.is_some());
+    // One with a type ran, and its start was missed.
+    let missed = json!({"agent_id": "a2", "agent_type": "x"});
+    feed(&f.reg, &[("SubagentStop", missed)]);
+    assert!(by_key(&f.reg, "devbox/claude/s1/a2").ended_at.is_some());
+}
+
+#[test]
+fn a_worker_that_is_stopped_has_ended_and_its_own_go_on() {
+    let f = fx();
+    let own = json!({"harness": "claude", "session_id": "s1", "agent_id": "a1"});
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            (
+                "SubagentStart",
+                json!({"agent_id": "a1", "agent_type": "x"}),
+            ),
+        ],
+    );
+    let mut below = claude(
+        "s1",
+        T0 + 3,
+        "SubagentStart",
+        json!({"agent_id": "a2", "agent_type": "x"}),
+    );
+    below["parent"] = own;
+    f.reg.ingest(HOST, below, NOW).unwrap();
+    // A command that is stopped is no worker.
+    for task in ["b0123", "a1"] {
+        assert!(by_key(&f.reg, "devbox/claude/s1/a1").ended_at.is_none());
+        let stop = json!({"tool_name": "TaskStop", "tool_input": {"task_id": task}, "tool_response": {"task_id": task}});
+        feed(
+            &f.reg,
+            &[("PreToolUse", stop.clone()), ("PostToolUse", stop)],
+        );
+    }
+    let ended = |agent: &str| by_key(&f.reg, &format!("devbox/claude/s1/{agent}")).end_reason;
+    assert_eq!(
+        (ended("a1"), ended("a2")),
+        (Some(EndReason::SessionEnd), None)
+    );
+    assert_eq!(f.reg.list().len(), 3);
+
+    // It is kept as long as one below it lives.
+    let keep = OBS_ENDED_KEEP.as_millis() as u64;
+    f.process(PID, START);
+    f.reg.sweep(T0 + 10 + keep);
+    assert_eq!(f.reg.list().len(), 3);
+    let stop = json!({"agent_id": "a2", "agent_type": "x"});
+    f.reg
+        .ingest(HOST, claude("s1", T0 + 20, "SubagentStop", stop), NOW)
+        .unwrap();
+    f.reg.sweep(T0 + 10 + keep);
+    let left: Vec<String> = f.reg.list().into_iter().map(|s| s.key).collect();
+    assert_eq!(left, ["devbox/claude/s1", "devbox/claude/s1/a2"]);
+}
+
+#[test]
+fn eviction_takes_a_parent_of_the_living_after_the_other_ended() {
+    let f = fx();
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            (
+                "SubagentStart",
+                json!({"agent_id": "a1", "agent_type": "x"}),
+            ),
+        ],
+    );
+    let mut below = claude(
+        "s1",
+        T0 + 3,
+        "SubagentStart",
+        json!({"agent_id": "a2", "agent_type": "x"}),
+    );
+    below["parent"] = json!({"harness": "claude", "session_id": "s1", "agent_id": "a1"});
+    f.reg.ingest(HOST, below, NOW).unwrap();
+    feed(&f.reg, &[("SubagentStop", json!({"agent_id": "a1"}))]);
+    // The others end later, and still go first.
+    for i in 0..2 * OBS_SESSIONS_MAX as u64 {
+        let sid = format!("n{i}");
+        for hook in ["SessionStart", "SessionEnd"] {
+            let mut ev = claude(&sid, T0 + 10 + i, hook, json!({}));
+            ev.as_object_mut().unwrap().remove("pid");
+            f.reg.ingest(HOST, ev, NOW).unwrap();
+        }
+    }
+    assert_eq!(f.reg.list().len(), OBS_SESSIONS_MAX);
+    let a1 = by_key(&f.reg, "devbox/claude/s1/a1");
+    assert_eq!(by_key(&f.reg, "devbox/claude/s1/a2").parent, Some(a1.id));
+}
+
+#[test]
+fn a_worker_that_comes_back_closes_no_circle() {
+    let f = fx();
+    let up =
+        |agent: Option<&str>| json!({"harness": "claude", "session_id": "s1", "agent_id": agent});
+    let send = |at: u64, hook: &str, agent: Option<&str>, parent: Value| {
+        let more = json!({"agent_id": agent, "agent_type": "x", "prompt": "go"});
+        let mut ev = claude("s1", at, hook, more);
+        ev["parent"] = parent;
+        ev["wbSession"] = "w1".into();
+        f.reg.ingest(HOST, ev, NOW).unwrap();
+    };
+    f.process(PID, START);
+    let keep = OBS_ENDED_KEEP.as_millis() as u64;
+    send(T0, "UserPromptSubmit", None, Value::Null);
+    send(T0 + 1, "SubagentStart", Some("a"), up(None));
+    send(T0 + 2, "SubagentStart", Some("b"), up(Some("a")));
+    send(T0 + 3, "SubagentStop", Some("a"), Value::Null);
+    send(T0 + 1000, "SubagentStop", Some("b"), Value::Null);
+    f.reg.sweep(T0 + 10 + keep);
+    assert_eq!(f.reg.list().len(), 2);
+    // The session says that the helper of its lost helper started it.
+    send(T0 + 1001, "UserPromptSubmit", None, up(Some("b")));
+    send(T0 + 1002, "PreToolUse", Some("a"), Value::Null);
+    let a = by_key(&f.reg, "devbox/claude/s1/a");
+    assert_eq!((a.parent, a.wb_session), (None, None));
+    let all = f.reg.list();
+    for s in &all {
+        let mut at = s;
+        for _ in 0..all.len() {
+            match all.iter().find(|p| Some(&p.id) == at.parent.as_ref()) {
+                Some(up) => at = up,
+                None => break,
+            }
+        }
+        assert!(
+            !all.iter().any(|p| Some(&p.id) == at.parent.as_ref()),
+            "{} is in a circle",
+            s.key
+        );
+    }
 }

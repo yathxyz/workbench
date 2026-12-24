@@ -119,9 +119,19 @@ struct CompiledRule {
 }
 
 impl Policy {
+    /// Checks a policy that is about to be set. One that a session already has is only
+    /// compiled, so that a stricter check here leaves it as it is.
     pub fn validate(&self) -> Result<(), String> {
         self.check_bounds()?;
-        for rule in &self.rules {
+        for (index, rule) in self.rules.iter().enumerate() {
+            let mut programs = rule.programs.iter().flatten();
+            if let Some(program) = programs.find(|program| !command::decidable(program)) {
+                return Err(format!(
+                    "policy rule {index} names the program {program:?}, for which a request always \
+                     asks: a shell builtin, or a program that starts others; name the program or \
+                     script itself"
+                ));
+            }
             compile_patterns(rule.command.as_ref())?;
         }
         Ok(())

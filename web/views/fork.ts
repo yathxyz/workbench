@@ -1,63 +1,14 @@
 import { el, randomId } from '../core/dom';
 import { appPath } from '../core/urls';
 import { toast } from '../shell/chrome';
+import { count, entries, facts, type ReadContext } from './agent-tree-context';
 import type { TreeNode } from './agent-tree-page';
-
-// A new session from an entry of an observed one (§3.8.3): what the model had in front of it
-// there, and the prompt that goes on from it.
-interface Context {
-  revision: string; last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
-  tokens?: { input: number; output: number; node: number };
-  attached: { total: number; items: { kind: 'instructions' | 'skill' | 'file'; path: string }[] };
-  compacted?: { node: number; entries: number; trigger?: string; tokensBefore?: number; tokensAfter?: number };
-  draft?: { text: string; cut: boolean; files: number };
-  fork: { possible: boolean; reason?: string };
-}
-export type ReadContext = (query: { context: number; after?: number }) => Promise<Context>;
 
 // What was written for each entry, and the last request sent from there: the same again goes
 // under the same key, so a fork whose answer was lost is not started twice.
 const drafts = new Map<string, { text: string; branch: string; sent?: string; key?: string }>();
 
-const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-
-function facts(c: Context): HTMLElement[] {
-  const out: HTMLElement[] = [], line = (text: string) => { out.push(el('div', '', text)); };
-  if (c.tokens) line(`${c.tokens.input.toLocaleString()} tokens read and ${c.tokens.output.toLocaleString()} written at #${c.tokens.node}, from the records`);
-  const gone = c.compacted;
-  if (gone) {
-    const size = gone.tokensBefore && gone.tokensAfter ? `, ${gone.tokensBefore.toLocaleString()} → ${gone.tokensAfter.toLocaleString()} tokens` : '';
-    line(`${count(gone.entries, 'earlier entry was', 'earlier entries were')} compacted into a summary at #${gone.node}${size}`);
-  }
-  if (c.attached.total) {
-    const more = el('details'), list = el('ul');
-    more.append(el('summary', '', `${count(c.attached.total, 'file, skill or instruction', 'files, skills and instructions')} attached`), list);
-    list.append(...c.attached.items.map(a => el('li', '', `${a.kind}: ${a.path}`)));
-    if (c.attached.total > c.attached.items.length) list.append(el('li', 'muted', `and ${c.attached.total - c.attached.items.length} older`));
-    out.push(more);
-  }
-  return out;
-}
-
-function entries(c: Context, read: (after: number) => Promise<Context>): HTMLElement {
-  if (!c.total) return el('div', '', 'Nothing: the new session starts empty.');
-  const box = el('details'), list = el('ol'), more = el('button', 'tb', 'More entries');
-  const add = (page: Context) => {
-    list.append(...page.nodes.map(n => { const row = el('li', '', `${n.label} ${n.summary}`); row.value = n.id; return row; }));
-    more.hidden = page.next === null;
-    more.onclick = async () => {
-      more.disabled = true;
-      try { add(await read(page.next!)); }
-      catch (e) { more.textContent = (e as Error).message + ' Try again'; }
-      finally { more.disabled = false; }
-    };
-  };
-  add(c);
-  box.append(el('summary', '', count(c.total, 'entry', 'entries')), list, more);
-  return box;
-}
-
-/** The compose box of an entry of the record `id`; `opened` gets the new session's hub id. */
+/** The compose box for a new session from an entry of the record `id` (§3.8.3); `opened` gets its hub id. */
 export async function forkBox(id: string, node: TreeNode, read: ReadContext, opened: (sid: string) => void, close: () => void): Promise<HTMLElement> {
   const context = await read({ context: node.id }), { draft } = context;
   const box = el('section', 'at-fork'), head = el('div', 'at-fork-head'), form = el('form');
@@ -68,8 +19,9 @@ export async function forkBox(id: string, node: TreeNode, read: ReadContext, ope
     ? `after #${context.last.id}, where the round of #${node.id} ends` : `after #${node.id}`;
   head.append(el('strong', '', 'Fork from here'), el('span', 'muted', `A new session that goes on ${where}`), cancel);
   const known = el('div', 'at-fork-context');
-  known.append(el('div', 'muted', 'The model has in front of it:'), entries(context, after => read({ context: node.id, after })), ...facts(context));
+  if (!context.unknown) known.append(el('div', 'muted', 'The model has in front of it:'), entries(context, after => read({ context: node.id, after })), ...facts(context));
   box.append(head, known);
+  // The keys of the tree do not reach a text field.
   box.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
   if (!context.fork.possible) {
     said.textContent = `Cannot be forked: ${context.fork.reason}.`;
