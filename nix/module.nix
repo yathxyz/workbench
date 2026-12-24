@@ -155,6 +155,7 @@ let
         jobsDir
         projectsDir
         coordinator
+        coordinatorUnit
         boardsDir
         notesDir
         ;
@@ -511,6 +512,17 @@ in
         Name of the session that coordinates the others. A closing record may quote words of the owner that
         this one passed on, when it names it, and a message that begins with "From NAME:" does not count as
         typed by the owner. Null accepts only what the owner typed in the session itself.
+      '';
+    };
+
+    coordinatorUnit = mkOption {
+      type = types.nullOr (types.strMatching "[^/[:space:]]+");
+      default = null;
+      example = "ada-session.service";
+      description = ''
+        Systemd unit on this host that only the coordinating session runs in. That session is told, through the
+        owner-steer mod, of agents that have been stalled for ten minutes. While none or several observed sessions
+        run in the unit nobody is told, and the page shows the stalls as always. Null tells nobody.
       '';
     };
 

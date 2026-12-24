@@ -453,6 +453,14 @@ impl Brain {
         }
     }
 
+    /// The task that `name` stands for, `None` when there is no such task to see.
+    pub(crate) async fn task(&self, name: &str) -> Result<Option<records::Task>, Error> {
+        match records::task(self, name).await {
+            Err(Error::RecordNotFound) => Ok(None),
+            task => task.map(Some),
+        }
+    }
+
     async fn token(&self) -> Result<String, Error> {
         Self::read_token(&self.token_file).await
     }
