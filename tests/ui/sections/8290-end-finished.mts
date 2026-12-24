@@ -43,11 +43,14 @@ await section('N89 end a finished session from its row', async () => {
       C.OBS.twin = { ...o, id: 'twin' };
       C.OBS.helper = { ...o, id: 'helper', wbSession: null, parent: id!, status: { ...o.status!, state: 'working' } };
       shown(); const twin = !document.querySelector<HTMLElement>('#mesh-list .mesh-row[data-id="twin"] .mesh-end')!.hidden;
-      delete C.OBS.twin; delete C.OBS.helper;
-      return [during, ahead, twin, shown()];
+      delete C.OBS.twin;
+      // One that runs in the session, but whose parent nobody reported.
+      C.OBS.helper = { ...C.OBS.helper, wbSession: sid!, parent: 'unknown' }; const stray = shown();
+      delete C.OBS.helper;
+      return [during, ahead, twin, stray, shown()];
     }, [await id(), sid]);
     check('N89: End is offered only once the turn is over and nothing of the session runs or waits',
-      Object.values(seen).every(s => s.ok) && left.join() === 'false,false,false,true', JSON.stringify({ seen, left }));
+      Object.values(seen).every(s => s.ok) && left.join() === 'false,false,false,false,true', JSON.stringify({ seen, left }));
     await shot(page, 'end-finished');
 
     const dialog = page.locator('dialog.host-confirm:modal');

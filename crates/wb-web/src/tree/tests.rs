@@ -1356,6 +1356,18 @@ fn a_worker_and_another_harness_have_a_context_too() {
     assert_eq!(context["compacted"]["entries"], 1);
     assert_eq!(context["compacted"]["tokensBefore"], 70);
     assert_eq!(f.context("e2.0")["tokens"]["input"], 15);
+    // The next one keeps from before the first one, whose summary it replaces.
+    f.add(
+        json!({"type":"message", "id":"e3", "parentId":"c", "message":{
+        "role":"user", "content":[{"type":"text", "text":"three"}]}}),
+    );
+    f.add(
+        json!({"type":"compaction", "id":"c2", "parentId":"e3", "summary":"all of it",
+                 "firstKeptEntryId":"e2", "tokensBefore":90}),
+    );
+    let context = f.context("c2.0");
+    assert_eq!(keys(&context), ["e2.0", "e3.0", "c2.0"]);
+    assert_eq!(context["compacted"]["entries"], 1);
 }
 
 #[test]

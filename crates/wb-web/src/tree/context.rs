@@ -292,7 +292,10 @@ impl Index {
             if compaction.is_some() && kept_from.is_none() {
                 break;
             }
-            held.insert(r);
+            // The summary of an earlier compaction counts no more.
+            if compaction.is_none() || self.records[r].what != What::Compaction {
+                held.insert(r);
+            }
             if Some(r) == kept_from {
                 kept_from = None;
                 break;
