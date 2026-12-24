@@ -248,9 +248,9 @@ impl<'a> Rules<'a> {
             return Found::new(Is::Waiting, Some(what.clone())).about(*id, None);
         }
         let mut reasons = Vec::new();
-        if let Some(since) = old.iter().map(|(_, _, since)| *since).min() {
+        if let Some((what, _, since)) = old.iter().min_by_key(|(_, _, since)| *since) {
             let hours = (self.now - since) / (60 * MINUTE);
-            reasons.push(format!("left a process running for {hours} h"));
+            reasons.push(format!("left running for {hours} h: {what}"));
         }
         if left.serves {
             reasons.push("left a server running".into());
@@ -582,7 +582,7 @@ mod tests {
             (Is::Waiting, T0 + 30_000, some("Wait for the job"))
         );
         f.look(T0 + 9 + LOOP);
-        let old = some("left a process running for 1 h, left a server running");
+        let old = some("left running for 1 h: Wait for the job, left a server running");
         assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 9 + LOOP, old));
         // The reason goes on, the time does not start again.
         f.look(T0 + 9 + 3 * LOOP);
@@ -610,6 +610,39 @@ mod tests {
         assert_eq!(f.is("s-1"), mail);
         f.hook(T0 + 5, "Stop", left(&[second, first]));
         assert_eq!(f.is("s-1"), mail);
+    }
+
+    #[test]
+    fn a_page_that_was_published_keeps_no_finished_session_waiting() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        // Claude Code watches a published page by itself, names that at every stop, and
+        // has no process for it.
+        let page = "live updates for artifact https://example.org/a/1 (auto-armed on publish)";
+        let mut stop = left(&[("s1", "monitor", page)]);
+        stop["last_assistant_message"] = json!("The research is done. It is on a page.");
+        f.hook(T0 + 9, "Stop", stop);
+        f.look(T0 + 20_000);
+        let done = some("The research is done. It is on a page.");
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 20_000, done.clone()));
+        f.look(T0 + 104 * MINUTE);
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 20_000, done));
+    }
+
+    #[test]
+    fn a_loop_says_what_it_waits_for_also_when_it_is_old() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.task(20, "b1", "sleep", T0);
+        let what = "Wait until the desktop is idle";
+        f.hook(T0 + 9, "Stop", left(&[("b1", "shell", what)]));
+        f.look(T0 + 20_000);
+        assert_eq!(f.is("s-1").0, Is::Waiting);
+        assert_eq!(f.is("s-1").2, some(what));
+        f.look(T0 + 2 * LOOP + 9);
+        assert_eq!(f.is("s-1").0, Is::TurnEnded);
+        let old = some("left running for 2 h: Wait until the desktop is idle");
+        assert_eq!(f.is("s-1").2, old);
     }
 
     #[test]
@@ -910,10 +943,7 @@ mod tests {
         f.look(T0 + LOOP + 1);
         assert_eq!(is(), (Is::Waiting, some("Build")));
         f.look(T0 + 2 * LOOP);
-        assert_eq!(
-            is(),
-            (Is::TurnEnded, some("left a process running for 1 h"))
-        );
+        assert_eq!(is(), (Is::TurnEnded, some("left running for 1 h: Build")));
     }
 
     #[test]
