@@ -404,13 +404,13 @@ impl Index {
                 return Err(bad());
             }
             let cut = file.ok_or("its history is not available here");
-            let (context, last, unknown) = match cut.and_then(|file| Ok((file, self.cut(id)?))) {
-                Ok((file, last)) => {
-                    let context = self.context(file, last).map_err(|_| stale())?;
-                    (context, last.and_then(|r| self.last_row(r)), None)
-                }
-                Err(reason) => (Default::default(), None, Some(reason)),
+            let known = match cut.and_then(|file| Ok((file, self.cut(id)?))) {
+                Ok((file, last)) => (self.context(file, last).map_err(|_| stale())?)
+                    .map(|context| (context, last.and_then(|r| self.last_row(r)))),
+                Err(reason) => Err(reason),
             };
+            let unknown = known.as_ref().err().copied();
+            let (context, last) = known.unwrap_or_default();
             let show = |n: &Node| {
                 let mut n = n.clone();
                 self.observe(&mut n, registry, root);

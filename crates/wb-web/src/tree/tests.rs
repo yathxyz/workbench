@@ -1137,6 +1137,109 @@ fn an_entry_whose_context_is_not_known_says_why() {
 }
 
 #[test]
+fn a_context_with_a_hole_is_not_shown_as_whole() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let unknown = |key: &str| f.context(key)["unknown"].as_str().unwrap_or("").to_owned();
+    // The call has a result on each of two paths.
+    f.add(said("a6", "a5", "m5", call("c9")));
+    f.add(returned("r9", "a6", "c9"));
+    f.add(said(
+        "a7",
+        "r9",
+        "m6",
+        json!({"type":"text", "text":"here"}),
+    ));
+    f.add(returned("q9", "a6", "c9"));
+    assert!(unknown("a6.0").contains("more than one result"));
+    let one = f.context("a7.0");
+    assert_eq!(keys(&one)[5..], ["a6.0", "r9.0", "a7.0"]);
+    // A prompt typed while a call ran, whose result continues it.
+    f.add(said("a8", "a7", "m7", call("c10")));
+    f.add(attach(
+        "typed",
+        "a8",
+        json!({"type":"queued_command", "prompt":"and this", "origin":{"kind":"human"}}),
+    ));
+    f.add(returned("r10", "typed", "c10"));
+    assert!(unknown("typed.0").contains("running turn"));
+    // All the parts of a message are the owner's.
+    let mut parts = prompt("two", "r10", "");
+    parts["message"]["content"] =
+        json!([{"type":"text", "text":"one"}, {"type":"text", "text":"two"}]);
+    f.add(parts);
+    assert_eq!(f.context("two.1")["last"]["key"], "r10.0");
+    // A record that is not there or cannot be read.
+    f.add(prompt("lost", "nowhere", "after a gap"));
+    f.add(said(
+        "a9",
+        "lost",
+        "m8",
+        json!({"type":"text", "text":"well"}),
+    ));
+    assert!(unknown("a9.0").contains("not in the transcript"));
+    let mut text = fs::read_to_string(&f.file).unwrap();
+    text.push_str("{no record\n");
+    fs::write(&f.file, text).unwrap();
+    f.add(said(
+        "a10",
+        "no-record",
+        "m9",
+        json!({"type":"text", "text":"so"}),
+    ));
+    assert!(unknown("a10.0").contains("not in the transcript"));
+}
+
+#[test]
+fn each_compaction_counts_what_it_took_itself() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let boundary = |id: &str, kept: &str| {
+        json!({"uuid":id, "parentUuid":null, "type":"system", "subtype":"compact_boundary",
+               "content":"Conversation compacted",
+               "compactMetadata":{"preservedMessages":{"uuids":[kept]}}})
+    };
+    f.add(boundary("b2", "a5"));
+    f.add(boundary("b3", "gone"));
+    f.add(
+        json!({"uuid":"s3", "parentUuid":"b3", "type":"user", "isCompactSummary":true,
+               "message":{"role":"user", "content":"more of it"}}),
+    );
+    let unknown = |key: &str| f.context(key)["unknown"].as_str().unwrap_or("").to_owned();
+    // The summary after it is that of the next one, which names a message that is not there.
+    assert!(unknown("b2.0").contains("its summary"));
+    assert!(unknown("s3.0").contains("not in the transcript"));
+
+    let f = Fixture::new("claude");
+    long(&f);
+    f.add(boundary("b2", "a5"));
+    f.add(
+        json!({"uuid":"s2", "parentUuid":"b2", "type":"user", "isCompactSummary":true,
+               "message":{"role":"user", "content":"more of it"}}),
+    );
+    let context = f.context("s2.0");
+    assert_eq!(keys(&context), ["a5.0", "b2.0", "s2.0"]);
+    // Of a4, b, s, u3 and a5 it kept the last.
+    assert_eq!(context["compacted"]["entries"], 4);
+}
+
+#[test]
+fn counts_that_the_records_do_not_have_are_left_out() {
+    let f = Fixture::new("claude");
+    f.add(owner("u1", "first"));
+    let long = format!("/{}", "x".repeat(600));
+    f.add(attach("f", "u1", json!({"type":"file", "filename":long})));
+    let mut said = said("a1", "f", "m1", json!({"type":"text", "text":"yes"}));
+    said["message"]["usage"] = json!({"input_tokens":5});
+    f.add(said);
+    let context = f.context("a1.0");
+    assert_eq!(context["tokens"], Value::Null);
+    assert_eq!(context["attached"]["items"][0]["path"], long);
+    let most = json!({"input_tokens":u64::MAX, "cache_read_input_tokens":1, "output_tokens":1});
+    assert_eq!(super::context::usage(&most), None);
+}
+
+#[test]
 fn a_worker_and_another_harness_have_a_context_too() {
     let f = Fixture::new("claude");
     long(&f);

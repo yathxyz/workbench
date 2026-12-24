@@ -3,13 +3,13 @@ import type { TreeNode } from './agent-tree-page';
 
 // What the model had in front of it at an entry (§3.8.3), as the session's records say.
 interface Context {
-  last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
+  revision: string; last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
   tokens?: { input: number; output: number; node: number };
   attached: { total: number; items: { kind: 'instructions' | 'skill' | 'file'; path: string }[] };
-  compacted?: { node: number; entries: number; trigger?: string; tokensBefore?: number; tokensAfter?: number };
+  compacted?: { node: number; entries?: number; trigger?: string; tokensBefore?: number; tokensAfter?: number };
   unknown?: string;
 }
-export type ReadContext = (query: { context: number; after?: number }) => Promise<Context>;
+export type ReadContext = (query: { context: number; after?: number; revision?: string }) => Promise<Context>;
 
 const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -19,7 +19,7 @@ function facts(c: Context): HTMLElement[] {
   const gone = c.compacted;
   if (gone) {
     const size = gone.tokensBefore && gone.tokensAfter ? `, ${gone.tokensBefore.toLocaleString()} → ${gone.tokensAfter.toLocaleString()} tokens` : '';
-    line(`${count(gone.entries, 'earlier entry was', 'earlier entries were')} compacted into a summary at #${gone.node}${size}`);
+    line(`${gone.entries === undefined ? 'Earlier entries were' : count(gone.entries, 'earlier entry was', 'earlier entries were')} compacted into a summary at #${gone.node}${size}`);
   }
   if (c.attached.total) {
     const more = el('details'), list = el('ul');
@@ -58,6 +58,6 @@ export async function contextBox(node: TreeNode, read: ReadContext, close: () =>
     ? `after #${last.id}, where the round of #${node.id} ends` : `after #${node.id}`;
   head.append(el('strong', '', 'What the model had here'), el('span', 'muted', context.unknown ? '' : where), shut);
   box.append(head, ...(context.unknown ? [el('div', '', `Not known: ${context.unknown}.`)]
-    : [entries(context, after => read({ context: node.id, after })), ...facts(context)]));
+    : [entries(context, after => read({ context: node.id, after, revision: context.revision })), ...facts(context)]));
   return box;
 }

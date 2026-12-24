@@ -1,7 +1,7 @@
 //! What the model had in front of it at an entry.
 //! The index knows only how the records follow each other; the rest is read from them
 //! when someone asks.
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -16,12 +16,14 @@ use crate::observed::excerpt;
 
 /// Of what was attached, the newest.
 const ATTACHED_MAX: usize = 64;
+/// The longest path that Linux takes.
+const PATH_MAX: usize = 4096;
 
 /// A record that has an id, in the order of the file.
 pub(super) struct Record {
     /// The record it continues.
     pub before: Option<usize>,
-    /// It names one that is not in the file.
+    /// It names one that is not in the file, or that could not be read.
     pub broken: bool,
     pub what: What,
     pub start: u64,
@@ -57,7 +59,7 @@ impl What {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub(super) struct Attached {
     kind: &'static str,
     path: String,
@@ -65,7 +67,10 @@ pub(super) struct Attached {
 
 fn attached(a: &Value) -> Vec<Attached> {
     let one = |kind, path: &Value| {
-        key(path).map(|path| Attached {
+        let path = path
+            .as_str()
+            .filter(|p| !p.is_empty() && p.len() <= PATH_MAX);
+        path.map(|path| Attached {
             kind,
             path: path.to_owned(),
         })
@@ -99,8 +104,9 @@ pub(super) struct Compacted {
     node: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<u64>,
-    /// Entries of this conversation that the model no longer had.
-    entries: usize,
+    /// Entries that the model had before it and no longer after it, where that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entries: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trigger: Option<String>,
     #[serde(rename = "tokensBefore", skip_serializing_if = "Option::is_none")]
@@ -126,6 +132,13 @@ pub(super) struct Context {
 }
 
 const GONE: &str = "what was before it is not in the transcript";
+const RUNNING: &str = "it was added to a running turn; choose the entry before or after it";
+
+/// The records that count, and the last compaction with what is stored of it.
+struct Held {
+    records: BTreeSet<usize>,
+    compaction: Option<(usize, Value)>,
+}
 
 impl Index {
     fn value(&self, file: &File, record: usize) -> io::Result<Value> {
@@ -150,6 +163,12 @@ impl Index {
         }
     }
 
+    /// The call that a record gives the result of.
+    fn answers(&self, record: usize) -> Option<usize> {
+        let n = self.rows[self.records[record].rows.clone()].first()?;
+        n.parent.filter(|_| n.kind == Kind::Result)
+    }
+
     /// The end of the round a record belongs to: the model is asked again only when every
     /// call has its result.
     fn closed(&self, record: usize) -> Result<usize, &'static str> {
@@ -159,6 +178,13 @@ impl Index {
         let open = |n: &Node| n.step == Some(round) && n.kind == Kind::Tool && n.state.is_none();
         if self.rows[round - 1..].iter().any(open) {
             return Err("a call of that round has no result yet");
+        }
+        let mut answered = HashSet::new();
+        let mut results = (0..self.records.len())
+            .filter(|&r| self.round(r) == Some(round))
+            .filter_map(|r| self.answers(r));
+        if !results.all(|call| answered.insert(call)) {
+            return Err("a call of that round has more than one result");
         }
         let end = (record..self.records.len()).rfind(|&r| self.round(r) == Some(round));
         Ok(end.unwrap_or(record))
@@ -170,7 +196,9 @@ impl Index {
         let Some(record) = self.record_of(id) else {
             return Err("nothing is stored for it");
         };
-        let last = if self.rows[id - 1].kind == Kind::Turn {
+        // All the parts of a message are the owner's when its first is.
+        let own = self.rows[self.records[record].rows.start].kind == Kind::Turn;
+        let last = if own {
             let mut before = self.back(Some(record)).skip(1);
             let said = before.find(|&r| !self.records[r].rows.is_empty());
             let first = said.is_none();
@@ -180,8 +208,9 @@ impl Index {
             said
         } else if self.records[record].what == What::Boundary {
             // The boundary itself holds nothing.
-            let summary =
-                (record + 1..self.records.len()).find(|&r| self.records[r].what == What::Summary);
+            let summary = (record + 1..self.records.len())
+                .take_while(|&r| self.records[r].what != What::Boundary)
+                .find(|&r| self.records[r].what == What::Summary);
             Some(summary.ok_or("its summary is not in the transcript")?)
         } else {
             Some(record)
@@ -190,22 +219,33 @@ impl Index {
             Some(What::Boundary) => return Err(GONE),
             // No record says between which of the running turn's requests it came.
             Some(What::Attachment | What::Other) => {
-                return Err("it was added to a running turn; choose the entry before or after it");
+                return Err(RUNNING);
             }
             _ => {}
         }
-        last.map(|r| self.closed(r)).transpose()
+        let last = last.map(|r| self.closed(r)).transpose()?;
+        if own && last.is_some_and(|last| last > record) {
+            return Err(RUNNING);
+        }
+        Ok(last)
     }
 
     /// The records of a line, with everything of its rounds up to `last`: calls made at
     /// once can stand beside the line.
     fn rounded(&self, mut line: BTreeSet<usize>, last: usize) -> BTreeSet<usize> {
         let rounds: BTreeSet<usize> = line.iter().filter_map(|&r| self.round(r)).collect();
-        line.extend((0..=last).filter(|&r| self.round(r).is_some_and(|n| rounds.contains(&n))));
+        // Another result of the same call stands on a path that was left.
+        let answered: HashSet<usize> = line.iter().filter_map(|&r| self.answers(r)).collect();
+        let beside = |&r: &usize| {
+            self.round(r).is_some_and(|n| rounds.contains(&n))
+                && self.answers(r).is_none_or(|call| !answered.contains(&call))
+        };
+        line.extend((0..=last).filter(beside));
         line
     }
 
-    pub fn context(&self, file: &File, last: Option<usize>) -> io::Result<Context> {
+    /// None when a record that counts is not there.
+    fn held(&self, file: &File, last: Option<usize>) -> io::Result<Option<Held>> {
         let mut held = BTreeSet::new();
         let mut compaction = None;
         let mut kept_from = None;
@@ -217,18 +257,52 @@ impl Index {
             }
             held.insert(r);
             if Some(r) == kept_from {
+                kept_from = None;
                 break;
             }
             let compacts = matches!(self.records[r].what, What::Compaction | What::Boundary);
             if compacts && compaction.is_none() {
                 let row = self.value(file, r)?;
                 kept_from = known(&row["firstKeptEntryId"]);
+                if kept_from.is_none() && !row["firstKeptEntryId"].is_null() {
+                    return Ok(None);
+                }
                 let kept = &row["compactMetadata"]["preservedMessages"]["uuids"];
-                held.extend(kept.as_array().into_iter().flatten().filter_map(known));
+                for id in kept.as_array().into_iter().flatten() {
+                    let Some(r) = known(id) else {
+                        return Ok(None);
+                    };
+                    held.insert(r);
+                }
                 compaction = Some((r, row));
             }
+            if self.records[r].broken && (compaction.is_none() || kept_from.is_some()) {
+                return Ok(None);
+            }
         }
-        let held = last.map_or_else(BTreeSet::new, |last| self.rounded(held, last));
+        // What it kept is not on this path.
+        if kept_from.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(Held {
+            records: last.map_or_else(BTreeSet::new, |last| self.rounded(held, last)),
+            compaction,
+        }))
+    }
+
+    /// What counts up to the record `last`, or why that is not known.
+    pub fn context(
+        &self,
+        file: &File,
+        last: Option<usize>,
+    ) -> io::Result<Result<Context, &'static str>> {
+        let Some(Held {
+            records: held,
+            compaction,
+        }) = self.held(file, last)?
+        else {
+            return Ok(Err(GONE));
+        };
         let rows = |r: usize| self.records[r].rows.clone().map(|i| i + 1);
         let entries = held.iter().flat_map(|&r| rows(r)).collect();
 
@@ -250,44 +324,47 @@ impl Index {
             }
         }
 
+        let mut seen = HashSet::new();
         let mut attachments: Vec<Attached> = Vec::new();
         for &r in held.iter().rev() {
             if self.records[r].what == What::Attachment {
                 for a in attached(&self.value(file, r)?["attachment"]) {
-                    if !attachments.contains(&a) {
+                    if seen.insert(a.clone()) && seen.len() <= ATTACHED_MAX {
                         attachments.push(a);
                     }
                 }
             }
         }
-        let total = attachments.len();
-        attachments.truncate(ATTACHED_MAX);
 
+        let before = match &compaction {
+            Some((r, _)) => self.held(file, self.records[*r].before)?,
+            None => None,
+        };
         let compacted = compaction.and_then(|(r, row)| {
             let node = rows(r).next()?;
-            let line = self.back(self.records[r].before).collect();
             let facts = &row["compactMetadata"];
             let number = |a: &Value, b: &Value| a.as_u64().or(b.as_u64());
             Some(Compacted {
                 node,
                 at: self.rows[node - 1].at,
-                entries: (self.rounded(line, r).difference(&held))
-                    .map(|&r| self.records[r].rows.len())
-                    .sum(),
+                entries: before.map(|b| {
+                    let gone = b.records.difference(&held);
+                    gone.map(|&r| self.records[r].rows.len()).sum()
+                }),
                 trigger: facts["trigger"].as_str().map(|s| excerpt(s, 32)),
                 before: number(&facts["preTokens"], &row["tokensBefore"]),
                 after: facts["postTokens"].as_u64(),
             })
         });
-        Ok(Context {
+        Ok(Ok(Context {
             entries,
             tokens,
             attached: Attachments {
-                total,
+                total: seen.len(),
                 items: attachments,
             },
             compacted,
-        })
+        }))
     }
 
     pub fn last_row(&self, record: usize) -> Option<&Node> {
@@ -296,8 +373,12 @@ impl Index {
 }
 
 /// Everything a request carried, cached or not, and what came back.
-fn usage(u: &Value) -> Option<(u64, u64)> {
-    let sum = |names: &[&str]| names.iter().filter_map(|n| u[n].as_u64()).sum::<u64>();
+pub(super) fn usage(u: &Value) -> Option<(u64, u64)> {
+    let sum = |names: &[&str]| {
+        let mut known = names.iter().filter_map(|n| u[n].as_u64());
+        let first = known.next()?;
+        known.try_fold(first, u64::checked_add)
+    };
     let input = sum(&[
         "input_tokens",
         "cache_creation_input_tokens",
@@ -306,5 +387,8 @@ fn usage(u: &Value) -> Option<(u64, u64)> {
         "cacheRead",
         "cacheWrite",
     ]);
-    (input > 0).then(|| (input, sum(&["output_tokens", "output"])))
+    Some((
+        input.filter(|n| *n > 0)?,
+        sum(&["output_tokens", "output"])?,
+    ))
 }

@@ -326,6 +326,7 @@ impl Index {
                 }
                 None if self.skipped => {
                     self.skipped = false;
+                    broken = true;
                     self.last
                 }
                 None => {
