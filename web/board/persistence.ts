@@ -14,7 +14,7 @@ import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
 import { appPath } from '../core/urls';
-import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
+import { frBufNow, frInline, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
@@ -194,7 +194,19 @@ export function registerBoardRecovery(): void {
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
 const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v) : v));
-const snapOnly = (json: string): boolean => FR.on && SAVE.lastJson != null && noSnap(json) === noSnap(SAVE.lastJson);
+// So does a page both tabs moved to the same file (frAdopt), if this tab moved it as it was last saved and still holds it:
+// the file has that text, and only this tab's link to it is unsaved.
+function nothingToLose(json: string, theirs: Board): boolean {
+  if (!FR.on || SAVE.lastJson == null) return false;
+  const own: Board = JSON.parse(json), was: Board = JSON.parse(SAVE.lastJson);
+  for (const [id, n] of Object.entries(own.nodes)) {
+    const old = was.nodes[id], other = theirs.nodes?.[id], hold = FR.hold.get(id);
+    if (n.kind !== 'buffer' || !n.buf || old?.kind !== 'buffer' || old.buf || other?.kind !== 'buffer'
+      || hold?.buf !== n.buf || other.buf !== n.buf || hold.from !== frInline(old)) continue;
+    delete n.buf; delete old.text; delete old.anchors;
+  }
+  return noSnap(JSON.stringify(own)) === noSnap(JSON.stringify(was));
+}
 // /rpc board{etag}: another tab or device saved (F-A7). Each (re)connect brings one with the board's tag then, which
 // catches a save made before this tab's /rpc was subscribed: after its boot GET, or while it was disconnected.
 export async function boardChanged(etag: string | null): Promise<void> {
@@ -242,7 +254,7 @@ async function verifyBoard(approved?: string): Promise<void> {
     return;
   }
   const json = serialize();
-  if (approved || ((saveT !== null || SAVE.pending) && json !== SAVE.lastJson && !snapOnly(json))) {
+  if (approved || ((saveT !== null || SAVE.pending) && json !== SAVE.lastJson && !nothingToLose(json, b.body!))) {
     SAVE.paused = 'conflict'; return conflictBar(b.etag);
   }
   if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
@@ -250,7 +262,8 @@ async function verifyBoard(approved?: string): Promise<void> {
   SAVE.pending = false;
   if (SAVE.err) barClear('save'); SAVE.err = 0;
   boardAdopt(b.body!); setBoardEtag(b.etag);
-  // snapOnly() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
+  if (FR.hold.size) frRelease(SAVE.lastJson!);   // their save carries the link a page of this tab waited for
+  // nothingToLose() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
   // fewer (only the pages it had open) is made to follow them here, and saved.
   if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }
 }
