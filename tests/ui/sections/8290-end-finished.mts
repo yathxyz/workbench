@@ -31,8 +31,9 @@ await section('N89 end a finished session from its row', async () => {
     seen.reported = await offered('working', false);
     await report('Stop', { last_assistant_message: 'All done.' });
     seen.stopped = await offered('turn_ended', true);
+    // Grouping and back draws the rows at once.
     const left = await page.evaluate(([id, sid]) => {
-      const C = window.__canvas, o = C.OBS[id!], s = C.SESS[sid!], was = s.state, shown = () => { C.meshRender(); return !document.querySelector<HTMLElement>(`#mesh-list .mesh-row[data-id="${id}"] .mesh-end`)!.hidden; };
+      const C = window.__canvas, o = C.OBS[id!], s = C.SESS[sid!], was = s.state, shown = () => { window.L.call('wb-agents-group'); window.L.call('wb-agents-group'); return !document.querySelector<HTMLElement>(`#mesh-list .mesh-row[data-id="${id}"] .mesh-end`)!.hidden; };
       o.status!.left = true; const during = shown(); delete o.status!.left;
       s.state = 'running'; const ahead = shown(); s.state = was;
       return [during, ahead, shown()];
