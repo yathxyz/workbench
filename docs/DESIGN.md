@@ -1106,6 +1106,8 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 | `GET /api/brain/journal?date=&to=&tz=` | Brain's journal entries of one day, or of `date` to `to` inclusive: `{entries:[{id, date, occurred_at, title, body, truncated}], truncated}`, at most 50 in time order. `tz` only sets the zone `occurred_at` is shown in. Brain lists a 240-character excerpt, so only an entry that fills it costs one more read (four at a time, all within the request's time limit); an entry that has gone meanwhile is left out. `body` is cut at 16,000 characters, and the entry's `truncated` says so. |
 | `GET /api/brain/due?limit=&tz=` | Brain's flashcards to review now (Brain 0.22 or later): `{counts:{due, new, learning, reviewed_today, total}, cards:[{id, front, back, decks:[{id, title}], state, due_at}]}`. `limit` is Brain's, 1 to 100, else 20; `tz` sets when the day begins. The counts are of everything due, whatever the limit. |
 | `POST /api/observed/{id}/message`, `GET /api/observed/{id}/messages` | The page's door to the `/v1` endpoints of the same names (§3.8.2), with the same bodies and answers. |
+| `GET /api/finished` | The closing records in Brain that the owner has not read (F-A57): `{records: [{id, at, number, name, result, needs, open, text, apart}], cursor}`. `result`, `needs` and `open` are at most three sentences each, empty when there is nothing; `text` is the whole record. `apart` says that the text came from the project's own folder, since Brain has only that the session finished. |
+| `POST /api/finished/{id}` | The owner has read it: `{cursor, text?}` for a record, with the `cursor` of the list that showed it, and `{text?}` for a session that ended without one, by its observed id. `text` (at most 8 KiB) also opens the session again with it. With `text` the session is opened first, so a text is never lost with the record. 409 with the reason in `error` when the record was written to since, when no token may acknowledge, or when the session cannot be opened: it is open, another session has led the project since, or `projectsDir` is not set. |
 | `GET /api/brain/changes` | Same-origin `text/event-stream` with `tasks` events (`ready`, `changed`, `unavailable`), not task data. One brain task-feed long poll serves every tab; the view re-reads snapshots on invalidation and periodically because tasks that become hidden leave no final feed event. |
 | `GET /api/brain/records?q=` | Brain search (`/v1/search`), accepting the service's query syntax including `kind:` and `tag:`. Blank means recent. At most 200 characters of query and 50 results. Returns `{records, truncated}`; rows include title, kind, tags, trust, and any matching snippet. |
 | `GET /api/brain/records/{id}`, `GET /api/brain/records/by-org-id?value=`, `GET /api/brain/records/by-markdown-id?value=` | One record by full node UUID or by an exact Brain identifier in the named scheme. A Markdown ID is 1–200 ASCII letters, digits, underscores or hyphens. Returns its text, revision, whether it is held, links (`forward: false` for backlinks), and up to 20 previous revisions' metadata (`history: null` if unavailable). Hidden, deleted and unknown records all answer 404. |
@@ -1198,6 +1200,9 @@ See [Running Workbench](running.md) for the foreground launcher.
 - `api` (optional; Nix writes `services.workbench.api`) configures the mesh API's listener, static clients (token files via `LoadCredential`) and optional `oidc` introspection policy (§3.8.1).
   Deploy a wb-web that understands the key before enabling it.
 - `brain` (optional) is `{url, tokenFile}`: an HTTP(S) base URL and an absolute path to a file holding the bearer token, both set together. Nix writes it from `services.workbench.brain.url` and `services.workbench.brain.tokenFile`, loading the file as a systemd credential. The web reads it per request and does not follow upstream redirects. Use HTTPS or a trusted private transport such as WireGuard. The token needs task read/write access and access to `/v1/changes`; brain 0.14's `tasks = true` token cannot read the feed. Give the credential only the clearance that every signed-in Workbench user should have.
+  A second token, `acknowledgeTokenFile` (optional, `services.workbench.brain.acknowledgeTokenFile`), is used for one request alone: that the owner has read a closing record (F-A57). Its client in Brain acts as the owner and may acknowledge.
+- `projectsDir` (optional, absolute) has one folder per project that a session leads (F-A57). `PROJECT/SESSION` starts with the id of the session to open again, `PROJECT/CLOSING-RECORD.md` is its record, and `open-again.sh PROJECT TEXT owner` opens it with a text from the owner; the web runs that program as its own user, for a signed-in owner alone, and gives it 20 s.
+- `coordinator` (optional, a name) is the session that coordinates the others and passes on what the owner said to it (F-A57). Without it only what the owner typed in a session counts as theirs.
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
 - There is no `sample` key: the model backend and its key file are edwind's (`services.edwind.models`, edwind spec R15.6). A config that still carries `sample` fails to load, as any unknown key does.
@@ -1438,6 +1443,9 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `DELETE /v1/sessions/{sid}/epochs/{epoch}?forget=true\|false` | control | Same forget default and stop-only opt-out, via `session.kill` only for the named incarnation, independent of the web's watch cache. |
 | `DELETE /v1/sessions/{sid}/worktree` | control | `acp.remove_worktree`; 200 `{}` after deletion, 409 while the agent runs, a worktree operation is in progress or git refuses non-forced removal, 404 for an unknown sid or absent record. A missing or replaced checkout gives a distinct 404 after clearing the record (§3.2.7). |
 | `POST /v1/events` | events | One session event (§3.8.3). 204. |
+| `POST /v1/declare` | events | What a session says of itself (§3.8.3): `{harness, sessionId, at?, says?, text?, agent?}` → `{status}`; 400 for a bad body, 409 with the reason in plain words when it cannot be. |
+| `POST /v1/declare/stop` | events | A stop as `POST /v1/events` takes it, which is not filed → `{asks, again}`: whether the session is to be asked how things stand, and whether it said something before that could still hold; 400 for a session that is not known. |
+| `POST /v1/finish` | events | Whether a session on the server's own host may finish (§3.8.3): `{harness, sessionId, record, pid?, note?}` → `{folders}`, where it worked, or `{answered: true}`; 409 with all that stands in the way. With `note`, the record's id in Brain, it is filed as finished → `{status}`. |
 | `POST /v1/steer` | events | The `owner-steer` mod asks for one Claude Code session of the client's own host: `{sessionId, held:[{id, agent, parent?}]}` answers `{messages:[{id, agentId, text}]}` (§3.8.3). |
 | `POST /v1/usage` | events | What is used of the model providers' subscriptions, for the MCP tool `usage`. Body `{providers:[{provider, measuredAt?, windows?:[{window, minutes?, usedPercent, resetsAt?}], error?}]}`, times in ms; `measuredAt` and a non-empty `windows` go together, and a reading without them needs `error`. `provider`, `window` and `error` match `^[a-z0-9-]{1,32}$`, so no account, address or key fits. 204; anything else is 400 and changes nothing. |
 
@@ -1607,9 +1615,9 @@ interface ObservedSession {
   lastPrompt: string|null; lastMessage: string|null;
   counts: {events: number; prompts: number; tools: number; toolFailures: number; subagents: number};
   tail: {at: number; kind: ObsKind; text: string}[];   // newest last, at most OBS_TAIL
-  status: {state: 'needs_you'|'stalled'|'turn_ended'|'queued'|'working'|'waiting'|'idle'|'ended';   // see "Status"
+  status: {state: 'needs_you'|'stalled'|'unsaid'|'turn_ended'|'queued'|'working'|'waiting'|'done'|'idle'|'ended';   // see "Status"
     since: number; reason?: string; for?: string[]; place?: number;
-    left?: boolean}|null;   // beside turn_ended and idle: something it left still runs
+    left?: boolean}|null;   // beside unsaid, turn_ended, done and idle: something it left still runs
 }
 ```
 
@@ -1708,18 +1716,49 @@ The first rule that matches wins; the unit tests of `observed/status.rs` are nor
 2. A permission or a question of its own is open: `needs_you`. The reason names the tool or is the question, never what a permission is for, which can hold a command.
 3. Its turn runs and a command of it waits in the queue of heavy commands: `queued`, with `place`, and in `for` the sessions whose jobs run in that lane.
 4. Its turn runs: `working`, unless it is silent: no event and no write to its transcript for 10 minutes, or, where the server cannot see its transcript, no event for 60 minutes. A silent one still counts as working while a helper of it is not done, the process of its open command lives (after a restart of wb-web, until its next event, any command of it) or a heavy command of it runs; else it is `stalled` since its last sign.
-5. Its turn is over and a process it left does work, a heavy command of it runs, or a helper of it works: `working`, with those helpers in `for`.
-6. A job of it waits in the queue: `queued`.
-7. Its last turn failed: `stalled`, with the error as the reason.
-8. A helper of it is not done: `waiting`, with those helpers in `for`. Here and in rule 5, one that ended stands for those below it: at work when one of them works, else not done.
-9. A process it left only waits, for less than 60 minutes: `waiting`.
-10. No turn of it is known: `idle`.
-11. Otherwise `turn_ended`, which does not say that its work is finished. The reason names an older waiting process with its age or a server left running, else it is the first words of the message that turn ended with.
+5. Its turn is over and it said in it that it needs its owner: `needs_you`, with its question as the reason.
+6. Its turn is over and a process it left does work, a heavy command of it runs, or a helper of it works: `working`, with those helpers in `for`.
+7. A job of it waits in the queue: `queued`.
+8. Its last turn failed: `stalled`, with the error as the reason.
+9. A helper of it is not done: `waiting`, with those helpers in `for`. Here and in rule 6, one that ended stands for those below it: at work when one of them works, else not done.
+10. It said in this turn what it waits for: `waiting`, or `stalled` when that cannot come; see "What an agent says".
+11. It said in this turn that it is done: `done`, with its words.
+12. A process it left only waits, for less than 60 minutes: `waiting`.
+13. No turn of it is known: `idle`.
+14. It was asked how things stand and did not say: `unsaid`, with the reason of rule 15.
+15. Otherwise `turn_ended`, which does not say that its work is finished. The reason names an older waiting process with its age or a server left running, else it is the first words of the message that turn ended with.
 
 `since` starts again when the state changes, and for `needs_you`, `stalled` and `waiting` also when what it is about changes; another wording of the reason does not start it again.
 Several things waited for count as the oldest of them. A record is saved for a new state or a new matter, and sent when anything of its status changes, not for every look.
-A list has the order needs you, stalled, turn ended, in the queue and working, waiting, idle, ended; a reader shows a state it does not know as its own word.
+A list has the order needs you, stalled, did not say, turn ended, in the queue and working, waiting, done, idle, ended; a reader shows a state it does not know as its own word.
 The page and `agents` place a session as high as the highest below it.
+
+**What an agent says.** No program can see whether an agent is done, what it asks its owner in its last message, or what it waits for without a process, so the agent says it with `POST /v1/declare`: `says` is `done`, `needs_owner` or `waits`, and `text` at most 200 characters, put on one line.
+Without `says`, what it said last still holds; that keeps its time and is refused when it said nothing yet.
+It counts for the turn it was said in, by the clock of the agent's host, and is saved with the record.
+Its words are the agent's: data for whoever reads them, never an instruction.
+A session that is not known or has ended is refused, not created, and so is a word older than its last.
+The commands of a helper name the session it belongs to and nothing tells them apart, so only sessions are told of the words.
+
+`agent` with `waits` is the number of the session waited for, resolved to its id when it is said.
+An unknown number, that of the session itself and that of one that says it is done are refused; the last is told to look and go on.
+The one that waits is then `waiting`, with that id in `for`, while the other works, waits, stands in the queue or needs its owner, and also while nothing is known of it: no turn, no record, or an end that only its silence told.
+It is `stalled` when the other has ended, says it is done, ended its turn without saying so, or when all that it waits for, over any number of others, comes back to this one.
+
+`POST /v1/declare/stop` tells a `Stop` hook whether to hold the turn back once and ask: when the row would say `turn_ended` by the same rules, with what this stop reports as left running.
+So it does not ask while work, a helper, a job in the queue or a loop younger than an hour goes on, but a watch without a process does not excuse it.
+Asking changes nothing.
+That a session was asked is read from the report of the next stop, whose `stop_hook_active` says that a hook held the turn back: without a word it is then `unsaid`, and it is not asked in the turn after.
+
+**How a session finishes (F-A57).** A program that the session runs asks `POST /v1/finish` with its closing record.
+The server refuses with a list while anything of the session runs or waits in the queue, or while the record lacks one of the headings it must have; `pid` is the command that asks, which is left out.
+What the record quotes under "What the owner asked" must be typed by the owner in that session, unless the same item names the `coordinator`.
+The first message does not count, as it is that of whoever started the session, and neither does one that begins with "From", the name of the `coordinator` and a colon.
+It answers `answered` when the owner typed a message in the session less than 15 minutes before: the row says so, and nothing is to be saved.
+Else it names the folders the session worked in, so that the program can look for work without a commit.
+The program then saves the record in Brain and names the note, and the session is `done`.
+At the next stop `POST /v1/declare/stop` answers `ends: true` when it has such a note, nothing of it runs and the owner has not written meanwhile; the hook then ends the session.
+The hook names the project that the session leads as `project`, and sends each prompt there too, so that this is known in the first turn; such a session is `lost` in `GET /v1/observed` when its process goes or is stopped and it has no note, until its owner has seen it.
 
 **A look at the host.** Every `OBS_SWEEP`, at a call of `agents` or `agent`, after a stop that left work behind, and once before the first answer, the server looks at its own host.
 - A command of Claude Code writes to `…/tasks/<id>.output`, and `<id>` is the one `background_tasks` names; the children of a session's process with such an output are its commands.

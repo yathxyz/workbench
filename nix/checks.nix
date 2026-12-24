@@ -428,6 +428,8 @@ in
         brainMissingToken = [ "services.workbench.brain.url and brain.tokenFile must be set together" ];
         brainBadOrigin = [ "services.workbench.brain.url must be an absolute HTTP(S) base URL" ];
         brainRelativeToken = [ "services.workbench.brain.tokenFile must be an absolute path string" ];
+        brainAcknowledge = [ ];
+        brainAcknowledgeAlone = [ "services.workbench.brain.acknowledgeTokenFile must be" ];
       };
       systems = lib.mapAttrs (_: evaluate) {
         valid = { };
@@ -561,6 +563,16 @@ in
           url = "https://brain.example.org";
           tokenFile = "secrets/workbench-brain";
         };
+        brainAcknowledge.services.workbench = {
+          projectsDir = "/home/dev/projects";
+          coordinator = "Ada";
+          brain = {
+            url = "https://brain.example.org";
+            tokenFile = "/run/secrets/workbench-brain";
+            acknowledgeTokenFile = "/run/secrets/workbench-brain-acknowledge";
+          };
+        };
+        brainAcknowledgeAlone.services.workbench.brain.acknowledgeTokenFile = "/run/secrets/workbench-brain-acknowledge";
       };
       got = lib.mapAttrs (
         _: sys:

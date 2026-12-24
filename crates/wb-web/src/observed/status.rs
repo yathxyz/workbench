@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::look::{Command, Does, Seen};
-use super::{Entry, ObsKind, ObservedSession, PendingKind, Turn, excerpt};
+use super::word::Says;
+use super::{EndReason, Entry, ObsKind, ObservedSession, PendingKind, Turn, excerpt};
 use crate::queue::{self, JobState, Waiting};
 
 /// How long a session at work may give no sign of life: one whose transcript is seen to
@@ -29,14 +30,25 @@ const WORDS_MAX: usize = 120;
 pub enum Is {
     NeedsYou,
     Stalled,
+    /// Its turn is over, and it was asked how things stand and did not say.
+    Unsaid,
     /// Its turn is over, and nothing shows more than that.
     TurnEnded,
     Queued,
     Working,
     Waiting,
+    /// It said so.
+    Done,
     /// No turn of it is known.
     Idle,
     Ended,
+}
+
+impl Is {
+    /// Whether nothing is known to come of it.
+    pub fn rests(self) -> bool {
+        matches!(self, Is::Unsaid | Is::TurnEnded | Is::Done | Is::Idle)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,7 +63,7 @@ pub struct Status {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
-    /// Beside `TurnEnded` and `Idle`: something it left still runs.
+    /// Beside a state that rests: something it left still runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
 }
@@ -130,14 +142,20 @@ pub(super) fn all<'a>(
         now,
         found: HashMap::new(),
         open: HashSet::new(),
+        by_id: &by_id,
     };
     for e in by_id.values() {
         rules.of(e);
     }
+    let stalled: Vec<_> = (by_id.iter())
+        .filter_map(|(id, e)| Some((*id, rules.stalls(e)?)))
+        .collect();
+    rules.found.extend(stalled);
     rules.found
 }
 
-struct Rules<'a> {
+struct Rules<'a, 'b> {
+    by_id: &'b HashMap<&'a str, &'a Entry>,
     keys: HashSet<&'a str>,
     kids: HashMap<&'a str, Vec<&'a Entry>>,
     queue: HashMap<String, Waiting>,
@@ -158,7 +176,7 @@ struct Left<'a> {
     serves: bool,
 }
 
-impl<'a> Rules<'a> {
+impl<'a> Rules<'a, '_> {
     fn of(&mut self, e: &'a Entry) -> Option<Is> {
         let id = e.s.id.as_str();
         if let Some(found) = self.found.get(id) {
@@ -180,7 +198,7 @@ impl<'a> Rules<'a> {
                     Some(_) => waiting.push(kid.s.id.clone()),
                     None => {}
                 },
-                Some(Is::TurnEnded | Is::Idle) | None => {}
+                Some(Is::Unsaid | Is::TurnEnded | Is::Done | Is::Idle) | None => {}
             }
         }
         let found = self.decide(e, working, waiting);
@@ -194,7 +212,7 @@ impl<'a> Rules<'a> {
     fn below(&self, e: &Entry) -> Option<Is> {
         let kids = self.kids.get(e.s.id.as_str()).into_iter().flatten();
         let all = kids.filter_map(|k| match self.found.get(k.s.id.as_str())?.state {
-            Is::TurnEnded | Is::Idle => None,
+            is if is.rests() => None,
             Is::Ended => self.below(k),
             Is::Working => Some(Is::Working),
             _ => Some(Is::Waiting),
@@ -227,6 +245,10 @@ impl<'a> Rules<'a> {
             return queued
                 .unwrap_or_else(|| self.running(e, !working.is_empty() || !waiting.is_empty()));
         }
+        let word = e.facts.word.now();
+        if let Some(asks) = word.filter(|w| w.says == Says::NeedsOwner) {
+            return Found::new(Is::NeedsYou, Some(asks.text.clone())).about("", Some(asks.since));
+        }
         let left = self.left(e);
         if !left.works.is_empty() || !working.is_empty() {
             let mut what = left.works;
@@ -246,6 +268,24 @@ impl<'a> Rules<'a> {
             return Found::new(Is::Waiting, helpers(waiting.len(), "not done"))
                 .of(waiting)
                 .about(oldest, None);
+        }
+        // One that is to end first shows what would be cut off.
+        let ends = word.is_some_and(|w| w.note.is_some());
+        let runs = !left.waits.is_empty() || left.serves;
+        let word = word.filter(|_| !ends || !runs);
+        if let Some(word) = word {
+            let is = match word.says {
+                Says::Done => Is::Done,
+                Says::Answered => Is::TurnEnded,
+                _ => Is::Waiting,
+            };
+            let about = word.agent.as_deref().unwrap_or_default();
+            let found = Found {
+                left: runs && is.rests(),
+                ..Found::new(is, Some(word.text.clone()))
+            };
+            let found = found.about(about, Some(word.since));
+            return found.of(word.agent.iter().cloned().collect());
         }
         let (young, old): (Vec<_>, Vec<_>) =
             (left.waits.into_iter()).partition(|(_, _, since)| self.now < since + LOOP);
@@ -276,10 +316,57 @@ impl<'a> Rules<'a> {
         } else {
             Some(reasons.join(", "))
         };
+        let state = if e.facts.word.silent() {
+            Is::Unsaid
+        } else {
+            Is::TurnEnded
+        };
         Found {
             left: running,
-            ..Found::new(Is::TurnEnded, reason)
+            ..Found::new(state, reason)
         }
+    }
+
+    /// Whether the wait of `e` for another session is `stalled`, once all are looked at:
+    /// nothing shows that it will come, or it is there and nothing told `e`. What is not
+    /// known leaves it waiting.
+    fn stalls(&self, e: &Entry) -> Option<Found> {
+        let word = e.facts.word.now()?;
+        let id = word.agent.as_ref()?;
+        let found = self.found.get(e.s.id.as_str())?;
+        if found.state != Is::Waiting || found.ids != [id.as_str()] {
+            return None;
+        }
+        let to = self.by_id.get(id.as_str())?;
+        let why = match self.found.get(id.as_str())?.state {
+            Is::Ended if to.s.end_reason != Some(EndReason::Silent) => "has ended",
+            Is::Done => "is done",
+            Is::Unsaid | Is::TurnEnded => "ended its turn without saying done",
+            Is::Waiting if self.circle(id, &e.s.id) => "waits for this one",
+            _ => return None,
+        };
+        let name = to.s.number.as_deref().unwrap_or("the other agent");
+        let reason = format!("{name} {why}: {}", word.text);
+        let stalled = Found::new(Is::Stalled, Some(reason)).of(vec![id.clone()]);
+        Some(stalled.about(format!("{why} {id}"), None))
+    }
+
+    /// Whether all that `from` waits for, over any number of others, comes back to `to`.
+    fn circle(&self, from: &str, to: &str) -> bool {
+        let (mut next, mut seen, mut back) = (vec![from], HashSet::new(), false);
+        while let Some(id) = next.pop() {
+            if id == to {
+                back = true;
+            } else if seen.insert(id) {
+                match self.found.get(id) {
+                    Some(f) if f.state == Is::Waiting && !f.ids.is_empty() => {
+                        next.extend(f.ids.iter().map(String::as_str));
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        back
     }
 
     fn running(&self, e: &Entry, helpers: bool) -> Found {
@@ -391,6 +478,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::Path;
+    use std::sync::Arc;
 
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -414,7 +502,9 @@ mod tests {
         let socket = "sl a b c\n 0: a b 0A 0 0 0 1000 0 55 1\n";
         fs::write(root.join("net/tcp"), socket).unwrap();
         fs::create_dir(dir.path().join("jobs")).unwrap();
-        let reg = Registry::load(dir.path(), "here", &root, T0, Default::default());
+        let numbers = Arc::new(crate::number::Numbers::load(dir.path()));
+        numbers.all(&[], &[]);
+        let reg = Registry::load(dir.path(), "here", &root, T0, numbers);
         let f = Fx { dir, reg };
         f.process(PID, 1, "claude", T0 - 1000, "/dev/null");
         f
@@ -479,9 +569,13 @@ mod tests {
             self.look_with(now, |_| transcript);
         }
 
-        fn status(&self, key: &str) -> Status {
+        fn record(&self, key: &str) -> ObservedSession {
             let id = id_of(&format!("here/claude/{key}"));
-            self.reg.get(&id).unwrap().status.unwrap()
+            self.reg.get(&id).unwrap()
+        }
+
+        fn status(&self, key: &str) -> Status {
+            self.record(key).status.unwrap()
         }
 
         fn is(&self, key: &str) -> (Is, u64, Option<String>) {
@@ -660,6 +754,74 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_finishes_ends_only_when_nothing_of_it_runs() {
+        let f = fx();
+        let key = "here/claude/s-1";
+        let prompt = |at| f.hook(at, "UserPromptSubmit", json!({"prompt": "go"}));
+        let stops = |at: u64, extra: Value| {
+            let mut payload = json!({"session_id": "s-1", "hook_event_name": "Stop"});
+            let more = extra.as_object().unwrap().clone();
+            payload.as_object_mut().unwrap().extend(more);
+            let event = json!({"harness": "claude", "at": at, "pid": PID, "payload": payload});
+            f.reg.stops("here", event, at).unwrap()
+        };
+        let finish = |at| {
+            f.reg
+                .finish(key, None, ("note-1".into(), "All piers".into()), (at, at))
+        };
+        prompt(T0);
+        f.task(20, "b1", "sleep", T0);
+        f.job(40, "s-1", "waiting", T0);
+        f.on(
+            "here",
+            "s-1",
+            T0 + 1,
+            "SubagentStart",
+            json!({"agent_id": "a1"}),
+        );
+        f.look(T0 + 2);
+        let runs = f.reg.unfinished(key, None).unwrap().1;
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        // Even the command that asks has a task, and does not stand in its own way.
+        assert_eq!(f.reg.unfinished(key, Some(20)).unwrap().1, runs[1..]);
+        assert!(finish(T0 + 3).unwrap_err().contains("the command b1"));
+
+        f.gone(20);
+        f.gone(21);
+        f.gone(40);
+        f.on(
+            "here",
+            "s-1",
+            T0 + 4,
+            "SubagentStop",
+            json!({"agent_id": "a1", "agent_type": "x"}),
+        );
+        f.look(T0 + 5);
+        assert_eq!(f.reg.unfinished(key, None).unwrap().1, [""; 0]);
+        assert_eq!(finish(T0 + 6).unwrap().state, Is::Working);
+        let end = stops(T0 + 7, json!({}));
+        assert_eq!((end.ends, end.asks), (true, false));
+        // Started since it finished: it does not end over it, and is asked.
+        f.task(20, "b2", "sleep", T0 + 7);
+        f.look(T0 + 8);
+        let end = stops(T0 + 8, left(&[("b2", "shell", "Wait for the ferry")]));
+        assert_eq!((end.ends, end.asks), (false, true));
+        // What it said in an earlier turn ends nothing, nor does saying it still holds.
+        f.gone(20);
+        f.gone(21);
+        prompt(T0 + 20);
+        f.look(T0 + 21);
+        assert!(!stops(T0 + 22, json!({})).ends);
+        f.reg.say(key, None, None, (T0 + 23, T0 + 23)).unwrap();
+        assert!(!stops(T0 + 24, json!({})).ends);
+        // One that its owner wrote to stays, and is not asked.
+        let answered = Some((Says::Answered, "answered you".to_owned()));
+        f.reg.say(key, answered, None, (T0 + 25, T0 + 25)).unwrap();
+        let end = stops(T0 + 26, json!({}));
+        assert_eq!((end.ends, end.asks), (false, false));
+    }
+
+    #[test]
     fn a_job_waits_in_the_queue_only_while_its_process_lives() {
         let f = fx();
         f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
@@ -835,6 +997,253 @@ mod tests {
         f.gone(31);
         again.look(None, |_| OwnFile::default(), later);
         assert_eq!(again.list()[0].status.as_ref().unwrap().state, Is::Stalled);
+    }
+
+    fn says(
+        f: &Fx,
+        sid: &str,
+        at: u64,
+        says: Says,
+        text: &str,
+        agent: Option<&str>,
+    ) -> Result<Status, String> {
+        let agent = agent.map(|n| crate::number::Number::read(n).unwrap());
+        let key = format!("here/claude/{sid}");
+        f.reg
+            .say(&key, Some((says, text.into())), agent.as_ref(), (at, at))
+    }
+
+    fn stop(at: u64, extra: Value) -> Value {
+        let mut payload = json!({"session_id": "s-1", "hook_event_name": "Stop"});
+        (payload.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        json!({"harness": "claude", "at": at, "payload": payload})
+    }
+
+    #[test]
+    fn what_it_says_holds_for_its_turn() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let status = says(&f, "s-1", T0 + 5, Says::Done, "Both pages work", None).unwrap();
+        assert_eq!(status.state, Is::Working);
+        // The report of the call that said so comes late.
+        f.hook(T0 + 4, "PreToolUse", json!({"tool_name": "Bash"}));
+        f.hook(T0 + 6, "Stop", json!({}));
+        assert_eq!(f.is("s-1"), (Is::Done, T0 + 5, some("Both pages work")));
+        f.hook(T0 + 10, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(T0 + 11, "Stop", json!({}));
+        assert_eq!(f.is("s-1").0, Is::TurnEnded);
+        // The same again keeps its time.
+        f.hook(T0 + 20, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.reg
+            .say("here/claude/s-1", None, None, (T0 + 21, T0 + 21))
+            .unwrap();
+        f.hook(T0 + 22, "Stop", json!({}));
+        assert_eq!(f.is("s-1"), (Is::Done, T0 + 5, some("Both pages work")));
+        // Work it left wakes it, without a prompt.
+        f.hook(T0 + 30, "PreToolUse", json!({"tool_name": "Read"}));
+        f.hook(T0 + 31, "Stop", json!({}));
+        assert_eq!(f.is("s-1").0, Is::TurnEnded);
+    }
+
+    #[test]
+    fn a_question_stands_before_work_and_done_after_it() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.task(20, "b1", "cargo", T0);
+        says(&f, "s-1", T0 + 1, Says::Done, "Built", None).unwrap();
+        f.hook(T0 + 2, "Stop", left(&[("b1", "shell", "Full check")]));
+        f.look(T0 + 3);
+        assert_eq!(f.is("s-1"), (Is::Working, T0 + 3, some("Full check")));
+        says(&f, "s-1", T0 + 4, Says::NeedsOwner, "Blue or green?", None).unwrap();
+        assert_eq!(f.is("s-1"), (Is::NeedsYou, T0 + 4, some("Blue or green?")));
+        // A loop is no reason to doubt that it is done.
+        f.gone(20);
+        f.gone(21);
+        f.task(30, "b2", "sleep", T0);
+        says(&f, "s-1", T0 + 5, Says::Done, "Built", None).unwrap();
+        f.hook(T0 + 6, "Stop", left(&[("b2", "shell", "Watch")]));
+        f.look(T0 + 7);
+        assert_eq!(f.is("s-1").0, Is::Done);
+        assert!(f.status("s-1").left);
+        f.hook(T0 + 8, "Stop", json!({}));
+        assert!(!f.status("s-1").left);
+    }
+
+    #[test]
+    fn a_stop_is_held_back_once_and_not_in_two_turns_in_a_row() {
+        let f = fx();
+        let asks = |at, extra| f.reg.stops("here", stop(at, extra), at).unwrap().asks;
+        assert!(f.reg.stops("here", stop(T0, json!({})), T0).is_err());
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        // Asking changes nothing, and does not need the report of the stop.
+        assert!(asks(T0 + 1, json!({})) && asks(T0 + 1, json!({})));
+        assert_eq!(f.is("s-1").0, Is::Working);
+        f.hook(T0 + 1, "Stop", json!({}));
+        assert!(asks(T0 + 1, json!({})));
+        f.hook(T0 + 2, "Stop", json!({"stop_hook_active": true}));
+        assert_eq!(f.is("s-1").0, Is::Unsaid);
+        f.hook(T0 + 10, "UserPromptSubmit", json!({"prompt": "go"}));
+        assert!(!asks(T0 + 11, json!({})));
+        f.hook(T0 + 11, "Stop", json!({}));
+        assert_eq!(f.is("s-1").0, Is::Unsaid);
+        f.hook(T0 + 20, "UserPromptSubmit", json!({"prompt": "go"}));
+        assert!(asks(T0 + 21, json!({})));
+        f.hook(T0 + 21, "Stop", json!({}));
+        // It answers while it is held back.
+        f.hook(T0 + 22, "PreToolUse", json!({"tool_name": "Bash"}));
+        says(&f, "s-1", T0 + 23, Says::Waits, "for the release", None).unwrap();
+        f.hook(T0 + 24, "Stop", json!({"stop_hook_active": true}));
+        assert_eq!(f.is("s-1"), (Is::Waiting, T0 + 23, some("for the release")));
+        f.hook(T0 + 30, "UserPromptSubmit", json!({"prompt": "go"}));
+        assert!(asks(T0 + 31, json!({})));
+        // It said so before another hook held it back.
+        says(&f, "s-1", T0 + 32, Says::Done, "All", None).unwrap();
+        f.hook(T0 + 33, "Stop", json!({}));
+        f.hook(T0 + 34, "PreToolUse", json!({"tool_name": "Read"}));
+        f.hook(T0 + 35, "Stop", json!({"stop_hook_active": true}));
+        assert_eq!(f.is("s-1").0, Is::Done);
+    }
+
+    #[test]
+    fn what_a_stop_leaves_running_need_not_be_said() {
+        let f = fx();
+        let asks = |at, extra| {
+            f.look(at);
+            f.reg.stops("here", stop(at, extra), at).unwrap().asks
+        };
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.task(30, "b2", "sleep", T0);
+        let tasks = [("m1", "monitor", "Watch"), ("b2", "shell", "Loop")];
+        assert!(!asks(T0 + 9, left(&tasks)));
+        f.hook(T0 + 9, "Stop", left(&tasks));
+        assert!(asks(T0 + 9 + LOOP, left(&tasks)));
+        // A heavy command counts at any age, in the queue and when it runs.
+        f.hook(T0 + 9 + LOOP, "Stop", left(&tasks));
+        for state in ["waiting", "running"] {
+            f.job(50, "s-1", state, T0 + 5000);
+            assert!(!asks(T0 + 3 * LOOP, left(&tasks)), "{state}");
+        }
+        f.gone(50);
+        f.gone(30);
+        f.gone(31);
+        // A watch alone has no process.
+        assert!(asks(T0 + 3 * LOOP, left(&tasks[..1])));
+        let helper = json!({"agent_id": "a1", "agent_type": "Explore"});
+        f.hook(T0 + 3 * LOOP, "SubagentStart", helper);
+        assert!(!asks(T0 + 3 * LOOP + 1, json!({})));
+    }
+
+    #[test]
+    fn a_wait_for_another_agent_goes_by_how_that_one_stands() {
+        let f = fx();
+        for sid in ["s-1", "s-2", "s-3"] {
+            f.on("here", sid, T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        }
+        let number = |sid: &str| f.record(sid).number.unwrap();
+        let (one, two, three) = (number("s-1"), number("s-2"), number("s-3"));
+        let waits = |sid, at, on: &str| says(&f, sid, at, Says::Waits, "the review", Some(on));
+        assert!(waits("s-1", T0 + 1, &one).unwrap_err().contains("itself"));
+        assert!(
+            waits("s-1", T0 + 1, "999")
+                .unwrap_err()
+                .contains("no live agent")
+        );
+        waits("s-1", T0 + 1, &two).unwrap();
+        f.hook(T0 + 2, "Stop", json!({}));
+        assert_eq!(f.is("s-1"), (Is::Waiting, T0 + 1, some("the review")));
+        assert_eq!(f.status("s-1").ids, [f.record("s-2").id]);
+        // One that asks its owner goes on some time, one that only stopped does not.
+        says(&f, "s-2", T0 + 3, Says::NeedsOwner, "Which?", None).unwrap();
+        f.on("here", "s-2", T0 + 4, "Stop", json!({}));
+        assert_eq!(f.is("s-1").0, Is::Waiting);
+        f.on(
+            "here",
+            "s-2",
+            T0 + 5,
+            "UserPromptSubmit",
+            json!({"prompt": "go"}),
+        );
+        f.on("here", "s-2", T0 + 6, "Stop", json!({}));
+        let why = |what: &str| some(&format!("{two} {what}: the review"));
+        assert_eq!(
+            f.is("s-1"),
+            (
+                Is::Stalled,
+                T0 + 6,
+                why("ended its turn without saying done")
+            )
+        );
+        // Two and three wait for each other; one waits for them.
+        f.on(
+            "here",
+            "s-2",
+            T0 + 7,
+            "UserPromptSubmit",
+            json!({"prompt": "go"}),
+        );
+        waits("s-2", T0 + 8, &three).unwrap();
+        waits("s-3", T0 + 8, &two).unwrap();
+        for sid in ["s-2", "s-3"] {
+            f.on("here", sid, T0 + 9, "Stop", json!({}));
+        }
+        let circle = some(&format!("{three} waits for this one: the review"));
+        assert_eq!((f.is("s-2").0, f.is("s-2").2), (Is::Stalled, circle));
+        assert_eq!((f.is("s-3").0, f.is("s-1").0), (Is::Stalled, Is::Waiting));
+        // Done, after the wait began.
+        f.on(
+            "here",
+            "s-2",
+            T0 + 20,
+            "UserPromptSubmit",
+            json!({"prompt": "go"}),
+        );
+        says(&f, "s-2", T0 + 21, Says::Done, "Reviewed", None).unwrap();
+        f.on("here", "s-2", T0 + 22, "Stop", json!({}));
+        assert_eq!(
+            (f.is("s-1").0, f.is("s-1").2),
+            (Is::Stalled, why("is done"))
+        );
+        assert!(waits("s-1", T0 + 30, &two).unwrap_err().contains("go on"));
+        let again = f.reg.say("here/claude/s-1", None, None, (T0 + 31, T0 + 31));
+        assert!(again.unwrap_err().contains("go on"));
+        assert!(says(&f, "s-1", T0, Says::Done, "All", None).is_err());
+        f.on("here", "s-2", T0 + 40, "SessionEnd", json!({}));
+        assert_eq!(f.is("s-1").2, why("has ended"));
+    }
+
+    #[test]
+    fn a_worker_that_waits_for_the_one_that_waits_for_it_is_stalled() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let start = |sid: &str| {
+            json!({"harness": "claude", "at": T0, "pid": PID,
+                "parent": {"harness": "claude", "session_id": "s-1"},
+                "payload": {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "go"}})
+        };
+        for sid in ["s-2", "s-3"] {
+            f.reg.ingest("here", start(sid), T0).unwrap();
+        }
+        let (one, two) = (f.record("s-1").number, f.record("s-2").number);
+        says(&f, "s-2", T0 + 1, Says::Waits, "a word", one.as_deref()).unwrap();
+        f.on("here", "s-2", T0 + 2, "Stop", json!({}));
+        f.hook(T0 + 2, "Stop", json!({}));
+        // The other worker can still wake it.
+        assert_eq!((f.is("s-1").0, f.is("s-2").0), (Is::Working, Is::Waiting));
+        f.on("here", "s-3", T0 + 3, "Stop", json!({}));
+        let circle = format!("{} waits for this one: a word", one.unwrap());
+        // In whatever order they are looked at.
+        for at in T0 + 4..T0 + 40 {
+            f.look(at);
+            assert_eq!(f.is("s-1").0, Is::Waiting);
+            assert_eq!((f.is("s-2").0, f.is("s-2").2), (Is::Stalled, some(&circle)));
+        }
+        // What it said of another counts only while it waits for that.
+        f.hook(T0 + 50, "UserPromptSubmit", json!({"prompt": "go"}));
+        says(&f, "s-1", T0 + 51, Says::Waits, "a word", two.as_deref()).unwrap();
+        f.task(20, "b1", "cargo", T0);
+        f.hook(T0 + 52, "Stop", left(&[("b1", "shell", "Build")]));
+        f.look(T0 + 53);
+        assert_eq!((f.is("s-1").0, f.is("s-2").0), (Is::Working, Is::Waiting));
     }
 
     #[test]

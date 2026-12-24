@@ -69,10 +69,10 @@ struct NoteWrite {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct RecordId(Uuid);
+pub(super) struct RecordId(Uuid);
 
 impl RecordId {
-    fn parse(value: &str) -> Result<Self, Error> {
+    pub(super) fn parse(value: &str) -> Result<Self, Error> {
         // Unlike Brain's generic resolver, accept only the full UUID, never
         // a short id or scheme:value, here or in the write preflight.
         if value.len() != 36 {
@@ -83,7 +83,7 @@ impl RecordId {
             .map_err(|_| Error::BadRequest("bad Brain record id"))
     }
 
-    fn url(self, brain: &Brain) -> reqwest::Url {
+    pub(super) fn url(self, brain: &Brain) -> reqwest::Url {
         node_url(
             brain,
             self.0.hyphenated().encode_lower(&mut Uuid::encode_buffer()),

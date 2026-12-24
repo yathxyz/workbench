@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -26,6 +26,7 @@ use crate::AppState;
 use crate::config::BrainConfig;
 use crate::http::{ApiError, ApiQuery, Body, Param};
 
+mod finished;
 mod records;
 
 const TASKS: &str = "v1/tasks";
@@ -50,6 +51,7 @@ pub fn routes() -> Router<AppState> {
         .route("/brain/due", get(due))
         .route("/brain/changes", get(changes))
         .merge(records::routes())
+        .merge(finished::routes())
 }
 
 #[derive(Deserialize)]
@@ -365,6 +367,7 @@ pub struct Brain {
     client: Option<reqwest::Client>,
     base: reqwest::Url,
     token_file: PathBuf,
+    acknowledge_token_file: Option<PathBuf>,
     signal: watch::Sender<Signal>,
 }
 
@@ -405,6 +408,7 @@ impl Brain {
             client: builder.build().ok(),
             base: config.url.clone(),
             token_file: config.token_file.clone(),
+            acknowledge_token_file: config.acknowledge_token_file.clone(),
             signal: watch::channel(Signal::Unavailable).0,
         }
     }
@@ -450,8 +454,12 @@ impl Brain {
     }
 
     async fn token(&self) -> Result<String, Error> {
+        Self::read_token(&self.token_file).await
+    }
+
+    async fn read_token(token_file: &Path) -> Result<String, Error> {
         let read = async {
-            let file = File::open(&self.token_file).await?;
+            let file = File::open(token_file).await?;
             let mut token = String::new();
             file.take((TOKEN_MAX + 1) as u64)
                 .read_to_string(&mut token)
@@ -476,7 +484,15 @@ impl Brain {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<(StatusCode, T), Error> {
-        let token = self.token().await?;
+        self.send_as(&self.token_file, request).await
+    }
+
+    async fn send_as<T: DeserializeOwned>(
+        &self,
+        token_file: &Path,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(StatusCode, T), Error> {
+        let token = Self::read_token(token_file).await?;
         let token = token.trim();
         // reqwest marks this header sensitive. Neither its errors nor headers escape.
         let response = request

@@ -709,6 +709,18 @@ body.tree-open[data-view="canvas"] #tree-pane { display: flex; }
 .mesh-bar { flex: none; display: flex; gap: 10px; align-items: center; padding: 7px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
 .mesh-bar #mesh-sum { flex: 1; min-width: 0; } .mesh-bar label { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
 #mesh-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px calc(env(safe-area-inset-bottom, 0px) + 10px); } #mesh-list > p { padding: 10px 8px; }
+/* Finished agents, for their owner to read (F-A57). */
+#finished-count { background: var(--ok); color: var(--panel); height: 20px; padding: 0 6px; font-size: 11.5px; }
+#mesh-finished { flex: 0 1 auto; min-height: 0; max-height: 60%; overflow: auto; margin: 6px 8px 2px; border: 1px solid var(--line-strong); background: var(--panel); font-family: var(--ui); }
+#mesh-finished > .mesh-group { color: var(--fg); } .fin-why { margin: 0; padding: 6px 8px; }
+.fin { display: flex; gap: 8px; padding: 8px; } .fin + .fin { border-top: 1px solid var(--line); } .fin.on { background: var(--accent-soft); } .fin.busy { opacity: .55; }
+.fin > .dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--ok); } .fin.lost > .dot { background: var(--err); }
+.fin-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.fin-head { display: flex; align-items: baseline; } .fin-head b { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; } .fin-at, .fin-open, .fin-needs { color: var(--muted); }
+.fin p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; } .fin p:empty { display: none; } .fin-needs.you { color: var(--warn); }
+.fin-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; } .fin .tb { border: 1px solid var(--line); }
+.fin-say:not([hidden]) { display: flex; gap: 6px; } .fin-say input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line-strong); background: var(--buf-bg); color: var(--fg); font: inherit; }
+.fin-note { max-width: 68ch; font: 13px/1.55 var(--ui); } .fin-note h4 { margin: 14px 0 2px; } .fin-note p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mesh-group { padding: 10px 8px 3px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mesh-side:has(#mesh-by-task:checked) .mesh-group { text-transform: none; }
 .mesh-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px calc(8px + min(var(--d, 0), 8) * var(--step, 16px)); border-radius: var(--radius); cursor: pointer; }

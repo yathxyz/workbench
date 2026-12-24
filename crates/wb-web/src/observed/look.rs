@@ -57,6 +57,7 @@ pub(super) enum Does {
 /// A command that a session started and that still runs.
 #[derive(Debug, PartialEq)]
 pub(super) struct Command {
+    pub pid: u32,
     /// Claude Code's id for it; not known when the command sent its output elsewhere.
     pub task: Option<String>,
     pub started: u64,
@@ -162,6 +163,7 @@ pub(super) fn commands(
                 _ => Does::Works,
             };
             found.entry(*session).or_default().push(Command {
+                pid: root.pid,
                 task,
                 started: root.started,
                 does,

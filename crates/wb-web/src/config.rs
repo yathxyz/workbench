@@ -61,6 +61,12 @@ pub struct Config {
     /// Where the queue of this host's heavy commands says who waits and who runs
     /// ([`crate::queue`]).
     pub jobs_dir: Option<PathBuf>,
+    /// Where each project that a session leads has a folder with its closing record, and
+    /// `open-again.sh` opens such a session again ([`crate::brain`]).
+    pub projects_dir: Option<PathBuf>,
+    /// The name of the session that coordinates the others and passes on what the owner
+    /// said to it ([`crate::observed`]).
+    pub coordinator: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +150,8 @@ pub struct BrainConfig {
     #[serde(deserialize_with = "brain_url")]
     pub url: reqwest::Url,
     pub token_file: PathBuf,
+    /// The token that says that the owner has read a closing record, and nothing else.
+    pub acknowledge_token_file: Option<PathBuf>,
 }
 
 fn brain_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<reqwest::Url, D::Error> {
@@ -377,6 +385,12 @@ impl Config {
         if let Some(dir) = &self.jobs_dir {
             ensure!(dir.is_absolute(), "jobsDir must be an absolute path");
         }
+        if let Some(dir) = &self.projects_dir {
+            ensure!(dir.is_absolute(), "projectsDir must be an absolute path");
+        }
+        if let Some(name) = &self.coordinator {
+            ensure!(!name.trim().is_empty(), "coordinator must be a name");
+        }
         if let Some(command) = &self.attach_command {
             ensure!(
                 valid_attach_command(command),
@@ -410,6 +424,10 @@ impl Config {
             ensure!(
                 brain.token_file.is_absolute(),
                 "brain.tokenFile must be an absolute path"
+            );
+            ensure!(
+                brain.acknowledge_token_file.iter().all(|p| p.is_absolute()),
+                "brain.acknowledgeTokenFile must be an absolute path"
             );
         }
         if let Some(api) = &self.api {

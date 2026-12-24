@@ -877,3 +877,136 @@ async fn brain_reads_say_when_brain_is_not_configured() {
         assert_eq!(response.json()["code"], "brain_not_configured");
     }
 }
+
+const CLOSING: &str = "## Result\nThe map loads.\n## What needs the owner\nGrey or blue?\n\
+    ## What the owner asked\nA map.\n## What we decided\nNothing.\n\
+    ## What we did not prove\nNothing.\n## What is open\nNothing.\n\
+    ## Where it is\n/srv/maps\n## What we learned\nNothing.\n";
+const READS: &str = "brain-token-that-only-acknowledges";
+
+async fn finished_upstream(
+    State(read): State<mpsc::UnboundedSender<Value>>,
+    req: Request,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let says = |token: &str| parts.headers[header::AUTHORIZATION] == format!("Bearer {token}");
+    let row = |id: &str, more: Value| {
+        let mut node = json!({"id": id, "title": "never", "excerpt": "never"});
+        node.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({"at": UPDATED, "node": node})
+    };
+    let record = |project: &str, session: &str, body: &str| {
+        json!({"title": format!("{project}: finished"), "body": body,
+            "identifiers": [{"scheme": "closing", "value": format!("{session}:0123")}]})
+    };
+    match (parts.method.as_str(), parts.uri.path()) {
+        ("GET", "/v1/changes") => {
+            (StatusCode::FORBIDDEN, Json(json!({"error": "no feed"}))).into_response()
+        }
+        ("GET", "/v1/catchup") => {
+            assert!(says(FIRST));
+            let query = "new=1&kind=note&tag=closing-record&limit=200";
+            assert_eq!(parts.uri.query(), Some(query));
+            let new = json!({"acknowledged": null});
+            Json(
+                json!({"cursor": "12", "changes": [row(ID, new.clone()), row(HELD_ID, new),
+                row(DELETED_ID, json!({})),
+                row(PROJECTED_ID, json!({"acknowledged": {"at": UPDATED}}))]}),
+            )
+            .into_response()
+        }
+        ("GET", path) if path.ends_with(ID) => {
+            assert!(says(FIRST));
+            Json(record("harbour", "s1", CLOSING)).into_response()
+        }
+        ("GET", path) if path.ends_with(HELD_ID) => Json(record(
+            "choir",
+            "s2",
+            "2026-12-24, the record is in its own folder",
+        ))
+        .into_response(),
+        ("POST", "/v1/catchup/acknowledged") => {
+            assert!(says(READS));
+            let body = axum::body::to_bytes(body, 1 << 10).await.unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            if body["cursor"] == "11" {
+                let error = json!({"error": "written to since"});
+                return (StatusCode::CONFLICT, Json(error)).into_response();
+            }
+            read.send(body.clone()).unwrap();
+            Json(json!({"id": body["id"], "at": UPDATED})).into_response()
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closing_record_is_shown_until_its_owner_has_read_it() {
+    let (tell, mut read) = mpsc::unbounded_channel();
+    let addr = listen(Router::new().fallback(finished_upstream).with_state(tell)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (key, reads) = (dir.path().join("key"), dir.path().join("reads"));
+    std::fs::write(&key, FIRST).unwrap();
+    std::fs::write(&reads, READS).unwrap();
+    let projects = dir.path().join("projects");
+    for project in ["harbour", "choir"] {
+        std::fs::create_dir_all(projects.join(project)).unwrap();
+    }
+    std::fs::write(projects.join("choir/CLOSING-RECORD.md"), CLOSING).unwrap();
+    std::fs::write(projects.join("harbour/SESSION"), "s0 /srv/maps\n").unwrap();
+    let script = projects.join("open-again.sh");
+    let text = "#!/bin/sh\n[ \"$1\" = harbour ] || { echo no >&2; exit 1; }\nprintf %s \"$2, $3\" > \"$0.told\"\n";
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let web = Web::start_with(&dir.path().join("no-hub"), |cfg| {
+        cfg["brain"] = json!({"url": format!("http://{addr}"), "tokenFile": key,
+            "acknowledgeTokenFile": reads});
+        cfg["projectsDir"] = json!(projects);
+    });
+
+    let list = web.req("GET", "/api/finished").send().await;
+    assert_eq!(list.status, 200, "{}", list.json());
+    let row = |id: &str, name: &str, apart: bool| {
+        json!({"id": id, "at": UPDATED, "number": null, "name": name, "result": "The map loads.",
+            "needs": "Grey or blue?", "open": "", "text": CLOSING, "apart": apart})
+    };
+    let rows = json!([row(ID, "harbour", false), row(HELD_ID, "choir", true)]);
+    assert_eq!(list.json(), json!({"cursor": "12", "records": rows}));
+
+    let seen = async |id: &str, body: Value| {
+        let path = format!("/api/finished/{id}");
+        let res = web.req("POST", &path).body(body.to_string()).send().await;
+        let error = res.json()["error"].as_str().unwrap_or_default().to_owned();
+        (res.status, error)
+    };
+    assert_eq!(
+        seen(ID, json!({"cursor": "11"})).await.1,
+        "written to since"
+    );
+    assert_eq!(seen(ID, json!({"cursor": "12"})).await.0, 200);
+    let of = |id: &str| json!({"id": id, "cursor": "12"});
+    assert_eq!(read.recv().await.unwrap(), of(ID));
+
+    // Its project has had another session since, so it does not count as read.
+    let on = json!({"cursor": "12", "text": " Grey; "});
+    let (status, error) = seen(ID, on.clone()).await;
+    assert_eq!(
+        (status, &*error),
+        (409, "harbour has had another session since")
+    );
+    assert_eq!(seen(ID, json!({"cursor": "12", "text": " "})).await.0, 400);
+    assert_eq!(seen("harbour", json!({"cursor": "12"})).await.0, 400);
+    assert_eq!(seen(ID, json!({})).await.0, 404);
+    assert!(read.try_recv().is_err());
+    std::fs::write(projects.join("harbour/SESSION"), "s1 /srv/maps\n").unwrap();
+    assert_eq!(seen(ID, on.clone()).await.0, 200);
+    assert_eq!(read.recv().await.unwrap(), of(ID));
+    let told = std::fs::read_to_string(projects.join("open-again.sh.told")).unwrap();
+    assert_eq!(told, "Grey;, owner");
+    std::fs::write(projects.join("choir/SESSION"), "s2 /srv/choir\n").unwrap();
+    let error = seen(HELD_ID, on).await.1;
+    assert_eq!(error, "the session did not open: no");
+    assert!(read.try_recv().is_err());
+}

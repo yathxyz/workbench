@@ -49,6 +49,8 @@ export async function startBrain(token: string, loopback: string) {
   const writes: { body: Record<string, unknown>; bytes: number }[] = [];
   const noteWrites: NoteWrite[] = [];
   const pending = new Map<ServerResponse, () => void>();
+  const ownerToken = token + '-owner';
+  const closings: { id: string; title: string; body: string; identifiers: { scheme: string; value: string }[]; at: string }[] = [];
   const startCursor = 9007199254740993n;
   const cursor = () => String(startCursor + BigInt(changes.length));
   let available = true, biggestPollCount = 0;
@@ -130,6 +132,15 @@ export async function startBrain(token: string, loopback: string) {
   const sameDay = (t: Task, key: DateProp, day: string) => datePart(t.props[key]) === day;
   async function route(req: IncomingMessage, r: ServerResponse) {
     if (!available) { r.destroy(); return; }
+    if (req.method === 'POST' && req.url === '/v1/catchup/acknowledged') {
+      if (req.headers.authorization !== 'Bearer ' + ownerToken) return error(r, 403, 'only the owner acknowledges');
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const read = JSON.parse(Buffer.concat(chunks).toString()), at = closings.findIndex(n => n.id === read.id);
+      if (at < 0 || !read.cursor) return error(r, at < 0 ? 404 : 400, 'nothing to acknowledge');
+      closings.splice(at, 1);
+      return json(r, 200, { id: read.id, at: new Date().toISOString() });
+    }
     if (req.headers.authorization !== 'Bearer ' + token) return error(r, 401, 'unknown brain token');
     const url = new URL(req.url!, origin), path = url.pathname, query = url.searchParams, method = req.method!;
     log.push({ method, path, query });
@@ -152,6 +163,10 @@ export async function startBrain(token: string, loopback: string) {
       return json(r, 200, { results: results.slice(0, limit).map(({ id, kind, title, tags, trust, updated_at, body }) =>
         ({ id, kind, title, tags, trust, updated_at, snippet: q && q !== '*' ? body.split('\n', 1)[0] : null })) });
     }
+    if (method === 'GET' && path === '/v1/catchup') return json(r, 200, { cursor: cursor(), more: false, changes: closings.map(({ id, title, at }) =>
+      ({ at, node: { id, title, tags: ['closing-record'], acknowledged: null } })) });
+    const closing = method === 'GET' && closings.find(n => path === '/v1/nodes/' + n.id);
+    if (closing) return json(r, 200, closing);
     const identifier = /^\/v1\/nodes\/(org-id|markdown-id)(?::|%3a)([^/]+)$/i.exec(path);
     if (method === 'GET' && identifier) {
       if (url.search) return unsupported(r, 'record read parameters');
@@ -318,7 +333,7 @@ export async function startBrain(token: string, loopback: string) {
   const { address, port } = server.address() as AddressInfo;
   const origin = `http://${address}:${port}`;
   const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
-  return { url: origin, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
+  return { url: origin, ownerToken, closings, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
     repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
     record, related, hidden, held, otherHeld, imported, externalNote, noteWrites,
     setNoteWritesAvailable: (on: boolean) => { noteWritesAvailable = on; },
