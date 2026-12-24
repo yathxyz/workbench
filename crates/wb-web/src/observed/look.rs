@@ -96,7 +96,9 @@ struct Process {
 impl Process {
     /// `boot` is when the host started, in milliseconds.
     fn read(proc_root: &Path, pid: u32, boot: u64, tick: u64) -> Option<Self> {
-        let stat = fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
+        // The kernel cuts a name at 15 bytes, which can be inside a letter.
+        let stat = fs::read(proc_root.join(pid.to_string()).join("stat")).ok()?;
+        let stat = String::from_utf8_lossy(&stat);
         // The name may hold anything but is closed by the last `)`.
         let (open, close) = (stat.find('(')?, stat.rfind(')')?);
         let mut rest = stat[close + 1..].split_whitespace().skip(1);
@@ -291,6 +293,21 @@ mod tests {
                 (some("d"), Does::Works),
             ]
         );
+    }
+
+    #[test]
+    fn a_name_cut_inside_a_letter_is_still_seen() {
+        let dir = host();
+        let root = dir.path();
+        process(root, 7, 1, "claude", 900_000, &[]);
+        process(root, 10, 7, "bash", 60_000, &["/tmp/x/s-1/tasks/a.output"]);
+        process(root, 11, 10, "bibliothek-pr?", 59_000, &[]);
+        let file = root.join("11/stat");
+        let mut stat = fs::read(&file).unwrap();
+        *stat.iter_mut().find(|b| **b == b'?').unwrap() = 0xc3;
+        fs::write(file, stat).unwrap();
+        assert_eq!(look(root, &[]), [(Some("a".to_owned()), Does::Works)]);
+        assert_eq!(started(root, 11), Some(NOW - 59_000));
     }
 
     #[test]

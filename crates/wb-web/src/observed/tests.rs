@@ -607,6 +607,13 @@ fn stat_start_time_survives_odd_command_names() {
     for (stat, want) in rows {
         assert_eq!(start_time(&stat), want, "{stat}");
     }
+    // The kernel cuts a name at 15 bytes, which can be inside a letter.
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("1")).unwrap();
+    let stat = [b"1 (bibliothek-pr\xc3) ", rest.as_bytes(), b" 777 23"].concat();
+    fs::write(dir.path().join("1/stat"), stat).unwrap();
+    assert!(!process_gone(dir.path(), 1, Some(777)));
+    assert!(process_gone(dir.path(), 1, Some(778)));
 }
 
 #[test]

@@ -1299,8 +1299,11 @@ impl Inner {
 /// Whether `<proc_root>/<pid>/stat` is gone, or names another start time than `start`.
 /// A file that cannot be read for another reason, or parsed, says nothing.
 fn process_gone(proc_root: &Path, pid: u32, start: Option<u64>) -> bool {
-    match fs::read_to_string(proc_root.join(pid.to_string()).join("stat")) {
-        Ok(stat) => start.is_some_and(|start| start_time(&stat).is_some_and(|t| t != start)),
+    match fs::read(proc_root.join(pid.to_string()).join("stat")) {
+        Ok(stat) => {
+            let now = start_time(&String::from_utf8_lossy(&stat));
+            start.is_some_and(|start| now.is_some_and(|t| t != start))
+        }
         Err(e) => {
             e.kind() == io::ErrorKind::NotFound
                 || e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())

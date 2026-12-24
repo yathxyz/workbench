@@ -73,12 +73,14 @@ export function meshRows(includeSid?: string): MeshRow[] {
   const rows = new Map<string, MeshRow>(), aliases = new Map<string, MeshRow>(), joined = new Set<string>(), top: MeshRow[] = [];
   for (const o of Object.values(observed)) {
     const sess = obsSess(o, hub), acp = sess?.kind === 'acp' ? sess : null, ended = o.endedAt != null; if (sess) joined.add(sess.sid);
+    // The hub knows more of a turn that failed or waits, but its failure hides no question that is open since.
+    const byHub = !!acp && (ended || ACP_BAD.has(acp.state) && !(acp.alive && acp.state === 'error' && o.status?.state === 'needs_you'));
     const at = o.worksIn && o.worksIn.repoRoot !== o.repoRoot ? { ...o.worksIn, worktree: null, branch: null } : o;   // not in the folder it was started in
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: at.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: at.repoRoot || null, worktree: at.worktree || null, branch: at.branch || null,
-      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
-      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], status: acp && (ended || ACP_BAD.has(acp.state)) || !o.status ? hubStatus(acp) : o.status, holds: false };
+      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: byHub ? acp!.state : o.state,
+      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], status: byHub || !o.status ? hubStatus(acp) : o.status, holds: false };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
   for (const s of Object.values(hub)) if ((s.kind === 'acp' || s.sid === includeSid) && !joined.has(s.sid)) {

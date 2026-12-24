@@ -409,7 +409,9 @@ fn hub_entry(
     });
     put(&mut m, "last_error", error, FIELD_MAX);
     let status = match own.and_then(|o| o.status.clone()) {
-        Some(status) if !matches!(status.state, Is::Ended) && !says_more(state) => status,
+        Some(status) if !matches!(status.state, Is::Ended) && !says_more(state, status.state) => {
+            status
+        }
         _ => hub_stands(s, state, pending.map(|p| (p.title.as_str(), p.ts)), error),
     };
     put_status(&mut m, &status);
@@ -421,16 +423,17 @@ fn hub_entry(
     })
 }
 
-/// Whether the hub knows more of a session in `state` than its own harness reports.
-fn says_more(state: SessionState) -> bool {
-    matches!(
-        state,
+/// Whether the hub knows more of a session in `state` than its own harness, by whose
+/// reports it stands as `own`. That a turn failed hides no question that is open since.
+fn says_more(state: SessionState, own: Is) -> bool {
+    match state {
+        SessionState::Error => own != Is::NeedsYou,
         SessionState::WaitingPermission
-            | SessionState::WaitingInput
-            | SessionState::Error
-            | SessionState::Detached
-            | SessionState::Exited
-    )
+        | SessionState::WaitingInput
+        | SessionState::Detached
+        | SessionState::Exited => true,
+        _ => false,
+    }
 }
 
 /// How a hub session stands by what the hub alone knows.
@@ -1017,6 +1020,15 @@ mod tests {
             last,
             fields: fields.as_object().unwrap().clone(),
         }
+    }
+
+    #[test]
+    fn an_open_question_is_not_hidden_by_a_failure_the_hub_saw() {
+        assert!(!says_more(SessionState::Error, Is::NeedsYou));
+        assert!(says_more(SessionState::Error, Is::Working));
+        assert!(says_more(SessionState::Exited, Is::NeedsYou));
+        assert!(says_more(SessionState::WaitingInput, Is::NeedsYou));
+        assert!(!says_more(SessionState::Running, Is::Working));
     }
 
     #[test]

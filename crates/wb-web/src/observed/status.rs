@@ -244,7 +244,7 @@ impl<'a> Rules<'a> {
         }
         let (young, old): (Vec<_>, Vec<_>) =
             (left.waits.into_iter()).partition(|(_, _, since)| self.now < since + LOOP);
-        if let Some((what, id, _)) = young.first() {
+        if let Some((what, id, _)) = young.iter().min_by_key(|(_, _, since)| *since) {
             return Found::new(Is::Waiting, Some(what.clone())).about(*id, None);
         }
         let mut reasons = Vec::new();
@@ -598,6 +598,18 @@ mod tests {
         f.hook(T0 + 5 * LOOP, "Stop", left(&[watch]));
         f.look(T0 + 5 * LOOP + 1);
         assert_eq!(f.is("s-1").0, Is::TurnEnded);
+    }
+
+    #[test]
+    fn the_oldest_wait_counts_in_whatever_order_a_stop_names_them() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let (first, second) = (("m1", "monitor", "Mail"), ("m2", "monitor", "Build"));
+        f.hook(T0 + 1, "Stop", left(&[first]));
+        let mail = (Is::Waiting, T0 + 1, some("Mail"));
+        assert_eq!(f.is("s-1"), mail);
+        f.hook(T0 + 5, "Stop", left(&[second, first]));
+        assert_eq!(f.is("s-1"), mail);
     }
 
     #[test]

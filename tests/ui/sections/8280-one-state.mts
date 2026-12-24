@@ -40,6 +40,19 @@ await section('N86 one state for each agent', async () => {
       first.map(r => r.name).join() === 'ask,fail,over,work,left' && first.every(r => says[r.name][0].test(r.text) && r.dot.endsWith(says[r.name][1]) && !/SECRET/.test(r.text)), JSON.stringify(first));
     await shot(page, 'one-state');
 
+    // A hub session made up here, joined with the one that needs a permission.
+    const joined = await page.evaluate(() => {
+      const C = window.__canvas, o = Object.values(C.OBS).find(o => o.sessionId === 'state-ask')!, sid = 'state-hub', was = o.wbSession;
+      const says = (alive: boolean, state: string) => {
+        C.SESS[sid] = { sid, kind: 'acp', host: o.host, state, alive } as never;
+        const r = C.meshFlat().find((r: { id: string }) => r.id === o.id)!;
+        return r.status.state + ' ' + r.state;
+      };
+      try { o.wbSession = sid; return [says(true, 'error'), says(false, 'error'), says(true, 'waiting_input')]; }
+      finally { o.wbSession = was; delete C.SESS[sid]; }
+    });
+    check('N86: a failure the hub saw does not hide an open permission, its end does', joined.join() === 'needs_you waiting_permission,ended error,needs_you waiting_input', joined);
+
     const before = of(first, 'work')!;
     await post('work', 'PostToolUse', { tool_name: 'Bash', tool_input: { command: 'SECRET=x make' } });
     const later = of(await settled(all => !/Compile it/.test(of(all, 'work')?.text || '')), 'work')!;
