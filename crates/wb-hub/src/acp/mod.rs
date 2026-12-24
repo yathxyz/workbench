@@ -252,7 +252,7 @@ pub fn open(
                 Err(msg) => return open.reply.err(ErrorCode::BadRequest, msg),
             };
             if let Some(policy) = &spawn.policy
-                && let Err(message) = policy.validate()
+                && let Err(message) = policy.validate().and_then(|()| policy.check_programs())
             {
                 return open.reply.err(ErrorCode::BadRequest, message);
             }
@@ -2524,7 +2524,9 @@ impl Acp {
         if self.fault.is_some() {
             return reply.err(ErrorCode::Faulted, JOURNAL_FAILED);
         }
-        let compiled = match CompiledPolicy::new(&policy, &self.meta.cwd, self.meta.agent == "omp")
+        let omp = self.meta.agent == "omp";
+        let compiled = match (policy.check_programs())
+            .and_then(|()| CompiledPolicy::new(&policy, &self.meta.cwd, omp))
         {
             Ok(compiled) => compiled,
             Err(message) => return reply.err(ErrorCode::BadRequest, message),

@@ -756,6 +756,7 @@ impl Inner {
         e.s.pending = None;
         e.s.tool = None;
         e.facts.turn = Turn::None;
+        e.facts.work.open.clear();
         e.refresh();
         let top = e.s.is_top_level();
         self.touch(key);
@@ -851,6 +852,7 @@ impl Inner {
             // The work ran under the process that is gone.
             if (s.pid, e.facts.pid_start) != (env.pid, env.pid_start) {
                 s.background = None;
+                e.facts.work.open.clear();
             }
             s.pid = env.pid;
             e.facts.pid_start = env.pid_start;

@@ -421,7 +421,7 @@ impl<'a> Around<'a> {
             .map(|o| o.registry.work())
             .unwrap_or_default();
         let jobs = (app.cfg.jobs_dir.as_ref())
-            .map(|dir| queue::jobs(dir, Path::new("/proc")))
+            .map(|dir| queue::jobs(dir, Path::new("/proc"), now_ms()))
             .unwrap_or_default();
         Around {
             helpers: helpers(observed),
@@ -522,7 +522,7 @@ fn queued<'a>(
         own
     };
     let top = |own: &[&'a ObservedSession]| own.iter().copied().find(|o| o.is_top_level());
-    let mut lanes: BTreeMap<(&'a str, &str), u64> = BTreeMap::new();
+    let mut lanes: BTreeMap<(&'a str, &str), (&str, u64)> = BTreeMap::new();
     for job in jobs.iter().filter(|j| j.state == JobState::Waiting) {
         let own = of(job);
         let given = |o: &&'a ObservedSession| {
@@ -539,18 +539,17 @@ fn queued<'a>(
         if let Some(who) = who {
             // The jobs come oldest first.
             let lane = (who.id.as_str(), job.lane.as_str());
-            lanes.entry(lane).or_insert(job.since());
+            lanes.entry(lane).or_insert((&job.session, job.since()));
         }
     }
     let mut waits: HashMap<&str, Vec<Value>> = HashMap::new();
-    for ((id, lane), since) in lanes {
+    for ((id, lane), (session, since)) in lanes {
         let mut holders: Vec<&str> = Vec::new();
         for job in jobs
             .iter()
-            .filter(|j| j.state == JobState::Running && j.lane == lane)
+            .filter(|j| j.state == JobState::Running && j.lane == lane && j.session != session)
         {
             if let Some(o) = top(&of(job))
-                && o.id != id
                 && !holders.contains(&o.id.as_str())
             {
                 holders.push(&o.id);

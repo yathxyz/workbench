@@ -35,8 +35,9 @@ impl Job {
     }
 }
 
-/// The jobs in `dir` whose process lives: one that was killed leaves its file behind.
-pub fn jobs(dir: &Path, proc_root: &Path) -> Vec<Job> {
+/// The jobs in `dir` at `now`, in milliseconds, whose process lives: one that was killed
+/// leaves its file behind.
+pub fn jobs(dir: &Path, proc_root: &Path, now: u64) -> Vec<Job> {
     let Ok(files) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -48,7 +49,7 @@ pub fn jobs(dir: &Path, proc_root: &Path) -> Vec<Job> {
             let text = crate::git_metadata::read(&f.path()).ok()?;
             let job: Job = serde_json::from_str(&text).ok()?;
             let live = job.pid == pid && proc_root.join(pid.to_string()).exists();
-            live.then_some(job)
+            (live && job.since() <= now).then_some(job)
         })
         .collect();
     all.sort_by_key(|j| (j.since, j.pid));
@@ -68,7 +69,7 @@ mod tests {
                 r#"{{"pid":{pid},"session":"s-1","lane":"big","state":"{state}","since":{since}}}"#
             )
         };
-        for pid in ["11", "12", "14", "15", "16"] {
+        for pid in ["11", "12", "14", "15", "16", "18"] {
             std::fs::create_dir(proc_root.path().join(pid)).unwrap();
         }
         file("11", &job(11, "waiting", 9));
@@ -77,14 +78,15 @@ mod tests {
         file("14", "{\"pid\":14,");
         file("15", &job(12, "running", 5));
         file("16", &job(16, "resting", 5));
+        file("18", &job(18, "waiting", u64::MAX));
         file("11.new", &job(11, "running", 9));
         std::fs::create_dir(dir.path().join("17")).unwrap();
-        let found = jobs(dir.path(), proc_root.path());
+        let found = jobs(dir.path(), proc_root.path(), 9000);
         let brief: Vec<_> = found.iter().map(|j| (j.pid, j.state, j.since())).collect();
         assert_eq!(
             brief,
             [(12, JobState::Running, 5000), (11, JobState::Waiting, 9000)]
         );
-        assert!(jobs(&dir.path().join("none"), proc_root.path()).is_empty());
+        assert!(jobs(&dir.path().join("none"), proc_root.path(), 9000).is_empty());
     }
 }
