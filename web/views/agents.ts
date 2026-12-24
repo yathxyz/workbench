@@ -63,7 +63,7 @@ function hubStatus(s: SessionSummary | null): RowStatus {
     case 'waiting_input': return { state: 'needs_you', since, reason: p?.title };
     case 'error': return { state: 'stalled', since, reason: 'its last turn failed: ' + (s.fault?.message || s.acp?.last?.error?.message || 'an error') };
     case 'running': return { state: 'working', since };
-    default: return { state: 'unsaid', since };
+    default: return { state: s.acp?.last ? 'turn_ended' : 'idle', since };
   }
 }
 // The overview's rows: observed sessions with their subagents under them, then the agent sessions of the hub that
@@ -115,8 +115,10 @@ export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.
 export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
 export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
 export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
-const STATUS: Record<string, string> = { needs_you: 'needs you', unsaid: 'did not say', queued: 'in the queue' };
+const STATUS: Record<string, string> = { needs_you: 'needs you', queued: 'in the queue' };
 const meshState = (r: MeshRow): string => (STATUS[r.status.state] ?? r.status.state.replace(/_/g, ' ')) + (r.status.place ? ', place ' + r.status.place : '');
+// Whether nothing is left to come of its last turn, or it had none.
+const rests = (s: RowStatus): boolean => ['turn_ended', 'idle', 'done'].includes(s.state);
 // Whether a session goes on by itself, now or once it has what it waits for.
 export const atWork = (s?: RowStatus | null): boolean => !!s && ['working', 'queued', 'waiting'].includes(s.state);
 // What a session is doing, in one line.
@@ -131,7 +133,7 @@ export function meshDoing(r: MeshRow): string {
 // works or waits scores before one that is idle, and that one before an ended one.
 export function agentItems(ahead = 2): PaletteItem[] {
   if (!context) return [];
-  const rank = (r: MeshRow) => !r.live ? 0 : r.status.state === 'unsaid' || r.status.state === 'done' ? 1 : 2;
+  const rank = (r: MeshRow) => !r.live ? 0 : rests(r.status) ? 1 : 2;
   return meshFlat().sort((a, b) => rank(b) - rank(a) || b.at - a.at).map(r => ({
     k: r.live ? meshState(r) : 'ended', l: r.title, number: r.number ?? '', score: rank(r) * ahead,
     s: [r.obs?.agentType !== r.title && r.obs?.agentType, r.project, r.host, agoShort(r.at)].filter(Boolean).join(' · '),
@@ -187,7 +189,7 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
   const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType && r.obs.agentType !== r.title ? r.harness + '/' + r.obs.agentType : r.harness;
   set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? ' · ' + meshShort(model) : '', model);
   // How it stands has its own line, unless that is only that its turn is over.
-  const doing = meshDoing(r), busy = r.live && (r.status.state !== 'unsaid' && r.status.state !== 'done' || !!r.status.reason);
+  const doing = meshDoing(r), busy = r.live && (!rests(r.status) || !!r.status.reason);
   set('.mesh-doing', busy ? doing : '', busy ? doing : '');
   set('.mesh-state', [...(depth ? [] : ['@' + r.host]), ...(busy ? [] : [doing])].map(s => ' · ' + s).join(''));
   const worktree = r.worktree?.replace(/\/+$/, '').split('/').pop() || '', branch = r.branch && r.branch !== r.worktree ? r.branch : '';
@@ -208,10 +210,10 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
   $('.mesh-canvas', row)!.toggleAttribute('hidden', !r.card);
 }
 // The order of a list; one that waits for its place works as well.
-const ORDER = ['needs_you', 'stalled', 'unsaid', 'working', 'waiting', 'done', 'ended'];
+const ORDER = ['needs_you', 'stalled', 'turn_ended', 'working', 'waiting', 'idle', 'done', 'ended'];
 const meshSeverity = (r: MeshRow): number => {
   const at = ORDER.indexOf(r.status.state === 'queued' ? 'working' : r.status.state);
-  return !r.live ? 6 : at < 0 ? 2 : at;
+  return !r.live ? ORDER.length - 1 : at < 0 ? 2 : at;
 };
 const meshShort = (s: string): string => s.length > 32 ? s.slice(0, 15) + '…' + s.slice(-16) : s;
 function meshConfig(r: MeshRow, category: string): string {

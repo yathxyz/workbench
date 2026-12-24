@@ -466,7 +466,7 @@ interface ObservedSession {
 /* The one state a list says of a session, worked out by the server. `for` are the sessions it
    waits for; a state that is not known here shows as its own word. */
 interface RowStatus {
-  state: 'needs_you' | 'stalled' | 'unsaid' | 'queued' | 'working' | 'waiting' | 'done' | 'ended' | (string & {});
+  state: 'needs_you' | 'stalled' | 'turn_ended' | 'queued' | 'working' | 'waiting' | 'idle' | 'done' | 'ended' | (string & {});
   since: number; reason?: string; for?: string[]; place?: number;
 }
 /* One row of the Agents view: an observed session joined to a same-host hub session,

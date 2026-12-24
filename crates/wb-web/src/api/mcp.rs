@@ -201,14 +201,14 @@ fn tools() -> Value {
     say as spoken gives it (12 Alpha); it never changes. Each entry \
     gives what is known of: host, agent program (harness) and model, how it stands (status: one state by fixed rules, \
     with since when, the reason, the ids of the sessions it is about and its place in a queue. needs_you: only the owner can go on; \
-    stalled: nothing will wake it or nothing shows it lives; unsaid: its turn is over and it did not say how things stand; \
-    queued, working, waiting, ended), what its program last reported in plain words (state: working, \
+    stalled: nothing will wake it or nothing shows it lives; turn_ended: its turn is over and nothing shows more than that, so it need not be finished; the reason has the first words of its last message; \
+    queued, working, waiting, idle: nothing was asked of it, ended), what its program last reported in plain words (state: working, \
     idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, waiting for N helpers, \
     finished its turn, failed, stopped, ended), a pending permission request or question, the background \
     work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, the repository a worker really works in (works_in: its directory is only where it was started), \
     start and last-activity times in UTC, what it waits for (waits: a list of kind queue, helper or owner, with the ids of the sessions it waits for), \
     what a working one does (activity: kind tool, command, helpers, or unknown when nobody says; calls are its tool calls in each of the last ten minutes, oldest first), and for observed sessions an excerpt of the last prompt and \
-    message. Live sessions come first, in the order needs_you, stalled, unsaid, working or queued, waiting, then most recently active first; ended ones are left out unless \
+    message. Live sessions come first, in the order needs_you, stalled, turn_ended, working or queued, waiting, idle, then most recently active first; ended ones are left out unless \
     include_ended is true or a worker below them still runs. The answer is one JSON document; a cut text ends with … and a cut list \
     says so. Call agent with an id for one session's recent activity.",
             "inputSchema": {
@@ -451,7 +451,10 @@ fn hub_stands(
         }
         SessionState::Running => (Is::Working, None),
         SessionState::Detached | SessionState::Exited => (Is::Ended, None),
-        SessionState::Done | SessionState::Idle | SessionState::Background => (Is::Unsaid, None),
+        SessionState::Done | SessionState::Idle | SessionState::Background => {
+            let ended = s.acp.as_ref().is_some_and(|a| a.last.is_some());
+            (if ended { Is::TurnEnded } else { Is::Idle }, None)
+        }
     };
     Status {
         state: is,
@@ -590,7 +593,7 @@ fn helpers(observed: &[ObservedSession]) -> HashMap<&str, Vec<&str>> {
     for o in by_id.values() {
         let mut at = *o;
         let is = at.status.as_ref().map(|s| s.state);
-        if matches!(is, None | Some(Is::Unsaid | Is::Ended)) {
+        if matches!(is, None | Some(Is::TurnEnded | Is::Idle | Is::Ended)) {
             continue;
         }
         while busy.insert(at.id.as_str())
@@ -702,7 +705,7 @@ fn observed_entry(s: &ObservedSession, around: &Around) -> Entry {
     Entry {
         ended: s.ended_at.is_some(),
         last: s.last_at,
-        is: s.status.as_ref().map_or(Is::Unsaid, |s| s.state),
+        is: s.status.as_ref().map_or(Is::Idle, |s| s.state),
         fields: m,
     }
 }
@@ -786,13 +789,21 @@ fn ordered(all: Vec<Entry>) -> Vec<Entry> {
         .map(|e| at.get(&named(e, "parent")?).copied())
         .collect();
     let mut keys: Vec<_> = (all.iter())
-        .map(|e| (e.ended, e.is, Reverse(e.last), 0))
+        .map(|e| {
+            // One that waits for its place works as well.
+            let is = if e.is == Is::Queued {
+                Is::Working
+            } else {
+                e.is
+            };
+            (e.ended, is, Reverse(e.last), 0)
+        })
         .collect();
     for (i, e) in all.iter().enumerate() {
         let (mut seen, mut last) = (HashSet::from([i]), i);
         while let Some(above) = up[last].filter(|i| seen.insert(*i)) {
             keys[above].0 &= e.ended;
-            keys[above].1 = keys[above].1.min(e.is);
+            keys[above].1 = keys[above].1.min(keys[i].1);
             keys[above].2 = keys[above].2.min(Reverse(e.last));
             last = above;
         }
@@ -1002,10 +1013,30 @@ mod tests {
         let fields = json!({"id": id, "parent": parent, "last_prompt": text, "last_message": text});
         Entry {
             ended,
-            is: Is::Unsaid,
+            is: Is::TurnEnded,
             last,
             fields: fields.as_object().unwrap().clone(),
         }
+    }
+
+    #[test]
+    fn one_in_the_queue_is_listed_among_those_at_work() {
+        let at = |id, is, last| Entry {
+            is,
+            ..entry(id, None, false, last)
+        };
+        let all = vec![
+            at("waiting", Is::Waiting, 9),
+            at("queued", Is::Queued, 1),
+            at("working", Is::Working, 2),
+            at("queued last", Is::Queued, 3),
+            at("over", Is::TurnEnded, 0),
+        ];
+        let ids: Vec<_> = (ordered(all).iter())
+            .map(|e| e.fields["id"].as_str().unwrap().to_owned())
+            .collect();
+        let expected = ["over", "queued last", "working", "queued", "waiting"];
+        assert_eq!(ids, expected);
     }
 
     #[test]

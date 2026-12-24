@@ -87,7 +87,7 @@ await section('N77', async () => {
       const names = () => C.attnItems().filter((i: RgEntry) => i.key === sid).map((i: RgEntry) => i.name);
       const was = { wbSession: o.wbSession, status: o.status };
       C.S.nodes[sid] = { id: sid, kind: 'acp', name: 'n77 agent', agent: 'claude', x: 0, y: 0, w: 1, h: 1 }; C.SESS[sid] = { sid, kind: 'acp', host: o.host, state: 'done', alive: true };
-      try { o.wbSession = sid; const waiting = names(); o.status = { state: 'unsaid', since: 0 }; return { waiting, done: names() }; }
+      try { o.wbSession = sid; const waiting = names(); o.status = { state: 'turn_ended', since: 0 }; return { waiting, done: names() }; }
       finally { Object.assign(o, was); delete C.S.nodes[sid]; delete C.SESS[sid]; }
     });
     await claude({ hook_event_name: 'UserPromptSubmit', prompt: 'go on' });
@@ -151,7 +151,7 @@ await section('N77', async () => {
     await claude({ hook_event_name: 'SessionEnd' }); await claude({ session_id: 'c2', hook_event_name: 'SessionEnd' });
     check('N77: a session that stopped with background work says what it waits on, and never the command',
       /waiting: Run the tests/.test(onProcess.sub) && /st-waiting/.test(onProcess.dot) && /As of its last stop, \d\d:\d\d; it may have ended since\.\s*shell: Run the tests, first seen \d\d:\d\d/.test(onProcess.detail) && !/TOKEN/.test(onProcess.sub + onProcess.detail), JSON.stringify(onProcess));
-    check('N77: the next prompt makes it working, and after a stop without background work it did not say', /working/.test(working.sub) && /did not say/.test(over.sub) && !/left running/.test(working.detail + over.detail), JSON.stringify({ working, over }));
+    check('N77: the next prompt makes it working, and after a stop without background work its turn has ended', /working/.test(working.sub) && /turn ended/.test(over.sub) && !/left running/.test(working.detail + over.detail), JSON.stringify({ working, over }));
     check('N77: Attention does not call an agent card finished while its session waits on background work', finished.waiting.length === 0 && String(finished.done) === 'n77 agent finished', JSON.stringify(finished));
     // the host's cap drops the ended record, and observed_gone takes it out of the page
     for (let i = 0; i < 260; i++) await report('far', { session_id: 'f' + i, kind: 'prompt', cwd: '/srv/gamma', text: 'task ' + i });

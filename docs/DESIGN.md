@@ -1464,7 +1464,7 @@ In that last state, `background: {as_of, tasks: [{type, description, first_seen}
 A hub session that is `done` or `idle` takes the state and `background` of the top-level observed session on its host that names it as `wbSession`, the one with the latest `lastAt` if there are several, when that one is in `background`.
 A session that is `done` or `idle`, or "waiting on another agent", says "waiting for N helpers" while N of the sessions directly below it are not done; one with such sessions below it counts as not done itself.
 `status: {state, since, reason?, for?, place?}` is the one state of §3.8.3, "Status", with `since` as RFC 3339 UTC; `state` stays beside it for readers of the older words.
-A hub session has the status of the record it is joined with, unless the hub itself says that it waits, failed or ended; without a record the hub's state gives it: waiting is `needs_you`, `error` is `stalled`, `running` is `working`, `done` and `idle` are `unsaid`.
+A hub session has the status of the record it is joined with, unless the hub itself says that it waits, failed or ended; without a record the hub's state gives it: waiting is `needs_you`, `error` is `stalled`, `running` is `working`, `done` and `idle` are `turn_ended`, or `idle` when no turn of it has ended.
 `status` is the one state of a session and `waits` the full list of what it waits for; both come from the same look at the host.
 `waits: [{kind, for, since?, text?}]` says what a session waits for, beside its `state`; `for` holds the ids of the sessions it waits for, which may be empty. It is left out when nothing is known to be waited for.
 - `owner`: a permission or a question of its own is open.
@@ -1607,7 +1607,7 @@ interface ObservedSession {
   lastPrompt: string|null; lastMessage: string|null;
   counts: {events: number; prompts: number; tools: number; toolFailures: number; subagents: number};
   tail: {at: number; kind: ObsKind; text: string}[];   // newest last, at most OBS_TAIL
-  status: {state: 'needs_you'|'stalled'|'unsaid'|'queued'|'working'|'waiting'|'ended';   // see "Status"
+  status: {state: 'needs_you'|'stalled'|'turn_ended'|'queued'|'working'|'waiting'|'idle'|'ended';   // see "Status"
     since: number; reason?: string; for?: string[]; place?: number}|null;
 }
 ```
@@ -1712,11 +1712,12 @@ The first rule that matches wins; the unit tests of `observed/status.rs` are nor
 7. Its last turn failed: `stalled`, with the error as the reason.
 8. A helper of it is not done: `waiting`, with those helpers in `for`. Here and in rule 5, one that ended stands for those below it: at work when one of them works, else not done.
 9. A process it left only waits, for less than 60 minutes: `waiting`.
-10. Otherwise `unsaid`: its turn is over and it did not say how things stand. The reason names an older waiting process with its age, a server left running, or that it was never asked anything.
+10. No turn of it is known: `idle`.
+11. Otherwise `turn_ended`, which does not say that its work is finished. The reason names an older waiting process with its age or a server left running, else it is the first words of the message that turn ended with.
 
 `since` starts again when the state changes, and for `needs_you`, `stalled` and `waiting` also when what it is about changes; another wording of the reason does not start it again.
 Several things waited for count as the oldest of them. A record is saved for a new state or a new matter, and sent when anything of its status changes, not for every look.
-A list has the order needs you, stalled, did not say, in the queue and working, waiting, ended; a reader shows a state it does not know as its own word.
+A list has the order needs you, stalled, turn ended, in the queue and working, waiting, idle, ended; a reader shows a state it does not know as its own word.
 The page and `agents` place a session as high as the highest below it.
 
 **A look at the host.** Every `OBS_SWEEP`, at a call of `agents` or `agent`, after a stop that left work behind, and once before the first answer, the server looks at its own host.

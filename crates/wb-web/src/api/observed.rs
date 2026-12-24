@@ -66,8 +66,10 @@ async fn ingest(
     let now = now_ms();
     let file = || api.registry.ingest(host, event, now);
     let id = (api.app.steer.before(&api.registry, now, file)).map_err(bad)?;
+    // The agent waits for the answer, and nothing in it comes from the look.
     if api.registry.unseen(&id) {
-        super::look(&api).await;
+        let api = api.clone();
+        tokio::spawn(async move { super::look(&api).await });
     }
     if let Some(dir) = place
         && let Ok(lookup) = api.lookups.clone().try_acquire_owned()

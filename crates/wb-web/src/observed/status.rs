@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::look::{Command, Does, Seen};
-use super::{Entry, ObservedSession, PendingKind, Turn, excerpt};
+use super::{Entry, ObsKind, ObservedSession, PendingKind, Turn, excerpt};
 use crate::queue::{self, JobState, Waiting};
 
 /// How long a session at work may give no sign of life: one whose transcript is seen to
@@ -20,6 +20,8 @@ const MINUTE: u64 = 60_000;
 /// A command starts a moment after its call, by clocks that differ a little.
 pub(crate) const SKEW: u64 = 2_000;
 const REASON_MAX: usize = 200;
+/// Of the message a turn ended with.
+const WORDS_MAX: usize = 120;
 
 /// In the order of a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -27,11 +29,13 @@ const REASON_MAX: usize = 200;
 pub enum Is {
     NeedsYou,
     Stalled,
-    /// Its turn is over and it did not say how things stand.
-    Unsaid,
+    /// Its turn is over, and nothing shows more than that.
+    TurnEnded,
     Queued,
     Working,
     Waiting,
+    /// No turn of it is known.
+    Idle,
     Ended,
 }
 
@@ -171,7 +175,7 @@ impl<'a> Rules<'a> {
                     Some(_) => waiting.push(kid.s.id.clone()),
                     None => {}
                 },
-                Some(Is::Unsaid) | None => {}
+                Some(Is::TurnEnded | Is::Idle) | None => {}
             }
         }
         let found = self.decide(e, working, waiting);
@@ -185,7 +189,7 @@ impl<'a> Rules<'a> {
     fn below(&self, e: &Entry) -> Option<Is> {
         let kids = self.kids.get(e.s.id.as_str()).into_iter().flatten();
         let all = kids.filter_map(|k| match self.found.get(k.s.id.as_str())?.state {
-            Is::Unsaid => None,
+            Is::TurnEnded | Is::Idle => None,
             Is::Ended => self.below(k),
             Is::Working => Some(Is::Working),
             _ => Some(Is::Waiting),
@@ -251,11 +255,19 @@ impl<'a> Rules<'a> {
         if left.serves {
             reasons.push("left a server running".into());
         }
-        if e.facts.turn == Turn::None && s.counts.prompts == 0 {
-            reasons.push("never asked anything".into());
+        if e.facts.turn == Turn::None {
+            reasons.push("nothing asked since it started".into());
+            return Found::new(Is::Idle, Some(reasons.join(", ")));
         }
-        let reason = (!reasons.is_empty()).then(|| reasons.join(", "));
-        Found::new(Is::Unsaid, reason)
+        let reason = if reasons.is_empty() {
+            // Of this turn: `last_message` can be that of an earlier one.
+            let end = s.tail.iter().rev().find(|t| t.kind == ObsKind::TurnEnd);
+            end.map(|t| excerpt(&t.text, WORDS_MAX))
+                .filter(|t| !t.is_empty())
+        } else {
+            Some(reasons.join(", "))
+        };
+        Found::new(Is::TurnEnded, reason)
     }
 
     fn running(&self, e: &Entry, helpers: bool) -> Found {
@@ -480,7 +492,10 @@ mod tests {
     fn a_turn_that_runs_works_until_nothing_shows_it() {
         let f = fx();
         f.hook(T0, "SessionStart", json!({}));
-        assert_eq!(f.is("s-1"), (Is::Unsaid, T0, some("never asked anything")));
+        assert_eq!(
+            f.is("s-1"),
+            (Is::Idle, T0, some("nothing asked since it started"))
+        );
         f.hook(T0 + 5, "UserPromptSubmit", json!({"prompt": "go"}));
         assert_eq!(f.is("s-1"), (Is::Working, T0 + 5, None));
         f.hook(T0 + 9, "PreToolUse", json!({"tool_name": "Read"}));
@@ -567,21 +582,21 @@ mod tests {
         );
         f.look(T0 + 9 + LOOP);
         let old = some("left a process running for 1 h, left a server running");
-        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 9 + LOOP, old));
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 9 + LOOP, old));
         // The reason goes on, the time does not start again.
         f.look(T0 + 9 + 3 * LOOP);
         let (state, since, reason) = f.is("s-1");
-        assert_eq!((state, since), (Is::Unsaid, T0 + 9 + LOOP));
+        assert_eq!((state, since), (Is::TurnEnded, T0 + 9 + LOOP));
         assert!(reason.unwrap().contains("for 3 h"));
         for pid in [30, 31, 40] {
             f.gone(pid);
         }
         f.look(T0 + 9 + 4 * LOOP);
-        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 9 + LOOP, None));
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 9 + LOOP, None));
         // A watch without a process was never work.
         f.hook(T0 + 5 * LOOP, "Stop", left(&[watch]));
         f.look(T0 + 5 * LOOP + 1);
-        assert_eq!(f.is("s-1").0, Is::Unsaid);
+        assert_eq!(f.is("s-1").0, Is::TurnEnded);
     }
 
     #[test]
@@ -637,7 +652,7 @@ mod tests {
         );
         assert_eq!(f.status("s-1").ids, [id]);
         f.hook(T0 + 5, "SubagentStop", helper);
-        assert_eq!(f.is("s-1").0, Is::Unsaid);
+        assert_eq!(f.is("s-1").0, Is::TurnEnded);
         assert_eq!(f.is("s-1/a1").0, Is::Ended);
     }
 
@@ -729,7 +744,7 @@ mod tests {
         f.gone(20);
         f.gone(21);
         f.look(T0 + 30_000);
-        assert_eq!(f.is("s-1").0, Is::Unsaid);
+        assert_eq!(f.is("s-1").0, Is::TurnEnded);
         // A command that does not say which task it is could be one of them.
         f.process(50, PID, "bash", T0, "/dev/null");
         f.look(T0 + 40_000);
@@ -766,8 +781,14 @@ mod tests {
         let failed = some("its last turn failed: rate_limit");
         assert_eq!(f.is("s-1"), (Is::Stalled, T0 + 1, failed));
         f.hook(T0 + 2, "UserPromptSubmit", json!({"prompt": "go"}));
-        f.hook(T0 + 3, "Stop", json!({}));
-        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 3, None));
+        let said = "Both pages are fixed.\nThe tests pass.";
+        f.hook(T0 + 3, "Stop", json!({"last_assistant_message": said}));
+        let words = some("Both pages are fixed. The tests pass.");
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 3, words));
+        // A turn that ends without a word does not say those of the one before it.
+        f.hook(T0 + 4, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(T0 + 5, "Stop", json!({}));
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 5, None));
     }
 
     /// Claude Code reports neither the start nor the end of a helper such as `web-fetch`.
@@ -872,7 +893,10 @@ mod tests {
         f.look(T0 + LOOP + 1);
         assert_eq!(is(), (Is::Waiting, some("Build")));
         f.look(T0 + 2 * LOOP);
-        assert_eq!(is(), (Is::Unsaid, some("left a process running for 1 h")));
+        assert_eq!(
+            is(),
+            (Is::TurnEnded, some("left a process running for 1 h"))
+        );
     }
 
     #[test]
@@ -882,7 +906,7 @@ mod tests {
         f.hook(T0 + 1, "Stop", json!({}));
         let later = T0 + 2 * OBS_SILENT_END.as_millis() as u64;
         f.reg.sweep(later);
-        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 1, None));
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 1, None));
         f.reg.save().unwrap();
         let before = f.status("s-1");
         let proc_root = f.proc();
