@@ -876,7 +876,10 @@ struct SetPolicy {
 fn validate_policy(policy: &Policy) -> Result<(), ApiError> {
     policy
         .validate()
-        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "bad body"))
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "bad body"))?;
+    policy
+        .check_programs()
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
 }
 
 async fn policy(

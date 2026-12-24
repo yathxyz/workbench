@@ -2000,6 +2000,7 @@ fn hub_invalid_policy_never_registers_or_spawns_and_replacement_is_atomic() {
         json!({"rules":[{"action":"allow","programs":[1]}]}),
         json!({"rules":[{"action":"allow","programs":[""]}]}),
         json!({"rules":[{"action":"allow","programs":["rm -rf"]}]}),
+        json!({"rules":[{"action":"allow","programs":["git", "bash"]}]}),
         json!({"rules":[{"action":"allow","programs":["rm\tbuild"]}]}),
         json!({"rules":[{"action":"allow","programs":["rm\nbuild"]}]}),
         json!({"rules":[{"action":"allow","programs":["rm\u{a0}build"]}]}),

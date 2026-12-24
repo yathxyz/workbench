@@ -1474,13 +1474,14 @@ A session that is `done` or `idle`, or "waiting on another agent", says "waiting
 - `queue`: a command of it waits for a place in the queue of this host's heavy commands; `for` are the sessions whose jobs run in the same lane, and `text` names the lane.
 - `helper`: `for` are the sessions counted in "waiting for N helpers", in the same cases.
 
-The queue is read from `jobsDir` in `web.json` at each call: one file per job, named by the process id, `{pid, session, lane, state: "waiting"|"running", since}` with `session` the harness's session id and `since` in seconds; a file whose process is gone is ignored.
+The queue is read from `jobsDir` in `web.json` at each call: one file per job, named by the process id, `{pid, session, lane, state: "waiting"|"running", since}` with `session` the harness's session id and `since` in seconds; a file whose process is gone, or with a time that is still to come, is ignored.
 Only sessions of the server's own host are looked for.
 A job names its session, not which of its agents gave it, so a waiting job is that of the agent of the session whose shell command was open when the job came, the newest such command if there are several.
 A waiting job that no open command explains runs in the background: the session itself waits for it once its turn is over, and until then nobody is said to wait.
-A job of a session does not make it wait for itself.
+That goes by whole seconds, so of two commands started in the same one the later is taken.
+The jobs that the same session runs are left out of `for`, also when a helper of it waits: which of its agents gave them is not known.
 `activity: {kind, tool?, label?, since?, calls?}` says what a session in `running` does. `kind` is that of its newest open call: `command` for a shell, `helpers` for a call that gives work to another agent, else `tool`; between two calls it is `unknown`, since the end of the last one.
-Calls are told apart by `tool_use_id`, so that of calls that run together each ends by itself; a prompt or the end of the turn leaves none open.
+Calls are told apart by `tool_use_id`, so that of calls that run together each ends by itself; a prompt, the end of the turn or session, or another process leaves none open.
 `calls` counts the calls started in each of the last ten minutes, oldest first, with fewer entries when less is known.
 All of this is kept in memory: after a restart of wb-web nothing is known of a session until its next event, and what is not known is left out or `unknown`, never zero.
 Texts are put on one line and cut at a character boundary with `…`: messages and prompts to 400 bytes, activity lines to 300, the rest to 200. A document longer than 64 KiB once escaped as the text of the answer loses its last sessions or oldest activity lines, and `cut` says how many remain.

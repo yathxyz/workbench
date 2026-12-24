@@ -2841,6 +2841,14 @@ async fn replacing_policy_uses_the_current_epoch_and_preserves_hub_errors() {
         );
     }
     let before = api.hub.requests().len();
+    let shell = json!({"policy": {"rules": [{"action": "allow", "programs": ["bash"]}]}});
+    let res = api
+        .req("POST", "/v1/sessions/a1/policy", OWNER)
+        .body(shell.to_string())
+        .send()
+        .await;
+    let error = res.json()["error"].to_string();
+    assert!(res.status == 400 && error.contains("bash"), "{error}");
     let res = api
         .req("POST", "/v1/sessions/nope/policy", OWNER)
         .body(r#"{"policy":{"rules":[]}}"#)

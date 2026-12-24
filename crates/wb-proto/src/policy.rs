@@ -119,10 +119,18 @@ struct CompiledRule {
 }
 
 impl Policy {
-    /// Checks a policy that is about to be set. One that a session already has is only
-    /// compiled, so that a stricter check here leaves it as it is.
+    /// Checks a policy that is given to a session, or read back from its journal.
     pub fn validate(&self) -> Result<(), String> {
         self.check_bounds()?;
+        for rule in &self.rules {
+            compile_patterns(rule.command.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a new policy that names a program which can never match. Not for a policy
+    /// that a session has: a refusal there would drop all of its rules.
+    pub fn check_programs(&self) -> Result<(), String> {
         for (index, rule) in self.rules.iter().enumerate() {
             let mut programs = rule.programs.iter().flatten();
             if let Some(program) = programs.find(|program| !command::decidable(program)) {
@@ -132,7 +140,6 @@ impl Policy {
                      script itself"
                 ));
             }
-            compile_patterns(rule.command.as_ref())?;
         }
         Ok(())
     }

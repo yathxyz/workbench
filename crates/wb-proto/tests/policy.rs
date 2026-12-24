@@ -77,7 +77,7 @@ fn policy_validation_bounds_and_regex_syntax() {
             .is_err()
     );
     for field in ["roots", "kinds", "programs"] {
-        let value = if field == "roots" { "/work" } else { "cat" };
+        let value = if field == "roots" { "/work" } else { "read" };
         let mut rule = json!({"action": "allow"});
         rule[field] = json!(vec![value; POLICY_SELECTORS_MAX]);
         assert!(policy(json!([rule.clone()])).validate().is_ok());
@@ -121,12 +121,13 @@ fn policy_validation_bounds_and_regex_syntax() {
     ] {
         let named =
             policy(json!([{"action":"allow"}, {"action":"allow", "programs":["git", program]}]));
-        let error = named.validate().unwrap_err();
+        let error = named.check_programs().unwrap_err();
         assert!(
             error.contains("rule 1") && error.contains(program),
             "{error}"
         );
         // A session that has such a rule keeps it.
+        assert!(named.validate().is_ok());
         assert!(CompiledPolicy::new(&named, "/work", true).is_ok());
     }
     let scripts = [
@@ -139,7 +140,7 @@ fn policy_validation_bounds_and_regex_syntax() {
     ];
     assert!(
         policy(json!([{"action":"allow", "programs":scripts}]))
-            .validate()
+            .check_programs()
             .is_ok()
     );
     for pattern in ["[".to_owned(), "a".repeat(POLICY_PATTERN_MAX + 1)] {
