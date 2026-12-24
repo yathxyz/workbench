@@ -576,7 +576,7 @@ function frEvent({ type, frame, buffer }: EdwinFrameEvent) {
 // An edit to replica B, from any origin: the block cards of the page it belongs to reload (F-A25). The page's cached
 // snapshot (snap) is written by the tab that made the edit; an edit from another tab ('remote') reaches this tab's
 // board with that tab's save, so writing it here too would only race the two saves. Disk, server and agent edits have
-// no tab: every tab writes, and snapOnly() settles the race.
+// no tab: every tab writes, and nothingToLose() settles the race.
 function frBufEdited(b: EdwinBuffer, origin: string) {
   if (!b.shared) return;
   const nodes = nodeList();
