@@ -126,11 +126,11 @@ await section('N77/N78 hierarchy', async () => {
       top.includes(repo.split('/').pop()!) && place.same.startsWith('|') && place.other.startsWith('elsewhere') && place.other.endsWith('|'), JSON.stringify({ top, place }));
     const doing = () => row('root').locator('.mesh-main').textContent();
     await report('root', { kind: 'turn_end', text: 'over' });
-    const waits = await until(async () => /2 helpers (at work|not done)/.test(await doing() || ''), 8000);
+    const waits = await until(async () => /working: 1 helper at work/.test(await doing() || ''), 8000);
     const dot = await row('root').locator('.dot').getAttribute('class');
     await report('root', { kind: 'prompt', text: 'hierarchy root' });
     const works = await until(async () => /working/.test(await doing() || ''), 8000);
-    check('N77: a session whose own turn is over waits for the helpers that still work', !!waits && /st-background/.test(dot || '') && !!works, JSON.stringify({ waits, dot, works, doing: await doing() }));
+    check('N77: a session whose own turn is over works while a helper of it does', !!waits && /st-working/.test(dot || '') && !!works, JSON.stringify({ waits, dot, works, doing: await doing() }));
 
     if (STUB) {
       const created = await meshApi('/sessions', 'POST', { sid, agent: 'stub', cwd: worktrees[2] });
@@ -168,9 +168,9 @@ await section('N77/N78 hierarchy', async () => {
         }, { id: ids.orphan, sid, sessionId: prefix + 'orphan' });
         check('N77/N78: an unreported parent cannot let its child inherit a same-host hub session, card, alias, or state',
           permission === 204 && !!waiting && separate.parentAbsent && separate.onlyChild && separate.sameHost && separate.wbSession === sid
-          && separate.child?.depth === '0' && separate.child.card === '' && separate.child.dot === 'dot st-waiting_permission'
+          && separate.child?.depth === '0' && separate.child.card === '' && separate.child.dot === 'dot st-needs_you'
           && separate.observedState === 'waiting_permission' && separate.hubState === hubState && separate.hub?.card === sid
-          && separate.hub.dot === 'dot st-' + hubState && separate.hub.selected && separate.selected === sid && separate.cardPresent,
+          && separate.hub.dot === 'dot st-unsaid' && separate.hub.selected && separate.selected === sid && separate.cardPresent,
           JSON.stringify({ hubState, separate }));
       } finally {
         await report('orphan', { kind: 'end', agent_id: 'child' });
