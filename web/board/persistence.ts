@@ -137,7 +137,7 @@ export function save(): void {
         if (overwriteTag) { overwriteTag = null; dbFlush(); }
         return;
       }
-      if (r.type === 'opaqueredirect' || r.status === 401) { SAVE.paused = 'auth'; return netSet('signed_out'); }
+      if (r.type === 'opaqueredirect' || r.status === 401) return netSet('signed_out');
       if (r.status === 412) {
         overwriteTag = null;
         SAVE.recheck = ''; SAVE.again = false;   // verify with a fresh GET after this PUT leaves flight
@@ -176,6 +176,14 @@ function blockedBoard(text: string, retry = false) {
   SAVE.theirs = null;
   bar('conflict', text, retry ? [['Retry', () => runCommand('wb-recheck-board')], ['Reload', reloadBoard]] : [['Reload', reloadBoard]]);
 }
+// The old board stays until the page has reloaded: timers read it, and the reader can still refuse to leave.
+// Only the reload ends this pause, so nothing of that board is saved over the empty one.
+export function boardReset(): void {
+  verification++; verifying = false;
+  SAVE.paused = 'reset';
+  bar('conflict', 'The board was reset. Reload to open it.', [['Reload', reloadBoard]]);
+  reloadBoard();
+}
 
 export function registerBoardRecovery(): void {
   viewCommands.register('wb-recheck-board', 'Recheck the board served here before recovering local edits.', async () => {
@@ -196,7 +204,7 @@ export async function boardChanged(etag: string | null): Promise<void> {
 }
 
 async function verifyBoard(approved?: string): Promise<void> {
-  if (NET.state === 'signed_out') return;
+  if (NET.state === 'signed_out' || SAVE.paused === 'reset') return;
   const seq = ++verification;
   verifying = true;
   overwriteTag = null;
