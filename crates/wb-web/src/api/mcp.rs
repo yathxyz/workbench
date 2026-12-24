@@ -465,6 +465,7 @@ fn hub_stands(
         reason,
         ids: Vec::new(),
         place: None,
+        left: false,
     }
 }
 

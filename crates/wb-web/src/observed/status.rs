@@ -51,6 +51,9 @@ pub struct Status {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
+    /// Beside `TurnEnded` and `Idle`: something it left still runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 /// What a rule finds.
@@ -64,6 +67,7 @@ pub(super) struct Found {
     pub about: String,
     /// Since when, where that is known better than from the change.
     pub since: Option<u64>,
+    pub left: bool,
 }
 
 impl Found {
@@ -75,6 +79,7 @@ impl Found {
             place: None,
             about: String::new(),
             since: None,
+            left: false,
         }
     }
 
@@ -255,9 +260,13 @@ impl<'a> Rules<'a> {
         if left.serves {
             reasons.push("left a server running".into());
         }
+        let running = !reasons.is_empty();
         if e.facts.turn == Turn::None {
             reasons.push("nothing asked since it started".into());
-            return Found::new(Is::Idle, Some(reasons.join(", ")));
+            return Found {
+                left: running,
+                ..Found::new(Is::Idle, Some(reasons.join(", ")))
+            };
         }
         let reason = if reasons.is_empty() {
             // Of this turn: `last_message` can be that of an earlier one.
@@ -267,7 +276,10 @@ impl<'a> Rules<'a> {
         } else {
             Some(reasons.join(", "))
         };
-        Found::new(Is::TurnEnded, reason)
+        Found {
+            left: running,
+            ..Found::new(Is::TurnEnded, reason)
+        }
     }
 
     fn running(&self, e: &Entry, helpers: bool) -> Found {
@@ -584,6 +596,7 @@ mod tests {
         f.look(T0 + 9 + LOOP);
         let old = some("left running for 1 h: Wait for the job, left a server running");
         assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 9 + LOOP, old));
+        assert!(f.status("s-1").left);
         // The reason goes on, the time does not start again.
         f.look(T0 + 9 + 3 * LOOP);
         let (state, since, reason) = f.is("s-1");
@@ -594,6 +607,7 @@ mod tests {
         }
         f.look(T0 + 9 + 4 * LOOP);
         assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 9 + LOOP, None));
+        assert!(!f.status("s-1").left);
         // A watch without a process was never work.
         f.hook(T0 + 5 * LOOP, "Stop", left(&[watch]));
         f.look(T0 + 5 * LOOP + 1);

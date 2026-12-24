@@ -1530,8 +1530,8 @@ export class AcpBackend implements CardBackend {
     if (this.gone || this.missing) return this.#renew();
     this.#confirmKill(true);
   }
-  end(current?: () => boolean): boolean { return this.#confirmKill(false, current); }
-  #confirmKill(forget: boolean, current?: () => boolean): boolean {
+  end(current?: () => boolean, over = false): boolean { return this.#confirmKill(false, current, over); }
+  #confirmKill(forget: boolean, current?: () => boolean, over = false): boolean {
     const mounted = () => this.L.backend === this && (this.agents
       ? this.L.viewerVisible ? !this.parked : VIEW === 'agents' && live.$agents === this.L
       : VIEW === 'canvas' && live[this.n.id] === this.L && S.nodes[this.n.id] === this.n) && (!current || current());
@@ -1543,6 +1543,8 @@ export class AcpBackend implements CardBackend {
     return nativeConfirm(forget ? {
       title: 'Start a new session?', confirm: 'Start new session',
       message: this.n.name + (alive ? ' · this ends the current process and starts a new session.' : ' · this replaces the previous session and transcript.'),
+    } : over ? { title: 'End this session?', confirm: 'End session',
+      message: this.n.name + ' · its turn is over. This ends its program; the conversation is kept' + (this.sum?.acp?.revivable ? ' and can be revived.' : '.'),
     } : { title: 'Kill session?', confirm: 'Kill session', message: this.n.name + ' · this ends the running process.' }, () => {
       if (!mounted() || navigation !== viewNavigation || this.ws !== ws || epoch !== targetEpoch() ||
           this.processVersion !== process || !!this.sum?.alive !== alive || !this.replayed || this.#ending)
