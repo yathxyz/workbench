@@ -470,16 +470,17 @@ impl Index {
                 return Err(bad());
             }
             let cut = file.ok_or("its history is not available here");
-            let cut = cut.and_then(|file| Ok((file, self.cut(id)?)));
-            let (context, last, draft, unknown) = match cut {
+            let known = match cut.and_then(|file| Ok((file, self.cut(id)?))) {
                 Ok((file, cut)) => {
                     let draft = cut.own.then(|| self.draft(file, id)).transpose();
+                    let draft = draft.map_err(|_| stale())?;
                     let context = self.context(file, cut.last).map_err(|_| stale())?;
-                    let last = cut.last.and_then(|r| self.last_row(r));
-                    (context, last, draft.map_err(|_| stale())?, None)
+                    context.map(|c| (c, cut.last.and_then(|r| self.last_row(r)), draft))
                 }
-                Err(reason) => (Default::default(), None, None, Some(reason)),
+                Err(reason) => Err(reason),
             };
+            let unknown = known.as_ref().err().copied();
+            let (context, last, draft) = known.unwrap_or_default();
             let show = |n: &Node| {
                 let mut n = n.clone();
                 self.observe(&mut n, registry, root);
@@ -500,7 +501,14 @@ impl Index {
                 attached: context.attached,
                 compacted: context.compacted,
                 draft,
-                fork: fork(id),
+                fork: match (fork(id), unknown) {
+                    // It keeps what is shown here.
+                    (f, Some(reason)) if f.possible => Possible {
+                        possible: false,
+                        reason: Some(reason),
+                    },
+                    (f, _) => f,
+                },
                 unknown,
             });
         }
@@ -766,6 +774,8 @@ impl Reader {
             let node = rows.find(|n| n.key == key).ok_or_else(stale)?;
             let last = at.index.fork_at(node.id, at.session, at.agent);
             let last = last.map_err(refuse)?;
+            let context = at.index.context(file, last).map_err(|_| stale())?;
+            context.map_err(refuse)?;
             let native = last.map(|r| at.index.native(file, r)).transpose();
             let (last, model) = native.map_err(|_| stale())?.unzip();
             Ok(Point {

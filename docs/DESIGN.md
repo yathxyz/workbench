@@ -1839,8 +1839,8 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
   `tokens` is `{input,output,node}` as the last model response there recorded them, `input` with everything read from or written to the cache.
   It is absent when no response since the compaction has them; nothing is estimated.
   `attached` is `{total,items}` with at most 64 `{kind,path}`, newest first, where `kind` is `instructions`, `skill` or `file`: what Claude Code records as attached, not the files that a tool read, nor the system prompt and the tools, which no record holds.
-  `compacted` is `{node,at?,entries,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away.
-  `unknown` says why nothing is known of an entry, with everything else empty: a call of its round has no result yet, it was added to a running turn, what was before it is not in the transcript, or the history is not on this host.
+  `compacted` is `{node,at?,entries?,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away, not counting those that an earlier one took.
+  `unknown` says why nothing is known of an entry, with everything else empty: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, or the history is not on this host.
   `fork` is `{possible,reason?}`.
 - `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
   Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.

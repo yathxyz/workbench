@@ -50,7 +50,7 @@ class Visit extends TreeWindow {
     if (agent) params.set('agent', agent);
     for (const [k, v] of Object.entries(query)) params.set(k, String(v));
     // Positions count in the index that this page came from.
-    if (['around', 'children', 'body', 'raw', 'from', 'context'].some(k => k in query) && this.revision) params.set('revision', this.revision);
+    if (['around', 'children', 'body', 'raw', 'from', 'context'].some(k => k in query) && !params.has('revision') && this.revision) params.set('revision', this.revision);
     const path = `/api/observed/${encodeURIComponent(id)}/tree` + (params.size ? '?' + params : '');
     const response = await fetch(appPath(path), { signal, cache: 'no-store', redirect: 'error' });
     const number = this.revision ? null : readNumber(id);

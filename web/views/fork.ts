@@ -19,7 +19,7 @@ export async function forkBox(id: string, node: TreeNode, read: ReadContext, ope
     ? `after #${context.last.id}, where the round of #${node.id} ends` : `after #${node.id}`;
   head.append(el('strong', '', 'Fork from here'), el('span', 'muted', `A new session that goes on ${where}`), cancel);
   const known = el('div', 'at-fork-context');
-  if (!context.unknown) known.append(el('div', 'muted', 'The model has in front of it:'), entries(context, after => read({ context: node.id, after })), ...facts(context));
+  if (!context.unknown) known.append(el('div', 'muted', 'The model has in front of it:'), entries(context, after => read({ context: node.id, after, revision: context.revision })), ...facts(context));
   box.append(head, known);
   // The keys of the tree do not reach a text field.
   box.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
