@@ -80,6 +80,22 @@ await section('What the model had at an entry', async () => {
     await box.filter({ hasText: 'went on meanwhile' }).waitFor();
     check('More entries of a round that went on meanwhile are not mixed with the first', await box.locator('ol li').count() === listed, String(listed));
     await page.keyboard.press('Escape');
+    // A helper has a row of its own, under the call that started it.
+    const helpers = path.join(bucket, sid, 'subagents');
+    fs.mkdirSync(helpers, { recursive: true });
+    fs.writeFileSync(path.join(helpers, 'agent-alpha.jsonl'), JSON.stringify({ uuid: 'w1', parentUuid: null, isSidechain: true, type: 'user', message: { role: 'user', content: 'Look at the corners' } }) + '\n');
+    fs.appendFileSync(root, [
+      { uuid: 'h1', parentUuid: 'p300', type: 'assistant', message: { role: 'assistant', id: 'm4', model: 'claude-haiku-4-5', content: [{ type: 'tool_use', id: 'help', name: 'Agent', input: { description: 'Look at the corners', prompt: 'Look' } }] } },
+      { uuid: 'h2', parentUuid: 'h1', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'help', content: 'Round' }] }, toolUseResult: { agentId: 'alpha' } },
+    ].map(r => JSON.stringify(r) + '\n').join(''));
+    await page.keyboard.press('r');
+    await page.locator('.at-row[data-kind=agent]').waitFor();
+    await page.keyboard.press('Shift+G');
+    await page.locator('.at-row[data-kind=agent][aria-selected=true]').waitFor();
+    await page.keyboard.press('Shift+C');
+    await box.waitFor();
+    check('At a helper it stands for the call that started it', (await box.textContent())!.includes('after #311, where the round of #310 ends'), (await box.textContent())!);
+    await page.keyboard.press('Escape');
   } finally {
     await page.close(); await post('SessionEnd'); fs.rmSync(bucket, { recursive: true, force: true }); fs.rmSync(work, { recursive: true, force: true });
   }

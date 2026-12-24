@@ -197,6 +197,8 @@ enum Answer {
     },
     Context {
         revision: String,
+        /// Whether this is what was there before the entry, as at an own message.
+        before: bool,
         /// The last entry that counts; null before the first message.
         last: Option<Box<Node>>,
         total: usize,
@@ -423,6 +425,7 @@ impl Index {
                 .collect();
             return Ok(Answer::Context {
                 revision,
+                before: self.own(id),
                 last: last.map(|n| Box::new(show(n))),
                 total: context.entries.len(),
                 next: rest.next().and(nodes.last()).map(|n| n.id),

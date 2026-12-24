@@ -201,14 +201,19 @@ impl Index {
         Ok(end.unwrap_or(record))
     }
 
+    /// Whether an entry is part of a message of the owner: all its parts are when its first is.
+    pub fn own(&self, id: usize) -> bool {
+        self.record_of(id)
+            .is_some_and(|r| self.rows[self.records[r].rows.start].kind == Kind::Turn)
+    }
+
     /// The last record that counts at an entry; none before the first message. An own message
     /// stands for what was before it, anything else for what was after it.
     pub fn cut(&self, id: usize) -> Result<Option<usize>, &'static str> {
         let Some(record) = self.record_of(id) else {
             return Err("nothing is stored for it");
         };
-        // All the parts of a message are the owner's when its first is.
-        let own = self.rows[self.records[record].rows.start].kind == Kind::Turn;
+        let own = self.own(id);
         let last = if own {
             let said = |&r: &usize| r != record && !self.records[r].rows.is_empty();
             let mut between = self.back(Some(record)).take_while(|r| !said(r));
@@ -256,7 +261,10 @@ impl Index {
     ) -> Result<BTreeSet<usize>, &'static str> {
         let rounds: BTreeSet<usize> = line.iter().filter_map(|&r| self.round(r)).collect();
         // Another result of the same call stands on a path that was left.
-        let mut answered: HashSet<usize> = line.iter().flat_map(|&r| self.answers(r)).collect();
+        let mut answered = HashSet::new();
+        if !(line.iter().flat_map(|&r| self.answers(r))).all(|call| answered.insert(call)) {
+            return Err(TWICE);
+        }
         let beside: Vec<usize> = (0..=last)
             .filter(|r| !line.contains(r) && self.round(*r).is_some_and(|n| rounds.contains(&n)))
             .filter(|&r| self.answers(r).all(|call| !answered.contains(&call)))

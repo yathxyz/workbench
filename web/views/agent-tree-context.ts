@@ -3,7 +3,7 @@ import type { TreeNode } from './agent-tree-page';
 
 // What the model had in front of it at an entry (§3.8.3), as the session's records say.
 interface Context {
-  revision: string; last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
+  revision: string; before: boolean; last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
   tokens?: { input: number; output: number; node: number };
   attached: { total: number; items: { kind: 'instructions' | 'skill' | 'file'; path: string }[] };
   compacted?: { node: number; entries?: number; trigger?: string; tokensBefore?: number; tokensAfter?: number };
@@ -59,9 +59,10 @@ export async function contextBox(node: TreeNode, read: ReadContext, close: () =>
   const box = el('section', 'at-context'), head = el('div', 'at-context-head'), shut = el('button', 'tb', 'Close');
   box.setAttribute('aria-label', 'What the model had here');
   shut.type = 'button'; shut.onclick = close;
-  // Only at an own message does it end before the entry.
-  const where = !last || last.id < node.id ? `before your message #${node.id}` : last.id !== node.id
-    ? `after #${last.id}, where the round of #${node.id} ends` : `after #${node.id}`;
+  // A worker's row stands for the call that started it.
+  const at = node.id >= 1e9 ? node.parent : node.id;
+  const where = context.before ? `before your message #${at}` : last && last.id !== at
+    ? `after #${last.id}, where the round of #${at} ends` : `after #${at}`;
   head.append(el('strong', '', 'What the model had here'), el('span', 'muted', context.unknown ? '' : where), shut);
   box.append(head, ...(context.unknown ? [el('div', '', `Not known: ${context.unknown}.`)]
     : [entries(context, after => read({ context: node.id, after, revision: context.revision })), ...facts(context)]));

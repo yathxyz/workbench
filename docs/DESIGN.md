@@ -1824,8 +1824,8 @@ This is a reader, not attach, resume or rewind.
   A worker gives the lines of the call that started it.
   Rows that share a record give the same line; a gap, a skipped record and the observed tail give an empty text.
   A line can hold metadata that no row shows.
-- `?context=42&revision=REV` says what the model had in front of it at an entry: `{revision,last,total,nodes,next,tokens?,attached,compacted?,unknown?}`.
-  At one of the owner's own messages that is what was there before it.
+- `?context=42&revision=REV` says what the model had in front of it at an entry: `{revision,before,last,total,nodes,next,tokens?,attached,compacted?,unknown?}`.
+  At one of the owner's own messages that is what was there before it, and `before` is true.
   At any other entry it is everything up to the end of its round, with the results of all calls made at once.
   `last` is the last entry that counts, null before the first message.
   `nodes` holds the entries that count, oldest first, `limit` at a time: only its branch, and after a compaction only the summary and what that kept.
