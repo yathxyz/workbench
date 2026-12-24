@@ -56,6 +56,18 @@ await section('typed text set aside', async () => {
   check('N85: a page that changed while the comparison was open is not overwritten; the comparison comes again', !!told && await pageText(p, id) === 'new top\n' + base && await stored() === 1, JSON.stringify({ told, text: await pageText(p, id) }));
   await press('Keep the saved page'); await gone();
 
+  await aside(base.replace('# Plan', '# New plan').replace('last line', 'the end')); await until(shown, 3000); await open();
+  const apart = await p.evaluate(() => [...document.querySelectorAll('dialog.kept-aside section:last-child mark')].map(m => m.textContent));
+  check('N85: an unchanged line between two changed ones is not marked', JSON.stringify(apart) === JSON.stringify(['# New plan', 'the end']), JSON.stringify(apart));
+  await press('Keep the saved page'); await gone();
+
+  await aside(typed); await until(shown, 3000); await open();
+  const other = await dpage(); await until(async () => { const b = await barOf(other); return b.key === 'kept' || null; }, 30000);
+  await other.click('#bar .acts button'); await other.waitForSelector('dialog.kept-aside[open]');
+  await other.click('dialog.kept-aside button:text-is("Keep the saved page")'); await other.close();
+  const closed = await until(() => p.evaluate(() => !document.querySelector('dialog.kept-aside') || null), 5000);
+  check('N85: a choice made in another tab closes the comparison here', !!closed && await shown() === null && await stored() === 0, JSON.stringify({ closed, stored: await stored() }));
+
   await p.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
   await aside(typed);
   const refused = await until(shown, 3000);
