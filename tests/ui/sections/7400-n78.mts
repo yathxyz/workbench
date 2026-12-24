@@ -1,5 +1,5 @@
 import { check, loadSection, section, sectionFiles, skip, state, until } from '../shared.mts';
-import { H, sessions, settled } from '../daemon.mts';
+import { H, sessions, tidied } from '../daemon.mts';
 import { openFixture, type N78Fixture, type N78Resources } from './7400-n78/fixtures.mts';
 
 // N78 (F-A48): real, externally started ACP/PTY sessions and observed attachments, never implicit board cards.
@@ -118,6 +118,6 @@ await section('N78', async () => {
     for (const id of ['n78-readonly', 'n78-claude', 'n78-hubpty', 'n78-layout', 'n78-fail']) await report('near', id, {}, 'end');
     await reportClaude('n78-claude-tmux', {}, 'SessionEnd');
     await report('far', 'n78-tmux', {}, 'end');
-    await settled(D); await owner.close(); await D.close();
+    await tidied(D); await owner.close(); await D.close();
   }
 });

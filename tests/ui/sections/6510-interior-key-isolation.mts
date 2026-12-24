@@ -1,5 +1,5 @@
 import { artifactContent, check, section, until } from '../shared.mts';
-import { dpage, settled, termText } from '../daemon.mts';
+import { dpage, termText, tidied } from '../daemon.mts';
 
 await section('A real PTY and an opaque artifact own their typing, except for leader handoff', async () => {
   const p = await dpage(true, { isolated: true });
@@ -55,7 +55,7 @@ await section('A real PTY and an opaque artifact own their typing, except for le
     await p.locator('body[data-view="graph"]').waitFor();
     check('Only the next host key runs the leader’s command', await leader.isHidden());
   } finally {
-    try { await p.evaluate(ids => ids.forEach(id => window.__canvas.removeNode(id)), ids); await settled(p); }
+    try { await p.evaluate(ids => ids.forEach(id => window.__canvas.removeNode(id)), ids); await tidied(p); }
     finally { await p.close(); }
   }
 });

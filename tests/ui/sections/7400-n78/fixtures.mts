@@ -77,7 +77,7 @@ export async function openFixture() {
       && await D.getByRole('button', { name: add ? 'Show on canvas' : 'Add its card', exact: true }).count() === 1, 15000);
   };
   const reload = async () => {
-    if (!await settled(D)) {
+    if (!await settled(D).catch(() => false)) {
       const state = await D.evaluate(() => {
         const C = window.__canvas, { busy, pending, paused, again, err, theirs, recheck, lastJson } = C.SAVE;
         const current: Board = JSON.parse(C.serialize()), saved: Partial<Board> = JSON.parse(lastJson || '{}');

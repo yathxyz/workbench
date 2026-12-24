@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Frame, Page } from 'playwright-core';
 import { artifactContent, artifactFrame, check, section, until, watchErrors } from '../shared.mts';
-import { H, ORIGIN, ctx, dpage, settled } from '../daemon.mts';
+import { H, ORIGIN, ctx, dpage, tidied } from '../daemon.mts';
 
 const openReview = async (p: Page, f: Frame, cap: string) => {
   await f.evaluate(name => {
@@ -55,7 +55,7 @@ await section('Artifact consent tracks edits before presentation refresh', async
       await permission(await cardFrame(p, cardId!, '#customer-note'), 'db') === 'prompt', 3000));
   } finally {
     await p.evaluate(ids => ids.forEach(id => { if (id) window.__canvas.removeNode(id); }), [cardId, pageId]);
-    await settled(p); await p.close();
+    await tidied(p); await p.close();
   }
 });
 
@@ -131,6 +131,6 @@ await section('Artifact consent tracks a watched file and a publish', async () =
     check('Even publishing identical bytes cannot revive a pending consent', await p.locator('#grant').isHidden() && await permission(post, 'db') === 'prompt');
   } finally {
     await p.evaluate(ids => ids.forEach(id => { if (id) window.__canvas.removeNode(id); }), [id, plain]);
-    await settled(p); await p.close(); fs.unlinkSync(file);
+    await tidied(p); await p.close(); fs.unlinkSync(file);
   }
 });

@@ -77,7 +77,7 @@ export default async function run({
   await typeIn(D, ownedPty, 'exec cat\r');
   const foreground = (p: typeof D) => p.evaluate(id => window.__canvas.S.nodes[id]?._fg, ownedPty);
   const reported = await until(async () => await foreground(D) === 'cat' && await foreground(owner) === 'cat');
-  const saved = await settled(D) && await settled(owner);
+  const saved = await settled(D).then(() => settled(owner)).catch(() => false);
   const tags = await Promise.all([etag(D), etag(owner)]);
   check('N78: a foreground command reported to both shell viewers does not change the board revision',
     !!reported && !!saved && tags.every(tag => tag === beforeFg), { reported, saved, beforeFg, tags, main: await barOf(D), owner: await barOf(owner) });

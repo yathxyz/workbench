@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { check, section } from '../shared.mts';
-import { dpage, H, newTerm, settled } from '../daemon.mts';
+import { dpage, H, newTerm, tidied } from '../daemon.mts';
 
 await section('View focus', async () => {
   const p = await dpage();
@@ -98,7 +98,7 @@ await section('View focus', async () => {
     }
     await focusShell(); await entry.evaluate(e => { if (document.activeElement !== e) throw new Error('Canvas shell did not regain keyboard access'); });
   } finally {
-    try { await p.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, ids); await settled(p); }
+    try { await p.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, ids); await tidied(p); }
     finally { await p.close(); for (const file of files) fs.rmSync(file, { force: true }); }
   }
 });

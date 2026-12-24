@@ -1,6 +1,6 @@
 import type { Frame, Page } from 'playwright-core';
 import { artifactContent, artifactFrame, check, section, state, until, watchErrors } from '../shared.mts';
-import { ORIGIN, boardFile, dpage, puts, settled } from '../daemon.mts';
+import { ORIGIN, boardFile, dpage, puts, settled, tidied } from '../daemon.mts';
 
 await section('Local artifact permission decisions', async () => {
   const owner = await dpage();
@@ -94,6 +94,6 @@ await section('Local artifact permission decisions', async () => {
   } finally {
     await Promise.all(pages.map(p => p.close())); await separateDevice.close();
     if (id) await owner.evaluate(id => window.__canvas.removeNode(id), id);
-    await settled(owner); await owner.close();
+    await tidied(owner); await owner.close();
   }
 });

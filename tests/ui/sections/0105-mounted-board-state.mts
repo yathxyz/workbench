@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { Frame, Page } from 'playwright-core';
-import { H, ORIGIN, api, newDaemonPage, settled } from '../daemon.mts';
+import { H, ORIGIN, api, newDaemonPage, settled, tidied } from '../daemon.mts';
 import { artifactFrame, check, section, state, until, watchErrors } from '../shared.mts';
 
 const scopeHeader = 'x-workbench-board-scope';
@@ -99,7 +99,7 @@ await section('One board scope at two same-origin mounts', async () => {
     await Promise.all([other.close(), peer.close()]);
     if (id) {
       await owner.evaluate(id => { window.__canvas.removeNode(id); }, id);
-      await settled(owner);
+      await tidied(owner);
     }
     await context.close();
   }

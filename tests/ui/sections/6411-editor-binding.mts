@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { check, section, until } from '../shared.mts';
-import { ctx, dpage, H, ORIGIN, settled } from '../daemon.mts';
+import { ctx, dpage, H, ORIGIN, tidied } from '../daemon.mts';
 
 await section('Editor binding', async () => {
   const p = await dpage();
@@ -98,7 +98,7 @@ await section('Editor binding', async () => {
     check('Adoption removing a page clears the Editor and cancels its pending launch',
       removed.view === 'editor' && !removed.hasPage && !removed.hasFrame && !removed.content && !removed.crumb, removed);
   } finally {
-    try { await p.evaluate(ids => { for (const id of ids) if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, ids); await settled(p); }
+    try { await p.evaluate(ids => { for (const id of ids) if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, ids); await tidied(p); }
     finally { await p.close(); fs.rmSync(ap, { force: true }); fs.rmSync(bp, { force: true }); }
   }
 });
@@ -132,6 +132,6 @@ await section('Read-only Editor binding', async () => {
       (await p.locator('#ed-host .fr-off').textContent())!.includes('preview-b.md') &&
       await p.locator('#ed-host .edwin-frame').count() === 0);
   } finally {
-    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id!), id); await settled(p); } finally { await p.close(); }
+    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id!), id); await tidied(p); } finally { await p.close(); }
   }
 });

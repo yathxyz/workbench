@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { check, section } from '../shared.mts';
-import { api, dpage, newDaemonPage, ORIGIN, pageText, settled } from '../daemon.mts';
+import { api, dpage, newDaemonPage, ORIGIN, pageText, settled, tidied } from '../daemon.mts';
 
 await section('Publish an artifact from a source page with reviewed pins', async () => {
   const p = await dpage(true, { isolated: true });
@@ -209,7 +209,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
     try {
       await p.context().setOffline(false);
       await p.evaluate(ids => { for (const id of ids) if (id) window.__canvas.removeNode(id); }, [sourceId, artifactId]);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); }
   }
 });

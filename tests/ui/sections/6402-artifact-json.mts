@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { artifactContent, artifactFrame, check, section, until } from '../shared.mts';
-import { api, boardFile, dpage, settled } from '../daemon.mts';
+import { api, boardFile, dpage, tidied } from '../daemon.mts';
 
 await section('Artifact DB JSON writes', async () => {
   const P = await dpage();
@@ -76,7 +76,7 @@ await section('Artifact DB JSON writes', async () => {
         (await savedDb())?.[path]?.label === 'kept';
     }));
   } finally {
-    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await settled(P); }
+    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await tidied(P); }
     finally { await P.close(); }
   }
 });

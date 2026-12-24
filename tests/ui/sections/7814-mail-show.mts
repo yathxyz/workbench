@@ -212,16 +212,15 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
       const mail = window.__canvas.mail, t = document.createElement('template');
       t.innerHTML = `<a href="mailto:${'a,'.repeat(900_000)}">x</a>`;
       const wide = t.content.firstElementChild!;
-      // The quickest of three: other work on the machine only ever adds time.
-      const quickest = <T,>(f: () => T): [T, number] => {
-        const runs = [1, 2, 3].map((): [T, number] => { const start = performance.now(), value = f(); return [value, performance.now() - start]; });
-        return runs.sort((a, b) => a[1] - b[1])[0];
-      };
-      const [a, aMs] = quickest(() => mail.mailLink({ element: wide, href: wide.getAttribute('href')! }));
       const deep = document.createElement('template');
       deep.innerHTML = `${`<span href="${R}/nested">`.repeat(450)}${'<br>'.repeat(400_000)}x${'</span>'.repeat(450)}`;
       const spans = [...deep.content.querySelectorAll('span')];
-      const [b, bMs] = quickest(() => spans.map(element => mail.mailLink({ element, href: `${R}/nested` })));
+      // The quickest of three runs of both: other work on the machine only ever adds time.
+      const { a, b, aMs, bMs } = [1, 2, 3].map(() => {
+        const start = performance.now(), a = mail.mailLink({ element: wide, href: wide.getAttribute('href')! });
+        const middle = performance.now(), b = spans.map(element => mail.mailLink({ element, href: `${R}/nested` }));
+        return { a, b, aMs: middle - start, bMs: performance.now() - middle };
+      }).sort((x, y) => x.aMs + x.bMs - y.aMs - y.bMs)[0];
       return { aMs, bMs, aNote: a.note, aAction: a.action, bIncomplete: b.every(l => l.incomplete) };
     }, { R });
     check('A and B: rows for a 900,000-recipient mailto: and 450 deeply nested labels take under 200 ms', cost.aMs + cost.bMs < 200 &&

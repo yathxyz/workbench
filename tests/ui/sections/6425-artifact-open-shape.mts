@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section, sleep } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('Artifact navigation validates without a lookup', async () => {
   const P = await dpage();
@@ -50,7 +50,7 @@ await section('Artifact navigation validates without a lookup', async () => {
     check('Trusted openView still rejects with its original resolution errors',
       trusted[0] === 'Unknown view: artifact:' + missing && trusted[1] === 'Graph cannot open a file target', trusted);
   } finally {
-    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await settled(P); }
+    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await tidied(P); }
     finally { await P.close(); }
   }
 });

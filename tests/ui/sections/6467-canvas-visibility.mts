@@ -1,4 +1,4 @@
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
 await section('Peer views leave no canvas paint or pointer targets behind the toolbar', async () => {
@@ -25,6 +25,6 @@ await section('Peer views leave no canvas paint or pointer targets behind the to
     check('Returning to Canvas restores both painting and picking', restored.painted > 1 && restored.hits, restored);
   } finally {
     if (id) await p.evaluate(id => window.__canvas.removeNode(id), id);
-    await settled(p); await p.close();
+    await tidied(p); await p.close();
   }
 });

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { H, dpage, settled } from '../daemon.mts';
+import { H, dpage, tidied } from '../daemon.mts';
 import { ReviewBrain, basic, uuid } from '../review-brain.mts';
 import { artifactContent, check, section, until } from '../shared.mts';
 
@@ -165,7 +165,7 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids.reverse()) window.__canvas.removeNode(id); }, ids);
-      await settled(p);
+      await tidied(p);
     } finally {
       await p.close();
       notes.remove();
@@ -235,7 +235,7 @@ document.querySelector('#write').onclick = async () => {
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids.reverse()) window.__canvas.removeNode(id); }, ids);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); notes.remove(); }
   }
 });

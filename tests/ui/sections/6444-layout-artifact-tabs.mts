@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Frame } from 'playwright-core';
 import { artifactContent, artifactFrame, check, section } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, settled, tidied } from '../daemon.mts';
 
 await section('Editor layout artifact tabs use the opaque artifact bridge', async () => {
   const p = await dpage(true, { isolated: true });
@@ -135,7 +135,7 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
   } finally {
     try {
       await p.evaluate(ids => ids.forEach(id => { if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }), ids);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); }
   }
 });

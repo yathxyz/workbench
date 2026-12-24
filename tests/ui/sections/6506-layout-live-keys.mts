@@ -1,4 +1,4 @@
-import { dpage, newTerm, settled } from '../daemon.mts';
+import { dpage, newTerm, tidied } from '../daemon.mts';
 import { artifactContent, check, section, until } from '../shared.mts';
 
 await section('Layout chords run in layout text frames, not a terminal or sandbox', async () => {
@@ -63,7 +63,7 @@ await section('Layout chords run in layout text frames, not a terminal or sandbo
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids) if (id) window.__canvas.removeNode(id); }, [artifact, sid]);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); }
   }
 });

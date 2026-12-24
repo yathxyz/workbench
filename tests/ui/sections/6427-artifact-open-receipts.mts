@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('Artifact navigation receipts and pending lifetime', async () => {
   const P = await dpage(true, { isolated: true });
@@ -78,7 +78,7 @@ await section('Artifact navigation receipts and pending lifetime', async () => {
       check('Replacing content clears the pending review before the publishing response', await review.isDisabled() && await dialog.isHidden());
     } finally { release(); await publishing; await P.unroute(url); }
   } finally {
-    try { await P.evaluate(ids => ids.forEach(id => window.__canvas.removeNode(id)), ids); await settled(P); }
+    try { await P.evaluate(ids => ids.forEach(id => window.__canvas.removeNode(id)), ids); await tidied(P); }
     finally { await P.close(); }
   }
 });

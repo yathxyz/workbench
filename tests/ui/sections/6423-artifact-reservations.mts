@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section, sleep, until } from '../shared.mts';
-import { settled } from '../daemon.mts';
+import { tidied } from '../daemon.mts';
 import { artifactRpcPage } from '../artifact-rpc.mts';
 
 await section('Artifact reservation cleanup', async () => {
@@ -116,7 +116,7 @@ await section('Artifact reservation cleanup', async () => {
       await p.evaluate(ids => ids.every(id => !window.limitsPending?.has(id)), lostIds));
     await lost.dispose();
   } finally {
-    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await settled(p); }
+    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await tidied(p); }
     finally { await p.close(); }
   }
 });
@@ -181,7 +181,7 @@ await section('Artifact subscriptions hold separate slots and bytes', async () =
       second.reused === 'ready', { cancelled, reusedCall, second });
     await work.dispose();
   } finally {
-    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await settled(p); }
+    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await tidied(p); }
     finally { await p.close(); }
   }
 });

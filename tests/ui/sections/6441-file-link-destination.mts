@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { api, dpage, H, settled } from '../daemon.mts';
+import { api, dpage, H, tidied } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 const dir = 'file-link-destination', source = `${dir}/source.md`, target = `${dir}/destination.md`;
@@ -137,7 +137,7 @@ await section('File links display contents without implicitly placing cards', as
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids) if (id) window.__canvas.removeNode(id); }, [boardPage, ghost, placed]);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); fs.rmSync(folder, { recursive: true, force: true }); }
   }
 });

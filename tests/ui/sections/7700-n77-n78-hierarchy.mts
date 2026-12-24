@@ -2,7 +2,7 @@ import { routeSocket } from '../native-socket.mts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TMP, check, section, skip, state, until, watchErrors } from '../shared.mts';
-import { H, ORIGIN, ctx, settled } from '../daemon.mts';
+import { H, ORIGIN, ctx, settled, tidied } from '../daemon.mts';
 import { acpIdle } from '../acp.mts';
 
 const { STUB } = state;
@@ -203,7 +203,7 @@ await section('N77/N78 hierarchy', async () => {
     await P.evaluate(() => window.__canvas.setView('canvas'));
     await meshApi('/sessions/' + sid + '?forget=true', 'DELETE');
     for (const name of ['root', 'two', 'deep', 'waiting', 'quiet', 'missing', 'legacy']) await report(name, { kind: 'end' });
-    await settled(P); await P.close();
+    await tidied(P); await P.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

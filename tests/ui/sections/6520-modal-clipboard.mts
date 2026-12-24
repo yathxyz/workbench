@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('The clipboard belongs to the foreground modal, not the board', async () => {
   const p = await dpage(true, { isolated: true });
@@ -39,6 +39,6 @@ await section('The clipboard belongs to the foreground modal, not the board', as
     await p.keyboard.press('Escape');
   } finally {
     await p.evaluate(ids => { for (const id of ids) if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, ids);
-    await settled(p); await p.close();
+    await tidied(p); await p.close();
   }
 });

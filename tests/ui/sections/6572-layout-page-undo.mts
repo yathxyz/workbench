@@ -61,7 +61,6 @@ await section('Active layout page tabs keep their reading position across remote
       const headers = { etag: etag(), 'x-workbench-board-scope': 'layout-page-undo' };
       return get ? route.fulfill({ json: board, headers }) : route.fulfill({ status: 204, headers });
     });
-    for (const p of [a, b])
     await Promise.all([a.goto(ORIGIN), b.goto(ORIGIN)]);
     await Promise.all([a, b].map(p => p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online,
       undefined, { timeout: 30000 })));

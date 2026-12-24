@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('Artifact consent text', async () => {
   const P = await dpage();
@@ -44,7 +44,7 @@ await section('Artifact consent text', async () => {
     check('Host navigation errors visibly escape the text without changing the trusted caller’s error',
       error === `Unknown view: ${unknown}` && isolated([`Unknown view: unknown-${escapedName}`], await fields('#toast')));
   } finally {
-    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await settled(P); }
+    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await tidied(P); }
     finally { await P.close(); }
   }
 });

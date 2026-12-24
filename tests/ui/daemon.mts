@@ -162,6 +162,8 @@ export async function settled(p: Page): Promise<true> {
   const { busy, pending, paused, err } = await p.evaluate(() => window.__canvas.SAVE), bar = await barOf(p);
   throw new Error(`the board is not saved: ${JSON.stringify({ busy, pending, paused, err, bar: bar.hidden ? null : bar.text })}`);
 }
+/* `settled` for a `finally`: it records the failure, so that it neither hides the first error nor skips the rest of the cleanup. */
+export const tidied = (p: Page) => settled(p).catch(e => check('cleanup: the page saved its board', false, e.message));
 export const barOf = (p: import('playwright-core').Page) => p.evaluate(() => { const b = document.querySelector<HTMLElement>('#bar')!; return { hidden: b.hidden, key: b.dataset.key, text: b.querySelector('.msg')!.textContent }; });
 export const palLabels = (p: import('playwright-core').Page) => p.evaluate(() => [...document.querySelectorAll('#pal-list .pi .l')].map(x => x.textContent));
 // The one place a page's text is read for an assertion: the board's pageText (the replica text).

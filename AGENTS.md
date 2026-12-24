@@ -27,7 +27,7 @@ Never pick an `F-A` or `N` number yourself. Ask the orchestrator if you need one
 - A duplicate prefix, a misnamed section file, or a section file that throws while loading fails the run.
 - Put state shared between sections on the exported `state` object in `tests/ui/shared.mts`.
 - Give a wait no short limit of its own: the machine may be busy, and a limit only ends a hang. A check of speed takes the quickest of several runs.
-- `await settled(page)` throws when the board is not saved.
+- `await settled(page)` throws when the board is not saved. In a `finally`, use `await tidied(page)`, which records it and goes on.
 - Use `await shot(page, 'name')` to write `name.png` to the `ui` flake check's output.
 - The check's specification is `docs/ui-checks/N<n>.md`, using the number assigned in the brief.
 

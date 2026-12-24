@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { artifactContent, artifactFrame, check, section, until } from '../shared.mts';
-import { api, boardFile, dpage, H, settled } from '../daemon.mts';
+import { api, boardFile, dpage, H, tidied } from '../daemon.mts';
 
 // fix 6 and M5-W3 (N12-N15, N33): artifacts in server mode. wb-web keeps the versions and the db; the page runs the
 // head in an opaque-origin srcdoc frame with the bridge, as block cards do.
@@ -250,7 +250,7 @@ await section('N12-N15, N33', async () => {
         await P.locator('#grant').isHidden() && await P.locator(pane(id)).count() === 0 && await P.evaluate(() => document.body.dataset.view === 'canvas'));
     } finally { await P.evaluate(id => window.__canvas.removeNode(id), agent); }
   } finally {
-    try { if (root) await P.evaluate(id => { if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, root); await settled(P); }
+    try { if (root) await P.evaluate(id => { if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, root); await tidied(P); }
     finally { await P.close(); }
   }
 });

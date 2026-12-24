@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { dpage, H, ORIGIN, settled } from '../daemon.mts';
+import { dpage, H, ORIGIN, tidied } from '../daemon.mts';
 import { artifactContent, artifactFrame, check, section, state, until } from '../shared.mts';
 
 const layout = '#v-editor-layout';
@@ -190,7 +190,7 @@ await section('Editor layout splits do not reload a live artifact iframe', async
   } finally {
     try {
       if (id) await p.evaluate(id => window.__canvas.removeNode(id), id);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); }
   }
 });

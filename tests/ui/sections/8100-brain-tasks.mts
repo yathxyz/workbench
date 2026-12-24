@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page, Request, Response } from 'playwright-core';
 import { HIDING_REFUSAL, UNSAFE_BODY, UNSAFE_TITLE, WARNING, startBrain } from '../brain.mts';
-import { H, ORIGIN, api, ctx, dpage, harnessCtl, settled } from '../daemon.mts';
+import { H, ORIGIN, api, ctx, dpage, harnessCtl, tidied } from '../daemon.mts';
 import { TMP, check, section, shot, until } from '../shared.mts';
 
 const PREFIX = '/api/brain/';
@@ -389,7 +389,7 @@ await section('Brain Tasks', async () => {
       for (const p of pages.slice(1)) await p.close();
       if (pages[0]) {
         try {
-          if (previousView) { await pages[0].evaluate(v => window.__canvas.setView(v), previousView); await settled(pages[0]); }
+          if (previousView) { await pages[0].evaluate(v => window.__canvas.setView(v), previousView); await tidied(pages[0]); }
         } finally { await pages[0].close(); }
       }
     } finally {

@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('Artifact destination launch requires host review', async () => {
   const P = await dpage();
@@ -46,7 +46,7 @@ await section('Artifact destination launch requires host review', async () => {
     await own.evaluate(async () => (await wb.use('open'))('graph'));
     check('Graph remains directly navigable with an open grant', await P.locator('#v-graph').isVisible());
   } finally {
-    try { await P.evaluate(ids => ids.forEach(id => window.__canvas.removeNode(id)), ids); await settled(P); }
+    try { await P.evaluate(ids => ids.forEach(id => window.__canvas.removeNode(id)), ids); await tidied(P); }
     finally { await P.close(); }
   }
 });
