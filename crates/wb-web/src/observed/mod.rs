@@ -1213,7 +1213,7 @@ impl Inner {
             };
             let before = e.s.status.as_ref();
             let same = before.is_some_and(|b| b.state == f.state) && e.facts.about == f.about;
-            let since = f.since.unwrap_or_else(|| match before {
+            let since = f.since.unwrap_or(match before {
                 Some(b) if same => b.since,
                 Some(_) => now,
                 None => e.s.last_at,

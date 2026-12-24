@@ -2692,10 +2692,12 @@ async fn reported_parents_are_visible_in_rest_and_mcp() {
     let doc = mcp_doc(&api, "agents", json!({})).await;
     let mcp_sessions = doc["sessions"].as_array().unwrap();
     let ids: Vec<_> = mcp_sessions.iter().map(|s| &s["id"]).collect();
-    // Here each stands after its parent, so that a cut list keeps the parent.
-    assert_eq!(ids, [2, 3, 0, 1].map(|i| &sessions[i]["id"]));
-    assert_eq!(mcp_sessions[2]["parent"], sessions[3]["id"]);
-    assert_eq!(mcp_sessions[3]["parent"], sessions[0]["id"]);
+    // Here each stands after its parent, so that a cut list keeps the parent, and the
+    // parent as high as the silent worker below it.
+    assert_eq!(mcp_sessions[2]["status"]["state"], "stalled");
+    assert_eq!(ids, [3, 0, 1, 2].map(|i| &sessions[i]["id"]));
+    assert_eq!(mcp_sessions[1]["parent"], sessions[3]["id"]);
+    assert_eq!(mcp_sessions[2]["parent"], sessions[0]["id"]);
     let one = mcp_doc(&api, "agent", json!({"id": sessions[0]["id"]})).await;
     assert_eq!(one["session"]["parent"], sessions[3]["id"]);
 }

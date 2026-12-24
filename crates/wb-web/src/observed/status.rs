@@ -590,7 +590,7 @@ mod tests {
         f.hook(T0 + 2, "Stop", left(&[("a1", "subagent", "Look around")]));
         f.look(T0 + 3);
         assert_eq!(f.is("s-1").0, Is::Working);
-        assert_eq!(f.status("s-1").ids, [id.clone()]);
+        assert_eq!(f.status("s-1").ids, std::slice::from_ref(&id));
         let mut ask = helper.clone();
         ask["tool_name"] = "Bash".into();
         f.hook(T0 + 4, "PermissionRequest", ask);
