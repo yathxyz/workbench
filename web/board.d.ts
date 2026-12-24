@@ -832,7 +832,7 @@ interface EdwinFrState {
   downers: Set<() => void>;              // frUnlessDown's waits, ended when edwind is known down
   snapT: Map<string, ReturnType<typeof setTimeout>>; snapMine: Set<string>;
   moved: Map<string, { to: string; dir: boolean }>;
-  hold: Map<string, { buf: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
+  hold: Map<string, { buf: string; from: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
 }
 /* An Edwin keymap: key name -> a command designator (a symbol or a procedure) or a prefix keymap. */
 interface EdwinKeymap { name: string | null; map: Map<string, unknown>; parent: EdwinKeymap | null }

@@ -14,7 +14,7 @@ import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
 import { appPath } from '../core/urls';
-import { frBufNow, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
+import { frBufNow, frInline, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
@@ -194,13 +194,15 @@ export function registerBoardRecovery(): void {
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
 const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v) : v));
-// So does a page both tabs moved to the same file (frAdopt): the file holds its text, and only this tab's link to it is unsaved.
+// So does a page both tabs moved to the same file (frAdopt), if this tab moved it as it was last saved and still holds it:
+// the file has that text, and only this tab's link to it is unsaved.
 function nothingToLose(json: string, theirs: Board): boolean {
   if (!FR.on || SAVE.lastJson == null) return false;
   const own: Board = JSON.parse(json), was: Board = JSON.parse(SAVE.lastJson);
   for (const [id, n] of Object.entries(own.nodes)) {
-    const old = was.nodes[id], other = theirs.nodes[id];
-    if (n.kind !== 'buffer' || !n.buf || old?.kind !== 'buffer' || old.buf || other?.kind !== 'buffer' || !other.buf || frBufNow(other.buf) !== frBufNow(n.buf)) continue;
+    const old = was.nodes[id], other = theirs.nodes?.[id], hold = FR.hold.get(id);
+    if (n.kind !== 'buffer' || !n.buf || old?.kind !== 'buffer' || old.buf || other?.kind !== 'buffer'
+      || hold?.buf !== n.buf || other.buf !== n.buf || hold.from !== frInline(old)) continue;
     delete n.buf; delete old.text; delete old.anchors;
   }
   return noSnap(JSON.stringify(own)) === noSnap(JSON.stringify(was));
