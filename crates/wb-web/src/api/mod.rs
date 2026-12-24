@@ -199,6 +199,8 @@ async fn tick(api: ApiState) {
         every(OBS_SWEEP),
         every(OBS_SAVE_EVERY),
     );
+    // The registry swept as it loaded.
+    sweep.reset();
     loop {
         tokio::select! {
             () = api.app.stopped() => return save(&api.registry).await,
