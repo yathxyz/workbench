@@ -67,6 +67,9 @@ pub struct Config {
     /// The name of the session that coordinates the others and passes on what the owner
     /// said to it ([`crate::observed`]).
     pub coordinator: Option<String>,
+    /// The systemd unit that only this session runs in. It is told there of agents that
+    /// are stalled ([`crate::steer`]).
+    pub coordinator_unit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -390,6 +393,10 @@ impl Config {
         }
         if let Some(name) = &self.coordinator {
             ensure!(!name.trim().is_empty(), "coordinator must be a name");
+        }
+        if let Some(unit) = &self.coordinator_unit {
+            let named = !unit.is_empty() && !unit.contains(|c: char| c == '/' || c.is_whitespace());
+            ensure!(named, "coordinatorUnit must be the name of a systemd unit");
         }
         if let Some(command) = &self.attach_command {
             ensure!(

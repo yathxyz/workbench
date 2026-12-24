@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::look::{Command, Does, Seen};
-use super::word::Says;
+use super::word::{self, Says};
 use super::{EndReason, Entry, ObsKind, ObservedSession, PendingKind, Turn, excerpt};
 use crate::queue::{self, JobState, Waiting};
 
@@ -80,6 +80,10 @@ pub(super) struct Found {
     /// Since when, where that is known better than from the change.
     pub since: Option<u64>,
     pub left: bool,
+    /// Of one that is stalled: what is wrong with it, without the words of any agent.
+    pub wrong: String,
+    /// What it said it waits for is there: the name of that.
+    pub there: Option<String>,
 }
 
 impl Found {
@@ -92,6 +96,15 @@ impl Found {
             about: String::new(),
             since: None,
             left: false,
+            wrong: String::new(),
+            there: None,
+        }
+    }
+
+    fn stalled(wrong: impl Into<String>, reason: String) -> Self {
+        Self {
+            wrong: wrong.into(),
+            ..Self::new(Is::Stalled, Some(reason))
         }
     }
 
@@ -109,6 +122,11 @@ impl Found {
 fn one_line(s: &str) -> String {
     let words: Vec<&str> = s.split_whitespace().collect();
     excerpt(&words.join(" "), REASON_MAX)
+}
+
+/// Whether the session of `e` ended with its closing record: what it did is done.
+pub(super) fn closed(e: &Entry) -> bool {
+    e.s.ended_at.is_some() && e.facts.word.now().is_some_and(|w| w.note.is_some())
 }
 
 /// How each record stands at `now`, by its id.
@@ -174,6 +192,8 @@ struct Left<'a> {
     /// What it waits for, the id of that task, and since when.
     waits: Vec<(String, &'a str, u64)>,
     serves: bool,
+    /// One of `waits` is an agent of its own that has no row.
+    agents: bool,
 }
 
 impl<'a> Rules<'a, '_> {
@@ -260,7 +280,7 @@ impl<'a> Rules<'a, '_> {
         }
         if let Some(error) = &e.facts.failed {
             let reason = format!("its last turn failed: {error}");
-            return Found::new(Is::Stalled, Some(reason)).about("failed", None);
+            return Found::stalled("its last turn failed", reason).about("failed", None);
         }
         if !waiting.is_empty() {
             // The oldest stands for them, so one more or less does not start the time again.
@@ -279,7 +299,8 @@ impl<'a> Rules<'a, '_> {
                 Says::Answered => Is::TurnEnded,
                 _ => Is::Waiting,
             };
-            let about = word.agent.as_deref().unwrap_or_default();
+            let task = word.task.as_ref().map(|t| &t.id);
+            let about = word.agent.as_ref().or(task).cloned().unwrap_or_default();
             let found = Found {
                 left: runs && is.rests(),
                 ..Found::new(is, Some(word.text.clone()))
@@ -327,28 +348,49 @@ impl<'a> Rules<'a, '_> {
         }
     }
 
-    /// Whether the wait of `e` for another session is `stalled`, once all are looked at:
-    /// nothing shows that it will come, or it is there and nothing told `e`. What is not
-    /// known leaves it waiting.
+    /// Whether the wait of `e` for another session or a task is `stalled`, once all are
+    /// looked at: nothing shows that it will come, or it is there and `e` does not go on.
+    /// What is not known leaves it waiting.
     fn stalls(&self, e: &Entry) -> Option<Found> {
+        const DONE: &str = "is done";
         let word = e.facts.word.now()?;
-        let id = word.agent.as_ref()?;
         let found = self.found.get(e.s.id.as_str())?;
-        if found.state != Is::Waiting || found.ids != [id.as_str()] {
+        // Else it waits for something of its own.
+        if found.state != Is::Waiting
+            || found.ids != Vec::from_iter(word.agent.clone())
+            || self.left(e).agents
+        {
             return None;
         }
-        let to = self.by_id.get(id.as_str())?;
-        let why = match self.found.get(id.as_str())?.state {
-            Is::Ended if to.s.end_reason != Some(EndReason::Silent) => "has ended",
-            Is::Done => "is done",
-            Is::Unsaid | Is::TurnEnded => "ended its turn without saying done",
-            Is::Waiting if self.circle(id, &e.s.id) => "waits for this one",
-            _ => return None,
+        let (name, id, why) = if let Some(task) = &word.task {
+            let why = match task.is {
+                word::Is::Done => DONE,
+                word::Is::Dropped => "was cancelled",
+                word::Is::Open => return None,
+            };
+            ("The task", &task.id, why)
+        } else {
+            let id = word.agent.as_ref()?;
+            let to = self.by_id.get(id.as_str())?;
+            let why = match self.found.get(id.as_str())?.state {
+                Is::Done => DONE,
+                Is::Ended if closed(to) => DONE,
+                Is::Ended if to.s.end_reason != Some(EndReason::Silent) => "has ended",
+                Is::Unsaid | Is::TurnEnded => "ended its turn without saying done",
+                Is::Waiting if self.circle(id, &e.s.id) => "waits for this one",
+                _ => return None,
+            };
+            let name = to.s.number.as_deref().unwrap_or("the other agent");
+            (name, id, why)
         };
-        let name = to.s.number.as_deref().unwrap_or("the other agent");
         let reason = format!("{name} {why}: {}", word.text);
-        let stalled = Found::new(Is::Stalled, Some(reason)).of(vec![id.clone()]);
-        Some(stalled.about(format!("{why} {id}"), None))
+        let wrong = format!("it waits: {name} {why}");
+        Some(Found {
+            there: (why == DONE).then(|| name.to_owned()),
+            ..Found::stalled(wrong, reason)
+                .of(found.ids.clone())
+                .about(format!("{why} {id}"), None)
+        })
     }
 
     /// Whether all that `from` waits for, over any number of others, comes back to `to`.
@@ -397,7 +439,7 @@ impl<'a> Rules<'a, '_> {
         } else {
             "no news"
         };
-        Found::new(Is::Stalled, Some(reason.into())).about("silent", Some(last))
+        Found::stalled(reason, reason.into()).about("silent", Some(last))
     }
 
     /// Whether a heavy command of the session has its place. Which of its agents gave it
@@ -445,7 +487,10 @@ impl<'a> Rules<'a, '_> {
                 None if self.keys.contains(format!("{}/{id}", s.key).as_str()) => {}
                 // Nothing runs for it, so it ended, or is a watch without a process.
                 None if looked && !agent && !untold => {}
-                None => left.waits.push((what(), id, t.since)),
+                None => {
+                    left.agents |= agent;
+                    left.waits.push((what(), id, t.since));
+                }
             }
         }
         // The record names only the first tasks of a stop.
@@ -483,7 +528,7 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::super::{OBS_SILENT_END, OwnFile, Registry, id_of};
+    use super::super::{For, OBS_SILENT_END, OwnFile, Registry, id_of};
     use super::*;
 
     const T0: u64 = 1_800_000_000_000;
@@ -1007,10 +1052,9 @@ mod tests {
         text: &str,
         agent: Option<&str>,
     ) -> Result<Status, String> {
-        let agent = agent.map(|n| crate::number::Number::read(n).unwrap());
+        let agent = agent.map(|n| For::Agent(crate::number::Number::read(n).unwrap()));
         let key = format!("here/claude/{sid}");
-        f.reg
-            .say(&key, Some((says, text.into())), agent.as_ref(), (at, at))
+        f.reg.say(&key, Some((says, text.into())), agent, (at, at))
     }
 
     fn stop(at: u64, extra: Value) -> Value {

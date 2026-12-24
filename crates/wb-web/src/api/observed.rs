@@ -13,7 +13,7 @@ use crate::git_metadata;
 use crate::http::{ApiError, Body, Param};
 use crate::number::Number;
 use crate::observed::{
-    ObservedSession, Says, Stops, WorksIn, closing, excerpt, place, valid_session_id,
+    For, ObservedSession, Says, Stops, TaskIs, WorksIn, closing, excerpt, place, valid_session_id,
 };
 use crate::steer::{self, Receipt, Receipts};
 use crate::title;
@@ -79,7 +79,7 @@ async fn ingest(
     }
     let now = now_ms();
     let file = || api.registry.ingest(host, event, now);
-    let id = (api.app.steer.before(&api.registry, now, file)).map_err(bad)?;
+    let id = (api.app.steer.after(&api.registry, now, file)).map_err(bad)?;
     // The agent waits for the answer, and nothing in it comes from the look.
     if api.registry.unseen(&id) {
         let api = api.clone();
@@ -123,6 +123,8 @@ struct Declared {
     text: String,
     /// The number of the agent it waits for.
     agent: Option<String>,
+    /// The task in Brain it waits for.
+    task: Option<String>,
 }
 
 async fn declare(
@@ -154,23 +156,45 @@ async fn declare(
     if !valid_session_id(&said.session_id) {
         return Err(bad("bad sessionId"));
     }
-    let agent = match &said.agent {
-        Some(_) if said.says != Some(Says::Waits) => {
-            return Err(bad("only one that waits names another agent"));
+    let waits = match (said.agent, said.task) {
+        (None, None) => None,
+        _ if said.says != Some(Says::Waits) => {
+            return Err(bad("only one that waits names an agent or a task"));
         }
-        Some(name) => {
-            let number = Number::read(name);
-            Some(number.ok_or_else(|| bad(&format!("{name} is not the number of an agent")))?)
+        (Some(name), None) => {
+            let number = Number::read(&name);
+            let number =
+                number.ok_or_else(|| bad(&format!("{name} is not the number of an agent")));
+            Some(For::Agent(number?))
         }
-        None => None,
+        (None, Some(task)) => Some(For::Task(open_task(&api, &task).await?)),
+        _ => return Err(bad("it waits for an agent or for a task")),
     };
     let host = client.host.as_deref().unwrap_or_default();
     let key = format!("{host}/{}/{}", said.harness, said.session_id);
     let now = now_ms();
     let at = said.at.map_or(now, |at| at.min(now));
-    let status = api.registry.say(&key, word, agent.as_ref(), (at, now));
+    let status = api.registry.say(&key, word, waits, (at, now));
     let status = status.map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
     Ok(Json(json!({"status": status})))
+}
+
+/// The id of the task that `name` stands for, which must still be to be done.
+async fn open_task(api: &ApiState, name: &str) -> Result<String, ApiError> {
+    let no = |message: String| ApiError::new(StatusCode::CONFLICT, message);
+    let brain = api.app.brain.as_ref();
+    let brain = brain.ok_or_else(|| no("Workbench has no Brain to look for a task".into()))?;
+    let task = (brain.task(name).await)
+        .map_err(|_| no("Brain does not answer: say it in words instead".into()))?;
+    let task = task.ok_or_else(|| no(format!("Workbench sees no task {name} in Brain")))?;
+    match task.is {
+        _ if task.repeats => Err(no(
+            "a task that repeats is never done: say it in words".into()
+        )),
+        TaskIs::Open => Ok(task.id),
+        TaskIs::Done => Err(no("the task is done: look, and go on".into())),
+        TaskIs::Dropped => Err(no("the task was cancelled: look, and go on".into())),
+    }
 }
 
 /// Whether the session that sends this stop is to be asked how things stand. The stop is
@@ -328,7 +352,12 @@ async fn steer(
     Body(body): Body,
 ) -> Result<Json<Value>, ApiError> {
     let ask = steer::parse(&body)?;
-    let host = client.host.as_deref().unwrap_or_default();
-    let messages = api.app.steer.exchange(&api.registry, host, &ask, now_ms());
+    let host = client.host.clone().unwrap_or_default();
+    let exchange = move || {
+        let unit = api.app.cfg.coordinator_unit.as_deref();
+        (api.app.steer).exchange(&api.registry, &host, unit, &ask, now_ms())
+    };
+    let messages = (tokio::task::spawn_blocking(exchange).await)
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?;
     Ok(Json(json!({"messages": messages})))
 }

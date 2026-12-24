@@ -566,6 +566,7 @@ in
         brainAcknowledge.services.workbench = {
           projectsDir = "/home/dev/projects";
           coordinator = "Ada";
+          coordinatorUnit = "ada-session.service";
           brain = {
             url = "https://brain.example.org";
             tokenFile = "/run/secrets/workbench-brain";

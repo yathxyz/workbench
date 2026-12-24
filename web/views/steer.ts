@@ -75,7 +75,7 @@ export function steerBox(id: string): HTMLElement {
     const turn = ++asked;
     // An answer that a later one has overtaken says nothing new.
     try { const r = await call<Receipts>(id + '/messages'); if (turn > shown) { shown = turn; show(r); } }
-    catch (e) { why.textContent = (e as Error).message; }
+    catch (e) { if (turn > shown) why.textContent = (e as Error).message; }
   };
   form.onsubmit = async e => {
     e.preventDefault();
@@ -91,7 +91,7 @@ export function steerBox(id: string): HTMLElement {
       await call<Receipt>(id + '/message', sent);
       await refresh();
     } catch (e) {
-      if (e instanceof Refused) { failure = 'Not sent: ' + e.message + '.'; drafts.set(id, { text: text.value }); } else failure = unanswered;
+      if (e instanceof Refused) { failure = 'Not sent: ' + e.message + '.'; if (drafts.get(id)?.sent?.key === sent.key) drafts.set(id, { text: text.value }); } else failure = unanswered;
       why.textContent = failure;
     }
     finally { send.disabled = false; }
