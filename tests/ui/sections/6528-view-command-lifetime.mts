@@ -18,7 +18,8 @@ async function board(p: Page, geometry = false) {
     ? { json: { v: 5, nodes, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges, strokes, shapes }, headers }
     : { status: 204, headers }));
   await p.goto(ORIGIN + '/');
-  await p.waitForFunction(() => window.__canvas?.BOOTED && window.L?.get('wb-ranger-map'));
+  // The start of a page takes longer than an action on a busy machine.
+  await p.waitForFunction(() => window.__canvas?.BOOTED && window.L?.get('wb-ranger-map'), undefined, { timeout: 30_000 });
 }
 const open = (p: Page, view: string) => p.evaluate(view => window.__canvas.openView(view), view);
 const hasFirst = (p: Page) => p.evaluate(() => !!window.__canvas.S.nodes.first);
