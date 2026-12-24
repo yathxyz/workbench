@@ -31,13 +31,14 @@ await section('N89 end a finished session from its row', async () => {
     seen.reported = await offered('working', false);
     await report('Stop', { last_assistant_message: 'All done.' });
     seen.stopped = await offered('turn_ended', true);
-    const left = await page.evaluate(id => {
-      const C = window.__canvas, o = C.OBS[id!], shown = () => { C.meshRender(); return !document.querySelector<HTMLElement>(`#mesh-list .mesh-row[data-id="${id}"] .mesh-end`)!.hidden; };
+    const left = await page.evaluate(([id, sid]) => {
+      const C = window.__canvas, o = C.OBS[id!], s = C.SESS[sid!], was = s.state, shown = () => { C.meshRender(); return !document.querySelector<HTMLElement>(`#mesh-list .mesh-row[data-id="${id}"] .mesh-end`)!.hidden; };
       o.status!.left = true; const during = shown(); delete o.status!.left;
-      return [during, shown()];
-    }, await id());
+      s.state = 'running'; const ahead = shown(); s.state = was;
+      return [during, ahead, shown()];
+    }, [await id(), sid]);
     check('N89: End is offered only once the turn is over and nothing of the session runs or waits',
-      Object.values(seen).every(s => s.ok) && left.join() === 'false,true', JSON.stringify({ seen, left }));
+      Object.values(seen).every(s => s.ok) && left.join() === 'false,false,true', JSON.stringify({ seen, left }));
     await shot(page, 'end-finished');
 
     const dialog = page.locator('dialog.host-confirm:modal');

@@ -51,7 +51,7 @@ pub struct Status {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
-    /// No turn of it runs, but something it left does.
+    /// Beside `TurnEnded` and `Idle`: something it left still runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
 }

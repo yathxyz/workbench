@@ -1609,7 +1609,7 @@ interface ObservedSession {
   tail: {at: number; kind: ObsKind; text: string}[];   // newest last, at most OBS_TAIL
   status: {state: 'needs_you'|'stalled'|'turn_ended'|'queued'|'working'|'waiting'|'idle'|'ended';   // see "Status"
     since: number; reason?: string; for?: string[]; place?: number;
-    left?: boolean}|null;   // no turn of it runs, but something it left does
+    left?: boolean}|null;   // beside turn_ended and idle: something it left still runs
 }
 ```
 
