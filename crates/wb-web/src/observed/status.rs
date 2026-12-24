@@ -812,6 +812,37 @@ mod tests {
         assert_eq!(f.is("s-1/a1").0, Is::Working);
     }
 
+    /// A page reader whose last word is the end of a tool call, saved by a version that
+    /// knew no status.
+    #[test]
+    fn a_helper_left_by_an_older_version_ends_at_the_first_look() {
+        let f = fx();
+        let tool = json!({"agent_id": "a1", "agent_type": "web-fetch", "tool_name": "WebFetch"});
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(T0 + 1, "PreToolUse", tool.clone());
+        f.hook(T0 + 2, "PostToolUse", tool);
+        f.reg.save().unwrap();
+        let file = f.dir.path().join("observed.json");
+        let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for s in saved["sessions"].as_array_mut().unwrap() {
+            for new in ["status", "about", "failed", "backgroundIds"] {
+                assert!(s.as_object_mut().unwrap().remove(new).is_some(), "{new}");
+            }
+        }
+        fs::write(&file, saved.to_string()).unwrap();
+        let later = T0 + 4 * LOOP;
+        let again = Registry::load(f.dir.path(), "here", &f.proc(), later, Default::default());
+        let noted = |s: &ObservedSession| OwnFile {
+            written: Some(T0 + 8_000),
+            finished: s.key.ends_with("/a1").then_some(T0 + 8_000),
+        };
+        again.look(None, noted, later);
+        let all = again.list();
+        let helper = all.iter().find(|s| s.key.ends_with("/a1")).unwrap();
+        assert_eq!(helper.ended_at, Some(T0 + 8_000));
+        assert_eq!(helper.status.as_ref().unwrap().state, Is::Ended);
+    }
+
     #[test]
     fn another_host_is_given_more_time_and_its_processes_are_not_known() {
         let f = fx();
