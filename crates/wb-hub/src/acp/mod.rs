@@ -5780,6 +5780,7 @@ mod tests {
             managed_worktree: None,
             worker_clone: false,
             prompt_receipts: false,
+            first_prompt_mode: None,
         };
         let v = serde_json::to_value(&meta).unwrap();
         assert_eq!(
