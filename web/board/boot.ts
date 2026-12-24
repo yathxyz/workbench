@@ -19,6 +19,7 @@ import { focusRestoreTabs } from '../places/focus';
 import { PERSP, PERSP_NAMES, perspChip, perspCur, perspSet } from '../places/perspectives';
 import { RING_MAX } from '../places/ring';
 import { detectMode, setTheme, sideTab, toast, toggleDock } from '../shell/chrome';
+import { finishedLoad } from '../views/finished';
 import { hashInit, RG } from '../views/navigator';
 import { viewById } from '../views/registry';
 import { setView, syncArtifactViews } from '../views/switch';
@@ -142,6 +143,7 @@ export async function boot() {
   if (savedView && !viewById(savedView)) toast('Saved view is no longer available: ' + savedView);
   setView(savedView && viewById(savedView) ? savedView : fresh && innerWidth < 760 ? 'ranger' : 'canvas');
   ($$('.needs-mesh') as HTMLElement[]).forEach(e => { e.hidden = !INFO?.mesh; });
+  void finishedLoad();
   sideTab();
   detectMode();
   PERSP.cams = view.perspCams || {};

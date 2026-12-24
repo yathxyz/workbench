@@ -9,11 +9,12 @@ import { TMP } from './shared.mts';
 // is this section's loopback fixture. Never borrow the developer's Brain config.
 export async function withRecordService(run: (f: Awaited<ReturnType<typeof startBrain>>) => Promise<void>): Promise<void> {
   const dir = fs.mkdtempSync(path.join(TMP, 'records-'));
-  const token = randomBytes(32).toString('hex'), tokenFile = path.join(dir, 'token');
+  const token = randomBytes(32).toString('hex'), tokenFile = path.join(dir, 'token'), ownerFile = path.join(dir, 'owner');
   const f = await startBrain(token, new URL(ORIGIN).hostname);
   try {
     fs.writeFileSync(tokenFile, token + '\n', { mode: 0o400, flag: 'wx' });
-    const on = await harnessCtl('brain ' + JSON.stringify({ url: f.url, tokenFile }));
+    fs.writeFileSync(ownerFile, f.ownerToken + '\n', { mode: 0o400, flag: 'wx' });
+    const on = await harnessCtl('brain ' + JSON.stringify({ url: f.url, tokenFile, acknowledgeTokenFile: ownerFile }));
     if (on?.event !== 'restarted' || on.what !== 'brain') throw new Error('harness did not enable synthetic Brain');
     await run(f);
   } finally {

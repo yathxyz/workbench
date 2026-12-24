@@ -11,6 +11,7 @@ mod tests;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
+use std::io::{self, BufRead, BufReader};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::State;
@@ -900,6 +901,32 @@ impl Reader {
             written: written(&file),
             finished: meta.finished.then_some(meta.noted),
         }
+    }
+
+    /// What its owner typed into a session of this host, and when. The first message is
+    /// that of whoever started it, and one with which the `coordinator` opened the session
+    /// again begins with its name.
+    pub(crate) fn typed(
+        &self,
+        s: &ObservedSession,
+        coordinator: Option<&str>,
+    ) -> io::Result<Vec<(u64, String)>> {
+        let passed = coordinator.map(|name| format!("From {name}:"));
+        let mut out = Vec::new();
+        for line in BufReader::new(self.sources.open(s, None)?).split(b'\n') {
+            let Ok(row) = serde_json::from_slice::<Value>(&line?) else {
+                continue;
+            };
+            let blocks = record::blocks(&row);
+            let own = blocks.iter().filter(|b| b.label == "You");
+            let text = own.map(|b| b.text.as_ref()).collect::<Vec<_>>().join("\n");
+            if !text.is_empty() {
+                out.push((record::time(&row).unwrap_or_default(), text));
+            }
+        }
+        let mut out = out.split_off(out.len().min(1));
+        out.retain(|(_, text)| !passed.as_ref().is_some_and(|p| text.starts_with(p)));
+        Ok(out)
     }
 
     /// Gives an observed session the title in its own files: a worker the description it

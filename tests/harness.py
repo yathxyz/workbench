@@ -58,7 +58,8 @@ stdout once done, {"event": ..., "what": ...}:
                                     deploy would find it (R8.17 migration checks)
   "brain {\"url\": \"…\", \"tokenFile\": \"…\"}" / "brain off"
                                     enable or remove brain in web.json, then restart only wb-web
-                                    (event "restarted", what "brain")
+                                    (event "restarted", what "brain"); acknowledgeTokenFile is
+                                    optional
 An unknown line is answered with {"event": "error", "what": <the line>}. --dogfood uses the real
 HOME, no canaries, ignores stdin, and still uses a temporary state directory and a fresh, empty
 boards directory. --board FILE seeds <boardsDir>/<host>.json from FILE before anything starts.
@@ -726,7 +727,7 @@ def main():
         if verb == "brain" and rest:
             try:
                 config = None if rest == "off" else json.loads(rest)
-                if rest != "off" and (not isinstance(config, dict) or config.keys() != {"url", "tokenFile"}
+                if rest != "off" and (not isinstance(config, dict) or config.keys() - {"acknowledgeTokenFile"} != {"url", "tokenFile"}
                                       or not all(isinstance(v, str) and v for v in config.values())):
                     raise ValueError('brain expects {"url": "...", "tokenFile": "..."} or off')
                 h.set_brain(config)

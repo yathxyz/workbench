@@ -12,6 +12,7 @@ import { openPicker } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
 import { mountAgentTree, type AgentTree } from './agent-tree';
 import { ago as agoShort } from './agent-tree-rows';
+import { closeNote, finishedRender, finishedSoon, mountFinished, noteShown, openNote } from './finished';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
@@ -44,6 +45,7 @@ export function sessObs(s: SessionSummary): ObservedSession | undefined {
 }
 export function obsPut(o: ObservedSession | undefined, was = o && OBS[o.id]?.state): void {
   if (!o?.id) return;
+  if (o.leads && o.endedAt && !OBS[o.id]?.endedAt) finishedSoon();
   OBS[o.id] = o; meshChanged();
   const sess = obsSess(o), card = sess?.kind === 'acp' && S?.nodes[sess.sid]?.kind === 'acp' ? sess.sid : null;
   if (!obsCarded(sess)) attnSignal(card || o.id, was, o.state, card ? undefined : meshName(o));   // under its card's sid, so the hub saying the same next is not a second signal
@@ -117,10 +119,10 @@ export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.
 export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
 export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
 export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
-const STATUS: Record<string, string> = { needs_you: 'needs you', queued: 'in the queue' };
+const STATUS: Record<string, string> = { needs_you: 'needs you', queued: 'in the queue', unsaid: 'did not say how things stand' };
 const meshState = (r: MeshRow): string => (STATUS[r.status.state] ?? r.status.state.replace(/_/g, ' ')) + (r.status.place ? ', place ' + r.status.place : '');
 // Whether nothing is left to come of its last turn, or it had none.
-const rests = (s: RowStatus): boolean => ['turn_ended', 'idle', 'done'].includes(s.state);
+const rests = (s: RowStatus): boolean => ['unsaid', 'turn_ended', 'done', 'idle'].includes(s.state);
 // Whether a session that the hub runs can be ended from its row: a turn of it is over and nothing runs under it. The hub
 // can know of a turn before the harness reports it. Several records can name one session, and what runs is below one of
 // them, or names the session as its own while its parent is not known.
@@ -225,10 +227,10 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
   $('.mesh-end', row)!.toggleAttribute('hidden', !endable(r));
 }
 // The order of a list; one that waits for its place works as well.
-const ORDER = ['needs_you', 'stalled', 'turn_ended', 'working', 'waiting', 'idle', 'done', 'ended'];
+const ORDER = ['needs_you', 'stalled', 'unsaid', 'turn_ended', 'working', 'waiting', 'done', 'idle', 'ended'];
 const meshSeverity = (r: MeshRow): number => {
   const at = ORDER.indexOf(r.status.state === 'queued' ? 'working' : r.status.state);
-  return !r.live ? ORDER.length - 1 : at < 0 ? 2 : at;
+  return !r.live ? ORDER.length - 1 : at < 0 ? 3 : at;
 };
 const meshShort = (s: string): string => s.length > 32 ? s.slice(0, 15) + '…' + s.slice(-16) : s;
 function meshConfig(r: MeshRow, category: string): string {
@@ -482,6 +484,7 @@ function meshSelect(id: string, commit = false, target?: SessionTarget): void {
     });
     expand(all);
   }
+  closeNote();
   if (commit || target) $('#v-agents')!.classList.add('detail-open');
   MESH.open = id; meshRender(commit);
   $(`#mesh-list .mesh-row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -493,6 +496,7 @@ function meshSelect(id: string, commit = false, target?: SessionTarget): void {
 }
 export function meshBack(): void {
   $('#v-agents')!.classList.remove('detail-open');
+  if (openNote) { closeNote(); meshRender(); }
   if (MESH_PANE.committed || MESH_PANE.terminal) {
     MESH_PANE.committed = false; MESH_PANE.terminal = false; meshRender();
   }
@@ -515,6 +519,7 @@ const holdsOpen = (r: MeshRow): boolean => r.id === MESH.open || r.kids.some(hol
 // An ended row shows on request, and else only as the open one or as a parent of one that shows.
 const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.holds || holdsOpen(r);
 export function meshRender(commit = false): void {
+  finishedRender();
   const box = $('#mesh-list');
   if (!box || VIEW !== 'agents' || context.signal.aborted || agentTree.active()) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
@@ -564,7 +569,9 @@ export function meshRender(commit = false): void {
   for (const name of MESH_GROUPS.keys()) if (!groups.has(name)) MESH_GROUPS.delete(name);
   if (!lines.length && !box.children.length) box.append(el('p', 'muted', 'A session shows here when a harness on any host of the mesh reports to this hub, or when an agent card starts.'));
   const selected = lines.find(l => l.r.id === MESH.open)?.r;
-  if (selected) {
+  if (openNote) meshClose();
+  if (openNote && noteShown($('#mesh-detail')!)) { /* a closing record is read instead */ }
+  else if (selected) {
     if (selected.id !== MESH_PANE.row) meshDetail(selected);
     if (commit) MESH_PANE.committed = true;
     meshReconcile(selected);
@@ -634,6 +641,7 @@ export function mountAgents(ctx: ViewContext): void {
     if (OBS[id]) meshSelect(id, false, { kind: 'observed', id }); else meshRender();
     meshBack();
   });
+  mountFinished(ctx, () => meshRender());
   const hasRow = () => MESH_PANE.row !== null && !agentTree.active();
   const command = (name: `wb-agents-${string}`, doc: string, action: () => void, ...keys: string[]) => {
     commands.register(name, doc, action, undefined, undefined, 'agents');

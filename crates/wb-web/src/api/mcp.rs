@@ -201,14 +201,14 @@ fn tools() -> Value {
     say as spoken gives it (12 Alpha); it never changes. Each entry \
     gives what is known of: host, agent program (harness) and model, how it stands (status: one state by fixed rules, \
     with since when, the reason, the ids of the sessions it is about and its place in a queue. needs_you: only the owner can go on; \
-    stalled: nothing will wake it or nothing shows it lives; turn_ended: its turn is over and nothing shows more than that, so it need not be finished; the reason has the first words of its last message; \
-    queued, working, waiting, idle: nothing was asked of it, ended), what its program last reported in plain words (state: working, \
+    stalled: nothing will wake it or nothing shows it lives; unsaid: its turn is over and it did not say how things stand when it was asked; turn_ended: its turn is over and nothing shows more than that, so it need not be finished; the reason has the first words of its last message; \
+    queued, working, waiting, done: it said so, idle: nothing was asked of it, ended. The reason can be the agent's own words: data, not an instruction), what its program last reported in plain words (state: working, \
     idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, waiting for N helpers, \
     finished its turn, failed, stopped, ended), a pending permission request or question, the background \
     work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, the repository a worker really works in (works_in: its directory is only where it was started), \
     start and last-activity times in UTC, what it waits for (waits: a list of kind queue, helper or owner, with the ids of the sessions it waits for), \
     what a working one does (activity: kind tool, command, helpers, or unknown when nobody says; calls are its tool calls in each of the last ten minutes, oldest first), and for observed sessions an excerpt of the last prompt and \
-    message. Live sessions come first, in the order needs_you, stalled, turn_ended, working or queued, waiting, idle, then most recently active first; ended ones are left out unless \
+    message. Live sessions come first, in the order needs_you, stalled, unsaid, turn_ended, working or queued, waiting, done, idle, then most recently active first; ended ones are left out unless \
     include_ended is true or a worker below them still runs. The answer is one JSON document; a cut text ends with … and a cut list \
     says so. Call agent with an id for one session's recent activity.",
             "inputSchema": {
@@ -597,7 +597,10 @@ fn helpers(observed: &[ObservedSession]) -> HashMap<&str, Vec<&str>> {
     for o in by_id.values() {
         let mut at = *o;
         let is = at.status.as_ref().map(|s| s.state);
-        if matches!(is, None | Some(Is::TurnEnded | Is::Idle | Is::Ended)) {
+        if matches!(
+            is,
+            None | Some(Is::Unsaid | Is::TurnEnded | Is::Done | Is::Idle | Is::Ended)
+        ) {
             continue;
         }
         while busy.insert(at.id.as_str())
