@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The package and the checks that have time limits build only on a machine whose `system-features` include `benchmark`, as they do by default. Leave it out for a remote builder that is slow or often busy, and Nix keeps these builds away from it.
+- The package and the checks that have time limits, except the VM test, build only on a machine whose `system-features` include `benchmark`, as they do by default. Leave it out for a remote builder that is slow or often busy, and Nix keeps these builds away from it.
 - **End** on the row of a session that Workbench runs, in Agents, once its turn is over and nothing it started still runs. It asks first, ends the program, which frees its memory, and keeps the conversation, so the session can be revived. Until now the only way was **Kill session** in the detail.
 - Every row in Agents says one state, by fixed rules and with the reason: needs you, stalled, turn ended, in the queue, working, waiting or idle, in that order from the top, with those in the queue among the working ones. "Turn ended" shows the first words of the agent's last message; it does not claim that the work is finished. The time on a row is since when its state holds, no longer the time of the last event. A quiet session on the server's own host stays in the list as long as its program runs. The MCP tools and `GET /v1/observed` have the same as `status`.
 - See what the model had in front of it at any entry of a session: in its tree, choose **Context** or press `C`. It lists the entries that count there, the tokens the records report, what was attached and what was compacted away. Nothing is estimated, and the session is only read. The API has it as `GET /v1/observed/{id}/tree?context=`.

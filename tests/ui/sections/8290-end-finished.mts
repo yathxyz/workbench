@@ -15,8 +15,11 @@ await section('N89 end a finished session from its row', async () => {
   const state = () => page.evaluate(sid => window.__canvas.meshFlat().find((r: MeshRow) => r.sess?.sid === sid)?.status.state, sid);
   const end = async () => page.locator(`#mesh-list .mesh-row[data-id="${await id()}"] .mesh-end`);
   const offered = async (when: string, want: boolean) => {
-    const reached = await until(async () => await state() === when && await (await end()).isVisible() === want, 10000);
-    return { ok: !!reached, state: await state(), offered: await (await end()).isVisible() };
+    // The list redraws a moment after its data changed: the row has to say the state too.
+    const words: Record<string, string> = { idle: 'idle', needs_you: 'needs permission', turn_ended: 'turn ended', working: 'working' };
+    const row = async () => ({ state: await state(), says: await page.locator(`#mesh-list .mesh-row[data-id="${await id()}"]`).textContent(), offered: await (await end()).isVisible() });
+    const ok = await until(async () => { const r = await row(); return r.state === when && !!r.says?.includes(words[when]) && r.offered === want; }, 10000);
+    return { ok: !!ok, ...await row() };
   };
   try {
     await send('/sessions', 'POST', { sid, agent: 'stub', cwd: TMP });
@@ -36,10 +39,15 @@ await section('N89 end a finished session from its row', async () => {
       const C = window.__canvas, o = C.OBS[id!], s = C.SESS[sid!], was = s.state, shown = () => { window.L.call('wb-agents-group'); window.L.call('wb-agents-group'); return !document.querySelector<HTMLElement>(`#mesh-list .mesh-row[data-id="${id}"] .mesh-end`)!.hidden; };
       o.status!.left = true; const during = shown(); delete o.status!.left;
       s.state = 'running'; const ahead = shown(); s.state = was;
-      return [during, ahead, shown()];
+      // A second record of the session, and a helper that stands below only one of the two.
+      C.OBS.twin = { ...o, id: 'twin' };
+      C.OBS.helper = { ...o, id: 'helper', wbSession: null, parent: id!, status: { ...o.status!, state: 'working' } };
+      shown(); const twin = !document.querySelector<HTMLElement>('#mesh-list .mesh-row[data-id="twin"] .mesh-end')!.hidden;
+      delete C.OBS.twin; delete C.OBS.helper;
+      return [during, ahead, twin, shown()];
     }, [await id(), sid]);
     check('N89: End is offered only once the turn is over and nothing of the session runs or waits',
-      Object.values(seen).every(s => s.ok) && left.join() === 'false,false,true', JSON.stringify({ seen, left }));
+      Object.values(seen).every(s => s.ok) && left.join() === 'false,false,false,true', JSON.stringify({ seen, left }));
     await shot(page, 'end-finished');
 
     const dialog = page.locator('dialog.host-confirm:modal');

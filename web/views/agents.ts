@@ -122,12 +122,11 @@ const meshState = (r: MeshRow): string => (STATUS[r.status.state] ?? r.status.st
 // Whether nothing is left to come of its last turn, or it had none.
 const rests = (s: RowStatus): boolean => ['turn_ended', 'idle', 'done'].includes(s.state);
 // Whether a session that the hub runs can be ended from its row: a turn of it is over and nothing runs under it. The hub
-// can know of a turn before the harness reports it, and several records can name one session.
+// can know of a turn before the harness reports it. Several records can name one session, and what runs is below one of them.
 function endable(r: MeshRow): boolean {
   const s = r.sess, over = (x?: RowStatus | null) => !!x && rests(x) && !x.left;
   return r.live && s?.kind === 'acp' && s.alive && !!s.acp?.last
-    && [r, ...meshFlat(r.kids).filter(k => k.live)].every(x => over(x.status) && (x.sess?.kind !== 'acp' || ['idle', 'done'].includes(x.sess.state)))
-    && Object.values(OBS).every(o => o.endedAt != null || obsSess(o)?.sid !== s.sid || over(o.status));
+    && meshFlat(meshFlat().filter(x => x.sess?.sid === s.sid)).every(x => !x.live || over(x.status) && (x.sess?.kind !== 'acp' || ['idle', 'done'].includes(x.sess.state)));
 }
 // Whether a session goes on by itself, now or once it has what it waits for.
 export const atWork = (s?: RowStatus | null): boolean => !!s && ['working', 'queued', 'waiting'].includes(s.state);
