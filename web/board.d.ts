@@ -412,7 +412,7 @@ interface NetState {
 type HubStatus = 'up' | 'down' | 'incompatible';
 /* The save state (SAVE, line 211). */
 interface SaveState {
-  busy: boolean; again: boolean; paused: null | 'auth' | 'conflict';
+  busy: boolean; again: boolean; paused: null | 'auth' | 'conflict' | 'reset';
   pending: boolean; err: number; theirs: string | null; lastJson: string | null;   // err: failed PUTs in a row; theirs: the other side's ETag
   recheck: string | null; retryT: number | null | undefined; leaving: boolean; dbQueue: Set<ArtifactNode>;   // recheck: an ETag to look at after the PUT (empty string forces a check)
 }
