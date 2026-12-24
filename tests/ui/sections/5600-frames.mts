@@ -65,7 +65,7 @@ await section('frames', async () => {
   const bSeen = await until(() => B2.evaluate(() => window.__mt.Z), 2000, 20), bLag = bSeen && bSeen - await A2.evaluate(() => window.__kt.Z);
   const bText = await pageText(B2, two), aText = await pageText(A2, two);
   const latOk = lat.filter(x => x != null).sort((a, b) => a - b), p95 = latOk.length ? latOk[Math.min(latOk.length - 1, Math.floor(0.95 * latOk.length))] : null;
-  check('frames: typing in tab A\'s page frame appears in tab B\'s frame of the same page within 2 s, and B\'s text equals A\'s', bLag !== undefined && bLag <= 2000 && /\nfrom-AZ$/.test(aText) && bText === aText, JSON.stringify({ bLag, aTail: aText.slice(-20), bTail: bText.slice(-20) }));
+  check('frames: typing in tab A\'s page frame appears in tab B\'s frame of the same page within 2 s, and B\'s text equals A\'s', bLag !== undefined && bLag <= 2000 && (await frDom(B2, two)).includes('from-AZ') && /\nfrom-AZ$/.test(aText) && bText === aText, JSON.stringify({ bLag, aTail: aText.slice(-20), bTail: bText.slice(-20) }));
   console.log(`note frames: remote edit to another tab's frame DOM, ${latOk.length} samples: median ${latOk[Math.floor(latOk.length / 2)] ?? '-'} ms, p95 ${p95 ?? '-'} ms (budget p95 <= 60 ms, §16.5; measured, not asserted: one browser process paints both tabs)`);
   // B types at the top of the same page while A's insertion stays at the end: both merge to one text
   await leave(A2);
