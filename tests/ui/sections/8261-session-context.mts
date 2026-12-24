@@ -21,7 +21,7 @@ await section('What the model had at an entry', async () => {
     ...['one', 'two'].map((id, i) => ({ uuid: 'r' + i, parentUuid: 'c' + i, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: id }] } })),
     { uuid: 'a1', parentUuid: 'r1', type: 'assistant', message: { role: 'assistant', id: 'm2', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'It is blue.' }],
       usage: { input_tokens: 2, cache_read_input_tokens: 12400, output_tokens: 30 } } },
-    { uuid: 'u2', parentUuid: 'a1', type: 'user', message: { role: 'user', content: 'Now make it red' } },
+    { uuid: 'u2', parentUuid: 'a1', type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Now make it red' }, { type: 'text', text: 'and round' }] } },
   ];
   const box = page.locator('.at-context'), row = (n: number) => page.locator(`.at-row[data-id="${n}"][aria-selected=true]`);
   const observed = () => page.evaluate(sid => Object.values<ObservedSession>(window.__canvas.OBS).find(s => s.sessionId === sid)?.id, sid);
@@ -33,6 +33,12 @@ await section('What the model had at an entry', async () => {
     const id = (await observed())!;
     await page.evaluate(id => window.__canvas.meshOpen(id), id);
     await page.locator(`#mesh-list [data-id="${id}"] .mesh-tree`).click();
+    await row(8).waitFor();
+    await page.keyboard.press('Shift+C');
+    await box.waitFor();
+    check('The second part of an own message stands for what was before it too', (await box.textContent())!.includes('before your message #8'), (await box.textContent())!);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('k');
     await row(7).waitFor();
     await page.keyboard.press('Shift+C');
     await box.waitFor();
@@ -58,6 +64,22 @@ await section('What the model had at an entry', async () => {
     await page.keyboard.press('Escape');
     check('Closing it returns to the list', await page.locator('#agent-tree-list').evaluate(e => e === document.activeElement));
     check('The session is only read', fs.readFileSync(root, 'utf8') === stored);
+    // One long response, which goes on while its first entries are shown.
+    const part = (n: number) => JSON.stringify({ uuid: 'p' + n, parentUuid: n ? 'p' + (n - 1) : 'u2', type: 'assistant',
+      message: { role: 'assistant', id: 'm3', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'Part ' + n }] } }) + '\n';
+    fs.appendFileSync(root, Array.from({ length: 300 }, (_, n) => part(n)).join(''));
+    await page.keyboard.press('r');
+    await page.keyboard.press('Shift+G');
+    await row(308).waitFor();
+    await page.keyboard.press('Shift+C');
+    await box.filter({ hasText: '308 entries' }).waitFor();
+    await box.locator('summary').first().click();
+    const listed = await box.locator('ol li').count();
+    fs.appendFileSync(root, part(300));
+    await box.getByRole('button', { name: 'More entries' }).click();
+    await box.filter({ hasText: 'went on meanwhile' }).waitFor();
+    check('More entries of a round that went on meanwhile are not mixed with the first', await box.locator('ol li').count() === listed, String(listed));
+    await page.keyboard.press('Escape');
   } finally {
     await page.close(); await post('SessionEnd'); fs.rmSync(bucket, { recursive: true, force: true }); fs.rmSync(work, { recursive: true, force: true });
   }

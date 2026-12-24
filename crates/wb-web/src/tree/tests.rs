@@ -1191,6 +1191,39 @@ fn a_context_with_a_hole_is_not_shown_as_whole() {
 }
 
 #[test]
+fn a_context_with_results_that_contradict_is_not_known() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let unknown = |key: &str| f.context(key)["unknown"].as_str().unwrap_or("").to_owned();
+    // Two calls made at once: the line goes on from the second, and the first has two results.
+    f.add(said("a6", "a5", "m5", call("c8")));
+    f.add(said("a7", "a6", "m5", call("c9")));
+    f.add(returned("r8", "a6", "c8"));
+    f.add(returned("q8", "a6", "c8"));
+    f.add(returned("r9", "a7", "c9"));
+    let text = json!({"type":"text", "text":"here"});
+    f.add(said("a8", "r9", "m6", text.clone()));
+    assert!(unknown("a8.0").contains("more than one result"));
+    // A result whose call was never stored.
+    f.add(prompt("u5", "a5", "again"));
+    f.add(returned("r7", "u5", "never"));
+    f.add(said("a9", "r7", "m7", text.clone()));
+    assert!(unknown("r7.0").contains("not in the transcript"));
+    assert!(unknown("a9.0").contains("not in the transcript"));
+    // A compaction that says it kept what was said only after it.
+    f.add(
+        json!({"uuid":"b2", "parentUuid":null, "type":"system", "subtype":"compact_boundary",
+                 "compactMetadata":{"preservedMessages":{"uuids":["a10"]}}}),
+    );
+    f.add(
+        json!({"uuid":"s2", "parentUuid":"b2", "type":"user", "isCompactSummary":true,
+                 "message":{"role":"user", "content":"so far"}}),
+    );
+    f.add(said("a10", "s2", "m8", text));
+    assert!(unknown("s2.0").contains("not in the transcript"));
+}
+
+#[test]
 fn a_context_needs_the_records_between_and_the_summary() {
     let f = Fixture::new("claude");
     f.add(owner("u1", "first"));

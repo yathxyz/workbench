@@ -39,7 +39,12 @@ function entries(c: Context, read: (after: number) => Promise<Context>): HTMLEle
     more.hidden = page.next === null;
     more.onclick = async () => {
       more.disabled = true;
-      try { add(await read(page.next!)); }
+      try {
+        const next = await read(page.next!);
+        // The answer goes to the end of the round, which can move.
+        if (next.total === c.total && next.last?.id === c.last?.id) add(next);
+        else more.replaceWith(el('div', 'muted', 'This went on meanwhile. Choose Context again to see all of it.'));
+      }
       catch (e) { more.textContent = (e as Error).message + ' Try again'; }
       finally { more.disabled = false; }
     };
@@ -54,7 +59,8 @@ export async function contextBox(node: TreeNode, read: ReadContext, close: () =>
   const box = el('section', 'at-context'), head = el('div', 'at-context-head'), shut = el('button', 'tb', 'Close');
   box.setAttribute('aria-label', 'What the model had here');
   shut.type = 'button'; shut.onclick = close;
-  const where = node.kind === 'turn' ? `before your message #${node.id}` : last && last.id !== node.id
+  // Only at an own message does it end before the entry.
+  const where = !last || last.id < node.id ? `before your message #${node.id}` : last.id !== node.id
     ? `after #${last.id}, where the round of #${node.id} ends` : `after #${node.id}`;
   head.append(el('strong', '', 'What the model had here'), el('span', 'muted', context.unknown ? '' : where), shut);
   box.append(head, ...(context.unknown ? [el('div', '', `Not known: ${context.unknown}.`)]
