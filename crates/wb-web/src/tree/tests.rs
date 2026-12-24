@@ -1296,6 +1296,18 @@ fn each_compaction_counts_what_it_took_itself() {
     assert_eq!(keys(&context), ["a5.0", "b2.0", "s2.0"]);
     // Of a4, b, s, u3 and a5 it kept the last.
     assert_eq!(context["compacted"]["entries"], 4);
+
+    // Of a response with two calls it kept only the second and its result.
+    f.add(
+        json!({"uuid":"b3", "parentUuid":null, "type":"system", "subtype":"compact_boundary",
+               "compactMetadata":{"preservedMessages":{"uuids":["a2", "r2"]}}}),
+    );
+    f.add(
+        json!({"uuid":"s3", "parentUuid":"b3", "type":"user", "isCompactSummary":true,
+               "message":{"role":"user", "content":"still more"}}),
+    );
+    let unknown = f.context("s3.0")["unknown"].clone();
+    assert!(unknown.as_str().unwrap().contains("only a part"));
 }
 
 #[test]

@@ -134,6 +134,7 @@ pub(super) struct Context {
 const GONE: &str = "what was before it is not in the transcript";
 const NO_CALL: &str = "a call whose result is there is not in the transcript";
 const TWICE: &str = "a call has more than one result";
+const PART: &str = "a compaction before it kept only a part of a response";
 const RUNNING: &str = "it was added to a running turn; choose the entry before or after it";
 
 /// The records that count, and the last compaction with what is stored of it.
@@ -326,10 +327,23 @@ impl Index {
         {
             return Ok(Err(GONE));
         }
-        let records = last.map_or_else(|| Ok(BTreeSet::new()), |last| self.rounded(held, last));
-        Ok(records.map(|records| Held {
-            records,
-            compaction,
+        let Some(last) = last else {
+            return Ok(Ok(Held {
+                records: held,
+                compaction,
+            }));
+        };
+        let before = compaction.as_ref().map_or(0, |&(b, _)| b);
+        let kept = held.range(..before).count();
+        Ok(self.rounded(held, last).and_then(|records| {
+            // The rest of a round is not among what it says it kept.
+            if records.range(..before).count() != kept {
+                return Err(PART);
+            }
+            Ok(Held {
+                records,
+                compaction,
+            })
         }))
     }
 
