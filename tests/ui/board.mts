@@ -62,10 +62,10 @@ check('N55: after the leader changes, an open artifact hands back the new one an
 // ({t:'touch'}) and the board pinches with them; the page's own touchmove is held (preventDefault) while two are down.
 st = { z0: await p.evaluate(() => window.__canvas.S.cam.z) };
 const ftouch = (type: string, xs: number[]) => fr!.evaluate(([type, xs]) => { const t = (x: number, i: number) => new Touch({ identifier: i + 1, target: document.body, clientX: x, clientY: 60 }); const ts = xs.map(t); const e = new TouchEvent(type, { touches: type === 'touchend' ? [] : ts, changedTouches: ts, bubbles: true, cancelable: true }); document.body.dispatchEvent(e); return e.defaultPrevented; }, [type, xs] as [string, number[]]);
-await ftouch('touchstart', [100, 160]); await sleep(150);
-st.held = await ftouch('touchmove', [70, 190]); await sleep(150);
-st.mid = await p.evaluate(() => ({ z: window.__canvas.S.cam.z, panning: document.querySelector('#viewport')!.classList.contains('panning') }));
-await ftouch('touchend', []); await sleep(200);
+await ftouch('touchstart', [100, 160]); await until(() => ftouch('touchmove', [100, 160]));   // the board has the two fingers and the page knows
+st.held = await ftouch('touchmove', [70, 190]);
+await until(async () => { st.mid = await p.evaluate(() => ({ z: window.__canvas.S.cam.z, panning: document.querySelector('#viewport')!.classList.contains('panning') })); return Math.abs(st.mid.z / st.z0 - 2) < 0.03; });
+await ftouch('touchend', []); await until(() => p.evaluate(() => !window.__canvas.FTOUCH.ids.size));
 st.end = await p.evaluate(() => ({ z: window.__canvas.S.cam.z, touching: document.querySelector('#viewport')!.classList.contains('touching'), ids: window.__canvas.FTOUCH.ids.size }));
 check('N68: two fingers in an artifact pinch the board\'s camera (spread 60 to 120 px: zoom 2x) and the page does not scroll meanwhile; lifting them ends the pinch', st.held && st.mid.panning && Math.abs(st.mid.z / st.z0 - 2) < 0.03 && !st.end.touching && st.end.ids === 0, JSON.stringify(st));
 await p.evaluate((z: number) => { const C = window.__canvas; C.S.cam.z = z; C.applyCam(); }, st.z0);

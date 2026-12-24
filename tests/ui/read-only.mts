@@ -1,4 +1,4 @@
-import { check, sleep, state, watchErrors } from './shared.mts';
+import { check, sleep, state, until, watchErrors } from './shared.mts';
 import { H } from './daemon.mts';
 
 const { browser } = state;
@@ -54,15 +54,19 @@ await p.close();
   const tc = await browser.newContext({ viewport: { width: 1500, height: 950 }, hasTouch: true });
   const T = await tc.newPage(); await openBoard(T);
   const cdp = await tc.newCDPSession(T);
-  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', pts: number[][]) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  // A flick, a tap and a rest are told apart by the times of the events, so these say when the hand moved and not when a busy machine got to it.
+  let clock = 0;
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', pts: number[][], after = 0) => cdp.send('Input.dispatchTouchEvent', { type, timestamp: (clock = after ? clock + after : Date.now()) / 1000, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
   const gesture = async (from: number[][], to: number[][], steps = 10, rest = 0) => {   // fingers from → to, one frame a step; rest: ms still before the lift
     await touch('touchStart', from);
-    for (let i = 1; i <= steps; i++) { await touch('touchMove', from.map(([x, y], k) => [x + (to[k][0] - x) * i / steps, y + (to[k][1] - y) * i / steps])); if (i < steps) await sleep(16); }
+    for (let i = 1; i <= steps; i++) { await sleep(16); await touch('touchMove', from.map(([x, y], k) => [x + (to[k][0] - x) * i / steps, y + (to[k][1] - y) * i / steps]), 16); }
     if (rest) await sleep(rest);   // else the lift follows the last move at once, as a flick's does
-    await touch('touchEnd', []);
+    await touch('touchEnd', [], rest || 1);
   };
   const cam = () => T.evaluate(() => ({ ...window.__canvas.S.cam }));
-  const home = () => T.evaluate(() => { const C = window.__canvas; Object.assign(C.S.cam, { x: 19400, y: 19700, z: 1 }); C.applyCam(); });
+  // No hand, flight, glide or wheel moves the camera, and no card is still entering.
+  const quiet = () => T.waitForFunction(() => !window.__canvas.LOD.busy() && !document.querySelector('.node.entering'));
+  const home = async () => { await T.evaluate(() => { const C = window.__canvas; Object.assign(C.S.cam, { x: 19400, y: 19700, z: 1 }); C.applyCam(); }); await quiet(); };
   const ids = await T.evaluate(() => {
     const C = window.__canvas, S = C.S;
     const pg = C.addNode({ kind: 'buffer', name: 'n56-page', x: 20000, y: 20000, w: 480, h: 380, text: '# n56\n' + Array.from({ length: 120 }, (_, i) => '- line ' + i).join('\n') }).id;
@@ -72,7 +76,7 @@ await p.close();
     S.edges.push({ id: 'n56-ab', from: a, to: b, type: 'spawn' }, { id: 'n56-pc', from: pg, to: c, type: 'pipe' });
     return { pg, a, b, c };
   });
-  await home(); await sleep(400);
+  await home();
   const mid: [number, number] = [600 + 240, 300 + 190];   // the page's middle
   const bg = await T.evaluate((): [number, number] | null => { const bare = (x: number, y: number) => ['viewport', 'world'].includes(document.elementFromPoint(x, y)?.id!); for (let y = 500; y < 860; y += 20) for (let x = 1050; x < 1460; x += 20) if (bare(x, y) && bare(x - 320, y) && bare(x - 160, y) && [[-40, -40], [40, -40], [-40, 40], [40, 40], [-360, -40], [-360, 40]].every(([dx, dy]) => bare(x + dx, y + dy))) return [x, y]; return null; });   // 40 px clear: the browser's touch adjustment snaps a finger to a handle's hit area (F-A36 R4) nearby
   const hits = await T.evaluate(([bg, mid]) => [!!bg, !!document.elementFromPoint(...mid)?.closest('.node .body')], [bg, mid] as const);
@@ -80,22 +84,24 @@ await p.close();
   await gesture([[mid[0] - 50, mid[1]], [mid[0] + 50, mid[1]]], [[mid[0] - 100, mid[1]], [mid[0] + 100, mid[1]]]);
   let c1 = await cam();
   check('N57: two fingers on a page zoom the camera (a pinch over a card was ignored)', hits[0] && hits[1] && Math.abs(c1.z / c0.z - 2) < 0.05, JSON.stringify({ hits, z0: c0.z, z1: c1.z }));
-  await home(); await sleep(200); c0 = await cam();
-  await gesture([bg!], [[bg![0] - 300, bg![1]]], 6); await sleep(2500); c1 = await cam();   // a glide has run out by then
+  await home(); c0 = await cam();
+  await gesture([bg!], [[bg![0] - 300, bg![1]]], 6); await quiet(); c1 = await cam();   // the glide has run out
   const glided = (c1.x - c0.x) - 300;
-  await home(); await sleep(200); c0 = await cam();
+  await home(); c0 = await cam();
   await gesture([bg!], [[bg![0] - 300, bg![1]]], 6, 150); await sleep(900); const c2 = await cam();
   check('N57: a one-finger pan that lifts while moving glides on; one that rests before the lift stays', glided > 60 && Math.abs(c2.x - c0.x - 300) < 1, JSON.stringify({ glided, rested: c2.x - c0.x - 300 }));
-  await gesture([bg!], [[bg![0] - 300, bg![1]]], 6); await sleep(2500);   // a touch flick, then a quick middle-button drag
+  await gesture([bg!], [[bg![0] - 300, bg![1]]], 6); await quiet();   // a touch flick, then a quick middle-button drag
   await T.mouse.move(...bg!); await T.mouse.down({ button: 'middle' }); for (let i = 1; i <= 6; i++) await T.mouse.move(bg![0] - 50 * i, bg![1]);
   await T.mouse.up({ button: 'middle' }); const m0 = await cam(); await sleep(600); const m1 = await cam();
   check('N57: a mouse pan after a touch flick does not glide', m1.x === m0.x && m1.y === m0.y, JSON.stringify({ m0, m1 }));
   await T.evaluate(() => { const C = window.__canvas; Object.assign(C.S.cam, { x: 15000, y: 15000, z: 0.3 }); C.applyCam(); });
-  await sleep(200);
-  await T.evaluate(id => { const C = window.__canvas; C.jumpNode(C.S.nodes[id]); }, ids.pg);   // a flight to z 1 of 380 ms
-  await sleep(60); await touch('touchStart', [bg!]); await sleep(600); const held = await cam(); await touch('touchEnd', []);
-  check('N57: a finger down during a flight stops it where it is (the flight overwrote the hand)', held.z < 0.95, JSON.stringify(held));   // the flight lands at z 1; it may pull back below 0.3 on the way
-  await home(); await sleep(400);
+  await quiet();
+  // A flight to z 1, slow enough that the finger finds it under way on any machine.
+  const slow = await T.evaluate(id => { const C = window.__canvas, slow = C.MOTION.slow; C.MOTION.slow = 5000; C.jumpNode(C.S.nodes[id]); C.MOTION.slow = slow; return C.S.cam.x; }, ids.pg);
+  await T.waitForFunction(x => window.__canvas.S.cam.x !== x, slow);
+  await touch('touchStart', [bg!]); const caught = await cam(); await sleep(600); const held = await cam(); await touch('touchEnd', []);
+  check('N57: a finger down during a flight stops it where it is (the flight overwrote the hand)', held.z < 0.95 && JSON.stringify(held) === JSON.stringify(caught), JSON.stringify({ caught, held }));   // the flight lands at z 1; it may pull back below 0.3 on the way
+  await home();
   const hdr = (id: string) => T.evaluate((id): [number, number] => { const r = document.querySelector(`.node[data-id="${id}"] .hdr`)!.getBoundingClientRect(); return [r.x + 60, r.y + r.height / 2]; }, id);
   const drag = async (h: [number, number], dy: number) => { await T.mouse.move(...h); await T.mouse.down(); for (let i = 1; i <= 8; i++) await T.mouse.move(h[0], h[1] + i * dy / 8); await T.mouse.up(); await sleep(300); };
   await drag(await hdr(ids.b), 10);   // draws the board's edges
@@ -108,38 +114,40 @@ await p.close();
   // finger on a page scrolls the page; a mouse notch eases the zoom while a trackpad step is at once; the far look has
   // hysteresis; a layout change plays as a FLIP; a new card enters and a removed one leaves a fading ghost; on a coarse
   // pointer the small handles have 44 px hit areas.
-  await home(); await sleep(400);
+  await home();
   const vr = await T.evaluate(() => { const r = document.querySelector('#viewport')!.getBoundingClientRect(); return [r.left, r.top]; });
   const under = (c: { x: number; y: number; z: number }, p: number[]) => [c.x + (p[0] - vr[0]) / c.z, c.y + (p[1] - vr[1]) / c.z];
   const nodesN = () => T.evaluate(() => Object.keys(window.__canvas.S.nodes).length);
-  const tap = async (p: number[]) => { await touch('touchStart', [p]); await sleep(40); await touch('touchEnd', []); };
+  const tap = async (p: number[], after = 0) => { await sleep(after); await touch('touchStart', [p], after); await sleep(40); await touch('touchEnd', [], 40); };
   c0 = await cam(); const k0 = await nodesN();
-  await tap(bg!); await sleep(150); await tap(bg!); await sleep(700);
+  await tap(bg!); await tap(bg!, 150); await quiet();
   c1 = await cam(); const k1 = await nodesN(), w0 = under(c0, bg!), w1 = under(c1, bg!);
   check('N68: a double tap on bare canvas zooms 2x about the finger (the point under it stays) and makes no page', Math.abs(c1.z / c0.z - 2) < 0.02 && Math.hypot(w1[0] - w0[0], w1[1] - w0[1]) < 2 && k1 === k0, JSON.stringify({ z0: c0.z, z1: c1.z, w0, w1, k0, k1 }));
-  await home(); await sleep(300); c0 = await cam();
-  const sc0 = await T.evaluate((id: string) => Math.max(...[...document.querySelectorAll(`.node[data-id="${id}"] *`)].map(e => e.scrollTop)), ids.pg);
-  await gesture([[mid[0], mid[1] + 100]], [[mid[0], mid[1] - 100]], 10, 150); await sleep(300);
-  const sc1 = await T.evaluate((id: string) => Math.max(...[...document.querySelectorAll(`.node[data-id="${id}"] *`)].map(e => e.scrollTop)), ids.pg); c1 = await cam();
+  await home(); c0 = await cam();
+  const scrolled = () => T.evaluate((id: string) => Math.max(...[...document.querySelectorAll(`.node[data-id="${id}"] *`)].map(e => e.scrollTop)), ids.pg), sc0 = await scrolled();
+  await gesture([[mid[0], mid[1] + 100]], [[mid[0], mid[1] - 100]], 10, 150);
+  await until(async () => await scrolled() > sc0); const sc1 = await scrolled(); c1 = await cam();
   check('N68: one finger dragged on a page scrolls the page and leaves the camera', sc1 > sc0 && c1.x === c0.x && c1.y === c0.y && c1.z === c0.z, JSON.stringify({ sc0, sc1, c0, c1 }));
-  await home(); await sleep(300);
+  await home();
   const wh = await T.evaluate(async (p: number[]) => {
     const C = window.__canvas, vp = document.querySelector('#viewport')!, z0 = C.S.cam.z;
     const wheel = (dy: number) => vp.dispatchEvent(new WheelEvent('wheel', { deltaY: dy, ctrlKey: true, clientX: p[0], clientY: p[1], bubbles: true, cancelable: true }));
     wheel(100); const zNow = C.S.cam.z, easing = !!C.WHEEL.raf;
     wheel(100); wheel(100);
-    await new Promise(r => setTimeout(r, 400)); const zEnd = C.S.cam.z;
+    const deadline = performance.now() + 5000;
+    while (C.WHEEL.raf && performance.now() < deadline) await new Promise(r => requestAnimationFrame(r));
+    const zEnd = C.S.cam.z;
     const zt = C.S.cam.z; wheel(4); const zPad = C.S.cam.z;
     return { z0, zNow, easing, zEnd, want: z0 * Math.exp(-0.75), zt, zPad, padWant: zt * Math.exp(-0.04) };
   }, bg!);
   check('N68: a mouse notch with Ctrl eases the zoom (nothing jumps in the event) and three notches end at their product; a trackpad step zooms at once', wh.zNow === wh.z0 && wh.easing && Math.abs(wh.zEnd / wh.want - 1) < 0.005 && Math.abs(wh.zPad / wh.padWant - 1) < 0.001, JSON.stringify(wh));
-  await sleep(300);
+  await quiet();
   const lod = await T.evaluate(() => {
     const C = window.__canvas, far = () => document.querySelector('#world')!.classList.contains('far'), at = (z: number) => { C.S.cam.z = z; C.applyCam(); return far(); };
     return [at(0.6), at(0.44), at(0.41), at(0.46), at(0.47), at(0.49), at(0.44)];
   });
   check('N68: the far look comes on below 0.42 and goes above 0.48: a camera that rests near 0.45 does not flip it', JSON.stringify(lod) === JSON.stringify([false, false, true, true, true, false, false]), JSON.stringify(lod));
-  await home(); await sleep(400);
+  await home();
   const flip = await T.evaluate(async (id: string) => {
     const C = window.__canvas, n = C.S.nodes[id], e = document.querySelector<HTMLElement>(`.node[data-id="${id}"]`)!, raf = () => new Promise(r => requestAnimationFrame(r));
     C.settle(); n.x += 200; C.placeAny(n); const placed = parseFloat(e.style.left) === n.x;
@@ -155,10 +163,11 @@ await p.close();
   check('N68: a layout change plays as a FLIP: the card is laid out at its end at once, runs there on a transform, and ends with no transform or flip class', flip.placed && flip.mid.flip && flip.end.x - flip.mid.x > 20 && !flip.end.flip && flip.end.t === '', JSON.stringify(flip));
   const enter = await T.evaluate(async () => {
     const C = window.__canvas, n = C.addNode({ kind: 'buffer', name: 'n68-new', x: 20100, y: 20500, w: 220, h: 130, text: '# new' }), e = document.querySelector(`.node[data-id="${n.id}"]`)!;
+    const gone = async (is: () => unknown) => { const deadline = performance.now() + 5000; while (is() && performance.now() < deadline) await new Promise(r => requestAnimationFrame(r)); };
     const entering = e.classList.contains('entering');
-    await new Promise(r => setTimeout(r, 450)); const after = e.classList.contains('entering');
+    await gone(() => e.classList.contains('entering')); const after = e.classList.contains('entering');
     C.removeNode(n.id); const ghost = document.querySelectorAll('.node-ghost').length;
-    await new Promise(r => setTimeout(r, 400));
+    await gone(() => document.querySelector('.node-ghost'));
     return { entering, after, ghost, gone: document.querySelectorAll('.node-ghost').length };
   });
   check('N68: a new card enters (class entering, gone when its animation ends); a removed card leaves a fading ghost that goes', enter.entering && !enter.after && enter.ghost === 1 && enter.gone === 0, JSON.stringify(enter));

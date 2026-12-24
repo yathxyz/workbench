@@ -269,7 +269,7 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     await deny.click();
     check('The review shows a long address in full', longAddress === `${R}/long-ok?${okQuery}`, longAddress?.length);
 
-    const copied = p.waitForFunction(() => /Copied: editor@example\.org|^editor@example\.org$/.test(document.querySelector('#toast')?.textContent ?? ''), undefined, { timeout: 3000 }).then(() => true, () => false);
+    const copied = p.waitForFunction(() => /Copied: editor@example\.org|^editor@example\.org$/.test(document.querySelector('#toast')?.textContent ?? '')).then(() => true, () => false);
     await pane.locator('.mail-link').nth(3).getByRole('button', { name: 'Copy address' }).click();
     check('Copy address copies the mailto: address and opens nothing', await copied && hits.length === 0 && pages() === before);
 

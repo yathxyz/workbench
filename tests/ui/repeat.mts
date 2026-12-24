@@ -50,6 +50,7 @@ export async function finish(argFor?: (name: string) => string): Promise<number>
   console.log(`\n=== FAILED ONCE, passed when repeated alone (this does not fail the check, but has to be looked at): ${cleared.length}`);
   for (const run of cleared) list(run);
   const bad = [...blocking.map(([run]) => short(run)), ...outside.failed.length ? [outside.name] : [], ...skips.length ? ['skipped checks'] : []];
-  console.log(`\nRESULT: ${bad.length ? 'FAILED: ' + bad.join(', ') : 'passed'}${cleared.length ? `, BUT ${cleared.length} FAILED THE FIRST TIME: ${cleared.map(short).join(', ')}` : ''}`);
+  const names = cleared.map(short).join(', ');
+  console.log(`\nRESULT: ${bad.length ? `FAILED: ${bad.join(', ')}${names && `; passed only when repeated: ${names}`}` : names ? `passed, BUT ONLY WHEN REPEATED: ${names}` : 'passed'}`);
   return bad.length ? 1 : 0;
 }
