@@ -1,4 +1,4 @@
-import { boardChanged, boardWriteHeaders, SAVE, saveT } from '../board/persistence';
+import { boardChanged, boardReset, boardWriteHeaders } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { anim, animateTo, applyCam, cam, camStop, camTarget, GLIDE, LOD, lodSettle, pushHistory, s2w, WHEEL, zoomAt } from './camera';
 import { activate, deactivate, rename } from './cards';
@@ -10,7 +10,7 @@ import { marquee, pickClear, pickToggle, PICKED, SEL, sketchFromSelection } from
 import { renderShapes, selectShape, selShape, SHAPE_TOOLS, startShape } from './shapes';
 import { newSketch, newWeb } from '../cards/create';
 import { $, $$, clamp, clipboardHeld, MOTION, reduceMotion, store } from '../core/dom';
-import { clean, live, nodeList, penSeen, S, setBoard, setInkColor, setPenSeen, setToolName, tool, viewport,
+import { clean, live, nodeList, penSeen, S, setInkColor, setPenSeen, setToolName, tool, viewport,
   world } from '../core/state';
 import { appPath } from '../core/urls';
 import { focusEnd, openToday } from '../pages/links';
@@ -314,9 +314,7 @@ function requestReset(): void {
     fetch(appPath('/api/board'), { method: 'PUT', redirect: 'manual', headers: boardWriteHeaders(), body: '{"v":0}' }).then(r => {
       if (r.status === 412) return boardChanged(null);
       if (r.status !== 204) throw new Error();
-      setBoard(null!); clearTimeout(saveT);
-      SAVE.leaving = true;
-      location.reload();
+      boardReset();
     }).catch(() => toast('Could not reset the board. This tab has not been changed.'));
   });
 }
