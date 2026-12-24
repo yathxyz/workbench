@@ -1225,6 +1225,7 @@ impl Inner {
                 reason: f.reason,
                 ids: f.ids,
                 place: f.place,
+                left: f.left,
             };
             if before != Some(&status) {
                 self.changed.insert(key.clone());
