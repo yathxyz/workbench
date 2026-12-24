@@ -60,7 +60,7 @@ export function authBar() {
 }
 function wakeAll() { for (const w of [...WAKE]) w.wake(); }
 // One persistent strip; only the highest-priority key shows. A string action starting with / is a link.
-export const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'hub'];
+export const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'kept', 'hub'];
 export function bar(key: string, text: string, actions: BoardBar['actions'] = []): void { BARS[key] = { text, actions }; barRender(); }
 export function barClear(key: string): void { if (BARS[key]) { delete BARS[key]; barRender(); } }
 function barRender() {

@@ -12,6 +12,7 @@ import { $, el, store, svgEl, uid } from '../core/dom';
 import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
 import { appPath, appWsUrl } from '../core/urls';
 import { relocate } from './address';
+import { keptAsideWire } from './kept-aside';
 import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './links';
 import { isOrgFile, orgLinkAt } from './org-note';
 import { FOCUS } from '../places/focus';
@@ -356,6 +357,7 @@ export function frBoot(): Promise<EdwinApi> {
       frMoved(buf, to, false);
       frFollowViewMove(Ed, buf, to);
     });
+    keptAsideWire(Ed);
     const recoveryKey = frRecoveryKey = boardScope ? boardBrowserKey('edit-pending') : null;
     const recovery = recoveryKey && frSession.get(recoveryKey);
     let pending: unknown; if (recovery) try { pending = JSON.parse(recovery); } catch {}
