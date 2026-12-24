@@ -2525,7 +2525,8 @@ impl Acp {
             return reply.err(ErrorCode::Faulted, JOURNAL_FAILED);
         }
         let omp = self.meta.agent == "omp";
-        let compiled = match (policy.check_programs())
+        let compiled = match (policy.validate())
+            .and_then(|()| policy.check_programs())
             .and_then(|()| CompiledPolicy::new(&policy, &self.meta.cwd, omp))
         {
             Ok(compiled) => compiled,
