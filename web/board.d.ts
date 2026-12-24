@@ -440,6 +440,7 @@ type ObsKind = 'start' | 'prompt' | 'tool_start' | 'tool_end' | 'tool_fail' | 'p
 interface ObservedSession {
   id: string; key: string; host: string; harness: string; sessionId: string;
   parent: string | null;               // lineage parent: an observed id or a joined hub sid
+  forkedFrom?: { observed: string; node: string; summary: string };   // the entry of another session it started from
   agentType: string | null;
   wbSession: string | null;            // the hub session it runs in (its WB_SESSION)
   attach: { kind: 'claude'; id: string } | { kind: 'tmux'; socket: string; pane: number } | null;
@@ -573,7 +574,7 @@ type AcpClientMsg = { rid?: number } & (
   | { t: 'seen'; seq: number }
   | { t: 'revive'; epoch?: number }
   | { t: 'authenticate'; methodId: string; epoch?: number }
-  | { t: 'kill'; forget: boolean; epoch?: number }
+  | { t: 'kill'; forget: boolean; idle?: boolean; epoch?: number }
 );
 /* Hub to browser on /acp. */
 type AcpServerMsg =

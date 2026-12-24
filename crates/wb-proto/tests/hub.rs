@@ -980,6 +980,8 @@ fn acp_open_requests() {
                 config: Vec::new(),
                 worktree: None,
                 task: Some("issue 44".into()),
+                fork: None,
+                first_prompt_mode: None,
                 policy: None,
             })
         }
@@ -996,6 +998,22 @@ fn acp_open_requests() {
         panic!("{req:?}")
     };
     assert_eq!(spawn.host.as_deref(), Some("laptop"));
+
+    let req: HubRequest = round_trip(json!({
+        "t": "acp.open", "rid": 8, "sid": "n_agent1", "since": 0,
+        "spawn": {"agent": "claude", "cwd": "/home/alice/proj/x",
+                  "fork": {"session": "c0ffee", "cursor": "after:u7"},
+                  "firstPromptMode": "default"}
+    }));
+    let HubRequest::AcpOpen {
+        spawn: Some(spawn), ..
+    } = req
+    else {
+        panic!("{req:?}")
+    };
+    assert_eq!(spawn.first_prompt_mode.as_deref(), Some("default"));
+    let from = spawn.fork.unwrap();
+    assert_eq!((&*from.session, &*from.cursor), ("c0ffee", "after:u7"));
 
     let req: HubRequest = round_trip(json!({
         "t": "acp.open", "rid": 9, "sid": "n_agent1", "since": 790,
@@ -1246,15 +1264,17 @@ fn acp_requests() {
                 sid: sid(),
                 epoch: None,
                 forget: true,
+                idle: false,
             },
         ),
         (
-            json!({"t": "acp.kill", "rid": 22, "sid": "n_agent1", "forget": false}),
+            json!({"t": "acp.kill", "rid": 22, "sid": "n_agent1", "forget": false, "idle": true}),
             HubRequest::AcpKill {
                 rid: 22,
                 sid: sid(),
                 epoch: None,
                 forget: false,
+                idle: true,
             },
         ),
         (

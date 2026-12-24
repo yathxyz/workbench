@@ -105,7 +105,13 @@ impl Facts {
                     self.brief = first_line(prompt);
                 }
             }
-            EventBody::Update { update, .. } => return self.apply_update(update),
+            EventBody::Update { update, session_id } => {
+                // Another session's mode and options, such as those of a fork's origin.
+                let kind = update.get("sessionUpdate").and_then(Value::as_str);
+                let foreign = session_id.is_some()
+                    && matches!(kind, Some("current_mode_update" | "config_option_update"));
+                return !foreign && self.apply_update(update);
+            }
             EventBody::TurnEnd { stop_reason } => {
                 self.activity = Activity::None;
                 self.last = Some(Last {
@@ -267,6 +273,13 @@ impl Facts {
             _ => return false,
         }
         true
+    }
+
+    /// Whether everything the agent says of its mode names this one.
+    pub fn in_mode(&self, mode: &str) -> bool {
+        let options = self.config_options.as_ref().and_then(Value::as_array);
+        let option = options.and_then(|o| o.iter().find(|o| o["id"] == "mode"));
+        self.mode_id.as_deref() == Some(mode) && option.is_none_or(|o| o["currentValue"] == mode)
     }
 
     /// Sets the mode id, and the current mode id inside `modes`, which
@@ -884,6 +897,14 @@ mod tests {
         ));
         assert_eq!(f.mode_id.as_deref(), Some("default"));
         assert_eq!(f.modes.as_ref().unwrap()["currentModeId"], "default");
+        f.apply(&ev(
+            5,
+            EventBody::Update {
+                update: json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+                session_id: Some("another".into()),
+            },
+        ));
+        assert_eq!(f.mode_id.as_deref(), Some("default"));
     }
 
     #[test]

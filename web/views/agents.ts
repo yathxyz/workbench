@@ -81,7 +81,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: at.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: at.repoRoot || null, worktree: at.worktree || null, branch: at.branch || null,
-      parent: o.parent || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: byHub ? acp!.state : o.state,
+      parent: o.parent || o.forkedFrom?.observed || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: byHub ? acp!.state : o.state,
       since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], status: byHub || !o.status ? hubStatus(acp) : o.status, holds: false };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
@@ -253,7 +253,14 @@ function meshInfo(box: HTMLElement, r: MeshRow): void {
   kv('harness', r.harness); kv('model', meshConfig(r, 'model') || o?.model); kv('host', r.host);
   kv('folder', o?.cwd || r.sess?.cwd); kv('mode', b instanceof AcpBackend ? b.mode() || o?.permissionMode : o?.permissionMode); kv('reasoning', meshConfig(r, 'thinking'));
   kv('repo', r.repo); kv('repo root', r.repoRoot); kv('worktree', r.worktree); kv('branch', r.branch);
-  const parent = r.parent && meshFlat().find(x => x.id === r.parent);
+  const parent = !o?.forkedFrom && r.parent && meshFlat().find(x => x.id === r.parent);
+  const origin = o?.forkedFrom;
+  if (origin) {
+    const d = el('div', 'mesh-kv'), go = el('button', 'mesh-parent', (OBS[origin.observed]?.title || origin.observed) + ' at “' + origin.summary + '”');
+    go.title = 'Read the entry it was forked from';
+    go.onclick = () => { void context.open('agents', { kind: 'agent-tree', id: origin.observed, node: origin.node }); };
+    d.append(el('span', '', 'forked from'), go); out.push(d);
+  }
   if (parent) {
     const d = el('div', 'mesh-kv'), go = el('button', 'mesh-parent', parent.title);
     go.title = parent.id; go.onclick = () => meshSelect(parent.id); d.append(el('span', '', 'started by'), go); out.push(d);

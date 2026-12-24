@@ -2,18 +2,20 @@ import { el } from '../core/dom';
 import type { TreeNode } from './agent-tree-page';
 
 // What the model had in front of it at an entry (§3.8.3), as the session's records say.
-interface Context {
+export interface Context {
   revision: string; before: boolean; last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
   tokens?: { input: number; output: number; node: number };
   attached: { total: number; items: { kind: 'instructions' | 'skill' | 'file'; path: string }[] };
   compacted?: { node: number; entries?: number; trigger?: string; tokensBefore?: number; tokensAfter?: number };
   unknown?: string;
+  draft?: { text: string; cut: boolean; files: number };
+  fork: { possible: boolean; reason?: string; cwd?: string };
 }
 export type ReadContext = (query: { context: number; after?: number; revision?: string }) => Promise<Context>;
 
-const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+export const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-function facts(c: Context): HTMLElement[] {
+export function facts(c: Context): HTMLElement[] {
   const out: HTMLElement[] = [], line = (text: string) => { out.push(el('div', '', text)); };
   if (c.tokens) line(`${c.tokens.input.toLocaleString()} tokens read and ${c.tokens.output.toLocaleString()} written at #${c.tokens.node}, from the records`);
   const gone = c.compacted;
@@ -31,7 +33,7 @@ function facts(c: Context): HTMLElement[] {
   return out;
 }
 
-function entries(c: Context, read: (after: number) => Promise<Context>): HTMLElement {
+export function entries(c: Context, read: (after: number) => Promise<Context>): HTMLElement {
   if (!c.total) return el('div', '', 'Nothing: this is where the conversation starts.');
   const box = el('details'), list = el('ol'), more = el('button', 'tb', 'More entries');
   const add = (page: Context) => {

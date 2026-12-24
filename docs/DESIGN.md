@@ -207,6 +207,7 @@ flake.nix flake.lock   (inputs: nixpkgs, edwin = github:yathxyz/edwin)
    - `acpConfig:true` advertises ordered startup configuration and live configuration requests. Missing or false means unsupported; clients must not infer support from the version or build. Older hubs ignore an unknown `SpawnAcp.config`, so the web refuses a non-empty batch unless the connected hub advertises support.
    - `acpWorktree:true` advertises local ACP worktree management and is sent only when `git` is configured (§3.7.2); absent or false means unsupported.
    - `acpTask:true` advertises support for both `SpawnAcp.task` and `acp.set_task`; absent or false means unsupported.
+   - `acpFork:true` advertises `SpawnAcp.fork`; absent or false means unsupported.
    - `sessionActionEpoch:true` advertises the action preconditions in §3.2.7; do not send them to a hub that omits it or reports false, since older hubs ignore unknown fields.
    - `acpIncarnationActions:true` extends epoch enforcement to `acp.revive` and `acp.authenticate`; `sessionActionEpoch` alone does not cover them.
 2. The client answers within `HELLO_TIMEOUT` with `{"t":"hello","proto":1,"client":"wb-web/0.1.0"}`, or it is closed.
@@ -335,7 +336,7 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `acp.seen` | `sid, seq` | `{}` | `seenSeq = max(seenSeq, min(seq, headSeq))`, persisted |
 | `acp.revive` | `sid, epoch?` | `{}` once started | only the specified incarnation, when `!alive && revivable && fault == null`, else `stale`, `not_revivable` or `faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
 | `acp.authenticate` | `sid, methodId, epoch?` | `{}` after the agent answers | only the specified incarnation during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
-| `acp.kill` | `sid, forget, epoch?` | `{}` | Teardown stages in §3.4.5. **`forget:false`:** ok when the kill starts; the record stays, even if the agent was already dead. **`forget:true`:** ok only after exit, transcript and session-file deletion, and registry removal. `gone` goes to attachments and watchers. Keyed prompt receipts (§3.8) and managed checkouts are not transcripts. |
+| `acp.kill` | `sid, forget, idle?, epoch?` | `{}` | Teardown stages in §3.4.5. **`idle:true`:** `busy`, and nothing ends, while a turn runs or an accepted prompt waits. A hub from before F-A59 ignores it. **`forget:false`:** ok when the kill starts; the record stays, even if the agent was already dead. **`forget:true`:** ok only after exit, transcript and session-file deletion, and registry removal. `gone` goes to attachments and watchers. Keyed prompt receipts (§3.8) and managed checkouts are not transcripts. |
 | `acp.remove_worktree` | `sid` | `{}` | Verify `workbench-session` in the recorded checkout's private git directory, remove without force, then persist and publish the cleared record; an absent record is `not_found`, a running agent or dirty worktree is `conflict`. A missing checkout, missing marker or different sid clears the record without deletion and returns `not_found`: “session worktree already gone; record cleared; nothing deleted”. |
 
 **`list` and `watch` snapshots.**
@@ -388,9 +389,18 @@ Otherwise, when a request fails several checks, the first in this list applies:
 - Cwd precedence: the cwd of a live `cwdFrom`, then `cwd`, then `$HOME`. A missing or non-directory cwd falls back to `$HOME`.
 - `env`: at most 32 entries. Keys match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`, values are ≤ 4096 bytes, and keys the hub sets cannot be overridden.
 
-**`SpawnAcp`** = `{agent, cwd: absolute existing directory, config?: ConfigOption[], task?: string, policy?: Policy, worktree?: {branch: string, base?: string}}` (remote `host` rules in §3.8.5).
+**`SpawnAcp`** = `{agent, cwd: absolute existing directory, config?: ConfigOption[], task?: string, policy?: Policy, worktree?: {branch: string, base?: string}, fork?: {session: string, cursor: string}, firstPromptMode?: string}` (remote `host` rules in §3.8.5).
 - **`ConfigValue`** is a JSON string or boolean, never a number, null, array or object. **`ConfigOption`** = `{id: string, value: ConfigValue}`. The optional `config` array is ordered: at most 16 entries, with distinct ids. The hub rejects an invalid batch with `bad_request` before spawning. Absent or empty `config` preserves the old asynchronous open behaviour; serializers omit the empty array.
 - **`ConfigError`** = `{id: string, value: ConfigValue, code: ErrorCode, error: string}`. `AcpOpenReply.configErrors` reports failed entries in input order, retaining their requested values and a required hub error code. It is omitted when empty and defaults to an empty array when absent. These errors belong only to the initiating open reply, not to the session facts or later attaches.
+- **`fork`** starts the agent's session from a place in another one: the hub sends ACP `session/fork {sessionId: session, cursorId: cursor, cwd, mcpServers: []}` in place of `session/new`, then applies `config` as for a new session.
+  `session` and `cursor` are the agent's own names, 1 to 256 bytes, and local only.
+  An agent that does not advertise `sessionCapabilities.fork`, or refuses the cursor, ends the setup with `setup_error`; nothing is started in its place.
+  The journal's `session` record says `via: "fork"`, after a notice that names the place.
+  A hub that runs its agents as another user refuses it and says `acpFork: false`: the directory comes from a transcript, which such an agent could write, and the hub would copy that repository for it.
+- **`firstPromptMode`** is the mode that the session's first prompt needs.
+  The hub refuses that prompt with `conflict` while the session reports another mode or none or a change of its settings is not answered yet, and holds back one it accepted before, also after a restart and a revive.
+  It is kept in the session's record until the first prompt was sent.
+  The agent can still change its mode between its last report and the prompt; ACP has no way to send both as one.
 - **Managed worktree (F-A52, default local identity).** A request with `worktree` requires a local agent and an absolute `cwd` inside a non-bare git checkout, including a subdirectory of a linked worktree, but not a submodule.
   The same rule applies to `branch` and `base`: 1–255 ASCII bytes in `[A-Za-z0-9._/-]`, not `HEAD`, no initial `-`, no `..`, and no empty slash-separated component or component starting with `.` or ending with `.lock`.
   Invalid names are `bad_request` before git runs.
@@ -674,7 +684,7 @@ This is not a quota on the number of sessions or their total storage.
 | e | Payload | Written when |
 |---|---|---|
 | `spawn` | `pid, via: "new"\|"revive"` | the agent process started |
-| `session` | `via: "new"\|"resume"\|"load", sessionId, modes?, configOptions?` | setup succeeded |
+| `session` | `via: "new"\|"fork"\|"resume"\|"load", sessionId, modes?, configOptions?` | setup succeeded |
 | `setup_error` | `code: auth_required\|agent_error\|timeout\|revive_failed\|spawn_failed\|agent_exited\|interrupted, message, rpc?` | setup failed or was cut. An exec failure writes this with no `spawn`/`exit`. |
 | `authenticate` | `methodId` | an accepted `acp.authenticate`; activity re-enters `setup` |
 | `prompt` | `prompt` | a prompt was accepted for enqueue |
@@ -992,7 +1002,7 @@ Client to server. An optional `rid` (any non-null JSON value) is echoed verbatim
 | `seen` | `seq` | `acp.seen` |
 | `revive` | `epoch?` | `acp.revive`; reader revive requires a guarded request |
 | `authenticate` | `methodId, epoch?` | `acp.authenticate`; native login uses the guarded form when supported |
-| `kill` | `forget, epoch?` | `acp.kill` with the supplied epoch. With `forget`, the web closes 1000 after the (late) `ok`. |
+| `kill` | `forget, idle?, epoch?` | `acp.kill` with the supplied epoch and `idle`. With `forget`, the web closes 1000 after the (late) `ok`. |
 
 Server to client:
 
@@ -1424,6 +1434,7 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `GET /v1/observed` | read | `{sessions:[ObservedSession]}` (§3.8.3), live first, then by `lastAt`, newest first. |
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
 | `GET /v1/observed/{id}/tree` | read | A page, change set, body or context from this observed session's history (§3.8.3), also by its number; 404 for an unknown observation. |
+| `POST /v1/observed/{id}/fork` | control | Body `{node, revision, text, key, worktree?}`: a new session from an entry of this one, with its first prompt (§3.8.3). 201 with `{sid, observed, session, configErrors}`. |
 | `POST /v1/observed/{id}/message` | control | Body `{text, key}`: the owner's message to one observed session or sub-agent (§3.8.3). `text` is 1 to 8,192 bytes, not blank, and taken literally; `key` is 1 to 128 bytes. 200 with the receipt. The same key and text for the same record is the same message, as long as its receipt is held, and answers that; the key with another text is 409. 409 "cannot be steered: …" when the record has ended or no mod asks for its session's messages; 429 when 16 messages of the session wait for their agent; 404. |
 | `GET /v1/observed/{id}/messages` | read | `{steerable, reason, messages:[Receipt]}`, oldest first (§3.8.3); 404. |
 | `GET /v1/stream` | read | Server-sent events (§3.8.4). |
@@ -1883,7 +1894,7 @@ The root filename must match the registration; child IDs select only files of th
 Links, special files, ambiguous child names and escapes from the directory are refused.
 Remote, missing and unreadable histories give the observed tail with a `notice`, never a different agent's history.
 A caller can read command lines and output here; neither MCP tool gains access to this reader.
-This is a reader, not attach, resume or rewind.
+This is a reader, not attach, resume or rewind; `POST …/fork` below starts another session.
 
 - With no query, open at the end. `?around=42` centers on a node, and `?node=KEY` on the one with that `key`; `target` is null and the page is the end when there is none. `?children=42&after=59` lists direct children with IDs greater than 59; omit `after` for the first page and use `children=0` for roots.
 - `?jump=first`, `?jump=last` and `?jump=message` select the beginning, end and last conversational message. `?jump=question&direction=next&from=42` finds the next owner prompt, excluding the starting node. Substitute `error` or `edit`, or `direction=prev` to go backwards. Without `from`, start outside the corresponding end.
@@ -1924,8 +1935,8 @@ This is a reader, not attach, resume or rewind.
   A worker gives the lines of the call that started it.
   Rows that share a record give the same line; a gap, a skipped record and the observed tail give an empty text.
   A line can hold metadata that no row shows.
-- `?context=42&revision=REV` says what the model had in front of it at an entry: `{revision,before,last,total,nodes,next,tokens?,attached,compacted?,unknown?}`.
-  At one of the owner's own messages that is what was there before it, and `before` is true.
+- `?context=42&revision=REV` says what the model had in front of it at an entry: `{revision,before,last,total,nodes,next,tokens?,attached,compacted?,unknown?,draft?,fork}`.
+  At one of the owner's own messages that is what was there before it, `before` is true, and `draft` is its text as typed: `{text,cut,files}`, at most 64 KiB, with the number of files or pictures that it leaves out.
   At any other entry it is everything up to the end of its round, with the results of all calls made at once.
   `last` is the last entry that counts, null before the first message.
   `nodes` holds the entries that count, oldest first, `limit` at a time: only its branch, and after a compaction only the summary and what that kept.
@@ -1935,6 +1946,7 @@ This is a reader, not attach, resume or rewind.
   `attached` is `{total,items}` with at most 64 `{kind,path}`, newest first, where `kind` is `instructions`, `skill` or `file`: what Claude Code records as attached, not the files that a tool read, nor the system prompt and the tools.
   `compacted` is `{node,at?,entries?,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away, not counting those that an earlier one took.
   `unknown` says why nothing is known of an entry, with everything else empty: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, a compaction kept only a part of a response, or the history is not on this host.
+  `fork` is `{possible,reason?,cwd?}`, with the directory that a fork from there runs in.
 - `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
   Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.
   Results and workers have none; they belong to the step of their call (`parent`).
@@ -1944,6 +1956,57 @@ This is a reader, not attach, resume or rewind.
   A shell command counts as `read` or `search` only when it certainly does nothing else; every other command is `run`.
   It comes from the response's `message.id` in Claude Code, which stores one response as several records, and is one record in omp.
 - Only newline-terminated records count. A record over 16 MiB or malformed JSON is a visible gap. Only message records, prompts queued during a turn and compactions are shown; Claude Code's log of its API requests in the same file is not. History is indexed incrementally; replacing or shortening the file starts a new index. A branch is evidence from the stored predecessor links, not a claim about a harness's in-memory active leaf.
+
+**Forking a reported session at a point: what each harness can do.**
+Tried in December 2026 with throwaway sessions; the original's file was compared by hash before and after.
+A fork copies the conversation up to an entry into a new session; no harness puts files back.
+
+- *Claude Code* (2.1.348, through `claude-agent-acp` 0.118.0, which the hub already runs): yes, and without a model call.
+  ACP `session/fork {sessionId,cursorId,cwd,mcpServers}` with `cursorId:"after:<record uuid>"` starts a live session that knows exactly the records up to that one, and leaves the original byte for byte as it was.
+  So the hub needs no second program: the fork is an ordinary hub session from its first moment, with the same prompts, permissions and revive.
+  `claude --resume-session-at` does the same on the command line, but then the hub would have to load the result.
+  A cursor must be a user or assistant record on the conversation's current branch; a compaction's own record, an attachment and an entry on an abandoned branch are refused.
+  An entry from before a compaction works, and gives back the whole context of that time.
+  A cut between a call and its result is accepted and leaves a call without an answer, so the hub's caller must cut after the last result of the round.
+  The fork takes the permission mode that the original last recorded, `bypassPermissions` too, and the model of the settings, not the original's; both can be set before the first prompt.
+  Remote Control connects by itself where the settings ask for it.
+- *omp* (19.6.1): not through the hub as it is.
+  Its ACP `session/fork` copies the whole session and takes no entry.
+  Its RPC mode has `fork {entryId}`, but the process must first open the session (`switch_session`), and that appends a `session_activation` record to the original, which must not change.
+  It would take a copy of the file, a second program in the hub and a load of the result.
+- *Codex* (`codex-acp` 2.16.0): its `session/fork` cuts at the end of a turn only (read in its source, not tried).
+  Workbench reads no Codex history, so there is no entry to choose.
+- *A helper's transcript*: a subagent has no session of its own, so nothing can resume or fork it.
+  What can be forked is the session that started it, at the call that did; `trail` and `parent` lead there.
+
+**Forking a reported session.**
+`POST /v1/observed/{id}/fork` (scope `control`), and the page's `POST /api/observed/{id}/fork` with the same body and answers, starts a new hub session from an entry and sends its first prompt.
+
+- The body is `{node,revision,text,key,worktree?}` and nothing else.
+  `node` is the entry's `key`, not its position, and `revision` that of the page or context it was read from.
+  `text` is 1 to 65,536 bytes and not blank; `key` is 1 to 128 bytes and names the request.
+  `worktree` is as in `POST /v1/sessions`; the page offers its `branch`.
+- 409 when the history is no longer the one that `revision` counts in, or the entry is not in it: read again.
+  More entries at the end change nothing about an earlier one, so they are no reason to refuse, unless they belong to the round that the fork would end with.
+  409 "cannot be forked: …" gives the `reason` of `?context=`: a subagent, another harness, an entry whose history is on a branch that the session has left, a call without its result, a history that is not on this host.
+- The fork keeps what `?context=` shows: at the owner's message everything before it, else everything to the end of the round.
+  Before the first message there is nothing to keep, and the session starts empty.
+- It runs the hub's agent `claude` in the directory where the original started, or in the new worktree.
+  It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and holds the first prompt until the session reports that mode and no change of it is under way (`firstPromptMode`).
+  A new session that fails there is removed, with 502 and the reason; one with a new worktree is only stopped, so that `DELETE /v1/sessions/{sid}/worktree` still knows it.
+  It gets the model that spoke last at that point, found among the agent's choices by value or by name (`claude-haiku-4-5` is "Haiku 4.5"); if that fails, `configErrors` says so and the settings' model answers.
+  Remote Control and everything else come from Claude Code's own settings.
+- No file is put back, and the page says so before the prompt is sent.
+- The answer is 201 with `{sid,observed,session,configErrors}`: the hub session, the ID of its record here and its `Summary`.
+  The same `node` and `key` are the same fork: the answer is 200, and the prompt is not sent again.
+  Another `text` under them is 409.
+  A fork is made to its end, or taken away again, also when whoever asked has gone, and one is made at a time.
+  So after a 503, a 504 or no answer, send the same again.
+  After a restart of wb-web that is 409, as for every old `revision`, and so it is when the original has left that branch since; the fork, if it was made, is in the list.
+- The new record has `forkedFrom: {observed,node,summary}`, the original's ID with the entry's key and line, kept with the record.
+  It is not a `parent`: the fork does not end with the original.
+  The Agents view shows it below the original while that is live, and its details lead back to the entry.
+- A hub without `acpFork`, `acpConfig` or prompt receipts is 400: restart it on this version.
 
 #### 3.8.4 `GET /v1/stream`
 

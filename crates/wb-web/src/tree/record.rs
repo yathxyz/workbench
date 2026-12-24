@@ -244,6 +244,23 @@ fn text(part: &Value) -> Option<&str> {
         .or_else(|| part["text"].as_str().filter(|_| part["type"] == "text"))
 }
 
+/// The words of a message of the owner's as he typed them, and how many files and pictures
+/// came with them.
+pub(super) fn typed(row: &Value) -> (String, usize) {
+    let content = match row["type"].as_str() {
+        Some("attachment") => &row["attachment"]["prompt"],
+        _ => &row["message"]["content"],
+    };
+    let parts = parts(content);
+    let words: Vec<&str> = parts.iter().filter_map(text).collect();
+    let all = words.join("\n\n");
+    let said = match all.trim_start().starts_with("<command-") {
+        true => gist("You", &all, &Value::Null).unwrap_or(all),
+        false => all,
+    };
+    (said, parts.len() - words.len())
+}
+
 // A body read uses precisely the same block numbering as the indexer.
 // Other record types may repeat messages (Claude Code logs its API requests
 // in the same file), so a role alone does not make a record conversation.

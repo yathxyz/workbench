@@ -99,7 +99,12 @@ enum Browser {
         epoch: Option<u64>,
     },
     #[serde(rename = "kill")]
-    Kill { forget: bool, epoch: Option<u64> },
+    Kill {
+        forget: bool,
+        #[serde(default)]
+        idle: bool,
+        epoch: Option<u64>,
+    },
 }
 
 /// Splits a browser frame into its `rid` (any non-null JSON value, echoed verbatim on
@@ -136,6 +141,8 @@ fn spawn(
             config,
             worktree: None,
             task: None,
+            fork: None,
+            first_prompt_mode: None,
             policy,
         }),
         _ => None,
@@ -382,7 +389,11 @@ impl Relay {
                 method_id,
                 epoch,
             },
-            Browser::Kill { forget, epoch } => {
+            Browser::Kill {
+                forget,
+                idle,
+                epoch,
+            } => {
                 if forget {
                     pending = Pending::Forget;
                 }
@@ -391,6 +402,7 @@ impl Relay {
                     sid,
                     epoch,
                     forget,
+                    idle,
                 }
             }
         };
@@ -615,6 +627,8 @@ mod tests {
                 config: Vec::new(),
                 worktree: None,
                 task: None,
+                fork: None,
+                first_prompt_mode: None,
                 policy: None,
             })
         );

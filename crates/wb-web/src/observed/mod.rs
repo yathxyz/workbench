@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, de};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use wb_proto::hub::normalize_task;
@@ -214,6 +214,17 @@ impl Attach {
     }
 }
 
+/// The entry of another session that a session started from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkedFrom {
+    /// The record of that session, which may be gone.
+    pub observed: String,
+    /// The entry's `key` in its tree, and what its row says.
+    pub node: String,
+    pub summary: String,
+}
+
 /// One observed session, as the API shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,6 +240,8 @@ pub struct ObservedSession {
     pub harness: String,
     pub session_id: String,
     pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
     pub agent_type: Option<String>,
     pub wb_session: Option<String>,
     #[serde(default)]
@@ -308,6 +321,7 @@ impl ObservedSession {
             harness: harness.to_owned(),
             session_id: session_id.to_owned(),
             parent: agent.map(|_| id_of(&top)),
+            forked_from: None,
             agent_type: None,
             wb_session: None,
             attach: None,
@@ -1526,6 +1540,50 @@ impl Registry {
         inner.apply(host, harness, env, ev);
         inner.judge(&self.0.host, now_ms);
         Ok(id_of(&key))
+    }
+
+    /// Files the start of a session that Workbench forked from `from`, so that it is known
+    /// where that came from; its own hooks report the rest. Returns its id.
+    pub fn forked(
+        &self,
+        source: &ObservedSession,
+        session_id: &str,
+        wb_session: &str,
+        cwd: &str,
+        from: ForkedFrom,
+        now_ms: u64,
+    ) -> Result<String, String> {
+        let key = format!("{}/{}/{session_id}", source.host, source.harness);
+        if let Some(e) = self.lock().records.get(&key)
+            && e.s.forked_from.is_some()
+        {
+            return Ok(e.s.id.clone());
+        }
+        let event = json!({
+            "harness": source.harness,
+            "wbSession": wb_session,
+            "payload": {"session_id": session_id, "cwd": cwd,
+                        "hook_event_name": "SessionStart", "source": "fork"},
+        });
+        let id = self.ingest(&source.host, event, now_ms)?;
+        let mut inner = self.lock();
+        if let Some(e) = inner.records.get_mut(&key) {
+            e.s.forked_from = Some(from);
+        }
+        inner.touch(&key);
+        Ok(id)
+    }
+
+    /// Ends the record that [`Self::forked`] made, if it did, of a fork that was stopped
+    /// before its prompt: its agent may have no hook that says so.
+    pub fn fork_ended(&self, source: &ObservedSession, session_id: &str, now_ms: u64) {
+        let key = format!("{}/{}/{session_id}", source.host, source.harness);
+        let made = |e: &Entry| e.s.forked_from.is_some();
+        if self.lock().records.get(&key).is_some_and(made) {
+            let end = json!({"harness": source.harness, "payload": {
+                "session_id": session_id, "hook_event_name": "SessionEnd", "reason": "other"}});
+            let _ = self.ingest(&source.host, end, now_ms);
+        }
     }
 
     /// Files what the session of `key` says of itself at `at`, or with no `word` that what

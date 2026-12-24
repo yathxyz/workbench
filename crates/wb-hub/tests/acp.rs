@@ -135,13 +135,16 @@ fn fake_speaks_only_when_spoken_to_and_records_names_not_values() {
 }
 
 #[test]
-fn fake_defaults_advertise_load_resume_and_two_modes() {
+fn fake_defaults_advertise_load_resume_fork_and_two_modes() {
     let mut a = Agent::start(&[]);
     let init = a.init();
     assert_eq!(init["protocolVersion"], 1);
     let caps = &init["agentCapabilities"];
     assert_eq!(caps["loadSession"], true);
-    assert_eq!(caps["sessionCapabilities"], json!({"resume": {}}));
+    assert_eq!(
+        caps["sessionCapabilities"],
+        json!({"resume": {}, "fork": {}})
+    );
     assert_eq!(init["authMethods"], json!([]));
     assert_eq!(init["agentInfo"]["name"], "wb-fake-acp");
 
@@ -2240,6 +2243,10 @@ fn hub_cancel_resolves_pending_and_ends_cancelled() {
     ready(&mut c, &hub, "a1", "cancel");
     assert_eq!(c.acp_prompt("a1", "go")["t"], "ok");
     let perm = c.event("a1", "permission");
+    // A page that has not heard of this turn yet ends nothing.
+    let finished = json!({"t": "acp.kill", "sid": "a1", "forget": false, "idle": true});
+    assert_eq!(c.request(finished.clone())["code"], "busy");
+    assert_eq!(c.summary("a1")["alive"], true);
     c.ok(json!({"t": "acp.cancel", "sid": "a1"}));
     let resolved = c.event("a1", "permission_resolved");
     assert_eq!(resolved["req"], perm["seq"]);
@@ -2262,6 +2269,8 @@ fn hub_cancel_resolves_pending_and_ends_cancelled() {
     let head = s["acp"]["headSeq"].clone();
     c.ok(json!({"t": "acp.cancel", "sid": "a1"}));
     assert_eq!(c.summary("a1")["acp"]["headSeq"], head);
+    c.ok(finished);
+    c.summary_until("a1", "the agent is dead", |s| s["alive"] == false);
     drop(c);
     fold_equals_live(&mut hub);
 }
@@ -2387,6 +2396,100 @@ fn revive(c: &mut Client, sid: &str) -> Vec<Value> {
 fn notice_text(evs: &[Value]) -> String {
     let notice = evs.iter().find(|e| e["e"] == "notice").expect("a notice");
     notice["text"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn hub_fork_starts_from_the_cursor_and_sets_its_options_before_the_first_prompt() {
+    let mut hub = Hub::with_scenarios(&["config"]);
+    let mut c = hub.connect();
+    let fork = |cursor: &str, host: Option<&str>| {
+        json!({"t": "acp.open", "since": 0, "spawn": {
+            "agent": "config", "cwd": hub.home(), "host": host,
+            "config": [{"id": "model", "value": "large"}, {"id": "mode", "value": "default"}],
+            "fork": {"session": "old", "cursor": cursor}}})
+    };
+    let mut open = fork("after:u7", None);
+    open["sid"] = json!("f1");
+    let reply = c.request(open);
+    assert_eq!(reply["new"], true, "{reply}");
+    assert_eq!(reply["configErrors"], json!(null));
+    assert_ne!(reply["summary"]["acp"]["agentSessionId"], "old");
+    assert_eq!(reply["summary"]["acp"]["modeId"], "default");
+    let calls = hub.received_calls("config", "session/fork");
+    assert_eq!(
+        calls[0]["params"],
+        json!({"sessionId": "old", "cursorId": "after:u7", "cwd": hub.home(), "mcpServers": []})
+    );
+    assert!(hub.received_calls("config", "session/new").is_empty());
+    let journal = hub.journal("f1");
+    let session = journal.iter().find(|e| e["e"] == "session").unwrap();
+    assert_eq!(session["via"], "fork");
+    assert_eq!(notice_text(&journal), "forked from session old at after:u7");
+    assert_eq!(c.acp_prompt("f1", "go on")["t"], "ok");
+    c.event("f1", "turn_end");
+
+    // A cursor that the agent does not know starts nothing in its place.
+    let mut open = fork("after:unknown", None);
+    open["sid"] = json!("f2");
+    let reply = c.request(open);
+    assert_eq!(reply["configErrors"][0]["code"], "agent_error", "{reply}");
+    let error = hub.journal("f2");
+    let error = error.iter().find(|e| e["e"] == "setup_error").unwrap();
+    assert!(error["message"].as_str().unwrap().contains("no cursor"));
+    assert!(hub.received_calls("config", "session/new").is_empty());
+
+    for bad in [fork("", None), fork("after:u7", Some("laptop"))] {
+        let mut open = bad;
+        open["sid"] = json!("f3");
+        assert_eq!(c.request(open)["code"], "bad_request");
+    }
+    drop(c);
+    fold_equals_live(&mut hub);
+}
+
+#[test]
+fn hub_first_prompt_waits_for_its_mode_also_after_a_restart() {
+    let mut hub = Hub::with_scenarios(&["config"]);
+    let mut c = hub.connect();
+    let reply = c.request(json!({"t": "acp.open", "sid": "a1", "since": 0, "spawn": {
+        "agent": "config", "cwd": hub.home(), "config": [{"id": "mode", "value": "default"}],
+        "fork": {"session": "old", "cursor": "after:u7"}, "firstPromptMode": "default"}}));
+    let epoch = epoch(&reply);
+    let mode = |c: &mut Client, mode: &str| {
+        c.ok(json!({"t": "acp.set_mode", "sid": "a1", "modeId": mode}));
+        c.summary_until("a1", "the mode", |s| s["acp"]["modeId"] == mode);
+    };
+    let refused = |c: &mut Client| {
+        let answer = c.request(submission(epoch, "fork", "go on"));
+        assert_eq!(answer["code"], "conflict", "{answer}");
+        assert_eq!(c.acp_prompt("a1", "go on")["code"], "conflict");
+        assert_eq!(receipt(c, epoch, "fork")["accepted"], false);
+    };
+    mode(&mut c, "plan");
+    refused(&mut c);
+    drop(c);
+    assert!(hub.terminate().success());
+
+    hub.restart();
+    let mut c = hub.connect();
+    assert_eq!(c.acp_open("a1", 0)["t"], "ok");
+    c.replay("a1");
+    revive(&mut c, "a1");
+    mode(&mut c, "plan");
+    refused(&mut c);
+    assert!(hub.received_calls("config", "session/prompt").is_empty());
+    mode(&mut c, "default");
+    // Another client changes it, and the agent has not answered yet.
+    c.send(&json!({"t": "acp.set_mode", "rid": 900, "sid": "a1", "modeId": "plan"}));
+    refused(&mut c);
+    assert_eq!(c.reply(900)["t"], "ok");
+    mode(&mut c, "default");
+    c.ok(submission(epoch, "fork", "go on"));
+    c.event("a1", "turn_end");
+    // Only the first one needs it.
+    mode(&mut c, "plan");
+    assert_eq!(c.acp_prompt("a1", "and on")["t"], "ok");
+    c.event("a1", "turn_end");
 }
 
 #[test]

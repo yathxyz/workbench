@@ -1,4 +1,4 @@
-//! What the model had in front of it at an entry.
+//! What the model had in front of it at an entry, and where a fork from there starts.
 //! The index knows only how the records follow each other; the rest is read from them
 //! when someone asks.
 use std::collections::{BTreeSet, HashSet};
@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::index::Index;
-use super::record::key;
-use super::{Kind, Node};
+use super::record::{key, typed};
+use super::{FORK_TEXT_MAX, Kind, Node};
 use crate::observed::excerpt;
 
 /// Of what was attached, the newest.
@@ -120,6 +120,15 @@ pub(super) struct Attachments {
     /// How many there are; `items` holds the newest first.
     total: usize,
     items: Vec<Attached>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Draft {
+    text: String,
+    /// The message is longer than a fork takes, and `text` only its start.
+    cut: bool,
+    /// Files and pictures in the message, which a draft cannot carry.
+    files: usize,
 }
 
 #[derive(Default)]
@@ -240,7 +249,7 @@ impl Index {
         };
         match last.map(|r| self.records[r].what) {
             Some(What::Boundary) => return Err(GONE),
-            // No record says between which of the running turn's requests it came.
+            // Claude Code keeps no place there.
             Some(What::Attachment | What::Other) => {
                 return Err(RUNNING);
             }
@@ -279,6 +288,15 @@ impl Index {
             return Err(NO_CALL);
         }
         Ok(line)
+    }
+
+    /// Whether the session still goes through a record, or why that is not known.
+    pub fn current(&self, record: usize) -> Result<bool, &'static str> {
+        let Some(leaf) = self.records.iter().rposition(|r| !r.rows.is_empty()) else {
+            return Ok(false);
+        };
+        let line = self.back(Some(leaf)).collect();
+        Ok(self.rounded(line, leaf)?.contains(&record))
     }
 
     /// An error says why it is not known what counts.
@@ -425,6 +443,38 @@ impl Index {
             },
             compacted,
         }))
+    }
+
+    /// The owner's message at a row, to be sent again or changed.
+    pub fn draft(&self, file: &File, id: usize) -> io::Result<Draft> {
+        let Some(record) = self.record_of(id) else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        let (text, files) = typed(&self.value(file, record)?);
+        let end = text.floor_char_boundary(FORK_TEXT_MAX.min(text.len()));
+        Ok(Draft {
+            cut: end < text.len(),
+            text: text[..end].to_owned(),
+            files,
+        })
+    }
+
+    /// The id that the harness gave a record, and the model that spoke last up to it.
+    pub fn native(&self, file: &File, record: usize) -> io::Result<(String, Option<String>)> {
+        let id = |row: &Value| key(&row["uuid"]).map(str::to_owned);
+        let own = id(&self.value(file, record)?).ok_or(io::ErrorKind::InvalidData)?;
+        for r in self.back(Some(record)) {
+            let rows = &self.rows[self.records[r].rows.clone()];
+            if rows.iter().any(|n| n.step.is_some()) {
+                let row = self.value(file, r)?;
+                // Claude Code signs its own error messages so.
+                let model = key(&row["message"]["model"]).filter(|m| *m != "<synthetic>");
+                if let Some(model) = model {
+                    return Ok((own, Some(model.to_owned())));
+                }
+            }
+        }
+        Ok((own, None))
     }
 
     pub fn last_row(&self, record: usize) -> Option<&Node> {

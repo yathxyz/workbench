@@ -38,6 +38,7 @@ pub fn routes() -> Router<ApiState> {
         .route("/observed/{id}/messages", get(messages))
         .route("/steer", post(steer))
         .route("/observed/{id}/tree", get(crate::tree::mesh))
+        .route("/observed/{id}/fork", post(fork))
 }
 
 /// Files one event with the client's host as both its source and the only allowed parent host.
@@ -108,6 +109,15 @@ async fn ingest(
         }
     });
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn fork(
+    _: Control,
+    State(api): State<ApiState>,
+    Param(id): Param<String>,
+    Body(body): Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    crate::fork::start(api.app.clone(), id, &body).await
 }
 
 /// What a session says of itself (design §3.8.3).

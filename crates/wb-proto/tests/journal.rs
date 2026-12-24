@@ -93,7 +93,7 @@ fn session() {
     assert_eq!(modes.unwrap()["currentModeId"], "default");
     assert_eq!(config_options.unwrap()[0]["id"], "model");
 
-    for via in ["resume", "load"] {
+    for via in ["fork", "resume", "load"] {
         let e = round_trip(ev(3, "session", json!({"via": via, "sessionId": "c0ffee"})));
         let EventBody::Session {
             via,
@@ -526,7 +526,7 @@ fn unknown_enum_values_are_unknown() {
         }
     ));
     assert!(matches!(
-        body(ev(2, "session", json!({"via": "fork", "sessionId": "s"}))),
+        body(ev(2, "session", json!({"via": "later", "sessionId": "s"}))),
         EventBody::Session {
             via: SessionVia::Unknown,
             ..

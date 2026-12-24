@@ -60,6 +60,8 @@ pub(super) struct Index {
     pub tick: usize,
     locations: Vec<Location>,
     pub records: Vec<Record>,
+    /// Where the session started.
+    pub cwd: Option<String>,
     pub links: HashMap<Box<str>, Link>,
     calls: HashMap<Box<str>, usize>,
     agents: HashSet<(usize, String)>,
@@ -309,6 +311,9 @@ impl Index {
         let parts = blocks(row);
         let round = (row["message"]["role"] == "assistant")
             .then(|| key(&row["message"]["id"]).unwrap_or(&own));
+        if self.cwd.is_none() {
+            self.cwd = row["cwd"].as_str().map(str::to_owned);
+        }
         let mut branch = None;
         let mut broken = false;
         let mut link = match parent {

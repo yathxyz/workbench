@@ -363,6 +363,8 @@ async fn spawn_fields_go_only_with_agent_and_cwd() {
                 config: Vec::new(),
                 worktree: None,
                 task: None,
+                fork: None,
+                first_prompt_mode: None,
                 policy: None,
             });
             // The id is sanitised to the sid alphabet; since and epoch pass through.
@@ -595,7 +597,7 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
         json!({"t": "seen", "seq": 9}),
         json!({"t": "revive", "epoch": EPOCH, "rid": 4}),
         json!({"t": "authenticate", "epoch": EPOCH, "methodId": "login"}),
-        json!({"t": "kill", "forget": false, "epoch": EPOCH}),
+        json!({"t": "kill", "forget": false, "idle": true, "epoch": EPOCH}),
     ] {
         send_json(&mut ws, msg).await;
     }
@@ -654,6 +656,7 @@ async fn commands_map_onto_acp_requests_and_errors_echo_the_rid() {
             sid: sid(),
             epoch: Some(EPOCH),
             forget: false,
+            idle: true,
         },
     ];
     assert_eq!(reqs[1..], want);
@@ -787,7 +790,8 @@ async fn a_kill_forget_closes_1000_after_its_ok() {
             rid: rid_of(&reqs[1]),
             sid: "k1".into(),
             epoch: None,
-            forget: true
+            forget: true,
+            idle: false
         }
     );
     // The hub answers only after the session is deleted; until then the socket stays.

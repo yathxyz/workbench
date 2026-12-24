@@ -91,6 +91,8 @@ pub struct HubInfo {
     pub acp_worktree: bool,
     /// Whether this connection's hub supports ACP session task references.
     pub acp_task: bool,
+    /// Whether the hub can start a session from a point of another.
+    pub acp_fork: bool,
     /// Whether the hub enforces caller-supplied session action preconditions.
     pub session_action_epoch: bool,
     /// This peer enforces epochs on ACP revive and authenticate too.
@@ -184,6 +186,7 @@ impl HubConn {
             acp_config,
             acp_worktree,
             acp_task,
+            acp_fork,
             session_action_epoch,
             acp_incarnation_actions,
             prompt_receipts,
@@ -214,6 +217,7 @@ impl HubConn {
             acp_config,
             acp_worktree,
             acp_task,
+            acp_fork,
             session_action_epoch,
             acp_incarnation_actions,
             prompt_receipts,
