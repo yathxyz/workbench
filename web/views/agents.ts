@@ -121,6 +121,9 @@ const STATUS: Record<string, string> = { needs_you: 'needs you', queued: 'in the
 const meshState = (r: MeshRow): string => (STATUS[r.status.state] ?? r.status.state.replace(/_/g, ' ')) + (r.status.place ? ', place ' + r.status.place : '');
 // Whether nothing is left to come of its last turn, or it had none.
 const rests = (s: RowStatus): boolean => ['turn_ended', 'idle', 'done'].includes(s.state);
+// Whether a session that the hub runs can be ended from its row: its turn is over and nothing runs under it.
+const endable = (r: MeshRow): boolean => r.live && r.sess?.kind === 'acp' && r.sess.alive && r.status.state !== 'idle'
+  && [r, ...meshFlat(r.kids).filter(k => k.live)].every(x => rests(x.status) && !x.status.left);
 // Whether a session goes on by itself, now or once it has what it waits for.
 export const atWork = (s?: RowStatus | null): boolean => !!s && ['working', 'queued', 'waiting'].includes(s.state);
 // What a session is doing, in one line.
@@ -165,6 +168,10 @@ function meshRowEl(r: MeshRow): HTMLElement {
     tree.onclick = e => { e.stopPropagation(); runCommand('wb-agents-tree', r.id); };
     row.append(tree);
   }
+  const end = el('button', 'mini mesh-end', 'End');
+  end.title = 'End this finished session; its conversation is kept'; end.dataset.command = 'wb-agents-end'; end.dataset.commandArg = r.id;
+  end.onclick = e => { e.stopPropagation(); runCommand('wb-agents-end', r.id); };
+  row.append(end);
   row.onclick = () => meshSelect(r.id, true);
   return row;
 }
@@ -210,6 +217,7 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
     meshRowText(summary, `${descendants.length} descendant${descendants.length === 1 ? '' : 's'} · ${meshBad(worst) ? meshWants(worst.state) : worst.live ? meshState(worst) : 'ended'}`);
   }
   $('.mesh-canvas', row)!.toggleAttribute('hidden', !r.card);
+  $('.mesh-end', row)!.toggleAttribute('hidden', !endable(r));
 }
 // The order of a list; one that waits for its place works as well.
 const ORDER = ['needs_you', 'stalled', 'turn_ended', 'working', 'waiting', 'idle', 'done', 'ended'];
@@ -326,6 +334,21 @@ function meshToggleDescendants(id?: string): void {
     if (meshFlat(row.kids).some(r => r.id === MESH.open)) { openedTarget = undefined; MESH.open = row.id; }
   }
   meshRender();
+}
+
+// The viewer of the session holds the connection that ends it, so the row is selected first.
+async function meshEnd(id?: string): Promise<void> {
+  const row = meshActionRow(id);
+  if (!row || !endable(row)) return;
+  meshSelect(row.id);
+  const viewer = live.$agents, backend = viewer?.backend, { createdAt, host } = row.sess!;
+  if (!(backend instanceof AcpBackend)) return;
+  const still = (): boolean => {
+    const now = meshActionRow();
+    return live.$agents === viewer && now?.id === row.id && endable(now) && now.sess!.createdAt === createdAt && now.sess!.host === host;
+  };
+  for (const stop = Date.now() + 8000; !backend.replayed && still() && Date.now() < stop;) await new Promise(r => setTimeout(r, 50));
+  if (still()) backend.end(still, true);
 }
 
 function meshToggleGrouping(): void {
@@ -676,6 +699,10 @@ export function mountAgents(ctx: ViewContext): void {
         current.sess?.createdAt === session.createdAt && current.sess.host === session.host;
     });
   }, undefined, () => !!killTarget(), 'agents');
+  ctx.commands.register('wb-agents-end', 'Agents: Request to end this finished session', meshEnd, rowId, () => {
+    const row = meshActionRow();
+    return !!row && endable(row);
+  }, 'agents');
   ctx.commands.register('wb-agents-open-terminal', 'Agents: Open terminal', meshOpenManualTerminal, undefined, hasRow, 'agents');
   ctx.commands.register('wb-agents-retry-terminal', 'Agents: Retry terminal attachment', meshRetryTerminal, undefined, hasRow, 'agents');
   const find = $('#mesh-find')!;

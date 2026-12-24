@@ -468,6 +468,7 @@ interface ObservedSession {
 interface RowStatus {
   state: 'needs_you' | 'stalled' | 'turn_ended' | 'queued' | 'working' | 'waiting' | 'idle' | 'done' | 'ended' | (string & {});
   since: number; reason?: string; for?: string[]; place?: number;
+  left?: boolean;                      // no turn of it runs, but something it left does
 }
 /* One row of the Agents view: an observed session joined to a same-host hub session,
    or a hub agent session that no harness reports. */

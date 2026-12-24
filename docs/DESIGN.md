@@ -1608,7 +1608,8 @@ interface ObservedSession {
   counts: {events: number; prompts: number; tools: number; toolFailures: number; subagents: number};
   tail: {at: number; kind: ObsKind; text: string}[];   // newest last, at most OBS_TAIL
   status: {state: 'needs_you'|'stalled'|'turn_ended'|'queued'|'working'|'waiting'|'idle'|'ended';   // see "Status"
-    since: number; reason?: string; for?: string[]; place?: number}|null;
+    since: number; reason?: string; for?: string[]; place?: number;
+    left?: boolean}|null;   // no turn of it runs, but something it left does
 }
 ```
 
