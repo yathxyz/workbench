@@ -42,7 +42,7 @@ await section('N86 one state for each agent', async () => {
 
     // A hub session made up here, joined with the one that needs a permission.
     const joined = await page.evaluate(() => {
-      const C = window.__canvas, o = Object.values(C.OBS).find(o => o.sessionId === 'state-ask')!, sid = 'state-hub', was = o.wbSession;
+      const C = window.__canvas, o = (Object.values(C.OBS) as any[]).find(o => o.sessionId === 'state-ask'), sid = 'state-hub', was = o.wbSession;
       const says = (alive: boolean, state: string) => {
         C.SESS[sid] = { sid, kind: 'acp', host: o.host, state, alive } as never;
         const r = C.meshFlat().find((r: { id: string }) => r.id === o.id)!;
