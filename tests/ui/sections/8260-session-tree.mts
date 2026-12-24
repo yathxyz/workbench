@@ -120,8 +120,10 @@ await section('Read the exact observed worker, without attaching', async () => {
     await press('G', 'k'); await point(1); await press('j'); await point(helper); await press('Enter');
     await list.filter({ hasText: 'Leaf worker answer' }).waitFor();
     check('The way down is shown by name', (await page.locator('.at-trail').textContent())?.includes('Check the config'));
-    await press('b'); await point(helper); await press('b'); await point(helper);
-    check('Enter reaches a worker that still runs, and Back crosses two levels to the same call site', (await page.locator(helper).textContent())?.includes('Check the config'));
+    await press('b'); await point(helper); await press('b');
+    // Each level has such a row, so only its text says that Back has arrived.
+    const outer = page.locator(helper + '[aria-selected=true]').filter({ hasText: 'Check the config' });
+    check('Enter reaches a worker that still runs, and Back crosses two levels to the same call site', await outer.waitFor({ timeout: 6000 }).then(() => true, () => false));
     const top = () => page.locator('#agent-tree-list').evaluate(e => e.scrollTop);
     const before = await top();
     append(root, ...Array.from({ length: 12 }, (_, i) => message('assistant', 'Update ' + i)));
