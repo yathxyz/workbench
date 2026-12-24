@@ -461,6 +461,13 @@ interface ObservedSession {
   lastPrompt: string | null; lastMessage: string | null;
   counts: { events: number; prompts: number; tools: number; toolFailures: number; subagents: number };
   tail: { at: number; kind: ObsKind; text: string }[];
+  status?: RowStatus | null;
+}
+/* The one state a list says of a session, worked out by the server. `for` are the sessions it
+   waits for; a state that is not known here shows as its own word. */
+interface RowStatus {
+  state: 'needs_you' | 'stalled' | 'unsaid' | 'queued' | 'working' | 'waiting' | 'done' | 'ended' | (string & {});
+  since: number; reason?: string; for?: string[]; place?: number;
 }
 /* One row of the Agents view: an observed session joined to a same-host hub session,
    or a hub agent session that no harness reports. */
@@ -471,7 +478,7 @@ interface MeshRow {
   repoRoot: string | null; worktree: string | null; branch: string | null; parent: string | null;
   state: SessionState; since: number; at: number; live: boolean;
   obs: ObservedSession | null; sess: SessionSummary | null; card: BoardNode | null; kids: MeshRow[];
-  helpers: number;                     // direct workers that are not done, while its own turn is over
+  status: RowStatus;
   holds: boolean;                      // something below it runs, so it is shown also when it has ended
 }
 /* How a PTY ended. */

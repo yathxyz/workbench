@@ -237,7 +237,7 @@ impl<'a> Rules<'a> {
         let mut reasons = Vec::new();
         if let Some(since) = old.iter().map(|(_, since)| *since).min() {
             let hours = (self.now - since) / (60 * MINUTE);
-            reasons.push(format!("left a process waiting for {hours} h"));
+            reasons.push(format!("left a process running for {hours} h"));
         }
         if left.serves {
             reasons.push("left a server running".into());
@@ -320,5 +320,347 @@ fn helpers(n: usize, are: &str) -> Option<String> {
         0 => None,
         1 => Some(format!("1 helper {are}")),
         n => Some(format!("{n} helpers {are}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::super::{OBS_SILENT_END, OwnFile, Registry, id_of};
+    use super::*;
+
+    const T0: u64 = 1_800_000_000_000;
+    const PID: u32 = 7;
+
+    struct Fx {
+        dir: TempDir,
+        reg: Registry,
+    }
+
+    fn fx() -> Fx {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("proc");
+        fs::create_dir_all(root.join("net")).unwrap();
+        fs::write(root.join("stat"), "btime 1700000000\n").unwrap();
+        let socket = "sl a b c\n 0: a b 0A 0 0 0 1000 0 55 1\n";
+        fs::write(root.join("net/tcp"), socket).unwrap();
+        fs::create_dir(dir.path().join("jobs")).unwrap();
+        let reg = Registry::load(dir.path(), "here", &root, T0, Default::default());
+        let f = Fx { dir, reg };
+        f.process(PID, 1, "claude", T0 - 1000, "/dev/null");
+        f
+    }
+
+    impl Fx {
+        fn proc(&self) -> std::path::PathBuf {
+            self.dir.path().join("proc")
+        }
+
+        fn process(&self, pid: u32, parent: u32, name: &str, started: u64, out: &str) {
+            let dir = self.proc().join(pid.to_string());
+            fs::create_dir_all(dir.join("fd")).unwrap();
+            let tick = rustix::param::clock_ticks_per_second();
+            let start = (started - 1_700_000_000_000) * tick / 1000;
+            let stat = format!("{pid} ({name}) S {parent}{} {start} 0\n", " 0".repeat(17));
+            fs::write(dir.join("stat"), stat).unwrap();
+            symlink(out, dir.join("fd/1")).unwrap();
+        }
+
+        /// The shell of the background task `id`, and one program below it.
+        fn task(&self, pid: u32, id: &str, name: &str, started: u64) {
+            let out = format!("/tmp/p/s-1/tasks/{id}.output");
+            self.process(pid, PID, "bash", started, &out);
+            self.process(pid + 1, pid, name, started, "/dev/null");
+        }
+
+        fn gone(&self, pid: u32) {
+            fs::remove_dir_all(self.proc().join(pid.to_string())).unwrap();
+        }
+
+        fn job(&self, pid: u32, session: &str, state: &str, since: u64) {
+            fs::create_dir_all(self.proc().join(pid.to_string())).unwrap();
+            let since = since / 1000;
+            let text = json!({"pid": pid, "session": session, "lane": "big", "state": state, "since": since});
+            let file = self.dir.path().join("jobs").join(pid.to_string());
+            fs::write(file, text.to_string()).unwrap();
+        }
+
+        fn on(&self, host: &str, sid: &str, at: u64, hook: &str, extra: Value) -> String {
+            let mut payload = json!({"session_id": sid, "hook_event_name": hook});
+            let more = extra.as_object().unwrap().clone();
+            payload.as_object_mut().unwrap().extend(more);
+            let event = json!({"harness": "claude", "at": at, "pid": PID, "payload": payload});
+            self.reg.ingest(host, event, at).unwrap()
+        }
+
+        fn hook(&self, at: u64, hook: &str, extra: Value) -> String {
+            self.on("here", "s-1", at, hook, extra)
+        }
+
+        fn look_with(&self, now: u64, own: impl Fn(&ObservedSession) -> OwnFile) {
+            let jobs = self.dir.path().join("jobs");
+            self.reg.look(Some(&jobs), own, now);
+        }
+
+        fn look(&self, now: u64) {
+            self.look_with(now, |_| OwnFile::default());
+        }
+
+        fn status(&self, key: &str) -> Status {
+            let id = id_of(&format!("here/claude/{key}"));
+            self.reg.get(&id).unwrap().status.unwrap()
+        }
+
+        fn is(&self, key: &str) -> (Is, u64, Option<String>) {
+            let s = self.status(key);
+            (s.state, s.since, s.reason)
+        }
+    }
+
+    fn left(tasks: &[(&str, &str, &str)]) -> Value {
+        let tasks: Vec<Value> = (tasks.iter())
+            .map(|(id, kind, what)| json!({"id": id, "type": kind, "description": what}))
+            .collect();
+        json!({ "background_tasks": tasks })
+    }
+
+    fn some(s: &str) -> Option<String> {
+        Some(s.to_owned())
+    }
+
+    #[test]
+    fn a_turn_that_runs_works_until_nothing_shows_it() {
+        let f = fx();
+        f.hook(T0, "SessionStart", json!({}));
+        assert_eq!(f.is("s-1"), (Is::Unsaid, T0, some("never asked anything")));
+        f.hook(T0 + 5, "UserPromptSubmit", json!({"prompt": "go"}));
+        assert_eq!(f.is("s-1"), (Is::Working, T0 + 5, None));
+        f.hook(T0 + 9, "PreToolUse", json!({"tool_name": "Read"}));
+        f.look(T0 + 9 + SILENT_HERE - 1);
+        assert_eq!(f.is("s-1"), (Is::Working, T0 + 5, None));
+        f.look(T0 + 9 + SILENT_HERE);
+        assert_eq!(f.is("s-1"), (Is::Stalled, T0 + 9, some("no sign of life")));
+        // Its transcript grows, which no hook told.
+        let written = T0 + SILENT_HERE;
+        f.look_with(written + 20, |_| OwnFile {
+            written: Some(written),
+            finished: None,
+        });
+        assert_eq!(f.is("s-1").0, Is::Working);
+    }
+
+    #[test]
+    fn a_long_command_is_seen_as_long_as_its_process_lives() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let call = json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "x"}});
+        // One from before this call says nothing of it.
+        f.task(20, "old", "sleep", T0 - 90_000);
+        f.hook(T0, "PreToolUse", call);
+        f.task(30, "b1", "cargo", T0 + 300);
+        f.look(T0 + 2 * SILENT_HERE);
+        assert_eq!(f.is("s-1").0, Is::Working);
+        f.gone(30);
+        f.gone(31);
+        f.look(T0 + 2 * SILENT_HERE);
+        assert_eq!(f.is("s-1").0, Is::Stalled);
+    }
+
+    #[test]
+    fn a_question_is_first_and_each_has_its_own_time() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let ask = |at: u64, what: &str| {
+            let input = json!({"command": format!("TOKEN={what}")});
+            f.hook(at, "PermissionRequest", json!({"tool_name": "Bash", "tool_input": input}));
+        };
+        ask(T0 + 1, "a");
+        assert_eq!(f.is("s-1"), (Is::NeedsYou, T0 + 1, some("permission for Bash")));
+        ask(T0 + 7, "b");
+        assert_eq!(f.is("s-1").1, T0 + 7);
+        f.look(T0 + 5 * SILENT_AWAY);
+        assert_eq!(f.is("s-1").0, Is::NeedsYou);
+    }
+
+    #[test]
+    fn what_a_turn_left_running_decides_what_it_says() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.task(20, "b1", "cargo", T0);
+        f.task(30, "b2", "sleep", T0);
+        f.process(40, PID, "python3", T0, "/tmp/p/s-1/tasks/b3.output");
+        symlink("socket:[55]", f.proc().join("40/fd/4")).unwrap();
+        let watch = ("m1", "monitor", "live updates for a page");
+        let all = [
+            ("b1", "shell", "Full check"),
+            ("b2", "shell", "Wait for the job"),
+            ("b3", "shell", "Trial page"),
+            watch,
+        ];
+        let id = f.hook(T0 + 9, "Stop", left(&all));
+        assert!(f.reg.unseen(&id));
+        f.look(T0 + 20_000);
+        assert!(!f.reg.unseen(&id));
+        assert_eq!(f.is("s-1"), (Is::Working, T0 + 20_000, some("Full check")));
+        f.gone(20);
+        f.gone(21);
+        f.look(T0 + 30_000);
+        assert_eq!(f.is("s-1"), (Is::Waiting, T0 + 30_000, some("Wait for the job")));
+        f.look(T0 + 9 + LOOP);
+        let old = some("left a process running for 1 h, left a server running");
+        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 9 + LOOP, old));
+        // The reason goes on, the time does not start again.
+        f.look(T0 + 9 + 3 * LOOP);
+        let (state, since, reason) = f.is("s-1");
+        assert_eq!((state, since), (Is::Unsaid, T0 + 9 + LOOP));
+        assert!(reason.unwrap().contains("for 3 h"));
+        for pid in [30, 31, 40] {
+            f.gone(pid);
+        }
+        f.look(T0 + 9 + 4 * LOOP);
+        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 9 + LOOP, None));
+        // A watch without a process was never work.
+        f.hook(T0 + 5 * LOOP, "Stop", left(&[watch]));
+        f.look(T0 + 5 * LOOP + 1);
+        assert_eq!(f.is("s-1").0, Is::Unsaid);
+    }
+
+    #[test]
+    fn a_job_waits_in_the_queue_only_while_its_process_lives() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let other = f.on("here", "s-2", T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.job(50, "s-2", "running", T0);
+        f.job(51, "s-3", "waiting", T0);
+        f.job(52, "s-1", "waiting", T0 + 1000);
+        f.task(20, "b1", "sleep", T0);
+        f.hook(T0 + 2000, "Stop", left(&[("b1", "shell", "Tests")]));
+        f.look(T0 + 3000);
+        let s = f.status("s-1");
+        assert_eq!((s.state, s.since, s.place), (Is::Queued, T0 + 1000, Some(2)));
+        assert_eq!((s.ids, s.reason), (vec![other], some("the big lane")));
+        f.job(52, "s-1", "running", T0 + 4000);
+        f.look(T0 + 5000);
+        assert_eq!(f.is("s-1"), (Is::Working, T0 + 5000, some("a heavy command")));
+        f.gone(52);
+        f.look(T0 + 6000);
+        assert_eq!(f.is("s-1").0, Is::Waiting);
+    }
+
+    #[test]
+    fn a_session_works_or_waits_with_its_helpers() {
+        let f = fx();
+        let helper = json!({"agent_id": "a1", "agent_type": "Explore"});
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let id = f.hook(T0 + 1, "SubagentStart", helper.clone());
+        f.hook(T0 + 2, "Stop", left(&[("a1", "subagent", "Look around")]));
+        f.look(T0 + 3);
+        assert_eq!(f.is("s-1").0, Is::Working);
+        assert_eq!(f.status("s-1").ids, [id.clone()]);
+        let mut ask = helper.clone();
+        ask["tool_name"] = "Bash".into();
+        f.hook(T0 + 4, "PermissionRequest", ask);
+        assert_eq!(f.is("s-1"), (Is::Waiting, T0 + 4, some("1 helper not done")));
+        assert_eq!(f.status("s-1").ids, [id]);
+        f.hook(T0 + 5, "SubagentStop", helper);
+        assert_eq!(f.is("s-1").0, Is::Unsaid);
+        assert_eq!(f.is("s-1/a1").0, Is::Ended);
+    }
+
+    #[test]
+    fn a_failed_turn_is_stalled_until_the_next() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(T0 + 1, "StopFailure", json!({"error": "rate_limit"}));
+        let failed = some("its last turn failed: rate_limit");
+        assert_eq!(f.is("s-1"), (Is::Stalled, T0 + 1, failed));
+        f.hook(T0 + 2, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(T0 + 3, "Stop", json!({}));
+        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 3, None));
+    }
+
+    /// Claude Code reports neither the start nor the end of a helper such as `web-fetch`.
+    #[test]
+    fn a_helper_without_an_end_ends_with_its_call_or_its_file() {
+        let f = fx();
+        let step = |id: &str, at: u64| {
+            let tool = json!({"agent_id": id, "agent_type": "web-fetch", "tool_name": "WebFetch"});
+            f.hook(at, "PreToolUse", tool);
+        };
+        let answer = |id: &str, status: &str, at: u64| {
+            let input = json!({"description": "Read a page", "subagent_type": "web-fetch"});
+            let response = json!({"status": status, "agentId": id});
+            let call = json!({"tool_name": "Agent", "tool_input": input, "tool_response": response});
+            f.hook(at, "PostToolUse", call);
+        };
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        step("a1", T0 + 1);
+        step("a2", T0 + 1);
+        answer("a1", "completed", T0 + 2);
+        answer("a2", "async_launched", T0 + 2);
+        assert_eq!((f.is("s-1/a1").0, f.is("s-1/a2").0), (Is::Ended, Is::Working));
+        // It was given more work.
+        step("a1", T0 + 9);
+        assert_eq!(f.is("s-1/a1").0, Is::Working);
+        let noted = |at: u64| {
+            move |s: &ObservedSession| OwnFile {
+                written: None,
+                finished: s.key.ends_with("/a2").then_some(at),
+            }
+        };
+        step("a2", T0 + 60_000);
+        f.look_with(T0 + 61_000, noted(T0 + 50_000));
+        assert_eq!(f.is("s-1/a2").0, Is::Working);
+        f.look_with(T0 + 61_000, noted(T0 + 60_500));
+        assert_eq!(f.is("s-1/a2"), (Is::Ended, T0 + 60_500, None));
+        // A file that says nothing ends nobody.
+        assert_eq!(f.is("s-1/a1").0, Is::Working);
+    }
+
+    #[test]
+    fn another_host_is_given_more_time_and_its_processes_are_not_known() {
+        let f = fx();
+        f.task(20, "b1", "cargo", T0);
+        let id = f.on("away", "s-1", T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        let is = || {
+            let s = f.reg.get(&id).unwrap().status.unwrap();
+            (s.state, s.reason)
+        };
+        f.look(T0 + SILENT_HERE);
+        assert_eq!(is(), (Is::Working, None));
+        f.look(T0 + SILENT_AWAY);
+        assert_eq!(is(), (Is::Stalled, some("no news")));
+        f.on("away", "s-1", T0 + LOOP, "Stop", left(&[("b1", "shell", "Build")]));
+        f.look(T0 + LOOP + 1);
+        assert_eq!(is(), (Is::Waiting, some("Build")));
+        f.look(T0 + 2 * LOOP);
+        assert_eq!(is(), (Is::Unsaid, some("left a process running for 1 h")));
+    }
+
+    #[test]
+    fn a_quiet_session_stays_while_its_process_lives_and_keeps_its_time() {
+        let f = fx();
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(T0 + 1, "Stop", json!({}));
+        let later = T0 + 2 * OBS_SILENT_END.as_millis() as u64;
+        f.reg.sweep(later);
+        assert_eq!(f.is("s-1"), (Is::Unsaid, T0 + 1, None));
+        f.reg.save().unwrap();
+        let before = f.status("s-1");
+        let proc_root = f.proc();
+        let again = Registry::load(Path::new(f.dir.path()), "here", &proc_root, later, Default::default());
+        assert_eq!(again.list()[0].status.as_ref(), Some(&before));
+        // A look that finds nothing new is no reason to write.
+        again.look(None, |_| OwnFile::default(), later + 1);
+        assert!(again.drain().is_empty());
+        f.gone(PID);
+        f.reg.sweep(later + 1);
+        assert_eq!(f.is("s-1").0, Is::Ended);
     }
 }

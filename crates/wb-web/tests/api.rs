@@ -3234,6 +3234,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
             "id": "a1", "kind": "hub", "number": "1", "spoken": "1",
             "title": "Fix the flaky test", "host": "testhost",
             "harness": "claude", "state": "waiting for permission",
+            "status": {"state": "needs_you", "since": "2023-11-14T22:13:20Z",
+                       "reason": "Run cargo test --all"},
             "waits": [{"kind": "owner", "for": [], "since": "2023-11-14T22:13:20Z",
                        "text": "a permission"}],
             "pending": {"kind": "permission", "summary": "Run cargo test --all"},
@@ -3243,7 +3245,16 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
     );
     assert_eq!(sessions[2]["state"], "failed");
     assert_eq!(sessions[2]["last_error"], "rate limited");
+    let failed = "its last turn failed: rate limited";
+    assert_eq!(
+        (
+            &sessions[2]["status"]["state"],
+            &sessions[2]["status"]["reason"]
+        ),
+        (&json!("stalled"), &json!(failed))
+    );
     let o = &sessions[1];
+    assert_eq!(o["status"]["reason"], "Which version?");
     assert_eq!(o["kind"], "observed");
     assert_eq!(o["host"], "devbox");
     assert_eq!(
@@ -4100,6 +4111,15 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
     );
     assert!(wait["since"].is_string());
     assert_eq!(one["waits"].as_array().unwrap().len(), 1);
+    // The one state says the same as the list of what it waits for.
+    let queued = &one["status"];
+    assert_eq!(
+        (&queued["state"], &queued["for"], &queued["since"]),
+        (&json!("queued"), &wait["for"], &wait["since"]),
+        "{one}"
+    );
+    assert_eq!(queued["place"], 1);
+    assert_eq!(two["status"]["state"], "working");
     assert!(two.get("waits").is_none(), "{two}");
     assert!(three.get("waits").is_none(), "{three}");
     send("three", "Stop", None, json!({})).await;
@@ -4122,6 +4142,7 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
         (&json!("helper"), &json!([helps["id"]]))
     );
     assert_eq!(helps["waits"][0]["kind"], "queue", "{helps}");
+    assert_eq!(helps["status"]["state"], "queued");
 
     // What it asks the owner stands first.
     send("one", "PermissionRequest", None, call("t4", "Bash", build)).await;
@@ -4131,6 +4152,9 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
         (&json!("owner"), &json!("a permission")),
         "{one}"
     );
+    assert_eq!(one["status"]["state"], "needs_you");
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    assert_eq!(doc["sessions"][0]["id"], one["id"], "{doc}");
     for mut sleeper in alive {
         let _ = sleeper.kill();
         let _ = sleeper.wait();

@@ -91,7 +91,7 @@ await section('N77/N78 hierarchy', async () => {
     await row('root').click(); await row('root').locator('.mesh-collapse').click();
     const collapsed = await row('root').locator('.mesh-collapsed').evaluate(e => ({ count: e.getAttribute('data-count'), state: e.getAttribute('data-state'), hidden: e.getAttribute('data-hidden'), text: e.textContent }));
     check('N77: collapsing hides the subtree while its summary retains descendant count and worst waiting state',
-      collapsed.count === '4' && collapsed.state === 'waiting_permission' && collapsed.hidden === '4' && /4 descendants/.test(collapsed.text || '')
+      collapsed.count === '4' && collapsed.state === 'needs_you' && collapsed.hidden === '4' && /4 descendants/.test(collapsed.text || '')
       && !await row('quiet').count() && !await row('cross').count() && !await row('deep').count() && !await row('waiting').count(),
       JSON.stringify(collapsed));
     await P.evaluate(() => window.__canvas.statusRender());
@@ -126,7 +126,7 @@ await section('N77/N78 hierarchy', async () => {
       top.includes(repo.split('/').pop()!) && place.same.startsWith('|') && place.other.startsWith('elsewhere') && place.other.endsWith('|'), JSON.stringify({ top, place }));
     const doing = () => row('root').locator('.mesh-main').textContent();
     await report('root', { kind: 'turn_end', text: 'over' });
-    const waits = await until(async () => /waiting for 2 helpers/.test(await doing() || ''), 8000);
+    const waits = await until(async () => /2 helpers (at work|not done)/.test(await doing() || ''), 8000);
     const dot = await row('root').locator('.dot').getAttribute('class');
     await report('root', { kind: 'prompt', text: 'hierarchy root' });
     const works = await until(async () => /working/.test(await doing() || ''), 8000);

@@ -29,7 +29,7 @@ use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, broadcast};
 use tokio::task::{JoinHandle, spawn_blocking};
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use crate::AppState;
 use crate::http::{ApiError, not_found};
@@ -193,8 +193,9 @@ pub(crate) fn start(
 /// Publishes the registry's changes, ends the sessions that are over, and saves it,
 /// each at its own pace, until the web stops; then saves it once more.
 async fn tick(api: ApiState) {
+    // `start` has just looked, so the first turn of each comes after its period.
     let every = |period| {
-        let mut ticks = interval(period);
+        let mut ticks = interval_at(Instant::now() + period, period);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         ticks
     };

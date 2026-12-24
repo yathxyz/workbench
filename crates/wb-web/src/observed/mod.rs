@@ -1564,7 +1564,7 @@ impl Registry {
     /// Looks at what this host shows of its sessions: their processes, the queue in
     /// `jobs`, and what `own` reads in their files. Reads files, so off the runtime's
     /// threads.
-    pub fn look(&self, jobs: Option<&Path>, own: impl Fn(&ObservedSession) -> OwnFile, now: u64) {
+    pub(crate) fn look(&self, jobs: Option<&Path>, own: impl Fn(&ObservedSession) -> OwnFile, now: u64) {
         let (here, slept): (Vec<ObservedSession>, _) = {
             let inner = self.lock();
             let live = inner.records.values().filter(|e| e.is_live());
