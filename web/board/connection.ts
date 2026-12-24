@@ -115,7 +115,7 @@ export function latestSummary(previous: SessionSummary | null | undefined, next:
 export function acpSummary(previous: SessionSummary | null | undefined, next: SessionSummary): SessionSummary {
   const told = SESS[next.sid];
   if (told?.acp && next.acp && told.host === next.host && told.createdAt === next.createdAt &&
-      told.updatedAt === next.updatedAt && told.acp.headSeq === next.acp.headSeq) next = { ...next, acp: { ...next.acp, title: told.acp.title } };
+      told.updatedAt === next.updatedAt && told.acp.headSeq === next.acp.headSeq) next = { ...next, title: told.title };
   return latestSummary(previous, next);
 }
 export function sessPut(x: SessionSummary | undefined, previous = x && SESS[x.sid]): void {
