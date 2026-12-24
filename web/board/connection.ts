@@ -11,6 +11,7 @@ import { $, clipboardHeld, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
 import { appPath } from '../core/urls';
 import { frWarnBeforeUnload } from '../pages/edwin';
+import { keptWarnBeforeUnload } from '../pages/kept-aside';
 import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits, sessObs } from '../views/agents';
@@ -265,7 +266,7 @@ export function registerConnection(): void {
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
   addEventListener('beforeunload', e => {
-    if (frWarnBeforeUnload() || (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
+    if (frWarnBeforeUnload() || keptWarnBeforeUnload() || (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
       e.preventDefault(); e.returnValue = '';
     }
   });

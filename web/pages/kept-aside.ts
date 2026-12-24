@@ -14,8 +14,10 @@ interface Kept { id: string; node?: string; buf: string; base: string; text: str
 const kept = new Map<string, Kept>(), unstored = new Set<string>();
 // The chosen text on its way to edwind. Its entry goes once edwind has it; a text set aside again meanwhile keeps it.
 const sending = new Map<string, EdwinBuffer>();
-let shown: { id: string; close: () => void } | null = null;   // the open comparison
+let shown: { id: string; close: (next?: EdwinBuffer | null) => void } | null = null;   // the open comparison
 const prefix = () => boardBrowserKey('kept-aside:');
+// Leaving the page now would lose a text this browser could not store.
+export const keptWarnBeforeUnload = (): boolean => unstored.size > 0;
 
 export function keptAsideWire(Ed: EdwinApi): void {
   Ed.sync.on('kept-aside', ({ buf, copy, base }: { buf: string; copy: EdwinBuffer; base: string }) => {
@@ -83,7 +85,7 @@ async function compare(note = ''): Promise<void> {
   const list = waiting(), k = list[0]; if (!k) return;
   const b = await savedPage(k);
   if (!kept.has(k.id) || (!shown && document.querySelector('dialog:modal'))) return;
-  shown?.close();
+  shown?.close(b);
   const d = el('dialog', 'tk-dialog kept-aside'), saved = b?.text, mine = changedLines(k.base, k.text), marked = mine.filter(([changed]) => changed).map(([, line]) => line).join('\n');
   const heading = el('h3', '', nameOf(k)); heading.id = 'kept-aside-title'; d.setAttribute('aria-labelledby', heading.id);
   const readOnly = !!b?.meta.readOnly, writable = !!b && !readOnly;
@@ -93,18 +95,20 @@ async function compare(note = ''): Promise<void> {
   cols.append(version('Saved page', saved === undefined ? [] : changedLines(k.base, saved)), version(`As you typed it, ${new Date(k.at).toLocaleString()}`, mine));
   const buttons = el('div', 'ex-btns');
   const add = (label: string, act: () => void, on = true) => { const e = el('button', 'tb', label); e.type = 'button'; e.disabled = !on; e.onclick = act; buttons.append(e); return e; };
-  const close = () => { d.close(); d.remove(); if (shown === self) shown = null; if (b) frCloseUnused(b); }, self = shown = { id: k.id, close };
+  // NEXT: the page of the comparison that replaces this one; it still needs that copy.
+  const close = (next?: EdwinBuffer | null) => { d.close(); d.remove(); if (shown === self) shown = null; if (b && b !== next) frCloseUnused(b); }, self = shown = { id: k.id, close };
   const use = async (edit: (b: EdwinBuffer) => boolean) => {
-    const n = pageOf(k), to = n ? await frWhenWritable(n) : b;
+    const n = pageOf(k), to = n ? await frWhenWritable(n) : await savedPage(k);
+    load();   // another tab may have decided this text, its event still on the way
     if (shown !== self) return;
     if (frDown()) return void compare();   // offline, the edit would wait and then undo what others wrote meanwhile
-    if (!to || to.text !== saved) return void compare('The saved page has changed meanwhile.');
+    if (!to || to !== b || to.text !== saved) return void compare('The saved page has changed meanwhile.');
     sending.set(k.id, to);
     if (!edit(to)) { sending.delete(k.id); toast(`${nameOf(k)} cannot be edited now`); }
     close(); render(); void sent(k.id, to);
   };
   add('Copy my text', () => { navigator.clipboard.writeText(k.text).then(() => toast('Your text is copied'), () => toast('The browser did not allow copying')); });
-  add('Decide later', close).autofocus = true;
+  add('Decide later', () => close()).autofocus = true;
   add(b ? 'Keep the saved page' : 'Discard my text', () => { close(); drop(k.id); });
   add('Put my marked lines below', () => void use(to => frAppend(to, marked)), writable && !!marked);
   add('Take my text', () => void use(to => frReplaceAll(to, k.text)), writable);

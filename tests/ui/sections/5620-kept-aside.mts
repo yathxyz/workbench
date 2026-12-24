@@ -88,9 +88,30 @@ await section('typed text set aside', async () => {
   check('N85: text typed while edwind was away, which came back with another history, is set aside, shown and can be put below', !!real?.includes('n85-page') && !!local?.includes('typed while it was away') &&
     sides[1] === local && !!sides[0]?.startsWith('another words\n') && mine.length === 1 && mine[0].includes('typed while it was away') && !!both && !!await gone(), JSON.stringify({ real, local, sides, mine, file: file() }));
 
+  await aside(typed); await until(shown, 3000); await open();
+  const before = await pageText(p, id);
+  await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.includes('kept-aside:')) localStorage.removeItem(k); });   // another tab's choice, before its event is here
+  await press('Take my text');
+  const late = await until(async () => await shown() === null && await p.evaluate(() => !document.querySelector('dialog.kept-aside')), 5000);
+  check('N85: a text another tab has just decided is not written any more', !!late && await pageText(p, id) === before, JSON.stringify({ late, before, text: await pageText(p, id) }));
+
+  // A page no card shows: only the comparison holds it open.
+  const loose = path.join(H.notesDir, 'n85-loose.md'); fs.writeFileSync(loose, base);
+  await p.evaluate(({ text, base }) => { (window.Ed.sync as unknown as { emit(ev: string, o: unknown): void }).emit('kept-aside', { buf: 'n85-loose.md', copy: { text }, why: 'snapshot', base }); }, { text: typed, base });
+  await until(shown, 3000); await open();
+  await p.evaluate(() => { const b = window.Ed.sync.buffers.get('n85-loose.md')!; window.Ed.applyOps(b, [[0, '', 'new top\n']], 'local'); });
+  await until(() => fs.readFileSync(loose, 'utf8').startsWith('new top'), 10000);
+  await press('Take my text');
+  const toldLoose = await until(() => p.evaluate(() => document.querySelector('dialog.kept-aside[open] p')?.textContent?.includes('changed meanwhile') || null), 5000);
+  await press('Take my text');
+  const tookLoose = await until(() => fs.readFileSync(loose, 'utf8') === typed, 10000), clearedLoose = await gone();
+  check('N85: a page without a card takes the typed text also after its comparison was refreshed', !!toldLoose && !!tookLoose && !!clearedLoose, JSON.stringify({ toldLoose, tookLoose, clearedLoose, file: fs.readFileSync(loose, 'utf8') }));
+
   await p.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
   await aside(typed);
   const refused = await until(shown, 3000);
+  const asks = await p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; });
+  check('N85: leaving the page asks first while the only copy of a text is in this tab', asks, String(asks));
   check('N85: when the browser refuses to store the text, the bar says that a reload loses it', !!refused?.includes('it is lost when this tab reloads or closes') && await stored() === 0, JSON.stringify({ refused }));
   await open(); await press('Keep the saved page');
   await p.reload(); await until(() => p.evaluate(() => window.__canvas?.BOOTED));
