@@ -13,7 +13,7 @@ await section('Editor layout is a peer view with a local sidebar', async () => {
     const frame = pane.locator('.layout-text.edwin-frame');
     await frame.locator('textarea').first().focus();
     await p.keyboard.press('Control+c'); await p.keyboard.press('l'); await p.keyboard.press('s');
-    await pane.locator('.layout-sidebar').waitFor({ state: 'hidden', timeout: 5000 });
+    await pane.locator('.layout-sidebar').waitFor({ state: 'hidden' });
     const before = Date.now();
     await pane.getByRole('button', { name: 'Files', exact: true }).click();
     const width = pane.getByRole('slider', { name: 'Sidebar width' });

@@ -4,7 +4,6 @@ import { check, section, TMP, until } from '../shared.mts';
 
 await section('Native controls and browser shortcuts own their keys before the Workbench maps', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await p.route('**/api/board', r => r.request().method() === 'GET'
       ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"native-keys"' } })

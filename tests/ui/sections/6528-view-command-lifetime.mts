@@ -35,7 +35,6 @@ const nameCommand = async (p: Page, name: string) => {
 
 await section('Holding D cannot request Navigator deletion', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await board(p); await open(p, 'ranger');
     await p.locator('#rg-cur [data-key="first"]').click();
@@ -51,7 +50,6 @@ await section('Holding D cannot request Navigator deletion', async () => {
 
 await section('Named Navigator commands cannot act on a hidden selection', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await board(p); await open(p, 'ranger');
     await p.locator('#rg-cur [data-key="first"]').click(); await p.keyboard.press('Space');
@@ -69,7 +67,6 @@ await section('Named Navigator commands cannot act on a hidden selection', async
 
 await section('Navigator deletion and undo belong to this board', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const askDelete = async () => { await p.keyboard.press('Shift+D'); await p.keyboard.press('Shift+D'); };
   try {
     await board(p); await open(p, 'ranger');
@@ -91,7 +88,6 @@ await section('Navigator deletion and undo belong to this board', async () => {
 
 await section('A named Review action cannot update the retained current card from Graph', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const card = basic(1, 'Review fixture', 'answer'), brain = new ReviewBrain([card]), writes = brain.reviews;
   try {
     await brain.install(p);
@@ -114,7 +110,6 @@ await section('A named Review action cannot update the retained current card fro
 
 await section('Graph and canvas actions cannot change hidden view state', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await board(p); await open(p, 'graph'); await p.locator('#g-q').fill('First fixture');
     await open(p, 'canvas');
@@ -129,7 +124,6 @@ await section('Graph and canvas actions cannot change hidden view state', async 
 
 await section('Canvas Delete does not chain onto a new selection', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await board(p);
     await p.evaluate(() => window.__canvas.pickToggle('first', true));
@@ -145,7 +139,6 @@ await section('Canvas Delete does not chain onto a new selection', async () => {
 
 await section('A named Agents back action cannot dismiss a hidden session detail', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const time = Date.now();
     const session: ObservedSession = {
@@ -174,7 +167,6 @@ await section('A named Agents back action cannot dismiss a hidden session detail
 
 await section('Editor layout rejects a named argument command outside the layout', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await board(p);
     await p.evaluate(async () => {
@@ -193,7 +185,6 @@ await section('Editor layout rejects a named argument command outside the layout
 
 await section('Tasks Save belongs to its open form even when Brain goes offline', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   let online = true, writes = 0;
   try {
     await p.route('**/api/brain/**', r => {
@@ -216,7 +207,6 @@ await section('Tasks Save belongs to its open form even when Brain goes offline'
 
 await section('Named geometry removals share one undo operation', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const dialog = p.locator('dialog:modal');
   try {
     await board(p, true);

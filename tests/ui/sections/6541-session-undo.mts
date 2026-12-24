@@ -10,7 +10,6 @@ const ms = 4000;
 
 await section('Undo removal keeps the original session and local drafts', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(ms);
   let board = { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } } as Board;
   const headers = { etag: '"session-undo"', 'x-workbench-board-scope': 'session-undo' };
   await p.route('**/api/board', route => {
@@ -126,7 +125,7 @@ await section('Undo removal keeps the original session and local drafts', async 
         await card(id).count() === 1 && !!await until(() => pending.closed, ms) && trace.filter(a => a.open.id === id).length === 1 && !action(id).length);
     }
 
-    if (!await settled(p)) throw new Error('restored board was not saved');
+    await settled(p);
     await p.reload(); await booted();
     const reloaded = await opened(shell, 3);
     ptyHello(reloaded, 42);

@@ -20,7 +20,7 @@ while IFS= read -r line; do
 done`;
 
 await section('The layout panel parks a borrowed PTY without controlling it when hidden', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const sid = `layout-term-${randomUUID()}`;
   const layout = p.locator('#v-editor-layout'), pane = layout.locator('.layout-panel .layout-session');
   const rows = pane.locator('.xterm-rows'), input = pane.locator('.xterm-helper-textarea');

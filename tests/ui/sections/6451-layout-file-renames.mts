@@ -15,7 +15,6 @@ const frameId = (p: Page, groupIndex: number) => p.evaluate(({ group, groupIndex
 
 await section('Editor layout distinguishes a moved file from a replacement at its former path', async () => {
   const p = await state.browser.newPage({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });
-  p.setDefaultTimeout(5000);
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-file-move-'));
   const old = path.join(path.basename(folder), 'old.md'), moved = path.join(path.basename(folder), 'moved.md');
   const oldPath = path.join(H.notesDir, old), movedPath = path.join(H.notesDir, moved);
@@ -80,7 +79,6 @@ await section('Editor layout distinguishes a moved file from a replacement at it
 
 await section('Editor layout follows a directory move with no live file presentation', async () => {
   const p = await state.browser.newPage({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });
-  p.setDefaultTimeout(5000);
   const root = fs.mkdtempSync(path.join(H.notesDir, 'layout-directory-move-'));
   const src = path.join(root, 'before'), dst = path.join(root, 'after');
   const oldPath = path.join(src, 'nested.md'), moved = path.join(path.basename(root), 'after', 'nested.md');

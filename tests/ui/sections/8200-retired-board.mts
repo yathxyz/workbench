@@ -43,7 +43,7 @@ await section('Retired cards and fields in a saved board', async () => {
     expectBoard(await snapshot(), 'boot'); assert.deepEqual(await tabs(), ['sheet','tab']);
     assert.deepEqual(await inkOn('sheet'), ['ink']);
     await p.evaluate(() => window.__canvas.focusOpen(window.__canvas.S.nodes.tab));
-    assert.ok(await settled(p), 'fixture page must be clean before the remote card replacement');
+    await settled(p);
     const next = structuredClone(fixture);
     next.nodes.tab.kind = 'op'; next.nodes.sheet.name = 'remote drawing';
     next.persp = 'proc'; next.views = remoteViews;
@@ -58,7 +58,7 @@ await section('Retired cards and fields in a saved board', async () => {
     await p.evaluate(() => window.__canvas.setTags(window.__canvas.S.nodes.sheet, ['edited'])); await saved;
     const edited = await (await get()).json(); expectBoard(edited, 'edit');
     // Even a board with no retired cards may still bookmark a retired navigator address.
-    assert.ok(await settled(p), 'fixture edit must have settled before the remote bookmark change');
+    await settled(p);
     const marksTag = await put({ ...edited, rgBookmarks: { ...remoteBookmarks, x: 'proc:', y: 'unit:failed' } });
     await p.waitForFunction(tag => window.__canvas.BOARD_ETAG === tag, marksTag);
     assert.deepEqual(await p.evaluate(() => window.__canvas.RG.bm), remoteBookmarks); expectBoard(await snapshot(), 'edit');

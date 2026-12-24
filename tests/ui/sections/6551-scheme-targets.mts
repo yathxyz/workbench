@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { H, dpage, settled } from '../daemon.mts';
+import { H, dpage, tidied } from '../daemon.mts';
 import { ReviewBrain, basic, uuid } from '../review-brain.mts';
 import { artifactContent, check, section, until } from '../shared.mts';
 
@@ -32,7 +32,7 @@ function fromFrame(p: Page, source: string) {
 }
 
 await section('Frame-local Scheme opens every built-in view on its requested data', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const ids: string[] = [], observations: string[] = [];
   const notes = fixtureNotes();
   const noteName = 'Navigation reference', noteText = 'Mark the delivery route before noon.';
@@ -165,7 +165,7 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids.reverse()) window.__canvas.removeNode(id); }, ids);
-      await settled(p);
+      await tidied(p);
     } finally {
       await p.close();
       notes.remove();
@@ -175,7 +175,7 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
 });
 
 await section('An artifact view opened by Scheme still awaits host permission', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const ids: string[] = [];
   const notes = fixtureNotes();
   const html = `<button id="write">Save fixture receipt</button><output id="result">Ready</output>
@@ -235,7 +235,7 @@ document.querySelector('#write').onclick = async () => {
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids.reverse()) window.__canvas.removeNode(id); }, ids);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); notes.remove(); }
   }
 });

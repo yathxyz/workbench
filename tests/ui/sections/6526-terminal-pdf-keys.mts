@@ -17,7 +17,6 @@ function pdfData(): string {
 
 await section('Terminal and PDF maps cannot leak into their neighboring surfaces', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const nodes: string[] = [];
   try {
     const headers = { etag: '"terminal-pdf-keys"', 'x-workbench-board-scope': 'terminal-pdf-keys' };

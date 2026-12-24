@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section, sleep, until } from '../shared.mts';
-import { settled } from '../daemon.mts';
+import { tidied } from '../daemon.mts';
 import { artifactRpcPage } from '../artifact-rpc.mts';
 
 await section('Artifact authority at the transport', async () => {
@@ -35,7 +35,7 @@ await section('Artifact authority at the transport', async () => {
       stale?.every(o => 'code' in o && o.code === 'not_granted' && !o.text) && wire.length === 0, { stale, wire });
     await waiting.dispose();
   } finally {
-    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await settled(p); }
+    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await tidied(p); }
     finally { await p.close(); }
   }
 });
@@ -137,7 +137,7 @@ await section('Publishing aborts other work without suppressing its own receipt'
       receipt.receipt?.version === receipt.head && receipt.receipt?.changed === true, receipt);
   } finally {
     holdDb.resolve(); holdPut.resolve();
-    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await settled(p); }
+    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await tidied(p); }
     finally { await p.close(); }
   }
 });

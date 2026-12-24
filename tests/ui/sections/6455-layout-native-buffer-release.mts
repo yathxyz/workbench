@@ -9,7 +9,6 @@ const text = `${layout} .layout-text.edwin-frame`;
 for (const mode of ['destroy', 'delete-inner', 'drain'] as const) {
   await section(`Native Edwin switch releases the unleased file replica: ${mode}`, async () => {
     const p = await newDaemonPage({ isolated: true });
-    p.setDefaultTimeout(5000);
     const dir = fs.mkdtempSync(path.join(H.notesDir, 'layout-native-release-'));
     const a = `${path.basename(dir)}/first.md`, b = `${path.basename(dir)}/second.md`;
     const sent: { t: string; buf: string }[] = [];

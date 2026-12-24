@@ -14,7 +14,7 @@ await section('N4', async () => {
   const b = await barOf(A);
   check('N4: an outside write during an unsaved edit shows the conflict bar', r.status === 204 && !b.hidden && b.key === 'conflict' && /This tab: 1 change/.test(b.text), JSON.stringify({ put: r.status, b }));
   const t0 = Date.now();
-  await A.click('#bar .acts button:has-text("Overwrite with this tab")', { timeout: 5000 });
+  await A.click('#bar .acts button:has-text("Overwrite with this tab")');
   await until(() => puts(t0).length, 5000); await settled(A);
   const disk = boardFile()?.nodes?.[mv.id];
   check('N4: Overwrite with this tab saves (204) and the file holds this tab\'s version', !!puts(t0)[0] && await status(puts(t0)[0]) === 204 && disk?.x === mv.x && disk?.name !== 'changed elsewhere' && (await barOf(A)).hidden, JSON.stringify({ disk, x: mv.x }));

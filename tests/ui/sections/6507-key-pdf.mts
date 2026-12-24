@@ -35,7 +35,7 @@ await section('PDF keys use the live Edwin map', async () => {
     const checkScroll = async (key: string, from: number, amount: number) => {
       await to(from); await p.keyboard.press(key);
       await p.waitForFunction(({ id, from, amount }) => Math.abs(window.__canvas.live[id].pdf.scroll.scrollTop - from - amount) <= 1,
-        { id, from, amount }, { timeout: 2500 });
+        { id, from, amount });
       check(`${key}: PDF scrolls by the command's amount`, Math.abs(await top() - from - amount) <= 1);
     };
     for (const [key, from, amount] of [['j', 0, 60], ['ArrowDown', 0, 60], ['k', 120, -60], ['ArrowUp', 120, -60]] as const) {
@@ -45,7 +45,7 @@ await section('PDF keys use the live Edwin map', async () => {
     for (const key of ['Space', 'PageDown']) await checkScroll(key, 0, screen);
     for (const key of ['Shift+Space', 'PageUp']) await checkScroll(key, screen, -screen);
     const readingPage = (page: number) => p.waitForFunction(({ id, page }) => window.__canvas.pdfWhere(window.__canvas.S.nodes[id]).page === page,
-      { id, page }, { timeout: 2500 });
+      { id, page });
     for (const [forward, back] of [['n', 'p'], ['Shift+G', 'g'], ['End', 'Home']]) {
       await p.keyboard.press(forward); await readingPage(2);
       await p.keyboard.press(back); await readingPage(1);

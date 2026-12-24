@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { dpage, H, newDaemonPage, ORIGIN, ptyOf, sessions, settled } from '../daemon.mts';
+import { dpage, H, newDaemonPage, ORIGIN, ptyOf, sessions, tidied } from '../daemon.mts';
 import { artifactContent, check, section, until } from '../shared.mts';
 
 await section('Cold layout restore maps the raw selected tab rather than the filtered index', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-selection-'));
   const file = `${path.basename(folder)}/selected.md`, content = 'The saved file is selected';
   const fileTab = { target: { kind: 'file', path: file }, pos: 4 };
@@ -48,13 +48,13 @@ await section('Cold layout restore maps the raw selected tab rather than the fil
   } finally {
     try {
       if (id) await p.evaluate(id => window.__canvas.removeNode(id), id);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); fs.rmSync(folder, { recursive: true, force: true }); }
   }
 });
 
 await section('Cold panel restore only attaches its valid selected session incarnation', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const ownerPage = await newDaemonPage({ isolated: true });
   const panel = p.locator('#v-editor-layout .layout-panel');
   const ids = ['restore-a', 'restore-b', 'restore-c'].map(prefix => `${prefix}-${randomUUID()}`);

@@ -1,7 +1,7 @@
 import { routeSocket } from '../../native-socket.mts';
 import type * as TailPw from 'playwright-core';
 import { check, section, until, watchErrors } from '../../shared.mts';
-import { ORIGIN, boardFile, ctx, sessions, settled, termText, typeIn } from '../../daemon.mts';
+import { ORIGIN, boardFile, ctx, sessions, settled, termText, typeIn, tidied } from '../../daemon.mts';
 import { acpClick, acpIdle, acpView } from '../../acp.mts';
 import type { N78Fixture } from './fixtures.mts';
 
@@ -117,7 +117,7 @@ export default async function run({ D, owner, cwd, meshApi, startPty, isAlive, c
     } finally {
       await P.evaluate((ids: string[]) => { const C = window.__canvas; C.setView('canvas'); for (const id of ids) if (C.S.nodes[id]) C.removeNode(id); }, ids);
       for (const id of ids) await meshApi('/sessions/' + id + '?forget=true', 'DELETE');
-      await settled(P); await P.close();
+      await tidied(P); await P.close();
     }
   });
 }

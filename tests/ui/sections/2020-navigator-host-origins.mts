@@ -55,7 +55,7 @@ await section('The navigator addresses the selected daemon', async () => {
       assert.ok(await p.evaluate(key => { const c = window.__canvas; return c.goAddr(c.keyToAddr(key)); }, key));
       // Both the listing and the automatic file preview must reach the selected server, not
       // another server's cached '~', the serving daemon, or a destination clipped at a colon.
-      await p.waitForFunction(i => document.querySelector('#rg-cur .nm')?.textContent === `file-${i}` && document.querySelector('#rg-prev pre')?.textContent === `${i}:/home/file-${i}`, i, { timeout: 5000 });
+      await p.waitForFunction(i => document.querySelector('#rg-cur .nm')?.textContent === `file-${i}` && document.querySelector('#rg-prev pre')?.textContent === `${i}:/home/file-${i}`, i);
     }
     await p.evaluate(key => { const c = window.__canvas; c.goAddr(c.keyToAddr(key).replace(/~$/, '/work')); }, roots[1].key);
     await p.keyboard.press('Shift+S');

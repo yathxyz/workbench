@@ -27,7 +27,6 @@ async function withHarness(edit: boolean, hostRuntime: boolean, run: (f: ColdHar
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   const p = await state.browser.newPage({ serviceWorkers: 'block', viewport: { width: 1500, height: 950 } });
-  p.setDefaultTimeout(10000);
   let closeForwarder: (() => void) | undefined;
   try {
     const { info, fwd, lines } = await forwardCaddy<{ caddy: string; caddySocket: string; stateDir: string }>(child, () => stderr);

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { H, ORIGIN, settled } from '../daemon.mts';
+import { H, ORIGIN, tidied } from '../daemon.mts';
 import { check, section, state, watchErrors } from '../shared.mts';
 
 await section('Warm shell and view transitions', async () => {
@@ -41,7 +41,7 @@ await section('Warm shell and view transitions', async () => {
             !refresh.fromServiceWorker() && (await refresh.json()).code === 'brain_not_configured' && await status.isVisible());
         }
       }
-    } finally { await switcher.press('Alt+Digit1'); await settled(p); }
+    } finally { await switcher.press('Alt+Digit1'); await tidied(p); }
     check('Returning to Canvas reveals the original mounted card', await switcher.innerText() === 'Canvas' && !await p.locator('.view:visible').count() && await card!.evaluate(e => e.isConnected));
 
     await p.evaluate(() => window.__canvas.openView('graph', { kind: 'node', id: 'plans' }));

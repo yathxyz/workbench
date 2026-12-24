@@ -33,7 +33,6 @@ async function fileServer(label: string) {
 await section('Files and Navigator distinguish configured destinations that share an alias', async () => {
   const a = await fileServer('first'), b = await fileServer('second');
   const p = await state.browser.newPage({ serviceWorkers: 'block' });
-  p.setDefaultTimeout(timeout);
   const side = p.locator('#v-editor-layout .layout-sidebar');
   const button = (name: string) => side.getByRole('button', { name, exact: true });
   const showFiles = () => p.evaluate(() => window.__canvas.openView('editor-layout'));

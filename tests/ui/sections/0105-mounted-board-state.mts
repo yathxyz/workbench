@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { Frame, Page } from 'playwright-core';
-import { H, ORIGIN, api, newDaemonPage, settled } from '../daemon.mts';
+import { H, ORIGIN, api, newDaemonPage, settled, tidied } from '../daemon.mts';
 import { artifactFrame, check, section, state, until, watchErrors } from '../shared.mts';
 
 const scopeHeader = 'x-workbench-board-scope';
@@ -67,7 +67,7 @@ await section('One board scope at two same-origin mounts', async () => {
     const write = owner.waitForRequest(r => r.url() === ORIGIN + '/api/board' && r.method() === 'PUT');
     id = await owner.evaluate(async (): Promise<string> => (await window.__canvas.newArtifact(
       'Mount state fixture', '<p id="mount-state-fixture">Mount state fixture</p>', { db: {} })).id);
-    assert.ok(await settled(owner));
+    await settled(owner);
     check('Board writes send the original server scope rather than the browser namespace', (await write).headers()[scopeHeader] === scope);
     await Promise.all([peer.reload(), other.reload()]);
     await Promise.all([booted(peer), booted(other)]);
@@ -99,7 +99,7 @@ await section('One board scope at two same-origin mounts', async () => {
     await Promise.all([other.close(), peer.close()]);
     if (id) {
       await owner.evaluate(id => { window.__canvas.removeNode(id); }, id);
-      await settled(owner);
+      await tidied(owner);
     }
     await context.close();
   }

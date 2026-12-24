@@ -9,7 +9,6 @@ interface Fixture { ws: WebSocketRoute; sequence: number; frames: AcpClientMsg[]
 
 await section('Native ACP request controls', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const a = 'n_requests_a', b = 'n_requests_b', login = 'n_requests_login', epoch = Date.now();
   const fixtures = new Map<string, Fixture>();
   const summary = (sid: string): SessionSummary => ({

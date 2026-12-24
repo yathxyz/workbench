@@ -1,5 +1,5 @@
 import { check, section, sleep, until } from '../shared.mts';
-import { dpage, newTerm, settled, typeIn } from '../daemon.mts';
+import { dpage, newTerm, settled, typeIn, tidied } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
 
 // N58 (§10.8, F-A28): the overview, the recent-places ring, the scratch overlay, and leader ! to a card that needs a look.
@@ -63,7 +63,7 @@ await section('N58', async () => {
     const nx = await D.evaluate(tid => { const C = window.__canvas, n = C.S.nodes[C.activeId]; return { ended: C.attnBad().has(tid), bad: C.attnBad().has(n?.id), shown: !!n && !C.stashed(n) }; }, tid);
     check('N58: a shell that ended needs a look; leader ! goes to a card that does, shown on the Board', nx.ended && nx.bad && nx.shown, JSON.stringify(nx));
   } finally {
-    if (D) { await D.evaluate(ids => { const C = window.__canvas; for (const id of [...ids].reverse()) if (C.S.nodes[id]) C.removeNode(id); }, ids).catch(() => {}); await settled(D); }
+    if (D) { await D.evaluate(ids => { const C = window.__canvas; for (const id of [...ids].reverse()) if (C.S.nodes[id]) C.removeNode(id); }, ids).catch(() => {}); await tidied(D); }
     await D?.close();
   }
 });

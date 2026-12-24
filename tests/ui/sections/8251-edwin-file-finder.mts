@@ -12,7 +12,7 @@ await section('Edwin grep and recent Store files without cards', async () => {
   fs.writeFileSync(path.join(dir, 'unopened.md'), 'EdwinFinder42 · unopened server file');
   let p: Awaited<ReturnType<typeof dpage>> | undefined;
   try {
-    const page = p = await dpage(true, { isolated: true }); page.setDefaultTimeout(5000);
+    const page = p = await dpage(true, { isolated: true });
     await page.waitForFunction(() => window.__perf?.frame?.online);
     const { scratch, local, initialCards, nativeVisit } = await page.evaluate(async ({ file, last, storedText }) => {
       const { Ed, L } = window;

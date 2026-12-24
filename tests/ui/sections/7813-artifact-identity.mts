@@ -1,5 +1,5 @@
 import { check, section } from '../shared.mts';
-import { api, dpage, settled } from '../daemon.mts';
+import { api, dpage, tidied } from '../daemon.mts';
 
 await section('Artifact identity at the storage and fetch boundaries', async () => {
   const p = await dpage(true, { isolated: true });
@@ -45,6 +45,6 @@ await section('Artifact identity at the storage and fetch boundaries', async () 
     await p.keyboard.press('Escape');
   } finally {
     await p.evaluate(ids => { for (const id of ids) if (id && window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, [id, bad]);
-    await settled(p); await p.close();
+    await tidied(p); await p.close();
   }
 });

@@ -1,12 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { check, section } from '../shared.mts';
-import { dpage, H, newTerm, settled } from '../daemon.mts';
+import { dpage, H, newTerm, tidied } from '../daemon.mts';
 
 await section('User focus during a delayed canvas jump', async () => {
   // The warm-camera case installs a clock, which applies to the whole context.
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const ids: string[] = [], files: string[] = [];
   const file = (name: string) => {
     const buf = `focus-intent-${name}.md`, f = path.join(H.notesDir, buf);
@@ -94,7 +93,7 @@ await section('User focus during a delayed canvas jump', async () => {
       }
     }
   } finally {
-    try { await p.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, ids); await settled(p); }
+    try { await p.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, ids); await tidied(p); }
     finally { await p.close(); for (const f of files) fs.rmSync(f, { force: true }); }
   }
 });

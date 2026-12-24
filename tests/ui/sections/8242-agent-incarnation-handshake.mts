@@ -4,7 +4,7 @@ import { routeSocket } from '../native-socket.mts';
 import { check, section, TMP, until } from '../shared.mts';
 
 await section('Agent actions use the current ACP attachment’s attestation', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const sid = 'agent_caps_8242', epoch = 8242;
   let attested = true, actor: WebSocketRoute | undefined;
   let info: AcpInfo = { sid, kind: 'acp', host: 'local', createdAt: epoch, updatedAt: epoch, alive: true, cwd: TMP,

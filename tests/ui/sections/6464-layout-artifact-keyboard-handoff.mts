@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { artifactContent, artifactFrame, check, section } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('Artifact keyboard handoff belongs to the focused layout group', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const root = p.locator('#v-editor-layout');
   const groups = root.getByRole('region', { name: 'Editor group' });
   const left = groups.nth(0), right = groups.nth(1);
@@ -89,7 +88,7 @@ await section('Artifact keyboard handoff belongs to the focused layout group', a
     try {
       await p.clock.resume();
       if (id) await p.evaluate(id => window.__canvas.removeNode(id), id);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); }
   }
 });

@@ -5,7 +5,6 @@ import { check, section, TMP, until } from '../shared.mts';
 
 await section('Editor layout parks borrowed ACP drafts, acknowledgements and selection', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const sid = 'layout_acp_6449', text = 'Panel draft from Edwin', rejected = 'Keep the rejected draft';
   const root = p.locator('#v-editor-layout'), panel = root.getByRole('region', { name: 'Session panel' });
   const toggle = root.getByRole('button', { name: 'Sessions', exact: true });
@@ -58,7 +57,7 @@ await section('Editor layout parks borrowed ACP drafts, acknowledgements and sel
     await p.waitForFunction(sid => window.__canvas?.BOOTED && window.__perf?.frame?.online && window.__canvas.SESS[sid]?.alive, sid);
     // Edwin may still be binding the seed board's pages after the transport comes online.
     await p.waitForFunction(() => Object.values<BoardNode>(window.__canvas.S.nodes).every(n => n.kind !== 'buffer' || n.buf));
-    if (!await settled(p)) throw new Error('Board setup did not settle');
+    await settled(p);
     const before = Date.now(), epoch = (await find())!.createdAt;
     await open('agents'); await agentsDraft.fill('Separate Agents draft');
     if (!await until(() => opens().length === 1)) throw new Error('Missing Agents attachment on the fixture wire');

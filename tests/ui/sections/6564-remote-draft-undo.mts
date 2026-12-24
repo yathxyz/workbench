@@ -17,7 +17,6 @@ await section('Remote removal undo restores only this tab’s draft and only for
   let board = boardWith(card), revision = 0;
   const etag = () => `"draft-undo-${revision}"`;
   const fixture = async (p: Page) => {
-    p.setDefaultTimeout(ms);
     await p.route('**/api/board', r => {
       const get = r.request().method() === 'GET';
       if (!get) { board = r.request().postDataJSON(); revision++; }

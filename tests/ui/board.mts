@@ -7,7 +7,6 @@ import { ReviewBrain, basic, uuid } from './review-brain.mts';
 const { browser } = state;
 const project = await seedBoardFiles();
 const p = await dpage();
-p.setDefaultTimeout(30_000);
 await p.waitForFunction(() => window.__perf?.frame?.online);
 // The seed journal page uses the browser's local day.
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -497,8 +496,8 @@ await p.evaluate(id => window.__canvas.removeNode(id), leaderShell);
   check('N66: the generic palette can copy the region of its originating Edwin window', await p.evaluate(() => window.L.call('current-kill', [0])) === 'left');
   await p.evaluate(() => { window.Ed.E.current!.pt = 10; return navigator.clipboard.writeText('HERE:'); });
   await rightClickStart('left right');
-  await commandRow('wb-edwin-paste').click({ timeout: 5000 });
-  await p.waitForFunction(() => window.Ed.E.current!.text.startsWith('HERE:left right'), undefined, { timeout: 5000 });
+  await commandRow('wb-edwin-paste').click();
+  await p.waitForFunction(() => window.Ed.E.current!.text.startsWith('HERE:left right'));
 
   const pendingEdwin = await holdClipboard();
   try {

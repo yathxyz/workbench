@@ -1,9 +1,8 @@
 import { artifactContent, artifactFrame, check, section } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('Artifact permissions require native host consent', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   let id: string | undefined;
   const html = '<p id="permission-fixture">Local fixture</p>';
   try {
@@ -99,7 +98,7 @@ await section('Artifact permissions require native host consent', async () => {
       !!head && head === await p.evaluate(id => window.__canvas.S.nodes[id].head, id) &&
       await republished.evaluate(async () => (await wb.use('permissions')).state('db')) === 'denied');
   } finally {
-    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await settled(p); }
+    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await tidied(p); }
     finally { await p.close(); }
   }
 });

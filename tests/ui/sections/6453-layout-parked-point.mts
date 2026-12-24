@@ -4,7 +4,7 @@ import { dpage, H } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('A parked tab follows edits in the other group without pinning its replica', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(6000);
+  const p = await dpage(true, { isolated: true });
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-parked-point-'));
   const file = `${path.basename(folder)}/shared.md`, disk = path.join(H.notesDir, file);
   const body = 'Introduction\n\nHere is the destination word.\n\nConclusion\n';

@@ -2,7 +2,7 @@ import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('Edwin reports present native buffers, not names or saved copies', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const root = p.locator('#v-image'), reader = root.locator('.edwin-frame');
   const row = (text: string | RegExp) => reader.locator('.ln').filter({ hasText: text }).first();
   const choose = (label: string) => root.getByRole('button', { name: label, exact: true }).click();

@@ -12,7 +12,6 @@ await section('Following Brain backlinks belongs to the chosen note frame', () =
   const text = heading('First', first) + heading('Second', second);
   fs.writeFileSync(filename, text);
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await p.waitForFunction(() => window.__perf?.frame?.online);
     await p.clock.install();

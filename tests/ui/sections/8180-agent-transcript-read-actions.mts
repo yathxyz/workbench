@@ -5,7 +5,6 @@ import { check, section, TMP, until } from '../shared.mts';
 
 await section('Read actions stay in the mounted ACP transcript', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const sid = 'transcript_read_8180', other = 'transcript_other_8180', epoch = 8180;
   const marker = '[.*]', thought = 'first [.*] match', second = 'second [.*] match';
   const markup = '<button>not a control</button> [link](https://example.invalid/read-8180)';

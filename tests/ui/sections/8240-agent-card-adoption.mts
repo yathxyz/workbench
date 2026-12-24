@@ -4,7 +4,7 @@ import { routeSocket } from '../native-socket.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('Canvas adoption and prompt recovery pin the selected endpoint', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const sid = 'agent-card-8240', draft = 'local composer 8240', queued = 'local queue 8240';
   const info = (host: string, epoch: number): AcpInfo => ({ sid, host, createdAt: epoch, updatedAt: epoch,
     kind: 'acp', alive: true, cwd: '/tmp', viewers: 0, fault: null, state: 'idle', acp: { agent: 'stub', agentSessionId: null,
@@ -65,7 +65,7 @@ await section('Canvas adoption and prompt recovery pin the selected endpoint', a
     if (await button('Drafts and queue').isVisible()) await button('Drafts and queue').click();
     check('Ordinary re-adoption of the exact host, SID and epoch recovers its composer and retained prompts',
       await ta.inputValue() === draft && await card.locator('.ag-prompt-entry').filter({ hasText: queued }).isVisible());
-    if (!await settled(p)) throw new Error('Fixture board did not settle');
+    await settled(p);
     check('The saved board records the selected attachment but never either draft', boards.some(body => {
       const a = JSON.parse(body).nodes[sid]?.sessionAttachment; return a?.host === selected.host && a.epoch === selected.createdAt;
     }) && boards.every(body => !body.includes(draft) && !body.includes(queued)));

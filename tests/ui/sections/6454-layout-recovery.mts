@@ -15,7 +15,6 @@ async function fileFixture(run: (fixture: {
   p: Page; file: string; drop: { edits: boolean }; messages: { t: string; buf: string }[];
 }) => Promise<void>) {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(6000);
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'layout-recovery-'));
   const file = `${path.basename(dir)}/draft.md`;
   const drop = { edits: true }, messages: { t: string; buf: string }[] = [];
@@ -121,7 +120,6 @@ await section('Layout recovery never sends another board’s edits to Edwin', ()
 
 await section('Unrecoverable scratch text warns on reload', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(6000);
   try {
     await p.goto(ORIGIN + '/');
     await ready(p);

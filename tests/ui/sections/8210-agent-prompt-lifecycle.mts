@@ -7,7 +7,7 @@ type EventBody<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'
 type Submission = Extract<AcpClientMsg, { t: 'prompt' }>;
 
 await section('Workbench local prompt drafts and explicit ACP queue', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const sid = 'agent_prompt_8210', host = 'local', epoch = 8210;
   const blocks: JsonObject[] = [
     { type: 'text', text: 'Original\r\ntext', annotations: { audience: ['assistant'] } },

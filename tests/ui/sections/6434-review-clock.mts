@@ -4,7 +4,6 @@ import { ReviewBrain, basic } from '../review-brain.mts';
 
 await section('Review answer focus and visible answer time', async () => {
   const p = await dpage();
-  p.setDefaultTimeout(5000);
   const open = (id: string) => p.evaluate(id => window.__canvas.openView(id), id);
   const active = () => p.evaluate(() => document.activeElement?.id);
   const frames = () => p.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));

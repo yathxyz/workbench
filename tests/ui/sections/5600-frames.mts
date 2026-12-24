@@ -50,7 +50,7 @@ await section('frames', async () => {
   await show(B2, two); await until(() => frLive(B2, two), 10000);
   // the time from A's keydown to the character in B's frame DOM, per character, on a shared clock
   await A2.evaluate(() => { window.__kt = {}; document.addEventListener('keydown', e => { if (e.key.length === 1) window.__kt[e.key] = Date.now(); }, true); });
-  await B2.evaluate((id: string) => { window.__mt = {}; const host = document.querySelector(`.node[data-id="${id}"] .fr-host`); new MutationObserver(() => { const t = host!.textContent; for (const ch of 'QWERTYUIOP') if (!window.__mt[ch] && t.includes('from-A' + ch)) window.__mt[ch] = Date.now(); }).observe(host!, { subtree: true, childList: true, characterData: true }); }, two);
+  await B2.evaluate((id: string) => { window.__mt = {}; const host = document.querySelector(`.node[data-id="${id}"] .fr-host`); new MutationObserver(() => { const t = host!.textContent; for (const ch of 'QWERTYUIOPZ') if (!window.__mt[ch] && t.includes('from-A' + ch)) window.__mt[ch] = Date.now(); }).observe(host!, { subtree: true, childList: true, characterData: true }); }, two);
   await enterPage(A2, two); await appendAt(A2);
   await A2.keyboard.press('Enter'); await A2.keyboard.type('from-A');
   const lat = [];
@@ -62,10 +62,10 @@ await section('frames', async () => {
     await A2.keyboard.press('Backspace'); await sleep(60);
   }
   await A2.keyboard.type('Z');
-  const bSeen = await until(async () => (await frDom(B2, two)).includes('from-AZ'), 2000, 20);
+  const bSeen = await until(() => B2.evaluate(() => window.__mt.Z), 2000, 20), bLag = bSeen && bSeen - await A2.evaluate(() => window.__kt.Z);
   const bText = await pageText(B2, two), aText = await pageText(A2, two);
   const latOk = lat.filter(x => x != null).sort((a, b) => a - b), p95 = latOk.length ? latOk[Math.min(latOk.length - 1, Math.floor(0.95 * latOk.length))] : null;
-  check('frames: typing in tab A\'s page frame appears in tab B\'s frame of the same page within 2 s, and B\'s text equals A\'s', !!bSeen && /\nfrom-AZ$/.test(aText) && bText === aText, JSON.stringify({ bSeen: !!bSeen, aTail: aText.slice(-20), bTail: bText.slice(-20) }));
+  check('frames: typing in tab A\'s page frame appears in tab B\'s frame of the same page within 2 s, and B\'s text equals A\'s', bLag !== undefined && bLag <= 2000 && (await frDom(B2, two)).includes('from-AZ') && /\nfrom-AZ$/.test(aText) && bText === aText, JSON.stringify({ bLag, aTail: aText.slice(-20), bTail: bText.slice(-20) }));
   console.log(`note frames: remote edit to another tab's frame DOM, ${latOk.length} samples: median ${latOk[Math.floor(latOk.length / 2)] ?? '-'} ms, p95 ${p95 ?? '-'} ms (budget p95 <= 60 ms, §16.5; measured, not asserted: one browser process paints both tabs)`);
   // B types at the top of the same page while A's insertion stays at the end: both merge to one text
   await leave(A2);

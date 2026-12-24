@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { TMP, until } from '../../shared.mts';
+import { TMP, sleep, until } from '../../shared.mts';
 import { api, barOf, H, dpage, ptyOf, puts, record, sessions, settled, termText } from '../../daemon.mts';
 import { acpIdle, acpView, gatedPage, type TailPage } from '../../acp.mts';
 
@@ -77,7 +77,7 @@ export async function openFixture() {
       && await D.getByRole('button', { name: add ? 'Show on canvas' : 'Add its card', exact: true }).count() === 1, 15000);
   };
   const reload = async () => {
-    if (!await settled(D)) {
+    if (!await settled(D).catch(() => false)) {
       const state = await D.evaluate(() => {
         const C = window.__canvas, { busy, pending, paused, again, err, theirs, recheck, lastJson } = C.SAVE;
         const current: Board = JSON.parse(C.serialize()), saved: Partial<Board> = JSON.parse(lastJson || '{}');
@@ -87,7 +87,7 @@ export async function openFixture() {
       });
       const server = await api('/api/board'), body: Partial<Board> | null = await server.json();
       const writes = await Promise.all(puts().slice(-12).map(async ({ r, h }) => {
-        const response = await r.response(), source = r.frame().page();
+        const response = await Promise.race([r.response(), sleep(1000).then(() => null)]), source = r.frame().page();
         return { page: source === D ? 'N78 main' : source === owner ? 'N78 owner' : 'other',
           match: h['if-match'], status: response?.status(), etag: response?.headers().etag };
       }));

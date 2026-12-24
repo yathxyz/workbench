@@ -3,7 +3,6 @@ import { artifactContent, check, section } from '../shared.mts';
 
 await section('Key sequences and replay stay with their originating surface and view', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const ids: string[] = [];
   try {
     const headers = { etag: '"sequence-keys"', 'x-workbench-board-scope': 'sequence-keys' };

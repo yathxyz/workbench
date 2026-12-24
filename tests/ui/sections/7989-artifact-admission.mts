@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { check, section } from '../shared.mts';
-import { api, dpage, settled } from '../daemon.mts';
+import { api, dpage, settled, tidied } from '../daemon.mts';
 
 const cdn = 'https://cdn.jsdelivr.net/npm/author-admission-fixture@1.2.3/';
 const js = cdn + 'chart.js', plain = cdn + 'plain.js', binary = cdn + 'binary.js';
@@ -10,7 +10,6 @@ const pinned = (url: string, digest = sri(script), attrs = '') => `<script ${att
 
 await section('Admission leaves the existing artifact head and source untouched', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   let id: string | undefined, sourceId: string | undefined;
   try {
     const artifact = await p.evaluate(async () => {
@@ -23,7 +22,7 @@ await section('Admission leaves the existing artifact head and source untouched'
     const pageId = sourceId = await source.jsonValue() as string;
     await p.waitForFunction(id => window.__canvas.activeId === id && window.__canvas.pageText(id).includes('Original chart') &&
       (!window.__canvas.FR.on || !!window.__canvas.S.nodes[id].buf), pageId);
-    if (!await settled(p)) throw new Error('Artifact source page did not finish its board migration');
+    await settled(p);
 
     const puts: string[] = [], hits: string[] = [];
     // Observe incorrect publication attempts without letting a regressed build mutate the fixture.
@@ -96,7 +95,7 @@ await section('Admission leaves the existing artifact head and source untouched'
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids) if (id) window.__canvas.removeNode(id); }, [sourceId, id]);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); }
   }
 });

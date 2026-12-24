@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { TMP, check, section, shot, skip, state, until } from '../shared.mts';
-import { H, dpage, settled } from '../daemon.mts';
+import { H, dpage, tidied } from '../daemon.mts';
 
 await section('N80', async () => {
   const P = await dpage(), sid = 'n80_task_acp', linked = 'n80_linked_acp', https = `https://${new URL(P.url()).host}`;
@@ -120,6 +120,6 @@ await section('N80', async () => {
     await P.evaluate(() => window.__canvas.setView('canvas'));
     for (const id of created) await api('/sessions/' + id + '?forget=true', 'DELETE');
     for (const name of reports) await report(name, {}, 'end');
-    await settled(P); await P.close();
+    await tidied(P); await P.close();
   }
 });

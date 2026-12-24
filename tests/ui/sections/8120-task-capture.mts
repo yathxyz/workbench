@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startBrain } from '../brain.mts';
-import { H, ORIGIN, api, dpage, harnessCtl, settled } from '../daemon.mts';
+import { H, ORIGIN, api, dpage, harnessCtl, tidied } from '../daemon.mts';
 import { TMP, check, section } from '../shared.mts';
 
 await section('Linked task captures and source visits', async () => {
@@ -23,7 +23,6 @@ await section('Linked task captures and source visits', async () => {
     const on = await harnessCtl('brain ' + JSON.stringify({ url: brain.url, tokenFile }));
     if (on?.event !== 'restarted' || on.what !== 'brain') throw new Error('harness did not enable brain');
     const tab = p = await dpage(true, { isolated: true });
-    tab.setDefaultTimeout(5000);
     await tab.waitForFunction(() => window.__perf?.frame?.online);
     const open = (view: string, target?: Record<string, string | number>) =>
       tab.evaluate(([id, address]) => window.__canvas.openView(id, address), [view, target] as const);
@@ -198,7 +197,7 @@ await section('Linked task captures and source visits', async () => {
       if (p) {
         try {
           await p.evaluate(async id => { await window.__canvas.openView('canvas'); if (id) window.__canvas.removeNode(id); }, pageId);
-          await settled(p);
+          await tidied(p);
         } finally { await p.close(); }
       }
     } finally {

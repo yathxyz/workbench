@@ -5,7 +5,6 @@ const board = () => ({ v: 5, nodes: {}, edges: [], strokes: [], shapes: [], view
 
 await section('The palette remembers command choices on this device for this board', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const help = 'wb-help', legacy = 'wb-export-canvas';
     const data = { ...board(), recentCmds: [legacy] };
@@ -49,7 +48,6 @@ await section('The palette remembers command choices on this device for this boa
 
 await section('The leader accepts only the configured key choices', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     let leader: string | undefined;
     const headers = { etag: '"leader-choice"', 'x-workbench-board-scope': 'leader-choice' };

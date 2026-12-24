@@ -4,7 +4,6 @@ import type { WebSocketRoute } from 'playwright-core';
 
 await section('Native confirmation for ending processes', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(4000);
   let socket: WebSocketRoute | undefined;
   const kills: object[] = [];
   let resetWrites = 0, late = 0;

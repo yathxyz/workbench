@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { api, dpage, H, settled } from '../daemon.mts';
+import { api, dpage, H, tidied } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 const dir = 'file-link-destination', source = `${dir}/source.md`, target = `${dir}/destination.md`;
@@ -14,7 +14,7 @@ const shown = (p: Page, view: string, file: string, pos?: number) => until(() =>
 }, { view, file, pos }), 3000, 25);
 
 await section('File links display contents without implicitly placing cards', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const folder = path.join(H.notesDir, dir), absolute = path.join(H.notesDir, target);
   let boardPage: string | undefined, ghost: string | undefined, placed: string | undefined;
   try {
@@ -137,7 +137,7 @@ await section('File links display contents without implicitly placing cards', as
   } finally {
     try {
       await p.evaluate(ids => { for (const id of ids) if (id) window.__canvas.removeNode(id); }, [boardPage, ghost, placed]);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); fs.rmSync(folder, { recursive: true, force: true }); }
   }
 });

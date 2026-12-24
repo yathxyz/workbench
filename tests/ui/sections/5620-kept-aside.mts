@@ -6,7 +6,7 @@ import { H, barOf, dpage, harnessCtl, pageText, settled } from '../daemon.mts';
 // N85: Edwin gives typed text that no longer fits the saved page to 'kept-aside'; both versions stay until the person has chosen.
 await section('typed text set aside', async () => {
   const p = await dpage(); await until(() => p.evaluate(() => window.__perf?.frame?.online), 30000);
-  const saved = async (what: string) => { if (!await settled(p)) throw new Error(`${what}: the board is not saved: ${(await barOf(p)).text}`); };
+  const saved = (what: string) => settled(p).catch(e => { throw new Error(`${what}: ${e.message}`); });
   // A new board's own pages move to their files first; a card added meanwhile is a rival change for the other tab.
   await until(() => p.evaluate(() => Object.values<BoardNode>(window.__canvas.S.nodes).every(n => n.kind !== 'buffer' || n.buf)), 30000);
   await saved('at the start');

@@ -6,7 +6,7 @@ const timeout = 2500;
 const seen = (p: Page, selector: string, text: string) => until(() => p.locator(selector).textContent({ timeout: 100 }).then(s => s === text), timeout, 25);
 const at = (p: Page, address: string) => until(() => p.evaluate(addr => document.body.dataset.view === 'ranger' && document.querySelector('#rg-path')?.textContent?.startsWith(addr + '/'), address), timeout, 25);
 const open = (p: Page, address: string) => p.evaluate(addr => window.__canvas.goAddr(addr), address);
-const boot = (p: Page) => p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
+const boot = (p: Page) => p.waitForFunction(() => window.__canvas?.BOOTED);
 function gate() {
   let release!: () => void;
   const held = new Promise<void>(r => { release = r; });
@@ -30,7 +30,7 @@ await section('Navigator listing states and retry', async () => {
       }
       await r.fulfill({ json: { path, entries: [] } });
     });
-    await p.goto(ORIGIN, { timeout }); await boot(p);
+    await p.goto(ORIGIN); await boot(p);
     await open(p, 'fs:/waiting');
     check('a pending listing says loading, not empty', await seen(p, '#rg-cur .rg-empty', 'loading…'));
     first.release();
@@ -62,13 +62,13 @@ await section('Navigator directory previews distinguish failures and retry from 
       }
       await r.fulfill({ json: { path, entries: path === '/preview' ? [{ name: 'child', dir: true }] : [] } });
     });
-    await p.goto(ORIGIN, { timeout }); await boot(p);
+    await p.goto(ORIGIN); await boot(p);
     await open(p, 'fs:/preview');
     check('a pending directory preview says loading', await seen(p, '#rg-prev .rg-empty', 'loading…'));
     request.release();
     check('a failed directory preview offers a retry', await seen(p, '#rg-prev button', 'Retry'));
     const retry = p.locator('#rg-prev button', { hasText: 'Retry' });
-    if (await retry.count()) await retry.press('Space', { timeout });
+    if (await retry.count()) await retry.press('Space');
     check('the preview Retry button works from the keyboard', await seen(p, '#rg-prev .rg-empty', 'empty') && attempts === 2, attempts);
     await p.keyboard.press('Enter');
     check('Enter opens the retried directory using the successful listing', await seen(p, '#rg-cur .rg-empty', 'empty') && attempts === 2, attempts);
@@ -86,23 +86,23 @@ await section('Navigator selects only the current cold target', async () => {
       await r.fulfill({ json: { path: path === '~' ? '/home/test' : path, entries: hold ? ['first', 'second', 'third'].map(name => ({ name, dir: false })) : [] } });
     });
     await p.route(u => u.pathname === '/api/cat', r => r.fulfill({ json: { text: '' } }));
-    await p.goto(ORIGIN, { timeout }); await boot(p);
+    await p.goto(ORIGIN); await boot(p);
     const go = (dir: string, file: string) => p.evaluate(([dir, file]) => {
       void window.__canvas.openView('ranger', { kind: 'address', addr: 'fs:' + dir, select: 'fs:' + dir + '/' + file }).catch(() => {});
     }, [dir, file]);
     const selected = (key: string) => until(() => p.locator('#rg-cur .rg-row.on').getAttribute('data-key', { timeout: 100 }).then(k => k === key), timeout, 25);
-    const oldRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '/older', { timeout });
+    const oldRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '/older');
     await go('/older', 'third'); await oldRequest;
     await go('/newer', 'second');
     await go('/newer', 'third');
     newer.release();
     check('the latest target for a shared cold listing selects the requested row', await selected('fs:/newer/third'));
-    const oldResponse = p.waitForResponse(r => new URL(r.url()).searchParams.get('path') === '/older', { timeout });
+    const oldResponse = p.waitForResponse(r => new URL(r.url()).searchParams.get('path') === '/older');
     older.release(); await (await oldResponse).finished();
     check('a stale cold address target does not take over a newer selection', await selected('fs:/newer/third'));
     await open(p, 'fs:/older');
     check('a stale cold address target did not change that directory’s selection either', await selected('fs:/older/first'));
-    const leftRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '/left', { timeout });
+    const leftRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '/left');
     await go('/left', 'third'); await leftRequest;
     await p.evaluate(async () => {
       await window.__canvas.openView('canvas');
@@ -111,7 +111,7 @@ await section('Navigator selects only the current cold target', async () => {
     left.release();
     check('leaving and reopening the navigator discards its pending selection', await selected('fs:/left/first'));
     const file = p.evaluate(() => window.__canvas.openView('ranger', { kind: 'file', path: '~/third' }).then(() => '', (e: Error) => e.message));
-    await p.waitForFunction(() => document.querySelector('#rg-path')?.textContent === 'fs:~', null, { timeout });
+    await p.waitForFunction(() => document.querySelector('#rg-path')?.textContent === 'fs:~');
     home.release();
     const error = await file;
     check('a cold file target selects its row after home is resolved to the real path', !error && await selected('fs:/home/test/third'), error);
@@ -131,7 +131,7 @@ await section('Inherited names are ordinary relative filesystem addresses', asyn
       return r.fulfill({ json: { path: '/test/' + path, entries: [{ name: 'listed', dir: false }] } });
     });
     await p.route(u => u.pathname === '/api/cat', r => r.fulfill({ json: { text: '' } }));
-    await p.goto(ORIGIN + '/#fs:' + names[0], { timeout }); await boot(p);
+    await p.goto(ORIGIN + '/#fs:' + names[0]); await boot(p);
     // Include delayed startup work: a restored dock must not take the navigator's keys.
     await p.clock.runFor(100);
     for (const [i, name] of names.entries()) {
@@ -159,7 +159,7 @@ await section('Navigator URL fragments round-trip through reload and history', a
   const addresses = ['fs:/percent% path', 'fs:/number#sign', 'fs:/literal%23'];
   try {
     await hashFixtures(p);
-    await p.goto(ORIGIN, { timeout }); await boot(p);
+    await p.goto(ORIGIN); await boot(p);
     for (const addr of addresses) {
       await open(p, addr);
       check(`the fragment for ${addr} decodes exactly once`, await p.evaluate(addr => {
@@ -167,14 +167,14 @@ await section('Navigator URL fragments round-trip through reload and history', a
         catch { return false; }
       }, addr), p.url());
     }
-    await p.reload({ timeout }); await boot(p);
+    await p.reload(); await boot(p);
     check('reload restores a path with a literal percent escape in its name', await at(p, addresses[2]), p.url());
     for (const addr of addresses.slice(0, -1).reverse()) {
-      await p.goBack({ timeout });
+      await p.goBack();
       check(`Back restores ${addr}`, await at(p, addr), p.url());
     }
     for (const addr of addresses.slice(1)) {
-      await p.goForward({ timeout });
+      await p.goForward();
       check(`Forward restores ${addr}`, await at(p, addr), p.url());
     }
   } finally { await p.close(); }
@@ -186,7 +186,7 @@ await section('Navigator accepts older links and ignores malformed fragments', a
   p.on('pageerror', e => faults.push(e.message));
   try {
     await hashFixtures(p);
-    await p.goto(ORIGIN + '/#fs:/invalid%Q', { timeout }); await boot(p);
+    await p.goto(ORIGIN + '/#fs:/invalid%Q'); await boot(p);
     const setHash = (hash: string) => p.evaluate(hash => new Promise<void>((resolve, reject) => {
       const changed = () => { clearTimeout(timer); resolve(); };
       const timer = setTimeout(() => { removeEventListener('hashchange', changed); reject(new Error('No hashchange')); }, 1500);
@@ -195,7 +195,7 @@ await section('Navigator accepts older links and ignores malformed fragments', a
     }), hash);
     await setHash('fs:/after%20boot');
     check('a malformed fragment leaves the hash listener available after boot', await at(p, 'fs:/after boot') && !faults.length, [...faults]);
-    await p.goto(ORIGIN + '/?legacy=1#fs:/old%20path#section', { timeout }); await boot(p);
+    await p.goto(ORIGIN + '/?legacy=1#fs:/old%20path#section'); await boot(p);
     faults.length = 0; // Isolate errors reported by the hashchange listener.
     check('a legacy readable fragment restores its spaces and literal hash', await at(p, 'fs:/old path#section'));
     await setHash('fs:/invalid%E0%A4');

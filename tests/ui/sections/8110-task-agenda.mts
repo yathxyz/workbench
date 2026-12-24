@@ -9,7 +9,6 @@ const create = (id: string, title: string, state: string, dates: { due?: string;
 
 await section('Task agenda arrangements, movement, and device position', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(8000);
   const old = create('01', 'Older deadline', 'todo', { due: '2024-02-27' });
   const split = create('02', 'Two occurrences', 'waiting', { due: from, scheduled: march });
   const hold = create('03', 'Awaiting permission', 'hold');

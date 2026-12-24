@@ -5,7 +5,6 @@ import { acpIdle, gatedPage } from '../acp.mts';
 
 await section('Agents retains unacknowledged submissions across detach and reconnect', async () => {
   const { P: p, g } = await gatedPage(), sid = 'submitted_draft_6430', text = 'Approve the sample invoice';
-  p.setDefaultTimeout(5000);
   const draft = p.locator('#mesh-detail .ag-in textarea');
   const api = (path: string, method: string, body?: unknown) => fetch(H.api + '/v1' + path, {
     method, headers: { Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim(), 'Content-Type': 'application/json' },

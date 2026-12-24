@@ -1,5 +1,5 @@
 import { check, section, state, until, watchErrors } from '../shared.mts';
-import { ORIGIN, api, barOf, record, settled } from '../daemon.mts';
+import { ORIGIN, api, barOf, record, settled, tidied } from '../daemon.mts';
 
 const { A } = state;
 
@@ -48,7 +48,7 @@ await section('N67', async () => {
       const active = await P.evaluate(() => document.querySelector<HTMLElement>('.node.active')?.dataset.id);
       check(`N67: boot address on board adoption: ${action}`, action === 'timeout' || action === 'miss' ? active !== put!.id
         : active === (action === 'select' ? selected : put!.id), String(active));
-    } finally { await P.close(); await settled(A); }
+    } finally { await P.close(); await tidied(A); }
   }
 
   // Hold the index across the action; the view at boot matters for navigation within the same view.

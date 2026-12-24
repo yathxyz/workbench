@@ -5,7 +5,6 @@ import { check, section, until } from '../shared.mts';
 
 await section('Undo of a file-backed page only reopens existing files', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(6000);
   const root = fs.mkdtempSync(path.join(H.notesDir, 'page-undo-'));
   const file = `${path.basename(root)}/folder/draft.md`, disk = path.join(H.notesDir, file), parent = path.dirname(disk);
   const id = 'page-undo', original = 'Original page text', recreated = 'The user recreated the file';

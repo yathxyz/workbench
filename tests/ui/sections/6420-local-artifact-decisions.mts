@@ -1,6 +1,6 @@
 import type { Frame, Page } from 'playwright-core';
 import { artifactContent, artifactFrame, check, section, state, until, watchErrors } from '../shared.mts';
-import { ORIGIN, boardFile, dpage, puts, settled } from '../daemon.mts';
+import { ORIGIN, boardFile, dpage, puts, settled, tidied } from '../daemon.mts';
 
 await section('Local artifact permission decisions', async () => {
   const owner = await dpage();
@@ -65,15 +65,15 @@ await section('Local artifact permission decisions', async () => {
     const permissions = (p: Page) => p.getByRole('dialog', { name: 'Artifact permissions', exact: true });
     const manage = async (p: Page, id: string) => {
       await p.evaluate(id => { const C = window.__canvas; C.jumpNode(C.S.nodes[id], 1); }, id);
-      await p.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click({ timeout: 5000 });
+      await p.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).click();
     };
     await owner.locator(`.node[data-id="${id}"] button[title="Permissions: what this page may use"]`).evaluate(b => (b as HTMLButtonElement).click());
     check('A synthetic click cannot open artifact permission management', await permissions(owner).isHidden() && await owner.locator('#palette').isHidden());
     await manage(owner, id); // this displayed Revoke action must not become Allow after a peer revokes it
     await manage(peer, id);
-    await permissions(peer).getByRole('button', { name: 'Revoke db', exact: true }).click({ timeout: 5000 });
+    await permissions(peer).getByRole('button', { name: 'Revoke db', exact: true }).click();
     const revoked = await until(async () => await permission(local, 'db') === 'denied', 2500);
-    await permissions(owner).getByRole('button', { name: 'Revoke db', exact: true }).click({ timeout: 5000 });
+    await permissions(owner).getByRole('button', { name: 'Revoke db', exact: true }).click();
     check('Cross-tab revocation takes effect and a stale Revoke cannot regrant it', revoked && await permission(local, 'db') === 'denied');
 
     const pending = request(local, 'room');
@@ -94,6 +94,6 @@ await section('Local artifact permission decisions', async () => {
   } finally {
     await Promise.all(pages.map(p => p.close())); await separateDevice.close();
     if (id) await owner.evaluate(id => window.__canvas.removeNode(id), id);
-    await settled(owner); await owner.close();
+    await tidied(owner); await owner.close();
   }
 });

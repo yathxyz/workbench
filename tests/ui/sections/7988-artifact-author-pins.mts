@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { check, section } from '../shared.mts';
-import { api, dpage, newDaemonPage, ORIGIN, pageText, settled } from '../daemon.mts';
+import { api, dpage, newDaemonPage, ORIGIN, pageText, settled, tidied } from '../daemon.mts';
 
 await section('Publish an artifact from a source page with reviewed pins', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const packageUrl = 'https://cdn.jsdelivr.net/npm/author-pins-fixture@';
   const cdn = packageUrl + '1.2.3/';
   const js = cdn + 'author.js', css = cdn + 'author.css', exact = packageUrl + '1.2.3-rc.1+build.7/author.js';
@@ -42,7 +41,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
     sourceId = pageId;
     await p.waitForFunction(id => window.__canvas.activeId === id && window.__canvas.pageText(id).includes('Original page'), pageId);
     await p.waitForFunction(id => !window.__canvas.FR.on || !!window.__canvas.S.nodes[id].buf, pageId);
-    if (!await settled(p)) throw new Error('Artifact source page did not finish its board migration');
+    await settled(p);
     const edit = async (text: string) => {
       if (!await p.evaluate(({ pageId, text }) => window.__canvas.pageSetText(window.__canvas.S.nodes[pageId], text), { pageId, text })) {
         throw new Error('Could not edit the source-page fixture');
@@ -148,7 +147,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
       current.content.dependencies[sri(script)].data === Buffer.from(script).toString('base64') &&
       current.content.dependencies?.[sri(stylesheet)]?.mime === 'text/css' &&
       current.content.dependencies[sri(stylesheet)].data === Buffer.from(stylesheet).toString('base64'));
-    if (!await settled(p)) throw new Error('Artifact revision was not saved before the cold-device check');
+    await settled(p);
     const cold = await newDaemonPage({ isolated: true });
     try {
       const hits: string[] = [];
@@ -210,7 +209,7 @@ await section('Publish an artifact from a source page with reviewed pins', async
     try {
       await p.context().setOffline(false);
       await p.evaluate(ids => { for (const id of ids) if (id) window.__canvas.removeNode(id); }, [sourceId, artifactId]);
-      await settled(p);
+      await tidied(p);
     } finally { await p.close(); }
   }
 });

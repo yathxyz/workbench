@@ -8,8 +8,8 @@ import { H, api, barOf, ctx, dpage, pageText, settled } from '../daemon.mts';
 await section('two tabs, one new page', async () => {
   const A = await dpage(), B = await dpage();
   for (const p of [A, B]) await until(() => p.evaluate(() => window.__perf?.frame?.online), 30000);
-  const ready = [await settled(A), await settled(B)];
-  check('N84: two tabs that open the board one after the other are both saved, without a conflict bar', ready.every(Boolean), JSON.stringify([await barOf(A), await barOf(B)]));
+  await settled(A); await settled(B);
+  check('N84: two tabs that open the board one after the other are both saved, without a conflict bar', (await barOf(A)).hidden && (await barOf(B)).hidden, JSON.stringify([await barOf(A), await barOf(B)]));
   const others = ctx.pages().filter(p => p !== A && p !== B);   // the suite's own tab moves the page as well
   const bufOf = (p: typeof A, id: string) => until(() => p.evaluate((id: string) => window.__canvas.S.nodes[id]?.buf || null, id), 15000);
 

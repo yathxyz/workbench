@@ -1,10 +1,9 @@
 import { check, section, TMP, until } from '../shared.mts';
-import { dpage, forgetFixtureSession, settled } from '../daemon.mts';
+import { dpage, forgetFixtureSession, tidied } from '../daemon.mts';
 import { acpEvs, acpSent, toastOf } from '../acp.mts';
 
 await section('ACP composer keys are Edwin bindings, without taking native text input', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   let id: string | null = null;
   try {
     await p.bringToFront();
@@ -134,7 +133,7 @@ await section('ACP composer keys are Edwin bindings, without taking native text 
     check('Escape in the Agents composer returns keyboard focus to Sessions',
       await p.locator('#mesh-list').evaluate(el => el === document.activeElement));
   } finally {
-    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await settled(p); }
+    try { if (id) await p.evaluate(id => window.__canvas.removeNode(id), id); await tidied(p); }
     finally { try { if (id) await forgetFixtureSession(id); } finally { await p.close(); } }
   }
 });

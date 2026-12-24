@@ -13,11 +13,11 @@ await section('§B.6', async () => {
     await P.goto(ORIGIN + '/'); await until(() => P.evaluate(() => window.__canvas?.BOOTED));
     await P.evaluate(() => localStorage.removeItem('wb-shell'));
     const ids = () => P.evaluate(() => Object.values<BoardNode>(window.__canvas.S.nodes).filter(n => n.kind === 'term').map(n => n.id));
-    const newShell = async () => { if (!await P.isVisible('#add-shell')) await P.click('#toggle-new', { timeout: 5000 }); await P.click('#add-shell', { timeout: 5000 }); await sleep(300); return palLabels(P); };
+    const newShell = async () => { if (!await P.isVisible('#add-shell')) await P.click('#toggle-new'); await P.click('#add-shell'); await sleep(300); return palLabels(P); };
     const before = await ids(), listed = await newShell();
     const info = await P.evaluate(() => ({ shells: window.__canvas.INFO.shells, def: window.__canvas.INFO.defaultShell }));
     const pick = info.shells.find((s: string) => s !== info.def);
-    await P.click(`#pal-list .pi:has(.l:text-is("${pick}"))`, { timeout: 5000 }); await sleep(500);
+    await P.click(`#pal-list .pi:has(.l:text-is("${pick}"))`); await sleep(500);
     const first = (await ids()).find(id => !before.includes(id));
     const one = await P.evaluate(id => ({ shell: window.__canvas.S.nodes[id]?.shell, badge: document.querySelector(`.node[data-id="${id}"] .hdr .badge`)?.textContent }), first!);
     const listed2 = await newShell();

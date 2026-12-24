@@ -39,7 +39,6 @@ const order = (p: Page) => p.locator('#shapes .shape').evaluateAll(elements => e
 
 await section('Geometry removal preserves order, arrow anchors, edge type and exact ink', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await openBoard(p);
     const before = await snapshot(p), z = await order(p);

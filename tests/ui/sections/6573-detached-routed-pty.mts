@@ -8,7 +8,6 @@ const ms = 3000;
 
 await section('Detached routed PTYs can be recovered from Attention', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(ms);
   const good = 'detached-exact', stale = 'detached-reused', unknown = 'detached-missing-host', pending = 'detached-unverified';
   const route = 'https://shells.example.invalid', lost = 'https://gone.example.invalid', alias = 'https://new.example.invalid';
   const ids = [good, stale, unknown, pending];
@@ -74,7 +73,7 @@ await section('Detached routed PTYs can be recovered from Attention', async () =
     check('Removing routed cards only detaches their sockets',
       !!await until(() => pty.every(a => a.closed), ms) && pty.every(a => !a.commands.some(m => m.t === 'kill' || m.t === 'in')),
       pty.map(a => ({ id: a.open.id, closed: a.closed, commands: a.commands })));
-    if (!await settled(p)) throw new Error('Removed cards were not saved');
+    await settled(p);
 
     scope = 'different-board';
     await p.reload(); await booted(); await attention();

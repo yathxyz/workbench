@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Frame, Page } from 'playwright-core';
 import { artifactContent, artifactFrame, check, section, until, watchErrors } from '../shared.mts';
-import { H, ORIGIN, ctx, dpage, settled } from '../daemon.mts';
+import { H, ORIGIN, ctx, dpage, tidied } from '../daemon.mts';
 
 const openReview = async (p: Page, f: Frame, cap: string) => {
   await f.evaluate(name => {
@@ -31,7 +31,7 @@ await section('Artifact consent tracks edits before presentation refresh', async
     await p.waitForFunction(id => {
       const C = window.__canvas, n = C.S.nodes[id], replica = C.FR.Ed?.sync.buffers.get(n.buf);
       return !!n.buf && !C.FR.hold.has(id) && replica?.sver >= 0;
-    }, pageId!, { timeout: 8000 });
+    }, pageId!);
     cardId = await p.evaluate(id => {
       const C = window.__canvas, page = C.S.nodes[id];
       return C.AGENT_TOOLS.find((t: AgentTool) => t.name === 'tear_out_block').run({ page: page.name, block: 'note' }).then(() =>
@@ -55,7 +55,7 @@ await section('Artifact consent tracks edits before presentation refresh', async
       await permission(await cardFrame(p, cardId!, '#customer-note'), 'db') === 'prompt', 3000));
   } finally {
     await p.evaluate(ids => ids.forEach(id => { if (id) window.__canvas.removeNode(id); }), [cardId, pageId]);
-    await settled(p); await p.close();
+    await tidied(p); await p.close();
   }
 });
 
@@ -113,7 +113,7 @@ await section('Artifact consent tracks a watched file and a publish', async () =
       await route.continue();
     });
     try {
-      const reading = p.waitForRequest(r => new URL(r.url()).pathname === '/api/cat' && new URL(r.url()).searchParams.get('path') === file, { timeout: 8000 });
+      const reading = p.waitForRequest(r => new URL(r.url()).pathname === '/api/cat' && new URL(r.url()).searchParams.get('path') === file);
       fs.writeFileSync(file, htmlB);
       fs.utimesSync(file, new Date(), new Date(Date.now() - 15000));
       await reading;
@@ -131,6 +131,6 @@ await section('Artifact consent tracks a watched file and a publish', async () =
     check('Even publishing identical bytes cannot revive a pending consent', await p.locator('#grant').isHidden() && await permission(post, 'db') === 'prompt');
   } finally {
     await p.evaluate(ids => ids.forEach(id => { if (id) window.__canvas.removeNode(id); }), [id, plain]);
-    await settled(p); await p.close(); fs.unlinkSync(file);
+    await tidied(p); await p.close(); fs.unlinkSync(file);
   }
 });

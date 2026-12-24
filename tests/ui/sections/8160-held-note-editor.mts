@@ -4,7 +4,6 @@ import { check, section } from '../shared.mts';
 
 await section('Workbench held note drafts, strict saves and conflicts', () => withRecordService(async f => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const { held, otherHeld } = f;
   const heldPath = (id: string) => `${ORIGIN}/api/brain/held-notes/${id}`;
   const patch = (id: string) => p.waitForResponse(r => r.url() === heldPath(id) && r.request().method() === 'PATCH');
@@ -129,7 +128,7 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     const delivered = Promise.withResolvers<void>();
     await p.route(heldPath(otherHeld.id), async route => {
       try {
-        const response = await route.fetch({ timeout: 5000 }); // Commit before the reply reaches the browser.
+        const response = await route.fetch(); // Commit before the reply reaches the browser.
         delivered.resolve();
         await release.promise;
         await route.fulfill({ response });

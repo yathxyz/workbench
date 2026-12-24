@@ -37,8 +37,8 @@ await section('Artifact frame pins and closed network', async () => {
     node = artifact.id; revision = artifact.head;
     const card = p.locator(`.node[data-id="${node}"]`), outer = card.locator('iframe.art-frame');
     const frame = async () => {
-      await artifactContent(outer).locator('#policy-mark').waitFor({ state: 'attached', timeout: 5000 });
-      await p.waitForFunction(id => window.__canvas.live[id]?.hello, artifact.id, { timeout: 5000 });
+      await artifactContent(outer).locator('#policy-mark').waitFor({ state: 'attached' });
+      await p.waitForFunction(id => window.__canvas.live[id]?.hello, artifact.id);
       return artifactFrame(outer);
     };
     const publish = async (html: string) => {
@@ -78,7 +78,7 @@ await section('Artifact frame pins and closed network', async () => {
 
     offline = true;
     const previouslyRequested = requests.length;
-    if (!await settled(p)) throw new Error('board revision was not saved');
+    await settled(p);
     await p.reload();
     await until(() => p.evaluate(() => window.__canvas?.BOOTED));
     const cached = await measured(await frame());
@@ -146,7 +146,6 @@ await section('Artifact frame pins and closed network', async () => {
 
 await section('Trusted artifact embedding and native link consent', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const requests: { path?: string; referer?: string }[] = [];
   const destination = createServer((req, res) => {
     requests.push({ path: req.url, referer: req.headers.referer });
@@ -219,7 +218,7 @@ await section('Trusted artifact embedding and native link consent', async () => 
     await p.evaluate(id => window.__canvas.openView('artifact', { kind: 'artifact', id }), node);
     await link.click({ button: 'middle' });
     await review.waitFor(); await review.click();
-    const [opened] = await Promise.all([p.context().waitForEvent('page', { timeout: 5000 }), accept.click()]);
+    const [opened] = await Promise.all([p.context().waitForEvent('page'), accept.click()]);
     try {
       await opened.getByText('Guide contents').waitFor();
       check('Only trusted confirmation opens the reviewed HTTP(S) URL in a new tab without opener or referrer',
@@ -271,7 +270,7 @@ await section('Browser WebRTC policy: controlled loopback observation', async ()
   try {
     node = await p.evaluate(async mark => (await window.__canvas.newArtifact('Local media policy diagnostic', mark, {})).id, mark);
     const outer = p.locator(`.node[data-id="${node}"] .art-frame`);
-    await artifactContent(outer).locator('#policy-mark').waitFor({ state: 'attached', timeout: 5000 });
+    await artifactContent(outer).locator('#policy-mark').waitFor({ state: 'attached' });
     const frame = await artifactFrame(outer);
     const embedding = await outer.contentFrame().locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
     const media = await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');

@@ -1,6 +1,6 @@
 import type { WebSocketRoute } from 'playwright-core';
 import { check, section, until, watchErrors } from '../shared.mts';
-import { ORIGIN, ctx, settled, termText } from '../daemon.mts';
+import { ORIGIN, ctx, termText, tidied } from '../daemon.mts';
 
 // A harmless device status inquiry. The route has no server end: no input reaches a process.
 const query = '\x1b[5n', reply = '\x1b[0n';
@@ -44,7 +44,6 @@ await section('PTY replay replies', async () => {
         paused = true; return gate;
       });
       const done = () => { handler.dispose(); release(true); };
-      setTimeout(done, 6000);
       return { get paused() { return paused; }, done };
     }, sid);
     const pending = await holdParser();
@@ -111,7 +110,7 @@ await section('PTY replay replies', async () => {
   } finally {
     try {
       await P.evaluate(ids => { for (const id of ids) if (id) window.__canvas.removeNode(id); }, [cover, id]);
-      await settled(P);
+      await tidied(P);
     }
     finally { await P.close(); }
   }

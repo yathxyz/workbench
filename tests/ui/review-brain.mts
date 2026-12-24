@@ -88,7 +88,6 @@ export class ReviewBrain {
 // The review view in a page of its own, and the ways a section drives it.
 export async function reviewPage(before?: (p: Page) => Promise<unknown>): Promise<Page> {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   await before?.(p);
   await p.goto(ORIGIN + '/');
   await p.waitForFunction(() => window.__canvas?.BOOTED);
@@ -99,7 +98,7 @@ export async function twoTabs(): Promise<[Page, Page, () => Promise<void>]> {
   const ctx = await newDaemonContext();
   const tab = async () => {
     const p = await ctx.newPage();
-    watchErrors(p); p.setDefaultTimeout(5000);
+    watchErrors(p);
     await p.goto(ORIGIN + '/');
     await p.waitForFunction(() => window.__canvas?.BOOTED);
     return p;

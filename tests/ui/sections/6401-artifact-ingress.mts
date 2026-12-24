@@ -1,5 +1,5 @@
 import { artifactContent, artifactFrame, check, section, sleep } from '../shared.mts';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 
 await section('Artifact ingress and consent', async () => {
   const P = await dpage();
@@ -101,7 +101,7 @@ await section('Artifact ingress and consent', async () => {
       const result = sample('Describe the pixel.', { images: [file], signal: ctl.signal }).then(() => 'dispatched', (e: { code: string }) => e.code);
       return { result, ctl };
     });
-    await P.locator('#grant-review:enabled').waitFor({ timeout: 3000 });
+    await P.locator('#grant-review:enabled').waitFor();
     await P.click('#grant-review');
     await sampleCall.evaluate(({ ctl }) => ctl.abort());
     const cancelled = await Promise.race([sampleCall.evaluate(o => o.result), sleep(1500).then(() => 'waiting for consent')]);
@@ -110,7 +110,7 @@ await section('Artifact ingress and consent', async () => {
       await view.evaluate(async () => (await wb.use('permissions')).state('sample')) === 'prompt', cancelled);
     await sampleCall.dispose();
   } finally {
-    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await settled(P); }
+    try { if (id) await P.evaluate(id => window.__canvas.removeNode(id), id); await tidied(P); }
     finally { await P.close(); }
   }
 });

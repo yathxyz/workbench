@@ -1,9 +1,9 @@
 import type { WebSocketRoute } from 'playwright-core';
-import { dpage, newDaemonPage, ORIGIN, settled } from '../daemon.mts';
+import { dpage, newDaemonPage, ORIGIN, tidied } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('The view switcher uses the live Edwin destination map', async () => {
-  const page = await dpage(true, { isolated: true }); page.setDefaultTimeout(5000);
+  const page = await dpage(true, { isolated: true });
   try {
     await page.evaluate(() => {
       const L = window.L;
@@ -51,7 +51,7 @@ await section('The view switcher uses the live Edwin destination map', async () 
       await page.evaluate(() => window.__canvas.openView('canvas'));
       await page.locator('#view-name').click(); await labels.filter({ hasText: /^Switcher map fixture$/ }).click();
       check('An agent-created artifact immediately has a switcher command', await page.locator('body').getAttribute('data-view') === 'artifact:' + id);
-    } finally { await page.evaluate(id => window.__canvas.removeNode(id), id); await settled(page); }
+    } finally { await page.evaluate(id => window.__canvas.removeNode(id), id); await tidied(page); }
     check('A removed artifact no longer appears in wb-views', await lookup() === false);
     await page.locator('#view-name').click();
     check('Removing the artifact retires both its command and its switcher row', !await page.evaluate(id => window.L.isCommand(window.L.intern('wb-view-artifact:' + id)), id) &&
@@ -61,7 +61,6 @@ await section('The view switcher uses the live Edwin destination map', async () 
 
 await section('Frame-free view completion follows board adoption while the prompt is open', async () => {
   const page = await newDaemonPage({ isolated: true });
-  page.setDefaultTimeout(5000);
   const id = 'completion-fixture', view = 'artifact:' + id, prefix = 'artifact:completion-';
   const artifact: ArtifactNode = { id, kind: 'artifact', name: 'Completion fixture', x: 0, y: 0, w: 200, h: 150,
     head: 'a'.repeat(64), capabilities: {}, db: { docs: {} } };

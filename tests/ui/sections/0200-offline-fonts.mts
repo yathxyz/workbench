@@ -117,7 +117,7 @@ await section('Shell install, refresh and offline fallback validate their repres
       const r = await fetch(app, { cache: 'no-store' });
       return { removed, status: r.status };
     }, app);
-    await p.waitForFunction(async app => !!await caches.match(app), app, { timeout: 5000 });
+    await p.waitForFunction(async app => !!await caches.match(app), app);
     check('A genuine online JavaScript response repopulates a missing shell cache entry', online.removed && online.status === 200, online);
   } finally { await warm.close(); }
 });

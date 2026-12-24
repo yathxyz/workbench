@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { TMP, check, section, skip, state, until } from '../shared.mts';
-import { H, dpage, record, settled } from '../daemon.mts';
+import { H, dpage, record, tidied } from '../daemon.mts';
 import { acpEvs, acpIdle, acpView } from '../acp.mts';
 
 const { STUB } = state;
@@ -48,6 +48,6 @@ await section('N78 config revive', async () => {
       { before, cleared, session, ready: !!ready, reply, edwin });
   } finally {
     await api('/' + sid + '?forget=true', 'DELETE');
-    await settled(P); await P.close();
+    await tidied(P); await P.close();
   }
 });

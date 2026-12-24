@@ -3,7 +3,6 @@ import { check, section } from '../shared.mts';
 
 await section('Scheme rebinding, transient ownership and native Edwin describe-key', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await p.waitForFunction(() => window.Ed && window.L.get('wb-canvas-map') instanceof window.Ed.Keymap);
     await p.evaluate(async () => {

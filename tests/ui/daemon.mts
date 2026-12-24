@@ -155,7 +155,15 @@ export async function newTerm(p: import('playwright-core').Page, name: string): 
 export const typeIn = (p: import('playwright-core').Page, id: string, s: string) => p.evaluate(({ id, s }) => window.__canvas.live[id].backend.input(s), { id, s });
 export const moveCard = (p: import('playwright-core').Page, dx = 40) => p.evaluate(dx => { const C = window.__canvas, n = Object.values<BoardNode>(C.S.nodes).find(n => n.kind === 'buffer')!; C.moveTree(n, dx, 0); C.dirty(); return { id: n.id, x: n.x }; }, dx);
 // Every change of the page is on disk: none in flight, none still inside the 500 ms save debounce (unsaved).
-export const settled = (p: import('playwright-core').Page) => until(() => p.evaluate(() => { const C = window.__canvas, s = C.SAVE; return !s.busy && !s.pending && !C.unsaved(); }), 8000);
+/* Waits until the page has saved its board. One that does not is a fault of its own, so it says so here and not in a later step. */
+export async function settled(p: Page): Promise<true> {
+  const saved = () => p.evaluate(() => { const C = window.__canvas, s = C.SAVE; return !s.busy && !s.pending && !C.unsaved(); });
+  if (await until(saved, 8000)) return true;
+  const { busy, pending, paused, err } = await p.evaluate(() => window.__canvas.SAVE), bar = await barOf(p);
+  throw new Error(`the board is not saved: ${JSON.stringify({ busy, pending, paused, err, bar: bar.hidden ? null : bar.text })}`);
+}
+/* `settled` for a `finally`: it records the failure, so that it neither hides the first error nor skips the rest of the cleanup. */
+export const tidied = (p: Page) => settled(p).catch(e => check('cleanup: the page saved its board', false, e.message));
 export const barOf = (p: import('playwright-core').Page) => p.evaluate(() => { const b = document.querySelector<HTMLElement>('#bar')!; return { hidden: b.hidden, key: b.dataset.key, text: b.querySelector('.msg')!.textContent }; });
 export const palLabels = (p: import('playwright-core').Page) => p.evaluate(() => [...document.querySelectorAll('#pal-list .pi .l')].map(x => x.textContent));
 // The one place a page's text is read for an assertion: the board's pageText (the replica text).

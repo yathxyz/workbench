@@ -1,4 +1,4 @@
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 import { artifactContent, check, section } from '../shared.mts';
 
 await section('Leaving an artifact view dismisses its pending foreground request', async () => {
@@ -18,7 +18,7 @@ await section('Leaving an artifact view dismisses its pending foreground request
     await p.evaluate(id => window.L.call('wb-open-view', ['artifact:' + id]), id);
     check('Returning to the view cannot rearm the old request', await pane.locator('output').textContent() === 'not_granted' && await p.locator('#grant-review').isDisabled());
   } finally {
-    if (id) { await p.evaluate(id => window.__canvas.removeNode(id), id); await settled(p); }
+    if (id) { await p.evaluate(id => window.__canvas.removeNode(id), id); await tidied(p); }
     await p.close();
   }
 });

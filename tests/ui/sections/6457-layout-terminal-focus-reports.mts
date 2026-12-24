@@ -17,7 +17,7 @@ while IFS= read -r line; do
 done`;
 
 await section('Borrowed terminals do not report the host’s focus changes', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const sid = `layout-focus-${randomUUID()}`, second = sid + '-other';
   const layout = p.locator('#v-editor-layout'), panel = layout.getByRole('region', { name: 'Session panel' });
   const tab = (id: string) => panel.getByRole('tab', { name: id, exact: true });
