@@ -2,9 +2,12 @@
 //! them run at once keeps one small file for each, `jobsDir/<pid>`, that says which
 //! agent session it is for and whether it waits or runs.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Deserialize;
+
+use crate::observed::{ObservedSession, Work};
 
 /// How many files are looked at.
 const JOBS_MAX: usize = 512;
@@ -54,6 +57,80 @@ pub fn jobs(dir: &Path, proc_root: &Path, now: u64) -> Vec<Job> {
         .collect();
     all.sort_by_key(|j| (j.since, j.pid));
     all
+}
+
+/// A session that waits in one lane of the queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The id of its observed record.
+    pub id: String,
+    pub lane: String,
+    /// In milliseconds.
+    pub since: u64,
+    /// The first to get its turn is 1.
+    pub place: usize,
+    /// The sessions whose jobs run in the lane, itself left out.
+    pub holders: Vec<String>,
+}
+
+/// Which sessions of `host` wait, and for whose `jobs`, the oldest wait of a session in a
+/// lane first. A job names its session, but not which of its agents gave it: that is the
+/// one whose command was open when the job came, the newest if there are several. A job
+/// without one was left in the background, and is waited for only by a session whose turn
+/// is over.
+pub fn waiting<'a>(
+    jobs: &[Job],
+    host: &str,
+    observed: &[&'a ObservedSession],
+    work: impl Fn(&str) -> Option<&'a Work>,
+) -> Vec<Waiting> {
+    let of = |job: &Job| -> Vec<&'a ObservedSession> {
+        let all = observed.iter().copied();
+        all.filter(|o| o.host == host && o.ended_at.is_none() && o.session_id == job.session)
+            .collect()
+    };
+    let top = |own: &[&'a ObservedSession]| own.iter().copied().find(|o| o.is_top_level());
+    let mut found: Vec<Waiting> = Vec::new();
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for job in jobs.iter().filter(|j| j.state == JobState::Waiting) {
+        let place = places.entry(&job.lane).or_default();
+        *place += 1;
+        let own = of(job);
+        let given = |o: &&'a ObservedSession| {
+            let open = work(&o.id)?.open.iter().filter(|c| c.is_command());
+            open.map(|c| c.since)
+                .filter(|at| *at < job.since() + 1000)
+                .max()
+        };
+        let who = (own.iter().copied())
+            .filter_map(|o| Some((given(&o)?, o)))
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, o)| o)
+            .or_else(|| top(&own).filter(|o| o.turn_is_over()));
+        let Some(who) = who else { continue };
+        if found.iter().any(|w| w.id == who.id && w.lane == job.lane) {
+            continue;
+        }
+        let mut holders = Vec::new();
+        for held in (jobs.iter())
+            .filter(|j| j.state == JobState::Running && j.lane == job.lane)
+            .filter(|j| j.session != job.session)
+        {
+            if let Some(o) = top(&of(held))
+                && !holders.contains(&o.id)
+            {
+                holders.push(o.id.clone());
+            }
+        }
+        found.push(Waiting {
+            id: who.id.clone(),
+            lane: job.lane.clone(),
+            since: job.since(),
+            place: *place,
+            holders,
+        });
+    }
+    found
 }
 
 #[cfg(test)]

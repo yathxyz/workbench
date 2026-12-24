@@ -33,7 +33,9 @@ use tokio::time::{MissedTickBehavior, interval};
 
 use crate::AppState;
 use crate::http::{ApiError, not_found};
-use crate::observed::{Change, OBS_PUSH_EVERY, OBS_SAVE_EVERY, OBS_SWEEP, Observed, Registry};
+use crate::observed::{
+    Change, OBS_PUSH_EVERY, OBS_SAVE_EVERY, OBS_SWEEP, Observed, ObservedSession, Registry,
+};
 use crate::routes::method_not_allowed;
 use crate::util::now_ms;
 use listener::{Capped, Peer};
@@ -169,6 +171,8 @@ pub(crate) fn start(
         usage: usage::Usage::default(),
         lookups: Arc::new(Semaphore::new(4)),
     });
+    // Before the first answer, which would else say how things stood before the stop.
+    look_at_host(&api);
     tracing::info!("api listening on {}", listener.local_addr()?);
     let service = router(api.clone()).into_make_service_with_connect_info::<Peer>();
     let listener = Capped::new(listener);
@@ -208,9 +212,26 @@ async fn tick(api: ApiState) {
                     let _ = api.changes.send(change);
                 }
             }
-            _ = sweep.tick() => api.registry.sweep(now_ms()),
+            _ = sweep.tick() => {
+                look(&api).await;
+                api.registry.sweep(now_ms());
+            }
             _ = saving.tick() => save(&api.registry).await,
         }
+    }
+}
+
+fn look_at_host(api: &Api) {
+    let jobs = api.app.cfg.jobs_dir.as_deref();
+    let own = |s: &ObservedSession| api.app.trees.own(s);
+    api.registry.look(jobs, own, now_ms());
+}
+
+/// Looks at what this host shows of its sessions, off the runtime's threads.
+async fn look(api: &ApiState) {
+    let api = api.clone();
+    if let Err(e) = spawn_blocking(move || look_at_host(&api)).await {
+        tracing::warn!(error = %e, "sessions not looked at");
     }
 }
 

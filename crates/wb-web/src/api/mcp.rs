@@ -4,8 +4,7 @@
 //! reads what `/v1/sessions` and `/v1/observed` read, and what `/v1/usage` was sent; no method reaches an action of the hub or the registry.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
 
 use axum::Json;
 use axum::Router;
@@ -19,14 +18,14 @@ use wb_proto::journal::{EventBody, JournalEvent};
 use wb_proto::state::{State as SessionState, derive};
 
 use super::sessions::replay;
-use super::{Api, ApiState, Read};
+use super::{ApiState, Read, look};
 use crate::AppState;
 use crate::http::{ApiError, Body};
 use crate::hub::HubStatus;
 use crate::observed::{
-    Background, ObservedSession, PendingKind as ObsPending, Work, above_live, excerpt,
+    Background, Is, ObservedSession, PendingKind as ObsPending, Status, Work, above_live, excerpt,
 };
-use crate::queue::{self, Job, JobState};
+use crate::queue;
 use crate::util::{now_ms, rfc3339};
 
 /// The protocol versions `initialize` agrees to, newest first.
@@ -91,7 +90,7 @@ fn failure(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-async fn answer(api: &Api, id: &Value, msg: &Map<String, Value>) -> Value {
+async fn answer(api: &ApiState, id: &Value, msg: &Map<String, Value>) -> Value {
     let app = &api.app;
     let params = msg.get("params").and_then(Value::as_object);
     match msg.get("method").and_then(Value::as_str) {
@@ -122,6 +121,9 @@ async fn answer(api: &Api, id: &Value, msg: &Map<String, Value>) -> Value {
                 Some(Value::Object(args)) => args.clone(),
                 Some(_) => return failure(id, -32602, "arguments must be an object"),
             };
+            if matches!(name, Some("agents" | "agent")) {
+                look(api).await;
+            }
             let text = match name {
                 Some("agents") => match include_ended(&args) {
                     Ok(ended) => agents(app, ended),
@@ -310,9 +312,11 @@ fn put_background(m: &mut Map<String, Value>, b: &Background) {
     m.insert("background".into(), bm.into());
 }
 
-/// One session of a list, with what sorts it: ended last, then by last activity.
+/// One session of a list, with what sorts it: ended last, then by how it stands, then by
+/// last activity.
 struct Entry {
     ended: bool,
+    is: Is,
     last: u64,
     fields: Map<String, Value>,
 }
@@ -401,18 +405,79 @@ fn hub_entry(
             .map(|e| e.message.as_str())
     });
     put(&mut m, "last_error", error, FIELD_MAX);
+    let status = match own.and_then(|o| o.status.clone()) {
+        Some(status) if !matches!(status.state, Is::Ended) && !says_more(state) => status,
+        _ => hub_stands(s, state, pending.map(|p| (p.title.as_str(), p.ts)), error),
+    };
+    put_status(&mut m, &status);
     Some(Entry {
         ended: !s.alive,
+        is: status.state,
         last: s.updated_at,
         fields: m,
     })
+}
+
+/// Whether the hub knows more of a session in `state` than its own harness reports.
+fn says_more(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::WaitingPermission
+            | SessionState::WaitingInput
+            | SessionState::Error
+            | SessionState::Detached
+            | SessionState::Exited
+    )
+}
+
+/// How a hub session stands by what the hub alone knows.
+fn hub_stands(
+    s: &Summary,
+    state: SessionState,
+    asks: Option<(&str, u64)>,
+    error: Option<&str>,
+) -> Status {
+    let reason = |what: &str| Some(line(what, FIELD_MAX));
+    let (is, reason) = match state {
+        SessionState::WaitingPermission | SessionState::WaitingInput => {
+            (Is::NeedsYou, asks.and_then(|(title, _)| reason(title)))
+        }
+        SessionState::Error => {
+            let what = format!("its last turn failed: {}", error.unwrap_or("an error"));
+            (Is::Stalled, reason(&what))
+        }
+        SessionState::Running => (Is::Working, None),
+        SessionState::Detached | SessionState::Exited => (Is::Ended, None),
+        SessionState::Done | SessionState::Idle | SessionState::Background => (Is::Unsaid, None),
+    };
+    Status {
+        state: is,
+        since: asks.map_or(s.updated_at, |(_, at)| at),
+        reason,
+        ids: Vec::new(),
+        place: None,
+    }
+}
+
+fn put_status(m: &mut Map<String, Value>, s: &Status) {
+    let mut sm = Map::new();
+    sm.insert("state".into(), json!(s.state));
+    sm.insert("since".into(), rfc3339(s.since).into());
+    put(&mut sm, "reason", s.reason.as_deref(), FIELD_MAX);
+    if !s.ids.is_empty() {
+        sm.insert("for".into(), json!(s.ids));
+    }
+    if let Some(place) = s.place {
+        sm.insert("place".into(), place.into());
+    }
+    m.insert("status".into(), sm.into());
 }
 
 /// What is known of the sessions beside their records, by the id of an observed one.
 struct Around<'a> {
     helpers: HashMap<&'a str, Vec<&'a str>>,
     work: HashMap<String, Work>,
-    queue: HashMap<&'a str, Vec<Value>>,
+    queue: HashMap<String, Vec<Value>>,
 }
 
 impl<'a> Around<'a> {
@@ -420,12 +485,20 @@ impl<'a> Around<'a> {
         let work = (app.observed.as_ref())
             .map(|o| o.registry.work())
             .unwrap_or_default();
-        let jobs = (app.cfg.jobs_dir.as_ref())
-            .map(|dir| queue::jobs(dir, Path::new("/proc"), now_ms()))
+        let jobs = (app.observed.as_ref())
+            .map(|o| o.registry.jobs())
             .unwrap_or_default();
+        let sessions: Vec<&ObservedSession> = observed.iter().collect();
+        let mut queue: HashMap<String, Vec<Value>> = HashMap::new();
+        for w in queue::waiting(&jobs, &app.cfg.host, &sessions, |id| work.get(id)) {
+            let holders: Vec<&str> = w.holders.iter().map(String::as_str).collect();
+            let text = format!("the {} lane", w.lane);
+            let entry = wait("queue", &holders, Some(w.since), Some(&text));
+            queue.entry(w.id).or_default().push(entry);
+        }
         Around {
             helpers: helpers(observed),
-            queue: queued(&jobs, &app.cfg.host, observed, &work),
+            queue,
             work,
         }
     }
@@ -504,71 +577,6 @@ fn activity_of(work: &Work, now: u64) -> Value {
     m.into()
 }
 
-/// Which sessions wait in the queue of this host, and for whose jobs. A job names its
-/// session, but not which of its agents gave it: that is the one whose command was open
-/// when the job came, the newest if there are several. A job without one was left in the
-/// background, and is waited for only by a session whose turn is over.
-fn queued<'a>(
-    jobs: &[Job],
-    host: &str,
-    observed: &'a [ObservedSession],
-    work: &HashMap<String, Work>,
-) -> HashMap<&'a str, Vec<Value>> {
-    let of = |job: &Job| {
-        let all = observed
-            .iter()
-            .filter(|o| o.host == host && o.ended_at.is_none());
-        let own: Vec<_> = all.filter(|o| o.session_id == job.session).collect();
-        own
-    };
-    let top = |own: &[&'a ObservedSession]| own.iter().copied().find(|o| o.is_top_level());
-    let mut lanes: BTreeMap<(&'a str, &str), (&str, u64)> = BTreeMap::new();
-    for job in jobs.iter().filter(|j| j.state == JobState::Waiting) {
-        let own = of(job);
-        let given = |o: &&'a ObservedSession| {
-            let open = work.get(&o.id)?.open.iter().filter(|c| c.is_command());
-            open.map(|c| c.since)
-                .filter(|at| *at < job.since() + 1000)
-                .max()
-        };
-        let who = (own.iter().copied())
-            .filter_map(|o| Some((given(&o)?, o)))
-            .max_by_key(|(at, _)| *at)
-            .map(|(_, o)| o)
-            .or_else(|| top(&own).filter(|o| turn_is_over(o.state)));
-        if let Some(who) = who {
-            // The jobs come oldest first.
-            let lane = (who.id.as_str(), job.lane.as_str());
-            lanes.entry(lane).or_insert((&job.session, job.since()));
-        }
-    }
-    let mut waits: HashMap<&str, Vec<Value>> = HashMap::new();
-    for ((id, lane), (session, since)) in lanes {
-        let mut holders: Vec<&str> = Vec::new();
-        for job in jobs
-            .iter()
-            .filter(|j| j.state == JobState::Running && j.lane == lane && j.session != session)
-        {
-            if let Some(o) = top(&of(job))
-                && !holders.contains(&o.id.as_str())
-            {
-                holders.push(&o.id);
-            }
-        }
-        let text = format!("the {lane} lane");
-        let entry = waits.entry(id).or_default();
-        entry.push(wait("queue", &holders, Some(since), Some(&text)));
-    }
-    waits
-}
-
-fn turn_is_over(state: SessionState) -> bool {
-    matches!(
-        state,
-        SessionState::Done | SessionState::Idle | SessionState::Background
-    )
-}
-
 /// The workers of each session that are not done yet, by the session's id, the oldest
 /// first. One whose own workers are not done is not either.
 fn helpers(observed: &[ObservedSession]) -> HashMap<&str, Vec<&str>> {
@@ -578,7 +586,8 @@ fn helpers(observed: &[ObservedSession]) -> HashMap<&str, Vec<&str>> {
     let mut found: HashMap<&str, Vec<&ObservedSession>> = HashMap::new();
     for o in by_id.values() {
         let mut at = *o;
-        if at.ended_at.is_some() || matches!(at.state, SessionState::Done | SessionState::Idle) {
+        let is = at.status.as_ref().map(|s| s.state);
+        if matches!(is, None | Some(Is::Unsaid | Is::Ended)) {
             continue;
         }
         while busy.insert(at.id.as_str())
@@ -639,6 +648,9 @@ fn observed_entry(s: &ObservedSession, around: &Around) -> Entry {
         ObsPending::Permission => ("a permission", p.at),
         ObsPending::Question => ("a question", p.at),
     });
+    if let Some(status) = &s.status {
+        put_status(&mut m, status);
+    }
     around.put(&mut m, Some(&s.id), s.state, asks);
     put_helpers(&mut m, s.state, around.helpers.get(s.id.as_str()));
     if let Some(p) = &s.pending {
@@ -687,6 +699,7 @@ fn observed_entry(s: &ObservedSession, around: &Around) -> Entry {
     Entry {
         ended: s.ended_at.is_some(),
         last: s.last_at,
+        is: s.status.as_ref().map_or(Is::Unsaid, |s| s.state),
         fields: m,
     }
 }
@@ -759,8 +772,8 @@ fn agents(app: &AppState, include_ended: bool) -> String {
     Value::Object(doc).to_string()
 }
 
-/// Live ones first, then by last activity, newest first; a session counts as active as
-/// those below it, and stands before them, so that a cut never takes it first.
+/// Live ones first, in the order of [`Is`], then by last activity, newest first; a session
+/// counts as those below it do, and stands before them, so that a cut never takes it first.
 fn ordered(all: Vec<Entry>) -> Vec<Entry> {
     let named = |e: &Entry, key: &str| e.fields.get(key)?.as_str().map(str::to_owned);
     let at: HashMap<_, _> = (all.iter().enumerate())
@@ -770,16 +783,17 @@ fn ordered(all: Vec<Entry>) -> Vec<Entry> {
         .map(|e| at.get(&named(e, "parent")?).copied())
         .collect();
     let mut keys: Vec<_> = (all.iter())
-        .map(|e| (e.ended, Reverse(e.last), 0))
+        .map(|e| (e.ended, e.is, Reverse(e.last), 0))
         .collect();
     for (i, e) in all.iter().enumerate() {
         let (mut seen, mut last) = (HashSet::from([i]), i);
         while let Some(above) = up[last].filter(|i| seen.insert(*i)) {
             keys[above].0 &= e.ended;
-            keys[above].1 = keys[above].1.min(Reverse(e.last));
+            keys[above].1 = keys[above].1.min(e.is);
+            keys[above].2 = keys[above].2.min(Reverse(e.last));
             last = above;
         }
-        keys[i].2 = seen.len();
+        keys[i].3 = seen.len();
     }
     let mut both: Vec<_> = keys.into_iter().zip(all).collect();
     both.sort_by_key(|(key, _)| *key);
@@ -985,6 +999,7 @@ mod tests {
         let fields = json!({"id": id, "parent": parent, "last_prompt": text, "last_message": text});
         Entry {
             ended,
+            is: Is::Unsaid,
             last,
             fields: fields.as_object().unwrap().clone(),
         }
