@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { dpage, settled } from '../daemon.mts';
+import { dpage, tidied } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
 import { artifactContent, artifactFrame, check, section, TMP, until } from '../shared.mts';
 
@@ -23,7 +23,7 @@ await section('An artifact reads the agenda, journal and due cards only as decla
   };
   const remove = async (p: Page) => {
     await p.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, made.splice(0));
-    await settled(p);
+    await tidied(p);
   };
   await withRecordService(async f => {
     const p = await dpage(true, { isolated: true });
