@@ -14,12 +14,12 @@ else {
       if (mode === 'expired') {
         const ctx = P.context();
         const [auth] = await Promise.all([
-          ctx.waitForEvent('page', { timeout: 5000 }),
-          ctx.waitForEvent('request', { predicate: r => r.isNavigationRequest() && r.url() === ORIGIN + '/api/info', timeout: 5000 }),
+          ctx.waitForEvent('page'),
+          ctx.waitForEvent('request', { predicate: r => r.isNavigationRequest() && r.url() === ORIGIN + '/api/info' }),
           P.getByRole('button', { name: 'Sign in', exact: true }).click(),
         ]);
         try {
-          await auth.waitForURL(/\/oauth2\/sign_in$/, { timeout: 5000 });
+          await auth.waitForURL(/\/oauth2\/sign_in$/);
           check('Sign-in opens the mounted protected route and follows the proxy’s redirect', (await auth.locator('body').innerText()).trim() === 'signed in');
         } finally { await auth.close(); }
       }

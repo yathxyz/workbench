@@ -25,7 +25,6 @@ const closeCard = async (p: Page, id: string) => {
 
 await section('One removal undo restores a folder, a page, their arrangement and their board contents', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const text = '# Heading\nContent stays on the board.\n\n# Heading\nContent stays on the board.';
     const note = { ...page('note', 210, 220, 'folder'), text, anchors: [{ id: 'keep-anchor', label: 'heading', pos: 2 }], tags: ['reading'] };
@@ -87,7 +86,6 @@ await section('One removal undo restores a folder, a page, their arrangement and
 
 await section('The close button records one device-local undo, not a way to rewrite an adopted board', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await open(p, board({ left: page('left', 90, 150), right: page('right', 570, 150) }));
     await closeCard(p, 'left'); await closeCard(p, 'right');
@@ -109,7 +107,6 @@ await section('The close button records one device-local undo, not a way to rewr
 
 await section('Card undo keeps the Board and scratch-overlay positions apart', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const overlay = page('overlay-card', 650, 220);
     await open(p, board({ [overlay.id]: overlay }));

@@ -4,7 +4,7 @@ import { dpage, H } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
 await section('A pending file destination survives splitting and parking before its frame opens', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(6000);
+  const p = await dpage(true, { isolated: true });
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-pending-point-'));
   const file = (name: string) => `${path.basename(folder)}/${name}.md`;
   const slow = file('slow'), other = file('other');

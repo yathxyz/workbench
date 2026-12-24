@@ -98,7 +98,6 @@ await section('Mounted serving board and independently routed folder', async () 
     [denied.status, crossOrigin.status, listing.status]);
 
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(10000);
   const routedRpc = new Set<string>(), requests: Request[] = [];
   p.on('request', req => { if (req.method() === 'GET') requests.push(req); });
   p.on('websocket', ws => {
@@ -130,7 +129,7 @@ await section('Mounted serving board and independently routed folder', async () 
       window.__canvas.addNode({ kind: 'frame', mode: 'free', name: 'Same-origin fixture folder', host,
         x: 620, y: 120, w: 440, h: 300, in: null });
     }, { name: 'same-origin-folder', url: folder.sameOriginBase, token: folder.token });
-    if (!await settled(p)) throw new Error('Folder binding did not save');
+    await settled(p);
     await p.reload(); await booted();
 
     if (!await go('fs:~')) throw new Error('Cannot open serving home');

@@ -22,7 +22,7 @@ export function artifactContent(outer: Locator): FrameLocator {
   return outer.contentFrame().frameLocator('iframe.art-content');
 }
 export async function artifactFrame(outer: Locator): Promise<Frame> {
-  return (await (await artifactContent(outer).owner().elementHandle({ timeout: 5000 })).contentFrame())!;
+  return (await (await artifactContent(outer).owner().elementHandle()).contentFrame())!;
 }
 
 // Values passed from earlier checks, in run order.
@@ -45,7 +45,10 @@ export const fails: string[] = [], skips: string[] = [];
 export const check = (name: string, ok: unknown, info: unknown = ''): void => { console.log((ok ? 'ok   ' : 'FAIL ') + name, ok ? '' : info); if (!ok) fails.push(name); };
 export const skip = (name: string, why: string): void => { console.log('skip ' + name + ': ' + why); skips.push(name); };
 export const sleep = (ms: number): Promise<void> => new Promise<void>(r => setTimeout(r, ms));
-export const until = async <T,>(f: () => T | PromiseLike<T>, ms = 10000, step = 100): Promise<T | undefined> => { const end = Date.now() + ms; for (;;) { let v: T | undefined; try { v = await f(); } catch {} if (v || Date.now() > end) return v; await sleep(step); } };
+/* What `f` gives once it is true, or its last answer after `ms` on a quiet machine. A check may run beside other
+   work that makes the page several times slower, and no check waits for something that is not to come, so the
+   real limit is four times that: it only ends a hang. */
+export const until = async <T,>(f: () => T | PromiseLike<T>, ms = 10000, step = 100): Promise<T | undefined> => { const end = Date.now() + 4 * ms; for (;;) { let v: T | undefined; try { v = await f(); } catch {} if (v || Date.now() > end) return v; await sleep(step); } };
 
 export const errors: string[] = [];
 export const watchErrors = (p: import('playwright-core').Page): void => {

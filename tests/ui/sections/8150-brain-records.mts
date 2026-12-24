@@ -28,7 +28,7 @@ await section('Brain Records: search, explicit follows and device-local navigati
         devices.push(context);
         await context.route(`${new URL(RECORD_PROBE_URL).origin}/**`, route => { probes.push(route.request().url()); return route.abort(); });
       }
-      const p = await context.newPage(); p.setDefaultTimeout(5000); watchErrors(p);
+      const p = await context.newPage(); watchErrors(p);
       p.on('popup', popup => popups.push(popup));
       p.on('request', request => {
         if (new URL(request.url()).pathname.includes('/api/brain/') || request.url().startsWith(f.url + '/'))

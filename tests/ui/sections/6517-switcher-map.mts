@@ -3,7 +3,7 @@ import { dpage, newDaemonPage, ORIGIN, settled } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('The view switcher uses the live Edwin destination map', async () => {
-  const page = await dpage(true, { isolated: true }); page.setDefaultTimeout(5000);
+  const page = await dpage(true, { isolated: true });
   try {
     await page.evaluate(() => {
       const L = window.L;
@@ -61,7 +61,6 @@ await section('The view switcher uses the live Edwin destination map', async () 
 
 await section('Frame-free view completion follows board adoption while the prompt is open', async () => {
   const page = await newDaemonPage({ isolated: true });
-  page.setDefaultTimeout(5000);
   const id = 'completion-fixture', view = 'artifact:' + id, prefix = 'artifact:completion-';
   const artifact: ArtifactNode = { id, kind: 'artifact', name: 'Completion fixture', x: 0, y: 0, w: 200, h: 150,
     head: 'a'.repeat(64), capabilities: {}, db: { docs: {} } };

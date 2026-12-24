@@ -4,7 +4,7 @@ import { dpage, H } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('Rejected targets do not leave a full editor group parked or steal focus from newer navigation', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-rejected-'));
   const file = (name: string) => `${path.basename(folder)}/${name}.md`;
   const previous = file('previous'), excess = file('excess'), broken = file('broken');

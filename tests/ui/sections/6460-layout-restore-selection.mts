@@ -5,7 +5,7 @@ import { dpage, H, newDaemonPage, ORIGIN, ptyOf, sessions, settled } from '../da
 import { artifactContent, check, section, until } from '../shared.mts';
 
 await section('Cold layout restore maps the raw selected tab rather than the filtered index', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-selection-'));
   const file = `${path.basename(folder)}/selected.md`, content = 'The saved file is selected';
   const fileTab = { target: { kind: 'file', path: file }, pos: 4 };
@@ -54,7 +54,7 @@ await section('Cold layout restore maps the raw selected tab rather than the fil
 });
 
 await section('Cold panel restore only attaches its valid selected session incarnation', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const ownerPage = await newDaemonPage({ isolated: true });
   const panel = p.locator('#v-editor-layout .layout-panel');
   const ids = ['restore-a', 'restore-b', 'restore-c'].map(prefix => `${prefix}-${randomUUID()}`);

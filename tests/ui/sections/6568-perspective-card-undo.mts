@@ -3,7 +3,6 @@ import { check, section } from '../shared.mts';
 
 await section('Card undo keeps manual folders and Tags projections separate', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const folder: FrameNode = { id: 'folder', name: 'Manual folder', kind: 'frame', mode: 'free', shape: 'folder', x: 80, y: 80, w: 500, h: 340 };
   const note: PageNode = { id: 'note', kind: 'buffer', name: 'Note', x: 135, y: 140, w: 260, h: 160, in: folder.id, tags: ['reading'], text: 'Reading notes' };
   const peer: PageNode = { ...note, id: 'peer', name: 'Peer', x: 680, in: undefined };

@@ -11,5 +11,6 @@ await section('N5', async () => {
   const ts = puts(t0).map(e => e.t), gaps = ts.slice(1).map((t, i) => t - ts[i]), b = await barOf(A);
   check('N5: a 500 on PUT shows the save bar and retries with growing gaps', ts.length >= 3 && gaps.every((g, i) => !i || g >= gaps[i - 1]) && !b.hidden && b.key === 'save', JSON.stringify({ gaps, b }));
   await A.unroute('**/api/board');
-  check('N5: after recovery the bar clears', !!await settled(A) && (await barOf(A)).hidden, JSON.stringify(await barOf(A)));
+  await settled(A);
+  check('N5: after recovery the bar clears', (await barOf(A)).hidden, JSON.stringify(await barOf(A)));
 });

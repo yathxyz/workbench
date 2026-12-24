@@ -52,7 +52,7 @@ await section('Editor layout splits keep independent tabs, positions and geometr
   const context = await state.browser.newContext(options);
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-splits-'));
   try {
-    const p = await context.newPage(); p.setDefaultTimeout(6000);
+    const p = await context.newPage();
     const file = (name: string) => path.join(path.basename(folder), name + '.md');
     const shared = file('shared'), spare = file('spare'), sidebar = file('sidebar'), linked = file('linked');
     const lines = ['[read](./linked.md::3)\n', ...Array.from({ length: 180 }, (_, i) => `Entry ${i + 2}\n`)];
@@ -102,7 +102,7 @@ await section('Editor layout splits keep independent tabs, positions and geometr
     await waitFrame(p, 0, shared, leftPoint.pos, leftPoint.start);
     await waitFrame(p, 1, shared, rightPoint.pos, rightPoint.start);
 
-    const peer = await context.newPage(); peer.setDefaultTimeout(6000);
+    const peer = await context.newPage();
     await peer.goto(ORIGIN + '/'); await booted(peer); await show(peer);
     await waitFrame(peer, 0, shared, leftPoint.pos, leftPoint.start);
     await waitFrame(peer, 1, shared, rightPoint.pos, rightPoint.start);
@@ -153,7 +153,7 @@ await section('Editor layout splits keep independent tabs, positions and geometr
       await selected(p, 0).filter({ hasText: /linked\.md$/ }).count() === 1 && await selected(p, 1).filter({ hasText: /sidebar\.md$/ }).count() === 1, closed);
     await peer.close();
 
-    const device = await state.browser.newPage(options); device.setDefaultTimeout(6000);
+    const device = await state.browser.newPage(options);
     try {
       await device.goto(ORIGIN + '/'); await booted(device); await show(device);
       check('A different device starts without the other device’s splits or tabs',
@@ -165,7 +165,7 @@ await section('Editor layout splits keep independent tabs, positions and geometr
 });
 
 await section('Editor layout splits do not reload a live artifact iframe', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(6000);
+  const p = await dpage(true, { isolated: true });
   let id: string | undefined;
   try {
     await p.bringToFront();

@@ -55,13 +55,13 @@ await section('N89 end a finished session from its row', async () => {
 
     const dialog = page.locator('dialog.host-confirm:modal');
     await (await end()).click();
-    await dialog.waitFor({ timeout: 10000 });
+    await dialog.waitFor();
     const asked = await dialog.textContent();
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
     const kept = (await hub())?.alive;
     await (await end()).click();
-    await dialog.getByRole('button', { name: 'End session', exact: true }).click({ timeout: 10000 });
+    await dialog.getByRole('button', { name: 'End session', exact: true }).click();
     const over = await until(async () => { const s = await hub(); return s && !s.alive && s; }, 15000);
     const gone = await until(async () => !await (await end()).isVisible(), 5000);
     check('N89: End asks first, and then ends the program and keeps the conversation',

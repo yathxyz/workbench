@@ -19,7 +19,6 @@ const findSession = async (id: string) => (await sessions()).find(s => s.sid ===
 
 await section('Agents unsent prompts through hide and replacement', async () => {
   const p = await dpage(), one = 'draft_one_6413', two = 'draft_two_6413';
-  p.setDefaultTimeout(ms);
   const draft = p.locator('#mesh-detail .ag-in textarea');
   const open = async (sid: string) => {
     // The start API can acknowledge before this page receives the hub's session advertisement.
@@ -60,7 +59,6 @@ await section('Agents unsent prompts through hide and replacement', async () => 
 // Ended observations remain in the daemon's history. Run after the fresh-mesh checks.
 await section('Selected observed terminal through retarget and hide', async () => {
   const p = await dpage(), sid = 'draft_joined_6413', observation = 'draft-observed-6413';
-  p.setDefaultTimeout(ms);
   const terminal = p.locator('#mesh-detail .xterm-helper-textarea');
   const button = (name: string) => p.getByRole('button', { name, exact: true });
   const report = (kind: 'prompt' | 'end') => api('/events', 'POST', {
@@ -123,7 +121,6 @@ await section('Selected observed terminal through retarget and hide', async () =
 
 await section('Review answer and ink through hide', async () => {
   const p = await dpage();
-  p.setDefaultTimeout(ms);
   const open = (id: string) => p.evaluate(id => window.__canvas.openView(id), id);
   const card = p.locator('#rv-ckind'), answer = p.locator('#rv-typein'), ink = p.locator('#rv-ink');
   const hasInk = () => ink.evaluate(node => {
@@ -182,7 +179,7 @@ await section('Hidden observed terminal replies only to live protocol queries', 
     const id = await until(() => p.evaluate(key => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === key)?.id, observation));
     if (!id) throw new Error('Observed row missing');
     await p.evaluate(id => window.__canvas.openView('agents', { kind: 'observed', id }), id);
-    await p.getByRole('button', { name: 'Terminal', exact: true }).click({ timeout: 5000 });
+    await p.getByRole('button', { name: 'Terminal', exact: true }).click();
     const first = await until(() => sockets.find(s => openOf(s.packets)?.attach === id), 3500);
     if (!first) throw new Error('Explicit helper was not opened: ' + JSON.stringify(sockets.map(s => s.packets)));
     send(first.ws, { t: 'hello', epoch: 1, new: false, resumed: false, stream: 7, out: 10, replay: 'SNAPSHOT' + historical + '\x1b[?1004h' });

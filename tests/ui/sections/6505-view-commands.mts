@@ -3,7 +3,6 @@ import { check, section } from '../shared.mts';
 
 await section('Graph search, editor and outline controls use live Workbench commands', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const graph = p.locator('#v-graph'), card = p.locator('#g-card'), query = p.locator('#g-q');
     const open = (view: string) => p.evaluate(view => window.__canvas.openView(view), view);
@@ -51,7 +50,6 @@ await section('Graph search, editor and outline controls use live Workbench comm
 
 await section('Agents grouping and ended filters share controls and commands', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await p.evaluate(() => window.__canvas.openView('agents'));
     const byTask = p.locator('#mesh-by-task'), ended = p.locator('#mesh-ended');

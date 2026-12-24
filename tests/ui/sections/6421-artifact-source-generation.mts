@@ -31,7 +31,7 @@ await section('Artifact consent tracks edits before presentation refresh', async
     await p.waitForFunction(id => {
       const C = window.__canvas, n = C.S.nodes[id], replica = C.FR.Ed?.sync.buffers.get(n.buf);
       return !!n.buf && !C.FR.hold.has(id) && replica?.sver >= 0;
-    }, pageId!, { timeout: 8000 });
+    }, pageId!);
     cardId = await p.evaluate(id => {
       const C = window.__canvas, page = C.S.nodes[id];
       return C.AGENT_TOOLS.find((t: AgentTool) => t.name === 'tear_out_block').run({ page: page.name, block: 'note' }).then(() =>
@@ -113,7 +113,7 @@ await section('Artifact consent tracks a watched file and a publish', async () =
       await route.continue();
     });
     try {
-      const reading = p.waitForRequest(r => new URL(r.url()).pathname === '/api/cat' && new URL(r.url()).searchParams.get('path') === file, { timeout: 8000 });
+      const reading = p.waitForRequest(r => new URL(r.url()).pathname === '/api/cat' && new URL(r.url()).searchParams.get('path') === file);
       fs.writeFileSync(file, htmlB);
       fs.utimesSync(file, new Date(), new Date(Date.now() - 15000));
       await reading;

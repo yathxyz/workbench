@@ -4,7 +4,7 @@ import { H, newDaemonPage, ORIGIN, sessions } from '../daemon.mts';
 import { check, section, TMP, until } from '../shared.mts';
 
 await section('The borrowed composer retains epoch-bound drafts and unresolved submissions', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const sid = 'layout_acp_6458', unsent = 'An unsent panel draft', text = 'An acknowledged turn outside the replay window';
   const panel = p.locator('#v-editor-layout').getByRole('region', { name: 'Session panel' });
   const active = panel.locator('.layout-session:not([hidden])');

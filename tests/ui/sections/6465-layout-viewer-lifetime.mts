@@ -5,7 +5,6 @@ import { check, section, TMP, until } from '../shared.mts';
 
 await section('Editor layout releases dead parked viewers and disposes its mount lifetime', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const a = 'layout_lifetime_6465_a', b = 'layout_lifetime_6465_b';
   const layout = p.locator('#v-editor-layout');
   const panel = layout.locator('.layout-panel');

@@ -4,7 +4,7 @@ import { check, section, until } from '../shared.mts';
 import { ctx, dpage, H, ORIGIN, settled } from '../daemon.mts';
 
 await section('Editor binding', async () => {
-  const p = await dpage(); p.setDefaultTimeout(5000);
+  const p = await dpage();
   const a = 'editor-binding-a.md', b = 'editor-binding-b.md';
   const ap = path.join(H.notesDir, a), bp = path.join(H.notesDir, b);
   const ids: string[] = [];
@@ -104,7 +104,7 @@ await section('Editor binding', async () => {
 });
 
 await section('Read-only Editor binding', async () => {
-  const p = await ctx.newPage(); p.setDefaultTimeout(5000);
+  const p = await ctx.newPage();
   let id: string | undefined;
   try {
     await p.route('**/api/info', async r => {

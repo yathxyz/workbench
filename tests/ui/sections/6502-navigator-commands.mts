@@ -3,7 +3,6 @@ import { check, section, until } from '../shared.mts';
 
 await section('Navigator commands and native Ranger prefixes', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const frame = { kind: 'frame', mode: 'free', shape: 'folder', x: 0, y: 0, w: 340, h: 220 };
   const ref = { kind: 'ref', in: 'src', text: 'fixture', x: 20, y: 30, w: 160, h: 50 };
   const day = { kind: 'buffer', text: '', x: 20, y: 280, w: 300, h: 150 };

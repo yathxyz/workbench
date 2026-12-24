@@ -4,7 +4,6 @@ import { acpEvs, acpSent, toastOf } from '../acp.mts';
 
 await section('ACP composer keys are Edwin bindings, without taking native text input', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   let id: string | null = null;
   try {
     await p.bringToFront();

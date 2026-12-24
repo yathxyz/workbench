@@ -6,7 +6,6 @@ import { dpage, H, newTerm, settled } from '../daemon.mts';
 await section('User focus during a delayed canvas jump', async () => {
   // The warm-camera case installs a clock, which applies to the whole context.
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const ids: string[] = [], files: string[] = [];
   const file = (name: string) => {
     const buf = `focus-intent-${name}.md`, f = path.join(H.notesDir, buf);

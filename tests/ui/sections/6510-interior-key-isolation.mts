@@ -3,7 +3,6 @@ import { dpage, settled, termText } from '../daemon.mts';
 
 await section('A real PTY and an opaque artifact own their typing, except for leader handoff', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const ids: string[] = [];
   const view = p.locator('body');
   const leader = p.locator('#which-key');

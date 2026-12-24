@@ -4,7 +4,6 @@ import { check, section, until } from '../shared.mts';
 
 await section('Review commands preserve grading, history and typed answers', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const cards = ['A', 'B', 'C'].map((front, i) => basic(i + 1, front, 'answer r2'));
   const id = (front: string) => cards.find(c => c.props.front === front)!.id;
   const brain = new ReviewBrain(cards), writes = brain.reviews;

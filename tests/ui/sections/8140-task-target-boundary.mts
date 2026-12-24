@@ -3,7 +3,6 @@ import { check, section } from '../shared.mts';
 
 await section('Task navigation validates frame-local data before leaving the source or reading Brain', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await p.evaluate(() => window.__canvas.openView('editor', { kind: 'scratch', id: 'Task handoff boundary' }));
     const requests: string[] = [];

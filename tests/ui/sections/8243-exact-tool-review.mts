@@ -7,7 +7,6 @@ type Body<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'> : n
 
 await section('Reviews use the exact captured file, tool occurrence and journal token', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const sid = 'exact_review_8243', epoch = Date.now(), cwd = '/review-fixture';
   const info: AcpInfo = { sid, cwd, kind: 'acp', createdAt: epoch, updatedAt: epoch, host: H.host, alive: true,
     viewers: 0, fault: null, state: 'idle', acp: { activity: 'none', agent: 'fixture', agentSessionId: sid + '_agent',

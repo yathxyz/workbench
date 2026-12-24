@@ -58,7 +58,6 @@ async function read(p: Page) {
 
 await section('Artifact removal undo preserves and flushes an authoritative empty store', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const server = { docs: { ...onlyDoc } }, writes = await open(p, board(onlyDoc), server);
     const now = new Date();
@@ -85,7 +84,6 @@ declare global { interface Window { __undoDbRead: { parsed: boolean; release: ()
 for (const transition of ['undo', 'adoption'] as const) {
   await section(`Artifact ${transition} cannot import a DB response from before the transition`, async () => {
     const p = await newDaemonPage({ isolated: true });
-    p.setDefaultTimeout(5000);
     try {
       // Hold the first real fixture response after parsing, when an abort can no longer prevent it from resolving.
       await p.addInitScript(dbUrl => {

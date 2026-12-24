@@ -2,7 +2,7 @@ import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
 await section('The Edwin process report is a read-only view, not session control', async () => {
-  const p = await newDaemonPage({ isolated: true }); p.setDefaultTimeout(5000);
+  const p = await newDaemonPage({ isolated: true });
   const named = 'name:*Process List*', draft = 'A user owns this 8254 draft';
   const report = p.locator('#v-editor:not([hidden]) .edwin-frame');
   const header = /^Process\s+PID\s+Status\s+Buffer\s+Shell\s+Session\s+Command/m;

@@ -21,9 +21,8 @@ async function homeFixture() {
 }
 
 async function boot(p: Page) {
-  p.setDefaultTimeout(timeout);
-  await p.goto(ORIGIN, { timeout });
-  await p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online, null, { timeout });
+  await p.goto(ORIGIN);
+  await p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online);
 }
 
 await section('Editor layout browses real files without making cards', async () => {
@@ -53,13 +52,13 @@ await section('Editor layout browses real files without making cards', async () 
       JSON.stringify(Object.keys(window.__canvas.S.nodes).sort()) === JSON.stringify(ids), before));
 
     await button(p, 'Parent directory').click();
-    await Promise.all([p.waitForRequest(r => isSlow(new URL(r.url())), { timeout }), button(p, 'slow').click()]);
+    await Promise.all([p.waitForRequest(r => isSlow(new URL(r.url()))), button(p, 'slow').click()]);
     await status(p).filter({ hasText: 'Loading files…' }).waitFor();
     await button(p, 'Parent directory').click();
     await button(p, 'project').click();
     await button(p, 'notes.txt').waitFor();
     release();
-    await p.waitForFunction(slow => window.__canvas.rgFsList(slow).some((entry: RgEntry) => entry.name === 'stale.txt'), slow, { timeout });
+    await p.waitForFunction(slow => window.__canvas.rgFsList(slow).some((entry: RgEntry) => entry.name === 'stale.txt'), slow);
     check('a slow directory response cannot replace a newer listing', await location(p) === project && await button(p, 'stale.txt').count() === 0);
 
     await button(p, 'Parent directory').click();
@@ -71,8 +70,8 @@ await section('Editor layout browses real files without making cards', async () 
     await button(p, 'Retry').click();
     await status(p).filter({ hasText: 'This directory is empty.' }).waitFor();
 
-    await p.reload({ timeout });
-    await p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
+    await p.reload();
+    await p.waitForFunction(() => window.__canvas?.BOOTED);
     await showLayout(p);
     await status(p).filter({ hasText: 'This directory is empty.' }).waitFor();
     check('the sidebar restores its last directory on this device', await location(p) === missing);

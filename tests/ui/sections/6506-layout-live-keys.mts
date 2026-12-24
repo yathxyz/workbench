@@ -3,7 +3,6 @@ import { artifactContent, check, section, until } from '../shared.mts';
 
 await section('Layout chords run in layout text frames, not a terminal or sandbox', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const root = p.locator('#v-editor-layout'), groups = root.locator('.layout-group');
   const active = root.locator('.layout-group[data-active=true]'), sidebar = root.locator('.layout-sidebar');
   const sessions = root.getByRole('region', { name: 'Session panel' });

@@ -12,7 +12,6 @@ const arrow: ArrowShape = { id: 'arrow', type: 'arrow', seed: 2, color: 'ink', x
 const line: Stroke = { id: 'line', owner: sketch.id, size: 2, sim: true, color: 'ink', pts: [[23, 45, 0.3], [60, 53, 0.5], [90, 60, 0.8]] };
 
 async function openBoard(p: Page) {
-  p.setDefaultTimeout(5000);
   const json = { v: 5, nodes: { folder, sketch, note }, side: false, cam: { x: 0, y: 0, z: 1 }, views: {}, edges: [], strokes: [line], shapes: [box, arrow] };
   const headers = { etag: '"geometry-identity-undo"', 'x-workbench-board-scope': 'geometry-identity-undo' };
   await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET' ? { json, headers } : { status: 204, headers }));

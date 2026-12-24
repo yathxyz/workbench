@@ -4,7 +4,7 @@ import { dpage, H } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
 await section('A delayed split restore cannot replace a newer group’s editor or take its focus', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(6000);
+  const p = await dpage(true, { isolated: true });
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-split-race-'));
   const file = (name: string) => path.join(path.basename(folder), name + '.md');
   const restored = file('restored'), current = file('current'), newer = file('newer');

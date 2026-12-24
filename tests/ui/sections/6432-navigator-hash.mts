@@ -14,15 +14,15 @@ await section('Navigator preserves spaces in filesystem addresses', async () => 
       fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, name), 'Sample content');
     }
     const selected = (key: string) => until(() => p.evaluate(key => document.querySelector<HTMLElement>('#rg-cur .rg-row.on')?.dataset.key === key, key), timeout, 25);
-    await p.goto(ORIGIN + '/#' + encodeURI('fs:' + restored), { timeout });
-    await p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
-    await p.reload({ timeout });
-    await p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
+    await p.goto(ORIGIN + '/#' + encodeURI('fs:' + restored));
+    await p.waitForFunction(() => window.__canvas?.BOOTED);
+    await p.reload();
+    await p.waitForFunction(() => window.__canvas?.BOOTED);
     check('reload restores a real directory with leading and trailing spaces in its name', await selected('fs:' + restored + '/restored.txt'), p.url());
 
-    await p.locator('#v-ranger').focus({ timeout });
+    await p.locator('#v-ranger').focus();
     await p.keyboard.press('g'); await p.keyboard.press('a');
-    await p.locator('#ask-in').fill('  fs:' + entered, { timeout });
+    await p.locator('#ask-in').fill('  fs:' + entered);
     await p.keyboard.press('Enter');
     check('the address prompt accepts padding before the relation but keeps spaces in the path',
       await selected('fs:' + entered + '/entered.txt') && await p.evaluate(addr => decodeURIComponent(location.hash.slice(1)) === addr, 'fs:' + entered), p.url());
@@ -36,8 +36,8 @@ await section('A superseded hash event cannot take over the Navigator', async ()
       path: new URL(r.request().url()).searchParams.get('path'), entries: [{ name: 'first.txt', dir: false }, { name: 'kept.txt', dir: false }],
     } }));
     await p.route(u => u.origin + u.pathname === ORIGIN + '/api/cat', r => r.fulfill({ json: { text: '' } }));
-    await p.goto(ORIGIN + '/#fs:/current', { timeout });
-    await p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
+    await p.goto(ORIGIN + '/#fs:/current');
+    await p.waitForFunction(() => window.__canvas?.BOOTED);
     for (const replace of [true, false]) {
       const result = await p.evaluate(async replace => {
         window.__canvas.goAddr('fs:/current');

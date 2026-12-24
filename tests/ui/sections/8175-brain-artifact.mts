@@ -27,7 +27,6 @@ await section('An artifact reads the agenda, journal and due cards only as decla
   };
   await withRecordService(async f => {
     const p = await dpage(true, { isolated: true });
-    p.setDefaultTimeout(5000);
     const reads = () => f.log.filter(({ path }) => ['/v1/agenda', '/v1/journal', '/v1/due'].includes(path)).length;
     try {
       await p.evaluate(async path => { await window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'artifact_from_file').run({ path }); }, file);

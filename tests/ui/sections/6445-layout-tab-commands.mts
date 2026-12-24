@@ -11,10 +11,10 @@ await section('Layout tab commands use the live Edwin map', async () => {
     check('Opening the same target selects its existing tab', await group.getByRole('tab').count() === 2 && await chosen.innerText() === 'alpha');
     await p.evaluate(() => { const L = window.L; L.call('define-key', [L.get('wb-editor-layout-map'), 'C-c n', L.intern('wb-layout-next-tab')]); });
     await p.keyboard.press('Control+c'); await p.keyboard.press('n');
-    await chosen.filter({ hasText: 'beta' }).waitFor({ timeout: 5000 });
+    await chosen.filter({ hasText: 'beta' }).waitFor();
     check('A binding changed in Edwin selects the other Workbench tab', await chosen.innerText() === 'beta');
     await p.keyboard.press('Control+x'); await p.keyboard.press('t'); await p.keyboard.press('0');
-    await chosen.filter({ hasText: 'alpha' }).waitFor({ timeout: 5000 });
+    await chosen.filter({ hasText: 'alpha' }).waitFor();
     check('The Edwin close-tab sequence closes only the current tab and retires its empty scratch',
       await group.getByRole('tab').count() === 1 && await p.evaluate(() =>
         !window.Ed.E.buffers.some(b => b.name === '*scratch beta*') && window.Ed.E.buffers.some(b => b.name === '*scratch alpha*')));

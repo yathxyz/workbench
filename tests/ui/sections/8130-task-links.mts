@@ -35,7 +35,6 @@ await section('Task links and frame Scheme navigate only to an exact Brain task'
     const md = makeSource('md', upcoming), org = makeSource('org', now);
 
     const p = page = await newDaemonPage({ isolated: true });
-    p.setDefaultTimeout(5000);
     const daemonBrain: string[] = [], popups: Page[] = [];
     p.on('popup', popup => popups.push(popup));
     p.on('websocket', ws => {

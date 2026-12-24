@@ -4,7 +4,6 @@ import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact keyboard handoff belongs to the focused layout group', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const root = p.locator('#v-editor-layout');
   const groups = root.getByRole('region', { name: 'Editor group' });
   const left = groups.nth(0), right = groups.nth(1);

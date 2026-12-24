@@ -23,7 +23,6 @@ await section('Linked task captures and source visits', async () => {
     const on = await harnessCtl('brain ' + JSON.stringify({ url: brain.url, tokenFile }));
     if (on?.event !== 'restarted' || on.what !== 'brain') throw new Error('harness did not enable brain');
     const tab = p = await dpage(true, { isolated: true });
-    tab.setDefaultTimeout(5000);
     await tab.waitForFunction(() => window.__perf?.frame?.online);
     const open = (view: string, target?: Record<string, string | number>) =>
       tab.evaluate(([id, address]) => window.__canvas.openView(id, address), [view, target] as const);

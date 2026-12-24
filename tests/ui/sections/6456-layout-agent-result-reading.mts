@@ -6,7 +6,6 @@ import { check, section, TMP, until } from '../shared.mts';
 
 await section('Editor layout acknowledges a borrowed ACP result only when it can be read', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'layout-agent-reading-'));
   const file = path.join(path.basename(dir), 'work.md');
   const sid = 'layout_acp_6456';

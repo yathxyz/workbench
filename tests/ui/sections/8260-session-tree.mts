@@ -26,7 +26,7 @@ await section('Read the exact observed worker, without attaching', async () => {
     message('user', [{ type: 'tool_result', tool_use_id, content, is_error }], extra);
   const append = (file: string, ...records: unknown[]) => fs.appendFileSync(file, records.map(x => JSON.stringify(x) + '\n').join(''));
   const row = (n: number) => `.at-row[data-id="${n}"]`, helper = '.at-row[data-kind=agent]';
-  const point = (n: number | string) => page.locator((typeof n === 'string' ? n : row(n)) + '[aria-selected=true]').waitFor({ timeout: 6000 });
+  const point = (n: number | string) => page.locator((typeof n === 'string' ? n : row(n)) + '[aria-selected=true]').waitFor();
   const press = async (...keys: string[]) => { for (const key of keys) await page.keyboard.press(key); };
   try {
     fs.mkdirSync(children, { recursive: true });

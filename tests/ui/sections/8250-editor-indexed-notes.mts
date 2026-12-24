@@ -4,7 +4,7 @@ import { check, section } from '../shared.mts';
 import { dpage, H } from '../daemon.mts';
 
 await section('Editor journal and indexed unlinked mentions', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'indexed-editor-')), scope = path.basename(dir);
   const note = `${scope}/Meridian (field notes).md`, source = `${scope}/expedition.md`, gone = `${scope}/vanished.md`;
   const ignored = `${scope}/.private/unindexed.md`, title = `Meridian-${scope}`, alias = `Beacon-${scope}`;
@@ -79,7 +79,7 @@ await section('Editor journal and indexed unlinked mentions', async () => {
 });
 
 await section('Indexed mention selection and wire limits', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'mention-bounds-')), scope = path.basename(dir);
   const note = `${scope}/beacon.md`, source = `${scope}/log.md`, title = `Beacon-${scope}`;
   const line = `${'a'.repeat(800)} ${title} ${'z'.repeat(800)}`, lines = Array.from({ length: 85 }, (_, i) => `${line} ${i}`);

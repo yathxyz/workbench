@@ -44,7 +44,7 @@ await section('Brain Tasks', async () => {
     const before = await api(PREFIX + 'tasks');
     check('Brain Tasks: the shared harness started without any brain configuration', (await before.json()).code === 'brain_not_configured');
     async function openTasks() {
-      const p = await dpage(); pages.push(p); p.setDefaultTimeout(8000);
+      const p = await dpage(); pages.push(p);
       previousView ??= await p.evaluate(() => document.body.dataset.view);
       await p.evaluate(() => window.__canvas.setView('tasks'));
       return p;

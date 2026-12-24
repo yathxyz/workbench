@@ -3,7 +3,6 @@ import { check, section } from '../shared.mts';
 
 await section('The palette uses its live map and command identities', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const headers = { etag: '"palette-live"', 'x-workbench-board-scope': 'palette-live-fixture' };
     await p.route('**/api/board', r => r.fulfill(r.request().method() === 'GET'

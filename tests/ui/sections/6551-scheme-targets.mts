@@ -32,7 +32,7 @@ function fromFrame(p: Page, source: string) {
 }
 
 await section('Frame-local Scheme opens every built-in view on its requested data', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const ids: string[] = [], observations: string[] = [];
   const notes = fixtureNotes();
   const noteName = 'Navigation reference', noteText = 'Mark the delivery route before noon.';
@@ -175,7 +175,7 @@ await section('Frame-local Scheme opens every built-in view on its requested dat
 });
 
 await section('An artifact view opened by Scheme still awaits host permission', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const ids: string[] = [];
   const notes = fixtureNotes();
   const html = `<button id="write">Save fixture receipt</button><output id="result">Ready</output>

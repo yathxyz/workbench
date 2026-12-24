@@ -99,7 +99,7 @@ await section('N77', async () => {
     const box = D.locator('#mesh-detail .mesh-steer'), says = (words: RegExp) => until(async () => { const t = await box.textContent(); return words.test(t || '') && t; }, 8000);
     const noMod = await says(/Cannot be messaged from here: no running Claude Code/), closed = await box.locator('form').isHidden();
     await steer([]);
-    await box.locator('form').waitFor({ state: 'visible', timeout: 8000 });
+    await box.locator('form').waitFor({ state: 'visible' });
     await box.locator('textarea').fill('use tabs\nplease'); await box.locator('textarea').press('j');
     await box.locator('button').click();
     const queued = await says(/pleasej.*queued/s), cleared = await box.locator('textarea').inputValue();
@@ -118,7 +118,7 @@ await section('N77', async () => {
     await D.locator('.mesh-row', { hasText: 'explorer' }).click();
     await until(async () => /explorer/.test(await D.locator('#mesh-detail h3').textContent() || ''));
     await D.locator('.mesh-row', { hasText: 'test it' }).click();
-    await box.locator('form').waitFor({ state: 'visible', timeout: 8000 });
+    await box.locator('form').waitFor({ state: 'visible' });
     const kept = await box.locator('textarea').inputValue();
     await box.locator('button').click();
     await says(/once.*queued/s);

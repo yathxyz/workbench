@@ -47,7 +47,7 @@ await section('Independent clients share a seed through the first-save race and 
       && !!first.headers.get(scopeHeader) && first.headers.get(scopeHeader) === afterRestart.headers.get(scopeHeader)
       && [...before, ...reloaded].every(key => key === before[0]), { before, reloaded });
     await Promise.all(pages.map((page, i) => moveCard(page, 25 + i * 10)));
-    const firstWrites = pages.map(page => page.waitForResponse(r => r.url() === url && r.request().method() === 'PUT', { timeout: 5000 }));
+    const firstWrites = pages.map(page => page.waitForResponse(r => r.url() === url && r.request().method() === 'PUT'));
     gate.release();
     await Promise.all(pages.map(page => page.clock.fastForward(750)));
     const writes = await Promise.all(firstWrites), codes = writes.map(r => r.status());
@@ -128,7 +128,7 @@ for (const scenario of ['rpc', 'same board 412', 'reset 412', 'unknown format 41
         await p.clock.fastForward(700);
       }
       if (scenario === 'same board 412') {
-        await overwrite.click({ timeout: 3000 });
+        await overwrite.click();
         check('A normal stale PUT can overwrite the verified same board with the latest If-Match, scope and pending edit',
           await until(async () => overwritten && (await barOf(p)).hidden, 1000)
           && overwritten?.tag === current.tag && overwritten?.scope === current.scope && overwritten?.x === local, overwritten);
@@ -136,12 +136,12 @@ for (const scenario of ['rpc', 'same board 412', 'reset 412', 'unknown format 41
       }
       if (scenario === 'click after replacement') {
         current = changed; await notice();
-        await overwrite.click({ trial: true, timeout: 3000 });
-        current = replacement; await overwrite.click({ timeout: 3000 });
+        await overwrite.click({ trial: true });
+        current = replacement; await overwrite.click();
       }
       if (scenario === 'late board GET') {
         current = changed; hold = true;
-        const request = p.waitForRequest(r => r.url().endsWith('/api/board') && r.method() === 'GET', { timeout: 3000 });
+        const request = p.waitForRequest(r => r.url().endsWith('/api/board') && r.method() === 'GET');
         const old = p.evaluate(tag => window.__canvas.boardChanged(tag), current.tag);
         await request;
         await captured.ready;

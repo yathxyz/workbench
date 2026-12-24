@@ -9,7 +9,6 @@ type Body<E = JournalEvent> = E extends JournalEvent ? Omit<E, 'seq' | 'ts'> : n
 
 await section('Agent tool files, diff versions and explicit transcript URLs require host review', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(4500);
   const cwd = fs.mkdtempSync(path.join(H.notesDir, 'tool-review-8190-'));
   const odd = 'report [x]%2F #"caption":7\\part\n?.md', file = path.join(cwd, odd), other = 'other.md';
   const escaped = odd.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replace('\n', '\\u000A');

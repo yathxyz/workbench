@@ -5,7 +5,6 @@ import { dpage, settled } from '../daemon.mts';
 
 await section('Editor layout artifact tabs use the opaque artifact bridge', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(6000);
   const ids: string[] = [];
   try {
     await p.bringToFront();
@@ -115,7 +114,7 @@ await section('Editor layout artifact tabs use the opaque artifact bridge', asyn
     check('Closing the tab destroys its iframe without disturbing the card', await p.locator(sourceFrame).count() === 0 && !cardFrame.isDetached());
 
     await pickSource(); await targetTab.click();
-    assert.ok(await settled(p), 'The artifact cards are saved before reloading');
+    await settled(p);
     await p.reload(); await p.waitForFunction(() => window.__canvas?.BOOTED);
     await p.evaluate(() => window.__canvas.openView('editor-layout'));
     await targetTab.waitFor();

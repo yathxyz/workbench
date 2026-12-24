@@ -14,7 +14,7 @@ const shown = (p: Page, view: string, file: string, pos?: number) => until(() =>
 }, { view, file, pos }), 3000, 25);
 
 await section('File links display contents without implicitly placing cards', async () => {
-  const p = await dpage(true, { isolated: true }); p.setDefaultTimeout(5000);
+  const p = await dpage(true, { isolated: true });
   const folder = path.join(H.notesDir, dir), absolute = path.join(H.notesDir, target);
   let boardPage: string | undefined, ghost: string | undefined, placed: string | undefined;
   try {

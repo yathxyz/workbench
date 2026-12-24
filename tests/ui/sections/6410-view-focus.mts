@@ -5,7 +5,6 @@ import { dpage, H, newTerm, settled } from '../daemon.mts';
 
 await section('View focus', async () => {
   const p = await dpage();
-  p.setDefaultTimeout(5000);
   const ids: string[] = [], files: string[] = [];
   try {
     await p.bringToFront();

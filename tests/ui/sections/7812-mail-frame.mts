@@ -110,7 +110,7 @@ function prepare(p: Page, html: string, sample?: Sample): Promise<Prepared> {
 
 const innerFrame = async (p: Page): Promise<{ locator: FrameLocator; frame: Frame }> => {
   const locator = p.locator('#mail-fixture iframe.mail-frame').contentFrame().frameLocator('iframe.mail-content');
-  const frame = (await (await locator.owner().elementHandle({ timeout: 5000 })).contentFrame())!;
+  const frame = (await (await locator.owner().elementHandle()).contentFrame())!;
   return { locator, frame };
 };
 
@@ -169,7 +169,7 @@ await section('Mail frame: inert strip, empty sandbox, closed network', async ()
     return 0;
   }, { html, raw });
   const unmount = () => p.evaluate(() => { (window as any).__mailPane.close(); document.querySelector('#mail-fixture')!.remove(); });
-  const shown = async () => { const f = await innerFrame(p); await f.locator.locator('body').waitFor({ state: 'attached', timeout: 5000 }); return f; };
+  const shown = async () => { const f = await innerFrame(p); await f.locator.locator('body').waitFor({ state: 'attached' }); return f; };
   try {
     const csp = await p.evaluate(() => window.__canvas.mail.MAIL_CSP as string);
     check('The mail policy allows no network', csp === "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'", csp);

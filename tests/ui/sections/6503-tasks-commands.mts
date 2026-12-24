@@ -3,7 +3,6 @@ import { check, section, until } from '../shared.mts';
 
 await section('Brain task commands, capture focus and the mesh grip', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   const tasks = [
     { id: 'first', title: 'Weekly review', props: { state: 'todo' }, number: '20260101T100000', revision: 1, tags: [] },
     { id: 'second', title: 'Later task', props: { state: 'next' }, number: '20260101T100001', revision: 1, tags: [] },

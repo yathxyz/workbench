@@ -101,7 +101,7 @@ await section('Artifact ingress and consent', async () => {
       const result = sample('Describe the pixel.', { images: [file], signal: ctl.signal }).then(() => 'dispatched', (e: { code: string }) => e.code);
       return { result, ctl };
     });
-    await P.locator('#grant-review:enabled').waitFor({ timeout: 3000 });
+    await P.locator('#grant-review:enabled').waitFor();
     await P.click('#grant-review');
     await sampleCall.evaluate(({ ctl }) => ctl.abort());
     const cancelled = await Promise.race([sampleCall.evaluate(o => o.result), sleep(1500).then(() => 'waiting for consent')]);

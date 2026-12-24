@@ -5,7 +5,6 @@ import { acpIdle, gatedPage } from '../acp.mts';
 
 await section('Reader settings change only the reviewed incarnation and offered value', async () => {
   const { P, g } = await gatedPage(), sid = 'reader_settings_8230';
-  P.setDefaultTimeout(5000);
   const api = (suffix: string, method: string, body?: object) => fetch(H.api + '/v1/sessions' + suffix, {
     method, headers: { Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim(), 'Content-Type': 'application/json' },
     body: body && JSON.stringify(body),

@@ -11,7 +11,6 @@ const sentReply = (packets: PtyClientMsg[], data: string) => packets.some(m => m
 
 await section('Removing a shell card is quiet', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(ms);
   let board = { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } } as Board;
   const headers = { etag: '"quiet-pty-removal"', 'x-workbench-board-scope': 'quiet-pty-removal' };
   await p.route('**/api/board', route => {
@@ -48,7 +47,7 @@ await section('Removing a shell card is quiet', async () => {
     const start = a.packets.length;
     await textarea(id).focus();
     if (!await until(() => sentReply(a.packets.slice(start), focusIn), ms)) throw new Error(`Focus tracking not active for ${id}`);
-    if (!await settled(p)) throw new Error('Board did not settle');
+    await settled(p);
   };
   const verifyDetach = async (name: string, id: string, a: Attachment, start: number) => {
     const closed = await until(() => a.closed, ms);

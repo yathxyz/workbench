@@ -3,7 +3,6 @@ import { check, section, TMP } from '../shared.mts';
 
 await section('The foreground surface owns keys while board transients are visible', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   let agent: string | undefined;
   try {
     const headers = { etag: '"transient-keys"', 'x-workbench-board-scope': 'transient-keys' };

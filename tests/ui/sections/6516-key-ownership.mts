@@ -3,7 +3,6 @@ import { check, section, until } from '../shared.mts';
 
 await section('Live key ownership', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     // Changes to the current view and tree are saved. Keep the fixture out of the shared board.
     let board = JSON.stringify({ v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } });

@@ -3,7 +3,6 @@ import { dpage } from '../daemon.mts';
 
 await section('Permission requests, board reset and layout maps keep their owners', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     const commands = await p.evaluate(() => window.L.commandNames());
     check('Notification permission is not an Edwin command', !commands.includes('wb-request-notifications'));

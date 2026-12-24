@@ -3,7 +3,6 @@ import { artifactContent, check, section } from '../shared.mts';
 
 await section('Host and artifact leaders exclude IME/dead/AltGr input, and native paste follows the platform and logical key', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await p.route('**/api/board', r => r.request().method() === 'GET'
       ? r.fulfill({ json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers: { etag: '"physical-keys"' } })

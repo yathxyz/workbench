@@ -61,7 +61,7 @@ export const toastOf = (p: TailPage) => p.evaluate(() => document.querySelector(
 export const acpClick = async (p: TailPage, id: string, sel: string) => {
   await p.bringToFront();
   await acpShow(p, id);
-  await p.locator(`.node[data-id="${id}"]`).locator(sel).first().click({ timeout: 5000 });
+  await p.locator(`.node[data-id="${id}"]`).locator(sel).first().click();
 };
 export const acpIdle = (p: TailPage, id: string, ms = 20000) => until(async () => { const v = await acpView(p, id); return v?.promptable && (v.st === 'idle' || v.st === 'done') ? v : null; }, ms);
 export async function acpNew(p: TailPage) {   // through newAgentCard (30 §1.1): the picker only when there is more than one agent, then the folder

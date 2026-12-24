@@ -21,12 +21,12 @@ await section('Navigator address targets validate their requested row', async ()
       ] : [] } });
     });
     await p.route(u => u.pathname === '/api/cat', r => r.fulfill({ json: { text: '' } }));
-    await p.goto(ORIGIN, { timeout }); await p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
+    await p.goto(ORIGIN); await p.waitForFunction(() => window.__canvas?.BOOTED);
     const address = (addr: string, select: string) => target(p, { kind: 'address', addr, select });
-    const homeRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '~', { timeout });
+    const homeRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '~');
     const homeTarget = address('fs:~', 'fs:/home/review/second.txt');
     await homeRequest;
-    await p.waitForFunction(() => document.querySelector('#rg-cur .rg-empty')?.textContent === 'loading…', null, { timeout });
+    await p.waitForFunction(() => document.querySelector('#rg-cur .rg-empty')?.textContent === 'loading…');
     release();
     const homeError = await homeTarget;
     check('a cold address target chooses its row by the canonical key', homeError === null && await selected(p, 'fs:/home/review/second.txt'), homeError);
@@ -55,8 +55,8 @@ await section('A superseded address listing failure does not surface', async () 
       await r.fulfill({ json: { path, entries: [{ name: 'first.txt', dir: false }, { name: 'second.txt', dir: false }] } });
     });
     await p.route(u => u.pathname === '/api/cat', r => r.fulfill({ json: { text: '' } }));
-    await p.goto(ORIGIN, { timeout }); await p.waitForFunction(() => window.__canvas?.BOOTED, null, { timeout });
-    const homeRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '~', { timeout });
+    await p.goto(ORIGIN); await p.waitForFunction(() => window.__canvas?.BOOTED);
+    const homeRequest = p.waitForRequest(u => new URL(u.url()).searchParams.get('path') === '~');
     const older = target(p, { kind: 'address', addr: 'fs:~', select: 'fs:/home/review/first.txt' });
     await homeRequest;
     const newer = await target(p, { kind: 'address', addr: 'fs:/home/review', select: 'fs:/home/review/second.txt' });

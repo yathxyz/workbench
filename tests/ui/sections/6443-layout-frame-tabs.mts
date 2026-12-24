@@ -25,7 +25,6 @@ async function waitState(p: Page, wanted: { file: string; pos: number; start: nu
 await section('Editor layout tabs restore their own Edwin buffer, point and viewport', async () => {
   const context = await state.browser.newContext({ viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' });
   const p = await context.newPage();
-  p.setDefaultTimeout(5000);
   const folder = fs.mkdtempSync(path.join(H.notesDir, 'layout-frame-tabs-'));
   const file = (name: string) => `${path.basename(folder)}/${name}.md`;
   const first = file('first'), second = file('second'), switched = file('switched'), renamed = file('renamed');

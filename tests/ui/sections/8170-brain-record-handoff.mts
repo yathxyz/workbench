@@ -8,7 +8,6 @@ await section('Frame-local record navigation keeps Brain UUIDs and Org identifie
   const p = await newDaemonPage({ isolated: true });
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'record-links-'));
   const { id } = f.record, origin = new URL(ORIGIN).origin, requests: string[] = [], daemon: string[] = [];
-  p.setDefaultTimeout(5000);
   try {
     p.on('request', r => {
       if (new URL(r.url()).pathname.includes('/api/brain/')) requests.push(r.method() + ' ' + r.url());

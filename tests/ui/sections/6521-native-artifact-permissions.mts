@@ -3,7 +3,6 @@ import { dpage, settled } from '../daemon.mts';
 
 await section('Artifact permissions require native host consent', async () => {
   const p = await dpage(true, { isolated: true });
-  p.setDefaultTimeout(5000);
   let id: string | undefined;
   const html = '<p id="permission-fixture">Local fixture</p>';
   try {

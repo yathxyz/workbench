@@ -48,7 +48,6 @@ async function openBoard(p: Page, beforeRuntime = false) {
 
 await section('Navigator can be disposed and remounted before Edwin initializes', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await openBoard(p, true);
     const error = await p.evaluate(() => window.__staticMount.beforeRuntime);
@@ -66,7 +65,6 @@ await section('Navigator can be disposed and remounted before Edwin initializes'
 
 await section('Navigator disposal removes owned commands and listeners without erasing a Scheme key', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await openBoard(p);
     await p.evaluate(async () => {
@@ -123,7 +121,6 @@ await section('Navigator disposal removes owned commands and listeners without e
 
 await section('Graph does not carry a wheel listener between mounts of its static pane', async () => {
   const p = await newDaemonPage({ isolated: true });
-  p.setDefaultTimeout(5000);
   try {
     await openBoard(p);
     const result = await p.evaluate(async () => {
