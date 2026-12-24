@@ -3493,6 +3493,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
             "id": "a1", "kind": "hub", "number": "1", "spoken": "1",
             "title": "Fix the flaky test", "host": "testhost",
             "harness": "claude", "state": "waiting for permission",
+            "waits": [{"kind": "owner", "for": [], "since": "2023-11-14T22:13:20Z",
+                       "text": "a permission"}],
             "pending": {"kind": "permission", "summary": "Run cargo test --all"},
             "task": "workbench#44", "cwd": "/home/alice/src",
             "started_at": "2023-11-14T22:13:20Z", "last_activity_at": "2023-11-14T22:13:29Z",
@@ -4369,16 +4371,10 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
     assert!(three.get("activity").is_none(), "{three}");
 
     // A worker's command is the worker's wait, not its session's.
-    send(
-        "three",
-        "SubagentStart",
-        Some("a1"),
-        json!({"agent_type": "Helps"}),
-    )
-    .await;
+    send("three", "SubagentStart", Some("a1"), json!({})).await;
     let command = call("t3", "Bash", build.clone());
     send("three", "PreToolUse", Some("a1"), command).await;
-    let (three, helps) = (row("three").await, row("Helps").await);
+    let (three, helps) = (row("three").await, row("general-purpose").await);
     assert_eq!(three["waits"].as_array().unwrap().len(), 1, "{three}");
     assert_eq!(
         (&three["waits"][0]["kind"], &three["waits"][0]["for"]),
