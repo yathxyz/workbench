@@ -343,7 +343,7 @@ pub enum HubMessage {
         /// Whether the hub journals ACP task references. False from an older hub.
         #[serde(default)]
         acp_task: bool,
-        /// Whether a spawn may say `fork`. A hub without this would ignore it and start
+        /// Whether a spawn may say `fork` and `firstPromptMode`. A hub without this would ignore it and start
         /// an empty session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         acp_fork: bool,
@@ -614,6 +614,13 @@ pub struct SpawnAcp {
     /// Start from a copy of another session of the agent's, on the hub's own host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<ForkFrom>,
+    /// Send no first prompt while the session is not in this mode.
+    #[serde(
+        default,
+        rename = "firstPromptMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_prompt_mode: Option<String>,
     /// Permission rules used only when creating a session, not when attaching.
     #[serde(
         default,

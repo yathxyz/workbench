@@ -539,6 +539,7 @@ async fn create(
                 worktree: body.worktree,
                 task: body.task,
                 fork: None,
+                first_prompt_mode: None,
                 policy: body.policy,
             }),
         };

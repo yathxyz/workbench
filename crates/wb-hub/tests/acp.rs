@@ -2442,6 +2442,46 @@ fn hub_fork_starts_from_the_cursor_and_sets_its_options_before_the_first_prompt(
 }
 
 #[test]
+fn hub_first_prompt_waits_for_its_mode_also_after_a_restart() {
+    let mut hub = Hub::with_scenarios(&["config"]);
+    let mut c = hub.connect();
+    let reply = c.request(json!({"t": "acp.open", "sid": "a1", "since": 0, "spawn": {
+        "agent": "config", "cwd": hub.home(), "config": [{"id": "mode", "value": "default"}],
+        "fork": {"session": "old", "cursor": "after:u7"}, "firstPromptMode": "default"}}));
+    let epoch = epoch(&reply);
+    let mode = |c: &mut Client, mode: &str| {
+        c.ok(json!({"t": "acp.set_mode", "sid": "a1", "modeId": mode}));
+        c.summary_until("a1", "the mode", |s| s["acp"]["modeId"] == mode);
+    };
+    let refused = |c: &mut Client| {
+        let answer = c.request(submission(epoch, "fork", "go on"));
+        assert_eq!(answer["code"], "conflict", "{answer}");
+        assert_eq!(c.acp_prompt("a1", "go on")["code"], "conflict");
+        assert_eq!(receipt(c, epoch, "fork")["accepted"], false);
+    };
+    mode(&mut c, "plan");
+    refused(&mut c);
+    drop(c);
+    assert!(hub.terminate().success());
+
+    hub.restart();
+    let mut c = hub.connect();
+    assert_eq!(c.acp_open("a1", 0)["t"], "ok");
+    c.replay("a1");
+    revive(&mut c, "a1");
+    mode(&mut c, "plan");
+    refused(&mut c);
+    assert!(hub.received_calls("config", "session/prompt").is_empty());
+    mode(&mut c, "default");
+    c.ok(submission(epoch, "fork", "go on"));
+    c.event("a1", "turn_end");
+    // Only the first one needs it.
+    mode(&mut c, "plan");
+    assert_eq!(c.acp_prompt("a1", "and on")["t"], "ok");
+    c.event("a1", "turn_end");
+}
+
+#[test]
 fn hub_revive_resumes_when_resume_is_advertised() {
     let mut hub = Hub::with_scenarios(&["revive-resume"]);
     let mut c = hub.connect();

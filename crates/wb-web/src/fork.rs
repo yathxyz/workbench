@@ -116,7 +116,7 @@ pub async fn start(
         if !(info.acp_fork && info.acp_config && info.prompt_receipts) {
             return Err(refuse(
                 StatusCode::BAD_REQUEST,
-                "the hub is too old to fork a session; restart it",
+                "this hub cannot fork a session: it is too old, or runs its agents as another user",
             ));
         }
         if request.worktree.is_some() {
@@ -141,6 +141,7 @@ pub async fn start(
                     session: point.session.session_id.clone(),
                     cursor: format!("after:{last}"),
                 }),
+                first_prompt_mode: Some(MODE.into()),
                 policy: None,
             }),
         };
@@ -148,9 +149,14 @@ pub async fn start(
             serde_json::from_value(Value::Object(call(&mut conn, &open).await?))
                 .map_err(|_| bad_reply())?;
         let sent = send(&app, &mut conn, &request, &point, &id, &sid, &mut reply).await;
-        // What the hub refused has no prompt and never will: leave nothing half made, but
-        // keep the record of a worktree, with which it can be removed.
-        if reply.new && sent.as_ref().is_err_and(|e| !e.unsure()) {
+        // Leave nothing half made, unless the same fork got its prompt from another request.
+        // Keep the record of a worktree, with which it can be removed.
+        if reply.new
+            && sent.as_ref().is_err_and(|e| !e.unsure())
+            && !prompted(&mut conn, &sid, reply.summary.created_at)
+                .await
+                .unwrap_or(true)
+        {
             let kill = HubRequest::AcpKill {
                 rid: RID,
                 sid: sid.clone(),
@@ -250,6 +256,17 @@ async fn call(conn: &mut HubConn, req: &HubRequest) -> Result<Map<String, Value>
     conn.request(req, RID).await.map_err(call_error)
 }
 
+/// Whether the fork has its prompt.
+async fn prompted(conn: &mut HubConn, sid: &str, epoch: u64) -> Result<bool, ApiError> {
+    let receipt = HubRequest::AcpPromptReceipt {
+        rid: RID,
+        sid: sid.to_owned(),
+        epoch,
+        submission_id: FIRST.to_owned(),
+    };
+    Ok(call(conn, &receipt).await?["accepted"] == true)
+}
+
 /// Links the open session to its origin and gives it the prompt, unless it has that
 /// already. Returns the id of its record.
 async fn send(
@@ -262,14 +279,7 @@ async fn send(
     reply: &mut AcpOpenReply,
 ) -> Result<String, ApiError> {
     let epoch = reply.summary.created_at;
-    let submission_id = FIRST.to_owned();
-    let receipt = HubRequest::AcpPromptReceipt {
-        rid: RID,
-        sid: sid.to_owned(),
-        epoch,
-        submission_id: submission_id.clone(),
-    };
-    let sent = !reply.new && call(conn, &receipt).await?["accepted"] == true;
+    let sent = !reply.new && prompted(conn, sid, epoch).await?;
     if !sent {
         ready(reply)?;
         if let Some(model) = &point.model {
@@ -300,7 +310,7 @@ async fn send(
         rid: RID,
         sid: sid.to_owned(),
         epoch,
-        submission_id,
+        submission_id: FIRST.to_owned(),
         content: PromptContent::Text {
             text: request.text.clone(),
         },

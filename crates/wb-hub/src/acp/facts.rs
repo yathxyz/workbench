@@ -269,6 +269,13 @@ impl Facts {
         true
     }
 
+    /// Whether everything the agent says of its mode names this one.
+    pub fn in_mode(&self, mode: &str) -> bool {
+        let options = self.config_options.as_ref().and_then(Value::as_array);
+        let option = options.and_then(|o| o.iter().find(|o| o["id"] == "mode"));
+        self.mode_id.as_deref() == Some(mode) && option.is_none_or(|o| o["currentValue"] == mode)
+    }
+
     /// Sets the mode id, and the current mode id inside `modes`, which
     /// `AcpSessionInfo.modes` carries.
     fn set_mode(&mut self, id: &str) {

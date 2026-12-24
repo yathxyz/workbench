@@ -187,7 +187,8 @@ fn hello(ctx: &Ctx) -> HubMessage {
         acp_config: true,
         acp_worktree: ctx.cfg.git.is_some(),
         acp_task: true,
-        acp_fork: true,
+        // The directory comes from a transcript, which an agent of another user could write.
+        acp_fork: ctx.cfg.agent_worker.is_none(),
         session_action_epoch: true,
         acp_incarnation_actions: true,
         prompt_receipts: true,

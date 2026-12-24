@@ -137,6 +137,7 @@ fn spawn(
             worktree: None,
             task: None,
             fork: None,
+            first_prompt_mode: None,
             policy,
         }),
         _ => None,
@@ -617,6 +618,7 @@ mod tests {
                 worktree: None,
                 task: None,
                 fork: None,
+                first_prompt_mode: None,
                 policy: None,
             })
         );

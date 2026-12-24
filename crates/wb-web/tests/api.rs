@@ -638,6 +638,7 @@ async fn a_post_starts_an_agent() {
             worktree: None,
             task: None,
             fork: None,
+            first_prompt_mode: None,
             policy: None,
         })
     );
@@ -2386,7 +2387,8 @@ async fn a_fork_starts_at_an_entry_and_is_linked_to_it() {
         serde_json::to_value(spawn).unwrap(),
         json!({"agent": "claude", "cwd": "/work",
                "config": [{"id": "mode", "value": "default"}],
-               "fork": {"session": "old", "cursor": "after:a1"}})
+               "fork": {"session": "old", "cursor": "after:a1"},
+               "firstPromptMode": "default"})
     );
     let mut reply = forked_reply(sid, true);
     reply.summary.acp.as_mut().unwrap().config_options = Some(json!([
@@ -2470,7 +2472,8 @@ async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
         conn: 0,
         seen: api.hub.requests().len(),
     };
-    for (new, key) in [(true, "a"), (false, "b")] {
+    // One that another request has given its prompt stays.
+    for (new, prompted, key) in [(true, false, "a"), (false, false, "b"), (true, true, "c")] {
         let body = json!({"node": "u1.0", "revision": revision, "text": "x", "key": key});
         let path = format!("/v1/observed/{id}/fork");
         let req = api.req("POST", &path, OWNER).body(body.to_string());
@@ -2488,18 +2491,18 @@ async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
         let mut reply = forked_reply(sid, new);
         reply.summary.acp.as_mut().unwrap().mode_id = Some("bypassPermissions".into());
         hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
-        let next = hub.next().await;
-        if new {
+        let receipt = hub.next().await;
+        assert!(matches!(&receipt, HubRequest::AcpPromptReceipt { .. }));
+        hub.answer(&receipt, |rid| {
+            HubMessage::ok(rid, &json!({"accepted": prompted}))
+        });
+        if new && !prompted {
+            let next = hub.next().await;
             assert!(
                 matches!(&next, HubRequest::AcpKill { sid: s, forget: true, epoch: Some(EPOCH), .. } if s == sid),
                 "{next:?}"
             );
             hub.answer(&next, ok);
-        } else {
-            assert!(matches!(&next, HubRequest::AcpPromptReceipt { .. }));
-            hub.answer(&next, |rid| {
-                HubMessage::ok(rid, &json!({"accepted": false}))
-            });
         }
         let res = sent.await.unwrap();
         assert_eq!(res.status, if new { 502 } else { 409 }, "{}", res.json());

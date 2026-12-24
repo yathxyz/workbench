@@ -389,13 +389,18 @@ Otherwise, when a request fails several checks, the first in this list applies:
 - Cwd precedence: the cwd of a live `cwdFrom`, then `cwd`, then `$HOME`. A missing or non-directory cwd falls back to `$HOME`.
 - `env`: at most 32 entries. Keys match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`, values are ≤ 4096 bytes, and keys the hub sets cannot be overridden.
 
-**`SpawnAcp`** = `{agent, cwd: absolute existing directory, config?: ConfigOption[], task?: string, policy?: Policy, worktree?: {branch: string, base?: string}, fork?: {session: string, cursor: string}}` (remote `host` rules in §3.8.5).
+**`SpawnAcp`** = `{agent, cwd: absolute existing directory, config?: ConfigOption[], task?: string, policy?: Policy, worktree?: {branch: string, base?: string}, fork?: {session: string, cursor: string}, firstPromptMode?: string}` (remote `host` rules in §3.8.5).
 - **`ConfigValue`** is a JSON string or boolean, never a number, null, array or object. **`ConfigOption`** = `{id: string, value: ConfigValue}`. The optional `config` array is ordered: at most 16 entries, with distinct ids. The hub rejects an invalid batch with `bad_request` before spawning. Absent or empty `config` preserves the old asynchronous open behaviour; serializers omit the empty array.
 - **`ConfigError`** = `{id: string, value: ConfigValue, code: ErrorCode, error: string}`. `AcpOpenReply.configErrors` reports failed entries in input order, retaining their requested values and a required hub error code. It is omitted when empty and defaults to an empty array when absent. These errors belong only to the initiating open reply, not to the session facts or later attaches.
 - **`fork`** starts the agent's session from a place in another one: the hub sends ACP `session/fork {sessionId: session, cursorId: cursor, cwd, mcpServers: []}` in place of `session/new`, then applies `config` as for a new session.
   `session` and `cursor` are the agent's own names, 1 to 256 bytes, and local only.
   An agent that does not advertise `sessionCapabilities.fork`, or refuses the cursor, ends the setup with `setup_error`; nothing is started in its place.
   The journal's `session` record says `via: "fork"`, after a notice that names the place.
+  A hub that runs its agents as another user refuses it and says `acpFork: false`: the directory comes from a transcript, which such an agent could write, and the hub would copy that repository for it.
+- **`firstPromptMode`** is the mode that the session's first prompt needs.
+  The hub refuses that prompt with `conflict` while the session reports another mode or none, and holds back one it accepted before, also after a restart and a revive.
+  It is kept in the session's record until the first prompt was sent.
+  The agent can still change its mode between its last report and the prompt; ACP has no way to send both as one.
 - **Managed worktree (F-A52, default local identity).** A request with `worktree` requires a local agent and an absolute `cwd` inside a non-bare git checkout, including a subdirectory of a linked worktree, but not a submodule.
   The same rule applies to `branch` and `base`: 1–255 ASCII bytes in `[A-Za-z0-9._/-]`, not `HEAD`, no initial `-`, no `..`, and no empty slash-separated component or component starting with `.` or ending with `.lock`.
   Invalid names are `bad_request` before git runs.
@@ -1883,11 +1888,11 @@ A fork copies the conversation up to an entry into a new session; no harness put
   `worktree` is as in `POST /v1/sessions`; the page offers its `branch`.
 - 409 when the history is no longer the one that `revision` counts in, or the entry is not in it: read again.
   More entries at the end change nothing about an earlier one, so they are no reason to refuse.
-  409 "cannot be forked: …" gives the `reason` of `?context=`: a subagent, another harness, an entry on a branch that the session has left, a call without its result, a history that is not on this host.
+  409 "cannot be forked: …" gives the `reason` of `?context=`: a subagent, another harness, an entry whose history is on a branch that the session has left, a call without its result, a history that is not on this host.
 - The fork keeps what `?context=` shows: at the owner's message everything before it, else everything to the end of the round.
   Before the first message there is nothing to keep, and the session starts empty.
 - It runs the hub's agent `claude` in the directory where the original started, or in the new worktree.
-  It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and no prompt is sent to a session that does not report that mode.
+  It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and holds the first prompt until the session reports that mode (`firstPromptMode`).
   A new session that fails there is removed, with 502 and the reason; one with a new worktree is only stopped, so that `DELETE /v1/sessions/{sid}/worktree` still knows it.
   It gets the model that spoke last at that point, found among the agent's choices by value or by name (`claude-haiku-4-5` is "Haiku 4.5"); if that fails, `configErrors` says so and the settings' model answers.
   Remote Control and everything else come from Claude Code's own settings.
@@ -1896,6 +1901,7 @@ A fork copies the conversation up to an entry into a new session; no harness put
   The same `node` and `key` are the same fork: the answer is 200, and the prompt is not sent again.
   Another `text` under them is 409.
   So after a 503, a 504 or no answer, send the same again.
+  After a restart of wb-web that is 409, as for every old `revision`; the fork, if it was made, is in the list.
 - The new record has `forkedFrom: {observed,node,summary}`, the original's ID with the entry's key and line, kept with the record.
   It is not a `parent`: the fork does not end with the original.
   The Agents view shows it below the original while that is live, and its details lead back to the entry.

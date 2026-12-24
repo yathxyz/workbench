@@ -250,6 +250,12 @@ pub fn open(
                 }
             }
             if let Some(from) = &spawn.fork {
+                if ctx.cfg.agent_worker.is_some() {
+                    return open.reply.err(
+                        ErrorCode::BadRequest,
+                        "no forks while agents run as another user",
+                    );
+                }
                 if spawn.host.as_ref().is_some_and(|h| *h != ctx.cfg.host) {
                     return open
                         .reply
@@ -450,6 +456,9 @@ struct Meta {
     /// Once set, a missing retained receipt ledger is not an empty history.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prompt_receipts: bool,
+    /// The mode that the first prompt needs, until it was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_prompt_mode: Option<String>,
 }
 
 async fn read_blocking<T: Send + 'static>(
@@ -1425,6 +1434,7 @@ impl Acp {
             created_at: self.created_at,
             managed_worktree,
             worker_clone: self.meta.worker_clone,
+            first_prompt_mode: spawn.first_prompt_mode,
             ..Meta::default()
         };
         self.fork = spawn.fork;
@@ -2202,6 +2212,13 @@ impl Acp {
         if self.startup_config.is_some() {
             return Err((ErrorCode::Busy, "startup configuration is being applied"));
         }
+        let first = self.meta.first_prompt_mode.as_deref();
+        if first.is_some_and(|mode| !self.facts.in_mode(mode)) {
+            return Err((
+                ErrorCode::Conflict,
+                "the session is not in the mode that its first prompt needs",
+            ));
+        }
         Ok(())
     }
 
@@ -2236,7 +2253,10 @@ impl Acp {
         match self.request(Purpose::Prompt(None), |id| {
             rpc::prompt(id, &session, blocks)
         }) {
-            Ok(()) => reply.done(),
+            Ok(()) => {
+                self.first_prompt_sent();
+                reply.done();
+            }
             Err(_) => {
                 if self.record(EventBody::TurnError {
                     code: TurnErrorCode::AgentError,
@@ -2437,6 +2457,14 @@ impl Acp {
                 message: ENQUEUE_FAILED.into(),
                 rpc: None,
             });
+        } else {
+            self.first_prompt_sent();
+        }
+    }
+
+    fn first_prompt_sent(&mut self) {
+        if self.meta.first_prompt_mode.take().is_some() {
+            self.save_meta_soon();
         }
     }
 

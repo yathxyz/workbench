@@ -364,6 +364,7 @@ async fn spawn_fields_go_only_with_agent_and_cwd() {
                 worktree: None,
                 task: None,
                 fork: None,
+                first_prompt_mode: None,
                 policy: None,
             });
             // The id is sanitised to the sid alphabet; since and epoch pass through.

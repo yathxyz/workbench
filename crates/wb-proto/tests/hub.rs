@@ -981,6 +981,7 @@ fn acp_open_requests() {
                 worktree: None,
                 task: Some("issue 44".into()),
                 fork: None,
+                first_prompt_mode: None,
                 policy: None,
             })
         }
@@ -1001,7 +1002,8 @@ fn acp_open_requests() {
     let req: HubRequest = round_trip(json!({
         "t": "acp.open", "rid": 8, "sid": "n_agent1", "since": 0,
         "spawn": {"agent": "claude", "cwd": "/home/alice/proj/x",
-                  "fork": {"session": "c0ffee", "cursor": "after:u7"}}
+                  "fork": {"session": "c0ffee", "cursor": "after:u7"},
+                  "firstPromptMode": "default"}
     }));
     let HubRequest::AcpOpen {
         spawn: Some(spawn), ..
@@ -1009,6 +1011,7 @@ fn acp_open_requests() {
     else {
         panic!("{req:?}")
     };
+    assert_eq!(spawn.first_prompt_mode.as_deref(), Some("default"));
     let from = spawn.fork.unwrap();
     assert_eq!((&*from.session, &*from.cursor), ("c0ffee", "after:u7"));
 
