@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Context** in a session's tree says that it is not known when a compaction kept only a part of a response, and no longer lists the summary of an earlier compaction that a later one of omp replaced.
 - The package and the checks that have time limits, except the VM test, build only on a machine whose `system-features` include `benchmark`, as they do by default. Leave it out for a remote builder that is slow or often busy, and Nix keeps these builds away from it.
 - **End** on the row of a session that Workbench runs, in Agents, once its turn is over and nothing it started still runs. It asks first, ends the program, which frees its memory, and keeps the conversation, so the session can be revived. Until now the only way was **Kill session** in the detail.
 - Every row in Agents says one state, by fixed rules and with the reason: needs you, stalled, turn ended, in the queue, working, waiting or idle, in that order from the top, with those in the queue among the working ones. "Turn ended" shows the first words of the agent's last message; it does not claim that the work is finished. The time on a row is since when its state holds, no longer the time of the last event. A quiet session on the server's own host stays in the list as long as its program runs. The MCP tools and `GET /v1/observed` have the same as `status`.
