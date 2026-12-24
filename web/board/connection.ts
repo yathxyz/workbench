@@ -121,6 +121,8 @@ export function acpSummary(previous: SessionSummary | null | undefined, next: Se
 }
 export function sessPut(x: SessionSummary | undefined, previous = x && SESS[x.sid]): void {
   if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;
+  // A session made again under its id, or one the hub could not read at its start, has a later createdAt: this summary is of the one before.
+  if (x.createdAt < SESS[x.sid]?.createdAt) return sessChanged(x.sid);
   x = latestSummary(previous, x);
   const choices = ACP_FOLD_CHOICES.get(x.sid);
   if (choices && (choices.epoch !== x.createdAt || choices.host !== x.host)) ACP_FOLD_CHOICES.delete(x.sid);
