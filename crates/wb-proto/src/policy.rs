@@ -119,10 +119,27 @@ struct CompiledRule {
 }
 
 impl Policy {
+    /// Checks a policy that is given to a session, or read back from its journal.
     pub fn validate(&self) -> Result<(), String> {
         self.check_bounds()?;
         for rule in &self.rules {
             compile_patterns(rule.command.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a new policy that names a program which can never match. Not for a policy
+    /// that a session has: a refusal there would drop all of its rules.
+    pub fn check_programs(&self) -> Result<(), String> {
+        for (index, rule) in self.rules.iter().enumerate() {
+            let mut programs = rule.programs.iter().flatten();
+            if let Some(program) = programs.find(|program| !command::decidable(program)) {
+                return Err(format!(
+                    "policy rule {index} names the program {program:?}, for which a request always \
+                     asks: a shell builtin, or a program that starts others; name the program or \
+                     script itself"
+                ));
+            }
         }
         Ok(())
     }

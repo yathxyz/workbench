@@ -8,8 +8,9 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::{ApiState, Control, Events, Read};
+use crate::git_metadata;
 use crate::http::{ApiError, Body, Param};
-use crate::observed::ObservedSession;
+use crate::observed::{ObservedSession, WorksIn, place};
 use crate::steer::{self, Receipt, Receipts};
 use crate::title;
 use crate::util::now_ms;
@@ -32,15 +33,50 @@ async fn ingest(
     Body(body): Body,
 ) -> Result<StatusCode, ApiError> {
     let bad = |message: String| ApiError::new(StatusCode::BAD_REQUEST, message);
-    let event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
+    let mut event: Value = serde_json::from_slice(&body).map_err(|_| bad("bad body".into()))?;
     // Config validation gives every client with the events scope a host.
     let host = client.host.as_deref().unwrap_or_default();
-    let now = now_ms();
     let runs_in = event["wbSession"].as_str().map(str::to_owned);
     let before = runs_in.as_deref().and_then(|sid| api.app.title_of(sid));
+    let here = host == api.app.cfg.host;
+    let place = if here { place(&event) } else { None };
+    let told = event["parent"]["agent_id"].is_string();
+    if here && !told && event["harness"] == "claude" && event["payload"]["agent_id"].is_string() {
+        let app = api.app.clone();
+        let registry = api.registry.clone();
+        let look = move || {
+            let payload = &event["payload"];
+            let id = |k: &str| payload[k].as_str().unwrap_or_default();
+            let key = format!(
+                "{}/claude/{}/{}",
+                app.cfg.host,
+                id("session_id"),
+                id("agent_id")
+            );
+            if !registry.placed(&key)
+                && let Some(parent) = app.trees.parent(payload)
+            {
+                event["parent"] = parent;
+            }
+            event
+        };
+        event = (tokio::task::spawn_blocking(look).await)
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?;
+    }
+    let now = now_ms();
     let file = || api.registry.ingest(host, event, now);
     let id = (api.app.steer.before(&api.registry, now, file)).map_err(bad)?;
-    let here = host == api.app.cfg.host;
+    if let Some(dir) = place
+        && let Ok(lookup) = api.lookups.clone().try_acquire_owned()
+    {
+        let (registry, id) = (api.registry.clone(), id.clone());
+        tokio::task::spawn_blocking(move || {
+            let _lookup = lookup;
+            if let Some((repo, repo_root)) = git_metadata::repo_at(&dir) {
+                registry.works(&id, WorksIn { repo, repo_root });
+            }
+        });
+    }
     // The event is filed whether or not a title is found.
     tokio::spawn(async move {
         if here {

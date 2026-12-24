@@ -75,7 +75,7 @@ export function graphData() {
   // F-A47: the mesh. Each live session hangs off its host and its project, a subagent off its session, and a
   // session that runs in a card of this board off that card.
   const mesh = (r: MeshRow, up?: string) => {
-    if (!r.live) return r.kids.forEach(k => mesh(k));
+    if (!r.live) return r.kids.forEach(k => mesh(k, up));
     const id = 'mesh:' + r.id; add(id, r.title.slice(0, 40), 'session', null)!.state = r.state;
     if (up) link(up, id, 'spawn');
     else { link(add('host:' + r.host, '@' + r.host, 'host', null)!.id, id, 'mesh'); link(add('proj:' + r.repo, r.repo, 'project', null)!.id, id, 'mesh'); if (r.card) link(r.card.id, id, 'mesh'); }

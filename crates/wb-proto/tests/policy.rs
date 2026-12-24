@@ -108,6 +108,41 @@ fn policy_validation_bounds_and_regex_syntax() {
             .validate()
             .is_ok()
     );
+    for program in [
+        "bash",
+        "/bin/bash",
+        "env",
+        "timeout",
+        "kill",
+        "source",
+        "a*",
+        "A=1",
+        "..",
+    ] {
+        let named =
+            policy(json!([{"action":"allow"}, {"action":"allow", "programs":["git", program]}]));
+        let error = named.check_programs().unwrap_err();
+        assert!(
+            error.contains("rule 1") && error.contains(program),
+            "{error}"
+        );
+        // A session that has such a rule keeps it.
+        assert!(named.validate().is_ok());
+        assert!(CompiledPolicy::new(&named, "/work", true).is_ok());
+    }
+    let scripts = [
+        "cd",
+        "echo",
+        "git",
+        "./build_all.sh",
+        "corridor/build_all.sh",
+        "/nix/store/x/bin/blender",
+    ];
+    assert!(
+        policy(json!([{"action":"allow", "programs":scripts}]))
+            .check_programs()
+            .is_ok()
+    );
     for pattern in ["[".to_owned(), "a".repeat(POLICY_PATTERN_MAX + 1)] {
         let invalid = policy(json!([{"action":"allow", "command":{"matches":[pattern]}}]));
         assert!(invalid.validate().is_err());

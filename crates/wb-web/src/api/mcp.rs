@@ -4,7 +4,8 @@
 //! reads what `/v1/sessions` and `/v1/observed` read, and what `/v1/usage` was sent; no method reaches an action of the hub or the registry.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use axum::Json;
 use axum::Router;
@@ -22,7 +23,10 @@ use super::{Api, ApiState, Read};
 use crate::AppState;
 use crate::http::{ApiError, Body};
 use crate::hub::HubStatus;
-use crate::observed::{Background, ObservedSession, PendingKind as ObsPending, excerpt};
+use crate::observed::{
+    Background, ObservedSession, PendingKind as ObsPending, Work, above_live, excerpt,
+};
+use crate::queue::{self, Job, JobState};
 use crate::util::{now_ms, rfc3339};
 
 /// The protocol versions `initialize` agrees to, newest first.
@@ -194,12 +198,13 @@ fn tools() -> Value {
     refers to a session by its number, 12 or 12a for its first worker, which he may \
     say as spoken gives it (12 Alpha); it never changes. Each entry \
     gives what is known of: host, agent program (harness) and model, state in plain words (working, \
-    idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, \
+    idle, waiting for permission, waiting for an answer, waiting on a process, waiting on another agent, waiting for N helpers, \
     finished its turn, failed, stopped, ended), a pending permission request or question, the background \
-    work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, \
-    start and last-activity times in UTC, and for observed sessions an excerpt of the last prompt and \
+    work it waits on (known as of its last stop: it may have ended since), its task, repository, branch, worktree or directory, the repository a worker really works in (works_in: its directory is only where it was started), \
+    start and last-activity times in UTC, what it waits for (waits: a list of kind queue, helper or owner, with the ids of the sessions it waits for), \
+    what a working one does (activity: kind tool, command, helpers, or unknown when nobody says; calls are its tool calls in each of the last ten minutes, oldest first), and for observed sessions an excerpt of the last prompt and \
     message. Live sessions come first, most recently active first; ended ones are left out unless \
-    include_ended is true. The answer is one JSON document; a cut text ends with … and a cut list \
+    include_ended is true or a worker below them still runs. The answer is one JSON document; a cut text ends with … and a cut list \
     says so. Call agent with an id for one session's recent activity.",
             "inputSchema": {
                 "type": "object",
@@ -277,10 +282,12 @@ fn put(m: &mut Map<String, Value>, key: &str, value: Option<&str>, max: usize) {
     }
 }
 
+const WAITS_ON_AGENT: &str = "waiting on another agent";
+
 /// Says that a session whose turn is over waits on the background work it left.
 fn put_background(m: &mut Map<String, Value>, b: &Background) {
     if b.agents_only {
-        m.insert("state".into(), "waiting on another agent".into());
+        m.insert("state".into(), WAITS_ON_AGENT.into());
     } else {
         m.insert("state".into(), plain(SessionState::Background).into());
     }
@@ -312,14 +319,19 @@ struct Entry {
 
 /// A hub session's entry; `None` for a terminal, which is no agent session. The hub does
 /// not know of background work: the `observed` record of the same agent says it.
-fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Option<Entry> {
+fn hub_entry(
+    app: &AppState,
+    s: &Summary,
+    observed: &[ObservedSession],
+    around: &Around,
+) -> Option<Entry> {
     let a = s.acp.as_ref().filter(|_| s.kind == Kind::Acp)?;
     let mut m = Map::new();
     m.insert("id".into(), s.sid.clone().into());
     m.insert("kind".into(), "hub".into());
     let enriched = app.session_summary(s);
     for key in ["number", "spoken"] {
-        put(&mut m, key, enriched[key].as_str(), FIELD_MAX);
+        put(&mut m, key, enriched[key].as_str(), usize::MAX);
     }
     put(&mut m, "title", enriched["title"].as_str(), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
@@ -339,6 +351,24 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     {
         put_background(&mut m, b);
     }
+    // The hub does not know of background work, so its own state is never that.
+    let known = own.map_or(state, |o| match o.state {
+        SessionState::Background if state != SessionState::Running => o.state,
+        _ => state,
+    });
+    // A permission first, as the state names it.
+    let pending = a
+        .pending
+        .iter()
+        .find(|p| p.kind == PendingKind::Permission)
+        .or(a.pending.first());
+    let asks = pending.map(|p| match p.kind {
+        PendingKind::Permission => ("a permission", p.ts),
+        _ => ("a question", p.ts),
+    });
+    let id = own.map(|o| o.id.as_str());
+    around.put(&mut m, id, known, asks);
+    put_helpers(&mut m, known, id.and_then(|id| around.helpers.get(id)));
     if state == SessionState::Running {
         put(
             &mut m,
@@ -347,12 +377,6 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
             FIELD_MAX,
         );
     }
-    // A permission first, as the state names it.
-    let pending = a
-        .pending
-        .iter()
-        .find(|p| p.kind == PendingKind::Permission)
-        .or(a.pending.first());
     if let Some(p) = pending {
         let kind = match p.kind {
             PendingKind::Permission => "permission",
@@ -384,12 +408,220 @@ fn hub_entry(app: &AppState, s: &Summary, observed: &[ObservedSession]) -> Optio
     })
 }
 
-fn observed_entry(s: &ObservedSession) -> Entry {
+/// What is known of the sessions beside their records, by the id of an observed one.
+struct Around<'a> {
+    helpers: HashMap<&'a str, Vec<&'a str>>,
+    work: HashMap<String, Work>,
+    queue: HashMap<&'a str, Vec<Value>>,
+}
+
+impl<'a> Around<'a> {
+    fn of(app: &AppState, observed: &'a [ObservedSession]) -> Around<'a> {
+        let work = (app.observed.as_ref())
+            .map(|o| o.registry.work())
+            .unwrap_or_default();
+        let jobs = (app.cfg.jobs_dir.as_ref())
+            .map(|dir| queue::jobs(dir, Path::new("/proc"), now_ms()))
+            .unwrap_or_default();
+        Around {
+            helpers: helpers(observed),
+            queue: queued(&jobs, &app.cfg.host, observed, &work),
+            work,
+        }
+    }
+
+    /// Says what the session waits for besides its state, and what it does while its turn
+    /// runs. `id` is that of its observed record and `asks` what it asks the owner.
+    fn put(
+        &self,
+        m: &mut Map<String, Value>,
+        id: Option<&str>,
+        state: SessionState,
+        asks: Option<(&str, u64)>,
+    ) {
+        let work = id.and_then(|id| self.work.get(id));
+        let mut waits = Vec::new();
+        if let Some((text, since)) = asks {
+            waits.push(wait("owner", &[], Some(since), Some(text)));
+        }
+        if let Some(queued) = id.and_then(|id| self.queue.get(id)) {
+            waits.extend(queued.iter().cloned());
+        }
+        if let Some(ids) = id.and_then(|id| self.helpers.get(id))
+            && waits_for_helpers(m, state)
+        {
+            waits.push(wait("helper", ids, work.and_then(|w| w.still), None));
+        }
+        if !waits.is_empty() {
+            m.insert("waits".into(), waits.into());
+        }
+        if state == SessionState::Running
+            && let Some(work) = work
+        {
+            m.insert("activity".into(), activity_of(work, now_ms()));
+        }
+    }
+}
+
+fn wait(kind: &str, ids: &[&str], since: Option<u64>, text: Option<&str>) -> Value {
+    let mut m = Map::new();
+    m.insert("kind".into(), kind.into());
+    m.insert("for".into(), json!(ids));
+    if let Some(at) = since {
+        m.insert("since".into(), rfc3339(at).into());
+    }
+    put(&mut m, "text", text, FIELD_MAX);
+    m.into()
+}
+
+/// The newest call that is open; between two calls nobody says what an agent does.
+fn activity_of(work: &Work, now: u64) -> Value {
+    let mut m = Map::new();
+    let since = match work.open.last() {
+        Some(c) => {
+            let kind = match c {
+                c if c.is_command() => "command",
+                c if c.is_helper() => "helpers",
+                _ => "tool",
+            };
+            m.insert("kind".into(), kind.into());
+            put(&mut m, "tool", Some(&c.tool), FIELD_MAX);
+            put(&mut m, "label", c.label.as_deref(), FIELD_MAX);
+            Some(c.since)
+        }
+        None => {
+            m.insert("kind".into(), "unknown".into());
+            work.still
+        }
+    };
+    if let Some(at) = since {
+        m.insert("since".into(), rfc3339(at).into());
+    }
+    let calls = work.calls(now);
+    if !calls.is_empty() {
+        m.insert("calls".into(), calls.into());
+    }
+    m.into()
+}
+
+/// Which sessions wait in the queue of this host, and for whose jobs. A job names its
+/// session, but not which of its agents gave it: that is the one whose command was open
+/// when the job came, the newest if there are several. A job without one was left in the
+/// background, and is waited for only by a session whose turn is over.
+fn queued<'a>(
+    jobs: &[Job],
+    host: &str,
+    observed: &'a [ObservedSession],
+    work: &HashMap<String, Work>,
+) -> HashMap<&'a str, Vec<Value>> {
+    let of = |job: &Job| {
+        let all = observed
+            .iter()
+            .filter(|o| o.host == host && o.ended_at.is_none());
+        let own: Vec<_> = all.filter(|o| o.session_id == job.session).collect();
+        own
+    };
+    let top = |own: &[&'a ObservedSession]| own.iter().copied().find(|o| o.is_top_level());
+    let mut lanes: BTreeMap<(&'a str, &str), (&str, u64)> = BTreeMap::new();
+    for job in jobs.iter().filter(|j| j.state == JobState::Waiting) {
+        let own = of(job);
+        let given = |o: &&'a ObservedSession| {
+            let open = work.get(&o.id)?.open.iter().filter(|c| c.is_command());
+            open.map(|c| c.since)
+                .filter(|at| *at < job.since() + 1000)
+                .max()
+        };
+        let who = (own.iter().copied())
+            .filter_map(|o| Some((given(&o)?, o)))
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, o)| o)
+            .or_else(|| top(&own).filter(|o| turn_is_over(o.state)));
+        if let Some(who) = who {
+            // The jobs come oldest first.
+            let lane = (who.id.as_str(), job.lane.as_str());
+            lanes.entry(lane).or_insert((&job.session, job.since()));
+        }
+    }
+    let mut waits: HashMap<&str, Vec<Value>> = HashMap::new();
+    for ((id, lane), (session, since)) in lanes {
+        let mut holders: Vec<&str> = Vec::new();
+        for job in jobs
+            .iter()
+            .filter(|j| j.state == JobState::Running && j.lane == lane && j.session != session)
+        {
+            if let Some(o) = top(&of(job))
+                && !holders.contains(&o.id.as_str())
+            {
+                holders.push(&o.id);
+            }
+        }
+        let text = format!("the {lane} lane");
+        let entry = waits.entry(id).or_default();
+        entry.push(wait("queue", &holders, Some(since), Some(&text)));
+    }
+    waits
+}
+
+fn turn_is_over(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Done | SessionState::Idle | SessionState::Background
+    )
+}
+
+/// The workers of each session that are not done yet, by the session's id, the oldest
+/// first. One whose own workers are not done is not either.
+fn helpers(observed: &[ObservedSession]) -> HashMap<&str, Vec<&str>> {
+    let by_id: HashMap<&str, &ObservedSession> =
+        observed.iter().map(|o| (o.id.as_str(), o)).collect();
+    let mut busy = HashSet::new();
+    let mut found: HashMap<&str, Vec<&ObservedSession>> = HashMap::new();
+    for o in by_id.values() {
+        let mut at = *o;
+        if at.ended_at.is_some() || matches!(at.state, SessionState::Done | SessionState::Idle) {
+            continue;
+        }
+        while busy.insert(at.id.as_str())
+            && let Some(up) = at.parent.as_deref().and_then(|p| by_id.get(p))
+        {
+            found.entry(up.id.as_str()).or_default().push(at);
+            at = up;
+        }
+    }
+    let mut ids = HashMap::new();
+    for (up, mut of) in found {
+        of.sort_by_key(|o| (o.started_at, o.key.as_str()));
+        ids.insert(up, of.into_iter().map(|o| o.id.as_str()).collect());
+    }
+    ids
+}
+
+/// Says of a session whose turn is over that it waits for its workers.
+fn put_helpers(m: &mut Map<String, Value>, state: SessionState, helpers: Option<&Vec<&str>>) {
+    if let Some(n) = helpers.map(Vec::len)
+        && waits_for_helpers(m, state)
+    {
+        let s = if n == 1 { "" } else { "s" };
+        m.insert("state".into(), format!("waiting for {n} helper{s}").into());
+    }
+}
+
+/// Whether a session with workers at work waits for them: not when its own turn runs or a
+/// process of its own does, which says more.
+fn waits_for_helpers(m: &Map<String, Value>, state: SessionState) -> bool {
+    match state {
+        SessionState::Done | SessionState::Idle => true,
+        SessionState::Background => m["state"] == WAITS_ON_AGENT,
+        _ => false,
+    }
+}
+
+fn observed_entry(s: &ObservedSession, around: &Around) -> Entry {
     let mut m = Map::new();
     m.insert("id".into(), s.id.clone().into());
     m.insert("kind".into(), "observed".into());
-    put(&mut m, "number", s.number.as_deref(), FIELD_MAX);
-    put(&mut m, "spoken", s.spoken.as_deref(), FIELD_MAX);
+    put(&mut m, "number", s.number.as_deref(), usize::MAX);
+    put(&mut m, "spoken", s.spoken.as_deref(), usize::MAX);
     put(&mut m, "title", Some(&s.title), FIELD_MAX);
     m.insert("host".into(), s.host.clone().into());
     put(&mut m, "harness", Some(&s.harness), FIELD_MAX);
@@ -403,6 +635,12 @@ fn observed_entry(s: &ObservedSession) -> Entry {
     {
         put_background(&mut m, b);
     }
+    let asks = s.pending.as_ref().map(|p| match p.kind {
+        ObsPending::Permission => ("a permission", p.at),
+        ObsPending::Question => ("a question", p.at),
+    });
+    around.put(&mut m, Some(&s.id), s.state, asks);
+    put_helpers(&mut m, s.state, around.helpers.get(s.id.as_str()));
     if let Some(p) = &s.pending {
         let (kind, summary) = match p.kind {
             ObsPending::Permission => (
@@ -431,6 +669,8 @@ fn observed_entry(s: &ObservedSession) -> Entry {
     put(&mut m, "repo", s.repo.as_deref(), FIELD_MAX);
     put(&mut m, "branch", s.branch.as_deref(), FIELD_MAX);
     put(&mut m, "worktree", s.worktree.as_deref(), FIELD_MAX);
+    let works_in = s.works_in.as_ref().map(|w| w.repo.as_str());
+    put(&mut m, "works_in", works_in, FIELD_MAX);
     put(&mut m, "cwd", s.cwd.as_deref(), FIELD_MAX);
     m.insert("started_at".into(), rfc3339(s.started_at).into());
     m.insert("last_activity_at".into(), rfc3339(s.last_at).into());
@@ -470,16 +710,19 @@ fn observed_sessions(app: &AppState) -> Vec<ObservedSession> {
 fn agents(app: &AppState, include_ended: bool) -> String {
     let (hub, hub_sessions) = hub_status(app);
     let observed = observed_sessions(app);
+    let around = Around::of(app, &observed);
     let mut all: Vec<Entry> = hub_sessions
         .iter()
-        .filter_map(|s| hub_entry(app, s, &observed))
+        .filter_map(|s| hub_entry(app, s, &observed, &around))
         .collect();
-    all.extend(observed.iter().map(observed_entry));
+    all.extend(observed.iter().map(|s| observed_entry(s, &around)));
     let ended_hidden = if include_ended {
         0
     } else {
         let before = all.len();
-        all.retain(|e| !e.ended);
+        // One that has ended stays while a worker below it runs, which names it as parent.
+        let above = above_live(observed.iter());
+        all.retain(|e| !e.ended || e.fields["id"].as_str().is_some_and(|id| above.contains(id)));
         before - all.len()
     };
     let all = ordered(all);
@@ -592,8 +835,9 @@ async fn agent(app: &AppState, said: &str) -> Option<String> {
     doc.insert("hub".into(), hub.into());
     let recent: Vec<String>;
     let hub_session = hub_sessions.iter().find(|s| s.sid == *id);
-    if let Some((s, entry)) =
-        hub_session.and_then(|s| Some((s, hub_entry(app, s, &observed_sessions(app))?)))
+    let all = observed_sessions(app);
+    let around = Around::of(app, &all);
+    if let Some((s, entry)) = hub_session.and_then(|s| Some((s, hub_entry(app, s, &all, &around)?)))
     {
         let head = s.acp.as_ref().map_or(0, |a| a.head_seq);
         let mut session = entry.fields;
@@ -626,7 +870,7 @@ async fn agent(app: &AppState, said: &str) -> Option<String> {
         doc.insert("session".into(), session.into());
     } else {
         let s = observed(id)?;
-        doc.insert("session".into(), observed_entry(&s).fields.into());
+        doc.insert("session".into(), observed_entry(&s, &around).fields.into());
         recent = s
             .tail
             .iter()

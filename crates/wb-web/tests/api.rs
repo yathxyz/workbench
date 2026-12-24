@@ -2582,6 +2582,14 @@ async fn replacing_policy_uses_the_current_epoch_and_preserves_hub_errors() {
         );
     }
     let before = api.hub.requests().len();
+    let shell = json!({"policy": {"rules": [{"action": "allow", "programs": ["bash"]}]}});
+    let res = api
+        .req("POST", "/v1/sessions/a1/policy", OWNER)
+        .body(shell.to_string())
+        .send()
+        .await;
+    let error = res.json()["error"].to_string();
+    assert!(res.status == 400 && error.contains("bash"), "{error}");
     let res = api
         .req("POST", "/v1/sessions/nope/policy", OWNER)
         .body(r#"{"policy":{"rules":[]}}"#)
@@ -3226,6 +3234,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
             "id": "a1", "kind": "hub", "number": "1", "spoken": "1",
             "title": "Fix the flaky test", "host": "testhost",
             "harness": "claude", "state": "waiting for permission",
+            "waits": [{"kind": "owner", "for": [], "since": "2023-11-14T22:13:20Z",
+                       "text": "a permission"}],
             "pending": {"kind": "permission", "summary": "Run cargo test --all"},
             "task": "workbench#44", "cwd": "/home/alice/src",
             "started_at": "2023-11-14T22:13:20Z", "last_activity_at": "2023-11-14T22:13:29Z",
@@ -3994,4 +4004,225 @@ async fn a_subagent_is_named_by_a_file_that_comes_after_its_start() {
     send("UserPromptSubmit", json!({"prompt": "go on"})).await;
     sleep(Duration::from_millis(300)).await;
     becomes(main, "The naming").await;
+}
+
+/// Who waits for whom, and what each does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_says_what_it_waits_for_and_what_it_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = dir.path().to_owned();
+    let api = Api::configured(FakeHub::start(), |cfg| cfg["jobsDir"] = json!(jobs)).await;
+    let send = async |session: &str, hook: &str, agent: Option<&str>, extra: Value| {
+        let mut payload = json!({"session_id": session, "cwd": "/x", "hook_event_name": hook,
+            "agent_id": agent, "agent_type": agent.map(|_| "general-purpose")});
+        (payload.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        let event = json!({"harness": "claude", "payload": payload});
+        let post = api
+            .req("POST", "/v1/events", OWN_AGENTS)
+            .body(event.to_string());
+        assert_eq!(post.send().await.status, 204);
+    };
+    let row = async |title: &str| {
+        let doc = mcp_doc(&api, "agents", json!({})).await;
+        let rows = doc["sessions"].as_array().unwrap();
+        let row = rows.iter().find(|s| s["title"] == title);
+        row.unwrap_or_else(|| panic!("{title}: {doc}")).clone()
+    };
+    let call = |id: &str, tool: &str, input: Value| json!({"tool_name": tool, "tool_input": input, "tool_use_id": id});
+    let build = json!({"command": "heavy make", "description": "Build the page"});
+    for s in ["one", "two", "three"] {
+        send(s, "UserPromptSubmit", None, json!({"prompt": s})).await;
+    }
+
+    // Two calls at once: the end of one leaves the other.
+    let read = json!({"file_path": "/x/a"});
+    send("one", "PreToolUse", None, call("t1", "Bash", build.clone())).await;
+    send("one", "PreToolUse", None, call("t2", "Read", read.clone())).await;
+    let doing = row("one").await["activity"].clone();
+    assert_eq!(
+        (&doing["kind"], &doing["tool"]),
+        (&json!("tool"), &json!("Read"))
+    );
+    assert_eq!(
+        doing["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_u64)
+            .sum::<u64>(),
+        2
+    );
+    send("one", "PostToolUse", None, call("t2", "Read", read.clone())).await;
+    let one = row("one").await;
+    assert_eq!(one["activity"]["kind"], "command", "{one}");
+    assert_eq!(one["activity"]["label"], "Build the page");
+    assert!(one["activity"]["since"].is_string());
+    assert!(one.get("waits").is_none(), "{one}");
+    // Between two calls nobody says what it does.
+    let two = row("two").await;
+    assert_eq!(two["activity"]["kind"], "unknown", "{two}");
+
+    // The queue. The processes only have to live.
+    let mut alive = Vec::new();
+    let mut job = |session: &str, lane: &str, state: &str, since: u64| {
+        let sleeper = std::process::Command::new("sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let pid = sleeper.id();
+        alive.push(sleeper);
+        let text =
+            json!({"pid": pid, "session": session, "lane": lane, "state": state, "since": since});
+        std::fs::write(jobs.join(pid.to_string()), text.to_string()).unwrap();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    job("one", "big", "waiting", now);
+    job("two", "big", "running", now - 60);
+    job("two", "big", "running", now - 50);
+    job("three", "quick", "running", now - 40);
+    job("one", "big", "running", now - 30);
+    // Its turn runs and no command of it is open: the job is in the background.
+    job("three", "big", "waiting", now);
+    std::fs::write(
+        jobs.join("4194305"),
+        r#"{"pid":4194305,"session":"two","lane":"big","state":"waiting","since":1}"#,
+    )
+    .unwrap();
+    let (one, two, three) = (row("one").await, row("two").await, row("three").await);
+    let wait = &one["waits"][0];
+    assert_eq!(
+        (&wait["kind"], &wait["for"], &wait["text"]),
+        (&json!("queue"), &json!([two["id"]]), &json!("the big lane")),
+        "{one}"
+    );
+    assert!(wait["since"].is_string());
+    assert_eq!(one["waits"].as_array().unwrap().len(), 1);
+    assert!(two.get("waits").is_none(), "{two}");
+    assert!(three.get("waits").is_none(), "{three}");
+    send("three", "Stop", None, json!({})).await;
+    let three = row("three").await;
+    assert_eq!(
+        three["waits"][0]["for"],
+        json!([two["id"], one["id"]]),
+        "{three}"
+    );
+    assert!(three.get("activity").is_none(), "{three}");
+
+    // A worker's command is the worker's wait, not its session's.
+    send("three", "SubagentStart", Some("a1"), json!({})).await;
+    let command = call("t3", "Bash", build.clone());
+    send("three", "PreToolUse", Some("a1"), command).await;
+    let (three, helps) = (row("three").await, row("general-purpose").await);
+    assert_eq!(three["waits"].as_array().unwrap().len(), 1, "{three}");
+    assert_eq!(
+        (&three["waits"][0]["kind"], &three["waits"][0]["for"]),
+        (&json!("helper"), &json!([helps["id"]]))
+    );
+    assert_eq!(helps["waits"][0]["kind"], "queue", "{helps}");
+
+    // What it asks the owner stands first.
+    send("one", "PermissionRequest", None, call("t4", "Bash", build)).await;
+    let one = row("one").await;
+    assert_eq!(
+        (&one["waits"][0]["kind"], &one["waits"][0]["text"]),
+        (&json!("owner"), &json!("a permission")),
+        "{one}"
+    );
+    for mut sleeper in alive {
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+    }
+}
+
+/// Its harness reports a worker in the folder of the session that started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_shows_the_repository_that_its_calls_are_in() {
+    let api = Api::start().await;
+    // Not in /tmp, which is scratch to it.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let repo = home.path().join("last-frame");
+    let tree = home.path().join("wt/maps");
+    let git = repo.join(".git/worktrees/maps");
+    std::fs::create_dir_all(&git).unwrap();
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/maps\n").unwrap();
+    std::fs::write(git.join("commondir"), "../..\n").unwrap();
+    std::fs::write(tree.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+    let send = async |token: &str, hook: &str, agent: Option<&str>, extra: Value| {
+        let mut payload = json!({"session_id": "s-1", "cwd": home.path(), "hook_event_name": hook,
+            "agent_id": agent});
+        (payload.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        let event = json!({"harness": "claude", "payload": payload});
+        let post = api.req("POST", "/v1/events", token).body(event.to_string());
+        assert_eq!(post.send().await.status, 204);
+    };
+    let row = async |key: &str| {
+        let list = api.get("/v1/observed").await.json();
+        let rows = list["sessions"].as_array().unwrap();
+        rows.iter().find(|s| s["key"] == key).unwrap().clone()
+    };
+    let cd = json!({"tool_name": "Bash",
+        "tool_input": {"command": format!("cd {}/src && ls", tree.display())}});
+    send(
+        OWN_AGENTS,
+        "UserPromptSubmit",
+        None,
+        json!({"prompt": "go"}),
+    )
+    .await;
+    for token in [OWN_AGENTS, LAPTOP_AGENTS] {
+        for _ in 0..3 {
+            send(token, "PreToolUse", Some("a1"), cd.clone()).await;
+        }
+    }
+    let worker = timeout(WAIT, async {
+        loop {
+            let worker = row("testhost/claude/s-1/a1").await;
+            if worker["worksIn"].is_object() {
+                break worker;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let worker = worker.await.expect("the worker's repository is known");
+    assert_eq!(
+        worker["worksIn"],
+        json!({"repo": "last-frame", "repoRoot": repo.canonicalize().unwrap()})
+    );
+    // Another host's folders are not looked for on this one.
+    let far = row("laptop/claude/s-1/a1").await;
+    assert!(far.get("worksIn").is_none(), "{far}");
+
+    // Its session is not done while it works.
+    let state = async |key: &str| {
+        let doc = mcp_doc(&api, "agents", json!({})).await;
+        let id = row(key).await["id"].clone();
+        let rows = doc["sessions"].as_array().unwrap();
+        rows.iter().find(|s| s["id"] == id).unwrap().clone()
+    };
+    let main = "testhost/claude/s-1";
+    assert_eq!(
+        state("testhost/claude/s-1/a1").await["works_in"],
+        "last-frame"
+    );
+    assert_eq!(state(main).await["state"], "working");
+    send(OWN_AGENTS, "Stop", None, json!({})).await;
+    assert_eq!(state(main).await["state"], "waiting for 1 helper");
+    let id = row(main).await["id"].clone();
+    let one = mcp_doc(&api, "agent", json!({"id": id})).await;
+    assert_eq!(one["session"]["state"], "waiting for 1 helper");
+    // A shell that runs says more than a helper does.
+    let shell = json!([{"id": "b1", "type": "shell", "description": "Build"}]);
+    send(OWN_AGENTS, "Stop", None, json!({"background_tasks": shell})).await;
+    assert_eq!(state(main).await["state"], "waiting on a process");
+    let agent = json!([{"id": "a1", "type": "subagent", "description": "Maps"}]);
+    send(OWN_AGENTS, "Stop", None, json!({"background_tasks": agent})).await;
+    assert_eq!(state(main).await["state"], "waiting for 1 helper");
+    send(OWN_AGENTS, "Stop", None, json!({})).await;
+    send(OWN_AGENTS, "SubagentStop", Some("a1"), json!({})).await;
+    assert_eq!(state(main).await["state"], "finished its turn");
 }
