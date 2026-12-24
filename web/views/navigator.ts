@@ -769,7 +769,8 @@ export function hashInit(): void {
     HASH.last = addr;
     if (parseAddr(addr)) goAddr(addr, false);
   });
-  setInterval(() => { if ((VIEW === 'canvas' || VIEW === 'ranger') && !HASH.pending && !document.hidden) hashSync(); }, 1500);
+  // Reset Board takes the board away before the page loads again.
+  setInterval(() => { if (S && (VIEW === 'canvas' || VIEW === 'ranger') && !HASH.pending && !document.hidden) hashSync(); }, 1500);
 }
 // ---- dropping into a tag folder tags the node; dragging between tag folders retags it; out of a tag folder removes the tag
 export function tagDrop(n: BoardNode, t: FrameNode | null | undefined, from: FrameNode | null | undefined): void {
