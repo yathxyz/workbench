@@ -1191,6 +1191,31 @@ fn a_context_with_a_hole_is_not_shown_as_whole() {
 }
 
 #[test]
+fn a_context_needs_the_records_between_and_the_summary() {
+    let f = Fixture::new("claude");
+    f.add(owner("u1", "first"));
+    let text = |text: &str| json!({"type":"text", "text":text});
+    f.add(said("a1", "u1", "m1", text("yes")));
+    // The owner's message continues a record that cannot be read.
+    f.add(prompt("u2", "no-record", "second"));
+    let unknown = |key: &str| f.context(key)["unknown"].as_str().unwrap_or("").to_owned();
+    assert!(unknown("u2.0").contains("not in the transcript"));
+
+    let boundary = json!({"uuid":"b", "parentUuid":null, "type":"system",
+        "subtype":"compact_boundary", "content":"Conversation compacted"});
+    f.add(boundary);
+    // The summary of something else.
+    f.add(
+        json!({"uuid":"s", "parentUuid":"a1", "type":"user", "isCompactSummary":true,
+               "message":{"role":"user", "content":"what was"}}),
+    );
+    f.add(prompt("u3", "b", "third"));
+    f.add(said("a3", "u3", "m3", text("so")));
+    assert!(unknown("b.0").contains("its summary"));
+    assert!(unknown("a3.0").contains("not in the transcript"));
+}
+
+#[test]
 fn each_compaction_counts_what_it_took_itself() {
     let f = Fixture::new("claude");
     long(&f);

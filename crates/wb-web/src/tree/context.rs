@@ -199,18 +199,19 @@ impl Index {
         // All the parts of a message are the owner's when its first is.
         let own = self.rows[self.records[record].rows.start].kind == Kind::Turn;
         let last = if own {
-            let mut before = self.back(Some(record)).skip(1);
-            let said = before.find(|&r| !self.records[r].rows.is_empty());
-            let first = said.is_none();
-            if first && self.back(Some(record)).any(|r| self.records[r].broken) {
+            let said = |&r: &usize| r != record && !self.records[r].rows.is_empty();
+            let mut between = self.back(Some(record)).take_while(|r| !said(r));
+            if between.any(|r| self.records[r].broken) {
                 return Err(GONE);
             }
-            said
+            self.back(Some(record)).find(said)
         } else if self.records[record].what == What::Boundary {
             // The boundary itself holds nothing.
             let summary = (record + 1..self.records.len())
                 .take_while(|&r| self.records[r].what != What::Boundary)
-                .find(|&r| self.records[r].what == What::Summary);
+                .find(|&r| {
+                    self.records[r].what == What::Summary && self.back(Some(r)).any(|b| b == record)
+                });
             Some(summary.ok_or("its summary is not in the transcript")?)
         } else {
             Some(record)
@@ -280,8 +281,13 @@ impl Index {
                 return Ok(None);
             }
         }
-        // What it kept is not on this path.
-        if kept_from.is_some() {
+        // What it kept, or its summary, is not on this path.
+        let summary = |b: usize| (held.range(b..)).any(|&r| self.records[r].what == What::Summary);
+        if kept_from.is_some()
+            || compaction
+                .as_ref()
+                .is_some_and(|&(b, _)| self.records[b].what == What::Boundary && !summary(b))
+        {
             return Ok(None);
         }
         Ok(Some(Held {
