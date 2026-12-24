@@ -1,6 +1,7 @@
 //! The owner's messages to observed sessions (design §3.8.3): held in memory until the
 //! `owner-steer` mod inside that Claude Code session fetches them and says what became
-//! of each. A restart drops them all.
+//! of each. A restart drops them all. Workbench's own messages go the same way, with
+//! another kind, which decides the heading that the mod gives them.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
@@ -120,6 +121,10 @@ pub struct Receipts {
 pub struct Ask {
     session_id: String,
     held: Vec<Held>,
+    /// Whether this mod tells the kinds apart. One that does not is given only messages of
+    /// the owner, as it would call each of them that.
+    #[serde(default)]
+    kinds: bool,
 }
 
 #[derive(Deserialize)]
@@ -130,11 +135,21 @@ struct Held {
     parent: Option<Fate>,
 }
 
+/// Whose message it is. Only this decides what the agent is told of that, never the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Owner,
+    /// Workbench's own: nobody wrote it, and it approves nothing.
+    Workbench,
+}
+
 /// A message on its way to the mod.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Handover {
     id: String,
+    kind: Kind,
     /// The sub-agent it is for; `None` for the session itself.
     agent_id: Option<String>,
     text: String,
@@ -212,14 +227,15 @@ impl Steer {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Files an `event` after settling what waits for a session that has ended, as it may be
-    /// the one that resumes it. No other event comes between the two.
-    pub fn before<T>(&self, registry: &Registry, now: u64, event: impl FnOnce() -> T) -> T {
+    /// Makes a `change` to the registry and settles at once what it leaves waiting for a
+    /// session that has ended, so that none is handed to that session when it is resumed.
+    pub fn after<T>(&self, registry: &Registry, now: u64, change: impl FnOnce() -> T) -> T {
         let mut inner = self.lock();
+        let changed = change();
         if inner.entries.iter().any(|e| e.receipt.waits()) {
             inner.settle(registry, now);
         }
-        event()
+        changed
     }
 
     /// Queues `message` for the record `id`; the same key and text again is the same message.
@@ -243,8 +259,9 @@ impl Steer {
                 format!("key must be 1 to {STEER_KEY_MAX} bytes"),
             ));
         }
-        let record = find(registry, id)?;
+        // Locked first: a session that ends meanwhile would not settle this one.
         let mut inner = self.lock();
+        let record = find(registry, id)?;
         inner.settle(registry, now);
         let known = |e: &&Entry| e.target == record.id && e.receipt.key == key;
         if let Some(entry) = inner.entries.iter().find(known) {
@@ -326,10 +343,19 @@ impl Steer {
 
     /// Files what the mod says of the messages it holds, and hands over the others. A
     /// message is offered until the mod says it holds it, so a lost answer loses nothing;
-    /// one it held and no longer lists was lost with the mod.
-    pub fn exchange(&self, registry: &Registry, host: &str, ask: &Ask, now: u64) -> Vec<Handover> {
+    /// one it held and no longer lists was lost with the mod. Workbench's own is offered
+    /// once. `unit` is where the session runs that coordinates the others.
+    pub fn exchange(
+        &self,
+        registry: &Registry,
+        host: &str,
+        unit: Option<&str>,
+        ask: &Ask,
+        now: u64,
+    ) -> Vec<Handover> {
         // Only `host`'s own sessions: the id is made from the client's host.
-        let session = id_of(&format!("{host}/claude/{}", ask.session_id));
+        let key = format!("{host}/claude/{}", ask.session_id);
+        let session = id_of(&key);
         if registry.get(&session).is_none() {
             return Vec::new();
         }
@@ -350,6 +376,7 @@ impl Steer {
                 entry.offered = true;
                 handover.push(Handover {
                     id: receipt.id.clone(),
+                    kind: Kind::Owner,
                     agent_id: entry.agent_id.clone(),
                     text: receipt.text.clone(),
                 });
@@ -361,7 +388,24 @@ impl Steer {
                 }
             }
         }
-        handover
+        // What the owner wrote to the session itself comes first, and begins a turn.
+        let mut own = (inner.entries.iter()).filter(|e| e.target == session);
+        let queued = own.any(|e| e.receipt.agent.state == Fate::Queued);
+        // Nor does a message to a helper wait until this is saved: the mod asks again.
+        if !ask.kinds || queued || !handover.is_empty() {
+            return handover;
+        }
+        inner.next += 1;
+        let id = format!("w_{now:x}_{:x}", inner.next);
+        // This writes to the disk, and nobody else is to wait for that.
+        drop(inner);
+        let notice = registry.notice(&key, unit, now).map(|text| Handover {
+            id,
+            kind: Kind::Workbench,
+            agent_id: None,
+            text,
+        });
+        notice.into_iter().collect()
     }
 }
 
@@ -448,7 +492,7 @@ mod tests {
             let ask = json!({"sessionId": "s", "held": held});
             let ask = serde_json::from_value(ask).unwrap();
             self.steer
-                .exchange(&self.registry, "devbox", &ask, now)
+                .exchange(&self.registry, "devbox", None, &ask, now)
                 .into_iter()
                 .map(|m| m.id)
                 .collect()
@@ -541,9 +585,7 @@ mod tests {
     #[test]
     fn a_resumed_session_is_not_handed_what_it_missed() {
         let resume = |w: &World, at| {
-            w.steer.before(&w.registry, at, || {
-                w.event("SessionStart", json!({"source": "resume"}), at)
-            });
+            w.event("SessionStart", json!({"source": "resume"}), at);
         };
         // Also within the time that its mod counts as asking.
         for back in [3, 2 * SILENT] {
@@ -552,7 +594,9 @@ mod tests {
             for i in 0..STEER_WAITING_MAX {
                 w.send(&session(), &format!("k{i}"), 1).unwrap();
             }
-            w.event("SessionEnd", json!({"reason": "other"}), 2);
+            w.steer.after(&w.registry, 2, || {
+                w.event("SessionEnd", json!({"reason": "other"}), 2)
+            });
             // Nobody looked at the receipts in between.
             resume(&w, back);
             assert!(w.ask(json!([]), back).is_empty());

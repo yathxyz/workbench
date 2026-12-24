@@ -1,8 +1,10 @@
 //! What an agent says of itself at the end of its turn (design §3.8.3, "What an agent
 //! says"), for what no program can see: that it is done, what it asks its owner, or what
-//! it waits for.
+//! it waits for. Of the last it is told once when it is there ("What wakes an agent").
 
 use serde::{Deserialize, Serialize};
+
+use crate::number::Number;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +17,32 @@ pub enum Says {
     Answered,
 }
 
+/// How a task in Brain stands for one that waits for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Is {
+    Open,
+    Done,
+    /// It was cancelled or taken away: it will not be done.
+    Dropped,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    /// As it was last seen.
+    pub is: Is,
+}
+
+/// What one that waits can be told of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum For {
+    /// The agent with this number.
+    Agent(Number),
+    /// The task with this id, which is not done.
+    Task(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Said {
     pub says: Says,
@@ -22,6 +50,12 @@ pub struct Said {
     /// The id of the session it waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The task it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<Task>,
+    /// It was told that this is there: once, whatever became of the message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
     /// Its closing record: it is done for good, and ends with this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

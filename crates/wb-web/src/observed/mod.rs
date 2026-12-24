@@ -6,6 +6,7 @@ mod look;
 mod normalize;
 mod place;
 mod status;
+mod wake;
 mod word;
 mod work;
 
@@ -35,9 +36,10 @@ use normalize::{Event, Reported, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
 use place::Places;
 pub(crate) use place::{WorksIn, place};
+use status::closed;
 pub(crate) use status::{Is, SKEW, Status};
 use word::Word;
-pub(crate) use word::{Said, Says};
+pub(crate) use word::{For, Is as TaskIs, Said, Says, Task};
 pub(crate) use work::Work;
 
 pub const OBS_SESSIONS_MAX: usize = 256;
@@ -479,6 +481,20 @@ struct Facts {
     about: String,
     #[serde(default)]
     word: Word,
+    /// When Workbench told it something of late.
+    #[serde(default)]
+    woken: Vec<u64>,
+    /// When `status` was first seen to be about this, which `since` can be long before.
+    #[serde(default)]
+    stands: u64,
+    /// The coordinator was told of this stall.
+    #[serde(default)]
+    reported: bool,
+    /// As in [`status::Found`].
+    #[serde(skip)]
+    wrong: String,
+    #[serde(skip)]
+    there: Option<String>,
     #[serde(default)]
     places: Places,
     #[serde(skip)]
@@ -1293,6 +1309,7 @@ impl Inner {
             let Some(f) = found.remove(&e.s.id) else {
                 continue;
             };
+            (e.facts.wrong, e.facts.there) = (f.wrong, f.there);
             let before = e.s.status.as_ref();
             let same = before.is_some_and(|b| b.state == f.state) && e.facts.about == f.about;
             let since = f.since.unwrap_or(match before {
@@ -1308,6 +1325,9 @@ impl Inner {
                 place: f.place,
                 left: f.left,
             };
+            if !same {
+                (e.facts.stands, e.facts.reported) = (now, false);
+            }
             if before != Some(&status) {
                 self.changed.insert(key.clone());
                 self.unsaved |= !same;
@@ -1509,22 +1529,22 @@ impl Registry {
     }
 
     /// Files what the session of `key` says of itself at `at`, or with no `word` that what
-    /// it said last still holds. `agent` is the number of the one it waits for.
+    /// it said last still holds. `waits` is what it waits for, when it can be told of it.
     pub fn say(
         &self,
         key: &str,
         word: Option<(Says, String)>,
-        agent: Option<&Number>,
+        waits: Option<For>,
         at: (u64, u64),
     ) -> Result<Status, String> {
-        self.file(key, word, agent, None, at)
+        self.file(key, word, waits, None, at)
     }
 
     fn file(
         &self,
         key: &str,
         word: Option<(Says, String)>,
-        agent: Option<&Number>,
+        waits: Option<For>,
         note: Option<String>,
         (at, now): (u64, u64),
     ) -> Result<Status, String> {
@@ -1535,42 +1555,66 @@ impl Registry {
         if last.as_ref().is_some_and(|l| l.at > at) {
             return Err("it has said something else since".into());
         }
+        // The same report once more is no new one.
+        let told = last.as_ref().is_some_and(|l| l.told && l.at == at);
         let mut said = match word {
             Some((says, text)) => Said {
                 says,
                 text,
                 agent: None,
+                task: None,
+                told,
                 note,
                 since: at,
                 at,
             },
             None => Said {
                 at,
+                told,
                 note,
                 ..last
                     .clone()
                     .ok_or("nothing was said yet that could still hold")?
             },
         };
-        if let Some(number) = agent {
-            let name = number.to_string();
-            let mut all = inner.records.values().filter(|e| e.is_live());
-            let other = all.find(|e| e.s.number.as_ref() == Some(&name));
-            let other = other.ok_or(format!("no live agent has the number {name}"))?;
-            if other.s.id == own.s.id {
-                return Err(format!("{name} is this session itself"));
+        match waits {
+            Some(For::Agent(number)) => {
+                let name = number.to_string();
+                let mut all = inner.records.values();
+                let other =
+                    all.find(|e| e.s.number.as_ref() == Some(&name) && (e.is_live() || closed(e)));
+                let other = other.ok_or(format!("no live agent has the number {name}"))?;
+                if other.s.id == own.s.id {
+                    return Err(format!("{name} is this session itself"));
+                }
+                said.agent = Some(other.s.id.clone());
             }
-            said.agent = Some(other.s.id.clone());
+            Some(For::Task(id)) => {
+                let is = TaskIs::Open;
+                said.task = Some(Task { id, is });
+            }
+            None => {}
         }
         let other = said.agent.as_deref().and_then(|id| inner.find_id(id));
         if let Some(e) = other
-            && e.s.status.as_ref().map(|s| s.state) == Some(Is::Done)
+            && (closed(e) || e.s.status.as_ref().map(|s| s.state) == Some(Is::Done))
         {
             let name = e.s.number.as_deref().unwrap_or("the other agent");
             return Err(format!("{name} has said that it is done: look, and go on"));
         }
+        if said.task.as_ref().is_some_and(|t| t.is == TaskIs::Done) {
+            return Err("the task is done: look, and go on".into());
+        }
+        let about = |s: &Said| {
+            (
+                s.says,
+                s.agent.clone(),
+                s.task.as_ref().map(|t| t.id.clone()),
+            )
+        };
         if let Some(last) = last
-            && (last.says, &last.text, &last.agent) == (said.says, &said.text, &said.agent)
+            && last.text == said.text
+            && about(&last) == about(&said)
         {
             said.since = last.since;
         }

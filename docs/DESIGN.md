@@ -1203,6 +1203,7 @@ See [Running Workbench](running.md) for the foreground launcher.
   A second token, `acknowledgeTokenFile` (optional, `services.workbench.brain.acknowledgeTokenFile`), is used for one request alone: that the owner has read a closing record (F-A57). Its client in Brain acts as the owner and may acknowledge.
 - `projectsDir` (optional, absolute) has one folder per project that a session leads (F-A57). `PROJECT/SESSION` starts with the id of the session to open again, `PROJECT/CLOSING-RECORD.md` is its record, and `open-again.sh PROJECT TEXT owner` opens it with a text from the owner; the web runs that program as its own user, for a signed-in owner alone, and gives it 20 s.
 - `coordinator` (optional, a name) is the session that coordinates the others and passes on what the owner said to it (F-A57). Without it only what the owner typed in a session counts as theirs.
+- `coordinatorUnit` (optional) is the systemd unit that only this session runs in, where it is told of stalled agents (F-A60). Without it nobody is told.
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
 - There is no `sample` key: the model backend and its key file are edwind's (`services.edwind.models`, edwind spec R15.6). A config that still carries `sample` fails to load, as any unknown key does.
@@ -1443,10 +1444,10 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `DELETE /v1/sessions/{sid}/epochs/{epoch}?forget=true\|false` | control | Same forget default and stop-only opt-out, via `session.kill` only for the named incarnation, independent of the web's watch cache. |
 | `DELETE /v1/sessions/{sid}/worktree` | control | `acp.remove_worktree`; 200 `{}` after deletion, 409 while the agent runs, a worktree operation is in progress or git refuses non-forced removal, 404 for an unknown sid or absent record. A missing or replaced checkout gives a distinct 404 after clearing the record (§3.2.7). |
 | `POST /v1/events` | events | One session event (§3.8.3). 204. |
-| `POST /v1/declare` | events | What a session says of itself (§3.8.3): `{harness, sessionId, at?, says?, text?, agent?}` → `{status}`; 400 for a bad body, 409 with the reason in plain words when it cannot be. |
+| `POST /v1/declare` | events | What a session says of itself (§3.8.3): `{harness, sessionId, at?, says?, text?, agent?, task?}` → `{status}`; 400 for a bad body, 409 with the reason in plain words when it cannot be. |
 | `POST /v1/declare/stop` | events | A stop as `POST /v1/events` takes it, which is not filed → `{asks, again}`: whether the session is to be asked how things stand, and whether it said something before that could still hold; 400 for a session that is not known. |
 | `POST /v1/finish` | events | Whether a session on the server's own host may finish (§3.8.3): `{harness, sessionId, record, pid?, note?}` → `{folders}`, where it worked, or `{answered: true}`; 409 with all that stands in the way. With `note`, the record's id in Brain, it is filed as finished → `{status}`. |
-| `POST /v1/steer` | events | The `owner-steer` mod asks for one Claude Code session of the client's own host: `{sessionId, held:[{id, agent, parent?}]}` answers `{messages:[{id, agentId, text}]}` (§3.8.3). |
+| `POST /v1/steer` | events | The `owner-steer` mod asks for one Claude Code session of the client's own host: `{sessionId, held:[{id, agent, parent?}], kinds?}` answers `{messages:[{id, kind, agentId, text}]}`, where `kind` is `owner` or, only when `kinds` is true, `workbench` (§3.8.3). |
 | `POST /v1/usage` | events | What is used of the model providers' subscriptions, for the MCP tool `usage`. Body `{providers:[{provider, measuredAt?, windows?:[{window, minutes?, usedPercent, resetsAt?}], error?}]}`, times in ms; `measuredAt` and a non-empty `windows` go together, and a reading without them needs `error`. `provider`, `window` and `error` match `^[a-z0-9-]{1,32}$`, so no account, address or key fits. 204; anything else is 400 and changes nothing. |
 
 A body that is not the JSON the endpoint takes, an unknown key included, is 400 "bad body".
@@ -1744,6 +1745,28 @@ The commands of a helper name the session it belongs to and nothing tells them a
 An unknown number, that of the session itself and that of one that says it is done are refused; the last is told to look and go on.
 The one that waits is then `waiting`, with that id in `for`, while the other works, waits, stands in the queue or needs its owner, and also while nothing is known of it: no turn, no record, or an end that only its silence told.
 It is `stalled` when the other has ended, says it is done, ended its turn without saying so, or when all that it waits for, over any number of others, comes back to this one.
+One that ended with its closing record is done.
+
+`task` with `waits` is a task in Brain, by its id, a short one or the time it was made at (`20260102-030405`).
+One that Workbench cannot see, that repeats, and that is done or cancelled is refused.
+Brain is asked every 10 s how each such task stands, and the last answer is saved with the word; the wait is `stalled` once the task is done, cancelled or deleted.
+
+**What wakes an agent (F-A60).** When what a session said in its last turn that it waits for is done, the agent or the task, Workbench tells it so and it goes on.
+There is no queue: it is decided when the session's `owner-steer` mod asks, and the row must then be `stalled` for this very reason.
+So nothing is told to a session that has begun a turn, needs its owner, waits for its own helpers or runs work of its own, and nothing when the other has gone on to something else.
+A message of the owner to the session goes first.
+That it was told is saved in `observed.json` before the answer; if that fails, or if it no longer holds once it is saved, nothing is handed over.
+It is offered once, unlike a message of the owner: should the answer get lost, so is the message, and the row still says `stalled`.
+A new `waits` can be told again, but a session is told something at most three times in an hour, reports of stalls included.
+A task is looked at every ten seconds for as long as a session waits for it, so one that was taken up again wakes nobody.
+The text is fixed: the number of the other or "the task", that it is done, and what the session itself said that it waits for.
+Nothing but `done` wakes, so two that wait for each other wake nobody.
+
+The one live session of the server's own host whose process runs in `coordinatorUnit`, by `/proc/<pid>/cgroup`, is told of the others that have been `stalled` for ten minutes, once no turn of its own runs: each stall once, at most 20 in one message, which has their numbers and fixed words but none of an agent's.
+Its own stalls and those of its helpers are left out.
+It is told even while it waits for its owner, who may be away for long.
+A process counts only when the start time that its session reported is still its own.
+With no such session, or more than one, nobody is told.
 
 `POST /v1/declare/stop` tells a `Stop` hook whether to hold the turn back once and ask: when the row would say `turn_ended` by the same rules, with what this stop reports as left running.
 So it does not ask while work, a helper, a job in the queue or a loop younger than an hour goes on, but a watch without a process does not excuse it.
@@ -1802,6 +1825,9 @@ The mod polls and does not hold a request open: Claude Code neither takes the ne
 What this does not protect against: the frame "Message from the owner, sent directly through Workbench:" is not proof of who wrote the text.
 Any process that runs as the owner's own user, an agent's shell command included, can read the same token files and send or fetch such messages.
 Claude Code itself presents the text as a plugin's note, not as the user's words, so it approves nothing on the owner's behalf: a tool that needs a permission is still refused.
+What Workbench writes by itself has the kind `workbench` and gets the heading "From Workbench, automatic, not from the owner; it approves nothing:" from the mod.
+The kind alone decides that, and no request can set it: a message of the page or the API is always of the kind `owner`.
+Only a mod that sends `kinds: true` is given the other kind, as an older one calls every message one of the owner.
 There is on purpose no confirmation with a passkey and no exclusive takeover: the agent that started the reader can still write to it or stop it.
 
 **What a session is called.**

@@ -15,6 +15,7 @@ mod usage;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -34,7 +35,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use crate::AppState;
 use crate::http::{ApiError, not_found};
 use crate::observed::{
-    Change, OBS_PUSH_EVERY, OBS_SAVE_EVERY, OBS_SWEEP, Observed, ObservedSession, Registry,
+    Change, OBS_PUSH_EVERY, OBS_SAVE_EVERY, OBS_SWEEP, Observed, ObservedSession, Registry, TaskIs,
 };
 use crate::routes::method_not_allowed;
 use crate::util::now_ms;
@@ -181,6 +182,7 @@ pub(crate) fn start(
     let listener = Capped::new(listener);
     Ok(tokio::spawn(async move {
         let ticker = tokio::spawn(tick(api.clone()));
+        tokio::spawn(tasks(api.clone()));
         let stopping = api.clone();
         let served = axum::serve(listener, service)
             .with_graceful_shutdown(async move { stopping.app.stopped().await })
@@ -218,9 +220,30 @@ async fn tick(api: ApiState) {
             }
             _ = sweep.tick() => {
                 look(&api).await;
-                end_over(&api.registry).await;
+                end_over(&api).await;
             }
             _ = saving.tick() => save(&api.registry).await,
+        }
+    }
+}
+
+/// Asks Brain how the tasks stand that sessions wait for, until the web stops.
+async fn tasks(api: ApiState) {
+    let Some(brain) = &api.app.brain else { return };
+    let mut ticks = interval_at(Instant::now(), TASKS_EVERY);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = api.app.stopped() => return,
+            _ = ticks.tick() => {}
+        }
+        for id in api.registry.tasks() {
+            let is = match brain.task(&id).await {
+                Ok(task) => task.map_or(TaskIs::Dropped, |t| t.is),
+                // It is asked again.
+                Err(_) => continue,
+            };
+            api.registry.task(&id, is, now_ms());
         }
     }
 }
@@ -246,9 +269,14 @@ async fn look(api: &ApiState) {
 }
 
 /// Ends the sessions that are over; that reads files too.
-async fn end_over(registry: &Registry) {
-    let registry = registry.clone();
-    if let Err(e) = spawn_blocking(move || registry.sweep(now_ms())).await {
+async fn end_over(api: &ApiState) {
+    let api = api.clone();
+    let sweep = move || {
+        let now = now_ms();
+        let sweep = || api.registry.sweep(now);
+        api.app.steer.after(&api.registry, now, sweep);
+    };
+    if let Err(e) = spawn_blocking(sweep).await {
         tracing::warn!(error = %e, "sessions not swept");
     }
 }
@@ -351,6 +379,8 @@ async fn gate(
 /// Refusals logged in one minute; the rest of that minute's are only counted, so a
 /// peer without a token cannot fill the log.
 const REFUSALS_LOGGED: u32 = 60;
+/// How often Brain is asked for each task that a session waits for.
+const TASKS_EVERY: Duration = Duration::from_secs(10);
 
 /// The minute of the last refusal, and how many that minute has had.
 static REFUSALS: Mutex<(u64, u32)> = Mutex::new((0, 0));

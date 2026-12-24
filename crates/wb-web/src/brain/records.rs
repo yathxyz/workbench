@@ -14,6 +14,7 @@ use super::{
 };
 use crate::AppState;
 use crate::http::{ApiQuery, Body, Param};
+use crate::observed::TaskIs;
 
 const SEARCH: &str = "v1/search";
 const TITLES: &str = "v1/titles";
@@ -346,6 +347,56 @@ pub(super) async fn title(brain: &Brain, reference: &str) -> Result<Option<Strin
     let url = node_url(brain, reference);
     let node: Titled = ask(brain, &token, url, NODE_BYTES, None).await?;
     Ok(node.title)
+}
+
+/// How a task stands.
+pub(crate) struct Task {
+    pub id: String,
+    pub is: TaskIs,
+    /// It is never done, but moves on to its next date.
+    pub repeats: bool,
+}
+
+/// The task with the id `name`, which may be a short one or the time it was made at.
+pub(super) async fn task(brain: &Brain, name: &str) -> Result<Task, Error> {
+    #[derive(Deserialize)]
+    struct Node {
+        id: String,
+        kind: String,
+        props: Props,
+        deleted_at: Option<IgnoredAny>,
+    }
+    #[derive(Deserialize)]
+    struct Props {
+        state: Option<String>,
+        recur: Option<String>,
+    }
+    if name.is_empty() || !(name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(Error::RecordNotFound);
+    }
+    let made = name.len() == 15 && name.as_bytes()[8] == b'-';
+    let reference = if made {
+        format!("task:{name}")
+    } else {
+        name.to_owned()
+    };
+    let token = brain.token().await?;
+    let url = node_url(brain, &reference);
+    let node: Node = ask(brain, &token, url, NODE_BYTES, None).await?;
+    if node.kind != "task" {
+        return Err(Error::RecordNotFound);
+    }
+    let is = match node.props.state.as_deref() {
+        _ if node.deleted_at.is_some() => TaskIs::Dropped,
+        Some("done") => TaskIs::Done,
+        Some("cancelled") => TaskIs::Dropped,
+        _ => TaskIs::Open,
+    };
+    Ok(Task {
+        id: node.id,
+        is,
+        repeats: node.props.recur.is_some(),
+    })
 }
 
 async fn search(

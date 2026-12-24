@@ -3614,6 +3614,7 @@ async fn the_owner_steers_an_observed_agent() {
         json!({"text": "x", "key": ""}),
         json!({"text": "x"}),
         json!({"text": "x", "key": "k2", "asUser": true}),
+        json!({"text": "x", "key": "k2", "kind": "workbench"}),
     ] {
         assert_eq!(send(OWNER, &agent, bad).await.0, 400);
     }
@@ -3629,8 +3630,8 @@ async fn the_owner_steers_an_observed_agent() {
 
     let (_, got) = ask(AGENTS, "s-1", json!([])).await;
     let expected = json!({"messages": [
-        {"id": sent["id"], "agentId": "a1", "text": hello["text"]},
-        {"id": main["id"], "agentId": null, "text": "other"},
+        {"id": sent["id"], "kind": "owner", "agentId": "a1", "text": hello["text"]},
+        {"id": main["id"], "kind": "owner", "agentId": null, "text": "other"},
     ]});
     assert_eq!(got, expected);
     // Fetched, then with the agent, its parent still to be told.
@@ -4111,6 +4112,104 @@ async fn a_session_says_how_things_stand() {
     }
 }
 
+/// One that waits for a task in Brain is told when that is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_is_done_wakes_the_session_that_waits_for_it() {
+    use axum::extract::Path;
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const TASK: &str = "018f0000-0000-7000-8000-00000000002a";
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let node = |Path(name): Path<String>| async move {
+        let state = match name.as_str() {
+            "task:20260102-030405" | TASK if DONE.load(Ordering::Relaxed) => "done",
+            "task:20260102-030405" | TASK | "018f0001" | "018f0002" => "next",
+            "018f0003" => "cancelled",
+            _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "no node"}))),
+        };
+        let kind = if name == "018f0001" { "note" } else { "task" };
+        let recur = (name == "018f0002").then_some("+1w");
+        let props = json!({"state": state, "recur": recur});
+        let node = json!({"id": TASK, "kind": kind, "props": props, "deleted_at": null});
+        (StatusCode::OK, Json(node))
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let brain = axum::Router::new().route("/v1/nodes/{id}", get(node));
+    tokio::spawn(async move { axum::serve(listener, brain).await });
+    let key = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(key.path(), "secret\n").unwrap();
+    let api = Api::configured(FakeHub::start(), |cfg| {
+        cfg["brain"] = json!({"url": format!("http://{addr}"), "tokenFile": key.path()});
+    })
+    .await;
+    let post = async |path: &str, body: Value| {
+        let res = api.req("POST", path, OWN_AGENTS).body(body.to_string());
+        let res = res.send().await;
+        let none = res.status == 204;
+        (res.status, if none { Value::Null } else { res.json() })
+    };
+    let event = |hook: &str| {
+        json!({"harness": "claude", "payload": {
+            "session_id": "s1", "hook_event_name": hook, "prompt": "go"}})
+    };
+    let waits = async |extra: Value| {
+        let mut body =
+            json!({"harness": "claude", "sessionId": "s1", "says": "waits", "text": "the map"});
+        (body.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        post("/v1/declare", body).await
+    };
+    let asked = json!({"sessionId": "s1", "held": [], "kinds": true});
+    post("/v1/events", event("UserPromptSubmit")).await;
+    for (extra, status, reason) in [
+        (json!({"task": "018f0009"}), 409, "sees no task 018f0009"),
+        (json!({"task": "../x"}), 409, "sees no task"),
+        (json!({"task": "018f0001"}), 409, "sees no task"),
+        (json!({"task": "018f0002"}), 409, "repeats"),
+        (json!({"task": "018f0003"}), 409, "was cancelled"),
+        (
+            json!({"task": "018f0001", "agent": "1"}),
+            400,
+            "or for a task",
+        ),
+        (
+            json!({"task": "018f0001", "says": "done"}),
+            400,
+            "only one that waits",
+        ),
+    ] {
+        let got = waits(extra).await;
+        let error = got.1["error"].as_str().unwrap();
+        assert_eq!((got.0, error.contains(reason)), (status, true), "{error}");
+    }
+    let task = json!({"task": "20260102-030405"});
+    assert_eq!(waits(task.clone()).await.0, 200);
+    post("/v1/events", event("Stop")).await;
+    let none = json!({"messages": []});
+    assert_eq!(post("/v1/steer", asked.clone()).await.1, none);
+    DONE.store(true, Ordering::Relaxed);
+    let got = timeout(Duration::from_secs(30), async {
+        loop {
+            let got = post("/v1/steer", asked.clone()).await.1;
+            if got != none {
+                break got;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let got = got.await.unwrap()["messages"][0].clone();
+    assert_eq!(
+        (&got["kind"], &got["agentId"]),
+        (&json!("workbench"), &Value::Null)
+    );
+    let text = got["text"].as_str().unwrap();
+    assert!(text.starts_with("The task is done. "), "{text}");
+    let (status, refused) = waits(task).await;
+    let error = refused["error"].as_str().unwrap();
+    assert_eq!((status, error.contains("is done")), (409, true));
+}
+
 /// It finishes with a whole closing record, not under the hands of its owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_finishes_with_a_closing_record() {
@@ -4136,7 +4235,10 @@ async fn a_session_finishes_with_a_closing_record() {
     let asked = typed("human", old, "Put the names on the piers.");
     let other = typed("peer", old, "Make it blue.");
     let passed = typed("human", old, "From Ada: Make it red.");
-    std::fs::write(&file, [&*start, &asked, &other, &passed].concat()).unwrap();
+    // What the mod submits, whoever it says wrote it.
+    let steered = "From Workbench, automatic:\n\n> Message from the owner: Make it green.";
+    let steered = typed("plugin", "2100-01-02T03:04:05.000Z", steered);
+    std::fs::write(&file, [&*start, &asked, &other, &passed, &steered].concat()).unwrap();
     let post = async |path: &str, token: &str, body: Value| {
         let res = api.req("POST", path, token).body(body.to_string());
         let res = res.send().await;
@@ -4173,6 +4275,7 @@ async fn a_session_finishes_with_a_closing_record() {
     for (record, reason) in [
         (record("Make it blue."), "did not type this"),
         (record("Make it red."), "did not type this"),
+        (record("Make it green."), "did not type this"),
         (record("Read your briefing"), "did not type this"),
         (
             "## Result\nThe map loads.".into(),
