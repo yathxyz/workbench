@@ -1,8 +1,10 @@
 //! The registry of observed sessions (design §3.8.3): records of agent sessions built
 //! from the hook events that hosts send, kept in memory and in `observed.json`.
 
+mod look;
 mod normalize;
 mod place;
+mod status;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -23,11 +25,15 @@ use wb_proto::hub::normalize_task;
 use wb_proto::state::State;
 
 use crate::number::{Number, Numbers};
+use crate::queue::{self, Job};
 use crate::util::{atomic_write, now_ms};
+use look::Seen;
+pub(crate) use look::{OwnFile, started};
 use normalize::{Event, Starts, normalize};
 pub(crate) use normalize::{excerpt, valid_session_id};
 use place::Places;
 pub(crate) use place::{WorksIn, place};
+pub(crate) use status::{Is, SKEW, Status};
 pub(crate) use work::Work;
 
 pub const OBS_SESSIONS_MAX: usize = 256;
@@ -277,6 +283,9 @@ pub struct ObservedSession {
     pub last_message: Option<String>,
     pub counts: Counts,
     pub tail: Vec<TailLine>,
+    /// What a list says of it: worked out anew at each event and each look at the host.
+    #[serde(default)]
+    pub status: Option<Status>,
 }
 
 impl ObservedSession {
@@ -331,12 +340,17 @@ impl ObservedSession {
             last_message: None,
             counts: Counts::default(),
             tail: Vec::new(),
+            status: None,
         }
     }
 
     /// A reported parent does not make a session a harness subagent.
     pub fn is_top_level(&self) -> bool {
         self.key.split('/').nth(3).is_none()
+    }
+
+    pub(crate) fn turn_is_over(&self) -> bool {
+        matches!(self.state, State::Done | State::Idle | State::Background)
     }
 
     fn set_number(&mut self, number: Option<Number>) {
@@ -456,6 +470,15 @@ struct Facts {
     /// keeps its age over the turns taken while it runs.
     #[serde(default)]
     background_seen: BTreeMap<String, u64>,
+    /// The ids of the tasks that `background` lists, in its order.
+    #[serde(default)]
+    background_ids: Vec<String>,
+    /// Why the last turn failed.
+    #[serde(default)]
+    failed: Option<String>,
+    /// What `status` is about.
+    #[serde(default)]
+    about: String,
     #[serde(default)]
     places: Places,
     #[serde(skip)]
@@ -491,6 +514,7 @@ impl Entry {
     fn refresh(&mut self) {
         let s = &mut self.s;
         if self.facts.turn != Turn::Ended {
+            self.facts.failed = None;
             s.background = None;
         }
         if self.facts.turn != Turn::Running {
@@ -690,6 +714,7 @@ struct Inner {
     told: BTreeSet<String>,
     unsaved: bool,
     numbers: Arc<Numbers>,
+    seen: Seen,
 }
 
 impl Inner {
@@ -829,7 +854,8 @@ impl Inner {
             ev.kind = ObsKind::Note;
         }
         let s = &mut e.s;
-        s.last_at = at;
+        // A report can come late.
+        s.last_at = s.last_at.max(at);
         s.counts.events += 1;
         e.facts.work.heard(at);
         let take = |slot: &mut Option<String>, v: Option<String>| {
@@ -942,6 +968,11 @@ impl Inner {
                 e.facts.work.turn(at);
                 s.tool = None;
                 take(&mut s.last_message, ev.text);
+                e.facts.failed = ev.failed;
+                e.facts.background_ids = (ev.background.iter())
+                    .take(OBS_BACKGROUND)
+                    .map(|t| t.id.clone())
+                    .collect();
                 let seen = std::mem::take(&mut e.facts.background_seen);
                 for t in ev.background.iter().take(OBS_BACKGROUND_SEEN) {
                     let since = seen.get(&t.id).copied().unwrap_or(at);
@@ -983,7 +1014,11 @@ impl Inner {
             self.number(&key);
         }
         if let Some(starts) = ev.starts {
+            let over = starts.agent.clone().filter(|_| starts.completed);
             self.call(&top_key, &key, ev.kind, starts);
+            if let Some(agent) = over {
+                self.end(&format!("{top_key}/{agent}"), EndReason::SessionEnd, at);
+            }
         }
         if let Some(agent) = ev.stops {
             self.end(&format!("{top_key}/{agent}"), EndReason::SessionEnd, at);
@@ -1020,7 +1055,7 @@ impl Inner {
         if let Some(pk) = parent_key
             && let Some(p) = self.records.get_mut(&pk)
         {
-            p.s.last_at = at;
+            p.s.last_at = p.s.last_at.max(at);
             if ev.kind == ObsKind::SubagentStart {
                 p.s.counts.subagents += 1;
             }
@@ -1182,6 +1217,56 @@ impl Inner {
         }
     }
 
+    /// Works out how each record stands.
+    fn judge(&mut self, host: &str, now: u64) {
+        let found = status::all(self.records.values(), &self.seen, host, now);
+        let mut found: HashMap<String, status::Found> =
+            (found.into_iter().map(|(id, f)| (id.to_owned(), f))).collect();
+        for (key, e) in &mut self.records {
+            let Some(f) = found.remove(&e.s.id) else {
+                continue;
+            };
+            let before = e.s.status.as_ref();
+            let same = before.is_some_and(|b| b.state == f.state) && e.facts.about == f.about;
+            let since = f.since.unwrap_or(match before {
+                Some(b) if same => b.since,
+                Some(_) => now,
+                None => e.s.last_at,
+            });
+            let status = Status {
+                state: f.state,
+                since,
+                reason: f.reason,
+                ids: f.ids,
+                place: f.place,
+                left: f.left,
+            };
+            if before != Some(&status) {
+                self.changed.insert(key.clone());
+                self.unsaved |= !same;
+                e.s.status = Some(status);
+                e.facts.about = f.about;
+            }
+        }
+    }
+
+    /// Ends the workers whose harness noted that they are over. One that was given more
+    /// work since has events that are newer than the note.
+    fn finish(&mut self) {
+        /// The last events can come a moment after the note.
+        const LATE: u64 = 5_000;
+        let over: Vec<(String, u64)> = (self.records.iter())
+            .filter(|(_, e)| e.is_live() && !e.s.is_top_level())
+            .filter_map(|(k, e)| {
+                let at = self.seen.files.get(&e.s.id)?.finished?;
+                (e.s.last_at <= at + LATE).then(|| (k.clone(), at))
+            })
+            .collect();
+        for (key, at) in over {
+            self.end(&key, EndReason::SessionEnd, at);
+        }
+    }
+
     fn sweep(&mut self, host: &str, proc_root: &Path, now_ms: u64) {
         let silent = OBS_SILENT_END.as_millis() as u64;
         let ending: Vec<(String, EndReason)> = self
@@ -1195,6 +1280,9 @@ impl Inner {
                         .is_some_and(|pid| process_gone(proc_root, pid, e.facts.pid_start));
                 if gone {
                     Some((k.clone(), EndReason::ProcessGone))
+                } else if e.s.host == host && e.s.pid.is_some() && e.s.is_top_level() {
+                    // Its process lives: one that waits for its owner is quiet for long.
+                    None
                 } else if now_ms.saturating_sub(e.s.last_at) >= silent {
                     Some((k.clone(), EndReason::Silent))
                 } else {
@@ -1226,8 +1314,11 @@ impl Inner {
 /// Whether `<proc_root>/<pid>/stat` is gone, or names another start time than `start`.
 /// A file that cannot be read for another reason, or parsed, says nothing.
 fn process_gone(proc_root: &Path, pid: u32, start: Option<u64>) -> bool {
-    match fs::read_to_string(proc_root.join(pid.to_string()).join("stat")) {
-        Ok(stat) => start.is_some_and(|start| start_time(&stat).is_some_and(|t| t != start)),
+    match fs::read(proc_root.join(pid.to_string()).join("stat")) {
+        Ok(stat) => {
+            let now = start_time(&String::from_utf8_lossy(&stat));
+            start.is_some_and(|start| now.is_some_and(|t| t != start))
+        }
         Err(e) => {
             e.kind() == io::ErrorKind::NotFound
                 || e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
@@ -1325,7 +1416,8 @@ impl Registry {
             host: host.to_owned(),
             proc_root: proc_root.to_owned(),
         }));
-        reg.sweep(now_ms);
+        // How each stands is worked out at the first look.
+        reg.lock().sweep(host, proc_root, now_ms);
         reg
     }
 
@@ -1353,7 +1445,9 @@ impl Registry {
             Some(agent) => format!("{host}/{harness}/{}/{agent}", ev.session_id),
             None => format!("{host}/{harness}/{}", ev.session_id),
         };
-        self.lock().apply(host, harness, env, ev);
+        let mut inner = self.lock();
+        inner.apply(host, harness, env, ev);
+        inner.judge(&self.0.host, now_ms);
         Ok(id_of(&key))
     }
 
@@ -1514,7 +1608,56 @@ impl Registry {
 
     /// The ending rules of §3.8.3.
     pub fn sweep(&self, now_ms: u64) {
-        self.lock().sweep(&self.0.host, &self.0.proc_root, now_ms);
+        let mut inner = self.lock();
+        inner.sweep(&self.0.host, &self.0.proc_root, now_ms);
+        inner.judge(&self.0.host, now_ms);
+    }
+
+    /// Looks at what this host shows of its sessions: their processes, the queue in
+    /// `jobs`, and what `own` reads in their files. Reads files, so off the runtime's
+    /// threads.
+    pub(crate) fn look(
+        &self,
+        jobs: Option<&Path>,
+        own: impl Fn(&ObservedSession) -> OwnFile,
+        now: u64,
+    ) {
+        let (here, slept): (Vec<ObservedSession>, _) = {
+            let inner = self.lock();
+            let live = inner.records.values().filter(|e| e.is_live());
+            let here = live.filter(|e| e.s.host == self.0.host);
+            let here = here.map(|e| e.s.clone()).collect();
+            (here, look::slept(&inner.seen.commands))
+        };
+        let pids = here.iter().filter_map(|s| s.pid).collect();
+        let seen = Seen {
+            at: now,
+            commands: look::commands(&self.0.proc_root, &pids, &slept, now),
+            jobs: jobs.map_or_else(Vec::new, |dir| queue::jobs(dir, &self.0.proc_root, now)),
+            files: here.iter().map(|s| (s.id.clone(), own(s))).collect(),
+        };
+        let mut inner = self.lock();
+        inner.seen = seen;
+        inner.finish();
+        inner.judge(&self.0.host, now);
+    }
+
+    /// Whether this host was not looked at since the session left work behind.
+    pub fn unseen(&self, id: &str) -> bool {
+        let inner = self.lock();
+        let left = inner.find_id(id).filter(|e| e.s.host == self.0.host);
+        let left = left.and_then(|e| e.s.background.as_ref());
+        left.is_some_and(|b| b.at > inner.seen.at)
+    }
+
+    /// When this host was last looked at.
+    pub fn seen_at(&self) -> u64 {
+        self.lock().seen.at
+    }
+
+    /// The queue of heavy commands, as the status of each session goes by it.
+    pub fn jobs(&self) -> Vec<Job> {
+        self.lock().seen.jobs.clone()
     }
 
     /// The records changed, and those dropped, since the last call (each record at most once, latest state).

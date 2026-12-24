@@ -29,11 +29,13 @@ use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, broadcast};
 use tokio::task::{JoinHandle, spawn_blocking};
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use crate::AppState;
 use crate::http::{ApiError, not_found};
-use crate::observed::{Change, OBS_PUSH_EVERY, OBS_SAVE_EVERY, OBS_SWEEP, Observed, Registry};
+use crate::observed::{
+    Change, OBS_PUSH_EVERY, OBS_SAVE_EVERY, OBS_SWEEP, Observed, ObservedSession, Registry,
+};
 use crate::routes::method_not_allowed;
 use crate::util::now_ms;
 use listener::{Capped, Peer};
@@ -143,6 +145,8 @@ pub struct Api {
     /// How many workers' folders are looked up at once. A call that finds none free is
     /// not counted; the next one says the same.
     lookups: Arc<Semaphore>,
+    /// Held during a look at this host.
+    looking: Mutex<()>,
 }
 
 pub type ApiState = Arc<Api>;
@@ -168,7 +172,10 @@ pub(crate) fn start(
         changes,
         usage: usage::Usage::default(),
         lookups: Arc::new(Semaphore::new(4)),
+        looking: Mutex::new(()),
     });
+    // Before the first answer, which would else say how things stood before the stop.
+    look_at_host(&api);
     tracing::info!("api listening on {}", listener.local_addr()?);
     let service = router(api.clone()).into_make_service_with_connect_info::<Peer>();
     let listener = Capped::new(listener);
@@ -189,8 +196,9 @@ pub(crate) fn start(
 /// Publishes the registry's changes, ends the sessions that are over, and saves it,
 /// each at its own pace, until the web stops; then saves it once more.
 async fn tick(api: ApiState) {
+    // `start` has just looked, so the first turn of each comes after its period.
     let every = |period| {
-        let mut ticks = interval(period);
+        let mut ticks = interval_at(Instant::now() + period, period);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         ticks
     };
@@ -199,8 +207,6 @@ async fn tick(api: ApiState) {
         every(OBS_SWEEP),
         every(OBS_SAVE_EVERY),
     );
-    // The registry swept as it loaded.
-    sweep.reset();
     loop {
         tokio::select! {
             () = api.app.stopped() => return save(&api.registry).await,
@@ -210,9 +216,40 @@ async fn tick(api: ApiState) {
                     let _ = api.changes.send(change);
                 }
             }
-            _ = sweep.tick() => api.registry.sweep(now_ms()),
+            _ = sweep.tick() => {
+                look(&api).await;
+                end_over(&api.registry).await;
+            }
             _ = saving.tick() => save(&api.registry).await,
         }
+    }
+}
+
+fn look_at_host(api: &Api) {
+    let asked = now_ms();
+    // One at a time, for an older look must not replace a newer one.
+    let _one = api.looking.lock().unwrap_or_else(PoisonError::into_inner);
+    if api.registry.seen_at() > asked {
+        return;
+    }
+    let jobs = api.app.cfg.jobs_dir.as_deref();
+    let own = |s: &ObservedSession| api.app.trees.own(s);
+    api.registry.look(jobs, own, now_ms());
+}
+
+/// Looks at what this host shows of its sessions, off the runtime's threads.
+async fn look(api: &ApiState) {
+    let api = api.clone();
+    if let Err(e) = spawn_blocking(move || look_at_host(&api)).await {
+        tracing::warn!(error = %e, "sessions not looked at");
+    }
+}
+
+/// Ends the sessions that are over; that reads files too.
+async fn end_over(registry: &Registry) {
+    let registry = registry.clone();
+    if let Err(e) = spawn_blocking(move || registry.sweep(now_ms())).await {
+        tracing::warn!(error = %e, "sessions not swept");
     }
 }
 

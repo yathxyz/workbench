@@ -79,6 +79,8 @@ let
     name: sections: prefix:
     pkgs.runCommand name
       (chromiumEnv // {
+        # The sections have time limits, which a slow or busy remote builder misses.
+        requiredSystemFeatures = [ "benchmark" ];
         nativeBuildInputs = [
           pkgs.nodejs
           pkgs.python3
@@ -124,6 +126,7 @@ in
       runHook postBuild
     '';
     doCheck = false;
+    requiredSystemFeatures = [ ];
     installPhase = "touch $out";
     postInstall = "";
   });
@@ -205,6 +208,7 @@ in
   conformance =
     pkgs.runCommand "workbench-conformance"
       {
+        requiredSystemFeatures = [ "benchmark" ];
         nativeBuildInputs = [
           pkgs.python3
           pkgs.bashInteractive
@@ -227,6 +231,7 @@ in
   security =
     pkgs.runCommand "workbench-security"
       {
+        requiredSystemFeatures = [ "benchmark" ];
         nativeBuildInputs = [
           pkgs.python3
           pkgs.bashInteractive
@@ -279,7 +284,7 @@ in
         exec ${pkgs.nodejs}/bin/node ${../tests/ui/local.mts} ${self.apps.${system}.default.program}
       '';
     in
-    pkgs.runCommand "workbench-local-check" chromiumEnv ''
+    pkgs.runCommand "workbench-local-check" (chromiumEnv // { requiredSystemFeatures = [ "benchmark" ]; }) ''
       # The Nix sandbox's / may belong to an unmapped UID. Give the fixture a real
       # user-owned root instead of exempting build directories from launcher checks.
       timeout --kill-after=3s 115s ${pkgs.bubblewrap}/bin/bwrap --unshare-user \

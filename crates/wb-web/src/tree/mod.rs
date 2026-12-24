@@ -25,7 +25,7 @@ use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
 use crate::number::Number;
-use crate::observed::{ObservedSession, Registry, id_of};
+use crate::observed::{ObservedSession, OwnFile, Registry, id_of};
 use context::{Attachments, Compacted, Draft, Tokens};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
@@ -199,6 +199,8 @@ enum Answer {
     },
     Context {
         revision: String,
+        /// Whether this is what was there before the entry, as at an own message.
+        before: bool,
         /// The last entry that counts; null before the first message.
         last: Option<Box<Node>>,
         total: usize,
@@ -340,11 +342,13 @@ impl Index {
         if let Some(reason) = Self::unforkable(session, agent) {
             return Err(reason);
         }
-        let last = self.cut(self.place(id))?.last;
-        if last.is_some_and(|r| !self.current(r)) {
-            return Err("it is on a branch that the session has left");
+        let last = self.cut(self.place(id))?;
+        match last {
+            Some(record) if !self.current(record)? => {
+                Err("it is on a branch that the session has left")
+            }
+            _ => Ok(last),
         }
-        Ok(last)
     }
 
     fn find(&self, text: &str, only: Option<Only>, limit: usize) -> (Vec<Hit>, bool) {
@@ -471,11 +475,11 @@ impl Index {
             }
             let cut = file.ok_or("its history is not available here");
             let known = match cut.and_then(|file| Ok((file, self.cut(id)?))) {
-                Ok((file, cut)) => {
-                    let draft = cut.own.then(|| self.draft(file, id)).transpose();
+                Ok((file, last)) => {
+                    let draft = self.own(id).then(|| self.draft(file, id)).transpose();
                     let draft = draft.map_err(|_| stale())?;
-                    let context = self.context(file, cut.last).map_err(|_| stale())?;
-                    context.map(|c| (c, cut.last.and_then(|r| self.last_row(r)), draft))
+                    let context = self.context(file, last).map_err(|_| stale())?;
+                    context.map(|c| (c, last.and_then(|r| self.last_row(r)), draft))
                 }
                 Err(reason) => Err(reason),
             };
@@ -493,6 +497,7 @@ impl Index {
                 .collect();
             return Ok(Answer::Context {
                 revision,
+                before: self.own(id),
                 last: last.map(|n| Box::new(show(n))),
                 total: context.entries.len(),
                 next: rest.next().and(nodes.last()).map(|n| n.id),
@@ -866,6 +871,26 @@ impl Reader {
         // Without a type the file was not there or not whole.
         meta.agent_type?;
         Some(json!({"harness": "claude", "session_id": sid, "agent_id": meta.parent}))
+    }
+
+    /// What the own files of a session of this host say of it: nothing when they cannot
+    /// be read or have another form.
+    pub(crate) fn own(&self, s: &ObservedSession) -> OwnFile {
+        let written = |file: &File| extent(file).ok().map(|(_, at)| at);
+        let Some(agent) = s.key.split('/').nth(3) else {
+            let file = self.sources.open(s, None).ok();
+            return OwnFile {
+                written: file.and_then(|f| written(&f)),
+                finished: None,
+            };
+        };
+        let Ok((file, meta)) = self.sources.worker(s, agent) else {
+            return OwnFile::default();
+        };
+        OwnFile {
+            written: written(&file),
+            finished: meta.finished.then_some(meta.noted),
+        }
     }
 
     /// Gives an observed session the title in its own files: a worker the description it

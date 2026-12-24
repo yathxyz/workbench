@@ -462,6 +462,14 @@ interface ObservedSession {
   lastPrompt: string | null; lastMessage: string | null;
   counts: { events: number; prompts: number; tools: number; toolFailures: number; subagents: number };
   tail: { at: number; kind: ObsKind; text: string }[];
+  status?: RowStatus | null;
+}
+/* The one state a list says of a session, worked out by the server. `for` are the sessions it
+   waits for; a state that is not known here shows as its own word. */
+interface RowStatus {
+  state: 'needs_you' | 'stalled' | 'turn_ended' | 'queued' | 'working' | 'waiting' | 'idle' | 'done' | 'ended' | (string & {});
+  since: number; reason?: string; for?: string[]; place?: number;
+  left?: boolean;                      // beside turn_ended and idle: something it left still runs
 }
 /* One row of the Agents view: an observed session joined to a same-host hub session,
    or a hub agent session that no harness reports. */
@@ -472,7 +480,7 @@ interface MeshRow {
   repoRoot: string | null; worktree: string | null; branch: string | null; parent: string | null;
   state: SessionState; since: number; at: number; live: boolean;
   obs: ObservedSession | null; sess: SessionSummary | null; card: BoardNode | null; kids: MeshRow[];
-  helpers: number;                     // direct workers that are not done, while its own turn is over
+  status: RowStatus;
   holds: boolean;                      // something below it runs, so it is shown also when it has ended
 }
 /* How a PTY ended. */
@@ -833,7 +841,7 @@ interface EdwinFrState {
   downers: Set<() => void>;              // frUnlessDown's waits, ended when edwind is known down
   snapT: Map<string, ReturnType<typeof setTimeout>>; snapMine: Set<string>;
   moved: Map<string, { to: string; dir: boolean }>;
-  hold: Map<string, { buf: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
+  hold: Map<string, { buf: string; from: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
 }
 /* An Edwin keymap: key name -> a command designator (a symbol or a procedure) or a prefix keymap. */
 interface EdwinKeymap { name: string | null; map: Map<string, unknown>; parent: EdwinKeymap | null }

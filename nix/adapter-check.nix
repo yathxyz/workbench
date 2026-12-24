@@ -39,6 +39,7 @@ in
 assert lib.assertMsg (agents != { }) "lib.adapterCheck: agents is empty";
 pkgs.runCommand "workbench-adapters"
   {
+    requiredSystemFeatures = [ "benchmark" ];
     nativeBuildInputs = [
       pkgs.python3
       pkgs.bashInteractive

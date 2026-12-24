@@ -54,6 +54,18 @@ export function obsWaits(r: MeshRow): boolean { return !!r.obs && meshBad(r) && 
 function obsCarded(sess: SessionSummary | null): boolean { return !!sess && sess.kind === 'acp' && ACP_BAD.has(sess.state) && S?.nodes[sess.sid]?.kind === 'acp'; }
 // Shown at most every 250 ms, however fast the changes come.
 export function meshChanged(): void { if (!MESH.t) MESH.t = setTimeout(() => { MESH.t = 0; sessShown(); }, 250); }
+// How a session stands by what the hub alone says of it.
+function hubStatus(s: SessionSummary | null): RowStatus {
+  const p = s?.acp?.pending?.[0], since = p?.ts ?? s?.updatedAt ?? 0;
+  if (!s || !s.alive) return { state: 'ended', since };
+  switch (s.state) {
+    case 'waiting_permission': return { state: 'needs_you', since, reason: 'a permission' };
+    case 'waiting_input': return { state: 'needs_you', since, reason: p?.title };
+    case 'error': return { state: 'stalled', since, reason: 'its last turn failed: ' + (s.fault?.message || s.acp?.last?.error?.message || 'an error') };
+    case 'running': return { state: 'working', since };
+    default: return { state: s.acp?.last ? 'turn_ended' : 'idle', since };
+  }
+}
 // The overview's rows: observed sessions with their subagents under them, then the agent sessions of the hub that
 // no harness reports. Either side saying a session waits for you makes it waiting.
 export function meshRows(includeSid?: string): MeshRow[] {
@@ -61,12 +73,14 @@ export function meshRows(includeSid?: string): MeshRow[] {
   const rows = new Map<string, MeshRow>(), aliases = new Map<string, MeshRow>(), joined = new Set<string>(), top: MeshRow[] = [];
   for (const o of Object.values(observed)) {
     const sess = obsSess(o, hub), acp = sess?.kind === 'acp' ? sess : null, ended = o.endedAt != null; if (sess) joined.add(sess.sid);
+    // The hub knows more of a turn that failed or waits, but its failure hides no question that is open since.
+    const byHub = !!acp && (ended || ACP_BAD.has(acp.state) && !(acp.alive && acp.state === 'error' && o.status?.state === 'needs_you'));
     const at = o.worksIn && o.worksIn.repoRoot !== o.repoRoot ? { ...o.worksIn, worktree: null, branch: null } : o;   // not in the folder it was started in
     const r: MeshRow = { id: o.id, host: o.host, harness: o.harness, project: o.project, repo: at.repo || o.project,
       task: acp?.acp?.task ?? o.task ?? null,
       repoRoot: at.repoRoot || null, worktree: at.worktree || null, branch: at.branch || null,
-      parent: o.parent || o.forkedFrom?.observed || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: acp && (ended || ACP_BAD.has(acp.state)) ? acp.state : o.state,
-      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], helpers: 0, holds: false };
+      parent: o.parent || o.forkedFrom?.observed || sess?.parent || null, title: acp?.title || o.title, number: o.number, spoken: o.spoken, state: byHub ? acp!.state : o.state,
+      since: o.startedAt, at: o.lastAt, live: ended ? !!acp?.alive : true, obs: o, sess, card: (sess && S?.nodes[sess.sid]) || null, kids: [], status: byHub || !o.status ? hubStatus(acp) : o.status, holds: false };
     rows.set(r.id, r); if (sess && !aliases.has(sess.sid)) aliases.set(sess.sid, r);
   }
   for (const s of Object.values(hub)) if ((s.kind === 'acp' || s.sid === includeSid) && !joined.has(s.sid)) {
@@ -74,7 +88,7 @@ export function meshRows(includeSid?: string): MeshRow[] {
     rows.set(s.sid, { id: s.sid, host: s.host, harness: agent, project, repo: s.repo || project,
       task: s.acp?.task ?? null,
       repoRoot: s.repoRoot || null, worktree: s.worktree || null, branch: s.branch || null, parent: s.parent || null,
-      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [], helpers: 0, holds: false });
+      title: s.kind === 'pty' ? card?.name || s.sid : s.title || agent, number: s.number, spoken: s.spoken, state: s.state, since: s.createdAt, at: s.updatedAt, live: s.alive, obs: null, sess: s, card, kids: [], status: hubStatus(s), holds: false });
   }
   for (const r of rows.values()) aliases.set(r.id, r);
   const parents = new Map<string, MeshRow>();
@@ -97,37 +111,39 @@ export function meshRows(includeSid?: string): MeshRow[] {
   const holds = new Set<MeshRow>();
   for (const r of rows.values()) if (r.live) for (let up = parents.get(r.id); up && !holds.has(up); up = parents.get(up.id)) holds.add(up);
   for (const r of rows.values()) { r.holds = holds.has(r); (parents.get(r.id)?.kids || top).push(r); }
-  top.forEach(waitsForHelpers);
   return top;
-}
-// One whose own turn is over is not done while a helper is not. Says whether `r` is still at work.
-function waitsForHelpers(r: MeshRow): boolean {
-  const n = r.kids.filter(waitsForHelpers).length;
-  if (!r.live) return n > 0;
-  if (n && (r.state === 'done' || r.state === 'idle' || r.state === 'background' && r.obs?.background?.agentsOnly)) { r.state = 'background'; r.helpers = n; }
-  return r.state !== 'done' && r.state !== 'idle';
 }
 export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.flatMap(r => [r, ...meshFlat(r.kids)]); }
 export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
 export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
 export const meshWants = (st: SessionState): string => st === 'waiting_permission' ? 'needs permission' : st === 'waiting_input' ? 'asks a question' : 'failed';
-// A session whose turn is over but whose background work still ran, as of its last stop: nothing tells when that work ends.
-const meshState = (r: MeshRow): string => r.state !== 'background' ? r.state.replace(/_/g, ' ') : r.helpers ? `waiting for ${r.helpers} helper${r.helpers === 1 ? '' : 's'}` : r.obs?.background?.agentsOnly ? 'waiting on another agent' : 'waiting on a process';
+const STATUS: Record<string, string> = { needs_you: 'needs you', queued: 'in the queue' };
+const meshState = (r: MeshRow): string => (STATUS[r.status.state] ?? r.status.state.replace(/_/g, ' ')) + (r.status.place ? ', place ' + r.status.place : '');
+// Whether nothing is left to come of its last turn, or it had none.
+const rests = (s: RowStatus): boolean => ['turn_ended', 'idle', 'done'].includes(s.state);
+// Whether a session that the hub runs can be ended from its row: a turn of it is over and nothing runs under it. The hub
+// can know of a turn before the harness reports it. Several records can name one session, and what runs is below one of
+// them, or names the session as its own while its parent is not known.
+function endable(r: MeshRow): boolean {
+  const s = r.sess, over = (x?: RowStatus | null) => !!x && rests(x) && !x.left;
+  return r.live && s?.kind === 'acp' && s.alive && !!s.acp?.last
+    && meshFlat(meshFlat().filter(x => x.sess?.sid === s.sid || x.obs?.wbSession === s.sid && x.host === s.host)).every(x => !x.live || over(x.status) && (x.sess?.kind !== 'acp' || ['idle', 'done'].includes(x.sess.state)));
+}
+// Whether a session goes on by itself, now or once it has what it waits for.
+export const atWork = (s?: RowStatus | null): boolean => !!s && ['working', 'queued', 'waiting'].includes(s.state);
 // What a session is doing, in one line.
 export function meshDoing(r: MeshRow): string {
   const o = r.obs, p = o?.pending, line = (...xs: (string | null | undefined)[]) => xs.filter(Boolean).join(' ').split('\n')[0].slice(0, 120);
   if (!r.live) return 'ended' + (o?.endReason && o.endReason !== 'session_end' ? ' (' + o.endReason.replace(/_/g, ' ') + ')' : '');
   if (ACP_BAD.has(r.state)) { const what = line(p?.tool, p?.input || p?.message) || line(r.sess?.acp?.pending?.[0]?.title) || line(r.sess?.fault?.message); return meshWants(r.state) + (what ? ': ' + what : ''); }
-  if (r.state === 'running') return line(o?.doing) || (o?.tool ? line(o.tool.name, o.tool.input) : 'working');
-  const b = r.state === 'background' && !r.helpers && o?.background;
-  if (b) return meshState(r) + ' as of ' + hhmm(b.at) + ': ' + line(b.tasks[0].description || b.tasks[0].type) + (b.total > 1 ? ' and ' + (b.total - 1) + ' more' : '');
-  return r.state === 'done' ? 'finished' : meshState(r);
+  if (r.status.state === 'working' && r.state === 'running') return line(o?.doing) || (o?.tool ? line(o.tool.name, o.tool.input) : 'working');
+  return meshState(r) + (r.status.reason ? ': ' + line(r.status.reason) : '');
 }
 // Every agent at any depth, for the finder and the palette. `ahead` is what an agent that
 // works or waits scores before one that is idle, and that one before an ended one.
 export function agentItems(ahead = 2): PaletteItem[] {
   if (!context) return [];
-  const rank = (r: MeshRow) => !r.live ? 0 : meshSeverity(r) < 5 ? 2 : 1;
+  const rank = (r: MeshRow) => !r.live ? 0 : rests(r.status) ? 1 : 2;
   return meshFlat().sort((a, b) => rank(b) - rank(a) || b.at - a.at).map(r => ({
     k: r.live ? meshState(r) : 'ended', l: r.title, number: r.number ?? '', score: rank(r) * ahead,
     s: [r.obs?.agentType !== r.title && r.obs?.agentType, r.project, r.host, agoShort(r.at)].filter(Boolean).join(' · '),
@@ -157,6 +173,10 @@ function meshRowEl(r: MeshRow): HTMLElement {
     tree.onclick = e => { e.stopPropagation(); runCommand('wb-agents-tree', r.id); };
     row.append(tree);
   }
+  const end = el('button', 'mini mesh-end', 'End');
+  end.title = 'End this finished session; its conversation is kept'; end.dataset.command = 'wb-agents-end'; end.dataset.commandArg = r.id;
+  end.onclick = e => { e.stopPropagation(); runCommand('wb-agents-end', r.id); };
+  row.append(end);
   row.onclick = () => meshSelect(r.id, true);
   return row;
 }
@@ -174,16 +194,16 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
   if (row.dataset.depth !== d) { row.dataset.depth = d; row.style.setProperty('--d', d); }
   meshAttr(row, 'data-card', r.card?.id || '');
   meshAttr(row, 'aria-current', String(r.id === MESH.open));
-  meshAttr($('.dot', row)!, 'class', 'dot st-' + (r.live ? r.state : 'exited'));
+  meshAttr($('.dot', row)!, 'class', 'dot st-' + (r.live ? r.status.state : 'ended'));
   const set = (sel: string, text: string, title?: string) => {
     const e = $(sel, row)!; meshRowText(e, text); if (title !== undefined) meshAttr(e, 'title', title);
   };
-  set('.num', r.number ?? '', r.spoken); set('b', r.title, r.title); set('.mesh-at', agoShort(r.at));
+  set('.num', r.number ?? '', r.spoken); set('b', r.title, r.title); set('.mesh-at', agoShort(r.status.since), 'since ' + new Date(r.status.since).toLocaleString());
   set('.mesh-task', r.task || '', r.task || '');
   const model = meshConfig(r, 'model') || r.obs?.model || '', harness = depth && r.obs?.agentType && r.obs.agentType !== r.title ? r.harness + '/' + r.obs.agentType : r.harness;
   set('.mesh-harness', meshShort(harness), harness); set('.mesh-model', model ? ' · ' + meshShort(model) : '', model);
-  // What it does now has its own line; that it is over needs none.
-  const doing = meshDoing(r), busy = r.live && meshSeverity(r) < 5;
+  // How it stands has its own line, unless that is only that its turn is over.
+  const doing = meshDoing(r), busy = r.live && (!rests(r.status) || !!r.status.reason);
   set('.mesh-doing', busy ? doing : '', busy ? doing : '');
   set('.mesh-state', [...(depth ? [] : ['@' + r.host]), ...(busy ? [] : [doing])].map(s => ' · ' + s).join(''));
   const worktree = r.worktree?.replace(/\/+$/, '').split('/').pop() || '', branch = r.branch && r.branch !== r.worktree ? r.branch : '';
@@ -198,12 +218,18 @@ function meshFill(row: HTMLElement, r: MeshRow, depth: number, showProject: bool
   if (!summary.hidden) {
     const worst = descendants.reduce((a, b) => meshSeverity(b) < meshSeverity(a) ? b : a);
     meshAttr(summary, 'data-count', String(descendants.length)); meshAttr(summary, 'data-hidden', String(descendants.filter(x => !visible.has(x.id)).length));
-    meshAttr(summary, 'data-state', worst.live ? worst.state : 'exited');
+    meshAttr(summary, 'data-state', worst.live ? worst.status.state : 'ended');
     meshRowText(summary, `${descendants.length} descendant${descendants.length === 1 ? '' : 's'} · ${meshBad(worst) ? meshWants(worst.state) : worst.live ? meshState(worst) : 'ended'}`);
   }
   $('.mesh-canvas', row)!.toggleAttribute('hidden', !r.card);
+  $('.mesh-end', row)!.toggleAttribute('hidden', !endable(r));
 }
-const meshSeverity = (r: MeshRow): number => !r.live ? 7 : r.state === 'error' ? 0 : r.state === 'waiting_permission' ? 1 : r.state === 'waiting_input' ? 2 : r.state === 'running' ? 3 : r.state === 'background' ? 4 : r.state === 'done' ? 6 : 5;
+// The order of a list; one that waits for its place works as well.
+const ORDER = ['needs_you', 'stalled', 'turn_ended', 'working', 'waiting', 'idle', 'done', 'ended'];
+const meshSeverity = (r: MeshRow): number => {
+  const at = ORDER.indexOf(r.status.state === 'queued' ? 'working' : r.status.state);
+  return !r.live ? ORDER.length - 1 : at < 0 ? 2 : at;
+};
 const meshShort = (s: string): string => s.length > 32 ? s.slice(0, 15) + '…' + s.slice(-16) : s;
 function meshConfig(r: MeshRow, category: string): string {
   const b = MESH_PANE.row === r.id ? live.$agents?.backend : r.sess && live[r.sess.sid]?.backend, opts = b?.session?.configOptions;
@@ -238,8 +264,8 @@ function meshInfo(box: HTMLElement, r: MeshRow): void {
     go.title = parent.id; go.onclick = () => meshSelect(parent.id); d.append(el('span', '', 'started by'), go); out.push(d);
   }
   kv('waiting', meshBad(r) && meshDoing(r));
-  const work = r.state === 'background' && o?.background;
-  if (work) kv('waiting on', `As of its last stop, ${hhmm(work.at)}; it may have ended since.\n`
+  const work = o?.background;
+  if (work) kv('left running', `As of its last stop, ${hhmm(work.at)}; it may have ended since.\n`
     + work.tasks.map(t => t.type + (t.description ? ': ' + t.description : '') + ', first seen ' + hhmm(t.since)).join('\n')
     + (work.total > work.tasks.length ? `\nand ${work.total - work.tasks.length} more` : ''));
   kv('prompt', o?.lastPrompt); kv('reply', o?.lastMessage);
@@ -253,7 +279,7 @@ function meshHeader(r: MeshRow): void {
   const number = $('.num', box)!; meshRowText(number, r.number ?? ''); number.title = r.spoken ?? '';
   if (title.textContent !== r.title) title.textContent = r.title; title.title = r.title;
   const values = [r.harness, meshConfig(r, 'model') || r.obs?.model, r.host, r.obs?.cwd || r.sess?.cwd,
-    b instanceof AcpBackend ? b.mode() || r.obs?.permissionMode : r.obs?.permissionMode, r.live ? r.state === 'background' ? meshState(r) : r.state : 'ended'];
+    b instanceof AcpBackend ? b.mode() || r.obs?.permissionMode : r.obs?.permissionMode, r.live ? meshState(r) : 'ended'];
   const parts = values.flatMap((v, i) => {
     if (!v) return []; const s = el('span', i === 3 ? 'mesh-folder' : ''); s.title = v;
     if (i === 3) { const path = el('bdi', '', v); path.dir = 'ltr'; s.append(path); } else s.textContent = v;
@@ -320,6 +346,22 @@ function meshToggleDescendants(id?: string): void {
     if (meshFlat(row.kids).some(r => r.id === MESH.open)) { openedTarget = undefined; MESH.open = row.id; }
   }
   meshRender();
+}
+
+// The viewer of the session holds the connection that ends it, so the row is selected first.
+async function meshEnd(id?: string): Promise<void> {
+  const row = meshActionRow(id);
+  if (!row || !endable(row)) return;
+  meshSelect(row.id);
+  const viewer = live.$agents, backend = viewer?.backend, { createdAt, host } = row.sess!;
+  if (!(backend instanceof AcpBackend)) return;
+  const still = (): boolean => {
+    const now = meshActionRow();
+    return live.$agents === viewer && now?.id === row.id && endable(now) && now.sess!.createdAt === createdAt && now.sess!.host === host;
+  };
+  for (const stop = Date.now() + 8000; !backend.replayed && still() && Date.now() < stop;) await new Promise(r => setTimeout(r, 50));
+  // Its own connection can hear of a new turn before the list does.
+  if (still()) backend.end(() => still() && backend.sum?.acp?.activity === 'none', true);
 }
 
 function meshToggleGrouping(): void {
@@ -477,16 +519,16 @@ export function meshRender(commit = false): void {
   if (!box || VIEW !== 'agents' || context.signal.aborted || agentTree.active()) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
   const target = openedTarget;
-  const all = meshRows(target?.kind !== 'observed' ? target?.id : undefined), flat = meshFlat(all), waiting = new Map<string, boolean>(), groups = new Map<string | null, MeshRow[]>();
+  const all = meshRows(target?.kind !== 'observed' ? target?.id : undefined), flat = meshFlat(all), ranks = new Map<string, number>(), groups = new Map<string | null, MeshRow[]>();
   if (target) MESH.open = flat.find(r => targetRow(r, target))?.id ?? null;
   else if (!flat.some(r => r.id === MESH.open)) MESH.open = flat.find(r => r.sess?.sid === MESH.open)?.id ?? MESH.open;
   // A hub session that starts to report becomes the row of its record: the selection and its viewer stay.
   if (MESH_PANE.row && flat.some(r => r.id === MESH.open && r.sess?.sid === MESH_PANE.row)) MESH_PANE.row = MESH.open;
-  const waits = (r: MeshRow): boolean => {
-    const cached = waiting.get(r.id); if (cached != null) return cached;
-    const value = meshBad(r) || r.kids.some(waits); waiting.set(r.id, value); return value;
+  // A row stands as high as what is below it.
+  const rank = (r: MeshRow): number => {
+    const known = ranks.get(r.id); if (known != null) return known;
+    const value = Math.min(meshSeverity(r), ...r.kids.map(rank)); ranks.set(r.id, value); return value;
   };
-  const rank = (r: MeshRow): number => waits(r) ? 0 : !r.live ? Math.min(3, ...r.kids.map(rank)) : r.state === 'running' || r.state === 'background' ? 1 : 2;
   const order = (a: MeshRow, b: MeshRow) => rank(a) - rank(b) || b.since - a.since || a.id.localeCompare(b.id);
   const byTask = meshByTask.checked;
   for (const r of all.filter(shown).sort((a, b) => (byTask ? Number(!a.task) - Number(!b.task) : 0) || order(a, b))) {
@@ -670,6 +712,10 @@ export function mountAgents(ctx: ViewContext): void {
         current.sess?.createdAt === session.createdAt && current.sess.host === session.host;
     });
   }, undefined, () => !!killTarget(), 'agents');
+  ctx.commands.register('wb-agents-end', 'Agents: Request to end this finished session', meshEnd, rowId, () => {
+    const row = meshActionRow();
+    return !!row && endable(row);
+  }, 'agents');
   ctx.commands.register('wb-agents-open-terminal', 'Agents: Open terminal', meshOpenManualTerminal, undefined, hasRow, 'agents');
   ctx.commands.register('wb-agents-retry-terminal', 'Agents: Retry terminal attachment', meshRetryTerminal, undefined, hasRow, 'agents');
   const find = $('#mesh-find')!;

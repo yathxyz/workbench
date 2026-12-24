@@ -52,7 +52,7 @@ await section('N77', async () => {
     check('N77: a click opens the detail pane; a session in a shell card of this board has the way to its card', st.sameRow === ids.a2 && /write the docs/.test(st.detail || '') && /Started in a terminal the hub cannot reach/.test(st.detail || '') && row(ids.b1)?.card === true && row(ids.a1)?.card === false, JSON.stringify({ detail: st.detail, rows: st.rows }));
     check('N77: the status line counts the mesh and the Attention list names the session that waits', st.chip === 'mesh 4 · 1 waiting' && st.counts.mesh === 4 && st.counts.meshWaiting === 1 && st.attn.length === 1 && st.attn[0].key === 'obs:' + ids.a2 && st.attn[0].name === 'pi in beta needs permission' && st.attn[0].meta.startsWith('@' + far), JSON.stringify({ chip: st.chip, counts: st.counts, attn: st.attn }));
     check('N77: the graph has the hosts, the projects and the sessions: a subagent off its session, a project shared by two hosts, the shell card tied to its session',
-      st.graph.hosts.length === 2 && st.graph.hosts.includes('host:' + far) && String(st.graph.projects) === 'proj:alpha,proj:beta' && st.graph.a2 === 'waiting_permission' && !/^(mesh|host|proj):/.test(st.graph.first) && st.graph.tied && st.graph.sub && st.graph.far && st.graph.shared, JSON.stringify(st.graph));
+      st.graph.hosts.length === 2 && st.graph.hosts.includes('host:' + far) && String(st.graph.projects) === 'proj:alpha,proj:beta' && st.graph.a2 === 'needs_you' && !/^(mesh|host|proj):/.test(st.graph.first) && st.graph.tied && st.graph.sub && st.graph.far && st.graph.shared, JSON.stringify(st.graph));
     check('N77: a session and a host open their card in the graph; the toggle takes the mesh out', /needs permission: Bash make docs/.test(st.card) && st.card.includes('pi in beta @' + far) && /2 live sessions on this host/.test(st.hostCard) && st.off === 0, JSON.stringify({ card: st.card, hostCard: st.hostCard, off: st.off }));
     // the end of a session reaches the page: it leaves the list and the graph, and nothing waits any more
     await D.evaluate(far => window.__canvas.graphSelect('host:' + far), far);
@@ -74,24 +74,22 @@ await section('N77', async () => {
     // a claude session whose turn is over waits on the background work its last stop left
     const claude = (payload: Record<string, unknown>, more: Record<string, unknown> = {}) => report('near', { session_id: 'c1', cwd: '/srv/alpha', ...payload }, { harness: 'claude', ...more });
     const stop = (tasks: Record<string, unknown>[]) => claude({ hook_event_name: 'Stop', background_tasks: tasks });
-    const said = async (state: SessionState, agentsOnly?: boolean) => {
-      const id = await until(() => D.evaluate(({ state, agentsOnly }) => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1' && o.state === state && o.background?.agentsOnly === agentsOnly)?.id, { state, agentsOnly }), 8000);
+    const said = async (state: SessionState) => {
+      const id = await until(() => D.evaluate(state => Object.values<ObservedSession>(window.__canvas.OBS).find(o => o.sessionId === 'c1' && o.state === state)?.id, state), 8000);
       return D.evaluate((id: string) => { const C = window.__canvas; C.meshOpen(id); const row = document.querySelector(`#mesh-list .mesh-row[data-id="${id}"]`); return { sub: row?.querySelector('.mesh-main')?.textContent || '', dot: row?.querySelector('.dot')?.className || '', detail: document.querySelector('#mesh-detail')?.textContent || '' }; }, id || '');
     };
     await claude({ hook_event_name: 'UserPromptSubmit', prompt: 'test it' });
     await stop([{ id: 'b1', type: 'shell', status: 'running', description: 'Run the tests', command: 'TOKEN=x make test' }]);
-    const onProcess = await said('background', false);
+    const onProcess = await said('background');
     // an agent card the hub calls finished, joined to that session (made up here: no agent runs), and the same without the work
     const finished = await D.evaluate(() => {
       const C = window.__canvas, o = Object.values<ObservedSession>(C.OBS).find(o => o.sessionId === 'c1')!, sid = 'n77card';
       const names = () => C.attnItems().filter((i: RgEntry) => i.key === sid).map((i: RgEntry) => i.name);
-      const was = { wbSession: o.wbSession, state: o.state };
+      const was = { wbSession: o.wbSession, status: o.status };
       C.S.nodes[sid] = { id: sid, kind: 'acp', name: 'n77 agent', agent: 'claude', x: 0, y: 0, w: 1, h: 1 }; C.SESS[sid] = { sid, kind: 'acp', host: o.host, state: 'done', alive: true };
-      try { o.wbSession = sid; const waiting = names(); o.state = 'done'; return { waiting, done: names() }; }
+      try { o.wbSession = sid; const waiting = names(); o.status = { state: 'turn_ended', since: 0 }; return { waiting, done: names() }; }
       finally { Object.assign(o, was); delete C.S.nodes[sid]; delete C.SESS[sid]; }
     });
-    await stop([{ id: 'a1', type: 'subagent', status: 'running', description: 'Review the diff' }]);
-    const onAgent = await said('background', true);
     await claude({ hook_event_name: 'UserPromptSubmit', prompt: 'go on' });
     const working = await said('running');
     await stop([]);
@@ -151,10 +149,9 @@ await section('N77', async () => {
     }
     check('N77: an open Attention list follows the work from one agent card to another, and only the latest session of a card speaks for it', moves.join(' | ') === 'n77b | n77a | n77a,n77b', JSON.stringify(moves));
     await claude({ hook_event_name: 'SessionEnd' }); await claude({ session_id: 'c2', hook_event_name: 'SessionEnd' });
-    check('N77: a session that stopped with background work says what it waits on as of that stop, and never the command',
-      /waiting on a process as of \d\d:\d\d: Run the tests/.test(onProcess.sub) && /st-background/.test(onProcess.dot) && /As of its last stop, \d\d:\d\d; it may have ended since\.\s*shell: Run the tests, first seen \d\d:\d\d/.test(onProcess.detail) && !/TOKEN|finished/.test(onProcess.sub + onProcess.detail)
-      && /waiting on another agent as of \d\d:\d\d: Review the diff/.test(onAgent.sub), JSON.stringify({ onProcess, onAgent }));
-    check('N77: the next prompt makes it working and a stop without background work finished', /working/.test(working.sub) && /finished/.test(over.sub) && !/waiting on/.test(working.detail + over.detail), JSON.stringify({ working, over }));
+    check('N77: a session that stopped with background work says what it waits on, and never the command',
+      /waiting: Run the tests/.test(onProcess.sub) && /st-waiting/.test(onProcess.dot) && /As of its last stop, \d\d:\d\d; it may have ended since\.\s*shell: Run the tests, first seen \d\d:\d\d/.test(onProcess.detail) && !/TOKEN/.test(onProcess.sub + onProcess.detail), JSON.stringify(onProcess));
+    check('N77: the next prompt makes it working, and after a stop without background work its turn has ended', /working/.test(working.sub) && /turn ended/.test(over.sub) && !/left running/.test(working.detail + over.detail), JSON.stringify({ working, over }));
     check('N77: Attention does not call an agent card finished while its session waits on background work', finished.waiting.length === 0 && String(finished.done) === 'n77 agent finished', JSON.stringify(finished));
     // the host's cap drops the ended record, and observed_gone takes it out of the page
     for (let i = 0; i < 260; i++) await report('far', { session_id: 'f' + i, kind: 'prompt', cwd: '/srv/gamma', text: 'task ' + i });

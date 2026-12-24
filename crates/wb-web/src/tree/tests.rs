@@ -535,6 +535,11 @@ fn a_running_worker_is_linked_before_its_result() {
     assert_eq!(page["total"], 3);
     assert_eq!(page["nodes"][2]["kind"], "result");
     assert_eq!(crew(&page).len(), 1);
+    // A worker's row stands for its call, not for what was before a message.
+    let id = &crew(&page)[0]["id"];
+    let context = f.get(json!({"context":id, "revision":page["revision"]}));
+    assert_eq!(context["before"], false);
+    assert_eq!(context["last"]["key"], "r.0");
 }
 
 fn worker(f: &Fixture, dir: &str, id: &str, meta: Value, rows: &[Value]) -> PathBuf {
@@ -1075,6 +1080,7 @@ fn an_own_message_stands_for_what_was_before_it() {
     long(&f);
     let second = f.context("u2.0");
     assert_eq!(second["last"]["key"], "a3.0");
+    assert_eq!(second["before"], true);
     assert_eq!(second["total"], 6);
     assert_eq!(
         second["draft"],
@@ -1218,7 +1224,11 @@ fn a_context_with_a_hole_is_not_shown_as_whole() {
     parts["message"]["content"] =
         json!([{"type":"text", "text":"one"}, {"type":"text", "text":"two"}]);
     f.add(parts);
-    assert_eq!(f.context("two.1")["last"]["key"], "r10.0");
+    let second = f.context("two.1");
+    assert_eq!(
+        (&second["last"]["key"], &second["before"]),
+        (&json!("r10.0"), &json!(true))
+    );
     // A record that is not there or cannot be read.
     f.add(prompt("lost", "nowhere", "after a gap"));
     f.add(said(
@@ -1240,6 +1250,46 @@ fn a_context_with_a_hole_is_not_shown_as_whole() {
         json!({"type":"text", "text":"so"}),
     ));
     assert!(unknown("a10.0").contains("not in the transcript"));
+}
+
+#[test]
+fn a_context_with_results_that_contradict_is_not_known() {
+    let f = Fixture::new("claude");
+    long(&f);
+    let unknown = |key: &str| f.context(key)["unknown"].as_str().unwrap_or("").to_owned();
+    // Two calls made at once: the line goes on from the second, and the first has two results.
+    f.add(said("a6", "a5", "m5", call("c8")));
+    f.add(said("a7", "a6", "m5", call("c9")));
+    f.add(returned("r8", "a6", "c8"));
+    f.add(returned("q8", "a6", "c8"));
+    f.add(returned("r9", "a7", "c9"));
+    let text = json!({"type":"text", "text":"here"});
+    f.add(said("a8", "r9", "m6", text.clone()));
+    assert!(unknown("a8.0").contains("more than one result"));
+    // Two results of one call, one after the other.
+    f.add(prompt("u6", "a5", "once more"));
+    f.add(said("a11", "u6", "m9", call("c11")));
+    f.add(returned("x1", "a11", "c11"));
+    f.add(returned("x2", "x1", "c11"));
+    f.add(said("a12", "x2", "m10", text.clone()));
+    assert!(unknown("a12.0").contains("more than one result"));
+    // A result whose call was never stored.
+    f.add(prompt("u5", "a5", "again"));
+    f.add(returned("r7", "u5", "never"));
+    f.add(said("a9", "r7", "m7", text.clone()));
+    assert!(unknown("r7.0").contains("not in the transcript"));
+    assert!(unknown("a9.0").contains("not in the transcript"));
+    // A compaction that says it kept what was said only after it.
+    f.add(
+        json!({"uuid":"b2", "parentUuid":null, "type":"system", "subtype":"compact_boundary",
+                 "compactMetadata":{"preservedMessages":{"uuids":["a10"]}}}),
+    );
+    f.add(
+        json!({"uuid":"s2", "parentUuid":"b2", "type":"user", "isCompactSummary":true,
+                 "message":{"role":"user", "content":"so far"}}),
+    );
+    f.add(said("a10", "s2", "m8", text));
+    assert!(unknown("s2.0").contains("not in the transcript"));
 }
 
 #[test]
@@ -1298,6 +1348,18 @@ fn each_compaction_counts_what_it_took_itself() {
     assert_eq!(keys(&context), ["a5.0", "b2.0", "s2.0"]);
     // Of a4, b, s, u3 and a5 it kept the last.
     assert_eq!(context["compacted"]["entries"], 4);
+
+    // Of a response with two calls it kept only the second and its result.
+    f.add(
+        json!({"uuid":"b3", "parentUuid":null, "type":"system", "subtype":"compact_boundary",
+               "compactMetadata":{"preservedMessages":{"uuids":["a2", "r2"]}}}),
+    );
+    f.add(
+        json!({"uuid":"s3", "parentUuid":"b3", "type":"user", "isCompactSummary":true,
+               "message":{"role":"user", "content":"still more"}}),
+    );
+    let unknown = f.context("s3.0")["unknown"].clone();
+    assert!(unknown.as_str().unwrap().contains("only a part"));
 }
 
 #[test]
@@ -1349,6 +1411,18 @@ fn a_worker_and_another_harness_have_a_context_but_no_fork() {
     assert_eq!(context["compacted"]["tokensBefore"], 70);
     assert!(context["fork"]["reason"].as_str().unwrap().contains("omp"));
     assert_eq!(f.context("e2.0")["tokens"]["input"], 15);
+    // The next one keeps from before the first one, whose summary it replaces.
+    f.add(
+        json!({"type":"message", "id":"e3", "parentId":"c", "message":{
+        "role":"user", "content":[{"type":"text", "text":"three"}]}}),
+    );
+    f.add(
+        json!({"type":"compaction", "id":"c2", "parentId":"e3", "summary":"all of it",
+                 "firstKeptEntryId":"e2", "tokensBefore":90}),
+    );
+    let context = f.context("c2.0");
+    assert_eq!(keys(&context), ["e2.0", "e3.0", "c2.0"]);
+    assert_eq!(context["compacted"]["entries"], 1);
 }
 
 #[test]

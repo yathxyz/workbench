@@ -35,6 +35,9 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../Cargo.lock;
 
+  # The tests have time limits, which a slow or busy remote builder misses.
+  requiredSystemFeatures = [ "benchmark" ];
+
   nativeBuildInputs = [ nodejs ];
   nativeCheckInputs = [
     git

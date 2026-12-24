@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, fstat, openat};
 use serde_json::Value;
 
+use super::index::extent;
 use crate::observed::{OBS_TEXT_MAX, ObservedSession, excerpt, valid_session_id};
 
 const MAX_ENTRIES: usize = 4096;
@@ -33,6 +34,8 @@ pub(super) struct Meta {
     /// The workflow run it belongs to.
     pub run: Option<String>,
     pub finished: bool,
+    /// When this was written, in milliseconds.
+    pub noted: u64,
 }
 
 pub(super) struct Sources {
@@ -172,6 +175,7 @@ impl Sources {
         if let Ok(file) = location.pin(&path.with_extension("meta.json"))
             && let Ok(m) = serde_json::from_reader::<_, Value>(reopen(&file)?.take(MAX_META))
         {
+            let noted = extent(&file).map_or(0, |(_, at)| at);
             let text = |name: &str| m[name].as_str().map(|s| excerpt(s.trim(), 160));
             meta = Meta {
                 name: text("description").filter(|s| !s.is_empty()),
@@ -179,6 +183,7 @@ impl Sources {
                 call: text("toolUseId"),
                 parent: text("parentAgentId"),
                 finished: m["finished"] == true,
+                noted,
                 run: None,
             };
         }

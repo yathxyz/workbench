@@ -3,7 +3,7 @@ import type { TreeNode } from './agent-tree-page';
 
 // What the model had in front of it at an entry (§3.8.3), as the session's records say.
 export interface Context {
-  revision: string; last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
+  revision: string; before: boolean; last: TreeNode | null; total: number; nodes: TreeNode[]; next: number | null;
   tokens?: { input: number; output: number; node: number };
   attached: { total: number; items: { kind: 'instructions' | 'skill' | 'file'; path: string }[] };
   compacted?: { node: number; entries?: number; trigger?: string; tokensBefore?: number; tokensAfter?: number };
@@ -41,7 +41,12 @@ export function entries(c: Context, read: (after: number) => Promise<Context>): 
     more.hidden = page.next === null;
     more.onclick = async () => {
       more.disabled = true;
-      try { add(await read(page.next!)); }
+      try {
+        const next = await read(page.next!);
+        // The answer goes to the end of the round, which can move.
+        if (next.total === c.total && next.last?.id === c.last?.id) add(next);
+        else more.replaceWith(el('div', 'muted', 'This went on meanwhile. Choose Context again to see all of it.'));
+      }
       catch (e) { more.textContent = (e as Error).message + ' Try again'; }
       finally { more.disabled = false; }
     };
@@ -56,8 +61,10 @@ export async function contextBox(node: TreeNode, read: ReadContext, close: () =>
   const box = el('section', 'at-context'), head = el('div', 'at-context-head'), shut = el('button', 'tb', 'Close');
   box.setAttribute('aria-label', 'What the model had here');
   shut.type = 'button'; shut.onclick = close;
-  const where = node.kind === 'turn' ? `before your message #${node.id}` : last && last.id !== node.id
-    ? `after #${last.id}, where the round of #${node.id} ends` : `after #${node.id}`;
+  // A worker's row stands for the call that started it.
+  const at = node.id >= 1e9 ? node.parent : node.id;
+  const where = context.before ? `before your message #${at}` : last && last.id !== at
+    ? `after #${last.id}, where the round of #${at} ends` : `after #${at}`;
   head.append(el('strong', '', 'What the model had here'), el('span', 'muted', context.unknown ? '' : where), shut);
   box.append(head, ...(context.unknown ? [el('div', '', `Not known: ${context.unknown}.`)]
     : [entries(context, after => read({ context: node.id, after, revision: context.revision })), ...facts(context)]));

@@ -131,14 +131,6 @@ pub(super) struct Draft {
     files: usize,
 }
 
-/// Where the conversation stands at an entry.
-pub(super) struct Cut {
-    /// The last record that counts; none before the first message.
-    pub last: Option<usize>,
-    /// The entry is the owner's own message, which the draft replaces.
-    pub own: bool,
-}
-
 #[derive(Default)]
 pub(super) struct Context {
     /// Rows, in order.
@@ -149,6 +141,9 @@ pub(super) struct Context {
 }
 
 const GONE: &str = "what was before it is not in the transcript";
+const NO_CALL: &str = "a call whose result is there is not in the transcript";
+const TWICE: &str = "a call has more than one result";
+const PART: &str = "a compaction before it kept only a part of a response";
 const RUNNING: &str = "it was added to a running turn; choose the entry before or after it";
 
 /// The records that count, and the last compaction with what is stored of it.
@@ -180,10 +175,19 @@ impl Index {
         }
     }
 
-    /// The call that a record gives the result of.
-    fn answers(&self, record: usize) -> Option<usize> {
-        let n = self.rows[self.records[record].rows.clone()].first()?;
-        n.parent.filter(|_| n.kind == Kind::Result)
+    /// The calls that a record gives the results of.
+    fn answers(&self, record: usize) -> impl Iterator<Item = usize> {
+        let rows = self.rows[self.records[record].rows.clone()].iter();
+        rows.filter(|n| n.kind == Kind::Result)
+            .filter_map(|n| n.parent)
+    }
+
+    /// Whether a record has a result without its call, which then stands below something else.
+    fn uncalled(&self, record: usize) -> bool {
+        let mut rows = self.rows[self.records[record].rows.clone()].iter();
+        rows.any(|n| {
+            n.kind == Kind::Result && n.parent.is_none_or(|p| self.rows[p - 1].kind != Kind::Tool)
+        })
     }
 
     /// The end of the round a record belongs to: the model is asked again only when every
@@ -199,21 +203,27 @@ impl Index {
         let mut answered = HashSet::new();
         let mut results = (0..self.records.len())
             .filter(|&r| self.round(r) == Some(round))
-            .filter_map(|r| self.answers(r));
+            .flat_map(|r| self.answers(r));
         if !results.all(|call| answered.insert(call)) {
-            return Err("a call of that round has more than one result");
+            return Err(TWICE);
         }
         let end = (record..self.records.len()).rfind(|&r| self.round(r) == Some(round));
         Ok(end.unwrap_or(record))
     }
 
-    /// An own message stands for what was before it, anything else for what was after it.
-    pub fn cut(&self, id: usize) -> Result<Cut, &'static str> {
+    /// Whether an entry is part of a message of the owner: all its parts are when its first is.
+    pub fn own(&self, id: usize) -> bool {
+        self.record_of(id)
+            .is_some_and(|r| self.rows[self.records[r].rows.start].kind == Kind::Turn)
+    }
+
+    /// The last record that counts at an entry; none before the first message. An own message
+    /// stands for what was before it, anything else for what was after it.
+    pub fn cut(&self, id: usize) -> Result<Option<usize>, &'static str> {
         let Some(record) = self.record_of(id) else {
             return Err("nothing is stored for it");
         };
-        // All the parts of a message are the owner's when its first is.
-        let own = self.rows[self.records[record].rows.start].kind == Kind::Turn;
+        let own = self.own(id);
         let last = if own {
             let said = |&r: &usize| r != record && !self.records[r].rows.is_empty();
             let mut between = self.back(Some(record)).take_while(|r| !said(r));
@@ -223,10 +233,15 @@ impl Index {
             self.back(Some(record)).find(said)
         } else if self.records[record].what == What::Boundary {
             // The boundary itself holds nothing.
+            let mut after = HashSet::from([record]);
             let summary = (record + 1..self.records.len())
                 .take_while(|&r| self.records[r].what != What::Boundary)
                 .find(|&r| {
-                    self.records[r].what == What::Summary && self.back(Some(r)).any(|b| b == record)
+                    let follows = self.records[r].before.is_some_and(|b| after.contains(&b));
+                    if follows {
+                        after.insert(r);
+                    }
+                    follows && self.records[r].what == What::Summary
                 });
             Some(summary.ok_or("its summary is not in the transcript")?)
         } else {
@@ -244,34 +259,48 @@ impl Index {
         if own && last.is_some_and(|last| last > record) {
             return Err(RUNNING);
         }
-        Ok(Cut { last, own })
+        Ok(last)
     }
 
     /// The records of a line, with everything of its rounds up to `last`: calls made at
     /// once can stand beside the line.
-    fn rounded(&self, mut line: BTreeSet<usize>, last: usize) -> BTreeSet<usize> {
+    fn rounded(
+        &self,
+        mut line: BTreeSet<usize>,
+        last: usize,
+    ) -> Result<BTreeSet<usize>, &'static str> {
         let rounds: BTreeSet<usize> = line.iter().filter_map(|&r| self.round(r)).collect();
         // Another result of the same call stands on a path that was left.
-        let answered: HashSet<usize> = line.iter().filter_map(|&r| self.answers(r)).collect();
-        let beside = |&r: &usize| {
-            self.round(r).is_some_and(|n| rounds.contains(&n))
-                && self.answers(r).is_none_or(|call| !answered.contains(&call))
-        };
-        line.extend((0..=last).filter(beside));
-        line
+        let mut answered = HashSet::new();
+        if !(line.iter().flat_map(|&r| self.answers(r))).all(|call| answered.insert(call)) {
+            return Err(TWICE);
+        }
+        let beside: Vec<usize> = (0..=last)
+            .filter(|r| !line.contains(r) && self.round(*r).is_some_and(|n| rounds.contains(&n)))
+            .filter(|&r| self.answers(r).all(|call| !answered.contains(&call)))
+            .collect();
+        // No link says which of two results beside the line belongs to it.
+        if !(beside.iter().flat_map(|&r| self.answers(r))).all(|call| answered.insert(call)) {
+            return Err(TWICE);
+        }
+        line.extend(beside);
+        if line.iter().any(|&r| self.uncalled(r)) {
+            return Err(NO_CALL);
+        }
+        Ok(line)
     }
 
-    /// Whether the session still goes through a record.
-    pub fn current(&self, record: usize) -> bool {
+    /// Whether the session still goes through a record, or why that is not known.
+    pub fn current(&self, record: usize) -> Result<bool, &'static str> {
         let Some(leaf) = self.records.iter().rposition(|r| !r.rows.is_empty()) else {
-            return false;
+            return Ok(false);
         };
         let line = self.back(Some(leaf)).collect();
-        self.rounded(line, leaf).contains(&record)
+        Ok(self.rounded(line, leaf)?.contains(&record))
     }
 
-    /// None when a record that counts is not there.
-    fn held(&self, file: &File, last: Option<usize>) -> io::Result<Option<Held>> {
+    /// An error says why it is not known what counts.
+    fn held(&self, file: &File, last: Option<usize>) -> io::Result<Result<Held, &'static str>> {
         let mut held = BTreeSet::new();
         let mut compaction = None;
         let mut kept_from = None;
@@ -281,7 +310,10 @@ impl Index {
             if compaction.is_some() && kept_from.is_none() {
                 break;
             }
-            held.insert(r);
+            // The summary of an earlier compaction counts no more.
+            if compaction.is_none() || self.records[r].what != What::Compaction {
+                held.insert(r);
+            }
             if Some(r) == kept_from {
                 kept_from = None;
                 break;
@@ -291,19 +323,20 @@ impl Index {
                 let row = self.value(file, r)?;
                 kept_from = known(&row["firstKeptEntryId"]);
                 if kept_from.is_none() && !row["firstKeptEntryId"].is_null() {
-                    return Ok(None);
+                    return Ok(Err(GONE));
                 }
                 let kept = &row["compactMetadata"]["preservedMessages"]["uuids"];
                 for id in kept.as_array().into_iter().flatten() {
-                    let Some(r) = known(id) else {
-                        return Ok(None);
+                    // It can only have kept what was there.
+                    let Some(kept) = known(id).filter(|kept| *kept < r) else {
+                        return Ok(Err(GONE));
                     };
-                    held.insert(r);
+                    held.insert(kept);
                 }
                 compaction = Some((r, row));
             }
             if self.records[r].broken && (compaction.is_none() || kept_from.is_some()) {
-                return Ok(None);
+                return Ok(Err(GONE));
             }
         }
         // What it kept, or its summary, is not on this path.
@@ -313,11 +346,25 @@ impl Index {
                 .as_ref()
                 .is_some_and(|&(b, _)| self.records[b].what == What::Boundary && !summary(b))
         {
-            return Ok(None);
+            return Ok(Err(GONE));
         }
-        Ok(Some(Held {
-            records: last.map_or_else(BTreeSet::new, |last| self.rounded(held, last)),
-            compaction,
+        let Some(last) = last else {
+            return Ok(Ok(Held {
+                records: held,
+                compaction,
+            }));
+        };
+        let before = compaction.as_ref().map_or(0, |&(b, _)| b);
+        let kept = held.range(..before).count();
+        Ok(self.rounded(held, last).and_then(|records| {
+            // The rest of a round is not among what it says it kept.
+            if records.range(..before).count() != kept {
+                return Err(PART);
+            }
+            Ok(Held {
+                records,
+                compaction,
+            })
         }))
     }
 
@@ -327,12 +374,12 @@ impl Index {
         file: &File,
         last: Option<usize>,
     ) -> io::Result<Result<Context, &'static str>> {
-        let Some(Held {
+        let Held {
             records: held,
             compaction,
-        }) = self.held(file, last)?
-        else {
-            return Ok(Err(GONE));
+        } = match self.held(file, last)? {
+            Ok(held) => held,
+            Err(reason) => return Ok(Err(reason)),
         };
         let rows = |r: usize| self.records[r].rows.clone().map(|i| i + 1);
         let entries = held.iter().flat_map(|&r| rows(r)).collect();
@@ -368,7 +415,7 @@ impl Index {
         }
 
         let before = match &compaction {
-            Some((r, _)) => self.held(file, self.records[*r].before)?,
+            Some((r, _)) => self.held(file, self.records[*r].before)?.ok(),
             None => None,
         };
         let compacted = compaction.and_then(|(r, row)| {

@@ -4,6 +4,7 @@ import { INFO } from '../board/rpc';
 import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { $, $$, clamp, clipboardHeld, el, isolatedText, randomId } from '../core/dom';
+import { lineOps } from '../core/line-ops';
 import { activeId, FR, live, nodeList, S } from '../core/state';
 import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, frRetireDraftBuffer, registerAcpEditorCommands } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
@@ -1529,8 +1530,8 @@ export class AcpBackend implements CardBackend {
     if (this.gone || this.missing) return this.#renew();
     this.#confirmKill(true);
   }
-  end(current?: () => boolean): boolean { return this.#confirmKill(false, current); }
-  #confirmKill(forget: boolean, current?: () => boolean): boolean {
+  end(current?: () => boolean, over = false): boolean { return this.#confirmKill(false, current, over); }
+  #confirmKill(forget: boolean, current?: () => boolean, over = false): boolean {
     const mounted = () => this.L.backend === this && (this.agents
       ? this.L.viewerVisible ? !this.parked : VIEW === 'agents' && live.$agents === this.L
       : VIEW === 'canvas' && live[this.n.id] === this.L && S.nodes[this.n.id] === this.n) && (!current || current());
@@ -1542,6 +1543,8 @@ export class AcpBackend implements CardBackend {
     return nativeConfirm(forget ? {
       title: 'Start a new session?', confirm: 'Start new session',
       message: this.n.name + (alive ? ' · this ends the current process and starts a new session.' : ' · this replaces the previous session and transcript.'),
+    } : over ? { title: 'End this session?', confirm: 'End session',
+      message: this.n.name + ' · its turn is over. This ends its program; the conversation is kept' + (this.sum?.acp?.revivable ? ' and can be revived.' : '.'),
     } : { title: 'Kill session?', confirm: 'Kill session', message: this.n.name + ' · this ends the running process.' }, () => {
       if (!mounted() || navigation !== viewNavigation || this.ws !== ws || epoch !== targetEpoch() ||
           this.processVersion !== process || !!this.sum?.alive !== alive || !this.replayed || this.#ending)
@@ -2214,8 +2217,7 @@ function nativeAcpAction(label: string, cls: string, panel: HTMLElement, route: 
   };
   return button;
 }
-// A tool call's diff content (30 §1.2): common prefix and suffix trimmed, an LCS over the middle when it is small enough,
-// 3 lines of context around each change.
+// A tool call's diff content (30 §1.2): 3 lines of context around each change.
 function acpDiff(d: AcpDiffContent, format?: (text: string) => string): { title: string; lines: [string, string][]; large?: string } {
   const path = vtext(d.path), oldT = d.oldText == null ? null : vtext(d.oldText), newT = vtext(d.newText), title = path + (oldT == null ? ' (new file)' : '');
   if ((oldT || '').length + newT.length > 200000) {
@@ -2223,19 +2225,7 @@ function acpDiff(d: AcpDiffContent, format?: (text: string) => string): { title:
     return { title, lines: [['gap', 'diff too large: ' + path + ' (' + (oldT == null ? 0 : count(oldT)) + ' → ' + count(newT) + ' lines)']], large: newT };
   }
   const split = (text: string) => (format ? format(text) : text).split('\n');
-  const a = oldT == null ? [] : split(oldT), b = split(newT);
-  let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
-  let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
-  const am = a.slice(p, a.length - s), bm = b.slice(p, b.length - s), ops = a.slice(0, p).map(x => ['=', x]), m = am.length, n = bm.length;
-  if (m * n <= 1e6) {
-    const T = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-    for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) T[i][j] = am[i] === bm[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
-    let i = 0, j = 0;
-    while (i < m && j < n) { if (am[i] === bm[j]) { ops.push(['=', am[i]]); i++; j++; } else if (T[i + 1][j] >= T[i][j + 1]) ops.push(['-', am[i++]]); else ops.push(['+', bm[j++]]); }
-    while (i < m) ops.push(['-', am[i++]]);
-    while (j < n) ops.push(['+', bm[j++]]);
-  } else { for (const x of am) ops.push(['-', x]); for (const x of bm) ops.push(['+', x]); }
-  for (const x of a.slice(a.length - s)) ops.push(['=', x]);
+  const ops = lineOps(oldT == null ? [] : split(oldT), split(newT));
   const keep = ops.map(() => false);
   ops.forEach(([o], i) => { if (o !== '=') for (let k = Math.max(0, i - 3); k <= Math.min(ops.length - 1, i + 3); k++) keep[k] = true; });
   const lines: [string, string][] = [];

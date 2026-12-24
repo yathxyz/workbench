@@ -51,6 +51,8 @@ pub(super) struct Event {
     pub hands_back: bool,
     /// The worker that a call has stopped, which says nothing of that itself.
     pub stops: Option<String>,
+    /// Why the turn that is over failed.
+    pub failed: Option<String>,
     /// The background work a `Stop` says is still running.
     pub background: Vec<Reported>,
     pub tail: String,
@@ -64,6 +66,9 @@ pub(super) struct Starts {
     pub agent_type: Option<String>,
     /// The worker's id, which only the call's result knows.
     pub agent: Option<String>,
+    /// The result is the worker's report: it is over. One that runs in the background
+    /// has `async_launched` here.
+    pub completed: bool,
 }
 
 /// One background task as a `Stop` hook reports it, without its command line.
@@ -158,6 +163,7 @@ fn starts(p: &Map<String, Value>) -> Option<Starts> {
         agent: result
             .and_then(|r| of(r, "agentId"))
             .filter(|id| valid_session_id(id)),
+        completed: result.is_some_and(|r| r.get("status") == Some(&"completed".into())),
     })
 }
 
@@ -235,6 +241,7 @@ pub(super) fn normalize(harness: &str, payload: &Map<String, Value>) -> Result<E
         starts: None,
         hands_back: false,
         stops: None,
+        failed: None,
         background: Vec::new(),
         tail: String::new(),
     };
@@ -343,7 +350,9 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         "stopfailure" => {
             ev.kind = ObsKind::TurnEnd;
             ev.text = text(p, "last_assistant_message");
-            ev.tail = join(name, text(p, "error").as_deref());
+            let error = text(p, "error");
+            ev.tail = join(name, error.as_deref());
+            ev.failed = Some(error.unwrap_or_else(|| "an error".into()));
         }
         "subagentstart" => {
             ev.kind = ObsKind::SubagentStart;
