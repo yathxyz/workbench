@@ -646,6 +646,33 @@ fn an_observed_worker_takes_the_name_its_parent_gave_it() {
 }
 
 #[test]
+fn an_observed_worker_stands_below_the_one_that_started_it() {
+    let f = Fixture::new("claude");
+    let payload = |agent: &str| {
+        json!({"session_id":"test","agent_id":agent,"agent_type":"Explore",
+        "transcript_path":f.file,"hook_event_name":"SubagentStart"})
+    };
+    let meta =
+        |parent: Value| json!({"description":"Look","agentType":"Explore","parentAgentId":parent});
+    assert_eq!(f.reader.parent(&payload("one")), None);
+    worker(&f, "", "one", meta(json!(null)), &[]);
+    worker(&f, "", "two", meta(json!("one")), &[]);
+    let of = |agent: &str| f.reader.parent(&payload(agent)).unwrap()["agent_id"].clone();
+    assert_eq!((of("one"), of("two")), (json!(null), json!("one")));
+    // One that was put below the session before the file told, as all were once.
+    let ids = ["one", "two"].map(|agent| {
+        let event = json!({"harness":"claude","payload":payload(agent)});
+        f.registry.ingest("here", event, 1).unwrap()
+    });
+    let parent = |i: usize| f.registry.get(&ids[i]).unwrap().parent.unwrap();
+    assert_eq!((parent(0), parent(1)), (f.id.clone(), f.id.clone()));
+    for id in &ids {
+        f.reader.name(&f.registry, id);
+    }
+    assert_eq!((parent(0), parent(1)), (f.id.clone(), ids[0].clone()));
+}
+
+#[test]
 fn rows_say_what_happened_and_the_body_has_it_all() {
     let f = Fixture::new("claude");
     f.add(owner("q", "> an earlier answer\n\nLook at this\nand that"));

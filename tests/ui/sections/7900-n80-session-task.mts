@@ -3,7 +3,7 @@ import { TMP, check, section, shot, skip, state, until } from '../shared.mts';
 import { H, dpage, settled } from '../daemon.mts';
 
 await section('N80', async () => {
-  const P = await dpage(), sid = 'n80_task_acp', https = `https://${new URL(P.url()).host}`;
+  const P = await dpage(), sid = 'n80_task_acp', linked = 'n80_linked_acp', https = `https://${new URL(P.url()).host}`;
   const url = https + '/issues/' + 'a'.repeat(210);
   const headers = { Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim(), 'Content-Type': 'application/json' };
   const api = async (path: string, method: string, body?: Record<string, unknown>) => {
@@ -24,7 +24,7 @@ await section('N80', async () => {
   const repoLabel = (name: string) => row(name).locator('.mesh-repo').innerText();
   const taskValue = P.locator('#mesh-info .mesh-kv').filter({ has: P.getByText('task', { exact: true }) }).locator('code');
   const toggle = () => P.locator('#mesh-list').press('g');
-  let created = false;
+  const created: string[] = [];
   try {
     await report('link', { repo: 'n80/one', task: url });
     await report('other', { repo: 'n80/two', task: url });
@@ -39,7 +39,7 @@ await section('N80', async () => {
     check('N80: the default groups by repository and a session without a task adds no detail line',
       await group('link') === 'n80/one' && await group('none') === 'n80/one' && await group('other') === 'n80/two' && !await taskValue.count());
     check('N80: repository headers supply the root labels, including an empty repository name',
-      !await repoLabel('link') && !await repoLabel('other') && await group('empty') === '' && await group('literal') === 'No task');
+      (await repoLabel('link')).startsWith('one') && (await repoLabel('other')).startsWith('two') && !await repoLabel('empty') && await group('empty') === '' && await group('literal') === 'No task');
     const literalRepo = await headings.filter({ hasText: /^No task$/ }).elementHandle();
     await row('link').click();
     const short = await row('link').locator('.mesh-task').evaluate(e => ({ text: e.textContent, clipped: e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis' }));
@@ -50,11 +50,11 @@ await section('N80', async () => {
     const heads = await headings.allTextContents();
     check('N80: g groups the same task across repositories and labels both roots',
       await group('link') === url && await group('other') === url && heads.filter(h => h === url).length === 1
-      && (await repoLabel('link')).includes('n80/one') && (await repoLabel('other')).includes('n80/two'), heads);
+      && (await repoLabel('link')).startsWith('one') && (await repoLabel('other')).startsWith('two'), heads);
     check('N80: descendants stay in the root task group and only the cross-repository child repeats a repository label',
       await group('same-child') === url && await group('cross-child') === url
       && await row('same-child').getAttribute('data-depth') === '1' && await row('cross-child').getAttribute('data-depth') === '1'
-      && !await repoLabel('same-child') && (await repoLabel('cross-child')).includes('n80/two'));
+      && !await repoLabel('same-child') && (await repoLabel('cross-child')).startsWith('two'));
     check('N80: literal "No task" and the last taskless group have distinct headings, neither reused from repository mode',
       await group('literal') === 'No task' && !await inLastGroup('literal') && heads.filter(h => h === 'No task').length === 2
       && heads.at(-1) === 'No task' && await inLastGroup('none') && await inLastGroup('empty')
@@ -63,8 +63,8 @@ await section('N80', async () => {
     await toggle();
     check('N80: g restores repository groups, labels and nesting',
       await group('link') === 'n80/one' && await group('other') === 'n80/two' && await group('empty') === ''
-      && !await repoLabel('link') && !await repoLabel('other') && !await repoLabel('same-child')
-      && await group('cross-child') === 'n80/one' && (await repoLabel('cross-child')).includes('n80/two'));
+      && (await repoLabel('link')).startsWith('one') && (await repoLabel('other')).startsWith('two') && !await repoLabel('same-child')
+      && await group('cross-child') === 'n80/one' && (await repoLabel('cross-child')).startsWith('two'));
 
     for (const text of ['javascript:alert(1)', '<b>not markup</b>', https + '/ followed by words']) {
       await report('link', { task: text }, 'note');
@@ -74,13 +74,40 @@ await section('N80', async () => {
     }
 
     if (state.STUB) {
+      await api('/sessions', 'POST', { sid: linked, agent: 'stub', cwd: TMP }); created.push(linked);
+      const linkedRow = P.locator(`#mesh-list .mesh-row[data-id="${linked}"]`);
+      await linkedRow.waitFor();
+      await P.evaluate(id => window.__canvas.meshOpen(id), linked);
+      const linkedViewer = await P.locator(`#mesh-list .mesh-row.on[data-id="${linked}"]`).waitFor().then(() => P.locator('#mesh-detail .mesh-live').elementHandle());
+      await report('linked', { wbSession: linked });
+      await linkedRow.waitFor({ state: 'detached' });
+      check('N80: one that was opened by its address does so too',
+        /(^| )on( |$)/.test(await row('linked').getAttribute('class') || '') && await linkedViewer!.evaluate(e => e.isConnected));
       const hub = new URL('/issues/44', P.url()).href, observed = 'observed fallback';
-      await api('/sessions', 'POST', { sid, agent: 'stub', cwd: TMP, task: hub }); created = true;
+      await api('/sessions', 'POST', { sid, agent: 'stub', cwd: TMP, task: hub }); created.push(sid);
       const hubRow = P.locator(`#mesh-list .mesh-row[data-id="${sid}"]`);
       await hubRow.waitFor();
       check('N80: a hub-only ACP row shows its task', await hubRow.locator('.mesh-task').textContent() === hub);
+      await hubRow.click();
+      const viewer = await P.locator('#mesh-detail .mesh-live').elementHandle();
       await report('joined', { wbSession: sid, task: observed });
-      await row('joined').click(); await P.getByRole('button', { name: 'Details', exact: true }).click();
+      await hubRow.waitFor({ state: 'detached' });
+      check('N80: a selected hub session stays selected, with its viewer, when its first report joins it',
+        /(^| )on( |$)/.test(await row('joined').getAttribute('class') || '') && await viewer!.evaluate(e => e.isConnected));
+      const named = await until(async () => await row('joined').count() === 1);
+      const late = await P.evaluate(id => {
+        const { SESS, live } = window.__canvas, viewer = live.$agents!.backend as InstanceType<typeof window.__canvas.AcpBackend>, told = SESS[id];
+        viewer.setInfo({ ...told, title: 'before its name' } as AcpInfo);
+        const same = [SESS[id].title, viewer.sum!.title];
+        viewer.setInfo({ ...told, title: 'a later one', updatedAt: told.updatedAt + 1 } as AcpInfo);
+        const later = SESS[id].title;
+        viewer.setInfo({ ...told, updatedAt: told.updatedAt + 1 } as AcpInfo);
+        SESS[id] = viewer.sum = told;
+        return { same, later };
+      }, sid);
+      check('N80: a late copy of the same publication does not bring back the title from before, and a later one is taken',
+        named && late.same.every(t => t === 'N80 joined') && late.later === 'a later one', late);
+      await P.getByRole('button', { name: 'Details', exact: true }).click();
       check('N80: the joined row and detail prefer the hub task to the observed task',
         !await hubRow.count() && await row('joined').locator('.mesh-task').textContent() === hub && await taskValue.locator('a').getAttribute('href') === hub);
       await toggle();
@@ -91,7 +118,7 @@ await section('N80', async () => {
     } else skip('N80 joined ACP', 'no `stub` agent in /api/info.agents');
   } finally {
     await P.evaluate(() => window.__canvas.setView('canvas'));
-    if (created) await api('/sessions/' + sid + '?forget=true', 'DELETE');
+    for (const id of created) await api('/sessions/' + id + '?forget=true', 'DELETE');
     for (const name of reports) await report(name, {}, 'end');
     await settled(P); await P.close();
   }

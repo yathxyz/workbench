@@ -111,6 +111,12 @@ export function latestSummary(previous: SessionSummary | null | undefined, next:
       (next.updatedAt < previous.updatedAt || next.acp.headSeq < previous.acp.headSeq)) return previous;
   return next;
 }
+// wb-web adds the title to a publication and tells a new one on /rpc alone: of the same publication, that copy is the later.
+export function acpSummary(previous: SessionSummary | null | undefined, next: SessionSummary): SessionSummary {
+  const told = SESS[next.sid];
+  return told?.acp && next.acp && told.host === next.host && told.createdAt === next.createdAt &&
+    told.updatedAt === next.updatedAt && told.acp.headSeq === next.acp.headSeq ? told : latestSummary(previous, next);
+}
 export function sessPut(x: SessionSummary | undefined, previous = x && SESS[x.sid]): void {
   if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;
   x = latestSummary(previous, x);

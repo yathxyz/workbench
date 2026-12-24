@@ -157,7 +157,7 @@ pub async fn refresh(app: crate::AppState) {
 }
 
 /// Nonblocking open plus post-open file-type check avoids FIFO/device reads.
-fn read(path: &Path) -> io::Result<String> {
+pub(crate) fn read(path: &Path) -> io::Result<String> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }
@@ -202,6 +202,12 @@ fn resolve(base: &Path, value: &str) -> io::Result<PathBuf> {
         return Err(io::Error::other("empty Git path"));
     }
     fs::canonicalize(base.join(value))
+}
+
+/// The name and the root of the repository that `dir` of this host is in.
+pub fn repo_at(dir: &Path) -> Option<(String, String)> {
+    let found = derive(dir).ok()?;
+    found.repo.zip(found.repo_root)
 }
 
 fn derive(cwd: &Path) -> io::Result<Metadata> {

@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::api::{ApiState, Read};
@@ -691,6 +692,20 @@ impl Reader {
         index.answer(q, None, registry, &root, head)
     }
 
+    /// Which agent started the Claude worker of a hook's `payload`, as the `parent` of an
+    /// event says it, from the file about the worker. That is there before the worker's
+    /// first event is sent, as a rule; its number needs the parent at once.
+    pub(crate) fn parent(&self, payload: &Value) -> Option<Value> {
+        let text = |k: &str| payload[k].as_str();
+        let (sid, agent) = (text("session_id")?, text("agent_id")?);
+        let mut s = ObservedSession::blank("", "claude", sid, None, 0);
+        s.transcript_path = text("transcript_path").map(str::to_owned);
+        let (_, meta) = self.sources.worker(&s, agent).ok()?;
+        // Without a type the file was not there or not whole.
+        meta.agent_type?;
+        Some(json!({"harness": "claude", "session_id": sid, "agent_id": meta.parent}))
+    }
+
     /// Gives an observed session the title in its own files: a worker the description it
     /// was started with, a session the name its owner or its harness gave it. Returns
     /// whether to look again soon, as the file about a worker can come just after the
@@ -709,9 +724,10 @@ impl Reader {
             return false;
         }
         let meta = self.sources.worker(&s, agent).map(|(_, m)| m);
-        let named = match meta.map(|m| (m.name, m.agent_type)) {
-            Ok((Some(name), kind)) => {
+        let named = match meta.map(|m| (m.name, m.agent_type, m.parent)) {
+            Ok((Some(name), kind, parent)) => {
                 registry.entitle(id, &name, true, kind);
+                registry.place(id, parent.as_deref());
                 true
             }
             _ => false,

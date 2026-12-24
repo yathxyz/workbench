@@ -3495,6 +3495,176 @@ async fn mcp_answers_are_bounded() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_steers_an_observed_agent() {
+    let api = Api::start().await;
+    let event = async |name: &str, more: Value| {
+        let mut payload = json!({"session_id": "s-1", "hook_event_name": name, "cwd": "/x"});
+        let more = more.as_object().unwrap().clone();
+        payload.as_object_mut().unwrap().extend(more);
+        let body = json!({"harness": "claude", "payload": payload});
+        let req = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+        assert_eq!(req.body(body.to_string()).send().await.status, 204);
+    };
+    event("SessionStart", json!({"source": "startup"})).await;
+    event("SubagentStart", json!({"agent_id": "a1"})).await;
+    // One session started by another is still a session, not a sub-agent.
+    let started = json!({
+        "harness": "claude",
+        "parent": {"harness": "claude", "sessionId": "s-1"},
+        "payload": {"session_id": "s-2", "hook_event_name": "SessionStart", "cwd": "/x"},
+    });
+    let req = api.req("POST", "/v1/events", AGENTS).from(AGENTS_ADDR);
+    assert_eq!(req.body(started.to_string()).send().await.status, 204);
+    let list = api.get("/v1/observed").await.json();
+    let id = |key: &str| {
+        let mut sessions = list["sessions"].as_array().unwrap().iter();
+        let found = sessions.find(|s| s["key"] == key).unwrap();
+        found["id"].as_str().unwrap().to_owned()
+    };
+    let (session, agent) = (id("devbox/claude/s-1"), id("devbox/claude/s-1/a1"));
+    let started = id("devbox/claude/s-2");
+
+    let send = async |token: &str, id: &str, body: Value| {
+        let path = format!("/v1/observed/{id}/message");
+        let req = api.req("POST", &path, token);
+        let res = req.body(body.to_string()).send().await;
+        (res.status, res.json())
+    };
+    let ask = async |token: &str, session: &str, held: Value| {
+        let body = json!({"sessionId": session, "held": held});
+        let mut req = api.req("POST", "/v1/steer", token);
+        if token == AGENTS {
+            req = req.from(AGENTS_ADDR);
+        }
+        let res = req.body(body.to_string()).send().await;
+        (res.status, res.json())
+    };
+    let receipts = async |id: &str| api.get(&format!("/v1/observed/{id}/messages")).await.json();
+    let hello = json!({"text": " Use <b>tabs</b>\n", "key": "k1"});
+
+    // Until a mod asks for the session there is nobody to hand a message to.
+    let (status, body) = send(OWNER, &agent, hello.clone()).await;
+    assert_eq!(status, 409);
+    let reason = body["error"].as_str().unwrap();
+    assert!(reason.starts_with("cannot be steered: "), "{reason}");
+    assert_eq!(receipts(&agent).await["steerable"], false);
+    let nothing = (200, json!({"messages": []}));
+    assert_eq!(ask(AGENTS, "s-1", json!([])).await, nothing);
+    assert_eq!(
+        receipts(&agent).await,
+        json!({"steerable": true, "reason": null, "messages": []})
+    );
+
+    // Scopes: only `control` sends, only `events` fetches.
+    assert_eq!(send(READER, &agent, hello.clone()).await.0, 403);
+    assert_eq!(send(LAPTOP_AGENTS, &agent, hello.clone()).await.0, 403);
+    assert_eq!(ask(OWNER, "s-1", json!([])).await.0, 403);
+    let path = format!("/v1/observed/{agent}/messages");
+    let req = api.req("GET", &path, AGENTS).from(AGENTS_ADDR);
+    assert_eq!(req.send().await.status, 403);
+
+    // The text is taken as it is, once for a key.
+    let (status, sent) = send(OWNER, &agent, hello.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(sent["text"], hello["text"]);
+    assert_eq!(
+        (&sent["agent"]["state"], &sent["parent"]["state"]),
+        (&json!("queued"), &json!("queued"))
+    );
+    assert_eq!(
+        send(OWNER, &agent, hello.clone()).await,
+        (200, sent.clone())
+    );
+    let (status, _) = send(OWNER, &agent, json!({"text": "other", "key": "k1"})).await;
+    assert_eq!(status, 409);
+    // The key is the record's own.
+    let (status, main) = send(OWNER, &session, json!({"text": "other", "key": "k1"})).await;
+    assert_eq!((status, &main["parent"]), (200, &Value::Null));
+    ask(AGENTS, "s-2", json!([])).await;
+    let (status, other) = send(OWNER, &started, json!({"text": "third", "key": "k"})).await;
+    assert_eq!((status, &other["parent"]), (200, &Value::Null));
+
+    for bad in [
+        json!({"text": " \n", "key": "k2"}),
+        json!({"text": "x".repeat((8 << 10) + 1), "key": "k2"}),
+        json!({"text": "x", "key": ""}),
+        json!({"text": "x"}),
+        json!({"text": "x", "key": "k2", "asUser": true}),
+    ] {
+        assert_eq!(send(OWNER, &agent, bad).await.0, 400);
+    }
+    assert_eq!(
+        send(OWNER, "o_0000000000000000", hello.clone()).await.0,
+        404
+    );
+
+    // Another host names the same session and gets nothing, nor may it report on it.
+    let foreign = json!([{"id": sent["id"], "agent": "handed", "parent": "handed"}]);
+    assert_eq!(ask(LAPTOP_AGENTS, "s-1", foreign).await, nothing);
+    assert_eq!(receipts(&agent).await["messages"], json!([sent]));
+
+    let (_, got) = ask(AGENTS, "s-1", json!([])).await;
+    let expected = json!({"messages": [
+        {"id": sent["id"], "agentId": "a1", "text": hello["text"]},
+        {"id": main["id"], "agentId": null, "text": "other"},
+    ]});
+    assert_eq!(got, expected);
+    // Fetched, then with the agent, its parent still to be told.
+    let held = |agent: &str, parent: &str| {
+        json!([
+            {"id": sent["id"], "agent": agent, "parent": parent},
+            {"id": main["id"], "agent": "handed"},
+        ])
+    };
+    assert_eq!(ask(AGENTS, "s-1", held("handed", "queued")).await, nothing);
+    let now = receipts(&agent).await["messages"][0].clone();
+    assert!(now["takenAt"].is_u64());
+    assert_eq!(
+        (&now["agent"]["state"], &now["parent"]["state"]),
+        (&json!("handed"), &json!("queued"))
+    );
+    ask(AGENTS, "s-1", held("handed", "handed")).await;
+    let now = receipts(&agent).await["messages"][0].clone();
+    assert_eq!(now["parent"]["state"], "handed");
+    assert_eq!(
+        receipts(&session).await["messages"][0]["agent"]["state"],
+        "handed"
+    );
+
+    // The page's own door, behind the browser's floor.
+    let res = api
+        .web
+        .req("GET", &format!("/api/observed/{agent}/messages"))
+        .send()
+        .await;
+    assert_eq!((res.status, &res.json()["messages"][0]), (200, &now));
+    let page = json!({"text": "from the page", "key": "k3"}).to_string();
+    let path = format!("/api/observed/{agent}/message");
+    let res = api.web.req("POST", &path).body(page.clone()).send().await;
+    assert_eq!(
+        (res.status, &res.json()["agent"]["state"]),
+        (200, &json!("queued"))
+    );
+    let res = api
+        .web
+        .req("POST", &path)
+        .set("Origin", "http://evil.example")
+        .body(page)
+        .send()
+        .await;
+    assert_eq!(res.status, 403);
+
+    // An agent that ended takes nothing more.
+    event("SubagentStop", json!({"agent_id": "a1"})).await;
+    let (status, body) = send(OWNER, &agent, json!({"text": "late", "key": "k4"})).await;
+    assert_eq!(
+        (status, body),
+        (409, json!({"error": "cannot be steered: it has ended"}))
+    );
+    assert_eq!(receipts(&agent).await["reason"], "it has ended");
+}
+
 /// The titles of the sessions in the connector's list and in the page's, by id.
 async fn titles(api: &Api) -> (Value, Value) {
     let by_id = |list: &Value, id: &str| -> Value {
@@ -3824,4 +3994,231 @@ async fn a_subagent_is_named_by_a_file_that_comes_after_its_start() {
     send("UserPromptSubmit", json!({"prompt": "go on"})).await;
     sleep(Duration::from_millis(300)).await;
     becomes(main, "The naming").await;
+}
+
+/// Who waits for whom, and what each does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_says_what_it_waits_for_and_what_it_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = dir.path().to_owned();
+    let api = Api::configured(FakeHub::start(), |cfg| cfg["jobsDir"] = json!(jobs)).await;
+    let send = async |session: &str, hook: &str, agent: Option<&str>, extra: Value| {
+        let mut payload = json!({"session_id": session, "cwd": "/x", "hook_event_name": hook,
+            "agent_id": agent, "agent_type": agent.map(|_| "general-purpose")});
+        (payload.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        let event = json!({"harness": "claude", "payload": payload});
+        let post = api
+            .req("POST", "/v1/events", OWN_AGENTS)
+            .body(event.to_string());
+        assert_eq!(post.send().await.status, 204);
+    };
+    let row = async |title: &str| {
+        let doc = mcp_doc(&api, "agents", json!({})).await;
+        let rows = doc["sessions"].as_array().unwrap();
+        let row = rows.iter().find(|s| s["title"] == title);
+        row.unwrap_or_else(|| panic!("{title}: {doc}")).clone()
+    };
+    let call = |id: &str, tool: &str, input: Value| json!({"tool_name": tool, "tool_input": input, "tool_use_id": id});
+    let build = json!({"command": "heavy make", "description": "Build the page"});
+    for s in ["one", "two", "three"] {
+        send(s, "UserPromptSubmit", None, json!({"prompt": s})).await;
+    }
+
+    // Two calls at once: the end of one leaves the other.
+    let read = json!({"file_path": "/x/a"});
+    send("one", "PreToolUse", None, call("t1", "Bash", build.clone())).await;
+    send("one", "PreToolUse", None, call("t2", "Read", read.clone())).await;
+    let doing = row("one").await["activity"].clone();
+    assert_eq!(
+        (&doing["kind"], &doing["tool"]),
+        (&json!("tool"), &json!("Read"))
+    );
+    assert_eq!(
+        doing["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_u64)
+            .sum::<u64>(),
+        2
+    );
+    send("one", "PostToolUse", None, call("t2", "Read", read.clone())).await;
+    let one = row("one").await;
+    assert_eq!(one["activity"]["kind"], "command", "{one}");
+    assert_eq!(one["activity"]["label"], "Build the page");
+    assert!(one["activity"]["since"].is_string());
+    assert!(one.get("waits").is_none(), "{one}");
+    // Between two calls nobody says what it does.
+    let two = row("two").await;
+    assert_eq!(two["activity"]["kind"], "unknown", "{two}");
+
+    // The queue. The processes only have to live.
+    let mut alive = Vec::new();
+    let mut job = |session: &str, lane: &str, state: &str, since: u64| {
+        let sleeper = std::process::Command::new("sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let pid = sleeper.id();
+        alive.push(sleeper);
+        let text =
+            json!({"pid": pid, "session": session, "lane": lane, "state": state, "since": since});
+        std::fs::write(jobs.join(pid.to_string()), text.to_string()).unwrap();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    job("one", "big", "waiting", now);
+    job("two", "big", "running", now - 60);
+    job("two", "big", "running", now - 50);
+    job("three", "quick", "running", now - 40);
+    job("one", "big", "running", now - 30);
+    // Its turn runs and no command of it is open: the job is in the background.
+    job("three", "big", "waiting", now);
+    std::fs::write(
+        jobs.join("4194305"),
+        r#"{"pid":4194305,"session":"two","lane":"big","state":"waiting","since":1}"#,
+    )
+    .unwrap();
+    let (one, two, three) = (row("one").await, row("two").await, row("three").await);
+    let wait = &one["waits"][0];
+    assert_eq!(
+        (&wait["kind"], &wait["for"], &wait["text"]),
+        (&json!("queue"), &json!([two["id"]]), &json!("the big lane")),
+        "{one}"
+    );
+    assert!(wait["since"].is_string());
+    assert_eq!(one["waits"].as_array().unwrap().len(), 1);
+    assert!(two.get("waits").is_none(), "{two}");
+    assert!(three.get("waits").is_none(), "{three}");
+    send("three", "Stop", None, json!({})).await;
+    let three = row("three").await;
+    assert_eq!(
+        three["waits"][0]["for"],
+        json!([two["id"], one["id"]]),
+        "{three}"
+    );
+    assert!(three.get("activity").is_none(), "{three}");
+
+    // A worker's command is the worker's wait, not its session's.
+    send(
+        "three",
+        "SubagentStart",
+        Some("a1"),
+        json!({"agent_type": "Helps"}),
+    )
+    .await;
+    let command = call("t3", "Bash", build.clone());
+    send("three", "PreToolUse", Some("a1"), command).await;
+    let (three, helps) = (row("three").await, row("Helps").await);
+    assert_eq!(three["waits"].as_array().unwrap().len(), 1, "{three}");
+    assert_eq!(
+        (&three["waits"][0]["kind"], &three["waits"][0]["for"]),
+        (&json!("helper"), &json!([helps["id"]]))
+    );
+    assert_eq!(helps["waits"][0]["kind"], "queue", "{helps}");
+
+    // What it asks the owner stands first.
+    send("one", "PermissionRequest", None, call("t4", "Bash", build)).await;
+    let one = row("one").await;
+    assert_eq!(
+        (&one["waits"][0]["kind"], &one["waits"][0]["text"]),
+        (&json!("owner"), &json!("a permission")),
+        "{one}"
+    );
+    for mut sleeper in alive {
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+    }
+}
+
+/// Its harness reports a worker in the folder of the session that started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_shows_the_repository_that_its_calls_are_in() {
+    let api = Api::start().await;
+    // Not in /tmp, which is scratch to it.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let repo = home.path().join("last-frame");
+    let tree = home.path().join("wt/maps");
+    let git = repo.join(".git/worktrees/maps");
+    std::fs::create_dir_all(&git).unwrap();
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/maps\n").unwrap();
+    std::fs::write(git.join("commondir"), "../..\n").unwrap();
+    std::fs::write(tree.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+    let send = async |token: &str, hook: &str, agent: Option<&str>, extra: Value| {
+        let mut payload = json!({"session_id": "s-1", "cwd": home.path(), "hook_event_name": hook,
+            "agent_id": agent});
+        (payload.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        let event = json!({"harness": "claude", "payload": payload});
+        let post = api.req("POST", "/v1/events", token).body(event.to_string());
+        assert_eq!(post.send().await.status, 204);
+    };
+    let row = async |key: &str| {
+        let list = api.get("/v1/observed").await.json();
+        let rows = list["sessions"].as_array().unwrap();
+        rows.iter().find(|s| s["key"] == key).unwrap().clone()
+    };
+    let cd = json!({"tool_name": "Bash",
+        "tool_input": {"command": format!("cd {}/src && ls", tree.display())}});
+    send(
+        OWN_AGENTS,
+        "UserPromptSubmit",
+        None,
+        json!({"prompt": "go"}),
+    )
+    .await;
+    for token in [OWN_AGENTS, LAPTOP_AGENTS] {
+        for _ in 0..3 {
+            send(token, "PreToolUse", Some("a1"), cd.clone()).await;
+        }
+    }
+    let worker = timeout(WAIT, async {
+        loop {
+            let worker = row("testhost/claude/s-1/a1").await;
+            if worker["worksIn"].is_object() {
+                break worker;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let worker = worker.await.expect("the worker's repository is known");
+    assert_eq!(
+        worker["worksIn"],
+        json!({"repo": "last-frame", "repoRoot": repo.canonicalize().unwrap()})
+    );
+    // Another host's folders are not looked for on this one.
+    let far = row("laptop/claude/s-1/a1").await;
+    assert!(far.get("worksIn").is_none(), "{far}");
+
+    // Its session is not done while it works.
+    let state = async |key: &str| {
+        let doc = mcp_doc(&api, "agents", json!({})).await;
+        let id = row(key).await["id"].clone();
+        let rows = doc["sessions"].as_array().unwrap();
+        rows.iter().find(|s| s["id"] == id).unwrap().clone()
+    };
+    let main = "testhost/claude/s-1";
+    assert_eq!(
+        state("testhost/claude/s-1/a1").await["works_in"],
+        "last-frame"
+    );
+    assert_eq!(state(main).await["state"], "working");
+    send(OWN_AGENTS, "Stop", None, json!({})).await;
+    assert_eq!(state(main).await["state"], "waiting for 1 helper");
+    let id = row(main).await["id"].clone();
+    let one = mcp_doc(&api, "agent", json!({"id": id})).await;
+    assert_eq!(one["session"]["state"], "waiting for 1 helper");
+    // A shell that runs says more than a helper does.
+    let shell = json!([{"id": "b1", "type": "shell", "description": "Build"}]);
+    send(OWN_AGENTS, "Stop", None, json!({"background_tasks": shell})).await;
+    assert_eq!(state(main).await["state"], "waiting on a process");
+    let agent = json!([{"id": "a1", "type": "subagent", "description": "Maps"}]);
+    send(OWN_AGENTS, "Stop", None, json!({"background_tasks": agent})).await;
+    assert_eq!(state(main).await["state"], "waiting for 1 helper");
+    send(OWN_AGENTS, "Stop", None, json!({})).await;
+    send(OWN_AGENTS, "SubagentStop", Some("a1"), json!({})).await;
+    assert_eq!(state(main).await["state"], "finished its turn");
 }

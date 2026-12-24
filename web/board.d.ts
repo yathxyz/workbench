@@ -446,6 +446,7 @@ interface ObservedSession {
   pid: number | null; transcriptPath: string | null;
   cwd: string | null; projectRoot: string | null; project: string;
   repoRoot?: string | null; repo?: string | null; worktree?: string | null; branch?: string | null;
+  worksIn?: { repo: string; repoRoot: string };   // where a worker works, by the folders its calls name
   model: string | null; permissionMode: string | null;
   task?: string;
   number?: string; spoken?: string;    // its short permanent number, 12a1, and as one says it
@@ -470,6 +471,8 @@ interface MeshRow {
   repoRoot: string | null; worktree: string | null; branch: string | null; parent: string | null;
   state: SessionState; since: number; at: number; live: boolean;
   obs: ObservedSession | null; sess: SessionSummary | null; card: BoardNode | null; kids: MeshRow[];
+  helpers: number;                     // direct workers that are not done, while its own turn is over
+  holds: boolean;                      // something below it runs, so it is shown also when it has ended
 }
 /* How a PTY ended. */
 type PtyExitReason = 'exited' | 'killed' | 'hub_restart' | 'spawn_failed';

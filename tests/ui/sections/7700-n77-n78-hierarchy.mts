@@ -114,6 +114,24 @@ await section('N77/N78 hierarchy', async () => {
       && await stableDetail!.evaluate(e => e === document.querySelector('#mesh-detail h3'))
       && await row('cross').locator('.mesh-repo').getAttribute('title') === otherRepo && await row('cross').locator('.mesh-branch').getAttribute('title') === 'topic/other', JSON.stringify({ down, up, update, updated }));
 
+    // Its harness reports a helper where its parent was started; the server finds where it works (made up here).
+    const place = await P.evaluate((id: string) => {
+      const C = window.__canvas, o = C.OBS[id];
+      const label = () => { C.meshOpen(id); const e = document.querySelector(`#mesh-list .mesh-row[data-id="${id}"]`)!; return [e.querySelector('.mesh-repo')!.textContent, e.querySelector('.mesh-branch')!.textContent].join('|'); };
+      const same = label(); o.worksIn = { repo: 'example/elsewhere', repoRoot: '/srv/elsewhere' };
+      try { return { same, other: label() }; } finally { delete o.worksIn; label(); }
+    }, ids.quiet);
+    const top = await row('root').locator('.mesh-repo').innerText();
+    check('N77: a session names its project, and a helper only when it works in another one than its parent',
+      top.includes(repo.split('/').pop()!) && place.same.startsWith('|') && place.other.startsWith('elsewhere') && place.other.endsWith('|'), JSON.stringify({ top, place }));
+    const doing = () => row('root').locator('.mesh-main').textContent();
+    await report('root', { kind: 'turn_end', text: 'over' });
+    const waits = await until(async () => /waiting for 2 helpers/.test(await doing() || ''), 8000);
+    const dot = await row('root').locator('.dot').getAttribute('class');
+    await report('root', { kind: 'prompt', text: 'hierarchy root' });
+    const works = await until(async () => /working/.test(await doing() || ''), 8000);
+    check('N77: a session whose own turn is over waits for the helpers that still work', !!waits && /st-background/.test(dot || '') && !!works, JSON.stringify({ waits, dot, works, doing: await doing() }));
+
     if (STUB) {
       const created = await meshApi('/sessions', 'POST', { sid, agent: 'stub', cwd: worktrees[2] });
       if (created.status !== 201) throw new Error('hierarchy hub ACP: ' + created.status + ' ' + await created.text());
@@ -177,8 +195,10 @@ await section('N77/N78 hierarchy', async () => {
     await P.evaluate((id: string) => window.__canvas.meshOpen(id), ids.two);
     await row('two').click();
     await report('deep', { kind: 'end' });
-    const promoted = await until(() => row('waiting').getAttribute('data-depth').then(d => d === '0'), 8000);
-    check('N77: a child of an ended, hidden parent is promoted to its own repository root', !!promoted && !await row('deep').count() && await group('waiting') === 'example/waiting');
+    const ended = await until(() => row('deep').evaluate(e => e.classList.contains('ended')), 8000);
+    check('N77: an ended parent keeps its place while its child runs', !!ended && await row('deep').getAttribute('data-depth') === '2' && await row('waiting').getAttribute('data-depth') === '3' && await group('waiting') === repo);
+    await report('waiting', { kind: 'end' });
+    check('N77: an ended parent goes when nothing below it runs', !!await until(async () => !await row('deep').count() && !await row('waiting').count(), 8000));
   } finally {
     await P.evaluate(() => window.__canvas.setView('canvas'));
     await meshApi('/sessions/' + sid + '?forget=true', 'DELETE');
