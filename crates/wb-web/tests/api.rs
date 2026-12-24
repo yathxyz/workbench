@@ -2692,10 +2692,12 @@ async fn reported_parents_are_visible_in_rest_and_mcp() {
     let doc = mcp_doc(&api, "agents", json!({})).await;
     let mcp_sessions = doc["sessions"].as_array().unwrap();
     let ids: Vec<_> = mcp_sessions.iter().map(|s| &s["id"]).collect();
-    // Here each stands after its parent, so that a cut list keeps the parent.
-    assert_eq!(ids, [2, 3, 0, 1].map(|i| &sessions[i]["id"]));
-    assert_eq!(mcp_sessions[2]["parent"], sessions[3]["id"]);
-    assert_eq!(mcp_sessions[3]["parent"], sessions[0]["id"]);
+    // Here each stands after its parent, so that a cut list keeps the parent, and the
+    // parent as high as the silent worker below it.
+    assert_eq!(mcp_sessions[2]["status"]["state"], "stalled");
+    assert_eq!(ids, [3, 0, 1, 2].map(|i| &sessions[i]["id"]));
+    assert_eq!(mcp_sessions[1]["parent"], sessions[3]["id"]);
+    assert_eq!(mcp_sessions[2]["parent"], sessions[0]["id"]);
     let one = mcp_doc(&api, "agent", json!({"id": sessions[0]["id"]})).await;
     assert_eq!(one["session"]["parent"], sessions[3]["id"]);
 }
@@ -3234,6 +3236,8 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
             "id": "a1", "kind": "hub", "number": "1", "spoken": "1",
             "title": "Fix the flaky test", "host": "testhost",
             "harness": "claude", "state": "waiting for permission",
+            "status": {"state": "needs_you", "since": "2023-11-14T22:13:20Z",
+                       "reason": "a permission"},
             "waits": [{"kind": "owner", "for": [], "since": "2023-11-14T22:13:20Z",
                        "text": "a permission"}],
             "pending": {"kind": "permission", "summary": "Run cargo test --all"},
@@ -3243,7 +3247,16 @@ async fn mcp_tools_tell_which_agents_run_and_what_they_do() {
     );
     assert_eq!(sessions[2]["state"], "failed");
     assert_eq!(sessions[2]["last_error"], "rate limited");
+    let failed = "its last turn failed: rate limited";
+    assert_eq!(
+        (
+            &sessions[2]["status"]["state"],
+            &sessions[2]["status"]["reason"]
+        ),
+        (&json!("stalled"), &json!(failed))
+    );
     let o = &sessions[1];
+    assert_eq!(o["status"]["reason"], "Which version?");
     assert_eq!(o["kind"], "observed");
     assert_eq!(o["host"], "devbox");
     assert_eq!(
@@ -3754,8 +3767,8 @@ async fn a_hub_session_is_titled_by_its_task_then_its_agent_then_its_brief() {
                 .as_object_mut()
                 .unwrap()
                 .retain(|id, _| !id.starts_with("o_"));
-            assert_eq!(connector, page);
-            if page == want {
+            // Two calls: a title can come between them.
+            if connector == want && page == want {
                 break;
             }
             sleep(Duration::from_millis(50)).await;
@@ -4075,10 +4088,13 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
             json!({"pid": pid, "session": session, "lane": lane, "state": state, "since": since});
         std::fs::write(jobs.join(pid.to_string()), text.to_string()).unwrap();
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now_s = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let now = now_s();
     job("one", "big", "waiting", now);
     job("two", "big", "running", now - 60);
     job("two", "big", "running", now - 50);
@@ -4100,6 +4116,15 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
     );
     assert!(wait["since"].is_string());
     assert_eq!(one["waits"].as_array().unwrap().len(), 1);
+    // The one state says the same as the list of what it waits for.
+    let queued = &one["status"];
+    assert_eq!(
+        (&queued["state"], &queued["for"], &queued["since"]),
+        (&json!("queued"), &wait["for"], &wait["since"]),
+        "{one}"
+    );
+    assert_eq!(queued["place"], 1);
+    assert_eq!(two["status"]["state"], "working");
     assert!(two.get("waits").is_none(), "{two}");
     assert!(three.get("waits").is_none(), "{three}");
     send("three", "Stop", None, json!({})).await;
@@ -4115,6 +4140,10 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
     send("three", "SubagentStart", Some("a1"), json!({})).await;
     let command = call("t3", "Bash", build.clone());
     send("three", "PreToolUse", Some("a1"), command).await;
+    // A job comes after its command, and this may be a later second than `now`.
+    let pid = alive.last().unwrap().id();
+    let text = json!({"pid": pid, "session": "three", "lane": "big", "state": "waiting", "since": now_s()});
+    std::fs::write(jobs.join(pid.to_string()), text.to_string()).unwrap();
     let (three, helps) = (row("three").await, row("general-purpose").await);
     assert_eq!(three["waits"].as_array().unwrap().len(), 1, "{three}");
     assert_eq!(
@@ -4122,6 +4151,7 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
         (&json!("helper"), &json!([helps["id"]]))
     );
     assert_eq!(helps["waits"][0]["kind"], "queue", "{helps}");
+    assert_eq!(helps["status"]["state"], "queued");
 
     // What it asks the owner stands first.
     send("one", "PermissionRequest", None, call("t4", "Bash", build)).await;
@@ -4131,6 +4161,9 @@ async fn a_session_says_what_it_waits_for_and_what_it_does() {
         (&json!("owner"), &json!("a permission")),
         "{one}"
     );
+    assert_eq!(one["status"]["state"], "needs_you");
+    let doc = mcp_doc(&api, "agents", json!({})).await;
+    assert_eq!(doc["sessions"][0]["id"], one["id"], "{doc}");
     for mut sleeper in alive {
         let _ = sleeper.kill();
         let _ = sleeper.wait();

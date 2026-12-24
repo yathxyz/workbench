@@ -21,7 +21,7 @@ import type { ViewContext } from './registry';
 
 // ------------------------------------------------------------------ graph view: pages and nodes as a link graph (Logseq-style)
 // A graph node: a board node, a folder, or a ghost for a link to no page.
-interface GraphNodeG { id: string; label: string; kind: NodeKind | 'folder' | 'host' | 'project' | 'session'; ref: BoardNode | null; deg: number; state?: SessionState }
+interface GraphNodeG { id: string; label: string; kind: NodeKind | 'folder' | 'host' | 'project' | 'session'; ref: BoardNode | null; deg: number; state?: RowStatus['state'] }
 export interface GraphEdgeG { a: string; b: string; type: string }
 interface GraphPosG { x: number; y: number; vx: number; vy: number }
 // The graph view's state: nodes, edges, simulated positions, its own camera and pointer state.
@@ -76,7 +76,7 @@ export function graphData() {
   // session that runs in a card of this board off that card.
   const mesh = (r: MeshRow, up?: string) => {
     if (!r.live) return r.kids.forEach(k => mesh(k, up));
-    const id = 'mesh:' + r.id; add(id, r.title.slice(0, 40), 'session', null)!.state = r.state;
+    const id = 'mesh:' + r.id; add(id, r.title.slice(0, 40), 'session', null)!.state = r.status.state;
     if (up) link(up, id, 'spawn');
     else { link(add('host:' + r.host, '@' + r.host, 'host', null)!.id, id, 'mesh'); link(add('proj:' + r.repo, r.repo, 'project', null)!.id, id, 'mesh'); if (r.card) link(r.card.id, id, 'mesh'); }
     r.kids.forEach(k => mesh(k, id));
@@ -103,7 +103,7 @@ export function graphRebuild(move = true) {
 export function graphColors() {
   const c = (n: string) => cssVar(n);
   G.colors = { page: c('--link'), term: c('--accent'), ref: c('--muted'), ghost: c('--muted'), buffer: c('--link'),
-    host: c('--fg'), project: c('--folder-node'), mesh: c('--line-strong'), 'st-running': c('--info'), 'st-background': c('--info'), 'st-waiting_permission': c('--warn'), 'st-waiting_input': c('--warn'), 'st-error': c('--err'), 'st-done': c('--ok'),
+    host: c('--fg'), project: c('--folder-node'), mesh: c('--line-strong'), 'st-working': c('--info'), 'st-queued': c('--info'), 'st-waiting': c('--info'), 'st-needs_you': c('--warn'), 'st-stalled': c('--err'), 'st-done': c('--ok'),
     link: c('--muted'), blockref: c('--ref'), folder: c('--folder-node'), contains: c('--line-strong'), spawn: c('--accent'), pipe: c('--pipe'), sketch: c('--ink-red'), fg: c('--fg'), muted: c('--muted'), bg: c('--bg'), panel: c('--panel'), accent: c('--accent') };
 }
 function graphTick() {

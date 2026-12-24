@@ -1452,23 +1452,26 @@ A message without `id` is a notification: 202 with an empty body.
 Every other answer is HTTP 200 with a JSON-RPC result or error: `-32601` for an unknown method, `-32600` for a message that is not one object with a string `method`, `-32602` for an unknown tool or bad arguments; a body that is not JSON is 400 with `-32700`.
 A request with an `Origin` header is 403 "origin not allowed", since no browser is a client.
 There are three tools, all annotated `readOnlyHint: true`, each answering one text block that holds one JSON document with `generated_at` (RFC 3339 UTC); those of `agents` and `agent` also have `hub` (the hub's status):
-- `agents {include_ended?: boolean}`: the ACP sessions of the hub (`kind: "hub"`) and the observed sessions (`kind: "observed"`), live first, then by last activity, newest first; a session counts as active as those below it and stands before them; terminals are left out. Ended ones (hub: not alive; observed: `endedAt` set) are counted in `ended_not_listed` unless `include_ended` is true. `total` counts the sessions that match; at most 200 are listed. When they do not fit into 64 KiB, the last ones first lose `last_prompt` and `last_message`, and only then are left out; `cut` says so.
+- `agents {include_ended?: boolean}`: the ACP sessions of the hub (`kind: "hub"`) and the observed sessions (`kind: "observed"`), live first, then in the order of `status` (§3.8.3), then by last activity, newest first; a session stands as high and counts as active as those below it, and stands before them; terminals are left out. Ended ones (hub: not alive; observed: `endedAt` set) are counted in `ended_not_listed` unless `include_ended` is true. `total` counts the sessions that match; at most 200 are listed. When they do not fit into 64 KiB, the last ones first lose `last_prompt` and `last_message`, and only then are left out; `cut` says so.
 - `agent {id}`: one session by its id, the hub's sids looked up before the observed ids, or by its number as written or spoken (§3.8.3), with `recent`, up to 20 lines `"<time> <kind>: <text>"`, oldest first. For a hub session they come from its last 400 journal events, read as `GET /v1/sessions/{sid}/events` reads them (attached as a viewer until `acp.replayed`), with one streamed message's chunks joined; its `last_message` comes from there too. An id or number that names nothing is a tool error, never a near match (`isError: true`).
 - `usage {}`: the last reading of each provider sent to `POST /v1/usage`, `{reported_at?, providers:[{provider, measured_at?, age_seconds?, error?, windows:[{window, used_percent, minutes?, resets_at?}]}]}`. It asks no provider. Readings are in memory only, at most 16 providers; one older than the reading kept is ignored, and an `error` leaves the last numbers beside it.
 
-A session carries only the fields known of it: `id`, `kind`, `number`, `spoken`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `waits`, `activity`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `doing`, `task`, `repo`, `branch`, `worktree`, `works_in` (the name of `worksIn`, §3.8.3), `cwd`, `started_at`, `background`, `last_activity_at` (for a hub session in `agents`, the Summary's `updatedAt`, which a viewer attaching also moves; in `agent`, the time of its newest journal event), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
+A session carries only the fields known of it: `id`, `kind`, `number`, `spoken`, `title`, `host`, `harness`, `model` (observed only), `subagent_type` and `parent`, `hub_session` (the `wbSession` an observed session runs in), `state`, `status`, `waits`, `activity`, `pending: {kind: "permission"|"question", summary}`, `current_tool`, `doing`, `task`, `repo`, `branch`, `worktree`, `works_in` (the name of `worksIn`, §3.8.3), `cwd`, `started_at`, `background`, `last_activity_at` (for a hub session in `agents`, the Summary's `updatedAt`, which a viewer attaching also moves; in `agent`, the time of its newest journal event), `ended_at`, `last_prompt`, `last_message` and `last_error` (the hub's fault, else the last turn's error).
 `title` and `subagent_type` follow "What a session is called" (§3.8.3); an id is never a title.
 `doing` is what a session at work does now, as in the observed record; a hub session takes it from the record of the same agent.
 `state` is §3.4.6's in plain words: `running` "working", `idle` "idle", `waiting_permission` "waiting for permission", `waiting_input` "waiting for an answer", `done` "finished its turn", `error` "failed", `detached` "stopped", `exited` "ended", `background` "waiting on a process", or "waiting on another agent" when all of the work is subagents or workflows.
 In that last state, `background: {as_of, tasks: [{type, description, first_seen}], cut?}` says what the session waits on as of its last stop; the work may have ended since.
 A hub session that is `done` or `idle` takes the state and `background` of the top-level observed session on its host that names it as `wbSession`, the one with the latest `lastAt` if there are several, when that one is in `background`.
 A session that is `done` or `idle`, or "waiting on another agent", says "waiting for N helpers" while N of the sessions directly below it are not done; one with such sessions below it counts as not done itself.
+`status: {state, since, reason?, for?, place?}` is the one state of §3.8.3, "Status", with `since` as RFC 3339 UTC; `state` stays beside it for readers of the older words.
+A hub session has the status of the record it is joined with, unless the hub itself says that it waits, failed or ended; `needs_you` of the record stands over a failure the hub saw. Without a record the hub's state gives it: waiting is `needs_you`, `error` is `stalled`, `running` is `working`, `done` and `idle` are `turn_ended`, or `idle` when no turn of it has ended.
+`status` is the one state of a session and `waits` the full list of what it waits for; both come from the same look at the host.
 `waits: [{kind, for, since?, text?}]` says what a session waits for, beside its `state`; `for` holds the ids of the sessions it waits for, which may be empty. It is left out when nothing is known to be waited for.
 - `owner`: a permission or a question of its own is open.
 - `queue`: a command of it waits for a place in the queue of this host's heavy commands; `for` are the sessions whose jobs run in the same lane, and `text` names the lane.
 - `helper`: `for` are the sessions counted in "waiting for N helpers", in the same cases.
 
-The queue is read from `jobsDir` in `web.json` at each call: one file per job, named by the process id, `{pid, session, lane, state: "waiting"|"running", since}` with `session` the harness's session id and `since` in seconds; a file whose process is gone, or with a time that is still to come, is ignored.
+The queue is read from `jobsDir` in `web.json` at each look (§3.8.3): one file per job, named by the process id, `{pid, session, lane, state: "waiting"|"running", since}` with `session` the harness's session id and `since` in seconds; a file whose process is gone or started after the file was written, or with a time that is still to come, is ignored.
 Only sessions of the server's own host are looked for.
 A job names its session, not which of its agents gave it, so a waiting job is that of the agent of the session whose shell command was open when the job came, the newest such command if there are several.
 A waiting job that no open command explains runs in the background: the session itself waits for it once its turn is over, and until then nobody is said to wait.
@@ -1604,6 +1607,8 @@ interface ObservedSession {
   lastPrompt: string|null; lastMessage: string|null;
   counts: {events: number; prompts: number; tools: number; toolFailures: number; subagents: number};
   tail: {at: number; kind: ObsKind; text: string}[];   // newest last, at most OBS_TAIL
+  status: {state: 'needs_you'|'stalled'|'turn_ended'|'queued'|'working'|'waiting'|'idle'|'ended';   // see "Status"
+    since: number; reason?: string; for?: string[]; place?: number}|null;
 }
 ```
 
@@ -1693,15 +1698,44 @@ The field is read from claude only.
 `agentsOnly` holds when every task is a `subagent` or a `workflow`.
 `background` is null when the list is empty or absent; a new turn, the end of the session and the session going on in another process clear it.
 No hook tells when a task ends, so it is what was true at `at`, and every reader is told so.
-`StopFailure` carries no list, so a turn that failed reads `done` whatever it left running.
+`StopFailure` carries no list, so the `state` of a turn that failed is `done` whatever it left running; its `status` says that it failed.
+
+**Status.** The one state a list says of a session, worked out by fixed rules from what was reported and from what the host shows; no model is asked, and what is not known is said to be unknown.
+The first rule that matches wins; the unit tests of `observed/status.rs` are normative.
+
+1. It ended: `ended`.
+2. A permission or a question of its own is open: `needs_you`. The reason names the tool or is the question, never what a permission is for, which can hold a command.
+3. Its turn runs and a command of it waits in the queue of heavy commands: `queued`, with `place`, and in `for` the sessions whose jobs run in that lane.
+4. Its turn runs: `working`, unless it is silent: no event and no write to its transcript for 10 minutes, or, where the server cannot see its transcript, no event for 60 minutes. A silent one still counts as working while a helper of it is not done, the process of its open command lives (after a restart of wb-web, until its next event, any command of it) or a heavy command of it runs; else it is `stalled` since its last sign.
+5. Its turn is over and a process it left does work, a heavy command of it runs, or a helper of it works: `working`, with those helpers in `for`.
+6. A job of it waits in the queue: `queued`.
+7. Its last turn failed: `stalled`, with the error as the reason.
+8. A helper of it is not done: `waiting`, with those helpers in `for`. Here and in rule 5, one that ended stands for those below it: at work when one of them works, else not done.
+9. A process it left only waits, for less than 60 minutes: `waiting`.
+10. No turn of it is known: `idle`.
+11. Otherwise `turn_ended`, which does not say that its work is finished. The reason names an older waiting process with its age or a server left running, else it is the first words of the message that turn ended with.
+
+`since` starts again when the state changes, and for `needs_you`, `stalled` and `waiting` also when what it is about changes; another wording of the reason does not start it again.
+Several things waited for count as the oldest of them. A record is saved for a new state or a new matter, and sent when anything of its status changes, not for every look.
+A list has the order needs you, stalled, turn ended, in the queue and working, waiting, idle, ended; a reader shows a state it does not know as its own word.
+The page and `agents` place a session as high as the highest below it.
+
+**A look at the host.** Every `OBS_SWEEP`, at a call of `agents` or `agent`, after a stop that left work behind, and once before the first answer, the server looks at its own host.
+- A command of Claude Code writes to `…/tasks/<id>.output`, and `<id>` is the one `background_tasks` names; the children of a session's process with such an output are its commands.
+- Below such a command, a program that is not a shell, a sleep or a filter does work; one that listens on a TCP port serves; when all are shells, sleeps and filters, it waits. In a loop that was seen to sleep, a program counts as work only once it has run for 10 seconds.
+- Looks run one at a time, and one that was asked for before the last one began is left out.
+- A task of the last stop for which nothing runs has ended, or is a watch without a process, and is not work.
+- Only the names, parents, start times, output paths and sockets of processes are read, never a command line.
+- A helper whose own file says that it finished, not earlier than 5 seconds before its last event, ends `session_end` at that time. A missing or unreadable file says nothing.
 
 **Ending.** A sweep runs every `OBS_SWEEP`:
 - on the registry's own host, a record with a `pid` whose `/proc/<pid>/stat` is gone or has another start time ends `process_gone`;
-- a record silent for `OBS_SILENT_END` ends `silent`;
+- a record silent for `OBS_SILENT_END` ends `silent`, unless it is a top-level one of the registry's own host whose process lives;
 - a `start` from the same host, harness, pid and start time as another live top-level record ends that one `replaced`;
 - ending a top-level record ends its same-session subagents `parent_ended`, not any separate sessions that named it as their parent;
 - any event other than `end` makes an ended record live again;
 - the result of a Claude Code `TaskStop` call ends the helper it names, for which no hook comes; the helpers below that one run on, and so do their records;
+- the answer of an `Agent` call with the status `completed` ends the helper it names, for Claude Code reports neither the start nor the end of some helpers, such as `web-fetch`; the answer to a call that only launched one ends nobody;
 - a `subagent_end` without an agent type for a helper without a record is ignored: Claude Code sends one, and nothing before it, for steps it takes by itself, such as shortening a conversation;
 - an ended record is dropped `OBS_ENDED_KEEP` after `endedAt`. A host has at most `OBS_SESSIONS_MAX` records: at that many, its oldest ended one goes first, else its live one with the oldest `lastAt`. An ended record with a live one below it, at any depth, is not dropped for its age, and for room only after the other ended ones. A host never makes room among another's records, so one that sends a flood of sessions loses only its own.
 

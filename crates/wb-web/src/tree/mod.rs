@@ -25,7 +25,7 @@ use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
 use crate::number::Number;
-use crate::observed::{ObservedSession, Registry, id_of};
+use crate::observed::{ObservedSession, OwnFile, Registry, id_of};
 use context::{Attachments, Compacted, Tokens};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
@@ -707,6 +707,26 @@ impl Reader {
         // Without a type the file was not there or not whole.
         meta.agent_type?;
         Some(json!({"harness": "claude", "session_id": sid, "agent_id": meta.parent}))
+    }
+
+    /// What the own files of a session of this host say of it: nothing when they cannot
+    /// be read or have another form.
+    pub(crate) fn own(&self, s: &ObservedSession) -> OwnFile {
+        let written = |file: &File| extent(file).ok().map(|(_, at)| at);
+        let Some(agent) = s.key.split('/').nth(3) else {
+            let file = self.sources.open(s, None).ok();
+            return OwnFile {
+                written: file.and_then(|f| written(&f)),
+                finished: None,
+            };
+        };
+        let Ok((file, meta)) = self.sources.worker(s, agent) else {
+            return OwnFile::default();
+        };
+        OwnFile {
+            written: written(&file),
+            finished: meta.finished.then_some(meta.noted),
+        }
     }
 
     /// Gives an observed session the title in its own files: a worker the description it

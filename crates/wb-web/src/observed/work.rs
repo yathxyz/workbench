@@ -42,6 +42,11 @@ pub struct Work {
 }
 
 impl Work {
+    /// Whether anything was heard of the agent since the web started.
+    pub fn is_known(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
     /// Takes note that the agent was heard of at `at`.
     pub fn heard(&mut self, at: u64) {
         let minute = at / MINUTE;
