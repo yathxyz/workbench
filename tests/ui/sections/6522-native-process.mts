@@ -1,5 +1,5 @@
 import { newDaemonPage, ORIGIN, termText } from '../daemon.mts';
-import { check, section, until } from '../shared.mts';
+import { check, section, sleep, until } from '../shared.mts';
 import type { WebSocketRoute } from 'playwright-core';
 
 await section('Native confirmation for ending processes', async () => {
@@ -7,14 +7,14 @@ await section('Native confirmation for ending processes', async () => {
   p.setDefaultTimeout(4000);
   let socket: WebSocketRoute | undefined;
   const kills: object[] = [];
-  let resetWrites = 0;
+  let resetWrites = 0, late = 0;
   const hello = (epoch: number) => socket!.send(JSON.stringify({ t: 'hello', epoch, new: true }));
   const headers = { etag: '"process-confirm"', 'x-workbench-board-scope': 'process-confirm' };
   await p.route('**/api/board', route => {
     if (route.request().method() === 'GET') return route.fulfill({
       json: { v: 5, nodes: {}, edges: [], strokes: [], shapes: [], views: {}, cam: { x: 0, y: 0, z: 1 } }, headers,
     });
-    if (route.request().postData() === '{"v":0}') resetWrites++;
+    if (route.request().postData() === '{"v":0}') resetWrites++; else if (resetWrites) late++;
     return route.fulfill({ status: 204, headers });
   });
   await p.routeWebSocket(/\/pty$/, ws => {
@@ -73,11 +73,24 @@ await section('Native confirmation for ending processes', async () => {
     await accept.press('Space');
     check('Trusted activation ends only the confirmed incarnation and keeps the card',
       !!await until(() => kills.length === 1) && JSON.stringify(kills) === '[{"t":"kill","session":true,"epoch":42}]' && await card.count() === 1, kills);
+    // The reader stays once when the browser asks about leaving.
+    await p.evaluate(() => addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = ''; }, { once: true }));
+    const stayed = p.waitForEvent('dialog').then(async d => { const asked = d.type() === 'beforeunload'; await d.dismiss(); return asked; });
     await p.evaluate(() => window.L.call('wb-help'));
     await p.locator('#reset-board').press('Enter');
+    await dialog.getByRole('button', { name: 'Reset board', exact: true }).click();
+    const asked = await stayed, bar = p.locator('#bar[data-key="conflict"]');
+    await bar.waitFor();
+    const kept = await p.evaluate(id => {
+      const n = window.__canvas.S?.nodes[id]; if (!n) return false;
+      n.x += 40; window.__canvas.dirty(); return true;
+    }, id);
+    await sleep(2000);   // a save after 0.5 s, and the page's address every 1.5 s
+    check('A reset whose reload the reader refuses keeps the old board in sight and saves nothing over the empty one',
+      asked && kept && late === 0 && /was reset/.test(await bar.innerText()), { asked, kept, late });
     await Promise.all([
       p.waitForEvent('framenavigated', frame => frame === p.mainFrame()),
-      dialog.getByRole('button', { name: 'Reset board', exact: true }).click(),
+      bar.getByRole('button', { name: 'Reload', exact: true }).click(),
     ]);
     check('Confirming reset clears the board without sending another kill', resetWrites === 1 && kills.length === 1);
   } finally { await p.close(); }

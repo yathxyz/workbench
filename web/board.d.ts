@@ -412,7 +412,7 @@ interface NetState {
 type HubStatus = 'up' | 'down' | 'incompatible';
 /* The save state (SAVE, line 211). */
 interface SaveState {
-  busy: boolean; again: boolean; paused: null | 'auth' | 'conflict';
+  busy: boolean; again: boolean; paused: null | 'auth' | 'conflict' | 'reset';
   pending: boolean; err: number; theirs: string | null; lastJson: string | null;   // err: failed PUTs in a row; theirs: the other side's ETag
   recheck: string | null; retryT: number | null | undefined; leaving: boolean; dbQueue: Set<ArtifactNode>;   // recheck: an ETag to look at after the PUT (empty string forces a check)
 }
@@ -839,7 +839,7 @@ interface EdwinFrState {
   downers: Set<() => void>;              // frUnlessDown's waits, ended when edwind is known down
   snapT: Map<string, ReturnType<typeof setTimeout>>; snapMine: Set<string>;
   moved: Map<string, { to: string; dir: boolean }>;
-  hold: Map<string, { buf: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
+  hold: Map<string, { buf: string; from: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
 }
 /* An Edwin keymap: key name -> a command designator (a symbol or a procedure) or a prefix keymap. */
 interface EdwinKeymap { name: string | null; map: Map<string, unknown>; parent: EdwinKeymap | null }

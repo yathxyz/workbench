@@ -591,6 +591,12 @@ body.side-open #side { transform: none; visibility: visible; transition: transfo
 .tk-dialog .tk-body { white-space: pre-wrap; max-height: 55vh; overflow: auto; }
 .tk-detail-meta { color: var(--muted); }
 .tk-actions { justify-content: end; }
+.kept-aside { width: min(72rem, calc(100vw - 32px)); }
+.kept-aside h4 { margin: 0 0 4px; }
+.kept-aside .tk-fields { margin: 12px 0; }
+.kept-aside pre { margin: 0; padding: 8px 10px; height: 45vh; font: 13px/1.55 var(--mono); border: 1px solid var(--line); }
+.kept-aside mark { color: var(--fg); background: var(--warn-bg); }
+@media (max-width: 640px) { .kept-aside .tk-fields { grid-template-columns: minmax(0, 1fr); } .kept-aside pre { height: 26vh; } }
 
 /* ------------------------------------------------------------ folders as containers */
 .frame { border: 1.5px solid var(--line); }
