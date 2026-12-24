@@ -361,6 +361,7 @@ impl<'a> Rules<'a> {
                 Does::Serves => left.serves = true,
             }
         }
+        left.works.dedup();
         left
     }
 }
@@ -741,8 +742,12 @@ mod tests {
         f.hook(T0 + 9, "Stop", left(&tasks));
         f.look(T0 + 20_000);
         assert_eq!(f.is("s-1"), (Is::Working, T0 + 20_000, some("a process")));
-        f.gone(20);
-        f.gone(21);
+        f.task(22, "b23", "cargo", T0);
+        f.look(T0 + 25_000);
+        assert_eq!(f.is("s-1").2, some("a process"));
+        for pid in [20, 21, 22, 23] {
+            f.gone(pid);
+        }
         f.look(T0 + 30_000);
         assert_eq!(f.is("s-1").0, Is::TurnEnded);
         // A command that does not say which task it is could be one of them.

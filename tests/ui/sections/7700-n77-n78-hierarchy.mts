@@ -170,7 +170,7 @@ await section('N77/N78 hierarchy', async () => {
           permission === 204 && !!waiting && separate.parentAbsent && separate.onlyChild && separate.sameHost && separate.wbSession === sid
           && separate.child?.depth === '0' && separate.child.card === '' && separate.child.dot === 'dot st-needs_you'
           && separate.observedState === 'waiting_permission' && separate.hubState === hubState && separate.hub?.card === sid
-          && separate.hub.dot === 'dot st-unsaid' && separate.hub.selected && separate.selected === sid && separate.cardPresent,
+          && separate.hub.dot === 'dot st-idle' && separate.hub.selected && separate.selected === sid && separate.cardPresent,
           JSON.stringify({ hubState, separate }));
       } finally {
         await report('orphan', { kind: 'end', agent_id: 'child' });
