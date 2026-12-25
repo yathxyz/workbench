@@ -10,7 +10,7 @@ type Task = { id: string; kind: 'task'; title: string; body: string; props: Prop
 type Change = { cursor: string; op: 'created' | 'changed'; at: string; id: string };
 type BrainLink = { id: string; kind: string; title: string; rel: string; forward: boolean };
 type BrainRecord = {
-  id: string; kind: string; title: string; body: string; props: { sources?: string[] }; tags: string[];
+  id: string; kind: string; title: string; body: string; props: { sources?: string[]; page?: { format: string; sha256: string; size: number; source: null } }; tags: string[];
   trust: 'agent' | 'owner'; revision: number; deleted_at: null; updated_at: string;
   links: BrainLink[]; identifiers: { scheme: string; value: string }[];
 };
@@ -110,6 +110,11 @@ export async function startBrain(token: string, loopback: string) {
     n.body = body;
     n.updated_at = recordDate(++n.revision);
   }
+  // Brain's own rule: such a note's text is read from its page, and is not written by itself.
+  function makePage(id: string, body: string) {
+    externalNote(id, body);
+    visibleRecords.get(id)!.props.page = { format: 'html', sha256: '0'.repeat(64), size: 64, source: null };
+  }
   prior(record);
   priorRevisions.get(record.id)![0]!.title = 'Earlier café record title';
   record.updated_at = recordDate(++record.revision);
@@ -151,7 +156,7 @@ export async function startBrain(token: string, loopback: string) {
       if (path === '/v1/titles') {
         if (q || query.get('kind') !== 'note' || [...query.keys()].some(k => !['q', 'kind', 'limit'].includes(k)))
           return unsupported(r, 'note title list parameters');
-        return json(r, 200, { results: [held, otherHeld, imported].slice(0, limit).map(({ id, kind, title, tags, updated_at, props, identifiers }) =>
+        return json(r, 200, { results: [held, otherHeld, imported].filter(n => visibleRecords.has(n.id)).slice(0, limit).map(({ id, kind, title, tags, updated_at, props, identifiers }) =>
           ({ id, kind, title, tags, updated_at, alias: null, path: props.sources?.[0] ?? null, org_id: identifiers[0]?.value ?? null })) });
       }
       if ([...query.keys()].some(k => !['q', 'limit'].includes(k))) return unsupported(r, 'record search parameters');
@@ -194,6 +199,7 @@ export async function startBrain(token: string, loopback: string) {
       if (!noteWritesAvailable) return error(r, 503, 'fixture note writes unavailable');
       if (n.kind !== 'note') return error(r, 404, `no note ${id} within your clearance`);
       if (Object.hasOwn(n.props, 'sources')) return error(r, 409, 'this note is projected from its file by edwind');
+      if (Object.hasOwn(n.props, 'page')) return error(r, 400, 'this note is an HTML page, whose text brain reads from it: change the page (html)');
       if (body.expect_revision !== n.revision) return error(r, 409, `node ${id} is at revision ${n.revision}, not ${body.expect_revision}; show it again and retry`);
       if (body.body !== n.body) externalNote(id, body.body);
       return json(r, 200, n);
@@ -335,7 +341,7 @@ export async function startBrain(token: string, loopback: string) {
   const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   return { url: origin, ownerToken, closings, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
     repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
-    record, related, hidden, held, otherHeld, imported, externalNote, noteWrites,
+    record, related, hidden, held, otherHeld, imported, externalNote, makePage, forgetRecord: (id: string) => { visibleRecords.delete(id); }, noteWrites,
     setNoteWritesAvailable: (on: boolean) => { noteWritesAvailable = on; },
     setRecordSearchAvailable: (on: boolean) => { recordSearchAvailable = on; },
     old, now, upcoming, next, closed, ended, repeated, long, maxPolls: () => biggestPollCount, activePolls: () => pending.size };

@@ -86,8 +86,8 @@ export class ReviewBrain {
 }
 
 // The review view in a page of its own, and the ways a section drives it.
-export async function reviewPage(before?: (p: Page) => Promise<unknown>): Promise<Page> {
-  const p = await newDaemonPage({ isolated: true });
+export async function reviewPage(before?: (p: Page) => Promise<unknown>, timezoneId?: string): Promise<Page> {
+  const p = await newDaemonPage({ isolated: true, timezoneId });
   await before?.(p);
   await p.goto(ORIGIN + '/');
   await p.waitForFunction(() => window.__canvas?.BOOTED);
