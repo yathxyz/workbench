@@ -20,7 +20,7 @@ import { type AcpComposerDraft, draftEntries, hasPrompt, type PromptBody, prompt
   recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
 import { type ComposerPlace, takeDraft } from './agent-drafts';
 import { PromptState } from './agent-prompt-state';
-import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
+import { awaitAdoptedDraft, restoredAttachment } from './session-undo';
 import { reviewAgentSetting } from './agent-settings';
 import { ACP_FOLD_CHOICES, type AcpChunkItem, type AcpItem, type AcpItemSeed, acpJournalBlock, type AcpNoteItem, type AcpStatusItem, acpTextBlock,
   type AcpToolItem, blockText, vtext } from './agent-items';
@@ -105,6 +105,7 @@ export class AcpBackend implements CardBackend {
     this.viewer = viewer;
     this.commandTarget = `agent-presentation:${++presentationSerial}`;
     this.attachment = restoredAttachment(n);
+    if (this.attachment) awaitAdoptedDraft(n.id, this.attachment);
     this.n = n; this.L = L; this.spawn = !this.agents && this.attachment === undefined && !!n._spawn; delete n._spawn;
     this.seq = 0; this.epoch = viewer?.epoch ?? this.attachment?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
     this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();
@@ -192,9 +193,8 @@ export class AcpBackend implements CardBackend {
       this.sessionHost = info.host;
       // Do not claim or display a detached draft before validating its endpoint.
       if (this.incarnationActions) {
-        const adopted = this.attachment && takeAdoptedDraft(this.n.id, this.attachment);
-        const target = this.promptTarget();
-        for (const draft of [target && takeDraft(this.place, target), takeRestoredDraft(this.n) ?? adopted]) if (draft) this.takeBack(draft);
+        const target = this.promptTarget(), draft = target && takeDraft(this.place, target);
+        if (draft) this.takeBack(draft);
       }
       const gap = m.from > this.seq + 1;
       if (gap) {

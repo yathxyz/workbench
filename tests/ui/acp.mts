@@ -17,7 +17,7 @@ interface AcpGate {
   hold: boolean; refuse: boolean;
   drop: (m: TailJsonRead<AcpClientMsg> | null) => boolean; rpcDrop: (m: HubMsg) => boolean;
   sent: (TailJsonRead<AcpClientMsg> | null)[]; recv: (AcpServerMsg | null)[]; socks: AcpGateSock[];
-  release: () => void; kick: () => void;
+  release: () => void; kick: () => void; rpcKick: () => void;
 }
 /* What acpView reads from an acp card: its backend's state and what its DOM shows. */
 interface AcpView {
@@ -82,11 +82,11 @@ export async function acpSay(p: TailPage, id: string, text: string) {   // the c
 }
 // A second page whose /acp sockets pass through a route: `hold` keeps server frames back until release(), `refuse` closes
 // new sockets 1011 at once, kick() drops the open ones with 1011, and drop(frame) keeps a page frame from the server.
-// rpcDrop(frame) keeps a server frame on /rpc from the page.
+// rpcDrop(frame) keeps a server frame on /rpc from the page, and rpcKick() closes that socket: the page connects again.
 export async function gatedPage() {
   const P = await ctx.newPage(); watchErrors(P);
-  const g = { hold: false, refuse: false, drop: () => false, rpcDrop: () => false, sent: [], recv: [], socks: [] } as Omit<AcpGate, 'release' | 'kick'> as AcpGate;
-  await routeSocket(P, /\/rpc$/, ws => { const server = ws.connectToServer(); server.onMessage(m => { if (!g.rpcDrop(JSON.parse(m as string))) ws.send(m); }); });
+  const g = { hold: false, refuse: false, drop: () => false, rpcDrop: () => false, sent: [], recv: [], socks: [] } as Omit<AcpGate, 'release' | 'kick' | 'rpcKick'> as AcpGate;
+  await routeSocket(P, /\/rpc$/, ws => { const server = ws.connectToServer(); g.rpcKick = () => { ws.close({ code: 1011 }); server.close({ code: 1000 }); }; server.onMessage(m => { if (!g.rpcDrop(JSON.parse(m as string))) ws.send(m); }); });
   const code = (c: number | undefined) => ([1005, 1006, 1015].includes(c as number) ? 1011 : c || 1000);   // codes a close frame cannot carry
   await routeSocket(P, /\/acp$/, ws => {
     if (g.refuse) return void ws.close({ code: 1011 });

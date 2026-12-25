@@ -9,6 +9,7 @@ import { commitStroke, renderInk } from '../canvas/ink';
 import { depthOf, relayout, restack, separateAll } from '../canvas/layout';
 import { acpButton } from '../cards/agent';
 import { loadAgentDrafts } from '../cards/agent-drafts';
+import { shelveDrafts } from '../cards/session-undo';
 import { $, $$ } from '../core/dom';
 import { FR, frameList, inkColor, live, nodeList, S, setBoard, setBoardEtag, setBooted, setHubStarted, setInkColor,
   setStoredCamera, today, viewport } from '../core/state';
@@ -113,6 +114,7 @@ export async function boot() {
   // perspective is turned back into the manual layout here.
   const view: Partial<BoardViewState> = viewLoad() || { focusTabs: S.focusTabs, persp: S.persp };
   const gone = cleanBoard(S);
+  shelveDrafts(S.nodes);
   if (gone.size && view.ring) view.ring = view.ring.filter(k => !k.startsWith('tab:') || !gone.has(k.slice(4)));
   delete S.manual; S.persp = 'manual'; S.focusTabs = Array.isArray(view.focusTabs) ? view.focusTabs : [];
   // Persisted artifact destinations must exist when Edwin publishes commands, before the user's init.
