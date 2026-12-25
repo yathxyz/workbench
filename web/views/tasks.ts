@@ -29,7 +29,7 @@ type BrainGroup = { id: string; title: string; days: { date?: string; tasks: Bra
 type BrainTaskList = { tasks: BrainTask[]; truncated: boolean };
 type BrainRow = { key: string; group: string; date?: string; task: BrainTask; card: HTMLElement };
 type BrainSource = ({ path: string; pos: number } | { page: string; pos: number }) & { board: string };
-type BrainDraft = { board: string; parked: boolean; base: BrainTask | null; source: BrainSource | null; body: string; initialBody: string };
+type BrainDraft = { board: string; parked: boolean; base: BrainTask | null; source: BrainSource | null; body: string; initialBody: string; start: string };
 const BRAIN_SOURCE_FOOTER = '\n\nWorkbench source: ';
 let brainDraft: BrainDraft | null = null;
 let brainDetailSource: BrainSource | null = null;
@@ -221,9 +221,9 @@ export function brainTasksStop() {
   ++taskOpenSequence;
   BT.feed?.close(); BT.feed = null; clearInterval(BT.timer); BT.feedDown = false;
   brainClearSnapshot();
+  if (brainDraft && brainEditor.open && taskFormUnsaved()) brainDraft.parked = true;
   for (const d of [brainDetail, brainEditor, brainFilter]) if (d.open) d.close();
-  if (!brainDraft?.parked) brainDraft = null;
-  brainEditorForm.inert = false;
+  if (!brainDraft?.parked) { brainDraft = null; brainEditorForm.inert = false; }
 }
 function brainTasksFeed() {
   if (BT.availability === 'unconfigured') { BT.feed?.close(); BT.feed = null; return; }
@@ -431,6 +431,9 @@ function brainTaskDetail(t: BrainTask, overdue = BT.selected?.task.id === t.id &
 function brainTaskOpen(t: BrainTask) {
   BT.detail = t.id; brainTaskDetail(t); if (!brainDetail.open) brainDetail.showModal();
 }
+const brainFormText = () => JSON.stringify([...new FormData(brainEditorForm)]);
+/* The form holds something that is saved nowhere, or a save of it is under way. */
+const taskFormUnsaved = () => !!brainDraft && (brainEditorForm.inert || brainFormText() !== brainDraft.start);
 function hasTaskDraft(): boolean {
   return brainEditor.open || (brainDraft?.parked === true && brainDraft.board === boardScope);
 }
@@ -507,7 +510,8 @@ function brainTaskEdit(t: BrainTask | null, title = '', hint = '', capture?: { b
   const { body, source } = capture ?? brainTaskBody(t?.body ?? '');
   const values = { title: t?.title ?? title, body, state: t?.props.state || 'todo', priority, scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: capture?.tags ?? '', remove_tags: '' };
   for (const [key, value] of Object.entries(values)) brainField(brainEditorForm, key).value = value;
-  brainDraft = { board: boardScope, parked: false, base: t, source, body, initialBody: brainField(brainEditorForm, 'body').value };
+  // Text that came with the form, from quick capture or a selection, is as unsaved as typed text.
+  brainDraft = { board: boardScope, parked: false, base: t, source, body, initialBody: brainField(brainEditorForm, 'body').value, start: capture || title ? '' : brainFormText() };
   brainEditorForm.inert = false;
   brainShowSource(brainEditor, source);
   $('#tk-edit-tags-label')!.textContent = t ? 'Add tags' : 'Tags';
@@ -794,16 +798,17 @@ async function brainSubmitEditor() {
   brainEditorForm.inert = true;
   try {
     const failure = await brainTaskWrite(t, fields);
-    if (brainDraft !== draft || !brainEditor.open) return;
+    if (brainDraft !== draft) return;
     if (failure !== null) brainFormMessage(failure);
     else {
-      brainEditor.close();
+      brainDraft = null;
+      if (brainEditor.open) brainEditor.close();
       if (!draft.source && !t && brainQuick.value === quick) brainQuick.value = '';
     }
   } finally {
-    if (brainDraft === draft && brainEditor.open) {
+    if (brainDraft === draft) {
       brainEditorForm.inert = false;
-      focused?.focus();
+      if (brainEditor.open) focused?.focus();
     }
   }
 }

@@ -181,6 +181,8 @@ await section('Linked task captures and source visits', async () => {
         await Promise.race([request, completed.then(() => { throw new Error('Save completed before the delayed request'); })]);
         await open('editor-layout');
         await open('tasks');
+        await editor.waitFor();
+        await tab.keyboard.press('Escape'); await editor.waitFor({ state: 'hidden' });
         await tab.getByRole('button', { name: 'New…', exact: true }).click();
         await title.fill('Newer draft');
         await body.fill('Not submitted yet.');
