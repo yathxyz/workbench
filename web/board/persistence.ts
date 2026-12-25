@@ -154,6 +154,10 @@ export function save(): void {
 }
 // A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those).
 export const changed = (): boolean => (saveT !== null || SAVE.pending) && serialize() !== SAVE.lastJson;
+// The page is hidden or closes, and its script may not run again: what waits for the pause in the edits goes out at once.
+export function saveNow(): void { if (!changed()) return; clearTimeout(saveT); clearSaveTimer(); save(); }
+// What closing the tab now would lose. A page's cached first lines are not that: its file has them.
+export const unsavedWork = (): boolean => changed() && noSnap(serialize()) !== noSnap(SAVE.lastJson);
 export const unsaved = (): boolean => !!SAVE.paused || !!overwriteTag || changed();
 export function changeCount(): number {   // this tab's changes against the board it last loaded or saved
   const a: Board = JSON.parse(serialize()), b: Partial<Board> = JSON.parse(SAVE.lastJson || '{}'), an = a.nodes || {}, bn = b.nodes || {};

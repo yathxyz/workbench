@@ -1,4 +1,4 @@
-import { boardBrowserKey, boardScope, changed, clearSaveTimer, dirty, save, saveT } from '../board/persistence';
+import { boardBrowserKey, boardScope, clearSaveTimer, dirty, SAVE, save, saveNow, saveT } from '../board/persistence';
 import { statusRender } from '../board/shell-tools';
 import { cam, lastLod, scheduleBufAddr, showBufAddr } from '../canvas/camera';
 import { activate } from '../canvas/cards';
@@ -459,8 +459,10 @@ export function frWarnBeforeUnload(leaving: boolean): boolean {
 function frEpoch() {
   frEpochCheckpoint = frCheckpoint();
   toast('The editor image changed: reloading');
-  if (changed()) save();
-  setTimeout(() => { frEpochCheckpoint ??= frCheckpoint(); location.reload(); }, 600);
+  saveNow();
+  const last = Date.now() + 10000;   // the board's save is answered first, or the page would ask before it reloads
+  const reload = () => { if (SAVE.busy && Date.now() < last) { setTimeout(reload, 100); return; } frEpochCheckpoint ??= frCheckpoint(); location.reload(); };
+  setTimeout(reload, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),
 // not a persistent canvas card.

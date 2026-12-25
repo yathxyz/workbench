@@ -1,5 +1,5 @@
 import { boot } from './boot';
-import { boardChanged, changed, save, SAVE } from './persistence';
+import { boardChanged, changed, save, SAVE, saveNow, unsavedWork } from './persistence';
 import { INFO, Rpc } from './rpc';
 import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
@@ -264,10 +264,11 @@ export function registerConnection(): void {
   viewCommands.register('wb-retry-connection', 'Retry the Workbench connection.', async () => { await netKick(); }, undefined, () => NET.state !== 'up');
   addEventListener('online', () => { wakeAll(); netKick(); });
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else { Rpc.look(true); saveNow(); } });
   addEventListener('beforeunload', e => {
     const leaving = SAVE.leaving; SAVE.leaving = false;   // a page that stays asks again next time
-    if (frWarnBeforeUnload(leaving) || keptWarnBeforeUnload() || (!leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
+    if (!leaving) saveNow();
+    if (frWarnBeforeUnload(leaving) || keptWarnBeforeUnload() || (!leaving && unsavedWork())) {
       e.preventDefault(); e.returnValue = '';
     }
   });

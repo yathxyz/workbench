@@ -30,6 +30,14 @@ await section('Closing a tab right after a change on the board', async () => {
       check('N97: a move already saved is on the board, and closing asks nothing', x() === to && !asked, JSON.stringify({ x: x(), to, asked })); }
     { const t = await tab(), was = x(), to = await t.drag(120), t0 = Date.now(), n = t.saves(), asked = await t.close();
       check('N97: a card moved just before closing is where it was put, or closing asks first', to !== was && (x() === to || asked > 0), JSON.stringify({ was, to, 'board file': x(), asked, 'saves sent since': t.saves() - n, 'closed within ms': Date.now() - t0 - 2000 })); }
+    { const t = await tab(), to = await t.drag(60), n = t.saves();
+      // Another tab or app comes to the front in the same moment.
+      const sent = await t.p.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange'));
+        const busy = window.__canvas.SAVE.busy; Reflect.deleteProperty(document, 'visibilityState'); return busy;
+      });
+      await settled(t.p); const asked = await t.close();
+      check('N97: a change is sent at once when the page is hidden, and hiding it asks nothing', (sent || n > 0) && x() === to && !asked, JSON.stringify({ sent, 'saves before': n, x: x(), to, asked })); }
     { const t = await tab(), was = x(); let held = 0;
       // The first save reaches the server; its answer takes its time.
       await t.p.route('**/api/board', async r => { if (r.request().method() !== 'PUT') return r.continue(); held++; const answer = await r.fetch(); await sleep(6000); await r.fulfill({ response: answer }).catch(() => {}); });
