@@ -56,9 +56,13 @@ await section('Independent clients share a seed through the first-save race and 
     check('The losing first PUT sees a same-board conflict, not a second board identity',
       codes.includes(204) && codes.includes(412) && !!saved.headers.get(scopeHeader) && saved.headers.get(scopeHeader) === first.headers.get(scopeHeader)
       && !!await until(() => loser.getByRole('button', { name: overwriteLabel }).isVisible(), 1000), codes);
-    let reset: Response;
+    let reset!: Response;
     // The page that won may save again in between: the reset then reads the board again.
-    while ((reset = await fetch(url, { method: 'PUT', headers: { Origin: info.caddy, 'Content-Type': 'application/json', 'If-Match': saved.headers.get('etag')! }, body: '{"v":0}' })).status === 412) saved = await get();
+    await until(async () => {
+      reset = await fetch(url, { method: 'PUT', headers: { Origin: info.caddy, 'Content-Type': 'application/json', 'If-Match': saved.headers.get('etag')! }, body: '{"v":0}' });
+      if (reset.status === 412) saved = await get();
+      return reset.status !== 412;
+    });
     const resetBoard = await get();
     await Promise.all(pages.map(page => page.reload())); await boot();
     const resetKeys = await keys();

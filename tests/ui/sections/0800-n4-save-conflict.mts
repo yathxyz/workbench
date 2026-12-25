@@ -9,14 +9,15 @@ await section('N4', async () => {
   // A page being moved to its file is a change of its own, and saves the board when it is done.
   await until(() => A.evaluate(() => { const { online, pending } = window.__canvas.FR; return online && !pending.size; }));
   await settled(A);
-  let mv: Awaited<ReturnType<typeof moveCard>>, r: Response;
+  let mv!: Awaited<ReturnType<typeof moveCard>>, r!: Response;
   // The tab saves half a second after the move. Where it was first, the other writer reads the board again.
-  do {
+  await until(async () => {
     mv = await moveCard(A, 25);
     const cur = await api('/api/board'), etag = cur.headers.get('ETag'), theirs = await cur.json();
     theirs.nodes[mv.id].name = 'changed elsewhere';
     r = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': etag! }, body: JSON.stringify(theirs) });
-  } while (r.status === 412);
+    return r.status !== 412;
+  });
   await until(async () => (await barOf(A)).key === 'conflict', 5000);
   const b = await barOf(A);
   check('N4: an outside write during an unsaved edit shows the conflict bar', r.status === 204 && !b.hidden && b.key === 'conflict' && /This tab: 1 change/.test(b.text), JSON.stringify({ put: r.status, b }));

@@ -1176,19 +1176,30 @@ async fn a_list_of_what_agents_made_that_cannot_be_read_is_logged_once() {
 
     assert_eq!(read(StatusCode::OK, good.clone()).await, 200);
     assert!(!web.log().contains("pages and builds"));
-    for _ in 0..3 {
-        let refusal = json!({"error": "secret words"});
-        assert_eq!(read(StatusCode::FORBIDDEN, refusal).await, 403);
-    }
-    // Another reason is told too; what Brain wrote is not.
+    // Each reason is told once, also when they take turns. What Brain wrote is not.
+    let refusal = json!({"error": "secret words"});
     let other = json!({"cursor": 12, "more": false, "results": [{"title": "secret words"}]});
-    assert_eq!(read(StatusCode::OK, other).await, 503);
+    for _ in 0..3 {
+        assert_eq!(read(StatusCode::FORBIDDEN, refusal.clone()).await, 403);
+        assert_eq!(read(StatusCode::UNAUTHORIZED, refusal.clone()).await, 403);
+        assert_eq!(
+            read(StatusCode::BAD_GATEWAY, json!("secret words")).await,
+            503
+        );
+        assert_eq!(read(StatusCode::OK, other.clone()).await, 503);
+    }
     assert_eq!(read(StatusCode::OK, good.clone()).await, 200);
     assert_eq!(read(StatusCode::OK, good).await, 200);
     let log = web.wait_log("can be read from Brain again", 1).await;
-    assert_eq!(log.matches(cannot).count(), 2, "{log}");
-    assert_eq!(log.matches("it answered 403").count(), 1, "{log}");
-    assert_eq!(log.matches("another form").count(), 1, "{log}");
+    assert_eq!(log.matches(cannot).count(), 4, "{log}");
+    for status in ["401", "403", "502", "200"] {
+        assert_eq!(
+            log.matches(&format!("it answered {status}")).count(),
+            1,
+            "{log}"
+        );
+    }
+    assert_eq!(log.matches("another form").count(), 2, "{log}");
     assert_eq!(log.matches("again").count(), 1, "{log}");
     assert!(!log.contains("secret words") && !log.contains(FIRST));
 }

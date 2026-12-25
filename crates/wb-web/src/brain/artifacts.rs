@@ -79,25 +79,28 @@ async fn list(
     list.map(Json)
 }
 
-/// Logs that the list cannot be read, or can again: once, and not at each refresh of a page.
+/// Logs that the list cannot be read, or can again: once for each reason, and not at each refresh of a page.
 /// What Brain wrote stays out of the log.
 fn note(brain: &Brain, error: Option<&Error>) {
-    let fault = error.map(|e| match e {
-        Error::Refused(status, _) => format!("it answered {status}"),
-        Error::Unreadable => "its answer has another form than this version reads".into(),
-        _ => "it could not be asked".into(),
-    });
-    let mut last = brain.artifacts_fault.lock().unwrap();
-    if *last == fault {
-        return;
-    }
-    match &fault {
-        Some(why) => {
-            tracing::warn!("the list of pages and builds cannot be read from Brain: {why}");
+    let mut told = brain.artifacts_faults.lock().unwrap();
+    let Some(error) = error else {
+        if !told.is_empty() {
+            tracing::info!("the list of pages and builds can be read from Brain again");
+            told.clear();
         }
-        None => tracing::info!("the list of pages and builds can be read from Brain again"),
+        return;
+    };
+    let why = match error {
+        Error::Refused(status, _) => format!("it answered {status}"),
+        Error::Unreadable(status) => {
+            format!("it answered {status}, in another form than this version reads")
+        }
+        _ => "it could not be asked".into(),
+    };
+    if !told.contains(&why) {
+        tracing::warn!("the list of pages and builds cannot be read from Brain: {why}");
+        told.insert(why);
     }
-    *last = fault;
 }
 
 async fn read(brain: &Brain) -> Result<List, Error> {
