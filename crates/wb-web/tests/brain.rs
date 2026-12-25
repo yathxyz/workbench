@@ -2,6 +2,7 @@ mod common;
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
@@ -1150,4 +1151,44 @@ async fn what_agents_made_is_listed_and_its_owner_answers_it() {
     let without = start("no-hub-either", None);
     assert_eq!(settle(&without, &path, json!({"cursor": "12"})).await, 409);
     assert!(told.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_of_what_agents_made_that_cannot_be_read_is_logged_once() {
+    type Says = Arc<Mutex<(StatusCode, Value)>>;
+    async fn upstream(State(says): State<Says>, req: Request) -> Response {
+        let (status, body) = match req.uri().path() {
+            "/v1/artifacts" => says.lock().unwrap().clone(),
+            _ => (StatusCode::FORBIDDEN, json!({"error": "no feed"})),
+        };
+        (status, Json(body)).into_response()
+    }
+    let good = json!({"cursor": "12", "more": false, "results": []});
+    let says: Says = Arc::new(Mutex::new((StatusCode::OK, good.clone())));
+    let addr = listen(Router::new().fallback(upstream).with_state(says.clone())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = configured(dir.path(), addr, "");
+    let read = async |status: StatusCode, body: Value| {
+        *says.lock().unwrap() = (status, body);
+        web.req("GET", "/api/brain/artifacts").send().await.status
+    };
+    let cannot = "the list of pages and builds cannot be read from Brain";
+
+    assert_eq!(read(StatusCode::OK, good.clone()).await, 200);
+    assert!(!web.log().contains("pages and builds"));
+    for _ in 0..3 {
+        let refusal = json!({"error": "secret words"});
+        assert_eq!(read(StatusCode::FORBIDDEN, refusal).await, 403);
+    }
+    // Another reason is told too; what Brain wrote is not.
+    let other = json!({"cursor": 12, "more": false, "results": [{"title": "secret words"}]});
+    assert_eq!(read(StatusCode::OK, other).await, 503);
+    assert_eq!(read(StatusCode::OK, good.clone()).await, 200);
+    assert_eq!(read(StatusCode::OK, good).await, 200);
+    let log = web.wait_log("can be read from Brain again", 1).await;
+    assert_eq!(log.matches(cannot).count(), 2, "{log}");
+    assert_eq!(log.matches("it answered 403").count(), 1, "{log}");
+    assert_eq!(log.matches("another form").count(), 1, "{log}");
+    assert_eq!(log.matches("again").count(), 1, "{log}");
+    assert!(!log.contains("secret words") && !log.contains(FIRST));
 }

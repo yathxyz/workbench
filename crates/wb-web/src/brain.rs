@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::extract::State;
@@ -324,6 +325,8 @@ struct Deck {
 pub(crate) enum Error {
     NotConfigured,
     Unavailable,
+    /// It answered, in a form that this version does not read.
+    Unreadable,
     BadRequest(&'static str),
     RecordNotFound,
     NoteConflict,
@@ -342,7 +345,9 @@ impl IntoResponse for Error {
         };
         match self {
             Self::NotConfigured => unavailable("brain_not_configured", "Brain is not configured"),
-            Self::Unavailable => unavailable("brain_unavailable", "Brain is unavailable"),
+            Self::Unavailable | Self::Unreadable => {
+                unavailable("brain_unavailable", "Brain is unavailable")
+            }
             Self::BadRequest(message) => {
                 ApiError::new(StatusCode::BAD_REQUEST, message).into_response()
             }
@@ -370,6 +375,8 @@ pub struct Brain {
     base: reqwest::Url,
     token_file: PathBuf,
     acknowledge_token_file: Option<PathBuf>,
+    /// Why the list of pages and builds could not be read the last time.
+    artifacts_fault: Mutex<Option<String>>,
     signal: watch::Sender<Signal>,
 }
 
@@ -411,6 +418,7 @@ impl Brain {
             base: config.url.clone(),
             token_file: config.token_file.clone(),
             acknowledge_token_file: config.acknowledge_token_file.clone(),
+            artifacts_fault: Mutex::new(None),
             signal: watch::channel(Signal::Unavailable).0,
         }
     }
@@ -521,7 +529,7 @@ impl Brain {
         };
         let bytes = response_bytes(response, max).await?;
         if status.is_success() {
-            let value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+            let value = serde_json::from_slice(&bytes).map_err(|_| Error::Unreadable)?;
             return Ok((status, value));
         }
         #[derive(Deserialize)]

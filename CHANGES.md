@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The web server logs once when the list of pages and builds cannot be read from Brain, with the reason, and once when it can be read again.
 - Agents shows the pages, films and builds that agents made: first those that wait for you, with their question, then what is new, changed or replaced. **All by state** lists every one with its state, the reason and the date, and one press opens it. **Answered** and **Not needed** say that a question no longer waits, **Seen** takes one off the news. It needs a Brain that keeps such records; without one nothing changes.
 - A finished agent shows its summary as a short list in Agents: what the work was for, what is done, the proof, what is not done, and your step, one line each. Your step stands out. A closing record without these labels shows as before. A record may end with a part "Details" of any length.
 - Old agent sessions whose history file is gone keep their number when the hub starts again. Each start used to give all of them new numbers. The hub now writes one line about them to its log, not one for each. Restart the hub for the log line.
