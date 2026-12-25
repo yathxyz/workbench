@@ -25,6 +25,10 @@ function visit(root: Element, selector: string, f: (el: Element) => void): void 
   }
 }
 
+// A field named `attributes` hides that property of its form.
+const ATTRIBUTES = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes')!.get!;
+const attributesOf = (e: Element): NamedNodeMap => ATTRIBUTES.call(e);
+
 /** Remove what could navigate, load or nest a document outside the policy. Returns the removed link targets and how many changes were made. */
 export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; changes: number } {
   let changes = 0;
@@ -46,7 +50,7 @@ export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; c
   });
   // Link targets on every element in every namespace (HTML, SVG, MathML), and form targets.
   visit(root, '*', e => {
-    for (const attr of Array.from(e.attributes)) {
+    for (const attr of Array.from(attributesOf(e))) {
       const target = (attr.localName === 'href' && (attr.namespaceURI === null || attr.namespaceURI === XLINK_NS)) ||
         (attr.namespaceURI === null && (attr.localName === 'action' || attr.localName === 'formaction'));
       if (target) { e.removeAttributeNode(attr); changes++; }
@@ -65,7 +69,7 @@ function settleLines(root: HTMLHtmlElement): void {
     for (let node: Node | null = top; node; node = walk.nextNode()) {
       if (node instanceof Text) { if (node.data.includes('\r')) node.data = lines(node.data); continue; }
       if (!(node instanceof Element)) continue;
-      for (const attr of node.attributes) if (attr.value.includes('\r')) attr.value = lines(attr.value);
+      for (const attr of attributesOf(node)) if (attr.value.includes('\r')) attr.value = lines(attr.value);
       if (node instanceof HTMLTemplateElement) roots.push(node.content);
       const first = node.firstChild;
       if (node.namespaceURI === HTML_NS && /^(?:pre|textarea|listing)$/.test(node.localName) && first instanceof Text && /^[\r\n]/.test(first.data)) first.data = '\n' + first.data;
