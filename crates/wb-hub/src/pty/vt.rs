@@ -292,6 +292,8 @@ fn write_primary(s: &mut vt100::Screen, budget: usize, out: &mut Vec<u8>) -> usi
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 
     use super::*;
@@ -740,5 +742,61 @@ mod tests {
         vt.feed("after");
         assert_eq!(vt.capture(10), "after");
         assert!(vt.snapshot().contains("after"));
+    }
+
+    #[test]
+    fn a_count_larger_than_the_screen_is_limited_to_the_screen() {
+        let enough = Duration::from_millis(5);
+        for end in '@'..='~' {
+            let took = (0..3).map(|_| {
+                let mut vt = Vt::new(80, 24);
+                let start = Instant::now();
+                vt.feed(&format!("x\x1b[10000{end}"));
+                start.elapsed()
+            });
+            let took = took.min().unwrap();
+            assert!(took < enough, "{end}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn narrowing_through_a_wide_character_keeps_the_screen_and_the_scrollback() {
+        for repaint in [
+            "",
+            "\r\x1b[K",
+            "\r\x1b[J",
+            "\rabcdefghi",
+            "\r\x1b[2Kabcdefghi",
+            "\x1b[H\x1b[J",
+            "\x1b[2J",
+        ] {
+            let mut vt = Vt::new(10, 3);
+            vt.feed("one\r\ntwo\r\nthree\r\nfour\r\n12345678漢\x1b[?2004h");
+            vt.resize(9, 3);
+            vt.feed(repaint);
+            assert!(vt.capture(10).starts_with("one\ntwo"), "{repaint:?}");
+            assert!(screen(&vt).bracketed_paste(), "{repaint:?}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_after_narrowing_through_a_wide_character_round_trips() {
+        let (mut vt, mut back) = (Vt::new(10, 3), Vt::new(9, 3));
+        vt.feed("12345678漢\r\nnext\r\nlast");
+        vt.resize(9, 3);
+        assert_eq!(visible(&vt), ["12345678", "next", "last"]);
+        back.feed(&vt.snapshot());
+        assert_same(&mut vt, &mut back);
+    }
+
+    #[test]
+    fn a_screen_of_one_row_wraps_into_the_scrollback() {
+        let mut vt = Vt::new(4, 1);
+        vt.feed("\x1b[?2004habcdefgh漢字");
+        assert_eq!(vt.capture(10), "abcd\nefgh\n漢字");
+        assert!(screen(&vt).bracketed_paste());
+        let mut back = Vt::new(4, 1);
+        back.feed(&vt.snapshot());
+        assert_eq!(back.capture(10), vt.capture(10));
     }
 }

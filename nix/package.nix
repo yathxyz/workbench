@@ -17,6 +17,7 @@ let
     fileset = lib.fileset.unions [
       ../crates/wb-hub
       ../crates/wb-proto
+      ../vendor/vt100
       ../Cargo.lock
     ];
   };
@@ -31,6 +32,7 @@ rustPlatform.buildRustPackage {
       ../Cargo.toml
       ../Cargo.lock
       ../crates
+      ../vendor/vt100
     ];
   };
   cargoLock.lockFile = ../Cargo.lock;

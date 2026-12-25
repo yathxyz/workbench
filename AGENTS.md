@@ -6,6 +6,7 @@
 - `crates/wb-web/`: the HTTP server and WebSocket relay to the hub.
 - `crates/wb-proto/`: shared protocol types, journal records, and wire formats.
 - `crates/wb-cli/`: the `wb` command for driving the board.
+- `vendor/`: foreign crates carried with a patch; its README says what differs and until when.
 - `web/`: the browser canvas, card UI, key bindings, and service worker.
 - `tests/`: test harness, browser and daemon suites, and regression checks.
 - `nix/`: packages, flake checks, NixOS module, and VM test.

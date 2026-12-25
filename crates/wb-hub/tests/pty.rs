@@ -1275,3 +1275,25 @@ fn a_connection_that_stops_reading_is_closed_and_others_keep_receiving() {
         "{capture}"
     );
 }
+
+#[test]
+fn narrowing_through_a_wide_character_keeps_the_replay() {
+    let hub = Hub::start();
+    let mut c = hub.connect();
+    // Line by line as a program repaints: erase to the end of the line, at every size.
+    let script = r"for i in {1..40}; do echo line-$i; done; printf '%078d漢' 0; echo -n READY
+                   read; printf '\033[2A\r\033[K'; echo DONE$((40+2)); exec sleep 1000";
+    c.spawn("wide", &["bash", "-c", script]);
+    c.output_until("wide", "READY");
+    let before = c.ok(json!({"t": "pty.capture", "sid": "wide", "lines": 1000}));
+    assert!(before["text"].as_str().unwrap().contains("line-1\n"));
+    c.send(&json!({"t": "pty.resize", "sid": "wide", "cols": 79, "rows": 24}));
+    c.input("wide", "\r");
+    c.output_until("wide", "DONE42");
+    let replay = hub.connect().attach("wide")["replay"].clone();
+    let replay = replay.as_str().unwrap();
+    assert!(
+        replay.contains("line-19") && replay.contains("line-40"),
+        "a second viewer gets {replay:?}"
+    );
+}

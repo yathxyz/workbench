@@ -160,7 +160,7 @@ flake.nix flake.lock   (inputs: nixpkgs, edwin = github:yathxyz/edwin)
 | tokio-util | 0.7.20 | web | `codec`: `LinesCodec::new_with_max_length(MAX_LINE)` for the web's hub connections and web.sock. The hub does not use it: it reads hub.sock and agent stdout with its own tolerant, hand-rolled `read_line_capped`, because a `FramedRead` stream ends after one decoder error. |
 | serde / serde_json | 1.0.229 / 1.0.152 | all | `derive` |
 | rustix | 1.1.5 | hub, web | hub: `pty, termios, process, fs` (`openpt`, `ioctl_tiocgptpeer`, `ioctl_tiocsctty`, `tcsetwinsize`, `tcgetpgrp`, `kill_process_group`). web: `fs, param, process` (`renameat_with` + `RenameFlags::NOREPLACE`, `statvfs`, `geteuid`) |
-| vt100 | 0.16.2 | hub | VT state, snapshots, capture |
+| vt100 | 0.16.2, a patched copy (`vendor/README.md`) | hub | VT state, snapshots, capture |
 | axum | 0.8.9 | web | `ws, http1, json, query, tokio`, default features off. Path syntax `/{id}`. |
 | subtle | 2.6.1 | web | `ConstantTimeEq` |
 | reqwest | 0.13.5 | web | `default-features=false, features=["rustls","json","stream"]`. aws-lc-sys 0.45.0 uses its cc builder, so no cmake is needed. |
