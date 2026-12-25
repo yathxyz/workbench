@@ -94,3 +94,18 @@ await section('The draft of a deleted note can be reached, copied and discarded 
     check('and then the list is without it', await row(held.id).count() === 0 && await row(otherHeld.id).count() === 1, await p.locator('#records-list').innerText());
   } finally { await p.close(); }
 }));
+
+await section('A draft whose latest revision is not known can be discarded (N109)', () => withRecordService(async f => {
+  const { held } = f, { p, button, asks, type, discard, show } = await drafting();
+  try {
+    // Brain refuses a save over a newer revision, and the note is deleted before it can be read again.
+    await show(held.id); await type('Mine. ');
+    f.externalNote(held.id, 'Theirs.');
+    await p.route('**/api/brain/held-notes/*', async route => { const response = await route.fetch(); f.forgetRecord(held.id); await route.fulfill({ response }); }, { times: 1 });
+    await button('Save held note').click();
+    await p.locator('.held-note-status').getByText('Brain did not confirm the latest revision', { exact: false }).waitFor();
+    check('A draft whose latest revision is not known cannot be saved', await button('Save held note').isDisabled());
+    check('but can be discarded', await button('Discard draft').isEnabled());
+    if (await button('Discard draft').isEnabled()) { await discard(); check('and then holds back nothing', !await asks()); }
+  } finally { await p.close(); }
+}));

@@ -86,7 +86,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
       (!edit.frame.focused || window.Ed.E.frame === edit.frame && window.Ed.E.current === edit.buffer) &&
       !conflicted(edit) && changed(edit);
   };
-  const canDiscard = () => !!active?.frame && !active.draft.busy && !active.draft.needsRefresh && !conflicted(active) && changed(active);
+  const canDiscard = () => !!active?.frame && !active.draft.busy && !conflicted(active) && changed(active);
   const canResolve = () => !!active && conflicted(active);
 
   function render(edit: Edit) {
