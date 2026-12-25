@@ -134,7 +134,6 @@ export function save(): void {
   if (!overwriteTag && json === SAVE.lastJson && !unanswered.length) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
   SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
   const first = !unanswered.includes(json); if (first && unanswered.push(json) > 8) unanswered.splice(1, 1);
-  const refused = () => { if (first) unanswered.pop(); };   // the server did not take this one
   fetch(appPath('/api/board'), { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
     .then(async r => {
       if (r.status === 204) {
@@ -144,9 +143,10 @@ export function save(): void {
         if (overwriteTag) { overwriteTag = null; dbFlush(); }
         return;
       }
-      if (r.type === 'opaqueredirect' || r.status === 401) { refused(); return netSet('signed_out'); }
+      if (first && (r.type === 'opaqueredirect' || r.status >= 400 && r.status < 500)) unanswered.pop();   // refused: the server did not take this one
+      if (r.type === 'opaqueredirect' || r.status === 401) return netSet('signed_out');
       if (r.status === 412) {
-        refused(); overwriteTag = null;
+        overwriteTag = null;
         SAVE.recheck = ''; SAVE.again = false;   // verify with a fresh GET after this PUT leaves flight
         return;
       }
