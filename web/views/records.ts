@@ -5,9 +5,7 @@ import { BrainHttpError, isHeldNote, type BrainRecord, type BrainRecordList, typ
 import { createHeldNoteEditor } from './held-note';
 import type { BoardView, ViewContext } from './registry';
 import { advanceViewNavigation, viewNavigation } from './visit';
-import { validBrainId, validBrainQuery, type BrainIdScheme } from './targets';
-
-export const recordTargets = ['brain', 'brain-search', 'held-notes', 'held-note', 'org-id', 'markdown-id'] as const;
+import { recordTargets, validBrainId, validBrainQuery, type BrainIdScheme } from './targets';
 
 const HISTORY_LIMIT = 64;
 type Place = { mode: 'search' | 'held'; q: string; selected: string | null; id: string | null };

@@ -1,4 +1,4 @@
-import { SESS, TOMBS } from '../board/connection';
+import { SESS, TOMBS } from '../board/session-facts';
 import { INFO } from '../board/rpc';
 import { el, visibleControls } from '../core/dom';
 import { FR } from '../core/state';

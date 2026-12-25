@@ -132,9 +132,10 @@ await section('pages', async () => {
     // the journal command opens today's page, creating it when the board has none
     await P.evaluate((day: string) => { const C = window.__canvas, n = C.findPage(day); if (n) C.removeNode(n.id); }, DAY);
     const ran = await palette('Open today');
-    await sleep(900);
-    st = await P.evaluate((day: string) => { const C = window.__canvas, n = C.findPage(day); return { page: !!n, active: n && document.querySelector<HTMLElement>('#world .node.active')?.dataset.id === n.id, name: n?.name }; }, DAY);
-    check('pages: the journal command opens today\'s page, creating it when there is none', /today/i.test(ran || '') && st.page && st.active && st.name === DAY, JSON.stringify({ ran, st }));
+    const opened = () => P.evaluate((day: string) => { const C = window.__canvas, n = C.findPage(day); return { page: !!n, active: n && document.querySelector<HTMLElement>('#world .node.active')?.dataset.id === n.id, typing: n && !!document.activeElement?.closest(`.node[data-id="${n.id}"] .body`), name: n?.name, toast: document.querySelector('#toast')?.textContent }; }, DAY);
+    await until(async () => { const { active, typing } = await opened(); return active && typing; });
+    st = await opened();
+    check('pages: the journal command opens today\'s page, creating it when there is none', /today/i.test(ran || '') && st.page && st.active && st.typing && st.name === DAY, JSON.stringify({ ran, st }));
     await leave();
 
     // a theme switch re-renders the page card in the new colours

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::finished::acknowledger;
 use super::records::RecordId;
-use super::{Error, NoQuery, configured, present, write_body};
+use super::{Brain, Error, NoQuery, configured, present, write_body};
 use crate::AppState;
 use crate::http::{ApiQuery, Body, Param};
 
@@ -74,6 +74,36 @@ async fn list(
     ApiQuery(_): ApiQuery<NoQuery>,
 ) -> Result<Json<List>, Error> {
     let brain = configured(&app)?;
+    let list = read(brain).await;
+    note(brain, list.as_ref().err());
+    list.map(Json)
+}
+
+/// Logs that the list cannot be read, or can again: once for each reason, and not at each refresh of a page.
+/// What Brain wrote stays out of the log.
+fn note(brain: &Brain, error: Option<&Error>) {
+    let mut told = brain.artifacts_faults.lock().unwrap();
+    let Some(error) = error else {
+        if !told.is_empty() {
+            tracing::info!("the list of pages and builds can be read from Brain again");
+            told.clear();
+        }
+        return;
+    };
+    let why = match error {
+        Error::Refused(status, _) => format!("it answered {status}"),
+        Error::Unreadable(status) => {
+            format!("it answered {status}, in another form than this version reads")
+        }
+        _ => "it could not be asked".into(),
+    };
+    if !told.contains(&why) {
+        tracing::warn!("the list of pages and builds cannot be read from Brain: {why}");
+        told.insert(why);
+    }
+}
+
+async fn read(brain: &Brain) -> Result<List, Error> {
     let part = async |offset: usize| -> Result<List, Error> {
         let offset = offset.to_string();
         let fields = [("limit", Some("200")), ("offset", Some(&*offset))];
@@ -97,7 +127,7 @@ async fn list(
             }
         }
     }
-    Ok(Json(list))
+    Ok(list)
 }
 
 #[derive(Deserialize)]

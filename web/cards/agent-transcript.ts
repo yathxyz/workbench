@@ -1,4 +1,4 @@
-import { SESS, TOMBS } from '../board/connection';
+import { SESS, TOMBS } from '../board/session-facts';
 import { clamp, clipboardHeld } from '../core/dom';
 import { FR } from '../core/state';
 import type { AcpNavigationAction } from '../pages/edwin';

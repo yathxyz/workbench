@@ -1,9 +1,10 @@
 //! The browser's narrow interface to Brain. The upstream origin and
 //! credential are server-side; only the fields needed by the views cross it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::extract::State;
@@ -324,6 +325,8 @@ struct Deck {
 pub(crate) enum Error {
     NotConfigured,
     Unavailable,
+    /// It answered, in a form that this version does not read.
+    Unreadable(StatusCode),
     BadRequest(&'static str),
     RecordNotFound,
     NoteConflict,
@@ -342,7 +345,9 @@ impl IntoResponse for Error {
         };
         match self {
             Self::NotConfigured => unavailable("brain_not_configured", "Brain is not configured"),
-            Self::Unavailable => unavailable("brain_unavailable", "Brain is unavailable"),
+            Self::Unavailable | Self::Unreadable(_) => {
+                unavailable("brain_unavailable", "Brain is unavailable")
+            }
             Self::BadRequest(message) => {
                 ApiError::new(StatusCode::BAD_REQUEST, message).into_response()
             }
@@ -359,6 +364,12 @@ impl IntoResponse for Error {
                 .into_response(),
             Self::FixedRefusal(status, message) => ApiError::new(status, message).into_response(),
             Self::Refused(status, error) => {
+                // The browser reads 401 as its own sign-in having ended, not as a refusal of the server's token.
+                let status = if status == StatusCode::UNAUTHORIZED {
+                    StatusCode::FORBIDDEN
+                } else {
+                    status
+                };
                 (status, Json(json!({ "error": error }))).into_response()
             }
         }
@@ -370,6 +381,8 @@ pub struct Brain {
     base: reqwest::Url,
     token_file: PathBuf,
     acknowledge_token_file: Option<PathBuf>,
+    /// Why the list of pages and builds could not be read, since it last could.
+    artifacts_faults: Mutex<BTreeSet<String>>,
     signal: watch::Sender<Signal>,
 }
 
@@ -411,6 +424,7 @@ impl Brain {
             base: config.url.clone(),
             token_file: config.token_file.clone(),
             acknowledge_token_file: config.acknowledge_token_file.clone(),
+            artifacts_faults: Mutex::default(),
             signal: watch::channel(Signal::Unavailable).0,
         }
     }
@@ -517,18 +531,19 @@ impl Brain {
             ERROR_MAX
         } else {
             // In particular do not forward or follow redirects.
-            return Err(Error::Unavailable);
+            return Err(Error::Unreadable(status));
         };
         let bytes = response_bytes(response, max).await?;
         if status.is_success() {
-            let value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+            let value = serde_json::from_slice(&bytes).map_err(|_| Error::Unreadable(status))?;
             return Ok((status, value));
         }
         #[derive(Deserialize)]
         struct Refusal {
             error: String,
         }
-        let Refusal { error } = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let Refusal { error } =
+            serde_json::from_slice(&bytes).map_err(|_| Error::Unreadable(status))?;
         let error = if error.contains(token) {
             let marker = if "[redacted]".contains(token) {
                 "…"
@@ -538,12 +553,6 @@ impl Brain {
             error.replace(token, marker)
         } else {
             error
-        };
-        // The browser reads 401 as its own sign-in having ended, not as a refusal of the server's token.
-        let status = if status == StatusCode::UNAUTHORIZED {
-            StatusCode::FORBIDDEN
-        } else {
-            status
         };
         Err(Error::Refused(status, error))
     }

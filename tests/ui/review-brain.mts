@@ -33,6 +33,8 @@ export class ReviewBrain {
   /* Stores the next POST, waits for this promise and then drops the connection, so its answer is lost. While it waits
      the request is in flight, and the page sends nothing else. */
   loseAnswer: Promise<void> | undefined;
+  /* The next POST is stored, and answered only once this promise ends. */
+  holdAnswer: Promise<void> | undefined;
   /* The next read of reviews is answered with what is there now, but only once this promise ends. */
   holdReviews: Promise<void> | undefined;
   /* Called before cards are answered: a section can hold the view while it loads. */
@@ -82,6 +84,8 @@ export class ReviewBrain {
         this.reviews.push(s);
         return s;
       });
+      const held = this.holdAnswer;
+      if (held) { this.holdAnswer = undefined; await held; }
       const lose = this.loseAnswer;
       if (lose) { this.loseAnswer = undefined; await lose; return r.abort('connectionreset'); }
       return answer(r, { status: 200, body: { reviews: stored } });

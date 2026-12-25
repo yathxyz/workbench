@@ -1,4 +1,5 @@
-import { acpSummary, backoff, latestSummary, NET, netKick, SESS, sessPut, WAKE } from '../board/connection';
+import { backoff, NET, netKick, sessPut, WAKE } from '../board/connection';
+import { acpSummary, latestSummary, SESS } from '../board/session-facts';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { badgeOf, updateTitle } from '../canvas/cards';

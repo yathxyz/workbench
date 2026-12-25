@@ -1,4 +1,5 @@
-import { BARS, NET, netKick, SESS, WAKE } from '../board/connection';
+import { BARS, NET, netKick, WAKE } from '../board/connection';
+import { SESS } from '../board/session-facts';
 import { boardAdopt, boardChanged, changeCount, dirty, OVL, RING, SAVE, serialize, unsaved, viewKey } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { agentsDetached, ATTN_SIG, attnBad, attnFocus, attnItems, attnNext, attnSeen, reviveAll, shellLogs, shellRef, statusCounts,

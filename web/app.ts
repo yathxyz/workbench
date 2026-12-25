@@ -28,9 +28,9 @@ import { registerChrome, registerChrome2 } from './shell/chrome';
 import { registerKeyboard } from './shell/keyboard';
 import { registerKeymap } from './shell/keymap';
 import { registerPalette } from './shell/palette';
+import { registerViews } from './views/all';
 import { registerNavigator2 } from './views/navigator';
 import { registerReview } from './views/review';
-import { registerViews } from './views/switch';
 import { registerTasks } from './views/tasks';
 
 registerDom();

@@ -6,6 +6,7 @@ const { T, tid } = state;
 
 // N7 and N8 (first case) stop the hub through the harness (M1-N)
 await section('N7/N8', async () => {
+  if (!tid) throw new Error('this section needs the terminal of section 1200');
   if (!await hubCtl('stop')) { for (const n of ['N7', 'N8 (stateDir wipe)']) skip(n, 'the harness did not acknowledge "stop hub" on stdin (M1-N open request)'); return; }
   await until(() => T.evaluate(() => document.querySelector('#st-net')!.textContent === 'hub down'), 10000);
   const chip = await T.evaluate(() => document.querySelector('#st-net')!.textContent);
