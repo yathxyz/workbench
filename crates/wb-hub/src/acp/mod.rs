@@ -5318,6 +5318,8 @@ mod tests {
         // The machine stops: what was never synced is gone, and the policy is the one answered as set.
         let ctx = actor.ctx.clone();
         drop(actor);
+        // The hub has taken the refused line back itself.
+        assert_eq!(fs::metadata(&path).unwrap().len(), on_disk);
         let file = File::options().write(true).open(&path).unwrap();
         file.set_len(on_disk).unwrap();
         let loaded = read(&ctx, "a", &Shared::default()).await.unwrap().unwrap();

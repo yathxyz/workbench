@@ -2088,6 +2088,12 @@ fn hub_policy_that_cannot_be_written_refuses_the_creation() {
         again["summary"]["acp"]["policy"],
         permission_policy("allow")
     );
+    let list = hub.connect().ok(json!({"t":"list"}));
+    assert_eq!(list["sessions"][0]["sid"], "a1", "{list}");
+    assert_eq!(
+        list["sessions"][0]["acp"]["policy"],
+        permission_policy("allow")
+    );
 }
 
 #[test]
