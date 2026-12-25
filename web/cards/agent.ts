@@ -129,6 +129,19 @@ class PromptState {
       else this.draftEdited();
     }
   }
+  // The journal holds a prompt. Gives the text of the held submission when it is that one.
+  echoed(submissionId: string | undefined, live: boolean): string | undefined {
+    const submission = this.submission;
+    if (live) this.queueTurn = true;
+    if (submissionId) {
+      const entry = this.outbox.find(p => p.id === submissionId && samePromptTarget(p.target, this.card.target()) &&
+        (p.state === 'pending' || p.state === 'uncertain'));
+      if (entry) this.replacePromptEntry(entry);
+    }
+    if (submission && submissionId === submission.id &&
+        (!submission.target || samePromptTarget(submission.target, this.card.target()))) { this.draftEdited(); return submission.text; }
+  }
+  turnOver() { this.queueTurn = false; }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
     if (retain && submission && target) this.outbox = [...this.outbox,
@@ -267,7 +280,7 @@ export class AcpBackend implements CardBackend {
       this.replayed = false; this.replayFrom = m.from;
       if (!this.seq) this.replacingJournal = true; // fresh attach or reset, not a since-cursor catch-up
       if (info.createdAt !== this.epoch) this.seenSent = 0;
-      this.prompts.queueTurn = false;
+      this.prompts.turnOver();
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
       this.sessionHost = info.host;
       // Do not claim or display a detached draft before validating its endpoint.
@@ -724,7 +737,6 @@ export class AcpBackend implements CardBackend {
     this.submitBody({ text: d.slice(0, -1) }, target, true);
   }
   private echoed(text: string) {
-    this.prompts.draftEdited();
     const editor = this.editor;
     if ((editor?.buf.text ?? this.L.ta.value) !== text) return;
     this.promptSource = this.draftTarget = undefined;
@@ -936,20 +948,13 @@ export class AcpBackend implements CardBackend {
         const blocks = Array.isArray(ev.prompt) ? ev.prompt : [], text = blocks.map(blockText).join('');
         this.add({ k: 'user', text, closed: true, promptBlocks: blocks, journalKey: this.agents
           ? 'prompt:' + ev.seq + ':' + ev.ts + ':' + (blocks.length === 1 ? acpJournalBlock(blocks[0]) : JSON.stringify(blocks)) : undefined });
-        const submission = this.prompts.submission;
-        if (this.replayed) this.prompts.queueTurn = true;
-        if (ev.submissionId) {
-          const entry = this.prompts.outbox.find(p => p.id === ev.submissionId && samePromptTarget(p.target, this.promptTarget()) &&
-            (p.state === 'pending' || p.state === 'uncertain'));
-          if (entry) this.prompts.replacePromptEntry(entry);
-        }
-        if (submission && ev.submissionId === submission.id &&
-            (!submission.target || samePromptTarget(submission.target, this.promptTarget()))) this.echoed(submission.text);
+        const confirmed = this.prompts.echoed(ev.submissionId, this.replayed);
+        if (confirmed !== undefined) this.echoed(confirmed);
         break;
       }
       case 'update': this.update(ev.update || {}, from, ev.ts, ev.sessionId); break;
-      case 'turn_end': this.prompts.queueTurn = false; this.add(ev.stopReason === 'end_turn' ? { k: 'sep' } : { k: 'note', text: 'stopped: ' + vtext(ev.stopReason) }); break;
-      case 'turn_error': this.prompts.queueTurn = false; this.add({ k: 'note', cls: 'err', text: 'turn failed: ' + vtext(ev.message) }); break;
+      case 'turn_end': this.prompts.turnOver(); this.add(ev.stopReason === 'end_turn' ? { k: 'sep' } : { k: 'note', text: 'stopped: ' + vtext(ev.stopReason) }); break;
+      case 'turn_error': this.prompts.turnOver(); this.add({ k: 'note', cls: 'err', text: 'turn failed: ' + vtext(ev.message) }); break;
       case 'setup_error':
         this.add({ k: 'note', cls: 'err', text: (ev.code === 'revive_failed' ? 'could not revive: ' : 'setup failed: ') + vtext(ev.message) });
         break;
