@@ -114,6 +114,21 @@ class PromptState {
     // the retry won't produce another journal echo; keep the draft unconfirmed.
     this.card.send(promptBlocks(submission), target, submission.id, true);
   }
+  // The hub answered the request that carried SUBMISSIONID with an error.
+  failed(submissionId: string, epoch: number | null | undefined, retry: boolean, code: string, reason: string) {
+    const refused = promptRefused(code);
+    const entry = this.outbox.find(p => p.id === submissionId && p.state === 'pending' && p.target.epoch === epoch);
+    if (entry) {
+      // Only a definitive protocol refusal restores an editable queue entry.
+      this.replacePromptEntry(entry, { ...entry, state: refused ? 'queued' : 'uncertain', reason });
+      this.pausePromptQueue();
+    }
+    if (submissionId === this.submission?.id) {
+      // Refusing a resend does not prove that the *first* request was refused.
+      if (retry || !refused) { this.sending = false; this.pausePromptQueue(); }
+      else this.draftEdited();
+    }
+  }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
     if (retain && submission && target) this.outbox = [...this.outbox,
@@ -326,20 +341,7 @@ export class AcpBackend implements CardBackend {
     }
     if (ctx?.t === 'authenticate') this.#authSent = false;
     if (ctx?.t === 'end') this.#ending = false;
-    if (ctx?.t === 'prompt' && ctx.submissionId) {
-      const entry = this.prompts.outbox.find(p => p.id === ctx.submissionId && p.state === 'pending' && p.target.epoch === ctx.epoch);
-      if (entry) {
-        // Only a definitive protocol refusal restores an editable queue entry.
-        const refused = promptRefused(m.code);
-        this.prompts.replacePromptEntry(entry, { ...entry, state: refused ? 'queued' : 'uncertain', reason: why });
-        this.pausePromptQueue();
-      }
-    }
-    if (ctx?.t === 'prompt' && ctx.submissionId && ctx.submissionId === this.prompts.submission?.id) {
-      // Refusing a resend does not prove that the *first* request was refused.
-      if (ctx.retry || !promptRefused(m.code)) { this.prompts.sending = false; this.pausePromptQueue(); }
-      else this.prompts.draftEdited();
-    }
+    if (ctx?.t === 'prompt' && ctx.submissionId) this.prompts.failed(ctx.submissionId, ctx.epoch, !!ctx.retry, m.code, why);
     if (ctx?.t === 'set_mode') this.modeWanted = null;
     this.schedule();
   }
