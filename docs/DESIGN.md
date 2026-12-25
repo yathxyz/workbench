@@ -332,7 +332,7 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `acp.set_mode` | `sid, modeId, epoch?` | `{}` after the agent answers (30 s) | `modeId` must be in `availableModes`. Journals `mode{modeId}`. |
 | `acp.set_config_option` | `sid, epoch, checkEpochFirst?: bool, configId, value: string\|boolean` | `{}` after the agent answers and the result is journaled (30 s) | `configId` must be offered in `configOptions`. A select value must be offered (including within grouped options); a boolean option requires a JSON boolean. Sends `session/set_config_option`; journals `config{configOptions}` from the agent's result. The result is authoritative, not a local patch of the requested value. |
 | `acp.set_task` | `sid, task: string\|null` | `{}` after journaling | Replace the reference, or clear it with null or an empty trimmed string. This changes hub metadata, not the agent's configuration. |
-| `acp.set_policy` | `sid, epoch, policy: Policy` | `{}` after journaling | replace the whole permission policy; `{rules:[]}` removes it. Existing pending requests are unchanged. |
+| `acp.set_policy` | `sid, epoch, policy: Policy` | `{}` after journaling and `fdatasync` | replace the whole permission policy; `{rules:[]}` removes it. Existing pending requests are unchanged. |
 | `acp.seen` | `sid, seq` | `{}` | `seenSeq = max(seenSeq, min(seq, headSeq))`, persisted |
 | `acp.revive` | `sid, epoch?` | `{}` once started | only the specified incarnation, when `!alive && revivable && fault == null`, else `stale`, `not_revivable` or `faulted`; if the saved local `cwd` is no longer a directory, `not_revivable` before spawn. §3.4.5. |
 | `acp.authenticate` | `sid, methodId, epoch?` | `{}` after the agent answers | only the specified incarnation during a failed setup, agent-handled methods only (`type:"terminal"` → `bad_option`) |
@@ -449,7 +449,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
   A spawn task applies only to a new session; failure to journal it leaves no session or files and the sid can be reused.
 - The hub validates the entire optional policy before registering or starting a session. Existing-sid opens validate but ignore spawn policy, as they ignore spawn config; an attach cannot replace either.
   With a managed worktree, the hub compiles the policy against the new session `cwd`, not the original checkout.
-  A refusal while journaling initial events rolls the worktree back before releasing the sid; a policy-only write fault leaves an accepted, faulted session with its worktree record.
+  A refusal while journaling initial events rolls the worktree back before releasing the sid; that holds for a policy without a task as well (F-A61).
 
 **`pty.open` rules.** Principle: **a request without `spawn` never starts a process**.
 - **Borrowed open (`expectedEpoch`):** cannot be combined with `spawn`. Requires the matching session incarnation (`stale` if the sid was reused); does not apply the requested size or nudge a live full-screen process. Input and resize with `epoch` are dropped unless the connection is attached to that incarnation.
@@ -601,10 +601,14 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
   Before trusting an existing mark, startup fsyncs the state directory even if the recovered maximum equals the mark.
   This validation happens under `hub.lock`, before creating session directories or removing their temporary files.
   An unreadable or malformed mark is an error, not a reset.
-  An orderly stop waits for outstanding mark writes before releasing `hub.lock`. Each writer also retains the same flocked open file description through its write, so unwinding without an orderly stop cannot hand the lock to a successor too early.
+  An orderly stop waits for outstanding mark writes before releasing `hub.lock`.
+  It releases the lock only by ending its process, so a journal write that still waits for the disk cannot take back what the next hub has written (F-A61).
+  Each writer of a mark also retains the same flocked open file description through its write, so unwinding without an orderly stop cannot hand the lock to a successor too early.
 - On the ordinary append path the hub issues one `pwrite(2)` per event at the tracked end, never with `O_APPEND`.
 - On load, the hub validates the journal, truncates any torn tail, syncs the file with `fdatasync`, then syncs its directory.
 - A human-answerable `permission` or `elicitation` waits for `fdatasync` before publication, without a deadline; a stalled disk delays that session's shutdown as well as the question.
+- A `policy` waits for `fdatasync` in the same way before it is folded, published or answered as set, at creation too: a policy that is said to be set outlives a crash, and one that could not be made safe is answered `faulted`, stops the agent and is taken back (F-A61).
+  If the disk refuses to take it back as well, its line can still be there at the next start and then comes into force, though its owner was told `faulted`.
 - A policy decision (`permission_auto`) never offers a question to clients and adds no sync barrier.
 - Lifecycle events retain their background syncs; SIGTERM also syncs the journal.
 - A dead session needs no open journal descriptor between operations unless an unpublished append still needs durable rollback; a replay holds its own file only while scanning, not while sending events to a slow client.
@@ -717,7 +721,7 @@ At startup, a journal whose last `spawn` has no `exit` gets these lines with `re
 **Write rule, fail-closed.** For each event:
 1. assign `seq = head+1`;
 2. write the full line at the tracked end;
-3. for `permission` and `elicitation`, wait for `fdatasync` of that line and everything before it;
+3. for `permission`, `elicitation` and `policy`, wait for `fdatasync` of that line and everything before it;
 4. only after success advance head, fold, fan out and publish.
 
 On a short write, write error or required sync failure:
@@ -834,7 +838,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
   - `allow` selects only an option whose ACP `kind` is `allow_once`, never `allow_always`; `reject` selects only `reject_once`, never `reject_always`. Missing required once-only options ask without consulting later rules. `ask` leaves the ordinary client-answer path unchanged. Elicitations never enter the matcher.
   - A policy answer is written as **one `permission_auto` event before sending the agent response**, never as a pending announcement. Thus neither live clients nor a replay can briefly expose it as pending; older clients skip the new event. A failed journal write sends only cancellation and tears the agent down under the existing fail-closed rule. Manual permissions retain their old journal shape; old journals load without a policy.
   - Policy answers permissions **only while a prompt turn is in progress and has not been cancelled**. A permission arriving after `acp.cancel`, or outside a turn (including after the cancelled turn's prompt response), asks even if policy would allow or reject it. It is journaled and held on the ordinary manual path, not `permission_auto`; clients may answer it or cancel again. The cancellation guard resets for the next accepted prompt.
-  - A supplied spawn policy is journaled before spawn. Replacement/removal writes `policy` before success and affects **future requests only**: requests already pending remain manually answerable, even if a replacement would allow or reject them. The journal is authoritative on restart and revive. The policy belongs to the sid's persisted `createdAt` incarnation; forget deletes it, creation never inherits it, and replacements carry `epoch`. Policy decisions do not mark events seen on a user's behalf.
+  - A supplied spawn policy is journaled before spawn. Replacement/removal writes `policy` before success, waiting for its `fdatasync` (F-A61), and affects **future requests only**: requests already pending remain manually answerable, even if a replacement would allow or reject them. The journal is authoritative on restart and revive. The policy belongs to the sid's persisted `createdAt` incarnation; forget deletes it, creation never inherits it, and replacements carry `epoch`. Policy decisions do not mark events seen on a user's behalf.
   - The complete serialized policy is at most **256 KiB**, including JSON escaping and UTF-8 bytes. Validation counts output bytes without allocating an unbounded serialized copy. Journal folding also validates replacements: an oversized or otherwise invalid policy event **clears policy**, so every request takes the ordinary pending path until a later valid policy event. It never restores the policy that the invalid event replaced. A valid empty policy also removes it.
   - When the last replayed policy event is invalid, the hub emits one session `notice` of level `warn` per load, explaining that requests ask unless a later valid policy is set. A later valid or empty policy event suppresses the warning. The warning is journaled for replay; an existing warning following the invalid events suppresses another, so repeated restarts do not accumulate notices. A later newly invalid policy event can produce a new warning.
 
@@ -1073,6 +1077,10 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 - `SESS[sid]` is upserted from `/rpc` and `/acp`.
 - `gone{sid, epoch}` deletes `SESS[sid]` only when `epoch` equals the entry's `createdAt`, and records a tombstone `(sid, epoch)`.
 - Later upserts carrying a tombstoned `(sid, createdAt)` are ignored.
+- An upsert with an earlier `createdAt` than the entry's is ignored: it is of the session before (F-A61).
+- `sessions` replaces `SESS` as it is, also by an earlier `createdAt`: a session whose journal can be read again after a fault comes back under its own.
+  It also takes away a session known only from its card, until its next message on `/acp`.
+- An upsert of a `(sid, createdAt)` that `/rpc` has listed and that its newest `sessions` leaves out is ignored until `/rpc` tells of it again (F-A61).
 
 #### 3.5.4 WebSocket close codes
 
@@ -1449,7 +1457,7 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `POST /v1/sessions/{sid}/mode` | control | Body `{modeId, epoch?}`: `acp.set_mode`. 200 `{}`. |
 | `POST /v1/sessions/{sid}/config` | control | Body `{id, value: string\|boolean, epoch?}`: `acp.set_config_option` with the supplied epoch, or the current cached `Summary.createdAt` if omitted. 200 `{}` only after the agent result is journaled; hub timeout 30 s, API reply wait 40 s. |
 | `POST /v1/sessions/{sid}/task` | control | Body `{"task": string\|null}`, with the member required. Sends `acp.set_task`; 200 `{}` after the replacement or clear is journaled. |
-| `POST /v1/sessions/{sid}/policy` | control | Body `{policy: Policy}`: `acp.set_policy{sid, epoch: current Summary.createdAt, policy}`. No request-body epoch is accepted. 200 `{}` after journaling; `{policy:{rules:[]}}` removes it. Strict unknown-field/shape/limit/regex validation gives 400 "bad body". Read via session details' `acp.policy`; pending requests remain unchanged. |
+| `POST /v1/sessions/{sid}/policy` | control | Body `{policy: Policy}`: `acp.set_policy{sid, epoch: current Summary.createdAt, policy}`. No request-body epoch is accepted. 200 `{}` after journaling and `fdatasync`; `{policy:{rules:[]}}` removes it. Strict unknown-field/shape/limit/regex validation gives 400 "bad body". Read via session details' `acp.policy`; pending requests remain unchanged. |
 | `POST /v1/sessions/{sid}/revive` | control | `acp.revive`. 200 `{}`. |
 | `DELETE /v1/sessions/{sid}?forget=true\|false` | control | `acp.kill` or `pty.kill` by kind, without an incarnation precondition. Default `forget=true`: 200 `{}` after forget, 404 for an unknown sid. Explicit `?forget=false` only stops the process; 200 on an already dead session intentionally retains the record and history. |
 | `DELETE /v1/sessions/{sid}/epochs/{epoch}?forget=true\|false` | control | Same forget default and stop-only opt-out, via `session.kill` only for the named incarnation, independent of the web's watch cache. |
@@ -1676,16 +1684,27 @@ These hand-written filesystem fixtures are normative (paths are absolute unless 
 | `start` | `SessionStart` | `SessionStart` | `model`; the record is live again |
 | `prompt` | `UserPromptSubmit` | `UserPromptSubmit` | in a turn; `lastPrompt`; `title` if none |
 | `tool_start` | `PreToolUse` | `PreToolUse` | `tool`; in a turn |
-| `tool_end` / `tool_fail` | `PostToolUse` / `PostToolUseFailure` | `PostToolUse` | `tool` cleared; counts |
+| `tool_end` / `tool_fail` | `PostToolUse` / `PostToolUseFailure` | `PostToolUse` | `tool` cleared; counts; answers the permission of that call |
 | `permission` | `PermissionRequest`; `Notification` of type `permission_prompt` when nothing is pending | `PermissionRequest` | `pending` |
-| `permission_done` | `PermissionDenied` | – | `pending` cleared |
+| `permission_done` | `PermissionDenied` | – | answers the permission of that call |
 | `question` | `Notification` of type `elicitation_dialog` or `elicitation_url_dialog` | – | `pending{question}` |
 | `turn_end` | `Stop`; `StopFailure` (the tail line names the error) | `Stop` | the turn is over; `lastMessage`; `background` from the `background_tasks` of a claude `Stop` |
 | `subagent_start` / `subagent_end` | `SubagentStart` / `SubagentStop` | `SubagentStart` / `SubagentStop` | the subagent's record |
 | `note` | `PreCompact`, other `Notification`s, any other name | `PreCompact`, `PostCompact`, any other name | the tail only |
 | `end` | `SessionEnd` | – | ended `session_end` |
 
-The names in the codex column are those of the codex release the fixtures were taken from; the fixtures are normative, and each one names the source it was taken from. Every event also sets `lastAt`, adds to `counts.events` and to the tail, and takes `cwd`, `transcriptPath`, `model`, `permissionMode`, `wbSession`, `attach`, `pid` and `projectRoot` when it carries valid values. The four repository fields follow the replacement-set rule above. `pending` is cleared by any later event of the same record except `note` and `permission`. An event with an `agent_id` goes to the subagent's record, keyed `sessionId/agentId` with `parent` set, and also sets the parent's `lastAt`.
+The names in the codex column are those of the codex release the fixtures were taken from; the fixtures are normative, and each one names the source it was taken from. Every event also sets `lastAt`, adds to `counts.events` and to the tail, and takes `cwd`, `transcriptPath`, `model`, `permissionMode`, `wbSession`, `attach`, `pid` and `projectRoot` when it carries valid values. The four repository fields follow the replacement-set rule above. An event with an `agent_id` goes to the subagent's record, keyed `sessionId/agentId` with `parent` set, and also sets the parent's `lastAt`.
+
+**What answers a permission** (F-A61).
+Calls run side by side, so a session can wait for its owner on one while others start and end.
+Each `permission` is kept with the calls it can be of: the `tool_use_id` it names, else the open calls of the same tool that do the same, and without a tool every open call.
+It is answered when all of these have ended, failed or been denied.
+When none is known, because the harness gives no ids or the call began before the server did, it is answered by the end of a call of the same tool with the same input, and one of which only one side tells the input is not the same; a `permission_done` that names nothing answers the only one there is.
+A `prompt`, a `turn_end`, or a start or end of the session or subagent answers all.
+Nothing else does: in doubt it stays, so that a session that waits never reads as working.
+A refusal that the harness does not report is therefore shown until the turn is over.
+`pending` is the newest one still open, of at most 16; they are saved with the record.
+A `question` stands before them, also before a later `permission`, until any other event of the record except `note`.
 
 **A hand-back.**
 A claude subagent whose `SubagentHandback` call succeeded has given its report, so that `tool_end` ends its record and its message becomes `lastMessage`.

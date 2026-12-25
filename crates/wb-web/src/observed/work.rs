@@ -93,6 +93,16 @@ impl Work {
         }
     }
 
+    /// The calls that a question about `tool` doing `label` can be of; without a tool,
+    /// any that is open. Two calls that do the same cannot be told apart.
+    pub fn asking(&self, tool: Option<&str>, label: Option<&str>) -> Vec<String> {
+        let calls = self.open.iter();
+        calls
+            .filter(|c| tool.is_none_or(|t| c.tool == t && c.label.as_deref() == label))
+            .filter_map(|c| c.id.clone())
+            .collect()
+    }
+
     /// A turn begins or is over: no call of the one before is open.
     pub fn turn(&mut self, at: u64) {
         self.open.clear();
