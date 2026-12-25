@@ -32,7 +32,14 @@ await section('With nothing left, Review shows the next card when it comes due (
     await p.clock.fastForward(MIN + 5000);
     check('The card appears when its ten minutes are over', await shows(p, 'B'), await face(p));
     if (await p.locator('#rv-done-box').isVisible()) await open(p); // Without the repair, go on all the same.
-    await grade(p, 'B', '1'); await grade(p, 'A', '1');
+    await p.locator('#rv-pending').waitFor({ state: 'hidden' });
+    const answer = Promise.withResolvers<void>(); brain.holdAnswer = answer.promise;
+    await grade(p, 'B', '1'); await shows(p, 'A');
+    await p.locator('#v-review').focus(); answer.resolve();
+    await p.locator('#rv-pending').waitFor({ state: 'hidden' });
+    const at = await p.evaluate(() => document.activeElement?.id);
+    check('Brain\'s answer to a grade leaves the keyboard where it is', at === 'v-review', at);
+    await grade(p, 'A', '1');
     await nothing(p);
     await p.locator('#rv-pending').waitFor({ state: 'hidden' }); // Brain's answer to a grade draws the view too.
     await hide(p, true);

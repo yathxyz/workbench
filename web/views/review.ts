@@ -67,6 +67,8 @@ export const RV: RvState = { cards: [], decks: [], log: [], hist: new Map(), his
 let renderGeneration = 0, preferredCard: string | undefined;
 /* When the card on the screen was last graded, as the view knew it when it showed the card. */
 let shownLast: number | undefined;
+/* The visit of the view that was drawn last. */
+let shownVisit = -1;
 let wake: ReturnType<typeof setTimeout> | undefined;
 let elapsed = 0, shownAt: number | undefined;
 function rvPauseClock() {
@@ -520,14 +522,16 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
   $('#rv-source')!.textContent = !RV.cards.length && RV.problem ? RV.problem
     : `Brain · ${RV.cards.length} card${RV.cards.length === 1 ? '' : 's'}${RV.truncated ? ' (Brain gave only the first ones)' : ''}${[RV.problem, RV.history].filter(Boolean).map(x => ` · ${x}`).join('')}`;
   rvShowPending();
+  const arrived = nav !== shownVisit; shownVisit = nav;
   const previous = RV.cur, wanted = preferredCard ?? previous?.id;
   // The card on the screen stays until it is graded, also when the retention slider makes it not due.
   const still = !RV.history ? q.list.find(x => x.c.id === previous?.id && !x.skip && x.st?.last === shownLast) : undefined;
   const entry = still ?? q.dueNow.find(x => x.c.id === wanted) ?? q.dueNow[0], c = RV.cur = entry?.c ?? null;
   shownLast = entry?.st?.last;
   preferredCard = undefined;
+  const same = preserve && c?.id === previous?.id;
   if (c !== previous && c?.id !== previous?.id) rvResetClock();
-  if (preserve && c && c.id === previous?.id) {
+  if (c && same) {
     if (RV.mode === 'pen') rvResizeInk();
   } else {
     RV.revealed = false;
@@ -547,7 +551,8 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
   rvResumeClock();
   rvWait();
   if (missingDeck) throw new Error('No single review deck named ' + deck);
-  if (c && RV.mode === 'type' && !RV.revealed && focus === viewFocusIntent && document.activeElement === $('#v-review')) {
+  // Not where the card on the screen is only drawn again, as after Brain's answer to a grade.
+  if (c && (!same || arrived) && RV.mode === 'type' && !RV.revealed && focus === viewFocusIntent && document.activeElement === $('#v-review')) {
     $('#rv-typein')!.focus({ preventScroll: true });
   }
 }
