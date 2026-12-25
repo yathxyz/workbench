@@ -59,6 +59,8 @@ const urlHost = (u: JsonValue | undefined): string => { try { return new URL(u a
 interface PromptCard {
   target(): PromptTarget | undefined;
   schedule(): void;
+  send(blocks: readonly JsonObject[], target: PromptTarget, submissionId: string, retry: boolean): void;   // throws when it cannot
+  newId(): string;
 }
 
 // What became of each prompt: the one submitted from the composer, and the outbox with its queue.
@@ -94,6 +96,16 @@ class PromptState {
     const pending = this.outbox.find(p => p.state === 'pending');
     if (pending) this.replacePromptEntry(pending, { ...pending, state: 'uncertain' });
   }
+  // SENT gives the composer over to the prompt that has just gone out.
+  submit(body: PromptBody, target: PromptTarget, sent: () => void) {
+    if (this.composerLocked) return;
+    const id = this.card.newId();
+    this.card.send(promptBlocks(body), target, id, false);
+    sent();
+    this.submission = { ...body, id, target };
+    this.sending = true;
+    this.card.schedule();
+  }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
     if (retain && submission && target) this.outbox = [...this.outbox,
@@ -118,7 +130,8 @@ export class AcpBackend implements CardBackend {
   #attestedSocket?: WebSocket;
   get incarnationActions() { return this.#attestedSocket?.readyState === WebSocket.OPEN && this.#attestedSocket === this.ws; }
   private retiredDraft?: AcpComposerDraft; // detached from the UI; belongs only to the old endpoint
-  readonly prompts = new PromptState({ target: () => this.promptTarget(), schedule: () => this.schedule() });
+  readonly prompts = new PromptState({ target: () => this.promptTarget(), schedule: () => this.schedule(),
+    send: (blocks, target, id, retry) => this.sendPrompt(blocks, target, id, retry), newId: randomId });
   private outboxPaint?: readonly PromptEntry[];
   private outboxEpoch?: number;
   private outboxRoot?: HTMLElement;
@@ -378,7 +391,7 @@ export class AcpBackend implements CardBackend {
     if (ctx) { m.rid = ++this.rid; this.rids.set(m.rid, ctx); if (this.rids.size > 100) this.rids.delete(this.rids.keys().next().value!); }
     this.ws!.send(JSON.stringify(m)); return true;
   }
-  private sendPrompt(blocks: readonly JsonObject[], target: PromptTarget, submissionId: string, retry = false) {
+  private sendPrompt(blocks: readonly JsonObject[], target: PromptTarget, submissionId: string, retry: boolean) {
     if (this.disposed || this.parked) throw new Error(this.n.name + ': the session viewer is hidden');
     const listed = SESS[this.n.id];
     if (!samePromptTarget(target, this.promptTarget()) ||
@@ -396,21 +409,19 @@ export class AcpBackend implements CardBackend {
   }
   submit() {
     const body = this.promptBody(), target = this.draftTarget ?? this.promptTarget();
-    if (!target || !this.presented || !hasPrompt(body) || this.prompts.composerLocked || this.editor) return;
+    if (!target || !this.presented || !hasPrompt(body) || this.editor) return;
     try { this.submitBody(body, target); } catch (e) { toast(e.message); }
   }
   private submitBody(body: PromptBody, target: PromptTarget, replaceComposer = false) {
-    const id = randomId();
-    this.sendPrompt(promptBlocks(body), target, id);
-    if (replaceComposer) {
-      this.finishPrompt(false, false);
-      if (this.L.ta.value !== body.text || this.promptSource) this.storeComposer(this.draftTarget ?? target, 'draft');
-      this.promptSource = this.draftTarget = undefined;
-      this.L.ta.value = body.text;
-    }
-    this.prompts.submission = { ...body, id, target };
-    this.prompts.sending = this.L.ta.readOnly = true;
-    this.schedule();
+    this.prompts.submit(body, target, () => {
+      if (replaceComposer) {
+        this.finishPrompt(false, false);
+        if (this.L.ta.value !== body.text || this.promptSource) this.storeComposer(this.draftTarget ?? target, 'draft');
+        this.promptSource = this.draftTarget = undefined;
+        this.L.ta.value = body.text;
+      }
+      this.L.ta.readOnly = true;
+    });
   }
   retrySubmission(event: MouseEvent) {
     const submission = this.prompts.submission, target = submission?.target;
@@ -577,7 +588,7 @@ export class AcpBackend implements CardBackend {
     // An echo precedes dispatch; require the following terminal event and an idle
     // summary at the same journal head before submitting a different prompt.
     if (this.prompts.queueTurn || this.prompts.submission || !this.promptable() || this.seq !== this.sum?.acp?.headSeq) return;
-    try { this.sendPrompt(promptBlocks(next.body), next.target, next.id); }
+    try { this.sendPrompt(promptBlocks(next.body), next.target, next.id, false); }
     catch (e) { this.pausePromptQueue(); toast(e.message); return; }
     this.prompts.replacePromptEntry(next, { ...next, state: 'pending', reason: undefined });
   }
