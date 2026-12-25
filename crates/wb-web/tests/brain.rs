@@ -360,6 +360,7 @@ const PROJECTED_ID: &str = "0194a000-0000-7000-8000-000000000023";
 const HIDDEN_ID: &str = "0194a000-0000-7000-8000-000000000024";
 const DELETED_ID: &str = "0194a000-0000-7000-8000-000000000025";
 const UNKNOWN_ID: &str = "0194a000-0000-7000-8000-000000000026";
+const PAGE_ID: &str = "0194a000-0000-7000-8000-000000000027";
 const ORG_ID: &str = "plan+é";
 const UPDATED: &str = "2026-12-01T10:00:00+00:00";
 const MARKUP: &str = "<img onerror=alert(1)> [[id:another]]";
@@ -484,6 +485,15 @@ async fn records_upstream(req: Request) -> Response {
             record["props"] = json!({"sources": null});
             return Json(record).into_response();
         }
+        ("GET", path) if path == format!("/v1/nodes/{PAGE_ID}") => {
+            let mut record = node(PAGE_ID, "note", "HTML page");
+            record["props"] =
+                json!({"page": {"format": "html", "sha256": "0", "size": 9, "source": null}});
+            return Json(record).into_response();
+        }
+        ("GET", path) if path == format!("/v1/nodes/{PAGE_ID}/history") => {
+            return (StatusCode::FORBIDDEN, Json(refusal())).into_response();
+        }
         ("GET", path) if path == format!("/v1/nodes/{DELETED_ID}") => {
             let mut record = node(DELETED_ID, "note", "Deleted");
             record["deleted_at"] = json!(UPDATED);
@@ -551,7 +561,7 @@ async fn brain_record_reads_use_configured_search_and_resolve_only_visible_detai
         detail.json(),
         json!({
             "id": ID, "kind": "memory", "title": "Café", "tags": ["work"], "trust": "owner",
-            "updated_at": UPDATED, "body": MARKUP, "revision": 4, "held": false,
+            "updated_at": UPDATED, "body": MARKUP, "revision": 4, "held": false, "page": false,
             "links": [
                 {"id": HELD_ID, "kind": "note", "title": "Named note", "rel": "relates", "forward": true},
                 {"id": PROJECTED_ID, "kind": "note", "title": null, "rel": "related_by", "forward": false},
@@ -651,6 +661,23 @@ async fn only_current_held_notes_can_be_saved_by_body_and_revision() {
 
     let held = format!("/api/brain/held-notes/{HELD_ID}");
     let write = json!({"body": MARKUP, "expect_revision": 4}).to_string();
+    // Brain refuses the text of a page, so nothing is sent (the stand-in has no such route).
+    let page = web
+        .req("GET", &format!("/api/brain/records/{PAGE_ID}"))
+        .send()
+        .await
+        .json();
+    assert_eq!((&page["held"], &page["page"]), (&json!(true), &json!(true)));
+    let response = web
+        .req("PATCH", &format!("/api/brain/held-notes/{PAGE_ID}"))
+        .body(write.as_str())
+        .send()
+        .await;
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        response.json(),
+        json!({"error": "This note is an HTML page, so its text cannot be edited here."})
+    );
     for id in [ID, PROJECTED_ID, HIDDEN_ID, DELETED_ID] {
         let response = web
             .req("PATCH", &format!("/api/brain/held-notes/{id}"))
@@ -709,7 +736,7 @@ async fn only_current_held_notes_can_be_saved_by_body_and_revision() {
         saved.json(),
         json!({
             "id": HELD_ID, "kind": "note", "title": "Held", "tags": ["work"],
-            "trust": "owner", "updated_at": UPDATED, "body": MARKUP, "held": true,
+            "trust": "owner", "updated_at": UPDATED, "body": MARKUP, "held": true, "page": false,
             "revision": 5, "links": [], "history": null,
         })
     );

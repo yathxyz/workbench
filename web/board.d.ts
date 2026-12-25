@@ -681,7 +681,7 @@ interface NoteRow {
  * card's previous review, 1-4 again to easy), when it was made, how long it took and the answer mode. cursor is
  * Brain's place for it in the order Brain received it; a review not yet in Brain has none. */
 interface ReviewLine {
-  id: string; card: string; grade: number; reviewed_at: string; duration_ms?: number; mode?: string; cursor?: string;
+  id: string; card: string; grade: number; reviewed_at: string; duration_ms?: number; mode?: string; cursor?: string; received_at?: string;
 }
 
 // ---- the navigator (RG line 3990) and addresses

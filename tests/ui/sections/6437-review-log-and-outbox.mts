@@ -24,6 +24,8 @@ await section('Each waiting review is kept on its own, and said to be unsaved wh
   const [p, q, close] = await twoTabs();
   try {
     for (const tab of [p, q]) { await brain.install(tab); await open(tab); }
+    // A tab that is still loading when the other grades reads that review too, and offers the next card.
+    for (const tab of [p, q]) await tab.locator('#rv-face').getByText('Ares', { exact: true }).waitFor();
     brain.writesDown = true;
     await grade(p, 'Ares');
     await grade(q, 'Ares');

@@ -28,6 +28,7 @@ import { fileView, followFile } from '../views/file-links';
 import type { CheckedFile } from '../views/checked-file';
 import { installImageReports } from '../views/image-reports';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
+import { viewsUnsaved } from '../views/registry';
 import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 import { validBrainId, validMarkdownId, validOrgId } from '../views/targets';
 
@@ -460,11 +461,12 @@ let frReloading = false;
 function frEpoch() {
   frReloading = true;
   frEpochCheckpoint = frCheckpoint();
-  toast('The editor image changed: reloading');
+  const waits = viewsUnsaved();
+  toast(`The editor image changed: reloading${waits ? ' once the note or task you are writing is saved or closed' : ''}`, waits ? 8000 : undefined);
   saveNow();
-  // The board is saved first, and a label that is open is finished: they would be lost, or the page would ask. A conflict
-  // waits for the person's choice.
-  const reload = () => { if (unsavedWork() || labelUnsaved()) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
+  // The board is saved first, and a label, a note or a task that is open is finished: they would be lost, or the page
+  // would ask. A conflict waits for the person's choice.
+  const reload = () => { if (unsavedWork() || labelUnsaved() || viewsUnsaved()) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
   setTimeout(reload, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),

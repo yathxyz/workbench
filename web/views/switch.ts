@@ -28,7 +28,7 @@ import { mountOutline, openOutlineTarget, renderOutline } from './outline';
 import { mountProcessList, prepareProcessList } from './process-list';
 import { recordsView, recordTargets } from './records';
 import { hideReview, mountReview, openReviewTarget, showReview } from './review';
-import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget, prepareTaskTarget } from './tasks';
+import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget, prepareTaskTarget, taskFormUnsaved } from './tasks';
 import { boardView, disposeViews, focusView, mountView, unmountView, viewById, type BoardView } from './registry';
 import { targetKind } from './targets';
 
@@ -301,7 +301,7 @@ export function registerViews(): void {
     editorLayout,
     imageView,
     boardView('outline', 'Outline', { mount: mountOutline, enter: () => renderOutline(), enterOnTarget: false, targets: VIEW_TARGETS.outline, receive: openOutlineTarget }),
-    boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, prepare: prepareTaskTarget, receive: openTaskTarget }),
+    boardView('tasks', 'Tasks', { mount: mountTasks, enter: brainTasksStart, leave: brainTasksStop, refresh: brainTasksRefresh, targets: VIEW_TARGETS.tasks, prepare: prepareTaskTarget, receive: openTaskTarget, unsaved: taskFormUnsaved }),
     recordsView,
     boardView('review', 'Review', { mount: mountReview, enter: showReview, leave: hideReview, enterOnTarget: false, targets: VIEW_TARGETS.review, receive: openReviewTarget }),
     boardView('agents', 'Agents', { mount: mountAgents, enter: meshRender, leave: meshHide, enterOnTarget: false, targets: VIEW_TARGETS.agents, receive: openSessionTarget }),

@@ -130,6 +130,7 @@ struct RecordDetail {
     body: String,
     revision: i32,
     held: bool,
+    page: bool,
     links: Vec<Link>,
     history: Option<Vec<Revision>>,
 }
@@ -196,6 +197,9 @@ struct WireProps {
     // Merely having this key means projected, including an empty array or null.
     #[serde(default, deserialize_with = "present")]
     sources: Option<IgnoredAny>,
+    // Brain reads the text of such a note from its HTML page, and refuses to have it written.
+    #[serde(default, deserialize_with = "present")]
+    page: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -256,11 +260,13 @@ impl<B, L, I> WireRecord<B, L, I> {
 impl<I> WireRecord<String, Vec<Link>, I> {
     fn into_detail(self, history: Option<Vec<Revision>>) -> RecordDetail {
         let held = self.held();
+        let page = self.props.page.is_some();
         RecordDetail {
             row: self.row,
             body: self.body.unwrap_or_default(),
             revision: self.revision,
             held,
+            page,
             links: self.links,
             history,
         }
@@ -629,6 +635,11 @@ async fn save(
     let token = brain.token().await?;
     let current: Summary = get_record(brain, &token, id).await?;
     current.require_held()?;
+    if current.props.page.is_some() {
+        return Err(Error::BadRequest(
+            "This note is an HTML page, so its text cannot be edited here.",
+        ));
+    }
     if current.revision != input.expect_revision {
         return Err(Error::NoteConflict);
     }

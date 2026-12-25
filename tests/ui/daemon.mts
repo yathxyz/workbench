@@ -74,15 +74,15 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
 
 // Service workers are blocked so page.route sees every request.
 const daemonPageOptions = { viewport: { width: 1500, height: 950 }, serviceWorkers: 'block' } as const;
-interface DaemonPageOptions { isolated?: boolean }
+interface DaemonPageOptions { isolated?: boolean; /* An isolated page may stand in a time zone of its own. */ timezoneId?: string }
 
 /* A browser context of its own, for a section that wants two tabs sharing storage and nothing else. */
 export const newDaemonContext = (): Promise<BrowserContext> => state.browser.newContext(daemonPageOptions);
 
-export async function newDaemonPage({ isolated }: DaemonPageOptions = {}): Promise<Page> {
+export async function newDaemonPage({ isolated, timezoneId }: DaemonPageOptions = {}): Promise<Page> {
   // Playwright's page.clock installs on the entire context, including future pages.
   // Browser.newPage owns its context, so closing the fixture page also removes its clock.
-  const p = isolated ? await state.browser.newPage(daemonPageOptions) : await ctx.newPage();
+  const p = isolated ? await state.browser.newPage({ ...daemonPageOptions, timezoneId }) : await ctx.newPage();
   if (isolated) p.on('request', recordRequest);
   watchErrors(p); record(p);
   return p;

@@ -18,6 +18,7 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS, obsPut, obsSess, obsWaits, sessObs } from '../views/agents';
 import { renderRanger } from '../views/navigator';
 import { renderOutline } from '../views/outline';
+import { viewsUnsaved } from '../views/registry';
 import { VIEW } from '../views/switch';
 
 // ------------------------------------------------------------------ connection state, alert bar, sessions (30 §0)
@@ -282,6 +283,7 @@ export function registerConnection(): void {
     const lost = frWarnBeforeUnload(leaving)
       || keptWarnBeforeUnload()
       || labelUnsaved()
+      || viewsUnsaved()
       || (!leaving && unsavedWork());
     if (lost) { e.preventDefault(); e.returnValue = ''; }
   });

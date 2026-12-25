@@ -12,7 +12,7 @@ await section('Edwin consoles at two same-origin prefixes', async () => {
   const rejected = ['/edwin', '/edwin/index.html/', '/edwin/missing/edwin/', '/vendor/edwin/index.html'];
   for (const base of [ORIGIN, alias]) {
     const statuses = await Promise.all(rejected.map(path => fetch(base + path, { redirect: 'manual' }).then(r => r.status)));
-    check(`The console at ${base} has no slashless or catch-all route`, statuses.every(status => status === 404), statuses);
+    check(`The console at ${new URL(base).pathname} has no slashless or catch-all route`, statuses.every(status => status === 404), statuses);
   }
 
   const p = await newDaemonPage({ isolated: true });
@@ -22,7 +22,7 @@ await section('Edwin consoles at two same-origin prefixes', async () => {
     const response = await p.goto(url);
     await p.waitForFunction(() => window.__edwin?.state === 'online' && document.querySelector('#status .st')?.textContent === 'Server connected');
     const edit = base.replace(/^http/, 'ws') + '/edit', sockets = WSL.slice(start).filter(ws => ws.p === p);
-    check(`The console at ${url} connects only to its own edit route`,
+    check(`The console at ${new URL(url).pathname} connects only to its own edit route`,
       response?.ok() && p.url() === url && sockets.length > 0 && sockets.every(ws => ws.url === edit));
   };
   const file = '/browser/console-scope.txt';
