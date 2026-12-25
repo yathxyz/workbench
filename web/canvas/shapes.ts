@@ -254,11 +254,12 @@ export function startShape(ev: PointerEvent) {
 // A label is open with words that are not on the board.
 export function labelUnsaved(): boolean {
   const ta = document.querySelector<HTMLTextAreaElement>('textarea.text-edit');
-  return !!ta && ta.value.trim() !== ta.defaultValue.trim();
+  if (!ta || ta.value.trim() === ta.defaultValue.trim()) return false;
+  return ta.value.trim() !== (shapeNow(ta.dataset.shape!)?.text || '').trim();   // another device can have written the same
 }
 export function editShapeText(s: Shape) {
   const ta = document.createElement('textarea'); ta.className = 'text-edit'; ta.setAttribute('aria-label', 'Shape label');
-  ta.dataset.keymap = 'shape-label';
+  ta.dataset.keymap = 'shape-label'; ta.dataset.shape = s.id;
   const e = s.type === 'arrow' ? arrowEnds(s) : null;
   const wx = e ? (e.x1 + e.x2) / 2 - 90 : s.x!, wy = e ? (e.y1 + e.y2) / 2 - 24 : s.y!;
   const p = w2s(wx, wy), r = viewport.getBoundingClientRect(), z = cam().z;

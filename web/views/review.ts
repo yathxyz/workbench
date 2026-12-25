@@ -133,9 +133,11 @@ function rvHistory(log: RvLogLine[]): { hist: Map<string, RvHist>; missed: RvLog
 
 // ---- reading Brain
 interface Answer { ok: boolean; status: number; body: JsonObject }
+/* A request that has no answer by then counts as failed: the next read and the outbox wait for it. */
+const ANSWER_MAX = 60 * 1000;
 async function rvGet(path: string): Promise<Answer> {
   try {
-    const r = await fetch(appPath(path));
+    const r = await fetch(appPath(path), { signal: AbortSignal.timeout(ANSWER_MAX) });
     let body: JsonObject = {};
     try { const v = await r.json(); if (v && typeof v === 'object' && !Array.isArray(v)) body = v; } catch { /* not JSON */ }
     return { ok: r.ok, status: r.status, body };
@@ -268,11 +270,11 @@ function rvRebuild() {
 /* The waiting undos of grades made in this tab: Done counts such a grade again when its undo is dropped. */
 const undone = new Set<string>();
 /* Drops each waiting undo whose review is not the last of its card any more: Brain would take back the later one. Only
-   for a log that was just read to its end; had are the reviews that waited before that read. False when another tab
-   sent the review of an undo meanwhile, so that only another read can tell. */
-function rvDropLate(had: Set<string>): boolean {
+   for a log that was just read to its end; had are the reviews that waited before that read, and no other is judged.
+   Gives those of had that can go now: not the undo whose review another tab sent meanwhile. */
+function rvDropLate(had: Set<string>): Set<string> {
   rvRebuild();
-  const known = new Set(RV.log.map(r => r.id)), waiting = missed.filter(r => outbox.some(x => x.line === r));
+  const known = new Set(RV.log.map(r => r.id)), waiting = missed.filter(r => had.has(r.id) && outbox.some(x => x.line === r));
   const late = waiting.filter(r => known.has(r.undoes!) || !had.has(r.undoes!));
   if (late.length) {
     outboxRemove(late.map(r => r.id));
@@ -280,7 +282,8 @@ function rvDropLate(had: Set<string>): boolean {
     toast(`${late.map(r => `“${rvName(r.card)}”`).join(', ')}: reviewed elsewhere since, so the waiting undo was dropped.`, 6000);
   }
   rvChanged();
-  return late.length === waiting.length;
+  const open = new Set(waiting.map(r => r.id));
+  return new Set([...had].filter(id => !open.has(id)));
 }
 function rvShowPending() {
   const n = outbox.length, m = outbox.filter(x => unsaved.has(x.line.id)).length, out = $('#rv-pending');
@@ -317,21 +320,21 @@ function rvLater(why: string) {
    takes back the last event of its card, whoever made it: so Brain's log is read to its end just before an undo goes,
    and when that fails, the undo waits and with it all that was made after it. */
 async function rvSendAll() {
-  for (let fits = false;;) {
+  for (let read = new Set<string>();;) {   // the reviews that the last reading of the log lets go
     rvRebuild();
     let batch = outbox.slice(0, AT_ONCE).map(x => x.line);
     if (!batch.length) { RV.blocked = ''; delay = 0; rvShowPending(); return; }
-    const undo = fits ? -1 : batch.findIndex(r => r.grade === 0);
+    const undo = batch.findIndex(r => r.grade === 0 && !read.has(r.id));
     if (undo >= 0) {
       const had = new Set(outbox.map(x => x.line.id)), why = await rvReadReviews();
-      if (!why) { fits = rvDropLate(had); continue; }
+      if (!why) { read = rvDropLate(had); continue; }
       if (!undo) { rvLater(why); return; }
       batch = batch.slice(0, undo);
     }
-    fits = false;
+    read = new Set();
     let a: Answer;
     try {
-      const r = await fetch(appPath('/api/reviews'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: batch.map(wire) }) });
+      const r = await fetch(appPath('/api/reviews'), { method: 'POST', signal: AbortSignal.timeout(ANSWER_MAX), headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: batch.map(wire) }) });
       let body: JsonObject = {};
       try { const v = await r.json(); if (v && typeof v === 'object' && !Array.isArray(v)) body = v; } catch { /* not JSON */ }
       a = { ok: r.ok, status: r.status, body };

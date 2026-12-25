@@ -134,6 +134,25 @@ await section('Before an undo is sent, Brain\'s log is read to its end (N107)', 
     check('and the screen has the review that stays', await grades(r, a) === '2,3', await grades(r, a));
   } finally { await close(); }
 
+  // One tab reads the log for its undo, and the answer is slow. Meanwhile the other tab grades a card and undoes that.
+  const slow = new ReviewBrain(cards()), b = cards()[1]!.id;
+  const [t, u, end] = await twoTabs();
+  try {
+    for (const tab of [t, u]) await slow.install(tab);
+    await open(t); await grade(t, 'A'); await front(t, 'B'); await settled(t);
+    await open(u); await front(u, 'B');
+    let go = () => {};
+    slow.holdReviews = new Promise(done => { go = done; });
+    await t.keyboard.press('u'); await until(() => !slow.holdReviews);
+    await grade(u, 'B'); await until(() => slow.reviews.some(x => x.card === b)); await settled(u);
+    slow.writesDown = true;
+    await u.locator('#v-review').focus(); await u.keyboard.press('u'); await waiting(u);
+    go(); await sleep(800);
+    slow.writesDown = false;
+    await online(u); await settled(u);
+    check('An undo made during another tab\'s reading of the log is judged by a reading of its own', slow.reviews.map(x => `${x.card === a ? 'A' : 'B'} ${x.grade}`).join() === 'A 3,A 0,B 3,B 0', slow.reviews);
+  } finally { await end(); }
+
   // Another device's grade is on the first page of the log, and the undo of it on the second, which fails.
   const long = new ReviewBrain(cards()), s = await reviewPage();
   try {
