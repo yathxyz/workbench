@@ -3,7 +3,9 @@
 //!
 //! Each session has one [`Store`] whose task runs the session's file operations in
 //! order, each in `spawn_blocking`, so a slow disk never stalls the actor and two writes
-//! never overlap. A write still queued when a newer one arrives is replaced by it.
+//! never overlap. A write still queued when a newer one arrives is replaced by it. What
+//! could not be written stays in memory and is tried again every [`SNAPSHOT_EVERY`],
+//! until it is on disk or a newer write replaces it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -16,8 +18,10 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tracing::warn;
+use tokio::time::Instant;
+use tracing::{info, warn};
 use wb_proto::hub::{Exit, ExitReason};
+use wb_proto::limits::SNAPSHOT_EVERY;
 
 use crate::conn::valid_sid;
 use crate::now_ms;
@@ -45,15 +49,12 @@ pub struct Store {
 }
 
 enum Op {
-    /// Write the snapshot, when there is one, then the record.
-    Write {
-        json: Vec<u8>,
-        snap: Option<Vec<u8>>,
-    },
-    /// Fires once every earlier operation is done.
+    /// Write these, and what is still unsaved.
+    Write(Unsaved),
+    /// Fires once every earlier operation is done and what is unsaved was tried once more.
     Flush(oneshot::Sender<()>),
     LoadSnap(oneshot::Sender<Option<Vec<u8>>>),
-    Delete(oneshot::Sender<()>),
+    Delete(oneshot::Sender<io::Result<()>>),
 }
 
 impl Store {
@@ -61,16 +62,24 @@ impl Store {
     /// every queued operation is done.
     pub fn start(dir: PathBuf, sid: String) -> (Store, JoinHandle<()>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Store { tx }, tokio::spawn(run(dir, sid, rx)))
+        let files = Files {
+            dir,
+            sid,
+            unsaved: Unsaved::default(),
+            failing: false,
+        };
+        (Store { tx }, tokio::spawn(files.run(rx)))
     }
 
     /// Queues a write of `record` and, when given, the snapshot.
     pub fn write(&self, record: &Record, snap: Option<Vec<u8>>) {
         let json = serde_json::to_vec(record).expect("a record serializes");
-        let _ = self.tx.send(Op::Write { json, snap });
+        let json = Some(json);
+        let _ = self.tx.send(Op::Write(Unsaved { json, snap }));
     }
 
-    /// Waits until every queued operation is done.
+    /// Waits until every queued operation is done. What failed is tried once more, and
+    /// not waited for.
     pub async fn flush(&self) {
         let (tx, rx) = oneshot::channel();
         if self.tx.send(Op::Flush(tx)).is_ok() {
@@ -86,70 +95,149 @@ impl Store {
         rx.await.ok().flatten()
     }
 
-    /// Deletes both files after every queued write.
-    pub async fn delete(&self) {
+    /// Deletes both files after every queued write, the record last: while a file is
+    /// left, so is the record that names it. After an error the store goes on.
+    pub async fn delete(&self) -> io::Result<()> {
         let (tx, rx) = oneshot::channel();
-        if self.tx.send(Op::Delete(tx)).is_ok() {
-            let _ = rx.await;
-        }
+        let _ = self.tx.send(Op::Delete(tx));
+        rx.await.map_err(io::Error::other)?
     }
 }
 
-async fn run(dir: PathBuf, sid: String, mut rx: mpsc::UnboundedReceiver<Op>) {
-    let mut next = rx.recv().await;
-    while let Some(op) = next.take() {
-        match op {
-            Op::Write { mut json, mut snap } => {
-                loop {
-                    match rx.try_recv() {
-                        Ok(Op::Write { json: j, snap: s }) => {
-                            json = j;
-                            snap = s.or(snap);
-                        }
-                        Ok(other) => {
-                            next = Some(other);
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                let (d, s) = (dir.clone(), sid.clone());
-                let wrote = blocking(move || {
-                    if let Some(snap) = snap {
-                        write_atomic(&d, &format!("{s}.snap"), &snap)?;
-                    }
-                    write_atomic(&d, &format!("{s}.json"), &json)
-                })
-                .await;
-                if let Err(e) = wrote {
-                    warn!(%sid, "writing the session files: {e}");
-                }
-            }
-            Op::Flush(done) => {
-                let _ = done.send(());
-            }
-            Op::LoadSnap(reply) => {
-                let path = dir.join(format!("{sid}.snap"));
-                let snap = match blocking(move || fs::read(path)).await {
-                    Ok(snap) => Some(snap),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => {
-                        warn!(%sid, "reading the snapshot: {e}");
-                        None
-                    }
-                };
-                let _ = reply.send(snap);
-            }
-            Op::Delete(done) => {
-                let (d, s) = (dir.clone(), sid.clone());
-                if let Err(e) = blocking(move || delete(&d, &s)).await {
-                    warn!(%sid, "deleting the session files: {e}");
-                }
-                let _ = done.send(());
+/// The contents of the two files that are not on disk yet.
+#[derive(Default)]
+struct Unsaved {
+    json: Option<Vec<u8>>,
+    snap: Option<Vec<u8>>,
+}
+
+impl Unsaved {
+    fn any(&self) -> bool {
+        self.json.is_some() || self.snap.is_some()
+    }
+
+    fn replace(&mut self, newer: Unsaved) {
+        self.json = newer.json.or(self.json.take());
+        self.snap = newer.snap.or(self.snap.take());
+    }
+
+    /// Tries each file once, whatever became of the other, and keeps what failed.
+    fn write(&mut self, dir: &Path, sid: &str) -> io::Result<()> {
+        let mut wrote = Ok(());
+        for (ext, file) in [("snap", &mut self.snap), ("json", &mut self.json)] {
+            let Some(data) = file else { continue };
+            match write_atomic(dir, &format!("{sid}.{ext}"), data) {
+                Ok(()) => *file = None,
+                Err(e) => wrote = Err(e),
             }
         }
-        if next.is_none() {
-            next = rx.recv().await;
+        wrote
+    }
+}
+
+/// The task of one [`Store`].
+struct Files {
+    dir: PathBuf,
+    sid: String,
+    unsaved: Unsaved,
+    /// The last write failed, which is logged once.
+    failing: bool,
+}
+
+impl Files {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Op>) {
+        let mut next = None;
+        let mut retry_at = Instant::now();
+        loop {
+            let op = match next.take() {
+                Some(op) => op,
+                None => tokio::select! {
+                    op = rx.recv() => match op {
+                        Some(op) => op,
+                        None => break,
+                    },
+                    () = tokio::time::sleep_until(retry_at), if self.unsaved.any() => {
+                        Op::Write(Unsaved::default())
+                    }
+                },
+            };
+            match op {
+                Op::Write(newer) => {
+                    self.unsaved.replace(newer);
+                    while let Ok(op) = rx.try_recv() {
+                        match op {
+                            Op::Write(newer) => self.unsaved.replace(newer),
+                            other => {
+                                next = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    self.save().await;
+                    retry_at = Instant::now() + SNAPSHOT_EVERY;
+                }
+                Op::Flush(done) => {
+                    self.save().await;
+                    let _ = done.send(());
+                }
+                Op::LoadSnap(reply) => {
+                    let _ = reply.send(self.load_snap().await);
+                }
+                Op::Delete(done) => {
+                    // A snapshot must not come back once the files are gone; the record
+                    // is still owed if they stay.
+                    self.unsaved.snap = None;
+                    let (d, s) = (self.dir.clone(), self.sid.clone());
+                    let deleted = blocking(move || delete(&d, &s)).await;
+                    if deleted.is_ok() {
+                        self.unsaved.json = None;
+                    }
+                    let _ = done.send(deleted);
+                }
+            }
+        }
+        self.save().await;
+    }
+
+    /// Tries once to write what is unsaved.
+    async fn save(&mut self) {
+        if !self.unsaved.any() {
+            return;
+        }
+        let (d, s) = (self.dir.clone(), self.sid.clone());
+        let mut unsaved = std::mem::take(&mut self.unsaved);
+        let wrote = blocking(move || {
+            let wrote = unsaved.write(&d, &s);
+            Ok((unsaved, wrote))
+        })
+        .await
+        .and_then(|(left, wrote)| {
+            self.unsaved = left;
+            wrote
+        });
+        let sid = &self.sid;
+        match &wrote {
+            Ok(()) if self.failing => info!(%sid, "the session files are written again"),
+            Err(e) if !self.failing => {
+                warn!(%sid, "writing the session files: {e}; trying again until it works");
+            }
+            _ => {}
+        }
+        self.failing = wrote.is_err();
+    }
+
+    async fn load_snap(&self) -> Option<Vec<u8>> {
+        if self.unsaved.snap.is_some() {
+            return self.unsaved.snap.clone();
+        }
+        let path = self.dir.join(format!("{}.snap", self.sid));
+        match blocking(move || fs::read(path)).await {
+            Ok(snap) => Some(snap),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                warn!(sid = %self.sid, "reading the snapshot: {e}");
+                None
+            }
         }
     }
 }
@@ -192,8 +280,9 @@ pub fn write_atomic(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
 }
 
 fn delete(dir: &Path, sid: &str) -> io::Result<()> {
-    for name in [format!("{sid}.json"), format!("{sid}.snap")] {
-        match fs::remove_file(dir.join(name)) {
+    // A failed write can leave its temporary file.
+    for ext in ["snap.tmp", "snap", "json.tmp", "json"] {
+        match fs::remove_file(dir.join(format!("{sid}.{ext}"))) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -351,13 +440,104 @@ mod tests {
         assert_eq!(store.load_snap().await.as_deref(), Some(&b"snap-1"[..]));
         let json: Record = serde_json::from_slice(&fs::read(dir.join("s.json")).unwrap()).unwrap();
         assert_eq!(json.cols, 100);
-        store.delete().await;
+        store.delete().await.unwrap();
         assert!(!dir.join("s.json").exists() && !dir.join("s.snap").exists());
         assert_eq!(store.load_snap().await, None);
         drop(store);
         task.await.unwrap();
         let mut left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
         assert!(left.is_empty(), "{:?}", left.pop().map(|e| e.path()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn on_disk(dir: &Path) -> Record {
+        serde_json::from_slice(&fs::read(dir.join("s.json")).unwrap()).unwrap()
+    }
+
+    fn exited() -> Record {
+        let mut rec = record("s");
+        rec.exit = Some(Exit {
+            code: Some(7),
+            signal: None,
+            reason: ExitReason::Exited,
+            at: 1,
+        });
+        rec
+    }
+
+    // A directory in the place of a temporary file makes the write of that file fail.
+
+    #[tokio::test(start_paused = true)]
+    async fn the_record_is_written_without_the_snapshot_which_is_tried_again() {
+        let dir = fresh_dir("retry");
+        let (store, _task) = Store::start(dir.clone(), "s".into());
+        fs::create_dir(dir.join("s.snap.tmp")).unwrap();
+        store.write(&exited(), Some(b"last".to_vec()));
+        assert_eq!(store.load_snap().await.as_deref(), Some(&b"last"[..]));
+        assert_eq!(on_disk(&dir), exited());
+        assert!(!dir.join("s.snap").exists());
+
+        // Still failing at the first retry, and written at the second.
+        tokio::time::sleep(SNAPSHOT_EVERY + SNAPSHOT_EVERY / 2).await;
+        store.load_snap().await;
+        assert!(!dir.join("s.snap").exists());
+        fs::remove_dir(dir.join("s.snap.tmp")).unwrap();
+        tokio::time::sleep(SNAPSHOT_EVERY).await;
+        store.load_snap().await;
+        assert_eq!(fs::read(dir.join("s.snap")).unwrap(), b"last");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flush_tries_once_and_waits_for_no_retry() {
+        let dir = fresh_dir("flush");
+        let (store, task) = Store::start(dir.clone(), "s".into());
+        fs::create_dir(dir.join("s.json.tmp")).unwrap();
+        let start = Instant::now();
+        store.write(&record("s"), Some(b"old".to_vec()));
+        store.flush().await;
+        assert!(!dir.join("s.json").exists());
+        assert_eq!(fs::read(dir.join("s.snap")).unwrap(), b"old");
+        // The newest record is the one that is owed.
+        store.write(&exited(), None);
+        store.flush().await;
+        assert!(!dir.join("s.json").exists());
+        fs::remove_dir(dir.join("s.json.tmp")).unwrap();
+        store.flush().await;
+        assert_eq!(on_disk(&dir), exited());
+
+        // So does the end of the store.
+        fs::create_dir(dir.join("s.snap.tmp")).unwrap();
+        store.write(&exited(), Some(b"new".to_vec()));
+        store.flush().await;
+        fs::remove_dir(dir.join("s.snap.tmp")).unwrap();
+        drop(store);
+        task.await.unwrap();
+        assert_eq!(fs::read(dir.join("s.snap")).unwrap(), b"new");
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_delete_is_an_error_and_keeps_the_record() {
+        let dir = fresh_dir("delete");
+        let (store, _task) = Store::start(dir.clone(), "s".into());
+        store.write(&record("s"), Some(b"screen".to_vec()));
+        store.flush().await;
+        // The exit cannot be written, and its temporary file cannot be deleted.
+        fs::create_dir(dir.join("s.json.tmp")).unwrap();
+        store.write(&exited(), None);
+        assert!(store.delete().await.is_err());
+        assert!(!dir.join("s.snap").exists(), "the snapshot goes first");
+        assert_eq!(on_disk(&dir), record("s"));
+        // The exit is still owed.
+        fs::remove_dir(dir.join("s.json.tmp")).unwrap();
+        tokio::time::sleep(SNAPSHOT_EVERY * 2).await;
+        store.flush().await;
+        assert_eq!(on_disk(&dir), exited());
+        store.delete().await.unwrap();
+        store.flush().await;
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(dir).unwrap();
     }
 

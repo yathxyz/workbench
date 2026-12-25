@@ -321,7 +321,7 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `pty.detach` | `sid` | `{}` | |
 | `pty.input` | `sid, d, epoch?` | – | `d` ≤ 1 MiB. Written completely and in order. If queued input would exceed 8 MiB, the whole message is dropped and the connection gets `err{sid, code:"input_overflow"}`. Input to a dead session is dropped silently. |
 | `pty.resize` | `sid, cols, rows, epoch?` | – | `TIOCSWINSZ` plus the VT resize (§3.4.3). Clamped to cols 2..=1000 and rows 1..=500. Last writer wins. |
-| `pty.kill` | `sid, forget, epoch?` | `{}` | SIGHUP to the captured members of the PTY's session, SIGKILL survivors from that set after 3 s, close the master. **`forget:false`:** ok when the kill starts. **`forget:true`:** ok only after the exit, the file deletion and the registry removal. Every attached connection, and every watcher, gets `gone`. |
+| `pty.kill` | `sid, forget, epoch?` | `{}` | SIGHUP to the captured members of the PTY's session, SIGKILL survivors from that set after 3 s, close the master. **`forget:false`:** ok when the kill starts. **`forget:true`:** ok only after the exit, the file deletion and the registry removal. If a file cannot be deleted, `internal`, and the session stays registered with its exit. Every attached connection, and every watcher, gets `gone`. |
 | `pty.capture` | `sid, lines?` (default 200, max 1000) | `{text}` | plain text from the VT state, each row right-trimmed and blank rows after the last text left out; works on dead sessions |
 | `acp.open` | `sid, since, epoch?, spawn?: SpawnAcp` | `{new, summary, session, head, from, reset, configErrors?: ConfigError[]}` | then the replay as `acp.ev`, then `acp.replayed`, then live events. With a non-empty spawn config, the initiating reply waits for the hub-owned batch or its termination. Rules below. |
 | `acp.detach` | `sid` | `{}` | |
@@ -515,7 +515,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
 | `SNAPSHOT_MAX` | 4 MiB | halve the scrollback budget until it fits |
 | `ESC_HOLDBACK_MAX` | 4 KiB | flush the held tail as is |
 | `CAPTURE_MAX` | 1000 lines | clamp |
-| `SNAPSHOT_EVERY` | 30 s while dirty | |
+| `SNAPSHOT_EVERY` | 30 s while dirty, or while a PTY session's files could not be written | |
 | `FG_POLL` | 2 s | |
 | `HELLO_TIMEOUT` | 5 s | close |
 | `SETUP_IDLE_TIMEOUT` | 30 s without an agent message (paused while a request is pending) | `setup_error{timeout}` |
@@ -594,6 +594,8 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
 ```
 - The loader considers only `<sid>.json` files whose stem matches the sid regex. Quarantined names contain a dot, so they never match.
 - `.json` and `.snap` are written atomically: tmp, fsync, rename, fsync the directory.
+- Of a PTY session, each of the two is written whether or not the other could be. What failed stays in memory and is tried again every `SNAPSHOT_EVERY`, until it is on disk or a newer write replaces it. A hub stop tries it once more and does not wait for it.
+- Forgetting a PTY session deletes the `.snap` first and the `.json` last.
 - `last-created` uses the same atomic write and is never deleted by forget.
   On upgrade, the hub seeds the mark from the maximum epoch in valid PTY and ACP metadata, including ACP records shadowed by a PTY or paired with an unreadable journal. The mark is durable before any such metadata is quarantined, any faulted record gets a new epoch, or clients are accepted.
   This ordering guarantee cannot cover a session forgotten before the upgrade: its epoch is no longer on disk.
@@ -937,7 +939,7 @@ ACP (a = summary.acp), first match wins:
 | Reverse-proxy reload | survive; sockets stay open (`stream_close_delay 5m`) | same | same | same | same |
 | Hub restart (manual or crash) | all end | resolved `by:"hub"` | full; turn marked interrupted | last snapshot (≤ 30 s stale on a crash, exact on a clean stop) | on disk |
 | Reboot | same as a clean hub stop | same | same | exact snapshot | on disk |
-| Disk full | survive (PTYs); the affected agent is stopped with `fault` | cancelled | intact up to the fault | snapshot writes fail and are logged | – |
+| Disk full | survive (PTYs); the affected agent is stopped with `fault` | cancelled | intact up to the fault | what cannot be written (snapshot, exit) is kept in memory and tried again until it is on disk (§3.4.2); lost if the hub stops first | – |
 
 ### 3.5 Browser contract (wb-web)
 

@@ -84,7 +84,8 @@ pub const SNAPSHOT_MAX: usize = 4 * MIB;
 pub const ESC_HOLDBACK_MAX: usize = 4 * KIB;
 /// Most lines one `pty.capture` returns. Larger requests are clamped.
 pub const CAPTURE_MAX: usize = 1000;
-/// Snapshot interval while the screen is dirty.
+/// Snapshot interval while the screen is dirty, and between two tries to write a PTY
+/// session's files that could not be written.
 pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(30);
 /// Foreground process poll interval.
 pub const FG_POLL: Duration = Duration::from_secs(2);

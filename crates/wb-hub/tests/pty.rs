@@ -1297,3 +1297,79 @@ fn narrowing_through_a_wide_character_keeps_the_replay() {
         "a second viewer gets {replay:?}"
     );
 }
+
+#[test]
+fn an_exit_outlasts_a_failed_snapshot_which_is_written_later() {
+    let mut hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("full", &["bash", "-c", "read; echo LAST$((40+2)); exit 7"]);
+    eventually(Duration::from_secs(10), "the first record", || {
+        hub.pty_file("full.json").exists()
+    });
+    // The snapshot's temporary file cannot be created, as on a full disk.
+    let tmp = hub.pty_file("full.snap.tmp");
+    fs::create_dir(&tmp).unwrap();
+    c.input("full", "\r");
+    assert_eq!(c.until("the exit", |m| m["t"] == "pty.exit")["code"], 7);
+    // Capture waits for the queued write, and shows what could not be written.
+    let text = c.ok(json!({"t": "pty.capture", "sid": "full"}))["text"].clone();
+    assert!(text.as_str().unwrap().contains("LAST42"), "{text}");
+    let record = fs::read(hub.pty_file("full.json")).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    assert_eq!(record["exit"]["code"], 7, "{record}");
+
+    fs::remove_dir(&tmp).unwrap();
+    eventually(SNAPSHOT_EVERY * 3, "the snapshot", || {
+        fs::read_to_string(hub.pty_file("full.snap")).is_ok_and(|s| s.contains("LAST42"))
+    });
+    drop(c);
+    assert!(hub.terminate().success());
+    hub.restart();
+    let after = hub.connect().attach("full");
+    assert_eq!(after["exit"]["code"], 7, "{after}");
+    let replay = after["replay"].as_str().unwrap();
+    assert!(replay.contains("LAST42"), "{replay:?}");
+}
+
+#[test]
+fn a_hub_stops_and_keeps_the_exit_although_a_snapshot_cannot_be_written() {
+    let mut hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("full", &["bash", "-c", "read; exit 7"]);
+    fs::create_dir(hub.pty_file("full.snap.tmp")).unwrap();
+    c.input("full", "\r");
+    assert_eq!(c.until("the exit", |m| m["t"] == "pty.exit")["code"], 7);
+    drop(c);
+    assert!(hub.terminate().success());
+    fs::remove_dir(hub.pty_file("full.snap.tmp")).unwrap();
+    hub.restart();
+    assert_eq!(hub.connect().attach("full")["exit"]["code"], 7);
+}
+
+#[test]
+fn a_forget_that_cannot_delete_the_files_is_an_error_and_keeps_the_session() {
+    let mut hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("stay", &["bash", "-c", "echo SECRET$((40+2)); exit 7"]);
+    c.until("the exit", |m| m["t"] == "pty.exit");
+    c.ok(json!({"t": "pty.capture", "sid": "stay"}));
+    // As on a file system that went read-only.
+    let mode = |mode| fs::set_permissions(hub.pty_file(""), fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let forget = json!({"t": "pty.kill", "sid": "stay", "forget": true});
+    let reply = c.request(forget.clone());
+    let list = c.ok(json!({"t": "list"}));
+    mode(0o700).unwrap();
+    assert_eq!(reply["code"], "internal", "{reply}");
+    assert_eq!(list["sessions"][0]["sid"], "stay", "{list}");
+    assert_eq!(c.attach("stay")["exit"]["code"], 7);
+
+    // It can be tried again, and then nothing comes back.
+    c.ok(forget);
+    assert!(!hub.pty_file("stay.snap").exists() && !hub.pty_file("stay.json").exists());
+    drop(c);
+    assert!(hub.terminate().success());
+    hub.restart();
+    let list = hub.connect().ok(json!({"t": "list"}));
+    assert_eq!(list["sessions"], json!([]), "{list}");
+}

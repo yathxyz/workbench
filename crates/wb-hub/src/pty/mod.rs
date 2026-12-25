@@ -241,7 +241,7 @@ type Viewers = Arc<Mutex<Vec<Viewer>>>;
 enum Phase {
     Running,
     /// Delete the files and the registry entry, answer `forgets`, then route the queued
-    /// commands again, in order.
+    /// commands again, in order. If a file cannot be deleted, the session stays.
     Forget,
     /// Already removed from the registry: route the queued commands again.
     Abandoned,
@@ -308,7 +308,7 @@ struct Pty {
     cleanup: Cleanup,
     /// Set on `Shutdown`; fires once the exit is recorded on disk.
     stopping: Option<oneshot::Sender<()>>,
-    /// `pty.kill{forget:true}` replies, sent after the exit and the forget.
+    /// `pty.kill{forget:true}` replies, sent after the exit and the forget, or its failure.
     forgets: Vec<Reply>,
     /// An open whose exit handling forgot this session; routed again before the queue.
     rerouted: Option<Open>,
@@ -409,7 +409,15 @@ impl Pty {
             self.open(o).await;
         }
         let mut buf = vec![0; READ_CHUNK];
-        while self.phase == Phase::Running {
+        loop {
+            if self.phase == Phase::Forget
+                && let Err(e) = self.store.delete().await
+            {
+                self.forget_failed(&e).await;
+            }
+            if self.phase != Phase::Running {
+                break;
+            }
             let event = {
                 let reading = self.master.as_ref().filter(|_| !self.eof);
                 let writing = self.master.as_ref().filter(|_| !self.input.is_empty());
@@ -467,7 +475,6 @@ impl Pty {
         }
         match self.phase {
             Phase::Forget => {
-                self.store.delete().await;
                 let viewers = std::mem::take(&mut *lock(&self.viewers));
                 self.ctx
                     .registry
@@ -491,6 +498,23 @@ impl Pty {
                 }
             }
             Phase::Running => {}
+        }
+    }
+
+    /// The session stays, with its exit, and what waited for the forget is answered.
+    async fn forget_failed(&mut self, e: &std::io::Error) {
+        let message = format!("deleting the session's files: {e}");
+        warn!("{message}");
+        for reply in self.forgets.drain(..) {
+            reply.err(ErrorCode::Internal, &message);
+        }
+        self.phase = if self.stopping.is_some() {
+            Phase::Stopped
+        } else {
+            Phase::Running
+        };
+        if let Some(o) = self.rerouted.take() {
+            self.open(o).await;
         }
     }
 
