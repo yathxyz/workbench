@@ -88,6 +88,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     check('N115: many that nobody has judged do not come on top', !(await texts('#mesh-made')).length, JSON.stringify(await texts('#mesh-made')));
     await press('#mesh-made', 'wb-made-all');
     check('N115: they are all in the whole list, before the folded ones', (await heads()).slice(-4).join() === 'Not judged (70),Half done (1),Replaced (1) folded,Parked (1) folded' && (await texts('.made-all')).length === 78, (await heads()).join());
+    await page.click('#mesh-detail .mesh-back'); await page.waitForSelector('#mesh-made');
     await page.route('**/api/brain/artifacts', route => route.fulfill({ status: 404, json: { error: 'no such route' } }));
     await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await page.waitForSelector('#mesh-made', { state: 'hidden' });
