@@ -2349,6 +2349,12 @@ impl Acp {
         if let Err((code, msg)) = self.prompt_ready() {
             return reply.err(code, msg);
         }
+        if self.mode_may_change() {
+            return reply.err(
+                ErrorCode::Busy,
+                "the agent's last messages are still being read",
+            );
+        }
         if self.pending_prompt() {
             return reply.err(ErrorCode::Busy, "a durably accepted prompt awaits dispatch");
         }
