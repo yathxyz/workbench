@@ -173,6 +173,25 @@ class PromptState {
   }
   queueBegun(target: PromptTarget): boolean { return this.outbox.some(p => p.state !== 'draft' && samePromptTarget(p.target, target)); }
   clear() { this.outbox = []; this.draftEdited(); }
+  // A draft for another session is not taken.
+  restore(draft: AcpComposerDraft): boolean {
+    if (!samePromptTarget(draft.target, this.card.target())) return false;
+    if (draft.outbox?.length) {
+      this.outbox = this.outbox.length ? [...this.outbox, ...draft.outbox.filter(next => !this.outbox.some(entry => next.id === entry.id))] : draft.outbox;
+    }
+    if (draft.submissionId) this.submission = { id: draft.submissionId, text: draft.text, source: draft.source, target: draft.target };
+    return true;
+  }
+  // Everything held, to restore elsewhere, with BODY and DRAFTTARGET of the composer.
+  draft(body: PromptBody, draftTarget?: PromptTarget): AcpComposerDraft {
+    const submission = this.submission;
+    const submissionId = submission?.text === body.text ? submission.id : undefined;
+    const target = draftTarget ?? submission?.target ?? this.card.target();
+    const outbox = this.outbox.map(p => p.state === 'pending' ? { ...p, state: 'uncertain' as const } : p);
+    if (submission && !submissionId && target) outbox.push(
+      promptEntry({ text: submission.text, source: submission.source }, submission.target ?? target, 'uncertain', submission.id));
+    return { ...body, target, submissionId, outbox: outbox.length ? outbox : undefined };
+  }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
     if (retain && submission && target) this.outbox = [...this.outbox,
@@ -727,23 +746,13 @@ export class AcpBackend implements CardBackend {
     if (!this.disposed) { if (send) this.submit(); if (returnFocus) this.L.ta.focus(); this.schedule(); }
   }
   private restoreComposer(draft: AcpComposerDraft) {
-    if (!samePromptTarget(draft.target, this.promptTarget())) return;
+    if (!this.prompts.restore(draft)) return;
     this.L.ta.value = draft.text;
     this.promptSource = draft.source; this.draftTarget = draft.target;
-    if (draft.outbox?.length) {
-      this.prompts.outbox = this.prompts.outbox.length ? [...this.prompts.outbox, ...draft.outbox.filter(next => !this.prompts.outbox.some(entry => next.id === entry.id))] : draft.outbox;
-    }
-    if (draft.submissionId) this.prompts.submission = { id: draft.submissionId, text: draft.text, source: draft.source, target: draft.target };
   }
   composerDraft(): AcpComposerDraft {
     if (this.retiredDraft) return this.retiredDraft;
-    const body = this.promptBody(), submission = this.prompts.submission;
-    const submissionId = submission?.text === body.text ? submission.id : undefined;
-    const target = this.draftTarget ?? submission?.target ?? this.promptTarget();
-    const outbox = this.prompts.outbox.map(p => p.state === 'pending' ? { ...p, state: 'uncertain' as const } : p);
-    if (submission && !submissionId && target) outbox.push(
-      promptEntry({ text: submission.text, source: submission.source }, submission.target ?? target, 'uncertain', submission.id));
-    return { ...body, target, submissionId, outbox: outbox.length ? outbox : undefined };
+    return this.prompts.draft(this.promptBody(), this.draftTarget);
   }
   input(d: string) {   // duck typing: a trailing \r prompts (or throws); anything else drafts into the composer
     if (this.disposed || this.parked || this.prompts.composerLocked) return;
