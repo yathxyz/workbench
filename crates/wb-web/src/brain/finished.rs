@@ -189,6 +189,15 @@ fn refused(message: impl Into<String>) -> Error {
     Error::Refused(StatusCode::CONFLICT, message.into())
 }
 
+/// The token that says for the owner what they have read or answered.
+pub(super) fn acknowledger(brain: &Brain) -> Result<&Path, Error> {
+    brain.acknowledge_token_file.as_deref().ok_or_else(|| {
+        refused(
+            "brain.acknowledgeTokenFile is not set in web.json, so Workbench cannot tell Brain what you have read or answered",
+        )
+    })
+}
+
 /// The owner has read of the end of a session, and may go on with it.
 async fn seen(
     State(app): State<AppState>,
@@ -204,11 +213,7 @@ async fn seen(
     if let Some(cursor) = cursor {
         let brain = configured(&app)?;
         let id = RecordId::parse(&id)?;
-        let Some(token) = &brain.acknowledge_token_file else {
-            return Err(refused(
-                "brain.acknowledgeTokenFile is not set in web.json, so Workbench cannot tell Brain that you have read it",
-            ));
-        };
+        let token = acknowledger(brain)?;
         // Opened first, so that a text is not lost with the record when the session does not open.
         if let Some(text) = text {
             let whose = whose(&node(brain, id).await?);

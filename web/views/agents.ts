@@ -14,6 +14,7 @@ import { runCommand } from '../shell/view-commands';
 import { mountAgentTree, type AgentTree } from './agent-tree';
 import { ago as agoShort } from './agent-tree-rows';
 import { closeNote, finishedRender, finishedSoon, mountFinished, noteShown, openNote } from './finished';
+import { closeMade, madeOpen, madeRender, madeShown, mountMade } from './made';
 import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
@@ -485,7 +486,7 @@ function meshSelect(id: string, commit = false, target?: SessionTarget): void {
     });
     expand(all);
   }
-  closeNote();
+  closeNote(); closeMade();
   if (commit || target) $('#v-agents')!.classList.add('detail-open');
   MESH.open = id; meshRender(commit);
   $(`#mesh-list .mesh-row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -497,7 +498,7 @@ function meshSelect(id: string, commit = false, target?: SessionTarget): void {
 }
 export function meshBack(): void {
   $('#v-agents')!.classList.remove('detail-open');
-  if (openNote) { closeNote(); meshRender(); }
+  if (openNote || madeOpen) { closeNote(); closeMade(); meshRender(); }
   if (MESH_PANE.committed || MESH_PANE.terminal) {
     MESH_PANE.committed = false; MESH_PANE.terminal = false; meshRender();
   }
@@ -520,7 +521,7 @@ const holdsOpen = (r: MeshRow): boolean => r.id === MESH.open || r.kids.some(hol
 // An ended row shows on request, and else only as the open one or as a parent of one that shows.
 const shown = (r: MeshRow): boolean => MESH.ended || r.live || r.holds || holdsOpen(r);
 export function meshRender(commit = false): void {
-  finishedRender();
+  finishedRender(); madeRender();
   const box = $('#mesh-list');
   if (!box || VIEW !== 'agents' || context.signal.aborted || agentTree.active()) return;
   if (!document.body.classList.contains('pane-drag')) setMeshW(S.meshW);
@@ -570,8 +571,9 @@ export function meshRender(commit = false): void {
   for (const name of MESH_GROUPS.keys()) if (!groups.has(name)) MESH_GROUPS.delete(name);
   if (!lines.length && !box.children.length) box.append(el('p', 'muted', 'A session shows here when a harness on any host of the mesh reports to this hub, or when an agent card starts.'));
   const selected = lines.find(l => l.r.id === MESH.open)?.r;
-  if (openNote) meshClose();
+  if (openNote || madeOpen) meshClose();
   if (openNote && noteShown($('#mesh-detail')!)) { /* a closing record is read instead */ }
+  else if (madeOpen) madeShown($('#mesh-detail')!);
   else if (selected) {
     if (selected.id !== MESH_PANE.row) meshDetail(selected);
     if (commit) MESH_PANE.committed = true;
@@ -643,6 +645,7 @@ export function mountAgents(ctx: ViewContext): void {
     meshBack();
   });
   mountFinished(ctx, () => meshRender());
+  mountMade(ctx, () => meshRender());
   const hasRow = () => MESH_PANE.row !== null && !agentTree.active();
   const command = (name: `wb-agents-${string}`, doc: string, action: () => void, ...keys: string[]) => {
     commands.register(name, doc, action, undefined, undefined, 'agents');

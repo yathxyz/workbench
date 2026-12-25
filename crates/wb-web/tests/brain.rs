@@ -1037,3 +1037,96 @@ async fn a_closing_record_is_shown_until_its_owner_has_read_it() {
     assert_eq!(error, "the session did not open: no");
     assert!(read.try_recv().is_err());
 }
+
+async fn artifacts_upstream(
+    State(tell): State<mpsc::UnboundedSender<Value>>,
+    req: Request,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let says = |token: &str| parts.headers[header::AUTHORIZATION] == format!("Bearer {token}");
+    match (parts.method.as_str(), parts.uri.path()) {
+        ("GET", "/v1/changes") => {
+            (StatusCode::FORBIDDEN, Json(json!({"error": "no feed"}))).into_response()
+        }
+        ("GET", "/v1/artifacts") => {
+            assert!(says(FIRST));
+            assert_eq!(parts.uri.query(), Some("limit=200"));
+            Json(
+                json!({"cursor": "12", "more": false, "seen": null, "counts": {"waits": 1},
+                "artifacts": [{"id": ID, "title": "Map", "about": null, "type": "page",
+                    "state": "waits", "question": "Grey or blue?", "why": null, "remark": null,
+                    "state_by": {"actor": "never", "owner": false},
+                    "replaces": [{"id": HELD_ID, "title": "Old map"}],
+                    "project": "harbour", "version": null, "provider": "never",
+                    "source": {"host": "never", "paths": ["never"], "commit": "never"},
+                    "open": {"url": "https://pages.example/map"},
+                    "changed_at": UPDATED, "news": "new"}]}),
+            )
+            .into_response()
+        }
+        ("POST", path) => {
+            assert!(says(READS));
+            let body = axum::body::to_bytes(body, 1 << 10).await.unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            if body["cursor"] == "11" {
+                let error = json!({"error": "written to since"});
+                return (StatusCode::CONFLICT, Json(error)).into_response();
+            }
+            tell.send(json!([path, body])).unwrap();
+            Json(json!({"id": ID, "at": UPDATED})).into_response()
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_agents_made_is_listed_and_its_owner_answers_it() {
+    let (tell, mut told) = mpsc::unbounded_channel();
+    let addr = listen(Router::new().fallback(artifacts_upstream).with_state(tell)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (key, reads) = (dir.path().join("key"), dir.path().join("reads"));
+    std::fs::write(&key, FIRST).unwrap();
+    std::fs::write(&reads, READS).unwrap();
+    let start = |name: &str, reads: Option<&std::path::Path>| {
+        Web::start_with(&dir.path().join(name), |cfg| {
+            cfg["brain"] = json!({"url": format!("http://{addr}"), "tokenFile": key});
+            if let Some(reads) = reads {
+                cfg["brain"]["acknowledgeTokenFile"] = json!(reads);
+            }
+        })
+    };
+    let web = start("no-hub", Some(&reads));
+
+    let list = web.req("GET", "/api/brain/artifacts").send().await;
+    assert_eq!(list.status, 200, "{}", list.json());
+    assert!(!list.json().to_string().contains("never"));
+    let row = &list.json()["artifacts"][0];
+    assert_eq!(list.json()["cursor"], "12");
+    assert_eq!(row["question"], "Grey or blue?");
+    assert_eq!(row["replaces"], json!([{"title": "Old map"}]));
+    assert_eq!(row["open"]["url"], "https://pages.example/map");
+
+    let path = format!("/api/brain/artifacts/{ID}");
+    let settle = async |web: &Web, path: &str, body: Value| {
+        let res = web.req("POST", path).body(body.to_string()).send().await;
+        res.status
+    };
+    assert_eq!(settle(&web, &path, json!({"cursor": "12"})).await, 200);
+    let seen = json!(["/v1/catchup/acknowledged", {"id": ID, "cursor": "12"}]);
+    assert_eq!(told.recv().await.unwrap(), seen);
+    for answer in ["answered", "not needed"] {
+        let body = json!({"cursor": "12", "answer": answer});
+        assert_eq!(settle(&web, &path, body).await, 200);
+        let sent = json!(["/v1/artifacts/answered", {"id": ID, "cursor": "12", "answer": answer}]);
+        assert_eq!(told.recv().await.unwrap(), sent);
+    }
+    assert_eq!(settle(&web, &path, json!({"cursor": "11"})).await, 409);
+    let other = json!({"cursor": "12", "answer": "yes"});
+    assert_eq!(settle(&web, &path, other).await, 400);
+    assert_eq!(settle(&web, &path, json!({})).await, 400);
+    let bad = "/api/brain/artifacts/harbour";
+    assert_eq!(settle(&web, bad, json!({"cursor": "12"})).await, 400);
+    let without = start("no-hub-either", None);
+    assert_eq!(settle(&without, &path, json!({"cursor": "12"})).await, 409);
+    assert!(told.try_recv().is_err());
+}
