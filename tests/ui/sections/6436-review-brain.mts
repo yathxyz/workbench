@@ -137,8 +137,8 @@ await section('Reviews wait in the browser until Brain has them, and count once'
 
     await p.reload(); await p.waitForFunction(() => window.__canvas?.BOOTED);
     await open(p);
-    await pending().getByText(/^1 review waiting to send/).waitFor();
-    check('The waiting review survives a reload and still counts', await text(p, '#rv-due') === '4' && (await logOf(p, cards[0].id)).length === 1);
+    await pending().getByText(/^1 review waiting to send/).waitFor();   // before the cards are read
+    check('The waiting review survives a reload and still counts', !!await until(async () => await text(p, '#rv-due') === '4', 20000) && (await logOf(p, cards[0].id)).length === 1);
     brain.writesDown = false;
     await p.evaluate(() => window.dispatchEvent(new Event('online')));
     await pending().waitFor({ state: 'hidden' });

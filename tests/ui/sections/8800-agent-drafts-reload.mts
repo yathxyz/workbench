@@ -302,6 +302,16 @@ await stubSection('Words typed to an agent and not sent come back after a reload
     await p.evaluate(() => window.__canvas.openView('canvas')); await command(p, 'wb-selection-undo-remove');
     g.rpcDrop = () => false;
     check('nor do those that Undo brings back with a card of that session', await card.count() === 1 && !await asks(p), await card.count());
+
+    // The same in the field of a card that is on the board and not attached.
+    g.release(); await removeCard(p, sid); await start(sid);
+    await p.waitForFunction(sid => window.__canvas.SESS[sid]?.alive, sid);
+    await addCard(p, sid); await ready(); await ta.fill('in a card for nobody');
+    const meant = await asks(p);
+    g.hold = true; g.rpcDrop = m => m.t === 'gone' || m.t === 'session'; await forgetFixtureSession(sid); g.rpcKick();
+    await p.waitForFunction(sid => !window.__canvas.SESS[sid], sid, { timeout: 20000 });
+    check('nor do those in the field of a card that stays on the board', meant && !await asks(p), meant);
+    g.rpcDrop = () => false; g.release();
   } finally {
     await removeCard(p, sid); await p.close();
     await forgetFixtureSession(sid);

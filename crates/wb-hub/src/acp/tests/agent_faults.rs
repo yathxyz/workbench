@@ -365,6 +365,26 @@ async fn a_mode_that_only_the_options_name_is_known() {
 }
 
 #[tokio::test]
+async fn a_broken_list_of_options_leaves_the_mode_open() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    assert!(s.acp.record(EventBody::Session {
+        via: SessionVia::New,
+        session_id: "s".into(),
+        modes: None,
+        config_options: Some(with_mode("mode", "ask")),
+    }));
+    let mut broken = with_mode("mode", "auto");
+    broken.as_array_mut().unwrap().push(json!({"id": "x"}));
+    for (session, known) in [("another", true), ("s", false)] {
+        let update = json!({"sessionUpdate": "config_option_update", "configOptions": broken});
+        let params = json!({"sessionId": session, "update": update});
+        s.acp.notification("session/update", params);
+        assert_eq!(s.acp.prompt_ready().is_ok(), known);
+    }
+}
+
+#[tokio::test]
 async fn a_held_prompt_is_told_of_although_a_newer_change_has_time_left() {
     let mut s = live().await;
     s.acp.meta.first_prompt_mode = Some("ask".into());
