@@ -1149,6 +1149,34 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_stop_that_was_held_back_is_not_asked_again() {
+        let f = fx();
+        let event = |at, hook: &str, extra| {
+            let mut event = stop(at, extra);
+            event["harness"] = json!("codex");
+            event["payload"]["hook_event_name"] = json!(hook);
+            event
+        };
+        let asks = |at, extra| {
+            f.reg
+                .stops("here", event(at, "Stop", extra), at)
+                .unwrap()
+                .asks
+        };
+        let turn = |at| {
+            let prompt = event(at, "UserPromptSubmit", json!({"prompt": "go"}));
+            f.reg.ingest("here", prompt, at).unwrap();
+        };
+        turn(T0);
+        let word = Some((Says::NeedsOwner, "Blue or green?".into()));
+        let at = (T0 + 1, T0 + 1);
+        f.reg.say("here/codex/s-1", word, None, at).unwrap();
+        turn(T0 + 10);
+        assert!(asks(T0 + 11, json!({})));
+        assert!(!asks(T0 + 12, json!({"stop_hook_active": true})));
+    }
+
+    #[test]
     fn a_question_to_the_owner_is_not_lost_under_work_it_left() {
         let f = fx();
         let tasks = left(&[("b1", "shell", "Full check")]);

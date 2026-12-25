@@ -1463,7 +1463,7 @@ fn a_client_that_does_not_read_cannot_fill_the_hubs_memory() {
 fn a_terminal_that_writes_without_a_pause_does_not_hold_back_the_hub() {
     let hub = Hub::start();
     let mut c = hub.connect();
-    c.spawn("s", &["yes", "\x1bc"]);
+    c.spawn("s", &["bash", "-c", r"exec yes $'\ec'"]);
     c.ok(json!({"t": "pty.detach", "sid": "s"}));
     let mut d = hub.connect();
     d.attach("s");
@@ -1473,5 +1473,7 @@ fn a_terminal_that_writes_without_a_pause_does_not_hold_back_the_hub() {
     for _ in 0..20 {
         c.ok(json!({"t": "pty.detach", "sid": "s"}));
     }
+    let list = c.ok(json!({"t": "list"}));
+    assert_eq!(list["sessions"][0]["alive"], true, "{list}");
     c.ok(json!({"t": "pty.kill", "sid": "s", "forget": true}));
 }

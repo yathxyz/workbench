@@ -803,6 +803,73 @@ mod tests {
         }
     }
 
+    /// What a line operation costs goes by the rows that it can touch, not by its count.
+    #[test]
+    fn a_count_larger_than_the_region_is_limited_to_the_region() {
+        for end in ['L', 'M', 'S', 'T'] {
+            let quickest = |count: usize| {
+                let mut vt = Vt::new(1000, 500);
+                vt.feed("\x1b[2;3r\x1b[2H");
+                let ops = format!("\x1b[{count}{end}").repeat(10);
+                let runs = (0..20).map(|_| {
+                    let start = Instant::now();
+                    vt.feed(&ops);
+                    start.elapsed()
+                });
+                runs.min().unwrap()
+            };
+            let (two, all) = (quickest(2), quickest(65535));
+            assert!(all < two * 20, "{end}: {all:?}, two rows {two:?}");
+        }
+    }
+
+    #[test]
+    fn many_lines_are_moved_as_one_after_another() {
+        const ROWS: usize = 5;
+        let state = |vt: &mut Vt| {
+            let s = screen(vt);
+            let rows = 0..ROWS as u16;
+            let seen: Vec<_> = rows
+                .map(|r| {
+                    let cells = (0..3).map(|c| s.cell(r, c).cloned()).collect::<Vec<_>>();
+                    (cells, s.row_wrapped(r))
+                })
+                .collect();
+            let (at, offset) = (s.cursor_position(), s.scrollback());
+            (seen, at, offset, scrollback(vt))
+        };
+        let regions = (1..ROWS).flat_map(|top| (top + 1..=ROWS).map(move |b| (top, b)));
+        for (top, bottom) in regions {
+            for (end, row) in "LMST".chars().flat_map(|e| (1..=ROWS).map(move |r| (e, r))) {
+                for (open, offset) in [("", 0), ("", 2), ("\x1b[?1049h", 0)] {
+                    for n in [1, 2, 3, 4, 5, 6, 65535] {
+                        let start = || {
+                            let mut vt = Vt::new(3, ROWS as u16);
+                            vt.feed(&format!("{open}\x1b[41m0\r\n1\r\naaab\r\n漢c漢d\r\nefghi"));
+                            vt.feed(&format!("\x1b[m\x1b[{top};{bottom}r\x1b[{row};2H"));
+                            vt.parser.screen_mut().set_scrollback(offset);
+                            vt
+                        };
+                        let (mut at_once, mut singly) = (start(), start());
+                        at_once.feed(&format!("\x1b[{n}{end}"));
+                        // The published crate went on no longer than this.
+                        let most = match end {
+                            'M' => ROWS + 1 - row,
+                            'S' => ROWS + 1 - top,
+                            _ => ROWS,
+                        };
+                        singly.feed(&format!("\x1b[{end}").repeat(n.min(most)));
+                        assert_eq!(
+                            state(&mut at_once),
+                            state(&mut singly),
+                            "{n}{end} in row {row} of {top}..={bottom}, {open:?}, {offset}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn narrowing_through_a_wide_character_keeps_the_screen_and_the_scrollback() {
         for repaint in [

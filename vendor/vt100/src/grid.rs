@@ -538,27 +538,36 @@ impl Grid {
     }
 
     pub fn insert_lines(&mut self, count: u16) {
-        for _ in 0..(count.min(self.size.rows)) {
-            self.rows.remove(usize::from(self.scroll_bottom));
-            self.rows.insert(usize::from(self.pos.row), self.new_row());
-            // self.scroll_bottom is maintained to always be a valid row
-            self.rows[usize::from(self.scroll_bottom)].wrap(false);
+        if count == 0 {
+            return;
         }
+        let (row, bottom) = (self.pos.row, self.scroll_bottom);
+        let vacated = if row <= bottom {
+            self.shift_down(row, bottom, count)
+        } else {
+            self.shift_up(bottom, row, count)
+        };
+        self.renew(vacated);
+        // self.scroll_bottom is maintained to always be a valid row
+        self.rows[usize::from(bottom)].wrap(false);
     }
 
     pub fn delete_lines(&mut self, count: u16) {
-        for _ in 0..(count.min(self.size.rows - self.pos.row)) {
-            self.rows
-                .insert(usize::from(self.scroll_bottom) + 1, self.new_row());
-            self.rows.remove(usize::from(self.pos.row));
+        let (row, bottom) = (self.pos.row, self.scroll_bottom);
+        if row <= bottom {
+            let vacated = self.shift_up(row, bottom, count);
+            self.renew(vacated);
+        } else if row > bottom + 1 {
+            let count = count.min(self.size.rows - row);
+            let vacated = self.shift_down(bottom + 1, row - 1, count);
+            self.renew(vacated);
         }
     }
 
     pub fn scroll_up(&mut self, count: u16) {
-        for _ in 0..(count.min(self.size.rows - self.scroll_top)) {
-            self.rows
-                .insert(usize::from(self.scroll_bottom) + 1, self.new_row());
-            let removed = self.rows.remove(usize::from(self.scroll_top));
+        for i in self.shift_up(self.scroll_top, self.scroll_bottom, count) {
+            let new = self.new_row();
+            let removed = std::mem::replace(&mut self.rows[i], new);
             if self.scrollback_len > 0 && !self.scroll_region_active() {
                 self.scrollback.push_back(removed);
                 while self.scrollback.len() > self.scrollback_len {
@@ -573,12 +582,46 @@ impl Grid {
     }
 
     pub fn scroll_down(&mut self, count: u16) {
-        for _ in 0..(count.min(self.size.rows)) {
-            self.rows.remove(usize::from(self.scroll_bottom));
-            self.rows
-                .insert(usize::from(self.scroll_top), self.new_row());
-            // self.scroll_bottom is maintained to always be a valid row
-            self.rows[usize::from(self.scroll_bottom)].wrap(false);
+        if count == 0 {
+            return;
+        }
+        let vacated =
+            self.shift_down(self.scroll_top, self.scroll_bottom, count);
+        self.renew(vacated);
+        // self.scroll_bottom is maintained to always be a valid row
+        self.rows[usize::from(self.scroll_bottom)].wrap(false);
+    }
+
+    /// Moves the rows `first..=last` up by `count` at once.
+    /// Returns where the rows moved out now are, for the caller to replace.
+    fn shift_up(
+        &mut self,
+        first: u16,
+        last: u16,
+        count: u16,
+    ) -> std::ops::Range<usize> {
+        let count = usize::from(count.min(last - first + 1));
+        let (first, end) = (usize::from(first), usize::from(last) + 1);
+        self.rows[first..end].rotate_left(count);
+        end - count..end
+    }
+
+    /// The same, down.
+    fn shift_down(
+        &mut self,
+        first: u16,
+        last: u16,
+        count: u16,
+    ) -> std::ops::Range<usize> {
+        let count = usize::from(count.min(last - first + 1));
+        let (first, end) = (usize::from(first), usize::from(last) + 1);
+        self.rows[first..end].rotate_right(count);
+        first..first + count
+    }
+
+    fn renew(&mut self, rows: std::ops::Range<usize>) {
+        for i in rows {
+            self.rows[i] = self.new_row();
         }
     }
 

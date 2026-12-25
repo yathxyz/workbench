@@ -595,7 +595,7 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
 - The loader considers only `<sid>.json` files whose stem matches the sid regex. Quarantined names contain a dot, so they never match.
 - `.json` and `.snap` are written atomically: tmp, fsync, rename, fsync the directory.
 - Of a PTY session, each of the two is written whether or not the other could be. What failed stays in memory and is tried again every `SNAPSHOT_EVERY`, until it is on disk or a newer write replaces it. A hub stop tries it once more and waits for that try, not for a later one.
-- Forgetting a PTY session deletes the `.snap` first and the `.json` last.
+- Forgetting a PTY session deletes the temporary files first, then the `.snap`, and the `.json` last.
 - `last-created` uses the same atomic write and is never deleted by forget.
   On upgrade, the hub seeds the mark from the maximum epoch in valid PTY and ACP metadata, including ACP records shadowed by a PTY or paired with an unreadable journal. The mark is durable before any such metadata is quarantined, any faulted record gets a new epoch, or clients are accepted.
   This ordering guarantee cannot cover a session forgotten before the upgrade: its epoch is no longer on disk.

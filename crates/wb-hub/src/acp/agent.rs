@@ -691,9 +691,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = Log::open(dir.path().join("log"));
         let (tx, mut rx) = mpsc::channel(STDOUT_QUEUE);
-        let reader = tokio::spawn(read_stdout(LINES, tx, log));
-        tokio::task::yield_now().await;
-        assert!(!reader.is_finished(), "read in one go");
+        let mut reader = std::pin::pin!(read_stdout(LINES, tx, log));
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(reader.as_mut().poll(cx)));
+        assert!(first.await.is_pending(), "read in one go");
+        reader.await;
         assert!(matches!(rx.recv().await, Some(Out::Eof)));
     }
 }

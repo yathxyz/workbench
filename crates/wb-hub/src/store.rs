@@ -277,8 +277,9 @@ pub fn write_atomic(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
 }
 
 fn delete(dir: &Path, sid: &str) -> io::Result<()> {
-    // A failed write can leave its temporary file.
-    for ext in ["snap.tmp", "snap", "json.tmp", "json"] {
+    // A failed write can leave its temporary file. These go first: what blocks one must
+    // not cost the saved screen.
+    for ext in ["snap.tmp", "json.tmp", "snap", "json"] {
         match fs::remove_file(dir.join(format!("{sid}.{ext}"))) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -525,7 +526,7 @@ mod tests {
         fs::create_dir(dir.join("s.json.tmp")).unwrap();
         store.write(&exited(), None);
         assert!(store.delete().await.is_err());
-        assert!(!dir.join("s.snap").exists(), "the snapshot goes first");
+        assert_eq!(fs::read(dir.join("s.snap")).unwrap(), b"screen");
         assert_eq!(on_disk(&dir), record("s"));
         // Neither can the last screen.
         fs::create_dir(dir.join("s.snap.tmp")).unwrap();
