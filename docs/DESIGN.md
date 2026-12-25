@@ -2171,6 +2171,7 @@ Use `eval-in-frame` for frame-local Scheme; this procedure does not choose a bro
 Both names are available before the Workbench runtime evaluates user init; guard shared init code with `bound?` because the standalone Edwin console and daemon do not define them.
 `(wb-show-mail-html HTML INFO)` shows one HTML mail part, at most 2,097,152 code units, in a transient Editor layout tab with its links listed beside it; INFO is an alist of `subject`, `from`, `date` and `message-id` strings.
 It is also frame-local; see [Artifact security](ARTIFACT-SECURITY.md#mail-frames).
+Without the focus in an Edwin frame, or with a dialog open, the mail is offered in a notice instead (F-A65).
 `M-x wb-open-view` completes those IDs, including on surfaces without a text frame.
 Malformed target alists signal `user-error`: only strings, finite numbers, booleans, lists and alists cross, with at most 16 nested levels, 512 list entries and 16,384 UTF-16 code units of text.
 Opening an artifact from Scheme does not grant capabilities or answer a pending prompt.
