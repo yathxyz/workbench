@@ -14,7 +14,7 @@ export { brainClient };
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender, meshViewer } from './agents';
 import { graphDraw } from './graph';
-import { VIEW } from './switch';
+import { VIEW } from './visit';
 import { validAgendaDate, validAgendaRange, validBrainTag, validTaskSource } from './targets';
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache

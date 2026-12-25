@@ -1,6 +1,6 @@
 import { el, isolatedText, visibleControls } from '../core/dom';
 import { toast } from '../core/toast';
-import { viewNavigation } from '../views/switch';
+import { viewNavigation } from '../views/visit';
 import type { AcpBackend } from './agent';
 
 type Choice = { id: string; label: string; value: string | boolean; name: string; selected: boolean };

@@ -27,7 +27,8 @@ import { setTheme } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, renderRanger, RG } from '../views/navigator';
-import { syncArtifactViews, VIEW } from '../views/switch';
+import { syncArtifactViews } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ persistence
 export let saveT: number | null = null, camT: number | null = null;

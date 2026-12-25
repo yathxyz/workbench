@@ -12,7 +12,8 @@ import { PERSP_NAMES, perspCur, perspSet } from './perspectives';
 import { leaderName, LEADERS } from '../shell/actions';
 import { runCommand } from '../shell/view-commands';
 import { viewById } from '../views/registry';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ---- the recent-places ring (leader w): perspectives (the Board is the manual one), focus tabs and views, most recent first, as Alt-Tab is. w (or Tab, ↓)
 // steps on, W (Shift-Tab, ↑) back, Enter or Space goes, a digit goes to that entry, Esc stays.

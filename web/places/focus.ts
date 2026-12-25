@@ -11,7 +11,8 @@ import { FR, live, S, VH, VW } from '../core/state';
 import { frFocus } from '../pages/edwin';
 import { ringNote } from './ring';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { advanceViewFocusIntent, setView, VIEW, viewFocusIntent } from '../views/switch';
+import { setView } from '../views/switch';
+import { advanceViewFocusIntent, VIEW, viewFocusIntent } from '../views/visit';
 
 // ---- focus tabs: a node fills the main area at 100 %; the canvas is untouched underneath; tabs persist
 /* The focus tabs: their ids, the one shown, the camera it left and the card's own rectangle. */

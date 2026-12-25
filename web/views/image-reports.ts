@@ -4,7 +4,7 @@ import { leaderTarget } from '../shell/host-keys';
 import { ED } from './editor';
 import { commandButton } from './layout-commands';
 import type { BoardView, ViewContext } from './registry';
-import { VIEW, viewNavigation } from './switch';
+import { VIEW, viewNavigation } from './visit';
 
 // A closed vocabulary of producers, not a way to call a procedure named in a target.
 const reports = {

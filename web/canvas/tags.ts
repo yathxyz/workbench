@@ -9,7 +9,7 @@ import { toast } from '../core/toast';
 import { askName } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { renderRanger } from '../views/navigator';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ tags on nodes; agents are terminals; no assistant pane
 // A node carries tags. Some are read off the node itself (auto), the rest are the user's. #agent: a terminal whose foreground

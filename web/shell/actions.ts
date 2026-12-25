@@ -23,7 +23,8 @@ import { frLeaderBind, invoke, keyName, label, leaderMap, passLeaderToEdwin, row
 import { cmd, onCanvas, openPicker } from './palette';
 import { runCommand, viewCommands } from './view-commands';
 import { G } from '../views/graph';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // The board-wide leader presents the actual Edwin prefix; only the double press is a handoff gesture.
 export const LEADER: { on: boolean; pass: boolean; owner: KeyOwner | null; artifact: HTMLIFrameElement | null; prefix: EdwinKeymap | null } =

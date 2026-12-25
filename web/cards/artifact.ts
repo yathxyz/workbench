@@ -25,7 +25,8 @@ import { askName, openPicker } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
 import { brainClient } from '../views/brain';
 import type { BoardView, ViewContext } from '../views/registry';
-import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setView, validateArtifactViewRequest, VIEW } from '../views/switch';
+import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setView, validateArtifactViewRequest } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,

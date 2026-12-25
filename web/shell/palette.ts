@@ -16,7 +16,8 @@ import { rows, shortcuts } from './host-keys';
 import { viewCommands } from './view-commands';
 import { agentItems } from '../views/agents';
 import { askEditorPage, edOpen } from '../views/editor';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ palette
 // ------------------------------------------------------------------ command palette: fuzzy search over everything you can open or do

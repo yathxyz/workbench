@@ -7,12 +7,12 @@ import { $, $$, clipboardHeld, el } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from '../core/state';
 import { toast } from '../core/toast';
 import { graphColors, graphDraw, refreshGraphSelectionKey } from '../views/graph';
-import { VIEW } from '../views/switch';
 import { toggleSide } from '../views/tasks';
 import { leaderKeyName } from './actions';
 import { keymapNames, label, leaderMap, macKeys, rows, shortcuts } from './host-keys';
 import { cmd, palItems, refreshPaletteKeys } from './palette';
 import { runCommand } from './view-commands';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ docked terminal: a shell in the side pane
 export function sideTab() {

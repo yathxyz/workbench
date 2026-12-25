@@ -16,7 +16,8 @@ import { fsDrop, hostKey, hostOf } from '../places/filesystem';
 import { PERSP, perspCur } from '../places/perspectives';
 import { runCommand } from '../shell/view-commands';
 import { tagDrop } from '../views/navigator';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ selection and compact
 // Shift-drag on empty canvas draws a selection box; Shift-click a header or folder tab toggles an item.

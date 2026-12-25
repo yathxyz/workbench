@@ -18,7 +18,7 @@ import { askName } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { journalOpen, journalPerspBuild, journalStep, linkEntities, linkPerspBuild, linkPerspFrom, linkTargets,
   renderRanger } from '../views/navigator';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ---- perspectives (user, 09:36): a folder is a view of one relation. The manual relation is the stored one; another
 // perspective derives folders from a different relation and shows them with the same layout engine. While a derived

@@ -17,7 +17,8 @@ import { fsBase } from '../places/filesystem';
 import { activeNode } from '../shell/actions';
 import { askName, onCanvas } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ================================================================ PDFs on the canvas (F-A40)
 // A `pdf` card draws a PDF with pdf.js inside the page itself: a web card on the browser's viewer would hide the

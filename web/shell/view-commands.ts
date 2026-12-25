@@ -7,7 +7,8 @@ import { $, el } from '../core/dom';
 import { editorLayout } from '../views/editor-layout';
 import { LayoutMail, MAIL_INFO_TEXT, mailLabel, type MailInfo } from '../views/layout-mail';
 import { mapViews, viewById, watchViews, type BoardView } from '../views/registry';
-import { openView, openViewOn, VIEW, viewNavigation } from '../views/switch';
+import { openView, openViewOn } from '../views/switch';
+import { VIEW, viewNavigation } from '../views/visit';
 
 export type CommandName = `wb-${string}`;
 type TextArgument = { string: string; initial?: () => string; argument?: () => string | undefined };

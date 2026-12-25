@@ -4,7 +4,7 @@ import { frFinderBuffer } from '../pages/edwin';
 import { openCheckedFile } from '../views/checked-file';
 import { presentImageBuffer } from '../views/image-reports';
 import type { ViewContext } from '../views/registry';
-import { currentVisit } from '../views/switch';
+import { currentVisit } from '../views/visit';
 import { openPicker } from './palette';
 
 // A name in Ed.Store is not a path on edwind. A live buffer is identified by

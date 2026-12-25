@@ -19,7 +19,8 @@ import { activeNode } from '../shell/actions';
 import { keyContext } from '../shell/keyboard';
 import { onCanvas } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ================================================================ images and the clipboard on the canvas (F-A32)
 // An image pasted or dropped on the canvas is an `image` card. Served by wb-web, the bytes go to POST /api/blob and the

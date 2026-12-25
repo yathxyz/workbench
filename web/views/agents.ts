@@ -18,7 +18,7 @@ import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
 import { steerBox } from './steer';
-import { VIEW } from './switch';
+import { VIEW } from './visit';
 import { setMeshW, wireMeshGrip } from './tasks';
 
 // ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)

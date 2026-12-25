@@ -20,7 +20,8 @@ import { FOCUS } from '../places/focus';
 import { nativeConfirm } from '../shell/confirm';
 import { askName, onCanvas, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ viewport input: ink, pan, pinch, wheel
 // Touch: two fingers move the camera wherever they land, over cards too (the pinch zooms, both fingers pan); one

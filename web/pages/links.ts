@@ -9,7 +9,8 @@ import { roScrollTo } from './readonly';
 import { pageAnchors, pageState } from './text-doc';
 import { runCommand } from '../shell/view-commands';
 import { edOpen, openEditorJournal } from '../views/editor';
-import { pageText, refreshViews, VIEW } from '../views/switch';
+import { pageText, refreshViews } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ pages: [[links]], ((refs)), backlinks
 // The outliner keys, link faces and ((ref)) overlays are Edwin's (markdown-mode, edwin/scm/markdown.scm).

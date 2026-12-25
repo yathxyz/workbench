@@ -25,7 +25,8 @@ import { manualNodes, PERSP } from '../places/perspectives';
 import { nativeConfirm } from '../shell/confirm';
 import { edOpen, edSyncPage } from '../views/editor';
 import { editorLayout } from '../views/editor-layout';
-import { advanceViewNavigation, pageText, registerArtifactView, setView, syncArtifactViews, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
+import { pageText, registerArtifactView, setView, syncArtifactViews } from '../views/switch';
+import { advanceViewNavigation, VIEW, viewFocusIntent, viewNavigation } from '../views/visit';
 
 // ------------------------------------------------------------------ node operations
 export function viewCenterWorld() { return s2w(VW() / 2, VH() / 2); }

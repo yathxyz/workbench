@@ -16,8 +16,9 @@ import { runCommand } from '../shell/view-commands';
 import { meshFlat, meshName, meshOpen, meshRows, meshText } from './agents';
 import { edOpen } from './editor';
 import { addrOf } from './navigator';
-import { pages, pageText, setView, VIEW } from './switch';
+import { pages, pageText, setView } from './switch';
 import type { ViewContext } from './registry';
+import { VIEW } from './visit';
 
 // ------------------------------------------------------------------ graph view: pages and nodes as a link graph (Logseq-style)
 // A graph node: a board node, a folder, or a ghost for a link to no page.

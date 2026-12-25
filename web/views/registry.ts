@@ -3,7 +3,7 @@ import { registerViewDestination, type ViewCommandScope } from '../shell/view-co
 import type { sessionClient } from './sessions';
 import type { brainClient } from './brain';
 import { viewContext } from './context';
-import { advanceViewNavigation, VIEW } from './switch';
+import { advanceViewNavigation, VIEW } from './visit';
 
 export interface ViewContext {
   readonly signal: AbortSignal;

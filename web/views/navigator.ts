@@ -29,7 +29,8 @@ import { agentTreeTarget } from './agent-tree';
 import { ED, edOpen } from './editor';
 import { followFile } from './file-links';
 import { focusView, type ViewContext } from './registry';
-import { isJournal, pages, pageText, setView, VIEW, viewNavigation } from './switch';
+import { isJournal, pages, pageText, setView } from './switch';
+import { VIEW, viewNavigation } from './visit';
 
 // ------------------------------------------------------------------ navigator: ranger-style Miller columns over folders and files
 // Workspace folders and items, plus the files on each host.

@@ -3,9 +3,9 @@ import { PtyBackend } from '../cards/terminal';
 import { clipboardHeld } from '../core/dom';
 import { FR, live } from '../core/state';
 import { toast } from '../core/toast';
-import { viewFocusIntent, viewNavigation } from '../views/switch';
 import { leaderTarget } from './host-keys';
 import { viewCommands } from './view-commands';
+import { viewFocusIntent, viewNavigation } from '../views/visit';
 
 interface TerminalTarget {
   kind: 'terminal';

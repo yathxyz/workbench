@@ -26,7 +26,7 @@ import { installViewCommands, viewCommands } from './view-commands';
 import { installEditorNoteKeys } from '../views/editor-backlinks';
 import { installLayoutKeys } from '../views/layout-commands';
 import { G, graphSelect } from '../views/graph';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 import { PANE_W, setPaneW, toggleSide } from '../views/tasks';
 
 // Edwin calls this after its shipped Scheme and before the user's init.scm. Publish only once:

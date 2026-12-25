@@ -32,8 +32,9 @@ import type { CheckedFile } from '../views/checked-file';
 import { installImageReports } from '../views/image-reports';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
 import { viewsUnsaved } from '../views/registry';
-import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
+import { openView } from '../views/switch';
 import { validBrainId, validMarkdownId, validOrgId } from '../views/targets';
+import { advanceViewNavigation, VIEW, viewFocusIntent, viewNavigation } from '../views/visit';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file

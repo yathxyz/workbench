@@ -1,7 +1,7 @@
 import { clip, renderMailLinks } from '../cards/mail-links';
 import { mountPreparedMail, type MailFrame, type PreparedMail } from '../cards/mail';
 import { el, isolatedText, visibleControls } from '../core/dom';
-import { VIEW } from './switch';
+import { VIEW } from './visit';
 
 /** A message's headers as Edwin sends them: hostile one-line strings, shown as text only. */
 export interface MailInfo { readonly subject: string; readonly from: string; readonly date: string; readonly messageId: string }

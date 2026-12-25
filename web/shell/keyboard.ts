@@ -8,7 +8,7 @@ import { ringDone } from '../places/ring';
 import { ARR, arrangeDone, HINTS, hintsClose, hintsType, LEADER, leaderClose, leaderCurrent, leaderKey, leaderKeyName, leaderOpen } from './actions';
 import { cancelKeyDescription, readDescriptionKey } from './describe';
 import { invoke, keyEvent, keyName, leaderMap, macKeys, passKey } from './host-keys';
-import { advanceViewFocusIntent, VIEW, viewNavigation } from '../views/switch';
+import { advanceViewFocusIntent, VIEW, viewNavigation } from '../views/visit';
 
 // These DOM boundaries express ownership, not Workbench command bindings. In particular, keep
 // text editing and browser shortcuts native even when a lower layer binds the same character.

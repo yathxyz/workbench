@@ -26,7 +26,8 @@ import { askName, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edOpen } from '../views/editor';
 import { hashCancelRestore, lineFrom } from '../views/navigator';
-import { pageText, VIEW } from '../views/switch';
+import { pageText } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ mounting
 export function termTheme() {   // Modus tinted terminal colours, from the --ansi-* tokens in style.css

@@ -21,7 +21,7 @@ import { graphMesh, MESH_PANE, meshChanged, meshFlat, meshName, meshRender, OBS,
 import { renderRanger } from '../views/navigator';
 import { renderOutline } from '../views/outline';
 import { viewsUnsaved } from '../views/registry';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ connection state, alert bar, sessions (30 §0)
 export const backoff: (n: number) => number = n => { const d = Math.min(30000, 500 * 2 ** Math.min(n, 6)); return d / 2 + Math.random() * d / 2; };   // equal jitter
