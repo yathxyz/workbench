@@ -1139,6 +1139,12 @@ async fn what_agents_made_is_listed_and_its_owner_answers_it() {
         assert_eq!(settle(&web, &path, body).await, 400);
     }
     assert_eq!(settle(&web, &path, json!({})).await, 400);
+    // Another page in the owner's browser has their sign-in, but not this origin.
+    for origin in ["https://elsewhere.example", "null"] {
+        let body = json!({"cursor": "12"}).to_string();
+        let req = web.req("POST", &path).set("Origin", origin).body(body);
+        assert_eq!(req.send().await.status, 403, "{origin}");
+    }
     let bad = "/api/brain/artifacts/harbour";
     assert_eq!(settle(&web, bad, json!({"cursor": "12"})).await, 400);
     let without = start("no-hub-either", None);
