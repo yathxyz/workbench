@@ -75,6 +75,7 @@ class PromptState {
   private readonly card: PromptCard;
   constructor(card: PromptCard) { this.card = card; }
   get composerLocked() { return !!this.submission; }
+  get idle() { return !this.sending && !this.outbox.some(p => p.state === 'pending'); }
   get unconfirmed() { return !this.sending && this.composerLocked; }
   replacePromptEntry(old: PromptEntry, next?: PromptEntry) {
     const i = this.outbox.indexOf(old);
@@ -198,6 +199,8 @@ class PromptState {
     this.pausePromptQueue(); keep(); this.replacePromptEntry(entry);
     return true;
   }
+  // No answer is coming any more. That does not resolve a submission.
+  unanswered() { this.sending = false; }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
     if (retain && submission && target) this.outbox = [...this.outbox,
@@ -274,7 +277,7 @@ export class AcpBackend implements CardBackend {
   state(): SessionState | '' { return this.gone || this.missing ? 'exited' : ACP_STATES.has(this.sum?.state) ? this.sum!.state : ''; }
   stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
   promptable(): boolean { return !this.disposed && !this.parked && !this.dead && !this.restarting && !this.#ending && !this.#exited &&
-    !this.sum!.fault && this.sum!.acp?.activity === 'none' && !this.prompts.sending && !this.prompts.outbox.some(p => p.state === 'pending') && this.replayed && this.ws?.readyState === 1; }
+    !this.sum!.fault && this.sum!.acp?.activity === 'none' && this.prompts.idle && this.replayed && this.ws?.readyState === 1; }
   modeNow(): string { return this.modeSeen ?? (this.sum?.acp?.modeId || this.session.modes?.currentModeId || ''); }   // the agent's latest word wins
   mode(): string { return this.modeWanted ?? this.modeNow(); }
   private matchesViewer(s?: SessionSummary): boolean {
@@ -380,7 +383,7 @@ export class AcpBackend implements CardBackend {
     }
     else if (m.t === 'replayed') {
       this.seq = Math.max(this.seq, m.head || 0); this.replayed = true; this.unheld.clear(); this.syncStatus();
-      this.prompts.sending = false; this.schedule(); // replay ending without an echo does not resolve a submission
+      this.prompts.unanswered(); this.schedule(); // replay ending without an echo does not resolve a submission
     }
     else if (m.t === 'info') this.setInfo(m.info || {} as AcpInfo);
     else if (m.t === 'error') this.onError(m);
@@ -424,7 +427,7 @@ export class AcpBackend implements CardBackend {
       this.final = true; WAKE.delete(this); this.L.el.classList.remove('net-wait');
       if (ev.code === 1008 || ev.code === 1009) this.failed = 'connection closed: ' + (ev.code === 1009 ? 'message too big' : 'protocol error') + ' (' + ev.code + ')';
       else if (!this.missing && !this.gone && !this.failed) this.failed = 'connection closed';
-      this.prompts.sending = false;
+      this.prompts.unanswered();
       return this.schedule();
     }
     this.L.el.classList.add('net-wait'); WAKE.add(this); this.schedule();
@@ -442,7 +445,7 @@ export class AcpBackend implements CardBackend {
     this.retireComposer();
     this.gone = true; this.final = true; clearTimeout(this.timer); WAKE.delete(this); this.L.el.classList.remove('net-wait');
     try { this.ws?.close(); } catch {}
-    this.prompts.sending = false;
+    this.prompts.unanswered();
     this.schedule();
   }
   setInfo(info: AcpInfo) {
