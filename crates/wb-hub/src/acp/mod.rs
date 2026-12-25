@@ -361,6 +361,14 @@ pub struct RestoreFault {
     shared: Arc<Shared>,
 }
 
+impl RestoreFault {
+    /// Whether the session's record is there and its history is not.
+    pub fn no_history(&self) -> bool {
+        let io = (self.error.chain()).find_map(|e| e.downcast_ref::<io::Error>());
+        io.is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+    }
+}
+
 /// Seed from valid metadata even if the PTY namespace shadows it or its journal
 /// cannot be loaded. Defer quarantine until the seed is durable.
 pub async fn restore(
@@ -404,9 +412,14 @@ pub async fn restore(
 }
 
 pub async fn load_faulted(ctx: &Arc<Ctx>, fault: RestoreFault) -> io::Result<()> {
+    let no_history = fault.no_history();
     let RestoreFault { sid, error, shared } = fault;
     let (created_at, rx) = ctx.registry.register_faulted(&sid).await?;
-    let fault = load_failure(ctx, &sid, error).await;
+    let fault = if no_history {
+        format!("{error:#}") // The start has one line for all of these.
+    } else {
+        load_failure(ctx, &sid, error).await
+    };
     start(
         ctx.clone(),
         sid,

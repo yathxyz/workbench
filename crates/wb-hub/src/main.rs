@@ -276,6 +276,13 @@ async fn load_sessions(ctx: &Arc<Ctx>) -> anyhow::Result<()> {
         let (created_at, rx) = ctx.registry.register_faulted(&sid).await?;
         pty::start(ctx.clone(), sid, created_at, rx, Start::Faulted(fault));
     }
+    let no_history = acp_faults.iter().filter(|f| f.no_history()).count();
+    if no_history > 0 {
+        warn!(
+            sessions = no_history,
+            "agent sessions without their history file: only their records are left"
+        );
+    }
     for fault in acp_faults {
         acp::load_faulted(ctx, fault).await?;
     }
