@@ -268,9 +268,11 @@ export function registerConnection(): void {
   addEventListener('beforeunload', e => {
     const leaving = SAVE.leaving; SAVE.leaving = false;   // a page that stays asks again next time
     if (!leaving) saveNow();
-    if (frWarnBeforeUnload(leaving) || keptWarnBeforeUnload() || (!leaving && unsavedWork())) {
-      e.preventDefault(); e.returnValue = '';
-    }
+    // One line for each part of the page that can lose something.
+    const lost = frWarnBeforeUnload(leaving)
+      || keptWarnBeforeUnload()
+      || (!leaving && unsavedWork());
+    if (lost) { e.preventDefault(); e.returnValue = ''; }
   });
   $('#ask-form')!.addEventListener('submit', e => {
     e.preventDefault();
