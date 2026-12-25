@@ -40,15 +40,20 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
     await p.evaluate(() => { (window as any).__mailRan = []; addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('ran:')) (window as any).__mailRan.push(e.data); }); });
 
     // Evaluate in the page frame, as Edwin's H command will: HTML and INFO bound to variables.
-    const show = (html: string, info: [string, string][], form = '(wb-show-mail-html wb-test-mail-html wb-test-mail-info)') =>
-      p.evaluate(({ source, html, info, form }): Shown => {
+    // The frame has the focus: otherwise the mail is only offered (N111).
+    const show = async (html: string, info: [string, string][], form = '(wb-show-mail-html wb-test-mail-html wb-test-mail-info)') => {
+      await p.evaluate(async id => { const C = window.__canvas; await C.openView('canvas'); if (!C.live[id]?.frame) C.jumpNode(C.S.nodes[id]); }, source);
+      await p.waitForFunction(id => !!window.__canvas.live[id]?.frame, source);
+      return p.evaluate(({ source, html, info, form }): Shown => {
         const C = window.__canvas, L = C.FR.L;
+        C.live[source].frame.focus();
         return window.Ed.withFrame(C.live[source].frame, () => {
           L.set('wb-test-mail-html', html);
           L.set('wb-test-mail-info', L.listOf(info.map(([k, v]) => L.cons(L.intern(k), v))));
           try { L.resetOps(); return { result: L.ev(L.read(form)) }; } catch (e: any) { return { error: String(e?.message ?? e), kind: e?.kind }; }
         });
       }, { source, html, info, form });
+    };
     const mailTabs = () => p.locator('#v-editor-layout .layout-tab', { hasText: /^Mail: / });
     const info: [string, string][] = [['subject', 'Quarterly statement'], ['from', 'Example <news@example.org>'], ['date', 'Mon, 1 Jan 2024 00:00:00 +0000'], ['message-id', 'fixture@example.org']];
 
@@ -139,7 +144,7 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
       at(8).mismatch && at(8).buttons.length === 0 && /user name/.test(at(8).note) && at(8).host === 'Host: 127.0.0.1', at(8));
     const addressBox = await pane.locator('.mail-link').nth(9).locator('.mail-link-address').evaluate(e => ({ height: e.clientHeight, scrolls: e.scrollHeight > e.clientHeight }));
     check('Very long text is clipped; a very long address is shown in full in a bounded scrolling box, with its length; one over 8192 cannot be opened',
-      at(9).text.length <= 201 && at(9).text.endsWith('…') && at(9).address === `${R}/long?${longQuery} (${`${R}/long?${longQuery}`.length} characters)` &&
+      /^[^…]{200}… \(link text incomplete/.test(at(9).text) && at(9).address === `${R}/long?${longQuery} (${`${R}/long?${longQuery}`.length} characters)` &&
       addressBox.height <= 160 && addressBox.scrolls && at(9).buttons.length === 0 && /over 8192 characters; it is not reviewed, opened or copied/.test(at(9).note) && at(10).buttons[0] === 'Open…',
       [at(9).text.length, at(9).address.length, addressBox, at(9).note]);
     check('Bidi and control characters in link text are shown escaped, and the host it names is still found',
@@ -214,14 +219,17 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
       const wide = t.content.firstElementChild!;
       const deep = document.createElement('template');
       deep.innerHTML = `${`<span href="${R}/nested">`.repeat(450)}${'<br>'.repeat(400_000)}x${'</span>'.repeat(450)}`;
-      const spans = [...deep.content.querySelectorAll('span')];
+      const spans = [...deep.content.querySelectorAll('span')].map(element => ({ element, href: `${R}/nested` }));
+      // As the tab does it: the rows of one mail share a budget.
+      const list = document.createElement('ol'), rows = () => mail.renderMailLinks(document.createElement('h4'), list, spans,
+        { source: () => ({ kind: 'Message', name: '', id: '' }), permitted: () => false, life: () => new AbortController().signal });
       // The quickest of three runs of both: other work on the machine only ever adds time.
-      const { a, b, aMs, bMs } = [1, 2, 3].map(() => {
+      const { a, aMs, bMs } = [1, 2, 3].map(() => {
         const start = performance.now(), a = mail.mailLink({ element: wide, href: wide.getAttribute('href')! });
-        const middle = performance.now(), b = spans.map(element => mail.mailLink({ element, href: `${R}/nested` }));
-        return { a, b, aMs: middle - start, bMs: performance.now() - middle };
+        const middle = performance.now(); rows();
+        return { a, aMs: middle - start, bMs: performance.now() - middle };
       }).sort((x, y) => x.aMs + x.bMs - y.aMs - y.bMs)[0];
-      return { aMs, bMs, aNote: a.note, aAction: a.action, bIncomplete: b.every(l => l.incomplete) };
+      return { aMs, bMs, aNote: a.note, aAction: a.action, bIncomplete: list.children.length === 450 && [...list.children].every(row => (row as HTMLElement).dataset.incomplete === 'true') };
     }, { R });
     check('A and B: rows for a 900,000-recipient mailto: and 450 deeply nested labels take under 200 ms', cost.aMs + cost.bMs < 200 &&
       cost.aAction === 'none' && /not reviewed/.test(cost.aNote) && cost.bIncomplete, cost);
