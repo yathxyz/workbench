@@ -1149,6 +1149,59 @@ mod tests {
     }
 
     #[test]
+    fn a_question_to_the_owner_is_not_lost_under_work_it_left() {
+        let f = fx();
+        let tasks = left(&[("b1", "shell", "Full check")]);
+        let asks = |at| {
+            f.reg
+                .stops("here", stop(at, tasks.clone()), at)
+                .unwrap()
+                .asks
+        };
+        let turn = |at| {
+            f.hook(
+                at,
+                "UserPromptSubmit",
+                json!({"prompt": "the check goes on"}),
+            )
+        };
+        turn(T0);
+        f.task(20, "b1", "cargo", T0);
+        f.look(T0 + 1);
+        assert!(!asks(T0 + 1));
+        says(&f, "s-1", T0 + 2, Says::NeedsOwner, "Blue or green?", None).unwrap();
+        assert!(!asks(T0 + 3));
+        f.hook(T0 + 3, "Stop", tasks.clone());
+        // Another turn, begun by whatever, says nothing of the question.
+        turn(T0 + 10);
+        assert!(asks(T0 + 11));
+        f.hook(T0 + 11, "Stop", tasks.clone());
+        assert_eq!(f.is("s-1").0, Is::Working);
+        // Held back, it says that the question is still open.
+        f.hook(T0 + 12, "PreToolUse", json!({"tool_name": "Bash"}));
+        let same = (T0 + 13, T0 + 13);
+        f.reg.say("here/claude/s-1", None, None, same).unwrap();
+        let mut held = tasks.clone();
+        held["stop_hook_active"] = json!(true);
+        f.hook(T0 + 14, "Stop", held.clone());
+        assert_eq!(f.is("s-1"), (Is::NeedsYou, T0 + 2, some("Blue or green?")));
+        // One that does not answer is left alone in its next turn.
+        turn(T0 + 20);
+        assert!(asks(T0 + 21));
+        f.hook(T0 + 21, "Stop", held);
+        turn(T0 + 30);
+        assert!(!asks(T0 + 31));
+        f.hook(T0 + 31, "Stop", tasks.clone());
+        // Once it says something else, its work speaks for it again.
+        turn(T0 + 40);
+        assert!(asks(T0 + 41));
+        says(&f, "s-1", T0 + 42, Says::Waits, "the full check", None).unwrap();
+        f.hook(T0 + 43, "Stop", tasks.clone());
+        turn(T0 + 50);
+        assert!(!asks(T0 + 51));
+    }
+
+    #[test]
     fn what_a_stop_leaves_running_need_not_be_said() {
         let f = fx();
         let asks = |at, extra| {

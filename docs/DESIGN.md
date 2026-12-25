@@ -1802,6 +1802,7 @@ With no such session, or more than one, nobody is told.
 
 `POST /v1/declare/stop` tells a `Stop` hook whether to hold the turn back once and ask: when the row would say `turn_ended` by the same rules, with what this stop reports as left running.
 So it does not ask while work, a helper, a job in the queue or a loop younger than an hour goes on, but a watch without a process does not excuse it.
+One whose last word was that it needs its owner is asked in any case: the work it left can begin turn after turn, and its question, which counts for the turn it was said in, would be lost under `working`.
 Asking changes nothing.
 That a session was asked is read from the report of the next stop, whose `stop_hook_active` says that a hook held the turn back: without a word it is then `unsaid`, and it is not asked in the turn after.
 
