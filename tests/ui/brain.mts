@@ -176,7 +176,7 @@ export async function startBrain(token: string, loopback: string) {
       return json(r, 200, { results: results.slice(0, limit).map(({ id, kind, title, tags, trust, updated_at, body }) =>
         ({ id, kind, title, tags, trust, updated_at, snippet: q && q !== '*' ? body.split('\n', 1)[0] : null })) });
     }
-    if (method === 'GET' && path === '/v1/artifacts') return json(r, 200, { artifacts, counts: {}, more: false, seen: null, cursor: cursor() });
+    if (method === 'GET' && path === '/v1/artifacts') return json(r, 200, { results: artifacts, counts: {}, more: false, seen: null, cursor: cursor() });
     if (method === 'GET' && path === '/v1/catchup') return json(r, 200, { cursor: cursor(), more: false, changes: closings.map(({ id, title, at }) =>
       ({ at, node: { id, title, tags: ['closing-record'], acknowledged: null } })) });
     const closing = method === 'GET' && closings.find(n => path === '/v1/nodes/' + n.id);

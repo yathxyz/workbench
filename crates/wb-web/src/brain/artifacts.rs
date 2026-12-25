@@ -17,6 +17,8 @@ use crate::http::{ApiQuery, Body, Param};
 const ARTIFACTS: &str = "v1/artifacts";
 const ANSWERED: &str = "v1/artifacts/answered";
 const ACKNOWLEDGED: &str = "v1/catchup/acknowledged";
+/// Brain ends an answer at a size of its own; more than this many are not asked for.
+const PARTS: usize = 10;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -26,6 +28,7 @@ pub(super) fn routes() -> Router<AppState> {
 
 #[derive(Deserialize, Serialize)]
 struct List {
+    #[serde(rename(deserialize = "results"))]
     artifacts: Vec<Artifact>,
     more: bool,
     /// What the owner is shown with this list, for what they answer or acknowledge.
@@ -71,8 +74,30 @@ async fn list(
     ApiQuery(_): ApiQuery<NoQuery>,
 ) -> Result<Json<List>, Error> {
     let brain = configured(&app)?;
-    let url = brain.filtered_url(ARTIFACTS, [("limit", Some("200"))]);
-    Ok(Json(brain.send(brain.request(Method::GET, url)?).await?.1))
+    let part = async |offset: usize| -> Result<List, Error> {
+        let offset = offset.to_string();
+        let fields = [("limit", Some("200")), ("offset", Some(&*offset))];
+        let url = brain.filtered_url(ARTIFACTS, fields);
+        Ok(brain.send(brain.request(Method::GET, url)?).await?.1)
+    };
+    // The cursor stays the first one: what was written to while this read is refused then.
+    let mut list = part(0).await?;
+    let mut read = list.artifacts.len();
+    for _ in 1..PARTS {
+        if !list.more {
+            break;
+        }
+        let next = part(read).await?;
+        read += next.artifacts.len();
+        list.more = next.more;
+        // One that was written to meanwhile may have moved into this part.
+        for artifact in next.artifacts {
+            if !list.artifacts.iter().any(|a| a.id == artifact.id) {
+                list.artifacts.push(artifact);
+            }
+        }
+    }
+    Ok(Json(list))
 }
 
 #[derive(Deserialize)]

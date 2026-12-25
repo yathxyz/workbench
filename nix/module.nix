@@ -764,7 +764,7 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-acknowledge-token";
-        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only to say that the owner has read a finished session's closing record. Its client acts as the owner and may acknowledge. Null shows the records without a way to mark them as read.";
+        description = "Absolute path as a string (not a Nix path literal) to a second Brain bearer token file, loaded into wb-web with LoadCredential and used only for what the owner alone may say: that they have read a finished session's closing record, or have seen or answered a page or build. Its client acts as the owner and may acknowledge. Null shows the records without a way to mark them as read.";
       };
     };
 

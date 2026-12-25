@@ -1050,17 +1050,27 @@ async fn artifacts_upstream(
         }
         ("GET", "/v1/artifacts") => {
             assert!(says(FIRST));
-            assert_eq!(parts.uri.query(), Some("limit=200"));
+            // The first one was written to meanwhile, so it is in the second part too.
+            if parts.uri.query() == Some("limit=200&offset=1") {
+                let row = |id: &str, title: &str| {
+                    json!({"id": id, "title": title, "state": "current",
+                        "open": {"held": true}})
+                };
+                return Json(json!({"cursor": "13", "more": false,
+                    "results": [row(ID, "Map"), row(HELD_ID, "Old map")]}))
+                .into_response();
+            }
+            assert_eq!(parts.uri.query(), Some("limit=200&offset=0"));
             Json(
-                json!({"cursor": "12", "more": false, "seen": null, "counts": {"waits": 1},
-                "artifacts": [{"id": ID, "title": "Map", "about": null, "type": "page",
+                json!({"cursor": "12", "more": true, "seen": null, "counts": {"waits": 1},
+                "results": [{"id": ID, "title": "Map", "about": null, "type": "page",
                     "state": "waits", "question": "Grey or blue?", "why": null, "remark": null,
                     "state_by": {"actor": "never", "owner": false},
                     "replaces": [{"id": HELD_ID, "title": "Old map"}],
                     "project": "harbour", "version": null, "provider": "never",
                     "source": {"host": "never", "paths": ["never"], "commit": "never"},
                     "open": {"url": "https://pages.example/map"},
-                    "changed_at": UPDATED, "news": "new"}]}),
+                    "revision": 3, "changed_at": UPDATED, "news": "new"}]}),
             )
             .into_response()
         }
@@ -1102,6 +1112,9 @@ async fn what_agents_made_is_listed_and_its_owner_answers_it() {
     assert!(!list.json().to_string().contains("never"));
     let row = &list.json()["artifacts"][0];
     assert_eq!(list.json()["cursor"], "12");
+    assert_eq!(list.json()["more"], false);
+    assert_eq!(list.json()["artifacts"].as_array().unwrap().len(), 2);
+    assert_eq!(list.json()["artifacts"][1]["title"], "Old map");
     assert_eq!(row["question"], "Grey or blue?");
     assert_eq!(row["replaces"], json!([{"title": "Old map"}]));
     assert_eq!(row["open"]["url"], "https://pages.example/map");
