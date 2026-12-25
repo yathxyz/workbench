@@ -121,6 +121,10 @@ export function boardWriteHeaders(tag = BOARD_ETAG): Record<string, string> {
   if (boardScope) headers[BOARD_SCOPE_HEADER] = boardScope;
   return headers;
 }
+// Saves sent on the tag this tab has whose answer did not come: the server may hold any one of them. The first and the
+// latest are kept.
+const unanswered: string[] = [];
+const bare = (b: Board): string => JSON.stringify({ ...b, boardId: undefined });   // the server puts its own id on a board
 export function save(): void {
   if (!S || !BOOTED) return;
   if (SAVE.paused || verifying) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
@@ -131,7 +135,7 @@ export function save(): void {
   fetch(appPath('/api/board'), { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
     .then(async r => {
       if (r.status === 204) {
-        setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.pending = SAVE.again;
+        setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.pending = SAVE.again; unanswered.length = 0;
         if (SAVE.err) barClear('save'); SAVE.err = 0;
         if (FR.hold.size) frRelease(json);
         if (overwriteTag) { overwriteTag = null; dbFlush(); }
@@ -145,7 +149,7 @@ export function save(): void {
       }
       throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     })
-    .catch(e => { SAVE.err++; SAVE.again = false; bar('save', 'Board not saved: ' + e.message + '. Retrying…'); SAVE.retryT = setTimeout(save, backoff(SAVE.err)); netKick(); })
+    .catch(e => { if (!unanswered.includes(json) && unanswered.push(json) > 8) unanswered.splice(1, 1); SAVE.err++; SAVE.again = false; bar('save', 'Board not saved: ' + e.message + '. Retrying…'); SAVE.retryT = setTimeout(save, backoff(SAVE.err)); netKick(); })
     .finally(() => {
       SAVE.busy = false;
       if (SAVE.recheck !== null) { const e = SAVE.recheck; SAVE.recheck = null; void boardChanged(e || null); }
@@ -257,6 +261,15 @@ async function verifyBoard(approved?: string): Promise<void> {
     if (SAVE.pending) save();
     return;
   }
+  const served = bare(b.body!), own = unanswered.find(j => bare(JSON.parse(j)) === served);
+  if (own !== undefined) {   // this tab's own save: go on as if its answer had come
+    setBoardEtag(b.etag); SAVE.lastJson = own; unanswered.length = 0;
+    if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
+    if (SAVE.err) barClear('save'); SAVE.err = 0;
+    if (FR.hold.size) frRelease(own);
+    dbFlush(); save();
+    return;
+  }
   const json = serialize();
   if (approved || ((saveT !== null || SAVE.pending) && json !== SAVE.lastJson && !nothingToLose(json, b.body!))) {
     SAVE.paused = 'conflict'; return conflictBar(b.etag);
@@ -268,7 +281,7 @@ async function verifyBoard(approved?: string): Promise<void> {
   // nothingToLose() took their board as one that follows the renames this tab heard of; it is made to follow them here,
   // and saved.
   const was = FR.on ? frFollowMoves(b.body!) : new Map<string, string>();
-  boardAdopt(b.body!); setBoardEtag(b.etag);
+  boardAdopt(b.body!); setBoardEtag(b.etag); unanswered.length = 0;
   if (was.size) {
     const served: Board = JSON.parse(SAVE.lastJson!);
     for (const [id, buf] of was) { const n = served.nodes[id]; if (n?.kind === 'buffer') n.buf = buf; }

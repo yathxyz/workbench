@@ -1,5 +1,5 @@
 import { check, section, sleep, until } from '../shared.mts';
-import { barOf, boardFile, dpage, moveCard, puts, status, settled, tidied } from '../daemon.mts';
+import { api, barOf, boardFile, dpage, moveCard, puts, status, settled, tidied } from '../daemon.mts';
 
 // N98: the server wrote this tab's board, but the answer did not come through.
 await section('A save whose answer is lost', async () => {
@@ -22,5 +22,23 @@ await section('A save whose answer is lost', async () => {
       lost === 204 && onDisk && bar.key !== 'conflict' && boardFile()!.nodes[moved.id].x === later.x,
       JSON.stringify({ 'server answered': lost, onDisk, bar, 'board file': boardFile()!.nodes[moved.id].x, here: later.x, puts: await Promise.all(puts(t0).map(status)) }));
     if (bar.key === 'conflict') { await p.click('#bar .acts button:text-is("Overwrite with this tab")'); await settled(p); }
+
+    // The answer is lost again, and before this tab hears of its save another device changes the same board.
+    await settled(p); lost = 0; let theirs = 0;
+    await p.unroute('**/api/board');
+    await p.route('**/api/board', async r => {
+      if (r.request().method() !== 'PUT' || lost) return r.continue();
+      lost = (await r.fetch()).status();
+      const now = await api('/api/board'), board: Board = await now.json(); theirs = board.nodes[moved.id].y += 24;
+      const put = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': now.headers.get('ETag')! }, body: JSON.stringify(board) });
+      if (put.status !== 204) theirs = NaN;
+      await r.abort('connectionreset');
+    });
+    const mine = await moveCard(p, 24);
+    const warned = await until(async () => { const b = await barOf(p); return !b.hidden && b.key === 'conflict' && b; });
+    await sleep(1000); const kept = boardFile()!.nodes[moved.id];
+    check('N98: a real change by another device after a lost answer still shows the bar, and nothing is written over it', warned && kept.y === theirs && await p.evaluate(m => window.__canvas.S.nodes[m.id].x === m.x, mine),
+      JSON.stringify({ lost, bar: await barOf(p), theirs, 'board file': { x: kept.x, y: kept.y }, mine }));
+    if (warned) { await p.click('#bar .acts button:text-is("Overwrite with this tab")'); await settled(p); }
   } finally { await p.unroute('**/api/board'); await tidied(p); await p.close(); }
 });
