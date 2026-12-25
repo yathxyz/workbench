@@ -1,4 +1,4 @@
-import { SESS } from './connection';
+import { SESS } from './session-facts';
 import { INFO } from './rpc';
 import { AGENT_TOOLS, findNode, n0, pulse, str } from './tools';
 import { termLines } from '../canvas/camera';

@@ -1,4 +1,4 @@
-import { SESS } from '../board/connection';
+import { SESS } from '../board/session-facts';
 import { dirty } from '../board/persistence';
 import { cam, lastLod } from './camera';
 import { registerEdges, renderEdges, renderLinks } from './edges';

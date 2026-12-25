@@ -1,6 +1,7 @@
 import { boot } from './boot';
 import { boardChanged, boardReplaced, changed, save, SAVE, saveNow, unsavedWork } from './persistence';
 import { INFO, Rpc } from './rpc';
+import { latestSummary, notifySessions, RPC_LISTED, SESS, TOMBS } from './session-facts';
 import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
 import { ACP_BAD, AcpBackend, acpButton } from '../cards/agent';
@@ -76,25 +77,6 @@ function barRender() {
     const btn = el('button', '', label); btn.onclick = act; return btn;
   }));
 }
-// Session facts from /rpc: sessions replaces, session upserts, gone deletes and leaves a tombstone (§3.5.3).
-export const SESS: Record<string, SessionSummary> = {}, TOMBS = new Set<string>();
-// Whether the newest list on /rpc still has a session that /rpc has told of, by its id and createdAt. One known only from its own socket is not in here.
-export const RPC_LISTED = new Map<string, boolean>();
-const sessWatchers = new Set<{ refresh: () => void }>();
-let sessNotifyQueued = false;
-export function watchSessions(refresh: () => void, life: AbortSignal): void {
-  if (life.aborted) return;
-  const watcher = { refresh };
-  sessWatchers.add(watcher);
-  life.addEventListener('abort', () => sessWatchers.delete(watcher), { once: true });
-  refresh();
-}
-function notifySessions() {
-  if (sessNotifyQueued || !sessWatchers.size) return;
-  sessNotifyQueued = true;
-  // A full snapshot replaces the listing atomically for viewers, including an empty snapshot.
-  queueMicrotask(() => { sessNotifyQueued = false; for (const { refresh } of sessWatchers) refresh(); });
-}
 function sessChanged(sid: string): void { if (S?.nodes[sid]) { updateTitle(S.nodes[sid]); live[sid]?.backend?.refresh?.(); } if (MESH_PANE.node?.id === sid) live.$agents?.backend?.refresh?.(); clearTimeout((sessChanged as SessTimerFn).t); (sessChanged as SessTimerFn).t = setTimeout(sessShown, 250); }
 // The Folders tree, the outline and the navigator show each agent card's state (30 §1.6): redraw them only when one
 // changed, since a running card's info arrives every 500 ms and a redraw replaces the rows under the pointer.
@@ -107,21 +89,6 @@ export function sessShown(): void {
   if (shown === (sessShown as SessShownFn).last) return;
   (sessShown as SessShownFn).last = shown; renderTree();
   if (VIEW === 'outline') renderOutline(); else if (VIEW === 'ranger') renderRanger();
-}
-// /acp and /rpc preserve publication order separately, not relative to one another.
-// Compare only the same ACP incarnation. A later publication can report a recovered journal.
-export function latestSummary(previous: SessionSummary | null | undefined, next: SessionSummary): SessionSummary {
-  if (previous?.acp && next.acp && previous.sid === next.sid && previous.host === next.host && previous.createdAt === next.createdAt &&
-      next.updatedAt <= previous.updatedAt && next.acp.headSeq <= previous.acp.headSeq &&
-      (next.updatedAt < previous.updatedAt || next.acp.headSeq < previous.acp.headSeq)) return previous;
-  return next;
-}
-// wb-web adds the title to a publication and tells a new one on /rpc alone: of the same publication, that title is the later.
-export function acpSummary(previous: SessionSummary | null | undefined, next: SessionSummary): SessionSummary {
-  const told = SESS[next.sid];
-  if (told?.acp && next.acp && told.host === next.host && told.createdAt === next.createdAt &&
-      told.updatedAt === next.updatedAt && told.acp.headSeq === next.acp.headSeq) next = { ...next, title: told.title };
-  return latestSummary(previous, next);
 }
 export function sessPut(x: SessionSummary | undefined, previous = x && SESS[x.sid]): void {
   if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;

@@ -1,4 +1,4 @@
-import { RPC_LISTED, SESS, TOMBS } from '../board/connection';
+import { RPC_LISTED, SESS, TOMBS } from '../board/session-facts';
 import { boardBrowserKey, boardScope } from '../board/persistence';
 import { frSession } from '../pages/edwin';
 import { ACP_COMPOSERS } from './agent';

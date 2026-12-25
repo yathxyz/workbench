@@ -1,4 +1,4 @@
-import { SESS, watchSessions } from '../board/connection';
+import { SESS, watchSessions } from '../board/session-facts';
 import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
 import { AcpBackend, mountAcp } from '../cards/agent';

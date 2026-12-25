@@ -1,4 +1,5 @@
-import { backoff, NET, netKick, SESS, WAKE } from '../board/connection';
+import { backoff, NET, netKick, WAKE } from '../board/connection';
+import { SESS } from '../board/session-facts';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { activity } from '../canvas/camera';
