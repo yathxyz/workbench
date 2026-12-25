@@ -5,7 +5,7 @@
 - A task form with text in it is no longer thrown away when the view changes, by the browser's Back or by an agent that opens another view: it is there again when you come back to Tasks. Saving a task from **New…** leaves the line in quick capture alone.
 - The browser asks before the page closes or reloads while a held note or a task form has text that is not saved. When Edwin starts anew, the page waits with loading itself again until that text is saved or closed.
 - Review shows a card when Brain says that it is due, as a chat or an artifact does. A day begins at 04:00, a card answered with Again comes back in ten minutes and any other after one day at least, and grading a suspended card elsewhere brings it back. At the first start some cards come earlier or later than before. With nothing left to review, the next card appears by itself when it is due.
-- Undo in Review also takes back a suspend or a bury, not the grade before it. When Review has read that the card was reviewed elsewhere since, it says so and does nothing, also when the undo was still waiting to be sent.
+- Undo in Review also takes back a suspend or a bury, not the grade before it. When the card was reviewed elsewhere since, it says so and does nothing.
 - A held note no longer reports a conflict with its own save when you type on or go to another record while it is being saved.
 - Records shows the list again when the record that was open is gone, and says so in its place. The unsaved draft of a held note that is gone stays in the list until you discard it.
 - A held note that is an HTML page is shown to read and says why it cannot be edited here. It used to open in the editor, and no save of it could succeed.
