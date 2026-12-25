@@ -729,7 +729,7 @@ body.tree-open[data-view="canvas"] #tree-pane { display: flex; }
 .made { padding: 8px; line-height: 1.45; } .made + .made { border-top: 1px solid var(--line); } .made.waits { border-left: 3px solid var(--warn); padding-left: 6px; } .made.busy { opacity: .55; }
 .made p { margin: 0; overflow-wrap: anywhere; } .made-title { display: inline; padding: 0; border: 0; background: none; color: var(--fg); font: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
 :is(a, button).made-title { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; } .made-meta { color: var(--muted); overflow-wrap: anywhere; } .made-asks { font-weight: 500; }
-.made-place { font-family: var(--mono); font-size: 12px; user-select: text; } .made .tb { border: 1px solid var(--line); }
+.made-place { font-family: var(--mono); font-size: 12px; user-select: text; } :is(.made, .made-head) .tb { border: 1px solid var(--line); } .made-head .tb { margin: 4px 8px 0 0; }
 .made-all { max-width: 68ch; font: 13px/1.45 var(--ui); } .made-all summary { padding: 10px 0 4px; font-weight: 600; cursor: pointer; }
 .mesh-group { padding: 10px 8px 3px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mesh-side:has(#mesh-by-task:checked) .mesh-group { text-transform: none; }

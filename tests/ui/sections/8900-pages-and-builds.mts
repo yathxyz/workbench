@@ -56,7 +56,10 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await page.evaluate(() => { window.__canvas.setView('agents'); });
     await press('#mesh-made', 'wb-made-seen'); await settled(0);
     check('N115: “Seen” takes it off the news, and the way to all of them stays', brain.settled.at(-1) === brain.record.id + ' seen' && await page.isVisible('#mesh-made [data-command="wb-made-all"]'), brain.settled.join());
+    await page.evaluate(() => { if (document.body.classList.contains('side-open')) window.__canvas.toggleDockTerm(); });
     await page.setViewportSize({ width: 390, height: 844 });
+    // The whole list is still open, so here it hides the sessions and its own button.
+    await page.click('#mesh-detail .mesh-back');
     await press('#mesh-made', 'wb-made-all');
     check('N115: on a phone the list has the screen, and fits', await page.isVisible('.made-all') && !await page.isVisible('#mesh-list') && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.made-all .made')].every(e => e.scrollWidth <= e.clientWidth + 1)));
     await shot(page, 'pages-and-builds-phone');

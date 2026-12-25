@@ -52,9 +52,9 @@ function dateOf(r: Made): string {
 /* What waits for the owner, then what is new, changed or replaced. */
 const onTop = () => made.filter(r => r.state === 'waits' || r.news).sort((a, b) => Number(b.state === 'waits') - Number(a.state === 'waits') || time(b) - time(a));
 
-function button(label: string, command: CommandName, id: string, title: string): HTMLButtonElement {
+function button(label: string, command: CommandName, id: string | undefined, title: string): HTMLButtonElement {
   const b = el('button', 'tb', label);
-  b.type = 'button'; b.title = title; b.dataset.command = command; b.dataset.commandArg = id;
+  b.type = 'button'; b.title = title; b.dataset.command = command; if (id) b.dataset.commandArg = id;
   b.onclick = () => runCommand(command, id);
   return b;
 }
@@ -100,7 +100,7 @@ const signature = () => JSON.stringify([made, more, failure, [...busy], new Date
 /** The group above the sessions: what waits, what is new, and the way to all of them. */
 export function madeRender(): void {
   const box = $('#mesh-made'); if (!box) return;
-  const top = onTop(), now = signature(), all = button(`All ${made.length}${more ? '+' : ''} by state`, 'wb-made-all', '', 'Every page, film and build that agents made');
+  const top = onTop(), now = signature(), all = button(`All ${made.length}${more ? '+' : ''} by state`, 'wb-made-all', undefined, 'Every page, film and build that agents made');
   box.hidden = !made.length && !failure;
   if (now === drawn) return;
   drawn = now;
