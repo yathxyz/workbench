@@ -1,11 +1,11 @@
 import { boot } from './boot';
-import { boardChanged, changed, save, SAVE, saveNow, unsavedWork } from './persistence';
+import { boardChanged, boardReplaced, changed, save, SAVE, saveNow, unsavedWork } from './persistence';
 import { INFO, Rpc } from './rpc';
 import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
 import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, AcpBackend, acpButton } from '../cards/agent';
-import { agentDraftsUnsaved, dropStoredAgentDrafts, storeAgentDrafts } from '../cards/agent-drafts';
+import { agentDraftsUnsaved, dropDraftsOfGone, dropStoredAgentDrafts, storeAgentDrafts } from '../cards/agent-drafts';
 import { ACP_FOLD_CHOICES } from '../cards/agent-items';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
@@ -149,6 +149,7 @@ export const RPC_EVENTS: RpcEventHandlers = {
     for (const k of RPC_LISTED.keys()) RPC_LISTED.set(k, false);
     for (const x of m.sessions || []) RPC_LISTED.set(x.sid + ' ' + x.createdAt, true);
     (m.sessions || []).forEach(x => sessPut(x, was[x.sid]));
+    dropDraftsOfGone();
     for (const sid of ACP_FOLD_CHOICES.keys()) if (!SESS[sid]) {
       ACP_FOLD_CHOICES.delete(sid);
       const b = live.$agents?.backend;
@@ -295,7 +296,7 @@ export function registerConnection(): void {
       || keptWarnBeforeUnload()
       || labelUnsaved()
       || viewsUnsaved()
-      || agentDraftsUnsaved(leaving)
+      || agentDraftsUnsaved(leaving && !boardReplaced())
       || (!leaving && unsavedWork());
     if (lost) { e.preventDefault(); e.returnValue = ''; }
   });

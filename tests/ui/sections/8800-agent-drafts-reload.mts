@@ -23,6 +23,9 @@ async function start(sid: string) {
 const addCard = (p: Page, sid: string) => p.evaluate(({ sid, cwd }) => {
   window.__canvas.addNode({ id: sid, kind: 'acp', agent: 'stub', name: 'Kept drafts', cwd, x: 3000, y: 3000, w: 680, h: 490, _spawn: false });
 }, { sid, cwd: TMP });
+/* Whether the browser would ask before this page goes. The board is saved first: it asks for that too. */
+const asks = async (p: Page) => { await tidied(p); return p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; }); };
+const command = (p: Page, name: string, args: string[] = []) => p.evaluate(async ({ name, args }) => { await window.L.call(name, args); }, { name, args });
 const removeCard = async (p: Page, sid: string) => { await p.evaluate(id => { if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, sid); await tidied(p); };
 const openAgents = async (p: Page, sid: string) => {
   await p.evaluate(sid => window.__canvas.openView('agents', { kind: 'session', sid }), sid);
@@ -76,6 +79,46 @@ await stubSection('Words typed to an agent and not sent come back after a reload
     const other = await ta.inputValue();
     await p.unroute('**/api/board'); await reload();
     check('Another board in the same tab does not get them, and their own board still does', other === '' && await ta.inputValue() === 'for this board', { other, own: await ta.inputValue() });
+
+    // A sent prompt that was called back and then deleted.
+    const recall = (blocks: { type: string }[]) => p.evaluate(({ sid, blocks }) => window.__canvas.live[sid].backend.recallPrompt(blocks), { sid, blocks });
+    await ta.fill(''); await recall([{ type: 'text', text: 'called back' } as { type: string }]); await ta.fill('');
+    const emptied = await asks(p);
+    await recall([{ type: 'text', text: 'called back' } as { type: string }, { type: 'resource_link', name: 'notes', uri: 'file:///notes' } as { type: string }]); await ta.fill('');
+    check('A recalled prompt whose words were deleted counts only while it holds something else', !emptied && await asks(p), emptied);
+    await button('Keep draft').click(); await button('Drafts and queue').click(); await button('Remove draft').click(); await button('Close drafts').click();
+
+    // The card is mounted again, taken off or written in before its session has answered.
+    const slowly = async () => { g.hold = true; await tidied(p); await p.reload(); await booted(); await acpShow(p, sid); };
+    const answered = async () => { g.release(); await ready(); };
+    await ta.fill('while another tab moved the card'); await tidied(p); g.hold = true;
+    await p.evaluate(sid => {
+      const C = window.__canvas, b = JSON.parse(C.serialize()), { createdAt, host } = C.SESS[sid];
+      b.nodes[sid].sessionAttachment = { epoch: createdAt, host }; C.boardAdopt(b);
+    }, sid);
+    const unanswered = await p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; });
+    await p.reload(); await booted(); await answered();
+    check('Words of a card that another tab\'s board mounts again survive a reload before the session answers', unanswered && await ta.inputValue() === 'while another tab moved the card', { unanswered, text: await ta.inputValue() });
+
+    await ta.fill('taken off and back'); await slowly();
+    await command(p, 'wb-card-remove', [sid]);
+    const orphaned = await asks(p);
+    await command(p, 'wb-selection-undo-remove'); g.release();
+    const back = await acpIdle(p, sid, 10000);
+    check('Words of a card that is removed before its session answers go with it, and Undo brings them back', !orphaned && await ta.inputValue() === 'taken off and back', { orphaned, text: await ta.inputValue() });
+    if (!back) { await removeCard(p, sid); await addCard(p, sid); await ready(); }
+    // A card that came out of Undo has its field open at once.
+    await command(p, 'wb-card-remove', [sid]); await command(p, 'wb-selection-undo-remove'); await ready();
+
+    await ta.fill('the first words'); await slowly();
+    await ta.fill('the second words'); await slowly();
+    await ta.fill('the third words'); await answered();
+    if (await button('Drafts and queue').isVisible()) await button('Drafts and queue').click();
+    check('What is typed before the session answers stays in the field, and the words from before are drafts put aside',
+      await ta.inputValue() === 'the third words' && await row('the first words').getByText('Draft', { exact: true }).isVisible() && await row('the second words').getByText('Draft', { exact: true }).isVisible() && !prompts().length,
+      { field: await ta.inputValue(), rows: await card.locator('.ag-prompt-entry').allInnerTexts() });
+    for (const text of ['the first words', 'the second words']) if (await row(text).isVisible()) await button('Remove draft', row(text)).click();
+    await ta.fill('');
 
     // A draft put aside, and the big editor.
     await ta.fill('put aside'); await button('Keep draft').click();
@@ -173,8 +216,9 @@ await stubSection('Words typed to an agent and not sent come back after a reload
     await inPanel.fill(''); await button('Close session tab', panel).click();
     await p.evaluate(() => window.__canvas.openView('canvas'));
 
-    // The session is another one after the reload.
-    await acpShow(p, sid); await ta.fill('for the first session'); await tidied(p);
+    // The session is another one after the reload. The card is a new one: one out of Undo stays with its session.
+    await removeCard(p, sid); await addCard(p, sid); await ready();
+    await ta.fill('for the first session'); await tidied(p);
     await p.goto('about:blank');
     const old = (await sessions()).find(s => s.sid === sid)!.createdAt;
     await forgetFixtureSession(sid); await start(sid);
@@ -183,6 +227,18 @@ await stubSection('Words typed to an agent and not sent come back after a reload
       (await sessions()).find(s => s.sid === sid)!.createdAt !== old && await ta.inputValue() === '' && !await drafts.isVisible());
     await reload();
     check('and they are not stored any longer', !await p.evaluate(() => (window as Marked).storedAtStart!.some(([, v]) => v.includes('for the first session'))));
+
+    // The session is gone after the reload, and nothing took its place.
+    await openAgents(p, sid); await viewer.fill('for nobody any more');
+    await p.evaluate(() => window.__canvas.openView('canvas')); await removeCard(p, sid);
+    await p.goto('about:blank'); await forgetFixtureSession(sid);
+    g.rpcDrop = m => m.t === 'sessions';
+    await p.goto(ORIGIN + '/'); await booted();
+    const unknown = await asks(p);
+    g.rpcDrop = () => false;
+    await p.reload(); await booted();
+    const listed = await until(async () => !await asks(p), 20000);
+    check('Words for a session that is gone are let go once the hub has listed its sessions, and not before', unknown && !!listed, { unknown, listed });
   } finally {
     await removeCard(p, sid); await p.close();
     await forgetFixtureSession(sid);
@@ -208,19 +264,39 @@ await stubSection('The browser asks before a tab with words for an agent closes 
   const P = await dpage();
   try {
     await addCard(P, sid); await tidied(P);
-    const asks = async (name: string, write: (p: Page) => Promise<unknown>, wanted = 'beforeunload') => { const got = await closing(write); check(name, got === wanted, got); };
-    await asks('Closing the tab asks nothing while a card is empty', async () => {}, 'closed');
-    await asks('Closing the tab asks while a card has words that are not sent', p => field(p).fill('close to being lost'));
-    await asks('and while they are in the prompt editor', async p => {
+    const closes = async (name: string, write: (p: Page) => Promise<unknown>, wanted = 'beforeunload') => { const got = await closing(write); check(name, got === wanted, got); };
+    await closes('Closing the tab asks nothing while a card is empty', async () => {}, 'closed');
+    await closes('Closing the tab asks while a card has words that are not sent', p => field(p).fill('close to being lost'));
+    await closes('and while they are in the prompt editor', async p => {
       await button(p, 'Edwin').click();
       await card(p).locator('.ag-editor-host .ed-input').focus(); await p.keyboard.type('close to being lost');
     });
-    await asks('and while a card has only a draft that was put aside', async p => { await field(p).fill('put aside'); await button(p, 'Keep draft').click(); });
-    await asks('and while words were left behind in Agents', async p => {
+    await closes('and while a card has only a draft that was put aside', async p => { await field(p).fill('put aside'); await button(p, 'Keep draft').click(); });
+    await closes('and while words were left behind in Agents', async p => {
       await openAgents(p, sid); await p.locator('#mesh-detail .ag-in textarea').fill('left in Agents');
       await p.evaluate(() => window.__canvas.openView('canvas'));
     });
-    await asks('and nothing once the words were removed', async p => { await field(p).fill('changed my mind'); await field(p).fill(''); }, 'closed');
+    // The reset is answered here and never reaches the server: the other sections go on with this board.
+    const p = await dpage();
+    try {
+      if (!await acpIdle(p, sid)) throw new Error('The card is not idle');
+      await openAgents(p, sid); const words = p.locator('#mesh-detail .ag-in textarea'); await words.fill('left before a reset');
+      await p.evaluate(() => window.__canvas.openView('canvas')); await tidied(p);
+      await p.route('**/api/board', r => r.request().method() === 'PUT' ? r.fulfill({ status: 204 }) : r.fallback());
+      const answer = Promise.race([
+        p.waitForEvent('dialog', { timeout: 0 }).then(async d => { const type = d.type(); await d.dismiss(); return type; }),
+        p.waitForEvent('framenavigated', { timeout: 0 }).then(() => 'loaded'),
+      ]);
+      await p.evaluate(() => { void window.L.call('wb-board-reset'); });
+      await p.locator('dialog.host-confirm').getByRole('button', { name: 'Reset board', exact: true }).click();
+      const got = await answer;
+      check('A reset of the board asks before it loads the new board over words left in Agents', got === 'beforeunload', got);
+      if (got === 'beforeunload') {
+        await openAgents(p, sid);
+        check('and who stays still has them', await words.inputValue() === 'left before a reset');
+      }
+    } finally { await p.close(); }
+    await closes('and nothing once the words were removed', async p => { await field(p).fill('changed my mind'); await field(p).fill(''); }, 'closed');
   } finally {
     await removeCard(P, sid); await P.close();
     await forgetFixtureSession(sid);

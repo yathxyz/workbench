@@ -2,7 +2,7 @@ import { SESS, TOMBS } from '../board/connection';
 import { boardBrowserKey, boardScope } from '../board/persistence';
 import { frSession } from '../pages/edwin';
 import { ACP_COMPOSERS } from './agent';
-import { type AcpComposerDraft, hasComposerDraft, type PromptTarget } from './agent-prompts';
+import { type AcpComposerDraft, hasComposerDraft, joinDrafts, type PromptTarget } from './agent-prompts';
 
 // ---- what was written to an agent and not sent (F-A68)
 // A session can have a composer in each of these places, with words of its own.
@@ -14,7 +14,9 @@ const keyOf = (place: ComposerPlace, t: PromptTarget) => JSON.stringify([place, 
 const storageKey = () => boardBrowserKey('agent-drafts');
 
 export function leaveDraft(place: ComposerPlace, target: PromptTarget, draft: AcpComposerDraft): void {
-  if (hasComposerDraft(draft)) away.set(keyOf(place, target), { place, target, draft });
+  if (!hasComposerDraft(draft)) return;
+  const key = keyOf(place, target);
+  away.set(key, { place, target, draft: joinDrafts(away.get(key)?.draft, draft) });
 }
 export function takeDraft(place: ComposerPlace, target: PromptTarget): AcpComposerDraft | undefined {
   const key = keyOf(place, target), held = away.get(key);
@@ -24,6 +26,16 @@ export function takeDraft(place: ComposerPlace, target: PromptTarget): AcpCompos
 
 // A session that was forgotten or replaced takes no words any more, and its composer shows none.
 const over = ({ sid, epoch, source }: PromptTarget) => TOMBS.has(sid + ' ' + epoch) || !!SESS[sid] && (SESS[sid].createdAt !== epoch || SESS[sid].host !== source);
+// What waits for the session of card SID to answer: the card is taken off the board before that.
+export function takeWaitingDraft(sid: string): AcpComposerDraft | undefined {
+  let draft: AcpComposerDraft | undefined;
+  for (const [key, h] of away) if (h.place === 'card' && h.target!.sid === sid) { away.delete(key); if (!over(h.target!)) draft = h.draft; }
+  return draft;
+}
+// The hub is up and has listed its sessions: words for one that is not among them have nowhere to go.
+export function dropDraftsOfGone(): void {
+  for (const [key, { target }] of away) if (!SESS[target!.sid] || over(target!)) away.delete(key);
+}
 function held(): Held[] {
   const all = [...away.values()].filter(h => !over(h.target!));
   for (const b of ACP_COMPOSERS.values()) {

@@ -1,7 +1,8 @@
 import { boardBrowserKey, boardScope } from '../board/persistence';
 import { store } from '../core/dom';
 import { AcpBackend } from './agent';
-import { type AcpComposerDraft, hasComposerDraft } from './agent-prompts';
+import { leaveDraft, takeWaitingDraft } from './agent-drafts';
+import { type AcpComposerDraft, hasComposerDraft, joinDrafts } from './agent-prompts';
 import { PtyBackend } from './terminal';
 
 export interface RemovedCardSession {
@@ -36,10 +37,20 @@ function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
   if (boardScope && Number.isSafeInteger(a.epoch) && a.epoch >= 0) return boardBrowserKey('adopted-draft:') + JSON.stringify([a.host, sid, a.epoch]);
 }
 
-export function rememberAdoptedDraft(n: BoardNode, L?: LiveEntry): void {
+// What goes with a card. Before its session has answered, the words from before a reload are not in it yet, and
+// they alone name that session.
+function carried(sid: string, b: AcpBackend) {
+  const waiting = takeWaitingDraft(sid), t = waiting?.target;
+  return { attachment: b.removalAttachment() ?? (t ? { epoch: t.epoch, host: t.source } : null), draft: joinDrafts(waiting, b.composerDraft()) };
+}
+
+// STAYS: the adopted board has the card too, and it is only mounted again.
+export function rememberAdoptedDraft(n: BoardNode, stays: boolean, L?: LiveEntry): void {
   const b = L?.backend;
   if (n.kind !== 'acp' || !(b instanceof AcpBackend)) return;
-  cacheCardDraft(n.id, b.removalAttachment(), b.composerDraft());
+  const { attachment, draft } = carried(n.id, b);
+  if (stays && !b.gone && draft.target) leaveDraft('card', draft.target, draft);
+  else cacheCardDraft(n.id, attachment, draft);
 }
 
 function cacheCardDraft(sid: string, a: BoardSessionAttachment | null, draft: AcpComposerDraft): void {
@@ -122,9 +133,9 @@ export function captureCardSession(n: BoardNode, L?: LiveEntry): RemovedCardSess
   if (n.kind !== 'term' && n.kind !== 'acp') return;
   const b = L?.backend;
   if (b instanceof AcpBackend) {
-    const attachment = b.removalAttachment(), draft = b.composerDraft();
-    cacheCardDraft(n.id, attachment, draft);
-    return { attachment, draft };
+    const saved = carried(n.id, b);
+    cacheCardDraft(n.id, saved.attachment, saved.draft);
+    return saved;
   }
   if (b instanceof PtyBackend) {
     rememberDetachedPty(b);

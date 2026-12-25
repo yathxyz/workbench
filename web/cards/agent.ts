@@ -16,7 +16,7 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
 import { setView, VIEW, viewNavigation } from '../views/switch';
-import { type AcpComposerDraft, hasPrompt, type PromptBody, promptButton, type PromptEntry, type PromptSource, type PromptTarget, promptTargetLabel,
+import { type AcpComposerDraft, draftEntries, hasPrompt, type PromptBody, promptButton, type PromptEntry, type PromptSource, type PromptTarget, promptTargetLabel,
   recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
 import { type ComposerPlace, takeDraft } from './agent-drafts';
 import { PromptState } from './agent-prompt-state';
@@ -191,11 +191,10 @@ export class AcpBackend implements CardBackend {
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
       this.sessionHost = info.host;
       // Do not claim or display a detached draft before validating its endpoint.
-      if (this.incarnationActions && !hasPrompt(this.promptBody()) && !this.editor && !this.prompts.outbox.length) {
+      if (this.incarnationActions) {
         const adopted = this.attachment && takeAdoptedDraft(this.n.id, this.attachment);
         const target = this.promptTarget();
-        const draft = takeRestoredDraft(this.n) ?? adopted ?? (target && takeDraft(this.place, target));
-        if (draft) this.restoreComposer(draft);
+        for (const draft of [target && takeDraft(this.place, target), takeRestoredDraft(this.n) ?? adopted]) if (draft) this.takeBack(draft);
       }
       const gap = m.from > this.seq + 1;
       if (gap) {
@@ -602,6 +601,11 @@ export class AcpBackend implements CardBackend {
       try { frRetireDraftBuffer(ed.buf, version); } finally { ed.root.remove(); this.editorAvailability(); }
     }
     if (!this.disposed) { if (send) this.submit(); if (returnFocus) this.L.ta.focus(); this.schedule(); }
+  }
+  // Words from before go into an empty composer; beside words that were typed since, they are drafts put aside.
+  private takeBack(draft: AcpComposerDraft) {
+    if (!hasPrompt(this.promptBody()) && !this.editor && !this.prompts.outbox.length) this.restoreComposer(draft);
+    else this.prompts.restore({ text: '', target: draft.target, outbox: draftEntries(draft) });
   }
   private restoreComposer(draft: AcpComposerDraft) {
     if (!this.prompts.restore(draft)) return;
