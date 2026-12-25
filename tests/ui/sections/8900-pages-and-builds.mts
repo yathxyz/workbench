@@ -76,5 +76,12 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await page.click('#mesh-detail .mesh-back');
     check('N115: and Back leads to the sessions', await page.isVisible('#mesh-list') && !await page.$('.made-all'));
     check('N115: which keep their height on the phone too', await roomy() === true, String(await roomy()));
+    // Older pages are told of all at once: Brain counts none of them as news.
+    for (let n = 10; n < 80; n++) brain.artifacts.push(thing(n, `Older page ${n}`, 'unjudged', n, { url: `https://pages.example/${n}` }));
+    await page.reload(); await until(() => page.evaluate(() => window.__canvas?.BOOTED && window.__perf?.frame?.ready), 30000); await page.evaluate(() => { window.__canvas.setView('agents'); });
+    await until(() => page.$eval('#mesh-made', e => /All 78 by state/.test(e.textContent || '')), 8000);
+    check('N115: many that nobody has judged do not come on top', !(await texts('#mesh-made')).length, JSON.stringify(await texts('#mesh-made')));
+    await press('#mesh-made', 'wb-made-all');
+    check('N115: they are all in the whole list, before the folded ones', (await heads()).slice(-4).join() === 'Not judged (70),Half done (1),Replaced (1) folded,Parked (1) folded' && (await texts('.made-all')).length === 78, (await heads()).join());
   } finally { await page.close(); }
 }));
