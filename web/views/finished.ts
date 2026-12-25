@@ -11,7 +11,7 @@ import { OBS } from './sessions';
 
 // The sessions that finished, until their owner has read the closing record, and those
 // that ended without one (F-A57).
-interface Finished { id: string; at: string; number: string | null; name: string; result: string; needs: string; open: string; text: string; apart: boolean }
+interface Finished { id: string; at: string; number: string | null; name: string; summary: { label: string; text: string }[]; result: string; needs: string; open: string; text: string; apart: boolean }
 type Row = { id: string; at: number; number: string; name: string; note?: Finished; last?: string };
 
 const REFRESH = 60_000;
@@ -61,7 +61,7 @@ function build(r: Row): HTMLElement {
   form.append(text, send);
   form.onsubmit = e => { e.preventDefault(); if (text.value.trim()) void settle(r.id, text.value.trim()); };
   text.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); form.hidden = true; $('[data-command="wb-finished-go-on"]', row)!.focus(); } };
-  main.append(head, el('p', 'fin-result'), el('p', 'fin-open'), el('p', 'fin-needs'), acts, form);
+  main.append(head, el('dl', 'fin-points'), el('p', 'fin-result'), el('p', 'fin-open'), el('p', 'fin-needs'), acts, form);
   row.append(el('i', 'dot'), main);
   return row;
 }
@@ -70,7 +70,16 @@ function fill(row: HTMLElement, r: Row): void {
   const { note } = r;
   put('.num', r.number); put('b', r.name); put('.fin-at', ago(r.at));
   put('.fin-result', note ? note.result : 'Ended without a record.' + (r.last ? ` Its last words: “${r.last}”` : ''));
-  put('.fin-open', note ? 'Open: ' + (note.open || 'nothing.') : ''); put('.fin-needs', note ? 'Needs you: ' + (note.needs || 'nothing.') : '');
+  // Its labelled summary says what is open and what the owner does first.
+  const summary = note?.summary || [], older = !!note && !summary.length, step = summary.find(p => p.label === 'Your step');
+  const nothing = (text = '') => /^(nothing\.?)?$/i.test(text), points = $('.fin-points', row)!, says = JSON.stringify(summary);
+  if (points.dataset.says !== says) {
+    points.dataset.says = says;
+    points.replaceChildren(...summary.map(p => {
+      const line = el('div', p === step && !nothing(p.text) ? 'you' : ''); line.append(el('dt', '', p.label), el('dd', '', p.text)); return line;
+    }));
+  }
+  put('.fin-open', older ? 'Open: ' + (note.open || 'nothing.') : ''); put('.fin-needs', older || note?.needs && nothing(step?.text) ? 'Needs you: ' + (note.needs || 'nothing.') : '');
   $('.fin-needs', row)!.classList.toggle('you', !!note?.needs);
   row.classList.toggle('on', openNote === r.id);
 }
