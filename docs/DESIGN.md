@@ -493,7 +493,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
 | `PTY_INPUT_FRAME` | 1 MiB | `bad_request` (the web splits larger browser input) |
 | `PTY_INPUT_QUEUE` | 8 MiB | drop the message, `input_overflow` |
 | `PTY_RING` | 1 MiB per PTY session | the oldest bytes fall out; resume falls back to the snapshot |
-| `CONN_QUEUE` | 4 MiB per connection | close the connection. An event is admitted whatever its size when the queue is empty. Replies are always admitted. |
+| `CONN_QUEUE` | 4 MiB of queued events per connection | close the connection. An event is admitted whatever its size when no other is queued. Replies are always admitted and do not count. |
 | `ACP_REPLAY_MAX` | 4 MiB | truncate the oldest events (`truncated:true`); also the largest merged chunk event (§3.4.4) |
 | `PROMPT_MAX` | 8 MiB | `bad_request` |
 | `ACP_CONFIG_MAX` | 16 initial configuration entries, with distinct ids | hub `bad_request`; API 400 "bad body", before spawn |
@@ -527,12 +527,12 @@ Otherwise, when a request fails several checks, the first in this list applies:
 
 **Slow-consumer policy:**
 - The PTY reader never waits for viewers.
-- Live events are queued per connection without awaiting. If one would take the queue past `CONN_QUEUE`, the hub closes that connection. The web closes the matching browser socket, and the frontend reconnects:
+- Live events are queued per connection without awaiting. If one would take the queued events past `CONN_QUEUE`, the hub closes that connection. The web closes the matching browser socket, and the frontend reconnects:
   - a PTY resumes from the ring or gets a snapshot;
   - an ACP card resumes from `since`.
-- Replies are always admitted. The hub stops reading a connection's requests while its queue is at the cap, so replies are bounded too.
-- Replay is paced: each replayed event, and `acp.replayed`, waits until the queue has room.
-- Live events that arrive during a replay wait in a per-connection backlog with its own `CONN_QUEUE` cap (an empty backlog admits one event of any size). Overflowing the backlog closes the connection. The backlog is released only after the writer has drained the replay from the queue. Queue and backlog together can therefore hold up to 2 × `CONN_QUEUE`.
+- Replies are always admitted. The hub takes no further request from a connection while its whole queue, replies and events together, is at the cap, so replies are bounded too: at most `REQS_IN_FLIGHT` + 1 of them can still come on top.
+- Replay is paced: each replayed event, and `acp.replayed`, waits until the whole queue has room.
+- Live events that arrive during a replay wait in a per-connection backlog with its own `CONN_QUEUE` cap (an empty backlog admits one event of any size). Overflowing the backlog closes the connection. The backlog is released only after the writer has drained the replay from the queue. The backlog comes on top of what the queue may hold.
 - The hub writer may send consecutive queued lines together; a blocked write keeps all but its current line charged to the queue.
 - On `/acp` and `/pty`, the web may flush already available output frames together, without changing frame boundaries or waiting for another message.
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use common::{CANARIES, Client, Hub, eventually, running, signal, wait_gone};
 use rustix::process::Signal;
 use serde_json::{Value, json};
-use wb_proto::limits::{MAX_LINE, SNAPSHOT_EVERY};
+use wb_proto::limits::{CONN_QUEUE, MAX_LINE, SNAPSHOT_EVERY};
 
 /// Adds a shell entry to a test config.
 fn with_shell(cfg: &mut Value, name: &str, paths: &[&str]) {
@@ -1372,4 +1372,82 @@ fn a_forget_that_cannot_delete_the_files_is_an_error_and_keeps_the_session() {
     hub.restart();
     let list = hub.connect().ok(json!({"t": "list"}));
     assert_eq!(list["sessions"], json!([]), "{list}");
+}
+
+/// A terminal with a coloured scrollback whose replay is larger than `CONN_QUEUE`. Told
+/// to go on, it writes far more than that.
+fn dense(hub: &Hub, c: &mut Client) -> Value {
+    let (cols, rows) = (190, 1100);
+    let mut text = String::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let (g, b) = (100 + r % 100, 100 + c % 100);
+            text += &format!("\x1b[38;2;200;{g};{b}mx");
+        }
+        text += "\x1b[m\r\n";
+    }
+    let file = hub.dir.join("colours");
+    fs::write(&file, text).unwrap();
+    let script = format!(
+        "cat {}; echo DONE$((40+2)); read; \
+         for i in $(seq 40); do yes | head -c 204800; sleep 0.05; done; exec sleep 1000",
+        file.display()
+    );
+    let open = json!({"t": "pty.open", "sid": "dense", "cols": cols, "rows": 24});
+    let mut spawn = open.clone();
+    spawn["spawn"] = json!({"argv": ["bash", "-c", script]});
+    c.ok(spawn);
+    c.output_until("dense", "DONE42");
+    open
+}
+
+#[test]
+fn a_replay_larger_than_the_queue_can_be_attached() {
+    let hub = Hub::start();
+    let open = dense(&hub, &mut hub.connect());
+    for _ in 0..10 {
+        // `fg` follows the reply at once.
+        let mut d = hub.connect();
+        let reply = d.ok(open.clone());
+        assert!(reply["replay"].to_string().len() > CONN_QUEUE);
+        d.until("the event after it", |m| m["t"] == "pty.fg");
+        d.ok(json!({"t": "list"}));
+    }
+}
+
+#[test]
+fn a_client_that_does_not_read_cannot_fill_the_hubs_memory() {
+    let hub = Hub::start();
+    let mut c = hub.connect();
+    let mut open = dense(&hub, &mut c);
+    let rss = || {
+        let status = fs::read_to_string(format!("/proc/{}/status", hub.pid())).unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        let kib = line.split_whitespace().nth(1).unwrap();
+        kib.parse::<usize>().unwrap() / 1024
+    };
+    let before = rss();
+    // Half a gigabyte of answers, none of which it reads.
+    let mut d = hub.connect();
+    for rid in 900..1000 {
+        open["rid"] = json!(rid);
+        d.send(&open);
+    }
+    let mut last = 0;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = rss();
+        if now > before && now.abs_diff(last) < 2 {
+            break;
+        }
+        last = now;
+    }
+    assert!(last < before + 150, "{before} MiB, then {last} MiB");
+    // Events still close it, and `c`, which does not read either.
+    c.input("dense", "\r");
+    eventually(Duration::from_secs(60), "both connections closed", || {
+        let list = hub.connect().ok(json!({"t": "list"}));
+        list["sessions"][0]["viewers"] == 0
+    });
+    assert!(rss() < before + 150, "{before} MiB, then {} MiB", rss());
 }
