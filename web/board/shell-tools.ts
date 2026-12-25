@@ -1,4 +1,4 @@
-import { ask, SESS } from './connection';
+import { SESS } from './connection';
 import { INFO } from './rpc';
 import { AGENT_TOOLS, findNode, n0, pulse, str } from './tools';
 import { termLines } from '../canvas/camera';
@@ -13,6 +13,7 @@ import { freeSpot } from '../pages/links';
 import { allHosts, fsHostId, hFetch, hostByName, hostByUrl, HOSTCONN, processHost } from '../places/filesystem';
 import { FOCUS, focusOpen } from '../places/focus';
 import { ovlOff } from '../places/ring';
+import { ask } from '../shell/ask';
 import { MODE } from '../shell/chrome';
 import { cmd } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';

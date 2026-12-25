@@ -1,4 +1,3 @@
-import { ask } from '../board/connection';
 import { dirty, OVL, viewSave } from '../board/persistence';
 import { animateTo, cam, camTarget, cancelCardFlight, lastLod, leaveFocus, pushHistory, s2w, w2s } from './camera';
 import { activate, deactivate, mount, mountRestored, renderTree, updateAllTitles } from './cards';
@@ -13,7 +12,7 @@ import { pdfClose, pdfJumpQuote, pdfSel } from '../cards/pdf';
 import { captureCardSession, restoreCardSession } from '../cards/session-undo';
 import { PtyBackend, quietPty, shellName } from '../cards/terminal';
 import { clamp, el, MOTION, reduceMotion, uid } from '../core/dom';
-import { activeId, BOOTED, childrenOf, clean, focusedBuf, FR, live, nodesEl, pathOf, S, setFocusedBuffer, VH, VW } from '../core/state';
+import { activeId, BOOTED, childrenOf, clean, focusedBuf, FR, live, nodesEl, pathOf, PLACE, S, setFocusedBuffer, VH, VW } from '../core/state';
 import { toast } from '../core/toast';
 import { bufferAddress, fmtAddr } from '../pages/address';
 import { frAnchorAdd, frBufNow, frBufOf, frEdit, frFocus, frUnmount, frWhenWritable } from '../pages/edwin';
@@ -22,6 +21,7 @@ import { RO_FILE, roAnchorAdd, roScrollTo, roSelection, roText } from '../pages/
 import { pageAnchors, pageEdit, pagePoint, pageState, TextDoc } from '../pages/text-doc';
 import { FOCUS, focusClose, focusRestoreTabs } from '../places/focus';
 import { manualNodes, PERSP } from '../places/perspectives';
+import { ask } from '../shell/ask';
 import { nativeConfirm } from '../shell/confirm';
 import { edOpen, edSyncPage } from '../views/editor';
 import { editorLayout } from '../views/editor-layout';
@@ -45,9 +45,6 @@ export function addNode<N extends AddNodeArg>(n: N): N & BoardNode {
   SEP.keep = n as BoardNode; if (n.in) relayout(S.nodes[n.in] as FrameNode, true); else separate(null, n as BoardNode); SEP.keep = null;
   restack(); renderEdges(); activate(n.id); renderTree(); dirty(); return n as N & BoardNode;
 }
-// "New … here" (the right-click menu): the next newAt puts the item's top-left at this world point, in the folder under it.
-// One shot: closing the shell picker or the address prompt without making the item drops it.
-export const PLACE: { at: BoardPoint | null } = { at: null };
 export function newAt<K extends NodeKind>(kind: K, extra: Partial<NodeOfKind<K>> = {}): NodeOfKind<K> {
   const at = PLACE.at; PLACE.at = null;
   if (at && !('in' in extra)) { const t = containerAt(at.x, at.y); extra = { in: t && t.mode !== 'stack' ? t.id : undefined, ...extra }; }

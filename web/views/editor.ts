@@ -1,4 +1,3 @@
-import { ask } from '../board/connection';
 import { $, el } from '../core/dom';
 import { FR, pathOf, S, today } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
@@ -6,6 +5,7 @@ import { frBufNow, frDown, type TextRef } from '../pages/edwin';
 import { findPage, openPage } from '../pages/links';
 import { roNotice, roScrollTo, roText } from '../pages/readonly';
 import { pageState } from '../pages/text-doc';
+import { ask } from '../shell/ask';
 import { runCommand } from '../shell/view-commands';
 import { checkedFile, stillAtSearchPoint, type SearchPoint } from './checked-file';
 import { mountEditorNotes, type BindEditorNotes } from './editor-notes';

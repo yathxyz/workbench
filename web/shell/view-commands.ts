@@ -1,5 +1,5 @@
-import { ask, type AskChoices } from '../board/connection';
 import { toast } from '../core/toast';
+import { ask, type AskChoices } from './ask';
 import { installKeyHelp } from './describe';
 import { callCommand, keymap } from './host-keys';
 import { prepareMailHtml, type PreparedMail } from '../cards/mail';

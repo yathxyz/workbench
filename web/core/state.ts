@@ -17,6 +17,9 @@ export function setActiveId(value: typeof activeId): void { activeId = value; }
 export function nextZ(): number { return ++topZ; }
 export function setFocusedBuffer(value: typeof focusedBuf): void { focusedBuf = value; }
 export const camBack: Cam[] = [], camFwd: Cam[] = [];
+// "New … here" (the right-click menu): the next newAt (canvas/nodes.ts) puts the item's top-left at this world point, in the folder under it.
+// One shot: closing the shell picker or the address prompt without making the item drops it.
+export const PLACE: { at: BoardPoint | null } = { at: null };
 
 export const viewport = $('#viewport')!, world = $('#world')!, framesEl = $('#frames')!, nodesEl = $('#nodes')!;
 export const edgesSvg = $<SVGSVGElement>('#edges')!, inkWorld = $<SVGSVGElement>('#ink-world')!, inkLive = $<SVGSVGElement>('#ink-live')!, shapesSvg = $<SVGSVGElement>('#shapes')!;

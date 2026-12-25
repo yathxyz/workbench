@@ -1,4 +1,4 @@
-import { copyText } from '../board/connection';
+import { copyText } from '../core/clipboard';
 import { $, el } from '../core/dom';
 import { readNumber } from '../core/number';
 import { toast } from '../core/toast';

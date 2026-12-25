@@ -1,5 +1,5 @@
-import { copyText } from '../board/connection';
 import { PtyBackend } from '../cards/terminal';
+import { copyText } from '../core/clipboard';
 import { clipboardHeld } from '../core/dom';
 import { FR, live } from '../core/state';
 import { toast } from '../core/toast';

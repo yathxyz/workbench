@@ -1,6 +1,6 @@
-import { ask } from '../board/connection';
 import { el } from '../core/dom';
 import { frFinderBuffer } from '../pages/edwin';
+import { ask } from './ask';
 import { openCheckedFile } from '../views/checked-file';
 import { presentImageBuffer } from '../views/image-reports';
 import type { ViewContext } from '../views/registry';

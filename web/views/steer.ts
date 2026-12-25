@@ -1,5 +1,4 @@
-import { hhmm } from '../board/connection';
-import { el, randomId } from '../core/dom';
+import { el, hhmm, randomId } from '../core/dom';
 import { appPath } from '../core/urls';
 
 // The owner's messages to one observed agent (§3.8.3): a field, and what became of each.

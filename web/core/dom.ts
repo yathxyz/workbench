@@ -26,6 +26,7 @@ export const uid: (p: string) => string = p => p + Math.random().toString(36).sl
 // Process/operation IDs need entropy, not the secure-context-only randomUUID API.
 export const randomId = (): string => crypto.getRandomValues(new Uint8Array(16)).toHex();
 export const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
+export const hhmm: (t: number) => string = t => new Date(t).toTimeString().slice(0, 5);
 export const cssVar: (n: string) => string = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 export const store = {
   get(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } },

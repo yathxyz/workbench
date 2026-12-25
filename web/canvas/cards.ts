@@ -1,4 +1,4 @@
-import { copyText, SESS } from '../board/connection';
+import { SESS } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { cam, lastLod } from './camera';
 import { registerEdges, renderEdges, renderLinks } from './edges';
@@ -14,6 +14,7 @@ import { mountSketch, mountWeb, normUrl, sketchClear, sketchCopy, webGo, webUrlO
 import { imageCopy, imageNatural, imageOpen, mountImage } from '../cards/images';
 import { mountPdf, pdfQuoteJump, pdfUrl, peekGo } from '../cards/pdf';
 import { PtyBackend, shellName } from '../cards/terminal';
+import { copyText } from '../core/clipboard';
 import { $, $$, clamp, cssVar, el, GRID, MONO, svgEl, uid, V } from '../core/dom';
 import { activeId, clean, edgesSvg, FR, frameList, framesEl, live, nextZ, nodeList, nodesEl, pathOf, S, setActiveId, topZ } from '../core/state';
 import { toast } from '../core/toast';

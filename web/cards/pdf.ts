@@ -1,4 +1,3 @@
-import { ask } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { AGENT_TOOLS } from '../board/tools';
 import { cam, lastLod } from '../canvas/camera';
@@ -15,6 +14,7 @@ import { toast } from '../core/toast';
 import { appPath, appUrl } from '../core/urls';
 import { fsBase } from '../places/filesystem';
 import { activeNode } from '../shell/actions';
+import { ask } from '../shell/ask';
 import { askName, onCanvas } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { setView } from '../views/switch';

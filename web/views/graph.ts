@@ -1,10 +1,10 @@
-import { copyText } from '../board/connection';
 import { INFO } from '../board/rpc';
 import type { CardNavDir } from '../canvas/arrangement';
 import { snapshotText } from '../canvas/camera';
 import { badgeOf } from '../canvas/cards';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
+import { copyText } from '../core/clipboard';
 import { $, clamp, cssVar, el, MONO } from '../core/dom';
 import { frameList, nodeList, pathOf, S } from '../core/state';
 import { findPage, openPage } from '../pages/links';

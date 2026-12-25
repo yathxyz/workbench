@@ -3,14 +3,13 @@ import { boardChanged, boardReplaced, changed, save, SAVE, saveNow, unsavedWork 
 import { INFO, Rpc } from './rpc';
 import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
-import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, AcpBackend, acpButton } from '../cards/agent';
 import { agentDraftsUnsaved, dropDraftsOfGone, dropStoredAgentDrafts, storeAgentDrafts } from '../cards/agent-drafts';
 import { ACP_FOLD_CHOICES } from '../cards/agent-items';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
 import { labelUnsaved } from '../canvas/shapes';
-import { $, clipboardHeld, el } from '../core/dom';
+import { $, el, hhmm } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
 import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
@@ -30,7 +29,6 @@ export const WAKE = new Set<Wakeable>();   // parked until the network or the hu
 // A top-level visit to a protected read lets the proxy choose how to sign in.
 const INFO_PATH = appPath('/api/info');
 const signIn = () => window.open(INFO_PATH, '_blank', 'noopener');
-export const hhmm: (t: number) => string = t => new Date(t).toTimeString().slice(0, 5);
 export function netKick(): Promise<void> | undefined { if (!INFO) return; return NET.probing || (NET.probing = netProbe().finally(() => { NET.probing = null; })); }
 async function netProbe(): Promise<void> {
   let r: Response;
@@ -240,48 +238,6 @@ export function bootScreen(e: BootError): void {
     tick(); bootTimer = setInterval(tick, 1000);
   }
 }
-export function copyText(text: string): void {
-  if (clipboardHeld()) return;
-  const ok = () => toast('Copied: ' + text);
-  try { navigator.clipboard.writeText(text).then(ok, () => toast(text, 6000)); } catch { toast(text, 6000); }
-}
-let askCb: ((v: string) => void) | null = null, askCancel: (() => void) | undefined, askOwner: HTMLElement | null = null;
-export interface AskChoices {
-  read: () => string[];
-  watch: (refresh: () => void, life: AbortSignal) => void;
-}
-let askChoices: { read: AskChoices['read']; life: AbortController } | undefined;
-function finishAsk(): void {
-  const box = $('#ask')!, restore = box.contains(document.activeElement);
-  box.hidden = true; askCb = null; askCancel = undefined;
-  if (askChoices) {
-    askChoices.life.abort();
-    askChoices = undefined;
-    $('#ask-in')!.removeAttribute('list');
-    $('#ask-options')!.replaceChildren();
-  }
-  const owner = askOwner; askOwner = null;
-  if (restore && owner?.isConnected && !owner.closest('[hidden], [inert]')) owner.focus({ preventScroll: true });
-  if (box.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-}
-export function cancelAsk(): void {
-  if (!askCb) return;
-  const cancel = askCancel; finishAsk(); cancel?.();
-}
-export function ask(label: string, value: string | null | undefined, cb: (v: string) => void, options?: { raw?: boolean; cancel?: () => void; choices?: AskChoices }): void {
-  cancelAsk();
-  askOwner = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  $('#ask-label')!.textContent = label; const i = $<HTMLInputElement>('#ask-in')!; i.value = value || '';
-  askCancel = options?.cancel;
-  if (options?.choices) {
-    const { read, watch } = options.choices, life = new AbortController(), list = $('#ask-options')!;
-    askChoices = { read, life };
-    watch(() => list.replaceChildren(...read().map(id => new Option(id, id))), life.signal);
-    i.setAttribute('list', 'ask-options');
-  }
-  askCb = input => { const v = options?.raw ? input : input.trim(); if (v || options?.cancel) cb(v); };
-  $('#ask')!.hidden = false; i.focus(); i.select();
-}
 
 export function registerConnection(): void {
   viewCommands.register('wb-retry-connection', 'Retry the Workbench connection.', async () => { await netKick(); }, undefined, () => NET.state !== 'up');
@@ -302,24 +258,4 @@ export function registerConnection(): void {
   });
   addEventListener('pagehide', storeAgentDrafts);
   addEventListener('pageshow', e => { if (e.persisted) dropStoredAgentDrafts(); });   // the browser kept this page whole
-  $('#ask-form')!.addEventListener('submit', e => {
-    e.preventDefault();
-    const input = $<HTMLInputElement>('#ask-in')!, cb = askCb;
-    let value = input.value;
-    const choices = askChoices?.read();
-    if (choices && !choices.includes(value)) {
-      let match: string | undefined;
-      for (const id of choices) if (id.startsWith(value)) {
-        if (match !== undefined) { match = undefined; break; }
-        match = id;
-      }
-      if (match === undefined) {
-        input.setCustomValidity('Choose a listed value or enter a unique prefix.');
-        input.reportValidity(); input.setCustomValidity('');
-        return;
-      }
-      value = match;
-    }
-    finishAsk(); cb?.(value); PLACE.at = null;
-  });
 }
