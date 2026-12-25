@@ -118,25 +118,27 @@ export function marquee(ev: PointerEvent) {
   };
   viewport.addEventListener('pointermove', mv); viewport.addEventListener('pointerup', up); viewport.addEventListener('pointercancel', up);
 }
-type LayoutUndoSnap = { label: string; nodes: { node: BoardNode; x: number; y: number; w: number; h: number; preTile?: BoardNodeBase['preTile'] }[]; shapes: { sh: Shape; x: number; y: number }[] };
+// What a layout change may set on a card or a folder: its place and size, and how a folder lays out what it holds.
+const LAYOUT_KEYS = ['x', 'y', 'w', 'h', 'order', 'prePack', 'preTile', 'tile', 'tfact', 'mode', 'prevMode', 'packed', 'aspect', 'openW', 'openH', 'fit', 'packScale', 'mfact'];
+type LayoutUndoSnap = { label: string; nodes: { node: BoardNode; was: Record<string, unknown> }[]; shapes: { sh: Shape; x: number; y: number; in: Shape['in'] }[] };
 export let LAYOUT_UNDO: LayoutUndoSnap | null = null;
 export function clearLayoutUndo(): void { LAYOUT_UNDO = null; }
 export function layoutSnap(label: string) {
   clearRemoval();
-  const nodes = Object.values(S.nodes).map(n => ({ node: n, x: n.x, y: n.y, w: n.w, h: n.h, preTile: n.preTile && { ...n.preTile } }));
-  LAYOUT_UNDO = { label, nodes, shapes: S.shapes.map(sh => ({ sh, x: sh.x!, y: sh.y! })) };
+  const nodes = Object.values(S.nodes).map(node => ({ node, was: structuredClone(Object.fromEntries(Object.entries(node).filter(([k]) => LAYOUT_KEYS.includes(k)))) }));
+  LAYOUT_UNDO = { label, nodes, shapes: S.shapes.map(sh => ({ sh, x: sh.x!, y: sh.y!, in: sh.in })) };
 }
 export function layoutUndo() {
   const u = LAYOUT_UNDO; if (!u) return toast('Nothing to undo.');
   LAYOUT_UNDO = null; settle();
-  for (const { node, x, y, w, h, preTile } of u.nodes) {
+  for (const { node, was } of u.nodes) {
     if (S.nodes[node.id] !== node) continue;
-    Object.assign(node, { x, y, w, h });
-    if (preTile) node.preTile = preTile; else delete node.preTile;
+    for (const k of LAYOUT_KEYS) if (!(k in was)) delete (node as unknown as Record<string, unknown>)[k];
+    Object.assign(node, was);
     placeAny(node);
   }
-  for (const { sh, x, y } of u.shapes) { sh.x = x; sh.y = y; }
-  renderShapes(); renderLinks(); dirty(); toast('Undid ' + u.label);
+  for (const { sh, x, y, in: folder } of u.shapes) { sh.x = x; sh.y = y; if (folder) sh.in = folder; else delete sh.in; }
+  restack(); renderTree(); renderShapes(); renderLinks(); dirty(); toast('Undid ' + u.label);
 }
 // rows in reading order, as wide as a squarish block of the same area
 function shelfPack(items: BoardNode[], x0: number, y0: number) {
