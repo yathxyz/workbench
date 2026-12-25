@@ -8,36 +8,38 @@ import assert from 'node:assert/strict';
 const { PromptState } = await import(new URL('../web/cards/agent-prompt-state.ts', import.meta.url).href);
 type State = any; // any: a PromptState, for the same reason
 interface Target { sid: string; source: string; epoch: number }
-interface Sent { text: string; id: string; retry: boolean }
+interface Block { type: string; text?: string; uri?: string }
+interface Sent { blocks: Block[]; target: Target; id: string; retry: boolean }
 
 const HERE: Target = { sid: 'agent', source: 'host', epoch: 1 }, VIEW = 7;
+const said = (text: string): Block[] => [{ type: 'text', text }];
 
 /* A card that sends what the state gives it, and refuses as AcpBackend does while a prompt is on its way. */
-function card(target = HERE) {
+function card(here = HERE) {
   const sent: Sent[] = [];
   let made = 0;
   const c = {
-    sent, connected: true,
+    sent, connected: true, target: here,
     state: undefined as State,
     // As the card does each time it paints.
     paint(view = VIEW, open = true) { c.state.advance(view, open, c.connected && c.state.idle); },
-    submit(text: string) { c.state.submit({ text }, target, () => {}); },
-    queue(...texts: string[]) { for (const text of texts) c.state.store({ text }, target, 'queued'); c.state.arm(VIEW); },
+    submit(text: string, sent = () => {}) { c.state.submit({ text }, c.target, sent); },
+    queue(...texts: string[]) { for (const text of texts) c.state.store({ text }, c.target, 'queued'); c.state.arm(VIEW); },
     // The journal shows the prompt, its turn runs and ends.
     echo(id: string) { return c.state.echoed(id, true); },
     // The connection closes, a new one replays the journal to its end.
     reconnect() { c.state.interruptPromptQueue(); c.state.turnOver(); c.state.unanswered(); },
     outbox() { return c.state.outbox.map((p: { body: { text: string }; state: string }) => `${p.body.text}: ${p.state}`); },
-    texts() { return sent.map(s => s.text); },
+    texts() { return sent.map(s => s.blocks[0].text); },
   };
   c.state = new PromptState({
-    target: () => target,
+    target: () => c.target,
     schedule() {},
-    send(blocks: { text: string }[], _to: Target, id: string, retry: boolean) {
+    send(blocks: Block[], target: Target, id: string, retry: boolean) {
       if (!c.connected) throw new Error('not connected');
-      sent.push({ text: blocks[0].text, id, retry });
+      sent.push({ blocks, target, id, retry });
     },
-    newId: () => `id-${target.epoch}-${++made}`,
+    newId: () => `id-${here.epoch}-${++made}`,
   });
   return c;
 }
@@ -47,7 +49,7 @@ test('a submitted prompt goes out once and is held until the journal shows it', 
   c.submit('one');
   c.submit('one');
   c.paint();
-  assert.deepEqual(c.sent, [{ text: 'one', id: 'id-1-1', retry: false }]);
+  assert.deepEqual(c.sent, [{ blocks: said('one'), target: HERE, id: 'id-1-1', retry: false }]);
   assert.equal(c.state.idle, false);
   assert.equal(c.echo('another tab'), undefined);
   assert.ok(c.state.composerLocked, 'another prompt in the journal does not confirm it');
@@ -55,11 +57,17 @@ test('a submitted prompt goes out once and is held until the journal shows it', 
   assert.ok(!c.state.composerLocked && c.state.idle);
 });
 
-test('a prompt that could not be sent is not held', () => {
+test('a prompt that could not be sent is not held, and does not take over the composer', () => {
   const c = card();
+  let taken = 0;
   c.connected = false;
-  assert.throws(() => c.submit('one'), /not connected/);
+  assert.throws(() => c.submit('one', () => taken++), /not connected/);
+  assert.equal(taken, 0);
   assert.ok(!c.state.composerLocked && c.state.idle);
+  c.connected = true;
+  c.submit('one', () => taken++);
+  c.submit('two', () => taken++);
+  assert.equal(taken, 1, 'only what went out does');
 });
 
 test('a submission without an answer is never sent again by itself, and its retry has the same id', () => {
@@ -72,10 +80,21 @@ test('a submission without an answer is never sent again by itself, and its retr
   assert.deepEqual(c.texts(), ['one']);
   assert.ok(c.state.unconfirmed);
   c.state.retry();
-  assert.deepEqual(c.sent[1], { text: 'one', id: c.sent[0].id, retry: true });
+  assert.deepEqual(c.sent[1], { blocks: said('one'), target: HERE, id: c.sent[0].id, retry: true });
   assert.equal(c.echo(c.sent[0].id), 'one');
   c.state.retry();
   assert.equal(c.sent.length, 2, 'once confirmed there is nothing to retry');
+});
+
+test('a retry changes neither the blocks nor the target', () => {
+  const c = card();
+  const blocks = [...said('look at this'), { type: 'resource_link', uri: 'file:///notes' }, ...said('and answer')];
+  const text = 'look at this\n\nand answer';
+  c.state.submit({ text, source: { text, blocks } }, HERE, () => {});
+  c.reconnect();
+  c.target = { ...HERE, epoch: 2 };
+  c.state.retry();
+  assert.deepEqual(c.sent, [false, true].map(retry => ({ blocks, target: HERE, id: 'id-1-1', retry })));
 });
 
 test('while the first answer is awaited there is no retry', () => {
@@ -94,7 +113,8 @@ test('an error that does not prove a refusal leaves the submission held', () => 
   assert.equal(c.sent.length, 1);
 });
 
-test('a refused submission is an editable draft again', () => {
+// The state only: that the text stays in the composer is for the page, in tests/ui/sections/8210-agent-prompt-lifecycle.mts.
+test('the state lets go of a refused submission (its text: section 8210)', () => {
   const c = card();
   c.submit('one');
   c.state.failed(c.sent[0].id, 1, false, 'busy', 'why');
@@ -265,7 +285,7 @@ test('what a card hands on is held by the next one, and only for the same sessio
   next.submit('three');
   assert.deepEqual(next.sent, [], 'nothing goes out by itself');
   next.state.retry();
-  assert.deepEqual(next.sent, [{ text: 'three', id: c.sent[1].id, retry: true }]);
+  assert.deepEqual(next.sent, [{ blocks: said('three'), target: HERE, id: c.sent[1].id, retry: true }]);
 });
 
 test('a prompt handed on while on its way is uncertain, also when the composer was edited since', () => {
