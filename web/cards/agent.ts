@@ -75,6 +75,7 @@ class PromptState {
   private readonly card: PromptCard;
   constructor(card: PromptCard) { this.card = card; }
   get composerLocked() { return !!this.submission; }
+  get unconfirmed() { return !this.sending && this.composerLocked; }
   replacePromptEntry(old: PromptEntry, next?: PromptEntry) {
     const i = this.outbox.indexOf(old);
     if (i < 0) return;
@@ -105,6 +106,13 @@ class PromptState {
     this.submission = { ...body, id, target };
     this.sending = true;
     this.card.schedule();
+  }
+  retry() {
+    const submission = this.submission, target = submission?.target;
+    if (!submission || !target || !this.unconfirmed) return;
+    // The hub deduplicates this exact submission. If it already accepted it,
+    // the retry won't produce another journal echo; keep the draft unconfirmed.
+    this.card.send(promptBlocks(submission), target, submission.id, true);
   }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
@@ -178,7 +186,7 @@ export class AcpBackend implements CardBackend {
     return !this.parked && !this.disposed && root.isConnected && !root.closest('[hidden],[inert]') &&
       root.checkVisibility({ visibilityProperty: true }) && (this.agents || VIEW === 'canvas');
   }
-  get canDiscardDraft() { return this.presented && !this.prompts.sending && this.prompts.composerLocked; }
+  get canDiscardDraft() { return this.presented && this.prompts.unconfirmed; }
   state(): SessionState | '' { return this.gone || this.missing ? 'exited' : ACP_STATES.has(this.sum?.state) ? this.sum!.state : ''; }
   stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
   promptable(): boolean { return !this.disposed && !this.parked && !this.dead && !this.restarting && !this.#ending && !this.#exited &&
@@ -424,12 +432,8 @@ export class AcpBackend implements CardBackend {
     });
   }
   retrySubmission(event: MouseEvent) {
-    const submission = this.prompts.submission, target = submission?.target;
-    if (!event.isTrusted || event.currentTarget !== $('.ag-retry', this.L.body) ||
-        !submission || !target || !this.canDiscardDraft || !this.promptable()) return;
-    // The hub deduplicates this exact submission. If it already accepted it,
-    // the retry won't produce another journal echo; keep the draft unconfirmed.
-    try { this.sendPrompt(promptBlocks(submission), target, submission.id, true); } catch (e) { toast(e.message); }
+    if (!event.isTrusted || event.currentTarget !== $('.ag-retry', this.L.body) || !this.canDiscardDraft || !this.promptable()) return;
+    try { this.prompts.retry(); } catch (e) { toast(e.message); }
   }
   discardSubmission() {
     if (!this.canDiscardDraft) return;
@@ -1271,7 +1275,7 @@ export class AcpBackend implements CardBackend {
     const available = !off && this.promptable();
     go.disabled = !available || this.prompts.composerLocked || !!this.editor;
     go.textContent = this.prompts.sending ? 'Sending…' : 'Send';
-    $('.ag-submission', L.body)!.hidden = this.prompts.sending || !this.prompts.submission;
+    $('.ag-submission', L.body)!.hidden = !this.prompts.unconfirmed;
     ($('.ag-retry', L.body) as HTMLButtonElement).disabled = !available;
     this.paintPromptControls();
     $('.ag-row .stop', L.body)!.hidden = !(s?.alive && a?.activity === 'turn');
