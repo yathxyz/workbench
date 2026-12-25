@@ -878,8 +878,9 @@ struct Proc {
     outstanding: HashMap<u64, Purpose>,
     /// The latest `session/set_mode` that the agent answered with success.
     mode_answered: u64,
-    /// After that it answered an earlier one with success, so its mode is not known.
-    mode_unsure: bool,
+    /// An answer left open which mode the agent is in; a mode that is asked for from this
+    /// request on makes it known again.
+    mode_unsure: Option<u64>,
     /// The session has said that its accepted first prompt is held back.
     hold_said: bool,
     /// A write to the agent failed: it closed its input.
@@ -1642,7 +1643,7 @@ impl Acp {
             next_id: 1,
             outstanding: HashMap::new(),
             mode_answered: 0,
-            mode_unsure: false,
+            mode_unsure: None,
             hold_said: false,
             deaf: false,
             status: None,
@@ -2287,9 +2288,9 @@ impl Acp {
             Some(
                 "the agent has not answered a change of its settings, so it is not known to be in the mode that its first prompt needs; if it stays silent, end and revive the session",
             )
-        } else if p.mode_unsure {
+        } else if p.mode_unsure.is_some() {
             Some(
-                "the agent answered two changes of its mode in the wrong order, so it is not known to be in the mode that its first prompt needs; set that mode again",
+                "an answer of the agent left open which mode it is in, so it is not known to be in the mode that its first prompt needs; set that mode again",
             )
         } else if !self.facts.in_mode(mode) {
             Some("the session is not in the mode that its first prompt needs")
@@ -2299,10 +2300,12 @@ impl Acp {
     }
 
     /// Tells once that the accepted first prompt is not sent, unless an answer may still
-    /// come in time.
+    /// come in time and nothing else holds it back.
     fn say_held(&mut self, why: &str) {
         let Some(p) = &mut self.proc else { return };
-        if p.hold_said || p.outstanding.values().any(|p| p.deadline().is_some()) {
+        let any = |is: fn(&Purpose) -> bool| p.outstanding.values().any(is);
+        let in_time = any(|p| p.deadline().is_some()) && !any(|p| matches!(p, Purpose::Late(_)));
+        if p.hold_said || in_time {
             return;
         }
         p.hold_said = true;
@@ -2891,6 +2894,10 @@ impl Acp {
             .get("configOptions")
             .filter(|options| config::valid_options(options))
         else {
+            // It may have made the change all the same, and an option can change the mode.
+            if let Some(p) = &mut self.proc {
+                p.mode_unsure = Some(p.next_id);
+            }
             return Err((
                 ErrorCode::AgentError,
                 "the session/set_config_option result has invalid configOptions".into(),
@@ -3482,7 +3489,11 @@ impl Acp {
             return false;
         };
         let unsure = id < p.mode_answered;
-        p.mode_unsure = unsure;
+        if unsure {
+            p.mode_unsure = Some(p.next_id);
+        } else if p.mode_unsure.is_some_and(|from| id >= from) {
+            p.mode_unsure = None;
+        }
         p.mode_answered = p.mode_answered.max(id);
         self.record(if unsure {
             EventBody::Notice {

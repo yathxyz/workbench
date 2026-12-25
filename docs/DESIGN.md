@@ -398,9 +398,9 @@ Otherwise, when a request fails several checks, the first in this list applies:
   The journal's `session` record says `via: "fork"`, after a notice that names the place.
   A hub that runs its agents as another user refuses it and says `acpFork: false`: the directory comes from a transcript, which such an agent could write, and the hub would copy that repository for it.
 - **`firstPromptMode`** is the mode that the session's first prompt needs.
-  The hub refuses that prompt with `conflict` while the session reports another mode or none, a change of its settings is not answered yet, however long ago it was asked for, or two changes of the mode were answered in the wrong order.
+  The hub refuses that prompt with `conflict` while the session reports another mode or none, a change of its settings is not answered yet, however long ago it was asked for, or an answer left open which mode the agent is in: two changes of the mode were answered in the wrong order, or a change of an option succeeded without a valid list.
   It holds back one it accepted before, also after a restart and a revive, and says so once in a `notice` when no answer can come in time any more.
-  An agent that never answers is released by ending and reviving the session; after a wrong order, by setting the mode again.
+  An agent that never answers is released by ending and reviving the session; in the other cases the mode is set again; a request sent before the unclear answer does not count for that.
   It is kept in the session's record until the first prompt was sent.
   The agent can still change its mode between its last report and the prompt; ACP has no way to send both as one.
 - **Managed worktree (F-A52, default local identity).** A request with `worktree` requires a local agent and an absolute `cwd` inside a non-bare git checkout, including a subdirectory of a linked worktree, but not a submodule.
@@ -2023,7 +2023,7 @@ A fork copies the conversation up to an entry into a new session; no harness put
   It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and holds the first prompt until the session reports that mode and no change of it is under way (`firstPromptMode`).
   A new session that fails there is removed, with 502 and the reason; one with a new worktree is only stopped, so that `DELETE /v1/sessions/{sid}/worktree` still knows it.
   It gets the model that spoke last at that point, found among the agent's choices by value or by name (`claude-haiku-4-5` is "Haiku 4.5"); if that fails, `configErrors` says so and the settings' model answers.
-  Only when the agent does not answer that change in 30 s does the fork fail, with 409 and the reason: its first prompt could meet a mode that is not known.
+  Only when the agent does not answer that change in 30 s, or answers success without a valid list, does the fork fail, with 409 and the reason: its first prompt could meet a mode that is not known.
   Remote Control and everything else come from Claude Code's own settings.
 - No file is put back, and the page says so before the prompt is sent.
 - The answer is 201 with `{sid,observed,session,configErrors}`: the hub session, the ID of its record here and its `Summary`.

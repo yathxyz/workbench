@@ -279,6 +279,52 @@ async fn a_first_prompt_that_needs_a_mode_waits_for_every_change() {
 }
 
 #[tokio::test]
+async fn an_answer_under_way_does_not_make_an_unsure_mode_known() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    let first = s.mode("auto").await;
+    let second = s.mode("plan").await;
+    let third = s.mode("ask").await;
+    // Answered as plan, auto, ask: the agent may have made them in any order.
+    for id in [second, first, third] {
+        s.answer(id, json!({})).await;
+        assert_eq!(s.reply().await["t"], "ok");
+    }
+    assert!(!s.prompted().await, "asked for before the order was wrong");
+    let again = s.mode("ask").await;
+    s.answer(again, json!({})).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    assert!(s.prompted().await);
+}
+
+/// It made some change, and an option can change the mode.
+#[tokio::test]
+async fn after_a_success_without_options_the_mode_is_not_known() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    let option = s.model("large").await;
+    s.answer(option, json!({})).await;
+    assert_eq!(s.reply().await["code"], "agent_error");
+    assert!(!s.prompted().await);
+    let mode = s.mode("ask").await;
+    s.answer(mode, json!({})).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    assert!(s.prompted().await);
+}
+
+#[tokio::test]
+async fn a_held_prompt_is_told_of_although_a_newer_change_has_time_left() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    s.mode("auto").await;
+    s.silence().await;
+    s.mode("ask").await;
+    s.acp.say_held("why");
+    let events = journal(&s.acp.path("jsonl"));
+    assert_eq!(events.last().unwrap()["e"], "notice");
+}
+
+#[tokio::test]
 async fn an_accepted_first_prompt_that_is_held_back_says_so_once() {
     let mut s = live().await;
     s.acp.meta.first_prompt_mode = Some("ask".into());
