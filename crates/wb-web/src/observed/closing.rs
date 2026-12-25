@@ -195,7 +195,7 @@ fn summary(result: &str) -> Vec<Point> {
         let label = LABELS.into_iter().find(|l| *l == label)?;
         Some(Point {
             label,
-            text: excerpt(text, SHORT),
+            text: text.to_owned(),
         })
     };
     let items = items(result).into_iter().filter(|i| !i.is_empty());
