@@ -5,6 +5,7 @@ import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
 import { runCommand } from '../shell/view-commands';
 import { ago } from './agent-tree-rows';
+import { closeMade, madeLoad } from './made';
 import type { ViewContext } from './registry';
 import { OBS } from './sessions';
 
@@ -147,10 +148,11 @@ export function mountFinished(ctx: ViewContext, render: () => void): void {
     form.hidden = !form.hidden; if (!form.hidden) $('input', form)!.focus();
   }, byId, some, 'agents');
   commands.register('wb-finished-open', 'Agents: Read the closing record of a finished agent', (id?: string) => {
-    openNote = named(id) ?? null; if (openNote) $('#v-agents')!.classList.add('detail-open'); render();
+    closeMade(); openNote = named(id) ?? null; if (openNote) $('#v-agents')!.classList.add('detail-open'); render();
   }, byId, some, 'agents');
+  const load = () => { if (!document.hidden) { void finishedLoad(); void madeLoad(); } };
   $('#finished-count')!.addEventListener('click', () => { void ctx.open('agents'); }, { signal });
-  const timer = setInterval(() => { if (!document.hidden) void finishedLoad(); finishedRender(); }, REFRESH);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) void finishedLoad(); }, { signal });
+  const timer = setInterval(() => { load(); finishedRender(); }, REFRESH);
+  document.addEventListener('visibilitychange', load, { signal });
   ctx.onDispose(() => clearInterval(timer));
 }
