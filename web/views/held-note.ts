@@ -281,8 +281,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
   useServer.onclick = () => runCommand('wb-records-use-server-body');
   keepDraft.onclick = () => runCommand('wb-records-keep-draft');
   ctx.onDispose(reset);
-  /* The latest known revision of a note that has a draft here. */
-  const draftOf = (id: string) => (active?.draft.base.id === id && (active.draft.busy || changed(active)) ? active.draft : parked.get(id))?.latest;
-  const unsaved = () => !!active && (active.draft.busy || changed(active)) || parked.size > 0;
-  return { show, hide, reset, canSave, save, draftOf, unsaved };
+  /* The latest known revision of each note that has a draft here. */
+  const drafts = () => [...parked.values(), ...(active && (active.draft.busy || changed(active)) ? [active.draft] : [])].map(draft => draft.latest);
+  return { show, hide, reset, canSave, save, drafts };
 }

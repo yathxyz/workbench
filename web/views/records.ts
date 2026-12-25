@@ -176,7 +176,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
 
   function drawDetail(record: BrainRecord | null, updateEditor = true) {
     const focusedDetail = readout.contains(document.activeElement) || related.contains(document.activeElement);
-    const editing = record && place.mode === 'held' && isHeldNote(record) && (!record.page || editor.draftOf(record.id)) ? record : null;
+    const editing = record && place.mode === 'held' && isHeldNote(record) && (!record.page || draftOf(record.id)) ? record : null;
     if (!editing || uuid(editing.id) !== noteOpen) closeEditor();
     const gone = snapshot?.gone ? [el('p', null, snapshot.gone)] : [];
     if (!record) {
@@ -200,6 +200,8 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     if (focusedDetail) heading.focus({ preventScroll: true });
   }
 
+  const draftOf = (id: string | null) => editor.drafts().find(note => note.id === id);
+
   async function read(next: Place, request: AbortSignal, refreshList: boolean, identifier?: { scheme: BrainIdScheme; value: string }): Promise<Snapshot> {
     // Exact targets require only their own lookup. A token can see a node
     // without permission to search or list notes. Refresh can try both.
@@ -209,18 +211,25 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
         .then(list => ({ list }), (error: unknown) => ({ error }))
       : null;
     // The list of a refresh does not depend on the open record: that may be the one that was deleted.
+    // A draft stays within reach, whatever became of its note.
+    const draft = () => next.mode === 'held' ? draftOf(next.id) : undefined;
     let gone = '', record = lookup && await lookup.catch((error: unknown) => {
-      if (!refreshList || !(error instanceof BrainHttpError) || error.status !== 404) throw error;
+      if (!(refreshList || draft()) || !(error instanceof BrainHttpError) || error.status !== 404) throw error;
       gone = 'This record is gone: Brain has none with this id that Workbench may read.';
       return null;
     });
     if (record && next.mode === 'held' && !isHeldNote(record)) {
-      if (!refreshList) throw new Error('This record is not a held note.');
+      if (!refreshList && !draft()) throw new Error('This record is not a held note.');
       gone = 'This record is gone from the held notes: its text comes from a file now.'; record = null;
     }
-    // A draft stays on the screen, whatever became of its note.
-    if (gone && next.mode === 'held') record = editor.draftOf(next.id!) ?? null;
+    if (gone) record = draft() ?? null;
     const loaded = await listing;
+    if (loaded && 'list' in loaded && next.mode === 'held') {
+      const { records } = loaded.list;
+      for (const { id, kind, title, tags, trust, updated_at } of editor.drafts()) {
+        if (!records.some(row => row.id === id)) records.push({ id, kind, title, tags, trust, updated_at, snippet: 'Unsaved draft. The list from Brain does not have this note.' });
+      }
+    }
     const cached = scope === boardScope && snapshot && !snapshot.single && sameList(snapshot.place, next) ? snapshot.list : null;
     let list = loaded && 'list' in loaded ? loaded.list : cached;
     let listError: string | undefined;
@@ -356,7 +365,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   }
 
   return {
-    prepare, unsaved: editor.unsaved,
+    prepare, unsaved: () => editor.drafts().length > 0,
     show(targeted: boolean) {
       useBoard(); shown = true; pane.hidden = false;
       if (!targeted) { query.value = place.q; void navigate(place, 'refresh'); }

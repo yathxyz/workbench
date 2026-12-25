@@ -36,6 +36,61 @@ await section('Records refreshes its list when the open record is gone (N109)', 
     const draft = () => p.evaluate(() => window.Ed.E.frames.find(x => x.root.matches('.held-note-frame .edwin-frame'))?.buffer.text ?? null);
     check('A deleted note\'s draft stays in the editor', await p.locator('.held-note-frame').isVisible() && (await draft())?.includes('Only here. '), await draft());
     check('with the message that the note is gone', await message.isVisible());
-    check('and the list is without it', (await rows()).length === 0 && (await p.locator('#records-status').textContent())!.startsWith('No held notes found.'), await p.locator('#records-status').textContent());
+    const row = p.locator(`#records-list [data-record-id="${f.held.id}"]`);
+    check('and the list has it for its draft only', (await rows()).join() === f.held.id && (await row.innerText()).includes('Unsaved draft'), await p.locator('#records-list').innerText());
+  } finally { await p.close(); }
+}));
+
+/* A page of its own for a held note's draft, and what its owner does there. */
+async function drafting() {
+  const p = await newDaemonPage({ isolated: true });
+  const frame = p.locator('.held-note-frame .edwin-frame');
+  const button = (name: string) => p.getByRole('button', { name, exact: true });
+  const open = (target?: Record<string, string>) => p.evaluate(target => window.__canvas.openView('records', target).catch(() => {}), target);
+  const idle = () => p.locator('.records-split:not([aria-busy])').waitFor();
+  const row = (id: string) => p.locator(`#records-list [data-record-id="${id}"]`);
+  const message = p.locator('#records-detail').getByText('This record is gone', { exact: false });
+  const shown = () => p.evaluate(() => window.Ed.E.frames.find(x => x.root.matches('.held-note-frame .edwin-frame'))?.buffer.text ?? null);
+  const state = async () => ({ status: await p.locator('#records-status').textContent(), text: await shown() });
+  const asks = () => p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; });
+  const type = async (text: string) => {
+    await frame.waitFor();
+    await frame.locator('.ed-input').evaluate((box, text) => {
+      const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', text);
+      box.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }, text);
+    await p.waitForFunction(text => window.Ed.E.frames.some(x => x.root.matches('.held-note-frame .edwin-frame') && x.buffer.text.includes(text)), text);
+  };
+  const discard = async () => {
+    await button('Discard draft').click({ timeout: 5000 });
+    await p.getByRole('dialog', { name: 'Discard held note draft?' }).getByRole('button', { name: 'Discard draft', exact: true }).click();
+  };
+  const show = async (id: string) => { await open({ kind: 'held-note', id }); await p.locator(`#records-detail[data-record-id="${id}"]`).waitFor(); await frame.waitFor(); };
+  await p.goto(ORIGIN + '/');
+  await p.waitForFunction(() => window.__canvas?.BOOTED);
+  return { p, button, open, idle, row, message, shown, state, asks, type, discard, show };
+}
+
+await section('The draft of a deleted note can be reached, copied and discarded (N109)', () => withRecordService(async f => {
+  const { held, otherHeld } = f, { p, button, open, idle, row, message, shown, state, asks, type, discard, show } = await drafting();
+  const reached = async () => { await idle(); return await message.isVisible() && (await shown())?.includes('Only here. ') === true; };
+  try {
+    await open({ kind: 'held-notes' });
+    await row(held.id).click(); await type('Only here. ');
+    await row(otherHeld.id).click(); await p.locator(`#records-detail[data-record-id="${otherHeld.id}"]`).waitFor();
+    f.forgetRecord(held.id);
+    await button('Refresh').click(); await idle();
+    check('The list keeps a way to the draft of a deleted note', await row(held.id).count() === 1 && (await row(held.id).innerText()).includes('Unsaved draft'), await p.locator('#records-list').innerText());
+    if (await row(held.id).count()) { await row(held.id).click(); check('which opens it', await reached(), await state()); await show(otherHeld.id); }
+    await button('Back').click();
+    check('Back shows it too', await reached(), await state());
+    await show(otherHeld.id);
+    await open({ kind: 'held-note', id: held.id });
+    check('and so does a direct link', await reached(), await state());
+    check('It holds back closing the page', await asks());
+    await discard();
+    check('until it is discarded', !await asks(), await state());
+    await button('Refresh').click(); await idle();
+    check('and then the list is without it', await row(held.id).count() === 0 && await row(otherHeld.id).count() === 1, await p.locator('#records-list').innerText());
   } finally { await p.close(); }
 }));
