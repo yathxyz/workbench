@@ -24,7 +24,9 @@ async function draw(p: Page, id: string, n: number): Promise<string> {
   await p.evaluate(() => window.__canvas.setTool('select'));
   return (await p.evaluate(old => window.__canvas.S.strokes.find((s: Stroke) => !old.includes(s.id))?.id, before))!;
 }
-const drawn = (p: Page, sid: string) => p.locator(`.ink-lines path[data-id="${sid}"]`).count();
+const drawn = (p: Page, sid: string) => p.locator(`.node path.stroke[data-id="${sid}"]`).count();
+const place = async (p: Page, sid: string) => { const b = await p.locator(`.node path.stroke[data-id="${sid}"]`).boundingBox(); return b && { x: Math.round(b.x), y: Math.round(b.y) }; };
+const same = (a: { x: number; y: number } | null, b: { x: number; y: number } | null) => !!a && !!b && Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1;
 const facts = (p: Page, id: string, sid: string) => p.evaluate(({ id, sid }) => {
   const C = window.__canvas, n = C.S.nodes[id] as PageNode, s = C.S.strokes.find((s: Stroke) => s.id === sid);
   return { stroke: s && { owner: s.owner === id, aid: s.aid }, local: Object.keys(C.FR.localAnchors), anchors: C.pageAnchors(n), shared: (C.live[id]?.buf as EdwinBuffer | undefined)?.meta?.anchors, toast: document.querySelector('#toast')?.textContent };
@@ -44,24 +46,34 @@ await section('Ink drawn on a page while edwind is away', async () => {
 
     await stop(); const gone = await offline(p);
     const later = await draw(p, id, 2); await sleep(1500);
-    const during = await drawn(p, later); await settled(p);
-    check('N94: ink drawn while edwind is away is shown at once and is on the saved board', gone && during === 1 && boardFile()!.strokes!.some(s => s.id === later),
-      JSON.stringify({ gone, during, ...await facts(p, id, later) }));
-    await start(); await online(p);
-    const back = await until(async () => (await facts(p, id, later)).shared?.some((a: { id: string }) => a.id === 'ink-' + later));
-    check('N94: it is still shown when edwind is back, on an anchor edwind keeps', back && await drawn(p, later) === 1, JSON.stringify({ drawn: await drawn(p, later), ...await facts(p, id, later) }));
+    const during = await drawn(p, later), put = await place(p, later); await settled(p);
+    const saved = boardFile()!.strokes!.find(s => s.id === later);
+    check('N94: ink drawn while edwind is away is shown at once and is on the saved board, on the card and without an anchor', gone && during === 1 && saved?.owner === id && !saved.aid,
+      JSON.stringify({ gone, during, saved: saved && { owner: saved.owner === id, aid: saved.aid }, ...await facts(p, id, later) }));
+    await start(); await online(p); await sleep(1000);
+    const back = await drawn(p, later) === 1 ? await place(p, later) : null;
+    check('N94: it is still shown there when edwind is back', same(put, back), JSON.stringify({ put, back, ...await facts(p, id, later) }));
 
-    // Words typed above the line before the stroke, all of it while edwind is away.
+    // edwind refuses an anchor.
+    await p.evaluate(() => { const sync = window.Ed.sync, add = sync.anchorAdd; sync.anchorAdd = () => { sync.anchorAdd = add; return new Promise((_, no) => setTimeout(() => no(new Error('refused')), 500)); }; });
+    const refused = await draw(p, id, 1), first = await place(p, refused);
+    await until(async () => !(await facts(p, id, refused)).stroke?.aid); await settled(p);
+    const kept = boardFile()!.strokes!.find(s => s.id === refused);
+    check('N94: ink whose anchor edwind refuses stays where it was drawn', !!kept && kept.owner === id && !kept.aid && same(first, await place(p, refused)), JSON.stringify({ first, now: await place(p, refused), ...await facts(p, id, refused) }));
+
+    // Words typed above a line before an anchor is set on it, all of it while edwind is away.
     await stop(); await offline(p);
     await p.locator(`.node[data-id="${id}"] .edwin-frame .ln`).first().click();
     await p.keyboard.type('gg'); await p.keyboard.press('Shift+O'); await p.keyboard.type('typed above'); await p.keyboard.press('Escape');
     const text = () => p.evaluate(id => window.__canvas.pageText(id), id);
-    const lineOf = async (sid: string) => { const at = (await facts(p, id, sid)).anchors.find((a: { id: string }) => a.id === 'ink-' + sid)?.pos; return at === undefined ? null : (await text()).slice(at).split('\n')[0]; };
-    const moved = await draw(p, id, 4), before = await lineOf(moved); await settled(p);
+    const lineOf = async () => { const at = (await facts(p, id, near)).anchors.find((a: PageAnchor) => a.label === 'here')?.pos; return at === undefined ? null : (await text()).slice(at).split('\n')[0]; };
+    await p.keyboard.type('gg4j0'); await p.evaluate(id => window.L.call('wb-page-anchor', [id]), id);
+    await p.locator('#ask-in').fill('here'); await p.keyboard.press('Enter');
+    const before = await until(lineOf); await settled(p);
     await start(); await online(p);
-    await until(async () => (await facts(p, id, moved)).shared?.some((a: { id: string }) => a.id === 'ink-' + moved)); await sleep(1000);
-    const after = await lineOf(moved);
-    check('N94: ink on a line below words typed meanwhile stays on its line', before === 'line four' && after === before, JSON.stringify({ before, after, text: await text(), ...await facts(p, id, moved) }));
+    await until(async () => (await facts(p, id, near)).shared?.some((a: PageAnchor) => a.label === 'here')); await sleep(1000);
+    const after = await lineOf(), shared = (await facts(p, id, near)).shared?.some((a: PageAnchor) => a.label === 'here');
+    check('N94: an anchor set below words typed meanwhile stays on its line', shared && before === 'line four' && after === before, JSON.stringify({ before, after, text: await text(), ...await facts(p, id, near) }));
 
     // The tab is loaded again before edwind is back.
     await stop(); await offline(p);

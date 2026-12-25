@@ -837,17 +837,29 @@ function frSnapSoon(n: PageNode) {
 // ---- anchors (R9.12): server markers from meta.anchors; a closed replica's last known set is kept per card
 export function frAnchors(n: PageNode): PageAnchor[] {
   const b = frBufOf(n); const out = b ? (b.meta.anchors as PageAnchor[]).slice() : (FR.anchorCache[n.id] || []).slice();
-  for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === n.buf && !out.some(x => x.id === aid)) out.push({ id: aid, pos: a.pos, label: a.label });
+  for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === n.buf && !out.some(x => x.id === aid)) out.push({ id: aid, pos: a.mark?.pos ?? a.pos, label: a.label });
   return out;
 }
-function frForgetLocalAnchors(b: EdwinBuffer) { for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === b.id && (b.meta.anchors as PageAnchor[]).some(x => x.id === aid)) delete FR.localAnchors[aid]; }
+function frForgetLocalAnchor(aid: string) { FR.localAnchors[aid]?.mark?.release(); delete FR.localAnchors[aid]; }
+function frForgetLocalAnchors(b: EdwinBuffer) { for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === b.id && (b.meta.anchors as PageAnchor[]).some(x => x.id === aid)) frForgetLocalAnchor(aid); }
 // A shared anchor at POS of N's page: known locally at once (ink and ref cards draw from it), confirmed by meta.
-export function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string): string {
+// REFUSED: the caller goes on without the anchor when edwind does not keep it, or goes away before it does.
+export function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string, refused?: () => void): string {
   const aid = id || uid('a');
-  FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined };
-  frWhenBuf(n).then(b => b && FR.Ed!.sync.anchorAdd(n.buf!, pos, label || null, aid)).then(() => { frOverlays(n.id); }, e => { delete FR.localAnchors[aid]; toast('Anchor not set: ' + (e?.message || e)); });
+  FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined, mark: frBufOf(n)?.marker(pos, 'after') };
+  const kept = frAnchorKeep(n, aid);
+  (refused ? frUnlessDown(kept) : kept).then(ok => { if (refused && !ok) throw new Error('edwind is not connected'); frOverlays(n.id); })
+    .catch(e => { refused?.(); frForgetLocalAnchor(aid); toast((refused ? 'The ink stays on the card, not on its line: ' : 'Anchor not set: ') + (e?.message || e)); });
   frOverlays(n.id);
   return aid;
+}
+// edwind takes an anchor's place as one in the text it has, so it is told once it has every word of this tab.
+async function frAnchorKeep(n: PageNode, aid: string): Promise<boolean> {
+  const a = FR.localAnchors[aid], b = await frWhenBuf(n); if (!b) return false;
+  while (b.inflight || b.queue?.length) await new Promise(r => setTimeout(r, 200));
+  if (FR.localAnchors[aid] !== a || frBufOf(n) !== b) return false;
+  await FR.Ed!.sync.anchorAdd(a.buf, a.mark?.pos ?? a.pos, a.label ?? null, aid);
+  return true;
 }
 // Labelled anchors as chips at the right of their line, and the ink lines, placed from the frame's line geometry.
 function frOverlays(id: string) {

@@ -67,6 +67,13 @@ export function strokeWorldPts(s: Stroke): [number, number, number?][] {
   if (s.aid) { const t = lineTopBody(o.id, s.aid); if (t == null) return []; dy += HDR + t; }
   return s.pts.map(([x, y]) => [x + o.x, y + dy]);
 }
+// edwind keeps no anchor for this stroke: it belongs to the card, at the place it has now.
+function strokeOffLine(id: string, drawnTop: number | null) {
+  const s = S.strokes.find(x => x.id === id); if (!s?.aid || !s.owner) return;
+  const dy = HDR + (lineTopBody(s.owner, s.aid) ?? drawnTop ?? 0);
+  s.pts = s.pts.map(([x, y, p]) => [x, y + dy, p]); delete s.aid; delete s._d;
+  renderInk(s.owner); dirty();
+}
 export function commitStroke(pts: [number, number, number][], sim: boolean, size: number): void {
   if (pts.length < 2) pts.push([pts[0][0] + 0.5, pts[0][1] + 0.5, pts[0][2]]);
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
@@ -75,11 +82,11 @@ export function commitStroke(pts: [number, number, number][], sim: boolean, size
   const node = nodeAt(cx, cy);
   const sc = w2s(cx, cy), vr = viewport.getBoundingClientRect();
   const pos = node && node.kind === 'buffer' && cy > node.y + HDR ? pagePosAt(node, sc.x + vr.left, sc.y + vr.top) : null;
-  if (node && node.kind === 'buffer' && pos != null && (FR.on || !node.buf)) {   // a file page's anchors are edwind's
+  if (node && node.kind === 'buffer' && pos != null && (FR.on ? FR.online : !node.buf)) {   // a file page's anchors are edwind's: none while it is away
     // Anchor to the line under the stroke's centre so the ink follows the text through edits and scrolling: a shared
     // marker at the line start (R9.12) drawn at the frame's line top, or the read-only page's own anchor.
     const aid = 'ink-' + s.id, text = pageText(node), ls = text.lastIndexOf('\n', pos - 1) + 1;
-    if (FR.on) frAnchorAdd(node, ls, null, aid); else roAnchorAdd(node, ls, null, aid);
+    if (FR.on) frAnchorAdd(node, ls, null, aid, () => strokeOffLine(s.id, top)); else roAnchorAdd(node, ls, null, aid);
     const top = lineTopBody(node.id, aid);
     Object.assign(s, { owner: node.id, aid, pts: pts.map(([x, y, p]) => [x - node.x, y - node.y - HDR - top!, p]) });
   } else if (node) {

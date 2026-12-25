@@ -836,7 +836,7 @@ interface EdwinFrState {
   pending: Map<string, Promise<unknown>>;
   claimed: Set<string>;
   anchorCache: Record<string, PageAnchor[]>;
-  localAnchors: Record<string, { buf: string; pos: number; label?: string }>;
+  localAnchors: Record<string, { buf: string; pos: number; label?: string; mark?: EdwinMarker }>;   // mark: its place in the replica, through the edits made since
   perf: number[];
   waiters: ((v?: unknown) => void)[];
   downers: Set<() => void>;              // frUnlessDown's waits, ended when edwind is known down
