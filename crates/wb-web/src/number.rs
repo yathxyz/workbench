@@ -351,9 +351,8 @@ impl Book {
         let at = at.filter(|at| !self.terminals.contains(at));
         let hub = at.as_ref().and_then(|at| self.hub.get(at));
         let shared = hub
-            .and_then(|hub| Some((hub, self.given.get(hub)?.clone())))
-            .filter(|(hub, n)| !self.given.iter().any(|(k, of)| of == n && k != *hub))
-            .map(|(_, n)| n);
+            .and_then(|hub| self.given.get(hub).cloned())
+            .filter(|n| !self.given.iter().any(|(k, of)| of == n && !of_hub(k)));
         let number = shared.or_else(|| self.next(&[]))?;
         self.give(id, number, at)
     }
