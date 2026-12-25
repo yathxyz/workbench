@@ -7,7 +7,7 @@ await section('Peer views leave no canvas paint or pointer targets behind the to
   try {
     await p.evaluate(() => window.__canvas.openView('canvas'));
     id = await p.evaluate(() => window.__canvas.addNode({kind:'buffer', name:'Canvas visibility probe', text:'On the board', x:30,y:0,w:300,h:150}).id);
-    await p.evaluate(id => window.__canvas.jumpNode(window.__canvas.S.nodes[id], 1), id);   // near enough to show the card itself, whatever the board
+    await p.evaluate(id => window.__canvas.jumpNode(window.__canvas.S.nodes[id!], 1), id);   // near enough to show the card itself, whatever the board
     const paint = () => p.evaluate(() => {
       const viewport = document.getElementById('viewport')!;
       const painted = [viewport, ...viewport.querySelectorAll('.hdr, .body')].filter(el => el.checkVisibility({opacityProperty:true,visibilityProperty:true}));
