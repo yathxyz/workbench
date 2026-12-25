@@ -18,6 +18,17 @@ fn model(value: &str) -> Value {
             "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]}])
 }
 
+/// The options of [`model`] and one with this id for the mode.
+fn with_mode(id: &str, value: &str) -> Value {
+    let choices = json!([{"value": "ask", "name": "Ask"}, {"value": "auto", "name": "Auto"}]);
+    let mut list = model("small");
+    list.as_array_mut()
+        .unwrap()
+        .push(json!({"id": id, "name": "Mode", "category": "mode",
+        "type": "select", "currentValue": value, "options": choices}));
+    list
+}
+
 /// Waits on the fifo `hold` for good, with nothing but the shell.
 const HOLD: &str = "exec 3<>hold; read -r _ <&3";
 
@@ -315,15 +326,6 @@ async fn after_a_success_without_options_the_mode_is_not_known() {
 /// The answer to an option holds the whole list, and that can name the mode.
 #[tokio::test]
 async fn a_list_that_names_the_mode_makes_it_known() {
-    let mode = |id: &str, value: &str| {
-        let choices = json!([{"value": "ask", "name": "Ask"}, {"value": "auto", "name": "Auto"}]);
-        let mut list = model("small");
-        list.as_array_mut()
-            .unwrap()
-            .push(json!({"id": id, "name": "Mode", "category": "mode",
-            "type": "select", "currentValue": value, "options": choices}));
-        json!({"configOptions": list})
-    };
     let mut s = live().await;
     s.acp.meta.first_prompt_mode = Some("ask".into());
     let unclear = s.model("large").await;
@@ -335,9 +337,30 @@ async fn a_list_that_names_the_mode_makes_it_known() {
         ("permissions", "ask", true),
     ] {
         let option = s.model("small").await;
-        s.answer(option, mode(id, value)).await;
+        s.answer(option, json!({"configOptions": with_mode(id, value)}))
+            .await;
         assert_eq!(s.reply().await["t"], "ok");
         assert_eq!(s.prompted().await, known, "{id} {value}");
+    }
+}
+
+/// An agent need not give the older list of modes beside its options.
+#[tokio::test]
+async fn a_mode_that_only_the_options_name_is_known() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    for (options, known) in [
+        (model("small"), false),
+        (with_mode("mode", "auto"), false),
+        (with_mode("mode", "ask"), true),
+    ] {
+        assert!(s.acp.record(EventBody::Session {
+            via: SessionVia::New,
+            session_id: "s".into(),
+            modes: None,
+            config_options: Some(options),
+        }));
+        assert_eq!(s.acp.prompt_ready().is_ok(), known);
     }
 }
 
