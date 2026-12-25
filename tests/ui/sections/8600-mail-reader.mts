@@ -27,6 +27,8 @@ const links: [name: string, verdict: Verdict, href: string, label: string][] = [
   ['a line break with an inline display', 'marked', 'https://helpbank.example/', 'Help<br style="display:inline">bank.example'],
   ['a line break without a box', 'incomplete', OTHER, 'bank<br style="display:contents">.example'],
   ['a direction override', 'marked', OTHER, '&#x202E;elpmaxe.1&#x202C;'],
+  ['a direction override without a dot', 'incomplete', OTHER, '&#x202E;omed//:sptth&#x202C;'],
+  ['a closed dialog inside the site', 'marked', OTHER, 'bank<dialog>x</dialog>.example'],
   ['a bdo element', 'incomplete', OTHER, '<bdo dir="rtl">elpmaxe.1</bdo>'],
   ['a direction override by style', 'incomplete', OTHER, '<span style="unicode-bidi:bidi-override;direction:rtl">elpmaxe.1</span>'],
   ['a direction by style', 'incomplete', OTHER, '<span style="direction:rtl">1.example</span>'],
@@ -37,6 +39,8 @@ const links: [name: string, verdict: Verdict, href: string, label: string][] = [
   ['as many sites as are read', 'clean', RECIPIENTS, sites(16).join(' ')],
   ['a semicolon in the path of a URL', 'clean', SHOP, SHOP + 'guide;start.html'],
   ['a comma in the path of a URL', 'clean', SHOP, SHOP + 'story,start.html'],
+  ['a comma in the path after a bare site', 'clean', 'https://www.shop.example/story,start.html', 'www.shop.example/story,start.html'],
+  ['Arabic words with a direction by style', 'clean', SHOP, '<span style="direction:rtl;unicode-bidi:embed">&#x627;&#x642;&#x631;&#x623; &#x627;&#x644;&#x645;&#x632;&#x64A;&#x62F;</span>'],
   ['the value of a checkbox, which is not shown', 'clean', SHOP, '<input type="checkbox" value="www.bank.example">shop.example'],
   ['plain displays', 'clean', SHOP, '<span style="display:inline-flex;color:red">Order now</span><b style="display:inline">shop</b>.example'],
   ['Hebrew text with direction marks', 'clean', SHOP, HEBREW],
@@ -127,10 +131,11 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     // What stands around a link turns its text too.
     const around = await rowsOf([
       `<bdo dir="rtl"><b><a href="${OTHER}">elpmaxe.1</a></b></bdo>`, `<p style="unicode-bidi:bidi-override;direction:rtl"><a href="${OTHER}">elpmaxe.1</a></p>`,
+      `<div><template shadowrootmode="open"><bdo dir="rtl"><slot></slot></bdo></template><b><a href="${OTHER}">elpmaxe.1</a></b></div>`,
       `<div dir="rtl" style="direction:rtl"><p style="unicode-bidi:embed"><a href="${SHOP}">${HEBREW}</a></p></div>`,
     ].join(''));
     check('N111: a direction override around the link makes its text incomplete, a direction does not',
-      around.map(r => r.incomplete).join() === 'true,true,false' && !around[2].mismatch, around);
+      around.map(r => r.incomplete).join() === 'true,true,true,false' && !around[3].mismatch, around);
     const form = await rowsOf(`<form style="color:red">${['hasAttribute', 'parentElement', 'style', 'localName'].map(name => `<input name="${name}">`).join('')}<a href="${OTHER}">www.bank.example</a></form>`).catch(String);
     check('N111: a link in a form whose fields are named like its properties is marked', typeof form !== 'string' && form.length === 1 && form[0].mismatch && !form[0].incomplete, form);
     // The frame does show what these labels hold.
@@ -152,10 +157,10 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
       'mailto:other@else.example;alice@bank.example', 'mailto:other@else.example%3Balice@bank.example', 'mailto:other@else.example@bank.example',
       'mailto:other@else%25.example,alice@bank.example', 'mailto:alice@bank.example;', 'mailto:?to=alice@bank.example',
     ].map(href => `<a href="${href}">alice@bank.example</a>`).join(''));
-    const hosts = await rowsOf(['alice@bank.example:443', 'alice@0x7f.1', 'alice@bank%E3%80%82example', 'alice@\uff42ank.example', 'Alice@Bank.Example', 'alice@b\u00fccher.example']
+    const hosts = await rowsOf(['alice@bank.example:443', 'alice@0x7f.1', 'alice@bank%E3%80%82example', 'alice@\uff42ank.example', 'alice@b\u00fccher.example.', 'Alice@Bank.Example', 'alice@b\u00fccher.example']
       .map(to => `<a href="mailto:${to}">Write to us</a>`).join(''));
-    check('N111: an address whose host has a port, or another spelling than the one shown, is not copied', hosts.slice(0, 4).every(r => !r.buttons.length && !!r.note), hosts.slice(0, 4));
-    check('N111: capitals and letters outside ASCII are no other spelling', hosts.slice(4).every(r => r.buttons.join() === 'Copy address'), hosts.slice(4));
+    check('N111: an address whose host has a port, or another spelling than the one shown, is not copied', hosts.slice(0, 5).every(r => !r.buttons.length && !!r.note), hosts.slice(0, 5));
+    check('N111: capitals and letters outside ASCII are no other spelling', hosts.slice(5).every(r => r.buttons.join() === 'Copy address'), hosts.slice(5));
     const seen = (r?: Row) => !!r && r.mismatch && r.host.includes('else.example') || !!r && r.buttons.length === 0 && !!r.note;
     check('N111: a second recipient behind a semicolon is named', mailto.slice(0, 2).every(r => r.mismatch && r.host.includes('else.example')), mailto.slice(0, 2));
     check('N111: a recipient that is not one address is not copied', mailto.slice(2, 4).every(seen), mailto.slice(2, 4));
@@ -196,9 +201,9 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
         plain: read('<pre>\nHello</pre>', 'pre'),
         misnested: read('<form><div></form><form>text</form></div>', 'form'), plaintext: read('<p>a<plaintext>b', 'p'),
         foreign: read('<math><mtext><table><mglyph><style><pre>\n\n<a href="https://other.example/">x</a></pre></style></mglyph></table></mtext></math>', 'math'),
-        fields: ['', '<input name="attributes">', '<input name="attributes"><input name="attributes">'].map(fields => {
+        fields: ['', ...['attributes', 'matches', 'getAttribute', 'getAttributeNS', 'removeAttributeNode', 'localName', 'firstChild'].flatMap(name => [`<input name="${name}">`, `<input name="${name}">`.repeat(2)])].map(fields => {
           try { return /https/.test(mail.prepareMailHtml(`<form action="https://other.example/">${fields}text</form>`).doc) ? 'action kept' : 'action removed'; } catch (e) { return String(e); }
-        }).join(),
+        }).filter((r, i, all) => all.indexOf(r) === i).join(),
         misnestedPre: read('<form><div></form><form><pre>\n\nx</pre></form></div>', 'form'),
       };
     });
@@ -206,9 +211,26 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     check('N111: text that begins with an empty line, and carriage returns, are shown', prepared.pre === is('\nHello') && prepared.textarea === is('\n\nHello') &&
       prepared.listing === is('\nHello') && prepared.afterLink === is('\nHello') && prepared.inTemplate === is('\na\nb') && prepared.text === is('a\nb\nc') && prepared.attribute === is('c', 'a\nb') &&
       prepared.both === is('\n\nHello') && prepared.plain === is('Hello'), prepared);
-    check('N111: a form loses its target whatever its fields are named', prepared.fields === 'action removed,action removed,action removed', prepared.fields);
+    check('N111: a form loses its target whatever its fields are named', prepared.fields === 'action removed', prepared.fields);
     check('N111: markup whose elements change when parsed again stays refused',
       [prepared.misnested, prepared.plaintext, prepared.foreign, prepared.misnestedPre].every(r => /parsed again/.test(r)), prepared);
+
+    // Very many attributes on one element: the quickest of three runs.
+    const many = await p.evaluate(() => {
+      const list = Array.from({ length: 100_000 }, (_, i) => ` a${i.toString(36)}=""`).join(''), mail = window.__canvas.mail;
+      return [`<html${list}><body>Hi</body></html>`, `<html><body${list}>Hi</body></html>`, `<p${list}>Hi</p>`].map(html => {
+        let end = '';
+        const ms = Math.min(...[1, 2, 3].map(() => {
+          const start = performance.now();
+          try { mail.prepareMailHtml(html); end = 'shown'; } catch (e) { end = String(e); }
+          return performance.now() - start;
+        }));
+        return { ms, end };
+      });
+    });
+    console.log('100,000 attributes, ms:', JSON.stringify(many));
+    check('N111: a mail with 100,000 attributes on one element is shown or refused within a second', many.every(r => r.ms < 1000) &&
+      many[0].end === 'shown' && many.slice(1).every(r => /over 1000 attributes/.test(r.end)), many);
 
     // The tab itself, called from a page frame as Edwin's H command does.
     source = await p.evaluate(buf => {
@@ -334,6 +356,16 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     await answer('Mail under a question');
     const kept = await offers('Mail under a question');
     check('N111: a mail that comes while another page asks in its minibuffer is offered', !!asked && kept, { asked, view: await view() });
+
+    // Edwin's describe-key waits for a key in the page that has the focus.
+    await p.keyboard.press('Control+g');
+    await p.waitForFunction(id => !window.__canvas.live[id!].frame.mini, second);
+    await p.evaluate(id => window.__canvas.live[id!].frame.focus(), source);
+    await p.evaluate(() => window.Ed.feedKey('<cmd:describe-key>'));
+    const reads = !!await until(() => p.evaluate(id => window.__canvas.live[id!].frame.prompt === 'Describe key: ', source), 3000);
+    await answer('Mail at a key prompt');
+    const waits = await offers('Mail at a key prompt');
+    check('N111: a mail that comes while Edwin reads a key is offered', reads && waits, { reads, view: await view() });
   } finally {
     await p.evaluate(ids => { for (const id of ids) { const n = id && window.__canvas.S?.nodes[id]; if (n) window.__canvas.removeNode(n); } }, [source, second]).catch(() => {});
     await p.close();
