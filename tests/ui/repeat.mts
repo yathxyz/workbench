@@ -34,7 +34,7 @@ function list(run: FileRun, why = '') {
 /* Prints the three lists and gives the exit status. `argFor` names a file on the command line; without it nothing is repeated. */
 export async function finish(argFor?: (name: string) => string): Promise<number> {
   const failed = runs.filter(run => run.failed.length), blocking: [FileRun, string][] = [], cleared: FileRun[] = [];
-  const no = !argFor ? 'only a whole run repeats' : outside.failed.length ? 'something failed outside the sections'
+  const no = !argFor ? 'this run repeats nothing' : outside.failed.length ? 'something failed outside the sections'
     : skips.length ? 'checks were skipped' : failed.length > MOST ? `more than ${MOST} failed` : '';
   for (const run of failed) {
     const why = no ? 'not repeated, ' + no : run.needs.size ? 'cannot run alone, it needs ' + [...run.needs].join(', ')

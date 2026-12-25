@@ -17,6 +17,7 @@
 // Add a UI check in ui/sections/ as NNNN-short-name.mts. Pick any unused four-digit
 // prefix after its dependencies and before 9000; 9000 and up are for final checks.
 // Pass numbered sections after the web root to run just those sections on a fresh editable board, or the name of a phase.
+// WB_UI_ONCE=1 repeats nothing, so that every failure counts.
 // WB_UI_PREFIX=1 runs the focused mounted deployment; add section numbers to select others for debugging.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -83,6 +84,6 @@ if (chosen.length === 1) for (const run of runs) if (!run.checks.size && !run.fa
 const clean = !skips.length && ![outside, ...runs].some(run => run.failed.length);
 if (!clean) console.log(hlog.slice(-1500));
 const argFor = (name: string) => name.match(/^\d{4}(?=-)/)?.[0] ?? whole.find(([, , files]) => files.some(file => file.pathname.endsWith('/' + name)))![0];
-const status = await finish(chosen.length ? undefined : argFor);
+const status = await finish(chosen.length || process.env.WB_UI_ONCE ? undefined : argFor);
 if (clean) fs.rmSync(TMP, { recursive: true, force: true });
 process.exit(status);
