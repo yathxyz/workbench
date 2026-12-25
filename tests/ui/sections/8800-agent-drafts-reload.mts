@@ -1,0 +1,225 @@
+import fs from 'node:fs';
+import type { Page } from 'playwright-core';
+import { acpIdle, acpShow, gatedPage, stubSection } from '../acp.mts';
+import { dpage, forgetFixtureSession, H, ORIGIN, sessions, tidied } from '../daemon.mts';
+import { check, sleep, TMP, until } from '../shared.mts';
+
+type Marked = Window & { stillHere?: boolean; storedAtStart?: [string, string][] };
+/* Closes the tab as its owner would: what the browser asks, or 'closed'. */
+async function closeTab(p: Page): Promise<string> {
+  const outcome = Promise.race([
+    p.waitForEvent('dialog', { timeout: 0 }).then(async d => { const type = d.type(); await d.dismiss(); return type; }),
+    p.waitForEvent('close', { timeout: 0 }).then(() => 'closed'),
+  ]);
+  await p.close({ runBeforeUnload: true });
+  return outcome;
+}
+async function start(sid: string) {
+  const res = await fetch(H.api + '/v1/sessions', { method: 'POST', body: JSON.stringify({ sid, agent: 'stub', cwd: TMP }),
+    headers: { Authorization: 'Bearer ' + fs.readFileSync(H.apiTokenFiles.near, 'utf8').trim(), 'Content-Type': 'application/json' } });
+  if (!res.ok) throw new Error(`Start fixture: ${res.status} ${await res.text()}`);
+}
+
+const addCard = (p: Page, sid: string) => p.evaluate(({ sid, cwd }) => {
+  window.__canvas.addNode({ id: sid, kind: 'acp', agent: 'stub', name: 'Kept drafts', cwd, x: 3000, y: 3000, w: 680, h: 490, _spawn: false });
+}, { sid, cwd: TMP });
+const removeCard = async (p: Page, sid: string) => { await p.evaluate(id => { if (window.__canvas.S.nodes[id]) window.__canvas.removeNode(id); }, sid); await tidied(p); };
+const openAgents = async (p: Page, sid: string) => {
+  await p.evaluate(sid => window.__canvas.openView('agents', { kind: 'session', sid }), sid);
+  if (!await acpIdle(p, '$agents')) throw new Error('No idle composer in Agents');
+};
+
+await stubSection('Words typed to an agent and not sent come back after a reload (N114)', async () => {
+  const sid = 'kept_drafts_8800', asked: string[] = [];
+  await start(sid);
+  const { P: p, g } = await gatedPage();
+  const card = p.locator(`.node[data-id="${sid}"]`), ta = card.locator('.ag-in textarea');
+  const button = (name: string, of = card) => of.getByRole('button', { name, exact: true });
+  const row = (text: string) => card.locator('.ag-prompt-entry').filter({ hasText: text });
+  const prompts = () => g.sent.filter(m => m?.t === 'prompt');
+  // How often the agent's journal holds a prompt of this text, in all that this page was told.
+  const received = (text: string) => new Set(g.recv.flatMap(m => m?.t === 'ev' && m.ev.e === 'prompt' && JSON.stringify(m.ev.prompt).includes(text) ? [m.ev.seq] : [])).size;
+  const booted = () => p.waitForFunction(() => window.__canvas?.BOOTED && window.__perf?.frame?.online);
+  const ready = async () => { await booted(); if (!await acpIdle(p, sid)) throw new Error('The card is not idle'); await acpShow(p, sid); };
+  const reload = async () => { await p.reload(); await booted(); await until(() => p.evaluate(sid => window.__canvas.live[sid]?.backend.replayed, sid), 20000); await acpShow(p, sid); };
+  const mark = () => p.evaluate(() => { (window as Marked).stillHere = true; });
+  const here = () => p.evaluate(() => (window as Marked).stillHere === true).catch(() => false);
+  const newEpoch = () => p.evaluate(() => { (window.Ed.sync as unknown as { emit(ev: string, o: unknown): void }).emit('epoch', { epoch: 'new', was: 'old' }); });
+  const stored = (text: string) => p.evaluate(text => Object.values(sessionStorage).some(v => String(v).includes(text)), text);
+  try {
+    // Before any script of the page. A frame without an origin and the empty page have no storage to read.
+    await p.addInitScript(() => { if (window === top && location.protocol !== 'about:') (window as Marked).storedAtStart = Object.entries(sessionStorage) as [string, string][]; });
+    p.on('dialog', d => { asked.push(d.type()); void d.accept(); });
+    await addCard(p, sid);
+    await ready();
+
+    // Typed words, by a reload of the person's.
+    await ta.click(); await ta.fill('typed and not sent');
+    check('What is typed is not in the tab\'s storage while the page is open', !await stored('typed and not sent'));
+    await tidied(p); await reload();
+    check('Typed words are in the same card after a reload', await ta.inputValue() === 'typed and not sent', await ta.inputValue());
+    const keys = await p.evaluate(() => ({ at: (window as Marked).storedAtStart!.filter(([, v]) => v.includes('typed and not sent')).map(([k]) => k), now: Object.keys(sessionStorage) }));
+    check('They were stored for this board alone, and are gone from the storage once the page is there',
+      keys.at.length === 1 && keys.at[0].startsWith('wb-board:v1:[') && !await stored('typed and not sent'), keys);
+    await ta.fill(''); await reload();
+    check('They come back once: what was removed after that stays removed', await ta.inputValue() === '');
+
+    // The same tab shows another board in between.
+    await ta.fill('for this board'); await tidied(p);
+    await p.route('**/api/board', async r => {
+      const response = await r.fetch(); await r.fulfill({ response, headers: { ...response.headers(), 'x-workbench-board-scope': 'another-board-8800' } });
+    });
+    await reload();
+    const other = await ta.inputValue();
+    await p.unroute('**/api/board'); await reload();
+    check('Another board in the same tab does not get them, and their own board still does', other === '' && await ta.inputValue() === 'for this board', { other, own: await ta.inputValue() });
+
+    // A draft put aside, and the big editor.
+    await ta.fill('put aside'); await button('Keep draft').click();
+    await button('Edwin').click();
+    const editor = card.locator('.ag-editor-host.edwin-frame');
+    await editor.locator('.ed-input').focus(); await p.keyboard.type('typed in the editor');
+    await tidied(p); await reload();
+    check('Words in the prompt editor are in the card\'s field after a reload', await ta.inputValue() === 'typed in the editor', await ta.inputValue());
+    const drafts = button('Drafts and queue');
+    if (await drafts.isVisible()) await drafts.click();
+    check('A draft that was put aside is there again as a draft', await row('put aside').getByText('Draft', { exact: true }).isVisible());
+    if (await row('put aside').isVisible()) await button('Remove draft', row('put aside')).click();
+    await ta.fill('');
+
+    // A queue behind a running turn.
+    await ta.fill('slow turn 8800'); await ta.press('Enter');
+    await until(() => received('slow turn 8800'), 20000);
+    await until(() => ta.inputValue().then(v => v === ''), 20000);
+    await ta.fill('queued words'); await button('Queue prompt').click();
+    await tidied(p); await reload();
+    if (await drafts.isVisible()) await drafts.click();
+    const resume = button('Resume queue');
+    check('A queued prompt is there again and its queue is paused', await row('queued words').getByText('Queued', { exact: true }).isVisible() && await resume.isVisible());
+    await button('Stop').click(); await ready(); await sleep(1500);
+    check('It is not sent by itself when the turn ends', received('queued words') === 0 && prompts().length === 1, prompts().length);
+    if (await resume.isVisible()) {
+      await resume.click(); await until(() => received('queued words'), 20000); await ready();
+      check('and goes out once when the person resumes the queue', received('queued words') === 1 && prompts().length === 2, prompts().length);
+    }
+
+    // The page's own reload while a prompt has no answer: first one that the agent never got.
+    g.drop = m => m?.t === 'prompt';
+    let before = prompts().length;
+    await ta.fill('lost on the way'); await ta.press('Enter');
+    await until(() => prompts().length === before + 1);
+    await tidied(p); await mark(); await newEpoch();
+    await p.waitForFunction(() => !(window as Marked).stillHere);
+    await reload();   // and once more by the person: a text that comes back is kept again
+    g.drop = () => false;
+    await ready();
+    const retry = button('Send again — Earlier prompt may already have been delivered');
+    check('A prompt without an answer comes back unconfirmed after the page\'s own reload, and is not sent by itself',
+      await ta.inputValue() === 'lost on the way' && await retry.isVisible() && !await ta.isEditable() && prompts().length === before + 1, { text: await ta.inputValue(), sent: prompts().length - before });
+    if (await retry.isVisible()) {
+      await retry.click(); await until(() => ta.inputValue().then(v => v === ''), 20000);
+      check('The agent gets it once when the person sends it again', received('lost on the way') === 1 && prompts().length === before + 2, received('lost on the way'));
+    }
+    // Then one that it did get, while its answer never reached the page.
+    await ready(); before = prompts().length; g.hold = true;
+    await ta.fill('arrived unseen'); await ta.press('Enter');
+    await until(() => received('arrived unseen'), 20000);
+    await mark(); await newEpoch(); await p.waitForFunction(() => !(window as Marked).stillHere);
+    g.hold = false; await reload(); await ready();
+    check('A prompt that the agent already had is known from its journal: nothing is left to send, and it got it once',
+      await ta.inputValue() === '' && !await retry.isVisible() && received('arrived unseen') === 1 && prompts().length === before + 1);
+
+    // The page's own reload with typed words, first where the browser stores nothing.
+    await ta.fill('kept through its own reload');
+    await p.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) { if (this === sessionStorage && v.includes('own reload')) throw new DOMException('full', 'QuotaExceededError'); set.call(this, k, v); };
+      (window as Marked & { mend?: () => void }).mend = () => { Storage.prototype.setItem = set; };
+    });
+    await tidied(p); await mark(); asked.length = 0; await newEpoch(); await sleep(2500);
+    const waited = await here();
+    check('The page does not load itself again while the browser cannot store the words', waited && await ta.inputValue() === 'kept through its own reload');
+    if (waited) {
+      await p.evaluate(() => (window as Marked & { mend?: () => void }).mend!());
+      await p.waitForFunction(() => !(window as Marked).stillHere); await ready();
+    }
+    check('Its own reload asks nothing and keeps them once it can', await ta.inputValue() === 'kept through its own reload' && !asked.length, { text: await ta.inputValue(), asked });
+
+    // Agents has a composer of its own.
+    await ta.fill('');
+    const viewer = p.locator('#mesh-detail .ag-in textarea');
+    await openAgents(p, sid);
+    await viewer.fill('typed in Agents');
+    await p.evaluate(() => window.__canvas.openView('canvas'));
+    await tidied(p); await reload();
+    const inCard = await ta.inputValue();
+    await openAgents(p, sid);
+    check('Words typed in Agents are there again, and not in the card', await viewer.inputValue() === 'typed in Agents' && inCard === '', { agents: await viewer.inputValue(), inCard });
+    await viewer.fill(''); await p.evaluate(() => window.__canvas.openView('canvas'));
+
+    // So has the session panel of the editor layout.
+    const panel = p.getByRole('region', { name: 'Session panel' }), inPanel = panel.locator('.ag-in textarea');
+    const openPanel = async () => {
+      await p.evaluate(sid => window.__canvas.openView('editor-layout', { kind: 'session', sid }), sid);
+      if (!await until(() => inPanel.isEnabled(), 20000)) throw new Error('No composer in the panel');
+    };
+    await openPanel(); await inPanel.fill('typed in the panel');
+    await p.evaluate(() => window.__canvas.openView('canvas'));
+    await tidied(p); await reload(); await openPanel();
+    check('and so are words typed in the session panel', await inPanel.inputValue() === 'typed in the panel', await inPanel.inputValue());
+    await inPanel.fill(''); await button('Close session tab', panel).click();
+    await p.evaluate(() => window.__canvas.openView('canvas'));
+
+    // The session is another one after the reload.
+    await acpShow(p, sid); await ta.fill('for the first session'); await tidied(p);
+    await p.goto('about:blank');
+    const old = (await sessions()).find(s => s.sid === sid)!.createdAt;
+    await forgetFixtureSession(sid); await start(sid);
+    await p.goto(ORIGIN + '/'); await ready();
+    check('A new session under the same name does not get the words of the one before',
+      (await sessions()).find(s => s.sid === sid)!.createdAt !== old && await ta.inputValue() === '' && !await drafts.isVisible());
+    await reload();
+    check('and they are not stored any longer', !await p.evaluate(() => (window as Marked).storedAtStart!.some(([, v]) => v.includes('for the first session'))));
+  } finally {
+    await removeCard(p, sid); await p.close();
+    await forgetFixtureSession(sid);
+  }
+});
+
+await stubSection('The browser asks before a tab with words for an agent closes (N114)', async () => {
+  const sid = 'kept_drafts_8810';
+  await start(sid);
+  // A page for each question: one that closes without asking would take the other checks along.
+  const closing = async (write: (p: Page) => Promise<unknown>) => {
+    const p = await dpage();
+    try {
+      await until(() => p.evaluate(() => window.__perf?.frame?.online));
+      if (!await acpIdle(p, sid)) throw new Error('The card is not idle');
+      await acpShow(p, sid); await field(p).click();   // The browser asks only on a page that was used.
+      await write(p); await tidied(p);
+      return await closeTab(p);
+    } finally { if (!p.isClosed()) await p.close(); }
+  };
+  const card = (p: Page) => p.locator(`.node[data-id="${sid}"]`), field = (p: Page) => card(p).locator('.ag-in textarea');
+  const button = (p: Page, name: string) => card(p).getByRole('button', { name, exact: true });
+  const P = await dpage();
+  try {
+    await addCard(P, sid); await tidied(P);
+    const asks = async (name: string, write: (p: Page) => Promise<unknown>, wanted = 'beforeunload') => { const got = await closing(write); check(name, got === wanted, got); };
+    await asks('Closing the tab asks nothing while a card is empty', async () => {}, 'closed');
+    await asks('Closing the tab asks while a card has words that are not sent', p => field(p).fill('close to being lost'));
+    await asks('and while they are in the prompt editor', async p => {
+      await button(p, 'Edwin').click();
+      await card(p).locator('.ag-editor-host .ed-input').focus(); await p.keyboard.type('close to being lost');
+    });
+    await asks('and while a card has only a draft that was put aside', async p => { await field(p).fill('put aside'); await button(p, 'Keep draft').click(); });
+    await asks('and while words were left behind in Agents', async p => {
+      await openAgents(p, sid); await p.locator('#mesh-detail .ag-in textarea').fill('left in Agents');
+      await p.evaluate(() => window.__canvas.openView('canvas'));
+    });
+    await asks('and nothing once the words were removed', async p => { await field(p).fill('changed my mind'); await field(p).fill(''); }, 'closed');
+  } finally {
+    await removeCard(P, sid); await P.close();
+    await forgetFixtureSession(sid);
+  }
+});
