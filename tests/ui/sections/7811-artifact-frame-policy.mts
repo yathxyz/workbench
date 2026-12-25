@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Frame } from 'playwright-core';
-import { artifactContent, artifactFrame, check, section, sleep, state, until } from '../shared.mts';
+import { artifactContent, artifactFrame, check, fail, section, sleep, state, until } from '../shared.mts';
 import { api, dpage, settled } from '../daemon.mts';
 
 const cdn = 'https://cdn.jsdelivr.net/npm/artifact-policy-fixture';
@@ -275,7 +275,7 @@ await section('Browser WebRTC policy: controlled loopback observation', async ()
     const embedding = await outer.contentFrame().locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
     const media = await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
     if (!embedding?.includes("frame-src 'none'") || !media?.includes("webrtc 'block'")) {
-      check('Loopback observation requires the installed browser policies', false, { embedding, media });
+      fail('Loopback observation requires the installed browser policies', { embedding, media });
       return;
     }
 

@@ -17,7 +17,7 @@ await section('Review commands preserve grading, history and typed answers', asy
   try {
     await brain.install(p);
     await p.evaluate(() => window.__canvas.openView('review'));
-    await p.locator('#rv-reveal').waitFor();
+    await p.waitForFunction(() => document.querySelector('#rv-face')?.textContent === 'A');   // the button shows before the cards are read
     await press('1');
     check('Review does not grade before revealing an answer', !writes.length && await shown.isHidden());
     for (const [key, reveal] of [['1', 'Space'], ['2', 'Enter'], ['3', 'Space'], ['4', 'Enter']]) {
