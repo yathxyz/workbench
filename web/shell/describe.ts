@@ -1,4 +1,4 @@
-import { toast } from './chrome';
+import { toast } from '../core/toast';
 import { label, leaderMap } from './host-keys';
 import { activeKeymaps, keyContext, lookupHostBinding, sameKeyOwner, type KeyOwner } from './keyboard';
 import { leaderKeyName } from './actions';

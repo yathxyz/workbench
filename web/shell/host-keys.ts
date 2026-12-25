@@ -1,5 +1,5 @@
+import { toast } from '../core/toast';
 import { leaderKeyName } from './actions';
-import { toast } from './chrome';
 import { activeKeymaps, browserOwnsKey } from './keyboard';
 
 // The Scheme environment owns the maps. Keep only the names Workbench exposes in Help.

@@ -1,5 +1,5 @@
 import { el, isolatedText, visibleControls } from '../core/dom';
-import { toast } from '../shell/chrome';
+import { toast } from '../core/toast';
 import { viewNavigation } from '../views/switch';
 import type { AcpBackend } from './agent';
 

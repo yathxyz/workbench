@@ -14,6 +14,7 @@ import { captureCardSession, restoreCardSession } from '../cards/session-undo';
 import { PtyBackend, quietPty, shellName } from '../cards/terminal';
 import { clamp, el, MOTION, reduceMotion, uid } from '../core/dom';
 import { activeId, BOOTED, childrenOf, clean, focusedBuf, FR, live, nodesEl, pathOf, S, setFocusedBuffer, VH, VW } from '../core/state';
+import { toast } from '../core/toast';
 import { bufferAddress, fmtAddr } from '../pages/address';
 import { frAnchorAdd, frBufNow, frBufOf, frEdit, frFocus, frUnmount, frWhenWritable } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
@@ -21,7 +22,6 @@ import { RO_FILE, roAnchorAdd, roScrollTo, roSelection, roText } from '../pages/
 import { pageAnchors, pageEdit, pagePoint, pageState, TextDoc } from '../pages/text-doc';
 import { FOCUS, focusClose, focusRestoreTabs } from '../places/focus';
 import { manualNodes, PERSP } from '../places/perspectives';
-import { toast } from '../shell/chrome';
 import { nativeConfirm } from '../shell/confirm';
 import { edOpen, edSyncPage } from '../views/editor';
 import { editorLayout } from '../views/editor-layout';

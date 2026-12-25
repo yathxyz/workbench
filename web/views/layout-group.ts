@@ -1,7 +1,7 @@
 import { el, uid } from '../core/dom';
 import { S } from '../core/state';
+import { toast } from '../core/toast';
 import { FrParkedViewPosition, type TextRef } from '../pages/edwin';
-import { toast } from '../shell/chrome';
 import { checkedFile, stillAtSearchPoint, type SearchPoint } from './checked-file';
 import { LayoutArtifact } from './layout-artifact';
 import { LayoutMail, mailLabel } from './layout-mail';

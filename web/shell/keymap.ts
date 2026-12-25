@@ -11,13 +11,14 @@ import { compact, jumpFolder, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, remove
 import { requestRemoveShape, selShape } from '../canvas/shapes';
 import { TAG_FILTER, tagFilter, tagPrompt } from '../canvas/tags';
 import { camBack, camFwd, S, tool, VH, VW } from '../core/state';
+import { toast } from '../core/toast';
 import { FOCUS, focusClose, focusCycle, focusHide, focusOpen, typeInto } from '../places/focus';
 import { OVW, ovwClose, ovwGo, ovwOpen, ovwRender } from '../places/overview';
 import { perspSet } from '../places/perspectives';
 import { ovlHide, ovlSend, ovlToggle, ringDone, ringOpen, ringStep } from '../places/ring';
 import { activeFolderOf, activeNode, arrangeDone, arrangeMove, arrangeOpen, arrangeSize, cardActions, folderMode,
   HINTS, hintsClose, hintsOpen, leaderClose, leaderOpen, LEADER, LEADERS, leaderName, leaveCard, panBy, setLeader, toggleFullscreen } from './actions';
-import { openHelp, refreshKeyLabels, toast, toggleDockTerm } from './chrome';
+import { openHelp, refreshKeyLabels, toggleDockTerm } from './chrome';
 import { clearPalettePick, closeOverlays, onCanvas, openPalette } from './palette';
 import { frLeaderBind, fromLeader, keyEvent, keymap, leaderTarget, passKey } from './host-keys';
 import { activeKeymaps, holdPan } from './keyboard';

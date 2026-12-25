@@ -13,6 +13,7 @@ import type { AcpTranscript } from '../cards/agent-transcript';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
 import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, today, VH, VW } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath, appWsUrl } from '../core/urls';
 import { relocate } from './address';
 import { keptAsideWire } from './kept-aside';
@@ -20,7 +21,7 @@ import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './
 import { isOrgFile, orgLinkAt } from './org-note';
 import { FOCUS } from '../places/focus';
 import { leaderKeyName } from '../shell/actions';
-import { boardLinkNames, toast } from '../shell/chrome';
+import { boardLinkNames } from '../shell/chrome';
 import { keymap, leaderTarget } from '../shell/host-keys';
 import { frKeymaps } from '../shell/keymap';
 import { failViewCommands, runCommand, viewCommands } from '../shell/view-commands';

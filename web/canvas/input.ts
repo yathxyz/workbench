@@ -12,11 +12,11 @@ import { newSketch, newWeb } from '../cards/create';
 import { $, $$, clamp, clipboardHeld, MOTION, reduceMotion, store } from '../core/dom';
 import { clean, live, nodeList, penSeen, S, setInkColor, setPenSeen, setToolName, tool, viewport,
   world } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
 import { focusEnd, openToday } from '../pages/links';
 import { pageSetText } from '../pages/text-doc';
 import { FOCUS } from '../places/focus';
-import { toast } from '../shell/chrome';
 import { nativeConfirm } from '../shell/confirm';
 import { askName, onCanvas, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';

@@ -13,6 +13,7 @@ import { rememberAdoptedDraft, rememberDetachedPty, restoredAttachment } from '.
 import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
 import { frBufNow, frFollowMoves, frInline, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
@@ -22,7 +23,7 @@ import { FOCUS, focusClose, focusGeometry, focusRememberRect } from '../places/f
 import { manualNodes, manualNodesOf, PERSP, perspBuild, perspChip, perspClear, perspCur } from '../places/perspectives';
 import { ovlHide, ringRecord } from '../places/ring';
 import { leaderChanged } from '../shell/actions';
-import { setTheme, toast } from '../shell/chrome';
+import { setTheme } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, renderRanger, RG } from '../views/navigator';

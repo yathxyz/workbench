@@ -14,13 +14,14 @@ import { adopt, findFolder, jumpFolder, removeItems } from '../canvas/selection'
 import { setTags, tagsOf } from '../canvas/tags';
 import { $, clamp, el, uid } from '../core/dom';
 import { activeId, BOOTED, clean, live, nodeList, pathOf, S, today } from '../core/state';
+import { toast } from '../core/toast';
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
 import { allHosts, fsHost, fsHostId, fsHostKey, fsSplit, ghostOpen, hFetch, hostByUrl, hostKey, type FsPath } from '../places/filesystem';
 import { focusOpen } from '../places/focus';
 import { PERSP, perspBuild, perspClear, perspCur, perspRebuild, perspSet } from '../places/perspectives';
-import { MODE, toast } from '../shell/chrome';
+import { MODE } from '../shell/chrome';
 import { keyEvent } from '../shell/host-keys';
 import { askName, fuzzy } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';

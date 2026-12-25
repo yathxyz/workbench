@@ -15,12 +15,12 @@ import { admitArtifactPublication, artifactCapabilities, artifactIsStandalone, A
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, clipboardHeld, el, store, uid, visibleControls } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageEdit, pagePoint, pageSetText, pageState, pageTextFull } from '../pages/text-doc';
 import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
-import { toast } from '../shell/chrome';
 import { askName, openPicker } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
 import { brainClient } from '../views/brain';

@@ -1,8 +1,8 @@
 import { copyText } from '../board/connection';
 import { $, el } from '../core/dom';
 import { readNumber } from '../core/number';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
-import { toast } from '../shell/chrome';
 import { hl } from '../shell/palette';
 import { runCommand } from '../shell/view-commands';
 import { TreeWindow, type Chunk, type Detail, type Hit, type Line, type Part, type TreeNode, type TreePage } from './agent-tree-page';

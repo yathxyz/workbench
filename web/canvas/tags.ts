@@ -5,7 +5,7 @@ import { addNode } from './nodes';
 import { adopt } from './selection';
 import { $, el } from '../core/dom';
 import { activeId, childrenOf, live, nodeList, pathOf, S } from '../core/state';
-import { toast } from '../shell/chrome';
+import { toast } from '../core/toast';
 import { askName } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { renderRanger } from '../views/navigator';

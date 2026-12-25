@@ -1,8 +1,8 @@
 import { SAMPLE_OFF } from '../board/rpc';
 import { AGENT_TOOLS, getSample } from '../board/tools';
 import { $, $$, clamp, cssVar, el } from '../core/dom';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
-import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
 import { viewById, type ViewContext } from './registry';
 import { VIEW, viewFocusIntent, viewNavigation } from './switch';
