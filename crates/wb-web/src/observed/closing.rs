@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::normalize::excerpt;
 
 /// The parts, in their order.
-const PARTS: [&str; 9] = [
+const PARTS: [&str; 10] = [
     "Result",
     "What needs the owner",
     "What the owner asked",
@@ -15,13 +15,20 @@ const PARTS: [&str; 9] = [
     "What is open",
     "Where it is",
     "What we learned",
+    DETAILS,
     END,
 ];
+/// How many of them a record must have.
+const NEEDED: usize = 8;
+/// Prose, as long as it likes: it may be missing, and its lines do not count.
+const DETAILS: &str = "Details";
 /// What comes after the parts is not looked at.
 const END: &str = "Open this agent again";
 const LINES_MAX: usize = 60;
 /// Of a part, in a list.
 const SHORT: usize = 400;
+/// What the items of a Result start with.
+const LABELS: [&str; 5] = ["Goal", "Done", "Proof", "Not done", "Your step"];
 
 /// The heading a line is, as `## Result` or `**Result**`.
 fn heading(line: &str) -> Option<&str> {
@@ -34,28 +41,36 @@ fn parts(record: &str) -> Result<Vec<String>, Vec<String>> {
     let mut found: Vec<(usize, Vec<&str>)> = Vec::new();
     let mut lines = 0;
     for line in record.lines() {
+        let last = found.last().map(|(part, _)| PARTS[*part]);
         // A heading may say more in brackets.
         let part = heading(line).and_then(|h| {
             let name = h.split_once(" (").map_or(h, |(name, _)| name);
             PARTS.iter().position(|p| *p == name.trim())
         });
+        // Details are the last part, and a heading in them is prose.
+        let part = part.filter(|p| match PARTS[*p] {
+            END => true,
+            DETAILS => last == Some(PARTS[NEEDED - 1]),
+            _ => last != Some(DETAILS),
+        });
+        match (part.map(|p| PARTS[p]), last) {
+            (Some(END), _) => break,
+            (None, Some(DETAILS)) => continue,
+            (Some(DETAILS), _) => {}
+            _ => lines += 1,
+        }
         match (part, found.last_mut()) {
             (Some(part), _) => found.push((part, Vec::new())),
             (None, Some((_, text))) => text.push(line),
             (None, None) => {}
         }
-        if found.last().is_some_and(|(part, _)| PARTS[*part] == END) {
-            break;
-        }
-        lines += 1;
     }
     let mut wrong = Vec::new();
     if lines > LINES_MAX {
         wrong.push(format!("the record has {lines} lines, {LINES_MAX} at most"));
     }
-    let needed = PARTS.len() - 1;
-    let mut texts = vec![String::new(); needed];
-    for (part, name) in PARTS.iter().enumerate().take(needed) {
+    let mut texts = vec![String::new(); NEEDED];
+    for (part, name) in PARTS.iter().enumerate().take(NEEDED) {
         let mut of = found.iter().filter(|(p, _)| *p == part);
         match (of.next(), of.next()) {
             (None, _) => wrong.push(format!("the heading \"{name}\" is missing")),
@@ -71,7 +86,7 @@ fn parts(record: &str) -> Result<Vec<String>, Vec<String>> {
     if wrong.is_empty() && !found.is_sorted_by_key(|(part, _)| *part) {
         wrong.push(format!(
             "the headings stand in this order: {}",
-            PARTS[..needed].join(", ")
+            PARTS[..NEEDED].join(", ")
         ));
     }
     if wrong.is_empty() {
@@ -136,15 +151,25 @@ pub fn project(name: &str) -> bool {
 /// What the owner is shown of a record before they open it.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Told {
+    /// The items of the Result by their labels; none when it has no labels.
+    summary: Vec<Point>,
+    /// What an older record says instead.
     result: String,
     needs: String,
     open: String,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Point {
+    label: &'static str,
+    text: String,
 }
 
 impl Told {
     /// Of a text without the parts of a record.
     pub fn of(text: &str) -> Told {
         Told {
+            summary: Vec::new(),
             result: short(text),
             needs: String::new(),
             open: String::new(),
@@ -154,15 +179,48 @@ impl Told {
 
 pub fn told(record: &str) -> Option<Told> {
     let texts = parts(record).ok()?;
-    let nothing = |text: &String| match text.trim_end_matches('.') {
-        "Nothing" | "nothing" => String::new(),
-        _ => short(text),
+    // "Nothing" and "None" say the same, whatever stands around them.
+    let unless_nothing = |text: &str| {
+        let text = short(text);
+        let word = text.trim_matches(|c: char| !c.is_alphanumeric());
+        if ["nothing", "none"].contains(&&*word.to_lowercase()) {
+            String::new()
+        } else {
+            text
+        }
     };
+    let summary = summary(&texts[0]);
     Some(Told {
-        result: short(&texts[0]),
-        needs: nothing(&texts[1]),
-        open: nothing(&texts[5]),
+        result: if summary.is_empty() {
+            short(&texts[0])
+        } else {
+            String::new()
+        },
+        summary,
+        needs: unless_nothing(&texts[1]),
+        open: unless_nothing(&texts[5]),
     })
+}
+
+/// The items of a Result, when each has its label.
+fn summary(result: &str) -> Vec<Point> {
+    let labelled = |item: &str| {
+        let item = item
+            .strip_prefix("- ")
+            .or_else(|| item.strip_prefix("* "))?;
+        let (label, text) = item.split_once(": ")?;
+        let label = LABELS.into_iter().find(|l| *l == label)?;
+        Some((label, text.to_owned()))
+    };
+    // One with a label is an item of its own, however far it is indented.
+    let flush = |line| Some(str::trim_start(line)).filter(|l| labelled(l).is_some());
+    let lines: Vec<_> = result.lines().map(|l| flush(l).unwrap_or(l)).collect();
+    let items = items(&lines.join("\n")).into_iter();
+    let points = items.filter(|i| !i.is_empty()).map(|item| {
+        let (label, text) = labelled(&item)?;
+        Some(Point { label, text })
+    });
+    points.collect::<Option<_>>().unwrap_or_default()
 }
 
 /// The first three sentences, in one line.
@@ -249,7 +307,67 @@ mod tests {
             "The map loads. All 4.5 km of piers have names! Tests pass."
         );
         assert_eq!((&*told.needs, &*told.open), ("", "The winter depths."));
+        for none in ["None.", "- Nothing.", "**none**"] {
+            let record = record("Nothing.").replace("- The winter depths.", none);
+            assert_eq!(super::told(&record).unwrap().open, "", "{none}");
+        }
         assert_eq!(super::told("finished, 2026-12-24"), None);
+    }
+
+    #[test]
+    fn a_result_with_labels_is_told_item_by_item() {
+        let result = "- Goal: a map on the phone.\n- Done: it loads. In one\n  second. Even at sea. Really.\n\
+                      - Done: names: all.\n- Proof: ten trials.\n- Not done: Nothing\n- Your step: Try it.";
+        let labelled = record("Nothing.").replace("The map loads.", result);
+        let told = |record: &str| {
+            let told = super::told(record).unwrap();
+            let points = told.summary.into_iter().map(|p| (p.label, p.text));
+            (points.collect::<Vec<_>>(), told.result)
+        };
+        let (points, rest) = told(&labelled);
+        let points: Vec<_> = points.iter().map(|(l, t)| (*l, &**t)).collect();
+        assert_eq!(
+            points,
+            [
+                ("Goal", "a map on the phone."),
+                ("Done", "it loads. In one second. Even at sea. Really."),
+                ("Done", "names: all."),
+                ("Proof", "ten trials."),
+                ("Not done", "Nothing"),
+                ("Your step", "Try it."),
+            ]
+        );
+        assert_eq!(rest, "");
+        let indented = result.replace("- ", "  * ");
+        let indented = record("Nothing.").replace("The map loads.", &indented);
+        assert_eq!(told(&indented), told(&labelled));
+        // One item without a label, and it is an older record.
+        let (points, rest) = told(&labelled.replace("- Proof: ten", "- Ten"));
+        assert!(
+            points.is_empty() && rest.starts_with("Goal: a map"),
+            "{rest}"
+        );
+    }
+
+    #[test]
+    fn details_may_follow_and_are_as_long_as_they_like() {
+        let end = "## Open this agent again";
+        let details = format!("## Details\n{}\n{end}", "One more line.\n".repeat(80));
+        let long = record("Nothing.").replace(end, &details);
+        assert_eq!(faults(&long, &[]), [""; 0]);
+        assert_eq!(told(&long), told(&record("Nothing.")));
+        // Nor does their heading count: 60 lines stay 60.
+        let (parts, _) = long.split_once("## Details").unwrap();
+        let more = "\n".repeat(LINES_MAX - parts.lines().count());
+        let full = long.replace("The map loads.", &format!("The map loads.{more}"));
+        assert_eq!(faults(&full, &[]), [""; 0]);
+        let over = full.replace("The map loads.", "The map loads.\n");
+        assert!(faults(&over, &[])[0].contains("has 61 lines"));
+        // A heading in them is prose, and before the last part they are no part.
+        let quoting = long.replace("## Details\n", "## Details\n**Result**\n## Details\n");
+        assert_eq!(told(&quoting), told(&long));
+        let early = record("Nothing.").replace("The map loads.", "It loads.\n## Details\nAll.");
+        assert_eq!(told(&early).unwrap().result, "It loads. ## Details All.");
     }
 
     fn typed() -> Vec<String> {

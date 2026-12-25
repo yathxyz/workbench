@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A finished agent shows its summary as a short list in Agents: what the work was for, what is done, the proof, what is not done, and your step, one line each. Your step stands out. A closing record without these labels shows as before. A record may end with a part "Details" of any length.
 - Old agent sessions whose history file is gone keep their number when the hub starts again. Each start used to give all of them new numbers. The hub now writes one line about them to its log, not one for each. Restart the hub for the log line.
 - The first prompt of a fork waits until the hub has read all that the agent sent before it, since that can tell of another mode. A change that came while the prompt was being accepted used to be read too late. Restart the hub to use it.
 - What you wrote to an agent and did not send is there again after a reload of the tab, also drafts that you kept and prompts in a queue. It used to disappear without a word, even when the page reloaded by itself. Nothing is sent by that: a queue comes back paused. The browser now asks before the tab closes or reloads while there are such words.
