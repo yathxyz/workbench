@@ -1,9 +1,9 @@
-import { copyText } from '../board/connection';
 import { dirtyCam } from '../board/persistence';
 import { chromeZ, fitChromeAll } from './cards';
 import { scheduleLineInk } from './ink';
 import { evWorld, LABEL_H, stashed } from './layout';
 import { pdfQuoteJump, pdfSoon } from '../cards/pdf';
+import { copyText } from '../core/clipboard';
 import { $, clamp, LOD_Z, MOTION, reduceMotion } from '../core/dom';
 import { camBack, camFwd, focusedBuf, FR, framesEl, live, nodeList, nodesEl, pathOf, S, VH, viewport, VW, world } from '../core/state';
 import { bufferAddress, canvasAddr, fmtAddr, nodeAt } from '../pages/address';

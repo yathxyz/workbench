@@ -1,4 +1,4 @@
-import { ask, netKick } from '../board/connection';
+import { netKick } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO, Rpc, RPC } from '../board/rpc';
 import { AGENT_TOOLS } from '../board/tools';
@@ -11,10 +11,11 @@ import { adopt, findFolder, layoutSnap } from '../canvas/selection';
 import { artMount } from '../cards/artifact';
 import { uid } from '../core/dom';
 import { FR, frameList, live, nodeList, S } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath, appWsUrl } from '../core/urls';
 import { frMoved } from '../pages/edwin';
 import { PERSP, perspCur } from './perspectives';
-import { toast } from '../shell/chrome';
+import { ask } from '../shell/ask';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { followFile } from '../views/file-links';
 import { journalOpen, noteById, noteOpen, RG } from '../views/navigator';

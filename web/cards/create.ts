@@ -6,7 +6,7 @@ import { SEL } from '../canvas/selection';
 import { removeGeometry } from '../canvas/shapes';
 import { $, clipboardHeld, el, V } from '../core/dom';
 import { S } from '../core/state';
-import { toast } from '../shell/chrome';
+import { toast } from '../core/toast';
 import { runCommand } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ node kinds around terminals: browser, artifacts, sketch

@@ -5,23 +5,14 @@ import { setTool, shellDefault } from '../canvas/input';
 import { artMount } from '../cards/artifact';
 import { $, $$, clipboardHeld, el } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from '../core/state';
+import { toast } from '../core/toast';
 import { graphColors, graphDraw, refreshGraphSelectionKey } from '../views/graph';
-import { VIEW } from '../views/switch';
 import { toggleSide } from '../views/tasks';
-import { leaderKeyName } from './actions';
-import { keymapNames, label, leaderMap, macKeys, rows, shortcuts } from './host-keys';
+import { keymapNames, label, leaderKeyName, leaderMap, macKeys, rows } from './host-keys';
+import { shortcuts } from './keyboard';
 import { cmd, palItems, refreshPaletteKeys } from './palette';
 import { runCommand } from './view-commands';
-
-// ------------------------------------------------------------------ toast, ask, copy
-let toastT: number | null = null;
-export function toast(msg: string | Node, ms = 2600, act?: [string, () => unknown]): void {
-  const t = $('#toast')!; t.replaceChildren(msg);
-  // The button goes with the notice: unseen, it would still take a key and hold what it acts on.
-  const end = () => { clearTimeout(toastT); t.classList.remove('show'); t.querySelector('button')?.remove(); };
-  if (act) { const b = el('button', 'mini', act[0]); b.onclick = () => { end(); act[1](); }; t.append(' ', b); }
-  t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(end, ms);
-}
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ docked terminal: a shell in the side pane
 export function sideTab() {

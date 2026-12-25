@@ -2,7 +2,7 @@ import { mountArtifactPane, type ArtifactPresentation } from '../cards/artifact'
 import { el } from '../core/dom';
 import { S } from '../core/state';
 import type { ViewContext } from './registry';
-import { VIEW } from './switch';
+import { VIEW } from './visit';
 
 export class LayoutArtifact {
   readonly element = el('div', 'layout-content layout-artifact');

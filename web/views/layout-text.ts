@@ -4,7 +4,7 @@ import { frBufNow, frRestoreViewStart, frViewTextRef, frWatchViewFrame, type Tex
 import { roText } from '../pages/readonly';
 import type { CheckedFile, SearchPoint } from './checked-file';
 import type { ViewContext } from './registry';
-import { VIEW, viewFocusIntent, viewNavigation } from './switch';
+import { VIEW, viewFocusIntent, viewNavigation } from './visit';
 
 export const textLabel = (t: TextRef) => t.kind === 'file' ? t.path : t.kind === 'page' ? S.nodes[t.id]?.name ?? t.id : t.id;
 export function textRef(t: JsonObject): TextRef {

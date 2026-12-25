@@ -8,8 +8,8 @@ import { ignoreRemoval, rememberRemoval } from './removal';
 import { pickChip, SEL } from './selection';
 import { clamp, svgEl, uid, V } from '../core/dom';
 import { inkColor, S, shapesSvg, tool, viewport } from '../core/state';
+import { toast } from '../core/toast';
 import { nodeAt } from '../pages/address';
-import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 
 // ------------------------------------------------------------------ sketch shapes (Excalidraw-style)

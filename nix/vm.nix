@@ -21,6 +21,8 @@ let
 in
 {
   name = "workbench";
+  # It takes about a minute. One whose machines do not start used to hang for an hour.
+  globalTimeout = 15 * 60;
 
   nodes = {
     wb =
