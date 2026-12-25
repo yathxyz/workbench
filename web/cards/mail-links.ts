@@ -221,7 +221,7 @@ export function textHosts(text: string, work = new LabelWork(), cut = () => {}):
   }
   // A comma, semicolon or bar separates words, but in the path of a URL only before another address.
   const words = seen.split(/[\s<>()[\]{}"'`\u00ab\u00bb\u2012-\u2022\u2039\u203a\u300c-\u300f]+|\.{2,}/).flatMap(chunk =>
-    chunk.split(/^(?:(?:[a-z][a-z\d+.-]*:)?\/\/|www\.)[^/?#\\,;|]+[/?#\\]/i.test(chunk) ? /[,;|](?=[a-z][a-z\d+.-]*:|\/\/|www\.)/i : /[,;|]+/));
+    chunk.split(/^(?:(?:[a-z][a-z\d+.-]*:)?\/\/|www\.)[^/?#\\,;|]+[/?#\\](?![,;|])/i.test(chunk) ? /[,;|](?=[a-z][a-z\d+.-]*:|\/\/|www\.)/i : /[,;|]+/));
   for (const raw of words) {
     if (!/[.@/]/.test(raw)) continue;   // names no host
     if (work.spent) break;
@@ -279,8 +279,8 @@ export function mailLink({ element, href }: MailTarget, work = new LabelWork()):
   // A mailto: label that names recipients must name every recipient's host.
   const extra = url?.protocol === 'mailto:' && named.length ? hosts.filter(h => !names(named, h)) : [];
   if (extra.length) warnings.push(`The address also goes to ${extra.join(', ')}, which the link text does not name.`);
-  const override = OVERRIDE.test(label.all), dotted = named.length > 0 || (override || label.turned) && /[.\u3002]/.test(label.all.normalize('NFKC'));
-  // An override can write a site backwards, so any dot will do.
+  const override = OVERRIDE.test(label.all), dotted = named.length > 0 || (override || label.turned) && /[.\u3002]|\/\//.test(label.all.normalize('NFKC'));
+  // An override can write a site backwards, so any dot or `//` will do.
   if (DIRECTION.test(label.all) && (named.length || override && dotted)) warnings.push('The link text contains direction controls, which can reorder what it shows.');
   return { text, incomplete: !label.complete || override || label.turned && dotted || cut || work.spent, href, hosts, textHosts: named, mismatch: warnings.length > 0, warnings, action, address, note };
 }

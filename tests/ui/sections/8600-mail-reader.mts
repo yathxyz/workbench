@@ -32,6 +32,8 @@ const links: [name: string, verdict: Verdict, href: string, label: string][] = [
   ['a bdo element', 'incomplete', OTHER, '<bdo dir="rtl">elpmaxe.1</bdo>'],
   ['a direction override by style', 'incomplete', OTHER, '<span style="unicode-bidi:bidi-override;direction:rtl">elpmaxe.1</span>'],
   ['a direction by style', 'incomplete', OTHER, '<span style="direction:rtl">1.example</span>'],
+  ['a direction by style that puts slashes in front', 'incomplete', OTHER, '<span style="direction:rtl">demo//</span>'],
+  ['a comma right after a bare site and its slash', 'marked', SHOP, 'www.shop.example/,<span style="margin-left:2em">bank.example</span>'],
   ['a form whose fields are named like its properties', 'incomplete', 'https://helpbank.example/', 'Help<form><input name="localName"><input name="nodeType">bank.example</form>'],
   ['more sites than are read', 'incomplete', RECIPIENTS, [...sites(16), 'bank.example'].join(' ')],
   ['a second address in the path of a URL', 'marked', OTHER, OTHER + ';www.bank.example'],
@@ -230,7 +232,7 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     });
     console.log('100,000 attributes, ms:', JSON.stringify(many));
     check('N111: a mail with 100,000 attributes on one element is shown or refused within a second', many.every(r => r.ms < 1000) &&
-      many[0].end === 'shown' && many.slice(1).every(r => /over 1000 attributes/.test(r.end)), many);
+      many[0].end === 'shown' && many.slice(1).every(r => /over 256 attributes/.test(r.end)), many);
 
     // The tab itself, called from a page frame as Edwin's H command does.
     source = await p.evaluate(buf => {

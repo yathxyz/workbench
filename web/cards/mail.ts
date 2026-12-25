@@ -7,7 +7,7 @@ import { EMBEDDING_DOC, readArtifactHtml } from './artifact-policy';
 // same origin) under a policy that allows no network at all. Never assign it to host DOM.
 export const MAIL_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 export const MAIL_HTML_LIMIT = 2_097_152;   // UTF-16 code units
-const MAIL_ATTRIBUTES = 1000;               // of one element; every look-up goes through them all
+const MAIL_ATTRIBUTES = 256;                // of one element; every look-up goes through them all
 const HTML_NS = 'http://www.w3.org/1999/xhtml', XLINK_NS = 'http://www.w3.org/1999/xlink';
 
 /** A link target removed from an `a` or `area` (HTML or SVG), in document order. */
