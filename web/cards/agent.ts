@@ -67,7 +67,8 @@ type AcpLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElemen
 interface AcpEditor { buf: EdwinBuffer; frame: EdwinFrame; root: HTMLElement }
 export const ACP_COMPOSERS = new Map<string, AcpBackend>(), ACP_DRAFTS = new WeakMap<EdwinBuffer, AcpBackend>();
 export const ACP_READERS = new WeakMap<EdwinBuffer, AcpBackend>();
-let presentationSerial = 0, disclosureSerial = 0;
+let presentationSerial = 0;
+let disclosureSerial = 0;
 const disclosures = new WeakMap<HTMLButtonElement, HTMLPreElement | string>();
 const PROMPT_MAX = 8388608;   // bytes of UTF-8 in one prompt's blocks (F-A17)
 const ACP_STATES = new Set<SessionState | undefined>(['idle', 'running', 'waiting_permission', 'waiting_input', 'done', 'error', 'exited', 'detached']);
@@ -137,12 +138,23 @@ function rememberChoice(map: AcpOverrides, identity: AcpIdentity, first?: AcpFir
   map.set(identity.key, choice);
   if (identity.key !== identity.occurrence) map.set(identity.occurrence, choice);
 }
-const ACP_PAINT_BATCH = 128, ACP_PAINT_CHARS = 64 * 1024, ACP_PAINT_MS = 5;
+const ACP_PAINT_BATCH = 128, ACP_PAINT_MS = 5;
+const ACP_PAINT_CHARS = 64 * 1024;
 function acpReaderField(text: string): string {
   return text.replace(/\r\n|[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, c =>
     c === '\r\n' ? '\n' : c === '\x7f' ? '␡' : c === '\u2028' ? '\\u2028' : c === '\u2029' ? '\\u2029' : String.fromCharCode(0x2400 + c.charCodeAt(0)));
 }
 const acpIndent = (text: string) => acpReaderField(text).replaceAll('\n', '\n  ');
+
+/* What a transcript needs of the backend that shows it, looked up by the reader's buffer. */
+interface AcpReaderBackend {
+  readonly transcript: AcpTranscript | null; readonly items: readonly AcpItem[]; readonly changed: ReadonlySet<AcpItem>;
+  readonly presented: boolean; readonly replayed: boolean; readonly gone?: boolean;
+  matchesReaderJournal(epoch: number | null, host: string | undefined): boolean;
+  scheduleSeen(): void;
+  render(): void;
+}
+interface AcpReaders { get(buf: EdwinBuffer): AcpReaderBackend | undefined }
 
 // Append-only item order. A prefix-sum tree maps item index -> Edwin offset without walking the
 // suffix of the journal when an early message grows. Text lives in the journal and Edwin's rope.
@@ -169,8 +181,9 @@ export class AcpTranscript {
   private readonly sid: string;
   private scrollPaused = false;
   private readonly persistChoices: boolean;
-  constructor(sid: string, buf: EdwinBuffer, frame: EdwinFrame, persistChoices: boolean) {
-    this.sid = sid; this.buf = buf; this.frame = frame; this.persistChoices = persistChoices;
+  private readonly readers: AcpReaders;
+  constructor(sid: string, buf: EdwinBuffer, frame: EdwinFrame, persistChoices: boolean, readers: AcpReaders) {
+    this.sid = sid; this.buf = buf; this.frame = frame; this.persistChoices = persistChoices; this.readers = readers;
     this.wireScroll();
   }
   // Edwin virtualizes lines, not scrollTop. Its wheel moves point only in the selected frame,
@@ -199,7 +212,7 @@ export class AcpTranscript {
         this.scrollPaused = visible === line && pt >= tail;
         frame.setPoint(visible === line ? pt : Ed.vLineStart(buf, visible));
       } else return;
-      ACP_READERS.get(buf)?.scheduleSeen();
+      this.readers.get(buf)?.scheduleSeen();
     };
     root.addEventListener('wheel', e => {
       if (!view(e) || !e.deltaY) return;
@@ -234,17 +247,17 @@ export class AcpTranscript {
     this.readFolds();
     if (name === 'isearch-forward' || name === 'isearch-backward' || name.startsWith('wb-agent-transcript-search-') ||
       name.startsWith('evil-search-')) this.revealSearchPoint();
-    ACP_READERS.get(this.buf)?.scheduleSeen();
+    this.readers.get(this.buf)?.scheduleSeen();
   }
   get canFold() { return !!(FR.Ed!.setBufferFolds && FR.Ed!.getBufferFolds); }
   get painting() { return !!(this.remainder || this.replacement); }
   get mounted() {
-    const b = ACP_READERS.get(this.buf);
+    const b = this.readers.get(this.buf);
     return b?.transcript === this && b.presented &&
       this.frame.buffer === this.buf && this.frame.root.isConnected && this.frame.root.checkVisibility({ visibilityProperty: true });
   }
   private journalAtPoint() {
-    const b = ACP_READERS.get(this.buf);
+    const b = this.readers.get(this.buf);
     return b && this.mounted && b.matchesReaderJournal(this.epoch, this.host) ? b : undefined;
   }
   private rangeAtPoint(pt: number) {
@@ -441,7 +454,7 @@ export class AcpTranscript {
         this.preferences = new Map();
         const s = this.persistChoices ? SESS[this.sid] : undefined;
         if (this.persistChoices && this.host !== undefined && this.epoch !== null && (!s || s.createdAt === this.epoch && s.host === this.host) &&
-            !ACP_READERS.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
+            !this.readers.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
           ACP_FOLD_CHOICES.set(this.sid, { host: this.host, epoch: this.epoch, items: this.preferences });
           if (ACP_FOLD_CHOICES.size > ACP_FOLD_LIMIT) ACP_FOLD_CHOICES.delete(ACP_FOLD_CHOICES.keys().next().value!);
         }
@@ -544,7 +557,7 @@ export class AcpTranscript {
   }
   navigate(action: AcpNavigationAction, desired?: boolean, nativeOpen?: string) {
     this.place = undefined;
-    const frame = this.frame, backend = ACP_READERS.get(this.buf)!;
+    const frame = this.frame, backend = this.readers.get(this.buf)!;
     if (action === 'follow') {
       this.scrollPaused = false; frame.setPoint(Math.max(0, this.buf.rope.length - 1)); backend.scheduleSeen(); return;
     }
@@ -1338,7 +1351,7 @@ export class AcpBackend implements CardBackend {
       host.setAttribute('role', 'region'); host.setAttribute('aria-label', 'Agent transcript');
       frame = Ed.makeFrame(host, { buffer: buf, kind: 'card', fontSize: FR_FONT });
       $('.ed-input', host)!.setAttribute('aria-label', 'Agent transcript keyboard input');
-      reader = new AcpTranscript(this.n.id, buf, frame, this.agents && !this.L.viewerVisible);
+      reader = new AcpTranscript(this.n.id, buf, frame, this.agents && !this.L.viewerVisible, ACP_READERS);
     } catch (e) {
       this.destroyTranscript(buf, frame ?? Ed.E.frames.find(f => f.root === host) ?? null);
       console.warn('agent transcript: Edwin frame not loaded', e);
@@ -2115,7 +2128,7 @@ function toolContent(item: JsonValue): HTMLElement {
   const box = el('div');
   box.append(pre, acpDisclosure('show all ' + lines + ' lines', pre)); return box;
 }
-function acpStatePanel(box: HTMLElement, sp: AcpStateSpec | null, b: AcpBackend, authenticate: (m: JsonObject) => HTMLButtonElement) {
+function acpStatePanel(box: HTMLElement, sp: AcpStateSpec | null, b: { session: AcpSessionInfo; readonly commandTarget: string }, authenticate: (m: JsonObject) => HTMLButtonElement) {
   box.hidden = !sp; box.replaceChildren(); if (!sp) return;
   if (sp.auth) box.append(requestHeading('Authentication'));
   box.append(el('div', 'msg', acpRequestText(sp.text, true)));
