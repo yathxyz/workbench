@@ -14,6 +14,7 @@ type Place = { mode: 'search' | 'held'; q: string; selected: string | null; id: 
 type Snapshot = { place: Place; list: BrainRecordList; record: BrainRecord | null; single: boolean; listError?: string };
 type Step = 'visit' | 'refresh' | 'back' | 'forward';
 type RecordsSurface = Pick<BoardView, 'hide' | 'dispose'> & {
+  unsaved(): boolean;
   show(targeted: boolean): void;
   prepare(target: JsonObject, request: AbortSignal): Promise<() => void>;
 };
@@ -340,7 +341,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   }
 
   return {
-    prepare,
+    prepare, unsaved: editor.unsaved,
     show(targeted: boolean) {
       useBoard(); shown = true; pane.hidden = false;
       if (!targeted) { query.value = place.q; void navigate(place, 'refresh'); }
@@ -361,6 +362,7 @@ export const recordsView: BoardView = {
   mount(element, context) { mounted = mountRecords(element, context); },
   show(targeted = false) { mounted?.show(targeted); },
   prepare(target, signal) { return mounted!.prepare(target, signal); },
+  unsaved() { return mounted?.unsaved() ?? false; },
   hide() { mounted?.hide(); },
   dispose() { mounted?.dispose(); mounted = undefined; },
 };

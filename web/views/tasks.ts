@@ -433,7 +433,8 @@ function brainTaskOpen(t: BrainTask) {
 }
 const brainFormText = () => JSON.stringify([...new FormData(brainEditorForm)]);
 /* The form holds something that is saved nowhere, or a save of it is under way. */
-const taskFormUnsaved = () => !!brainDraft && (brainEditorForm.inert || brainFormText() !== brainDraft.start);
+export const taskFormUnsaved = () => !!brainDraft && (brainEditor.open || brainDraft.parked)
+  && (brainEditorForm.inert || brainFormText() !== brainDraft.start);
 function hasTaskDraft(): boolean {
   return brainEditor.open || (brainDraft?.parked === true && brainDraft.board === boardScope);
 }

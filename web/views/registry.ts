@@ -26,6 +26,8 @@ export interface BoardView {
   // the source view. The returned delivery runs only if this open still owns navigation.
   prepare?(target: JsonObject, signal: AbortSignal): Promise<() => void | Promise<void>> | undefined;
   receive?(target: JsonObject): void | Promise<void>;
+  // The view holds a draft that is saved nowhere, on the screen or put aside.
+  unsaved?(): boolean;
   hide(): void;
   dispose(): void;
 }
@@ -38,6 +40,7 @@ interface Panel {
   targets?: readonly string[];
   prepare?: BoardView['prepare'];
   receive?(target: JsonObject): void | Promise<void>;
+  unsaved?(): boolean;
   // The target itself chooses the editor buffer; don't start a competing default open.
   enterOnTarget?: boolean;
 }
@@ -46,7 +49,7 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
   let pane: HTMLElement;
   let shown = false;
   return {
-    id, title, targets: panel.targets, prepare: panel.prepare, receive: panel.receive,
+    id, title, targets: panel.targets, prepare: panel.prepare, receive: panel.receive, unsaved: panel.unsaved,
     mount(element, context) {
       pane = element;
       panel.mount?.(context);
@@ -70,6 +73,7 @@ export function boardView(id: ViewName, title: string, panel: Panel): BoardView 
 const views = new Map<string, { view: BoardView; pane: HTMLElement; life: AbortController }>();
 export const viewById = (id: string) => views.get(id)?.view;
 export const mapViews = <T>(select: (view: BoardView) => T): T[] => Array.from(views.values(), ({ view }) => select(view));
+export const viewsUnsaved = () => mapViews(view => view.unsaved?.() ?? false).includes(true);
 
 const viewWatchers = new Set<{ refresh: () => void }>();
 let viewNotifyQueued = false;

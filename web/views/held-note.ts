@@ -281,5 +281,6 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
   useServer.onclick = () => runCommand('wb-records-use-server-body');
   keepDraft.onclick = () => runCommand('wb-records-keep-draft');
   ctx.onDispose(reset);
-  return { show, hide, reset, canSave, save };
+  const unsaved = () => !!active && (active.busy || changed(active)) || parked.size > 0;
+  return { show, hide, reset, canSave, save, unsaved };
 }

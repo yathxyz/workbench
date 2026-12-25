@@ -27,6 +27,7 @@ import { fileView, followFile } from '../views/file-links';
 import type { CheckedFile } from '../views/checked-file';
 import { installImageReports } from '../views/image-reports';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
+import { viewsUnsaved } from '../views/registry';
 import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
 import { validBrainId, validMarkdownId, validOrgId } from '../views/targets';
 
@@ -456,9 +457,11 @@ export function frWarnBeforeUnload(): boolean {
 // ordinary unload reuses it unless there was another local edit or a buffer was closed.
 function frEpoch() {
   frEpochCheckpoint = frCheckpoint();
-  toast('The editor image changed: reloading');
+  const waits = viewsUnsaved();
+  toast(`The editor image changed: reloading${waits ? ' once the note or task you are writing is saved or closed' : ''}`, waits ? 8000 : undefined);
   if (changed()) save();
-  setTimeout(() => location.reload(), 600);
+  const reload = () => { if (viewsUnsaved()) setTimeout(reload, 1000); else location.reload(); };
+  setTimeout(reload, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),
 // not a persistent canvas card.
