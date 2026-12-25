@@ -1,6 +1,6 @@
 import { ORIGIN, newDaemonPage } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
-import { check, section } from '../shared.mts';
+import { check, section, until } from '../shared.mts';
 
 await section('Records refreshes its list when the open record is gone (N109)', () => withRecordService(async f => {
   const p = await newDaemonPage({ isolated: true });
@@ -90,9 +90,38 @@ await section('The draft of a deleted note can be reached, copied and discarded 
     check('It holds back closing the page', await asks());
     await discard();
     check('until it is discarded', !await asks(), await state());
+    check('The row goes with the draft, without a refresh', await row(held.id).count() === 0 && await row(otherHeld.id).count() === 1 && (await state()).status === '1 result', await p.locator('#records-list').innerText());
     await button('Refresh').click(); await idle();
-    check('and then the list is without it', await row(held.id).count() === 0 && await row(otherHeld.id).count() === 1, await p.locator('#records-list').innerText());
+    check('and does not come back', await row(held.id).count() === 0 && await row(otherHeld.id).count() === 1, await p.locator('#records-list').innerText());
   } finally { await p.close(); }
+}));
+
+await section('The row of a draft goes when the draft is saved (N109)', () => withRecordService(async f => {
+  const { held, otherHeld } = f, { p, button, open, idle, row, type, show } = await drafting();
+  const release = Promise.withResolvers<void>();
+  try {
+    // Brain has the note, but its list does not give it.
+    await p.route('**/api/brain/held-notes', async route => {
+      const response = await route.fetch(), body = await response.json();
+      await route.fulfill({ response, json: { ...body, records: body.records.filter((x: { id: string }) => x.id !== held.id) } });
+    });
+    await open({ kind: 'held-notes' }); await row(otherHeld.id).waitFor();
+    await show(held.id); await type('Saved. ');
+    await button('Refresh').click(); await idle();
+    check('A draft has a row when the list does not give its note', await row(held.id).count() === 1);
+    await button('Save held note').click();
+    await p.locator('.held-note-status').getByText('Held note saved.', { exact: true }).waitFor();
+    check('The row goes once the draft is saved', await row(held.id).count() === 0 && await row(otherHeld.id).count() === 1, await p.locator('#records-list').innerText());
+
+    await type('Saved later. ');
+    await button('Refresh').click(); await idle();
+    await p.route('**/api/brain/held-notes/*', async route => { const response = await route.fetch(); await release.promise; await route.fulfill({ response }); }, { times: 1 });
+    await button('Save held note').click();
+    await show(otherHeld.id);
+    check('It stays while the save is under way', await row(held.id).count() === 1);
+    release.resolve();
+    check('and goes when the save ends behind another note', !!await until(async () => await row(held.id).count() === 0, 3000), await p.locator('#records-list').innerText());
+  } finally { release.resolve(); await p.close(); }
 }));
 
 await section('A draft whose latest revision is not known can be discarded (N109)', () => withRecordService(async f => {

@@ -47,7 +47,7 @@ function installHeldKeys(Ed: EdwinApi, L: EdwinLisp) {
   installed = Ed;
 }
 
-export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSaved?: (note: HeldNote) => void) {
+export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSaved: (note: HeldNote) => void, onDrafts: () => void) {
   const root = el('section', 'held-note-editor');
   root.setAttribute('aria-label', 'Held note editor');
   const workspace = el('div', 'held-note-frame'), frameHost = el('div');
@@ -104,6 +104,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
       : edit.message || (edit.draft.needsRefresh ? 'Brain did not confirm the latest revision. Refresh this note before saving.'
         : dirty ? 'Unsaved draft' : '');
     if (status.textContent !== message) status.textContent = message;
+    onDrafts();
   }
 
   function replaceBody(edit: Holder, body: string) {
@@ -183,10 +184,10 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     draft.busy = false;
     observe(holder(), draft.latest);
     const now = shown();
-    if (!now) { if (parked.get(id) === draft && !changed({ draft })) parked.delete(id); return; }
+    if (!now) { if (parked.get(id) === draft && !changed({ draft })) { parked.delete(id); onDrafts(); } return; }
     now.message = message;
     render(now);
-    if (saved && saved.revision === draft.latest.revision) onSaved?.(saved);
+    if (saved && saved.revision === draft.latest.revision) onSaved(saved);
   }
 
   function releaseFrame(edit: Edit) {

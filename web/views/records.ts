@@ -1,7 +1,7 @@
 import { boardScope } from '../board/persistence';
 import { el } from '../core/dom';
 import { runCommand, type CommandName } from '../shell/view-commands';
-import { BrainHttpError, isHeldNote, type BrainRecord, type BrainRecordList, type HeldNote } from './brain';
+import { BrainHttpError, isHeldNote, type BrainRecord, type BrainRecordList, type BrainRecordRow, type HeldNote } from './brain';
 import { createHeldNoteEditor } from './held-note';
 import type { BoardView, ViewContext } from './registry';
 import { advanceViewNavigation, viewNavigation } from './switch';
@@ -69,7 +69,23 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   const past: Place[] = [], future: Place[] = [];
   let snapshot: Snapshot | null = null, pending: AbortController | undefined;
   let noteOpen: string | null = null;
-  const editor = createHeldNoteEditor(editHost, ctx, savedNote);
+  const editor = createHeldNoteEditor(editHost, ctx, savedNote, draftsChanged);
+
+  /* The rows of a list: what Brain gave, and in the held notes a row for each draft whose note is not among them. */
+  function rowsOf(from: Pick<Snapshot, 'place' | 'list' | 'single'> | null): BrainRecordRow[] {
+    const rows = from?.list.records ?? [];
+    if (!from || from.single || from.place.mode !== 'held') return rows;
+    return [...rows, ...editor.drafts().filter(note => !rows.some(row => row.id === note.id)).map(({ id, kind, title, tags, trust, updated_at }) =>
+      ({ id, kind, title, tags, trust, updated_at, snippet: 'Unsaved draft. The list from Brain does not have this note.' }))];
+  }
+
+  function draftsChanged() {
+    const ids = rowsOf(snapshot).map(row => row.id), focused = list.contains(document.activeElement);
+    if (ids.join() === [...list.querySelectorAll('button')].map(row => row.dataset.recordId).join()) return;
+    if (!place.selected || !ids.includes(place.selected)) { place = { ...place, selected: ids[0] ?? null }; ctx.state.write(place); }
+    drawList(); drawChrome();
+    if (focused) markSelection(true);
+  }
 
   function savedNote(note: HeldNote) {
     if (!shown || scope !== boardScope || !snapshot?.record || noteOpen !== uuid(note.id) ||
@@ -108,7 +124,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     back.disabled = past.length === 0;
     forward.disabled = future.length === 0;
     listTitle.textContent = place.mode === 'held' ? 'Held notes' : 'Search results';
-    const count = snapshot?.list.records.length;
+    const count = snapshot ? rowsOf(snapshot).length : undefined;
     const summary = count === undefined ? '' : snapshot!.single ? 'Showing just this record.' : count === 0
       ? (place.mode === 'held' ? 'No held notes found.' : 'No records match this query.')
       : `${count} ${count === 1 ? 'result' : 'results'}`;
@@ -134,7 +150,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
 
   function drawList() {
     list.replaceChildren();
-    for (const record of snapshot?.list.records ?? []) {
+    for (const record of rowsOf(snapshot)) {
       const row = el('li');
       const node = button(title(record), 'wb-records-open', record.id); node.className = 'records-row'; node.dataset.recordId = record.id;
       node.append(meta(record.kind, record.tags, record.trust));
@@ -223,12 +239,6 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     }
     if (gone) record = draft() ?? null;
     const loaded = await listing;
-    if (loaded && 'list' in loaded && next.mode === 'held') {
-      const { records } = loaded.list;
-      for (const { id, kind, title, tags, trust, updated_at } of editor.drafts()) {
-        if (!records.some(row => row.id === id)) records.push({ id, kind, title, tags, trust, updated_at, snippet: 'Unsaved draft. The list from Brain does not have this note.' });
-      }
-    }
     const cached = scope === boardScope && snapshot && !snapshot.single && sameList(snapshot.place, next) ? snapshot.list : null;
     let list = loaded && 'list' in loaded ? loaded.list : cached;
     let listError: string | undefined;
@@ -243,7 +253,8 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     }
     const id = record ? record.id.toLowerCase() : null;
     const preferred = identifier ? id : next.selected;
-    const selected = list.records.some(row => row.id === preferred) ? preferred : list.records[0]?.id ?? null;
+    const rows = rowsOf({ place: next, list, single });
+    const selected = rows.some(row => row.id === preferred) ? preferred : rows[0]?.id ?? null;
     return { list, record, gone, place: { ...next, id, selected }, single, listError };
   }
 
@@ -296,7 +307,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     const id = uuid(target.id);
     if (!id) throw new Error('Expected the full Brain record ID.');
     const mode = target.kind === 'brain' ? 'search' : 'held';
-    const selected = mode === base.mode && snapshot?.list.records.some(row => row.id === id) === false ? base.selected : id;
+    const selected = mode === base.mode && snapshot && !rowsOf(snapshot).some(row => row.id === id) ? base.selected : id;
     return { ...base, mode, selected, id };
   }
 
@@ -312,8 +323,8 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   }
 
   function move(delta: number) {
-    const records = snapshot?.list.records;
-    if (!records?.length) return;
+    const records = rowsOf(snapshot);
+    if (!records.length) return;
     supersede();
     const index = records.findIndex(row => row.id === place.selected);
     const row = records[index < 0 ? (delta > 0 ? 0 : records.length - 1) : Math.max(0, Math.min(records.length - 1, index + delta))];
@@ -321,7 +332,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     ctx.state.write(place); markSelection(true);
   }
 
-  const hasRows = () => !!snapshot?.list.records.length;
+  const hasRows = () => rowsOf(snapshot).length > 0;
   const command = (name: CommandName, doc: string, action: () => unknown, when: (() => unknown) | undefined, ...keys: string[]) => {
     commands.register(name, `Records: ${doc}`, action, undefined, when, 'records');
     for (const key of keys) commands.bind('records', key, name);
@@ -342,7 +353,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   command('wb-records-next', 'select the next result', () => move(1), hasRows, 'j', '<down>');
   command('wb-records-previous', 'select the previous result', () => move(-1), hasRows, 'k', '<up>');
   commands.register('wb-records-open', 'Records: open the selected result', id => {
-    const row = snapshot?.list.records.find(r => r.id === (id ?? place.selected));
+    const row = rowsOf(snapshot).find(r => r.id === (id ?? place.selected));
     if (row) return navigate({ ...place, selected: row.id, id: row.id }, 'visit');
   }, { optional: 'string' }, hasRows, 'records');
   commands.bind('records', 'RET', 'wb-records-open');
