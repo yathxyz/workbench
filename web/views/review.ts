@@ -184,7 +184,7 @@ const confirm = (r: RvLogLine) => confirmed.set(BigInt(r.cursor!).toString(), r)
 let after = '0';
 const PAGE = 200;
 /* Reads Brain's reviews after the last cursor, page by page: '' when the log is read to its end, else why not. */
-async function rvReadReviews(): Promise<string> {
+async function rvReadOn(): Promise<string> {
   for (;;) {
     const a = await rvGet(`/api/reviews?after=${after}&limit=${PAGE}`);
     if (!a.ok || !Array.isArray(a.body.reviews)) return rvWhy(a);
@@ -196,6 +196,13 @@ async function rvReadReviews(): Promise<string> {
     after = String(next);
     if (rows.length < PAGE) return '';
   }
+}
+/* One read at a time: they share the cursor. A read asked for during another begins after it. */
+let reading: Promise<unknown> = Promise.resolve();
+function rvReadReviews(): Promise<string> {
+  const read = reading.then(rvReadOn);
+  reading = read;
+  return read;
 }
 
 // ---- reviews waiting to send: kept in this browser until Brain has them
@@ -237,9 +244,10 @@ const sent: RvLogLine[] = [];
 /* What Brain takes: its own fields only. */
 const wire = (r: RvLogLine) => { const { cursor: _cursor, received_at: _received, undoes: _undoes, ...fields } = r; return fields; };
 const rvName = (id: string) => { const card = RV.cards.find(c => c.id === id); return card ? card.title || card.front : id; };
+/* The undos whose review is not the last of its card, as the last rebuild found them. */
+let missed: RvLogLine[] = [];
 /* The log in the order Brain received it: Brain's reviews by cursor, then those Brain took without a cursor, then
-   those waiting here, each id once. A waiting review Brain's log already has leaves the outbox, and so does an undo
-   whose review is known here and not the last of its card any more: Brain would take back the later one. */
+   those waiting here, each id once. A waiting review Brain's log already has leaves the outbox. */
 function rvRebuild() {
   const have = new Set([...confirmed.values()].map(r => r.id));
   outbox = outboxList();
@@ -248,21 +256,31 @@ function rvRebuild() {
     outbox = outbox.filter(x => !have.has(x.line.id));
   }
   for (let i = sent.length - 1; i >= 0; i--) if (have.has(sent[i].id)) sent.splice(i, 1);
-  const seen = new Set<string>();
-  let log: RvLogLine[] = [];
+  const seen = new Set<string>(), log: RvLogLine[] = [];
   const add = (r: RvLogLine) => { if (!seen.has(r.id)) { seen.add(r.id); log.push(r); } };
   [...confirmed.values()].sort((a, b) => cursorCmp(a.cursor!, b.cursor!)).forEach(add);
   sent.forEach(add);
   outbox.forEach(x => add(x.line));
-  const { hist, missed } = rvHistory(log), late = missed.filter(r => seen.has(r.undoes!) && outbox.some(x => x.line === r));
+  RV.log = log;
+  ({ hist: RV.hist, missed } = rvHistory(log));
+  rvShowPending();
+}
+/* The waiting undos of grades made in this tab: Done counts such a grade again when its undo is dropped. */
+const undone = new Set<string>();
+/* Drops each waiting undo whose review is not the last of its card any more: Brain would take back the later one. Only
+   for a log that was just read to its end; had are the reviews that waited before that read. False when another tab
+   sent the review of an undo meanwhile, so that only another read can tell. */
+function rvDropLate(had: Set<string>): boolean {
+  rvRebuild();
+  const known = new Set(RV.log.map(r => r.id)), waiting = missed.filter(r => outbox.some(x => x.line === r));
+  const late = waiting.filter(r => known.has(r.undoes!) || !had.has(r.undoes!));
   if (late.length) {
     outboxRemove(late.map(r => r.id));
-    outbox = outbox.filter(x => !late.includes(x.line)); log = log.filter(r => !late.includes(r));
+    for (const r of late) if (undone.delete(r.id)) RV.done++;
     toast(`${late.map(r => `“${rvName(r.card)}”`).join(', ')}: reviewed elsewhere since, so the waiting undo was dropped.`, 6000);
   }
-  RV.log = log;
-  RV.hist = hist;
-  rvShowPending();
+  rvChanged();
+  return late.length === waiting.length;
 }
 function rvShowPending() {
   const n = outbox.length, m = outbox.filter(x => unsaved.has(x.line.id)).length, out = $('#rv-pending');
@@ -287,13 +305,30 @@ export function rvSend(now = false): Promise<void> {
   })().finally(() => { sending = undefined; });
   return sending;
 }
+/* What waits stays, with the reason, until the next try. */
+function rvLater(why: string) {
+  RV.blocked = why; rvShowPending();
+  delay = Math.min(RETRY_MAX, delay ? delay * 2 : RETRY_FIRST);
+  clearTimeout(retry);
+  retry = setTimeout(() => { retry = undefined; void rvSend(true); }, delay);
+}
 /* Sends what waits, AT_ONCE at a time. Brain stores a batch whole or not at all, and a review it has already comes
-   back as `existing`, so a resend is safe. A review leaves the outbox only when Brain's answer names it. */
+   back as `existing`, so a resend is safe. A review leaves the outbox only when Brain's answer names it. Brain's undo
+   takes back the last event of its card, whoever made it: so Brain's log is read to its end just before an undo goes,
+   and when that fails, the undo waits and with it all that was made after it. */
 async function rvSendAll() {
-  for (;;) {
+  for (let fits = false;;) {
     rvRebuild();
-    const batch = outbox.slice(0, AT_ONCE).map(x => x.line);
+    let batch = outbox.slice(0, AT_ONCE).map(x => x.line);
     if (!batch.length) { RV.blocked = ''; delay = 0; rvShowPending(); return; }
+    const undo = fits ? -1 : batch.findIndex(r => r.grade === 0);
+    if (undo >= 0) {
+      const had = new Set(outbox.map(x => x.line.id)), why = await rvReadReviews();
+      if (!why) { fits = rvDropLate(had); continue; }
+      if (!undo) { rvLater(why); return; }
+      batch = batch.slice(0, undo);
+    }
+    fits = false;
     let a: Answer;
     try {
       const r = await fetch(appPath('/api/reviews'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews: batch.map(wire) }) });
@@ -323,10 +358,7 @@ async function rvSendAll() {
       rvChanged(); continue;
     }
     if (unconfirmed || !a.status || a.body.condition === 'brain-unavailable' || [502, 503, 504].includes(a.status)) {
-      RV.blocked = unconfirmed ? 'Brain\'s answer did not confirm them' : rvWhy(a, 'written'); rvShowPending();
-      delay = Math.min(RETRY_MAX, delay ? delay * 2 : RETRY_FIRST);
-      clearTimeout(retry);
-      retry = setTimeout(() => { retry = undefined; void rvSend(true); }, delay);
+      rvLater(unconfirmed ? 'Brain\'s answer did not confirm them' : rvWhy(a, 'written'));
       return;
     }
     // A refusal of the whole request: kept, and tried again on the next grade, load or reconnection.
@@ -565,8 +597,8 @@ function rvUndo() {
   rvRebuild(); // Another tab's waiting reviews count too.
   if (RV.hist.get(act.card)?.last?.id !== act.id) { toast('That card was reviewed elsewhere since, so nothing was undone.'); return; }
   RV.undo.pop();
-  rvRecord({ card: act.card, grade: 0, undoes: act.id });
-  if (act.grade > 0) RV.done--;
+  const id = rvRecord({ card: act.card, grade: 0, undoes: act.id });
+  if (act.grade > 0) { RV.done--; undone.add(id); }
   rvClearEntry(act.card); void renderReview();
 }
 function rvFlag(g: number) { if (!RV.cur || RV.history) return; rvAct({ card: RV.cur.id, grade: g }); rvClearEntry(); void renderReview(); }
