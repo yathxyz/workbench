@@ -115,10 +115,16 @@ export function madeRender(): void {
   if (failure) { const p = el('p', 'fin-why muted', 'Pages and builds may be missing here: ' + failure); p.setAttribute('role', 'status'); nodes.push(p); }
   refill(box, ...nodes);
 }
+function noteFold(group: HTMLDetailsElement): void {
+  const state = group.dataset.state!;
+  if (group.open === FOLDED.includes(state)) turned.add(state); else turned.delete(state);
+}
 /** All of them by state, in the detail pane. */
 export function madeShown(box: HTMLElement): void {
   const now = signature(), shown = $('.made-all', box);
   if (shown?.dataset.drawn === now) return;
+  // The event of the last press may still be on its way.
+  shown?.querySelectorAll('details').forEach(noteFold);
   const back = el('button', 'tb mesh-back', '← Sessions'), head = el('div', 'mesh-head'), list = el('div', 'made-all');
   back.dataset.command = 'wb-agents-back'; back.onclick = () => runCommand('wb-agents-back');
   head.append(el('h3', '', 'Pages and builds'), el('div', 'mesh-meta', 'what agents made, by state'));
@@ -128,7 +134,7 @@ export function madeShown(box: HTMLElement): void {
     const of = made.filter(r => r.state === state).sort((a, b) => time(b) - time(a)); if (!of.length) continue;
     const group = el('details'), rows = el('div'); group.dataset.state = state;
     group.open = FOLDED.includes(state) === turned.has(state);
-    group.ontoggle = () => { if (group.open === FOLDED.includes(state)) turned.add(state); else turned.delete(state); };
+    group.ontoggle = () => noteFold(group);
     rows.setAttribute('role', 'list'); rows.append(...of.map(row));
     group.append(el('summary', '', `${wordOf(state)} (${of.length})`), rows); list.append(group);
   }
