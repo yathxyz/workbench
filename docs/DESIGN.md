@@ -1291,7 +1291,7 @@ See [Running Workbench](running.md) for the foreground launcher.
 
   The hub also refuses to start without `HOME`, `USER` and `LOGNAME` in its environment.
 - **`acpJournalBytes`** (positive integer, default `33554432`) is the per-session ACP journal limit (§3.4.4); set it with `services.workbench.acpJournalBytes`.
-- **`hosts`** (optional; Nix writes `services.workbench.hosts`) names the other hosts the hub starts agents on: §3.8.5. Absent, `hub.json` is byte for byte what it was, so adding the option restarts no hub.
+- **`hosts`** (optional; Nix writes `services.workbench.hosts`) names the other hosts the hub starts agents on: §3.8.5. Absent, `hub.json` is byte for byte what it was.
 - **`git`** (optional) is the absolute path to the executable used for local ACP worktrees and worker clone transfers.
   `services.workbench.gitPackage` defaults to `pkgs.git`; the module links its executable at `/etc/workbench/bin/git` and writes that stable path in `hub.json`.
   Set the option to `null` to omit `git` and disable the capability.
