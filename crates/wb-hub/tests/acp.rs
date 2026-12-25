@@ -2061,30 +2061,33 @@ fn hub_policy_journal_fault_sends_cancellation_not_an_unrecorded_allow() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn hub_policy_spawn_write_failure_accounts_for_every_startup_option() {
+fn hub_policy_that_cannot_be_written_refuses_the_creation() {
     let hub = Hub::start_with_env(
         |cfg| stub(cfg, "stub", &[]),
         &[("WB_HUB_TEST_FAIL_WRITE_AT", "1")],
     );
     let mut c = hub.connect();
-    let open = c.ok(json!({"t":"acp.open","sid":"a1","since":0,
+    let mut open = json!({"t":"acp.open","sid":"a1","since":0,
         "spawn":{"agent":"stub","cwd":hub.home(),"policy":permission_policy("allow"),
-            "config":[{"id":"model","value":"large"},{"id":"thinking","value":true}]}}));
-    assert_eq!(open["summary"]["alive"], false);
-    assert_eq!(open["summary"]["fault"]["code"], "journal_write");
-    let errors = open["configErrors"].as_array().unwrap();
-    assert_eq!(
-        errors
-            .iter()
-            .map(|e| (&e["id"], &e["value"], &e["code"]))
-            .collect::<Vec<_>>(),
-        [
-            (&json!("model"), &json!("large"), &json!("faulted")),
-            (&json!("thinking"), &json!(true), &json!("faulted"))
-        ]
-    );
+            "config":[{"id":"model","value":"large"},{"id":"thinking","value":true}]}});
+    let refused = c.request(open.clone());
+    assert_eq!(refused["code"], "faulted", "{refused}");
     assert!(hub.record("stub").is_empty());
-    assert!(hub.journal("a1").is_empty());
+    assert!(
+        std::fs::read_dir(hub.acp_file(""))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(c.ok(json!({"t":"list"}))["sessions"], json!([]));
+    // The sid is free again, and the next one has its policy.
+    open["spawn"].as_object_mut().unwrap().remove("config");
+    let again = c.ok(open);
+    assert_eq!(again["new"], true);
+    assert_eq!(
+        again["summary"]["acp"]["policy"],
+        permission_policy("allow")
+    );
 }
 
 #[test]

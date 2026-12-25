@@ -1476,9 +1476,8 @@ impl Acp {
                 return self.refuse_create(o.reply, Clean((ErrorCode::Internal, msg)));
             }
         }
-        // A create with a task stays unpublished until both initial events are written.
-        let has_task = spawn.task.is_some();
-        self.quiet = has_task;
+        // A create with a task or a policy stays unpublished until these are written.
+        self.quiet = spawn.task.is_some() || spawn.policy.is_some();
         let mut written = spawn
             .task
             .is_none_or(|task| self.record(EventBody::Task { task: Some(task) }));
@@ -1486,31 +1485,14 @@ impl Acp {
             written = self.record_synced(EventBody::Policy { policy }).await;
         }
         if !written {
-            if has_task {
-                // Nothing has been published. Keep the sid reserved until its files
-                // are gone, so cleanup cannot delete a racing retry's journal.
-                if let Err(e) = self.delete_files().await {
-                    let msg = format!("deleting the session's files: {e}");
-                    warn!("{msg}");
-                    return self
-                        .refuse_create(o.reply, PossibleLeftover((ErrorCode::Internal, msg)));
-                }
-                return self
-                    .refuse_create(o.reply, Clean((ErrorCode::Faulted, JOURNAL_FAILED.into())));
+            // Nothing has been published. Keep the sid reserved until its files
+            // are gone, so cleanup cannot delete a racing retry's journal.
+            if let Err(e) = self.delete_files().await {
+                let msg = format!("deleting the session's files: {e}");
+                warn!("{msg}");
+                return self.refuse_create(o.reply, PossibleLeftover((ErrorCode::Internal, msg)));
             }
-            // A policy-only write fault returns a faulted session with per-option errors.
-            let errors = spawn
-                .config
-                .into_iter()
-                .map(|option| ConfigError {
-                    id: option.id,
-                    value: option.value,
-                    code: ErrorCode::Faulted,
-                    error: JOURNAL_FAILED.into(),
-                })
-                .collect();
-            self.open_with_config_errors(o, true, errors);
-            return;
+            return self.refuse_create(o.reply, Clean((ErrorCode::Faulted, JOURNAL_FAILED.into())));
         }
         self.quiet = false;
         if spawn.config.is_empty() {

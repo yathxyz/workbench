@@ -126,6 +126,7 @@ export function sessPut(x: SessionSummary | undefined, previous = x && SESS[x.si
   // It was forgotten while /rpc was away, and its own socket still had this on the way.
   if (RPC_LISTED.get(x.sid + ' ' + x.createdAt) === false) return;
   // A session made again under its id, or one the hub could not read at its start, has a later createdAt: this summary is of the one before.
+  // Where the earlier one is right again, because its journal could be read after all, the list in `sessions` says so and is taken as it is.
   if (x.createdAt < SESS[x.sid]?.createdAt) return sessChanged(x.sid);
   x = latestSummary(previous, x);
   const choices = ACP_FOLD_CHOICES.get(x.sid);

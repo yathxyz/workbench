@@ -449,7 +449,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
   A spawn task applies only to a new session; failure to journal it leaves no session or files and the sid can be reused.
 - The hub validates the entire optional policy before registering or starting a session. Existing-sid opens validate but ignore spawn policy, as they ignore spawn config; an attach cannot replace either.
   With a managed worktree, the hub compiles the policy against the new session `cwd`, not the original checkout.
-  A refusal while journaling initial events rolls the worktree back before releasing the sid; a policy-only write fault leaves an accepted, faulted session with its worktree record.
+  A refusal while journaling initial events rolls the worktree back before releasing the sid; that holds for a policy without a task as well (F-A61).
 
 **`pty.open` rules.** Principle: **a request without `spawn` never starts a process**.
 - **Borrowed open (`expectedEpoch`):** cannot be combined with `spawn`. Requires the matching session incarnation (`stale` if the sid was reused); does not apply the requested size or nudge a live full-screen process. Input and resize with `epoch` are dropped unless the connection is attached to that incarnation.
@@ -601,11 +601,14 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
   Before trusting an existing mark, startup fsyncs the state directory even if the recovered maximum equals the mark.
   This validation happens under `hub.lock`, before creating session directories or removing their temporary files.
   An unreadable or malformed mark is an error, not a reset.
-  An orderly stop waits for outstanding mark writes before releasing `hub.lock`. Each writer also retains the same flocked open file description through its write, so unwinding without an orderly stop cannot hand the lock to a successor too early.
+  An orderly stop waits for outstanding mark writes before releasing `hub.lock`.
+  It releases the lock only by ending its process, so a journal write that still waits for the disk cannot take back what the next hub has written (F-A61).
+  Each writer of a mark also retains the same flocked open file description through its write, so unwinding without an orderly stop cannot hand the lock to a successor too early.
 - On the ordinary append path the hub issues one `pwrite(2)` per event at the tracked end, never with `O_APPEND`.
 - On load, the hub validates the journal, truncates any torn tail, syncs the file with `fdatasync`, then syncs its directory.
 - A human-answerable `permission` or `elicitation` waits for `fdatasync` before publication, without a deadline; a stalled disk delays that session's shutdown as well as the question.
-- A `policy` waits for `fdatasync` in the same way before it is folded, published or answered as set, at creation too: a policy that is said to be set outlives a crash, and one that could not be made safe is answered `faulted` and leaves the old one in force (F-A61).
+- A `policy` waits for `fdatasync` in the same way before it is folded, published or answered as set, at creation too: a policy that is said to be set outlives a crash, and one that could not be made safe is answered `faulted`, stops the agent and is taken back (F-A61).
+  If the disk refuses to take it back as well, its line can still be there at the next start and then comes into force, though its owner was told `faulted`.
 - A policy decision (`permission_auto`) never offers a question to clients and adds no sync barrier.
 - Lifecycle events retain their background syncs; SIGTERM also syncs the journal.
 - A dead session needs no open journal descriptor between operations unless an unpublished append still needs durable rollback; a replay holds its own file only while scanning, not while sending events to a slow client.
@@ -1074,7 +1077,9 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 - `SESS[sid]` is upserted from `/rpc` and `/acp`.
 - `gone{sid, epoch}` deletes `SESS[sid]` only when `epoch` equals the entry's `createdAt`, and records a tombstone `(sid, epoch)`.
 - Later upserts carrying a tombstoned `(sid, createdAt)` are ignored.
-- An upsert with an earlier `createdAt` than the entry's is ignored: `createdAt` only rises, so it is of the session before (F-A61).
+- An upsert with an earlier `createdAt` than the entry's is ignored: it is of the session before (F-A61).
+- `sessions` replaces `SESS` as it is, also by an earlier `createdAt`: a session whose journal can be read again after a fault comes back under its own.
+  It also takes away a session known only from its card, until its next message on `/acp`.
 - An upsert of a `(sid, createdAt)` that `/rpc` has listed and that its newest `sessions` leaves out is ignored until `/rpc` tells of it again (F-A61).
 
 #### 3.5.4 WebSocket close codes
