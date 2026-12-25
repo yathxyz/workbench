@@ -26,12 +26,14 @@ export class LayoutMail {
   private mount(mail: PreparedMail) {
     const { subject, from, date, messageId } = this.info;
     const head = el('header', 'mail-head'), fields = el('dl', 'mail-info');
-    head.append(el('p', 'mail-label', 'HTML from this message'), fields);
+    const label = el('p', 'mail-label', 'HTML from this message');
+    // Beside the fields, which scroll when they do not fit.
+    if (from.length >= MAIL_INFO_TEXT) label.append(el('strong', null, 'The sender is very long: its end may be missing.'));
+    head.append(label, fields);
     for (const [name, value] of [['From', from], ['Subject', subject], ['Date', date], ['Message ID', messageId]]) {
       if (!value) continue;
       // The sender is shown whole: the real address stands behind the name, at the end.
       const dd = el('dd'); dd.append(isolatedText(name === 'From' ? value : clip(value, INFO_SHOWN)));
-      if (name === 'From' && value.length >= MAIL_INFO_TEXT) dd.append(el('strong', null, ' (very long: its end may be missing)'));
       fields.append(el('dt', null, name), dd);
     }
     const body = el('div', 'mail-body'), holder = el('div', 'mail-holder'), links = el('aside', 'mail-links');
