@@ -1479,12 +1479,12 @@ impl Acp {
         // A create with a task stays unpublished until both initial events are written.
         let has_task = spawn.task.is_some();
         self.quiet = has_task;
-        let written = spawn
+        let mut written = spawn
             .task
-            .is_none_or(|task| self.record(EventBody::Task { task: Some(task) }))
-            && spawn
-                .policy
-                .is_none_or(|policy| self.record(EventBody::Policy { policy }));
+            .is_none_or(|task| self.record(EventBody::Task { task: Some(task) }));
+        if written && let Some(policy) = spawn.policy {
+            written = self.record_synced(EventBody::Policy { policy }).await;
+        }
         if !written {
             if has_task {
                 // Nothing has been published. Keep the sid reserved until its files
@@ -1704,6 +1704,38 @@ impl Acp {
         }
     }
 
+    /// As `record`, for an event that `append` syncs.
+    async fn record_synced(&mut self, body: EventBody) -> bool {
+        match self.append_synced(body).await {
+            Some(Ok(ev)) => {
+                self.applied(ev);
+                true
+            }
+            Some(Err(fault)) => {
+                self.journal_fault(&fault);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Appends an event whose sync may take long. None if the session is faulted.
+    async fn append_synced(&mut self, body: EventBody) -> Option<Result<JournalEvent, WriteFault>> {
+        if self.fault.is_some() {
+            return None;
+        }
+        let mut journal = self.journal.take()?;
+        // Wait in this actor only. No replay, answer or later append can overtake the sync.
+        let (journal, result) = tokio::task::spawn_blocking(move || {
+            let result = journal.append(body, now_ms());
+            (journal, result)
+        })
+        .await
+        .expect("journal worker panicked");
+        self.journal = Some(journal);
+        Some(result)
+    }
+
     /// Folds an event that is on disk, sends it to the viewers and publishes.
     fn applied(&mut self, ev: JournalEvent) {
         let setup_error = match &ev.body {
@@ -1738,7 +1770,6 @@ impl Acp {
                 | EventBody::TurnError { .. }
                 | EventBody::Config { .. }
                 | EventBody::Task { .. }
-                | EventBody::Policy { .. }
                 | EventBody::Exit { .. }
         );
         if durable && let Some(journal) = &self.journal {
@@ -2152,7 +2183,7 @@ impl Acp {
                 response,
             } => self.answer(req, epoch, PendingKind::Elicitation, response, reply),
             Act::SetMode(mode_id) => self.set_mode(mode_id, reply),
-            Act::SetPolicy { epoch, policy } => self.set_policy(epoch, policy, reply),
+            Act::SetPolicy { epoch, policy } => self.set_policy(epoch, policy, reply).await,
             Act::SetConfigOption {
                 epoch,
                 config_id,
@@ -2576,7 +2607,8 @@ impl Acp {
         }
         Some(queued)
     }
-    fn set_policy(&mut self, epoch: u64, policy: Policy, reply: Reply) {
+
+    async fn set_policy(&mut self, epoch: u64, policy: Policy, reply: Reply) {
         if epoch != self.created_at {
             return reply.err(ErrorCode::Stale, "the session was created again");
         }
@@ -2591,7 +2623,7 @@ impl Acp {
             Ok(compiled) => compiled,
             Err(message) => return reply.err(ErrorCode::BadRequest, message),
         };
-        if !self.record(EventBody::Policy { policy }) {
+        if !self.record_synced(EventBody::Policy { policy }).await {
             return reply.err(ErrorCode::Faulted, JOURNAL_FAILED);
         }
         self.policy = Some(compiled);
@@ -3647,36 +3679,25 @@ impl Acp {
         option_ids: Vec<String>,
         body: EventBody,
     ) {
-        if self.fault.is_none()
-            && let Some(mut journal) = self.journal.take()
-        {
-            // Wait in this actor only. No replay, answer or later append can overtake the sync.
-            let (journal, result) = tokio::task::spawn_blocking(move || {
-                let result = journal.append(body, now_ms());
-                (journal, result)
-            })
-            .await
-            .expect("journal worker panicked");
-            self.journal = Some(journal);
-            match result {
-                Ok(ev) => {
-                    self.held.insert(
-                        ev.seq,
-                        HeldReq {
-                            rpc_id,
-                            kind,
-                            option_ids,
-                        },
-                    );
-                    self.applied(ev);
-                }
-                Err(fault) => {
-                    self.send(&rpc::result(&rpc_id, to_agent(kind, cancelled(kind))));
-                    self.journal_fault(&fault);
-                }
+        match self.append_synced(body).await {
+            Some(Ok(ev)) => {
+                self.held.insert(
+                    ev.seq,
+                    HeldReq {
+                        rpc_id,
+                        kind,
+                        option_ids,
+                    },
+                );
+                self.applied(ev);
             }
-        } else {
-            self.send(&rpc::result(&rpc_id, to_agent(kind, cancelled(kind))));
+            Some(Err(fault)) => {
+                self.send(&rpc::result(&rpc_id, to_agent(kind, cancelled(kind))));
+                self.journal_fault(&fault);
+            }
+            None => {
+                self.send(&rpc::result(&rpc_id, to_agent(kind, cancelled(kind))));
+            }
         }
     }
 
@@ -5272,6 +5293,78 @@ mod tests {
     #[tokio::test]
     async fn lost_elicitation_tail() {
         lost_question_tail(PendingKind::Elicitation).await;
+    }
+
+    #[tokio::test]
+    async fn a_policy_is_answered_as_set_only_once_it_is_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut actor, _rx) = dormant(dir.path()).await;
+        let path = actor.path("jsonl");
+        let epoch = actor.created_at;
+        let policy =
+            |action: &str| serde_json::from_value(json!({"rules": [{"action": action}]})).unwrap();
+        let set = |action: &str| {
+            let out = Arc::new(OutQ::default());
+            let act = Act::SetPolicy {
+                epoch,
+                policy: policy(action),
+            };
+            (act, Reply::for_test(1, out.clone()), out)
+        };
+        let (act, reply, out) = set("reject");
+        actor.act(act, reply).await;
+        assert_eq!(next_reply(&out).await["t"], "ok");
+        actor
+            .journal
+            .as_ref()
+            .unwrap()
+            .sync()
+            .await
+            .unwrap()
+            .unwrap();
+        let on_disk = fs::metadata(&path).unwrap().len();
+
+        // The disk takes the write and then fails to keep it.
+        actor.journal.as_mut().unwrap().fail_sync = true;
+        let (act, reply, out) = set("ask");
+        actor.act(act, reply).await;
+        let answer = next_reply(&out).await;
+        assert_eq!(answer["code"], "faulted", "{answer}");
+        assert!(actor.fault.is_some());
+        assert_eq!(actor.facts.policy, Some(policy("reject")));
+
+        // The machine stops: what was never synced is gone, and the policy is the one answered as set.
+        let ctx = actor.ctx.clone();
+        drop(actor);
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_len(on_disk).unwrap();
+        let loaded = read(&ctx, "a", &Shared::default()).await.unwrap().unwrap();
+        assert_eq!(loaded.facts.policy, Some(policy("reject")));
+    }
+
+    #[tokio::test]
+    async fn a_policy_waits_for_its_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut actor, _rx) = dormant(dir.path()).await;
+        let epoch = actor.created_at;
+        let (entered_tx, entered) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        actor.journal.as_mut().unwrap().pause_question = Some((entered_tx, release_rx));
+        let out = Arc::new(OutQ::default());
+        let reply = Reply::for_test(1, out.clone());
+        let mut setting = tokio::spawn(async move {
+            let policy = serde_json::from_value(json!({"rules": []})).unwrap();
+            actor.act(Act::SetPolicy { epoch, policy }, reply).await;
+        });
+        tokio::select! {
+            result = entered => result.expect("the policy skipped its sync"),
+            _ = &mut setting => panic!("answered without waiting for the sync"),
+        }
+        out.push_reply(Arc::from(&br#"{"t":"sentinel"}"#[..]));
+        assert_eq!(next_reply(&out).await["t"], "sentinel");
+        release.send(()).unwrap();
+        setting.await.unwrap();
+        assert_eq!(next_reply(&out).await["t"], "ok");
     }
 
     async fn actions_during_drain(exit_first: bool) {

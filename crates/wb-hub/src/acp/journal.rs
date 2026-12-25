@@ -665,7 +665,8 @@ impl Journal {
     }
 
     /// One pwrite per event. A human-answerable question also requires a successful
-    /// fdatasync before its seq can advance the head or reach a viewer.
+    /// fdatasync before its seq can advance the head or reach a viewer, and a policy
+    /// before it is said to be set.
     pub fn append(&mut self, body: EventBody, ts: u64) -> Result<JournalEvent, WriteFault> {
         let ev = JournalEvent {
             seq: self.head.checked_add(1).ok_or_else(|| WriteFault {
@@ -693,13 +694,12 @@ impl Journal {
             self.disk.as_ref().unwrap().latch_write_eio(&error);
             return Err(self.rollback(error));
         }
-        if is_question(&ev.body)
-            && let Err(error) = self.sync_question()
-        {
+        let synced = is_question(&ev.body) || matches!(ev.body, EventBody::Policy { .. });
+        if synced && let Err(error) = self.sync_question() {
             return Err(self.rollback(error));
         }
         self.end += bytes.len() as u64;
-        self.dirty = !is_question(&ev.body);
+        self.dirty = !synced;
         self.head = ev.seq;
         checkpoint(&mut self.offsets, self.head, self.end);
         Ok(ev)
