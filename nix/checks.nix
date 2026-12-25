@@ -615,6 +615,9 @@ in
     assert service.ProtectHome && service.ProtectSystem == "strict" && service.PrivateTmp && service.PrivatePIDs;
     assert service.ReadWritePaths == [ account.home ];
     assert service.KillMode == "control-group" && service.TimeoutStopSec == 2;
+    # A deploy ends no session.
+    assert !on.systemd.services."workbench-worker@".restartIfChanged;
+    assert !on.systemd.services.workbench-hub.restartIfChanged;
     assert !(lib.any (lib.hasPrefix "brain-token:") off.systemd.services.workbench-web.serviceConfig.LoadCredential);
     assert
       lib.elem "brain-token:/run/secrets/workbench-brain"

@@ -210,6 +210,9 @@ struct Book {
     hub: HashMap<String, String>,
     /// Numbers of observed sessions that run in a session of the hub not seen yet.
     waiting: HashMap<String, Number>,
+    /// Each `HOST/SID` that is, or last was, a terminal: an agent in there has a number of
+    /// its own.
+    terminals: HashSet<String>,
     /// Nothing is numbered until those known at the first start are, in order.
     open: bool,
 }
@@ -312,8 +315,16 @@ impl Book {
         Some(Number([above, &[last.checked_add(1)?]].concat()))
     }
 
+    fn terminal(&mut self, s: &Summary) {
+        let at = place(&s.host, &s.sid);
+        self.waiting.remove(&at);
+        self.hub.remove(&at);
+        self.terminals.insert(at);
+    }
+
     fn hub(&mut self, s: &Summary) -> Option<Number> {
         let (id, at) = (hub_id(s), place(&s.host, &s.sid));
+        self.terminals.remove(&at);
         if let Some(n) = self.given.get(&id) {
             self.waiting.remove(&at);
             self.hub.insert(at, id);
@@ -329,6 +340,7 @@ impl Book {
         if let Some(n) = self.given.get(id) {
             return Some(n.clone());
         }
+        let at = at.filter(|at| !self.terminals.contains(at));
         let hub = at.as_ref().and_then(|at| self.hub.get(at));
         let shared = hub
             .and_then(|hub| Some((hub, self.given.get(hub)?.clone())))
@@ -376,8 +388,12 @@ impl Numbers {
     /// and gets none.
     pub fn hub(&self, s: &Summary) -> bool {
         let mut book = self.lock();
-        let new = book.open && s.kind == Kind::Acp && !book.given.contains_key(&hub_id(s));
-        book.open && s.kind == Kind::Acp && book.hub(s).is_some() && new
+        if s.kind != Kind::Acp {
+            book.terminal(s);
+            return false;
+        }
+        let new = book.open && !book.given.contains_key(&hub_id(s));
+        book.open && book.hub(s).is_some() && new
     }
 
     pub fn of_hub(&self, s: &Summary) -> Option<Number> {
@@ -398,6 +414,9 @@ impl Numbers {
     pub fn all(&self, hub: &[Arc<Summary>], observed: &[ObservedSession]) {
         let mut book = self.lock();
         book.open = true;
+        for s in hub.iter().filter(|s| s.kind != Kind::Acp) {
+            book.terminal(s);
+        }
         let of: HashMap<&str, &ObservedSession> =
             observed.iter().map(|o| (o.id.as_str(), o)).collect();
         // A session and those above it, the first of them last.

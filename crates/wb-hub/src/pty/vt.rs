@@ -292,6 +292,8 @@ fn write_primary(s: &mut vt100::Screen, budget: usize, out: &mut Vec<u8>) -> usi
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 
     use super::*;
@@ -740,5 +742,172 @@ mod tests {
         vt.feed("after");
         assert_eq!(vt.capture(10), "after");
         assert!(vt.snapshot().contains("after"));
+    }
+
+    #[test]
+    fn a_count_larger_than_the_screen_is_limited_to_the_screen() {
+        let enough = Duration::from_millis(5);
+        for end in '@'..='~' {
+            let took = (0..20).map(|_| {
+                let mut vt = Vt::new(80, 24);
+                let start = Instant::now();
+                vt.feed(&format!("x\x1b[10000{end}"));
+                start.elapsed()
+            });
+            let took = took.min().unwrap();
+            assert!(took < enough, "{end}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_sequence_without_an_end_is_kept_only_to_a_fixed_length() {
+        #[derive(Default)]
+        struct Title(usize);
+        impl vt100::Callbacks for Title {
+            fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+                self.0 = title.len();
+            }
+        }
+        for open in ["]0;", "P", "X", "^", "_"] {
+            let mut p = vt100::Parser::new_with_callbacks(24, 80, 0, Title::default());
+            p.process(format!("before\x1b{open}").as_bytes());
+            for _ in 0..64 {
+                p.process(&[b'x'; 64 << 10]);
+            }
+            p.process(b"\x1b\\after");
+            assert_eq!(p.screen().contents(), "beforeafter", "{open}");
+            let kept = p.callbacks().0;
+            assert_eq!(kept > 0, open == "]0;", "{open}");
+            assert!(kept <= 1024, "{kept} bytes");
+        }
+    }
+
+    #[test]
+    fn many_cells_are_inserted_or_deleted_as_one_after_another() {
+        for end in ['@', 'P'] {
+            for col in 1..=12 {
+                for n in 1..=13 {
+                    let start = format!("漢a漢漢b漢\x1b[{col}G");
+                    let (mut at_once, mut singly) = (Vt::new(12, 2), Vt::new(12, 2));
+                    at_once.feed(&format!("{start}\x1b[{n}{end}"));
+                    singly.feed(&start);
+                    singly.feed(&format!("\x1b[{end}").repeat(n));
+                    let cells = |vt: &Vt| {
+                        (0..12)
+                            .map(|c| screen(vt).cell(0, c).cloned())
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(cells(&at_once), cells(&singly), "{n}{end} at {col}");
+                }
+            }
+        }
+    }
+
+    /// What a line operation costs goes by the rows that it can touch, not by its count.
+    #[test]
+    fn a_count_larger_than_the_region_is_limited_to_the_region() {
+        for end in ['L', 'M', 'S', 'T'] {
+            let quickest = |count: usize| {
+                let mut vt = Vt::new(1000, 500);
+                vt.feed("\x1b[2;3r\x1b[2H");
+                let ops = format!("\x1b[{count}{end}").repeat(10);
+                let runs = (0..20).map(|_| {
+                    let start = Instant::now();
+                    vt.feed(&ops);
+                    start.elapsed()
+                });
+                runs.min().unwrap()
+            };
+            let (two, all) = (quickest(2), quickest(65535));
+            assert!(all < two * 20, "{end}: {all:?}, two rows {two:?}");
+        }
+    }
+
+    #[test]
+    fn many_lines_are_moved_as_one_after_another() {
+        const ROWS: usize = 5;
+        let state = |vt: &mut Vt| {
+            let s = screen(vt);
+            let rows = 0..ROWS as u16;
+            let seen: Vec<_> = rows
+                .map(|r| {
+                    let cells = (0..3).map(|c| s.cell(r, c).cloned()).collect::<Vec<_>>();
+                    (cells, s.row_wrapped(r))
+                })
+                .collect();
+            let (at, offset) = (s.cursor_position(), s.scrollback());
+            (seen, at, offset, scrollback(vt))
+        };
+        let regions = (1..ROWS).flat_map(|top| (top + 1..=ROWS).map(move |b| (top, b)));
+        for (top, bottom) in regions {
+            for (end, row) in "LMST".chars().flat_map(|e| (1..=ROWS).map(move |r| (e, r))) {
+                for (open, offset) in [("", 0), ("", 2), ("\x1b[?1049h", 0)] {
+                    for n in [1, 2, 3, 4, 5, 6, 65535] {
+                        let start = || {
+                            let mut vt = Vt::new(3, ROWS as u16);
+                            vt.feed(&format!("{open}\x1b[41m0\r\n1\r\naaab\r\n漢c漢d\r\nefghi"));
+                            vt.feed(&format!("\x1b[m\x1b[{top};{bottom}r\x1b[{row};2H"));
+                            vt.parser.screen_mut().set_scrollback(offset);
+                            vt
+                        };
+                        let (mut at_once, mut singly) = (start(), start());
+                        at_once.feed(&format!("\x1b[{n}{end}"));
+                        // The published crate went on no longer than this.
+                        let most = match end {
+                            'M' => ROWS + 1 - row,
+                            'S' => ROWS + 1 - top,
+                            _ => ROWS,
+                        };
+                        singly.feed(&format!("\x1b[{end}").repeat(n.min(most)));
+                        assert_eq!(
+                            state(&mut at_once),
+                            state(&mut singly),
+                            "{n}{end} in row {row} of {top}..={bottom}, {open:?}, {offset}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrowing_through_a_wide_character_keeps_the_screen_and_the_scrollback() {
+        for repaint in [
+            "",
+            "\r\x1b[K",
+            "\r\x1b[J",
+            "\rabcdefghi",
+            "\r\x1b[2Kabcdefghi",
+            "\x1b[H\x1b[J",
+            "\x1b[2J",
+        ] {
+            let mut vt = Vt::new(10, 3);
+            vt.feed("one\r\ntwo\r\nthree\r\nfour\r\n12345678漢\x1b[?2004h");
+            vt.resize(9, 3);
+            vt.feed(repaint);
+            assert!(vt.capture(10).starts_with("one\ntwo"), "{repaint:?}");
+            assert!(screen(&vt).bracketed_paste(), "{repaint:?}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_after_narrowing_through_a_wide_character_round_trips() {
+        let (mut vt, mut back) = (Vt::new(10, 3), Vt::new(9, 3));
+        vt.feed("12345678漢\r\nnext\r\nlast");
+        vt.resize(9, 3);
+        assert_eq!(visible(&vt), ["12345678", "next", "last"]);
+        back.feed(&vt.snapshot());
+        assert_same(&mut vt, &mut back);
+    }
+
+    #[test]
+    fn a_screen_of_one_row_wraps_into_the_scrollback() {
+        let mut vt = Vt::new(4, 1);
+        vt.feed("\x1b[?2004habcdefgh漢字");
+        assert_eq!(vt.capture(10), "abcd\nefgh\n漢字");
+        assert!(screen(&vt).bracketed_paste());
+        let mut back = Vt::new(4, 1);
+        back.feed(&vt.snapshot());
+        assert_eq!(back.capture(10), vt.capture(10));
     }
 }

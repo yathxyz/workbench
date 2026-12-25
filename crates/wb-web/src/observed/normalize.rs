@@ -351,8 +351,8 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
             ev.kind = ObsKind::TurnEnd;
             if harness == "claude" {
                 ev.background = background(p);
-                ev.held = p.get("stop_hook_active") == Some(&Value::Bool(true));
             }
+            ev.held = p.get("stop_hook_active") == Some(&Value::Bool(true));
             ev.text = text(p, "last_assistant_message");
             ev.tail = ev.text.clone().unwrap_or_default();
         }

@@ -605,7 +605,8 @@ in
         runs argv followed by A, the lowercase hex of C and S, in its home directory, with
         the child environment but none of agents.<name>.env. argv is typically ssh to the
         host's launcher, which maps A to a command, changes to C, sets WB_SESSION=S and
-        runs it with its own standard input and output. Changing this restarts the hub.
+        runs it with its own standard input and output. The hub reads this at its start: a
+        change waits until the hub is restarted, which ends every session.
       '';
       example = lib.literalExpression ''
         {
@@ -1121,6 +1122,8 @@ in
 
     systemd.services."workbench-worker@" = mkIf workerEnabled {
       description = "Workbench local agent worker";
+      # A deploy never restarts it either: that would end the turn of its agent.
+      restartIfChanged = false;
       # A rejected request must not leave a permanently failed instance in PID 1.
       unitConfig.CollectMode = "inactive-or-failed";
       serviceConfig = {

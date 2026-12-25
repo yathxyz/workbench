@@ -160,7 +160,7 @@ flake.nix flake.lock   (inputs: nixpkgs, edwin = github:yathxyz/edwin)
 | tokio-util | 0.7.20 | web | `codec`: `LinesCodec::new_with_max_length(MAX_LINE)` for the web's hub connections and web.sock. The hub does not use it: it reads hub.sock and agent stdout with its own tolerant, hand-rolled `read_line_capped`, because a `FramedRead` stream ends after one decoder error. |
 | serde / serde_json | 1.0.229 / 1.0.152 | all | `derive` |
 | rustix | 1.1.5 | hub, web | hub: `pty, termios, process, fs` (`openpt`, `ioctl_tiocgptpeer`, `ioctl_tiocsctty`, `tcsetwinsize`, `tcgetpgrp`, `kill_process_group`). web: `fs, param, process` (`renameat_with` + `RenameFlags::NOREPLACE`, `statvfs`, `geteuid`) |
-| vt100 | 0.16.2 | hub | VT state, snapshots, capture |
+| vt100 | 0.16.2, a patched copy (`vendor/README.md`) | hub | VT state, snapshots, capture |
 | axum | 0.8.9 | web | `ws, http1, json, query, tokio`, default features off. Path syntax `/{id}`. |
 | subtle | 2.6.1 | web | `ConstantTimeEq` |
 | reqwest | 0.13.5 | web | `default-features=false, features=["rustls","json","stream"]`. aws-lc-sys 0.45.0 uses its cc builder, so no cmake is needed. |
@@ -236,7 +236,7 @@ The error codes are a closed set:
 | `not_revivable` | revive impossible |
 | `spawn_failed` | spawn or exec failed |
 | `agent_error` | the agent returned a JSON-RPC error |
-| `timeout` | the agent did not answer `set_mode` or `set_config_option` within 30 s. (`authenticate` has no separate timer: it runs under the setup idle timeout, §3.2.9.) |
+| `timeout` | the agent did not answer `set_mode` or `set_config_option` within 30 s; it may still make the change, and is then believed (§3.4.5). (`authenticate` has no separate timer: it runs under the setup idle timeout, §3.2.9.) |
 | `unknown_agent` | agent name not in the table |
 | `input_overflow` | PTY input queue full |
 | `stale` | **new**: `epoch` does not match the session's current incarnation |
@@ -321,7 +321,7 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `pty.detach` | `sid` | `{}` | |
 | `pty.input` | `sid, d, epoch?` | – | `d` ≤ 1 MiB. Written completely and in order. If queued input would exceed 8 MiB, the whole message is dropped and the connection gets `err{sid, code:"input_overflow"}`. Input to a dead session is dropped silently. |
 | `pty.resize` | `sid, cols, rows, epoch?` | – | `TIOCSWINSZ` plus the VT resize (§3.4.3). Clamped to cols 2..=1000 and rows 1..=500. Last writer wins. |
-| `pty.kill` | `sid, forget, epoch?` | `{}` | SIGHUP to the captured members of the PTY's session, SIGKILL survivors from that set after 3 s, close the master. **`forget:false`:** ok when the kill starts. **`forget:true`:** ok only after the exit, the file deletion and the registry removal. Every attached connection, and every watcher, gets `gone`. |
+| `pty.kill` | `sid, forget, epoch?` | `{}` | SIGHUP to the captured members of the PTY's session, SIGKILL survivors from that set after 3 s, close the master. **`forget:false`:** ok when the kill starts. **`forget:true`:** ok only after the exit, the file deletion and the registry removal. If a file cannot be deleted, `internal`, and the session stays registered with its exit. Every attached connection, and every watcher, gets `gone`. |
 | `pty.capture` | `sid, lines?` (default 200, max 1000) | `{text}` | plain text from the VT state, each row right-trimmed and blank rows after the last text left out; works on dead sessions |
 | `acp.open` | `sid, since, epoch?, spawn?: SpawnAcp` | `{new, summary, session, head, from, reset, configErrors?: ConfigError[]}` | then the replay as `acp.ev`, then `acp.replayed`, then live events. With a non-empty spawn config, the initiating reply waits for the hub-owned batch or its termination. Rules below. |
 | `acp.detach` | `sid` | `{}` | |
@@ -364,7 +364,7 @@ A successful enqueue means the agent's stdin queue accepted the message, not tha
 If the queue rejects a journaled prompt, the hub records `turn_error{agent_error}` and returns `internal`; if it cannot record that error, it returns `faulted`.
 Cancel and question answers also report `internal` on enqueue failure; for an answer the error says the input was not queued but the answer was recorded and is final, so retrying returns `already_resolved`.
 
-Once the actor observes child exit or stdout EOF, it drains the remaining output or waits for the exit status before publishing the final `exit`.
+Once the actor observes child exit, stdout EOF or that the agent closed its input, it drains the remaining output or waits for the exit status before publishing the final `exit`.
 During that interval it refuses prompt, mode, config, cancel, answers to still-pending questions and an otherwise eligible authenticate with `not_alive`, without queuing agent input, journaling the action or advancing `seenSeq`.
 Epoch preconditions, answer lookup (`bad_request` or `already_resolved`) and existing journal faults retain their usual precedence.
 
@@ -398,7 +398,9 @@ Otherwise, when a request fails several checks, the first in this list applies:
   The journal's `session` record says `via: "fork"`, after a notice that names the place.
   A hub that runs its agents as another user refuses it and says `acpFork: false`: the directory comes from a transcript, which such an agent could write, and the hub would copy that repository for it.
 - **`firstPromptMode`** is the mode that the session's first prompt needs.
-  The hub refuses that prompt with `conflict` while the session reports another mode or none or a change of its settings is not answered yet, and holds back one it accepted before, also after a restart and a revive.
+  The hub refuses that prompt with `conflict` while the session reports another mode or none, a change of its settings is not answered yet, however long ago it was asked for, or an answer left open which mode the agent is in: two changes of the mode were answered in the wrong order, or a change of an option succeeded without a valid list.
+  It holds back one it accepted before, also after a restart and a revive, and says so once in a `notice` when no answer can come in time any more.
+  An agent that never answers is released by ending and reviving the session; in the other cases the mode is set again, or the answer to a change of an option lists the mode (`id` or `category` is `mode`); a request sent before the unclear answer does not count for that.
   It is kept in the session's record until the first prompt was sent.
   The agent can still change its mode between its last report and the prompt; ACP has no way to send both as one.
 - **Managed worktree (F-A52, default local identity).** A request with `worktree` requires a local agent and an absolute `cwd` inside a non-bare git checkout, including a subdirectory of a linked worktree, but not a submodule.
@@ -493,7 +495,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
 | `PTY_INPUT_FRAME` | 1 MiB | `bad_request` (the web splits larger browser input) |
 | `PTY_INPUT_QUEUE` | 8 MiB | drop the message, `input_overflow` |
 | `PTY_RING` | 1 MiB per PTY session | the oldest bytes fall out; resume falls back to the snapshot |
-| `CONN_QUEUE` | 4 MiB per connection | close the connection. An event is admitted whatever its size when the queue is empty. Replies are always admitted. |
+| `CONN_QUEUE` | 4 MiB of queued events per connection | close the connection. An event is admitted whatever its size when no other is queued. Replies are always admitted and do not count. |
 | `ACP_REPLAY_MAX` | 4 MiB | truncate the oldest events (`truncated:true`); also the largest merged chunk event (§3.4.4) |
 | `PROMPT_MAX` | 8 MiB | `bad_request` |
 | `ACP_CONFIG_MAX` | 16 initial configuration entries, with distinct ids | hub `bad_request`; API 400 "bad body", before spawn |
@@ -515,7 +517,7 @@ Otherwise, when a request fails several checks, the first in this list applies:
 | `SNAPSHOT_MAX` | 4 MiB | halve the scrollback budget until it fits |
 | `ESC_HOLDBACK_MAX` | 4 KiB | flush the held tail as is |
 | `CAPTURE_MAX` | 1000 lines | clamp |
-| `SNAPSHOT_EVERY` | 30 s while dirty | |
+| `SNAPSHOT_EVERY` | 30 s while dirty, or while a PTY session's files could not be written | |
 | `FG_POLL` | 2 s | |
 | `HELLO_TIMEOUT` | 5 s | close |
 | `SETUP_IDLE_TIMEOUT` | 30 s without an agent message (paused while a request is pending) | `setup_error{timeout}` |
@@ -527,12 +529,12 @@ Otherwise, when a request fails several checks, the first in this list applies:
 
 **Slow-consumer policy:**
 - The PTY reader never waits for viewers.
-- Live events are queued per connection without awaiting. If one would take the queue past `CONN_QUEUE`, the hub closes that connection. The web closes the matching browser socket, and the frontend reconnects:
+- Live events are queued per connection without awaiting. If one would take the queued events past `CONN_QUEUE`, the hub closes that connection. The web closes the matching browser socket, and the frontend reconnects:
   - a PTY resumes from the ring or gets a snapshot;
   - an ACP card resumes from `since`.
-- Replies are always admitted. The hub stops reading a connection's requests while its queue is at the cap, so replies are bounded too.
-- Replay is paced: each replayed event, and `acp.replayed`, waits until the queue has room.
-- Live events that arrive during a replay wait in a per-connection backlog with its own `CONN_QUEUE` cap (an empty backlog admits one event of any size). Overflowing the backlog closes the connection. The backlog is released only after the writer has drained the replay from the queue. Queue and backlog together can therefore hold up to 2 × `CONN_QUEUE`.
+- Replies are always admitted. The hub takes no further request from a connection while its whole queue, replies and events together, is at the cap, so replies are bounded too: at most `REQS_IN_FLIGHT` + 1 of them can still come on top.
+- Replay is paced: each replayed event, and `acp.replayed`, waits until the whole queue has room.
+- Live events that arrive during a replay wait in a per-connection backlog with its own `CONN_QUEUE` cap (an empty backlog admits one event of any size). Overflowing the backlog closes the connection. The backlog is released only after the writer has drained the replay from the queue. The backlog comes on top of what the queue may hold.
 - The hub writer may send consecutive queued lines together; a blocked write keeps all but its current line charged to the queue.
 - On `/acp` and `/pty`, the web may flush already available output frames together, without changing frame boundaries or waiting for another message.
 
@@ -594,6 +596,8 @@ acp/<sid>.stderr.log[.1]                  agent stderr, rotated at 1 MiB (one ge
 ```
 - The loader considers only `<sid>.json` files whose stem matches the sid regex. Quarantined names contain a dot, so they never match.
 - `.json` and `.snap` are written atomically: tmp, fsync, rename, fsync the directory.
+- Of a PTY session, each of the two is written whether or not the other could be. What failed stays in memory and is tried again every `SNAPSHOT_EVERY`, until it is on disk or a newer write replaces it. A hub stop tries it once more and waits for that try, not for a later one.
+- Forgetting a PTY session deletes the temporary files first, then the `.snap`, and the `.json` last.
 - `last-created` uses the same atomic write and is never deleted by forget.
   On upgrade, the hub seeds the mark from the maximum epoch in valid PTY and ACP metadata, including ACP records shadowed by a PTY or paired with an unreadable journal. The mark is durable before any such metadata is quarantined, any faulted record gets a new epoch, or clients are accepted.
   This ordering guarantee cannot cover a session forgotten before the upgrade: its epoch is no longer on disk.
@@ -705,7 +709,7 @@ This is not a quota on the number of sessions or their total storage.
 | `config` | `configOptions` (full list) | `session/set_config_option` succeeded; written before its hub reply |
 | `task` | `task: string\|null` | task reference set on creation, replaced or cleared; the latest event determines `Summary.acp.task` across revive and restart |
 | `policy` | `policy: Policy` | supplied spawn policy, before starting the agent, or accepted replacement/removal before replying; an empty rule array explicitly removes the policy |
-| `notice` | `level, text` | hub notes: initial configuration entry failures, the revive method, `agent stderr: <last line>` (≤ 500 characters) for an unclean exit, "agent stopped after failed setup", and the fault probe's `warn` |
+| `notice` | `level, text` | hub notes: initial configuration entry failures, the revive method, `agent stderr: <last line>` (≤ 500 characters) for an unclean exit, "agent stopped after failed setup", the fault probe's `warn`, a first prompt that is held back, a mode answered in the wrong order, and an agent ended because it closed its input |
 | `exit` | `code, signal, reason: "exited"\|"killed"\|"hub_restart"` | `code` or `signal` gives the agent's observed exit status, including on a graceful stop. Both are null when the status is unavailable, as on `ECHILD` or startup normalisation. |
 
 **Death invariant (pure fold).** When an agent dies, the hub writes, in order:
@@ -802,7 +806,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
 - **Initial configuration batch (non-empty `SpawnAcp.config`):**
   1. The hub owns the batch from creation, including the setup interval. It blocks the live actions listed in §3.2.7 for every client, not only the opener. No prompt is sent implicitly.
   2. After a successful `session/new` is journaled as `session`, apply the ordered array one entry at a time with the ordinary `session/set_config_option` RPC and 30 s timeout. Validate each entry against the latest full offering, including changes from earlier results.
-  3. A successful result must be journaled as a full-list `config` event before proceeding. A bad id/value gives `bad_option`; an agent error or malformed result gives `agent_error`; a timeout gives `timeout`. Append the entry's `configErrors` result and journal a failure `notice` before starting the next RPC, continue with later entries while the session remains usable, and ignore replies to timed-out or otherwise completed requests.
+  3. A successful result must be journaled as a full-list `config` event before proceeding. A bad id/value gives `bad_option`; an agent error or malformed result gives `agent_error`; a timeout gives `timeout`. Append the entry's `configErrors` result and journal a failure `notice` before starting the next RPC, and continue with later entries while the session remains usable. A success that comes after the timeout is still journaled as `config`; the entry stays in `configErrors`.
   4. A setup failure fails every unapplied entry (`spawn_failed` for spawn failure, `timeout` for setup timeout, otherwise `agent_error`). Death or kill fails the outstanding and remaining entries with `not_alive`; a journal failure uses `faulted`. Every entry must be either successfully journaled or accounted for in `configErrors`; termination also journals a failure `notice` for each unapplied entry while the journal remains writable.
   5. End the gate and release the initiating `acp.open` reply on batch completion or termination, preserving the normal reply-before-replay/live-event ordering. The reply carries the final materialised options and opener-only errors; the hub does not need a web client to sequence configuration. Empty or absent config adds no gate or wait.
 - **Revive:**
@@ -814,7 +818,11 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
 - **Agent-to-client:**
   - `session/request_permission` first consults the hub's policy below. Requests left to ask, and every `elicitation/create`, are held with no timeout until answered by any viewer, by cancel, by the agent's `$/cancel_request` (`by:"agent"`), or by the hub at death.
   - Any other method gets −32601. Unknown notifications are logged and dropped.
-- **Session configuration:** `session/set_config_option` carries `{sessionId, configId, value}` for a select string, with no `type` member; a boolean carries `{sessionId, configId, type:"boolean", value:true|false}`. The agent's successful response must carry a valid full `configOptions` list. The hub journals that list as `config` before answering `{}` or advancing an initial batch; an agent error, malformed list, timeout or journal fault is not success. Malformed results leave the previous full list unchanged and produce no successful `config` event; `[]` is a valid result that clears the offering. This does not change `acp.set_mode`.
+- **Session configuration:** `session/set_config_option` carries `{sessionId, configId, value}` for a select string, with no `type` member; a boolean carries `{sessionId, configId, type:"boolean", value:true|false}`. The agent's successful response must carry a valid full `configOptions` list. The hub journals that list as `config` before answering `{}` or advancing an initial batch; an agent error, malformed list, timeout or journal fault is not success for the caller. Malformed results leave the previous full list unchanged and produce no successful `config` event; `[]` is a valid result that clears the offering. This does not change `acp.set_mode`.
+- **A change answered late (F-A66):** the caller of `acp.set_mode` or `acp.set_config_option` gets `timeout` after 30 s and no second answer, but the hub goes on waiting for the agent's.
+  A success that comes then is journaled as `mode` or `config`; a refusal is only logged.
+  A `config` holds the agent's full list, so the last to arrive counts.
+  A mode answer names no mode: when the agent answers an earlier request after a later one, no `mode` is journaled, a `notice` says that the mode should be set again, and the later one stays shown.
 - **Session permission policy (F-A50):** `Policy = {rules: Rule[]}`; `Rule = {action: "allow"|"reject"|"ask", kinds?: string[], roots?: string[], programs?: string[], command?: {matches?: string[], notMatches?: string[]}}`. Policy, rule and command objects refuse unknown fields. Optional conditions may be absent, but explicit `null` is invalid; supplied conditions must have their declared types. Omitted conditions impose no restriction; empty `kinds` or `roots` matches nothing, and empty `programs` matches no execute command. Rules run in order; all supplied applicable conditions must hold. A failed roots, programs or regex condition continues to the next rule. The first match wins, including `ask`; no match means `ask`. No policy is installed by default.
   - This is a convenience for supervising **cooperative agents, not a sandbox**. The bounded shell-word subset below narrows mistakes, not a hostile agent's capabilities. Symlinks, what a program does with its arguments, a script's contents, and adapter truthfulness are not seen; the hub does not enforce filesystem/network access or run a shell to inspect commands. The lexical model assumes **noninteractive POSIX `sh` or bash with default options**, no inherited aliases or functions, `CDPATH` unset, and a trusted initial environment and startup state. A harness that changes those assumptions voids the lexical guarantee.
   - **omp keeps one shell per session.** Functions, aliases and shell options set by a command a person approved stay in force for later commands, which policy may then allow: after a manually approved `git() { … }`, an allowed `git status` runs the function. Policy never allows a command that defines them, but cannot inspect or reset prior manually approved shell state.
@@ -854,6 +862,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
   - `activity`: in the journal fold, `setup` from `spawn`/`authenticate` to `session`/`setup_error`; `turn` from `prompt` to `turn_end`/`turn_error`; otherwise `none`. Published snapshots additionally report `setup` for the entire active initial configuration batch, including after its `session` line, until its gate ends.
   - `pending` = unresolved requests.
   - `last` comes from `turn_end`, `turn_error` and `setup_error`.
+  - An `update` that names another ACP session (`sessionId`) changes none of these: mode and options never, title, plan, usage and commands not once a `session` event has named this one.
   - `title` from `session_info_update`; `brief` is the first line of the first `prompt`, cut to 200 characters; `modeId` from `session`, `current_mode_update` and `mode`.
   - `configOptions` from `session.configOptions`, `update{sessionUpdate:"config_option_update", configOptions}` and `config.configOptions`. Each valid supplied list replaces the previous list whole in both the Summary and `AcpSessionInfo`, including an empty list; it is never merged by id. A valid list contains at most `ACP_CONFIG_OPTIONS_MAX` (64) options and serializes to at most `ACP_CONFIG_OPTIONS_BYTES` (64 KiB), with every member a supported option object. Malformed `session/set_config_option` results and `config_option_update` lists are rejected before journaling and keep the previous offering, but malformed setup or revive lists leave it empty because the `session` event carries none. Valid options survive a hub restart; an oversized offering in a legacy journal folds to none, including when a valid offering preceded it. A `session` without `configOptions` clears the previous offering.
     The page applies `config.configOptions` during journal replay too, without waiting for another `info` snapshot.
@@ -871,6 +880,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
     Every agent SIGKILL targets both, even on shutdown or panic; if the direct child changed groups, the hub never signals its new group.
   - **After agent exit, crash included:** the hub observes the exit with `waitid(WNOWAIT)` and drains stdout for ≤ 1 s.
     If stdout reaches EOF first, the agent has 3 s to exit before the process group is killed.
+    If a write to the agent fails, it closed its input: the hub queues nothing more for it (`not_alive`), and when it has not exited after 3 s, journals a `notice{error}` and goes on with the stages above from SIGTERM.
     The hub sends SIGTERM to the group at finalisation and schedules SIGKILL after 2 s, without delaying the death record or viewer notifications.
     The escalation owns the unreaped leader through SIGKILL, so its group number cannot be reused even if no live members remain.
     Only then is the leader reaped.
@@ -941,7 +951,7 @@ ACP (a = summary.acp), first match wins:
 | Reverse-proxy reload | survive; sockets stay open (`stream_close_delay 5m`) | same | same | same | same |
 | Hub restart (manual or crash) | all end | resolved `by:"hub"` | full; turn marked interrupted | last snapshot (≤ 30 s stale on a crash, exact on a clean stop) | on disk |
 | Reboot | same as a clean hub stop | same | same | exact snapshot | on disk |
-| Disk full | survive (PTYs); the affected agent is stopped with `fault` | cancelled | intact up to the fault | snapshot writes fail and are logged | – |
+| Disk full | survive (PTYs); the affected agent is stopped with `fault` | cancelled | intact up to the fault | what cannot be written (snapshot, exit) is kept in memory and tried again until it is on disk (§3.4.2); lost if the hub stops first | – |
 
 ### 3.5 Browser contract (wb-web)
 
@@ -1281,7 +1291,7 @@ See [Running Workbench](running.md) for the foreground launcher.
 
   The hub also refuses to start without `HOME`, `USER` and `LOGNAME` in its environment.
 - **`acpJournalBytes`** (positive integer, default `33554432`) is the per-session ACP journal limit (§3.4.4); set it with `services.workbench.acpJournalBytes`.
-- **`hosts`** (optional; Nix writes `services.workbench.hosts`) names the other hosts the hub starts agents on: §3.8.5. Absent, `hub.json` is byte for byte what it was, so adding the option restarts no hub.
+- **`hosts`** (optional; Nix writes `services.workbench.hosts`) names the other hosts the hub starts agents on: §3.8.5. Absent, `hub.json` is byte for byte what it was.
 - **`git`** (optional) is the absolute path to the executable used for local ACP worktrees and worker clone transfers.
   `services.workbench.gitPackage` defaults to `pkgs.git`; the module links its executable at `/etc/workbench/bin/git` and writes that stable path in `hub.json`.
   Set the option to `null` to omit `git` and disable the capability.
@@ -1800,6 +1810,7 @@ With no such session, or more than one, nobody is told.
 
 `POST /v1/declare/stop` tells a `Stop` hook whether to hold the turn back once and ask: when the row would say `turn_ended` by the same rules, with what this stop reports as left running.
 So it does not ask while work, a helper, a job in the queue or a loop younger than an hour goes on, but a watch without a process does not excuse it.
+One whose last word was that it needs its owner is asked in any case: the work it left can begin turn after turn, and its question, which counts for the turn it was said in, would be lost under `working`.
 Asking changes nothing.
 That a session was asked is read from the report of the next stop, whose `stop_hook_active` says that a hook held the turn back: without a word it is then `unsaid`, and it is not asked in the turn after.
 
@@ -1879,6 +1890,7 @@ A session has a short permanent number, as in a slip box: a main session a whole
 - wb-web gives a number once, in the order in which it learns of the sessions, and never changes it or gives it again.
   The hub's agent sessions and the observed ones share the numbers; a terminal has none, nor has a worker that is only known from a transcript.
   A session that an observed record joins (`wbSession`) is one agent with one number, whichever is known first; a second main session in the same place gets its own.
+  An agent that runs in a terminal joins nothing: it has a number of its own, also when an agent session had the terminal's sid before or gets it later.
   A new session under an old sid (another `createdAt`) is another session.
 - A worker is numbered below the parent that is known at its first report; that parent gets a number too when it never reported.
   A parent that becomes known later moves the row and leaves the number.
@@ -2014,6 +2026,7 @@ A fork copies the conversation up to an entry into a new session; no harness put
   It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and holds the first prompt until the session reports that mode and no change of it is under way (`firstPromptMode`).
   A new session that fails there is removed, with 502 and the reason; one with a new worktree is only stopped, so that `DELETE /v1/sessions/{sid}/worktree` still knows it.
   It gets the model that spoke last at that point, found among the agent's choices by value or by name (`claude-haiku-4-5` is "Haiku 4.5"); if that fails, `configErrors` says so and the settings' model answers.
+  Only when the agent has not answered that change by then, after 30 s, or answers success without a valid list, does the fork fail, with 409 and the reason: its first prompt could meet a mode that is not known.
   Remote Control and everything else come from Claude Code's own settings.
 - No file is put back, and the page says so before the prompt is sent.
 - The answer is 201 with `{sid,observed,session,configErrors}`: the hub session, the ID of its record here and its `Summary`.
@@ -2369,7 +2382,7 @@ An explicitly bound folder uses its own configured HTTP(S) base including its ow
 | N-1 | Slice: `MemoryMax=20G`, `CPUWeight=100`, `TasksMax=8192`, all `mkDefault` so a host overrides them with a plain value, and **no `MemoryHigh`**. The VM test sets `MemoryMax` to a plain `"400M"` (a plain value beats the module's default) and its specialisation uses `mkForce "500M"`; `mkForce` on both is rejected by the unit option type. It also sets `vm.panic_on_oom = 0`, because the test instrumentation's default of 2 would panic the VM at the cgroup OOM step. | `nix/module.nix`, `nix/vm.nix` |
 | N-2 | Both units seal `~/.ssh`, `~/.config/systemd` and `~/.local/share/systemd` with `ReadOnlyPaths`, **without** the `-` prefix, so a unit whose sealed path is missing fails to start instead of running unsealed. The module's tmpfiles rules create the three directories (mode 0700) and make sure their writable parents `~/.config`, `~/.local` and `~/.local/share` exist (mode `-`, so an existing mode is kept). Both units also `BindPaths` each of those parents onto itself: a mount point cannot be renamed (EBUSY), so a card cannot move `~/.config` aside and create a fresh `~/.config/systemd`. This assumes the parents are real directories, not symlinks. Paths are derived from the user's home, never hard-coded. | `nix/module.nix` |
 | N-3 | `web.nix` converts the fonts of §6.2 to woff2 at build time from nixpkgs (`nerd-fonts.jetbrains-mono` Regular and Bold; `noto-fonts` Noto Sans, variable, normal and italic) into the web output, with a generated `fonts.css`. No font binaries are committed. The MIME table covers `woff2`, `woff`, `ttf` and `otf`. | `nix/web.nix`, `web/fonts/fonts.css` |
-| N-4 | `package.nix`: `outputs = ["out" "fake"]`, and `postInstall` moves `wb-fake-acp` to `$fake/bin`. The flake exposes `packages.fake-acp = workbench.fake`. `WB_HUB_BUILD` = the hash part of the store path of the hub's source fileset (`lib.fileset` over `crates/wb-hub`, `crates/wb-proto`, `Cargo.lock`), so a web-only change does not mark the hub stale. | `nix/package.nix`, `flake.nix` |
+| N-4 | `package.nix`: `outputs = ["out" "fake"]`, and `postInstall` moves `wb-fake-acp` to `$fake/bin`. The flake exposes `packages.fake-acp = workbench.fake`. `WB_HUB_BUILD` = the hash part of the store path of the hub's source fileset (`lib.fileset` over `crates/wb-hub`, `crates/wb-proto`, `vendor/vt100`, `Cargo.lock`), so a web-only change does not mark the hub stale. | `nix/package.nix`, `flake.nix` |
 | N-5 | There is no `tests/fake_acp.py`: the VM, ui and conformance checks use `wb-fake-acp`; the agent key is `stub`. Scenarios = the hub scenarios and the prompt keywords of §9.2. | `nix/vm.nix`, `nix/checks.nix` |
 | N-6 | `harness.py` prints one JSON line: `{web, caddy, caddySocket, caddyConfigDir, hubSocket, webSocket, caddyAdmin, stateDir, boardsDir, notesDir}`. `stateDir` is the hub's. `caddy` is the run's loopback `publicOrigin`, but the test Caddy listens **only** on `caddySocket`, a 0600 unix socket in the harness's 0700 temporary directory (`bind unix/caddy.sock\|0600`), because a TCP listener would hand the injected secret to every local user. The Caddyfiles use relative `admin unix/caddy-admin.sock` and `bind` paths, and Caddy runs with the temporary directory as its working directory. `tests/caddy/{live,expired,loginpage}.Caddyfile` are rendered with the run's addresses and swapped with `caddy reload --address unix/<caddyAdmin> --config <caddyConfigDir>/<mode>.Caddyfile --adapter caddyfile`. The `expired` and `loginpage` modes gate only `/api/*`, `/pty`, `/acp` and `/rpc`; `/oauth2/*` and the static files work in every mode. All three modes set `stream_close_delay 5m`. `WB_HARNESS_TCP=1` also forwards the reported `caddy` address to `caddySocket` for a browser in the same network namespace, and the harness refuses unless `/proc/net/dev` lists only `lo`. In test mode the harness reads the stdin lines `stop hub` and `start hub` (acknowledged on stderr), restarts wb-web only on SIGHUP, and stops everything on stdin EOF. Test mode registers the agents `stub`, `stuck` (`wb-fake-acp --scenario kill-stubborn`) and `reconnect` (`--scenario permission-reconnect`) and refuses to start without `wb-fake-acp`; `--dogfood` registers no agent. The harness resolves bash from `$BASH`, then `/run/current-system/sw/bin/bash` when it exists, then `PATH`, and also configures `sh` as a second shell for tests. | `tests/harness.py`, `tests/caddy/*` |
 | N-7 | There is no `tmuxSocket` option. `XDG_RUNTIME_DIR` is not set. Agent paths are `/etc/workbench/agents/<name>/<exe>`, omp via `/etc/profiles/per-user/<user>/bin/omp acp`. Stable `LOCALE_ARCHIVE`/`TZDIR`. | `nix/module.nix` |

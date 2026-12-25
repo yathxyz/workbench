@@ -18,7 +18,7 @@ pub const PTY_INPUT_QUEUE: usize = 8 * MIB;
 /// back to the snapshot.
 pub const PTY_RING: usize = MIB;
 /// Queued events per hub connection. Exceeding it closes the connection; an event is
-/// admitted whatever its size when the queue is empty.
+/// admitted whatever its size when no other is queued. Replies do not count.
 pub const CONN_QUEUE: usize = 4 * MIB;
 /// ACP replay budget. The oldest events are dropped (`truncated: true`).
 pub const ACP_REPLAY_MAX: usize = 4 * MIB;
@@ -84,7 +84,8 @@ pub const SNAPSHOT_MAX: usize = 4 * MIB;
 pub const ESC_HOLDBACK_MAX: usize = 4 * KIB;
 /// Most lines one `pty.capture` returns. Larger requests are clamped.
 pub const CAPTURE_MAX: usize = 1000;
-/// Snapshot interval while the screen is dirty.
+/// Snapshot interval while the screen is dirty, and between two tries to write a PTY
+/// session's files that could not be written.
 pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(30);
 /// Foreground process poll interval.
 pub const FG_POLL: Duration = Duration::from_secs(2);

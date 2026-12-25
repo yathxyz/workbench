@@ -1,9 +1,17 @@
 //! `OutQ`: the byte-capped outbound queue of one connection.
 //!
-//! Events are pushed without waiting. One that would take the queue past
-//! [`CONN_QUEUE`] closes the connection instead, except that an empty queue admits an
-//! event of any size. Replies are always admitted; the connection's reader stops
-//! reading requests while the queue is at the cap, so replies are bounded too.
+//! Events are pushed without waiting. One that would take the queued events past
+//! [`CONN_QUEUE`] closes the connection instead, except that an event of any size is
+//! admitted when no other is queued. Replies are always admitted and do not count
+//! against the events: a client is not cut off for the size of what it asked for.
+//!
+//! A client that does not read cannot make the queue grow without a bound. While the
+//! whole queue is at the cap, a replay waits and the connection's reader takes no further
+//! request; [`REQS_IN_FLIGHT`](wb_proto::limits::REQS_IN_FLIGHT) requests may be under
+//! way then, and one more that the reader already waited for. So the queue holds at most
+//! - `CONN_QUEUE`, or one larger line of a replay,
+//! - `REQS_IN_FLIGHT` + 1 replies, and
+//! - `CONN_QUEUE` of events, or one larger event.
 //!
 //! A finished queue admits nothing more but still delivers what it holds.
 
@@ -42,7 +50,7 @@ pub enum WriteItem {
 }
 
 enum Output {
-    Line(Arc<[u8]>),
+    Line { line: Arc<[u8]>, event: bool },
     Snapshot(Snapshot),
 }
 
@@ -50,7 +58,10 @@ enum Output {
 struct State {
     q: VecDeque<Output>,
     snapshot_pending: bool,
+    /// Of all queued lines.
     bytes: usize,
+    /// Of the queued events alone.
+    event_bytes: usize,
     closed: bool,
     finished: bool,
 }
@@ -61,14 +72,13 @@ impl OutQ {
         if st.closed || st.finished {
             return Err(Closed);
         }
-        if st.bytes > 0 && st.bytes + line.len() > CONN_QUEUE {
+        if st.event_bytes > 0 && st.event_bytes + line.len() > CONN_QUEUE {
             st.close();
             drop(st);
             self.changed.notify_waiters();
             return Err(Closed);
         }
-        st.bytes += line.len();
-        st.q.push_back(Output::Line(line));
+        st.push(line, true);
         drop(st);
         self.changed.notify_waiters();
         Ok(())
@@ -79,8 +89,7 @@ impl OutQ {
         if st.closed || st.finished {
             return;
         }
-        st.bytes += line.len();
-        st.q.push_back(Output::Line(line));
+        st.push(line, false);
         drop(st);
         self.changed.notify_waiters();
     }
@@ -128,7 +137,7 @@ impl OutQ {
                         st.snapshot_pending = false;
                         return Some(Ok(Some(WriteItem::Snapshot(snapshot))));
                     }
-                    Some(Output::Line(_)) => {}
+                    Some(Output::Line { .. }) => {}
                 }
                 let mut written = if st.q.len() == 1 {
                     0
@@ -141,10 +150,13 @@ impl OutQ {
                 };
                 let mut completed = 0;
                 loop {
-                    let Some(Output::Line(line)) = st.q.pop_front() else {
+                    let Some(Output::Line { line, event }) = st.q.pop_front() else {
                         unreachable!("write cannot extend past queued lines");
                     };
                     st.bytes -= line.len();
+                    if event {
+                        st.event_bytes -= line.len();
+                    }
                     if written <= line.len() {
                         completed += usize::from(written == line.len());
                         return Some(Ok(Some(WriteItem::Lines(WriteProgress {
@@ -175,8 +187,7 @@ impl OutQ {
                 if st.closed || st.finished || cancel.load(Ordering::Relaxed) {
                     Some(false)
                 } else if st.bytes == 0 || st.bytes + line.len() <= CONN_QUEUE {
-                    st.bytes += line.len();
-                    st.q.push_back(Output::Line(line.clone()));
+                    st.push(line.clone(), false);
                     Some(true)
                 } else {
                     None
@@ -235,6 +246,14 @@ impl OutQ {
 }
 
 impl State {
+    fn push(&mut self, line: Arc<[u8]>, event: bool) {
+        self.bytes += line.len();
+        if event {
+            self.event_bytes += line.len();
+        }
+        self.q.push_back(Output::Line { line, event });
+    }
+
     fn try_batch(
         &self,
         write: &mut impl FnMut(&[IoSlice<'_>]) -> io::Result<usize>,
@@ -243,7 +262,9 @@ impl State {
         let mut bytes = 0;
         let mut count = 0;
         for (slot, output) in iov.iter_mut().zip(&self.q) {
-            let Output::Line(line) = output else { break };
+            let Output::Line { line, .. } = output else {
+                break;
+            };
             bytes += line.len();
             if bytes > 64 * 1024 {
                 break;
@@ -264,12 +285,17 @@ impl State {
         self.closed = true;
         self.q.clear();
         self.bytes = 0;
+        self.event_bytes = 0;
         self.snapshot_pending = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
     use super::*;
 
     impl OutQ {
@@ -293,7 +319,7 @@ mod tests {
     async fn short_vectored_write_releases_only_through_the_partial_line() {
         let q = OutQ::default();
         for s in ["one\n", "two\n", "three\n"] {
-            q.push_reply(Arc::from(s.as_bytes()));
+            q.push_event(Arc::from(s.as_bytes())).unwrap();
         }
         let WriteItem::Lines(partial) = q
             .pop_write(|iov| {
@@ -309,6 +335,7 @@ mod tests {
         assert_eq!(partial.completed, 1);
         assert_eq!(&partial.line[partial.offset..], b"o\n");
         assert_eq!(lock(&q.st).bytes, b"three\n".len());
+        assert_eq!(lock(&q.st).event_bytes, b"three\n".len());
         assert_eq!(q.push_event(line(CONN_QUEUE)), Err(Closed));
     }
 
@@ -383,6 +410,23 @@ mod tests {
         q.push_reply(line(CONN_QUEUE));
         assert_eq!(q.pop().await.unwrap().len(), CONN_QUEUE);
         assert_eq!(q.pop().await.unwrap().len(), CONN_QUEUE);
+    }
+
+    #[tokio::test]
+    async fn replies_leave_the_events_their_own_cap() {
+        let q = OutQ::default();
+        q.push_event(line(1)).unwrap();
+        q.push_reply(line(CONN_QUEUE + 1));
+        // The reader takes no request now, so no further reply can come of one.
+        assert!(timeout(Duration::ZERO, q.room()).await.is_err());
+        q.push_event(line(CONN_QUEUE - 1)).unwrap();
+        // The events are at their cap, whatever else goes out.
+        assert_eq!(q.pop().await.unwrap().len(), 1);
+        assert_eq!(q.pop().await.unwrap().len(), CONN_QUEUE + 1);
+        q.push_event(line(1)).unwrap();
+        assert_eq!(q.push_event(line(1)), Err(Closed));
+        assert_eq!(lock(&q.st).bytes, 0);
+        assert_eq!(q.room().await, Err(Closed));
     }
 
     #[tokio::test]

@@ -405,6 +405,15 @@ impl Stdin {
         self.tx.send(line).is_ok()
     }
 
+    /// Returns once the writer has stopped, which it does by itself only when a write failed.
+    pub(super) async fn closed(&self) {
+        self.tx.closed().await;
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Replace the pipe writer with a receptive queue for observing drain-time sends.
     #[cfg(test)]
     pub(super) fn capture(&mut self) -> mpsc::UnboundedReceiver<Vec<u8>> {
@@ -423,7 +432,7 @@ async fn write_stdin(
     queued: Arc<AtomicUsize>,
 ) {
     while let Some(line) = rx.recv().await {
-        // A write error (EPIPE) ends the task; the exit is noticed through the child.
+        // A write error (EPIPE) ends the task; the actor sees that the queue is closed.
         if stdin.write_all(&line).await.is_err() {
             return;
         }
@@ -450,6 +459,9 @@ async fn read_stdout(mut r: impl AsyncBufRead + Unpin, tx: mpsc::Sender<Out>, lo
             _ if line.is_empty() => {}
             _ => log.stdout(&line),
         }
+        // A read of many short lines costs one unit of the task budget. Without this, a
+        // flood of them keeps this worker, and with it the actor just woken here.
+        tokio::task::consume_budget().await;
     }
     let _ = tx.send(Out::Eof).await;
 }
@@ -680,5 +692,18 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("s.stderr.log")).unwrap();
         assert_eq!(text, "first\n\n  \nboom\n \n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn many_lines_that_are_no_messages_leave_room_for_other_tasks() {
+        const LINES: &[u8] = &[b'\n'; 1 << 20];
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(dir.path().join("log"));
+        let (tx, mut rx) = mpsc::channel(STDOUT_QUEUE);
+        let mut reader = std::pin::pin!(read_stdout(LINES, tx, log));
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(reader.as_mut().poll(cx)));
+        assert!(first.await.is_pending(), "read in one go");
+        reader.await;
+        assert!(matches!(rx.recv().await, Some(Out::Eof)));
     }
 }

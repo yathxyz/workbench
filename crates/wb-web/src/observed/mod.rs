@@ -1789,10 +1789,13 @@ impl Registry {
         let state = found.remove(own.s.id.as_str()).map(|f| f.state);
         let word = own.facts.word.now();
         let finished = word.is_some_and(|w| w.note.is_some());
+        // What it asked its owner in an earlier turn can still be open, whatever runs now.
+        let last = own.facts.word.last.as_ref();
+        let open = last.is_some_and(|w| w.says == Says::NeedsOwner) && !own.facts.word.silent();
         Ok(Stops {
             asks: match word {
                 Some(_) => finished && state != Some(Is::Done),
-                None => state == Some(Is::TurnEnded),
+                None => open || state == Some(Is::TurnEnded),
             },
             again: own.facts.word.last.is_some(),
             ends: finished && state == Some(Is::Done),

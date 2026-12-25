@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use common::{CANARIES, Client, Hub, eventually, running, signal, wait_gone};
 use rustix::process::Signal;
 use serde_json::{Value, json};
-use wb_proto::limits::{MAX_LINE, SNAPSHOT_EVERY};
+use wb_proto::limits::{CONN_QUEUE, MAX_LINE, SNAPSHOT_EVERY};
 
 /// Adds a shell entry to a test config.
 fn with_shell(cfg: &mut Value, name: &str, paths: &[&str]) {
@@ -1274,4 +1274,206 @@ fn a_connection_that_stops_reading_is_closed_and_others_keep_receiving() {
         capture["text"].as_str().unwrap().contains("DONE6"),
         "{capture}"
     );
+}
+
+#[test]
+fn narrowing_through_a_wide_character_keeps_the_replay() {
+    let hub = Hub::start();
+    let mut c = hub.connect();
+    // Line by line as a program repaints: erase to the end of the line, at every size.
+    let script = r"for i in {1..40}; do echo line-$i; done; printf '%078d漢' 0; echo -n READY
+                   read; printf '\033[2A\r\033[K'; echo DONE$((40+2)); exec sleep 1000";
+    c.spawn("wide", &["bash", "-c", script]);
+    c.output_until("wide", "READY");
+    let before = c.ok(json!({"t": "pty.capture", "sid": "wide", "lines": 1000}));
+    assert!(before["text"].as_str().unwrap().contains("line-1\n"));
+    c.send(&json!({"t": "pty.resize", "sid": "wide", "cols": 79, "rows": 24}));
+    c.input("wide", "\r");
+    c.output_until("wide", "DONE42");
+    let replay = hub.connect().attach("wide")["replay"].clone();
+    let replay = replay.as_str().unwrap();
+    assert!(
+        replay.contains("line-19") && replay.contains("line-40"),
+        "a second viewer gets {replay:?}"
+    );
+}
+
+#[test]
+fn an_exit_outlasts_a_failed_snapshot_which_is_written_later() {
+    let mut hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("full", &["bash", "-c", "read; echo LAST$((40+2)); exit 7"]);
+    eventually(Duration::from_secs(10), "the first record", || {
+        hub.pty_file("full.json").exists()
+    });
+    // The snapshot's temporary file cannot be created, as on a full disk.
+    let tmp = hub.pty_file("full.snap.tmp");
+    fs::create_dir(&tmp).unwrap();
+    c.input("full", "\r");
+    assert_eq!(c.until("the exit", |m| m["t"] == "pty.exit")["code"], 7);
+    // Capture waits for the queued write, and shows what could not be written.
+    let text = c.ok(json!({"t": "pty.capture", "sid": "full"}))["text"].clone();
+    assert!(text.as_str().unwrap().contains("LAST42"), "{text}");
+    let record = fs::read(hub.pty_file("full.json")).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    assert_eq!(record["exit"]["code"], 7, "{record}");
+
+    fs::remove_dir(&tmp).unwrap();
+    eventually(SNAPSHOT_EVERY * 3, "the snapshot", || {
+        fs::read_to_string(hub.pty_file("full.snap")).is_ok_and(|s| s.contains("LAST42"))
+    });
+    drop(c);
+    assert!(hub.terminate().success());
+    hub.restart();
+    let after = hub.connect().attach("full");
+    assert_eq!(after["exit"]["code"], 7, "{after}");
+    let replay = after["replay"].as_str().unwrap();
+    assert!(replay.contains("LAST42"), "{replay:?}");
+}
+
+#[test]
+fn a_hub_stops_and_keeps_the_exit_although_a_snapshot_cannot_be_written() {
+    let mut hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("full", &["bash", "-c", "read; exit 7"]);
+    fs::create_dir(hub.pty_file("full.snap.tmp")).unwrap();
+    c.input("full", "\r");
+    assert_eq!(c.until("the exit", |m| m["t"] == "pty.exit")["code"], 7);
+    drop(c);
+    assert!(hub.terminate().success());
+    fs::remove_dir(hub.pty_file("full.snap.tmp")).unwrap();
+    hub.restart();
+    assert_eq!(hub.connect().attach("full")["exit"]["code"], 7);
+}
+
+#[test]
+fn a_forget_that_cannot_delete_the_files_is_an_error_and_keeps_the_session() {
+    let mut hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("stay", &["bash", "-c", "echo SECRET$((40+2)); exit 7"]);
+    c.until("the exit", |m| m["t"] == "pty.exit");
+    c.ok(json!({"t": "pty.capture", "sid": "stay"}));
+    // As on a file system that went read-only.
+    let mode = |mode| fs::set_permissions(hub.pty_file(""), fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let forget = json!({"t": "pty.kill", "sid": "stay", "forget": true});
+    let reply = c.request(forget.clone());
+    let list = c.ok(json!({"t": "list"}));
+    mode(0o700).unwrap();
+    assert_eq!(reply["code"], "internal", "{reply}");
+    assert_eq!(list["sessions"][0]["sid"], "stay", "{list}");
+    assert_eq!(c.attach("stay")["exit"]["code"], 7);
+
+    // It can be tried again, and then nothing comes back.
+    c.ok(forget);
+    assert!(!hub.pty_file("stay.snap").exists() && !hub.pty_file("stay.json").exists());
+    drop(c);
+    assert!(hub.terminate().success());
+    hub.restart();
+    let list = hub.connect().ok(json!({"t": "list"}));
+    assert_eq!(list["sessions"], json!([]), "{list}");
+}
+
+/// A terminal with a coloured scrollback whose replay is larger than `CONN_QUEUE`. Told
+/// to go on, it writes far more than that.
+fn dense(hub: &Hub, c: &mut Client) -> Value {
+    let (cols, rows) = (190, 1100);
+    let mut text = String::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let (g, b) = (100 + r % 100, 100 + c % 100);
+            text += &format!("\x1b[38;2;200;{g};{b}mx");
+        }
+        text += "\x1b[m\r\n";
+    }
+    let file = hub.dir.join("colours");
+    fs::write(&file, text).unwrap();
+    let script = format!(
+        "cat {}; echo DONE$((40+2)); read; \
+         for i in $(seq 40); do yes | head -c 204800; sleep 0.05; done; exec sleep 1000",
+        file.display()
+    );
+    let open = json!({"t": "pty.open", "sid": "dense", "cols": cols, "rows": 24});
+    let mut spawn = open.clone();
+    spawn["spawn"] = json!({"argv": ["bash", "-c", script]});
+    c.ok(spawn);
+    c.output_until("dense", "DONE42");
+    open
+}
+
+#[test]
+fn a_replay_larger_than_the_queue_can_be_attached() {
+    let hub = Hub::start();
+    let open = dense(&hub, &mut hub.connect());
+    for _ in 0..10 {
+        // `fg` follows the reply at once.
+        let mut d = hub.connect();
+        let reply = d.ok(open.clone());
+        assert!(reply["replay"].to_string().len() > CONN_QUEUE);
+        d.until("the event after it", |m| m["t"] == "pty.fg");
+        d.ok(json!({"t": "list"}));
+    }
+}
+
+#[test]
+fn a_client_that_does_not_read_cannot_fill_the_hubs_memory() {
+    let hub = Hub::start();
+    let mut c = hub.connect();
+    let mut open = dense(&hub, &mut c);
+    let rss = || {
+        let status = fs::read_to_string(format!("/proc/{}/status", hub.pid())).unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        let kib = line.split_whitespace().nth(1).unwrap();
+        kib.parse::<usize>().unwrap() / 1024
+    };
+    let before = rss();
+    // Half a gigabyte of answers, none of which it reads.
+    let mut d = hub.connect();
+    for rid in 900..1000 {
+        open["rid"] = json!(rid);
+        d.send(&open);
+    }
+    // Until it no longer grows; the deadline only ends a hang.
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut last = 0;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = rss();
+        if now > before && now.abs_diff(last) < 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{before} MiB, still {now} MiB");
+        last = now;
+    }
+    let viewers = || {
+        let list = hub.connect().ok(json!({"t": "list"}));
+        list["sessions"][0]["viewers"].clone()
+    };
+    assert_eq!(viewers(), 2, "the answers alone close nothing");
+    assert!(last < before + 150, "{before} MiB, then {last} MiB");
+    // Events still close it, and `c`, which does not read either.
+    c.input("dense", "\r");
+    eventually(Duration::from_secs(60), "both connections closed", || {
+        viewers() == 0
+    });
+    assert!(rss() < before + 150, "{before} MiB, then {} MiB", rss());
+}
+
+#[test]
+fn a_terminal_that_writes_without_a_pause_does_not_hold_back_the_hub() {
+    let hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("s", &["bash", "-c", r"exec yes $'\ec'"]);
+    c.ok(json!({"t": "pty.detach", "sid": "s"}));
+    let mut d = hub.connect();
+    d.attach("s");
+    d.until("output for another viewer", |m| m["t"] == "pty.out");
+    d.ok(json!({"t": "pty.detach", "sid": "s"}));
+    // Each answer comes in the middle of the output.
+    for _ in 0..20 {
+        c.ok(json!({"t": "pty.detach", "sid": "s"}));
+    }
+    let list = c.ok(json!({"t": "list"}));
+    assert_eq!(list["sessions"][0]["alive"], true, "{list}");
+    c.ok(json!({"t": "pty.kill", "sid": "s", "forget": true}));
 }

@@ -106,10 +106,13 @@ impl Facts {
                 }
             }
             EventBody::Update { update, session_id } => {
-                // Another session's mode and options, such as those of a fork's origin.
+                // What another session says of itself is not of this one. Before the `session`
+                // event no name is known; the mode and options that come then can be those of a
+                // fork's origin, and the event brings its own.
                 let kind = update.get("sessionUpdate").and_then(Value::as_str);
                 let foreign = session_id.is_some()
-                    && matches!(kind, Some("current_mode_update" | "config_option_update"));
+                    && (self.agent_session_id.is_some()
+                        || matches!(kind, Some("current_mode_update" | "config_option_update")));
                 return !foreign && self.apply_update(update);
             }
             EventBody::TurnEnd { stop_reason } => {
@@ -275,11 +278,16 @@ impl Facts {
         true
     }
 
+    /// What the options say of the mode: one can have that name or be of that category.
+    pub fn option_modes(&self) -> impl Iterator<Item = &Value> {
+        let options = self.config_options.as_ref().and_then(Value::as_array);
+        let modes = |o: &&Value| o["id"] == "mode" || o["category"] == "mode";
+        (options.into_iter().flatten().filter(modes)).map(|o| &o["currentValue"])
+    }
+
     /// Whether everything the agent says of its mode names this one.
     pub fn in_mode(&self, mode: &str) -> bool {
-        let options = self.config_options.as_ref().and_then(Value::as_array);
-        let option = options.and_then(|o| o.iter().find(|o| o["id"] == "mode"));
-        self.mode_id.as_deref() == Some(mode) && option.is_none_or(|o| o["currentValue"] == mode)
+        self.mode_id.as_deref() == Some(mode) && self.option_modes().all(|m| m == mode)
     }
 
     /// Sets the mode id, and the current mode id inside `modes`, which
@@ -905,6 +913,38 @@ mod tests {
             },
         ));
         assert_eq!(f.mode_id.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn what_another_session_says_of_itself_is_left_out() {
+        let says = |session: &str, what: &str| {
+            [
+                json!({"sessionUpdate": "session_info_update", "title": what}),
+                json!({"sessionUpdate": "plan", "entries": [what]}),
+                json!({"sessionUpdate": "usage_update", "used": what}),
+                json!({"sessionUpdate": "available_commands_update", "availableCommands": [what]}),
+            ]
+            .map(|update| EventBody::Update {
+                update,
+                session_id: Some(session.into()),
+            })
+        };
+        // Before the session has its name, all count.
+        let mut events = vec![spawn()];
+        events.extend(says("s", "own"));
+        events.push(session("s", None));
+        let own = fold(events.clone());
+        assert_eq!(own.title.as_deref(), Some("own"));
+        assert_eq!(own.usage, Some(json!({"used": "own"})));
+        events.extend(says("another", "foreign"));
+        let head_seq = own.head_seq;
+        assert_eq!(
+            Facts {
+                head_seq,
+                ..fold(events)
+            },
+            own
+        );
     }
 
     #[test]
