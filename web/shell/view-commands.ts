@@ -290,10 +290,13 @@ function decodeMailInfo(L: EdwinLisp, info: unknown): MailInfo {
   return result;
 }
 
-// F-A65: a mail that comes when its reader is elsewhere is offered, once no dialog is open.
+// F-A65: a mail that comes when its reader is elsewhere is offered, once no dialog is open. Only the
+// newest one waits for that.
+let waiting = new AbortController();
 function offerMail(info: MailInfo, show: () => void): void {
+  waiting.abort(); waiting = new AbortController();
   const dialog = $('dialog:modal');
-  if (dialog) dialog.addEventListener('close', () => offerMail(info, show), { once: true });
+  if (dialog) dialog.addEventListener('close', () => offerMail(info, show), { once: true, signal: waiting.signal });
   else toast(el('bdi', null, mailLabel(info)), 30_000, ['Show mail', show]);
 }
 
@@ -320,7 +323,7 @@ export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
     });
   Ed.defineKey(keymap('extended'), extendedKeys('wb-open-view'), L.intern('wb-open-view'));
   L.D('wb-show-mail-html', 'HTML INFO', 'Show the HTML mail part HTML in an Editor layout tab, with no script and no network, and its links listed beside it. ' +
-    'INFO is an alist of subject, from, date and message-id strings. The tab is in memory only. When no Edwin frame has the focus, or a dialog is open, the mail is offered in a notice instead. Return #t when dispatched; signal user-error if HTML cannot be shown.', args => {
+    'INFO is an alist of subject, from, date and message-id strings. The tab is in memory only. When no Edwin frame has the focus, its minibuffer is in use or a dialog is open, the mail is offered in a notice instead. Return #t when dispatched; signal user-error if HTML cannot be shown.', args => {
     const [html, info] = args;
     if (args.length !== 2 || typeof html !== 'string') return L.signal('user-error', 'wb-show-mail-html expects an HTML string and an INFO alist');
     const fields = decodeMailInfo(L, info);
@@ -329,7 +332,8 @@ export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
     const page = new LayoutMail(mail, fields);
     // As wb-open-view: a request from synchronous Scheme. openViewOn displays any failure.
     const show = () => void openViewOn('editor-layout', () => editorLayout.showMail(page)).catch(() => page.close());
-    if (document.activeElement?.closest('.edwin-frame') && !$('dialog:modal, .overlay:not([hidden])') && !Ed.E.frame?.mini) show();
+    const host = document.hasFocus() ? document.activeElement?.closest('.edwin-frame') : null, frame = host && Ed.E.frames.find(f => f.root === host);
+    if (frame && !frame.mini && !$('dialog:modal, .overlay:not([hidden])')) show();
     else offerMail(fields, show);
     return true;
   });
