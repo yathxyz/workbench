@@ -1,7 +1,7 @@
 import { addNode, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { $, el } from '../core/dom';
-import { activeId, clean, FR, live, nodeList, S, TODAY } from '../core/state';
+import { activeId, clean, FR, live, nodeList, S, today } from '../core/state';
 import { bufferAddress, fmtAddr, resolveBufferAddress } from './address';
 import { frFocus, frOpenToday } from './edwin';
 import { roScrollTo } from './readonly';
@@ -49,9 +49,9 @@ export function focusEnd(n: BoardNode) {
 export function openToday() {
   if (VIEW === 'editor') return openEditorJournal();
   if (FR.on) return frOpenToday();
-  const n = findPage(TODAY);
+  const day = today(), n = findPage(day);
   if (n) return jumpNode(n, 1, () => focusEnd(n));
-  openPage(TODAY);
+  openPage(day);
 }
 export function freeSpot(x: number, y: number, w: number, h: number): BoardPoint {
   for (let i = 0; i < 40; i++) {

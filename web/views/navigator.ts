@@ -13,7 +13,7 @@ import { ignoreRemoval } from '../canvas/removal';
 import { adopt, findFolder, jumpFolder, removeItems } from '../canvas/selection';
 import { setTags, tagsOf } from '../canvas/tags';
 import { $, clamp, el, uid } from '../core/dom';
-import { activeId, BOOTED, clean, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { activeId, BOOTED, clean, live, nodeList, pathOf, S, today } from '../core/state';
 import { frFileOpen } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageState } from '../pages/text-doc';
@@ -464,7 +464,7 @@ function addrKey(a: BoardAddr): string | null {
   if (a.kind === 'board') { const p = a.path.replace(/^\/+|\/+$/g, ''); if (!p) return 'root'; const f = findFolder(p); if (f) return f.id; const n = boardAt(p); return n ? n.id : null; }
   if (a.kind === 'fs') { const h = a.host ? fsHost(a.host) : null; if (a.host && !h) return null; return FS_PREFIX + (h ? '@' + fsHostId(h) + ':' : '') + (a.path || '~'); }
   if (a.kind === 'note') { if (!a.path) return 'note:'; const r = noteByAddrPath(a.path); return r ? 'note:' + r.id : null; }
-  if (a.kind === 'journal') { let p = a.path.replace(/^\/+|\/+$/g, ''); if (p === 'today') p = TODAY.replace(/-/g, '/'); else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) p = p.replace(/-/g, '/'); return 'journal:' + p; }
+  if (a.kind === 'journal') { let p = a.path.replace(/^\/+|\/+$/g, ''); if (p === 'today') p = today().replace(/-/g, '/'); else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) p = p.replace(/-/g, '/'); return 'journal:' + p; }
   if (a.kind === 'link') return 'link:' + a.path.replace(/^\/+|\/+$/g, '');
   if (a.kind === 'attn') return 'attn:' + a.path.replace(/^\/+|\/+$/g, '');
   return a.kind + ':' + a.path;
@@ -614,10 +614,10 @@ export function journalCurrentDay(): string {
   if (VIEW === 'ranger') { const m = String(RG.dir).match(/^journal:(\d{4})\/(\d{2})\/(\d{2})$/); if (m) return m[1] + '-' + m[2] + '-' + m[3]; const e = rgCur().e; const k = e && String(e.key).match(/^journal:(\d{4})\/(\d{2})\/(\d{2})$/); if (k) return k[1] + '-' + k[2] + '-' + k[3]; if (e?.note) { const r = journalRows().find(x => x.r === e.note); if (r) return r.y + '-' + r.mo + '-' + r.d; } if (e?.n && isJournal(e.n)) return e.n.name; }
   if (VIEW === 'editor' && ED.node && isJournal(ED.node)) return ED.node.name;
   const n = n0(); if (n && isJournal(n)) return n.name;
-  return TODAY;
+  return today();
 }
 export async function journalOpen(day: string, quiet?: boolean) {
-  if (day === 'today') day = TODAY;
+  if (day === 'today') day = today();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { toast('A day is YYYY-MM-DD.'); return null; }
   const p = findPage(day); if (p) { if (VIEW === 'ranger') rgGo(journalKey(day)); else edOpen(p); return p; }
   const origin = VIEW, nav = viewNavigation;
@@ -632,13 +632,13 @@ export async function journalOpen(day: string, quiet?: boolean) {
 export function journalStep(delta: number) {
   const cur = journalCurrentDay(), days = journalDays().map(d => d.day);
   const next = delta > 0 ? days.find(d => d > cur) : days.slice().reverse().find(d => d < cur);
-  if (!next) { if (delta > 0 && cur < TODAY) return journalOpen(TODAY); toast(delta > 0 ? 'No later journal entry (today is ' + TODAY + ').' : 'No earlier journal entry.'); return null; }
+  if (!next) { if (delta > 0 && cur < today()) return journalOpen(today()); toast(delta > 0 ? 'No later journal entry (today is ' + today() + ').' : 'No earlier journal entry.'); return null; }
   return journalOpen(next, true);
 }
 export function journalPerspBuild(related: Set<string>): void {
   const frames: Record<string, FrameNode> = {}, c = viewCenterWorld(); let gx = c.x - 600;
   const frameFor = (key: string, name: string, parent?: FrameNode) => { if (frames[key]) return frames[key]; const f = addNode({ kind: 'frame', name, mode: 'pack', shape: 'folder', derived: 'journal', journal: key, in: null, x: gx, y: c.y - 200, w: 560, h: 320 }); if (parent) adopt(f, parent, null, true); else gx += 620; return frames[key] = f; };
-  const days = journalDays(); if (!days.some(d => d.day === TODAY)) days.push({ day: TODAY, empty: true });
+  const now = today(), days = journalDays(); if (!days.some(d => d.day === now)) days.push({ day: now, empty: true });
   for (const d of days.sort((a, b) => a.day.localeCompare(b.day))) {
     const [y, mo] = d.day.split('-'), yf = frameFor(y, y), mf = frameFor(y + '-' + mo, y + '-' + mo, yf);
     if (d.page) { related.add(d.page.id); adopt(d.page, mf, null, true); continue; }

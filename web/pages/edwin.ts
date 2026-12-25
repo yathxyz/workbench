@@ -9,7 +9,7 @@ import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/
 import { registerAcpToolReviewCommands } from '../cards/agent-tool-review';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
-import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
+import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, today, VH, VW } from '../core/state';
 import { appPath, appWsUrl } from '../core/urls';
 import { relocate } from './address';
 import { keptAsideWire } from './kept-aside';
@@ -1041,17 +1041,17 @@ export async function frWhenWritable(n: PageNode): Promise<EdwinBuffer | null> {
 }
 // ---- the journal page through edwind (notes-journal makes journal/YYYY-MM-DD.md with its template)
 export async function frOpenToday() {
-  const n = findPage(TODAY); if (n) return jumpNode(n, 1, () => focusEnd(n));
-  if (!(await frUnlessDown(frWhenReady().then(() => true)))) return toast(`edwind is not connected: today's page (journal/${TODAY}.md) is made once it is back`);
-  const r = await FR.Ed!.sync.call({ cmd: 'notes-journal', args: [{ day: TODAY }], ctx: {} });
-  const id = (r.value && r.value.path) || `journal/${TODAY}.md`;
+  const day = today(), n = findPage(day); if (n) return jumpNode(n, 1, () => focusEnd(n));
+  if (!(await frUnlessDown(frWhenReady().then(() => true)))) return toast(`edwind is not connected: today's page (journal/${day}.md) is made once it is back`);
+  const r = await FR.Ed!.sync.call({ cmd: 'notes-journal', args: [{ day }], ctx: {} });
+  const id = (r.value && r.value.path) || `journal/${day}.md`;
   if (r.error) console.warn('edwin journal', r.error);
-  const again = findPage(TODAY); if (again) return jumpNode(again, 1, () => focusEnd(again));
+  const again = findPage(day); if (again) return jumpNode(again, 1, () => focusEnd(again));
   const base = S.nodes[activeId!], c = viewCenterWorld();
   const pos = base ? freeSpot(base.x + base.w + 60, base.y + 30, 420, 300) : freeSpot(c.x - 210, c.y - 150, 420, 300);
   frNameInUse(id);
-  const p = addNode({ kind: 'buffer', name: TODAY, ...pos, w: 420, h: 300, buf: id }) as PageNode;
-  toast(`Created page ${TODAY}`);
+  const p = addNode({ kind: 'buffer', name: day, ...pos, w: 420, h: 300, buf: id }) as PageNode;
+  toast(`Created page ${day}`);
   jumpNode(p, 1, () => focusEnd(p));
 }
 // Resolve aliases without taking an editable page or creating a file.
