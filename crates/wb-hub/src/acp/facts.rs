@@ -106,10 +106,13 @@ impl Facts {
                 }
             }
             EventBody::Update { update, session_id } => {
-                // Another session's mode and options, such as those of a fork's origin.
+                // What another session says of itself is not of this one. Before the `session`
+                // event no name is known; the mode and options that come then can be those of a
+                // fork's origin, and the event brings its own.
                 let kind = update.get("sessionUpdate").and_then(Value::as_str);
                 let foreign = session_id.is_some()
-                    && matches!(kind, Some("current_mode_update" | "config_option_update"));
+                    && (self.agent_session_id.is_some()
+                        || matches!(kind, Some("current_mode_update" | "config_option_update")));
                 return !foreign && self.apply_update(update);
             }
             EventBody::TurnEnd { stop_reason } => {
@@ -905,6 +908,38 @@ mod tests {
             },
         ));
         assert_eq!(f.mode_id.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn what_another_session_says_of_itself_is_left_out() {
+        let says = |session: &str, what: &str| {
+            [
+                json!({"sessionUpdate": "session_info_update", "title": what}),
+                json!({"sessionUpdate": "plan", "entries": [what]}),
+                json!({"sessionUpdate": "usage_update", "used": what}),
+                json!({"sessionUpdate": "available_commands_update", "availableCommands": [what]}),
+            ]
+            .map(|update| EventBody::Update {
+                update,
+                session_id: Some(session.into()),
+            })
+        };
+        // Before the session has its name, all count.
+        let mut events = vec![spawn()];
+        events.extend(says("s", "own"));
+        events.push(session("s", None));
+        let own = fold(events.clone());
+        assert_eq!(own.title.as_deref(), Some("own"));
+        assert_eq!(own.usage, Some(json!({"used": "own"})));
+        events.extend(says("another", "foreign"));
+        let head_seq = own.head_seq;
+        assert_eq!(
+            Facts {
+                head_seq,
+                ..fold(events)
+            },
+            own
+        );
     }
 
     #[test]

@@ -3131,7 +3131,7 @@ fn hub_malformed_config_lists_and_updates_preserve_good_state_across_replay_and_
 }
 
 #[test]
-fn hub_startup_config_timeout_releases_open_and_ignores_late_result() {
+fn hub_startup_config_timeout_releases_open_and_records_the_late_result() {
     let mut hub = Hub::with_scenarios(&["config-hang"]);
     let mut c = hub.connect();
     c.send(&json!({
@@ -3144,13 +3144,15 @@ fn hub_startup_config_timeout_releases_open_and_ignores_late_result() {
     assert_eq!(opened["t"], "ok");
     assert_eq!(opened["configErrors"][0]["code"], "timeout");
     assert_eq!(opened["configErrors"][1]["code"], "bad_option");
-    let initial = opened["session"]["configOptions"].clone();
-    assert_eq!(initial[0]["currentValue"], "small");
+    assert_eq!(
+        opened["session"]["configOptions"][0]["currentValue"],
+        "small"
+    );
     c.replay("a1");
     assert_eq!(c.acp_prompt("a1", "release late result")["t"], "ok");
     c.event("a1", "turn_end");
-    assert_eq!(c.summary("a1")["acp"]["configOptions"], initial);
-    assert!(!hub.kinds("a1").iter().any(|kind| kind == "config"));
+    let options = &c.summary("a1")["acp"]["configOptions"];
+    assert_eq!(options[0]["currentValue"], "large");
     drop(c);
     fold_equals_live(&mut hub);
 }
@@ -3376,23 +3378,22 @@ fn hub_config_agent_errors_malformed_results_and_death_never_invent_values() {
 }
 
 #[test]
-fn hub_config_timeout_ignores_a_late_result_without_changing_the_offering() {
+fn hub_config_result_after_the_timeout_is_recorded() {
     let mut hub = Hub::with_scenarios(&["config-hang"]);
     let mut c = hub.connect();
     let open = ready(&mut c, &hub, "a1", "config-hang");
-    let initial = c.summary("a1")["acp"]["configOptions"].clone();
     c.send(
         &json!({"t": "acp.set_config_option", "rid": 900, "sid": "a1",
                   "epoch": epoch(&open), "configId": "model", "value": "large"}),
     );
     let reply = c.reply_within(900, Duration::from_secs(40));
     assert_eq!(reply["code"], "timeout");
-    // The fake releases its held result before answering this prompt. Its late
-    // config response must not create an event or overwrite the offering.
+    // The fake releases its held result before answering this prompt.
     assert_eq!(c.acp_prompt("a1", "go")["t"], "ok");
+    let options = c.event("a1", "config")["configOptions"].clone();
+    assert_eq!(options[0]["currentValue"], "large");
     c.event("a1", "turn_end");
-    assert_eq!(c.summary("a1")["acp"]["configOptions"], initial);
-    assert!(!hub.kinds("a1").iter().any(|kind| kind == "config"));
+    assert_eq!(c.summary("a1")["acp"]["configOptions"], options);
     drop(c);
     fold_equals_live(&mut hub);
 }
