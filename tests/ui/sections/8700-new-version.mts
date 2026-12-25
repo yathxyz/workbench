@@ -55,19 +55,21 @@ await section('The server has a new version of the page', async () => {
     await deploy('n113-third');
     const next = await barOf(p); let out: Awaited<ReturnType<typeof barOf>>;
     caddyMode('expired');
-    try { await until(async () => (await barOf(p)).key === 'auth', 15000); out = await barOf(p); } finally { caddyMode('live'); }
+    try { await moveCard(p, 25); await until(async () => (await barOf(p)).key === 'auth'); out = await barOf(p); } finally { caddyMode('live'); }
     await p.evaluate(() => window.dispatchEvent(new Event('focus')));
-    const again = await until(async () => { const b = await barOf(p); return b.key === 'version' && b; }, 15000);
+    const again = await until(async () => { const b = await barOf(p); return b.key === 'version' && b; });
     check('N113: the version after that is told of, and a bar that matters more stands before it',
       !next.hidden && next.key === 'version' && out.key === 'auth' && !!again && !again.hidden, { next, out, again });
 
     await settled(p);
-    await context.route('**/api/board', r => r.request().method() === 'PUT' ? r.abort() : r.continue());
-    await moveCard(p, 30); await until(() => p.evaluate(() => window.__canvas.SAVE.err > 0));
+    // A save that has no answer yet: one that failed has a bar of its own, before this one.
+    let saves = 0, release = () => {}; const released = new Promise<void>(r => { release = r; });
+    await context.route('**/api/board', async r => { if (r.request().method() === 'PUT') { saves++; await released; } await r.continue(); });
+    await moveCard(p, 30); await until(() => saves);
     await button('Reload').click(); await until(() => asked);
     check('N113: with a change that is not saved the browser asks first, and the page can stay',
       asked === 1 && await same() && (await running()) === 'the first', { asked, running: await running() });
-    await context.unroute('**/api/board'); await settled(p);
+    release(); await settled(p); await context.unroute('**/api/board');
 
     // The service worker answers from its cache when a file cannot be fetched, and has the old one.
     const app = new URL('app.js', ORIGIN + '/').href;
