@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
-/// How long any single expectation may take.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+/// How long any single expectation may take. It only ends a hang: the machine may be busy.
+/// What a test expects to be killed must run for longer than this by itself.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Variables the hub inherits that must never reach a child.
 pub const CANARIES: [&str; 3] = ["ANTHROPIC_API_KEY", "NOTIFY_SOCKET", "WB_CANARY_SECRET"];
