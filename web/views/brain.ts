@@ -25,7 +25,7 @@ export type BrainRecordRow = {
 export type BrainRecordList = { records: BrainRecordRow[]; truncated: boolean };
 export type BrainRecordLink = { id: string; kind: string; title: string | null; rel: string; forward: boolean };
 export type BrainRecord = BrainRecordRow & {
-  body: string; revision: number; held: boolean; links: BrainRecordLink[];
+  body: string; revision: number; held: boolean; page: boolean; links: BrainRecordLink[];
   history: { revision: number; title: string | null; trust: string; written_at: string }[] | null;
 };
 export type HeldNote = BrainRecord & { held: true; kind: 'note' };

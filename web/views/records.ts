@@ -23,6 +23,7 @@ const emptyPlace = (): Place => ({ mode: 'search', q: '', selected: null, id: nu
 const uuid = (id: unknown) => validBrainId(id) ? id.toLowerCase() : null;
 const sameList = (a: Place, b: Place) => a.mode === b.mode && (a.mode === 'held' || a.q === b.q);
 const samePlace = (a: Place, b: Place) => sameList(a, b) && a.id === b.id;
+const editable = (record: BrainRecord) => isHeldNote(record) && !record.page;
 const title = (record: { id: string; title: string | null }) => record.title || record.id;
 const trust = (value: string) => value === 'owner' ? 'Owner-confirmed' : 'Unconfirmed';
 const widget = <K extends keyof HTMLElementTagNameMap>(tag: K, id: string, text?: string) => {
@@ -175,7 +176,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
 
   function drawDetail(record: BrainRecord | null, updateEditor = true) {
     const focusedDetail = readout.contains(document.activeElement) || related.contains(document.activeElement);
-    const editing = record && place.mode === 'held' && isHeldNote(record) ? record : null;
+    const editing = record && place.mode === 'held' && isHeldNote(record) && (!record.page || editor.draftOf(record.id)) ? record : null;
     if (!editing || uuid(editing.id) !== noteOpen) closeEditor();
     const gone = snapshot?.gone ? [el('p', null, snapshot.gone)] : [];
     if (!record) {
@@ -187,9 +188,10 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     const revision = el('p', 'records-muted', `Revision ${record.revision} · ${record.updated_at}`);
     const id = el('code', 'records-id', record.id);
     readout.replaceChildren(heading, meta(record.kind, record.tags, record.trust), revision, id, ...gone);
+    if (record.page) readout.append(el('p', null, 'This note is an HTML page. Brain takes its text from the page, so it cannot be edited here.'));
     if (!editing) {
       readout.append(widget('pre', 'body', record.body));
-      if (isHeldNote(record)) readout.append(button('Edit held note', 'wb-records-edit-held'));
+      if (editable(record)) readout.append(button('Edit held note', 'wb-records-edit-held'));
     }
     related.replaceChildren(linkSection(record, true), linkSection(record, false), recordHistory(record));
     if (editing && updateEditor) {
@@ -337,8 +339,8 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   }, { optional: 'string' }, hasRows, 'records');
   commands.bind('records', 'RET', 'wb-records-open');
   command('wb-records-edit-held', 'open the current held note in the editor', () => {
-    if (snapshot?.record && isHeldNote(snapshot.record)) return navigate(targetPlace(place, { kind: 'held-note', id: snapshot.record.id }), 'visit');
-  }, () => place.mode !== 'held' && snapshot?.record && isHeldNote(snapshot.record), 'e');
+    if (snapshot?.record && editable(snapshot.record)) return navigate(targetPlace(place, { kind: 'held-note', id: snapshot.record.id }), 'visit');
+  }, () => place.mode !== 'held' && snapshot?.record && editable(snapshot.record), 'e');
   command('wb-records-save', 'save the current held note', () => editor.save(), () => editor.canSave(), 'C-s', 's');
   for (const outbound of [true, false]) {
     const direction = outbound ? 'outbound' : 'inbound', action = `wb-records-follow-${direction}` as const;
