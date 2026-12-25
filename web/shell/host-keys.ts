@@ -1,6 +1,5 @@
+import { S } from '../core/state';
 import { toast } from '../core/toast';
-import { leaderKeyName } from './actions';
-import { activeKeymaps, browserOwnsKey } from './keyboard';
 
 // The Scheme environment owns the maps. Keep only the names Workbench exposes in Help.
 const names = new Set<string>();
@@ -13,6 +12,11 @@ export function keymap(name: string): EdwinKeymap {
   L.set(symbol, map);
   return map;
 }
+
+export const LEADERS: Record<LeaderName, { label: string; key: string }> = { 'C-SPC': { label: 'Ctrl-Space', key: 'C-SPC' }, 'C-M-SPC': { label: 'Ctrl-Alt-Space', key: 'C-M-SPC' }, 'F1': { label: 'F1', key: '<f1>' } };
+export const isLeaderName = (name: unknown): name is LeaderName => typeof name === 'string' && Object.hasOwn(LEADERS, name);
+export function leaderName(): LeaderName { const name = S?.leader; return isLeaderName(name) ? name : 'C-SPC'; }
+export const leaderKeyName = () => LEADERS[leaderName()].key;
 
 const SHIFT_DIGIT = ')!@#$%^&*(';
 export const macKeys = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -131,7 +135,7 @@ export function invoke(binding: unknown, event: KeyboardEvent, target?: HTMLElem
 }
 
 interface KeyRow { keys: string; key: string; label: string; cmd?: string }
-function* entries(map: EdwinKeymap) {
+export function* entries(map: EdwinKeymap) {
   const { Ed } = window, seen = new Set<string>(), parents = new Set<EdwinKeymap>();
   for (let m: EdwinKeymap | null = map; m && !parents.has(m); m = m.parent) {
     parents.add(m);
@@ -143,7 +147,7 @@ function* entries(map: EdwinKeymap) {
   }
 }
 
-function procedure(binding: unknown) {
+export function procedure(binding: unknown) {
   const { L } = window;
   return typeof binding === 'function' || binding instanceof L.Sym ? L.fnOrNull(binding) : null;
 }
@@ -165,69 +169,4 @@ export function rows(map: string | EdwinKeymap): KeyRow[] {
     }
   }
   return result;
-}
-
-export function shortcuts(commands: Iterable<string>): Map<string, string> {
-  const result = new Map<string, string>(), { Ed, L } = window;
-  if (!Ed || !L) return result;
-  const wanted = new Map<object, string[]>();
-  for (const command of commands) {
-    const proc = procedure(L.intern(command));
-    if (proc?.interactive === undefined) continue;
-    const aliases = wanted.get(proc);
-    if (aliases) aliases.push(command); else wanted.set(proc, [command]);
-  }
-  if (!wanted.size) return result;
-
-  const extended = L.get('wb-extended-map'), deferred: [EdwinKeymap, string][] = [];
-  type Root = [EdwinKeymap, string];
-  const walk = (roots: Root[], checkActive = false, deferExtended = true) => {
-    const seen = new Set<EdwinKeymap>();
-    for (let i = 0; i < roots.length && wanted.size; i++) {
-      const [map, prefix] = roots[i];
-      if (seen.has(map)) continue;
-      seen.add(map);
-      for (const [key, binding] of entries(map)) {
-        const seq = prefix ? prefix + ' ' + key : key;
-        if (binding instanceof Ed.Keymap) {
-          (deferExtended && binding === extended ? deferred : roots).push([binding, seq]);
-          continue;
-        }
-        const proc = procedure(binding);
-        if (!proc) continue;
-        const aliases = wanted.get(proc);
-        if (!aliases) continue;
-        const parts = seq.split(' ');
-        if (parts.some(browserOwnsKey)) continue;
-        if (checkActive) {
-          const scope = activeKeymaps(parts[0]);
-          let prefix = parts[0], i = 1;
-          while (i < parts.length && Ed.lookupWith(scope, prefix) === Ed.PREFIX) prefix += ' ' + parts[i++];
-          if (i !== parts.length || procedure(Ed.lookupWith(scope, prefix)) !== proc) continue;
-        }
-        const keys = label(seq);
-        for (const alias of aliases) result.set(alias, keys);
-        wanted.delete(proc);
-      }
-    }
-  };
-  const active = activeKeymaps();
-  walk(active.map(map => [map, '']), true);
-  if (wanted.size) {
-    const other: Root[] = [];
-    for (const name of names) {
-      if (name === 'extended' || name === 'views' || name.startsWith('leader')) continue;
-      const map = L.get(`wb-${name}-map`);
-      if (map instanceof Ed.Keymap && !active.includes(map)) other.push([map, '']);
-    }
-    walk(other);
-  }
-  const leader = wanted.size && leaderMap();
-  if (leader) walk([[leader, leaderKeyName()]]);
-  if (wanted.size) walk(deferred, false, false);
-  return result;
-}
-
-export function where(command: string): string {
-  return shortcuts([command]).get(command) || '';
 }

@@ -1,8 +1,7 @@
 import type { frViewFrame } from '../pages/edwin';
-import { registerViewDestination, type ViewCommandScope } from '../shell/view-commands';
+import type { ViewCommandScope } from '../shell/view-commands';
 import type { sessionClient } from './sessions';
 import type { brainClient } from './brain';
-import { viewContext } from './context';
 import { advanceViewNavigation, VIEW } from './visit';
 
 export interface ViewContext {
@@ -90,26 +89,15 @@ function notifyViews(): void {
   queueMicrotask(() => { viewNotifyQueued = false; for (const { refresh } of viewWatchers) refresh(); });
 }
 
+export function addView(view: BoardView, pane: HTMLElement, life: AbortController): void {
+  views.set(view.id, { view, pane, life });
+  notifyViews();
+}
+
 // Put keyboard navigation at the destination without forcing its first input.
 export function focusView(id: ViewName, force = false): void {
   const pane = views.get(id)!.pane;
   if (force || !pane.contains(document.activeElement)) pane.focus({ preventScroll: true });
-}
-
-export function mountView(view: BoardView, element: HTMLElement, open: ViewContext['open'], shortcut: string): void {
-  if (views.has(view.id)) throw new Error('Duplicate view: ' + view.id);
-  element.tabIndex = -1;
-  const life = new AbortController();
-  const context = viewContext(view.id, open, life.signal);
-  try {
-    view.mount(element, context);
-    context.onDispose(registerViewDestination(view, shortcut));
-  } catch (error) {
-    life.abort();
-    throw error;
-  }
-  views.set(view.id, { view, pane: element, life });
-  notifyViews();
 }
 
 export function unmountView(id: string): void {

@@ -8,8 +8,8 @@ import { BOOTED, frameList, live, nodeList, penSeen, S, setPenSeen, tool } from 
 import { toast } from '../core/toast';
 import { graphColors, graphDraw, refreshGraphSelectionKey } from '../views/graph';
 import { toggleSide } from '../views/tasks';
-import { leaderKeyName } from './actions';
-import { keymapNames, label, leaderMap, macKeys, rows, shortcuts } from './host-keys';
+import { keymapNames, label, leaderKeyName, leaderMap, macKeys, rows } from './host-keys';
+import { shortcuts } from './keyboard';
 import { cmd, palItems, refreshPaletteKeys } from './palette';
 import { runCommand } from './view-commands';
 import { VIEW } from '../views/visit';

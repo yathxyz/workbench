@@ -1,7 +1,6 @@
 import { toast } from '../core/toast';
-import { label, leaderMap } from './host-keys';
+import { label, leaderKeyName, leaderMap } from './host-keys';
 import { activeKeymaps, keyContext, lookupHostBinding, sameKeyOwner, type KeyOwner } from './keyboard';
-import { leaderKeyName } from './actions';
 
 // Native Edwin uses the selected frame's mode/minibuffer maps and *Help* buffer.
 // A board pane has neither; read from the same maps as its capture adapter and

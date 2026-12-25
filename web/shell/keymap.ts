@@ -17,12 +17,13 @@ import { OVW, ovwClose, ovwGo, ovwOpen, ovwRender } from '../places/overview';
 import { perspSet } from '../places/perspectives';
 import { ovlHide, ovlSend, ovlToggle, ringDone, ringOpen, ringStep } from '../places/ring';
 import { activeFolderOf, activeNode, arrangeDone, arrangeMove, arrangeOpen, arrangeSize, cardActions, folderMode,
-  HINTS, hintsClose, hintsOpen, leaderClose, leaderOpen, LEADER, LEADERS, leaderName, leaveCard, panBy, setLeader, toggleFullscreen } from './actions';
+  HINTS, hintsClose, hintsOpen, leaderClose, leaderOpen, LEADER, leaveCard, panBy, setLeader, toggleFullscreen } from './actions';
 import { openHelp, refreshKeyLabels, toggleDockTerm } from './chrome';
 import { clearPalettePick, closeOverlays, onCanvas, openPalette } from './palette';
-import { frLeaderBind, fromLeader, keyEvent, keymap, leaderTarget, passKey } from './host-keys';
+import { frLeaderBind, fromLeader, keyEvent, keymap, leaderName, LEADERS, leaderTarget, passKey } from './host-keys';
 import { activeKeymaps, holdPan } from './keyboard';
 import { installViewCommands, viewCommands } from './view-commands';
+import { installViewScheme } from './view-scheme';
 import { installEditorNoteKeys } from '../views/editor-backlinks';
 import { installLayoutKeys } from '../views/layout-commands';
 import { G, graphSelect } from '../views/graph';
@@ -41,6 +42,7 @@ export function frKeymaps() {
   for (const [key, name] of [['m', 'leader-m'], ['v', 'leader-v'], [':', 'extended'], ['V', 'views']]) {
     Ed.defineKey(leader, key, keymap(name));
   }
+  installViewScheme(L, Ed);
   installViewCommands(L, Ed);
   installLayoutKeys(Ed);
   installEditorNoteKeys(Ed);

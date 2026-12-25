@@ -18,6 +18,7 @@ import { cancelKeySurface } from '../shell/keyboard';
 import { openPicker, palSearch } from '../shell/palette';
 import { viewChoices, viewCommands } from '../shell/view-commands';
 import { meshClose, meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
+import { mountView } from './context';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
 import { mountEditorBacklinks } from './editor-backlinks';
 import { editorLayout, layoutTargets } from './editor-layout';
@@ -29,7 +30,7 @@ import { mountProcessList, prepareProcessList } from './process-list';
 import { recordsView, recordTargets } from './records';
 import { hideReview, mountReview, openReviewTarget, showReview } from './review';
 import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget, prepareTaskTarget, taskFormUnsaved } from './tasks';
-import { boardView, disposeViews, focusView, mountView, unmountView, viewById, type BoardView } from './registry';
+import { boardView, disposeViews, focusView, unmountView, viewById, type BoardView } from './registry';
 import { targetKind } from './targets';
 import { countViewNavigation, currentVisit, endVisit, setShownView, VIEW } from './visit';
 

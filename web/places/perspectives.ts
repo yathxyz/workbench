@@ -13,7 +13,7 @@ import { toast } from '../core/toast';
 import { fsCommonDir, fsFrameFor, fsIdent, type FsIdent, hostFrames, hostRes } from './filesystem';
 import { FOCUS, focusHide } from './focus';
 import { ovlHide, ovlNodes, ringNote } from './ring';
-import { leaderName, LEADERS } from '../shell/actions';
+import { leaderName, LEADERS } from '../shell/host-keys';
 import { askName } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { journalOpen, journalPerspBuild, journalStep, linkEntities, linkPerspBuild, linkPerspFrom, linkTargets,

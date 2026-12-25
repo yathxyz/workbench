@@ -9,7 +9,7 @@ import { BOOTED, live, nextZ, nodesEl, S } from '../core/state';
 import { toast } from '../core/toast';
 import { FOCUS, focusGeometry, focusHide, focusRememberRect, focusShow } from './focus';
 import { PERSP_NAMES, perspCur, perspSet } from './perspectives';
-import { leaderName, LEADERS } from '../shell/actions';
+import { leaderName, LEADERS } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
 import { viewById } from '../views/registry';
 import { setView } from '../views/switch';
