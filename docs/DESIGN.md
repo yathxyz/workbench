@@ -326,7 +326,7 @@ Every row except `pty.input` and `pty.resize` carries a `rid`.
 | `acp.open` | `sid, since, epoch?, spawn?: SpawnAcp` | `{new, summary, session, head, from, reset, configErrors?: ConfigError[]}` | then the replay as `acp.ev`, then `acp.replayed`, then live events. With a non-empty spawn config, the initiating reply waits for the hub-owned batch or its termination. Rules below. |
 | `acp.detach` | `sid` | `{}` | |
 | `acp.prompt` | `sid, prompt: ContentBlock[], epoch?` | `{}` once queued | needs `alive` (`not_alive`), `activity=="none"` (`busy`) and no fault (`faulted`). Blocks non-empty, ≤ `PROMPT_MAX`. `image`, `audio` and `resource` need the matching `promptCapabilities`. Journals `prompt`, sets `seenSeq=headSeq`. |
-| `acp.cancel` | `sid, epoch?` | `{}` | sends the `session/cancel` notification when a turn is running, answers every pending request with cancelled (`by:"cancel"`), sets `seenSeq=headSeq`. Later permissions in that same turn bypass policy and ask through the ordinary manual path. With no turn and nothing pending it only sets `seenSeq`. |
+| `acp.cancel` | `sid, epoch?` | `{}` | sends the `session/cancel` notification when a turn is running, answers every pending request with cancelled (`by:"cancel"`), sets `seenSeq=headSeq`. Later permissions in that same turn bypass policy and ask through the ordinary manual path. An accepted prompt that is not sent yet is dropped (§3.8.2, F-A67): `prompt`, a `notice` that it was not sent and `turn_end{stopReason:"cancelled"}` are journaled. With no turn and nothing pending it only sets `seenSeq`. |
 | `acp.permission` | `sid, req, epoch, outcome` | `{}` | `epoch` mismatch → `stale`. First answer wins; later answers get `already_resolved`. An unknown `optionId` gets `bad_option`. |
 | `acp.elicitation` | `sid, req, epoch, response` | `{}` | `epoch` mismatch → `stale`. First answer wins. `content` must be an object of string, number, boolean or string[]. |
 | `acp.set_mode` | `sid, modeId, epoch?` | `{}` after the agent answers (30 s) | `modeId` must be in `availableModes`. Journals `mode{modeId}`. |
@@ -1541,6 +1541,7 @@ On forget, a valid current ledger is reduced to receipt IDs and outcomes in `.he
 Missing or truncated anchored history does not authorize another send.
 After a restart the hub attempts to revive a session with an undispatched accepted prompt and sends it when that ACP session is ready.
 An explicit forget can discard an undispatched prompt once the agent has stopped; its receipt still records acceptance, not delivery.
+A cancel drops an undispatched prompt for good, also across a restart; its receipt still records acceptance, and an identical repeat is answered 200 and not sent.
 The hub persists a dispatch marker before sending to ACP and records delivery on the agent's JSON-RPC response.
 ACP does not supply a durable agent-side idempotency key: if dispatch is interrupted after the marker and before confirmed delivery, the hub returns 503 `receipt_unavailable` rather than risking a second send.
 
