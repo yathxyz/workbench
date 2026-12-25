@@ -3664,7 +3664,7 @@ fn hub_kills_and_reaps_an_agent_that_left_its_group() {
     if let Ok(group) = std::env::var("WB_TEST_AGENT_GROUP") {
         // Running as the stub: leave the original group and ignore stdin EOF.
         setpgid(None, Some(Pid::from_raw(group.parse().unwrap()).unwrap())).unwrap();
-        std::thread::sleep(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_secs(600));
         return;
     }
 
@@ -3725,7 +3725,7 @@ fn hub_kills_what_a_crashed_agent_left_in_its_group() {
 (
     trap '' TERM
     printf '%s\n' "$BASHPID" >"$1"
-    exec sleep 60
+    exec sleep 600
 ) </dev/null >/dev/null 2>&1 &
 shift
 exec "$@"

@@ -54,7 +54,7 @@ fn fixture(pause: &str) -> Hub {
 case " $* " in
     *' worktree {pause} '*)
         if [ '{pause}' = add ]; then "$0.real" "$@" || exit $?; fi
-        sleep 60 &
+        sleep 600 &
         printf '%s %s\n' "$$" "$!" > "$0.started"
         wait
         if [ '{pause}' = add ]; then exit 0; fi ;;
