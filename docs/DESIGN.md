@@ -1679,16 +1679,27 @@ These hand-written filesystem fixtures are normative (paths are absolute unless 
 | `start` | `SessionStart` | `SessionStart` | `model`; the record is live again |
 | `prompt` | `UserPromptSubmit` | `UserPromptSubmit` | in a turn; `lastPrompt`; `title` if none |
 | `tool_start` | `PreToolUse` | `PreToolUse` | `tool`; in a turn |
-| `tool_end` / `tool_fail` | `PostToolUse` / `PostToolUseFailure` | `PostToolUse` | `tool` cleared; counts |
+| `tool_end` / `tool_fail` | `PostToolUse` / `PostToolUseFailure` | `PostToolUse` | `tool` cleared; counts; answers the permission of that call |
 | `permission` | `PermissionRequest`; `Notification` of type `permission_prompt` when nothing is pending | `PermissionRequest` | `pending` |
-| `permission_done` | `PermissionDenied` | – | `pending` cleared |
+| `permission_done` | `PermissionDenied` | – | answers the permission of that call |
 | `question` | `Notification` of type `elicitation_dialog` or `elicitation_url_dialog` | – | `pending{question}` |
 | `turn_end` | `Stop`; `StopFailure` (the tail line names the error) | `Stop` | the turn is over; `lastMessage`; `background` from the `background_tasks` of a claude `Stop` |
 | `subagent_start` / `subagent_end` | `SubagentStart` / `SubagentStop` | `SubagentStart` / `SubagentStop` | the subagent's record |
 | `note` | `PreCompact`, other `Notification`s, any other name | `PreCompact`, `PostCompact`, any other name | the tail only |
 | `end` | `SessionEnd` | – | ended `session_end` |
 
-The names in the codex column are those of the codex release the fixtures were taken from; the fixtures are normative, and each one names the source it was taken from. Every event also sets `lastAt`, adds to `counts.events` and to the tail, and takes `cwd`, `transcriptPath`, `model`, `permissionMode`, `wbSession`, `attach`, `pid` and `projectRoot` when it carries valid values. The four repository fields follow the replacement-set rule above. `pending` is cleared by any later event of the same record except `note` and `permission`. An event with an `agent_id` goes to the subagent's record, keyed `sessionId/agentId` with `parent` set, and also sets the parent's `lastAt`.
+The names in the codex column are those of the codex release the fixtures were taken from; the fixtures are normative, and each one names the source it was taken from. Every event also sets `lastAt`, adds to `counts.events` and to the tail, and takes `cwd`, `transcriptPath`, `model`, `permissionMode`, `wbSession`, `attach`, `pid` and `projectRoot` when it carries valid values. The four repository fields follow the replacement-set rule above. An event with an `agent_id` goes to the subagent's record, keyed `sessionId/agentId` with `parent` set, and also sets the parent's `lastAt`.
+
+**What answers a permission** (F-A61).
+Calls run side by side, so a session can wait for its owner on one while others start and end.
+Each `permission` is kept with the calls it can be of: the `tool_use_id` it names, else the open calls of the same tool that do the same, and without a tool every open call.
+It is answered when all of these have ended, failed or been denied.
+When none is known, because the harness gives no ids or the call began before the server did, it is answered by the end of a call of the same tool, with the same input where both are told; a `permission_done` that names nothing answers the only one there is.
+A `prompt`, a `turn_end`, or a start or end of the session or subagent answers all.
+Nothing else does: in doubt it stays, so that a session that waits never reads as working.
+A refusal that the harness does not report is therefore shown until the turn is over.
+`pending` is the newest one still open, of at most 16; they are saved with the record.
+A `question` stands before them until any later event of the record except `note` and `permission`.
 
 **A hand-back.**
 A claude subagent whose `SubagentHandback` call succeeded has given its report, so that `tool_end` ends its record and its message becomes `lastMessage`.

@@ -51,6 +51,8 @@ pub const OBS_BACKGROUND: usize = 20;
 const OBS_BACKGROUND_SEEN: usize = 256;
 /// How many calls that start a worker a session is remembered to run at once.
 const OBS_STARTING: usize = 32;
+/// How many open permissions of a session are remembered.
+const OBS_ASKS: usize = 16;
 pub const OBS_SWEEP: Duration = Duration::from_secs(10);
 pub const OBS_SAVE_EVERY: Duration = Duration::from_secs(5);
 pub const OBS_SILENT_END: Duration = Duration::from_secs(12 * 3600);
@@ -458,6 +460,13 @@ enum Turn {
     Ended,
 }
 
+/// A permission that is asked for, and the calls it can be of: none when it is not known.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Ask {
+    pending: Pending,
+    calls: Vec<String>,
+}
+
 /// What the fold keeps beyond the API record; saved with it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -511,11 +520,53 @@ struct Facts {
     there: Option<String>,
     #[serde(default)]
     places: Places,
+    /// Oldest first. The newest is the one that is shown.
+    #[serde(default)]
+    asks: Vec<Ask>,
     #[serde(skip)]
     work: Work,
 }
 
 impl Facts {
+    /// Takes away the permissions that an event shows to be answered, which can name a call
+    /// and its tool. In doubt one stays, until the turn is over.
+    fn settle(&mut self, kind: ObsKind, call: Option<&String>, tool: Option<&Tool>) {
+        match kind {
+            // These can be of a call that runs beside the one that asks.
+            ObsKind::Note | ObsKind::Permission | ObsKind::Question | ObsKind::ToolStart => {}
+            ObsKind::PermissionDone if call.is_none() && tool.is_none() => {
+                if self.asks.len() == 1 {
+                    self.asks.clear();
+                }
+            }
+            ObsKind::ToolEnd | ObsKind::ToolFail | ObsKind::PermissionDone => self.over(call, tool),
+            _ => self.asks.clear(),
+        }
+    }
+
+    /// A call is over, so nothing is asked for it any more.
+    fn over(&mut self, call: Option<&String>, tool: Option<&Tool>) {
+        let of = |a: &Ask| call.is_some_and(|c| a.calls.contains(c));
+        if self.asks.iter().any(of) {
+            self.asks.retain_mut(|a| {
+                let asked = of(a);
+                a.calls.retain(|c| Some(c) != call);
+                !asked || !a.calls.is_empty()
+            });
+            return;
+        }
+        let same = |a: &Ask| {
+            let (Some(asked), Some(t)) = (&a.pending.tool, tool) else {
+                return false;
+            };
+            let input = a.pending.input.as_ref().zip(t.input.as_ref());
+            a.calls.is_empty() && *asked == t.name && input.is_none_or(|(a, b)| a == b)
+        };
+        if let Some(i) = self.asks.iter().position(same) {
+            self.asks.remove(i);
+        }
+    }
+
     /// The turn of `s` is over; `held` when a hook had held it back.
     fn turn_over(
         &mut self,
@@ -901,6 +952,7 @@ impl Inner {
         e.s.tool = None;
         e.facts.turn = Turn::None;
         e.facts.work.open.clear();
+        e.facts.asks.clear();
         e.refresh();
         let top = e.s.is_top_level();
         self.touch(key);
@@ -1016,7 +1068,8 @@ impl Inner {
             s.lost = false;
         }
         if !matches!(ev.kind, ObsKind::Note | ObsKind::Permission) {
-            s.pending = None;
+            e.facts.settle(ev.kind, ev.call.as_ref(), ev.tool.as_ref());
+            s.pending = e.facts.asks.last().map(|a| a.pending.clone());
         }
         // Its owner closes it, or it goes on under another number, with another word.
         let cut = ev.kind == ObsKind::End && ev.tail == "other";
@@ -1071,7 +1124,14 @@ impl Inner {
             }
             ObsKind::Permission | ObsKind::Question => {
                 let permission = ev.kind == ObsKind::Permission;
-                s.pending = Some(Pending {
+                let calls = match ev.call {
+                    Some(call) => vec![call],
+                    None => {
+                        let tool = ev.tool.as_ref().map(|t| t.name.as_str());
+                        e.facts.work.asking(tool, ev.doing.as_deref())
+                    }
+                };
+                let pending = Pending {
                     kind: if permission {
                         PendingKind::Permission
                     } else {
@@ -1081,7 +1141,17 @@ impl Inner {
                     input: ev.tool.and_then(|t| t.input),
                     message: ev.text,
                     at,
-                });
+                };
+                if permission {
+                    if e.facts.asks.len() == OBS_ASKS {
+                        e.facts.asks.remove(0);
+                    }
+                    e.facts.asks.push(Ask {
+                        pending: pending.clone(),
+                        calls,
+                    });
+                }
+                s.pending = Some(pending);
             }
             ObsKind::TurnEnd => {
                 let left = (ev.background, ev.held);

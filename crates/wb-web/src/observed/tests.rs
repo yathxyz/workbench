@@ -465,6 +465,107 @@ fn pending_is_cleared_by_later_events_but_notes_and_permissions() {
     assert_eq!(by_key(&f.reg, "devbox/pi/p").pending, None);
 }
 
+/// A tool call of claude: `tool` run on `input`, with the id `id` where the hook has one.
+fn on(tool: &str, input: &str, id: Option<&str>) -> Value {
+    let mut call = json!({"tool_name": tool, "tool_input": {"command": input}});
+    if let Some(id) = id {
+        call["tool_use_id"] = json!(id);
+    }
+    call
+}
+
+/// What the session asks its owner now.
+fn asked(reg: &Registry) -> Option<String> {
+    top(reg).pending.map(|p| p.input.unwrap_or_default())
+}
+
+#[test]
+fn a_question_stays_while_other_calls_go_on() {
+    let f = fx();
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            ("PreToolUse", on("Bash", "ls", Some("a"))),
+            ("PreToolUse", on("Bash", "rm x", Some("b"))),
+            ("PermissionRequest", on("Bash", "rm x", None)),
+        ],
+    );
+    let still = |hook: &str, call: Value| {
+        feed(&f.reg, &[(hook, call)]);
+        let s = top(&f.reg);
+        assert_eq!(s.state, State::WaitingPermission, "after {hook}");
+        assert_eq!(asked(&f.reg).as_deref(), Some("rm x"), "after {hook}");
+    };
+    still("PostToolUse", on("Bash", "ls", Some("a")));
+    still("PreToolUse", on("Read", "y", Some("c")));
+    still("PostToolUseFailure", on("Read", "y", Some("c")));
+    still("PermissionDenied", on("Bash", "ls", Some("d")));
+    // The call that asked has run, whatever its input became.
+    feed(&f.reg, &[("PostToolUse", on("Bash", "rm -i x", Some("b")))]);
+    assert_eq!(asked(&f.reg), None);
+}
+
+#[test]
+fn questions_of_calls_that_run_together_are_answered_one_by_one() {
+    let f = fx();
+    feed(
+        &f.reg,
+        &[
+            ("UserPromptSubmit", json!({"prompt": "go"})),
+            ("PreToolUse", on("Bash", "rm x", Some("a"))),
+            ("PreToolUse", on("Bash", "rm y", Some("b"))),
+            ("PermissionRequest", on("Bash", "rm x", None)),
+            ("PermissionRequest", on("Bash", "rm y", None)),
+        ],
+    );
+    assert_eq!(asked(&f.reg).as_deref(), Some("rm y"));
+    // What is asked outlives a restart.
+    f.process(PID, START);
+    f.reg.save().unwrap();
+    let reg = f.reload(NOW);
+    feed(&reg, &[("PostToolUse", on("Bash", "rm y", Some("b")))]);
+    assert_eq!(asked(&reg).as_deref(), Some("rm x"));
+    feed(&reg, &[("PermissionDenied", on("Bash", "rm x", Some("a")))]);
+    assert_eq!(asked(&reg), None);
+}
+
+#[test]
+fn a_question_whose_call_is_not_known_goes_with_that_very_call() {
+    let f = fx();
+    let ask = || ("PermissionRequest", on("Bash", "rm x", None));
+    feed(&f.reg, &[ask()]);
+    feed(&f.reg, &[("PostToolUse", on("Read", "rm x", Some("a")))]);
+    feed(&f.reg, &[("PostToolUse", on("Bash", "ls", Some("b")))]);
+    assert!(asked(&f.reg).is_some());
+    feed(&f.reg, &[("PostToolUse", on("Bash", "rm x", Some("c")))]);
+    assert_eq!(asked(&f.reg), None);
+    // Two calls alike: one of them can still be waiting.
+    feed(
+        &f.reg,
+        &[
+            ("PreToolUse", on("Bash", "rm x", Some("d"))),
+            ("PreToolUse", on("Bash", "rm x", Some("e"))),
+            ask(),
+            ("PostToolUse", on("Bash", "rm x", Some("d"))),
+        ],
+    );
+    assert!(asked(&f.reg).is_some());
+    feed(&f.reg, &[("PostToolUse", on("Bash", "rm x", Some("e")))]);
+    assert_eq!(asked(&f.reg), None);
+    // The end of the turn, a new prompt and the end of the session answer all.
+    for (hook, extra) in [
+        ("Stop", json!({})),
+        ("UserPromptSubmit", json!({"prompt": "go"})),
+        ("SessionEnd", json!({})),
+    ] {
+        feed(&f.reg, &[ask(), (hook, extra)]);
+        assert_eq!(asked(&f.reg), None, "after {hook}");
+        feed(&f.reg, &[("PostToolUse", on("Read", "y", None))]);
+        assert_eq!(asked(&f.reg), None, "after {hook}, later");
+    }
+}
+
 #[test]
 fn subagent_events_go_to_the_subagent_record() {
     let f = fx();
