@@ -15,13 +15,13 @@ async function repeat(run: FileRun, arg: string): Promise<string> {
   const child = spawn(process.execPath, [process.argv[1], ROOT!, arg], {
     stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, WB_UI_SHOTS: path.join(process.env.WB_UI_SHOTS || TMP, 'repeat') },
   });
-  const done = once(child, 'close'), ok = new Set<string>();
+  const done = once(child, 'close'), ok = new Map<string, number>();
   for await (const line of readline.createInterface({ input: child.stdout })) {
     console.log('  | ' + line);
-    if (line.startsWith('ok   ')) ok.add(line.slice(5));
+    if (line.startsWith('ok   ')) ok.set(line.slice(5), (ok.get(line.slice(5)) ?? 0) + 1);
   }
   if ((await done)[0] !== 0) return 'failed again when repeated alone';
-  const missed = [...run.checks].filter(name => !ok.has(name));
+  const missed = [...run.checks].filter(([name, times]) => (ok.get(name) ?? 0) < times).map(([name]) => name);
   return missed.length ? `cannot be judged alone, where it passed without these checks: ${missed.join('; ')}` : '';
 }
 

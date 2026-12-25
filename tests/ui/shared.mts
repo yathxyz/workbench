@@ -26,9 +26,9 @@ export async function artifactFrame(outer: Locator): Promise<Frame> {
   return (await (await artifactContent(outer).owner().elementHandle()).contentFrame())!;
 }
 
-/* What one file of the suite did: the checks it ran, the printed failures, and the earlier files whose `state` it read. */
+/* What one file of the suite did: the checks it ran and how often, the printed failures, and the earlier files whose `state` it read. */
 export class FileRun {
-  checks = new Set<string>(); failed: string[] = []; needs = new Set<string>();
+  checks = new Map<string, number>(); failed: string[] = []; needs = new Set<string>();
   readonly name: string;
   constructor(name: string) { this.name = name; }
 }
@@ -66,8 +66,8 @@ export const needsEarlier = (what: string): void => { current?.needs.add(what); 
 
 export const skips: string[] = [];
 /* A failure that has no passing form, such as a throw. Where there is one, use `check`: a repeat must then run it. */
-export const fail = (name: string, info: unknown = ''): void => { const text = format('FAIL ' + name, info); console.log(text); (current ?? outside).failed.push(text); };
-export const check = (name: string, ok: unknown, info: unknown = ''): void => { current?.checks.add(name); if (ok) console.log('ok   ' + name); else fail(name, info); };
+export const fail = (name: string, info: unknown = '', run = current ?? outside): void => { const text = format('FAIL ' + name, info); console.log(text); run.failed.push(text); };
+export const check = (name: string, ok: unknown, info: unknown = ''): void => { current?.checks.set(name, (current.checks.get(name) ?? 0) + 1); if (ok) console.log('ok   ' + name); else fail(name, info); };
 export const skip = (name: string, why: string): void => { console.log('skip ' + name + ': ' + why); skips.push(name); };
 export const sleep = (ms: number): Promise<void> => new Promise<void>(r => setTimeout(r, ms));
 /* What `f` gives once it is true, or its last answer after `ms` on a quiet machine. A check may run beside other
@@ -84,10 +84,11 @@ export const watchErrors = (p: import('playwright-core').Page): void => {
 
 // One failing step must not hide the checks after it (30 §10.1).
 export async function section<T>(name: string, f: () => T) {
+  const run = current ?? outside;   // which may be over when `f` throws, if nobody waited for it
   try { return await f(); }
-  catch (e) { threw(name, e); }
+  catch (e) { threw(name, e, run); }
 }
-const threw = (name: string, e: unknown) => fail(name + ' (threw)', e instanceof Error ? e.stack : String(e));
+const threw = (name: string, e: unknown, run?: FileRun) => fail(name + ' (threw)', e instanceof Error ? e.stack : String(e), run);
 
 export function sectionFiles(directory: URL): URL[] {
   const entries = fs.readdirSync(directory, { withFileTypes: true });

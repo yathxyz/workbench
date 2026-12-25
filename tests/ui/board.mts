@@ -67,7 +67,7 @@ st.held = await ftouch('touchmove', [70, 190]);
 await until(async () => { st.mid = await p.evaluate(() => ({ z: window.__canvas.S.cam.z, panning: document.querySelector('#viewport')!.classList.contains('panning') })); return Math.abs(st.mid.z / st.z0 - 2) < 0.03; });
 await ftouch('touchend', []); await until(() => p.evaluate(() => !window.__canvas.FTOUCH.ids.size));
 st.end = await p.evaluate(() => ({ z: window.__canvas.S.cam.z, touching: document.querySelector('#viewport')!.classList.contains('touching'), ids: window.__canvas.FTOUCH.ids.size }));
-check('N68: two fingers in an artifact pinch the board\'s camera (spread 60 to 120 px: zoom 2x) and the page does not scroll meanwhile; lifting them ends the pinch', st.held && st.mid.panning && Math.abs(st.mid.z / st.z0 - 2) < 0.03 && !st.end.touching && st.end.ids === 0, JSON.stringify(st));
+check('N68: two fingers in an artifact pinch the board\'s camera (spread 60 to 120 px: zoom 2x) and the page does not scroll meanwhile; lifting them ends the pinch', st.held && st.mid.panning && [st.mid, st.end].every(at => Math.abs(at.z / st.z0 - 2) < 0.03) && !st.end.touching && st.end.ids === 0, JSON.stringify(st));
 await p.evaluate((z: number) => { const C = window.__canvas; C.S.cam.z = z; C.applyCam(); }, st.z0);
 // F-A25: tearing out an HTML fence edits its page through the Edwin replica.
 const blockFrame = (sel: string) => until(async () => { for (const f of p.frames()) { try { if (await f.$(sel)) return f; } catch {} } return null; }, 8000);
