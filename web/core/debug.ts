@@ -18,8 +18,9 @@ import { adopt, findFolder, jumpFolder, pickChip, pickClear, PICKED, pickInRect,
 import { removeUndo } from '../canvas/removal';
 import { addShape } from '../canvas/shapes';
 import { retag, setTags, TAG_FILTER, tagFilter, tagsOf } from '../canvas/tags';
-import { AcpBackend, elicitForm, newAgentCard } from '../cards/agent';
+import { AcpBackend, newAgentCard } from '../cards/agent';
 import { lineDiff } from '../cards/agent-item-view';
+import { elicitForm } from '../cards/agent-requests';
 import { artHead, artMount, artPublish, dbLoad, HOSTS, htmlBlocks, newArtifact, tearOutBlock } from '../cards/artifact';
 import { newSketch, newWeb, sketchClear, sketchCopy, sketchInk, sketchPng, sketchSvg, webUrlOk } from '../cards/create';
 import { clipRecall, copyItems, imagesOnCanvas, imgUrl, pasteData, pasteItems, pasteText } from '../cards/images';
