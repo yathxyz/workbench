@@ -35,12 +35,12 @@ await section('N87 finished agents wait for their owner to read them', () => wit
     check('N87: markup in an item is text', points[2]!.says[1] === '<b>every</b> pier has its name.', JSON.stringify(points[2]));
     check('N87: the owner’s step stands out, and is not said twice', points.filter(p => Number(p.strong) > 500).length === 1 && points.filter(p => p.you).map(p => p.says[1]).join() === 'try the map on your phone.' && !/Needs you|Open:/.test(first[0]!.text), JSON.stringify(first));
     check('N87: an older record says three sentences, what is open and what needs the owner', /It prints\..*Open: nothing\..*Needs you: Choose a colour\./.test(first[1]!.text) && !/too many/.test(first[1]!.text), JSON.stringify(first));
-    const unsaid = { ...brain.closings[0]!, id: '0194a000-0000-7000-8000-000000008297', body: record('- Goal: a boat list.\n- Done: it prints.\n- Not done: Nothing\n- Your step: Nothing.', 'Approve the list.', 'Restore the old names.') };
+    const unsaid = { ...brain.closings[0]!, id: '0194a000-0000-7000-8000-000000008297', body: record('- Goal: a boat list.\n- Done: it prints.\n- Not done: **Nothing.**\n- Your step: None.', 'Approve the list.', 'Restore the old names.') };
     brain.closings.push(unsaid);
     const again = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await again();
     const quiet = (await settled(3)).find(r => r.id === unsaid.id)!.text;
-    check('N87: what a summary leaves out as “Nothing” is shown below it', /Open: Restore the old names\..*Needs you: Approve the list\./.test(quiet) && !await page.$(row(unsaid.id) + ' .fin-points .you'), quiet);
+    check('N87: what a summary leaves out as “Nothing” or “None” is shown below it', /Open: Restore the old names\..*Needs you: Approve the list\./.test(quiet) && !await page.$(row(unsaid.id) + ' .fin-points .you'), quiet);
     brain.closings.pop(); await again(); await settled(2);
     await page.setViewportSize({ width: 390, height: 844 });
     const narrow = await listed();
