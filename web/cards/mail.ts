@@ -55,6 +55,24 @@ export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; c
   return { targets, changes };
 }
 
+// Two things a parse does not give back although every element stays the same: a carriage return from
+// a character reference is read as a line feed the next time, and a line feed that begins a pre,
+// textarea or listing is dropped. Write both so that the next parse gives this tree.
+function settleLines(root: HTMLHtmlElement): void {
+  const roots: Node[] = [root], lines = (text: string) => text.replace(/\r\n?/g, '\n');
+  for (let top; (top = roots.pop());) {
+    const walk = root.ownerDocument.createTreeWalker(top, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    for (let node: Node | null = top; node; node = walk.nextNode()) {
+      if (node instanceof Text) { if (node.data.includes('\r')) node.data = lines(node.data); continue; }
+      if (!(node instanceof Element)) continue;
+      for (const attr of node.attributes) if (attr.value.includes('\r')) attr.value = lines(attr.value);
+      if (node instanceof HTMLTemplateElement) roots.push(node.content);
+      const first = node.firstChild;
+      if (node.namespaceURI === HTML_NS && /^(?:pre|textarea|listing)$/.test(node.localName) && first instanceof Text && /^[\r\n]/.test(first.data)) first.data = '\n' + first.data;
+    }
+  }
+}
+
 const POLICY_HEAD = `<meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="${MAIL_CSP}">`;
 // The two http-equiv metas of POLICY_HEAD, which a strip of the finished document removes.
 const POLICY_CHANGES = 2;
@@ -76,8 +94,10 @@ export function prepareMailHtml(html: string): PreparedMail {
   if (!root.querySelector(':scope > body')) root.append(root.ownerDocument.createElement('body'));
   // The frame parses this exact string. Refuse markup whose parse does not serialise back to it
   // (mutation through foreign content, misnested forms), and anything a second strip would change.
+  settleLines(root);
   const doc = '<!doctype html>' + root.outerHTML;
   const again = readArtifactHtml(doc);
+  settleLines(again);
   if ('<!doctype html>' + again.outerHTML !== doc || stripMailHtml(again).changes !== POLICY_CHANGES) {
     throw new Error('The HTML part changes when parsed again; it is not shown.');
   }
