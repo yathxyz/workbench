@@ -44,7 +44,7 @@ function held(): Held[] {
   const all = [...away.values()].filter(h => !over(h.target!));
   for (const b of ACP_COMPOSERS.values()) {
     const draft = b.composerDraft();
-    if (!b.gone && hasComposerDraft(draft)) all.push({ place: b.place, target: draft.target, draft });
+    if (!b.gone && hasComposerDraft(draft) && !(draft.target && over(draft.target))) all.push({ place: b.place, target: draft.target, draft });
   }
   return all;
 }
