@@ -236,6 +236,9 @@ fn a_session_that_the_hub_cannot_read_keeps_its_number() {
         f.numbers.hub(&unread(epoch));
         assert_eq!(of(&f.numbers, &unread(epoch)).unwrap(), "1");
     }
+    // The agent in it reports only now: it is the same one.
+    let job = json!({"wbSession": "job"});
+    assert_eq!(starts(&f.reg, "in", 61, job).unwrap(), "1");
     let (numbers, reg) = start(f.dir.path(), 70);
     numbers.hub(&unread(60));
     assert_eq!(of(&numbers, &unread(60)).unwrap(), "1");
