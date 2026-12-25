@@ -75,7 +75,6 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     if (!shown || scope !== boardScope || !snapshot?.record || noteOpen !== uuid(note.id) ||
         snapshot.record.revision > note.revision) return;
     snapshot.record = { ...note, history: note.history ?? snapshot.record.history };
-    snapshot.gone = '';
     drawDetail(snapshot.record, false);
   }
 

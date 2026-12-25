@@ -109,3 +109,19 @@ await section('A draft whose latest revision is not known can be discarded (N109
     if (await button('Discard draft').isEnabled()) { await discard(); check('and then holds back nothing', !await asks()); }
   } finally { await p.close(); }
 }));
+
+await section('A save that ends late does not bring a deleted note back (N109)', () => withRecordService(async f => {
+  const { held } = f, { p, button, message, type, show } = await drafting();
+  const stored = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  try {
+    await show(held.id); await type('Saved, then deleted. ');
+    await p.route('**/api/brain/held-notes/*', async route => { const response = await route.fetch(); stored.resolve(); await release.promise; await route.fulfill({ response }); }, { times: 1 });
+    await button('Save held note').click(); await stored.promise;
+    f.forgetRecord(held.id);
+    await button('Refresh').click();
+    await message.waitFor();
+    release.resolve();
+    await p.locator('.held-note-status').getByText('Held note saved.', { exact: true }).waitFor();
+    check('The page still says that the note is gone', await message.isVisible(), await p.locator('#records-detail').innerText());
+  } finally { release.resolve(); await p.close(); }
+}));
