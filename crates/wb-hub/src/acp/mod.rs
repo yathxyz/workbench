@@ -48,7 +48,7 @@ use wb_proto::limits::{
 use wb_proto::policy::{CompiledPolicy, Policy, PolicyMatch};
 
 pub(crate) use self::agent::Group;
-use self::agent::{Agent, Out};
+use self::agent::{Agent, Out, Stdin};
 use self::facts::Facts;
 use self::journal::{Journal, SyncGate, WriteFault};
 use self::receipts::{
@@ -85,7 +85,8 @@ const STOP_STDIN_WAIT: Duration = Duration::from_secs(5);
 const STOP_TERM_WAIT: Duration = Duration::from_secs(1);
 /// After the agent exited, how long its stdout may still deliver.
 const EXIT_DRAIN: Duration = Duration::from_secs(1);
-/// After the agent closed stdout, how long it has to exit before SIGKILL.
+/// After the agent closed stdout, how long it has to exit before SIGKILL; after it closed
+/// its input, before the hub ends it.
 const EOF_WAIT: Duration = Duration::from_secs(3);
 /// From SIGTERM to SIGKILL of what is left of the process group after an exit (H-11).
 const LEFTOVER_GRACE: Duration = Duration::from_secs(2);
@@ -857,6 +858,8 @@ enum Cause {
     Setup,
     /// The journal could not be written (H-9).
     Fault,
+    /// The agent closed its input and went on running.
+    Input,
 }
 
 #[derive(Clone, Copy)]
@@ -873,12 +876,21 @@ struct Proc {
     via: SpawnVia,
     next_id: u64,
     outstanding: HashMap<u64, Purpose>,
+    /// The latest `session/set_mode` that the agent answered with success.
+    mode_answered: u64,
+    /// An answer left open which mode the agent is in; a mode that is asked for from this
+    /// request on makes it known again.
+    mode_unsure: Option<u64>,
+    /// The session has said that its accepted first prompt is held back.
+    hold_said: bool,
+    /// A write to the agent failed: it closed its input.
+    deaf: bool,
     /// Code and signal once exit or loss of the child has been confirmed.
     status: Option<(Option<i32>, Option<i32>)>,
     /// Stdout reached its end.
     eof: bool,
-    /// After the exit, until when stdout may still deliver; after the end of stdout,
-    /// until when the agent may still exit before SIGKILL.
+    /// After the exit, until when stdout may still deliver; after the end of stdout or of
+    /// its input, until when the agent may still exit by itself.
     drain_until: Option<Instant>,
 }
 
@@ -909,11 +921,23 @@ enum Purpose {
     StartupConfig {
         deadline: Instant,
     },
+    /// A change of the mode, or of an option (`None`), that was answered as timed out. The
+    /// agent may still make it.
+    Late(Option<String>),
     Authenticate(Reply),
     Close,
 }
 
 impl Purpose {
+    fn deadline(&self) -> Option<Instant> {
+        match self {
+            Purpose::SetMode { deadline, .. }
+            | Purpose::SetConfigOption { deadline, .. }
+            | Purpose::StartupConfig { deadline } => Some(*deadline),
+            _ => None,
+        }
+    }
+
     /// Answers the request that waited on this one, if any.
     fn fail(self, code: ErrorCode, message: &str) {
         if let Purpose::SetMode { reply, .. }
@@ -967,6 +991,7 @@ enum Event {
     Out(Option<Out>),
     Exited(io::Result<WaitNotice>),
     Drained,
+    InputClosed,
     SetupIdle,
     RpcTimeout,
     Stage,
@@ -1159,22 +1184,26 @@ impl Acp {
             if self.pending_prompt()
                 && self.dispatch_at.is_none_or(|at| at <= Instant::now())
                 && self.stopping.is_none()
-                && self.prompt_ready().is_ok()
             {
-                self.dispatch_pending_prompt().await;
+                match self.prompt_ready() {
+                    Ok(()) => self.dispatch_pending_prompt().await,
+                    Err((ErrorCode::Conflict, why)) => self.say_held(why),
+                    Err(_) => {}
+                }
             }
             let setup_at = self.setup_at.filter(|_| self.setup_waiting());
             let rpc_at = self.rpc_deadline();
             let stage_at = self.stage.and_then(|(_, at)| at);
             let (info_at, meta_at, probe_at) = (self.info_at, self.meta_at, self.probe_at);
-            let (out, watch, unit, drain_until) = match &mut self.proc {
+            let (out, input, watch, unit, drain_until) = match &mut self.proc {
                 Some(p) => (
                     (!p.eof).then_some(&mut p.agent.stdout),
+                    (p.agent.stdin.as_ref()).filter(|_| p.status.is_none() && !p.deaf),
                     p.agent.watch.as_mut().filter(|_| p.status.is_none()),
                     p.agent.unit.as_ref().filter(|_| p.status.is_none()),
                     p.drain_until,
                 ),
-                None => (None, None, None, None),
+                None => (None, None, None, None, None),
             };
             let event = tokio::select! {
                 cmd = rx.recv() => Event::Cmd(cmd),
@@ -1183,6 +1212,7 @@ impl Acp {
                 out = recv(out) => Event::Out(out),
                 st = child::wait(watch) => Event::Exited(st),
                 () = worker_unit::Unit::wait(unit) => Event::Exited(Ok(WaitNotice::Exited(None, None))),
+                () = input_closed(input) => Event::InputClosed,
                 () = sleep_until(drain_until) => Event::Drained,
                 () = sleep_until(setup_at) => Event::SetupIdle,
                 () = sleep_until(rpc_at) => Event::RpcTimeout,
@@ -1201,6 +1231,7 @@ impl Acp {
                 Event::Out(Some(Out::Eof) | None) => self.stdout_closed(),
                 Event::Exited(st) => self.child_exited(st),
                 Event::Drained => self.drained(),
+                Event::InputClosed => self.input_closed(),
                 Event::SetupIdle => self.setup_timeout(),
                 Event::RpcTimeout => self.rpc_timeout(),
                 Event::Stage => self.next_stage(),
@@ -1611,6 +1642,10 @@ impl Acp {
             via,
             next_id: 1,
             outstanding: HashMap::new(),
+            mode_answered: 0,
+            mode_unsure: None,
+            hold_said: false,
+            deaf: false,
             status: None,
             eof: false,
             drain_until: None,
@@ -2194,11 +2229,15 @@ impl Acp {
         }
     }
 
-    /// Still collecting the final output or wait status, not accepting new agent work.
+    /// Still collecting the final output or wait status, or the agent takes no input any
+    /// more: not accepting new agent work.
     fn draining(&self) -> bool {
-        self.proc
-            .as_ref()
-            .is_some_and(|p| p.status.is_some() || p.eof)
+        self.proc.as_ref().is_some_and(|p| {
+            p.status.is_some()
+                || p.eof
+                || p.deaf
+                || p.agent.stdin.as_ref().is_some_and(Stdin::is_closed)
+        })
     }
 
     /// Refuses an action on a session without a working agent and ACP session; the
@@ -2226,25 +2265,54 @@ impl Acp {
         if self.startup_config.is_some() {
             return Err((ErrorCode::Busy, "startup configuration is being applied"));
         }
-        let first = self.meta.first_prompt_mode.as_deref();
-        // One that is being changed is not known until the agent answers.
-        let changing = || {
-            self.proc.as_ref().is_some_and(|p| {
-                (p.outstanding.values()).any(|purpose| {
-                    matches!(
-                        purpose,
-                        Purpose::SetMode { .. } | Purpose::SetConfigOption { .. }
-                    )
-                })
-            })
-        };
-        if first.is_some_and(|mode| !self.facts.in_mode(mode) || changing()) {
-            return Err((
-                ErrorCode::Conflict,
-                "the session is not in the mode that its first prompt needs",
-            ));
+        if let Some(mode) = &self.meta.first_prompt_mode
+            && let Some(why) = self.not_known_in(mode)
+        {
+            return Err((ErrorCode::Conflict, why));
         }
         Ok(())
+    }
+
+    /// Why the agent is not known to be in `mode`, and to stay in it.
+    fn not_known_in(&self, mode: &str) -> Option<&'static str> {
+        let p = self.proc.as_ref()?;
+        // An option can change the mode too, and one that is being changed is not known until
+        // the agent answers, however late.
+        let changing = p.outstanding.values().any(|purpose| {
+            matches!(
+                purpose,
+                Purpose::SetMode { .. } | Purpose::SetConfigOption { .. } | Purpose::Late(_)
+            )
+        });
+        if changing {
+            Some(
+                "the agent has not answered a change of its settings, so it is not known to be in the mode that its first prompt needs; if it stays silent, end and revive the session",
+            )
+        } else if p.mode_unsure.is_some() {
+            Some(
+                "an answer of the agent left open which mode it is in, so it is not known to be in the mode that its first prompt needs; set that mode again",
+            )
+        } else if !self.facts.in_mode(mode) {
+            Some("the session is not in the mode that its first prompt needs")
+        } else {
+            None
+        }
+    }
+
+    /// Tells once that the accepted first prompt is not sent, unless an answer may still
+    /// come in time and nothing else holds it back.
+    fn say_held(&mut self, why: &str) {
+        let Some(p) = &mut self.proc else { return };
+        let any = |is: fn(&Purpose) -> bool| p.outstanding.values().any(is);
+        let in_time = any(|p| p.deadline().is_some()) && !any(|p| matches!(p, Purpose::Late(_)));
+        if p.hold_said || in_time {
+            return;
+        }
+        p.hold_said = true;
+        self.record(EventBody::Notice {
+            level: NoticeLevel::Warn,
+            text: format!("the first prompt is held back: {why}"),
+        });
     }
 
     fn check_prompt_blocks(&self, blocks: &[Value]) -> Result<(), String> {
@@ -2826,6 +2894,10 @@ impl Acp {
             .get("configOptions")
             .filter(|options| config::valid_options(options))
         else {
+            // It may have made the change all the same, and an option can change the mode.
+            if let Some(p) = &mut self.proc {
+                p.mode_unsure = Some(p.next_id);
+            }
             return Err((
                 ErrorCode::AgentError,
                 "the session/set_config_option result has invalid configOptions".into(),
@@ -3161,7 +3233,11 @@ impl Acp {
         self.cause = Some(cause);
         let close =
             self.has_session && self.advertised("/agentCapabilities/sessionCapabilities/close");
-        self.enter(if close { Stage::Close } else { Stage::Stdin });
+        self.enter(match cause {
+            Cause::Input => Stage::Term,
+            _ if close => Stage::Close,
+            _ => Stage::Stdin,
+        });
         self.fail_startup_config(
             if cause == Cause::Fault {
                 ErrorCode::Faulted
@@ -3234,45 +3310,33 @@ impl Acp {
 
     fn rpc_deadline(&self) -> Option<Instant> {
         let p = self.proc.as_ref()?;
-        p.outstanding
-            .values()
-            .filter_map(|purpose| match purpose {
-                Purpose::SetMode { deadline, .. }
-                | Purpose::SetConfigOption { deadline, .. }
-                | Purpose::StartupConfig { deadline } => Some(*deadline),
-                _ => None,
-            })
-            .min()
+        p.outstanding.values().filter_map(Purpose::deadline).min()
     }
 
+    /// Answers what has waited too long. The agent may still make the change, so its answer
+    /// is still waited for.
     fn rpc_timeout(&mut self) {
         let now = Instant::now();
-        let Some(p) = &mut self.proc else { return };
-        let late: Vec<u64> = p
-            .outstanding
-            .iter()
-            .filter(|(_, purpose)| matches!(purpose, Purpose::SetMode { deadline, .. } | Purpose::SetConfigOption { deadline, .. } | Purpose::StartupConfig { deadline } if *deadline <= now))
+        let Some(p) = &self.proc else { return };
+        let late: Vec<u64> = (p.outstanding.iter())
+            .filter(|(_, purpose)| purpose.deadline().is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
-        let late: Vec<Purpose> = late
-            .into_iter()
-            .filter_map(|id| p.outstanding.remove(&id))
-            .collect();
-        for purpose in late {
-            if matches!(purpose, Purpose::StartupConfig { .. }) {
-                self.startup_config_result(Err((
-                    ErrorCode::Timeout,
-                    "the agent did not answer session/set_config_option in 30 s".into(),
-                )));
-            } else {
-                let method = match &purpose {
-                    Purpose::SetConfigOption { .. } => "session/set_config_option",
-                    _ => "session/set_mode",
-                };
-                purpose.fail(
-                    ErrorCode::Timeout,
-                    &format!("the agent did not answer {method} in 30 s"),
-                );
+        for id in late {
+            let Some(purpose) = (self.proc.as_mut()).and_then(|p| p.outstanding.get_mut(&id))
+            else {
+                continue;
+            };
+            let (mode, method) = match purpose {
+                Purpose::SetMode { mode_id, .. } => (Some(mode_id.clone()), "session/set_mode"),
+                _ => (None, "session/set_config_option"),
+            };
+            let message = format!("the agent did not answer {method} in 30 s");
+            match std::mem::replace(purpose, Purpose::Late(mode)) {
+                Purpose::StartupConfig { .. } => {
+                    self.startup_config_result(Err((ErrorCode::Timeout, message)));
+                }
+                purpose => purpose.fail(ErrorCode::Timeout, &message),
             }
         }
     }
@@ -3309,12 +3373,13 @@ impl Acp {
         match rpc::classify(msg) {
             Incoming::Response { id, outcome } => {
                 match self.proc.as_mut().and_then(|p| p.outstanding.remove(&id)) {
-                    Some(Purpose::Prompt(Some(id))) => {
+                    Some(Purpose::Prompt(Some(key))) => {
                         // Either JSON-RPC response proves receipt, not turn success.
-                        self.commit_receipt(ReceiptRecord::Delivered { id }).await;
-                        self.response(Purpose::Prompt(None), outcome);
+                        self.commit_receipt(ReceiptRecord::Delivered { id: key })
+                            .await;
+                        self.response(id, Purpose::Prompt(None), outcome);
                     }
-                    Some(purpose) => self.response(purpose, outcome),
+                    Some(purpose) => self.response(id, purpose, outcome),
                     None => self.log(&format!("dropped a response to unknown id {id}")),
                 }
             }
@@ -3331,7 +3396,7 @@ impl Acp {
         }
     }
 
-    fn response(&mut self, purpose: Purpose, outcome: Result<Value, Value>) {
+    fn response(&mut self, id: u64, purpose: Purpose, outcome: Result<Value, Value>) {
         if self.stage.is_some() && matches!(purpose, Purpose::Init | Purpose::Session(_)) {
             // The agent is being ended; its setup goes no further.
             return;
@@ -3363,7 +3428,7 @@ impl Acp {
                 self.record(body);
             }
             Purpose::SetMode { mode_id, reply, .. } => match outcome {
-                Ok(_) if self.record(EventBody::Mode { mode_id }) => reply.done(),
+                Ok(_) if self.mode_changed(id, mode_id) => reply.done(),
                 Ok(_) => reply.err(ErrorCode::Faulted, JOURNAL_FAILED),
                 Err(e) => reply.err(ErrorCode::AgentError, rpc_message(&e)),
             },
@@ -3374,6 +3439,21 @@ impl Acp {
             Purpose::StartupConfig { .. } => {
                 let result = self.config_result(outcome);
                 self.startup_config_result(result);
+            }
+            Purpose::Late(mode) => {
+                let result = match mode {
+                    Some(mode_id) => match outcome {
+                        Ok(_) => {
+                            self.mode_changed(id, mode_id);
+                            Ok(())
+                        }
+                        Err(e) => Err(rpc_message(&e)),
+                    },
+                    None => self.config_result(outcome).map_err(|(_, message)| message),
+                };
+                if let Err(message) = result {
+                    self.log(&format!("a late answer changed nothing: {message}"));
+                }
             }
             Purpose::Authenticate(reply) => match outcome {
                 Ok(_) if self.stage.is_some() => {
@@ -3399,6 +3479,32 @@ impl Acp {
                 }
             }
         }
+    }
+
+    /// The agent answered request `id` for a mode with success; false if the journal cannot
+    /// take it. The answer does not say which mode the agent is in now, so an earlier request
+    /// never undoes a later one.
+    fn mode_changed(&mut self, id: u64, mode_id: String) -> bool {
+        let Some(p) = &mut self.proc else {
+            return false;
+        };
+        let unsure = id < p.mode_answered;
+        if unsure {
+            p.mode_unsure = Some(p.next_id);
+        } else if p.mode_unsure.is_some_and(|from| id >= from) {
+            p.mode_unsure = None;
+        }
+        p.mode_answered = p.mode_answered.max(id);
+        self.record(if unsure {
+            EventBody::Notice {
+                level: NoticeLevel::Warn,
+                text: format!(
+                    "the agent answered the change to mode {mode_id} only after a later one; set the mode again to be sure of it"
+                ),
+            }
+        } else {
+            EventBody::Mode { mode_id }
+        })
     }
 
     /// The `initialize` result: ACP v1, stored as `meta.init`, then the session step.
@@ -3771,16 +3877,31 @@ impl Acp {
         }
     }
 
-    /// The agent exited but stdout stayed open, or stdout closed but the agent did not
-    /// exit.
+    /// The agent takes no input any more. It is usually about to exit.
+    fn input_closed(&mut self) {
+        let Some(p) = &mut self.proc else { return };
+        p.deaf = true;
+        if !p.eof {
+            p.drain_until = Some(Instant::now() + EOF_WAIT);
+        }
+    }
+
+    /// The agent exited but stdout stayed open, or stdout or its input closed but the agent
+    /// did not exit.
     fn drained(&mut self) {
         let Some(p) = &mut self.proc else { return };
         p.drain_until = None;
         if p.status.is_some() {
             self.finalise();
-        } else {
+        } else if p.eof {
             warn!("the agent closed stdout but did not exit; forcing teardown");
             p.agent.signal(Signal::KILL);
+        } else if self.stage.is_none() {
+            self.record(EventBody::Notice {
+                level: NoticeLevel::Error,
+                text: "the agent closed its input but did not exit, so it was ended".into(),
+            });
+            self.stop_agent(Cause::Input);
         }
     }
 
@@ -3800,8 +3921,8 @@ impl Acp {
             ExitReason::Exited
         };
         info!(?code, ?signal, ?reason, "the agent exited");
-        let user_kill = self.cause == Some(Cause::User);
-        self.cause = None;
+        let cause = self.cause.take();
+        let user_kill = cause == Some(Cause::User);
         self.stage = None;
         self.setup_at = None;
         self.load_filter = false;
@@ -3811,6 +3932,7 @@ impl Acp {
         self.fault_exit = Some((code, signal, reason));
         let why = match reason {
             ExitReason::Exited => "the agent exited",
+            ExitReason::Killed if cause == Some(Cause::Input) => "the agent closed its input",
             ExitReason::Killed => "the agent was stopped",
             _ => "the hub stopped",
         };
@@ -4048,6 +4170,13 @@ async fn recv(rx: Option<&mut mpsc::Receiver<Out>>) -> Option<Out> {
     }
 }
 
+async fn input_closed(input: Option<&Stdin>) {
+    match input {
+        Some(input) => input.closed().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn sleep_until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
@@ -4060,6 +4189,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    mod agent_faults;
 
     // A registered, dead ACP session with a real journal. Hold its receiver until
     // the test has queued everything: no timing or scheduler assumption about when

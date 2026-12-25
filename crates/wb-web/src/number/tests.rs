@@ -460,3 +460,48 @@ fn what_a_report_says_goes_before_what_a_call_says() {
     f.reg.ingest("h", event, 9).unwrap();
     assert_eq!(place_of(&f.reg, "d"), "1a1<1a");
 }
+
+fn terminal(sid: &str, epoch: u64) -> Arc<Summary> {
+    let mut s = (*hub(sid, epoch)).clone();
+    s.kind = Kind::Pty;
+    s.acp = None;
+    Arc::new(s)
+}
+
+/// A session of the hub and a terminal under one name are not one agent.
+#[test]
+fn an_agent_in_a_terminal_shares_no_number_with_a_session_under_the_same_name() {
+    let runs_in = |sid: &str| json!({"wbSession": sid});
+    let f = fx();
+    // First the terminal, then a session, whichever of the terminal and its agent is
+    // known first; also after a restart.
+    f.numbers.hub(&terminal("one", 5));
+    assert_eq!(starts(&f.reg, "a", 6, runs_in("one")).unwrap(), "1");
+    assert_eq!(starts(&f.reg, "b/w", 7, runs_in("two")).unwrap(), "2a");
+    f.numbers.hub(&terminal("two", 6));
+    let two = hub("two", 20);
+    f.numbers.hub(&two);
+    assert_eq!(of(&f.numbers, &two).unwrap(), "3");
+    let (numbers, reg) = start(f.dir.path(), 21);
+    let one = hub("one", 22);
+    numbers.hub(&one);
+    assert_eq!(of(&numbers, &one).unwrap(), "4");
+    // What runs in the session is the session.
+    assert_eq!(starts(&reg, "c", 23, runs_in("one")).unwrap(), "4");
+
+    // First the session, then a terminal.
+    numbers.hub(&terminal("two", 30));
+    assert_eq!(starts(&reg, "d", 31, runs_in("two")).unwrap(), "5");
+}
+
+#[test]
+fn the_first_numbering_knows_the_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (numbers, reg) = start(dir.path(), 1);
+    starts(&reg, "a", 2, json!({"wbSession": "t"}));
+    numbers.all(&[terminal("t", 5)], &reg.list());
+    let later = hub("t", 9);
+    let kept = Numbers::load(dir.path());
+    kept.hub(&later);
+    assert_eq!(of(&kept, &later).unwrap(), "2");
+}

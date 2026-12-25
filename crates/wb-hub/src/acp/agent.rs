@@ -405,6 +405,15 @@ impl Stdin {
         self.tx.send(line).is_ok()
     }
 
+    /// Returns once the writer has stopped, which it does by itself only when a write failed.
+    pub(super) async fn closed(&self) {
+        self.tx.closed().await;
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Replace the pipe writer with a receptive queue for observing drain-time sends.
     #[cfg(test)]
     pub(super) fn capture(&mut self) -> mpsc::UnboundedReceiver<Vec<u8>> {
@@ -423,7 +432,7 @@ async fn write_stdin(
     queued: Arc<AtomicUsize>,
 ) {
     while let Some(line) = rx.recv().await {
-        // A write error (EPIPE) ends the task; the exit is noticed through the child.
+        // A write error (EPIPE) ends the task; the actor sees that the queue is closed.
         if stdin.write_all(&line).await.is_err() {
             return;
         }
