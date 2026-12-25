@@ -49,6 +49,14 @@ await section('A new file at a renamed file\'s old name', async () => {
     const names = { 'renamed here': await bufOf(p, first), 'new here': await bufOf(p, second), 'renamed on the board': (boardFile()!.nodes[first] as PageNode).buf, 'new on the board': (boardFile()!.nodes[second] as PageNode).buf };
     check('N93: a board that still has the old name for the renamed file gives its card the new name, and the new file\'s card keeps its own', put.status === 204 && await p.evaluate(tag => window.__canvas.BOARD_ETAG !== tag, tag)
       && names['renamed here'] === dir + '/todo-old.md' && names['renamed on the board'] === dir + '/todo-old.md' && names['new here'] === dir + '/todo.md' && names['new on the board'] === dir + '/todo.md', JSON.stringify(names));
+    // The new file is renamed as well, and that device saves the first card with its first name once more.
+    await rename(p, dir + '/todo.md', dir + '/todo-second.md');
+    await until(async () => await bufOf(p, second) === dir + '/todo-second.md'); await settled(p);
+    const r2 = await api('/api/board'), stale2: Board = await r2.json(); (stale2.nodes[first] as PageNode).buf = dir + '/todo.md';
+    const put2 = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': r2.headers.get('ETag')! }, body: JSON.stringify(stale2) });
+    await until(() => (boardFile()!.nodes[first] as PageNode).buf !== dir + '/todo.md'); await settled(p);
+    const two = { first: await bufOf(p, first), second: await bufOf(p, second), 'first on the board': (boardFile()!.nodes[first] as PageNode).buf };
+    check('N93: when the new file is renamed too, that board does not lead the first card to the second file', put2.status === 204 && two.first === dir + '/todo-old.md' && two['first on the board'] === two.first && two.second === dir + '/todo-second.md', JSON.stringify(two));
 
     // Two devices: one follows the rename; the other opens the new file and saves the board.
     fs.writeFileSync(file('plan.md'), 'old plan\n');

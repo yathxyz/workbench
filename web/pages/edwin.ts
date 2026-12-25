@@ -1112,6 +1112,7 @@ export function frWatchMoves(signal: AbortSignal, listener: MoveListener) {
   signal.addEventListener('abort', () => frMoveListeners.delete(listener), { once: true });
 }
 
+const frNamesHad = new Map<string, Set<string>>();   // per card: the names its file had while this tab followed it
 // ---- renames through edwind (rename-file, spec R6.1): moved{buf, to} on /edit, or POST /api/mv's answer {from, to, dir}.
 // Pages naming the old id, or an id under an old directory, take the new one and the board is saved with it; the
 // replicas follow on their own (sync.js). The records stay for noSnap(), so a tab whose only change is following a move
@@ -1123,7 +1124,10 @@ export function frMoved(from: unknown, to: unknown, dir: boolean) {
   frNameInUse(to, dir);
   const map: (id: string) => string = id => (id === from ? to : dir && typeof id === 'string' && id.startsWith(from + '/') ? to + id.slice(from.length) : id);
   let changed = false;
-  for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) { n.buf = map(n.buf); changed = true; }
+  for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) {
+    const had = frNamesHad.get(n.id); if (had) had.add(n.buf); else frNamesHad.set(n.id, new Set([n.buf]));
+    n.buf = map(n.buf); changed = true;
+  }
   for (const a of Object.values(FR.localAnchors)) a.buf = map(a.buf);
   for (const pin of frViewPins) if ('id' in pin) pin.id = map(pin.id);
   for (const listener of frMoveListeners) listener(map);
@@ -1148,16 +1152,16 @@ export function frBufNow(id: string, past = false): string {
 // ID names a file there is now, whatever was renamed away from that name before.
 function frNameInUse(id: string, dir = false) { const to = frBufNow(id); if (to !== id) FR.moved.set(id, { to, dir, reused: true }); }
 // B is another tab's board, saved by one that may have heard of fewer renames (only of the pages it had open). A card
-// this tab has too is made to follow them; a name on a card that is new here is that card's file, and edwind says so
-// when it was renamed after all. Returns the names the cards had.
+// this tab has too keeps its file here when B has an earlier name of it. Any other name is the file the card has now, and
+// edwind says so when it was renamed after all. Returns the names the cards had.
 export function frFollowMoves(b: Board): Map<string, string> {
   const was = new Map<string, string>();
   for (const [id, n] of Object.entries(b.nodes || {})) {
-    if (n.kind !== 'buffer' || !n.buf || frBufNow(n.buf, true) === n.buf) continue;
+    if (n.kind !== 'buffer' || !n.buf) continue;
     const own = S.nodes[id], buf = own?.kind === 'buffer' ? own.buf : undefined;
-    if (!buf) { frNameInUse(n.buf); continue; }
-    const now = frBufNow(n.buf, true) === frBufNow(buf, true) ? buf : frBufNow(n.buf);
-    if (now !== n.buf) { was.set(id, n.buf); n.buf = now; }
+    if (n.buf === buf) continue;
+    const now = frBufNow(n.buf, true), earlier = frNamesHad.get(id)?.has(n.buf) || now !== n.buf && !!buf && now === frBufNow(buf, true);
+    if (buf && earlier) { was.set(id, n.buf); n.buf = buf; } else frNameInUse(n.buf);
   }
   return was;
 }
