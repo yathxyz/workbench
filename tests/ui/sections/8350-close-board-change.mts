@@ -5,6 +5,7 @@ import { boardFile, dpage, newDaemonContext, settled, tidied, ORIGIN } from '../
 // N97: a change made on the board just before its tab is closed.
 await section('Closing a tab right after a change on the board', async () => {
   const keeper = await dpage(true, { isolated: true });
+  await until(() => keeper.evaluate(() => Object.values<BoardNode>(window.__canvas.S.nodes).every(n => n.kind !== 'buffer' || n.buf)), 30000); await settled(keeper);
   const id = await keeper.evaluate(() => window.__canvas.addNode({ kind: 'sketch', name: 'n97-card', x: 29000, y: 21000, w: 300, h: 220 }).id);
   await settled(keeper);
   const x = () => boardFile()!.nodes[id].x;
