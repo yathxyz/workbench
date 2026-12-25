@@ -20,9 +20,10 @@ import { type AcpComposerDraft, hasPrompt, type PromptBody, promptBlocks, prompt
   promptRefused, type PromptSource, type PromptTarget, promptTargetLabel, recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
 import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
 import { reviewAgentSetting } from './agent-settings';
-import { ACP_FOLD_CHOICES, ACP_FOLD_LIMIT, ACP_PAINT_CHARS, type AcpChunkItem, type AcpDiffContent, acpDiff, acpChoice, type AcpIdentity, acpIdentity, acpIndent,
+import { ACP_FOLD_CHOICES, ACP_FOLD_LIMIT, ACP_PAINT_CHARS, type AcpChunkItem, acpChoice, type AcpIdentity, acpIdentity, acpIndent,
   type AcpItem, type AcpItemSeed, acpJournalBlock, type AcpNoteItem, type AcpOverrides, acpReaderText, type AcpStatusItem, acpTextBlock, acpToolBody, acpToolHeader,
-  type AcpToolItem, acpToolLocations, acpToolText, blockText, rememberChoice, sameIdentity, vtext } from './agent-items';
+  type AcpToolItem, blockText, rememberChoice, sameIdentity, vtext } from './agent-items';
+import { acpFill, acpItemEl, disclosures } from './agent-item-view';
 import { AcpDiffHistory } from './agent-tool-diffs';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
@@ -48,13 +49,10 @@ interface AcpEditor { buf: EdwinBuffer; frame: EdwinFrame; root: HTMLElement }
 export const ACP_COMPOSERS = new Map<string, AcpBackend>(), ACP_DRAFTS = new WeakMap<EdwinBuffer, AcpBackend>();
 export const ACP_READERS = new WeakMap<EdwinBuffer, AcpBackend>();
 let presentationSerial = 0;
-let disclosureSerial = 0;
-const disclosures = new WeakMap<HTMLButtonElement, HTMLPreElement | string>();
 const PROMPT_MAX = 8388608;   // bytes of UTF-8 in one prompt's blocks (F-A17)
 const ACP_STATES = new Set<SessionState | undefined>(['idle', 'running', 'waiting_permission', 'waiting_input', 'done', 'error', 'exited', 'detached']);
 export const ACP_BAD = new Set<SessionState | undefined>(['waiting_permission', 'waiting_input', 'error']);
 const CHUNK_KIND: Record<string, AcpChunkItem['k']> = { user_message_chunk: 'user', agent_message_chunk: 'asst', agent_thought_chunk: 'thought' };
-const TOOL_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '✓', failed: '✗' };
 const PLAN_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '●' };
 export const agentLabel = (name: string | undefined): string => (INFO?.agents || []).find(a => a.name === name)?.label || name || 'agent';
 const urlHost = (u: JsonValue | undefined): string => { try { return new URL(u as string).host || 'the page'; } catch { return 'the page'; } };
@@ -1959,47 +1957,11 @@ export class AcpBackend implements CardBackend {
     badge.className = 'badge' + (st ? ' st-' + st : '');
   }
 }
-function acpItemEl(it: AcpItem): HTMLElement {
-  if (it.k === 'thought') { const d = el('details', 'ag-thought'); d.append(el('summary', '', 'thinking'), el('div', 'ag-msg')); return d; }
-  return el('div', ({ user: 'ag-msg ag-user', asst: 'ag-msg ag-asst', tool: 'ag-tool', sep: 'ag-sep' } as Record<string, string>)[it.k] || 'ag-note');
-}
 function acpPlanEntries(session: AcpSessionInfo): (JsonObject | null)[] {
   const entries = (session.plan as JsonObject | null)?.entries;
   return Array.isArray(entries) ? entries as (JsonObject | null)[] : [];
 }
-function acpToolStatus(it: AcpToolItem) {
-  const status = vtext(it.status);
-  return Object.hasOwn(TOOL_GLYPH, status) ? status : 'pending';
-}
 
-function acpFill(it: AcpItem) {
-  const e = it.el!;
-  if (it.k === 'user' || it.k === 'asst') e.textContent = it.text;
-  else if (it.k === 'thought') e.lastChild!.textContent = it.text;
-  else if (it.k === 'note') {
-    e.hidden = it.cls === 'held';   // the pending panel already displays the request in the DOM fallback
-    e.textContent = it.text; e.classList.toggle('err', it.cls === 'err'); e.classList.toggle('warn', it.cls === 'warn');
-  }
-  else if (it.k === 'status') e.hidden = true;   // the DOM fallback has its own plan and settings
-  else if (it.k === 'tool') {
-    const st = acpToolStatus(it), h = el('div', 'th'), locs = acpToolLocations(it.locations);
-    h.append(el('span', 'tg ' + st, TOOL_GLYPH[st]), el('b', '', vtext(it.kind) || 'tool'), el('span', 'tt', vtext(it.title)));
-    const parts: HTMLElement[] = [h];
-    if (locs != null) parts.push(el('div', 'tl', locs));
-    for (const c of Array.isArray(it.content) ? it.content : []) parts.push(toolContent(c));
-    e.replaceChildren(...parts); e.dataset.status = st;
-  }
-}
-function toolContent(item: JsonValue): HTMLElement {
-  const c = item as JsonObject | null;
-  if (c?.type === 'diff') return lineDiff(c);
-  const t = acpToolText(item);
-  if (c?.type === 'terminal') return el('div', 'ag-note', t);
-  const lines = t.split('\n').length, pre = el('pre', lines > 20 ? 'clip' : '', t);
-  if (lines <= 20) return pre;
-  const box = el('div');
-  box.append(pre, acpDisclosure('show all ' + lines + ' lines', pre)); return box;
-}
 function acpStatePanel(box: HTMLElement, sp: AcpStateSpec | null, b: { session: AcpSessionInfo; readonly commandTarget: string }, authenticate: (m: JsonObject) => HTMLButtonElement) {
   box.hidden = !sp; box.replaceChildren(); if (!sp) return;
   if (sp.auth) box.append(requestHeading('Authentication'));
@@ -2102,19 +2064,6 @@ function nativeAcpAction(label: string, cls: string, panel: HTMLElement, route: 
   };
   return button;
 }
-export function lineDiff(d: AcpDiffContent): HTMLElement {
-  const { title, lines, large } = acpDiff(d), box = el('div', 'ag-diff');
-  box.append(el('div', 'dp', title));
-  if (large != null) {
-    box.append(el('div', 'gap', lines[0][1]));
-    box.append(acpDisclosure('show new text', large));
-  } else {
-    const pre = el('pre');
-    for (const [cls, text] of lines) pre.append(el('div', cls, text));
-    box.append(pre);
-  }
-  return box;
-}
 // An elicitation form from requestedSchema (30 §1.4): one control per property, in object order.
 /* A field of an elicitation form: its schema, its control and how to read its value; and what the form's check says. */
 type AcpFormValue = string | number | boolean | string[];
@@ -2187,14 +2136,6 @@ export function elicitForm(schema: any): { el: HTMLElement; check: () => AcpForm
     return { ok: true, content };
   };
   return { el: box, check };
-}
-
-function acpDisclosure(label: string, content: HTMLPreElement | string): HTMLButtonElement {
-  const button = el('button', 'more', label);
-  button.type = 'button'; button.id = `agent-output:${++disclosureSerial}`;
-  disclosures.set(button, content);
-  button.onclick = () => runCommand('wb-agent-reveal-output', button.id);
-  return button;
 }
 
 function acpTarget(target?: string): AcpBackend | undefined {
