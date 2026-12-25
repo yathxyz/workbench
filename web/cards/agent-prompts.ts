@@ -1,4 +1,4 @@
-import { el, isolatedText, randomId } from '../core/dom';
+import { el, isolatedText } from '../core/dom';
 
 export type PromptTarget = { readonly sid: string; readonly source: string; readonly epoch: number };
 // The journal’s ordered, exact ACP blocks remain unchanged until the editable text differs.
@@ -43,7 +43,7 @@ export function promptBlocks({ text, source }: PromptBody): readonly JsonObject[
 
 export const hasPrompt = ({ text, source }: PromptBody): boolean => !!text.trim() || !!source?.blocks.some(b => b.type !== 'text');
 
-export function promptEntry(body: PromptBody, target: PromptTarget, state: PromptEntry['state'], id = randomId()): PromptEntry {
+export function promptEntry(body: PromptBody, target: PromptTarget, state: PromptEntry['state'], id: string): PromptEntry {
   return { id, target, body, state };
 }
 

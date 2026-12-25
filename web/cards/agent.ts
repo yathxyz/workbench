@@ -168,6 +168,11 @@ class PromptState {
         (!submission.target || samePromptTarget(submission.target, this.card.target()))) { this.draftEdited(); return submission.text; }
   }
   turnOver() { this.queueTurn = false; }
+  store(body: PromptBody, target: PromptTarget, state: 'draft' | 'queued') {
+    this.outbox = [...this.outbox, promptEntry(body, target, state, this.card.newId())];
+  }
+  queueBegun(target: PromptTarget): boolean { return this.outbox.some(p => p.state !== 'draft' && samePromptTarget(p.target, target)); }
+  clear() { this.outbox = []; this.draftEdited(); }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
     if (retain && submission && target) this.outbox = [...this.outbox,
@@ -502,7 +507,7 @@ export class AcpBackend implements CardBackend {
     const body = this.promptBody();
     if (!hasPrompt(body)) return;
     this.finishPrompt(false, false);
-    this.prompts.outbox = [...this.prompts.outbox, promptEntry(body, target, state)];
+    this.prompts.store(body, target, state);
     this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.prompts.draftEdited();
   }
   private retireComposer() {
@@ -511,7 +516,7 @@ export class AcpBackend implements CardBackend {
     this.finishPrompt(false, false);
     this.promptPreview?.remove(); this.promptPreview = undefined;
     this.outboxRoot?.remove(); this.outboxRoot = this.outboxPaint = undefined;
-    this.prompts.outbox = []; this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.prompts.draftEdited();
+    this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.prompts.clear();
   }
   keepPrompt() {
     const target = this.draftTarget ?? this.promptTarget();
@@ -605,7 +610,7 @@ export class AcpBackend implements CardBackend {
   queuePrompt() {
     const target = this.promptTarget();
     if (!target || !this.canQueuePrompt()) return;
-    const arm = !this.prompts.outbox.some(p => p.state !== 'draft' && samePromptTarget(p.target, target));
+    const arm = !this.prompts.queueBegun(target);
     this.storeComposer(target, 'queued');
     if (arm && this.canResumePrompts()) this.resumePromptQueue();
     this.L.ta.focus();
