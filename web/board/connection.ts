@@ -81,7 +81,7 @@ function barRender() {
 // Session facts from /rpc: sessions replaces, session upserts, gone deletes and leaves a tombstone (§3.5.3).
 export const SESS: Record<string, SessionSummary> = {}, TOMBS = new Set<string>();
 // Whether the newest list on /rpc still has a session that /rpc has told of, by its id and createdAt. One known only from its own socket is not in here.
-const RPC_LISTED = new Map<string, boolean>();
+export const RPC_LISTED = new Map<string, boolean>();
 const sessWatchers = new Set<{ refresh: () => void }>();
 let sessNotifyQueued = false;
 export function watchSessions(refresh: () => void, life: AbortSignal): void {

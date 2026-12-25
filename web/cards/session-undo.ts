@@ -1,7 +1,7 @@
 import { boardBrowserKey, boardScope } from '../board/persistence';
 import { store } from '../core/dom';
 import { AcpBackend } from './agent';
-import { leaveDraft, takeWaitingDraft } from './agent-drafts';
+import { leaveDraft, takeWaitingDraft, waitingCards } from './agent-drafts';
 import { type AcpComposerDraft, hasComposerDraft, joinDrafts } from './agent-prompts';
 import { PtyBackend } from './terminal';
 
@@ -10,10 +10,8 @@ export interface RemovedCardSession {
   draft?: AcpComposerDraft;
 }
 
-// The attachment is saved with the restored card. Prompt drafts are not board data.
-const drafts = new WeakMap<AcpNode, AcpComposerDraft>();
-
-// Adoption can discard the node object; keep only a small, tab-local cache.
+// Drafts of cards that are off the board, a small, tab-local cache: they are not board data. A card that is mounted
+// again takes its own out, to wait for its session with those from before a reload.
 const adoptedDrafts = new Map<string, AcpComposerDraft>();
 const ADOPTED_DRAFT_LIMIT = 16, ADOPTED_DRAFT_LENGTH = 256 * 1024;   // UTF-16 code units per draft
 
@@ -40,8 +38,8 @@ function draftKey(sid: string, a: BoardSessionAttachment): string | undefined {
 // What goes with a card. Before its session has answered, the words from before a reload are not in it yet, and
 // they alone name that session.
 function carried(sid: string, b: AcpBackend) {
-  const waiting = takeWaitingDraft(sid), t = waiting?.target;
-  return { attachment: b.removalAttachment() ?? (t ? { epoch: t.epoch, host: t.source } : null), draft: joinDrafts(waiting, b.composerDraft()) };
+  const attachment = b.removalAttachment(), waiting = takeWaitingDraft(sid, attachment), t = waiting?.target;
+  return { attachment: attachment ?? (t ? { epoch: t.epoch, host: t.source } : null), draft: joinDrafts(waiting, b.composerDraft()) };
 }
 
 // STAYS: the adopted board has the card too, and it is only mounted again.
@@ -62,12 +60,23 @@ function cacheCardDraft(sid: string, a: BoardSessionAttachment | null, draft: Ac
   adoptedDrafts.set(key, draft);
 }
 
-export function takeAdoptedDraft(sid: string, a: BoardSessionAttachment): AcpComposerDraft | undefined {
+function takeAdoptedDraft(sid: string, a: BoardSessionAttachment): AcpComposerDraft | undefined {
   const key = draftKey(sid, a);
   if (!key) return;
   const draft = adoptedDrafts.get(key);
   adoptedDrafts.delete(key);
   return draft;
+}
+export function awaitAdoptedDraft(sid: string, a: BoardSessionAttachment): void {
+  const draft = takeAdoptedDraft(sid, a);
+  if (draft?.target) leaveDraft('card', draft.target, draft);
+}
+// A board was loaded without these cards: no composer takes their drafts, until the card comes back.
+export function shelveDrafts(nodes: Board['nodes']): void {
+  for (const { sid, epoch, source: host } of waitingCards()) if (nodes[sid]?.kind !== 'acp') {
+    const a = { epoch, host }, draft = takeWaitingDraft(sid, a);
+    if (draft) cacheCardDraft(sid, a, draft);
+  }
 }
 
 export interface DetachedPty {
@@ -148,11 +157,8 @@ export function restoreCardSession(n: BoardNode, saved?: RemovedCardSession): vo
   if (n.kind !== 'term' && n.kind !== 'acp') return;
   n._spawn = false;
   n.sessionAttachment = saved?.attachment ?? null;
-  if (n.kind === 'acp' && hasComposerDraft(saved?.draft)) drafts.set(n, saved.draft);
-}
-
-export function takeRestoredDraft(n: AcpNode): AcpComposerDraft | undefined {
-  const draft = drafts.get(n);
-  drafts.delete(n);
-  return draft;
+  const draft = saved?.draft;
+  if (!saved?.attachment || !draft?.target) return;
+  takeAdoptedDraft(n.id, saved.attachment);   // the same draft, unless it was too large for the cache
+  leaveDraft('card', draft.target, draft);
 }

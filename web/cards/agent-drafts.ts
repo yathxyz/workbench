@@ -1,4 +1,4 @@
-import { SESS, TOMBS } from '../board/connection';
+import { RPC_LISTED, SESS, TOMBS } from '../board/connection';
 import { boardBrowserKey, boardScope } from '../board/persistence';
 import { frSession } from '../pages/edwin';
 import { ACP_COMPOSERS } from './agent';
@@ -25,11 +25,15 @@ export function takeDraft(place: ComposerPlace, target: PromptTarget): AcpCompos
 }
 
 // A session that was forgotten or replaced takes no words any more, and its composer shows none.
-const over = ({ sid, epoch, source }: PromptTarget) => TOMBS.has(sid + ' ' + epoch) || !!SESS[sid] && (SESS[sid].createdAt !== epoch || SESS[sid].host !== source);
-// What waits for the session of card SID to answer: the card is taken off the board before that.
-export function takeWaitingDraft(sid: string): AcpComposerDraft | undefined {
+const over = ({ sid, epoch, source }: PromptTarget) => TOMBS.has(sid + ' ' + epoch) || RPC_LISTED.get(sid + ' ' + epoch) === false || !!SESS[sid] && (SESS[sid].createdAt !== epoch || SESS[sid].host !== source);
+export const waitingCards = (): PromptTarget[] => [...away.values()].filter(h => h.place === 'card').map(h => h.target!);
+// What waits for the session of card SID to answer, of the one it is attached to where it is: the card is taken off the board before that.
+export function takeWaitingDraft(sid: string, a: BoardSessionAttachment | null): AcpComposerDraft | undefined {
   let draft: AcpComposerDraft | undefined;
-  for (const [key, h] of away) if (h.place === 'card' && h.target!.sid === sid) { away.delete(key); if (!over(h.target!)) draft = h.draft; }
+  for (const t of waitingCards()) if (t.sid === sid && (!a || t.epoch === a.epoch && t.source === a.host)) {
+    const taken = takeDraft('card', t);
+    if (!over(t)) draft = taken;
+  }
   return draft;
 }
 // The hub is up and has listed its sessions: words for one that is not among them have nowhere to go.

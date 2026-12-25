@@ -110,6 +110,36 @@ await stubSection('Words typed to an agent and not sent come back after a reload
     // A card that came out of Undo has its field open at once.
     await command(p, 'wb-card-remove', [sid]); await command(p, 'wb-selection-undo-remove'); await ready();
 
+    // Back on the board, and the page goes again before the session has answered. The words are there once.
+    const once = async (text: string) => await ta.inputValue() === text && !await button('Drafts and queue').isVisible();
+    await ta.fill('back and loaded again'); await slowly();
+    await command(p, 'wb-card-remove', [sid]); await command(p, 'wb-selection-undo-remove');
+    const undone = await asks(p);
+    await p.reload(); await booted(); await answered();
+    check('Words of a card that Undo brought back survive a reload before its session answers, and are there once', undone && await once('back and loaded again'), { undone, text: await ta.inputValue() });
+
+    const second = await dpage();
+    try {
+      if (!await acpIdle(second, sid)) throw new Error('The card is not idle in the other tab');
+      const onBoard = (wanted: boolean) => p.waitForFunction(([sid, wanted]) => !!window.__canvas.live[sid as string] === wanted, [sid, wanted] as const, { timeout: 20000 });
+      const elsewhere = async (name: string, args: string[] = []) => { await command(second, name, args); await tidied(second); };
+      await ta.fill('taken off by another tab'); await tidied(p); g.hold = true;
+      await elsewhere('wb-card-remove', [sid]); await onBoard(false);
+      await elsewhere('wb-selection-undo-remove'); await onBoard(true);
+      const again = await asks(p);
+      await p.reload(); await booted(); await answered();
+      check('and so do those of a card that another tab removed and put back', again && await once('taken off by another tab'), { again, text: await ta.inputValue() });
+
+      // The other tab removes the card while this page is away.
+      if (!await acpIdle(second, sid)) throw new Error('The card is not idle in the other tab');
+      await ta.fill('for a card that is off the board'); await tidied(p); await p.goto('about:blank');
+      await elsewhere('wb-card-remove', [sid]);
+      await p.goto(ORIGIN + '/'); await booted();
+      const off = await asks(p);
+      await elsewhere('wb-selection-undo-remove'); await onBoard(true); await ready();
+      check('Words of a card that was removed while the page was away ask nothing, and come back with the card', !off && await once('for a card that is off the board'), { off, text: await ta.inputValue() });
+    } finally { await second.close(); }
+
     await ta.fill('the first words'); await slowly();
     await ta.fill('the second words'); await slowly();
     await ta.fill('the third words'); await answered();
@@ -228,9 +258,27 @@ await stubSection('Words typed to an agent and not sent come back after a reload
     await reload();
     check('and they are not stored any longer', !await p.evaluate(() => (window as Marked).storedAtStart!.some(([, v]) => v.includes('for the first session'))));
 
+    // The same, and the card on the board is attached to the new session already.
+    await ta.fill('words for the one before'); await tidied(p); await p.goto('about:blank');
+    await forgetFixtureSession(sid); await start(sid);
+    const { createdAt: epoch, host } = (await sessions()).find(s => s.sid === sid)!;
+    await p.route('**/api/board', async r => {
+      if (r.request().method() !== 'GET') return r.fallback();
+      const response = await r.fetch(), json = await response.json() as Board;
+      (json.nodes[sid] as AcpNode).sessionAttachment = { epoch, host }; await r.fulfill({ response, json });
+    });
+    g.hold = true; g.rpcDrop = m => m.t === 'sessions' || m.t === 'session';
+    await p.goto(ORIGIN + '/'); await booted(); await p.unroute('**/api/board'); await acpShow(p, sid);
+    await ta.fill('words for the new one');
+    await command(p, 'wb-card-remove', [sid]); await command(p, 'wb-selection-undo-remove');
+    const unheard = await p.evaluate(sid => !window.__canvas.SESS[sid], sid);
+    await answered(); g.rpcDrop = () => false;
+    check('Undo brings a card back without the words for the session before', unheard && await once('words for the new one'), { unheard, text: await ta.inputValue() });
+    await ta.fill(''); await tidied(p); await reload();
+
     // The session is gone after the reload, and nothing took its place.
     await openAgents(p, sid); await viewer.fill('for nobody any more');
-    await p.evaluate(() => window.__canvas.openView('canvas')); await removeCard(p, sid);
+    await p.evaluate(() => window.__canvas.openView('canvas')); await acpShow(p, sid); await ta.fill('nor in the card'); await tidied(p);
     await p.goto('about:blank'); await forgetFixtureSession(sid);
     g.rpcDrop = m => m.t === 'sessions';
     await p.goto(ORIGIN + '/'); await booted();
@@ -239,6 +287,21 @@ await stubSection('Words typed to an agent and not sent come back after a reload
     await p.reload(); await booted();
     const listed = await until(async () => !await asks(p), 20000);
     check('Words for a session that is gone are let go once the hub has listed its sessions, and not before', unknown && !!listed, { unknown, listed });
+
+    // It is forgotten while the page is open but hears nothing of it, except from the next list.
+    await removeCard(p, sid); await start(sid);
+    await p.waitForFunction(sid => window.__canvas.SESS[sid]?.alive, sid);
+    await addCard(p, sid); await ready(); await ta.fill('in a card that is removed'); await command(p, 'wb-card-remove', [sid]);
+    await openPanel(); await inPanel.fill('in the panel for nobody');
+    const live = await asks(p);
+    g.hold = true; g.rpcDrop = m => m.t === 'gone' || m.t === 'session'; await forgetFixtureSession(sid); g.rpcKick();
+    await p.waitForFunction(sid => !window.__canvas.SESS[sid], sid, { timeout: 20000 });
+    await panel.getByText('Session unavailable').waitFor({ timeout: 20000 });
+    const lost = await asks(p);
+    check('Words in the panel for a session that is gone after a connection was lost ask nothing any more', live && !lost, { live, lost });
+    await p.evaluate(() => window.__canvas.openView('canvas')); await command(p, 'wb-selection-undo-remove');
+    g.rpcDrop = () => false;
+    check('nor do those that Undo brings back with a card of that session', await card.count() === 1 && !await asks(p), await card.count());
   } finally {
     await removeCard(p, sid); await p.close();
     await forgetFixtureSession(sid);
