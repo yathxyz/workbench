@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
-use wb_proto::hub::{Kind, Summary};
+use wb_proto::hub::{FaultCode, Kind, Summary};
 
 use crate::AppState;
 use crate::hub::HubStatus;
@@ -329,6 +329,14 @@ impl Book {
             self.waiting.remove(&at);
             self.hub.insert(at, id);
             return Some(n.clone());
+        }
+        // The hub gives a session it cannot read another time of creation at each start.
+        // It is the last one known in its place, which the file already says.
+        let unread = (s.fault.as_ref()).is_some_and(|f| f.code == FaultCode::LoadFailed);
+        let known = self.hub.get(&at).and_then(|id| self.given.get(id)).cloned();
+        if let Some(n) = known.filter(|_| unread) {
+            self.given.insert(id, n.clone());
+            return Some(n);
         }
         let number = self.waiting.get(&at).cloned().or_else(|| self.next(&[]))?;
         self.give(&id, number, Some(at))
