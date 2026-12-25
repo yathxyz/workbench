@@ -13,7 +13,7 @@ export const LINK_TEXT_LIMIT = 200;    // characters of visible text shown per r
 export const LINK_ROW_LIMIT = 500;     // rows rendered; the rest are counted
 const TEXT_SCANNED = 4096;             // code units of link text, white space collapsed, searched for addresses
 const LABEL_NODES = 2000;              // nodes visited to read one link's text
-const LABEL_WORK = 4_000_000;          // what reading one mail's link text may cost: a character is 1,
+const LABEL_WORK = 3_000_000;          // what reading one mail's link text may cost: a character is 1,
 const NODE_WORK = 8, HOST_WORK = 64;   // a node or a piece of a word 8, a host name 64 and its length
 const ADDRESS_REVIEWED = 8192;         // code units of a target parsed for its hosts
 const RECIPIENTS = 16;                 // mailto: recipients read and shown
@@ -42,6 +42,7 @@ export const clip = (text: string, limit: number): string => {
 export class LabelWork {
   private left = LABEL_WORK;
   private readonly judged = new Map<string, string | undefined>();
+  private readonly hosts = new Map<Element, boolean>();
   get spent(): boolean { return this.left <= 0; }
   spend(cost: number): boolean { this.left -= cost; return !this.spent; }
   /** asciiHost, once for each distinct name. */
@@ -52,6 +53,13 @@ export class LabelWork {
     }
     return this.judged.get(name);
   }
+  /** Whether a declared shadow tree decides where the element's children stand, looked up once for each. */
+  shadowed(e: Element): boolean {
+    if (e instanceof HTMLFormElement) return false;   // can have none
+    let is = this.hosts.get(e);
+    if (is === undefined) this.hosts.set(e, is = Array.from(e.children).some(c => c.localName === 'template' && c.hasAttribute('shadowrootmode')));
+    return is;
+  }
 }
 
 // Elements that stand on lines or in cells of their own, so their text does not touch its neighbours'.
@@ -60,6 +68,7 @@ const APART = new Set(('address article aside blockquote br button caption cente
 // Elements that show nothing unless a style sheet says so, and the values of display that say how text joins.
 const UNSHOWN = new Set('annotation annotation-xml datalist desc metadata noembed noframes rp script style title'.split(' '));
 const DISPLAY = /^(?:none|inline|block|flow-root|list-item|table|table-(?:caption|cell|row|(?:row|header|footer)-group)|inline-(?:block|table)|(?:inline-)?(?:flex|grid))$/;
+const PLAIN_BIDI = /^(?:normal|embed|isolate|plaintext)?$/;   // values of unicode-bidi that override nothing
 const FIELD = /^(?:text|search|tel|url|email|number|password|button|submit|reset)$/;   // inputs that show their value
 const STYLE_LENGTH = 100;         // declarations in one style attribute; `all` alone counts for more
 const BLANKS = /[^\S\ufeff]+/g;   // U+FEFF counts as white space in a pattern, but shows as nothing
@@ -106,11 +115,12 @@ function ownStyle(e: Element, work: LabelWork): CSSStyleDeclaration | undefined 
 // The link's text as the reader sees it: `shown` without the parts that `hidden` or their own style
 // hides, `all` with them, because a style sheet can show them. Bounded by nodes and characters; a
 // label cut short is incomplete. So is one that only its layout could tell: with a hidden part, a slot
-// or a declared shadow tree, a display that depends on something else, or a direction of its own. A
-// style sheet can still hide, move or add text, which is why every row shows the real address.
-function linkText(link: Element, work: LabelWork): { shown: string; all: string; complete: boolean } {
+// or a declared shadow tree, a display that depends on something else, or an override of its direction.
+// `turned` tells of a direction of its own, which can only reorder an address. A style sheet can still
+// hide, move or add text, which is why every row shows the real address.
+function linkText(link: Element, work: LabelWork): { shown: string; all: string; complete: boolean; turned: boolean } {
   const shown = new Gathered(), all = new Gathered(), { ELEMENT_NODE, TEXT_NODE, CDATA_SECTION_NODE } = Node;
-  let nodes = 0, room = true, whole = true;
+  let nodes = 0, room = true, whole = true, turned = false;
   const put = (data: string, hidden: boolean) => {
     for (let at = 0; room && at < data.length; at += TEXT_SCANNED) {
       const piece = data.slice(at, at + TEXT_SCANNED), text = piece.replace(BLANKS, ' ');
@@ -131,11 +141,12 @@ function linkText(link: Element, work: LabelWork): { shown: string; all: string;
     }
     if (type !== ELEMENT_NODE) return;
     const e = node as HTMLElement, name = e.localName;
-    let inside: Node = e, apart = APART.has(name), own = '', unseen = UNSHOWN.has(name);
+    let inside: Node = e, apart = APART.has(name), own = '', unseen = UNSHOWN.has(name) || name === 'dialog' && !e.hasAttribute('open');
     if (name === 'slot' || name === 'bdo') whole = false;
     if (e.hasAttributes()) {
       const style = ownStyle(e, work), display = style?.display;
-      if (style && (style.length > STYLE_LENGTH || style.direction || style.unicodeBidi || display && e !== link && !DISPLAY.test(display))) whole = false;
+      if (style && (style.length > STYLE_LENGTH || !PLAIN_BIDI.test(style.unicodeBidi) || display && e !== link && !DISPLAY.test(display))) whole = false;
+      if (style?.direction) turned = true;
       unseen = display ? display === 'none' : unseen || e.hasAttribute('hidden') || e.hasAttribute('popover');
       if (display && !unseen && name !== 'br') apart = display !== 'inline' && display !== 'contents';
       own = drawn(e, work);
@@ -152,10 +163,10 @@ function linkText(link: Element, work: LabelWork): { shown: string; all: string;
     if (apart) gap(hidden);
   };
   read(link, false);
-  // An override that stands around the link turns its text too.
-  for (let e = parentElement(link); e && whole && work.spend(1); e = parentElement(e))
-    if (e.localName === 'bdo' || !/^(?:normal|embed|isolate|plaintext)?$/.test(ownStyle(e, work)?.unicodeBidi ?? '')) whole = false;
-  return { shown: shown.toString(), all: all.toString(), complete: room && whole };
+  // An override that stands around the link turns its text too, and a shadow tree around it can hold one.
+  for (let e = parentElement(link); e && room && whole && work.spend(1); e = parentElement(e))
+    if (e.localName === 'bdo' || work.shadowed(e) || !PLAIN_BIDI.test(ownStyle(e, work)?.unicodeBidi ?? '')) whole = false;
+  return { shown: shown.toString(), all: all.toString(), complete: room && whole, turned };
 }
 
 // A host name in ASCII, as the URL parser gives it (IDNA to punycode, lower case), without a final dot.
@@ -210,7 +221,7 @@ export function textHosts(text: string, work = new LabelWork(), cut = () => {}):
   }
   // A comma, semicolon or bar separates words, but in the path of a URL only before another address.
   const words = seen.split(/[\s<>()[\]{}"'`\u00ab\u00bb\u2012-\u2022\u2039\u203a\u300c-\u300f]+|\.{2,}/).flatMap(chunk =>
-    chunk.split(/^(?:[a-z][a-z\d+.-]*:)?\/\/[^/?#\\,;|]+[/?#\\]/i.test(chunk) ? /[,;|](?=[a-z][a-z\d+.-]*:|\/\/|www\.)/i : /[,;|]+/));
+    chunk.split(/^(?:(?:[a-z][a-z\d+.-]*:)?\/\/|www\.)[^/?#\\,;|]+[/?#\\]/i.test(chunk) ? /[,;|](?=[a-z][a-z\d+.-]*:|\/\/|www\.)/i : /[,;|]+/));
   for (const raw of words) {
     if (!/[.@/]/.test(raw)) continue;   // names no host
     if (work.spent) break;
@@ -224,7 +235,7 @@ export function textHosts(text: string, work = new LabelWork(), cut = () => {}):
 // and letters outside ASCII, but no port, final dot or other number base.
 function mailHost(address: string): { host?: string; plain: boolean } {
   const raw = address.slice(address.lastIndexOf('@') + 1).trim(), host = asciiHost(raw);
-  return { host, plain: /^[\x21-\x7e]+$/.test(raw) ? raw.toLowerCase() === host : raw === raw.normalize('NFKC') && /^[\p{L}\p{M}\p{N}.-]+$/u.test(raw) };
+  return { host, plain: !raw.endsWith('.') && (/^[\x21-\x7e]+$/.test(raw) ? raw.toLowerCase() === host : raw === raw.normalize('NFKC') && /^[\p{L}\p{M}\p{N}.-]+$/u.test(raw)) };
 }
 
 const bare = (host: string) => host.replace(/^www\./, '');
@@ -268,9 +279,10 @@ export function mailLink({ element, href }: MailTarget, work = new LabelWork()):
   // A mailto: label that names recipients must name every recipient's host.
   const extra = url?.protocol === 'mailto:' && named.length ? hosts.filter(h => !names(named, h)) : [];
   if (extra.length) warnings.push(`The address also goes to ${extra.join(', ')}, which the link text does not name.`);
+  const override = OVERRIDE.test(label.all), dotted = named.length > 0 || (override || label.turned) && /[.\u3002]/.test(label.all.normalize('NFKC'));
   // An override can write a site backwards, so any dot will do.
-  if (DIRECTION.test(label.all) && (named.length || OVERRIDE.test(label.all) && /[.\u3002]/.test(label.all.normalize('NFKC')))) warnings.push('The link text contains direction controls, which can reorder what it shows.');
-  return { text, incomplete: !label.complete || cut || work.spent, href, hosts, textHosts: named, mismatch: warnings.length > 0, warnings, action, address, note };
+  if (DIRECTION.test(label.all) && (named.length || override && dotted)) warnings.push('The link text contains direction controls, which can reorder what it shows.');
+  return { text, incomplete: !label.complete || override || label.turned && dotted || cut || work.spent, href, hosts, textHosts: named, mismatch: warnings.length > 0, warnings, action, address, note };
 }
 
 export function mismatchWarning(link: MailLink): string { return link.warnings.join(' '); }
