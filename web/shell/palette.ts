@@ -1,22 +1,24 @@
-import { ask, cancelAsk } from '../board/connection';
 import { dirty, recentCommandNames, rememberCommand } from '../board/persistence';
 import { animateTo, cam, camTarget, leaveFocus, pushHistory } from '../canvas/camera';
 import { folderPath, fullPath, kidsOf, stashed } from '../canvas/layout';
-import { jumpBuffer, jumpNode, PLACE } from '../canvas/nodes';
+import { jumpBuffer, jumpNode } from '../canvas/nodes';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { $, $$, clamp, el, GRID } from '../core/dom';
 import { readNumber } from '../core/number';
-import { frameList, live, nodeList, pathOf, S } from '../core/state';
+import { frameList, live, nodeList, pathOf, PLACE, S } from '../core/state';
+import { toast } from '../core/toast';
 import { bufferAddress, colIndex, fmtAddr, resolveBufferAddress } from '../pages/address';
 import { openPage } from '../pages/links';
 import { pageAnchors, pageState } from '../pages/text-doc';
-import { toast } from './chrome';
+import { ask, cancelAsk } from './ask';
 import { type ClipboardTarget, clipboardTargetAt, withClipboardTarget } from './clipboard-actions';
-import { rows, shortcuts } from './host-keys';
+import { rows } from './host-keys';
+import { shortcuts } from './keyboard';
 import { viewCommands } from './view-commands';
 import { agentItems } from '../views/agents';
 import { askEditorPage, edOpen } from '../views/editor';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ palette
 // ------------------------------------------------------------------ command palette: fuzzy search over everything you can open or do

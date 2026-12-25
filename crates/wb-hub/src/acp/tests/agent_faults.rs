@@ -91,6 +91,19 @@ impl Live {
         request["id"].as_u64().unwrap()
     }
 
+    /// The agent says that it is in the mode `auto` now, and nobody has read that yet.
+    fn unread_mode(&mut self) -> tokio::sync::mpsc::Sender<Out> {
+        let (agent, stdout) = tokio::sync::mpsc::channel(1);
+        let mode = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s",
+            "update": {"sessionUpdate": "current_mode_update", "currentModeId": "auto"}}});
+        let Value::Object(mode) = mode else {
+            unreachable!()
+        };
+        assert!(agent.try_send(Out::Msg(mode)).is_ok());
+        self.acp.proc.as_mut().unwrap().agent.stdout = stdout;
+        agent
+    }
+
     async fn reply(&self) -> Value {
         next_reply(&self.out).await
     }
@@ -437,6 +450,43 @@ async fn an_accepted_first_prompt_that_is_held_back_says_so_once() {
     assert_eq!((held(&events), ways(&events, "prompt")), (1, 0));
     assert!(writes.try_recv().is_err());
     actor.abort();
+}
+
+#[tokio::test]
+async fn a_change_of_mode_that_waits_to_be_read_holds_the_first_prompt_back() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    s.act(Act::SubmitPrompt {
+        submission_id: "key".into(),
+        content: PromptContent::Text { text: "go".into() },
+    })
+    .await;
+    assert_eq!(s.reply().await["t"], "ok");
+    // The agent changed its mode while the prompt was being accepted.
+    let _agent = s.unread_mode();
+    let path = s.acp.path("jsonl");
+    let mut writes = s.writes;
+    let actor = tokio::spawn(s.acp.run(s.rx, None));
+    let limit = tokio::time::timeout(Duration::from_secs(20), async {
+        while !(journal(&path).iter()).any(|e| e["update"]["currentModeId"] == "auto") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    limit.await.expect("the change of mode was not read");
+    assert_eq!(ways(&journal(&path), "prompt"), 0);
+    assert!(writes.try_recv().is_err());
+    actor.abort();
+}
+
+#[tokio::test]
+async fn a_first_prompt_without_a_receipt_is_refused_while_a_change_of_mode_waits_to_be_read() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    let _agent = s.unread_mode();
+    s.act(Act::Prompt(vec![json!({"type": "text", "text": "go"})]))
+        .await;
+    assert_eq!(s.reply().await["code"], "busy");
+    assert!(s.writes.try_recv().is_err());
 }
 
 #[tokio::test]

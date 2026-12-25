@@ -6,7 +6,7 @@ import { keymap } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
 import { ED } from './editor';
 import type { ViewContext } from './registry';
-import { currentVisit, VIEW } from './switch';
+import { currentVisit, VIEW } from './visit';
 import { validBrainId, validMarkdownId, validOrgId } from './targets';
 
 // Follow only the explicitly chosen Editor frame and file. Changing the note

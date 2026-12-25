@@ -15,17 +15,19 @@ import { admitArtifactPublication, artifactCapabilities, artifactIsStandalone, A
 import { artFromFile, artWatch, newArtifactFromFile } from './pdf';
 import { $, clamp, clipboardHeld, el, store, uid, visibleControls } from '../core/dom';
 import { activeId, clean, FR, live, nodeList, pathOf, S } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
 import { frBufOf, frUnlessDown, frWhenBuf } from '../pages/edwin';
 import { findPage, freeSpot, openPage } from '../pages/links';
 import { pageEdit, pagePoint, pageSetText, pageState, pageTextFull } from '../pages/text-doc';
-import { LEADER, leaderKeyName, leaderOpen } from '../shell/actions';
-import { toast } from '../shell/chrome';
+import { LEADER, leaderOpen } from '../shell/actions';
+import { leaderKeyName } from '../shell/host-keys';
 import { askName, openPicker } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
 import { brainClient } from '../views/brain';
 import type { BoardView, ViewContext } from '../views/registry';
-import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setView, validateArtifactViewRequest, VIEW } from '../views/switch';
+import { openFromArtifact, openView, pageText, pendingArtifactNavigation, setView, validateArtifactViewRequest } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ artifacts: sandboxed HTML pages as nodes
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,

@@ -7,8 +7,8 @@ import { jumpNode } from './nodes';
 import { layoutSnap } from './selection';
 import { renderShapes } from './shapes';
 import { activeId, live, S, VH, VW } from '../core/state';
+import { toast } from '../core/toast';
 import { FOCUS, focusOpen } from '../places/focus';
-import { toast } from '../shell/chrome';
 import { graphData, type GraphEdgeG } from '../views/graph';
 
 // ---- i3-style neighbours: focus moves to the nearest sibling in a direction; swapping exchanges places or order

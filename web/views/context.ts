@@ -2,10 +2,10 @@ import { boardScope, viewKey } from '../board/persistence';
 import { store } from '../core/dom';
 import { frViewFrame } from '../pages/edwin';
 import { fsHost, hFetch } from '../places/filesystem';
-import { scopedViewCommands } from '../shell/view-commands';
+import { registerViewDestination, scopedViewCommands } from '../shell/view-commands';
 import { sessionClient } from './sessions';
 import { brainClient } from './brain';
-import type { ViewContext } from './registry';
+import { addView, viewById, type BoardView, type ViewContext } from './registry';
 
 const files: ViewContext['files'] = async (path, source) => {
   const host = source === undefined ? null : fsHost(source);
@@ -18,7 +18,7 @@ const files: ViewContext['files'] = async (path, source) => {
 // Bound both sides of device-local persistence in UTF-16 code units.
 const MAX_VIEW_STATE_LENGTH = 2 * 1024 * 1024;
 
-export function viewContext(id: string, open: ViewContext['open'], signal: AbortSignal): ViewContext {
+function viewContext(id: string, open: ViewContext['open'], signal: AbortSignal): ViewContext {
   // Resolve the key on access: views mount before /api/info selects the board.
   const key = () => `${viewKey()}:v1:${id}`;
   const onDispose: ViewContext['onDispose'] = dispose => signal.addEventListener('abort', dispose, { once: true });
@@ -37,4 +37,19 @@ export function viewContext(id: string, open: ViewContext['open'], signal: Abort
       if (raw.length <= MAX_VIEW_STATE_LENGTH) store.set(key(), raw);
     },
   } };
+}
+
+export function mountView(view: BoardView, element: HTMLElement, open: ViewContext['open'], shortcut: string): void {
+  if (viewById(view.id)) throw new Error('Duplicate view: ' + view.id);
+  element.tabIndex = -1;
+  const life = new AbortController();
+  const context = viewContext(view.id, open, life.signal);
+  try {
+    view.mount(element, context);
+    context.onDispose(registerViewDestination(view, open, shortcut));
+  } catch (error) {
+    life.abort();
+    throw error;
+  }
+  addView(view, element, life);
 }

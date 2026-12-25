@@ -5,7 +5,8 @@ import { jumpFolder } from '../canvas/selection';
 import { $, el } from '../core/dom';
 import { S, VH, VW } from '../core/state';
 import { runCommand } from '../shell/view-commands';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ---- the overview (leader g): the Board as a far-zoom drawing (folders as frames, cards as named boxes). Letters search
 // the names, Backspace takes a letter back, Enter goes to the first match, a click goes to that item, Esc stays.

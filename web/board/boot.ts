@@ -13,6 +13,7 @@ import { shelveDrafts } from '../cards/session-undo';
 import { $, $$ } from '../core/dom';
 import { FR, frameList, inkColor, live, nodeList, S, setBoard, setBoardEtag, setBooted, setHubStarted, setInkColor,
   setStoredCamera, today, viewport } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
 import { frBoot } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
@@ -20,7 +21,7 @@ import { perspEdgesRebuild } from '../places/filesystem';
 import { focusRestoreTabs } from '../places/focus';
 import { PERSP, PERSP_NAMES, perspChip, perspCur, perspSet } from '../places/perspectives';
 import { RING_MAX } from '../places/ring';
-import { detectMode, setTheme, sideTab, toast, toggleDock } from '../shell/chrome';
+import { detectMode, setTheme, sideTab, toggleDock } from '../shell/chrome';
 import { finishedLoad } from '../views/finished';
 import { madeLoad } from '../views/made';
 import { hashInit, RG } from '../views/navigator';

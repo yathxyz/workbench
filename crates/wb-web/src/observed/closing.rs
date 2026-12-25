@@ -41,20 +41,27 @@ fn parts(record: &str) -> Result<Vec<String>, Vec<String>> {
     let mut found: Vec<(usize, Vec<&str>)> = Vec::new();
     let mut lines = 0;
     for line in record.lines() {
+        let last = found.last().map(|(part, _)| PARTS[*part]);
         // A heading may say more in brackets.
         let part = heading(line).and_then(|h| {
             let name = h.split_once(" (").map_or(h, |(name, _)| name);
             PARTS.iter().position(|p| *p == name.trim())
         });
+        // Details are the last part, and a heading in them is prose.
+        let part = part.filter(|p| match PARTS[*p] {
+            END => true,
+            DETAILS => last == Some(PARTS[NEEDED - 1]),
+            _ => last != Some(DETAILS),
+        });
+        match (part.map(|p| PARTS[p]), last) {
+            (Some(END), _) => break,
+            (None, Some(DETAILS)) => continue,
+            _ => lines += 1,
+        }
         match (part, found.last_mut()) {
             (Some(part), _) => found.push((part, Vec::new())),
             (None, Some((_, text))) => text.push(line),
             (None, None) => {}
-        }
-        match found.last().map(|(part, _)| PARTS[*part]) {
-            Some(END) => break,
-            Some(DETAILS) => {}
-            _ => lines += 1,
         }
     }
     let mut wrong = Vec::new();
@@ -190,16 +197,23 @@ pub fn told(record: &str) -> Option<Told> {
 
 /// The items of a Result, when each has its label.
 fn summary(result: &str) -> Vec<Point> {
-    let point = |item: String| {
-        let (label, text) = item.strip_prefix("- ")?.split_once(": ")?;
+    let labelled = |item: &str| {
+        let item = item
+            .strip_prefix("- ")
+            .or_else(|| item.strip_prefix("* "))?;
+        let (label, text) = item.split_once(": ")?;
         let label = LABELS.into_iter().find(|l| *l == label)?;
-        Some(Point {
-            label,
-            text: text.to_owned(),
-        })
+        Some((label, text.to_owned()))
     };
-    let items = items(result).into_iter().filter(|i| !i.is_empty());
-    items.map(point).collect::<Option<_>>().unwrap_or_default()
+    // One with a label is an item of its own, however far it is indented.
+    let flush = |line| Some(str::trim_start(line)).filter(|l| labelled(l).is_some());
+    let lines: Vec<_> = result.lines().map(|l| flush(l).unwrap_or(l)).collect();
+    let items = items(&lines.join("\n")).into_iter();
+    let points = items.filter(|i| !i.is_empty()).map(|item| {
+        let (label, text) = labelled(&item)?;
+        Some(Point { label, text })
+    });
+    points.collect::<Option<_>>().unwrap_or_default()
 }
 
 /// The first three sentences, in one line.
@@ -313,6 +327,9 @@ mod tests {
             ]
         );
         assert_eq!(rest, "");
+        let indented = result.replace("- ", "  * ");
+        let indented = record("Nothing.").replace("The map loads.", &indented);
+        assert_eq!(told(&indented), told(&labelled));
         // One item without a label, and it is an older record.
         let (points, rest) = told(&labelled.replace("- Proof: ten", "- Ten"));
         assert!(
@@ -328,9 +345,11 @@ mod tests {
         let long = record("Nothing.").replace(end, &details);
         assert_eq!(faults(&long, &[]), [""; 0]);
         assert_eq!(told(&long), told(&record("Nothing.")));
-        let early =
-            record("Nothing.").replace("## Where it is", "## Details\nProse.\n\n## Where it is");
-        assert!(faults(&early, &[])[0].starts_with("the headings stand in this order"));
+        // A heading in them is prose, and before the last part they are no part.
+        let quoting = long.replace("## Details\n", "## Details\n**Result**\n## Details\n");
+        assert_eq!(told(&quoting), told(&long));
+        let early = record("Nothing.").replace("The map loads.", "It loads.\n## Details\nAll.");
+        assert_eq!(told(&early).unwrap().result, "It loads. ## Details All.");
     }
 
     fn typed() -> Vec<String> {

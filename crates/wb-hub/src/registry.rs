@@ -764,6 +764,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sessions_without_a_history_share_one_line_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(crate::Ctx::for_test(dir.path()));
+        for sid in ["a", "b", "c"] {
+            let meta = serde_json::json!({"sid":sid, "agent":"offline", "cwd":"/", "createdAt":1, "seenSeq":0});
+            let path = ctx.acp_dir.join(format!("{sid}.json"));
+            std::fs::write(path, meta.to_string()).unwrap();
+        }
+        // Not a missing file: this one has a line of its own.
+        let broken = ctx.acp_dir.join("c.jsonl");
+        std::os::unix::fs::symlink(&broken, &broken).unwrap();
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        crate::load_sessions(&ctx).await.unwrap();
+        drop(guard);
+
+        assert_eq!(ctx.registry.published_count(), 3);
+        let log = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(log.lines().count(), 2, "{log}");
+        assert!(log.contains("sessions=2") && log.contains("sid=c"), "{log}");
+    }
+
+    #[tokio::test]
     async fn recovery_seed_failure_keeps_valid_metadata_before_quarantine() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Arc::new(crate::Ctx::for_test(dir.path()));

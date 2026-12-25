@@ -4,7 +4,7 @@ import { runCommand, type CommandName } from '../shell/view-commands';
 import { BrainHttpError, isHeldNote, type BrainRecord, type BrainRecordList, type BrainRecordRow, type HeldNote } from './brain';
 import { createHeldNoteEditor } from './held-note';
 import type { BoardView, ViewContext } from './registry';
-import { advanceViewNavigation, viewNavigation } from './switch';
+import { advanceViewNavigation, viewNavigation } from './visit';
 import { validBrainId, validBrainQuery, type BrainIdScheme } from './targets';
 
 export const recordTargets = ['brain', 'brain-search', 'held-notes', 'held-note', 'org-id', 'markdown-id'] as const;

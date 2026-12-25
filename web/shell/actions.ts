@@ -11,26 +11,24 @@ import { renderShapes, selectShape } from '../canvas/shapes';
 import { HOSTS } from '../cards/artifact';
 import { $, $$, clamp, el, uid } from '../core/dom';
 import { activeId, FR, live, S, VH, viewport, VW } from '../core/state';
+import { toast } from '../core/toast';
 import { frLeave } from '../pages/edwin';
 import { setModeCascade } from '../places/filesystem';
 import { FOCUS } from '../places/focus';
 import { perspCur } from '../places/perspectives';
-import { refreshKeyLabels, toast } from './chrome';
+import { refreshKeyLabels } from './chrome';
 import { editorClipboardTarget, registerClipboardActions, terminalClipboardTarget } from './clipboard-actions';
 import { cancelBoardTransients, keyContext, sameKeyOwner, sameKeyView, type KeyOwner } from './keyboard';
-import { frLeaderBind, invoke, keyName, label, leaderMap, passLeaderToEdwin, rows } from './host-keys';
+import { frLeaderBind, invoke, isLeaderName, keyName, label, leaderKeyName, leaderMap, leaderName, LEADERS, passLeaderToEdwin, rows } from './host-keys';
 import { cmd, onCanvas, openPicker } from './palette';
 import { runCommand, viewCommands } from './view-commands';
 import { G } from '../views/graph';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // The board-wide leader presents the actual Edwin prefix; only the double press is a handoff gesture.
 export const LEADER: { on: boolean; pass: boolean; owner: KeyOwner | null; artifact: HTMLIFrameElement | null; prefix: EdwinKeymap | null } =
   { on: false, pass: false, owner: null, artifact: null, prefix: null };
-export const LEADERS: Record<LeaderName, { label: string; key: string }> = { 'C-SPC': { label: 'Ctrl-Space', key: 'C-SPC' }, 'C-M-SPC': { label: 'Ctrl-Alt-Space', key: 'C-M-SPC' }, 'F1': { label: 'F1', key: '<f1>' } };
-const isLeaderName = (name: unknown): name is LeaderName => typeof name === 'string' && Object.hasOwn(LEADERS, name);
-export function leaderName(): LeaderName { const name = S?.leader; return isLeaderName(name) ? name : 'C-SPC'; }
-export const leaderKeyName = () => LEADERS[leaderName()].key;
 export function isLeader(e: KeyboardEvent): boolean { return keyName(e) === leaderKeyName(); }
 export function setLeader(k: LeaderName) {
   if (!isLeaderName(k)) return;

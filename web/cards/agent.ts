@@ -5,17 +5,17 @@ import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { $, el, isolatedText, randomId } from '../core/dom';
 import { activeId, FR, live, nodeList, S } from '../core/state';
+import { toast } from '../core/toast';
 import { acpReaderActions, FR_FONT, frPromptAvailable, frRetireDraftBuffer, registerAcpEditorCommands } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
 import { hWs } from '../places/filesystem';
-import { toast } from '../shell/chrome';
 import { nativeConfirm } from '../shell/confirm';
 import { passKey } from '../shell/host-keys';
 import { askName, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
-import { setView, VIEW, viewNavigation } from '../views/switch';
+import { setView } from '../views/switch';
 import { type AcpComposerDraft, draftEntries, hasPrompt, type PromptBody, promptButton, type PromptEntry, type PromptSource, type PromptTarget, promptTargetLabel,
   recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
 import { type ComposerPlace, takeDraft } from './agent-drafts';
@@ -29,6 +29,7 @@ import { acpActionsAvailable, acpActionValid, type AcpAnswerRoute, acpHttpsUrl, 
   nativeAcpAction, requestBlock, requestHeading, requestPanel } from './agent-requests';
 import { AcpDiffHistory } from './agent-tool-diffs';
 import { AcpTranscript } from './agent-transcript';
+import { VIEW, viewNavigation } from '../views/visit';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through

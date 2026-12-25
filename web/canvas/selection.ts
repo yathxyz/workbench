@@ -11,12 +11,13 @@ import { clearRemoval, ignoreRemoval, rememberRemoval } from './removal';
 import { arrowEnds, removeGeometry, renderShapes, shapeHidden } from './shapes';
 import { $, el, HDR } from '../core/dom';
 import { activeId, frameList, live, S, shapesSvg, viewport } from '../core/state';
+import { toast } from '../core/toast';
 import { fsDrop, hostKey, hostOf } from '../places/filesystem';
 import { PERSP, perspCur } from '../places/perspectives';
-import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
 import { tagDrop } from '../views/navigator';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ selection and compact
 // Shift-drag on empty canvas draws a selection box; Shift-click a header or folder tab toggles an item.

@@ -7,8 +7,8 @@ import { jumpNode } from './nodes';
 import { layoutSnap, renderDeck } from './selection';
 import { $, clamp, MOTION, reduceMotion } from '../core/dom';
 import { activeId, frameList, framesEl, live, nodesEl, S, viewport, world } from '../core/state';
+import { toast } from '../core/toast';
 import { ovlOff } from '../places/ring';
-import { toast } from '../shell/chrome';
 import { onCanvas } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
 

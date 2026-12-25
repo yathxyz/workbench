@@ -1,6 +1,6 @@
 import { el, randomId } from '../core/dom';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
-import { toast } from '../shell/chrome';
 import { count, entries, facts, type ReadContext } from './agent-tree-context';
 import type { TreeNode } from './agent-tree-page';
 

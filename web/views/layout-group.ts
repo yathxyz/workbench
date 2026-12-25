@@ -1,13 +1,13 @@
 import { el, uid } from '../core/dom';
 import { S } from '../core/state';
+import { toast } from '../core/toast';
 import { FrParkedViewPosition, type TextRef } from '../pages/edwin';
-import { toast } from '../shell/chrome';
 import { checkedFile, stillAtSearchPoint, type SearchPoint } from './checked-file';
 import { LayoutArtifact } from './layout-artifact';
 import { LayoutMail, mailLabel } from './layout-mail';
 import { LayoutText, moveTextRef, sameText, textLabel, textRef } from './layout-text';
 import type { ViewContext } from './registry';
-import { advanceViewNavigation } from './switch';
+import { advanceViewNavigation } from './visit';
 import { targetKind } from './targets';
 
 export const layoutTabKinds = ['file', 'page', 'buffer', 'scratch', 'artifact'] as const;

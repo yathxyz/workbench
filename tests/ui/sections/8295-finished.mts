@@ -5,8 +5,8 @@ import { check, section, shot, until } from '../shared.mts';
 
 await section('N87 finished agents wait for their owner to read them', () => withRecordService(async brain => {
   const id = '0194a000-0000-7000-8000-000000008295', other = '0194a000-0000-7000-8000-000000008296';
-  const record = (result: string, needs: string) => `# harbour\n\n## Result\n${result}\n\n## What needs the owner\n${needs}\n\n## What the owner asked\nNothing\n\n## What we decided\nNothing\n\n## What we did not prove\nNothing\n\n## What is open\nNothing\n\n## Where it is\n<img src=x onerror="window.__xss=1"> on main\n\n## What we learned\nNothing\n`;
-  const summary = '- Goal: a harbour map that opens on a phone.\n- Done: the map loads in half the time. Both pages use it. It is live. A fourth sentence.\n- Done: every pier has its name.\n- Proof: ten trials on two phones.\n- Not done: the winter depths.\n- Your step: try the map on your phone.';
+  const record = (result: string, needs: string, open = 'Nothing') => `# harbour\n\n## Result\n${result}\n\n## What needs the owner\n${needs}\n\n## What the owner asked\nNothing\n\n## What we decided\nNothing\n\n## What we did not prove\nNothing\n\n## What is open\n${open}\n\n## Where it is\n<img src=x onerror="window.__xss=1"> on main\n\n## What we learned\nNothing\n`;
+  const summary = '- Goal: a harbour map that opens on a phone.\n- Done: the map loads in half the time. Both pages use it. It is live. A fourth sentence.\n- Done: <b>every</b> pier has its name.\n- Proof: ten trials on two phones.\n- Not done: the winter depths.\n- Your step: try the map on your phone.';
   brain.closings.push(
     { id, title: 'harbour: finished', body: record(summary, 'Try the map on your phone.'), identifiers: [{ scheme: 'closing', value: 'fin-harbour:1' }], at: new Date(Date.now() - 60000).toISOString() },
     { id: other, title: 'choir: finished', body: record('The list is sorted. Nobody is twice in it. It prints. A line too many.', 'Choose a colour.'), identifiers: [], at: new Date(Date.now() - 120000).toISOString() },
@@ -29,11 +29,19 @@ await section('N87 finished agents wait for their owner to read them', () => wit
     check('N87: the count stands in the title and beside the view’s name, in every view', /^\(2\) /.test(await page.title()) && await count() === '2 finished', await page.title());
     await page.click('#finished-count');
     const first = await settled(2);
-    const listed = () => page.$$eval(row(id) + ' .fin-points > div', all => all.map(e => ({ says: [...e.children].map(c => c.textContent), you: e.classList.contains('you'), whole: e.scrollWidth <= e.clientWidth, top: e.getBoundingClientRect().top })));
+    const listed = () => page.$$eval(row(id) + ' .fin-points > div', all => all.map(e => ({ says: [...e.children].map(c => c.textContent), you: e.classList.contains('you'), whole: e.scrollWidth <= e.clientWidth && [...e.children].every(c => c.getBoundingClientRect().height > 0), strong: getComputedStyle(e).fontWeight, top: e.getBoundingClientRect().top })));
     const points = await listed(), wide = page.viewportSize()!;
     check('N87: the newest first, its result as a list with labels, whole and one below the other', /harbour/.test(first[0]!.text) && points.map(p => p.says[0]).join() === 'Goal,Done,Done,Proof,Not done,Your step' && /A fourth sentence\.$/.test(points[1]!.says[1]!) && points.every((p, i) => p.whole && (!i || p.top > points[i - 1]!.top)), JSON.stringify(points));
-    check('N87: the owner’s step stands out, and is not said twice', points.filter(p => p.you).map(p => p.says[1]).join() === 'try the map on your phone.' && !/Needs you|Open:/.test(first[0]!.text), JSON.stringify(first));
+    check('N87: markup in an item is text', points[2]!.says[1] === '<b>every</b> pier has its name.', JSON.stringify(points[2]));
+    check('N87: the owner’s step stands out, and is not said twice', points.filter(p => Number(p.strong) > 500).length === 1 && points.filter(p => p.you).map(p => p.says[1]).join() === 'try the map on your phone.' && !/Needs you|Open:/.test(first[0]!.text), JSON.stringify(first));
     check('N87: an older record says three sentences, what is open and what needs the owner', /It prints\..*Open: nothing\..*Needs you: Choose a colour\./.test(first[1]!.text) && !/too many/.test(first[1]!.text), JSON.stringify(first));
+    const unsaid = { ...brain.closings[0]!, id: '0194a000-0000-7000-8000-000000008297', body: record('- Goal: a boat list.\n- Done: it prints.\n- Not done: Nothing\n- Your step: Nothing.', 'Approve the list.', 'Restore the old names.') };
+    brain.closings.push(unsaid);
+    const again = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await again();
+    const quiet = (await settled(3)).find(r => r.id === unsaid.id)!.text;
+    check('N87: what a summary leaves out as “Nothing” is shown below it', /Open: Restore the old names\..*Needs you: Approve the list\./.test(quiet) && !await page.$(row(unsaid.id) + ' .fin-points .you'), quiet);
+    brain.closings.pop(); await again(); await settled(2);
     await page.setViewportSize({ width: 390, height: 844 });
     const narrow = await listed();
     check('N87: on a phone the same list, whole', narrow.length === 6 && narrow.every(p => p.whole) && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), JSON.stringify(narrow));

@@ -1,8 +1,8 @@
 import { INFO } from '../board/rpc';
 import { webUrlOk } from '../cards/create';
 import { $, el } from '../core/dom';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
-import { toast } from '../shell/chrome';
 import { runCommand, type CommandName } from '../shell/view-commands';
 import { closeNote } from './finished';
 import type { ViewContext } from './registry';

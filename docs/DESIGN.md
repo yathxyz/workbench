@@ -759,6 +759,7 @@ That phantom event is not reuse of a published request number.
 - A torn journal tail is the bytes after the last `\n`. They are truncated away and logged. A failed truncation is a load failure.
 - On any ACP recovery I/O failure (including lack of space), keep the session's filenames intact and register the dead `load_failed` Summary below without opening it for appends.
 - Restore never creates a missing journal: metadata left behind by an interrupted forget cannot restart at sequence 1 in the old epoch.
+- Sessions whose journal is missing at a start share one line of the log, with their count; each other load failure has its own.
 - A later start retries recovery unless the caller explicitly requests `kill{forget:true}`.
 - Forget deletes the session's files and releases its id only after deletion succeeds; on a deletion error the caller gets `internal` and can retry on the same registration.
 - For invalid contents, including a complete line that does not parse or nonconsecutive event sequences after the checkpoint (or from 1 without one), quarantine the session's files as `<sid>.quarantine-<ms>.<ext>` and register a dead Summary with:
@@ -1896,6 +1897,7 @@ A session has a short permanent number, as in a slip box: a main session a whole
   A session that an observed record joins (`wbSession`) is one agent with one number, whichever is known first; a second main session in the same place gets its own.
   An agent that runs in a terminal joins nothing: it has a number of its own, also when an agent session had the terminal's sid before or gets it later.
   A new session under an old sid (another `createdAt`) is another session.
+  A session that the hub cannot read (`fault{load_failed}`) gets another `createdAt` at every start of the hub and keeps the number last given under its sid; no line is written for that.
 - A worker is numbered below the parent that is known at its first report; that parent gets a number too when it never reported.
   A parent that becomes known later moves the row and leaves the number.
 - At the first start without the file, all sessions known then are numbered by the time they started, parents before workers.
