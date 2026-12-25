@@ -46,7 +46,7 @@ await section('The browser asks before a held note\'s draft or a task form is lo
       const note = f.held.body;
       check('The draft is still there after the question', await p.evaluate(() => window.Ed.E.frames.find(x => x.root.matches('.held-note-frame .edwin-frame'))?.buffer.text) !== note);
       // Edwind began a new image: the page has to load again, and waits for the draft.
-      await p.evaluate(() => { (window as { stillHere?: boolean }).stillHere = true; window.Ed.sync.emit('epoch', { epoch: 'new', was: 'old' }); });
+      await p.evaluate(() => { (window as { stillHere?: boolean }).stillHere = true; (window.Ed.sync as unknown as { emit(ev: string, o: unknown): void }).emit('epoch', { epoch: 'new', was: 'old' }); });
       await sleep(2500);
       const here = () => p.evaluate(() => (window as { stillHere?: boolean }).stillHere === true).catch(() => false);
       check('The page does not load itself again over a draft', await here());
