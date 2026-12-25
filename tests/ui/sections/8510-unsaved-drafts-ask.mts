@@ -61,9 +61,8 @@ await section('The browser asks before a held note\'s draft or a task form is lo
     await openNote(q, f.otherHeld.id);
     await open(q, 'tasks');
     await q.getByRole('button', { name: 'New…', exact: true }).click();
-    await q.keyboard.press('Escape');
-    await open(q, 'canvas');
-    check('Closing the tab asks nothing when nothing was typed', await closeTab(q) === 'closed');
+    await q.locator('#tk-brain-editor').waitFor();
+    check('Closing the tab asks nothing while an untouched form is open', await closeTab(q) === 'closed');
 
     const r = await booted(context);
     await open(r, 'tasks');

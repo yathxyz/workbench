@@ -48,6 +48,7 @@ await section('Review brings a card back when Brain does (N106)', async () => {
     made += after! * DAY; mixed.push([grade!, made]);
     published.add(`hard, easy and lapses, review ${mixed.length}`, [...mixed], interval ? at4(made, interval) : made + 600000);
   }
+  published.add('again at a time before there were any', [[1, Date.parse('0001-01-01T00:00:00Z')]], Date.parse('1970-01-01T00:10:00Z'));
   const p = await reviewPage(undefined, 'UTC');
   try {
     await setTime(p, START);
@@ -124,7 +125,6 @@ await section('Review lifts, orders and counts as Brain does (N106)', async () =
     ['again yesterday and good today', false, [[1, ago(DAY)], [3, ago(5 * MIN)]]],
     ['again and good an hour ago', false, [[1, ago(70 * MIN)], [3, ago(60 * MIN)]]],
     ['a time after Brain received it', true, [[3, Date.parse('9999-12-31T23:59:59Z'), ago(3 * DAY)]]],
-    ['a time before there were any', true, [[3, Date.parse('0001-01-01T00:00:00Z')]]],
   ];
   const brain = new ReviewBrain(cases.map(([name], i) => basic(i + 1, name, 'answer')));
   for (const [i, [, , reviews]] of cases.entries()) for (const [grade, made, received] of reviews) {
