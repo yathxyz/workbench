@@ -68,9 +68,9 @@ interface PromptCard {
 class PromptState {
   submission?: PromptBody & { id: string; target?: PromptTarget };
   outbox: readonly PromptEntry[] = [];
-  queueNavigation?: number;
-  queueVisibility?: AbortController;
-  queueTurn = false;
+  private queueNavigation?: number;
+  private queueVisibility?: AbortController;
+  private queueTurn = false;
   sending = false;
   private readonly card: PromptCard;
   constructor(card: PromptCard) { this.card = card; }
@@ -91,6 +91,32 @@ class PromptState {
     if (!this.promptQueueArmed) return;
     this.queueNavigation = undefined; this.card.schedule();
     this.queueVisibility?.abort(); this.queueVisibility = undefined;
+  }
+  // Gives the signal that ends with the arming, when it begins one.
+  arm(navigation: number): AbortSignal | undefined {
+    this.queueNavigation = navigation; this.card.schedule();
+    if (!this.queueVisibility) {
+      this.queueVisibility = new AbortController();
+      return this.queueVisibility.signal;
+    }
+  }
+  // OPEN: the card can go on with a queue at all. READY: it can send now, and shows the journal to its head.
+  advance(navigation: number, open: boolean, ready: boolean) {
+    if (!this.promptQueueArmed) return;
+    const next = this.nextQueuedPrompt();
+    if (!open || this.queueNavigation !== navigation) {
+      this.pausePromptQueue(); return;
+    }
+    if (!next) {
+      if (!this.outbox.some(p => p.state === 'pending')) this.pausePromptQueue();
+      return;
+    }
+    // An echo precedes dispatch; require the following terminal event and an idle
+    // summary at the same journal head before submitting a different prompt.
+    if (this.queueTurn || this.submission || !ready) return;
+    try { this.card.send(promptBlocks(next.body), next.target, next.id, false); }
+    catch (e) { this.pausePromptQueue(); throw e; }
+    this.replacePromptEntry(next, { ...next, state: 'pending', reason: undefined });
   }
   interruptPromptQueue() {
     this.pausePromptQueue();
@@ -586,30 +612,15 @@ export class AcpBackend implements CardBackend {
   }
   resumePromptQueue() {
     if (!this.canResumePrompts()) return;
-    this.prompts.queueNavigation = viewNavigation; this.schedule();
-    if (!this.prompts.queueVisibility) {
-      this.prompts.queueVisibility = new AbortController();
-      document.addEventListener('visibilitychange', () => { if (document.hidden) this.pausePromptQueue(); },
-        { signal: this.prompts.queueVisibility.signal });
-    }
+    const signal = this.prompts.arm(viewNavigation);
+    if (signal) document.addEventListener('visibilitychange', () => { if (document.hidden) this.pausePromptQueue(); }, { signal });
   }
   pausePromptQueue() { this.prompts.pausePromptQueue(); }
   private advancePromptQueue() {
     if (!this.prompts.promptQueueArmed) return;
-    const next = this.prompts.nextQueuedPrompt();
-    if (!this.incarnationActions || this.prompts.queueNavigation !== viewNavigation || document.hidden || !this.presented || this.dead || this.restarting || this.sum?.fault) {
-      this.pausePromptQueue(); return;
-    }
-    if (!next) {
-      if (!this.prompts.outbox.some(p => p.state === 'pending')) this.pausePromptQueue();
-      return;
-    }
-    // An echo precedes dispatch; require the following terminal event and an idle
-    // summary at the same journal head before submitting a different prompt.
-    if (this.prompts.queueTurn || this.prompts.submission || !this.promptable() || this.seq !== this.sum?.acp?.headSeq) return;
-    try { this.sendPrompt(promptBlocks(next.body), next.target, next.id, false); }
-    catch (e) { this.pausePromptQueue(); toast(e.message); return; }
-    this.prompts.replacePromptEntry(next, { ...next, state: 'pending', reason: undefined });
+    const open = this.incarnationActions && !document.hidden && this.presented && !this.dead && !this.restarting && !this.sum?.fault;
+    try { this.prompts.advance(viewNavigation, open, open && this.promptable() && this.seq === this.sum?.acp?.headSeq); }
+    catch (e) { toast(e.message); }
   }
   editorAvailability() {
     const b = $('.ag-edit', this.L.body) as HTMLButtonElement | null; if (!b) return;
