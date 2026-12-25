@@ -51,11 +51,16 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await shot(page, 'pages-and-builds-by-state');
     await page.click('.made-all [data-state="outdated"] summary');
     // It was written to since the list was read: nothing is settled, and the new question shows.
-    Object.assign(brain.artifacts[0]!, { question: 'Blue, grey or green?', written: true });
-    await press(inBox(1), 'wb-made-answered');
+    brain.rewrite(brain.artifacts[0]!, { question: 'Blue, grey or green?' });
+    await page.focus(inBox(1) + ' [data-command="wb-made-answered"]');
+    await page.keyboard.down('Enter');
     await toast(/written to since/);
     await until(async () => (await texts('#mesh-made')).some(t => /green\?/.test(t)), 8000);
-    check('N115: a question that changed meanwhile is shown again', brain.settled.length === 0, JSON.stringify(brain.settled));
+    // The key is still held down, and the new question's button has the focus.
+    await page.waitForFunction(sel => document.activeElement === document.querySelector(sel) && !document.querySelector('#mesh-made .busy'), inBox(1) + ' [data-command="wb-made-answered"]');
+    await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
+    await page.waitForTimeout(500);
+    check('N115: a question that changed meanwhile is shown again, and a held key does not answer it', brain.settled.length === 0, JSON.stringify(brain.settled));
     check('N115: what was folded or unfolded stays so when the list is read again', (await heads()).slice(2).join() === 'Out of date (1) folded,Half done (1),Replaced (1) folded,Parked (1)', (await heads()).join());
     await press(inBox(1), 'wb-made-answered'); await settled(2);
     await press(inBox(2), 'wb-made-not-needed'); await settled(1);

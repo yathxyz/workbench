@@ -56,6 +56,8 @@ function button(label: string, command: CommandName, id: string | undefined, tit
   const b = el('button', 'tb', label);
   b.type = 'button'; b.title = title; b.dataset.command = command; if (id) b.dataset.commandArg = id;
   b.onclick = () => runCommand(command, id);
+  // A key that is held down answers once, not also what shows after it.
+  b.onkeydown = e => { if (e.repeat) e.preventDefault(); };
   return b;
 }
 function row(r: Made): HTMLElement {
@@ -93,7 +95,9 @@ function refill(box: HTMLElement, ...nodes: Node[]): void {
   if (!held) return;
   const [id, command, state] = held, within = id ? $(`[data-id="${CSS.escape(id)}"]`, box) : state ? $(`[data-state="${CSS.escape(state)}"]`, box) : box;
   const same = within && (command ? $(`[data-command="${command}"]`, within) : $('a, summary', within));
-  (same ?? $('a, button', box))?.focus({ preventScroll: true });
+  same?.focus({ preventScroll: true });
+  // It may be gone, or in a group that is folded.
+  if (!box.contains(document.activeElement)) $('a, button', box)?.focus({ preventScroll: true });
 }
 const signature = () => JSON.stringify([made, more, failure, [...busy], new Date().toDateString(), Object.values(OBS).filter(o => o.leads && !o.endedAt).map(o => [o.id, o.leads])]);
 
