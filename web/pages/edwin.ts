@@ -853,9 +853,14 @@ function frForgetLocalAnchors(b: EdwinBuffer) { for (const [aid, a] of Object.en
 // KEPT: called once edwind has it; without it when edwind does not keep it, or goes away before it does.
 export function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string, kept?: () => void): string {
   const aid = id || uid('a');
-  FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined, mark: frBufOf(n)?.marker(pos, 'after') };
+  const a = FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined, mark: frBufOf(n)?.marker(pos, 'after') };
   const asked = frAnchorKeep(n, aid);
-  (kept ? frUnlessDown(asked) : asked).then(ok => { if (kept && !ok) throw new Error('edwind is not connected'); kept?.(); frOverlays(n.id); })
+  (kept ? frUnlessDown(asked) : asked).then(ok => {
+    if (kept && !ok) throw new Error('edwind is not connected');
+    const now = S.nodes[n.id] as PageNode | undefined;   // another device can have given the card another file meanwhile
+    if (kept && now && frBufNow(now.buf || '') !== frBufNow(a.buf)) throw new Error('the card shows another file now');
+    kept?.(); frOverlays(n.id);
+  })
     .catch(e => { frForgetLocalAnchor(aid); toast((kept ? 'The ink stays on the card, not on its line: ' : 'Anchor not set: ') + (e?.message || e)); });
   frOverlays(n.id);
   return aid;

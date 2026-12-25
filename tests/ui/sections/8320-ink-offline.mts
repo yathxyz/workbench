@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { check, section, shot, sleep, until } from '../shared.mts';
-import { H, boardFile, dpage, harnessCtl, settled, tidied } from '../daemon.mts';
+import { H, api, boardFile, dpage, harnessCtl, settled, tidied } from '../daemon.mts';
 
 // N94: ink drawn on a page while edwind is away.
 const online = (p: Page) => until(() => p.evaluate(() => window.__perf?.frame?.online), 30000);
@@ -93,6 +93,17 @@ await section('Ink drawn on a page while edwind is away', async () => {
     await p.reload(); await booted(p); await online(p); await show(p, id);
     check('N94: ink whose anchor edwind has not confirmed is on the board without it, and is shown after the page is loaded again', !!early && early.owner === id && !early.aid && !!await until(async () => await drawn(p, waiting) === 1, 3000),
       JSON.stringify({ early: early && { owner: early.owner === id, aid: early.aid }, drawn: await drawn(p, waiting), ...await facts(p, id, waiting) }));
+    // Another device gives the card another file before edwind has answered for the anchor.
+    const swapped = path.join(path.dirname(buf), 'n94-swapped.md'); fs.writeFileSync(path.join(H.notesDir, swapped), 'another file\nof two lines\n');
+    await p.evaluate(() => { const sync = window.Ed.sync, add = sync.anchorAdd; sync.anchorAdd = async (...a) => { const r = await add.apply(sync, a); await new Promise<void>(go => { (window as unknown as { n94: () => void }).n94 = go; }); return r; }; });
+    const moved = await draw(p, id, 1); await until(() => p.evaluate(() => 'n94' in window)); await settled(p);
+    const now = await api('/api/board'), board: Board = await now.json(); (board.nodes[id] as PageNode).buf = swapped;
+    const answer = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': now.headers.get('ETag')! }, body: JSON.stringify(board) });
+    await until(() => p.evaluate(({ id, swapped }) => (window.__canvas.S.nodes[id] as PageNode).buf === swapped && !!window.__canvas.live[id]?.frame, { id, swapped }));
+    await p.evaluate(() => (window as unknown as { n94: () => void }).n94()); await sleep(1000); await settled(p);
+    const stays = boardFile()!.strokes!.find(s => s.id === moved);
+    check('N94: a late answer for an anchor does not put the ink on a line of another file that the card has by then', answer.status === 204 && stays?.owner === id && !stays.aid && await drawn(p, moved) === 1,
+      JSON.stringify({ put: answer.status, stays: stays && { owner: stays.owner === id, aid: stays.aid }, drawn: await drawn(p, moved), ...await facts(p, id, moved) }));
   } finally {
     await start(); await online(p);
     await p.evaluate(id => { if (id) window.__canvas.removeNode(id); }, id);
