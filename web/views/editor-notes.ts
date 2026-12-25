@@ -4,7 +4,7 @@ import { frCloseUnused, frUnlessDown, frVisitId } from '../pages/edwin';
 import { runCommand } from '../shell/view-commands';
 import { openCheckedFile } from './checked-file';
 import type { ViewContext } from './registry';
-import { currentVisit, VIEW } from './switch';
+import { currentVisit, VIEW } from './visit';
 
 const ROW_LIMIT = 50, EXCERPT_LIMIT = 256;
 // call{buf} starts a command thread holding exactly the requested shared buffer, or none

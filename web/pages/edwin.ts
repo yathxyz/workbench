@@ -13,15 +13,15 @@ import type { AcpTranscript } from '../cards/agent-transcript';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
 import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, today, VH, VW } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath, appWsUrl } from '../core/urls';
 import { relocate } from './address';
 import { keptAsideWire } from './kept-aside';
 import { findPage, focusEnd, freeSpot, openPage, scheduleCrossRefresh } from './links';
 import { isOrgFile, orgLinkAt } from './org-note';
 import { FOCUS } from '../places/focus';
-import { leaderKeyName } from '../shell/actions';
-import { boardLinkNames, toast } from '../shell/chrome';
-import { keymap, leaderTarget } from '../shell/host-keys';
+import { boardLinkNames } from '../shell/chrome';
+import { keymap, leaderKeyName, leaderTarget } from '../shell/host-keys';
 import { frKeymaps } from '../shell/keymap';
 import { failViewCommands, runCommand, viewCommands } from '../shell/view-commands';
 import { meshBack } from '../views/agents';
@@ -31,8 +31,9 @@ import type { CheckedFile } from '../views/checked-file';
 import { installImageReports } from '../views/image-reports';
 import { noteByAddrPath, notesLoad } from '../views/navigator';
 import { viewsUnsaved } from '../views/registry';
-import { advanceViewNavigation, openView, VIEW, viewFocusIntent, viewNavigation } from '../views/switch';
+import { openView } from '../views/switch';
 import { validBrainId, validMarkdownId, validOrgId } from '../views/targets';
+import { advanceViewNavigation, VIEW, viewFocusIntent, viewNavigation } from '../views/visit';
 
 // ------------------------------------------------------------------ Edwin frames (edwind spec §9, R8.16-R8.20, R13.7; DESIGN F-A27)
 // With /api/info.edit true (wb-web has an editSocket) a page card is an Edwin frame on a shared buffer, the page's file

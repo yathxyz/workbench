@@ -1,4 +1,3 @@
-import { ask } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { AGENT_TOOLS } from '../board/tools';
 import { cam, lastLod } from '../canvas/camera';
@@ -11,13 +10,15 @@ import { newWeb, normUrl } from './create';
 import { IMG_MAX, imgSize, imgStore, pastePoint, uniqueName } from './images';
 import { clamp, clipboardHeld, el, HDR, reduceMotion, uid } from '../core/dom';
 import { childrenOf, live, S, viewport } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath, appUrl } from '../core/urls';
 import { fsBase } from '../places/filesystem';
 import { activeNode } from '../shell/actions';
-import { toast } from '../shell/chrome';
+import { ask } from '../shell/ask';
 import { askName, onCanvas } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ================================================================ PDFs on the canvas (F-A40)
 // A `pdf` card draws a PDF with pdf.js inside the page itself: a web card on the browser's viewer would hide the

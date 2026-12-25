@@ -1,7 +1,7 @@
 import { el } from '../core/dom';
 import { runCommand, type CommandName } from '../shell/view-commands';
 import type { ViewContext } from './registry';
-import { VIEW } from './switch';
+import { VIEW } from './visit';
 
 // A frame map, not a buffer mode: the same replica may have a canvas or ACP frame
 // whose C-x keys must keep their ordinary Edwin meaning.

@@ -12,14 +12,15 @@ import { webUrlOk } from './create';
 import { isPdfFile, pdfsOnCanvas, pdfUrl } from './pdf';
 import { clamp, clipboardHeld, el, HDR, store, uid } from '../core/dom';
 import { BOOTED, clean, FR, inkColor, S, tool, viewport } from '../core/state';
+import { toast } from '../core/toast';
 import { appPath, appUrl } from '../core/urls';
 import { frBufOf } from '../pages/edwin';
 import { activeNode } from '../shell/actions';
-import { toast } from '../shell/chrome';
 import { keyContext } from '../shell/keyboard';
 import { onCanvas } from '../shell/palette';
 import { viewCommands } from '../shell/view-commands';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ================================================================ images and the clipboard on the canvas (F-A32)
 // An image pasted or dropped on the canvas is an `image` card. Served by wb-web, the bytes go to POST /api/blob and the

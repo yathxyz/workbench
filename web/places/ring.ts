@@ -6,13 +6,14 @@ import { GAP, KIND_GLYPH, placeAny, restack } from '../canvas/layout';
 import { pickClear, selectedNodes } from '../canvas/selection';
 import { $, el } from '../core/dom';
 import { BOOTED, live, nextZ, nodesEl, S } from '../core/state';
+import { toast } from '../core/toast';
 import { FOCUS, focusGeometry, focusHide, focusRememberRect, focusShow } from './focus';
 import { PERSP_NAMES, perspCur, perspSet } from './perspectives';
-import { leaderName, LEADERS } from '../shell/actions';
-import { toast } from '../shell/chrome';
+import { leaderName, LEADERS } from '../shell/host-keys';
 import { runCommand } from '../shell/view-commands';
 import { viewById } from '../views/registry';
-import { setView, VIEW } from '../views/switch';
+import { setView } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ---- the recent-places ring (leader w): perspectives (the Board is the manual one), focus tabs and views, most recent first, as Alt-Tab is. w (or Tab, ↓)
 // steps on, W (Shift-Tab, ↑) back, Enter or Space goes, a digit goes to that entry, Esc stays.

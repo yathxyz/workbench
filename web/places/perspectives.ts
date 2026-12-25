@@ -9,16 +9,16 @@ import { adopt, clearLayoutUndo } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
 import { $, el, uid } from '../core/dom';
 import { BOOTED, frameList, live, nodeList, S, today } from '../core/state';
+import { toast } from '../core/toast';
 import { fsCommonDir, fsFrameFor, fsIdent, type FsIdent, hostFrames, hostRes } from './filesystem';
 import { FOCUS, focusHide } from './focus';
 import { ovlHide, ovlNodes, ringNote } from './ring';
-import { leaderName, LEADERS } from '../shell/actions';
-import { toast } from '../shell/chrome';
+import { leaderName, LEADERS } from '../shell/host-keys';
 import { askName } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { journalOpen, journalPerspBuild, journalStep, linkEntities, linkPerspBuild, linkPerspFrom, linkTargets,
   renderRanger } from '../views/navigator';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ---- perspectives (user, 09:36): a folder is a view of one relation. The manual relation is the stored one; another
 // perspective derives folders from a different relation and shows them with the same layout engine. While a derived

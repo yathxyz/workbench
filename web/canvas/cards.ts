@@ -1,4 +1,4 @@
-import { copyText, SESS } from '../board/connection';
+import { SESS } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { cam, lastLod } from './camera';
 import { registerEdges, renderEdges, renderLinks } from './edges';
@@ -14,19 +14,21 @@ import { mountSketch, mountWeb, normUrl, sketchClear, sketchCopy, webGo, webUrlO
 import { imageCopy, imageNatural, imageOpen, mountImage } from '../cards/images';
 import { mountPdf, pdfQuoteJump, pdfUrl, peekGo } from '../cards/pdf';
 import { PtyBackend, shellName } from '../cards/terminal';
+import { copyText } from '../core/clipboard';
 import { $, $$, clamp, cssVar, el, GRID, MONO, svgEl, uid, V } from '../core/dom';
 import { activeId, clean, edgesSvg, FR, frameList, framesEl, live, nextZ, nodeList, nodesEl, pathOf, S, setActiveId, topZ } from '../core/state';
+import { toast } from '../core/toast';
 import { bufferAddress, colName, fmtAddr } from '../pages/address';
 import { frMountPage, frSchedule } from '../pages/edwin';
 import { roMountPage } from '../pages/readonly';
 import { pagePoint, pageState } from '../pages/text-doc';
 import { fsExpand, ghostOpen, HOSTCONN, hostRes, mountGhost } from '../places/filesystem';
-import { toast } from '../shell/chrome';
 import { askName, openPicker } from '../shell/palette';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edOpen } from '../views/editor';
 import { hashCancelRestore, lineFrom } from '../views/navigator';
-import { pageText, VIEW } from '../views/switch';
+import { pageText } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ mounting
 export function termTheme() {   // Modus tinted terminal colours, from the --ansi-* tokens in style.css

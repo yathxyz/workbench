@@ -4,7 +4,8 @@ import { pdfFromPath } from '../cards/pdf';
 import { el } from '../core/dom';
 import { nodeList } from '../core/state';
 import { appPath } from '../core/urls';
-import { openView, VIEW } from './switch';
+import { openView } from './switch';
+import { VIEW } from './visit';
 
 // A Navigator file target selects a row; it doesn't open the document.
 export function fileView(origin = VIEW): 'editor' | 'editor-layout' {

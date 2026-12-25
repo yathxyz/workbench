@@ -8,16 +8,17 @@ import { dismissArtifactLink } from '../cards/artifact-link';
 import { pdfQuoteJump } from '../cards/pdf';
 import { $, el, isolatedText } from '../core/dom';
 import { FR, live, nodeList, S, tool } from '../core/state';
+import { toast } from '../core/toast';
 import { frBufOf } from '../pages/edwin';
 import { openPage } from '../pages/links';
 import { roText } from '../pages/readonly';
 import { ringNote } from '../places/ring';
-import { toast } from '../shell/chrome';
 import { mountFileFinder } from '../shell/file-finder';
 import { cancelKeySurface } from '../shell/keyboard';
 import { openPicker, palSearch } from '../shell/palette';
 import { viewChoices, viewCommands } from '../shell/view-commands';
 import { meshClose, meshHide, meshRender, mountAgents, openSessionTarget } from './agents';
+import { mountView } from './context';
 import { edEnsure, edHide, edInfo, mountEditor, openEditorTarget } from './editor';
 import { mountEditorBacklinks } from './editor-backlinks';
 import { editorLayout, layoutTargets } from './editor-layout';
@@ -29,25 +30,13 @@ import { mountProcessList, prepareProcessList } from './process-list';
 import { recordsView, recordTargets } from './records';
 import { hideReview, mountReview, openReviewTarget, showReview } from './review';
 import { brainTasksRefresh, brainTasksStart, brainTasksStop, mountTasks, openTaskTarget, prepareTaskTarget, taskFormUnsaved } from './tasks';
-import { boardView, disposeViews, focusView, mountView, unmountView, viewById, type BoardView } from './registry';
+import { boardView, disposeViews, focusView, unmountView, viewById, type BoardView } from './registry';
 import { targetKind } from './targets';
+import { countViewNavigation, currentVisit, endVisit, setShownView, VIEW } from './visit';
 
 // ------------------------------------------------------------------ views: one board, several ways to look at it
 // Every view reads and writes the same S (nodes, edges, shapes) and the same page buffers,
 // so switching never copies or forks data. The canvas stays mounted underneath the other views.
-export let VIEW: ViewName = 'canvas';
-// Both switching presentations and retargeting within one supersede deferred focus.
-export let viewNavigation = 0;
-// A visit starts when the owner asks, not when its asynchronous lookup finishes.
-// Only allocate a controller for work that needs to observe the next visit.
-let visit: AbortController | undefined;
-export const currentVisit = () => (visit ??= new AbortController()).signal;
-function endVisit() { const previous = visit; visit = undefined; previous?.abort(); }
-export function beginVisit() { endVisit(); return currentVisit(); }
-export const advanceViewNavigation = () => { endVisit(); return ++viewNavigation; };
-// User focus choices can supersede a deferred focus without changing views or targets.
-export let viewFocusIntent = 0;
-export const advanceViewFocusIntent = () => ++viewFocusIntent;
 export const pages = () => nodeList().filter(n => n.kind === 'buffer');
 export const pageText = (n: PageNode): string => FR.on && n.buf ? (frBufOf(n)?.text ?? n.snap ?? '') : roText(n);
 export const isJournal = (n: BoardNode): boolean => /^\d{4}-\d\d-\d\d$/.test(n.name);
@@ -202,7 +191,7 @@ export async function openViewOn(id: ViewName, deliver: () => void | Promise<voi
 
 function showView(next: BoardView, targeted: boolean) {
   const changed = next.id !== VIEW;
-  if (changed || targeted) { cancelKeySurface(); ++viewNavigation; }
+  if (changed || targeted) { cancelKeySurface(); countViewNavigation(); }
   if (changed) {
     navigation?.dismiss();
     dismissArtifactLink();
@@ -211,7 +200,7 @@ function showView(next: BoardView, targeted: boolean) {
   }
   if (next.id !== 'canvas') pdfQuoteJump?.finish();
   ringNote();   // the place being left, so the first switch away from it can come back
-  const prev = viewById(VIEW); VIEW = next.id;
+  const prev = viewById(VIEW); setShownView(next.id);
   S.view = next.id; // serialized in this device's view, never in the shared board
   document.body.dataset.view = next.id;
   if (changed) prev?.hide();
