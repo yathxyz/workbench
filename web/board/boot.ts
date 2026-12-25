@@ -10,7 +10,7 @@ import { depthOf, relayout, restack, separateAll } from '../canvas/layout';
 import { acpButton } from '../cards/agent';
 import { $, $$ } from '../core/dom';
 import { FR, frameList, inkColor, live, nodeList, S, setBoard, setBoardEtag, setBooted, setHubStarted, setInkColor,
-  setStoredCamera, TODAY, viewport } from '../core/state';
+  setStoredCamera, today, viewport } from '../core/state';
 import { appPath } from '../core/urls';
 import { frBoot } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
@@ -65,8 +65,8 @@ function seed(): Board {
   add({ id: 'hosts', kind: 'buffer', name: 'hosts', in: 'fLab', order: 0, x: 2280, y: 70, w: 420, h: 500, text: '# hosts\n\n- nas: 192.0.2.12, zfs pool `tank`\n- pi: 192.0.2.20, runs the backups\n- TODO Rotate the backup key on [[pi]]\n' });
   add({ id: 'labsh', kind: 'term', backend: 'pty', name: 'sh', in: 'fLab', order: 1, x: 2740, y: 70, w: 480, h: 290, env: { SITE: 'homelab' } });
   add({ id: 'backup', kind: 'buffer', name: 'backup-rotation', in: 'fLab', order: 2, x: 2740, y: 390, w: 480, h: 180, text: '# backup-rotation\n\nNotes for the backup rotation: check the hosts page, run the steps in sh.\n' });
-  add({ id: 'journal', kind: 'buffer', name: TODAY, x: 2250, y: 640, w: 380, h: 470,
-    text: `# ${TODAY}\n\n- Folders are containers on the canvas. Drag anything by its header into a folder.\n- Each folder is ◻ free, ▦ packed or ❐ stacked: the buttons sit on its tab.\n- Freeze reminder: ((plans#freeze))\n- TODO Drag [[reading]] out of scratch and drop it in canvas-workbench\n- TODO Spread the homelab deck (double-click it), then stack it again\n- DONE Sketch the [[canvas]] layout\n- ` });
+  add({ id: 'journal', kind: 'buffer', name: today(), x: 2250, y: 640, w: 380, h: 470,
+    text: `# ${today()}\n\n- Folders are containers on the canvas. Drag anything by its header into a folder.\n- Each folder is ◻ free, ▦ packed or ❐ stacked: the buttons sit on its tab.\n- Freeze reminder: ((plans#freeze))\n- TODO Drag [[reading]] out of scratch and drop it in canvas-workbench\n- TODO Spread the homelab deck (double-click it), then stack it again\n- DONE Sketch the [[canvas]] layout\n- ` });
   B.edges.push({ id: 'e1', from: 'ops', to: 'build', type: 'spawn' }, { id: 'e2', from: 'ops', to: 'logs', type: 'spawn' },
     { id: 'e4', from: 'ops', to: 'log', type: 'pipe' }, { id: 'e5', from: 'labsh', to: 'hosts', type: 'pipe' });
   B.shapes.push(

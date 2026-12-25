@@ -452,6 +452,7 @@ await section('frames', async () => {
   check('frames: neither file nor buffer targets bypass a migration hold; a scratch with the same id is a separate local draft that survives hiding', heldPaths.refused.every(Boolean) && heldPaths.isolated, heldPaths);
   const setOk = await R.evaluate((t: string) => { const C = window.__canvas; return C.pageSetText(C.S.nodes.h1, t); }, hEdited);
   const replica = await R.evaluate(() => window.__canvas.live.h1?.buf?.text ?? null);
+  await R.evaluate(() => { window.fetch = () => Promise.reject(new TypeError('no network')); });   // a closing page sends its board once more, and its route is gone then
   await R.close({ runBeforeUnload: false });
   const servedH = (await (await api('/api/board')).json()).nodes.h1 || {};
   const R2 = await ctx.newPage(); watchErrors(R2);

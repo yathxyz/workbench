@@ -681,7 +681,7 @@ interface NoteRow {
  * card's previous review, 1-4 again to easy), when it was made, how long it took and the answer mode. cursor is
  * Brain's place for it in the order Brain received it; a review not yet in Brain has none. */
 interface ReviewLine {
-  id: string; card: string; grade: number; reviewed_at: string; duration_ms?: number; mode?: string; cursor?: string;
+  id: string; card: string; grade: number; reviewed_at: string; duration_ms?: number; mode?: string; cursor?: string; received_at?: string;
 }
 
 // ---- the navigator (RG line 3990) and addresses
@@ -744,7 +744,7 @@ interface EdwinBuffer {
 interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
 /* An Edwin frame mounted in a page card (contentWindow and src are never set: they tell it from an iframe). */
 interface EdwinFrame {
-  buffer: EdwinBuffer; focused: boolean; root: HTMLElement; wroot: unknown; sel: EdwinWindow;
+  buffer: EdwinBuffer; focused: boolean; root: HTMLElement; wroot: unknown; sel: EdwinWindow; mini: unknown; prompt: string | null;
   recenter: string | null;
   destroy(): void; point(): number; setPoint(p: number): void; lineTop(pos: number): number | null;
   showBuffer(b: EdwinBuffer): EdwinBuffer;
@@ -836,12 +836,12 @@ interface EdwinFrState {
   pending: Map<string, Promise<unknown>>;
   claimed: Set<string>;
   anchorCache: Record<string, PageAnchor[]>;
-  localAnchors: Record<string, { buf: string; pos: number; label?: string }>;
+  localAnchors: Record<string, { buf: string; pos: number; label?: string; mark?: EdwinMarker }>;   // mark: its place in the replica, through the edits made since
   perf: number[];
   waiters: ((v?: unknown) => void)[];
   downers: Set<() => void>;              // frUnlessDown's waits, ended when edwind is known down
   snapT: Map<string, ReturnType<typeof setTimeout>>; snapMine: Set<string>;
-  moved: Map<string, { to: string; dir: boolean }>;
+  moved: Map<string, { to: string; dir: boolean; reused?: boolean }>;   // reused: another file has the old name now
   hold: Map<string, { buf: string; from: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
 }
 /* An Edwin keymap: key name -> a command designator (a symbol or a procedure) or a prefix keymap. */

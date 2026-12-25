@@ -1,7 +1,7 @@
 import { boardScope } from '../board/persistence';
 import { el } from '../core/dom';
 import { runCommand, type CommandName } from '../shell/view-commands';
-import { isHeldNote, type BrainRecord, type BrainRecordList, type HeldNote } from './brain';
+import { BrainHttpError, isHeldNote, type BrainRecord, type BrainRecordList, type BrainRecordRow, type HeldNote } from './brain';
 import { createHeldNoteEditor } from './held-note';
 import type { BoardView, ViewContext } from './registry';
 import { advanceViewNavigation, viewNavigation } from './switch';
@@ -11,9 +11,11 @@ export const recordTargets = ['brain', 'brain-search', 'held-notes', 'held-note'
 
 const HISTORY_LIMIT = 64;
 type Place = { mode: 'search' | 'held'; q: string; selected: string | null; id: string | null };
-type Snapshot = { place: Place; list: BrainRecordList; record: BrainRecord | null; single: boolean; listError?: string };
+/* gone says why the record that was open is not there any more. */
+type Snapshot = { place: Place; list: BrainRecordList; record: BrainRecord | null; gone: string; single: boolean; listError?: string };
 type Step = 'visit' | 'refresh' | 'back' | 'forward';
 type RecordsSurface = Pick<BoardView, 'hide' | 'dispose'> & {
+  unsaved(): boolean;
   show(targeted: boolean): void;
   prepare(target: JsonObject, request: AbortSignal): Promise<() => void>;
 };
@@ -21,6 +23,7 @@ const emptyPlace = (): Place => ({ mode: 'search', q: '', selected: null, id: nu
 const uuid = (id: unknown) => validBrainId(id) ? id.toLowerCase() : null;
 const sameList = (a: Place, b: Place) => a.mode === b.mode && (a.mode === 'held' || a.q === b.q);
 const samePlace = (a: Place, b: Place) => sameList(a, b) && a.id === b.id;
+const editable = (record: BrainRecord) => isHeldNote(record) && !record.page;
 const title = (record: { id: string; title: string | null }) => record.title || record.id;
 const trust = (value: string) => value === 'owner' ? 'Owner-confirmed' : 'Unconfirmed';
 const widget = <K extends keyof HTMLElementTagNameMap>(tag: K, id: string, text?: string) => {
@@ -66,7 +69,23 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   const past: Place[] = [], future: Place[] = [];
   let snapshot: Snapshot | null = null, pending: AbortController | undefined;
   let noteOpen: string | null = null;
-  const editor = createHeldNoteEditor(editHost, ctx, savedNote);
+  const editor = createHeldNoteEditor(editHost, ctx, savedNote, draftsChanged);
+
+  /* The rows of a list: what Brain gave, and in the held notes a row for each draft whose note is not among them. */
+  function rowsOf(from: Pick<Snapshot, 'place' | 'list' | 'single'> | null): BrainRecordRow[] {
+    const rows = from?.list.records ?? [];
+    if (!from || from.single || from.place.mode !== 'held') return rows;
+    return [...rows, ...editor.drafts().filter(note => !rows.some(row => row.id === note.id)).map(({ id, kind, title, tags, trust, updated_at }) =>
+      ({ id, kind, title, tags, trust, updated_at, snippet: 'Unsaved draft. The list from Brain does not have this note.' }))];
+  }
+
+  function draftsChanged() {
+    const ids = rowsOf(snapshot).map(row => row.id), focused = list.contains(document.activeElement);
+    if (ids.join() === [...list.querySelectorAll('button')].map(row => row.dataset.recordId).join()) return;
+    if (!place.selected || !ids.includes(place.selected)) { place = { ...place, selected: ids[0] ?? null }; ctx.state.write(place); }
+    drawList(); drawChrome();
+    if (focused) markSelection(true);
+  }
 
   function savedNote(note: HeldNote) {
     if (!shown || scope !== boardScope || !snapshot?.record || noteOpen !== uuid(note.id) ||
@@ -105,7 +124,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     back.disabled = past.length === 0;
     forward.disabled = future.length === 0;
     listTitle.textContent = place.mode === 'held' ? 'Held notes' : 'Search results';
-    const count = snapshot?.list.records.length;
+    const count = snapshot ? rowsOf(snapshot).length : undefined;
     const summary = count === undefined ? '' : snapshot!.single ? 'Showing just this record.' : count === 0
       ? (place.mode === 'held' ? 'No held notes found.' : 'No records match this query.')
       : `${count} ${count === 1 ? 'result' : 'results'}`;
@@ -131,7 +150,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
 
   function drawList() {
     list.replaceChildren();
-    for (const record of snapshot?.list.records ?? []) {
+    for (const record of rowsOf(snapshot)) {
       const row = el('li');
       const node = button(title(record), 'wb-records-open', record.id); node.className = 'records-row'; node.dataset.recordId = record.id;
       node.append(meta(record.kind, record.tags, record.trust));
@@ -172,20 +191,22 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
 
   function drawDetail(record: BrainRecord | null, updateEditor = true) {
     const focusedDetail = readout.contains(document.activeElement) || related.contains(document.activeElement);
-    const editing = record && place.mode === 'held' && isHeldNote(record) ? record : null;
+    const editing = record && place.mode === 'held' && isHeldNote(record) && (!record.page || draftOf(record.id)) ? record : null;
     if (!editing || uuid(editing.id) !== noteOpen) closeEditor();
+    const gone = snapshot?.gone ? [el('p', null, snapshot.gone)] : [];
     if (!record) {
-      detail.hidden = true; delete detail.dataset.recordId; readout.replaceChildren(); related.replaceChildren();
+      detail.hidden = !gone.length; delete detail.dataset.recordId; readout.replaceChildren(...gone); related.replaceChildren();
       return;
     }
     detail.hidden = false; detail.dataset.recordId = record.id;
     const heading = widget('h2', 'title', title(record)); heading.tabIndex = -1;
     const revision = el('p', 'records-muted', `Revision ${record.revision} · ${record.updated_at}`);
     const id = el('code', 'records-id', record.id);
-    readout.replaceChildren(heading, meta(record.kind, record.tags, record.trust), revision, id);
+    readout.replaceChildren(heading, meta(record.kind, record.tags, record.trust), revision, id, ...gone);
+    if (record.page) readout.append(el('p', null, 'This note is an HTML page. Brain takes its text from the page, so it cannot be edited here.'));
     if (!editing) {
       readout.append(widget('pre', 'body', record.body));
-      if (isHeldNote(record)) readout.append(button('Edit held note', 'wb-records-edit-held'));
+      if (editable(record)) readout.append(button('Edit held note', 'wb-records-edit-held'));
     }
     related.replaceChildren(linkSection(record, true), linkSection(record, false), recordHistory(record));
     if (editing && updateEditor) {
@@ -193,6 +214,8 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     }
     if (focusedDetail) heading.focus({ preventScroll: true });
   }
+
+  const draftOf = (id: string | null) => editor.drafts().find(note => note.id === id);
 
   async function read(next: Place, request: AbortSignal, refreshList: boolean, identifier?: { scheme: BrainIdScheme; value: string }): Promise<Snapshot> {
     // Exact targets require only their own lookup. A token can see a node
@@ -202,8 +225,19 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
       ? (next.mode === 'held' ? brain.heldNotes(request) : brain.records(next.q, request))
         .then(list => ({ list }), (error: unknown) => ({ error }))
       : null;
-    const record = await lookup;
-    if (record && next.mode === 'held' && !isHeldNote(record)) throw new Error('This record is not a held note.');
+    // The list of a refresh does not depend on the open record: that may be the one that was deleted.
+    // A draft stays within reach, whatever became of its note.
+    const draft = () => next.mode === 'held' ? draftOf(next.id) : undefined;
+    let gone = '', record = lookup && await lookup.catch((error: unknown) => {
+      if (!(refreshList || draft()) || !(error instanceof BrainHttpError) || error.status !== 404) throw error;
+      gone = 'This record is gone: Brain has none with this id that Workbench may read.';
+      return null;
+    });
+    if (record && next.mode === 'held' && !isHeldNote(record)) {
+      if (!refreshList && !draft()) throw new Error('This record is not a held note.');
+      gone = 'This record is gone from the held notes: its text comes from a file now.'; record = null;
+    }
+    if (gone) record = draft() ?? null;
     const loaded = await listing;
     const cached = scope === boardScope && snapshot && !snapshot.single && sameList(snapshot.place, next) ? snapshot.list : null;
     let list = loaded && 'list' in loaded ? loaded.list : cached;
@@ -219,8 +253,9 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     }
     const id = record ? record.id.toLowerCase() : null;
     const preferred = identifier ? id : next.selected;
-    const selected = list.records.some(row => row.id === preferred) ? preferred : list.records[0]?.id ?? null;
-    return { list, record, place: { ...next, id, selected }, single, listError };
+    const rows = rowsOf({ place: next, list, single });
+    const selected = rows.some(row => row.id === preferred) ? preferred : rows[0]?.id ?? null;
+    return { list, record, gone, place: { ...next, id, selected }, single, listError };
   }
 
   function push(stack: Place[], from: Place) {
@@ -272,7 +307,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     const id = uuid(target.id);
     if (!id) throw new Error('Expected the full Brain record ID.');
     const mode = target.kind === 'brain' ? 'search' : 'held';
-    const selected = mode === base.mode && snapshot?.list.records.some(row => row.id === id) === false ? base.selected : id;
+    const selected = mode === base.mode && snapshot && !rowsOf(snapshot).some(row => row.id === id) ? base.selected : id;
     return { ...base, mode, selected, id };
   }
 
@@ -288,8 +323,8 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   }
 
   function move(delta: number) {
-    const records = snapshot?.list.records;
-    if (!records?.length) return;
+    const records = rowsOf(snapshot);
+    if (!records.length) return;
     supersede();
     const index = records.findIndex(row => row.id === place.selected);
     const row = records[index < 0 ? (delta > 0 ? 0 : records.length - 1) : Math.max(0, Math.min(records.length - 1, index + delta))];
@@ -297,7 +332,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
     ctx.state.write(place); markSelection(true);
   }
 
-  const hasRows = () => !!snapshot?.list.records.length;
+  const hasRows = () => rowsOf(snapshot).length > 0;
   const command = (name: CommandName, doc: string, action: () => unknown, when: (() => unknown) | undefined, ...keys: string[]) => {
     commands.register(name, `Records: ${doc}`, action, undefined, when, 'records');
     for (const key of keys) commands.bind('records', key, name);
@@ -318,13 +353,13 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   command('wb-records-next', 'select the next result', () => move(1), hasRows, 'j', '<down>');
   command('wb-records-previous', 'select the previous result', () => move(-1), hasRows, 'k', '<up>');
   commands.register('wb-records-open', 'Records: open the selected result', id => {
-    const row = snapshot?.list.records.find(r => r.id === (id ?? place.selected));
+    const row = rowsOf(snapshot).find(r => r.id === (id ?? place.selected));
     if (row) return navigate({ ...place, selected: row.id, id: row.id }, 'visit');
   }, { optional: 'string' }, hasRows, 'records');
   commands.bind('records', 'RET', 'wb-records-open');
   command('wb-records-edit-held', 'open the current held note in the editor', () => {
-    if (snapshot?.record && isHeldNote(snapshot.record)) return navigate(targetPlace(place, { kind: 'held-note', id: snapshot.record.id }), 'visit');
-  }, () => place.mode !== 'held' && snapshot?.record && isHeldNote(snapshot.record), 'e');
+    if (snapshot?.record && editable(snapshot.record)) return navigate(targetPlace(place, { kind: 'held-note', id: snapshot.record.id }), 'visit');
+  }, () => place.mode !== 'held' && snapshot?.record && editable(snapshot.record), 'e');
   command('wb-records-save', 'save the current held note', () => editor.save(), () => editor.canSave(), 'C-s', 's');
   for (const outbound of [true, false]) {
     const direction = outbound ? 'outbound' : 'inbound', action = `wb-records-follow-${direction}` as const;
@@ -340,7 +375,7 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
   }
 
   return {
-    prepare,
+    prepare, unsaved: () => editor.drafts().length > 0,
     show(targeted: boolean) {
       useBoard(); shown = true; pane.hidden = false;
       if (!targeted) { query.value = place.q; void navigate(place, 'refresh'); }
@@ -361,6 +396,7 @@ export const recordsView: BoardView = {
   mount(element, context) { mounted = mountRecords(element, context); },
   show(targeted = false) { mounted?.show(targeted); },
   prepare(target, signal) { return mounted!.prepare(target, signal); },
+  unsaved() { return mounted?.unsaved() ?? false; },
   hide() { mounted?.hide(); },
   dispose() { mounted?.dispose(); mounted = undefined; },
 };

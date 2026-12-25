@@ -3,6 +3,7 @@ import { appPath } from '../core/urls';
 // There is deliberately no CDN, data: or blob: source for script or style in the frame.
 export const ARTIFACT_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; webrtc 'block'; base-uri 'none'; form-action 'none'; img-src data: blob:; media-src data: blob:; font-src data: blob:";
 const PIN_LIMIT = 8, ASSET_BYTES = 1 << 20, INLINE_CHARS = 16 << 20, CACHE_ENTRIES = 32, FETCHES = 16;
+const ROOT_ATTRIBUTES = 256;   // of the html tag that are kept
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const cdnPath = /^https:\/\/cdn\.jsdelivr\.net\/npm\/(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@([0-9A-Za-z.+-]+)(?:\/[A-Za-z0-9_-][A-Za-z0-9._~+@-]*)+$/;
 const exactVersion = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
@@ -45,7 +46,9 @@ export function readArtifactHtml(source: string): HTMLHtmlElement {
   if (match) {
     const holder = doc.createElement('template');
     holder.innerHTML = `<i${match[1]}></i>`;
-    for (const attr of Array.from(holder.content.firstElementChild!.attributes)) root.setAttributeNode(attr.cloneNode() as Attr);
+    // Each one is compared with all before it, so a tag with very many would stop the page.
+    const { attributes } = holder.content.firstElementChild!;
+    for (let i = 0; i < Math.min(attributes.length, ROOT_ATTRIBUTES); i++) root.setAttributeNode(attributes[i].cloneNode() as Attr);
   }
   return root;
 }

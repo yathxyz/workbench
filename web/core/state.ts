@@ -21,7 +21,8 @@ export const camBack: Cam[] = [], camFwd: Cam[] = [];
 export const viewport = $('#viewport')!, world = $('#world')!, framesEl = $('#frames')!, nodesEl = $('#nodes')!;
 export const edgesSvg = $<SVGSVGElement>('#edges')!, inkWorld = $<SVGSVGElement>('#ink-world')!, inkLive = $<SVGSVGElement>('#ink-live')!, shapesSvg = $<SVGSVGElement>('#shapes')!;
 export const VW = () => viewport.clientWidth || innerWidth, VH = () => viewport.clientHeight || innerHeight;  // the side pane narrows the canvas
-export const TODAY = (d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)(new Date());
+// The day it is now, asked each time: a tab stays open past midnight.
+export function today(): string { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 export const clean: (name?: string | null) => string = name => String(name || '').replace(/[\/›#@]/g, '-').trim() || 'node';
 
 // ------------------------------------------------------------------ tree helpers

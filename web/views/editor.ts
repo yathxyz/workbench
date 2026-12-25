@@ -1,6 +1,6 @@
 import { ask } from '../board/connection';
 import { $, el } from '../core/dom';
-import { FR, pathOf, S, TODAY } from '../core/state';
+import { FR, pathOf, S, today } from '../core/state';
 import { bufferAddress, fmtAddr } from '../pages/address';
 import { frBufNow, frDown, type TextRef } from '../pages/edwin';
 import { findPage, openPage } from '../pages/links';
@@ -28,7 +28,7 @@ export function edEnsure() {
   const saved = context.state.read()?.page;
   const restored = typeof saved === 'string' ? S.nodes[saved] : null;
   const n = ED.node && S.nodes[ED.node.id] === ED.node ? ED.node : restored?.kind === 'buffer' ? restored
-    : S.nodes[S.edPage!] || findPage(TODAY) || sortPages(pages())[0];
+    : S.nodes[S.edPage!] || findPage(today()) || sortPages(pages())[0];
   if (n?.kind === 'buffer') void edLoad({ kind: 'page', id: n.id }, n, current?.kind === 'page' && current.id === n.id ? position : undefined).catch(() => {});
   else edEmpty();
 }

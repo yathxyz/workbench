@@ -67,6 +67,13 @@ export function strokeWorldPts(s: Stroke): [number, number, number?][] {
   if (s.aid) { const t = lineTopBody(o.id, s.aid); if (t == null) return []; dy += HDR + t; }
   return s.pts.map(([x, y]) => [x + o.x, y + dy]);
 }
+// The anchor AID is kept, so the stroke belongs to its line, whose top was at TOP when it was drawn. Until then it is the
+// card's: a stroke on the board with an anchor that nobody has could not be drawn.
+function strokeOnLine(id: string, aid: string, top: number | null) {
+  const s = S.strokes.find(x => x.id === id); if (!s || s.aid || top == null) return;
+  s.pts = s.pts.map(([x, y, p]) => [x, y - HDR - top, p]); s.aid = aid; delete s._d;
+  renderInk(s.owner); dirty();
+}
 export function commitStroke(pts: [number, number, number][], sim: boolean, size: number): void {
   if (pts.length < 2) pts.push([pts[0][0] + 0.5, pts[0][1] + 0.5, pts[0][2]]);
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
@@ -75,13 +82,16 @@ export function commitStroke(pts: [number, number, number][], sim: boolean, size
   const node = nodeAt(cx, cy);
   const sc = w2s(cx, cy), vr = viewport.getBoundingClientRect();
   const pos = node && node.kind === 'buffer' && cy > node.y + HDR ? pagePosAt(node, sc.x + vr.left, sc.y + vr.top) : null;
-  if (node && node.kind === 'buffer' && pos != null && (FR.on || !node.buf)) {   // a file page's anchors are edwind's
+  if (node && node.kind === 'buffer' && pos != null && (FR.on ? FR.online : !node.buf)) {   // a file page's anchors are edwind's: none while it is away
     // Anchor to the line under the stroke's centre so the ink follows the text through edits and scrolling: a shared
     // marker at the line start (R9.12) drawn at the frame's line top, or the read-only page's own anchor.
     const aid = 'ink-' + s.id, text = pageText(node), ls = text.lastIndexOf('\n', pos - 1) + 1;
-    if (FR.on) frAnchorAdd(node, ls, null, aid); else roAnchorAdd(node, ls, null, aid);
+    Object.assign(s, { owner: node.id, pts: pts.map(([x, y, p]) => [x - node.x, y - node.y, p]) });
+    S.strokes.push(s); renderInk(s.owner); dirty();
+    if (FR.on) frAnchorAdd(node, ls, null, aid, () => strokeOnLine(s.id, aid, top)); else roAnchorAdd(node, ls, null, aid);
     const top = lineTopBody(node.id, aid);
-    Object.assign(s, { owner: node.id, aid, pts: pts.map(([x, y, p]) => [x - node.x, y - node.y - HDR - top!, p]) });
+    if (!FR.on) strokeOnLine(s.id, aid, top);
+    return;
   } else if (node) {
     Object.assign(s, { owner: node.id, pts: pts.map(([x, y, p]) => [x - node.x, y - node.y, p]) });
   } else {

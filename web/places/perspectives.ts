@@ -8,7 +8,7 @@ import { addNode } from '../canvas/nodes';
 import { adopt, clearLayoutUndo } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
 import { $, el, uid } from '../core/dom';
-import { BOOTED, frameList, live, nodeList, S, TODAY } from '../core/state';
+import { BOOTED, frameList, live, nodeList, S, today } from '../core/state';
 import { fsCommonDir, fsFrameFor, fsIdent, type FsIdent, hostFrames, hostRes } from './filesystem';
 import { FOCUS, focusHide } from './focus';
 import { ovlHide, ovlNodes, ringNote } from './ring';
@@ -156,7 +156,7 @@ export function perspChip() {
 export function registerPerspectives(): void {
   viewCommands.register('wb-persp-link-from', 'Perspective: links from a page (the MOC view)…', () =>
     askName('Root page or note', PERSP.linkRoot || (n0()?.kind === 'buffer' ? n0()!.name : ''), v => linkPerspFrom(v.trim())));
-  viewCommands.register('wb-journal-today', 'Journal: today', () => { journalOpen(TODAY); });
+  viewCommands.register('wb-journal-today', 'Journal: today', () => { journalOpen(today()); });
   viewCommands.register('wb-journal-next-day', 'Journal: next day', () => { journalStep(1); });
   viewCommands.register('wb-journal-previous-day', 'Journal: previous day', () => { journalStep(-1); });
   viewCommands.register('wb-persp-rebuild', 'Perspective: rebuild the derived folders', perspRebuild, undefined, () => perspCur() !== 'manual');

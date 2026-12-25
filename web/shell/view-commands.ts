@@ -3,8 +3,9 @@ import { toast } from './chrome';
 import { installKeyHelp } from './describe';
 import { callCommand, keymap } from './host-keys';
 import { prepareMailHtml, type PreparedMail } from '../cards/mail';
+import { $, el } from '../core/dom';
 import { editorLayout } from '../views/editor-layout';
-import { LayoutMail, type MailInfo } from '../views/layout-mail';
+import { LayoutMail, MAIL_INFO_TEXT, mailLabel, type MailInfo } from '../views/layout-mail';
 import { mapViews, viewById, watchViews, type BoardView } from '../views/registry';
 import { openView, openViewOn, VIEW, viewNavigation } from '../views/switch';
 
@@ -269,7 +270,6 @@ function decodeTarget(L: EdwinLisp, target: unknown): JsonObject {
 // A message's headers for wb-show-mail-html: at most these four, each one string as Edwin's
 // notmuch-show-html-part bounds them. They stay hostile text; the pane escapes and clips them.
 const MAIL_INFO_KEYS = { subject: 'subject', from: 'from', date: 'date', 'message-id': 'messageId' } as const;
-const MAIL_INFO_TEXT = 1024;
 function decodeMailInfo(L: EdwinLisp, info: unknown): MailInfo {
   const bad = (why: string): never => L.signal('user-error', 'wb-show-mail-html: ' + why);
   const result = { subject: '', from: '', date: '', messageId: '' }, seen = new Set<string>();
@@ -288,6 +288,16 @@ function decodeMailInfo(L: EdwinLisp, info: unknown): MailInfo {
     info = info.cdr;
   }
   return result;
+}
+
+// F-A65: a mail that comes when its reader is elsewhere is offered, once no dialog is open. Only the
+// newest one waits for that.
+let waiting = new AbortController();
+function offerMail(info: MailInfo, show: () => void): void {
+  waiting.abort(); waiting = new AbortController();
+  const dialog = $('dialog:modal');
+  if (dialog) dialog.addEventListener('close', () => offerMail(info, show), { once: true, signal: waiting.signal });
+  else toast(el('bdi', null, mailLabel(info)), 30_000, ['Show mail', show]);
 }
 
 const viewIds: AskChoices = { read: () => mapViews(v => v.id), watch: watchViews };
@@ -313,7 +323,7 @@ export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
     });
   Ed.defineKey(keymap('extended'), extendedKeys('wb-open-view'), L.intern('wb-open-view'));
   L.D('wb-show-mail-html', 'HTML INFO', 'Show the HTML mail part HTML in an Editor layout tab, with no script and no network, and its links listed beside it. ' +
-    'INFO is an alist of subject, from, date and message-id strings. The tab is in memory only. Return #t when dispatched; signal user-error if HTML cannot be shown.', args => {
+    'INFO is an alist of subject, from, date and message-id strings. The tab is in memory only. When no Edwin frame has the focus, it asks in its minibuffer or for a key, or a dialog is open, the mail is offered in a notice instead. Return #t when dispatched; signal user-error if HTML cannot be shown.', args => {
     const [html, info] = args;
     if (args.length !== 2 || typeof html !== 'string') return L.signal('user-error', 'wb-show-mail-html expects an HTML string and an INFO alist');
     const fields = decodeMailInfo(L, info);
@@ -321,7 +331,10 @@ export function installViewCommands(L: EdwinLisp, Ed: EdwinApi): void {
     try { mail = prepareMailHtml(html); } catch (e) { return L.signal('user-error', e instanceof Error ? e.message : String(e)); }
     const page = new LayoutMail(mail, fields);
     // As wb-open-view: a request from synchronous Scheme. openViewOn displays any failure.
-    void openViewOn('editor-layout', () => editorLayout.showMail(page)).catch(() => page.close());
+    const show = () => void openViewOn('editor-layout', () => editorLayout.showMail(page)).catch(() => page.close());
+    const host = document.hasFocus() ? document.activeElement?.closest('.edwin-frame') : null, frame = host && Ed.E.frames.find(f => f.root === host);
+    if (frame && !frame.mini && frame.prompt == null && !$('dialog:modal, .overlay:not([hidden])')) show();
+    else offerMail(fields, show);
     return true;
   });
   const runtime = { L, Ed };

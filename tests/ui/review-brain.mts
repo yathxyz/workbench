@@ -20,8 +20,8 @@ export class ReviewBrain {
   /* Every POST body's reviews, answered or not, and how many reads of each route. */
   posts: ReviewLine[][] = []; reads = { cards: 0, decks: 0, reviews: 0 };
   /* Brain out of reach: reads and writes answer brain-unavailable; writesDown, writes only; decksDown and
-     reviewsDown, that read only. */
-  down = false; writesDown = false; decksDown = false; reviewsDown = false;
+     reviewsDown, that read only; downAfter, reads of reviews after that cursor or a later one. */
+  down = false; writesDown = false; decksDown = false; reviewsDown = false; downAfter = Infinity;
   /* Answers the next POST with a 200 HTML page (a sign-in page after a redirect), storing nothing. */
   htmlOnce = false;
   /* Answers every read of reviews with this cursor instead of the page's last. */
@@ -33,6 +33,8 @@ export class ReviewBrain {
   /* Stores the next POST, waits for this promise and then drops the connection, so its answer is lost. While it waits
      the request is in flight, and the page sends nothing else. */
   loseAnswer: Promise<void> | undefined;
+  /* The next read of reviews is answered with what is there now, but only once this promise ends. */
+  holdReviews: Promise<void> | undefined;
   /* Called before cards are answered: a section can hold the view while it loads. */
   beforeCards: () => Promise<void> = async () => {};
   next = 1;
@@ -59,11 +61,13 @@ export class ReviewBrain {
     await p.route(at('reviews'), async r => {
       if (r.request().method() !== 'POST') {
         this.reads.reviews++;
-        if (this.down || this.reviewsDown) return answer(r, UNAVAILABLE);
         const q = new URL(r.request().url()).searchParams, after = Number(q.get('after') ?? 0), limit = Number(q.get('limit') ?? 100);
+        if (this.down || this.reviewsDown || after >= this.downAfter) return answer(r, UNAVAILABLE);
         this.afters.push(q.get('after') ?? '0');
         const page = this.reviews.filter(x => Number(x.cursor) > after).slice(0, limit);
-        return answer(r, { status: 200, body: { reviews: page, cursor: this.stallCursor ?? page.at(-1)?.cursor ?? String(after) } });
+        const hold = this.holdReviews, cursor = this.stallCursor ?? page.at(-1)?.cursor ?? String(after);
+        if (hold) { this.holdReviews = undefined; await hold; }
+        return answer(r, { status: 200, body: { reviews: page, cursor } });
       }
       const sent: ReviewLine[] = r.request().postDataJSON().reviews;
       this.posts.push(sent);
@@ -86,8 +90,8 @@ export class ReviewBrain {
 }
 
 // The review view in a page of its own, and the ways a section drives it.
-export async function reviewPage(before?: (p: Page) => Promise<unknown>): Promise<Page> {
-  const p = await newDaemonPage({ isolated: true });
+export async function reviewPage(before?: (p: Page) => Promise<unknown>, timezoneId?: string): Promise<Page> {
+  const p = await newDaemonPage({ isolated: true, timezoneId });
   await before?.(p);
   await p.goto(ORIGIN + '/');
   await p.waitForFunction(() => window.__canvas?.BOOTED);
