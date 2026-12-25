@@ -996,7 +996,7 @@ async fn a_closing_record_is_shown_until_its_owner_has_read_it() {
     let list = web.req("GET", "/api/finished").send().await;
     assert_eq!(list.status, 200, "{}", list.json());
     let row = |id: &str, name: &str, apart: bool| {
-        json!({"id": id, "at": UPDATED, "number": null, "name": name, "result": "The map loads.",
+        json!({"id": id, "at": UPDATED, "number": null, "name": name, "summary": [], "result": "The map loads.",
             "needs": "Grey or blue?", "open": "", "text": CLOSING, "apart": apart})
     };
     let rows = json!([row(ID, "harbour", false), row(HELD_ID, "choir", true)]);
