@@ -266,7 +266,8 @@ export function registerConnection(): void {
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
   addEventListener('beforeunload', e => {
-    if (frWarnBeforeUnload() || keptWarnBeforeUnload() || (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
+    const leaving = SAVE.leaving; SAVE.leaving = false;   // a page that stays asks again next time
+    if (frWarnBeforeUnload(leaving) || keptWarnBeforeUnload() || (!leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
       e.preventDefault(); e.returnValue = '';
     }
   });

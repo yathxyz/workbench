@@ -14,9 +14,12 @@ await section('Closing a tab with words edwind has not got', async () => {
   let away = false;
   const stop = async () => { away = true; await harnessCtl('stop edit'); }, start = async () => { if (away) { away = false; await harnessCtl('start edit'); } };
   const online = (p: Page) => until(() => p.evaluate(() => window.__perf?.frame?.online), 30000);
-  const type = async (p: Page, words: string) => {
+  const show = async (p: Page) => {
     await p.evaluate(id => window.__canvas.jumpNode(window.__canvas.S.nodes[id], 1), id);
-    await until(() => p.evaluate(id => !!window.__canvas.live[id]?.frame, id));
+    if (!await until(() => p.evaluate(id => !!window.__canvas.live[id]?.frame, id))) throw new Error('the card has no editor: ' + await p.evaluate(id => { const { live, FR, S } = window.__canvas, L = live[id]; return JSON.stringify({ buf: L?.buf?.id, version: L?.buf?.sver, opening: !!L?.open, held: FR.hold.has(id), online: FR.online, cam: S.cam }); }, id));
+  };
+  const type = async (p: Page, words: string) => {
+    await show(p);
     await p.locator(`.node[data-id="${id}"] .edwin-frame .ln`).first().click();
     await until(() => p.evaluate(() => !!document.activeElement?.closest('.edwin-frame')));
     await p.keyboard.press('Shift+G'); await p.keyboard.press('Shift+A'); await p.keyboard.type(words); await p.keyboard.press('Escape');
@@ -26,7 +29,7 @@ await section('Closing a tab with words edwind has not got', async () => {
   try {
     await online(p); await until(() => p.evaluate(() => Object.values<BoardNode>(window.__canvas.S.nodes).every(n => n.kind !== 'buffer' || n.buf)), 30000);
     id = await p.evaluate(() => window.__canvas.addNode({ kind: 'buffer', name: 'n96-page', x: 27000, y: 21000, w: 480, h: 340, text: 'on the disk' }).id);
-    const buf = await until(() => p.evaluate(id => (window.__canvas.S.nodes[id] as PageNode).buf || null, id), 15000) as string; await settled(p);
+    const buf = await until(() => p.evaluate(id => (window.__canvas.S.nodes[id] as PageNode).buf || null, id), 15000) as string; await settled(p); await show(p);
     const file = () => fs.readFileSync(path.join(H.notesDir, buf), 'utf8');
 
     await stop(); await until(() => p.evaluate(() => window.__perf?.frame?.online === false), 30000);
@@ -40,6 +43,11 @@ await section('Closing a tab with words edwind has not got', async () => {
     await stop(); await until(() => p.evaluate(() => window.__perf?.frame?.online === false), 30000);
     await type(p, ' and typed before closing'); await settled(p);
     let asked = 0; p.on('dialog', d => { asked++; void d.accept(); });
+    // The same tab with nothing waiting: a second one, opened while edwind is away.
+    const idle = await context.newPage(); let askedIdle = 0; idle.on('dialog', d => { askedIdle++; void d.accept(); });
+    await idle.goto(ORIGIN + '/'); await until(() => idle.evaluate(() => window.__canvas?.BOOTED && window.__canvas.FR.tried && !window.__canvas.FR.online), 30000); await idle.mouse.click(5, 5); await settled(idle);
+    const idleClosed = idle.waitForEvent('close'); await idle.close({ runBeforeUnload: true }); await idleClosed;
+    check('N96: closing a tab without such words asks nothing while edwind is away', !askedIdle, askedIdle);
     const checkpoint = await p.evaluate(buf => { const b = window.Ed.sync.buffers.get(buf)!; return { unsent: (b.queue?.length || 0) + (b.inflight ? 1 : 0) }; }, buf);
     const closed = p.waitForEvent('close'); await p.close({ runBeforeUnload: true }); await closed;
     await start(); p = await load(); await online(p);

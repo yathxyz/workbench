@@ -426,14 +426,12 @@ function frStateChanged(s: string) {
   document.body.classList.toggle('edit-off', FR.ready && !FR.online);
   statusRender();
 }
+const frUnsent = (): boolean => [...FR.Ed!.sync.buffers.values()].some(b => b.inflight || b.queue?.length);
 function frCheckpoint(): boolean {
   if (!FR.ready) return true;
   const sync = FR.Ed!.sync, key = frRecoveryKey;
   // Without a board identity we can warn, but must not serialize a recoverable record.
-  if (!key) {
-    for (const b of sync.buffers.values()) if (b.inflight || b.queue?.length) return false;
-    return true;
-  }
+  if (!key) return !frUnsent();
   const pending = sync.exportPending();
   // 0.9 exports the writer handoff together with the queues. Never split the two.
   if ((Array.isArray(pending) ? pending : pending.buffers).length) return frSession.set(key, JSON.stringify(pending));
@@ -441,10 +439,14 @@ function frCheckpoint(): boolean {
   frSession.del(key); return true;
 }
 
-export function frWarnBeforeUnload(): boolean {
+// LEAVING: the program itself loads the page again.
+export function frWarnBeforeUnload(leaving: boolean): boolean {
+  leaving ||= frEpochCheckpoint !== undefined;
   const safe = frEpochCheckpoint ?? frCheckpoint();
   frEpochCheckpoint = undefined; // A canceled reload must check the live state next time.
   if (!safe) return true;
+  // The checkpoint is this tab's own: a reload finds it, but closing the tab takes it along.
+  if (!leaving && FR.ready && !FR.online && frUnsent()) return true;
   for (const ref of frScratch.values()) {
     const b = ref.deref();
     if (b?.modified && !b.shared) return true;
@@ -458,7 +460,7 @@ function frEpoch() {
   frEpochCheckpoint = frCheckpoint();
   toast('The editor image changed: reloading');
   if (changed()) save();
-  setTimeout(() => location.reload(), 600);
+  setTimeout(() => { frEpochCheckpoint ??= frCheckpoint(); location.reload(); }, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),
 // not a persistent canvas card.
