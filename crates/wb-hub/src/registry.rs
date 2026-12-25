@@ -516,7 +516,7 @@ impl Registry {
     }
 
     /// Stop new creators, then fence any write already past the second routing
-    /// check. The next hub may take hub.lock as soon as shutdown returns.
+    /// check. The next hub takes hub.lock when this process is gone.
     pub async fn stop(&self) -> Vec<Tx> {
         let senders = {
             let mut inner = lock(&self.inner);

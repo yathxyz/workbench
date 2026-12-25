@@ -61,6 +61,9 @@ await section('Edwin grep and recent Store files without cards', async () => {
       await command('wb-consult-grep'); await ask.fill(q); await ask.press('Enter');
       await page.getByPlaceholder(/^Edwin grep/).waitFor();
     };
+    const recent = async () => {
+      await command('wb-consult-recent-file'); await page.getByPlaceholder(/^Recent files/).waitFor();
+    };
     await grep();
     const diskRow = rows.filter({ hasText: 'edwind file' }).filter({ hasText: `${file}:2:19` });
     const storeRow = rows.filter({ hasText: 'Edwin Store' }).filter({ hasText: `${file}:2:3` });
@@ -103,7 +106,7 @@ await section('Edwin grep and recent Store files without cards', async () => {
     check('Selecting the second same-line match visits that exact file and point without a canvas card',
       JSON.stringify(await page.evaluate(() => Object.keys(window.__canvas.S.nodes).sort())) === JSON.stringify(initialCards));
 
-    await command('wb-consult-recent-file');
+    await recent();
     const saved = rows.filter({ hasText: file });
     check('Recent files retain Edwin’s visit order rather than sorting names; the saved-only file stays a Store choice',
       await rows.first().locator('.l').innerText() === 'zz-visited-later.md' && await rows.nth(1).locator('.l').innerText() === last &&
@@ -114,7 +117,7 @@ await section('Edwin grep and recent Store files without cards', async () => {
       f.buffer.text.startsWith('local unsaved changes')), local);
     check('A visiting Store file opens the real local buffer, including its unsaved text',
       await page.locator('body').getAttribute('data-view') === 'image');
-    await command('wb-consult-recent-file');
+    await recent();
     check('An explicit local file visit moves it to the front of Edwin’s recent list', await rows.first().locator('.l').innerText() === last);
     await input.press('Escape');
 
@@ -129,7 +132,7 @@ await section('Edwin grep and recent Store files without cards', async () => {
     await page.locator('#toast').filter({ hasText: /closed or changed identity/ }).waitFor();
     check('A closed hit cannot visit a new buffer with its old display name', !await page.evaluate(() => window.Ed.E.frames.some(f =>
       !f.root.closest('[hidden], [inert]') && f.buffer.text === 'replacement, not the choice')));
-    await command('wb-consult-recent-file'); await page.evaluate(key => window.Ed.Store.del(key), file);
+    await recent(); await page.evaluate(key => window.Ed.Store.del(key), file);
     await saved.click(); await page.locator('#toast').filter({ hasText: /No longer in the Edwin Store/ }).waitFor();
     check('A vanished Store key does not fall back to the same-spelled server file',
       await page.locator('body').getAttribute('data-view') === 'image' && fs.readFileSync(path.join(H.notesDir, file), 'utf8') === diskText);

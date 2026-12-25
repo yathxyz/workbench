@@ -54,7 +54,7 @@ fn fixture(pause: &str) -> Hub {
 case " $* " in
     *' worktree {pause} '*)
         if [ '{pause}' = add ]; then "$0.real" "$@" || exit $?; fi
-        sleep 60 &
+        sleep 600 &
         printf '%s %s\n' "$$" "$!" > "$0.started"
         wait
         if [ '{pause}' = add ]; then exit 0; fi ;;
@@ -205,14 +205,22 @@ esac"#;
 
 #[cfg(debug_assertions)]
 #[test]
-fn initial_task_transaction_rolls_back_worktree_before_refusing_creation() {
-    // Fail the task alone, the task with a following policy, or that second policy write.
-    for (fail_at, with_policy) in [("1", false), ("1", true), ("2", true)] {
+fn initial_events_roll_back_worktree_before_refusing_creation() {
+    // Fail the task alone, the task with a following policy, that second policy write, or a
+    // policy without a task.
+    for (fail_at, with_task, with_policy) in [
+        ("1", true, false),
+        ("1", true, true),
+        ("2", true, true),
+        ("1", false, true),
+    ] {
         let hub = fixture_with_git(HOLD_ROLLBACK, &[("WB_HUB_TEST_FAIL_WRITE_AT", fail_at)]);
         let path = hub.dir.join("home-wt/topic");
         let mut c = hub.connect();
         let mut req = open(&hub, "stub");
-        req["spawn"]["task"] = json!("issue 44");
+        if with_task {
+            req["spawn"]["task"] = json!("issue 44");
+        }
         if with_policy {
             req["spawn"]["policy"] = policy();
         }
@@ -247,20 +255,17 @@ fn initial_task_transaction_rolls_back_worktree_before_refusing_creation() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn failed_initial_policy_without_task_keeps_faulted_session_and_owned_worktree() {
+fn failed_spawn_record_keeps_faulted_session_and_owned_worktree() {
     let hub = fixture_with_git("", &[("WB_HUB_TEST_FAIL_WRITE_AT", "1")]);
     let mut c = hub.connect();
-    let mut req = open(&hub, "stub");
-    req["spawn"]["policy"] = policy();
-    let opened = c.ok(req);
+    let opened = c.ok(open(&hub, "stub"));
     assert_eq!(opened["new"], true);
-    let summary = c.summary("managed");
-    assert_eq!(summary["alive"], false);
-    assert_eq!(summary["fault"]["code"], "journal_write");
-    assert!(summary["acp"].get("policy").is_none());
+    let summary = c.summary_until("managed", "faulted and dead", |s| {
+        s["fault"]["code"] == "journal_write" && s["alive"] == false
+    });
     assert_managed(&hub, &summary);
     assert!(hub.journal("managed").is_empty());
-    assert!(hub.record("stub").is_empty());
+    assert!(hub.received("stub").is_empty());
 
     // A stale ownership record cannot remove a registered checkout.
     c.ok(json!({"t":"acp.remove_worktree", "sid":"managed"}));

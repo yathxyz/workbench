@@ -15,5 +15,6 @@ ui.overrideAttrs (old: {
     load_pids=""
     for i in $(seq "$n"); do yes >/dev/null & load_pids="$load_pids $!"; done
     trap 'kill $load_pids 2>/dev/null || true; wait || true' EXIT
+    export WB_UI_ONCE=1   # a trial counts every failure
   '' + old.buildCommand;
 })

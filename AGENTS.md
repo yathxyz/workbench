@@ -25,8 +25,10 @@ Never pick an `F-A` or `N` number yourself. Ask the orchestrator if you need one
 
 - Add a new check as `tests/ui/sections/NNNN-short-name.mts`. Section files run one at a time in filename order.
 - Pick any unused four-digit prefix after the checks it depends on and below 9000. Prefixes 9000 and up are for checks that must run last.
-- A duplicate prefix, a misnamed section file, or a section file that throws while loading fails the run.
+- A duplicate prefix, a misnamed section file, or a section file that does not load fails the run.
 - Put state shared between sections on the exported `state` object in `tests/ui/shared.mts`.
+- A whole run repeats a failed section alone, once. One that then passes does not fail the check, but the end of the log names it as failed once: look at it, do not drop it.
+- A section that needs what earlier ones left cannot be repeated. Reading `state` notes that by itself; for anything else, call `needsEarlier('what')`.
 - Give a wait no short limit of its own: the machine may be busy, and a limit only ends a hang. A check of speed takes the quickest of several runs.
 - `await settled(page)` throws when the board is not saved. In a `finally`, use `await tidied(page)`, which records it and goes on.
 - Use `await shot(page, 'name')` to write `name.png` to the `ui` flake check's output.

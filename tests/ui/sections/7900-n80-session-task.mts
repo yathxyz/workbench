@@ -70,7 +70,7 @@ await section('N80', async () => {
       await report('link', { task: text }, 'note');
       const literal = await until(async () => await taskValue.evaluate(e => !e.childElementCount && e.textContent) === text
         && await row('link').locator('.mesh-task').evaluate(e => !e.childElementCount && e.textContent) === text);
-      check('N80: free text stays literal in the row and in Details: ' + text, literal);
+      check('N80: free text stays literal in the row and in Details: ' + text.replace(https, 'https://…'), literal);
     }
 
     if (state.STUB) {

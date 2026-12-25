@@ -40,9 +40,9 @@ pub(super) struct Event {
     /// The prompt, the last assistant message, or the message of a request or note.
     pub text: Option<String>,
     pub tool: Option<Tool>,
-    /// The id of the call that starts or ends.
+    /// The id of the call that starts or ends, or that a permission is asked for.
     pub call: Option<String>,
-    /// What a call that starts does, on one line.
+    /// What a call does that starts or asks for a permission, on one line.
     pub doing: Option<String>,
     /// The worker that a call starts, or has started.
     pub starts: Option<Starts>,
@@ -266,6 +266,10 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
             input: p.get("tool_input").and_then(input_excerpt),
         })
     };
+    let doing = |ev: &Event| {
+        let input = p.get("tool_input").unwrap_or(&Value::Null);
+        says(&ev.tool.as_ref()?.name, input, ev.cwd.as_deref())
+    };
     match squash(name.unwrap_or_default()).as_str() {
         "sessionstart" => {
             ev.kind = ObsKind::Start;
@@ -280,18 +284,16 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
             ev.kind = ObsKind::ToolStart;
             ev.call = text(p, "tool_use_id");
             ev.tool = tool();
-            ev.doing = ev.tool.as_ref().and_then(|t| {
-                let input = p.get("tool_input").unwrap_or(&Value::Null);
-                says(&t.name, input, ev.cwd.as_deref())
-            });
+            ev.doing = doing(ev);
             ev.starts = starts(p);
             ev.tail = tool_tail(ev.tool.as_ref());
         }
         "posttooluse" => {
             ev.kind = ObsKind::ToolEnd;
             ev.call = text(p, "tool_use_id");
+            ev.tool = tool();
             ev.starts = starts(p);
-            ev.tail = tool().map(|t| t.name).unwrap_or_default();
+            ev.tail = ev.tool.as_ref().map(|t| t.name.clone()).unwrap_or_default();
             ev.stops = stops(p);
             ev.hands_back = harness == "claude"
                 && ev.agent_id.is_some()
@@ -306,12 +308,15 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         "posttoolusefailure" => {
             ev.kind = ObsKind::ToolFail;
             ev.call = text(p, "tool_use_id");
-            let name = tool().map(|t| t.name);
-            ev.tail = join(name.as_deref(), text(p, "error").as_deref());
+            ev.tool = tool();
+            let name = ev.tool.as_ref().map(|t| t.name.as_str());
+            ev.tail = join(name, text(p, "error").as_deref());
         }
         "permissionrequest" => {
             ev.kind = ObsKind::Permission;
+            ev.call = text(p, "tool_use_id");
             ev.tool = tool();
+            ev.doing = doing(ev);
             ev.tail = tool_tail(ev.tool.as_ref());
         }
         "notification" => {
@@ -338,8 +343,9 @@ fn native(harness: &str, p: &Map<String, Value>, ev: &mut Event) {
         "permissiondenied" => {
             ev.kind = ObsKind::PermissionDone;
             ev.call = text(p, "tool_use_id");
-            let name = tool().map(|t| t.name);
-            ev.tail = join(name.as_deref(), text(p, "reason").as_deref());
+            ev.tool = tool();
+            let name = ev.tool.as_ref().map(|t| t.name.as_str());
+            ev.tail = join(name, text(p, "reason").as_deref());
         }
         "stop" => {
             ev.kind = ObsKind::TurnEnd;
@@ -534,7 +540,14 @@ mod tests {
                     base(
                         json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": edit, "tool_response": {"filePath": "/home/alice/proj/x/src/lib.rs"}, "tool_use_id": "toolu_01", "duration_ms": 12}),
                     ),
-                    (ToolEnd, false, None, None, None, "Edit"),
+                    (
+                        ToolEnd,
+                        false,
+                        None,
+                        Some(("Edit", Some("/home/alice/proj/x/src/lib.rs"))),
+                        None,
+                        "Edit",
+                    ),
                 ),
                 // Schema `PostToolUseFailure`: `error`, `is_interrupt` optional.
                 (
@@ -546,7 +559,7 @@ mod tests {
                         ToolFail,
                         false,
                         None,
-                        None,
+                        Some(("Edit", Some("/home/alice/proj/x/src/lib.rs"))),
                         None,
                         "Edit: String not found in file",
                     ),
@@ -656,7 +669,7 @@ mod tests {
                         PermissionDone,
                         false,
                         None,
-                        None,
+                        Some(("Bash", Some("rm -rf build"))),
                         None,
                         "Bash: outside the working directory",
                     ),
@@ -814,7 +827,14 @@ mod tests {
                     base(
                         json!({"hook_event_name": "PostToolUse", "permission_mode": "default", "tool_name": "Bash", "tool_input": bash, "tool_response": "ok", "tool_use_id": "call_1", "turn_id": turn}),
                     ),
-                    (ToolEnd, false, None, None, None, "Bash"),
+                    (
+                        ToolEnd,
+                        false,
+                        None,
+                        Some(("Bash", Some("cargo test"))),
+                        None,
+                        "Bash",
+                    ),
                 ),
                 // stop.command.input: `last_assistant_message`, `stop_hook_active`, `turn_id`.
                 (

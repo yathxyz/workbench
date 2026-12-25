@@ -76,6 +76,8 @@ function barRender() {
 }
 // Session facts from /rpc: sessions replaces, session upserts, gone deletes and leaves a tombstone (§3.5.3).
 export const SESS: Record<string, SessionSummary> = {}, TOMBS = new Set<string>();
+// Whether the newest list on /rpc still has a session that /rpc has told of, by its id and createdAt. One known only from its own socket is not in here.
+const RPC_LISTED = new Map<string, boolean>();
 const sessWatchers = new Set<{ refresh: () => void }>();
 let sessNotifyQueued = false;
 export function watchSessions(refresh: () => void, life: AbortSignal): void {
@@ -121,6 +123,11 @@ export function acpSummary(previous: SessionSummary | null | undefined, next: Se
 }
 export function sessPut(x: SessionSummary | undefined, previous = x && SESS[x.sid]): void {
   if (!x?.sid || TOMBS.has(x.sid + ' ' + x.createdAt)) return;
+  // It was forgotten while /rpc was away, and its own socket still had this on the way.
+  if (RPC_LISTED.get(x.sid + ' ' + x.createdAt) === false) return;
+  // A session made again under its id, or one the hub could not read at its start, has a later createdAt: this summary is of the one before.
+  // Where the earlier one is right again, because its journal could be read after all, the list in `sessions` says so and is taken as it is.
+  if (x.createdAt < SESS[x.sid]?.createdAt) return sessChanged(x.sid);
   x = latestSummary(previous, x);
   const choices = ACP_FOLD_CHOICES.get(x.sid);
   if (choices && (choices.epoch !== x.createdAt || choices.host !== x.host)) ACP_FOLD_CHOICES.delete(x.sid);
@@ -135,6 +142,8 @@ export const RPC_EVENTS: RpcEventHandlers = {
   hub: m => hubStatus(m),
   sessions: m => {
     const was: Record<string, SessionSummary> = {}; for (const k in SESS) { was[k] = SESS[k]; delete SESS[k]; }
+    for (const k of RPC_LISTED.keys()) RPC_LISTED.set(k, false);
+    for (const x of m.sessions || []) RPC_LISTED.set(x.sid + ' ' + x.createdAt, true);
     (m.sessions || []).forEach(x => sessPut(x, was[x.sid]));
     for (const sid of ACP_FOLD_CHOICES.keys()) if (!SESS[sid]) {
       ACP_FOLD_CHOICES.delete(sid);
@@ -144,7 +153,7 @@ export const RPC_EVENTS: RpcEventHandlers = {
     statusRender(); meshChanged(); // a reconnect can replace the last surviving session with an empty list
     notifySessions();
   },
-  session: m => sessPut(m.session),
+  session: m => { RPC_LISTED.set(m.session.sid + ' ' + m.session.createdAt, true); sessPut(m.session); },
   gone: m => {
     TOMBS.add(m.sid + ' ' + m.epoch);
     if (ACP_FOLD_CHOICES.get(m.sid)?.epoch === m.epoch) ACP_FOLD_CHOICES.delete(m.sid);

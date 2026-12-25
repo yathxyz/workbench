@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import type net from 'node:net';
 import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
-import { check, state, until, watchErrors } from './shared.mts';
+import { check, fail, state, until, watchErrors } from './shared.mts';
 import { forwardCaddy } from './forwarder.mts';
 import { startSocketFixtures } from './native-socket.mts';
 
@@ -65,6 +65,8 @@ export async function startDaemon(child: ChildProcessWithoutNullStreams) {
   lines.on('line', line => hEvents.push(JSON.parse(line)));
   ORIGIN = H.caddy + H.mount;
 
+  const agents: string[] = ((await (await api('/api/info')).json()).agents || []).map((a: { name: string }) => a.name);
+  state.STUB = agents.includes('stub'); state.STUCK = agents.includes('stuck'); state.RECONNECT = agents.includes('reconnect');
   ctx = await state.browser.newContext(daemonPageOptions);
   ctx.on('request', recordRequest);
   return fwd;
@@ -163,7 +165,7 @@ export async function settled(p: Page): Promise<true> {
   throw new Error(`the board is not saved: ${JSON.stringify({ busy, pending, paused, err, bar: bar.hidden ? null : bar.text })}`);
 }
 /* `settled` for a `finally`: it records the failure, so that it neither hides the first error nor skips the rest of the cleanup. */
-export const tidied = (p: Page) => settled(p).catch(e => check('cleanup: the page saved its board', false, e.message));
+export const tidied = (p: Page) => settled(p).catch(e => fail('cleanup: the page saved its board', e.message));
 export const barOf = (p: import('playwright-core').Page) => p.evaluate(() => { const b = document.querySelector<HTMLElement>('#bar')!; return { hidden: b.hidden, key: b.dataset.key, text: b.querySelector('.msg')!.textContent }; });
 export const palLabels = (p: import('playwright-core').Page) => p.evaluate(() => [...document.querySelectorAll('#pal-list .pi .l')].map(x => x.textContent));
 // The one place a page's text is read for an assertion: the board's pageText (the replica text).

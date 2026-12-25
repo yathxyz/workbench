@@ -229,7 +229,9 @@ async fn run(config: PathBuf) -> anyhow::Result<()> {
     drop(listener);
     shutdown::run(&ctx).await;
     let _ = std::fs::remove_file(&ctx.cfg.socket);
-    drop(lock_file);
+    // A journal write that is still waiting for the disk can go on until the process ends,
+    // and may take back what it wrote. The next hub must not open the journal before that.
+    std::mem::forget(lock_file);
     Ok(())
 }
 
