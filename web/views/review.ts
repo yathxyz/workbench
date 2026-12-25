@@ -18,6 +18,8 @@ interface RvDeck { id: string; label: string; title: string }
 /* A review: Brain's fields, Brain's cursor once Brain has it, and on an undo made here the review it takes back
    (kept here, never sent). */
 type RvLogLine = ReviewLine & { undoes?: string };
+/* A grade or flag this tab made, as undo needs it. */
+interface RvAct { id: string; card: string; grade: number }
 /* A card's history once undos are taken out: its grades by time, whether it is suspended, when it was buried,
    and the last event an undo would take. */
 interface RvHist { grades: RvLogLine[]; suspended: boolean; buried?: number; last?: RvLogLine }
@@ -28,7 +30,7 @@ type RvMode = 'basic' | 'type' | 'pen';
 interface RvInkPoint { x: number; y: number; p: number }
 /* The review view's state. deck is a deck id, ':all' or ':none'. problem says why cards or decks could not be read,
    history why the review log could not be read whole (and grading is off). */
-interface RvState { cards: RvCard[]; decks: RvDeck[]; log: RvLogLine[]; hist: Map<string, RvHist>; history: string; mode: RvMode; cur: RvCard | null; revealed: boolean; ret: number; undo: string[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; truncated: boolean; problem: string; blocked: string }
+interface RvState { cards: RvCard[]; decks: RvDeck[]; log: RvLogLine[]; hist: Map<string, RvHist>; history: string; mode: RvMode; cur: RvCard | null; revealed: boolean; ret: number; undo: RvAct[]; deck: string; done: number; ink: RvInkPoint[][]; drawing: boolean; loaded: boolean; touched: boolean; truncated: boolean; problem: string; blocked: string }
 const FSRS_W = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
 /* When a review was made: its reviewed_at, but not before 1970 nor after Brain received it. */
 const madeAt = (r: ReviewLine): number => Math.min(Math.max(Date.parse(r.reviewed_at), 0), Date.parse(r.received_at ?? '') || Infinity);
@@ -302,6 +304,7 @@ async function rvSendAll() {
       const bad = batch[n - 1], card = RV.cards.find(c => c.id === bad.card), gone = new Set([bad.id]);
       for (const x of outbox) if (x.line.undoes && gone.has(x.line.undoes)) gone.add(x.line.id);
       outboxRemove(gone);
+      RV.undo = RV.undo.filter(act => !gone.has(act.id));
       toast(`Brain refused a review of “${card ? card.title || card.front : bad.card}”, so it was dropped: ${text(a.body.error)}`, 6000);
       rvChanged(); continue;
     }
@@ -318,10 +321,15 @@ async function rvSendAll() {
   }
 }
 /* A review made here: on the screen at once, then to Brain. */
-function rvRecord(line: Omit<RvLogLine, 'id' | 'reviewed_at'>) {
-  outboxAdd({ id: crypto.randomUUID(), reviewed_at: new Date().toISOString(), ...line });
+function rvRecord(line: Omit<RvLogLine, 'id' | 'reviewed_at'>): string {
+  const id = crypto.randomUUID();
+  outboxAdd({ id, reviewed_at: new Date().toISOString(), ...line });
   rvRebuild();
   void rvSend();
+  return id;
+}
+function rvAct(line: Omit<RvLogLine, 'id' | 'reviewed_at'>) {
+  RV.undo.push({ id: rvRecord(line), card: line.card, grade: line.grade });
 }
 /* The log changed under the view: show it. */
 function rvChanged() {
@@ -514,16 +522,21 @@ function rvDiff(typed: string, truth: string) {
 export async function rvGrade(g: number) {
   const c = RV.cur; if (!c || !RV.revealed || RV.history) return;
   const ms = elapsed + (shownAt === undefined ? 0 : performance.now() - shownAt);
-  rvRecord({ card: c.id, grade: g, duration_ms: Math.round(ms), mode: RV.mode });
-  RV.done++; RV.undo.push(c.id); rvClearEntry(); void renderReview();
+  rvAct({ card: c.id, grade: g, duration_ms: Math.round(ms), mode: RV.mode });
+  RV.done++; rvClearEntry(); void renderReview();
 }
+/* Brain's undo takes back the last event of a card, whoever made it: so only while that is the act to undo. */
 function rvUndo() {
-  if (RV.history) return;
-  const id = RV.undo.pop(), target = id && RV.hist.get(id)?.last;
-  if (!id || !target) return;
-  rvRecord({ card: id, grade: 0, undoes: target.id }); RV.done = Math.max(0, RV.done - 1); rvClearEntry(id); void renderReview();
+  const act = RV.undo.at(-1);
+  if (RV.history || !act) return;
+  rvRebuild(); // Another tab's waiting reviews count too.
+  if (RV.hist.get(act.card)?.last?.id !== act.id) { toast('That card was reviewed elsewhere since, so nothing was undone.'); return; }
+  RV.undo.pop();
+  rvRecord({ card: act.card, grade: 0, undoes: act.id });
+  if (act.grade > 0) RV.done--;
+  rvClearEntry(act.card); void renderReview();
 }
-function rvFlag(g: number) { if (!RV.cur || RV.history) return; rvRecord({ card: RV.cur.id, grade: g }); rvClearEntry(); void renderReview(); }
+function rvFlag(g: number) { if (!RV.cur || RV.history) return; rvAct({ card: RV.cur.id, grade: g }); rvClearEntry(); void renderReview(); }
 function rvReload() { rvClearEntry(); void renderReview(false, true); }
 function rvSetMode(m: RvMode, auto?: boolean) {
   RV.mode = m; if (!auto) RV.touched = true;
@@ -587,7 +600,7 @@ export function mountReview({ commands, signal, onDispose, open }: ViewContext) 
       rvSetMode(mode); void renderReview();
     });
   }
-  button('#rv-undo', 'wb-review-undo', 'undo the latest grade', rvUndo, 'u');
+  button('#rv-undo', 'wb-review-undo', 'undo the latest grade, suspend or bury', rvUndo, 'u');
   button('#rv-suspend', 'wb-review-suspend', 'suspend the current card', () => rvFlag(-1), 's');
   button('#rv-bury', 'wb-review-bury', 'bury the current card', () => rvFlag(-2), 'b');
   button('#rv-ask', 'wb-review-ask', 'ask the assistant about the current card', rvAsk, '?');
