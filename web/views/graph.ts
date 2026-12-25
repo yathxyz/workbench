@@ -1,10 +1,10 @@
-import { copyText } from '../board/connection';
 import { INFO } from '../board/rpc';
 import type { CardNavDir } from '../canvas/arrangement';
 import { snapshotText } from '../canvas/camera';
 import { badgeOf } from '../canvas/cards';
 import { findFolder, jumpFolder } from '../canvas/selection';
 import { tagsOf } from '../canvas/tags';
+import { copyText } from '../core/clipboard';
 import { $, clamp, cssVar, el, MONO } from '../core/dom';
 import { frameList, nodeList, pathOf, S } from '../core/state';
 import { findPage, openPage } from '../pages/links';
@@ -16,8 +16,9 @@ import { runCommand } from '../shell/view-commands';
 import { meshFlat, meshName, meshOpen, meshRows, meshText } from './agents';
 import { edOpen } from './editor';
 import { addrOf } from './navigator';
-import { pages, pageText, setView, VIEW } from './switch';
+import { pages, pageText, setView } from './switch';
 import type { ViewContext } from './registry';
+import { VIEW } from './visit';
 
 // ------------------------------------------------------------------ graph view: pages and nodes as a link graph (Logseq-style)
 // A graph node: a board node, a folder, or a ghost for a link to no page.

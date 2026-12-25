@@ -1,7 +1,7 @@
 import { frFinderBuffer, frPinBuffer } from '../pages/edwin';
 import { fileView } from './file-links';
 import type { ViewContext } from './registry';
-import { currentVisit } from './switch';
+import { currentVisit } from './visit';
 
 // Only the freshly allocated request carries this visit, never its JSON spelling.
 // A normal file visit (including one restored from device state) has no hit.

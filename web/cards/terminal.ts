@@ -8,7 +8,7 @@ import { forgetDetachedPty, restoredAttachment, type DetachedPty } from './sessi
 import { activeId, live, pathOf, S } from '../core/state';
 import { cwdMoved, hostDown, hostUp, hWs, processHost, rpcFor } from '../places/filesystem';
 import { meshRender } from '../views/agents';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 
 // ------------------------------------------------------------------ backends
 // Real PTY through wb-hub. The hub keeps the session alive across reloads and replays recent output.

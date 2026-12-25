@@ -2,7 +2,7 @@ import { ARTIFACT_KEYBOARD_HANDOFF } from '../cards/artifact';
 import { clamp } from '../core/dom';
 import { frWatchMoves } from '../pages/edwin';
 import { recordValue, type LayoutGroup } from './layout-group';
-import { advanceViewNavigation } from './switch';
+import { advanceViewNavigation } from './visit';
 
 type Axis = 'row' | 'column';
 interface Leaf { group: LayoutGroup; parent?: Branch }

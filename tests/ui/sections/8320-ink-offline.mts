@@ -25,7 +25,8 @@ async function draw(p: Page, id: string, n: number): Promise<string> {
   return (await p.evaluate(old => window.__canvas.S.strokes.find((s: Stroke) => !old.includes(s.id))?.id, before))!;
 }
 const drawn = (p: Page, sid: string) => p.locator(`.node path.stroke[data-id="${sid}"]`).count();
-const place = async (p: Page, sid: string) => { const b = await p.locator(`.node path.stroke[data-id="${sid}"]`).boundingBox(); return b && { x: Math.round(b.x), y: Math.round(b.y) }; };
+// The path is replaced when its anchor comes, so one measured in that moment has no place: measured again.
+const place = async (p: Page, sid: string) => { const b = await until(() => p.locator(`.node path.stroke[data-id="${sid}"]`).boundingBox()); return b ? { x: Math.round(b.x), y: Math.round(b.y) } : null; };
 const same = (a: { x: number; y: number } | null, b: { x: number; y: number } | null) => !!a && !!b && Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1;
 const facts = (p: Page, id: string, sid: string) => p.evaluate(({ id, sid }) => {
   const C = window.__canvas, n = C.S.nodes[id] as PageNode, s = C.S.strokes.find((s: Stroke) => s.id === sid);

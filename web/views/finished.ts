@@ -1,8 +1,8 @@
 import { ATTN_SIG, attnTitle } from '../board/shell-tools';
 import { INFO } from '../board/rpc';
 import { $, el } from '../core/dom';
+import { toast } from '../core/toast';
 import { appPath } from '../core/urls';
-import { toast } from '../shell/chrome';
 import { runCommand } from '../shell/view-commands';
 import { ago } from './agent-tree-rows';
 import type { ViewContext } from './registry';

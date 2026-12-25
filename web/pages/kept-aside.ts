@@ -3,7 +3,7 @@ import { boardBrowserKey } from '../board/persistence';
 import { el, uid } from '../core/dom';
 import { lineOps } from '../core/line-ops';
 import { FR, nodeList } from '../core/state';
-import { toast } from '../shell/chrome';
+import { toast } from '../core/toast';
 import { frAppend, frBufNow, frCloseUnused, frDown, frReplaceAll, frUnlessDown, frWatchMoves, frWhenBuf, frWhenWritable } from './edwin';
 
 // ------------------------------------------------------------------ typed text that edwind did not take (F-A55)

@@ -361,6 +361,14 @@ pub struct RestoreFault {
     shared: Arc<Shared>,
 }
 
+impl RestoreFault {
+    /// Whether the session's record is there and its history is not.
+    pub fn no_history(&self) -> bool {
+        let io = (self.error.chain()).find_map(|e| e.downcast_ref::<io::Error>());
+        io.is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+    }
+}
+
 /// Seed from valid metadata even if the PTY namespace shadows it or its journal
 /// cannot be loaded. Defer quarantine until the seed is durable.
 pub async fn restore(
@@ -404,9 +412,14 @@ pub async fn restore(
 }
 
 pub async fn load_faulted(ctx: &Arc<Ctx>, fault: RestoreFault) -> io::Result<()> {
+    let no_history = fault.no_history();
     let RestoreFault { sid, error, shared } = fault;
     let (created_at, rx) = ctx.registry.register_faulted(&sid).await?;
-    let fault = load_failure(ctx, &sid, error).await;
+    let fault = if no_history {
+        format!("{error:#}") // The start has one line for all of these.
+    } else {
+        load_failure(ctx, &sid, error).await
+    };
     start(
         ctx.clone(),
         sid,
@@ -1182,6 +1195,7 @@ impl Acp {
                 self.save_meta().await;
             }
             if self.pending_prompt()
+                && !self.mode_may_change()
                 && self.dispatch_at.is_none_or(|at| at <= Instant::now())
                 && self.stopping.is_none()
             {
@@ -2273,6 +2287,13 @@ impl Acp {
         Ok(())
     }
 
+    /// Whether the first prompt needs a mode and the agent sent something that nobody has read
+    /// yet: it can tell of another mode.
+    fn mode_may_change(&self) -> bool {
+        let unread = |p: &Proc| !p.eof && !p.agent.stdout.is_empty();
+        self.meta.first_prompt_mode.is_some() && self.proc.as_ref().is_some_and(unread)
+    }
+
     /// Why the agent is not known to be in `mode`, and to stay in it.
     fn not_known_in(&self, mode: &str) -> Option<&'static str> {
         let p = self.proc.as_ref()?;
@@ -2327,6 +2348,12 @@ impl Acp {
     fn prompt(&mut self, blocks: Vec<Value>, reply: Reply) {
         if let Err((code, msg)) = self.prompt_ready() {
             return reply.err(code, msg);
+        }
+        if self.mode_may_change() {
+            return reply.err(
+                ErrorCode::Busy,
+                "the agent's last messages are still being read",
+            );
         }
         if self.pending_prompt() {
             return reply.err(ErrorCode::Busy, "a durably accepted prompt awaits dispatch");

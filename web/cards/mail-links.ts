@@ -1,4 +1,4 @@
-import { copyText } from '../board/connection';
+import { copyText } from '../core/clipboard';
 import { el, isolatedText, visibleControls } from '../core/dom';
 import { chooseLink, openableLink, type LinkSource } from './artifact-link';
 import type { MailTarget } from './mail';

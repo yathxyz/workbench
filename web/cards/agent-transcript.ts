@@ -2,9 +2,9 @@ import { SESS, TOMBS } from '../board/connection';
 import { clamp, clipboardHeld } from '../core/dom';
 import { FR } from '../core/state';
 import type { AcpNavigationAction } from '../pages/edwin';
-import { toast } from '../shell/chrome';
+import { toast } from '../core/toast';
 import { nativeConfirm } from '../shell/confirm';
-import { viewNavigation } from '../views/switch';
+import { viewNavigation } from '../views/visit';
 import { ACP_FOLD_CHOICES, ACP_FOLD_LIMIT, ACP_PAINT_CHARS, acpChoice, type AcpIdentity, acpIdentity, acpIndent, type AcpItem, type AcpOverrides,
   acpReaderText, acpTextBlock, acpToolBody, acpToolHeader, type AcpToolItem, blockText, rememberChoice, sameIdentity } from './agent-items';
 

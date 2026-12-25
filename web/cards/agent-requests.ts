@@ -1,6 +1,6 @@
 import { $, $$, el } from '../core/dom';
 import { runCommand } from '../shell/view-commands';
-import { viewNavigation } from '../views/switch';
+import { viewNavigation } from '../views/visit';
 import { vtext } from './agent-items';
 
 // What an agent asks of the user: the state panel, the parts of a request's panel, its guarded buttons and the form of a question.

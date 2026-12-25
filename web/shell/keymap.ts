@@ -11,21 +11,23 @@ import { compact, jumpFolder, LAYOUT_UNDO, layoutUndo, pickClear, PICKED, remove
 import { requestRemoveShape, selShape } from '../canvas/shapes';
 import { TAG_FILTER, tagFilter, tagPrompt } from '../canvas/tags';
 import { camBack, camFwd, S, tool, VH, VW } from '../core/state';
+import { toast } from '../core/toast';
 import { FOCUS, focusClose, focusCycle, focusHide, focusOpen, typeInto } from '../places/focus';
 import { OVW, ovwClose, ovwGo, ovwOpen, ovwRender } from '../places/overview';
 import { perspSet } from '../places/perspectives';
 import { ovlHide, ovlSend, ovlToggle, ringDone, ringOpen, ringStep } from '../places/ring';
 import { activeFolderOf, activeNode, arrangeDone, arrangeMove, arrangeOpen, arrangeSize, cardActions, folderMode,
-  HINTS, hintsClose, hintsOpen, leaderClose, leaderOpen, LEADER, LEADERS, leaderName, leaveCard, panBy, setLeader, toggleFullscreen } from './actions';
-import { openHelp, refreshKeyLabels, toast, toggleDockTerm } from './chrome';
+  HINTS, hintsClose, hintsOpen, leaderClose, leaderOpen, LEADER, leaveCard, panBy, setLeader, toggleFullscreen } from './actions';
+import { openHelp, refreshKeyLabels, toggleDockTerm } from './chrome';
 import { clearPalettePick, closeOverlays, onCanvas, openPalette } from './palette';
-import { frLeaderBind, fromLeader, keyEvent, keymap, leaderTarget, passKey } from './host-keys';
+import { frLeaderBind, fromLeader, keyEvent, keymap, leaderName, LEADERS, leaderTarget, passKey } from './host-keys';
 import { activeKeymaps, holdPan } from './keyboard';
 import { installViewCommands, viewCommands } from './view-commands';
+import { installViewScheme } from './view-scheme';
 import { installEditorNoteKeys } from '../views/editor-backlinks';
 import { installLayoutKeys } from '../views/layout-commands';
 import { G, graphSelect } from '../views/graph';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 import { PANE_W, setPaneW, toggleSide } from '../views/tasks';
 
 // Edwin calls this after its shipped Scheme and before the user's init.scm. Publish only once:
@@ -40,6 +42,7 @@ export function frKeymaps() {
   for (const [key, name] of [['m', 'leader-m'], ['v', 'leader-v'], [':', 'extended'], ['V', 'views']]) {
     Ed.defineKey(leader, key, keymap(name));
   }
+  installViewScheme(L, Ed);
   installViewCommands(L, Ed);
   installLayoutKeys(Ed);
   installEditorNoteKeys(Ed);

@@ -1,9 +1,9 @@
 import { boardScope, dirty, SAVE } from '../board/persistence';
 import { S } from '../core/state';
-import { toast } from '../shell/chrome';
+import { toast } from '../core/toast';
 import { keyEvent } from '../shell/host-keys';
 import { renderRanger } from '../views/navigator';
-import { VIEW } from '../views/switch';
+import { VIEW } from '../views/visit';
 import { clearLayoutUndo } from './selection';
 
 // One local step, not a board snapshot. Never apply an inverse to another mailbox or adopted board.

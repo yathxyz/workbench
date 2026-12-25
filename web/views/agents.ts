@@ -1,4 +1,4 @@
-import { copyText, hhmm, sessShown } from '../board/connection';
+import { sessShown } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { attnSignal } from '../board/shell-tools';
 import { confirmSessionKill } from '../canvas/nodes';
@@ -6,7 +6,8 @@ import { ACP_BAD, AcpBackend, adoptOrphan, agentLabel } from '../cards/agent';
 import { vtext } from '../cards/agent-items';
 import { webUrlOk } from '../cards/create';
 import { PtyBackend } from '../cards/terminal';
-import { $, clamp, el } from '../core/dom';
+import { copyText } from '../core/clipboard';
+import { $, clamp, el, hhmm } from '../core/dom';
 import { readNumber } from '../core/number';
 import { live, S } from '../core/state';
 import { openPicker } from '../shell/palette';
@@ -18,7 +19,7 @@ import { G, graphRebuild, graphSelect } from './graph';
 import type { ViewContext } from './registry';
 import { OBS, openObservedTerminal, sessionClient, type SessionViewer } from './sessions';
 import { steerBox } from './steer';
-import { VIEW } from './switch';
+import { VIEW } from './visit';
 import { setMeshW, wireMeshGrip } from './tasks';
 
 // ------------------------------------------------------------------ agents on the mesh: every session the hub runs or is told of (§3.8.3, F-A47)

@@ -4,17 +4,17 @@ import { viewCenterWorld } from '../canvas/nodes';
 import { pdfFromPath, pdfText } from '../cards/pdf';
 import { $, $$, clamp, el } from '../core/dom';
 import { live, pathOf, S } from '../core/state';
+import { toast } from '../core/toast';
 import { frDown, frFileOpen, frWhenWritable } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
 import { pagePoint, pageState } from '../pages/text-doc';
 import { brainClient, BrainHttpError, type BrainTask, type BrainFields, type BrainFilter } from './brain';
 import type { ViewContext } from './registry';
 export { brainClient };
-import { toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender, meshViewer } from './agents';
 import { graphDraw } from './graph';
-import { VIEW } from './switch';
+import { VIEW } from './visit';
 import { validAgendaDate, validAgendaRange, validBrainTag, validTaskSource } from './targets';
 
 // ------------------------------------------------------------------ brain tasks: server snapshots, never a browser-side writer or cache
