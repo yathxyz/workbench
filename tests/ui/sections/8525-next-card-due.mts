@@ -80,3 +80,18 @@ await section('The retention slider moves the queue, not the card on the screen 
     check('also when the way to answer changes', await face(q) === 'second', await face(q));
   } finally { await q.close(); }
 });
+
+await section('The wait for the next card does not run on without a pause (N106)', async () => {
+  // 02:00 for the second time on 30 September 1969: at 24:00 the clock went back a day, so that day's 04:00 is past.
+  const p = await reviewPage(page => page.clock.install({ time: '1969-09-30T14:00:00Z' }), 'Pacific/Kwajalein');
+  try {
+    await new ReviewBrain([]).install(p);
+    await p.evaluate(() => {
+      const set = window.setTimeout, waits: number[] = [];
+      Object.assign(window, { waits, setTimeout: (f: TimerHandler, ms?: number, ...rest: unknown[]) => { waits.push(ms ?? 0); return set(f, ms, ...rest); } });
+    });
+    await open(p); await nothing(p); await sleep(500);
+    const past = await p.evaluate(() => (window as unknown as { waits: number[] }).waits.filter(ms => ms < 0).length);
+    check('A wait is never for a time that is past', past === 0, past);
+  } finally { await p.close(); }
+});

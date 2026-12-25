@@ -486,13 +486,13 @@ function rvDoneText() {
   $('#rv-done-head')!.textContent = head; $('#rv-done-hint')!.textContent = hint;
 }
 /* With nothing on the screen, the next card is shown when it comes due. The wait is a minute at most, since a timer
-   stands still while the machine sleeps. */
+   stands still while the machine sleeps, and a second at least: where the clock goes back over 04:00, next is past. */
 function rvWait() {
   clearTimeout(wake);
   if (RV.cur || loading || VIEW !== 'review' || document.hidden) return;
   const { dueNow, next } = rvQueue();
   if (dueNow.length) void renderReview(true);
-  else wake = setTimeout(rvWait, Math.min(next - Date.now(), 60000));
+  else wake = setTimeout(rvWait, clamp(next - Date.now(), 1000, 60000));
 }
 function rvCounts(q: ReturnType<typeof rvQueue>) {
   $('#rv-due')!.textContent = String(q.dueNow.length); $('#rv-new')!.textContent = String(q.list.filter(x => !x.st && !x.skip).length);
