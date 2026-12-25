@@ -1694,12 +1694,12 @@ The names in the codex column are those of the codex release the fixtures were t
 Calls run side by side, so a session can wait for its owner on one while others start and end.
 Each `permission` is kept with the calls it can be of: the `tool_use_id` it names, else the open calls of the same tool that do the same, and without a tool every open call.
 It is answered when all of these have ended, failed or been denied.
-When none is known, because the harness gives no ids or the call began before the server did, it is answered by the end of a call of the same tool, with the same input where both are told; a `permission_done` that names nothing answers the only one there is.
+When none is known, because the harness gives no ids or the call began before the server did, it is answered by the end of a call of the same tool with the same input, and one of which only one side tells the input is not the same; a `permission_done` that names nothing answers the only one there is.
 A `prompt`, a `turn_end`, or a start or end of the session or subagent answers all.
 Nothing else does: in doubt it stays, so that a session that waits never reads as working.
 A refusal that the harness does not report is therefore shown until the turn is over.
 `pending` is the newest one still open, of at most 16; they are saved with the record.
-A `question` stands before them until any later event of the record except `note` and `permission`.
+A `question` stands before them, also before a later `permission`, until any other event of the record except `note`.
 
 **A hand-back.**
 A claude subagent whose `SubagentHandback` call succeeded has given its report, so that `tool_end` ends its record and its message becomes `lastMessage`.

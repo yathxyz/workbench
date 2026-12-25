@@ -537,6 +537,7 @@ fn a_question_whose_call_is_not_known_goes_with_that_very_call() {
     feed(&f.reg, &[ask()]);
     feed(&f.reg, &[("PostToolUse", on("Read", "rm x", Some("a")))]);
     feed(&f.reg, &[("PostToolUse", on("Bash", "ls", Some("b")))]);
+    feed(&f.reg, &[("PostToolUse", json!({"tool_name": "Bash"}))]);
     assert!(asked(&f.reg).is_some());
     feed(&f.reg, &[("PostToolUse", on("Bash", "rm x", Some("c")))]);
     assert_eq!(asked(&f.reg), None);
@@ -564,6 +565,28 @@ fn a_question_whose_call_is_not_known_goes_with_that_very_call() {
         feed(&f.reg, &[("PostToolUse", on("Read", "y", None))]);
         assert_eq!(asked(&f.reg), None, "after {hook}, later");
     }
+}
+
+#[test]
+fn a_permission_does_not_hide_a_question() {
+    let f = fx();
+    feed(
+        &f.reg,
+        &[
+            (
+                "Notification",
+                json!({"message": "which one?", "notification_type": "elicitation_dialog"}),
+            ),
+            ("PermissionRequest", on("Bash", "rm x", None)),
+        ],
+    );
+    let s = top(&f.reg);
+    assert_eq!(s.state, State::WaitingInput);
+    assert_eq!(s.pending.unwrap().message.as_deref(), Some("which one?"));
+    // The next event answers the question. The permission is still open.
+    feed(&f.reg, &[("PreToolUse", on("Read", "y", Some("a")))]);
+    assert_eq!(top(&f.reg).state, State::WaitingPermission);
+    assert_eq!(asked(&f.reg).as_deref(), Some("rm x"));
 }
 
 #[test]

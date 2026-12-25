@@ -559,8 +559,7 @@ impl Facts {
             let (Some(asked), Some(t)) = (&a.pending.tool, tool) else {
                 return false;
             };
-            let input = a.pending.input.as_ref().zip(t.input.as_ref());
-            a.calls.is_empty() && *asked == t.name && input.is_none_or(|(a, b)| a == b)
+            a.calls.is_empty() && *asked == t.name && a.pending.input == t.input
         };
         if let Some(i) = self.asks.iter().position(same) {
             self.asks.remove(i);
@@ -1151,7 +1150,11 @@ impl Inner {
                         calls,
                     });
                 }
-                s.pending = Some(pending);
+                // A question is kept nowhere else, so a permission waits behind it.
+                let question = |p: &Pending| p.kind == PendingKind::Question;
+                if !permission || !s.pending.as_ref().is_some_and(question) {
+                    s.pending = Some(pending);
+                }
             }
             ObsKind::TurnEnd => {
                 let left = (ev.background, ev.held);
