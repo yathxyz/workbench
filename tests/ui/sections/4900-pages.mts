@@ -132,7 +132,7 @@ await section('pages', async () => {
     // the journal command opens today's page, creating it when the board has none
     await P.evaluate((day: string) => { const C = window.__canvas, n = C.findPage(day); if (n) C.removeNode(n.id); }, DAY);
     const ran = await palette('Open today');
-    await until(() => P.evaluate((day: string) => { const n = window.__canvas.findPage(day); return n && document.querySelector<HTMLElement>('#world .node.active')?.dataset.id === n.id; }, DAY));
+    await sleep(900);
     st = await P.evaluate((day: string) => { const C = window.__canvas, n = C.findPage(day); return { page: !!n, active: n && document.querySelector<HTMLElement>('#world .node.active')?.dataset.id === n.id, name: n?.name }; }, DAY);
     check('pages: the journal command opens today\'s page, creating it when there is none', /today/i.test(ran || '') && st.page && st.active && st.name === DAY, JSON.stringify({ ran, st }));
     await leave();
