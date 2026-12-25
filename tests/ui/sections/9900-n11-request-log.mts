@@ -1,7 +1,8 @@
-import { check, section } from '../shared.mts';
+import { check, needsEarlier, section } from '../shared.mts';
 import { ORIGIN, REQ, WSL, dpage } from '../daemon.mts';
 
 // N11: over the whole daemon phase's request log
+needsEarlier('the requests and sockets of the whole run');
 
 await section('N11', async () => {
   const wsOrigin = ORIGIN.replace(/^http/, 'ws');

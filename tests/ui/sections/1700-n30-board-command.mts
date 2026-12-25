@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { TMP, check, section, sleep, until } from '../shared.mts';
+import { TMP, check, needsEarlier, section, sleep, until } from '../shared.mts';
 import { api, dpage, sessions, settled, termText, typeIn } from '../daemon.mts';
+
+needsEarlier('a board that an earlier section saved');
 
 // N30: a board with cmd and env, loaded in a fresh page, runs nothing. The No session line shows a board's cmd with its
 // control characters escaped and names its env (SEC-2), and a board's `replay` is never typed into the shell Enter starts.

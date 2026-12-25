@@ -1,6 +1,8 @@
-import { check, section, sleep } from '../shared.mts';
+import { check, needsEarlier, section, sleep } from '../shared.mts';
 import { api, dpage, ptyOf, settled } from '../daemon.mts';
 import { ACWD, acpWs } from '../acp.mts';
+
+needsEarlier('a board that an earlier section saved');
 
 // N26 needs no agent: a board acp card mounts, and opens (if the server has /acp) without spawn fields
 await section('N26', async () => {

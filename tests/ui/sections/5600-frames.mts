@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { TMP, check, errors, section, sleep, until, watchErrors } from '../shared.mts';
+import { TMP, check, errors, needsEarlier, section, sleep, until, watchErrors } from '../shared.mts';
 import { H, ORIGIN, api, barOf, checkEdwinConsole, ctx, dpage, harnessCtl, pageText, palLabels, puts, record, settled } from '../daemon.mts';
 import { type TailPage } from '../acp.mts';
 import { routeSocket } from '../native-socket.mts';
+
+needsEarlier('a board that an earlier section saved');   // a second tab on a brand-new board can get the conflict bar
 
 // R16.9-R16.11 on Edwin frames: two tabs on one page, presence, edwind stopped and restarted while a tab holds unacked
 // edits, the R9.18 notice, board migration (R8.16-R8.19), the frame cap and the zoomed-out snapshot (R9.4, R9.5, Q8),
@@ -168,7 +170,7 @@ await section('frames', async () => {
   check('N79: open_file reports the clamped line and leaves point where a click would if line is omitted', result79(past79, rel79, 4) && atEnd?.length === 1 && result79(keep79, rel79, 4) && kept?.length === 1, JSON.stringify({ past79, atEnd, keep79, kept }));
   const refuse79 = async (input: AgentToolInput, why: RegExp) => {
     const r = await openFile(input);
-    check(`N79: open_file refuses ${JSON.stringify(input)} with ${why.source}`, r.code === 1 && why.test(r.err), JSON.stringify(r));
+    check(`N79: open_file refuses ${JSON.stringify(input).replace(path.dirname(H.notesDir), '')} with ${why.source}`, r.code === 1 && why.test(r.err), JSON.stringify(r));
   };
   await refuse79({ file: path.join(home79, 'n79-missing.md') }, /file not found/);
   await refuse79({ file: noteFile('bin.md') }, /not UTF-8 text/);

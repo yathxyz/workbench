@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Route } from 'playwright-core';
-import { check, section, sleep, until } from '../shared.mts';
+import { check, needsEarlier, section, sleep, until } from '../shared.mts';
 import { H, api, barOf, ctx, dpage, pageText, settled } from '../daemon.mts';
+
+needsEarlier('a board that an earlier section saved');   // a second tab on a brand-new board can get the conflict bar
 
 // N84: each tab moves a new page's text to its file. The tab whose save comes second must not take its own move for a rival change.
 await section('two tabs, one new page', async () => {
