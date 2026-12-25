@@ -72,7 +72,7 @@ function fill(row: HTMLElement, r: Row): void {
   put('.fin-result', note ? note.result : 'Ended without a record.' + (r.last ? ` Its last words: “${r.last}”` : ''));
   // Its labelled summary says what is open and what the owner does first, unless it says that there is nothing.
   const summary = note?.summary || [], older = !!note && !summary.length, says = (label: string) => summary.some(p => p.label === label && !nothing(p));
-  const nothing = (p: { text: string }) => /^nothing\.?$/i.test(p.text), points = $('.fin-points', row)!, now = JSON.stringify(summary);
+  const nothing = (p: { text: string }) => /^\W*(nothing|none)\W*$/i.test(p.text), points = $('.fin-points', row)!, now = JSON.stringify(summary);
   if (points.dataset.says !== now) {
     points.dataset.says = now;
     points.replaceChildren(...summary.map(p => {

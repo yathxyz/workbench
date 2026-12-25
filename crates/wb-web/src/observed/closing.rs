@@ -56,6 +56,7 @@ fn parts(record: &str) -> Result<Vec<String>, Vec<String>> {
         match (part.map(|p| PARTS[p]), last) {
             (Some(END), _) => break,
             (None, Some(DETAILS)) => continue,
+            (Some(DETAILS), _) => {}
             _ => lines += 1,
         }
         match (part, found.last_mut()) {
@@ -178,9 +179,15 @@ impl Told {
 
 pub fn told(record: &str) -> Option<Told> {
     let texts = parts(record).ok()?;
-    let nothing = |text: &String| match text.trim_end_matches('.') {
-        "Nothing" | "nothing" => String::new(),
-        _ => short(text),
+    // "Nothing" and "None" say the same, whatever stands around them.
+    let unless_nothing = |text: &str| {
+        let text = short(text);
+        let word = text.trim_matches(|c: char| !c.is_alphanumeric());
+        if ["nothing", "none"].contains(&&*word.to_lowercase()) {
+            String::new()
+        } else {
+            text
+        }
     };
     let summary = summary(&texts[0]);
     Some(Told {
@@ -190,8 +197,8 @@ pub fn told(record: &str) -> Option<Told> {
             String::new()
         },
         summary,
-        needs: nothing(&texts[1]),
-        open: nothing(&texts[5]),
+        needs: unless_nothing(&texts[1]),
+        open: unless_nothing(&texts[5]),
     })
 }
 
@@ -300,6 +307,10 @@ mod tests {
             "The map loads. All 4.5 km of piers have names! Tests pass."
         );
         assert_eq!((&*told.needs, &*told.open), ("", "The winter depths."));
+        for none in ["None.", "- Nothing.", "**none**"] {
+            let record = record("Nothing.").replace("- The winter depths.", none);
+            assert_eq!(super::told(&record).unwrap().open, "", "{none}");
+        }
         assert_eq!(super::told("finished, 2026-12-24"), None);
     }
 
@@ -345,6 +356,13 @@ mod tests {
         let long = record("Nothing.").replace(end, &details);
         assert_eq!(faults(&long, &[]), [""; 0]);
         assert_eq!(told(&long), told(&record("Nothing.")));
+        // Nor does their heading count: 60 lines stay 60.
+        let (parts, _) = long.split_once("## Details").unwrap();
+        let more = "\n".repeat(LINES_MAX - parts.lines().count());
+        let full = long.replace("The map loads.", &format!("The map loads.{more}"));
+        assert_eq!(faults(&full, &[]), [""; 0]);
+        let over = full.replace("The map loads.", "The map loads.\n");
+        assert!(faults(&over, &[])[0].contains("has 61 lines"));
         // A heading in them is prose, and before the last part they are no part.
         let quoting = long.replace("## Details\n", "## Details\n**Result**\n## Details\n");
         assert_eq!(told(&quoting), told(&long));
