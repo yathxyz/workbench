@@ -56,6 +56,9 @@ await stubSection('Words typed to an agent and not sent come back after a reload
     // Typed words, by a reload of the person's.
     await ta.click(); await ta.fill('typed and not sent');
     check('What is typed is not in the tab\'s storage while the page is open', !await stored('typed and not sent'));
+    const passes = (type: string) => p.evaluate(type => { dispatchEvent(new PageTransitionEvent(type, { persisted: true })); }, type);
+    await passes('pagehide'); const left = await stored('typed and not sent'); await passes('pageshow');
+    check('A page that the browser brings back whole takes them out of the storage again', left && !await stored('typed and not sent') && await ta.inputValue() === 'typed and not sent');
     await tidied(p); await reload();
     check('Typed words are in the same card after a reload', await ta.inputValue() === 'typed and not sent', await ta.inputValue());
     const keys = await p.evaluate(() => ({ at: (window as Marked).storedAtStart!.filter(([, v]) => v.includes('typed and not sent')).map(([k]) => k), now: Object.keys(sessionStorage) }));

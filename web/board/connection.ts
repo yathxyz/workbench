@@ -5,7 +5,7 @@ import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
 import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, AcpBackend, acpButton } from '../cards/agent';
-import { agentDraftsUnsaved, storeAgentDrafts } from '../cards/agent-drafts';
+import { agentDraftsUnsaved, dropStoredAgentDrafts, storeAgentDrafts } from '../cards/agent-drafts';
 import { ACP_FOLD_CHOICES } from '../cards/agent-items';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
@@ -300,6 +300,7 @@ export function registerConnection(): void {
     if (lost) { e.preventDefault(); e.returnValue = ''; }
   });
   addEventListener('pagehide', storeAgentDrafts);
+  addEventListener('pageshow', e => { if (e.persisted) dropStoredAgentDrafts(); });   // the browser kept this page whole
   $('#ask-form')!.addEventListener('submit', e => {
     e.preventDefault();
     const input = $<HTMLInputElement>('#ask-in')!, cb = askCb;

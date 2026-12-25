@@ -48,6 +48,7 @@ export function storeAgentDrafts(): void {
   const all = held().filter(h => h.target);
   if (all.length) write(all);
 }
+export function dropStoredAgentDrafts(): void { if (boardScope) frSession.del(storageKey()); }
 export function loadAgentDrafts(): void {
   const stored = boardScope && frSession.get(storageKey());
   if (!stored) return;
