@@ -236,7 +236,7 @@ The error codes are a closed set:
 | `not_revivable` | revive impossible |
 | `spawn_failed` | spawn or exec failed |
 | `agent_error` | the agent returned a JSON-RPC error |
-| `timeout` | the agent did not answer `set_mode` or `set_config_option` within 30 s. (`authenticate` has no separate timer: it runs under the setup idle timeout, §3.2.9.) |
+| `timeout` | the agent did not answer `set_mode` or `set_config_option` within 30 s; it may still make the change, and is then believed (§3.4.5). (`authenticate` has no separate timer: it runs under the setup idle timeout, §3.2.9.) |
 | `unknown_agent` | agent name not in the table |
 | `input_overflow` | PTY input queue full |
 | `stale` | **new**: `epoch` does not match the session's current incarnation |
@@ -364,7 +364,7 @@ A successful enqueue means the agent's stdin queue accepted the message, not tha
 If the queue rejects a journaled prompt, the hub records `turn_error{agent_error}` and returns `internal`; if it cannot record that error, it returns `faulted`.
 Cancel and question answers also report `internal` on enqueue failure; for an answer the error says the input was not queued but the answer was recorded and is final, so retrying returns `already_resolved`.
 
-Once the actor observes child exit or stdout EOF, it drains the remaining output or waits for the exit status before publishing the final `exit`.
+Once the actor observes child exit, stdout EOF or that the agent closed its input, it drains the remaining output or waits for the exit status before publishing the final `exit`.
 During that interval it refuses prompt, mode, config, cancel, answers to still-pending questions and an otherwise eligible authenticate with `not_alive`, without queuing agent input, journaling the action or advancing `seenSeq`.
 Epoch preconditions, answer lookup (`bad_request` or `already_resolved`) and existing journal faults retain their usual precedence.
 
@@ -398,7 +398,9 @@ Otherwise, when a request fails several checks, the first in this list applies:
   The journal's `session` record says `via: "fork"`, after a notice that names the place.
   A hub that runs its agents as another user refuses it and says `acpFork: false`: the directory comes from a transcript, which such an agent could write, and the hub would copy that repository for it.
 - **`firstPromptMode`** is the mode that the session's first prompt needs.
-  The hub refuses that prompt with `conflict` while the session reports another mode or none or a change of its settings is not answered yet, and holds back one it accepted before, also after a restart and a revive.
+  The hub refuses that prompt with `conflict` while the session reports another mode or none, a change of its settings is not answered yet, however long ago it was asked for, or two changes of the mode were answered in the wrong order.
+  It holds back one it accepted before, also after a restart and a revive, and says so once in a `notice` when no answer can come in time any more.
+  An agent that never answers is released by ending and reviving the session; after a wrong order, by setting the mode again.
   It is kept in the session's record until the first prompt was sent.
   The agent can still change its mode between its last report and the prompt; ACP has no way to send both as one.
 - **Managed worktree (F-A52, default local identity).** A request with `worktree` requires a local agent and an absolute `cwd` inside a non-bare git checkout, including a subdirectory of a linked worktree, but not a submodule.
@@ -705,7 +707,7 @@ This is not a quota on the number of sessions or their total storage.
 | `config` | `configOptions` (full list) | `session/set_config_option` succeeded; written before its hub reply |
 | `task` | `task: string\|null` | task reference set on creation, replaced or cleared; the latest event determines `Summary.acp.task` across revive and restart |
 | `policy` | `policy: Policy` | supplied spawn policy, before starting the agent, or accepted replacement/removal before replying; an empty rule array explicitly removes the policy |
-| `notice` | `level, text` | hub notes: initial configuration entry failures, the revive method, `agent stderr: <last line>` (≤ 500 characters) for an unclean exit, "agent stopped after failed setup", and the fault probe's `warn` |
+| `notice` | `level, text` | hub notes: initial configuration entry failures, the revive method, `agent stderr: <last line>` (≤ 500 characters) for an unclean exit, "agent stopped after failed setup", the fault probe's `warn`, a first prompt that is held back, a mode answered in the wrong order, and an agent ended because it closed its input |
 | `exit` | `code, signal, reason: "exited"\|"killed"\|"hub_restart"` | `code` or `signal` gives the agent's observed exit status, including on a graceful stop. Both are null when the status is unavailable, as on `ECHILD` or startup normalisation. |
 
 **Death invariant (pure fold).** When an agent dies, the hub writes, in order:
@@ -802,7 +804,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
 - **Initial configuration batch (non-empty `SpawnAcp.config`):**
   1. The hub owns the batch from creation, including the setup interval. It blocks the live actions listed in §3.2.7 for every client, not only the opener. No prompt is sent implicitly.
   2. After a successful `session/new` is journaled as `session`, apply the ordered array one entry at a time with the ordinary `session/set_config_option` RPC and 30 s timeout. Validate each entry against the latest full offering, including changes from earlier results.
-  3. A successful result must be journaled as a full-list `config` event before proceeding. A bad id/value gives `bad_option`; an agent error or malformed result gives `agent_error`; a timeout gives `timeout`. Append the entry's `configErrors` result and journal a failure `notice` before starting the next RPC, continue with later entries while the session remains usable, and ignore replies to timed-out or otherwise completed requests.
+  3. A successful result must be journaled as a full-list `config` event before proceeding. A bad id/value gives `bad_option`; an agent error or malformed result gives `agent_error`; a timeout gives `timeout`. Append the entry's `configErrors` result and journal a failure `notice` before starting the next RPC, and continue with later entries while the session remains usable. A success that comes after the timeout is still journaled as `config`; the entry stays in `configErrors`.
   4. A setup failure fails every unapplied entry (`spawn_failed` for spawn failure, `timeout` for setup timeout, otherwise `agent_error`). Death or kill fails the outstanding and remaining entries with `not_alive`; a journal failure uses `faulted`. Every entry must be either successfully journaled or accounted for in `configErrors`; termination also journals a failure `notice` for each unapplied entry while the journal remains writable.
   5. End the gate and release the initiating `acp.open` reply on batch completion or termination, preserving the normal reply-before-replay/live-event ordering. The reply carries the final materialised options and opener-only errors; the hub does not need a web client to sequence configuration. Empty or absent config adds no gate or wait.
 - **Revive:**
@@ -814,7 +816,11 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
 - **Agent-to-client:**
   - `session/request_permission` first consults the hub's policy below. Requests left to ask, and every `elicitation/create`, are held with no timeout until answered by any viewer, by cancel, by the agent's `$/cancel_request` (`by:"agent"`), or by the hub at death.
   - Any other method gets −32601. Unknown notifications are logged and dropped.
-- **Session configuration:** `session/set_config_option` carries `{sessionId, configId, value}` for a select string, with no `type` member; a boolean carries `{sessionId, configId, type:"boolean", value:true|false}`. The agent's successful response must carry a valid full `configOptions` list. The hub journals that list as `config` before answering `{}` or advancing an initial batch; an agent error, malformed list, timeout or journal fault is not success. Malformed results leave the previous full list unchanged and produce no successful `config` event; `[]` is a valid result that clears the offering. This does not change `acp.set_mode`.
+- **Session configuration:** `session/set_config_option` carries `{sessionId, configId, value}` for a select string, with no `type` member; a boolean carries `{sessionId, configId, type:"boolean", value:true|false}`. The agent's successful response must carry a valid full `configOptions` list. The hub journals that list as `config` before answering `{}` or advancing an initial batch; an agent error, malformed list, timeout or journal fault is not success for the caller. Malformed results leave the previous full list unchanged and produce no successful `config` event; `[]` is a valid result that clears the offering. This does not change `acp.set_mode`.
+- **A change answered late (F-A66):** the caller of `acp.set_mode` or `acp.set_config_option` gets `timeout` after 30 s and no second answer, but the hub goes on waiting for the agent's.
+  A success that comes then is journaled as `mode` or `config`; a refusal is only logged.
+  A `config` holds the agent's full list, so the last to arrive counts.
+  A mode answer names no mode: when the agent answers an earlier request after a later one, no `mode` is journaled, a `notice` says that the mode should be set again, and the later one stays shown.
 - **Session permission policy (F-A50):** `Policy = {rules: Rule[]}`; `Rule = {action: "allow"|"reject"|"ask", kinds?: string[], roots?: string[], programs?: string[], command?: {matches?: string[], notMatches?: string[]}}`. Policy, rule and command objects refuse unknown fields. Optional conditions may be absent, but explicit `null` is invalid; supplied conditions must have their declared types. Omitted conditions impose no restriction; empty `kinds` or `roots` matches nothing, and empty `programs` matches no execute command. Rules run in order; all supplied applicable conditions must hold. A failed roots, programs or regex condition continues to the next rule. The first match wins, including `ask`; no match means `ask`. No policy is installed by default.
   - This is a convenience for supervising **cooperative agents, not a sandbox**. The bounded shell-word subset below narrows mistakes, not a hostile agent's capabilities. Symlinks, what a program does with its arguments, a script's contents, and adapter truthfulness are not seen; the hub does not enforce filesystem/network access or run a shell to inspect commands. The lexical model assumes **noninteractive POSIX `sh` or bash with default options**, no inherited aliases or functions, `CDPATH` unset, and a trusted initial environment and startup state. A harness that changes those assumptions voids the lexical guarantee.
   - **omp keeps one shell per session.** Functions, aliases and shell options set by a command a person approved stay in force for later commands, which policy may then allow: after a manually approved `git() { … }`, an allowed `git status` runs the function. Policy never allows a command that defines them, but cannot inspect or reset prior manually approved shell state.
@@ -854,6 +860,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
   - `activity`: in the journal fold, `setup` from `spawn`/`authenticate` to `session`/`setup_error`; `turn` from `prompt` to `turn_end`/`turn_error`; otherwise `none`. Published snapshots additionally report `setup` for the entire active initial configuration batch, including after its `session` line, until its gate ends.
   - `pending` = unresolved requests.
   - `last` comes from `turn_end`, `turn_error` and `setup_error`.
+  - An `update` that names another ACP session (`sessionId`) changes none of these: mode and options never, title, plan, usage and commands not once a `session` event has named this one.
   - `title` from `session_info_update`; `brief` is the first line of the first `prompt`, cut to 200 characters; `modeId` from `session`, `current_mode_update` and `mode`.
   - `configOptions` from `session.configOptions`, `update{sessionUpdate:"config_option_update", configOptions}` and `config.configOptions`. Each valid supplied list replaces the previous list whole in both the Summary and `AcpSessionInfo`, including an empty list; it is never merged by id. A valid list contains at most `ACP_CONFIG_OPTIONS_MAX` (64) options and serializes to at most `ACP_CONFIG_OPTIONS_BYTES` (64 KiB), with every member a supported option object. Malformed `session/set_config_option` results and `config_option_update` lists are rejected before journaling and keep the previous offering, but malformed setup or revive lists leave it empty because the `session` event carries none. Valid options survive a hub restart; an oversized offering in a legacy journal folds to none, including when a valid offering preceded it. A `session` without `configOptions` clears the previous offering.
     The page applies `config.configOptions` during journal replay too, without waiting for another `info` snapshot.
@@ -871,6 +878,7 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
     Every agent SIGKILL targets both, even on shutdown or panic; if the direct child changed groups, the hub never signals its new group.
   - **After agent exit, crash included:** the hub observes the exit with `waitid(WNOWAIT)` and drains stdout for ≤ 1 s.
     If stdout reaches EOF first, the agent has 3 s to exit before the process group is killed.
+    If a write to the agent fails, it closed its input: the hub queues nothing more for it (`not_alive`), and when it has not exited after 3 s, journals a `notice{error}` and goes on with the stages above from SIGTERM.
     The hub sends SIGTERM to the group at finalisation and schedules SIGKILL after 2 s, without delaying the death record or viewer notifications.
     The escalation owns the unreaped leader through SIGKILL, so its group number cannot be reused even if no live members remain.
     Only then is the leader reaped.
@@ -1879,6 +1887,7 @@ A session has a short permanent number, as in a slip box: a main session a whole
 - wb-web gives a number once, in the order in which it learns of the sessions, and never changes it or gives it again.
   The hub's agent sessions and the observed ones share the numbers; a terminal has none, nor has a worker that is only known from a transcript.
   A session that an observed record joins (`wbSession`) is one agent with one number, whichever is known first; a second main session in the same place gets its own.
+  An agent that runs in a terminal joins nothing: it has a number of its own, also when an agent session had the terminal's sid before or gets it later.
   A new session under an old sid (another `createdAt`) is another session.
 - A worker is numbered below the parent that is known at its first report; that parent gets a number too when it never reported.
   A parent that becomes known later moves the row and leaves the number.
@@ -2014,6 +2023,7 @@ A fork copies the conversation up to an entry into a new session; no harness put
   It never takes over how the original ran: the hub sets the mode `default`, in which Claude Code asks before it acts, and holds the first prompt until the session reports that mode and no change of it is under way (`firstPromptMode`).
   A new session that fails there is removed, with 502 and the reason; one with a new worktree is only stopped, so that `DELETE /v1/sessions/{sid}/worktree` still knows it.
   It gets the model that spoke last at that point, found among the agent's choices by value or by name (`claude-haiku-4-5` is "Haiku 4.5"); if that fails, `configErrors` says so and the settings' model answers.
+  Only when the agent does not answer that change in 30 s does the fork fail, with 409 and the reason: its first prompt could meet a mode that is not known.
   Remote Control and everything else come from Claude Code's own settings.
 - No file is put back, and the page says so before the prompt is sent.
 - The answer is 201 with `{sid,observed,session,configErrors}`: the hub session, the ID of its record here and its `Summary`.
