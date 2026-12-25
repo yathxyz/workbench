@@ -1074,7 +1074,7 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 **New, client to server:** `active{ago}`, where `ago` is ms since this tab was last visible and focused (0 when it is now). It is sent on the serving `/rpc` connection on every (re)open, on `focus`, and on `visibilitychange` to visible. Only that connection can dispatch board commands; routing a terminal or file listing to another daemon does not delegate control of the board.
 
 **New, server to client:**
-- `hub{status: "up"|"down"|"incompatible", version?, build?, startedAt?, stale?}`. Only an `up` hub adds the other fields;
+- `hub{status: "up"|"down"|"incompatible", version?, build?, startedAt?, stale?}`. Only an `up` hub adds the other fields. The first message of a connection also has `webBuild`, the name of the web build served, when the web root has a `build.txt`; a page of another build then offers to reload (F-A67);
 - `sessions{sessions}` on connect while the hub is up, and again each time the hub comes up;
 - `session{session}`;
 - `gone{sid, epoch}`;
@@ -1158,6 +1158,7 @@ The browser enables draft recovery, queues and reader controls for stop, setting
 **Images:** `GET /blob/{hash}` (outside `/api`) serves `<stateDir>/blobs/{hash}` when `hash` is 64 lowercase hex digits and the file's first bytes are one of the five image types or a PDF (then with `Content-Disposition: attachment`), with that type, `Cache-Control: private, max-age=31536000, immutable`, `ETag: "<hash>"` and `Content-Security-Policy: default-src 'none'; sandbox`; anything else is 404. Nothing deletes a blob: an image card removed, cut or undone may still be named by another board, a copy on the clipboard or a backup, so the files stay (a sweep against every board is future work).
 
 **Static files:** `/`, `index.html`, `app.js`, `style.css`, `bridge.js`, `sw.js`, `manifest.webmanifest`, `icon.svg`, `vendor/*`, `fonts/*`, and the Edwin console and frame runtime under `edwin/` (`edwin/index.html`, `edwin/src/*.js`, `edwin/scm/*.scm`, copied by `nix/web.nix`; edwind spec R9.19).
+- `build.txt` holds the name of the web build, a hash of its files that `app.js` carries too; `nix/web.nix` writes both.
 - They sit behind the same floor and are served from memory with sha256 ETags and `Cache-Control: no-cache`.
 - Every directory that holds an `index.html` is served at `<dir>/` as well (`/` and `/edwin/`); `<dir>` without the slash and a directory without an index are 404.
 - MIME types include `woff2 → font/woff2`, `woff → font/woff`, `ttf → font/ttf`, `otf → font/otf` and `scm → text/plain` (the frame runtime fetches the Scheme sources).
@@ -2168,7 +2169,7 @@ The stream ends when wb-web shuts down.
 | W-9 | Per-route WebSocket caps: `/pty` 2 MiB, `/acp` 9 MiB, `/rpc` 32 MiB; close 1009. Re-encoding can make an `/acp` request longer than the browser's message, so the web measures the hub line and refuses one longer than `MAX_LINE` + 1 with `error{"message too large", bad_request}`; the socket stays and the hub connection is never ended by a browser message. | `relay_*.rs`, `rpc.rs` |
 | W-11 | Fixtures take the shell from `$BASH`; the harness falls back to `/run/current-system/sw/bin/bash` if that exists, then to `PATH`. The harness env names are `WB_HARNESS` and `WB_PLAYWRIGHT`. | tests |
 | W-12 | Without `editSocket` the notes routes are 503, as while edwind is down, with `notesExists:false` (the empty-shape stubs went 2026-11-11). | `notes/mod.rs` |
-| W-13 | `/rpc` sends `hub{…}`, `board{etag}` and `sessions` on connect, then `session`, `gone{sid, epoch}`, `hub{…}` and `board{etag}`. With `api`, connect ends with `observed{sessions}`, and `observed_put` and `observed_gone` follow (§3.5.3). | `rpc.rs`, `hub.rs` |
+| W-13 | `/rpc` sends `hub{…}` with `webBuild`, `board{etag}` and `sessions` on connect, then `session`, `gone{sid, epoch}`, `hub{…}` and `board{etag}`. With `api`, connect ends with `observed{sessions}`, and `observed_put` and `observed_gone` follow (§3.5.3). | `rpc.rs`, `hub.rs` |
 | W-14 | `wb` omits the host and tmux board tools (§3.7.4) and refuses `create_node kind=agent`. | `wb-cli` |
 | W-15 | Shutdown: axum stops tracking a connection once it is upgraded, so each WebSocket holds a guard (`App::socket()`) and `run()` waits for the count to reach 0 inside a 5 s grace. That is what lets the 1012 close frames go out. | `main.rs` |
 

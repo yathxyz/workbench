@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An open page says when the server has a new version of Workbench, with a button **Reload**. It never reloads by itself, and **Later** puts the notice away until the next version. A page that was opened before this update does not know the notice yet: reload it once.
 - `nix run` starts on a computer where IPv6 is switched off in the kernel's settings. It used to stop with "cannot reserve loopback address ::1".
 - The hub lets others run after each read of a terminal. The answers for one that wrote without a pause used to wait until it paused. Restart the hub to use it.
 - A terminal with a long, densely coloured scrollback can be opened. Its connection used to be closed at once, nearly every time. Restart the hub to use it.

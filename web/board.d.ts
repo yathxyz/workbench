@@ -589,7 +589,7 @@ type AcpServerMsg =
 
 /* Hub to browser on /rpc: hub state, the session feed, board and notes changes, commands, and model-sampling streams. */
 type HubMsg =
-  | { t: 'hub'; status: HubStatus; version?: string; startedAt?: number; stale?: boolean; build?: string }
+  | { t: 'hub'; status: HubStatus; version?: string; startedAt?: number; stale?: boolean; build?: string; webBuild?: string }
   | { t: 'sessions'; sessions: SessionSummary[] }
   | { t: 'session'; session: SessionSummary }
   | { t: 'gone'; sid: string; epoch: number }

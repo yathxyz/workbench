@@ -356,6 +356,22 @@ async fn info_reports_what_the_hub_hello_says() {
     assert_eq!(info["defaultShell"], Value::Null);
 }
 
+/// A page compares it with its own (F-A67). Without `build.txt` there is none, as the
+/// other tests here show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_begins_with_the_build_of_the_served_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Web::start_with(&dir.path().join("hub.sock"), |cfg| {
+        let root = std::path::Path::new(cfg["webRoot"].as_str().unwrap());
+        std::fs::write(root.join("build.txt"), "abc123\n").unwrap();
+    });
+    let mut rpc = web.ws("/rpc").await;
+    assert_eq!(
+        next_json(&mut rpc).await,
+        json!({"t": "hub", "status": "down", "webBuild": "abc123"})
+    );
+}
+
 /// `stale` in `/api/info` and `/rpc` for a hub announcing `version` and `build`.
 async fn stale_for(version: &str, build: Option<&str>) -> bool {
     let hub = FakeHub::start_with(Hello {
