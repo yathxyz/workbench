@@ -11,6 +11,9 @@ const fields: Record<string, readonly string[]> = {
   node: ['id'], deck: ['id'], artifact: ['id'], address: ['addr', 'select?'],
 };
 
+/** What the Records view opens. */
+export const recordTargets = ['brain', 'brain-search', 'held-notes', 'held-note', 'org-id', 'markdown-id'] as const;
+
 export function validBrainId(id: unknown): id is string {
   return typeof id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
 }
