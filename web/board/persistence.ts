@@ -203,15 +203,16 @@ export function registerBoardRecovery(): void {
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
 const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v, true) : v));
-// So does a page both tabs moved to the same file (frAdopt), if this tab moved it as it was last saved and still holds it:
-// the file has that text, and only this tab's link to it is unsaved.
+// So does a page this tab moved to its file (frAdopt) as it was last saved and still holds: the file has that text, and
+// only this tab's link to it is unsaved. The other tab moved the page to the same file, or saved before it had moved it;
+// then the page is linked to that file again.
 function nothingToLose(json: string, theirs: Board): boolean {
   if (!FR.on || SAVE.lastJson == null) return false;
   const own: Board = JSON.parse(json), was: Board = JSON.parse(SAVE.lastJson);
   for (const [id, n] of Object.entries(own.nodes)) {
     const old = was.nodes[id], other = theirs.nodes?.[id], hold = FR.hold.get(id);
     if (n.kind !== 'buffer' || !n.buf || old?.kind !== 'buffer' || old.buf || other?.kind !== 'buffer'
-      || hold?.buf !== n.buf || other.buf !== n.buf || hold.from !== frInline(old)) continue;
+      || hold?.buf !== n.buf || hold.from !== frInline(old) || (other.buf ? other.buf !== n.buf : hold.from !== frInline(other))) continue;
     delete n.buf; delete old.text; delete old.anchors;
   }
   return noSnap(JSON.stringify(own)) === noSnap(JSON.stringify(was));

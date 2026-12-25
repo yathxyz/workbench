@@ -73,6 +73,36 @@ await section('two tabs, one new page', async () => {
   await settled(A); await settled(B);
   await free();
 
+  // The other tab's save lands before that tab has moved the page: here an outside save that leaves the page without a file.
+  const early = 'n84-early', saves = async (change: (b: Board) => void) => {
+    const now = await api('/api/board'), board: Board = await now.json(); change(board);
+    const put = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': now.headers.get('etag')! }, body: JSON.stringify(board) });
+    if (put.status !== 204) throw new Error('the outside save was refused: ' + put.status);
+  };
+  const moved = (r: Route): boolean => r.request().method() === 'PUT' && !!r.request().postDataJSON().nodes?.[early]?.buf;
+  const ready = Promise.withResolvers<void>(), other = Promise.withResolvers<void>(), done = Promise.withResolvers<void>();
+  let refused = 0;
+  await B.route('**/api/board', async r => {
+    if (!moved(r)) return r.continue();
+    ready.resolve(); await other.promise;
+    const res = await r.fetch();
+    if (res.status() === 412) refused++;
+    await r.fulfill({ response: res });
+  });
+  for (const p of [A, ...others]) await p.route('**/api/board', async r => { if (moved(r)) await done.promise; await r.continue(); });
+  await saves(b => { b.nodes[early] = { id: early, kind: 'buffer', name: early, x: 14000, y: 15200, w: 480, h: 340, text: 'not moved yet' } as BoardNode; });
+  await ready.promise;
+  await saves(b => { b.nodes[id].name = 'n84-named-outside'; });
+  other.resolve();
+  const linked = await until(async () => { const n = ((await (await api('/api/board')).json()) as Board).nodes[early] as PageNode; return n.buf ? n : null; }, 8000);
+  const state = await B.evaluate(id => { const C = window.__canvas; return { name: C.S.nodes[id].name, paused: C.SAVE.paused, unsaved: C.unsaved() }; }, id);
+  check('N84: a tab that moved the page before the other tab did takes that tab\'s board without the conflict bar, and the page keeps its one file',
+    refused > 0 && linked?.buf === `notes/${early}.md` && state.name === 'n84-named-outside' && !state.paused && (await barOf(B)).key !== 'conflict',
+    JSON.stringify({ refused, linked, state, bar: await barOf(B) }));
+  done.resolve();
+  if (!state.paused) { await settled(A); await settled(B); }
+  await free();
+
   const rival = 'n84-rival', kept = await clash(rival, 14600, 'n84-own-box');
   const shown = await until(async () => (await barOf(B)).key === 'conflict' && !(await barOf(B)).hidden, 8000);
   check('N84: a card that only this tab has still brings the conflict bar, and the card stays',
@@ -80,6 +110,6 @@ await section('two tabs, one new page', async () => {
   await free();
   await B.evaluate(() => { window.__canvas.SAVE.leaving = true; });
   await B.close();
-  await A.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, [id, rival]);
+  await A.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, [id, early, rival]);
   await settled(A); await A.close();
 });
