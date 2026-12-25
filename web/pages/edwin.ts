@@ -7,6 +7,7 @@ import { stashed } from '../canvas/layout';
 import { addNode, type AddNodeArg, jumpNode, viewCenterWorld } from '../canvas/nodes';
 import { labelUnsaved } from '../canvas/shapes';
 import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS } from '../cards/agent';
+import { agentDraftsUnsaved } from '../cards/agent-drafts';
 import { registerAcpToolReviewCommands } from '../cards/agent-tool-review';
 import type { AcpTranscript } from '../cards/agent-transcript';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
@@ -242,7 +243,7 @@ export function installAcpEditorHooks() {
 }
 // The device label identifies this browser profile; edwind assigns the writer on welcome.
 function deviceId() { let d = store.get('wb-device'); if (!d) { d = uid('d'); store.set('wb-device', d); } return d; }
-const frSession = {
+export const frSession = {
   get(k: string): string | null { try { return sessionStorage.getItem(k); } catch { return null; } },
   set(k: string, v: string): boolean { try { sessionStorage.setItem(k, v); return true; } catch { return false; } },
   del(k: string) { try { sessionStorage.removeItem(k); } catch {} },
@@ -462,12 +463,13 @@ let frReloading = false;
 function frEpoch() {
   frReloading = true;
   frEpochCheckpoint = frCheckpoint();
-  const waits = viewsUnsaved();
-  toast(`The editor image changed: reloading${waits ? ' once the note or task you are writing is saved or closed' : ''}`, waits ? 8000 : undefined);
+  const waits = viewsUnsaved() ? ' once the note or task you are writing is saved or closed'
+    : agentDraftsUnsaved(true) ? ' once what you wrote to an agent is sent or removed: this browser cannot store it' : '';
+  toast('The editor image changed: reloading' + waits, waits ? 8000 : undefined);
   saveNow();
   // The board is saved first, and a label, a note or a task that is open is finished: they would be lost, or the page
-  // would ask. A conflict waits for the person's choice.
-  const reload = () => { if (unsavedWork() || labelUnsaved() || viewsUnsaved()) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
+  // would ask. A conflict waits for the person's choice. Words for an agent come back, where the browser can store them.
+  const reload = () => { if (unsavedWork() || labelUnsaved() || viewsUnsaved() || agentDraftsUnsaved(true)) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
   setTimeout(reload, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),

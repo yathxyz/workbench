@@ -16,8 +16,9 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
 import { setView, VIEW, viewNavigation } from '../views/switch';
-import { type AcpComposerDraft, hasPrompt, type PromptBody, promptButton, type PromptEntry, type PromptSource, type PromptTarget, promptTargetLabel,
+import { type AcpComposerDraft, draftEntries, hasPrompt, type PromptBody, promptButton, type PromptEntry, type PromptSource, type PromptTarget, promptTargetLabel,
   recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
+import { type ComposerPlace, takeDraft } from './agent-drafts';
 import { PromptState } from './agent-prompt-state';
 import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
 import { reviewAgentSetting } from './agent-settings';
@@ -89,7 +90,6 @@ export class AcpBackend implements CardBackend {
   transcriptTried = false;
   readonly commandTarget: string;
   private readonly viewer?: SessionRef;
-  private readonly takeViewerDraft?: () => AcpComposerDraft | undefined;
   private readonly attachment?: BoardSessionAttachment | null;
   private sessionHost?: string;
   #answerRoute?: AcpAnswerRoute;
@@ -100,8 +100,9 @@ export class AcpBackend implements CardBackend {
   #authSeq?: number;
   #authSent = false;
   get agents(): boolean { return this.viewer !== undefined; }
-  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, takeViewerDraft?: () => AcpComposerDraft | undefined) {
-    this.viewer = viewer; this.takeViewerDraft = takeViewerDraft;
+  get place(): ComposerPlace { return !this.agents ? 'card' : this.L.viewerVisible ? 'panel' : 'agents'; }
+  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef) {
+    this.viewer = viewer;
     this.commandTarget = `agent-presentation:${++presentationSerial}`;
     this.attachment = restoredAttachment(n);
     this.n = n; this.L = L; this.spawn = !this.agents && this.attachment === undefined && !!n._spawn; delete n._spawn;
@@ -190,10 +191,10 @@ export class AcpBackend implements CardBackend {
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
       this.sessionHost = info.host;
       // Do not claim or display a detached draft before validating its endpoint.
-      if (this.incarnationActions && !hasPrompt(this.promptBody()) && !this.editor && !this.prompts.outbox.length) {
+      if (this.incarnationActions) {
         const adopted = this.attachment && takeAdoptedDraft(this.n.id, this.attachment);
-        const draft = this.agents ? this.takeViewerDraft?.() : takeRestoredDraft(this.n) ?? adopted;
-        if (draft) this.restoreComposer(draft);
+        const target = this.promptTarget();
+        for (const draft of [target && takeDraft(this.place, target), takeRestoredDraft(this.n) ?? adopted]) if (draft) this.takeBack(draft);
       }
       const gap = m.from > this.seq + 1;
       if (gap) {
@@ -600,6 +601,11 @@ export class AcpBackend implements CardBackend {
       try { frRetireDraftBuffer(ed.buf, version); } finally { ed.root.remove(); this.editorAvailability(); }
     }
     if (!this.disposed) { if (send) this.submit(); if (returnFocus) this.L.ta.focus(); this.schedule(); }
+  }
+  // Words from before go into an empty composer; beside words that were typed since, they are drafts put aside.
+  private takeBack(draft: AcpComposerDraft) {
+    if (!hasPrompt(this.promptBody()) && !this.editor && !this.prompts.outbox.length) this.restoreComposer(draft);
+    else this.prompts.restore({ text: '', target: draft.target, outbox: draftEntries(draft) });
   }
   private restoreComposer(draft: AcpComposerDraft) {
     if (!this.prompts.restore(draft)) return;
@@ -1296,7 +1302,7 @@ export function adoptOrphan(s: SessionSummary) {
   const n = addNode({ id: s.sid, name: (acp ? 'agent' : 'shell') + (nodeList().length + 1), ...base, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, adopted: true, _spawn: false });
   jumpNode(n);
 }
-export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeViewerDraft?: () => AcpComposerDraft | undefined) {
+export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef) {
   L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
     + '<form class="ag-in"><textarea rows="2"></textarea>'
     + '<small class="ag-incarnation-notice" role="status">Draft recovery, prompt queues and reader controls for stop, settings and revive are disabled: this hub connection has not confirmed it can guard the selected session.</small>'
@@ -1314,7 +1320,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeView
     ['Drafts and queue', 'wb-agent-prompt-open', 'ag-prompt-open'],
   ]) promptActions.append(promptButton(label, () => { void runCommand(command, b.commandTarget); }, cls));
   L.ta.after(promptActions);
-  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, takeViewerDraft);
+  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer);
   if (L.viewerVisible) {
     const check = () => b.scheduleSeen();
     L.el!.addEventListener('focusin', check);

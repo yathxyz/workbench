@@ -176,6 +176,8 @@ export function changeCount(): number {   // this tab's changes against the boar
   for (const k of ['edges', 'strokes', 'shapes'] as const) if (JSON.stringify(a[k] || []) !== JSON.stringify(b[k] || [])) c++;
   return c;
 }
+// Whether a reload may open another board than this one, which does not get what this one stored.
+export const boardReplaced = (): boolean => SAVE.paused === 'reset' || SAVE.paused === 'conflict' && SAVE.theirs === null;
 const reloadBoard = () => { SAVE.leaving = true; location.reload(); };
 function conflictBar(tag: string) {
   const c = changeCount();
@@ -416,7 +418,7 @@ export function boardAdopt(b: Board): void {
     }
     for (const id of unmounting) {
       if (!b.nodes?.[id]) rememberDetachedPty(live[id]?.backend);
-      rememberAdoptedDraft(cur[id], live[id]);
+      rememberAdoptedDraft(cur[id], b.nodes?.[id]?.kind === 'acp', live[id]);
       unmountQuiet(id); delete cur[id];
     }
     for (const [id, nn] of Object.entries(b.nodes || {})) {
