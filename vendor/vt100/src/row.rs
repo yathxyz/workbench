@@ -41,14 +41,20 @@ impl Row {
         self.cells.get_mut(usize::from(col))
     }
 
-    pub fn insert(&mut self, i: u16, cell: crate::Cell) {
-        self.cells.insert(usize::from(i), cell);
+    pub fn insert(&mut self, i: u16, count: u16) {
+        let (i, count) = (usize::from(i), usize::from(count));
+        self.cells[i..].rotate_right(count);
+        self.cells[i..i + count].fill(crate::Cell::new());
         self.wrapped = false;
     }
 
-    pub fn remove(&mut self, i: u16) {
-        self.clear_wide(i);
-        self.cells.remove(usize::from(i));
+    pub fn remove(&mut self, i: u16, count: u16) {
+        if count > 0 {
+            self.clear_wide(i);
+            self.clear_wide(i + count - 1);
+        }
+        self.cells
+            .drain(usize::from(i)..usize::from(i) + usize::from(count));
         self.wrapped = false;
     }
 

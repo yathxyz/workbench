@@ -184,13 +184,10 @@ impl Files {
                     let _ = reply.send(self.load_snap().await);
                 }
                 Op::Delete(done) => {
-                    // A snapshot must not come back once the files are gone; the record
-                    // is still owed if they stay.
-                    self.unsaved.snap = None;
                     let (d, s) = (self.dir.clone(), self.sid.clone());
                     let deleted = blocking(move || delete(&d, &s)).await;
                     if deleted.is_ok() {
-                        self.unsaved.json = None;
+                        self.unsaved = Unsaved::default();
                     }
                     let _ = done.send(deleted);
                 }
@@ -519,7 +516,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_delete_is_an_error_and_keeps_the_record() {
+    async fn a_failed_delete_is_an_error_and_keeps_what_is_unsaved() {
         let dir = fresh_dir("delete");
         let (store, _task) = Store::start(dir.clone(), "s".into());
         store.write(&record("s"), Some(b"screen".to_vec()));
@@ -530,11 +527,18 @@ mod tests {
         assert!(store.delete().await.is_err());
         assert!(!dir.join("s.snap").exists(), "the snapshot goes first");
         assert_eq!(on_disk(&dir), record("s"));
-        // The exit is still owed.
+        // Neither can the last screen.
+        fs::create_dir(dir.join("s.snap.tmp")).unwrap();
+        store.write(&exited(), Some(b"last".to_vec()));
+        assert!(store.delete().await.is_err());
+        assert_eq!(store.load_snap().await.as_deref(), Some(&b"last"[..]));
+        // Both are still owed.
         fs::remove_dir(dir.join("s.json.tmp")).unwrap();
+        fs::remove_dir(dir.join("s.snap.tmp")).unwrap();
         tokio::time::sleep(SNAPSHOT_EVERY * 2).await;
-        store.flush().await;
+        store.load_snap().await;
         assert_eq!(on_disk(&dir), exited());
+        assert_eq!(fs::read(dir.join("s.snap")).unwrap(), b"last");
         store.delete().await.unwrap();
         store.flush().await;
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);

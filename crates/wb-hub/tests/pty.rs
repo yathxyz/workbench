@@ -1433,6 +1433,8 @@ fn a_client_that_does_not_read_cannot_fill_the_hubs_memory() {
         open["rid"] = json!(rid);
         d.send(&open);
     }
+    // Until it no longer grows; the deadline only ends a hang.
+    let deadline = Instant::now() + Duration::from_secs(300);
     let mut last = 0;
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -1440,14 +1442,19 @@ fn a_client_that_does_not_read_cannot_fill_the_hubs_memory() {
         if now > before && now.abs_diff(last) < 2 {
             break;
         }
+        assert!(Instant::now() < deadline, "{before} MiB, still {now} MiB");
         last = now;
     }
+    let viewers = || {
+        let list = hub.connect().ok(json!({"t": "list"}));
+        list["sessions"][0]["viewers"].clone()
+    };
+    assert_eq!(viewers(), 2, "the answers alone close nothing");
     assert!(last < before + 150, "{before} MiB, then {last} MiB");
     // Events still close it, and `c`, which does not read either.
     c.input("dense", "\r");
     eventually(Duration::from_secs(60), "both connections closed", || {
-        let list = hub.connect().ok(json!({"t": "list"}));
-        list["sessions"][0]["viewers"] == 0
+        viewers() == 0
     });
     assert!(rss() < before + 150, "{before} MiB, then {} MiB", rss());
 }

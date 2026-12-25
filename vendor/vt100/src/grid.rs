@@ -510,14 +510,12 @@ impl Grid {
                 .unwrap()
                 .is_wide_continuation();
         let row = self.current_row_mut();
-        for _ in 0..(count.min(size.cols - pos.col)) {
-            if wide {
-                row.get_mut(pos.col).unwrap().set_wide_continuation(false);
-            }
-            row.insert(pos.col, crate::Cell::new());
-            if wide {
-                row.get_mut(pos.col).unwrap().set_wide_continuation(true);
-            }
+        if wide {
+            row.get_mut(pos.col).unwrap().set_wide_continuation(false);
+        }
+        row.insert(pos.col, count.min(size.cols - pos.col));
+        if wide {
+            row.get_mut(pos.col).unwrap().set_wide_continuation(true);
         }
         row.truncate(size.cols);
     }
@@ -526,9 +524,7 @@ impl Grid {
         let size = self.size;
         let pos = self.pos;
         let row = self.current_row_mut();
-        for _ in 0..(count.min(size.cols - pos.col)) {
-            row.remove(pos.col);
-        }
+        row.remove(pos.col, count.min(size.cols - pos.col));
         row.resize(size.cols, crate::Cell::new());
     }
 

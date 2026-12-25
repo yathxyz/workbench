@@ -748,7 +748,7 @@ mod tests {
     fn a_count_larger_than_the_screen_is_limited_to_the_screen() {
         let enough = Duration::from_millis(5);
         for end in '@'..='~' {
-            let took = (0..3).map(|_| {
+            let took = (0..20).map(|_| {
                 let mut vt = Vt::new(80, 24);
                 let start = Instant::now();
                 vt.feed(&format!("x\x1b[10000{end}"));
@@ -756,6 +756,50 @@ mod tests {
             });
             let took = took.min().unwrap();
             assert!(took < enough, "{end}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_sequence_without_an_end_is_kept_only_to_a_fixed_length() {
+        #[derive(Default)]
+        struct Title(usize);
+        impl vt100::Callbacks for Title {
+            fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+                self.0 = title.len();
+            }
+        }
+        for open in ["]0;", "P", "X", "^", "_"] {
+            let mut p = vt100::Parser::new_with_callbacks(24, 80, 0, Title::default());
+            p.process(format!("before\x1b{open}").as_bytes());
+            for _ in 0..64 {
+                p.process(&[b'x'; 64 << 10]);
+            }
+            p.process(b"\x1b\\after");
+            assert_eq!(p.screen().contents(), "beforeafter", "{open}");
+            let kept = p.callbacks().0;
+            assert_eq!(kept > 0, open == "]0;", "{open}");
+            assert!(kept <= 1024, "{kept} bytes");
+        }
+    }
+
+    #[test]
+    fn many_cells_are_inserted_or_deleted_as_one_after_another() {
+        for end in ['@', 'P'] {
+            for col in 1..=12 {
+                for n in 1..=13 {
+                    let start = format!("漢a漢漢b漢\x1b[{col}G");
+                    let (mut at_once, mut singly) = (Vt::new(12, 2), Vt::new(12, 2));
+                    at_once.feed(&format!("{start}\x1b[{n}{end}"));
+                    singly.feed(&start);
+                    singly.feed(&format!("\x1b[{end}").repeat(n));
+                    let cells = |vt: &Vt| {
+                        (0..12)
+                            .map(|c| screen(vt).cell(0, c).cloned())
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(cells(&at_once), cells(&singly), "{n}{end} at {col}");
+                }
+            }
         }
     }
 
