@@ -397,6 +397,62 @@ async fn an_accepted_first_prompt_that_is_held_back_says_so_once() {
 }
 
 #[tokio::test]
+async fn a_stop_drops_an_accepted_first_prompt_that_is_held_back() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    let submit = || Act::SubmitPrompt {
+        submission_id: "key".into(),
+        content: PromptContent::Text { text: "go".into() },
+    };
+    s.act(submit()).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    let mode = s.mode("ask").await;
+    s.silence().await;
+    s.acp.say_held("why");
+    s.act(Act::Cancel).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    // The next one needs the mode as this one did.
+    assert!(!s.prompted().await);
+    // The change succeeds, which would send the prompt.
+    s.answer(mode, json!({})).await;
+    // The same submission again is known, and does not bring it back.
+    s.act(submit()).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    assert!(s.acp.prompt_ready().is_ok());
+    assert_eq!(s.acp.facts.activity, Activity::None);
+
+    let (ctx, path) = (s.acp.ctx.clone(), s.acp.path("jsonl"));
+    let (dir, epoch) = (ctx.acp_dir.clone(), s.acp.created_at);
+    let mut writes = s.writes;
+    let actor = tokio::spawn(s.acp.run(s.rx, None));
+    let q = Arc::new(OutQ::default());
+    let act = Act::SetTask(Some("later".into()));
+    let reply = Reply::for_test(1, q.clone());
+    let cmd = Cmd::Act {
+        epoch: None,
+        act,
+        reply,
+    };
+    ctx.registry.deliver("a", cmd).await;
+    assert_eq!(next_reply(&q).await["t"], "ok");
+    assert!(writes.try_recv().is_err(), "the stopped prompt went out");
+    actor.abort();
+
+    // Its text stands in the session, with one line on what became of it.
+    let events = journal(&path);
+    let at = events.iter().position(|e| e["e"] == "prompt").unwrap();
+    assert_eq!(events[at]["prompt"][0]["text"], "go");
+    assert_eq!(events[at]["submissionId"], "key");
+    let said = events[at + 1]["text"].as_str().unwrap();
+    assert!(said.contains("not sent"), "{said}");
+    assert_eq!(events[at + 2]["stopReason"], "cancelled");
+    assert_eq!(ways(&events, "prompt"), 1);
+    // Nor does a restart of the hub bring it back.
+    let ledger = Ledger::load(dir, "a", epoch, false).unwrap();
+    assert!(ledger.pending().is_none());
+}
+
+#[tokio::test]
 async fn an_agent_that_closed_its_input_and_lives_on_is_ended() {
     let dir = tempfile::tempdir().unwrap();
     let (mut acp, rx) = dormant(dir.path()).await;

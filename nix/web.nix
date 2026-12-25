@@ -96,9 +96,15 @@ runCommand "workbench-web" {
   EOF
   chmod 444 $out/fonts/fonts.css
 
+  # The name of this build, a hash of its files. app.js holds its own, and wb-web reads build.txt to tell an open page
+  # which one it serves (F-A67).
+  chmod -R u+w $out
+  build=$(cd $out && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-32)
+  substituteInPlace $out/app.js --replace-fail @WB_WEB_BUILD@ "$build"
+  echo "$build" > $out/build.txt
+
   # Each text file over 1 KiB also as <file>.gz, which wb-web sends to clients that accept gzip (3.3 of 4.6 MB
   # saved). Fonts, images and the binary CMaps are compressed already.
-  chmod -R u+w $out
   find $out -type f -size +1k \( -name '*.html' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.json' \
     -o -name '*.map' -o -name '*.svg' -o -name '*.scm' -o -name '*.txt' -o -name 'LICENSE' -o -name '*.md' -o -name '*.wasm' \) \
     -exec gzip -9 -n -k {} +

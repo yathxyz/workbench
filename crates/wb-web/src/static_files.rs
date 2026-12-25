@@ -103,6 +103,13 @@ impl Assets {
         }
         Ok(Assets(assets))
     }
+
+    /// The name of the page's build, which nix/web.nix writes here and into its `app.js`.
+    /// A web root made without it has none.
+    pub fn build(&self) -> Option<&str> {
+        let build = std::str::from_utf8(&self.0.get("/build.txt")?.plain.body).ok()?;
+        Some(build.trim()).filter(|b| !b.is_empty())
+    }
 }
 
 fn walk(

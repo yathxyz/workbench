@@ -63,13 +63,13 @@ export function authBar() {
 }
 function wakeAll() { for (const w of [...WAKE]) w.wake(); }
 // One persistent strip; only the highest-priority key shows. A string action starting with / is a link.
-export const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'kept', 'hub'];
+export const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'kept', 'hub', 'version'];
 export function bar(key: string, text: string, actions: BoardBar['actions'] = []): void { BARS[key] = { text, actions }; barRender(); }
 export function barClear(key: string): void { if (BARS[key]) { delete BARS[key]; barRender(); } }
 function barRender() {
   const b = $('#bar')!, k = BAR_ORDER.find(x => BARS[x]);
   b.hidden = !k; if (!k) return;
-  b.dataset.key = k; b.classList.toggle('bad', k !== 'save');
+  b.dataset.key = k; b.classList.toggle('bad', k !== 'save' && k !== 'version');
   $('.msg', b)!.textContent = BARS[k].text;
   $('.acts', b)!.replaceChildren(...BARS[k].actions.map(([label, act]) => {
     if (typeof act === 'string') { const a = el('a', '', label); a.href = act; a.target = '_blank'; a.rel = 'noopener'; return a; }
@@ -169,9 +169,18 @@ export const RPC_EVENTS: RpcEventHandlers = {
   observed_put: m => obsPut(m.session),
   observed_gone: m => { delete OBS[m.oid]; meshChanged(); },
 };
+// F-A67: this program's build, filled in by nix/web.nix, against the one the server serves now. The page never reloads by itself.
+const BUILD = '@WB_WEB_BUILD@';
+let putOff = '';   // the build whose notice was put off in this tab
+function versionSeen(build: string): void {
+  if (build === BUILD || build === putOff) return barClear('version');
+  bar('version', 'Workbench has a new version. This page still runs the one before it.',
+    [['Reload', () => location.reload()], ['Later', () => { putOff = build; barClear('version'); }]]);
+}
 // Hub status (30 §3.3).
 function hubStatus(m: Extract<HubMsg, { t: 'hub' }>): void {
   const was = NET.hub?.status; NET.hub = m;
+  if (m.webBuild) versionSeen(m.webBuild);
   if (m.status === 'down') bar('hub', 'The Workbench hub is down: shells and agents are unavailable.');
   else if (m.status === 'incompatible') bar('hub', 'The hub is older than this web version. Restart workbench-hub (this ends all shells and agents).');
   else if (m.status === 'up' && (was === 'down' || was === 'incompatible')) { barClear('hub'); for (const w of [...WAKE]) if (w.waitHub) w.wake(); netKick(); }
