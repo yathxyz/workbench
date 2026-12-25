@@ -442,6 +442,10 @@ impl Pty {
                         self.output(d);
                     }
                     self.release_at = Some(Instant::now() + HOLD_IDLE);
+                    // Waiting for output costs no task budget. Without this, a program that
+                    // writes without a pause keeps this worker, and with it the writers
+                    // just woken here.
+                    tokio::task::yield_now().await;
                 }
                 Event::Read(Err(e)) => {
                     warn!("reading the PTY: {e}");

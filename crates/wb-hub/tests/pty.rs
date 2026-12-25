@@ -1458,3 +1458,20 @@ fn a_client_that_does_not_read_cannot_fill_the_hubs_memory() {
     });
     assert!(rss() < before + 150, "{before} MiB, then {} MiB", rss());
 }
+
+#[test]
+fn a_terminal_that_writes_without_a_pause_does_not_hold_back_the_hub() {
+    let hub = Hub::start();
+    let mut c = hub.connect();
+    c.spawn("s", &["yes", "\x1bc"]);
+    c.ok(json!({"t": "pty.detach", "sid": "s"}));
+    let mut d = hub.connect();
+    d.attach("s");
+    d.until("output for another viewer", |m| m["t"] == "pty.out");
+    d.ok(json!({"t": "pty.detach", "sid": "s"}));
+    // Each answer comes in the middle of the output.
+    for _ in 0..20 {
+        c.ok(json!({"t": "pty.detach", "sid": "s"}));
+    }
+    c.ok(json!({"t": "pty.kill", "sid": "s", "forget": true}));
+}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A terminal that writes without a pause no longer holds back the hub's answers or its output to you. Restart the hub to use it.
 - A terminal with a long, densely coloured scrollback can be opened. Its connection used to be closed at once, nearly every time. Restart the hub to use it.
 - How a terminal ended is kept when the disk was full at that moment: the hub tries again until it is on disk. A terminal whose files cannot be deleted is no longer called forgotten; it stays in the list and can be forgotten again. Restart the hub to use it.
 - A terminal keeps its scrollback and its modes when it is made narrower right through a wide character, such as an emoji. The hub used to forget them, so a reload or a second device showed an empty screen. A control sequence cannot make the hub's memory or work grow beyond the screen. The hub carries a patched copy of the crate vt100 for this (`vendor/README.md`). Restart the hub to use it.

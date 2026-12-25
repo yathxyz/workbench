@@ -450,6 +450,9 @@ async fn read_stdout(mut r: impl AsyncBufRead + Unpin, tx: mpsc::Sender<Out>, lo
             _ if line.is_empty() => {}
             _ => log.stdout(&line),
         }
+        // A read of many short lines costs one unit of the task budget. Without this, a
+        // flood of them keeps this worker, and with it the actor just woken here.
+        tokio::task::consume_budget().await;
     }
     let _ = tx.send(Out::Eof).await;
 }
@@ -680,5 +683,17 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("s.stderr.log")).unwrap();
         assert_eq!(text, "first\n\n  \nboom\n \n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn many_lines_that_are_no_messages_leave_room_for_other_tasks() {
+        const LINES: &[u8] = &[b'\n'; 1 << 20];
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(dir.path().join("log"));
+        let (tx, mut rx) = mpsc::channel(STDOUT_QUEUE);
+        let reader = tokio::spawn(read_stdout(LINES, tx, log));
+        tokio::task::yield_now().await;
+        assert!(!reader.is_finished(), "read in one go");
+        assert!(matches!(rx.recv().await, Some(Out::Eof)));
     }
 }
