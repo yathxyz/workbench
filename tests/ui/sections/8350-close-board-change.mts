@@ -63,6 +63,32 @@ await section('Closing a tab right after a change on the board', async () => {
       const again = await until(() => t.p.evaluate(() => document.body.dataset.n97 !== 'old' && window.__canvas?.BOOTED), 30000);
       check('N97: a reload by the program waits until the board is saved, and asks nothing', stayed && again && !asked && x() === to, JSON.stringify({ stayed, again, asked, to, 'board file': x() }));
       await t.close(); }
+    { const t = await tab(); let asked = 0; t.p.on('dialog', () => asked++);
+      // The same while the board is saved and a label is being typed.
+      const shape = await t.p.evaluate(() => { const C = window.__canvas, s = C.addShape({ type: 'rect', x: 29400, y: 21000, w: 200, h: 100 }); return s.id; }); await settled(t.p);
+      await t.p.evaluate(id => { window.L.call('wb-shape-edit-text', [id]); }, shape); await t.p.locator('textarea.text-edit').waitFor(); await t.p.keyboard.type('Typed before the reload');
+      await t.p.evaluate(() => { document.body.dataset.n97 = 'old'; (window.Ed.sync as unknown as { emit(event: string): void }).emit('epoch'); });
+      await sleep(2500); const stayed = await t.p.evaluate(() => document.body.dataset.n97 === 'old');
+      if (stayed) await t.p.keyboard.press('Escape');
+      const again = await until(() => t.p.evaluate(() => document.body.dataset.n97 !== 'old' && window.__canvas?.BOOTED), 30000);
+      const label = boardFile()!.shapes!.find(s => s.id === shape)?.text;
+      check('N97: it waits too while a label is being typed', stayed && again && !asked && label === 'Typed before the reload', JSON.stringify({ stayed, again, asked, label }));
+      await settled(t.p); await t.p.evaluate(id => { const C = window.__canvas; C.S.shapes = C.S.shapes.filter((s: Shape) => s.id !== id); C.dirty(); }, shape); await settled(t.p); await t.close(); }
+    { const t = await tab();
+      // A page's file is renamed while the board cannot be saved.
+      const page = await t.p.evaluate(() => window.__canvas.addNode({ kind: 'buffer', name: 'n97-page', x: 29000, y: 21400, w: 300, h: 220, text: 'renamed later' }).id);
+      const bufOf = () => t.p.evaluate(id => (window.__canvas.S.nodes[id] as PageNode).buf || null, page), from = await until(bufOf) as string; await settled(t.p);
+      await t.p.evaluate(id => window.__canvas.jumpNode(window.__canvas.S.nodes[id], 1), page); await until(() => t.p.evaluate(id => !!window.__canvas.live[id]?.frame, page));
+      await t.p.route('**/api/board', r => r.request().method() === 'PUT' ? r.abort() : r.continue());
+      // Asked in the step in which the card has the new name: another tab that follows the rename saves it half a second later.
+      const to = from.replace('n97-page', 'n97-page-renamed'), at = await t.p.evaluate(async ({ page, from, to }) => {
+        const { S, SAVE } = window.__canvas, n = S.nodes[page] as PageNode, r = window.Ed.sync.call({ cmd: 'rename-file', args: [from, to], ctx: {} });
+        for (const end = Date.now() + 40000; n.buf !== to && Date.now() < end;) await new Promise(go => setTimeout(go, 0));
+        const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e);
+        return { now: n.buf, saved: (JSON.parse(SAVE.lastJson!).nodes[page] as PageNode).buf, asks: e.defaultPrevented, error: (await r).error };
+      }, { page, from, to });
+      check('N97: closing asks when a page\'s file was renamed and the board does not have the new name yet', !at.error && at.now === to && at.saved === from && at.asks, JSON.stringify(at));
+      await t.p.unroute('**/api/board'); await settled(t.p); await t.p.evaluate(id => window.__canvas.removeNode(id), page); await settled(t.p); await t.close(); }
     { const t = await tab(); await t.p.route('**/api/board', r => r.request().method() === 'PUT' ? r.abort() : r.continue());
       await t.drag(60); await until(() => t.p.evaluate(() => window.__canvas.SAVE.err > 0)); const asked = await t.close();
       check('N97: closing asks once a save has failed', asked === 1, asked); }

@@ -5,6 +5,7 @@ import { activate } from '../canvas/cards';
 import { scheduleLineInk } from '../canvas/ink';
 import { stashed } from '../canvas/layout';
 import { addNode, type AddNodeArg, jumpNode, viewCenterWorld } from '../canvas/nodes';
+import { labelUnsaved } from '../canvas/shapes';
 import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/agent';
 import { registerAcpToolReviewCommands } from '../cards/agent-tool-review';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
@@ -461,8 +462,9 @@ function frEpoch() {
   frEpochCheckpoint = frCheckpoint();
   toast('The editor image changed: reloading');
   saveNow();
-  // The board is saved first: it would be lost, or the page would ask. A conflict waits for the person's choice.
-  const reload = () => { if (unsavedWork()) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
+  // The board is saved first, and a label that is open is finished: they would be lost, or the page would ask. A conflict
+  // waits for the person's choice.
+  const reload = () => { if (unsavedWork() || labelUnsaved()) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
   setTimeout(reload, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),

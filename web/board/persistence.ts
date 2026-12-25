@@ -164,8 +164,10 @@ export function save(): void {
 export const changed = (): boolean => (saveT !== null || SAVE.pending) && (unanswered.length > 0 || serialize() !== SAVE.lastJson);
 // The page is hidden or closes, and its script may not run again: what waits for the pause in the edits goes out at once.
 export function saveNow(): void { if (!changed()) return; clearTimeout(saveT); clearSaveTimer(); save(); }
-// What closing the tab now would lose. A page's cached first lines are not that: its file has them.
-export function unsavedWork(): boolean { if (!changed()) return false; const now = noSnap(serialize()); return [SAVE.lastJson, ...unanswered].some(j => noSnap(j) !== now); }
+const without: (j: string | null | undefined, buf?: (id: string) => string) => string = (j, buf = id => id) => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? buf(v) : v));
+// What closing the tab now would lose. A page's cached first lines are not that: its file has them. A file's new name is:
+// after a reload nothing here leads from the old one to it.
+export function unsavedWork(): boolean { if (!changed()) return false; const now = without(serialize()); return [SAVE.lastJson, ...unanswered].some(j => without(j) !== now); }
 export const unsaved = (): boolean => !!SAVE.paused || !!overwriteTag || changed();
 export function changeCount(): number {   // this tab's changes against the board it last loaded or saved
   const a: Board = JSON.parse(serialize()), b: Partial<Board> = JSON.parse(SAVE.lastJson || '{}'), an = a.nodes || {}, bn = b.nodes || {};
@@ -205,7 +207,7 @@ export function registerBoardRecovery(): void {
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
-const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v, true) : v));
+const noSnap = (j: string | null | undefined): string => without(j, id => frBufNow(id, true));
 // So does a page this tab moved to its file (frAdopt) as it was last saved and still holds: the file has that text, and
 // only this tab's link to it is unsaved. The other tab moved the page to the same file, or saved before it had moved it;
 // then the page is linked to that file again, which frAdopt() finds by the page's name.
