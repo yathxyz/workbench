@@ -269,12 +269,13 @@ export function editShapeText(s: Shape) {
     const text = ta.value.trim(), was = ta.defaultValue.trim(), now = shapeNow(s.id);
     if (!now) { if (text && text !== was) toast('The shape is gone from the board. Its text was: ' + text, 15000); return; }
     if (text === was && (text || now.text || now.type !== 'text')) return;   // nothing typed: the label can be another device's by now
+    const theirs = (now.text || '').trim(), clash = theirs !== was && theirs !== text && 'Another device changed this label too. Its text was: ' + (theirs || '(none)');
     if (now.type === 'text' && !text) {
       if (now.text) requestRemoveShape(now.id); else { removeGeometry([], [now]); dirty(); }   // cancel an unfinished label
+      if (clash) toast(clash + '. Undo brings it back.', 15000);
       return;
     }
-    const theirs = (now.text || '').trim();
-    if (theirs !== was && theirs !== text) toast('Another device changed this label too. Its text was: ' + (theirs || '(none)'), 15000);
+    if (clash) toast(clash, 15000);
     now.text = text; if (now.type === 'text') fitText(now);
     renderShapes(); dirty();
   }, { once: true });

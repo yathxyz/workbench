@@ -64,20 +64,23 @@ await section('A shape in the hand while another device saves', async () => {
     check('N95: a double click on a shape opens its label', opened.every(t => t === 'Plan for the week'), JSON.stringify(opened));
 
     // The other device changes a label that is open here.
-    const text = () => onDisk('rect')[0]?.text;
-    const both = async (typed: string, theirs: string) => {
-      await p.evaluate(id => window.L.call('wb-shape-edit-text', [id]), rect.id); await p.locator('textarea.text-edit').waitFor();
-      if (typed) await p.keyboard.type(typed);
+    const both = async (typed: string | null, theirs: string, id = rect.id) => {
+      const here = async () => (await shapes(p)).find(s => s.id === id)?.text;
+      await p.evaluate(id => window.L.call('wb-shape-edit-text', [id]), id); await p.locator('textarea.text-edit').waitFor();
+      if (typed === null) await p.keyboard.press('Delete'); else if (typed) await p.keyboard.type(typed);
       await settled(p); await until(async () => await other.evaluate(() => window.__canvas.BOARD_ETAG) === await p.evaluate(() => window.__canvas.BOARD_ETAG));
-      await other.evaluate(({ id, theirs }) => { const C = window.__canvas; C.S.shapes.find((s: Shape) => s.id === id)!.text = theirs; C.dirty(); }, { id: rect.id, theirs });
-      await until(async () => (await mine('rect'))[0].text === theirs);
+      await other.evaluate(({ id, theirs }) => { const C = window.__canvas; C.S.shapes.find((s: Shape) => s.id === id)!.text = theirs; C.dirty(); }, { id, theirs });
+      await until(async () => await here() === theirs);
       await p.keyboard.press('Escape'); await p.locator('textarea.text-edit').waitFor({ state: 'detached' }); await sleep(700); await settled(p);
-      return { here: (await mine('rect'))[0].text, 'board file': text(), toast: await p.locator('#toast').textContent() };
+      return { here: await here(), 'board file': boardFile()!.shapes!.find(s => s.id === id)?.text, toast: await p.locator('#toast').textContent() };
     };
     const untouched = await both('', 'Named over there');
     check('N95: closing a label without typing leaves the other device\'s label', untouched['board file'] === 'Named over there' && untouched.here === 'Named over there', JSON.stringify(untouched));
     const clash = await both('Named here', 'Named there again');
     check('N95: when both changed the label, the one typed here is kept and a message shows the other', clash['board file'] === 'Named here' && !!clash.toast?.includes('Named there again'), JSON.stringify(clash));
+    const remark = (await mine('text'))[0].id, cleared = await both(null, 'A remark from there', remark);
+    await p.evaluate(() => window.__canvas.removeUndo()); const undone = (await mine('text'))[0]?.text; await settled(p);
+    check('N95: clearing a text that the other device changed meanwhile shows that text, and undo brings it back', cleared.here === undefined && cleared['board file'] === undefined && !!cleared.toast?.includes('A remark from there') && undone === 'A remark from there', JSON.stringify({ cleared, undone }));
 
     // The browser takes the pointer away in the middle of a gesture; another pointer moves meanwhile.
     await p.evaluate(() => window.addEventListener('pointerdown', e => { document.body.dataset.pointer = String(e.pointerId); }, true));
