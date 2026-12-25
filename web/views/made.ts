@@ -96,8 +96,8 @@ function refill(box: HTMLElement, ...nodes: Node[]): void {
   const [id, command, state] = held, within = id ? $(`[data-id="${CSS.escape(id)}"]`, box) : state ? $(`[data-state="${CSS.escape(state)}"]`, box) : box;
   const same = within && (command ? $(`[data-command="${command}"]`, within) : $('a, summary', within));
   same?.focus({ preventScroll: true });
-  // It may be gone, or in a group that is folded.
-  if (!box.contains(document.activeElement)) (same?.closest('details')?.querySelector('summary') ?? $('a, button', box))?.focus({ preventScroll: true });
+  // It may be gone, or in a group that is folded: then the heading of the group, where a key still held down does no harm.
+  if (!box.contains(document.activeElement)) (within?.closest('details')?.querySelector('summary') ?? $('summary', box) ?? $('a, button', box))?.focus({ preventScroll: true });
 }
 const signature = () => JSON.stringify([made, more, failure, [...busy], new Date().toDateString(), Object.values(OBS).filter(o => o.leads && !o.endedAt).map(o => [o.id, o.leads])]);
 

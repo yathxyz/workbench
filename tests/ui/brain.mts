@@ -124,7 +124,7 @@ export async function startBrain(token: string, loopback: string) {
   priorRevisions.get(record.id)![0]!.title = 'Earlier café record title';
   record.updated_at = recordDate(++record.revision);
   const journal = [{ id: taskRef(0x8157).id, date: today, tz: 'UTC', occurred_at: today + 'T00:00:00+00:00', title: 'Fixture day', body: 'Fixture journal text.', tags: [], revision: 1 }];
-  let noteWritesAvailable = true, recordSearchAvailable = true;
+  let noteWritesAvailable = true, recordSearchAvailable = true, artifactsAvailable = true;
   function broadcast(op: Change['op'], t: Task) {
     changes.push({ cursor: String(startCursor + BigInt(changes.length + 1)), op, id: t.id, at: t.updated_at });
     for (const send of pending.values()) send();
@@ -180,6 +180,7 @@ export async function startBrain(token: string, loopback: string) {
         ({ id, kind, title, tags, trust, updated_at, snippet: q && q !== '*' ? body.split('\n', 1)[0] : null })) });
     }
     if (method === 'GET' && path === '/v1/artifacts') {
+      if (!artifactsAvailable) return error(r, 404, `no route GET ${path}`);
       const offset = Number(query.get('offset') ?? 0), end = offset + 30;
       return json(r, 200, { results: artifacts.slice(offset, end), counts: {}, more: artifacts.length > end, seen: null, cursor: String(position) });
     }
@@ -359,5 +360,6 @@ export async function startBrain(token: string, loopback: string) {
     record, related, hidden, held, otherHeld, imported, externalNote, makePage, forgetRecord: (id: string) => { visibleRecords.delete(id); }, noteWrites,
     setNoteWritesAvailable: (on: boolean) => { noteWritesAvailable = on; },
     setRecordSearchAvailable: (on: boolean) => { recordSearchAvailable = on; },
+    setArtifactsAvailable: (on: boolean) => { artifactsAvailable = on; },
     old, now, upcoming, next, closed, ended, repeated, long, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
 }

@@ -78,6 +78,14 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await press('#mesh-made', 'wb-made-all');
     check('N115: on a phone the list has the screen, and fits', await page.isVisible('.made-all') && !await page.isVisible('#mesh-list') && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.made-all .made')].every(e => e.scrollWidth <= e.clientWidth + 1)));
     await shot(page, 'pages-and-builds-phone');
+    // The button is gone when its question is answered: the keyboard goes to the group where the row is now, not to Back.
+    brain.artifacts[0]!.state = 'waits';
+    await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    const answered = `.made-all [data-id="${id(1)}"] [data-command="wb-made-answered"]`;
+    await page.focus(answered); await page.keyboard.press('Enter');
+    await page.waitForSelector(answered, { state: 'detached' });
+    const at = await page.evaluate(() => document.activeElement?.textContent);
+    check('N115: after an answer the keyboard is at the group that the row moved to', at === 'Current (4)', String(at));
     await page.click('#mesh-detail .mesh-back');
     check('N115: and Back leads to the sessions', await page.isVisible('#mesh-list') && !await page.$('.made-all'));
     check('N115: which keep their height on the phone too', await roomy() === true, String(await roomy()));
@@ -89,7 +97,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await press('#mesh-made', 'wb-made-all');
     check('N115: they are all in the whole list, before the folded ones', (await heads()).slice(-4).join() === 'Not judged (70),Half done (1),Replaced (1) folded,Parked (1) folded' && (await texts('.made-all')).length === 78, (await heads()).join());
     await page.click('#mesh-detail .mesh-back'); await page.waitForSelector('#mesh-made');
-    await page.route('**/api/brain/artifacts', route => route.fulfill({ status: 404, json: { error: 'no such route' } }));
+    brain.setArtifactsAvailable(false);
     await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await page.waitForSelector('#mesh-made', { state: 'hidden' });
     check('N115: with an older Brain, which has no such list, the group is not there', await page.isVisible('#mesh-list'));
