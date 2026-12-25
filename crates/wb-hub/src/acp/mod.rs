@@ -1182,6 +1182,7 @@ impl Acp {
                 self.save_meta().await;
             }
             if self.pending_prompt()
+                && !self.mode_may_change()
                 && self.dispatch_at.is_none_or(|at| at <= Instant::now())
                 && self.stopping.is_none()
             {
@@ -2271,6 +2272,13 @@ impl Acp {
             return Err((ErrorCode::Conflict, why));
         }
         Ok(())
+    }
+
+    /// Whether the first prompt needs a mode and the agent sent something that nobody has read
+    /// yet: it can tell of another mode.
+    fn mode_may_change(&self) -> bool {
+        let unread = |p: &Proc| !p.eof && !p.agent.stdout.is_empty();
+        self.meta.first_prompt_mode.is_some() && self.proc.as_ref().is_some_and(unread)
     }
 
     /// Why the agent is not known to be in `mode`, and to stay in it.
