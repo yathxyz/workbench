@@ -97,16 +97,17 @@ const rvAnswer: (c: RvCard) => string = c => (c.kind === 'cloze' ? [...c.front.m
 const rvFront: (c: RvCard) => string = c => c.front;
 const rvReviewsFor = (id: string): RvLogLine[] => RV.hist.get(id)?.grades ?? [];
 /* Each card's history from the log in the order Brain received it (this browser's waiting reviews last, in the order
-   made): an undo (grade 0) takes back the one event of its card before it, a grade or a flag. What is left is sorted
+   made): an undo (grade 0) takes back the one event of its card before it, a grade or a flag. One made here takes back
+   its own review or nothing: missed are those whose review is not the last any more. What is left is sorted
    by when it was made, ties kept in that order; a review whose time does not parse is left out. A grade ends a
    suspension or a burial made before it. */
 const badTimes = new Set<string>();
-function rvHistory(log: RvLogLine[]): Map<string, RvHist> {
-  const stacks = new Map<string, RvLogLine[]>();
+function rvHistory(log: RvLogLine[]): { hist: Map<string, RvHist>; missed: RvLogLine[] } {
+  const stacks = new Map<string, RvLogLine[]>(), missed: RvLogLine[] = [];
   for (const r of log) {
     let s = stacks.get(r.card);
     if (!s) stacks.set(r.card, s = []);
-    if (r.grade === 0) s.pop(); else s.push(r);
+    if (r.grade !== 0) s.push(r); else if (r.undoes && r.undoes !== s.at(-1)?.id) missed.push(r); else s.pop();
   }
   const hist = new Map<string, RvHist>();
   for (const [card, s] of stacks) {
@@ -123,7 +124,7 @@ function rvHistory(log: RvLogLine[]): Map<string, RvHist> {
     }
     hist.set(card, h);
   }
-  return hist;
+  return { hist, missed };
 }
 
 // ---- reading Brain
@@ -231,8 +232,10 @@ function outboxRemove(ids: Iterable<string>) {
 const sent: RvLogLine[] = [];
 /* What Brain takes: its own fields only. */
 const wire = (r: RvLogLine) => { const { cursor: _cursor, received_at: _received, undoes: _undoes, ...fields } = r; return fields; };
+const rvName = (id: string) => { const card = RV.cards.find(c => c.id === id); return card ? card.title || card.front : id; };
 /* The log in the order Brain received it: Brain's reviews by cursor, then those Brain took without a cursor, then
-   those waiting here, each id once. A waiting review Brain's log already has leaves the outbox. */
+   those waiting here, each id once. A waiting review Brain's log already has leaves the outbox, and so does an undo
+   whose review is known here and not the last of its card any more: Brain would take back the later one. */
 function rvRebuild() {
   const have = new Set([...confirmed.values()].map(r => r.id));
   outbox = outboxList();
@@ -241,13 +244,20 @@ function rvRebuild() {
     outbox = outbox.filter(x => !have.has(x.line.id));
   }
   for (let i = sent.length - 1; i >= 0; i--) if (have.has(sent[i].id)) sent.splice(i, 1);
-  const seen = new Set<string>(), log: RvLogLine[] = [];
+  const seen = new Set<string>();
+  let log: RvLogLine[] = [];
   const add = (r: RvLogLine) => { if (!seen.has(r.id)) { seen.add(r.id); log.push(r); } };
   [...confirmed.values()].sort((a, b) => cursorCmp(a.cursor!, b.cursor!)).forEach(add);
   sent.forEach(add);
   outbox.forEach(x => add(x.line));
+  const { hist, missed } = rvHistory(log), late = missed.filter(r => seen.has(r.undoes!) && outbox.some(x => x.line === r));
+  if (late.length) {
+    outboxRemove(late.map(r => r.id));
+    outbox = outbox.filter(x => !late.includes(x.line)); log = log.filter(r => !late.includes(r));
+    toast(`${late.map(r => `“${rvName(r.card)}”`).join(', ')}: reviewed elsewhere since, so the waiting undo was dropped.`, 6000);
+  }
   RV.log = log;
-  RV.hist = rvHistory(log);
+  RV.hist = hist;
   rvShowPending();
 }
 function rvShowPending() {
@@ -301,11 +311,11 @@ async function rvSendAll() {
     const n = a.body.review;
     if (!a.ok && a.body.condition === 'brain-refused' && typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= batch.length) {
       // The refused review goes, and so does an undo made here of it.
-      const bad = batch[n - 1], card = RV.cards.find(c => c.id === bad.card), gone = new Set([bad.id]);
+      const bad = batch[n - 1], gone = new Set([bad.id]);
       for (const x of outbox) if (x.line.undoes && gone.has(x.line.undoes)) gone.add(x.line.id);
       outboxRemove(gone);
       RV.undo = RV.undo.filter(act => !gone.has(act.id));
-      toast(`Brain refused a review of “${card ? card.title || card.front : bad.card}”, so it was dropped: ${text(a.body.error)}`, 6000);
+      toast(`Brain refused a review of “${rvName(bad.card)}”, so it was dropped: ${text(a.body.error)}`, 6000);
       rvChanged(); continue;
     }
     if (unconfirmed || !a.status || a.body.condition === 'brain-unavailable' || [502, 503, 504].includes(a.status)) {
