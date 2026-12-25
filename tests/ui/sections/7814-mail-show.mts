@@ -219,7 +219,9 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
       const wide = t.content.firstElementChild!;
       const deep = document.createElement('template');
       deep.innerHTML = `${`<span href="${R}/nested">`.repeat(450)}${'<br>'.repeat(400_000)}x${'</span>'.repeat(450)}`;
-      const spans = [...deep.content.querySelectorAll('span')].map(element => ({ element, href: `${R}/nested` }));
+      const spans: { element: Element; href: string }[] = [...deep.content.querySelectorAll('span')].map(element => ({ element, href: `${R}/nested` }));
+      // A short label at the end: read whole alone, but not once the labels before it have spent the budget.
+      const last = document.createElement('a'); last.textContent = 'Read more'; spans.push({ element: last, href: `${R}/last` });
       // As the tab does it: the rows of one mail share a budget.
       const list = document.createElement('ol'), rows = () => mail.renderMailLinks(document.createElement('h4'), list, spans,
         { source: () => ({ kind: 'Message', name: '', id: '' }), permitted: () => false, life: () => new AbortController().signal });
@@ -229,7 +231,7 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
         const middle = performance.now(); rows();
         return { a, aMs: middle - start, bMs: performance.now() - middle };
       }).sort((x, y) => x.aMs + x.bMs - y.aMs - y.bMs)[0];
-      return { aMs, bMs, aNote: a.note, aAction: a.action, bIncomplete: list.children.length === 450 && [...list.children].every(row => (row as HTMLElement).dataset.incomplete === 'true') };
+      return { aMs, bMs, aNote: a.note, aAction: a.action, bIncomplete: list.children.length === 451 && [...list.children].every(row => (row as HTMLElement).dataset.incomplete === 'true') && !mail.mailLink(spans[450]).incomplete };
     }, { R });
     check('A and B: rows for a 900,000-recipient mailto: and 450 deeply nested labels take under 200 ms', cost.aMs + cost.bMs < 200 &&
       cost.aAction === 'none' && /not reviewed/.test(cost.aNote) && cost.bIncomplete, cost);

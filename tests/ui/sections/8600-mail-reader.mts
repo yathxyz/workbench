@@ -1,14 +1,46 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { H, dpage } from '../daemon.mts';
-import { check, section, shot, until } from '../shared.mts';
+import { check, section, shot, sleep, until } from '../shared.mts';
 
 // What the mail tab tells its reader (N111): link text is read as the frame shows it, within a
 // bound for the whole mail; the whole sender; harmless markup is shown; a late mail waits.
 type Verdict = 'marked' | 'incomplete' | 'clean';
 type Row = { text: string; mismatch: boolean; incomplete: boolean; warning: string; note: string; host: string; buttons: string[] };
-const OTHER = 'https://other.example/', SHOP = 'https://shop.example/';
+const OTHER = 'https://other.example/', SHOP = 'https://shop.example/', BANKX = 'https://bankx.example/';
+const sites = (n: number, f = (i: number) => `site${i}.example`) => Array.from({ length: n }, (_, i) => f(i));
+const RECIPIENTS = 'mailto:' + sites(16, i => `a@site${i}.example`).join();
+const HEBREW = '&#x5E9;&#x5DC;&#x5D5;&#x5DD;&#x200F;. &#x202B;&#x5E2;&#x5D5;&#x5DC;&#x5DD;&#x202C;.', ARABIC = '&#x645;&#x631;&#x62D;&#x628;&#x627;&#x61C;. &#x200E;3.5&#x200F;';
 const links: [name: string, verdict: Verdict, href: string, label: string][] = [
+  ['a line break that a text field drops', 'marked', OTHER, '<input type="text" value="bank.&#13;example">'],
+  ['the same in its placeholder', 'marked', OTHER, '<input placeholder="bank.&#10;example">'],
+  ['the placeholder of an empty text area', 'marked', OTHER, '<textarea placeholder="www.bank.example"></textarea>'],
+  ['the alt of an image button', 'marked', OTHER, '<input type="image" alt="www.bank.example">'],
+  ['the title of an image without an alt', 'marked', OTHER, `<img src="${OTHER}i.png" title="www.bank.example">`],
+  ['the label of a choice', 'marked', OTHER, '<select><option label="www.bank.example">x</option></select>'],
+  ['hidden parts of which a style sheet shows one', 'incomplete', BANKX, '<span hidden class="show">bank</span><span hidden>x</span>.example'],
+  ['a style element inside the site', 'incomplete', BANKX, 'bank<style>x</style>.example'],
+  ['a popover inside the site', 'incomplete', BANKX, 'bank<span popover>x</span>.example'],
+  ['an inherited display', 'incomplete', OTHER, 'bank<span style="display:inherit">.example</span>'],
+  ['a display from a variable', 'incomplete', OTHER, 'bank<div style="--d:inline;display:var(--d)">.example</div>'],
+  ['every property from a variable', 'incomplete', OTHER, 'bank<div style="--d:unset;all:var(--d)">.example</div>'],
+  ['a line break with an inline display', 'marked', 'https://helpbank.example/', 'Help<br style="display:inline">bank.example'],
+  ['a line break without a box', 'incomplete', OTHER, 'bank<br style="display:contents">.example'],
+  ['a direction override', 'marked', OTHER, '&#x202E;elpmaxe.1&#x202C;'],
+  ['a bdo element', 'incomplete', OTHER, '<bdo dir="rtl">elpmaxe.1</bdo>'],
+  ['a direction override by style', 'incomplete', OTHER, '<span style="unicode-bidi:bidi-override;direction:rtl">elpmaxe.1</span>'],
+  ['a direction by style', 'incomplete', OTHER, '<span style="direction:rtl">1.example</span>'],
+  ['a form whose fields are named like its properties', 'incomplete', 'https://helpbank.example/', 'Help<form><input name="localName"><input name="nodeType">bank.example</form>'],
+  ['more sites than are read', 'incomplete', RECIPIENTS, [...sites(16), 'bank.example'].join(' ')],
+  ['a second address in the path of a URL', 'marked', OTHER, OTHER + ';www.bank.example'],
+  ['a second URL behind a comma', 'marked', OTHER, OTHER + ',https://bank.example/'],
+  ['as many sites as are read', 'clean', RECIPIENTS, sites(16).join(' ')],
+  ['a semicolon in the path of a URL', 'clean', SHOP, SHOP + 'guide;start.html'],
+  ['a comma in the path of a URL', 'clean', SHOP, SHOP + 'story,start.html'],
+  ['the value of a checkbox, which is not shown', 'clean', SHOP, '<input type="checkbox" value="www.bank.example">shop.example'],
+  ['plain displays', 'clean', SHOP, '<span style="display:inline-flex;color:red">Order now</span><b style="display:inline">shop</b>.example'],
+  ['Hebrew text with direction marks', 'clean', SHOP, HEBREW],
+  ['Arabic text with direction marks', 'clean', SHOP, `<span dir="rtl">${ARABIC}</span>`],
   ['spaces before the site', 'marked', OTHER, ' '.repeat(5000) + 'www.bank.example'],
   ['spaces before the site in an alt', 'marked', OTHER, `<img src="${OTHER}i.png" alt="${' '.repeat(5000)}www.bank.example">`],
   ['words before the site, past the limit', 'incomplete', OTHER, 'word '.repeat(1000) + 'www.bank.example'],
@@ -54,6 +86,10 @@ const costly: [name: string, html: string][] = [
   ['full stops', nested('a' + '.'.repeat(4000) + 'a')],
   ['colons', nested('a:'.repeat(2048))],
   ['styled elements', nested('<i style="display:block;color:red">a</i>'.repeat(2000))],
+  ['a long type of a form control', nested(`<input type="${'X'.repeat(1_900_000)}">`)],
+  ['a long placeholder', nested(`<input placeholder="${'&#10;'.repeat(300_000)}">`)],
+  ['a style with many properties', nested(`<i style="${each(150_000, i => `--${i.toString(36)}:1;`)}">a</i>`)],
+  ['semicolons in the path of a URL', nested('https://a.bb/' + ';'.repeat(4000))],
   ['letters that unfold', nested('\ufdfa'.repeat(4000))],
   ['letters that unfold around full stops', nested('\ufdfa.'.repeat(2048))],
   ['a long name in letters outside ASCII', nested(letters(4000) + '.example')],
@@ -64,8 +100,9 @@ const costly: [name: string, html: string][] = [
 await section('Mail reader: link text, sender, harmless markup and a late mail', async () => {
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'mail-reader-'));
   fs.writeFileSync(path.join(dir, 'caller.md'), 'Evaluate in this frame.');
+  fs.writeFileSync(path.join(dir, 'second.md'), 'Another page.');
   const p = await dpage(true, { isolated: true });
-  let source: string | undefined;
+  let source: string | undefined, second: string | undefined;
   try {
     await p.bringToFront();
     // The rows as the tab renders them, from mail that went through the whole preparation.
@@ -79,7 +116,7 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
         host: row.querySelector('.mail-link-host')!.textContent!, buttons: [...row.querySelectorAll('button')].map(b => b.textContent!),
       }));
     }, html);
-    const page = links.map(([, , href, label], i) => `<div id="l${i}"><a href="${href}">${label}</a></div>`).join('\n');
+    const page = '<style>.show { display: inline }</style>' + links.map(([, , href, label], i) => `<div id="l${i}"><a href="${href}">${label}</a></div>`).join('\n');
     const rows = await rowsOf(page);
     check('N111: every link has its row', rows.length === links.length, rows.length);
     links.forEach(([name, verdict], i) => {
@@ -87,6 +124,15 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
       check(`N111: link text: ${name}: ${verdict}`, !!row && (verdict === 'marked' ? row.mismatch : verdict === 'incomplete' ? row.incomplete : !row.mismatch && !row.incomplete),
         row && { ...row, text: row.text.slice(0, 80) });
     });
+    // What stands around a link turns its text too.
+    const around = await rowsOf([
+      `<bdo dir="rtl"><b><a href="${OTHER}">elpmaxe.1</a></b></bdo>`, `<p style="unicode-bidi:bidi-override;direction:rtl"><a href="${OTHER}">elpmaxe.1</a></p>`,
+      `<div dir="rtl" style="direction:rtl"><p style="unicode-bidi:embed"><a href="${SHOP}">${HEBREW}</a></p></div>`,
+    ].join(''));
+    check('N111: a direction override around the link makes its text incomplete, a direction does not',
+      around.map(r => r.incomplete).join() === 'true,true,false' && !around[2].mismatch, around);
+    const form = await rowsOf(`<form style="color:red">${['hasAttribute', 'parentElement', 'style', 'localName'].map(name => `<input name="${name}">`).join('')}<a href="${OTHER}">www.bank.example</a></form>`).catch(String);
+    check('N111: a link in a form whose fields are named like its properties is marked', typeof form !== 'string' && form.length === 1 && form[0].mismatch && !form[0].incomplete, form);
     // The frame does show what these labels hold.
     await p.evaluate(html => {
       const holder = document.createElement('div');
@@ -106,6 +152,10 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
       'mailto:other@else.example;alice@bank.example', 'mailto:other@else.example%3Balice@bank.example', 'mailto:other@else.example@bank.example',
       'mailto:other@else%25.example,alice@bank.example', 'mailto:alice@bank.example;', 'mailto:?to=alice@bank.example',
     ].map(href => `<a href="${href}">alice@bank.example</a>`).join(''));
+    const hosts = await rowsOf(['alice@bank.example:443', 'alice@0x7f.1', 'alice@bank%E3%80%82example', 'alice@\uff42ank.example', 'Alice@Bank.Example', 'alice@b\u00fccher.example']
+      .map(to => `<a href="mailto:${to}">Write to us</a>`).join(''));
+    check('N111: an address whose host has a port, or another spelling than the one shown, is not copied', hosts.slice(0, 4).every(r => !r.buttons.length && !!r.note), hosts.slice(0, 4));
+    check('N111: capitals and letters outside ASCII are no other spelling', hosts.slice(4).every(r => r.buttons.join() === 'Copy address'), hosts.slice(4));
     const seen = (r?: Row) => !!r && r.mismatch && r.host.includes('else.example') || !!r && r.buttons.length === 0 && !!r.note;
     check('N111: a second recipient behind a semicolon is named', mailto.slice(0, 2).every(r => r.mismatch && r.host.includes('else.example')), mailto.slice(0, 2));
     check('N111: a recipient that is not one address is not copied', mailto.slice(2, 4).every(seen), mailto.slice(2, 4));
@@ -146,6 +196,9 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
         plain: read('<pre>\nHello</pre>', 'pre'),
         misnested: read('<form><div></form><form>text</form></div>', 'form'), plaintext: read('<p>a<plaintext>b', 'p'),
         foreign: read('<math><mtext><table><mglyph><style><pre>\n\n<a href="https://other.example/">x</a></pre></style></mglyph></table></mtext></math>', 'math'),
+        fields: ['', '<input name="attributes">', '<input name="attributes"><input name="attributes">'].map(fields => {
+          try { return /https/.test(mail.prepareMailHtml(`<form action="https://other.example/">${fields}text</form>`).doc) ? 'action kept' : 'action removed'; } catch (e) { return String(e); }
+        }).join(),
         misnestedPre: read('<form><div></form><form><pre>\n\nx</pre></form></div>', 'form'),
       };
     });
@@ -153,8 +206,9 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     check('N111: text that begins with an empty line, and carriage returns, are shown', prepared.pre === is('\nHello') && prepared.textarea === is('\n\nHello') &&
       prepared.listing === is('\nHello') && prepared.afterLink === is('\nHello') && prepared.inTemplate === is('\na\nb') && prepared.text === is('a\nb\nc') && prepared.attribute === is('c', 'a\nb') &&
       prepared.both === is('\n\nHello') && prepared.plain === is('Hello'), prepared);
+    check('N111: a form loses its target whatever its fields are named', prepared.fields === 'action removed,action removed,action removed', prepared.fields);
     check('N111: markup whose elements change when parsed again stays refused',
-      [prepared.misnested, prepared.plaintext, prepared.misnestedPre].every(r => /parsed again/.test(r)), prepared);
+      [prepared.misnested, prepared.plaintext, prepared.foreign, prepared.misnestedPre].every(r => /parsed again/.test(r)), prepared);
 
     // The tab itself, called from a page frame as Edwin's H command does.
     source = await p.evaluate(buf => {
@@ -190,9 +244,30 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     check('N111: the whole sender is shown, its end too', sender.text === from && sender.seen, sender);
     await call('Cut sender', from.padStart(1024, 'x'));
     await tab('Cut sender').waitFor();
-    const cut = await p.locator('.layout-mail:visible .mail-info dd').first().textContent();
-    check('N111: a sender as long as the limit says that its end may be missing', /end may be missing/.test(cut ?? ''), cut?.slice(-120));
+    const cut = await p.locator('.layout-mail:visible .mail-head').textContent();
+    check('N111: a sender as long as the limit says that its end may be missing', /end may be missing/.test(cut ?? ''), cut?.slice(0, 120));
     check('N111: with the focus in a page the mail opens at once and takes the focus', await tab('Cut sender').evaluate(e => document.activeElement === e));
+
+    // A sender that fills the window: the owner can scroll to its end, and the note and the mail stay in sight.
+    const size = p.viewportSize()!;
+    await p.setViewportSize({ width: 800, height: 600 });
+    const tail = ' <x@other.example>';
+    await call('Tall sender', String.fromCodePoint(0x202e).repeat(1024 - tail.length) + tail);
+    await tab('Tall sender').waitFor();
+    const head = await p.locator('.layout-mail:visible .mail-info').boundingBox();
+    await p.mouse.move(head!.x + head!.width / 2, head!.y + 20);
+    await p.mouse.wheel(0, 20_000);
+    const tall = () => p.locator('.layout-mail:visible').evaluate(mail => {
+      const at = (r: DOMRect, inside: Element) => r.width > 0 && inside.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+      const dd = mail.querySelector('.mail-info dd')!, text = dd.querySelector('bdi')!.firstChild!, range = document.createRange(), note = mail.querySelector('strong')!;
+      range.setStart(text, text.textContent!.length - 1); range.setEnd(text, text.textContent!.length);
+      return { end: at(range.getBoundingClientRect(), dd), note: /end may be missing/.test(note.textContent!) && at(note.getClientRects()[0], note), body: mail.querySelector('.mail-holder')!.clientHeight };
+    });
+    await until(async () => (await tall()).end, 3000);
+    const reached = await tall();
+    check('N111: the end of a sender that fills the window can be scrolled to; the note and the mail stay in sight', reached.end && reached.note && reached.body > 100, reached);
+    await shot(p, 'mail-reader-sender');
+    await p.setViewportSize(size);
 
     // The owner went to another view meanwhile and types there.
     await p.evaluate(() => window.__canvas.openView('graph'));
@@ -220,8 +295,47 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     const offered = await until(() => after.isVisible(), 3000);
     check('N111: a mail that comes under a dialog leaves it alone and is offered when it closes',
       held.view === 'canvas' && held.open && held.typed === 'form' && !!offered && await view() === 'canvas' && await tab('Mail behind a dialog').count() === 0, { held, offered });
+
+    // Two mails come under a dialog: only the newer one waits. Its notice is gone for the keyboard too when its time is over.
+    await p.evaluate(() => {
+      const w = window as any, later = window.setTimeout;
+      w.__offers = []; w.__later = later;
+      new MutationObserver(list => { for (const r of list) for (const n of r.addedNodes) if (n instanceof HTMLElement && n.localName === 'bdi') w.__offers.push(n.textContent); }).observe(document.querySelector('#toast')!, { childList: true });
+      window.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => later(f, ms === 30_000 ? 1500 : ms, ...rest)) as typeof setTimeout;
+      document.querySelector<HTMLDialogElement>('#mail-test-dialog')!.showModal();
+    });
+    await answer('Older mail'); await answer('Newer mail');
+    await p.keyboard.press('Escape');
+    const newer = p.locator('#toast.show', { hasText: 'Newer mail' });
+    await newer.waitFor();
+    check('N111: of two mails that wait for a dialog only the newer one is offered', (await p.evaluate(() => (window as any).__offers)).join() === 'Mail: Newer mail', await p.evaluate(() => (window as any).__offers));
+    await newer.getByRole('button', { name: 'Show mail' }).focus();
+    await until(() => p.locator('#toast:not(.show)').count(), 5000);
+    await p.keyboard.press('Enter'); await sleep(300);
+    check('N111: a notice whose time is over can no longer be used', await tab('Newer mail').count() === 0 && await view() === 'canvas' && await p.locator('#toast button').count() === 0, await view());
+    await p.evaluate(() => { window.setTimeout = (window as any).__later; });
+
+    // The browser is behind another window; or the owner types in the minibuffer of another page than the one that asked.
+    const offers = async (subject: string) => !!await until(() => p.locator('#toast.show', { hasText: subject }).count(), 1000) && await tab(subject).count() === 0 && await view() === 'canvas';
+    await p.evaluate(() => { Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false }); });
+    await call('Mail behind a window');
+    const unseen = await offers('Mail behind a window');
+    await p.evaluate(() => { Reflect.deleteProperty(document, 'hasFocus'); });
+    check('N111: a mail that comes while the browser has not the focus is offered', unseen, await view());
+    second = await p.evaluate(buf => {
+      const C = window.__canvas, n = C.addNode({ kind: 'buffer', name: 'Mail second', buf, snap: 'Another page.', x: 4450, y: 1200, w: 400, h: 270, in: null });
+      return n.id;
+    }, `${path.basename(dir)}/second.md`);
+    await p.evaluate(async id => { await window.__canvas.openView('canvas'); window.__canvas.jumpNode(window.__canvas.S.nodes[id!]); }, second);
+    await p.waitForFunction(([a, b]) => !!window.__canvas.live[a!]?.frame && !!window.__canvas.live[b!]?.frame, [source, second]);
+    await p.evaluate(id => window.__canvas.live[id!].frame.focus(), second);
+    await p.keyboard.press('Alt+x');
+    const asked = await until(() => p.evaluate(([a, b]) => !!window.__canvas.live[b!].frame.mini && !window.__canvas.live[a!].frame.mini, [source, second]), 3000);
+    await answer('Mail under a question');
+    const kept = await offers('Mail under a question');
+    check('N111: a mail that comes while another page asks in its minibuffer is offered', !!asked && kept, { asked, view: await view() });
   } finally {
-    await p.evaluate(id => { const n = id && window.__canvas.S?.nodes[id]; if (n) window.__canvas.removeNode(n); }, source).catch(() => {});
+    await p.evaluate(ids => { for (const id of ids) { const n = id && window.__canvas.S?.nodes[id]; if (n) window.__canvas.removeNode(n); } }, [source, second]).catch(() => {});
     await p.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
