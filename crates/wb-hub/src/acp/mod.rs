@@ -2882,7 +2882,12 @@ impl Acp {
         self.open_with_config_errors(batch.open, true, batch.errors);
     }
 
-    fn config_result(&mut self, outcome: Result<Value, Value>) -> Result<(), (ErrorCode, String)> {
+    /// The outcome of request `id` for an option.
+    fn config_result(
+        &mut self,
+        id: u64,
+        outcome: Result<Value, Value>,
+    ) -> Result<(), (ErrorCode, String)> {
         if self.fault.is_some() {
             return Err((ErrorCode::Faulted, JOURNAL_FAILED.into()));
         }
@@ -2906,6 +2911,13 @@ impl Acp {
         if self.record(EventBody::Config {
             config_options: options.clone(),
         }) {
+            // The full list tells the mode, if there is an option for it.
+            if self.facts.option_modes().next().is_some()
+                && let Some(p) = &mut self.proc
+                && p.mode_unsure.is_some_and(|from| id >= from)
+            {
+                p.mode_unsure = None;
+            }
             Ok(())
         } else {
             Err((ErrorCode::Faulted, JOURNAL_FAILED.into()))
@@ -3432,12 +3444,12 @@ impl Acp {
                 Ok(_) => reply.err(ErrorCode::Faulted, JOURNAL_FAILED),
                 Err(e) => reply.err(ErrorCode::AgentError, rpc_message(&e)),
             },
-            Purpose::SetConfigOption { reply, .. } => match self.config_result(outcome) {
+            Purpose::SetConfigOption { reply, .. } => match self.config_result(id, outcome) {
                 Ok(()) => reply.done(),
                 Err((code, message)) => reply.err(code, message),
             },
             Purpose::StartupConfig { .. } => {
-                let result = self.config_result(outcome);
+                let result = self.config_result(id, outcome);
                 self.startup_config_result(result);
             }
             Purpose::Late(mode) => {
@@ -3449,7 +3461,9 @@ impl Acp {
                         }
                         Err(e) => Err(rpc_message(&e)),
                     },
-                    None => self.config_result(outcome).map_err(|(_, message)| message),
+                    None => self
+                        .config_result(id, outcome)
+                        .map_err(|(_, message)| message),
                 };
                 if let Err(message) = result {
                     self.log(&format!("a late answer changed nothing: {message}"));

@@ -312,6 +312,35 @@ async fn after_a_success_without_options_the_mode_is_not_known() {
     assert!(s.prompted().await);
 }
 
+/// The answer to an option holds the whole list, and that can name the mode.
+#[tokio::test]
+async fn a_list_that_names_the_mode_makes_it_known() {
+    let mode = |id: &str, value: &str| {
+        let choices = json!([{"value": "ask", "name": "Ask"}, {"value": "auto", "name": "Auto"}]);
+        let mut list = model("small");
+        list.as_array_mut()
+            .unwrap()
+            .push(json!({"id": id, "name": "Mode", "category": "mode",
+            "type": "select", "currentValue": value, "options": choices}));
+        json!({"configOptions": list})
+    };
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    let unclear = s.model("large").await;
+    s.answer(unclear, json!({})).await;
+    assert_eq!(s.reply().await["code"], "agent_error");
+    for (id, value, known) in [
+        ("mode", "auto", false),
+        ("permissions", "auto", false),
+        ("permissions", "ask", true),
+    ] {
+        let option = s.model("small").await;
+        s.answer(option, mode(id, value)).await;
+        assert_eq!(s.reply().await["t"], "ok");
+        assert_eq!(s.prompted().await, known, "{id} {value}");
+    }
+}
+
 #[tokio::test]
 async fn a_held_prompt_is_told_of_although_a_newer_change_has_time_left() {
     let mut s = live().await;

@@ -278,11 +278,16 @@ impl Facts {
         true
     }
 
+    /// What the options say of the mode: one can have that name or be of that category.
+    pub fn option_modes(&self) -> impl Iterator<Item = &Value> {
+        let options = self.config_options.as_ref().and_then(Value::as_array);
+        let modes = |o: &&Value| o["id"] == "mode" || o["category"] == "mode";
+        (options.into_iter().flatten().filter(modes)).map(|o| &o["currentValue"])
+    }
+
     /// Whether everything the agent says of its mode names this one.
     pub fn in_mode(&self, mode: &str) -> bool {
-        let options = self.config_options.as_ref().and_then(Value::as_array);
-        let option = options.and_then(|o| o.iter().find(|o| o["id"] == "mode"));
-        self.mode_id.as_deref() == Some(mode) && option.is_none_or(|o| o["currentValue"] == mode)
+        self.mode_id.as_deref() == Some(mode) && self.option_modes().all(|m| m == mode)
     }
 
     /// Sets the mode id, and the current mode id inside `modes`, which
