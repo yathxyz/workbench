@@ -69,16 +69,16 @@ function fill(row: HTMLElement, r: Row): void {
   const { note } = r;
   put('.num', r.number); put('b', r.name); put('.fin-at', ago(r.at));
   put('.fin-result', note ? note.result : 'Ended without a record.' + (r.last ? ` Its last words: “${r.last}”` : ''));
-  // Its labelled summary says what is open and what the owner does first.
-  const summary = note?.summary || [], older = !!note && !summary.length, step = summary.find(p => p.label === 'Your step');
-  const nothing = (text = '') => /^(nothing\.?)?$/i.test(text), points = $('.fin-points', row)!, says = JSON.stringify(summary);
-  if (points.dataset.says !== says) {
-    points.dataset.says = says;
+  // Its labelled summary says what is open and what the owner does first, unless it says that there is nothing.
+  const summary = note?.summary || [], older = !!note && !summary.length, says = (label: string) => summary.some(p => p.label === label && !nothing(p));
+  const nothing = (p: { text: string }) => /^nothing\.?$/i.test(p.text), points = $('.fin-points', row)!, now = JSON.stringify(summary);
+  if (points.dataset.says !== now) {
+    points.dataset.says = now;
     points.replaceChildren(...summary.map(p => {
-      const line = el('div', p === step && !nothing(p.text) ? 'you' : ''); line.append(el('dt', '', p.label), el('dd', '', p.text)); return line;
+      const line = el('div', p.label === 'Your step' && !nothing(p) ? 'you' : ''); line.append(el('dt', '', p.label), el('dd', '', p.text)); return line;
     }));
   }
-  put('.fin-open', older ? 'Open: ' + (note.open || 'nothing.') : ''); put('.fin-needs', older || note?.needs && nothing(step?.text) ? 'Needs you: ' + (note.needs || 'nothing.') : '');
+  put('.fin-open', older || note?.open && !says('Not done') ? 'Open: ' + (note.open || 'nothing.') : ''); put('.fin-needs', older || note?.needs && !says('Your step') ? 'Needs you: ' + (note.needs || 'nothing.') : '');
   $('.fin-needs', row)!.classList.toggle('you', !!note?.needs);
   row.classList.toggle('on', openNote === r.id);
 }
