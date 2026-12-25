@@ -61,10 +61,13 @@ export const FSRS = (() => {
   const dueDay = (st: FsrsState, ret: number): number => dayOf(st.last) + interval(st, ret);
   const due = (st: FsrsState, ret: number): number => (st.learning ? st.last + AGAIN : dayStart(dueDay(st, ret)));
   const preview = (st: FsrsState | null, now: number, ret: number): number[] => [1, 2, 3, 4].map(g => interval(graded(st, g, now), ret));
-  return { R, state, interval, dueDay, due, preview, dayOf, DAY };
+  return { R, state, interval, dueDay, due, preview, dayOf, dayStart, DAY };
 })();
 export const RV: RvState = { cards: [], decks: [], log: [], hist: new Map(), history: '', mode: 'basic', cur: null, revealed: false, ret: 0.9, undo: [], deck: ':all', done: 0, ink: [], drawing: false, loaded: false, touched: false, truncated: false, problem: '', blocked: '' };
 let renderGeneration = 0, preferredCard: string | undefined;
+/* When the card on the screen was last graded, as the view knew it when it showed the card. */
+let shownLast: number | undefined;
+let wake: ReturnType<typeof setTimeout> | undefined;
 let elapsed = 0, shownAt: number | undefined;
 function rvPauseClock() {
   if (shownAt === undefined) return;
@@ -88,6 +91,7 @@ export function openReviewTarget(t: JsonObject): Promise<void> {
 }
 export function hideReview() {
   ++renderGeneration;
+  clearTimeout(wake);
   rvPauseClock();
 }
 
@@ -426,8 +430,10 @@ export function rvQueue(deck = RV.deck) {
     for (const [i, x] of a.rank.entries()) if (x !== b.rank[i]) return x - b.rank[i];
     return a.c.id < b.c.id ? -1 : 1;
   };
+  // The next moment at which more can be due: a card's own time, or the day that ends a burial.
+  const next = Math.min(FSRS.dayStart(today + 1), ...list.filter(x => x.due > now).map(x => x.due));
   // Without the whole history nothing is offered: a card graded already would look due.
-  return { list, dueNow: RV.history ? [] : list.filter(x => !x.skip && (!x.st || x.due <= now)).sort(order) };
+  return { list, next, dueNow: RV.history ? [] : list.filter(x => !x.skip && (!x.st || x.due <= now)).sort(order) };
 }
 const fmtIv: (d: number) => string = d => (d === 0 ? '10 min' : d < 30 ? d + 'd' : d < 365 ? (d / 30).toFixed(1) + 'mo' : (d / 365).toFixed(1) + 'y');
 function rvCloze(c: RvCard, show: boolean): DocumentFragment {
@@ -447,7 +453,21 @@ function rvDoneText() {
       : ['There are no flashcards in Brain.', 'Add a record of kind flashcard with front and back to Brain, then reload.'];
   $('#rv-done-head')!.textContent = head; $('#rv-done-hint')!.textContent = hint;
 }
+/* With nothing on the screen, the next card is shown when it comes due. The wait is a minute at most, since a timer
+   stands still while the machine sleeps. */
+function rvWait() {
+  clearTimeout(wake);
+  if (RV.cur || loading || VIEW !== 'review' || document.hidden) return;
+  const { dueNow, next } = rvQueue();
+  if (dueNow.length) void renderReview(true);
+  else wake = setTimeout(rvWait, Math.min(next - Date.now(), 60000));
+}
+function rvCounts(q: ReturnType<typeof rvQueue>) {
+  $('#rv-due')!.textContent = String(q.dueNow.length); $('#rv-new')!.textContent = String(q.list.filter(x => !x.st && !x.skip).length);
+  $('#rv-learnt')!.textContent = String(q.list.filter(x => x.st && x.st.s >= 21).length); $('#rv-done')!.textContent = String(RV.done);
+}
 export async function renderReview(preserve = false, reload = false, deck?: string) {
+  clearTimeout(wake);
   const generation = ++renderGeneration, focus = viewFocusIntent, nav = viewNavigation;
   await rvLoad(reload);
   if (generation !== renderGeneration || nav !== viewNavigation || VIEW !== 'review' || !viewById('review')) return;
@@ -461,13 +481,15 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
     }
   }
   const q = rvQueue();
-  $('#rv-due')!.textContent = q.dueNow.length as unknown as string; $('#rv-new')!.textContent = q.list.filter(x => !x.st && !x.skip).length as unknown as string;
-  $('#rv-learnt')!.textContent = q.list.filter(x => x.st && x.st.s >= 21).length as unknown as string; $('#rv-done')!.textContent = RV.done as unknown as string;
+  rvCounts(q);
   $('#rv-source')!.textContent = !RV.cards.length && RV.problem ? RV.problem
     : `Brain · ${RV.cards.length} card${RV.cards.length === 1 ? '' : 's'}${RV.truncated ? ' (Brain gave only the first ones)' : ''}${[RV.problem, RV.history].filter(Boolean).map(x => ` · ${x}`).join('')}`;
   rvShowPending();
   const previous = RV.cur, wanted = preferredCard ?? previous?.id;
-  const c = RV.cur = q.dueNow.find(x => x.c.id === wanted)?.c ?? q.dueNow[0]?.c ?? null;
+  // The card on the screen stays until it is graded, also when the retention slider makes it not due.
+  const still = !RV.history ? q.list.find(x => x.c.id === previous?.id && !x.skip && x.st?.last === shownLast) : undefined;
+  const entry = still ?? q.dueNow.find(x => x.c.id === wanted) ?? q.dueNow[0], c = RV.cur = entry?.c ?? null;
+  shownLast = entry?.st?.last;
   preferredCard = undefined;
   if (c !== previous && c?.id !== previous?.id) rvResetClock();
   if (preserve && c && c.id === previous?.id) {
@@ -488,6 +510,7 @@ export async function renderReview(preserve = false, reload = false, deck?: stri
   }
   rvSide(c);
   rvResumeClock();
+  rvWait();
   if (missingDeck) throw new Error('No single review deck named ' + deck);
   if (c && RV.mode === 'type' && !RV.revealed && focus === viewFocusIntent && document.activeElement === $('#v-review')) {
     $('#rv-typein')!.focus({ preventScroll: true });
@@ -565,6 +588,8 @@ function rvSetRetention(value: number) {
     for (const [i, days] of pv.entries()) $('#rv-iv' + (i + 1))!.textContent = fmtIv(days);
   }
   rvSide(RV.cur);
+  rvCounts(rvQueue());
+  rvWait();
 }
 export function mountReview({ commands, signal, onDispose, open }: ViewContext) {
   const typein = $<HTMLInputElement>('#rv-typein')!;
@@ -595,7 +620,7 @@ export function mountReview({ commands, signal, onDispose, open }: ViewContext) 
   });
   button('#rv-clearink', 'wb-review-clear-ink', 'clear the ink answer', rvClearInk);
   window.addEventListener('resize', () => { if (VIEW === 'review') rvResizeInk(); }, { signal });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) rvPauseClock(); else rvResumeClock(); }, { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(wake); rvPauseClock(); } else { rvResumeClock(); rvWait(); } }, { signal });
   button('#rv-reveal', 'wb-review-reveal', 'show the answer', () => {
     rvReveal();
     if (document.activeElement === typein) typein.blur();
