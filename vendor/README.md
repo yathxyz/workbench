@@ -12,5 +12,5 @@ The files that only serve its publication are left out.
 | `src/row.rs`, `resize` | shortens through `truncate` | narrowing a screen through a wide character left half of it, and the next change of that row panicked |
 
 Change nothing else here.
-The copy can go once a release of vt100 has all of this and limits every count to the screen, that of `CSI b` included.
-The tests in `crates/wb-hub/src/pty/vt.rs` say whether a release does.
+The copy can go once a release of vt100 has all of this and passes the tests below.
+They are in `crates/wb-hub/src/pty/vt.rs`.
