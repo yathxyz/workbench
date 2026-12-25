@@ -193,7 +193,7 @@ in
     cp -r ${typed} src && chmod -R u+w src && cd src
     ln -s ${devDeps}/node_modules tools/node_modules
     for p in web web/tsconfig.sw.json tests; do node tools/node_modules/typescript/bin/tsc -p $p; done
-    node --test tests/design-policies.test.mts tests/number.test.mts
+    node --test tests/design-policies.test.mts tests/number.test.mts tests/prompt-state.test.mts
     touch $out
   '';
 
