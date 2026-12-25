@@ -97,7 +97,7 @@ function refill(box: HTMLElement, ...nodes: Node[]): void {
   const same = within && (command ? $(`[data-command="${command}"]`, within) : $('a, summary', within));
   same?.focus({ preventScroll: true });
   // It may be gone, or in a group that is folded.
-  if (!box.contains(document.activeElement)) $('a, button', box)?.focus({ preventScroll: true });
+  if (!box.contains(document.activeElement)) (same?.closest('details')?.querySelector('summary') ?? $('a, button', box))?.focus({ preventScroll: true });
 }
 const signature = () => JSON.stringify([made, more, failure, [...busy], new Date().toDateString(), Object.values(OBS).filter(o => o.leads && !o.endedAt).map(o => [o.id, o.leads])]);
 
