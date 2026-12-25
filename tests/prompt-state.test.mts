@@ -223,6 +223,8 @@ test('a queued prompt taken out to be edited does not go out as it was', () => {
   c.state.arm(VIEW);
   c.paint();
   assert.deepEqual(c.texts(), ['one, edited', 'two']);
+  assert.ok(c.state.take(c.state.outbox[1], () => {}), 'a draft can be taken as well');
+  assert.deepEqual(c.outbox(), ['two: pending']);
 });
 
 test('a prompt is not taken out once it is on its way, nor over a held submission', () => {
@@ -230,8 +232,13 @@ test('a prompt is not taken out once it is on its way, nor over a held submissio
   c.queue('one', 'two');
   const [one, two] = c.state.outbox;
   c.paint();
-  assert.equal(c.state.take(one, kept), false);
+  assert.equal(c.state.take(one, kept), false, 'as it was before it went out');
+  assert.equal(c.state.outbox[0].state, 'pending');
+  assert.equal(c.state.take(c.state.outbox[0], kept), false);
+  assert.ok(c.state.promptQueueArmed, 'nor does the queue pause for it');
   c.state.interruptPromptQueue();
+  assert.equal(c.state.outbox[0].state, 'uncertain');
+  assert.equal(c.state.take(c.state.outbox[0], kept), false);
   c.submit('three');
   assert.equal(c.state.take(two, kept), false);
   assert.deepEqual(c.outbox(), ['one: uncertain', 'two: queued']);

@@ -138,8 +138,9 @@ export class PromptState {
       promptEntry({ text: submission.text, source: submission.source }, submission.target ?? target, 'uncertain', submission.id));
     return { ...body, target, submissionId, outbox: outbox.length ? outbox : undefined };
   }
-  // Takes ENTRY out to be edited; KEEP puts away what the composer holds.
+  // Takes ENTRY out to be edited, unless it was sent; KEEP puts away what the composer holds.
   take(entry: PromptEntry, keep: () => void): boolean {
+    if (entry.state !== 'draft' && entry.state !== 'queued') return false;
     if (this.composerLocked || !this.outbox.includes(entry) || !samePromptTarget(entry.target, this.card.target())) return false;
     this.pausePromptQueue(); keep(); this.replacePromptEntry(entry);
     return true;
