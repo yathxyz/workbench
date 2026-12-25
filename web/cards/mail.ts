@@ -7,10 +7,14 @@ import { EMBEDDING_DOC, readArtifactHtml } from './artifact-policy';
 // same origin) under a policy that allows no network at all. Never assign it to host DOM.
 export const MAIL_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 export const MAIL_HTML_LIMIT = 2_097_152;   // UTF-16 code units
+const MAIL_ATTRIBUTES = 1000;               // of one element; every look-up goes through them all
 const HTML_NS = 'http://www.w3.org/1999/xhtml', XLINK_NS = 'http://www.w3.org/1999/xlink';
 
 /** A link target removed from an `a` or `area` (HTML or SVG), in document order. */
 export interface MailTarget { readonly element: Element; readonly href: string }
+
+// The names of its fields hide a form's own methods, so an element of the mail is asked with these.
+const native = Element.prototype;
 
 // Visit the elements matching selector in document order, including the contents of every
 // template: the inert parse leaves `<template shadowrootmode>` a template, but the frame
@@ -20,14 +24,10 @@ function visit(root: Element, selector: string, f: (el: Element) => void): void 
   while (stack.length) {
     const { value: e, done } = stack.at(-1)!.next();
     if (done) { stack.pop(); continue; }
-    if (e.matches(selector)) f(e);
+    if (native.matches.call(e, selector)) f(e);
     if (e.localName === 'template' && e.namespaceURI === HTML_NS) stack.push((e as HTMLTemplateElement).content.querySelectorAll(`${selector}, template`).values());
   }
 }
-
-// A field named `attributes` hides that property of its form.
-const ATTRIBUTES = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes')!.get!;
-const attributesOf = (e: Element): NamedNodeMap => ATTRIBUTES.call(e);
 
 /** Remove what could navigate, load or nest a document outside the policy. Returns the removed link targets and how many changes were made. */
 export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; changes: number } {
@@ -37,23 +37,21 @@ export function stripMailHtml(root: HTMLHtmlElement): { targets: MailTarget[]; c
   const targets: MailTarget[] = [];
   visit(root, '*', e => {
     if (e.localName === 'link' || e.localName === 'base') return;
-    const href = e.getAttribute('href'), xlink = e.getAttributeNS(XLINK_NS, 'href');
+    const href = native.getAttribute.call(e, 'href'), xlink = native.getAttributeNS.call(e, XLINK_NS, 'href');
     if (href !== null) targets.push({ element: e, href });
     if (xlink !== null) targets.push({ element: e, href: xlink });
   });
   // Nested frames would render markup this strip never parses (srcdoc) or load it (src, data).
-  visit(root, 'link, meta[http-equiv], base, iframe, frame, frameset, object, embed, portal, fencedframe', e => { e.remove(); changes++; });
+  visit(root, 'link, meta[http-equiv], base, iframe, frame, frameset, object, embed, portal, fencedframe', e => { native.remove.call(e); changes++; });
   // SVG animation could put a removed link target back.
   visit(root, 'set, animate', e => {
-    if (!/^\s*(?:xlink:)?href\s*$/.test(e.getAttribute('attributeName') ?? '')) return;
-    e.remove(); changes++;
+    if (!/^\s*(?:xlink:)?href\s*$/.test(native.getAttribute.call(e, 'attributeName') ?? '')) return;
+    native.remove.call(e); changes++;
   });
   // Link targets on every element in every namespace (HTML, SVG, MathML), and form targets.
   visit(root, '*', e => {
-    for (const attr of Array.from(attributesOf(e))) {
-      const target = (attr.localName === 'href' && (attr.namespaceURI === null || attr.namespaceURI === XLINK_NS)) ||
-        (attr.namespaceURI === null && (attr.localName === 'action' || attr.localName === 'formaction'));
-      if (target) { e.removeAttributeNode(attr); changes++; }
+    for (const [ns, name] of [[null, 'href'], [XLINK_NS, 'href'], [null, 'action'], [null, 'formaction']] as const) {
+      if (native.hasAttributeNS.call(e, ns, name)) { native.removeAttributeNS.call(e, ns, name); changes++; }
     }
   });
   return { targets, changes };
@@ -69,7 +67,9 @@ function settleLines(root: HTMLHtmlElement): void {
     for (let node: Node | null = top; node; node = walk.nextNode()) {
       if (node instanceof Text) { if (node.data.includes('\r')) node.data = lines(node.data); continue; }
       if (!(node instanceof Element)) continue;
-      for (const attr of attributesOf(node)) if (attr.value.includes('\r')) attr.value = lines(attr.value);
+      const names = native.getAttributeNames.call(node);
+      if (names.length > MAIL_ATTRIBUTES) throw new Error(`An element of the HTML part has over ${MAIL_ATTRIBUTES} attributes; it is not shown.`);
+      for (const name of names) { const value = native.getAttribute.call(node, name)!; if (value.includes('\r')) native.getAttributeNode.call(node, name)!.value = lines(value); }
       if (node instanceof HTMLTemplateElement) roots.push(node.content);
       const first = node.firstChild;
       if (node.namespaceURI === HTML_NS && /^(?:pre|textarea|listing)$/.test(node.localName) && first instanceof Text && /^[\r\n]/.test(first.data)) first.data = '\n' + first.data;
