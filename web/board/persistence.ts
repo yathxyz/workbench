@@ -14,7 +14,7 @@ import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
 import { appPath } from '../core/urls';
-import { frBufNow, frInline, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
+import { frBufNow, frFollowMoves, frInline, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
@@ -193,7 +193,7 @@ export function registerBoardRecovery(): void {
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
-const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v) : v));
+const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v, true) : v));
 // So does a page both tabs moved to the same file (frAdopt), if this tab moved it as it was last saved and still holds it:
 // the file has that text, and only this tab's link to it is unsaved.
 function nothingToLose(json: string, theirs: Board): boolean {
@@ -261,11 +261,16 @@ async function verifyBoard(approved?: string): Promise<void> {
   clearTimeout(saveT); clearSaveTimer(); clearTimeout(SAVE.retryT);
   SAVE.pending = false;
   if (SAVE.err) barClear('save'); SAVE.err = 0;
+  // nothingToLose() took their board as one that follows the renames this tab heard of; it is made to follow them here,
+  // and saved.
+  const was = FR.on ? frFollowMoves(b.body!) : new Map<string, string>();
   boardAdopt(b.body!); setBoardEtag(b.etag);
+  if (was.size) {
+    const served: Board = JSON.parse(SAVE.lastJson!);
+    for (const [id, buf] of was) { const n = served.nodes[id]; if (n?.kind === 'buffer') n.buf = buf; }
+    SAVE.lastJson = JSON.stringify(served); dirty();
+  }
   if (FR.hold.size) frRelease(SAVE.lastJson!);   // their save carries the link a page of this tab waited for
-  // nothingToLose() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
-  // fewer (only the pages it had open) is made to follow them here, and saved.
-  if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }
 }
 function prunePlaces(b: Board, gone: Set<string>) {
   if (b.treeClosed) for (const id of gone) delete b.treeClosed[id];

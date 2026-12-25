@@ -1033,6 +1033,7 @@ export async function frOpenToday() {
   const again = findPage(TODAY); if (again) return jumpNode(again, 1, () => focusEnd(again));
   const base = S.nodes[activeId!], c = viewCenterWorld();
   const pos = base ? freeSpot(base.x + base.w + 60, base.y + 30, 420, 300) : freeSpot(c.x - 210, c.y - 150, 420, 300);
+  frNameInUse(id);
   const p = addNode({ kind: 'buffer', name: TODAY, ...pos, w: 420, h: 300, buf: id }) as PageNode;
   toast(`Created page ${TODAY}`);
   jumpNode(p, 1, () => focusEnd(p));
@@ -1074,6 +1075,7 @@ export async function frFileOpen(file: string, props: { x?: number; y?: number; 
     }
     frCheckFile(pin?.id ?? visited, b);
     const id = b.id;
+    frNameInUse(id);
     const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
     if (live[n.id]?.buf !== b) void frOpen(n); // hand the admitted replica to the card before releasing the visit
     const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => f.setPoint(b.rope.lineStart(line)) : undefined;
@@ -1100,7 +1102,9 @@ export function frWatchMoves(signal: AbortSignal, listener: MoveListener) {
 // takes another tab's board that already follows it instead of raising the conflict bar.
 export function frMoved(from: unknown, to: unknown, dir: boolean) {
   if (typeof from !== 'string' || typeof to !== 'string' || from === to) return;
+  if (dir) for (const [id, m] of FR.moved) if (m.reused && id.startsWith(from + '/')) FR.moved.delete(id);
   FR.moved.delete(to); FR.moved.set(from, { to, dir });
+  frNameInUse(to, dir);
   const map: (id: string) => string = id => (id === from ? to : dir && typeof id === 'string' && id.startsWith(from + '/') ? to + id.slice(from.length) : id);
   let changed = false;
   for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) { n.buf = map(n.buf); changed = true; }
@@ -1109,16 +1113,37 @@ export function frMoved(from: unknown, to: unknown, dir: boolean) {
   for (const listener of frMoveListeners) listener(map);
   if (changed) dirty();
 }
-// ID as it is now, after the renames this tab heard of.
-export function frBufNow(id: string): string {
+// ID as it is now, after the renames this tab heard of. A name another file has taken since stays that file's; PAST
+// follows the renamed file through it.
+export function frBufNow(id: string, past = false): string {
   if (typeof id !== 'string' || !FR.moved.size) return id;
   const seen = new Set([id]);
   for (;;) {
-    let next: string | null = null; const m = FR.moved.get(id);
-    if (m) next = m.to; else for (const [from, d] of FR.moved) if (d.dir && id.startsWith(from + '/')) { next = d.to + id.slice(from.length); break; }
-    if (next === null || seen.has(next)) return id;
+    let from = id, m = FR.moved.get(id);
+    while (!m) {   // the nearest directory that has a record
+      const cut = from.lastIndexOf('/'); if (cut < 1) return id;
+      from = from.slice(0, cut); const d = FR.moved.get(from); if (d?.dir) m = d;
+    }
+    const next = m.to + id.slice(from.length);
+    if (m.reused && !past || seen.has(next)) return id;
     seen.add(next); id = next;
   }
+}
+// ID names a file there is now, whatever was renamed away from that name before.
+function frNameInUse(id: string, dir = false) { const to = frBufNow(id); if (to !== id) FR.moved.set(id, { to, dir, reused: true }); }
+// B is another tab's board, saved by one that may have heard of fewer renames (only of the pages it had open). A card
+// this tab has too is made to follow them; a name on a card that is new here is that card's file, and edwind says so
+// when it was renamed after all. Returns the names the cards had.
+export function frFollowMoves(b: Board): Map<string, string> {
+  const was = new Map<string, string>();
+  for (const [id, n] of Object.entries(b.nodes || {})) {
+    if (n.kind !== 'buffer' || !n.buf || frBufNow(n.buf, true) === n.buf) continue;
+    const own = S.nodes[id], buf = own?.kind === 'buffer' ? own.buf : undefined;
+    if (!buf) { frNameInUse(n.buf); continue; }
+    const now = frBufNow(n.buf, true) === frBufNow(buf, true) ? buf : frBufNow(n.buf);
+    if (now !== n.buf) { was.set(id, n.buf); n.buf = now; }
+  }
+  return was;
 }
 // A scratch id is a tab-local draft, never a lookup by Edwin display name (which could refer
 // to a held page or an agent prompt). It does not open a file or a shared buffer on edwind.

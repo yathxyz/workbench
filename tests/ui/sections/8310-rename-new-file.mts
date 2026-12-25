@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { check, section, until } from '../shared.mts';
-import { H, boardFile, dpage, pageText, settled, tidied } from '../daemon.mts';
+import { H, api, boardFile, dpage, pageText, settled, tidied } from '../daemon.mts';
 
 // N93: a file made at a renamed file's old name is a file of its own.
 const online = (p: Page) => until(() => p.evaluate(() => window.__perf?.frame?.online), 30000);
@@ -42,6 +42,13 @@ await section('A new file at a renamed file\'s old name', async () => {
     const again = await open(p, dir + '/todo.md', 22200); if (!made.includes(again)) made.push(again);
     check('N93: opening the new file again shows the same card', again === second, JSON.stringify({ second, again }));
     await settled(p);
+    // A device that never heard of the rename saves the board with the old name on the first card.
+    const r = await api('/api/board'), stale: Board = await r.json(); (stale.nodes[first] as PageNode).buf = dir + '/todo.md';
+    const put = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': r.headers.get('ETag')! }, body: JSON.stringify(stale) }), tag = put.headers.get('ETag');
+    await until(() => boardFile()!.nodes[first] && (boardFile()!.nodes[first] as PageNode).buf === dir + '/todo-old.md'); await settled(p);
+    const names = { 'renamed here': await bufOf(p, first), 'new here': await bufOf(p, second), 'renamed on the board': (boardFile()!.nodes[first] as PageNode).buf, 'new on the board': (boardFile()!.nodes[second] as PageNode).buf };
+    check('N93: a board that still has the old name for the renamed file gives its card the new name, and the new file\'s card keeps its own', put.status === 204 && await p.evaluate(tag => window.__canvas.BOARD_ETAG !== tag, tag)
+      && names['renamed here'] === dir + '/todo-old.md' && names['renamed on the board'] === dir + '/todo-old.md' && names['new here'] === dir + '/todo.md' && names['new on the board'] === dir + '/todo.md', JSON.stringify(names));
 
     // Two devices: one follows the rename; the other opens the new file and saves the board.
     fs.writeFileSync(file('plan.md'), 'old plan\n');
