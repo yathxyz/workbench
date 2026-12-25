@@ -122,8 +122,8 @@ export function boardWriteHeaders(tag = BOARD_ETAG): Record<string, string> {
   if (boardScope) headers[BOARD_SCOPE_HEADER] = boardScope;
   return headers;
 }
-// Saves sent on the tag this tab has whose answer did not come: the server may hold any one of them. The first and the
-// latest are kept.
+// Saves sent on the tag this tab has whose answer has not come, one on its way included: the server may hold any one of
+// them. The first and the latest are kept.
 const unanswered: string[] = [];
 const bare = (b: Board): string => JSON.stringify({ ...b, boardId: undefined });   // the server puts its own id on a board
 export function save(): void {
@@ -131,8 +131,10 @@ export function save(): void {
   if (SAVE.paused || verifying) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
   if (SAVE.busy) { SAVE.again = true; return; }
   const json = serialize();
-  if (!overwriteTag && json === SAVE.lastJson) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
+  if (!overwriteTag && json === SAVE.lastJson && !unanswered.length) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
   SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
+  const first = !unanswered.includes(json); if (first && unanswered.push(json) > 8) unanswered.splice(1, 1);
+  const refused = () => { if (first) unanswered.pop(); };   // the server did not take this one
   fetch(appPath('/api/board'), { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
     .then(async r => {
       if (r.status === 204) {
@@ -142,27 +144,28 @@ export function save(): void {
         if (overwriteTag) { overwriteTag = null; dbFlush(); }
         return;
       }
-      if (r.type === 'opaqueredirect' || r.status === 401) return netSet('signed_out');
+      if (r.type === 'opaqueredirect' || r.status === 401) { refused(); return netSet('signed_out'); }
       if (r.status === 412) {
-        overwriteTag = null;
+        refused(); overwriteTag = null;
         SAVE.recheck = ''; SAVE.again = false;   // verify with a fresh GET after this PUT leaves flight
         return;
       }
       throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     })
-    .catch(e => { if (!unanswered.includes(json) && unanswered.push(json) > 8) unanswered.splice(1, 1); SAVE.err++; SAVE.again = false; bar('save', 'Board not saved: ' + e.message + '. Retrying…'); SAVE.retryT = setTimeout(save, backoff(SAVE.err)); netKick(); })
+    .catch(e => { SAVE.err++; SAVE.again = false; bar('save', 'Board not saved: ' + e.message + '. Retrying…'); SAVE.retryT = setTimeout(save, backoff(SAVE.err)); netKick(); })
     .finally(() => {
       SAVE.busy = false;
       if (SAVE.recheck !== null) { const e = SAVE.recheck; SAVE.recheck = null; void boardChanged(e || null); }
       if (SAVE.again && !SAVE.paused) { SAVE.again = false; save(); }
     });
 }
-// A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those).
-export const changed = (): boolean => (saveT !== null || SAVE.pending) && serialize() !== SAVE.lastJson;
+// A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those). One taken back
+// while its save is unanswered counts: the server may have it.
+export const changed = (): boolean => (saveT !== null || SAVE.pending) && (unanswered.length > 0 || serialize() !== SAVE.lastJson);
 // The page is hidden or closes, and its script may not run again: what waits for the pause in the edits goes out at once.
 export function saveNow(): void { if (!changed()) return; clearTimeout(saveT); clearSaveTimer(); save(); }
 // What closing the tab now would lose. A page's cached first lines are not that: its file has them.
-export const unsavedWork = (): boolean => changed() && noSnap(serialize()) !== noSnap(SAVE.lastJson);
+export function unsavedWork(): boolean { if (!changed()) return false; const now = noSnap(serialize()); return [SAVE.lastJson, ...unanswered].some(j => noSnap(j) !== now); }
 export const unsaved = (): boolean => !!SAVE.paused || !!overwriteTag || changed();
 export function changeCount(): number {   // this tab's changes against the board it last loaded or saved
   const a: Board = JSON.parse(serialize()), b: Partial<Board> = JSON.parse(SAVE.lastJson || '{}'), an = a.nodes || {}, bn = b.nodes || {};
@@ -207,7 +210,7 @@ const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSO
 // only this tab's link to it is unsaved. The other tab moved the page to the same file, or saved before it had moved it;
 // then the page is linked to that file again, which frAdopt() finds by the page's name.
 function nothingToLose(json: string, theirs: Board): boolean {
-  if (!FR.on || SAVE.lastJson == null) return false;
+  if (!FR.on || SAVE.lastJson == null || unanswered.some(j => noSnap(j) !== noSnap(json))) return false;
   const own: Board = JSON.parse(json), was: Board = JSON.parse(SAVE.lastJson);
   for (const [id, n] of Object.entries(own.nodes)) {
     const old = was.nodes[id], other = theirs.nodes?.[id], hold = FR.hold.get(id);
@@ -273,7 +276,7 @@ async function verifyBoard(approved?: string): Promise<void> {
     return;
   }
   const json = serialize();
-  if (approved || ((saveT !== null || SAVE.pending) && json !== SAVE.lastJson && !nothingToLose(json, b.body!))) {
+  if (approved || changed() && !nothingToLose(json, b.body!)) {
     SAVE.paused = 'conflict'; return conflictBar(b.etag);
   }
   if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }

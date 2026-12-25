@@ -40,5 +40,16 @@ await section('A save whose answer is lost', async () => {
     check('N98: a real change by another device after a lost answer still shows the bar, and nothing is written over it', warned && kept.y === theirs && await p.evaluate(m => window.__canvas.S.nodes[m.id].x === m.x, mine),
       JSON.stringify({ lost, bar: await barOf(p), theirs, 'board file': { x: kept.x, y: kept.y }, mine }));
     if (warned) { await p.click('#bar .acts button:text-is("Overwrite with this tab")'); await settled(p); }
+    // The answer is lost once more, and the person takes the change back.
+    await settled(p); lost = 0; await p.unroute('**/api/board');
+    await p.route('**/api/board', async r => {
+      if (r.request().method() !== 'PUT' || lost) return r.continue();
+      lost = (await r.fetch()).status(); await r.abort('connectionreset');
+    });
+    const first = boardFile()!.nodes[moved.id].x, put = (x: number) => p.evaluate(({ id, x }) => { window.__canvas.S.nodes[id].x = x; window.__canvas.dirty(); }, { id: moved.id, x });
+    await put(first + 48); await until(() => lost); await put(first);
+    const taken = await until(() => boardFile()!.nodes[moved.id].x === first, 8000); await sleep(500);
+    check('N98: a change taken back after its save\'s answer was lost is taken back on the board too', lost === 204 && taken && (await p.evaluate(id => window.__canvas.S.nodes[id].x, moved.id)) === first,
+      JSON.stringify({ lost, first, 'board file': boardFile()!.nodes[moved.id].x, here: await p.evaluate(id => window.__canvas.S.nodes[id].x, moved.id), bar: await barOf(p) }));
   } finally { await p.unroute('**/api/board'); await tidied(p); await p.close(); }
 });

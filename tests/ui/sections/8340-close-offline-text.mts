@@ -34,6 +34,13 @@ await section('Closing a tab with words edwind has not got', async () => {
 
     await stop(); await until(() => p.evaluate(() => window.__perf?.frame?.online === false), 30000);
     await type(p, ' and typed before a reload'); await settled(p);
+    // A new editor image: the page is about to load itself again (here it never does), and the person closes it by hand first.
+    const asksThen = await p.evaluate(() => {
+      const later = window.setTimeout; window.setTimeout = (() => 0) as unknown as typeof setTimeout;
+      (window.Ed.sync as unknown as { emit(event: string): void }).emit('epoch'); window.setTimeout = later;
+      const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented;
+    });
+    check('N96: closing by hand asks too when the page is about to load itself again', asksThen);
     await p.reload(); await start(); await online(p);
     const kept = await until(() => file().includes('typed before a reload'));
     check('N96: words typed while edwind is away reach the file after a reload', kept, file());

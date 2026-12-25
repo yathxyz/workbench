@@ -1,4 +1,4 @@
-import { boardBrowserKey, boardScope, clearSaveTimer, dirty, SAVE, save, saveNow, saveT } from '../board/persistence';
+import { boardBrowserKey, boardScope, clearSaveTimer, dirty, SAVE, save, saveNow, saveT, unsavedWork } from '../board/persistence';
 import { statusRender } from '../board/shell-tools';
 import { cam, lastLod, scheduleBufAddr, showBufAddr } from '../canvas/camera';
 import { activate } from '../canvas/cards';
@@ -441,12 +441,11 @@ function frCheckpoint(): boolean {
 
 // LEAVING: the program itself loads the page again.
 export function frWarnBeforeUnload(leaving: boolean): boolean {
-  leaving ||= frEpochCheckpoint !== undefined;
   const safe = frEpochCheckpoint ?? frCheckpoint();
   frEpochCheckpoint = undefined; // A canceled reload must check the live state next time.
   if (!safe) return true;
   // The checkpoint is this tab's own: a reload finds it, but closing the tab takes it along.
-  if (!leaving && FR.ready && !FR.online && frUnsent()) return true;
+  if (!leaving && FR.ready && (!FR.online || frReloading) && frUnsent()) return true;
   for (const ref of frScratch.values()) {
     const b = ref.deref();
     if (b?.modified && !b.shared) return true;
@@ -456,12 +455,14 @@ export function frWarnBeforeUnload(leaving: boolean): boolean {
 
 // R7.19: Edwin stops consuming daemon messages after an epoch change. Checkpoint immediately;
 // ordinary unload reuses it unless there was another local edit or a buffer was closed.
+let frReloading = false;
 function frEpoch() {
+  frReloading = true;
   frEpochCheckpoint = frCheckpoint();
   toast('The editor image changed: reloading');
   saveNow();
-  const last = Date.now() + 10000;   // the board's save is answered first, or the page would ask before it reloads
-  const reload = () => { if (SAVE.busy && Date.now() < last) { setTimeout(reload, 100); return; } frEpochCheckpoint ??= frCheckpoint(); location.reload(); };
+  // The board is saved first: it would be lost, or the page would ask. A conflict waits for the person's choice.
+  const reload = () => { if (unsavedWork()) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
   setTimeout(reload, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),

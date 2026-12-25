@@ -30,14 +30,15 @@ await section('Closing a tab right after a change on the board', async () => {
       check('N97: a move already saved is on the board, and closing asks nothing', x() === to && !asked, JSON.stringify({ x: x(), to, asked })); }
     { const t = await tab(), was = x(), to = await t.drag(120), t0 = Date.now(), n = t.saves(), asked = await t.close();
       check('N97: a card moved just before closing is where it was put, or closing asks first', to !== was && (x() === to || asked > 0), JSON.stringify({ was, to, 'board file': x(), asked, 'saves sent since': t.saves() - n, 'closed within ms': Date.now() - t0 - 2000 })); }
-    { const t = await tab(), to = await t.drag(60), n = t.saves();
-      // Another tab or app comes to the front in the same moment.
-      const sent = await t.p.evaluate(() => {
+    { const t = await tab();
+      // The change and the hiding are one step of the page's script, so the pause of half a second cannot end in between.
+      const sent = await t.p.evaluate(id => {
+        const { S, SAVE, dirty } = window.__canvas, to = S.nodes[id].x += 60; dirty(); const before = SAVE.busy;
         Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange'));
-        const busy = window.__canvas.SAVE.busy; Reflect.deleteProperty(document, 'visibilityState'); return busy;
-      });
+        const after = SAVE.busy; Reflect.deleteProperty(document, 'visibilityState'); return { to, before, after };
+      }, id);
       await settled(t.p); const asked = await t.close();
-      check('N97: a change is sent at once when the page is hidden, and hiding it asks nothing', (sent || n > 0) && x() === to && !asked, JSON.stringify({ sent, 'saves before': n, x: x(), to, asked })); }
+      check('N97: a change is sent at once when the page is hidden, and hiding it asks nothing', !sent.before && sent.after && x() === sent.to && !asked, JSON.stringify({ sent, x: x(), asked })); }
     { const t = await tab(), was = x(); let held = 0;
       // The first save reaches the server; its answer takes its time.
       await t.p.route('**/api/board', async r => { if (r.request().method() !== 'PUT') return r.continue(); held++; const answer = await r.fetch(); await sleep(6000); await r.fulfill({ response: answer }).catch(() => {}); });
@@ -46,6 +47,22 @@ await section('Closing a tab right after a change on the board', async () => {
       const state = await t.p.evaluate(() => { const { busy, pending, again } = window.__canvas.SAVE as unknown as Record<string, unknown>; return { busy, pending, again }; });
       const asked = await t.close();
       check('N97: so is one moved while the save before it is unanswered, a second after the move', first !== was && second !== first && (x() === second || asked > 0), JSON.stringify({ was, first, second, 'board file': x(), asked, state })); }
+    { const t = await tab(), was = x(); let held = 0;
+      await t.p.route('**/api/board', async r => { if (r.request().method() !== 'PUT') return r.continue(); held++; const answer = await r.fetch(); await sleep(6000); await r.fulfill({ response: answer }).catch(() => {}); });
+      const put = (x: number) => t.p.evaluate(({ id, x }) => { window.__canvas.S.nodes[id].x = x; window.__canvas.dirty(); }, { id, x });
+      await put(was + 60); await until(() => held); await until(() => x() === was + 60);
+      await put(was); await sleep(1000); const asked = await t.close();
+      check('N97: a change taken back while its save is unanswered is taken back on the board too, or closing asks first', x() === was || asked > 0, JSON.stringify({ was, 'board file': x(), asked })); }
+    { const t = await tab(); let asked = 0; t.p.on('dialog', () => asked++);
+      // The program loads the page again (a new editor image) while the board cannot be saved.
+      await t.p.route('**/api/board', r => r.request().method() === 'PUT' ? r.abort() : r.continue());
+      const to = await t.drag(60); await until(() => t.p.evaluate(() => window.__canvas.SAVE.err > 0));
+      await t.p.evaluate(() => { document.body.dataset.n97 = 'old'; (window.Ed.sync as unknown as { emit(event: string): void }).emit('epoch'); });
+      await sleep(2500); const stayed = await t.p.evaluate(() => document.body.dataset.n97 === 'old');
+      await t.p.unroute('**/api/board');
+      const again = await until(() => t.p.evaluate(() => document.body.dataset.n97 !== 'old' && window.__canvas?.BOOTED), 30000);
+      check('N97: a reload by the program waits until the board is saved, and asks nothing', stayed && again && !asked && x() === to, JSON.stringify({ stayed, again, asked, to, 'board file': x() }));
+      await t.close(); }
     { const t = await tab(); await t.p.route('**/api/board', r => r.request().method() === 'PUT' ? r.abort() : r.continue());
       await t.drag(60); await until(() => t.p.evaluate(() => window.__canvas.SAVE.err > 0)); const asked = await t.close();
       check('N97: closing asks once a save has failed', asked === 1, asked); }
