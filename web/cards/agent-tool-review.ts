@@ -8,8 +8,9 @@ import { nativeConfirm } from '../shell/confirm';
 import { keyEvent } from '../shell/host-keys';
 import { viewCommands } from '../shell/view-commands';
 import { viewNavigation } from '../views/switch';
-import type { AcpBackend, AcpToolItem, AcpTranscript } from './agent';
-import { toolLocations, type ToolLocation } from './agent-tool-diffs';
+import type { AcpBackend, AcpTranscript } from './agent';
+import type { AcpToolItem, ToolLocation } from './agent-items';
+import { toolLocations } from './agent-tool-diffs';
 
 const STALE = 'The agent session or review target changed. Request the review again.';
 const MAX_TARGET = 8192;

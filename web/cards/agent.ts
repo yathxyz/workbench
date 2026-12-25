@@ -4,7 +4,6 @@ import { INFO } from '../board/rpc';
 import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
 import { $, $$, clamp, clipboardHeld, el, isolatedText, randomId } from '../core/dom';
-import { lineOps } from '../core/line-ops';
 import { activeId, FR, live, nodeList, S } from '../core/state';
 import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, frRetireDraftBuffer, registerAcpEditorCommands } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
@@ -21,30 +20,14 @@ import { type AcpComposerDraft, hasPrompt, type PromptBody, promptBlocks, prompt
   promptRefused, type PromptSource, type PromptTarget, promptTargetLabel, recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
 import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
 import { reviewAgentSetting } from './agent-settings';
-import { AcpDiffHistory, type AcpToolDiffVersion } from './agent-tool-diffs';
+import { ACP_FOLD_CHOICES, ACP_FOLD_LIMIT, ACP_PAINT_CHARS, type AcpChunkItem, type AcpDiffContent, acpDiff, acpChoice, type AcpIdentity, acpIdentity, acpIndent,
+  type AcpItem, type AcpItemSeed, acpJournalBlock, type AcpNoteItem, type AcpOverrides, acpReaderText, type AcpStatusItem, acpTextBlock, acpToolBody, acpToolHeader,
+  type AcpToolItem, acpToolLocations, acpToolText, blockText, rememberChoice, sameIdentity, vtext } from './agent-items';
+import { AcpDiffHistory } from './agent-tool-diffs';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
 // textContent (el()), never innerHTML. URLs stay text; only an https: one opens, and only on an explicit click (F-A19).
-/* Items keep the sequence of their first journal event, including across updates to their text. */
-interface AcpItemBase { seq: number; journalProcess?: string; el?: HTMLElement }
-interface AcpChunkStamp { through: number; ts: number; text: string }
-interface AcpFirstChunk extends AcpChunkStamp { sessionId?: string; joined?: AcpChunkStamp }
-interface AcpChunkItem extends AcpItemBase {
-  k: 'user' | 'asst' | 'thought'; text: string; mid?: string | null; closed?: boolean;
-  journalKey?: string; first?: AcpFirstChunk; promptBlocks?: readonly JsonValue[];
-  nonText?: number[]; // [from, to) pairs occupied by projected resource labels, media, etc.
-}
-interface AcpNoteItem extends AcpItemBase { k: 'note'; text: string; cls?: string; host?: string; request?: 'Permission' | 'Elicitation' }
-interface AcpSepItem extends AcpItemBase { k: 'sep' }
-export interface AcpToolItem extends AcpItemBase {
-  k: 'tool'; readonly id: string; readonly ts: number; readonly epoch: number | null; readonly process: number;
-  status: JsonValue; title?: JsonValue; kind?: JsonValue; content?: JsonValue; locations?: JsonValue;
-  rawInput?: JsonValue; rawOutput?: JsonValue; bodyVersion?: number; diffs?: AcpToolDiffVersion[]; diffsEvicted?: number;
-}
-interface AcpStatusItem extends AcpItemBase { k: 'status'; plan: string; settings: string }
-type AcpItem = AcpChunkItem | AcpNoteItem | AcpSepItem | AcpToolItem | AcpStatusItem;
-type AcpItemSeed<T = AcpItem> = T extends AcpItem ? Omit<T, 'seq'> : never;
 /* A permission or elicitation request waiting for its answer, keyed by its journal seq (AcpBackend.pending). */
 interface AcpPermPending { kind: 'permission'; toolCall: JsonObject; options: JsonObject[]; request?: undefined; sent?: boolean }
 interface AcpElicitPending { kind: 'elicitation'; request: JsonObject; toolCall?: undefined; options?: undefined; sent?: boolean }
@@ -59,9 +42,6 @@ const PERMISSION_EFFECT = {
 // The state panel labels ordinary commands; agent-supplied logins remain explicit controls.
 type AcpStateAct = [string, 'wb-agent-restart' | 'wb-agent-reconnect', string];
 interface AcpStateSpec { key: string; text: string; hint?: string; auth?: boolean; acts?: AcpStateAct[] }
-/* A tool call's diff content (lineDiff) and one of its locations, as the agent sent them. */
-interface AcpDiffContent { type?: JsonValue; path?: JsonValue; oldText?: JsonValue; newText?: JsonValue }
-interface AcpToolLocation { path?: JsonValue; line?: JsonValue }
 /* An agent card's live entry once mountNode and mountAcp have filled it. */
 type AcpLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; logEl: HTMLElement; ta: HTMLTextAreaElement };
 interface AcpEditor { buf: EdwinBuffer; frame: EdwinFrame; root: HTMLElement }
@@ -77,13 +57,9 @@ const CHUNK_KIND: Record<string, AcpChunkItem['k']> = { user_message_chunk: 'use
 const TOOL_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '✓', failed: '✗' };
 const PLAN_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '●' };
 export const agentLabel = (name: string | undefined): string => (INFO?.agents || []).find(a => a.name === name)?.label || name || 'agent';
-export const vtext = (v: unknown): string => (v == null ? '' : typeof v === 'string' ? v : typeof v === 'object' ? JSON.stringify(v) : String(v));
-const blockText = (b: any): string => !b || typeof b !== 'object' ? '' : b.type === 'text' ? vtext(b.text) : b.type === 'image' ? '[image]' : b.type === 'audio' ? '[audio]'   // any: an ACP content block from the agent, read by duck typing
-  : b.type === 'resource_link' ? vtext(b.name || b.uri) : b.type === 'resource' ? vtext(b.resource?.uri) : '';
 const urlHost = (u: JsonValue | undefined): string => { try { return new URL(u as string).host || 'the page'; } catch { return 'the page'; } };
 
 type AcpSplice = [pos: number, remove: number, insert: string];
-interface AcpIdentity { key: string; occurrence: string; process?: string }
 interface AcpRange {
   item: AcpItem; identity: AcpIdentity; index: number; length: number; chars: number;
   heading: number; toolHeader: number; bodyVersion?: number;
@@ -93,58 +69,7 @@ interface AcpReplayPlace {
   point?: AcpReplayAnchor; mark?: AcpReplayAnchor; start?: AcpReplayAnchor;
   expectedPoint: number; expectedMark: number | null;
 }
-// The Agents detail pane keeps its most recent 16 non-default sessions (including the mounted one).
-// Panel readers keep their own folds on the mounted reader, never in the Agents cache.
-const ACP_FOLD_LIMIT = 16;
-interface AcpChoice { identity: AcpIdentity; first?: AcpFirstChunk }
-type AcpOverrides = Map<string, AcpChoice>;
-export const ACP_FOLD_CHOICES = new Map<string, { host: string; epoch: number; items: AcpOverrides }>();
-function acpIdentity(item: AcpItem): AcpIdentity {
-  const key = item.k === 'tool' ? 'tool:' + item.id : ('journalKey' in item && item.journalKey) || item.k + ':' + item.seq;
-  const occurrence = item.k === 'tool' ? `event:${item.seq}:${item.ts}:${key}` : key;
-  const process = item.journalProcess;
-  return { key: process ? process + ':' + key : occurrence, occurrence, process };
-}
-function sameIdentity(a: AcpIdentity, b: AcpIdentity) {
-  // A replay can omit spawn. In that case only the exact retained occurrence,
-  // not a tool ID at a different journal position, can restore a choice or anchor.
-  return a.process && b.process ? a.key === b.key : a.occurrence === b.occurrence;
-}
-// Preserve the wire content, not the projection (which renders every image as "[image]").
-// For text, keep metadata before the text so that two differently coalesced runs can be compared.
-function acpTextBlock(block: JsonValue): block is JsonObject & { type: 'text'; text: string } {
-  return !!block && typeof block === 'object' && !Array.isArray(block) && block.type === 'text' && typeof block.text === 'string';
-}
-function acpJournalBlock(block: JsonValue): string {
-  if (!acpTextBlock(block)) return 'j' + JSON.stringify(block);
-  if (Object.keys(block).length === 2) return 't' + block.text;
-  const { text, ...metadata } = block;
-  return 'm' + JSON.stringify(metadata) + '\n' + text;
-}
-function acpChoice(choices: AcpOverrides | undefined, id: AcpIdentity, item: AcpItem) {
-  const choice = choices?.get(id.key) ?? choices?.get(id.occurrence);
-  if (!choice || !sameIdentity(choice.identity, id)) return;
-  const first = choice.first;
-  if (!first) return choice;
-  if (item.k !== 'thought' || !item.first) return;
-  const now = item.first;
-  // A coalesced event exposes only its terminal timestamp. Match its entire covered
-  // payload and timestamp against a run we actually received, never just a common prefix.
-  const known = first.through === now.through ? first : first.joined;
-  if (first.sessionId === now.sessionId && known?.through === now.through && known.ts === now.ts && known.text === now.text) return choice;
-}
-function rememberChoice(map: AcpOverrides, identity: AcpIdentity, first?: AcpFirstChunk) {
-  const choice = { identity, first };
-  map.set(identity.key, choice);
-  if (identity.key !== identity.occurrence) map.set(identity.occurrence, choice);
-}
 const ACP_PAINT_BATCH = 128, ACP_PAINT_MS = 5;
-const ACP_PAINT_CHARS = 64 * 1024;
-function acpReaderField(text: string): string {
-  return text.replace(/\r\n|[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, c =>
-    c === '\r\n' ? '\n' : c === '\x7f' ? '␡' : c === '\u2028' ? '\\u2028' : c === '\u2029' ? '\\u2029' : String.fromCharCode(0x2400 + c.charCodeAt(0)));
-}
-const acpIndent = (text: string) => acpReaderField(text).replaceAll('\n', '\n  ');
 
 /* What a transcript needs of the backend that shows it, looked up by the reader's buffer. */
 interface AcpReaderBackend {
@@ -2046,60 +1971,7 @@ function acpToolStatus(it: AcpToolItem) {
   const status = vtext(it.status);
   return Object.hasOwn(TOOL_GLYPH, status) ? status : 'pending';
 }
-function acpToolLocations(locations: AcpToolItem['locations']) {
-  const locs = Array.isArray(locations) ? locations as (AcpToolLocation | null)[] : [];
-  return locs.length ? locs.map(l => vtext(l?.path) + (l?.line != null ? ':' + vtext(l.line) : '')).join('  ') : null;
-}
-function acpToolText(item: JsonValue) {
-  const c = item as JsonObject | null;
-  return c?.type === 'terminal' ? '[terminal output not available]' : blockText(c?.content);
-}
 
-function acpReaderText(it: Exclude<AcpItem, AcpToolItem>): string {
-  if (it.k === 'user') return (it.closed ? 'Prompt: ' : 'User:\n  ') + acpIndent(it.text) + '\n';
-  if (it.k === 'asst' || it.k === 'thought') return (it.k === 'asst' ? 'Assistant:' : 'Thinking:') + '\n  ' + acpIndent(it.text) + '\n';
-  if (it.k === 'note') return (it.request ? it.request + ' #' + it.seq + ': ' : '· ') + acpIndent(it.text) + '\n';
-  if (it.k === 'status') return (it.plan ? 'Plan: ' + acpIndent(it.plan) + '\n' : '') + (it.settings ? 'Settings: ' + acpIndent(it.settings) + '\n' : '');
-  return '\n';   // normal turn end
-}
-function acpToolHeader(it: AcpToolItem): string {
-  return 'Tool: ' + acpIndent(vtext(it.kind) || 'tool') + ' [' + acpIndent(vtext(it.status) || 'pending') + '] ' + acpIndent(vtext(it.title)) + '\n';
-}
-// The reducer replaces fields on the same item between paints. Capture the header's body
-// revision by reference before yielding; formatting can still proceed one field at a time.
-function* acpToolFields({ locations, rawInput, content, rawOutput }: AcpToolItem): Generator<[string, string]> {
-  const locs = acpToolLocations(locations);
-  if (locs != null) yield ['  Location: ', locs];
-  if (rawInput != null) yield ['  Input:\n  ', vtext(rawInput)];
-  for (const c of Array.isArray(content) ? content : []) {
-    if ((c as AcpDiffContent | null)?.type === 'diff') {
-      const { title, lines, large } = acpDiff(c as AcpDiffContent, acpReaderField);
-      if (large == null) yield ['  Diff: ', title];
-      for (const [, line] of lines) yield ['  ', line];
-    } else {
-      const output = acpToolText(c);
-      if (output) yield ['  Output:\n  ', output];
-    }
-  }
-  if (rawOutput != null) yield ['  Output:\n  ', vtext(rawOutput)];
-}
-// Format long fields as the paint cursor consumes them; never flatten a multi-MiB
-// indented string before yielding the first piece.
-function* acpToolBody(it: AcpToolItem): Generator<string, string> {
-  let text = '';
-  for (const [label, field] of acpToolFields(it)) {
-    text += label;
-    for (let i = 0; i < field.length;) {
-      let j = Math.min(i + ACP_PAINT_CHARS, field.length);
-      // CRLF must normalize together; never split a surrogate pair between rope pieces.
-      if (j < field.length && (field[j - 1] === '\r' && field[j] === '\n' || /[\ud800-\udbff]/.test(field[j - 1]))) j++;
-      text += acpIndent(field.slice(i, j)); i = j;
-      if (text.length >= ACP_PAINT_CHARS) { yield text; text = ''; }
-    }
-    text += '\n';
-  }
-  return text;
-}
 function acpFill(it: AcpItem) {
   const e = it.el!;
   if (it.k === 'user' || it.k === 'asst') e.textContent = it.text;
@@ -2229,25 +2101,6 @@ function nativeAcpAction(label: string, cls: string, panel: HTMLElement, route: 
     if (current && activation.route === current) approve(current);
   };
   return button;
-}
-// A tool call's diff content (30 §1.2): 3 lines of context around each change.
-function acpDiff(d: AcpDiffContent, format?: (text: string) => string): { title: string; lines: [string, string][]; large?: string } {
-  const path = vtext(d.path), oldT = d.oldText == null ? null : vtext(d.oldText), newT = vtext(d.newText), title = path + (oldT == null ? ' (new file)' : '');
-  if ((oldT || '').length + newT.length > 200000) {
-    const count = (text: string) => { let n = 1; for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) n++; return n; };
-    return { title, lines: [['gap', 'diff too large: ' + path + ' (' + (oldT == null ? 0 : count(oldT)) + ' → ' + count(newT) + ' lines)']], large: newT };
-  }
-  const split = (text: string) => (format ? format(text) : text).split('\n');
-  const ops = lineOps(oldT == null ? [] : split(oldT), split(newT));
-  const keep = ops.map(() => false);
-  ops.forEach(([o], i) => { if (o !== '=') for (let k = Math.max(0, i - 3); k <= Math.min(ops.length - 1, i + 3); k++) keep[k] = true; });
-  const lines: [string, string][] = [];
-  for (let i = 0; i < ops.length;) {
-    if (keep[i]) { const [o, t] = ops[i++]; lines.push([o === '+' ? 'add' : o === '-' ? 'del' : 'ctx', (o === '=' ? ' ' : o) + ' ' + t]); continue; }
-    let j = i; while (j < ops.length && !keep[j]) j++;
-    lines.push(['gap', '… ' + (j - i) + ' unchanged line' + (j - i === 1 ? '' : 's')]); i = j;
-  }
-  return { title, lines };
 }
 export function lineDiff(d: AcpDiffContent): HTMLElement {
   const { title, lines, large } = acpDiff(d), box = el('div', 'ag-diff');
