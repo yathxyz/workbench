@@ -878,7 +878,7 @@ struct Proc {
     outstanding: HashMap<u64, Purpose>,
     /// The latest `session/set_mode` that the agent answered with success.
     mode_answered: u64,
-    /// An answer left open which mode the agent is in; a mode that is asked for from this
+    /// A message left open which mode the agent is in; a mode that is asked for from this
     /// request on makes it known again.
     mode_unsure: Option<u64>,
     /// The session has said that its accepted first prompt is held back.
@@ -2290,7 +2290,7 @@ impl Acp {
             )
         } else if p.mode_unsure.is_some() {
             Some(
-                "an answer of the agent left open which mode it is in, so it is not known to be in the mode that its first prompt needs; set that mode again",
+                "a message of the agent left open which mode it is in, so it is not known to be in the mode that its first prompt needs; set that mode again",
             )
         } else if !self.facts.in_mode(mode) {
             Some("the session is not in the mode that its first prompt needs")
@@ -3861,18 +3861,24 @@ impl Acp {
                 if self.load_filter && variant.is_some_and(|v| HISTORY.contains(&v)) {
                     return;
                 }
-                if variant == Some("config_option_update")
-                    && !update
-                        .get("configOptions")
-                        .is_some_and(config::valid_options)
-                {
-                    return self.log("dropped a config_option_update with invalid configOptions");
-                }
                 let session_id = params
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .filter(|s| Some(*s) != self.facts.agent_session_id.as_deref())
                     .map(str::to_owned);
+                if variant == Some("config_option_update")
+                    && !update
+                        .get("configOptions")
+                        .is_some_and(config::valid_options)
+                {
+                    // It may have told of another mode.
+                    if session_id.is_none()
+                        && let Some(p) = &mut self.proc
+                    {
+                        p.mode_unsure = Some(p.next_id);
+                    }
+                    return self.log("dropped a config_option_update with invalid configOptions");
+                }
                 self.record(EventBody::Update { update, session_id });
             }
             "elicitation/complete" => match params.get("elicitationId").and_then(Value::as_str) {
