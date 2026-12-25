@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `nix run` starts on a computer where IPv6 is switched off in the kernel's settings. It used to stop with "cannot reserve loopback address ::1".
 - The hub lets others run after each read of a terminal. The answers for one that wrote without a pause used to wait until it paused. Restart the hub to use it.
 - A terminal with a long, densely coloured scrollback can be opened. Its connection used to be closed at once, nearly every time. Restart the hub to use it.
 - How a terminal ended is kept when the disk was full at that moment: the hub tries again for as long as it runs. A terminal whose files cannot be deleted is no longer called forgotten; it stays in the list and can be forgotten again. Restart the hub to use it.
