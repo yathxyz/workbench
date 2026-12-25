@@ -31,6 +31,16 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     check('N115: they are not counted as finished agents', !/^\(/.test(await page.title()), await page.title());
     await shot(page, 'pages-and-builds');
     check('N115: each button says whose it is', await page.$eval(inBox(1) + ' [data-command="wb-made-answered"]', e => e.getAttribute('aria-label')) === 'Answered: Two harbour maps');
+    // Measured before anything is drawn anew.
+    const room = () => page.evaluate(() => {
+      const box = (id: string) => document.getElementById(id)!, side = box('mesh-list').parentElement!, both = ['mesh-finished', 'mesh-made'].map(box), was = both[0]!.hidden;
+      const fill = both.map(e => { const d = document.createElement('div'); d.style.height = '3000px'; e.append(d); e.hidden = false; return d; });
+      const height = side.clientHeight, parts = [...both, box('mesh-list')].map(e => e.getBoundingClientRect().height / height), end = box('mesh-list').getBoundingClientRect().bottom <= side.getBoundingClientRect().bottom + 1;
+      for (const d of fill) d.remove(); both[0]!.hidden = was;
+      return { parts, end };
+    });
+    const roomy = async () => { const r = await room(); return r.end && r.parts[2]! >= .39 && r.parts[0]! > .15 && r.parts[1]! > .15 || JSON.stringify(r); };
+    check('N115: however long both groups are, the sessions keep two fifths of the height', await roomy() === true, String(await roomy()));
     await press('#mesh-made', 'wb-made-all');
     const heads = () => page.$$eval('.made-all summary', all => all.map(s => s.textContent + ((s.parentElement as HTMLDetailsElement).open ? '' : ' folded')));
     check('N115: all by state, replaced and parked folded at the end, an unknown state by its own word', (await heads()).join() === 'Waits for you (2),Current (2),Out of date (1),Half done (1),Replaced (1) folded,Parked (1) folded', (await heads()).join());
@@ -65,5 +75,6 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await shot(page, 'pages-and-builds-phone');
     await page.click('#mesh-detail .mesh-back');
     check('N115: and Back leads to the sessions', await page.isVisible('#mesh-list') && !await page.$('.made-all'));
+    check('N115: which keep their height on the phone too', await roomy() === true, String(await roomy()));
   } finally { await page.close(); }
 }));
