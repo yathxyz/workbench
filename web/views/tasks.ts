@@ -29,7 +29,7 @@ type BrainGroup = { id: string; title: string; days: { date?: string; tasks: Bra
 type BrainTaskList = { tasks: BrainTask[]; truncated: boolean };
 type BrainRow = { key: string; group: string; date?: string; task: BrainTask; card: HTMLElement };
 type BrainSource = ({ path: string; pos: number } | { page: string; pos: number }) & { board: string };
-type BrainDraft = { board: string; parked: boolean; base: BrainTask | null; source: BrainSource | null; body: string; initialBody: string; start: string };
+type BrainDraft = { board: string; parked: boolean; base: BrainTask | null; source: BrainSource | null; body: string; initialBody: string; start: string; quick: string };
 const BRAIN_SOURCE_FOOTER = '\n\nWorkbench source: ';
 let brainDraft: BrainDraft | null = null;
 let brainDetailSource: BrainSource | null = null;
@@ -495,7 +495,7 @@ export async function openTaskTarget(t: JsonObject): Promise<void> {
 function brainFormMessage(message: string) {
   const p = $('.tk-form-message', brainEditor)!; p.textContent = message; p.hidden = !message;
 }
-function brainTaskEdit(t: BrainTask | null, title = '', hint = '', capture?: { body: string; source: BrainSource; tags: string }) {
+function brainTaskEdit(t: BrainTask | null, quick = '', hint = '', capture?: { body: string; source: BrainSource; tags: string }) {
   if (brainEditor.open || !brainTasksShowing()) return;
   if (brainFilter.open) brainFilter.close();
   if (brainDetail.open) brainDetail.close();
@@ -508,10 +508,10 @@ function brainTaskEdit(t: BrainTask | null, title = '', hint = '', capture?: { b
     brainPriority.add(option);
   }
   const { body, source } = capture ?? brainTaskBody(t?.body ?? '');
-  const values = { title: t?.title ?? title, body, state: t?.props.state || 'todo', priority, scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: capture?.tags ?? '', remove_tags: '' };
+  const values = { title: t?.title ?? quick.trim(), body, state: t?.props.state || 'todo', priority, scheduled: t?.props.scheduled || '', due: t?.props.due || '', add_tags: capture?.tags ?? '', remove_tags: '' };
   for (const [key, value] of Object.entries(values)) brainField(brainEditorForm, key).value = value;
   // Text that came with the form, from quick capture or a selection, is as unsaved as typed text.
-  brainDraft = { board: boardScope, parked: false, base: t, source, body, initialBody: brainField(brainEditorForm, 'body').value, start: capture || title ? '' : brainFormText() };
+  brainDraft = { board: boardScope, parked: false, base: t, source, body, initialBody: brainField(brainEditorForm, 'body').value, start: capture || quick ? '' : brainFormText(), quick };
   brainEditorForm.inert = false;
   brainShowSource(brainEditor, source);
   $('#tk-edit-tags-label')!.textContent = t ? 'Add tags' : 'Tags';
@@ -765,7 +765,7 @@ async function brainSubmitQuick() {
   const value = brainQuick.value, text = value.trim();
   if (!text || BT.writing) return;
   const fields = brainQuickFields(text);
-  if (!fields) { brainTaskEdit(null, text, 'Could not read the capture suffix. Use the date and tag fields.'); return; }
+  if (!fields) { brainTaskEdit(null, value, 'Could not read the capture suffix. Use the date and tag fields.'); return; }
   if (await brainTaskWrite(null, fields) === null && brainQuick.value === value) brainQuick.value = '';
 }
 
@@ -794,7 +794,6 @@ async function brainSubmitEditor() {
   if (t && remove.length) fields.remove_tags = remove;
   if (t && !Object.keys(fields).length) { brainEditor.close(); return; }
   const focused = document.activeElement as HTMLElement | null;
-  const quick = brainQuick.value;
   brainEditorForm.inert = true;
   try {
     const failure = await brainTaskWrite(t, fields);
@@ -803,7 +802,7 @@ async function brainSubmitEditor() {
     else {
       brainDraft = null;
       if (brainEditor.open) brainEditor.close();
-      if (!draft.source && !t && brainQuick.value === quick) brainQuick.value = '';
+      if (draft.quick && brainQuick.value === draft.quick) brainQuick.value = '';
     }
   } finally {
     if (brainDraft === draft) {

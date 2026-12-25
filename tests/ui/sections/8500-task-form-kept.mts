@@ -95,3 +95,23 @@ await section('A task form keeps its text through a change of the view (N103)', 
     await tidied(p); await p.close();
   }
 }));
+
+await section('Quick capture keeps its line when another task is saved (N104)', () => withRecordService(async () => {
+  const p = await newDaemonPage({ isolated: true });
+  const quick = p.locator('#tk-brain-quick');
+  try {
+    await p.goto(ORIGIN + '/');
+    await p.waitForFunction(() => window.__canvas?.BOOTED);
+    await open(p, 'tasks'); await online(p);
+    await quick.fill('Half a thought');
+    await newTask(p);
+    await field(p, 'Title').fill('Another task');
+    await save(p); await editor(p).waitFor({ state: 'hidden' });
+    check('Saving the New… form leaves the line in quick capture', await quick.inputValue() === 'Half a thought', await quick.inputValue());
+
+    await quick.fill('Doubtful date -- due:someday'); await quick.press('Enter');
+    await editor(p).waitFor();
+    await save(p); await editor(p).waitFor({ state: 'hidden' });
+    check('Saving the form that quick capture opened clears its line', await quick.inputValue() === '', await quick.inputValue());
+  } finally { await p.close(); }
+}));
