@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { H, dpage } from '../daemon.mts';
+import { H, dpage, tidied } from '../daemon.mts';
 import { check, section, shot, sleep, until } from '../shared.mts';
 
 // What the mail tab tells its reader (N111): link text is read as the frame shows it, within a
@@ -369,7 +369,8 @@ await section('Mail reader: link text, sender, harmless markup and a late mail',
     const waits = await offers('Mail at a key prompt');
     check('N111: a mail that comes while Edwin reads a key is offered', reads && waits, { reads, view: await view() });
   } finally {
-    await p.evaluate(ids => { for (const id of ids) { const n = id && window.__canvas.S?.nodes[id]; if (n) window.__canvas.removeNode(n); } }, [source, second]).catch(() => {});
+    await p.evaluate(ids => { for (const id of ids) if (id && window.__canvas.S?.nodes[id]) window.__canvas.removeNode(id); }, [source, second]).catch(() => {});
+    await tidied(p);
     await p.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
