@@ -51,6 +51,11 @@ export async function startBrain(token: string, loopback: string) {
   const pending = new Map<ServerResponse, () => void>();
   const ownerToken = token + '-owner';
   const closings: { id: string; title: string; body: string; identifiers: { scheme: string; value: string }[]; at: string }[] = [];
+  // Rows of GET /v1/artifacts, given in parts of 30. A list with a cursor below `written` does not show one as it is.
+  type Artifact = { id: string; state: string; news: string | null; written?: number };
+  const artifacts: Artifact[] = [], settled: string[] = [];
+  let position = 1;
+  const rewrite = (a: Artifact, fields: object) => { Object.assign(a, fields, { written: ++position }); };
   const startCursor = 9007199254740993n;
   const cursor = () => String(startCursor + BigInt(changes.length));
   let available = true, biggestPollCount = 0;
@@ -119,7 +124,7 @@ export async function startBrain(token: string, loopback: string) {
   priorRevisions.get(record.id)![0]!.title = 'Earlier café record title';
   record.updated_at = recordDate(++record.revision);
   const journal = [{ id: taskRef(0x8157).id, date: today, tz: 'UTC', occurred_at: today + 'T00:00:00+00:00', title: 'Fixture day', body: 'Fixture journal text.', tags: [], revision: 1 }];
-  let noteWritesAvailable = true, recordSearchAvailable = true;
+  let noteWritesAvailable = true, recordSearchAvailable = true, artifactsAvailable = true;
   function broadcast(op: Change['op'], t: Task) {
     changes.push({ cursor: String(startCursor + BigInt(changes.length + 1)), op, id: t.id, at: t.updated_at });
     for (const send of pending.values()) send();
@@ -137,11 +142,17 @@ export async function startBrain(token: string, loopback: string) {
   const sameDay = (t: Task, key: DateProp, day: string) => datePart(t.props[key]) === day;
   async function route(req: IncomingMessage, r: ServerResponse) {
     if (!available) { r.destroy(); return; }
-    if (req.method === 'POST' && req.url === '/v1/catchup/acknowledged') {
+    if (req.method === 'POST' && (req.url === '/v1/catchup/acknowledged' || req.url === '/v1/artifacts/answered')) {
       if (req.headers.authorization !== 'Bearer ' + ownerToken) return error(r, 403, 'only the owner acknowledges');
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
-      const read = JSON.parse(Buffer.concat(chunks).toString()), at = closings.findIndex(n => n.id === read.id);
+      const read = JSON.parse(Buffer.concat(chunks).toString()), at = closings.findIndex(n => n.id === read.id), made = artifacts.find(a => a.id === read.id);
+      if (made) {
+        if (made.written && !(Number(read.cursor) >= made.written)) return error(r, 409, 'it was written to since that list');
+        if (req.url === '/v1/artifacts/answered') { if (made.state !== 'waits') return error(r, 404, 'it does not wait'); made.state = 'current'; }
+        made.news = null; settled.push(`${read.id} ${read.answer ?? 'seen'}`);
+        return json(r, 200, { id: read.id, at: new Date().toISOString() });
+      }
       if (at < 0 || !read.cursor) return error(r, at < 0 ? 404 : 400, 'nothing to acknowledge');
       closings.splice(at, 1);
       return json(r, 200, { id: read.id, at: new Date().toISOString() });
@@ -167,6 +178,11 @@ export async function startBrain(token: string, loopback: string) {
         : [...visibleRecords.values()].filter(n => n.title.toLowerCase().includes(q.toLowerCase()));
       return json(r, 200, { results: results.slice(0, limit).map(({ id, kind, title, tags, trust, updated_at, body }) =>
         ({ id, kind, title, tags, trust, updated_at, snippet: q && q !== '*' ? body.split('\n', 1)[0] : null })) });
+    }
+    if (method === 'GET' && path === '/v1/artifacts') {
+      if (!artifactsAvailable) return error(r, 404, `no route GET ${path}`);
+      const offset = Number(query.get('offset') ?? 0), end = offset + 30;
+      return json(r, 200, { results: artifacts.slice(offset, end), counts: {}, more: artifacts.length > end, seen: null, cursor: String(position) });
     }
     if (method === 'GET' && path === '/v1/catchup') return json(r, 200, { cursor: cursor(), more: false, changes: closings.map(({ id, title, at }) =>
       ({ at, node: { id, title, tags: ['closing-record'], acknowledged: null } })) });
@@ -339,10 +355,11 @@ export async function startBrain(token: string, loopback: string) {
   const { address, port } = server.address() as AddressInfo;
   const origin = `http://${address}:${port}`;
   const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
-  return { url: origin, ownerToken, closings, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
+  return { url: origin, ownerToken, closings, artifacts, rewrite, settled, close, setAvailable, log, writes, misses, external, tasks, Q, CONFLICT, today, yesterday, tomorrow,
     repeatTaskPage: (on: boolean) => { repeatTaskPage = on; },
     record, related, hidden, held, otherHeld, imported, externalNote, makePage, forgetRecord: (id: string) => { visibleRecords.delete(id); }, noteWrites,
     setNoteWritesAvailable: (on: boolean) => { noteWritesAvailable = on; },
     setRecordSearchAvailable: (on: boolean) => { recordSearchAvailable = on; },
+    setArtifactsAvailable: (on: boolean) => { artifactsAvailable = on; },
     old, now, upcoming, next, closed, ended, repeated, long, maxPolls: () => biggestPollCount, activePolls: () => pending.size };
 }

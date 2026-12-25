@@ -26,6 +26,7 @@ use crate::AppState;
 use crate::config::BrainConfig;
 use crate::http::{ApiError, ApiQuery, Body, Param};
 
+mod artifacts;
 mod finished;
 mod records;
 
@@ -52,6 +53,7 @@ pub fn routes() -> Router<AppState> {
         .route("/brain/changes", get(changes))
         .merge(records::routes())
         .merge(finished::routes())
+        .merge(artifacts::routes())
 }
 
 #[derive(Deserialize)]

@@ -31,6 +31,8 @@ await section('Brain Records: search, explicit follows and device-local navigati
       const p = await context.newPage(); watchErrors(p);
       p.on('popup', popup => popups.push(popup));
       p.on('request', request => {
+        // Agents reads its list of pages and builds on every board (N115).
+        if (request.url() === base + '/api/brain/artifacts' && request.method() === 'GET') return;
         if (new URL(request.url()).pathname.includes('/api/brain/') || request.url().startsWith(f.url + '/'))
           brainRequests.push({ request, recordsAPI: base + '/api/brain/records' });
       });

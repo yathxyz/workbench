@@ -122,6 +122,15 @@ function descendants(root: number) {
   return pids;
 }
 
+// Its name, unless it has ended. The opener of the browser has, but the launcher does not collect it: its entry
+// stays until the first process of the system does.
+function running(pid: number) {
+  try {
+    const [, name, state] = /\((.*)\) (.)/s.exec(readFileSync(`/proc/${pid}/stat`, 'utf8'))!;
+    return state === 'Z' || state === 'X' ? null : name;
+  } catch (error) { if (['ENOENT', 'ESRCH'].includes(error.code)) return null; throw error; }
+}
+
 interface Launch { url: URL }
 const credentials = new Set<string>();
 
@@ -160,7 +169,7 @@ async function launch<T>(options: string[], run: (app: Launch, pid: number) => P
       assert.equal(code, 0, 'launcher must exit successfully after SIGTERM');
       assert.ok(output.trimEnd() === url.href, 'stdout is only the one-time launch announcement');
       assert.ok(![...credentials].some(s => diagnostics.includes(s)), 'credential in launcher/daemon logs');
-      assert.ok(![...pids].some(pid => existsSync(`/proc/${pid}`)), 'a launcher descendant survived shutdown');
+      assert.deepEqual([...pids].map(running).filter(name => name !== null), [], 'a launcher descendant survived shutdown');
       await assert.rejects(() => status(url, '/'), { code: 'ECONNREFUSED' });
     }
   }
