@@ -211,15 +211,19 @@ function bindTarget(x: number, y: number, except?: string): BoardNode | Shape | 
   for (let i = S.shapes.length - 1; i >= 0; i--) { const s = S.shapes[i]; if (s.type !== 'arrow' && s.id !== except && x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) return s; }
   return null;
 }
+// Taking another device's board puts new records in S.shapes, so a gesture finds its shape there each time.
+const shapeNow = (id: string) => S.shapes.find(s => s.id === id);
 export function startShape(ev: PointerEvent) {
   const r = viewport.getBoundingClientRect(), p0 = s2w(ev.clientX - r.left, ev.clientY - r.top), pid = ev.pointerId;
   if (tool === 'text') { const s = addShape({ type: 'text', x: Math.round(p0.x), y: Math.round(p0.y - 14), text: '' }); setTool('select'); setTimeout(() => editShapeText(s), 0); return; }
   viewport.setPointerCapture(pid);
   const s = { id: uid('sh'), type: tool, color: inkColor, x: p0.x, y: p0.y, w: 1, h: 1 } as Shape; s.seed = hashSeed(s.id);
   if (tool === 'arrow') { Object.assign(s, { x1: p0.x, y1: p0.y, x2: p0.x, y2: p0.y }); const hit = bindTarget(p0.x, p0.y); if (hit) s.a = { id: hit.id, dx: p0.x - hit.x!, dy: p0.y - hit.y! }; }
-  S.shapes.push(s);
+  const hold = () => { const at = S.shapes.findIndex(x => x.id === s.id); if (at < 0) S.shapes.push(s); else S.shapes[at] = s; };
+  hold();
   const mv = (e: PointerEvent) => {
     if (e.pointerId !== pid) return;
+    hold();
     const p = s2w(e.clientX - r.left, e.clientY - r.top);
     if (s.type === 'arrow') { s.x2 = p.x; s.y2 = p.y; }
     else { s.x = Math.min(p0.x, p.x); s.y = Math.min(p0.y, p.y); s.w = Math.abs(p.x - p0.x); s.h = Math.abs(p.y - p0.y); if (e.shiftKey) s.w = s.h = Math.max(s.w, s.h); }
@@ -228,6 +232,7 @@ export function startShape(ev: PointerEvent) {
   const up = (e: PointerEvent) => {
     if (e.pointerId !== pid) return;
     viewport.removeEventListener('pointermove', mv); viewport.removeEventListener('pointerup', up);
+    hold();
     if (s.type === 'arrow') {
       if (Math.hypot(s.x2! - s.x1!, s.y2! - s.y1!) < 8) s.x2 = s.x1! + 120;
       const hit = bindTarget(s.x2!, s.y2!, s.a?.id); if (hit) s.b = { id: hit.id, dx: s.x2! - hit.x!, dy: s.y2! - hit.y! };
@@ -246,13 +251,13 @@ export function editShapeText(s: Shape) {
   ta.value = s.text || ''; document.body.append(ta); ta.focus(); ta.select();
   ta.addEventListener('blur', () => {
     ta.remove();
-    if (!S.shapes.includes(s)) return;
-    const text = ta.value.trim();
-    if (s.type === 'text' && !text) {
-      if (s.text) requestRemoveShape(s.id); else { removeGeometry([], [s]); dirty(); }   // cancel an unfinished label
+    const text = ta.value.trim(), now = shapeNow(s.id);
+    if (!now) { if (text && text !== s.text) toast('The shape is gone from the board. Its text was: ' + text, 15000); return; }
+    if (now.type === 'text' && !text) {
+      if (now.text) requestRemoveShape(now.id); else { removeGeometry([], [now]); dirty(); }   // cancel an unfinished label
       return;
     }
-    s.text = text; if (s.type === 'text') fitText(s);
+    now.text = text; if (now.type === 'text') fitText(now);
     renderShapes(); dirty();
   }, { once: true });
 }
@@ -271,17 +276,24 @@ export function registerShapes(): void {
   shapesSvg.addEventListener('pointerdown', (ev: PointerEvent) => {
     const g = (ev.target as Element).closest('.shape') as SVGElement | null; if (!g || tool !== 'select' || ev.button !== 0) return;
     ev.stopPropagation(); ev.preventDefault();
-    const s = S.shapes.find(x => x.id === g.dataset.id); if (!s) return;
-    selShape = s.id; renderShapes();
+    const s = shapeNow(g.dataset.id!); if (!s) return;
+    // The pressed element stays in place until the pointer moves: a new one would take the click and the double click.
+    selShape = s.id; for (const e of shapesSvg.children) e.classList.toggle('sel', e === g);
     const sx = ev.clientX, sy = ev.clientY, z = cam().z, o = { ...s }, resizing = (ev.target as SVGElement).dataset.handle;
-    const mv = (e: PointerEvent) => {
-      const dx = (e.clientX - sx) / z, dy = (e.clientY - sy) / z;
+    let to: { dx: number; dy: number } | null = null;
+    const put = () => {
+      const s = shapeNow(o.id); if (!to || !s) return;
+      const { dx, dy } = to;
       if (resizing) { s.w = Math.max(20, o.w! + dx); s.h = Math.max(16, o.h! + dy); }
-      else if (s.type === 'arrow') { if (!s.a) { s.x1 = o.x1! + dx; s.y1 = o.y1! + dy; } if (!s.b) { s.x2 = o.x2! + dx; s.y2 = o.y2! + dy; } }
+      else if (s.type === 'arrow') { if (!s.a && !o.a) { s.x1 = o.x1! + dx; s.y1 = o.y1! + dy; } if (!s.b && !o.b) { s.x2 = o.x2! + dx; s.y2 = o.y2! + dy; } }
       else { s.x = o.x! + dx; s.y = o.y! + dy; }
       renderShapes();
     };
-    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); dirty(); };
+    const mv = (e: PointerEvent) => {
+      if (!to && Math.hypot(e.clientX - sx, e.clientY - sy) < 3) return;   // a hand that is not quite still
+      to = { dx: (e.clientX - sx) / z, dy: (e.clientY - sy) / z }; put();
+    };
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); put(); dirty(); };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
   });
   shapesSvg.addEventListener('dblclick', (ev: MouseEvent) => {

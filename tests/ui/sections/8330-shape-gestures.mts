@@ -50,6 +50,17 @@ await section('A shape in the hand while another device saves', async () => {
     check('N95: a shape dragged while another device saves lands where it is let go', Math.round(onDisk('rect')[0].x! - from) === 100,
       JSON.stringify({ from, held, 'after their save': taken, 'board file': onDisk('rect')[0].x, 'asked for': from + 100 }));
 
+    // A double click on the label's own shape, by a hand that is not quite still.
+    const at = (await p.locator(`.shape[data-id="${rect.id}"]`).boundingBox())!, opened: string[] = [];
+    for (const jitter of [0, 1]) {
+      await p.mouse.move(at.x + 60, at.y + 40); await p.mouse.down(); await p.mouse.move(at.x + 60 + jitter, at.y + 40); await p.mouse.up();
+      await p.mouse.down({ clickCount: 2 }); await p.mouse.up({ clickCount: 2 });
+      await until(() => p.locator('textarea.text-edit').count(), 1000);
+      opened.push(await p.evaluate(() => document.querySelector<HTMLTextAreaElement>('textarea.text-edit')?.value ?? 'nothing'));
+      await p.keyboard.press('Escape'); await p.locator('textarea.text-edit').waitFor({ state: 'detached' });
+    }
+    check('N95: a double click on a shape opens its label', opened.every(t => t === 'Plan for the week'), JSON.stringify(opened));
+
     await sleep(1000); await settled(p); await settled(other);   // a save still due here would carry the half-drawn shape
     await p.evaluate(() => window.__canvas.setTool('ellipse'));
     await p.mouse.move(800, 300); await p.mouse.down(); await p.mouse.move(900, 360, { steps: 4 });
