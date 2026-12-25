@@ -20,6 +20,10 @@ await section('Board settings between two devices', async () => {
     check('N101: a card moved on one device does not undo the settings made on another', set.theme === 'dark' && boardFile()!.nodes[later.id].x === later.x && JSON.stringify(left) === JSON.stringify(set),
       JSON.stringify({ before: own, 'set on A': set, 'on B after taking the board': taken, 'board file after B moved a card': left }));
 
+    await b.locator('#viewport').focus(); await b.keyboard.press('F1');
+    const menu = await until(() => b.locator('#which-key').isVisible(), 3000); await b.keyboard.press('Escape');
+    check('N101: the other device uses the settings it took over', taken.shown === 'dark' && menu, JSON.stringify({ taken, menu }));
+
     // A field that only a newer version of the page knows.
     await settled(a); const r = await api('/api/board'), body = await r.json(); body.later = { kept: true };
     const put = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': r.headers.get('ETag')! }, body: JSON.stringify(body) });

@@ -21,7 +21,8 @@ import { pageTextFull } from '../pages/text-doc';
 import { FOCUS, focusClose, focusGeometry, focusRememberRect } from '../places/focus';
 import { manualNodes, manualNodesOf, PERSP, perspBuild, perspChip, perspClear, perspCur } from '../places/perspectives';
 import { ovlHide, ringRecord } from '../places/ring';
-import { toast } from '../shell/chrome';
+import { leaderChanged } from '../shell/actions';
+import { setTheme, toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, renderRanger, RG } from '../views/navigator';
@@ -368,6 +369,21 @@ function sessionAttachmentChanged(a: BoardNode, b: BoardNode): boolean {
   return x == null || y == null ? x !== y : x.epoch !== y.epoch || x.host !== y.host || x.hostUrl !== y.hostUrl;
 }
 
+// What a tab keeps of its own when it takes a board: its view, its panes, and what boardAdopt() takes over piece by piece.
+const TAB_KEYS = [...VIEW_KEYS, 'v', 'boardId', 'cam', 'nodes', 'edges', 'strokes', 'shapes', 'views', 'rgBookmarks', 'fresh',
+  'treeW', 'tree', 'treeClosed', 'paneW', 'meshW', 'side', 'sideTab', 'docks', 'dockTerm', 'modeToastShown'];
+// The rest is the board's: its settings, and any field this page does not know. A tab with a setting of its own that is
+// not saved yet gets the conflict bar instead.
+function adoptSettings(b: Board): void {
+  const { theme, leader } = S, mine = S as unknown as Record<string, unknown>, theirs = b as unknown as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
+    if (k.startsWith('_') || TAB_KEYS.includes(k)) continue;
+    if (k in theirs) mine[k] = theirs[k]; else delete mine[k];
+  }
+  if (S.theme !== theme) setTheme(S.theme || 'auto');
+  if (S.leader !== leader) leaderChanged();
+}
+
 // A clean tab takes another tab's board in place: nodes, links and ink. The camera and the view stay this device's: a tab
 // inside a perspective goes back to the manual layout, takes the board, and builds its perspective again over it.
 export function boardAdopt(b: Board): void {
@@ -378,6 +394,7 @@ export function boardAdopt(b: Board): void {
     const p = perspCur(); if (p !== 'manual') { perspClear(); S.persp = 'manual'; }
     ovlHide();
     const gone = cleanBoard(b);
+    adoptSettings(b);
     if (gone.size) {
       prunePlaces(S, gone);
       OVL.ids = OVL.ids.filter(id => !gone.has(id));

@@ -34,10 +34,13 @@ export const leaderKeyName = () => LEADERS[leaderName()].key;
 export function isLeader(e: KeyboardEvent): boolean { return keyName(e) === leaderKeyName(); }
 export function setLeader(k: LeaderName) {
   if (!isLeaderName(k)) return;
-  leaderClose(); S.leader = k; dirty(); keysToFrames();
+  S.leader = k; dirty(); leaderChanged();
+  toast('Leader key: ' + LEADERS[k].label + ' (press it twice to send it to the terminal or editor).');
+}
+export function leaderChanged() {
+  leaderClose(); keysToFrames();
   if (FR.Ed) { FR.Ed.setLeaderKey(leaderKeyName()); frLeaderBind(); }
   refreshKeyLabels();
-  toast('Leader key: ' + LEADERS[k].label + ' (press it twice to send it to the terminal or editor).');
 }
 // Open artifacts watch for the leader themselves (bridge.js); tell them when it changes.
 function keysToFrames() { for (const { L } of HOSTS.values()) L.port?.postMessage({ t: 'keys', keys: { leader: leaderKeyName() } }); }
