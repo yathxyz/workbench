@@ -1,4 +1,4 @@
-import { check, section, until } from '../shared.mts';
+import { check, section, sleep, until } from '../shared.mts';
 import { api, boardFile, dpage, moveCard, settled, tidied } from '../daemon.mts';
 
 // N101: settings kept in the board file, changed on one device while another has the board open.
@@ -23,6 +23,25 @@ await section('Board settings between two devices', async () => {
     await b.locator('#viewport').focus(); await b.keyboard.press('F1');
     const menu = await until(() => b.locator('#which-key').isVisible(), 3000); await b.keyboard.press('Escape');
     check('N101: the other device uses the settings it took over', taken.shown === 'dark' && menu, JSON.stringify({ taken, menu }));
+
+    // A card let go over another one: it stays there without the boundary, and they are moved apart with it.
+    const pair = await a.evaluate(() => [0, 500].map(dx => window.__canvas.addNode({ kind: 'sketch', name: 'n101-' + dx, x: 31000 + dx, y: 21000, w: 300, h: 220 }).id)); await settled(a);
+    const drop = async (noOverlap: boolean) => {
+      await until(() => b.evaluate(({ pair, noOverlap }) => { const S = window.__canvas.S; return pair.every(id => S.nodes[id]) && (S.noOverlap !== false) === noOverlap; }, { pair, noOverlap })); await settled(b);
+      await b.evaluate(pair => {
+        const { S, moveTree, dirty, jumpNode } = window.__canvas, [one, two] = pair.map(id => S.nodes[id]);
+        moveTree(one, 31000 - one.x, 21000 - one.y); moveTree(two, 31500 - two.x, 21000 - two.y); dirty(); jumpNode(one, 1);
+      }, pair); await sleep(700);
+      const box = (await b.locator(`.node[data-id="${pair[0]}"] .hdr`).boundingBox())!, x = box.x + 60, y = box.y + box.height / 2;
+      await b.mouse.move(x, y); await b.mouse.down(); await b.mouse.move(x + 400, y, { steps: 5 }); await b.mouse.up(); await sleep(700); await settled(b);
+      const [one, two] = pair.map(id => boardFile()!.nodes[id]);
+      return { one: [one.x, one.y], two: [two.x, two.y], over: Math.abs(one.x - two.x) < 300 && Math.abs(one.y - two.y) < 220 };
+    };
+    const without = await drop(set.noOverlap !== false);
+    await settled(a); await a.evaluate(() => { window.L.call('wb-layout-toggle-boundary'); }); await settled(a);
+    const other = await drop(set.noOverlap === false);
+    await b.evaluate(pair => { for (const id of pair) window.__canvas.removeNode(id); }, pair); await settled(b);
+    check('N101: a card let go over another one stays there or not, as the boundary setting it took over says', without.over === (set.noOverlap === false) && other.over === (set.noOverlap !== false), JSON.stringify({ set: set.noOverlap, without, other }));
 
     // A field that only a newer version of the page knows.
     await settled(a); const r = await api('/api/board'), body = await r.json(); body.later = { kept: true };
