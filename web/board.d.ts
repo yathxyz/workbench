@@ -744,7 +744,7 @@ interface EdwinBuffer {
 interface EdwinWindow { buffer: EdwinBuffer; view: HTMLElement; start: number }
 /* An Edwin frame mounted in a page card (contentWindow and src are never set: they tell it from an iframe). */
 interface EdwinFrame {
-  buffer: EdwinBuffer; focused: boolean; root: HTMLElement; wroot: unknown; sel: EdwinWindow;
+  buffer: EdwinBuffer; focused: boolean; root: HTMLElement; wroot: unknown; sel: EdwinWindow; mini: unknown; prompt: string | null;
   recenter: string | null;
   destroy(): void; point(): number; setPoint(p: number): void; lineTop(pos: number): number | null;
   showBuffer(b: EdwinBuffer): EdwinBuffer;
