@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- What you wrote to an agent and did not send is there again after a reload of the tab, also drafts that you kept and prompts in a queue. It used to disappear without a word, even when the page reloaded by itself. Nothing is sent by that: a queue comes back paused. The browser now asks before the tab closes or reloads while there are such words.
+- A fork whose agent names its mode only among its options takes prompts again after a restart of the hub. It used to refuse every one, since the mode counted as not known. Restart the hub to use it.
+- A stop that is sent through the API while the first prompt of a fork is held back now drops that prompt. It used to be answered with ok, and the prompt still went out later. The text stays in the session with a line that says it was not sent. The page itself shows **Stop** only while the agent works. Restart the hub to use it.
+- An open page says when the server has a new version of Workbench, with a button **Reload**. It never reloads by itself, and **Later** puts the notice away until the next version. A page that was opened before this update does not know the notice yet: reload it once.
+- `nix run` starts on a computer where IPv6 is switched off in the kernel's settings. It used to stop with "cannot reserve loopback address ::1".
 - The hub lets others run after each read of a terminal. The answers for one that wrote without a pause used to wait until it paused. Restart the hub to use it.
 - A terminal with a long, densely coloured scrollback can be opened. Its connection used to be closed at once, nearly every time. Restart the hub to use it.
 - How a terminal ended is kept when the disk was full at that moment: the hub tries again for as long as it runs. A terminal whose files cannot be deleted is no longer called forgotten; it stays in the list and can be forgotten again. Restart the hub to use it.

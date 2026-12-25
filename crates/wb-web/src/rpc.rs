@@ -73,11 +73,15 @@ fn snapshot(app: &AppState) -> Vec<Value> {
     msgs
 }
 
-/// What a client gets on connect and after it lagged: [`snapshot`] with the board's tag
-/// after the hub status. The tag covers a save between the page's `GET /api/board` and
-/// this subscription, which no `board` notice reaches.
+/// What a client gets on connect and after it lagged: [`snapshot`] with the build of the
+/// served page in the hub status and the board's tag after it. The tag covers a save
+/// between the page's `GET /api/board` and this subscription, which no `board` notice
+/// reaches.
 async fn connect_snapshot(app: &AppState) -> Vec<Value> {
     let mut msgs = snapshot(app);
+    if let Some(build) = app.assets.build() {
+        msgs[0]["webBuild"] = build.into();
+    }
     match board::etag_now(app).await {
         Ok(etag) => msgs.insert(1, json!({"t": "board", "etag": etag})),
         Err(e) => tracing::warn!(error = %e, "cannot read the board's tag"),

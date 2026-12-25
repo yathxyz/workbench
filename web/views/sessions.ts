@@ -2,7 +2,7 @@ import { SESS, watchSessions } from '../board/connection';
 import { INFO } from '../board/rpc';
 import { mountTerm } from '../canvas/cards';
 import { AcpBackend, mountAcp } from '../cards/agent';
-import { type AcpComposerDraft, hasComposerDraft } from '../cards/agent-prompts';
+import { leaveDraft } from '../cards/agent-drafts';
 import { PtyBackend } from '../cards/terminal';
 import { el, randomId } from '../core/dom';
 
@@ -10,24 +10,14 @@ export const OBS: Record<string, ObservedSession> = Object.create(null);
 export type SessionRef = { sid: string; epoch: number; source: string };
 export type SessionViewer = { node: TermNode | AcpNode; live: LiveEntry; detach(): void; reveal(): void };
 
-// Detached drafts belong to this page and their bound incarnation, even
-// while a session snapshot temporarily omits it.
-const drafts = new Map<string, AcpComposerDraft>();
-const panelDrafts = new Map<string, AcpComposerDraft>();
-
 // Mount the control, not a canvas card. Only the explicit observed-terminal
 // action owns a helper process; a hub session is always borrowed.
 function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef, visible?: () => boolean): SessionViewer {
   const host = el('div', 'mesh-live k-' + node.kind), hdr = el('div', 'hdr'), body = el('div', 'body');
   hdr.append(el('i', 'dot'), el('span', 'badge')); host.append(hdr, body); at.append(host);
   const live: LiveEntry = { el: host, hdr, body, viewerVisible: visible };
-  const key = ref && node.kind === 'acp' ? JSON.stringify([ref.source, ref.sid, ref.epoch]) : '';
-  const store = visible ? panelDrafts : drafts;
-  if (node.kind === 'acp') {
-    mountAcp(node, live, ref, () => {
-      const saved = store.get(key); store.delete(key); return saved;
-    });
-  } else mountTerm(node, live, ref?.epoch);
+  if (node.kind === 'acp') mountAcp(node, live, ref);
+  else mountTerm(node, live, ref?.epoch);
   const reveal = () => {
     if (visible?.() === false) return;
     if (live.backend instanceof AcpBackend) live.backend.reveal();
@@ -43,10 +33,7 @@ function mountViewer(at: HTMLElement, node: TermNode | AcpNode, ref?: SessionRef
     reveal();
   }, detach() {
     focusLife?.abort();
-    if (key && live.backend instanceof AcpBackend) {
-      const draft = live.backend.composerDraft();
-      if (hasComposerDraft(draft)) store.set(key, draft);
-    }
+    if (ref && live.backend instanceof AcpBackend) leaveDraft(live.backend.place, ref, live.backend.composerDraft());
     if (node.kind === 'term' && node._attach && live.backend instanceof PtyBackend) live.backend.closeObservedHelper();
     else live.backend?.dispose?.();
     live.ro?.disconnect(); clearTimeout(live.fitT); host.remove();

@@ -1,6 +1,5 @@
-import type { AcpToolItem } from './agent';
+import type { AcpToolDiffVersion, AcpToolItem, Diff, ToolLocation } from './agent-items';
 
-export interface ToolLocation { path: string; line?: number; column?: number }
 const positive = (v: JsonValue | undefined) => typeof v === 'number' && v > 0 && Number.isSafeInteger(v) ? v : undefined;
 export function* toolLocations(value: JsonValue | undefined): Generator<ToolLocation> {
   if (!Array.isArray(value)) return;
@@ -10,8 +9,6 @@ export function* toolLocations(value: JsonValue | undefined): Generator<ToolLoca
   }
 }
 
-interface Diff { path: string; oldText?: string | null; newText?: string | null }
-export interface AcpToolDiffVersion { readonly seq: number; readonly diff: Diff; readonly locations: readonly ToolLocation[]; readonly bytes: number }
 function* diffs(content: JsonValue | undefined): Generator<Diff> {
   if (!Array.isArray(content)) return;
   for (const raw of content) {

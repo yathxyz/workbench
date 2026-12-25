@@ -285,9 +285,15 @@ impl Facts {
         (options.into_iter().flatten().filter(modes)).map(|o| &o["currentValue"])
     }
 
-    /// Whether everything the agent says of its mode names this one.
+    /// Whether the agent says its mode, and everything it says of it names this one. One that
+    /// has the mode only among its options names it there alone.
     pub fn in_mode(&self, mode: &str) -> bool {
-        self.mode_id.as_deref() == Some(mode) && self.option_modes().all(|m| m == mode)
+        match self.mode_id.as_deref() {
+            Some(id) if id != mode => return false,
+            None if self.option_modes().next().is_none() => return false,
+            _ => {}
+        }
+        self.option_modes().all(|m| m == mode)
     }
 
     /// Sets the mode id, and the current mode id inside `modes`, which

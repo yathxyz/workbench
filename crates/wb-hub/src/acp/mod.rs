@@ -878,7 +878,7 @@ struct Proc {
     outstanding: HashMap<u64, Purpose>,
     /// The latest `session/set_mode` that the agent answered with success.
     mode_answered: u64,
-    /// An answer left open which mode the agent is in; a mode that is asked for from this
+    /// A message left open which mode the agent is in; a mode that is asked for from this
     /// request on makes it known again.
     mode_unsure: Option<u64>,
     /// The session has said that its accepted first prompt is held back.
@@ -2188,7 +2188,7 @@ impl Acp {
                 };
                 answer_receipt(reply, accepted);
             }
-            Act::Cancel => self.cancel(reply),
+            Act::Cancel => self.cancel(reply).await,
             Act::Permission {
                 req,
                 epoch,
@@ -2290,7 +2290,7 @@ impl Acp {
             )
         } else if p.mode_unsure.is_some() {
             Some(
-                "an answer of the agent left open which mode it is in, so it is not known to be in the mode that its first prompt needs; set that mode again",
+                "a message of the agent left open which mode it is in, so it is not known to be in the mode that its first prompt needs; set that mode again",
             )
         } else if !self.facts.in_mode(mode) {
             Some("the session is not in the mode that its first prompt needs")
@@ -2506,14 +2506,19 @@ impl Acp {
         }
     }
 
-    async fn dispatch_pending_prompt(&mut self) {
-        let Some((id, content)) = self.receipts.as_ref().and_then(Ledger::pending) else {
-            return;
-        };
-        let id = id.to_owned();
+    /// The ID and the blocks of the accepted prompt that is not sent yet.
+    fn pending_blocks(&self) -> Option<(String, Vec<Value>)> {
+        let (id, content) = self.receipts.as_ref().and_then(Ledger::pending)?;
         let blocks = match content {
             PromptContent::Text { text } => vec![text_block(text)],
             PromptContent::Blocks { blocks } => blocks.clone(),
+        };
+        Some((id.to_owned(), blocks))
+    }
+
+    async fn dispatch_pending_prompt(&mut self) {
+        let Some((id, blocks)) = self.pending_blocks() else {
+            return;
         };
         if !self.record(EventBody::Prompt {
             prompt: blocks.clone(),
@@ -2561,9 +2566,52 @@ impl Acp {
         }
     }
 
-    fn cancel(&mut self, reply: Reply) {
+    /// Drops the accepted prompt that is not sent yet, if there is one. Its text goes into
+    /// the journal, where the session shows it, with a line that says what became of it.
+    async fn drop_pending_prompt(&mut self) -> Result<(), (ErrorCode, &'static str)> {
+        let Some((id, prompt)) = self.pending_blocks() else {
+            return Ok(());
+        };
+        if self.fault.is_some() || self.journal.is_none() {
+            return Err((ErrorCode::Faulted, JOURNAL_FAILED));
+        }
+        // First of all it must never go out, also not after a crash of the hub.
+        if !self
+            .commit_receipt(ReceiptRecord::Dropped { id: id.clone() })
+            .await
+        {
+            return Err((ErrorCode::ReceiptUnavailable, RECEIPT_UNAVAILABLE));
+        }
+        let activity = self.facts.activity;
+        let told = self.record(EventBody::Prompt {
+            prompt,
+            submission_id: Some(id),
+        }) && self.record(EventBody::Notice {
+            level: NoticeLevel::Warn,
+            text: "the prompt was not sent to the agent: it was stopped while it was held back"
+                .into(),
+        }) && self.record(EventBody::TurnEnd {
+            stop_reason: "cancelled".into(),
+        });
+        // No turn ran, and a setup that is under way goes on.
+        self.facts.activity = activity;
+        self.publish();
+        if let Some(p) = &mut self.proc {
+            p.hold_said = false;
+        }
+        if told {
+            Ok(())
+        } else {
+            Err((ErrorCode::Faulted, JOURNAL_FAILED))
+        }
+    }
+
+    async fn cancel(&mut self, reply: Reply) {
         if self.draining() {
             return reply.err(ErrorCode::NotAlive, NOT_RUNNING);
+        }
+        if let Err((code, msg)) = self.drop_pending_prompt().await {
+            return reply.err(code, msg);
         }
         let mut queued = true;
         if self.facts.activity == Activity::Turn {
@@ -3813,18 +3861,24 @@ impl Acp {
                 if self.load_filter && variant.is_some_and(|v| HISTORY.contains(&v)) {
                     return;
                 }
-                if variant == Some("config_option_update")
-                    && !update
-                        .get("configOptions")
-                        .is_some_and(config::valid_options)
-                {
-                    return self.log("dropped a config_option_update with invalid configOptions");
-                }
                 let session_id = params
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .filter(|s| Some(*s) != self.facts.agent_session_id.as_deref())
                     .map(str::to_owned);
+                if variant == Some("config_option_update")
+                    && !update
+                        .get("configOptions")
+                        .is_some_and(config::valid_options)
+                {
+                    // It may have told of another mode.
+                    if session_id.is_none()
+                        && let Some(p) = &mut self.proc
+                    {
+                        p.mode_unsure = Some(p.next_id);
+                    }
+                    return self.log("dropped a config_option_update with invalid configOptions");
+                }
                 self.record(EventBody::Update { update, session_id });
             }
             "elicitation/complete" => match params.get("elicitationId").and_then(Value::as_str) {
@@ -5253,7 +5307,7 @@ mod tests {
         );
         assert_eq!(next_reply(&out).await["t"], "ok");
         acp.proc.as_mut().unwrap().agent.stdin.take();
-        acp.cancel(Reply::for_test(2, out.clone()));
+        acp.cancel(Reply::for_test(2, out.clone())).await;
         let turn_cancel = next_reply(&out).await;
         assert!(acp.record(EventBody::TurnEnd {
             stop_reason: "cancelled".into()
@@ -5279,7 +5333,7 @@ mod tests {
         assert_eq!(next_reply(&out).await["code"], "already_resolved");
         acp.agent_request(json!(2), "session/request_permission", json!({}))
             .await;
-        acp.cancel(Reply::for_test(5, out.clone()));
+        acp.cancel(Reply::for_test(5, out.clone())).await;
         let idle_cancel = next_reply(&out).await;
         assert!(acp.facts.pending.is_empty());
         assert_eq!(turn_cancel["code"], "internal");

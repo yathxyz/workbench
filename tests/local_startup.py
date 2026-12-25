@@ -15,6 +15,14 @@ ENTRY = """
 import sys
 sys.path.insert(0, sys.argv.pop(1))
 import local
+if sys.argv[1] == 'no-ipv6':
+    del sys.argv[1]
+    create_server = local.socket.create_server
+    def refuse_ipv6(address, *, family, **options):
+        if family == local.socket.AF_INET6:
+            raise OSError(local.errno.EADDRNOTAVAIL, 'Cannot assign requested address')
+        return create_server(address, family=family, **options)
+    local.socket.create_server = refuse_ipv6
 local.PROBE_TIMEOUT = 0.25
 local.STARTUP_TIMEOUT = 1.5
 try:
@@ -48,17 +56,20 @@ with socket.socket(fileno=fds[0]) as listener:
 
 
 class Startup(unittest.TestCase):
+    def daemons(self, root, mode):
+        (root / 'mode').write_text(mode)
+        for name in ('wb-web', 'edwind', 'wb-hub'):
+            file = root / name
+            file.write_text('#!' + sys.executable + '\n' + DAEMON)
+            file.chmod(0o700)
+        return dict(os.environ, HOME=str(root), XDG_RUNTIME_DIR=str(root), PATH=f"{root}:{os.environ['PATH']}",
+                    WB_WEB_ROOT=str(root), WB_EDWIN_WEB_ROOT=str(root))
+
     def test_deadlines_report_the_missing_daemon(self):
         for component in ('wb-web', 'wb-hub', 'edwind'):
             with self.subTest(component=component), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                (root / 'mode').write_text(component)
-                for name in ('wb-web', 'edwind', 'wb-hub'):
-                    file = root / name
-                    file.write_text('#!' + sys.executable + '\n' + DAEMON)
-                    file.chmod(0o700)
-                env = dict(os.environ, HOME=tmp, XDG_RUNTIME_DIR=tmp, PATH=tmp + ':' + os.environ['PATH'],
-                           WB_WEB_ROOT=tmp, WB_EDWIN_WEB_ROOT=tmp)
+                env = self.daemons(root, component)
                 with subprocess.Popen([sys.executable, '-I', '-c', ENTRY, MODULES, '--port', '0',
                                        '--state-dir', root / 'state'], env=env, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True) as proc:
@@ -76,12 +87,25 @@ class Startup(unittest.TestCase):
                         self.assertGreaterEqual(int((root / 'probes').read_text()), 2,
                                                 'a stalled probe consumed the entire startup budget')
 
+    def test_starts_where_the_kernel_has_ipv6_switched_off(self):
+        # With net.ipv6.conf.all.disable_ipv6=1 the socket is made, and binding ::1 is refused.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self.daemons(root, 'ready')
+            with subprocess.Popen([sys.executable, '-I', '-c', ENTRY, MODULES, 'no-ipv6', '--port', '0', '--no-open',
+                                   '--state-dir', root / 'state'], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                url = proc.stdout.readline()
+                proc.send_signal(signal.SIGTERM)
+                _, err = proc.communicate(timeout=10)
+            self.assertIn('/.workbench/login?key=', url, err)
+
     def test_other_family_collision_refuses_before_announcement(self):
         try:
             other = socket.create_server(('::1', 0), family=socket.AF_INET6)
         except OSError as error:
-            if error.errno in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
-                self.skipTest('IPv6 not supported')
+            if error.errno in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT, errno.EADDRNOTAVAIL):
+                self.skipTest('IPv6 not available')
             raise
         with other, tempfile.TemporaryDirectory() as tmp:
             port = other.getsockname()[1]

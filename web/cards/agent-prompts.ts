@@ -9,7 +9,7 @@ export type PromptEntry = { readonly id: string; readonly target: PromptTarget; 
 export interface AcpComposerDraft extends PromptBody { submissionId?: string; target?: PromptTarget; outbox?: readonly PromptEntry[] }
 
 export function hasComposerDraft(draft?: AcpComposerDraft): draft is AcpComposerDraft {
-  return !!draft && !!(draft.text || draft.source || draft.outbox?.length);
+  return !!draft && !!(draft.text || hasPrompt(draft) || draft.outbox?.length);
 }
 
 // Other failures (including receipt_unavailable) do not establish non-delivery.
@@ -43,8 +43,19 @@ export function promptBlocks({ text, source }: PromptBody): readonly JsonObject[
 
 export const hasPrompt = ({ text, source }: PromptBody): boolean => !!text.trim() || !!source?.blocks.some(b => b.type !== 'text');
 
-export function promptEntry(body: PromptBody, target: PromptTarget, state: PromptEntry['state'], id = randomId()): PromptEntry {
+export function promptEntry(body: PromptBody, target: PromptTarget, state: PromptEntry['state'], id: string): PromptEntry {
   return { id, target, body, state };
+}
+
+// DRAFT as entries of an outbox alone: the words in its field are put aside, or count as possibly sent.
+export function draftEntries({ text, source, target, submissionId, outbox = [] }: AcpComposerDraft): readonly PromptEntry[] {
+  if (!target || !hasPrompt({ text, source })) return outbox;
+  return [...outbox, promptEntry({ text, source }, target, submissionId ? 'uncertain' : 'draft', submissionId ?? randomId())];
+}
+// The later words are the ones in the field.
+export function joinDrafts(before: AcpComposerDraft | undefined, draft: AcpComposerDraft): AcpComposerDraft {
+  if (!before) return draft;
+  return hasComposerDraft(draft) ? { ...draft, outbox: [...draftEntries(before), ...draft.outbox ?? []] } : before;
 }
 
 export const promptTargetLabel = (t: PromptTarget): string => `${t.source} · ${t.sid}@${t.epoch}`;

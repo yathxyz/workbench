@@ -1,12 +1,11 @@
-import { acpSummary, backoff, latestSummary, NET, netKick, SESS, sessPut, TOMBS, WAKE } from '../board/connection';
+import { acpSummary, backoff, latestSummary, NET, netKick, SESS, sessPut, WAKE } from '../board/connection';
 import { dirty } from '../board/persistence';
 import { INFO } from '../board/rpc';
 import { badgeOf, updateTitle } from '../canvas/cards';
 import { addNode, jumpNode, newAt, viewCenterWorld } from '../canvas/nodes';
-import { $, $$, clamp, clipboardHeld, el, isolatedText, randomId } from '../core/dom';
-import { lineOps } from '../core/line-ops';
+import { $, el, isolatedText, randomId } from '../core/dom';
 import { activeId, FR, live, nodeList, S } from '../core/state';
-import { type AcpNavigationAction, acpReaderActions, FR_FONT, frPromptAvailable, frRetireDraftBuffer, registerAcpEditorCommands } from '../pages/edwin';
+import { acpReaderActions, FR_FONT, frPromptAvailable, frRetireDraftBuffer, registerAcpEditorCommands } from '../pages/edwin';
 import { freeSpot } from '../pages/links';
 import { hWs } from '../places/filesystem';
 import { toast } from '../shell/chrome';
@@ -17,800 +16,46 @@ import { runCommand, viewCommands } from '../shell/view-commands';
 import { meshRender } from '../views/agents';
 import type { SessionRef } from '../views/sessions';
 import { setView, VIEW, viewNavigation } from '../views/switch';
-import { type AcpComposerDraft, hasPrompt, type PromptBody, promptBlocks, promptButton, type PromptEntry, promptEntry,
-  promptRefused, type PromptSource, type PromptTarget, promptTargetLabel, recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
-import { restoredAttachment, takeAdoptedDraft, takeRestoredDraft } from './session-undo';
+import { type AcpComposerDraft, draftEntries, hasPrompt, type PromptBody, promptButton, type PromptEntry, type PromptSource, type PromptTarget, promptTargetLabel,
+  recallPromptSource, samePromptTarget, showPromptPreview } from './agent-prompts';
+import { type ComposerPlace, takeDraft } from './agent-drafts';
+import { PromptState } from './agent-prompt-state';
+import { awaitAdoptedDraft, restoredAttachment } from './session-undo';
 import { reviewAgentSetting } from './agent-settings';
-import { AcpDiffHistory, type AcpToolDiffVersion } from './agent-tool-diffs';
+import { ACP_FOLD_CHOICES, type AcpChunkItem, type AcpItem, type AcpItemSeed, acpJournalBlock, type AcpNoteItem, type AcpStatusItem, acpTextBlock,
+  type AcpToolItem, blockText, vtext } from './agent-items';
+import { acpFill, acpItemEl, disclosures } from './agent-item-view';
+import { acpActionsAvailable, acpActionValid, type AcpAnswerRoute, acpHttpsUrl, acpRequestText, type AcpStateAct, acpStatePanel, type AcpStateSpec, elicitForm,
+  nativeAcpAction, requestBlock, requestHeading, requestPanel } from './agent-requests';
+import { AcpDiffHistory } from './agent-tool-diffs';
+import { AcpTranscript } from './agent-transcript';
 
 // ------------------------------------------------------------------ agent cards: the `acp` kind (30 §1, DESIGN §3.5.2)
 // Agent output is untrusted. Every string from the agent, its tool calls and its requests reaches the page through
 // textContent (el()), never innerHTML. URLs stay text; only an https: one opens, and only on an explicit click (F-A19).
-/* Items keep the sequence of their first journal event, including across updates to their text. */
-interface AcpItemBase { seq: number; journalProcess?: string; el?: HTMLElement }
-interface AcpChunkStamp { through: number; ts: number; text: string }
-interface AcpFirstChunk extends AcpChunkStamp { sessionId?: string; joined?: AcpChunkStamp }
-interface AcpChunkItem extends AcpItemBase {
-  k: 'user' | 'asst' | 'thought'; text: string; mid?: string | null; closed?: boolean;
-  journalKey?: string; first?: AcpFirstChunk; promptBlocks?: readonly JsonValue[];
-  nonText?: number[]; // [from, to) pairs occupied by projected resource labels, media, etc.
-}
-interface AcpNoteItem extends AcpItemBase { k: 'note'; text: string; cls?: string; host?: string; request?: 'Permission' | 'Elicitation' }
-interface AcpSepItem extends AcpItemBase { k: 'sep' }
-export interface AcpToolItem extends AcpItemBase {
-  k: 'tool'; readonly id: string; readonly ts: number; readonly epoch: number | null; readonly process: number;
-  status: JsonValue; title?: JsonValue; kind?: JsonValue; content?: JsonValue; locations?: JsonValue;
-  rawInput?: JsonValue; rawOutput?: JsonValue; bodyVersion?: number; diffs?: AcpToolDiffVersion[]; diffsEvicted?: number;
-}
-interface AcpStatusItem extends AcpItemBase { k: 'status'; plan: string; settings: string }
-type AcpItem = AcpChunkItem | AcpNoteItem | AcpSepItem | AcpToolItem | AcpStatusItem;
-type AcpItemSeed<T = AcpItem> = T extends AcpItem ? Omit<T, 'seq'> : never;
 /* A permission or elicitation request waiting for its answer, keyed by its journal seq (AcpBackend.pending). */
 interface AcpPermPending { kind: 'permission'; toolCall: JsonObject; options: JsonObject[]; request?: undefined; sent?: boolean }
 interface AcpElicitPending { kind: 'elicitation'; request: JsonObject; toolCall?: undefined; options?: undefined; sent?: boolean }
 type AcpPending = (AcpPermPending | AcpElicitPending) & { item?: AcpNoteItem };
 /* What a request sent with a rid was, so its error can be reported (AcpBackend.rids). */
 interface AcpReqCtx { t: 'prompt' | 'set_mode' | 'set_config_option' | 'revive' | 'authenticate' | 'kill' | 'end' | 'permission' | 'elicitation'; req?: number; pending?: AcpPending; epoch?: number | null; submissionId?: string; retry?: boolean }
-type AcpAnswerRoute = { ws: WebSocket; epoch: number; host: string };
 const PERMISSION_EFFECT = {
   reject_once: 'Reject once', reject_always: 'Always reject',
   allow_once: 'Allow once', allow_always: 'Always allow',
 } as const;
-// The state panel labels ordinary commands; agent-supplied logins remain explicit controls.
-type AcpStateAct = [string, 'wb-agent-restart' | 'wb-agent-reconnect', string];
-interface AcpStateSpec { key: string; text: string; hint?: string; auth?: boolean; acts?: AcpStateAct[] }
-/* A tool call's diff content (lineDiff) and one of its locations, as the agent sent them. */
-interface AcpDiffContent { type?: JsonValue; path?: JsonValue; oldText?: JsonValue; newText?: JsonValue }
-interface AcpToolLocation { path?: JsonValue; line?: JsonValue }
 /* An agent card's live entry once mountNode and mountAcp have filled it. */
 type AcpLive = LiveEntry & { el: HTMLElement; hdr: HTMLElement; body: HTMLElement; logEl: HTMLElement; ta: HTMLTextAreaElement };
 interface AcpEditor { buf: EdwinBuffer; frame: EdwinFrame; root: HTMLElement }
 export const ACP_COMPOSERS = new Map<string, AcpBackend>(), ACP_DRAFTS = new WeakMap<EdwinBuffer, AcpBackend>();
 export const ACP_READERS = new WeakMap<EdwinBuffer, AcpBackend>();
-let presentationSerial = 0, disclosureSerial = 0;
-const disclosures = new WeakMap<HTMLButtonElement, HTMLPreElement | string>();
+let presentationSerial = 0;
 const PROMPT_MAX = 8388608;   // bytes of UTF-8 in one prompt's blocks (F-A17)
 const ACP_STATES = new Set<SessionState | undefined>(['idle', 'running', 'waiting_permission', 'waiting_input', 'done', 'error', 'exited', 'detached']);
 export const ACP_BAD = new Set<SessionState | undefined>(['waiting_permission', 'waiting_input', 'error']);
 const CHUNK_KIND: Record<string, AcpChunkItem['k']> = { user_message_chunk: 'user', agent_message_chunk: 'asst', agent_thought_chunk: 'thought' };
-const TOOL_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '✓', failed: '✗' };
 const PLAN_GLYPH: Record<string, string> = { pending: '○', in_progress: '◐', completed: '●' };
 export const agentLabel = (name: string | undefined): string => (INFO?.agents || []).find(a => a.name === name)?.label || name || 'agent';
-export const vtext = (v: unknown): string => (v == null ? '' : typeof v === 'string' ? v : typeof v === 'object' ? JSON.stringify(v) : String(v));
-const blockText = (b: any): string => !b || typeof b !== 'object' ? '' : b.type === 'text' ? vtext(b.text) : b.type === 'image' ? '[image]' : b.type === 'audio' ? '[audio]'   // any: an ACP content block from the agent, read by duck typing
-  : b.type === 'resource_link' ? vtext(b.name || b.uri) : b.type === 'resource' ? vtext(b.resource?.uri) : '';
 const urlHost = (u: JsonValue | undefined): string => { try { return new URL(u as string).host || 'the page'; } catch { return 'the page'; } };
-
-type AcpSplice = [pos: number, remove: number, insert: string];
-interface AcpIdentity { key: string; occurrence: string; process?: string }
-interface AcpRange {
-  item: AcpItem; identity: AcpIdentity; index: number; length: number; chars: number;
-  heading: number; toolHeader: number; bodyVersion?: number;
-}
-interface AcpReplayAnchor { identity: AcpIdentity; offset: number; range?: AcpRange }
-interface AcpReplayPlace {
-  point?: AcpReplayAnchor; mark?: AcpReplayAnchor; start?: AcpReplayAnchor;
-  expectedPoint: number; expectedMark: number | null;
-}
-// The Agents detail pane keeps its most recent 16 non-default sessions (including the mounted one).
-// Panel readers keep their own folds on the mounted reader, never in the Agents cache.
-const ACP_FOLD_LIMIT = 16;
-interface AcpChoice { identity: AcpIdentity; first?: AcpFirstChunk }
-type AcpOverrides = Map<string, AcpChoice>;
-export const ACP_FOLD_CHOICES = new Map<string, { host: string; epoch: number; items: AcpOverrides }>();
-function acpIdentity(item: AcpItem): AcpIdentity {
-  const key = item.k === 'tool' ? 'tool:' + item.id : ('journalKey' in item && item.journalKey) || item.k + ':' + item.seq;
-  const occurrence = item.k === 'tool' ? `event:${item.seq}:${item.ts}:${key}` : key;
-  const process = item.journalProcess;
-  return { key: process ? process + ':' + key : occurrence, occurrence, process };
-}
-function sameIdentity(a: AcpIdentity, b: AcpIdentity) {
-  // A replay can omit spawn. In that case only the exact retained occurrence,
-  // not a tool ID at a different journal position, can restore a choice or anchor.
-  return a.process && b.process ? a.key === b.key : a.occurrence === b.occurrence;
-}
-// Preserve the wire content, not the projection (which renders every image as "[image]").
-// For text, keep metadata before the text so that two differently coalesced runs can be compared.
-function acpTextBlock(block: JsonValue): block is JsonObject & { type: 'text'; text: string } {
-  return !!block && typeof block === 'object' && !Array.isArray(block) && block.type === 'text' && typeof block.text === 'string';
-}
-function acpJournalBlock(block: JsonValue): string {
-  if (!acpTextBlock(block)) return 'j' + JSON.stringify(block);
-  if (Object.keys(block).length === 2) return 't' + block.text;
-  const { text, ...metadata } = block;
-  return 'm' + JSON.stringify(metadata) + '\n' + text;
-}
-function acpChoice(choices: AcpOverrides | undefined, id: AcpIdentity, item: AcpItem) {
-  const choice = choices?.get(id.key) ?? choices?.get(id.occurrence);
-  if (!choice || !sameIdentity(choice.identity, id)) return;
-  const first = choice.first;
-  if (!first) return choice;
-  if (item.k !== 'thought' || !item.first) return;
-  const now = item.first;
-  // A coalesced event exposes only its terminal timestamp. Match its entire covered
-  // payload and timestamp against a run we actually received, never just a common prefix.
-  const known = first.through === now.through ? first : first.joined;
-  if (first.sessionId === now.sessionId && known?.through === now.through && known.ts === now.ts && known.text === now.text) return choice;
-}
-function rememberChoice(map: AcpOverrides, identity: AcpIdentity, first?: AcpFirstChunk) {
-  const choice = { identity, first };
-  map.set(identity.key, choice);
-  if (identity.key !== identity.occurrence) map.set(identity.occurrence, choice);
-}
-const ACP_PAINT_BATCH = 128, ACP_PAINT_CHARS = 64 * 1024, ACP_PAINT_MS = 5;
-function acpReaderField(text: string): string {
-  return text.replace(/\r\n|[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, c =>
-    c === '\r\n' ? '\n' : c === '\x7f' ? '␡' : c === '\u2028' ? '\\u2028' : c === '\u2029' ? '\\u2029' : String.fromCharCode(0x2400 + c.charCodeAt(0)));
-}
-const acpIndent = (text: string) => acpReaderField(text).replaceAll('\n', '\n  ');
-
-// Append-only item order. A prefix-sum tree maps item index -> Edwin offset without walking the
-// suffix of the journal when an early message grows. Text lives in the journal and Edwin's rope.
-export class AcpTranscript {
-  private ranges = new Map<AcpItem, AcpRange>();
-  private sums = [0];
-  private sections: AcpRange[] = [];
-  private turns: AcpRange[] = [];
-  private tools: AcpRange[] = [];
-  private preferences?: AcpOverrides;
-  private candidates: AcpRange[] = []; // includes closed children currently hidden inside a closed turn
-  private owners: AcpRange[] = []; // parallel to the exact, disjoint pairs supplied to Edwin
-  private folds: { s: number; e: number }[] = [];
-  private foldFrom = 0; // first item whose published offsets may have changed
-  private readFoldVersion?: number;
-  private warnedFolds = false;
-  private epoch: number | null = null;
-  private host?: string;
-  private place?: AcpReplayPlace;
-  private remainder: { range: AcpRange; text: string; offset: number; lastNewline: number; more?: Generator<string, string> } | null = null;
-  private replacement: Generator<void, void> | null = null;
-  readonly buf: EdwinBuffer;
-  readonly frame: EdwinFrame;
-  private readonly sid: string;
-  private scrollPaused = false;
-  private readonly persistChoices: boolean;
-  constructor(sid: string, buf: EdwinBuffer, frame: EdwinFrame, persistChoices: boolean) {
-    this.sid = sid; this.buf = buf; this.frame = frame; this.persistChoices = persistChoices;
-    this.wireScroll();
-  }
-  // Edwin virtualizes lines, not scrollTop. Its wheel moves point only in the selected frame,
-  // and a touch drag does not scroll its window. Use the same shown-line motion for both
-  // inputs without selecting the frame (the composer may have focus). All listeners are
-  // owned by the disposable reader root, never by the document or a shared Edwin hook.
-  private wireScroll() {
-    const { frame, buf } = this, Ed = FR.Ed!, root = frame.root;
-    const view = (e: Event) => frame.buffer === buf && e.target instanceof Node && frame.sel.view?.contains(e.target);
-    let pixels = 0;
-    const scroll = (dy: number, mode: number) => {
-      const w = frame.sel, lh = parseFloat(getComputedStyle(w.view).lineHeight), rows = Ed.windowRows(w);
-      pixels += dy * (mode === 1 ? lh : mode === 2 ? rows * lh : 1);
-      const lines = Math.trunc(pixels / lh);
-      if (!lines) return;
-      pixels -= lines * lh;
-      const tail = Math.max(0, buf.rope.length - 1), first = Ed.vLineNo(buf, w.start);
-      const bottom = Math.max(1, Ed.vLineNo(buf, tail) - rows + 1);
-      const next = clamp(first + lines, 1, Math.max(first, bottom));
-      const pt = frame.point(), line = Ed.vLineNo(buf, pt);
-      if (next !== first) { this.place = undefined; w.start = Ed.vLineStart(buf, next); }
-      if (lines > 0 && next >= bottom) {
-        this.scrollPaused = false; frame.setPoint(tail);
-      } else if (next !== first) {
-        const visible = clamp(line, next, next + rows - 1);
-        this.scrollPaused = visible === line && pt >= tail;
-        frame.setPoint(visible === line ? pt : Ed.vLineStart(buf, visible));
-      } else return;
-      ACP_READERS.get(buf)?.scheduleSeen();
-    };
-    root.addEventListener('wheel', e => {
-      if (!view(e) || !e.deltaY) return;
-      e.preventDefault(); e.stopPropagation(); // do not also apply Edwin's native wheel step
-      scroll(e.deltaY, e.deltaMode);
-    }, { capture: true, passive: false });
-    let finger: Touch | null = null;
-    root.addEventListener('touchstart', e => {
-      finger = e.touches.length === 1 && view(e) ? e.touches[0] : null; pixels = 0;
-    }, { passive: true });
-    root.addEventListener('touchmove', e => {
-      if (!finger || e.touches.length !== 1) return;
-      const to = e.touches[0], dy = finger.clientY - to.clientY;
-      if (!dy || Math.abs(to.clientX - finger.clientX) > Math.abs(dy)) return;
-      e.preventDefault(); finger = to; scroll(dy, 0);
-    }, { passive: false });
-    const end = () => { finger = null; };
-    root.addEventListener('touchend', end); root.addEventListener('touchcancel', end);
-  }
-  private readingPoint(pt: number) {
-    // A short scroll can leave point on the empty tail sentinel. At the next edit anchor
-    // to the last item's terminator instead: appending *before* the sentinel must not drag
-    // point (and therefore Edwin's viewport) through all the new rows.
-    return this.scrollPaused ? Math.min(pt, Math.max(0, this.buf.rope.length - 2)) : pt;
-  }
-  afterCommand(cmd: unknown, failed: boolean) {
-    // A short scroll can leave G targeting the very same point. Counted G into history
-    // and unrelated commands at the sentinel are not requests to follow.
-    const name = failed ? '' : FR.L!.cmdName(cmd);
-    if (this.scrollPaused && this.frame.buffer === this.buf && this.buf.rope.length - this.frame.point() <= 1 &&
-      (name === 'evil-goto-line' || name === 'end-of-buffer')) this.scrollPaused = false;
-    this.readFolds();
-    if (name === 'isearch-forward' || name === 'isearch-backward' || name.startsWith('wb-agent-transcript-search-') ||
-      name.startsWith('evil-search-')) this.revealSearchPoint();
-    ACP_READERS.get(this.buf)?.scheduleSeen();
-  }
-  get canFold() { return !!(FR.Ed!.setBufferFolds && FR.Ed!.getBufferFolds); }
-  get painting() { return !!(this.remainder || this.replacement); }
-  get mounted() {
-    const b = ACP_READERS.get(this.buf);
-    return b?.transcript === this && b.presented &&
-      this.frame.buffer === this.buf && this.frame.root.isConnected && this.frame.root.checkVisibility({ visibilityProperty: true });
-  }
-  private journalAtPoint() {
-    const b = ACP_READERS.get(this.buf);
-    return b && this.mounted && b.matchesReaderJournal(this.epoch, this.host) ? b : undefined;
-  }
-  private rangeAtPoint(pt: number) {
-    const b = this.journalAtPoint();
-    if (!b) return;
-    // Fenwick binary lifting finds the painted item containing PT. The tree and
-    // backend items share journal order, including across replay resets.
-    let i = 0, at = 0;
-    for (let bit = 2 ** (31 - Math.clz32(this.ranges.size)); bit >= 1; bit /= 2) {
-      const next = i + bit;
-      if (next < this.sums.length && at + this.sums[next] <= pt) { i = next; at += this.sums[i]; }
-    }
-    return this.ranges.get(b.items[i]);
-  }
-  toolAtPoint(): Readonly<AcpToolItem> | undefined {
-    const item = this.rangeAtPoint(this.frame.point())?.item;
-    return item?.k === 'tool' ? item : undefined;
-  }
-  private textAtPoint() {
-    const pt = this.frame.point(), range = this.rangeAtPoint(pt), item = range?.item;
-    if (!range || (item?.k !== 'user' && item?.k !== 'asst' && item?.k !== 'thought')) return;
-    const at = this.start(range.index), start = at + (this.isTurn(item) ? 'Prompt: '.length : range.heading + 3);
-    const end = at + range.length - (this.remainder?.range === range ? 0 : 1);
-    if (pt >= start && pt < end) return { item, range, start, end };
-  }
-  journalTokenAtPoint(limit: number) {
-    const span = this.textAtPoint();
-    if (!span) return;
-    const { item, range, start, end } = span, { text } = item, length = text.length;
-    // Neither a paint boundary nor the start of an unpainted append delimits a token.
-    if (this.remainder?.range === range || !item.promptBlocks && range.chars !== length) return;
-    const point = this.frame.point();
-    let offset = point - start;
-    if (end - start !== length) {
-      // Invert the length-changing parts of acpIndent. Host indentation and
-      // display escapes have no literal point.
-      for (const match of text.matchAll(/\r\n|[\n\u2028\u2029]/g)) {
-        if (match.index > offset) break;
-        const width = match[0].endsWith('\n') ? 3 : 6;
-        if (offset < match.index + width) return;
-        offset -= width - match[0].length;
-      }
-    }
-    const space = /\s/u;
-    if (space.test(text[offset])) return;
-    let a = offset, z = offset + 1;
-    while (a > 0 && !space.test(text[a - 1]) && z - a <= limit) a--;
-    while (z < length && !space.test(text[z]) && z - a <= limit) z++;
-    if (z - a > limit) return;
-    // A resource label or fallback for a non-text block isn't literal message
-    // text. In a prompt, require the entire token to belong to one text block.
-    if (item.promptBlocks) {
-      let n = 0;
-      if (!item.promptBlocks.some(block => {
-        const from = n; n += blockText(block).length;
-        return a >= from && z <= n && acpTextBlock(block);
-      })) return;
-    } else if (item.nonText) {
-      for (let i = 0; i < item.nonText.length && item.nonText[i] < z; i += 2)
-        if (item.nonText[i + 1] > a) return;
-    }
-    const token = text.slice(a, z), from = point - (offset - a), to = from + token.length, rope = this.buf.rope;
-    if (rope.slice(from, to) !== token || from > start && !space.test(rope.slice(from - 1, from)) ||
-        to < end && !space.test(rope.slice(to, to + 1))) return;
-    return { token, current: () => item.text.length === length && this.ranges.get(item) === range &&
-      this.journalAtPoint()?.items[range.index] === item };
-  }
-  promptAtPoint(): readonly JsonValue[] | undefined {
-    if (!this.journalAtPoint()) return;
-    const item = this.turns[this.bound(this.turns, this.frame.point(), true) - 1]?.item;
-    if (item?.k === 'user') return item.promptBlocks;
-  }
-  copyTurn() {
-    const b = this.journalAtPoint();
-    if (!b || clipboardHeld()) return;
-    if (!b.replayed || this.painting || b.changed.size || this.ranges.size < b.items.length)
-      return toast('The transcript is still being drawn. Copy the turn again when ready.');
-    const i = this.bound(this.turns, this.frame.point(), true) - 1, turn = this.turns[i];
-    if (!turn) return toast('There is no turn at point.');
-    const end = this.start(this.turns[i + 1]?.index ?? this.ranges.size);
-    this.copyText(this.buf.rope.slice(this.start(turn.index), end), 'turn', turn);
-  }
-  copyCode() {
-    if (!this.journalAtPoint() || clipboardHeld()) return;
-    const span = this.textAtPoint(), pt = this.frame.point(), rope = this.buf.rope;
-    if (span) {
-      let fence = '', body = 0;
-      for (let line = span.start; line <= span.end;) {
-        const newline = rope.indexOf('\n', line);
-        if (newline < 0 || newline > span.end) break;
-        // Every subsequent display line has two host-added spaces.
-        const from = line === span.start ? line : line + 2;
-        if (/^ {0,3}(?:`{3}|~{3})/.test(rope.slice(from, Math.min(from + 6, newline)))) {
-          const [, delim, rest] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(rope.slice(from, newline))!;
-          if (!fence) {
-            if (line > pt) break;
-            if (delim[0] !== '`' || !rest.includes('`')) { fence = delim; body = newline + 1; }
-          } else if (delim[0] === fence[0] && delim.length >= fence.length && /^[ \t]*$/.test(rest)) {
-            if (pt <= newline) {
-              const text = rope.slice(body, line).replace(/^  /gm, '');
-              this.copyText(text, 'code block', this.ranges.get(span.item)!);
-              return;
-            }
-            fence = '';
-          }
-        }
-        if (!fence && newline >= pt) break;
-        line = newline + 1;
-      }
-    }
-    toast('There is no complete fenced code block at point.');
-  }
-  private copyText(text: string, label: 'turn' | 'code block', range: AcpRange) {
-    if (!navigator.clipboard?.writeText) return toast('The system clipboard is not available here.');
-    const navigation = viewNavigation;
-    const write = () => {
-      if (viewNavigation !== navigation || !this.journalAtPoint() || this.ranges.get(range.item) !== range)
-        return toast('The transcript changed. Request the copy again.');
-      if (clipboardHeld()) return;
-      void navigator.clipboard.writeText(text).then(() => toast(`Copied ${label}.`), () => toast('Could not write to the system clipboard.'));
-    };
-    if (label === 'turn' && navigator.userActivation?.isActive) write();
-    else nativeConfirm({
-      title: `Copy ${label}?`,
-      message: label === 'code block' ? 'Copy the displayed code as text. It will not be run.' : 'Copy the displayed turn as plain text.',
-      confirm: label === 'code block' ? 'Copy code' : 'Copy turn',
-    }, write);
-  }
-  private revealSearchPoint() {
-    if (!this.canFold || !this.journalAtPoint()) return;
-    const pt = this.frame.point(), range = this.rangeAtPoint(pt);
-    if (!range || (range.item.k !== 'tool' && range.item.k !== 'thought') ||
-      !this.folded(range.item) || pt <= this.start(range.index) + range.heading) return;
-    // Native search has already revealed the outer turn. The reader's fold
-    // readback can restore its closed children; reveal the one containing the hit.
-    this.choose(range.item, false);
-    this.publishFolds();
-  }
-  showsResult(item: AcpItem) {
-    const r = this.ranges.get(item), { frame, buf } = this, w = frame.sel;
-    if (!r?.length || frame.buffer !== buf || this.scrollPaused || !w.view.clientHeight) return false;
-    // The final blank lines are tail sentinels, not the result. Check the last
-    // content line of this item against Edwin's actual, virtualized viewport.
-    const start = this.start(r.index), pos = start + Math.max(0, r.length - 2);
-    const Ed = FR.Ed!, row = Ed.vLineNo(buf, pos) - Ed.vLineNo(buf, w.start);
-    return row >= 0 && row < Ed.windowRows(w) && frame.lineTop(pos) != null;
-  }
-  private start(index: number) {
-    let sum = 0;
-    for (; index > 0; index &= index - 1) sum += this.sums[index];
-    return sum;
-  }
-  private grow(range: AcpRange, n: number) {
-    range.length += n;
-    for (let i = range.index + 1; i < this.sums.length; i += i & -i) this.sums[i] += n;
-    this.invalidateFolds(range);
-  }
-  private register(item: AcpItem, text: string, toolHeader: number): AcpRange {
-    const identity = acpIdentity(item);
-    const index = this.ranges.size, range: AcpRange = { item, identity, index, length: 0, chars: 'mid' in item ? item.text.length : 0,
-      heading: text.indexOf('\n'), toolHeader, bodyVersion: item.k === 'tool' ? item.bodyVersion : undefined };
-    this.sums.push(this.start(index) - this.start(index & (index + 1)));
-    this.ranges.set(item, range);
-    if (this.isTurn(item)) this.turns.push(range);
-    if (item.k === 'tool') this.tools.push(range);
-    if (this.isTurn(item) || item.k === 'tool' || item.k === 'thought') {
-      this.sections.push(range); this.indexChoice(item, this.folded(item));
-    }
-    if (this.place) {
-      for (const a of [this.place.point, this.place.mark, this.place.start]) if (a && sameIdentity(a.identity, identity)) a.range = range;
-    }
-    return range;
-  }
-  private isTurn(it: AcpItem) { return it.k === 'user' && it.closed; }
-  private folded(item: AcpItem) {
-    const closed = !this.isTurn(item);
-    if (!this.preferences) return closed;
-    return acpChoice(this.preferences, this.ranges.get(item)?.identity ?? acpIdentity(item), item) ? !closed : closed;
-  }
-  private choose(item: AcpItem, closed: boolean) {
-    this.storeChoice(item, closed);
-    this.indexChoice(item, closed);
-  }
-  private storeChoice(item: AcpItem, closed: boolean) {
-    const identity = this.ranges.get(item)?.identity ?? acpIdentity(item);
-    const previous = acpChoice(this.preferences, identity, item);
-    if (previous) for (const key of [previous.identity.key, previous.identity.occurrence]) {
-      if (this.preferences!.get(key) === previous) this.preferences!.delete(key);
-    }
-    if (closed === !this.isTurn(item)) {
-      this.dropEmptyChoices();
-    } else {
-      if (!this.preferences) {
-        this.preferences = new Map();
-        const s = this.persistChoices ? SESS[this.sid] : undefined;
-        if (this.persistChoices && this.host !== undefined && this.epoch !== null && (!s || s.createdAt === this.epoch && s.host === this.host) &&
-            !ACP_READERS.get(this.buf)?.gone && !TOMBS.has(this.sid + ' ' + this.epoch)) {
-          ACP_FOLD_CHOICES.set(this.sid, { host: this.host, epoch: this.epoch, items: this.preferences });
-          if (ACP_FOLD_CHOICES.size > ACP_FOLD_LIMIT) ACP_FOLD_CHOICES.delete(ACP_FOLD_CHOICES.keys().next().value!);
-        }
-      }
-      rememberChoice(this.preferences, !identity.process && previous ? previous.identity : identity, item.k === 'thought' ? item.first : undefined);
-    }
-  }
-  private dropEmptyChoices() {
-    if (!this.preferences || this.preferences.size) return;
-    if (this.persistChoices && ACP_FOLD_CHOICES.get(this.sid)?.items === this.preferences) ACP_FOLD_CHOICES.delete(this.sid);
-    this.preferences = undefined;
-  }
-  forgetChoices() {
-    this.preferences = undefined;
-    this.candidates = this.sections.filter(r => !this.isTurn(r.item));
-    this.foldFrom = 0;
-    this.publishFolds();
-  }
-  finishReplay() {
-    if (!this.preferences?.size) return;
-    const kept: AcpOverrides = new Map();
-    for (const { identity, item } of this.sections) {
-      const choice = acpChoice(this.preferences, identity, item);
-      if (choice) rememberChoice(kept, identity.process ? identity : choice.identity, item.k === 'thought' ? item.first : undefined);
-    }
-    this.preferences.clear();
-    for (const [k, choice] of kept) this.preferences.set(k, choice);
-    this.dropEmptyChoices();
-  }
-  private bound(rows: AcpRange[], pos: number, inclusive: boolean) {
-    let lo = 0, hi = rows.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1, at = this.start(rows[mid].index);
-      if (at < pos || inclusive && at === pos) lo = mid + 1; else hi = mid;
-    }
-    return lo;
-  }
-  private lowerIndex(rows: AcpRange[], index: number) {
-    let lo = 0, hi = rows.length;
-    while (lo < hi) { const m = (lo + hi) >>> 1; if (rows[m].index < index) lo = m + 1; else hi = m; }
-    return lo;
-  }
-  private invalidateFolds(r: AcpRange) {
-    const parent = this.turns[this.lowerIndex(this.turns, r.index + 1) - 1];
-    const first = parent && this.candidates[this.lowerIndex(this.candidates, parent.index)] === parent ? parent : r;
-    this.foldFrom = Math.min(this.foldFrom, first.index);
-  }
-  private indexChoice(item: AcpItem, closed: boolean) {
-    const r = this.ranges.get(item);
-    if (!r) return; // received but not painted; register will pick up the choice
-    const i = this.lowerIndex(this.candidates, r.index);
-    if ((this.candidates[i] === r) === closed) return;
-    if (closed) this.candidates.splice(i, 0, r); else this.candidates.splice(i, 1);
-    this.invalidateFolds(r);
-  }
-  private publishFolds() {
-    const set = FR.Ed!.setBufferFolds;
-    if (!set) return;
-    const keep = this.lowerIndex(this.owners, this.foldFrom);
-    this.folds.length = this.owners.length = keep;
-    for (let i = this.lowerIndex(this.candidates, this.foldFrom); i < this.candidates.length;) {
-      const r = this.candidates[i++], turn = this.isTurn(r.item);
-      const after = turn ? this.turns[this.lowerIndex(this.turns, r.index + 1)]?.index ?? this.ranges.size : r.index + 1;
-      const s = this.start(r.index) + r.heading;
-      const end = this.remainder && after === this.ranges.size
-        ? this.start(this.remainder.range.index) + this.remainder.lastNewline : this.start(after) - 1;
-      if (end <= s) continue;
-      this.folds.push({ s, e: end }); this.owners.push(r);
-      if (turn) i = this.lowerIndex(this.candidates, after);
-    }
-    this.foldFrom = Infinity;
-    // Edwin invalidates *all* supplied ranges on edit, so the setter still needs the full list.
-    try { set(this.buf, this.folds); this.readFoldVersion = this.edwinFoldVersion(); }
-    catch (e) {
-      this.folds.length = this.owners.length = this.foldFrom = 0;
-      if (!this.warnedFolds) { this.warnedFolds = true; console.warn('agent transcript: fold publication rejected', e); }
-      try { set(this.buf, []); } catch { /* The reader still works if the fold API is unavailable. */ }
-    }
-  }
-  private edwinFoldVersion() {
-    // Pinned Edwin advances this redisplay revision on every closed-list mutation, including
-    // native commands and edits. Hosts without it still use the public, detached-fold readback.
-    return (this.buf as EdwinBuffer & { _foldVer?: number })._foldVer;
-  }
-  // A foreign range is not evidence about any item, even if it shares a header newline.
-  readFolds(republish = true) {
-    if (!this.folds.length) return;
-    const version = this.edwinFoldVersion();
-    if (version !== undefined && version === this.readFoldVersion) return;
-    const closed = FR.Ed!.getBufferFolds!(this.buf);
-    let i = 0, opened = false;
-    for (let j = 0; j < this.folds.length; j++) {
-      const { s, e } = this.folds[j];
-      while (i < closed.length && closed[i].s < s) i++;
-      if (closed[i]?.s === s && closed[i].e === e) i++;
-      else { this.choose(this.owners[j].item, false); opened = true; }
-    }
-    if (!opened) this.readFoldVersion = version;
-    else if (republish) this.publishFolds(); // reveal individually folded children of an opened turn
-  }
-  navigate(action: AcpNavigationAction, desired?: boolean, nativeOpen?: string) {
-    this.place = undefined;
-    const frame = this.frame, backend = ACP_READERS.get(this.buf)!;
-    if (action === 'follow') {
-      this.scrollPaused = false; frame.setPoint(Math.max(0, this.buf.rope.length - 1)); backend.scheduleSeen(); return;
-    }
-    const tools = action.endsWith('tool');
-    if (action === 'fold' || action === 'fold-all' || tools) {
-      // Before the scheduled first/reset paint, point and preferences can still belong to
-      // the old generation. Use the normal render transition before acting on the new one.
-      if (!backend.matchesReaderJournal(this.epoch, this.host)) {
-        backend.render();
-        if (backend.transcript !== this) return;
-      }
-      this.readFolds(); // an unfinished native command may have opened another item
-    }
-    const pt = frame.point();
-    if (action === 'fold' || action === 'fold-all') {
-      if (!this.canFold) return;
-      const r = this.sections[this.bound(this.sections, pt, true) - 1];
-      const turn = this.turns[this.bound(this.turns, pt, true) - 1];
-      const target = r && pt < this.start(r.index + 1) ? r : turn;
-      if (action === 'fold-all') {
-        const items = backend.items; // includes journal records queued for a later paint
-        const section = (it: AcpItem) => this.isTurn(it) || it.k === 'tool' || it.k === 'thought';
-        const fold = desired ?? items.some(it => section(it) && !this.folded(it));
-        for (const it of items) if (section(it)) this.storeChoice(it, fold);
-        this.candidates = fold ? this.sections.slice() : [];
-        this.foldFrom = 0;
-        if (fold && (turn || target)) frame.setPoint(this.start((turn || target).index));
-      } else if (target) {
-        const fold = desired ?? !this.folded(target.item);
-        const i = this.lowerIndex(this.owners, target.index);
-        if (!fold && nativeOpen && this.owners[i] === target) {
-          // The native catalogue is disjoint and only includes the last supplied closed targets.
-          // Point can be on a message inside this turn; address its visible semantic header.
-          if (pt > this.folds[i].s) frame.setPoint(this.start(target.index));
-          FR.L!.call(nativeOpen, []);
-          this.readFolds();
-          return;
-        }
-        this.choose(target.item, fold);
-        if (fold) frame.setPoint(this.start(target.index));
-      }
-      this.publishFolds(); return;
-    }
-    const rows = tools ? this.tools : this.turns;
-    const next = action.startsWith('next'), r = rows[this.bound(rows, pt, next) - (next ? 0 : 1)];
-    if (!r) return;
-    const pos = this.start(r.index);
-    if (tools && this.canFold) {
-      const parent = this.turns[this.bound(this.turns, pos, true) - 1];
-      if (parent && this.folded(parent.item)) { this.choose(parent.item, false); this.publishFolds(); }
-    }
-    frame.setPoint(pos);
-  }
-  private rememberPlace() {
-    const expectedPoint = this.frame.point(), point = this.readingPoint(expectedPoint), mark = this.buf.mark;
-    const w = FR.Ed!.leaves(this.frame.wroot).find(w => w.buffer === this.buf), tail = this.buf.rope.length - point <= 1;
-    const place: AcpReplayPlace = { expectedPoint, expectedMark: mark };
-    let at = 0;
-    for (const r of this.ranges.values()) {
-      const anchor = (p: number) => ({ identity: r.identity, offset: p - at });
-      if (!tail && point >= at && point < at + r.length) place.point = anchor(point);
-      if (!tail && w && w.start >= at && w.start < at + r.length) place.start = anchor(w.start);
-      if (mark != null && mark >= at && mark < at + r.length) place.mark = anchor(mark);
-      at += r.length;
-    }
-    this.place = place;
-  }
-  private restorePlace(done: boolean) {
-    const p = this.place;
-    if (!p) return;
-    const pos = (a?: AcpReplayAnchor) => a?.range ? this.start(a.range.index) + Math.min(a.offset, a.range.length - 1) : undefined;
-    const ready = (a?: AcpReplayAnchor) => !a || a.range && (a.range !== this.remainder?.range || a.offset < a.range.length);
-    if (done || ready(p.point) && ready(p.mark) && ready(p.start)) {
-      const pt = pos(p.point), mark = pos(p.mark), start = pos(p.start);
-      if (mark != null) this.buf.mark = mark;
-      const w = FR.Ed!.leaves(this.frame.wroot).find(w => w.buffer === this.buf);
-      if (w && start != null) w.start = start;
-      if (pt != null) this.frame.setPoint(pt);
-      this.place = undefined;
-    } else {
-      p.expectedPoint = this.frame.point(); p.expectedMark = this.buf.mark;
-    }
-  }
-  render(dirty: Set<AcpItem>, reset: boolean, epoch: number | null, replayed: boolean, host?: string) {
-    const buf = this.buf;
-    // A pending editor command may already have opened a fold but not yet run its post-command hook.
-    // Read before an epoch switch or the first splice: the splice invalidates every owner range.
-    if (reset || dirty.size || this.painting) this.readFolds(false);
-    if (epoch !== this.epoch || host !== this.host) {
-      const saved = this.persistChoices ? ACP_FOLD_CHOICES.get(this.sid) : undefined;
-      this.preferences = saved && saved.epoch === epoch && saved.host === host ? saved.items : undefined;
-      if (saved && this.preferences) { ACP_FOLD_CHOICES.delete(this.sid); ACP_FOLD_CHOICES.set(this.sid, saved); }
-      this.place = undefined; this.epoch = epoch; this.host = host;
-    } else if (reset && this.ranges.size) this.rememberPlace();
-    else if (this.place && (this.frame.point() !== this.place.expectedPoint || buf.mark !== this.place.expectedMark)) this.place = undefined;
-    if (!reset && buf.rope.length && !this.painting && !dirty.size) { this.restorePlace(replayed); return; }
-    // runCallback renders in its finally. Never let it draw between a splice and its folds.
-    // Its undo transaction belongs to the Lisp current buffer. Do not finish a draft's undo
-    // group if the reader streams in the background; set-buffer selects no frame or window.
-    const L = FR.L!, saved = L.call('current-buffer') as EdwinBuffer;
-    if (saved !== buf) L.call('set-buffer', [buf]);
-    try {
-      if (!FR.Ed!.runCallback(() => { this.paint(dirty, reset, replayed); return true; }))
-        throw new Error('Edwin could not update the transcript');
-    } finally {
-      if (saved !== buf) L.call('set-buffer', [saved]);
-      FR.Ed!.clearUndo(buf);
-    }
-  }
-  private paint(dirty: Set<AcpItem>, reset: boolean, replayed: boolean) {
-    const buf = this.buf, ops: AcpSplice[] = [];
-    if (reset || !buf.rope.length) {
-      // An empty final line is the tail target for Evil's G.
-      ops.push([0, buf.rope.length, '\n']); this.ranges.clear(); this.sums = [0];
-      this.turns = []; this.tools = []; this.sections = []; this.remainder = this.replacement = null;
-      this.candidates.length = this.owners.length = this.folds.length = this.foldFrom = 0;
-    }
-    const deadline = performance.now() + ACP_PAINT_MS;
-    let chars = 0, count = 0, from = this.start(this.ranges.size);
-    const parts: string[] = [];
-    const flush = () => {
-      if (parts.length) { ops.push([from, 0, parts.join('')]); parts.length = 0; }
-      if (ops.length) { this.splice(ops); ops.length = 0; }
-      from = this.start(this.ranges.size);
-    };
-    const queue = dirty.values();
-    while (count < ACP_PAINT_BATCH && chars < ACP_PAINT_CHARS && (!count || performance.now() < deadline)) {
-      count++;
-      if (this.replacement) {
-        // Only the final step edits Edwin. The old body and its fold remain valid while preparing.
-        if (this.replacement.next().done) { this.replacement = null; from = this.start(this.ranges.size); }
-        continue;
-      }
-      if (!this.remainder) {
-        const entry = queue.next();
-        if (entry.done) break;
-        const it = entry.value, r = this.ranges.get(it);
-        dirty.delete(it);
-        if (r) {
-          flush();   // the rope now agrees with every offset in the index
-          chars += this.patch(r);
-          from = this.start(this.ranges.size);
-          continue;
-        }
-        if (it.k === 'tool') {
-          const header = acpToolHeader(it), body = acpToolBody(it), first = body.next();
-          this.remainder = { range: this.register(it, header, header.length), text: header + first.value,
-            more: first.done ? undefined : body, offset: 0, lastNewline: -1 };
-        } else {
-          const text = acpReaderText(it);
-          this.remainder = { range: this.register(it, text, 0), text, offset: 0, lastNewline: -1 };
-        }
-      }
-      const pending = this.remainder;
-      if (pending.more && pending.offset === pending.text.length) {
-        const next = pending.more.next();
-        pending.text = next.value; pending.offset = 0;
-        if (next.done) pending.more = undefined;
-      }
-      const { text, offset } = pending;
-      let end = Math.min(text.length, offset + ACP_PAINT_CHARS - chars);
-      if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1])) end++;
-      const part = text.slice(offset, end);
-      parts.push(part);
-      if (pending.more || end < text.length) {
-        const newline = part.lastIndexOf('\n'); // inspect only this batch, never rescan a long unterminated line
-        if (newline >= 0) pending.lastNewline = pending.range.length + newline;
-      }
-      this.grow(pending.range, end - offset); chars += end - offset;
-      if (!pending.more && end === text.length) this.remainder = null; else pending.offset = end;
-    }
-    flush();
-    if (this.canFold && this.foldFrom !== Infinity) this.publishFolds();
-    this.restorePlace(replayed && !this.painting && !dirty.size);
-  }
-  private patch(r: AcpRange): number {
-    const it = r.item, at = this.start(r.index);
-    let pos = at, remove = r.length, text: string;
-    if ('mid' in it) {
-      // CRLF can straddle chunks: replace the CR picture with the single newline.
-      const back = it.text[r.chars - 1] === '\r' && it.text[r.chars] === '\n' ? 1 : 0;
-      pos += r.length - 1 - back; remove = back;
-      text = acpIndent(it.text.slice(r.chars - back)); r.chars = it.text.length;
-    } else {
-      if (it.k === 'tool') {
-        const header = acpToolHeader(it);
-        if (r.bodyVersion === it.bodyVersion) { remove = r.toolHeader; text = header; }
-        else {
-          const body = acpToolBody(it), first = body.next();
-          if (!first.done) {
-            this.replacement = this.replaceTool(r, header, it.bodyVersion, first.value, body);
-            return 0;
-          }
-          text = header + first.value; r.bodyVersion = it.bodyVersion;
-        }
-        r.toolHeader = header.length; r.heading = header.indexOf('\n');
-      } else text = acpReaderText(it);
-      const old = this.buf.rope.slice(at, at + remove);
-      if (text === old) return 0;
-      let pre = 0, suf = 0;
-      while (pre < old.length && pre < text.length && old[pre] === text[pre]) pre++;
-      while (suf < old.length - pre && suf < text.length - pre && old[old.length - suf - 1] === text[text.length - suf - 1]) suf++;
-      pos += pre; remove -= pre + suf; text = text.slice(pre, text.length - suf);
-    }
-    if (remove || text.length) {
-      this.splice([[pos, remove, text]]);
-      this.grow(r, text.length - remove);
-    }
-    return Math.max(remove, text.length);
-  }
-  private *replaceTool(r: AcpRange, header: string, version: number | undefined, first: string, body: Generator<string, string>) {
-    const parts = [header, first];
-    for (;;) {
-      const next = body.next(); parts.push(next.value);
-      if (next.done) break;
-      yield;
-    }
-    const text = parts.join(''), at = this.start(r.index), rope = this.buf.rope, limit = Math.min(text.length, r.length);
-    // Compare rope windows rather than materializing a second multi-MiB string; trim both
-    // ends so point/mark/viewport on the unchanged suffix keep following the same text.
-    let pre = 0, suf = 0;
-    while (pre < limit) {
-      const end = Math.min(limit, pre + ACP_PAINT_CHARS), old = rope.slice(at + pre, at + end);
-      if (old !== text.slice(pre, end)) {
-        const start = pre;
-        while (old[pre - start] === text[pre]) pre++;
-        break;
-      }
-      pre = end; yield;
-    }
-    while (suf < limit - pre) {
-      const end = Math.min(limit - pre, suf + ACP_PAINT_CHARS), old = rope.slice(at + r.length - end, at + r.length - suf);
-      if (old !== text.slice(text.length - end, text.length - suf)) {
-        const start = suf;
-        while (old[old.length - 1 - (suf - start)] === text[text.length - 1 - suf]) suf++;
-        break;
-      }
-      suf = end; yield;
-    }
-    r.heading = header.indexOf('\n'); r.toolHeader = header.length; r.bodyVersion = version;
-    if (pre + suf !== text.length || pre + suf !== r.length) {
-      this.splice([[at + pre, r.length - pre - suf, text.slice(pre, text.length - suf)]]);
-      this.grow(r, text.length - r.length);
-    }
-  }
-  private splice(ops: AcpSplice[]) {
-    const buf = this.buf;
-
-    // Edwin shifts point like an after-marker and does not shift window start. Keep the reader on the old text,
-    // except at EOF. Positions inside a replaced span retain their offset as far as the replacement permits.
-    const Ed = FR.Ed!, frame = this.frame, w = Ed.leaves(frame.wroot).find(w => w.buffer === buf);
-    let pt = this.readingPoint(frame.buffer === buf ? frame.point() : buf.pt), mark = buf.mark, start = w?.start ?? 0;
-    this.scrollPaused = false; // point now has before-gravity on the old text; normal motion to EOF resumes follow
-    const tail = buf.rope.length - pt, follow = !this.place?.point && tail <= 1;
-    for (const [pos, n, text] of ops) {
-      const move = (p: number, after = false) => p < pos || (p === pos && !after) ? p
-        : p >= pos + n ? p + text.length - n : pos + Math.min(p - pos, text.length);
-      pt = move(pt); if (mark != null) mark = move(mark);
-      start = move(start, !follow && !n && text.endsWith('\n'));
-    }
-    Ed.applyOps(buf, ops, 'agent');
-    buf.mark = mark;
-    if (w) w.start = start;
-    if (frame.buffer === buf) frame.setPoint(follow ? buf.rope.length - tail : pt);
-  }
-}
 
 export class AcpBackend implements CardBackend {
   declare n: AcpNode; declare L: AcpLive; declare spawn: boolean;
@@ -823,21 +68,17 @@ export class AcpBackend implements CardBackend {
   declare pending: Map<number, AcpPending>; declare waiting: Map<string, AcpNoteItem>; declare panels: Map<number, HTMLElement>;
   readonly unheld = new Map<number, AcpPending>();   // unanswerable since hello; retain metadata for the replayed outcome
   statusItem?: AcpStatusItem;
-  private submission?: PromptBody & { id: string; target?: PromptTarget };
   private promptSource?: PromptSource;
   private draftTarget?: PromptTarget;
   #attestedSocket?: WebSocket;
   get incarnationActions() { return this.#attestedSocket?.readyState === WebSocket.OPEN && this.#attestedSocket === this.ws; }
   private retiredDraft?: AcpComposerDraft; // detached from the UI; belongs only to the old endpoint
-  private outbox: readonly PromptEntry[] = [];
+  readonly prompts = new PromptState({ target: () => this.promptTarget(), schedule: () => this.schedule(),
+    send: (blocks, target, id, retry) => this.sendPrompt(blocks, target, id, retry), newId: randomId });
   private outboxPaint?: readonly PromptEntry[];
   private outboxEpoch?: number;
   private outboxRoot?: HTMLElement;
   private promptPreview?: HTMLElement;
-  private queueNavigation?: number;
-  private queueVisibility?: AbortController;
-  private queueTurn = false;
-  private sending = false;
   declare seenSent: number;
   declare ws: WebSocket | null; declare timer: number | undefined; declare raf: number | undefined;
   declare waitHub: boolean; declare final: boolean; declare opened: boolean; declare helloSeen: boolean; declare replayed: boolean;
@@ -849,7 +90,6 @@ export class AcpBackend implements CardBackend {
   transcriptTried = false;
   readonly commandTarget: string;
   private readonly viewer?: SessionRef;
-  private readonly takeViewerDraft?: () => AcpComposerDraft | undefined;
   private readonly attachment?: BoardSessionAttachment | null;
   private sessionHost?: string;
   #answerRoute?: AcpAnswerRoute;
@@ -860,10 +100,12 @@ export class AcpBackend implements CardBackend {
   #authSeq?: number;
   #authSent = false;
   get agents(): boolean { return this.viewer !== undefined; }
-  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef, takeViewerDraft?: () => AcpComposerDraft | undefined) {
-    this.viewer = viewer; this.takeViewerDraft = takeViewerDraft;
+  get place(): ComposerPlace { return !this.agents ? 'card' : this.L.viewerVisible ? 'panel' : 'agents'; }
+  constructor(n: AcpNode, L: AcpLive, viewer?: SessionRef) {
+    this.viewer = viewer;
     this.commandTarget = `agent-presentation:${++presentationSerial}`;
     this.attachment = restoredAttachment(n);
+    if (this.attachment) awaitAdoptedDraft(n.id, this.attachment);
     this.n = n; this.L = L; this.spawn = !this.agents && this.attachment === undefined && !!n._spawn; delete n._spawn;
     this.seq = 0; this.epoch = viewer?.epoch ?? this.attachment?.epoch ?? null; this.sum = null; this.session = {}; this.tries = 0; this.rid = 0; this.rids = new Map();
     this.items = []; this.changed = new Set(); this.byMsg = new Map(); this.byTool = new Map(); this.pending = new Map(); this.waiting = new Map();
@@ -880,12 +122,11 @@ export class AcpBackend implements CardBackend {
     return !this.parked && !this.disposed && root.isConnected && !root.closest('[hidden],[inert]') &&
       root.checkVisibility({ visibilityProperty: true }) && (this.agents || VIEW === 'canvas');
   }
-  private get composerLocked() { return !!this.submission; }
-  get canDiscardDraft() { return this.presented && !this.sending && this.composerLocked; }
+  get canDiscardDraft() { return this.presented && this.prompts.unconfirmed; }
   state(): SessionState | '' { return this.gone || this.missing ? 'exited' : ACP_STATES.has(this.sum?.state) ? this.sum!.state : ''; }
   stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
   promptable(): boolean { return !this.disposed && !this.parked && !this.dead && !this.restarting && !this.#ending && !this.#exited &&
-    !this.sum!.fault && this.sum!.acp?.activity === 'none' && !this.sending && !this.outbox.some(p => p.state === 'pending') && this.replayed && this.ws?.readyState === 1; }
+    !this.sum!.fault && this.sum!.acp?.activity === 'none' && this.prompts.idle && this.replayed && this.ws?.readyState === 1; }
   modeNow(): string { return this.modeSeen ?? (this.sum?.acp?.modeId || this.session.modes?.currentModeId || ''); }   // the agent's latest word wins
   mode(): string { return this.modeWanted ?? this.modeNow(); }
   private matchesViewer(s?: SessionSummary): boolean {
@@ -947,14 +188,13 @@ export class AcpBackend implements CardBackend {
       this.replayed = false; this.replayFrom = m.from;
       if (!this.seq) this.replacingJournal = true; // fresh attach or reset, not a since-cursor catch-up
       if (info.createdAt !== this.epoch) this.seenSent = 0;
-      this.queueTurn = false;
+      this.prompts.turnOver();
       this.epoch = info.createdAt ?? null;   // F-A2: sent on reopen, permission and elicitation
       this.sessionHost = info.host;
       // Do not claim or display a detached draft before validating its endpoint.
-      if (this.incarnationActions && !hasPrompt(this.promptBody()) && !this.editor && !this.outbox.length) {
-        const adopted = this.attachment && takeAdoptedDraft(this.n.id, this.attachment);
-        const draft = this.agents ? this.takeViewerDraft?.() : takeRestoredDraft(this.n) ?? adopted;
-        if (draft) this.restoreComposer(draft);
+      if (this.incarnationActions) {
+        const target = this.promptTarget(), draft = target && takeDraft(this.place, target);
+        if (draft) this.takeBack(draft);
       }
       const gap = m.from > this.seq + 1;
       if (gap) {
@@ -991,7 +231,7 @@ export class AcpBackend implements CardBackend {
     }
     else if (m.t === 'replayed') {
       this.seq = Math.max(this.seq, m.head || 0); this.replayed = true; this.unheld.clear(); this.syncStatus();
-      this.sending = false; this.schedule(); // replay ending without an echo does not resolve a submission
+      this.prompts.unanswered(); this.schedule(); // replay ending without an echo does not resolve a submission
     }
     else if (m.t === 'info') this.setInfo(m.info || {} as AcpInfo);
     else if (m.t === 'error') this.onError(m);
@@ -1021,34 +261,21 @@ export class AcpBackend implements CardBackend {
     }
     if (ctx?.t === 'authenticate') this.#authSent = false;
     if (ctx?.t === 'end') this.#ending = false;
-    if (ctx?.t === 'prompt' && ctx.submissionId) {
-      const entry = this.outbox.find(p => p.id === ctx.submissionId && p.state === 'pending' && p.target.epoch === ctx.epoch);
-      if (entry) {
-        // Only a definitive protocol refusal restores an editable queue entry.
-        const refused = promptRefused(m.code);
-        this.replacePromptEntry(entry, { ...entry, state: refused ? 'queued' : 'uncertain', reason: why });
-        this.pausePromptQueue();
-      }
-    }
-    if (ctx?.t === 'prompt' && ctx.submissionId && ctx.submissionId === this.submission?.id) {
-      // Refusing a resend does not prove that the *first* request was refused.
-      if (ctx.retry || !promptRefused(m.code)) { this.sending = false; this.pausePromptQueue(); }
-      else this.draftEdited();
-    }
+    if (ctx?.t === 'prompt' && ctx.submissionId) this.prompts.failed(ctx.submissionId, ctx.epoch, !!ctx.retry, m.code, why);
     if (ctx?.t === 'set_mode') this.modeWanted = null;
     this.schedule();
   }
   onClose(ev: CloseEvent) {
     if (this.disposed) return;
     if (this.restarting && ev.code === 1000) return this.#renew();   // the kill-forget finished: a new session (F-A3)
-    this.interruptPromptQueue();
+    this.prompts.interruptPromptQueue();
     this.restarting = false; this.replayed = false;
     // §3.5.4: 1000/1008/1009 are final and keep the card's state; 1013 waits for the hub; the rest back off.
     if (this.final || this.gone || [1000, 1008, 1009].includes(ev.code)) {
       this.final = true; WAKE.delete(this); this.L.el.classList.remove('net-wait');
       if (ev.code === 1008 || ev.code === 1009) this.failed = 'connection closed: ' + (ev.code === 1009 ? 'message too big' : 'protocol error') + ' (' + ev.code + ')';
       else if (!this.missing && !this.gone && !this.failed) this.failed = 'connection closed';
-      this.sending = false;
+      this.prompts.unanswered();
       return this.schedule();
     }
     this.L.el.classList.add('net-wait'); WAKE.add(this); this.schedule();
@@ -1066,7 +293,7 @@ export class AcpBackend implements CardBackend {
     this.retireComposer();
     this.gone = true; this.final = true; clearTimeout(this.timer); WAKE.delete(this); this.L.el.classList.remove('net-wait');
     try { this.ws?.close(); } catch {}
-    this.sending = false;
+    this.prompts.unanswered();
     this.schedule();
   }
   setInfo(info: AcpInfo) {
@@ -1094,7 +321,7 @@ export class AcpBackend implements CardBackend {
     if (ctx) { m.rid = ++this.rid; this.rids.set(m.rid, ctx); if (this.rids.size > 100) this.rids.delete(this.rids.keys().next().value!); }
     this.ws!.send(JSON.stringify(m)); return true;
   }
-  private sendPrompt(blocks: readonly JsonObject[], target: PromptTarget, submissionId: string, retry = false) {
+  private sendPrompt(blocks: readonly JsonObject[], target: PromptTarget, submissionId: string, retry: boolean) {
     if (this.disposed || this.parked) throw new Error(this.n.name + ': the session viewer is hidden');
     const listed = SESS[this.n.id];
     if (!samePromptTarget(target, this.promptTarget()) ||
@@ -1102,7 +329,7 @@ export class AcpBackend implements CardBackend {
       throw new Error(this.n.name + ': this prompt belongs to a different session');
     if (!this.promptable()) {
       const s = this.sum!;
-      throw new Error(this.n.name + (this.dead ? ' is not running' : s.fault ? ' has a fault: ' + vtext(s.fault.message) : s.acp?.activity !== 'none' || this.sending ? ' is busy' : ' is not connected'));
+      throw new Error(this.n.name + (this.dead ? ' is not running' : s.fault ? ' has a fault: ' + vtext(s.fault.message) : s.acp?.activity !== 'none' || this.prompts.sending ? ' is busy' : ' is not connected'));
     }
     if (!blocks.length || new TextEncoder().encode(JSON.stringify(blocks)).length > PROMPT_MAX)
       throw new Error(this.n.name + (blocks.length ? ': the prompt is over 8 MiB' : ': the prompt is empty'));
@@ -1112,35 +339,29 @@ export class AcpBackend implements CardBackend {
   }
   submit() {
     const body = this.promptBody(), target = this.draftTarget ?? this.promptTarget();
-    if (!target || !this.presented || !hasPrompt(body) || this.composerLocked || this.editor) return;
+    if (!target || !this.presented || !hasPrompt(body) || this.editor) return;
     try { this.submitBody(body, target); } catch (e) { toast(e.message); }
   }
   private submitBody(body: PromptBody, target: PromptTarget, replaceComposer = false) {
-    const id = randomId();
-    this.sendPrompt(promptBlocks(body), target, id);
-    if (replaceComposer) {
-      this.finishPrompt(false, false);
-      if (this.L.ta.value !== body.text || this.promptSource) this.storeComposer(this.draftTarget ?? target, 'draft');
-      this.promptSource = this.draftTarget = undefined;
-      this.L.ta.value = body.text;
-    }
-    this.submission = { ...body, id, target };
-    this.sending = this.L.ta.readOnly = true;
-    this.schedule();
+    this.prompts.submit(body, target, () => {
+      if (replaceComposer) {
+        this.finishPrompt(false, false);
+        if (this.L.ta.value !== body.text || this.promptSource) this.storeComposer(this.draftTarget ?? target, 'draft');
+        this.promptSource = this.draftTarget = undefined;
+        this.L.ta.value = body.text;
+      }
+      this.L.ta.readOnly = true;
+    });
   }
   retrySubmission(event: MouseEvent) {
-    const submission = this.submission, target = submission?.target;
-    if (!event.isTrusted || event.currentTarget !== $('.ag-retry', this.L.body) ||
-        !submission || !target || !this.canDiscardDraft || !this.promptable()) return;
-    // The hub deduplicates this exact submission. If it already accepted it,
-    // the retry won't produce another journal echo; keep the draft unconfirmed.
-    try { this.sendPrompt(promptBlocks(submission), target, submission.id, true); } catch (e) { toast(e.message); }
+    if (!event.isTrusted || event.currentTarget !== $('.ag-retry', this.L.body) || !this.canDiscardDraft || !this.promptable()) return;
+    try { this.prompts.retry(); } catch (e) { toast(e.message); }
   }
   discardSubmission() {
     if (!this.canDiscardDraft) return;
     this.promptSource = this.draftTarget = undefined;
     this.L.ta.value = '';
-    this.draftEdited();
+    this.prompts.draftEdited();
   }
   private promptTarget(): PromptTarget | undefined {
     if (this.gone) return;
@@ -1152,49 +373,43 @@ export class AcpBackend implements CardBackend {
     return { text: this.editor?.buf.text ?? this.L.ta.value, source: this.promptSource };
   }
   hasPromptDraft() { return this.presented && !!(this.draftTarget ?? this.promptTarget()) && hasPrompt(this.promptBody()); }
-  hasPromptEntries() { return this.incarnationActions && this.presented && this.outbox.length > 0; }
+  hasPromptEntries() { return this.incarnationActions && this.presented && this.prompts.outbox.length > 0; }
   composePrompt() {
     if (!this.presented) return;
     if (frPromptAvailable()) this.editPrompt();
     else this.L.ta.focus();
   }
-  private replacePromptEntry(old: PromptEntry, next?: PromptEntry) {
-    const i = this.outbox.indexOf(old);
-    if (i < 0) return;
-    this.outbox = this.outbox.toSpliced(i, 1, ...(next ? [next] : []));
-    this.schedule();
-  }
   private storeComposer(target: PromptTarget, state: 'draft' | 'queued') {
     const body = this.promptBody();
     if (!hasPrompt(body)) return;
     this.finishPrompt(false, false);
-    this.outbox = [...this.outbox, promptEntry(body, target, state)];
-    this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.draftEdited();
+    this.prompts.store(body, target, state);
+    this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.prompts.draftEdited();
   }
   private retireComposer() {
-    this.interruptPromptQueue();
+    this.prompts.interruptPromptQueue();
     this.retiredDraft = this.composerDraft();
     this.finishPrompt(false, false);
     this.promptPreview?.remove(); this.promptPreview = undefined;
     this.outboxRoot?.remove(); this.outboxRoot = this.outboxPaint = undefined;
-    this.outbox = []; this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.draftEdited();
+    this.L.ta.value = ''; this.promptSource = this.draftTarget = undefined; this.prompts.clear();
   }
   keepPrompt() {
     const target = this.draftTarget ?? this.promptTarget();
-    if (!this.incarnationActions || !target || !this.hasPromptDraft() || this.composerLocked) return;
+    if (!this.incarnationActions || !target || !this.hasPromptDraft() || this.prompts.composerLocked) return;
     this.storeComposer(target, 'draft'); this.L.ta.focus();
   }
   recallPrompt(blocks: readonly JsonValue[]) {
     if (!this.incarnationActions) return;
     const target = this.promptTarget(), source = recallPromptSource(blocks);
-    if (!this.presented || !target || !source || this.composerLocked) return;
+    if (!this.presented || !target || !source || this.prompts.composerLocked) return;
     this.storeComposer(this.draftTarget ?? target, 'draft');
     this.restoreComposer({ text: source.text, source, target });
     this.schedule(); this.L.ta.focus();
   }
   previewPrompt(entry?: PromptEntry) {
     const target = entry?.target ?? this.draftTarget ?? this.promptTarget(), body = entry?.body ?? this.promptBody();
-    if (!this.presented || !target || !hasPrompt(body) || entry && (!this.incarnationActions || !this.outbox.includes(entry))) return;
+    if (!this.presented || !target || !hasPrompt(body) || entry && (!this.incarnationActions || !this.prompts.outbox.includes(entry))) return;
     this.promptPreview?.remove();
     this.promptPreview = showPromptPreview($('.ag-transcript', this.L.body)!, body, target, () => {
       this.promptPreview = undefined;
@@ -1223,9 +438,9 @@ export class AcpBackend implements CardBackend {
   private paintPromptControls() {
     const body = this.L.body, hasDraft = this.hasPromptDraft();
     $('.ag-incarnation-notice', body)!.hidden = this.incarnationActions;
-    $('.ag-prompt-actions', body)!.hidden = !hasDraft && !this.outbox.length;
+    $('.ag-prompt-actions', body)!.hidden = !hasDraft && !this.prompts.outbox.length;
     $('.ag-prompt-preview-button', body)!.hidden = !hasDraft;
-    $('.ag-prompt-keep', body)!.hidden = !this.incarnationActions || !hasDraft || this.composerLocked;
+    $('.ag-prompt-keep', body)!.hidden = !this.incarnationActions || !hasDraft || this.prompts.composerLocked;
     const canQueue = this.canQueuePrompt();
     $<HTMLButtonElement>('.ag-prompt-queue', body)!.disabled = !canQueue;
     const editQueue = this.editor && $<HTMLButtonElement>('.ag-edit-queue', this.editor.root);
@@ -1235,12 +450,12 @@ export class AcpBackend implements CardBackend {
     if (!root) return;
     root.hidden = !this.incarnationActions;
     if (root.hidden) return;
-    $('.ag-prompt-resume', root)!.hidden = !this.canResumePrompts() || this.promptQueueArmed;
-    $('.ag-prompt-pause', root)!.hidden = !this.promptQueueArmed;
+    $('.ag-prompt-resume', root)!.hidden = !this.canResumePrompts() || this.prompts.promptQueueArmed;
+    $('.ag-prompt-pause', root)!.hidden = !this.prompts.promptQueueArmed;
     const target = this.promptTarget();
-    if (this.outboxPaint === this.outbox && this.outboxEpoch === target?.epoch) return;
-    this.outboxPaint = this.outbox; this.outboxEpoch = target?.epoch;
-    const rows = this.outbox.map(entry => {
+    if (this.outboxPaint === this.prompts.outbox && this.outboxEpoch === target?.epoch) return;
+    this.outboxPaint = this.prompts.outbox; this.outboxEpoch = target?.epoch;
+    const rows = this.prompts.outbox.map(entry => {
       const row = el('div', 'ag-prompt-entry'), actions = el('div', 'ag-row');
       const state = entry.state === 'pending' ? 'Awaiting confirmation' : entry.state === 'uncertain' ? 'Possibly sent · will not resend'
         : entry.state === 'queued' ? 'Queued' : 'Draft';
@@ -1249,78 +464,49 @@ export class AcpBackend implements CardBackend {
       if (entry.reason) row.append(el('div', '', entry.reason));
       if (samePromptTarget(target, entry.target) && (entry.state === 'draft' || entry.state === 'queued'))
         actions.append(promptButton('Open draft', () => {
-          if (!this.hasPromptEntries() || this.outboxRoot !== root || this.composerLocked || !this.outbox.includes(entry) || !samePromptTarget(entry.target, this.promptTarget())) return;
-          this.pausePromptQueue(); this.storeComposer(this.draftTarget ?? entry.target, 'draft'); this.replacePromptEntry(entry);
+          if (!this.hasPromptEntries() || this.outboxRoot !== root ||
+              !this.prompts.take(entry, () => this.storeComposer(this.draftTarget ?? entry.target, 'draft'))) return;
           this.restoreComposer({ ...entry.body, target: entry.target });
           root.remove(); this.outboxRoot = undefined; this.outboxPaint = undefined;
           this.schedule(); this.L.ta.focus();
         }));
       actions.append(promptButton('Preview draft', () => this.previewPrompt(entry)));
       if (entry.state !== 'pending') actions.append(promptButton('Remove draft', () => {
-        if (this.presented) this.replacePromptEntry(entry);
+        if (this.presented) this.prompts.replacePromptEntry(entry);
       }));
       row.append(actions); return row;
     });
     $('.ag-log', root)!.replaceChildren(...(rows.length ? rows : [el('p', '', 'No retained drafts or queued prompts.')]));
   }
-  private nextQueuedPrompt() {
-    const target = this.promptTarget();
-    return this.outbox.find(p => p.state === 'queued' && samePromptTarget(p.target, target));
-  }
-  get promptQueueArmed() { return this.queueNavigation !== undefined; }
-  canResumePrompts() { return this.incarnationActions && this.presented && !this.dead && !this.restarting && !this.sum?.fault && this.replayed && !!this.nextQueuedPrompt(); }
+  canResumePrompts() { return this.incarnationActions && this.presented && !this.dead && !this.restarting && !this.sum?.fault && this.replayed && !!this.prompts.nextQueuedPrompt(); }
   canQueuePrompt() {
-    return this.incarnationActions && this.hasPromptDraft() && !this.submission && !this.dead && !this.restarting && !this.#ending && !this.#exited && !this.sum?.fault &&
+    return this.incarnationActions && this.hasPromptDraft() && !this.prompts.submission && !this.dead && !this.restarting && !this.#ending && !this.#exited && !this.sum?.fault &&
       samePromptTarget(this.draftTarget ?? this.promptTarget(), this.promptTarget());
   }
   queuePrompt() {
     const target = this.promptTarget();
     if (!target || !this.canQueuePrompt()) return;
-    const arm = !this.outbox.some(p => p.state !== 'draft' && samePromptTarget(p.target, target));
+    const arm = !this.prompts.queueBegun(target);
     this.storeComposer(target, 'queued');
     if (arm && this.canResumePrompts()) this.resumePromptQueue();
     this.L.ta.focus();
   }
   resumePromptQueue() {
     if (!this.canResumePrompts()) return;
-    this.queueNavigation = viewNavigation; this.schedule();
-    if (!this.queueVisibility) {
-      this.queueVisibility = new AbortController();
-      document.addEventListener('visibilitychange', () => { if (document.hidden) this.pausePromptQueue(); },
-        { signal: this.queueVisibility.signal });
-    }
+    const signal = this.prompts.arm(viewNavigation);
+    if (signal) document.addEventListener('visibilitychange', () => { if (document.hidden) this.pausePromptQueue(); }, { signal });
   }
-  pausePromptQueue() {
-    if (!this.promptQueueArmed) return;
-    this.queueNavigation = undefined; this.schedule();
-    this.queueVisibility?.abort(); this.queueVisibility = undefined;
-  }
-  private interruptPromptQueue() {
-    this.pausePromptQueue();
-    const pending = this.outbox.find(p => p.state === 'pending');
-    if (pending) this.replacePromptEntry(pending, { ...pending, state: 'uncertain' });
-  }
+  pausePromptQueue() { this.prompts.pausePromptQueue(); }
   private advancePromptQueue() {
-    if (!this.promptQueueArmed) return;
-    const next = this.nextQueuedPrompt();
-    if (!this.incarnationActions || this.queueNavigation !== viewNavigation || document.hidden || !this.presented || this.dead || this.restarting || this.sum?.fault) {
-      this.pausePromptQueue(); return;
-    }
-    if (!next) {
-      if (!this.outbox.some(p => p.state === 'pending')) this.pausePromptQueue();
-      return;
-    }
-    // An echo precedes dispatch; require the following terminal event and an idle
-    // summary at the same journal head before submitting a different prompt.
-    if (this.queueTurn || this.submission || !this.promptable() || this.seq !== this.sum?.acp?.headSeq) return;
-    try { this.sendPrompt(promptBlocks(next.body), next.target, next.id); }
-    catch (e) { this.pausePromptQueue(); toast(e.message); return; }
-    this.replacePromptEntry(next, { ...next, state: 'pending', reason: undefined });
+    if (!this.prompts.promptQueueArmed) return;
+    const open = this.incarnationActions && !document.hidden && this.presented && !this.dead && !this.restarting && !this.sum?.fault;
+    try { this.prompts.advance(viewNavigation, open, open && this.promptable() && this.seq === this.sum?.acp?.headSeq); }
+    catch (e) { toast(e.message); }
   }
   editorAvailability() {
     const b = $('.ag-edit', this.L.body) as HTMLButtonElement | null; if (!b) return;
     b.hidden = !frPromptAvailable();
-    b.disabled = this.parked || !!this.disposed || this.L.ta.disabled || this.composerLocked || !!this.editor;
+    b.disabled = this.parked || !!this.disposed || this.L.ta.disabled || this.prompts.composerLocked || !!this.editor;
   }
   mountTranscript(explicit = false) {
     if (this.transcript || this.disposed || this.parked || !viewCommands.ready) return;
@@ -1338,7 +524,7 @@ export class AcpBackend implements CardBackend {
       host.setAttribute('role', 'region'); host.setAttribute('aria-label', 'Agent transcript');
       frame = Ed.makeFrame(host, { buffer: buf, kind: 'card', fontSize: FR_FONT });
       $('.ed-input', host)!.setAttribute('aria-label', 'Agent transcript keyboard input');
-      reader = new AcpTranscript(this.n.id, buf, frame, this.agents && !this.L.viewerVisible);
+      reader = new AcpTranscript(this.n.id, buf, frame, this.agents && !this.L.viewerVisible, ACP_READERS);
     } catch (e) {
       this.destroyTranscript(buf, frame ?? Ed.E.frames.find(f => f.root === host) ?? null);
       console.warn('agent transcript: Edwin frame not loaded', e);
@@ -1371,7 +557,7 @@ export class AcpBackend implements CardBackend {
   editPrompt() {
     if (!this.presented) return;
     if (this.editor) { this.editor.frame.focus(); return; }
-    if (!frPromptAvailable() || this.L.ta.disabled || this.composerLocked) return;
+    if (!frPromptAvailable() || this.L.ta.disabled || this.prompts.composerLocked) return;
     const Ed = FR.Ed!, L = FR.L!, root = el('div', 'ag-editor'), head = el('div', 'ag-editor-head'), host = el('div', 'ag-editor-host');
     this.promptPreview?.remove(); this.promptPreview = undefined;
     const finish = (name: 'wb-agent-prompt-send' | 'wb-agent-prompt-back') => {
@@ -1409,47 +595,35 @@ export class AcpBackend implements CardBackend {
     const returnFocus = focus && ed.root.contains(document.activeElement);
     this.editor = null; ACP_DRAFTS.delete(ed.buf);
     const text = ed.buf.text, version = ed.buf.ver;
-    if (text !== this.L.ta.value) this.draftEdited(true);
-    this.L.ta.value = text; this.L.ta.readOnly = this.composerLocked;
+    if (text !== this.L.ta.value) this.prompts.draftEdited(true);
+    this.L.ta.value = text; this.L.ta.readOnly = this.prompts.composerLocked;
     try { ed.frame.destroy(); } finally {
       try { frRetireDraftBuffer(ed.buf, version); } finally { ed.root.remove(); this.editorAvailability(); }
     }
     if (!this.disposed) { if (send) this.submit(); if (returnFocus) this.L.ta.focus(); this.schedule(); }
   }
+  // Words from before go into an empty composer; beside words that were typed since, they are drafts put aside.
+  private takeBack(draft: AcpComposerDraft) {
+    if (!hasPrompt(this.promptBody()) && !this.editor && !this.prompts.outbox.length) this.restoreComposer(draft);
+    else this.prompts.restore({ text: '', target: draft.target, outbox: draftEntries(draft) });
+  }
   private restoreComposer(draft: AcpComposerDraft) {
-    if (!samePromptTarget(draft.target, this.promptTarget())) return;
+    if (!this.prompts.restore(draft)) return;
     this.L.ta.value = draft.text;
     this.promptSource = draft.source; this.draftTarget = draft.target;
-    if (draft.outbox?.length) {
-      this.outbox = this.outbox.length ? [...this.outbox, ...draft.outbox.filter(next => !this.outbox.some(entry => next.id === entry.id))] : draft.outbox;
-    }
-    if (draft.submissionId) this.submission = { id: draft.submissionId, text: draft.text, source: draft.source, target: draft.target };
   }
   composerDraft(): AcpComposerDraft {
     if (this.retiredDraft) return this.retiredDraft;
-    const body = this.promptBody(), submission = this.submission;
-    const submissionId = submission?.text === body.text ? submission.id : undefined;
-    const target = this.draftTarget ?? submission?.target ?? this.promptTarget();
-    const outbox = this.outbox.map(p => p.state === 'pending' ? { ...p, state: 'uncertain' as const } : p);
-    if (submission && !submissionId && target) outbox.push(
-      promptEntry({ text: submission.text, source: submission.source }, submission.target ?? target, 'uncertain', submission.id));
-    return { ...body, target, submissionId, outbox: outbox.length ? outbox : undefined };
-  }
-  draftEdited(retain = false) {
-    const submission = this.submission, target = submission?.target ?? this.promptTarget();
-    if (retain && submission && target) this.outbox = [...this.outbox,
-      promptEntry({ text: submission.text, source: submission.source }, target, 'uncertain', submission.id)];
-    this.submission = undefined; this.sending = false; this.schedule();
+    return this.prompts.draft(this.promptBody(), this.draftTarget);
   }
   input(d: string) {   // duck typing: a trailing \r prompts (or throws); anything else drafts into the composer
-    if (this.disposed || this.parked || this.composerLocked) return;
-    if (!d.endsWith('\r')) { this.draftEdited(true); this.L.ta.value += d; return; }
+    if (this.disposed || this.parked || this.prompts.composerLocked) return;
+    if (!d.endsWith('\r')) { this.prompts.draftEdited(true); this.L.ta.value += d; return; }
     const target = this.promptTarget();
     if (!target) throw new Error(this.n.name + ' is not connected');
     this.submitBody({ text: d.slice(0, -1) }, target, true);
   }
   private echoed(text: string) {
-    this.draftEdited();
     const editor = this.editor;
     if ((editor?.buf.text ?? this.L.ta.value) !== text) return;
     this.promptSource = this.draftTarget = undefined;
@@ -1551,7 +725,7 @@ export class AcpBackend implements CardBackend {
         return toast(forget ? 'The session changed. Request a new session again.' : 'The session changed. Request termination again.');
       if (!this.#send({ t: 'kill', forget, idle: over, epoch }, { t: forget ? 'kill' : 'end' })) return;
       if (forget) { this.restarting = true; this.ended = epoch; } else this.#ending = true;
-      this.interruptPromptQueue(); this.schedule();
+      this.prompts.interruptPromptQueue(); this.schedule();
     });
   }
   #renew() {
@@ -1661,20 +835,13 @@ export class AcpBackend implements CardBackend {
         const blocks = Array.isArray(ev.prompt) ? ev.prompt : [], text = blocks.map(blockText).join('');
         this.add({ k: 'user', text, closed: true, promptBlocks: blocks, journalKey: this.agents
           ? 'prompt:' + ev.seq + ':' + ev.ts + ':' + (blocks.length === 1 ? acpJournalBlock(blocks[0]) : JSON.stringify(blocks)) : undefined });
-        const submission = this.submission;
-        if (this.replayed) this.queueTurn = true;
-        if (ev.submissionId) {
-          const entry = this.outbox.find(p => p.id === ev.submissionId && samePromptTarget(p.target, this.promptTarget()) &&
-            (p.state === 'pending' || p.state === 'uncertain'));
-          if (entry) this.replacePromptEntry(entry);
-        }
-        if (submission && ev.submissionId === submission.id &&
-            (!submission.target || samePromptTarget(submission.target, this.promptTarget()))) this.echoed(submission.text);
+        const confirmed = this.prompts.echoed(ev.submissionId, this.replayed);
+        if (confirmed !== undefined) this.echoed(confirmed);
         break;
       }
       case 'update': this.update(ev.update || {}, from, ev.ts, ev.sessionId); break;
-      case 'turn_end': this.queueTurn = false; this.add(ev.stopReason === 'end_turn' ? { k: 'sep' } : { k: 'note', text: 'stopped: ' + vtext(ev.stopReason) }); break;
-      case 'turn_error': this.queueTurn = false; this.add({ k: 'note', cls: 'err', text: 'turn failed: ' + vtext(ev.message) }); break;
+      case 'turn_end': this.prompts.turnOver(); this.add(ev.stopReason === 'end_turn' ? { k: 'sep' } : { k: 'note', text: 'stopped: ' + vtext(ev.stopReason) }); break;
+      case 'turn_error': this.prompts.turnOver(); this.add({ k: 'note', cls: 'err', text: 'turn failed: ' + vtext(ev.message) }); break;
       case 'setup_error':
         this.add({ k: 'note', cls: 'err', text: (ev.code === 'revive_failed' ? 'could not revive: ' : 'setup failed: ') + vtext(ev.message) });
         break;
@@ -1995,14 +1162,14 @@ export class AcpBackend implements CardBackend {
     this.advancePromptQueue();
     const L = this.L, s = this.sum, a = s?.acp, ta = L.ta, go = $('.ag-row .go', L.body) as HTMLButtonElement, sel = $('.ag-mode', L.body) as HTMLSelectElement;   // .ag-row: the state panel has a .go too
     const off = this.restarting || this.gone || this.missing || !s || !s.alive || a?.activity === 'setup';
-    ta.disabled = off && this.attachment === undefined; ta.readOnly = this.composerLocked || !!this.editor; this.editorAvailability();
+    ta.disabled = off && this.attachment === undefined; ta.readOnly = this.prompts.composerLocked || !!this.editor; this.editorAvailability();
     ta.placeholder = (this.agents || this.attachment !== undefined) && (this.gone || this.missing || s && !s.alive) ? 'Session unavailable' : this.restarting ? 'Ending the session…' : this.gone || this.missing ? 'No session: Start new session, or ⑂ for a new card'
       : !s ? 'Connecting…' : !s.alive ? (a?.revivable ? 'Detached: ↻ revive to continue' : 'Ended: Start new session, or ⑂ for a new card')
       : a?.activity === 'setup' ? 'Starting…' : 'Message ' + agentLabel(this.n.agent) + ' (Enter sends, Shift+Enter is a new line)';
     const available = !off && this.promptable();
-    go.disabled = !available || this.composerLocked || !!this.editor;
-    go.textContent = this.sending ? 'Sending…' : 'Send';
-    $('.ag-submission', L.body)!.hidden = this.sending || !this.submission;
+    go.disabled = !available || this.prompts.composerLocked || !!this.editor;
+    go.textContent = this.prompts.sending ? 'Sending…' : 'Send';
+    $('.ag-submission', L.body)!.hidden = !this.prompts.unconfirmed;
     ($('.ag-retry', L.body) as HTMLButtonElement).disabled = !available;
     this.paintPromptControls();
     $('.ag-row .stop', L.body)!.hidden = !(s?.alive && a?.activity === 'turn');
@@ -2021,314 +1188,9 @@ export class AcpBackend implements CardBackend {
     badge.className = 'badge' + (st ? ' st-' + st : '');
   }
 }
-function acpItemEl(it: AcpItem): HTMLElement {
-  if (it.k === 'thought') { const d = el('details', 'ag-thought'); d.append(el('summary', '', 'thinking'), el('div', 'ag-msg')); return d; }
-  return el('div', ({ user: 'ag-msg ag-user', asst: 'ag-msg ag-asst', tool: 'ag-tool', sep: 'ag-sep' } as Record<string, string>)[it.k] || 'ag-note');
-}
 function acpPlanEntries(session: AcpSessionInfo): (JsonObject | null)[] {
   const entries = (session.plan as JsonObject | null)?.entries;
   return Array.isArray(entries) ? entries as (JsonObject | null)[] : [];
-}
-function acpToolStatus(it: AcpToolItem) {
-  const status = vtext(it.status);
-  return Object.hasOwn(TOOL_GLYPH, status) ? status : 'pending';
-}
-function acpToolLocations(locations: AcpToolItem['locations']) {
-  const locs = Array.isArray(locations) ? locations as (AcpToolLocation | null)[] : [];
-  return locs.length ? locs.map(l => vtext(l?.path) + (l?.line != null ? ':' + vtext(l.line) : '')).join('  ') : null;
-}
-function acpToolText(item: JsonValue) {
-  const c = item as JsonObject | null;
-  return c?.type === 'terminal' ? '[terminal output not available]' : blockText(c?.content);
-}
-
-function acpReaderText(it: Exclude<AcpItem, AcpToolItem>): string {
-  if (it.k === 'user') return (it.closed ? 'Prompt: ' : 'User:\n  ') + acpIndent(it.text) + '\n';
-  if (it.k === 'asst' || it.k === 'thought') return (it.k === 'asst' ? 'Assistant:' : 'Thinking:') + '\n  ' + acpIndent(it.text) + '\n';
-  if (it.k === 'note') return (it.request ? it.request + ' #' + it.seq + ': ' : '· ') + acpIndent(it.text) + '\n';
-  if (it.k === 'status') return (it.plan ? 'Plan: ' + acpIndent(it.plan) + '\n' : '') + (it.settings ? 'Settings: ' + acpIndent(it.settings) + '\n' : '');
-  return '\n';   // normal turn end
-}
-function acpToolHeader(it: AcpToolItem): string {
-  return 'Tool: ' + acpIndent(vtext(it.kind) || 'tool') + ' [' + acpIndent(vtext(it.status) || 'pending') + '] ' + acpIndent(vtext(it.title)) + '\n';
-}
-// The reducer replaces fields on the same item between paints. Capture the header's body
-// revision by reference before yielding; formatting can still proceed one field at a time.
-function* acpToolFields({ locations, rawInput, content, rawOutput }: AcpToolItem): Generator<[string, string]> {
-  const locs = acpToolLocations(locations);
-  if (locs != null) yield ['  Location: ', locs];
-  if (rawInput != null) yield ['  Input:\n  ', vtext(rawInput)];
-  for (const c of Array.isArray(content) ? content : []) {
-    if ((c as AcpDiffContent | null)?.type === 'diff') {
-      const { title, lines, large } = acpDiff(c as AcpDiffContent, acpReaderField);
-      if (large == null) yield ['  Diff: ', title];
-      for (const [, line] of lines) yield ['  ', line];
-    } else {
-      const output = acpToolText(c);
-      if (output) yield ['  Output:\n  ', output];
-    }
-  }
-  if (rawOutput != null) yield ['  Output:\n  ', vtext(rawOutput)];
-}
-// Format long fields as the paint cursor consumes them; never flatten a multi-MiB
-// indented string before yielding the first piece.
-function* acpToolBody(it: AcpToolItem): Generator<string, string> {
-  let text = '';
-  for (const [label, field] of acpToolFields(it)) {
-    text += label;
-    for (let i = 0; i < field.length;) {
-      let j = Math.min(i + ACP_PAINT_CHARS, field.length);
-      // CRLF must normalize together; never split a surrogate pair between rope pieces.
-      if (j < field.length && (field[j - 1] === '\r' && field[j] === '\n' || /[\ud800-\udbff]/.test(field[j - 1]))) j++;
-      text += acpIndent(field.slice(i, j)); i = j;
-      if (text.length >= ACP_PAINT_CHARS) { yield text; text = ''; }
-    }
-    text += '\n';
-  }
-  return text;
-}
-function acpFill(it: AcpItem) {
-  const e = it.el!;
-  if (it.k === 'user' || it.k === 'asst') e.textContent = it.text;
-  else if (it.k === 'thought') e.lastChild!.textContent = it.text;
-  else if (it.k === 'note') {
-    e.hidden = it.cls === 'held';   // the pending panel already displays the request in the DOM fallback
-    e.textContent = it.text; e.classList.toggle('err', it.cls === 'err'); e.classList.toggle('warn', it.cls === 'warn');
-  }
-  else if (it.k === 'status') e.hidden = true;   // the DOM fallback has its own plan and settings
-  else if (it.k === 'tool') {
-    const st = acpToolStatus(it), h = el('div', 'th'), locs = acpToolLocations(it.locations);
-    h.append(el('span', 'tg ' + st, TOOL_GLYPH[st]), el('b', '', vtext(it.kind) || 'tool'), el('span', 'tt', vtext(it.title)));
-    const parts: HTMLElement[] = [h];
-    if (locs != null) parts.push(el('div', 'tl', locs));
-    for (const c of Array.isArray(it.content) ? it.content : []) parts.push(toolContent(c));
-    e.replaceChildren(...parts); e.dataset.status = st;
-  }
-}
-function toolContent(item: JsonValue): HTMLElement {
-  const c = item as JsonObject | null;
-  if (c?.type === 'diff') return lineDiff(c);
-  const t = acpToolText(item);
-  if (c?.type === 'terminal') return el('div', 'ag-note', t);
-  const lines = t.split('\n').length, pre = el('pre', lines > 20 ? 'clip' : '', t);
-  if (lines <= 20) return pre;
-  const box = el('div');
-  box.append(pre, acpDisclosure('show all ' + lines + ' lines', pre)); return box;
-}
-function acpStatePanel(box: HTMLElement, sp: AcpStateSpec | null, b: AcpBackend, authenticate: (m: JsonObject) => HTMLButtonElement) {
-  box.hidden = !sp; box.replaceChildren(); if (!sp) return;
-  if (sp.auth) box.append(requestHeading('Authentication'));
-  box.append(el('div', 'msg', acpRequestText(sp.text, true)));
-  if (sp.auth) {
-    const methods = Array.isArray(b.session.authMethods)
-      ? b.session.authMethods.filter((m): m is JsonObject => !!m && typeof m === 'object' && !Array.isArray(m)) : [];
-    for (const m of methods) {
-      const label = acpRequestText(m.name || m.id), description = acpRequestText(m.description, true);
-      if (!Object.hasOwn(m, 'type')) {
-        const desc = el('div', 'hint', (description ? description + ' · ' : '') + 'Starts login on this agent session.');
-        if (typeof m.id !== 'string' || !m.id || methods.some(other => other !== m && other.id === m.id)) {
-          box.append(el('div', 'warn', (label || 'Login') + ': this method is unavailable.'), desc);
-        } else box.append(authenticate(m), desc);
-      } else box.append(el('div', 'hint', label + (description ? ': ' + description : '') + '. Log in from a shell card on this server, then Start new session.'));
-    }
-  }
-  if (sp.hint) box.append(el('div', 'hint', acpRequestText(sp.hint)));
-  if (sp.acts) {
-    const row = el('div', 'acts');
-    for (const [label, command, cls] of sp.acts) {
-      const x = el('button', cls, label); x.type = 'button';
-      x.onclick = () => runCommand(command, b.commandTarget); row.append(x);
-    }
-    box.append(row);
-  }
-}
-
-function acpRequestText(value: unknown, multiline = false): string {
-  return vtext(value).replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
-    c === '\\' ? '\\\\' : c === '\n' && multiline ? c : '\\u' + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'));
-}
-function requestBlock(label: string, value: JsonValue): HTMLElement {
-  const d = el('div', 'ag-request-block');
-  // JSON already escapes literal backslashes and C0; expose the other controls it leaves literal.
-  const text = typeof value === 'string' ? acpRequestText(value, true) : JSON.stringify(value, null, 2).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-    c => c === '\n' ? c : '\\u' + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'));
-  d.append(el('div', 'hint', label), el('pre', 'raw', text));
-  return d;
-}
-function requestPanel(cls: string, req: number) {
-  const p = el('section', cls); p.dataset.request = String(req); return p;
-}
-function requestHeading(label: string, title?: string) {
-  const h = el('div', 'ph'); h.tabIndex = -1; h.dataset.requestHeading = '';
-  h.append(el('b', '', label));
-  if (title) h.append(el('span', 'tt', title));
-  return h;
-}
-function acpHttpsUrl(raw: string): URL | undefined {
-  if (!/^https:\/\//i.test(raw) || /[\\\s\p{Cc}\p{Cf}]/u.test(raw)) return;
-  let url: URL; try { url = new URL(raw); } catch { return; }
-  if (url.protocol === 'https:' && url.host && !url.username && !url.password) return url;
-}
-function acpActionValid(button: HTMLButtonElement, valid: boolean) {
-  button.toggleAttribute('data-invalid', !valid);
-  button.disabled = !valid || button.hasAttribute('data-unavailable');
-}
-function acpActionsAvailable(panel: HTMLElement, available: boolean) {
-  for (const button of $$<HTMLButtonElement>('button[data-acp-action]', panel)) {
-    button.toggleAttribute('data-unavailable', !available);
-    button.disabled = !available || button.hasAttribute('data-invalid');
-  }
-}
-function nativeAcpAction(label: string, cls: string, panel: HTMLElement, route: () => AcpAnswerRoute | undefined,
-  approve: (current: AcpAnswerRoute) => void, holdLayout: (e: PointerEvent) => void): HTMLButtonElement {
-  const button = el('button', cls, label); button.type = 'button'; button.dataset.acpAction = '';
-  const visible = (keyboard: boolean) => {
-    if (!panel.contains(button) || !button.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
-        button.closest('[inert]') || $('dialog:modal') || document.visibilityState !== 'visible' || !document.hasFocus()) return false;
-    if (!keyboard) return true;   // the pointer event already hit the actual control
-    // Focus can outlive scrolling or an overlay. A key must not answer a control the user cannot see.
-    const r = button.getBoundingClientRect(), box = panel.parentElement!.getBoundingClientRect();
-    const left = Math.max(0, r.left, box.left), right = Math.min(innerWidth, r.right, box.right);
-    const top = Math.max(0, r.top, box.top), bottom = Math.min(innerHeight, r.bottom, box.bottom);
-    return left < right && top < bottom && button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
-  };
-  let started: { route: AcpAnswerRoute; navigation: number; keyboard: boolean } | undefined;
-  const begin = (keyboard: boolean) => {
-    const r = !button.disabled && visible(keyboard) && route();
-    started = r ? { route: r, navigation: viewNavigation, keyboard } : undefined;
-  };
-  button.onpointerdown = e => {
-    if (!e.isTrusted || e.button !== 0 || !e.isPrimary) return;
-    begin(false);
-    if (started) { button.focus({ preventScroll: true }); holdLayout(e); }
-  };
-  button.onkeydown = e => {
-    if (!e.isTrusted || e.key !== 'Enter' && e.key !== ' ' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-    if (e.repeat) { e.preventDefault(); return; }
-    if (document.activeElement === button) begin(true);
-  };
-  button.onblur = button.onpointercancel = () => { started = undefined; };
-  button.onclick = e => {
-    const activation = started; started = undefined;
-    if (!e.isTrusted || e.currentTarget !== button || !activation || activation.keyboard !== (e.detail === 0) ||
-        activation.navigation !== viewNavigation || document.activeElement !== button || button.disabled || !visible(activation.keyboard)) return;
-    const current = route();
-    if (current && activation.route === current) approve(current);
-  };
-  return button;
-}
-// A tool call's diff content (30 §1.2): 3 lines of context around each change.
-function acpDiff(d: AcpDiffContent, format?: (text: string) => string): { title: string; lines: [string, string][]; large?: string } {
-  const path = vtext(d.path), oldT = d.oldText == null ? null : vtext(d.oldText), newT = vtext(d.newText), title = path + (oldT == null ? ' (new file)' : '');
-  if ((oldT || '').length + newT.length > 200000) {
-    const count = (text: string) => { let n = 1; for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) n++; return n; };
-    return { title, lines: [['gap', 'diff too large: ' + path + ' (' + (oldT == null ? 0 : count(oldT)) + ' → ' + count(newT) + ' lines)']], large: newT };
-  }
-  const split = (text: string) => (format ? format(text) : text).split('\n');
-  const ops = lineOps(oldT == null ? [] : split(oldT), split(newT));
-  const keep = ops.map(() => false);
-  ops.forEach(([o], i) => { if (o !== '=') for (let k = Math.max(0, i - 3); k <= Math.min(ops.length - 1, i + 3); k++) keep[k] = true; });
-  const lines: [string, string][] = [];
-  for (let i = 0; i < ops.length;) {
-    if (keep[i]) { const [o, t] = ops[i++]; lines.push([o === '+' ? 'add' : o === '-' ? 'del' : 'ctx', (o === '=' ? ' ' : o) + ' ' + t]); continue; }
-    let j = i; while (j < ops.length && !keep[j]) j++;
-    lines.push(['gap', '… ' + (j - i) + ' unchanged line' + (j - i === 1 ? '' : 's')]); i = j;
-  }
-  return { title, lines };
-}
-export function lineDiff(d: AcpDiffContent): HTMLElement {
-  const { title, lines, large } = acpDiff(d), box = el('div', 'ag-diff');
-  box.append(el('div', 'dp', title));
-  if (large != null) {
-    box.append(el('div', 'gap', lines[0][1]));
-    box.append(acpDisclosure('show new text', large));
-  } else {
-    const pre = el('pre');
-    for (const [cls, text] of lines) pre.append(el('div', cls, text));
-    box.append(pre);
-  }
-  return box;
-}
-// An elicitation form from requestedSchema (30 §1.4): one control per property, in object order.
-/* A field of an elicitation form: its schema, its control and how to read its value; and what the form's check says. */
-type AcpFormValue = string | number | boolean | string[];
-interface AcpFormField { key: string; p: any; req: boolean; ctl?: HTMLElement; get?: () => AcpFormValue | undefined; bad?: boolean }   // any: the property's JSON Schema from the agent
-type AcpFormCheck = { ok: true; content: JsonObject } | { ok: false; err: string };
-export function elicitForm(schema: any): { el: HTMLElement; check: () => AcpFormCheck } {   // any: requestedSchema from the agent, a JSON Schema read by duck typing
-  const props = schema && typeof schema.properties === 'object' && schema.properties ? schema.properties : {};
-  const need = new Set<string>(Array.isArray(schema?.required) ? schema.required : []), box = el('div', 'fields'), fields: AcpFormField[] = [];
-  const choices = (p: any): { v: string; t: string }[] | null => {   // any: an enum's schema from the agent
-    if (Array.isArray(p.enum)) return p.enum.map((v: JsonValue, i: number) => ({ v: vtext(v), t: acpRequestText(Array.isArray(p.enumNames) ? p.enumNames[i] ?? v : v) }));
-    const alt = p.oneOf || p.anyOf;
-    return Array.isArray(alt) && alt.length && alt.every(o => o && typeof o === 'object' && 'const' in o) ? alt.map(o => ({ v: vtext(o.const), t: acpRequestText(o.title ?? o.const) })) : null;
-  };
-  for (const [key, raw] of Object.entries(props)) {
-    const p: any = raw && typeof raw === 'object' ? raw : {}, req = need.has(key), row = el('div', 'fld'), f: AcpFormField = { key, p, req };   // any: the property's JSON Schema from the agent
-    row.dataset.key = key;
-    row.append(el('span', 'lbl', acpRequestText(p.title || key) + (req ? ' *' : '')));
-    const opts = p.type === 'string' ? choices(p) : null, items = p.type === 'array' && p.items && typeof p.items === 'object' ? choices(p.items) : null;
-    if (opts) {
-      const s = f.ctl = el('select'); if (!req) s.append(Object.assign(el('option', '', ''), { value: '' }));
-      for (const o of opts) s.append(Object.assign(el('option', '', o.t), { value: o.v }));
-      if (p.default != null) s.value = vtext(p.default);
-      f.get = () => s.selectedIndex < (req ? 0 : 1) ? undefined : s.value;
-    } else if (p.type === 'string') {
-      const type = ({ email: 'email', uri: 'url', date: 'date', 'date-time': 'datetime-local' } as Record<string, string>)[p.format] || 'text';
-      const i = f.ctl = p.maxLength > 200 && type === 'text' ? el('textarea') : Object.assign(el('input'), { type });
-      if (p.default != null) i.value = type === 'datetime-local' ? vtext(p.default).slice(0, 16) : vtext(p.default);
-      f.get = () => (i.value === '' ? undefined : type === 'datetime-local' ? new Date(i.value).toISOString() : i.value);
-    } else if (p.type === 'number' || p.type === 'integer') {
-      const i = f.ctl = Object.assign(el('input'), { type: 'number' });
-      if (p.minimum != null) i.min = vtext(p.minimum); if (p.maximum != null) i.max = vtext(p.maximum); i.step = p.type === 'integer' ? '1' : 'any';
-      if (p.default != null) i.value = vtext(p.default);
-      f.get = () => (i.value === '' ? undefined : Number(i.value));
-    } else if (p.type === 'boolean') {
-      const i = f.ctl = Object.assign(el('input'), { type: 'checkbox', checked: p.default === true });
-      f.get = () => i.checked;
-    } else if (items) {
-      const g = f.ctl = el('div', 'multi'), def = Array.isArray(p.default) ? p.default.map(vtext) : [];
-      for (const o of items) { const l = el('label'), c = Object.assign(el('input'), { type: 'checkbox', value: o.v, checked: def.includes(o.v) }); l.append(c, ' ' + o.t); g.append(l); }
-      f.get = () => { const v = ($$('input:checked', g) as HTMLInputElement[]).map(c => c.value); return v.length ? v : undefined; };
-    } else { f.ctl = el('span', 'warn', 'unsupported field (' + acpRequestText(p.type || 'no type') + ')'); f.get = () => undefined; f.bad = true; }
-    row.append(f.ctl); if (p.description) row.append(el('span', 'hint', acpRequestText(p.description, true)));
-    box.append(row); fields.push(f);
-  }
-  const check = (): AcpFormCheck => {
-    for (const key of need) if (!Object.hasOwn(props, key)) {
-      return { ok: false, err: acpRequestText(key) + ' is required but has no field definition' };
-    }
-    const content: JsonObject = Object.create(null);
-    for (const { key, p, req, get, bad } of fields) {
-      const v = get!(), name = acpRequestText(p.title || key);
-      if (bad) { if (req) return { ok: false, err: name + ' cannot be filled in here' }; continue; }
-      if (v === undefined) { if (req) return { ok: false, err: name + ' is required' }; continue; }
-      if (typeof v === 'string') {
-        if (p.minLength != null && v.length < p.minLength) return { ok: false, err: name + ': at least ' + p.minLength + ' characters' };
-        if (p.maxLength != null && v.length > p.maxLength) return { ok: false, err: name + ': at most ' + p.maxLength + ' characters' };
-        if (typeof p.pattern === 'string') return { ok: false, err: name + ' requires a pattern that cannot be checked here' };
-      }
-      if (typeof v === 'number') {
-        if (!Number.isFinite(v) || (p.type === 'integer' && !Number.isInteger(v))) return { ok: false, err: name + ' must be ' + (p.type === 'integer' ? 'a whole number' : 'a number') };
-        if (p.minimum != null && v < p.minimum) return { ok: false, err: name + ': at least ' + p.minimum };
-        if (p.maximum != null && v > p.maximum) return { ok: false, err: name + ': at most ' + p.maximum };
-      }
-      if (Array.isArray(v)) {
-        if (p.minItems != null && v.length < p.minItems) return { ok: false, err: name + ': pick at least ' + p.minItems };
-        if (p.maxItems != null && v.length > p.maxItems) return { ok: false, err: name + ': pick at most ' + p.maxItems };
-      }
-      content[key] = v;
-    }
-    return { ok: true, content };
-  };
-  return { el: box, check };
-}
-
-function acpDisclosure(label: string, content: HTMLPreElement | string): HTMLButtonElement {
-  const button = el('button', 'more', label);
-  button.type = 'button'; button.id = `agent-output:${++disclosureSerial}`;
-  disclosures.set(button, content);
-  button.onclick = () => runCommand('wb-agent-reveal-output', button.id);
-  return button;
 }
 
 function acpTarget(target?: string): AcpBackend | undefined {
@@ -2376,7 +1238,7 @@ export function registerAcpCommands() {
   register('wb-agent-prompt-preview', 'Preview the exact agent prompt blocks and destination', b => b.previewPrompt(), b => b.hasPromptDraft());
   register('wb-agent-prompt-queue', 'Queue this prompt for the active agent', b => b.queuePrompt(), b => b.canQueuePrompt());
   register('wb-agent-prompt-resume-queue', 'Resume the queued prompts for this agent', b => b.resumePromptQueue(), b => b.canResumePrompts());
-  register('wb-agent-prompt-pause-queue', 'Pause the agent prompt queue', b => b.pausePromptQueue(), b => b.promptQueueArmed);
+  register('wb-agent-prompt-pause-queue', 'Pause the agent prompt queue', b => b.pausePromptQueue(), b => b.prompts.promptQueueArmed);
   for (const [key, name] of [
     ['a', 'wb-agent-prompt-compose'], ['k', 'wb-agent-prompt-keep'], ['l', 'wb-agent-prompt-open'],
     ['v', 'wb-agent-prompt-preview'], ['q', 'wb-agent-prompt-queue'],
@@ -2440,7 +1302,7 @@ export function adoptOrphan(s: SessionSummary) {
   const n = addNode({ id: s.sid, name: (acp ? 'agent' : 'shell') + (nodeList().length + 1), ...base, ...freeSpot(c.x - w / 2, c.y - h / 2, w, h), w, h, adopted: true, _spawn: false });
   jumpNode(n);
 }
-export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeViewerDraft?: () => AcpComposerDraft | undefined) {
+export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef) {
   L.body!.innerHTML = '<div class="ag-plan" hidden></div><div class="ag-transcript"><div class="ag-log" aria-live="polite"></div></div><div class="ag-pend"><div class="ag-state" hidden></div></div>'
     + '<form class="ag-in"><textarea rows="2"></textarea>'
     + '<small class="ag-incarnation-notice" role="status">Draft recovery, prompt queues and reader controls for stop, settings and revive are disabled: this hub connection has not confirmed it can guard the selected session.</small>'
@@ -2458,7 +1320,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeView
     ['Drafts and queue', 'wb-agent-prompt-open', 'ag-prompt-open'],
   ]) promptActions.append(promptButton(label, () => { void runCommand(command, b.commandTarget); }, cls));
   L.ta.after(promptActions);
-  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer, takeViewerDraft);
+  const b = L.backend = new AcpBackend(n, L as AcpLive, viewer);
   if (L.viewerVisible) {
     const check = () => b.scheduleSeen();
     L.el!.addEventListener('focusin', check);
@@ -2470,7 +1332,7 @@ export function mountAcp(n: AcpNode, L: LiveEntry, viewer?: SessionRef, takeView
   $('.ag-retry', L.body)!.onclick = e => b.retrySubmission(e);
   $('.ag-discard', L.body)!.onclick = () => runCommand('wb-agent-discard-draft', b.commandTarget);
   $('.ag-in', L.body)!.addEventListener('submit', e => { e.preventDefault(); runCommand('wb-agent-send', b.commandTarget); });
-  L.ta.addEventListener('input', () => { if (!b.parked && !L.ta!.readOnly) b.draftEdited(true); });
+  L.ta.addEventListener('input', () => { if (!b.parked && !L.ta!.readOnly) b.prompts.draftEdited(true); });
   $('.ag-edit', L.body)!.onclick = () => runCommand('wb-agent-edit-prompt', b.commandTarget);
   $('.ag-row .stop', L.body)!.onclick = () => runCommand('wb-agent-stop', b.commandTarget);
   $('.ag-read', L.body)!.onclick = () => runCommand('wb-agent-read-transcript', b.commandTarget);

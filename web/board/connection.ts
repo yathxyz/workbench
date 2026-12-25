@@ -1,10 +1,12 @@
 import { boot } from './boot';
-import { boardChanged, changed, save, SAVE, saveNow, unsavedWork } from './persistence';
+import { boardChanged, boardReplaced, changed, save, SAVE, saveNow, unsavedWork } from './persistence';
 import { INFO, Rpc } from './rpc';
 import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
 import { PLACE } from '../canvas/nodes';
-import { ACP_BAD, ACP_FOLD_CHOICES, AcpBackend, acpButton } from '../cards/agent';
+import { ACP_BAD, AcpBackend, acpButton } from '../cards/agent';
+import { agentDraftsUnsaved, dropDraftsOfGone, dropStoredAgentDrafts, storeAgentDrafts } from '../cards/agent-drafts';
+import { ACP_FOLD_CHOICES } from '../cards/agent-items';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
 import { labelUnsaved } from '../canvas/shapes';
@@ -63,13 +65,13 @@ export function authBar() {
 }
 function wakeAll() { for (const w of [...WAKE]) w.wake(); }
 // One persistent strip; only the highest-priority key shows. A string action starting with / is a link.
-export const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'kept', 'hub'];
+export const BARS: Record<string, BoardBar> = {}, BAR_ORDER = ['auth', 'forbidden', 'conflict', 'save', 'kept', 'hub', 'version'];
 export function bar(key: string, text: string, actions: BoardBar['actions'] = []): void { BARS[key] = { text, actions }; barRender(); }
 export function barClear(key: string): void { if (BARS[key]) { delete BARS[key]; barRender(); } }
 function barRender() {
   const b = $('#bar')!, k = BAR_ORDER.find(x => BARS[x]);
   b.hidden = !k; if (!k) return;
-  b.dataset.key = k; b.classList.toggle('bad', k !== 'save');
+  b.dataset.key = k; b.classList.toggle('bad', k !== 'save' && k !== 'version');
   $('.msg', b)!.textContent = BARS[k].text;
   $('.acts', b)!.replaceChildren(...BARS[k].actions.map(([label, act]) => {
     if (typeof act === 'string') { const a = el('a', '', label); a.href = act; a.target = '_blank'; a.rel = 'noopener'; return a; }
@@ -79,7 +81,7 @@ function barRender() {
 // Session facts from /rpc: sessions replaces, session upserts, gone deletes and leaves a tombstone (§3.5.3).
 export const SESS: Record<string, SessionSummary> = {}, TOMBS = new Set<string>();
 // Whether the newest list on /rpc still has a session that /rpc has told of, by its id and createdAt. One known only from its own socket is not in here.
-const RPC_LISTED = new Map<string, boolean>();
+export const RPC_LISTED = new Map<string, boolean>();
 const sessWatchers = new Set<{ refresh: () => void }>();
 let sessNotifyQueued = false;
 export function watchSessions(refresh: () => void, life: AbortSignal): void {
@@ -147,6 +149,7 @@ export const RPC_EVENTS: RpcEventHandlers = {
     for (const k of RPC_LISTED.keys()) RPC_LISTED.set(k, false);
     for (const x of m.sessions || []) RPC_LISTED.set(x.sid + ' ' + x.createdAt, true);
     (m.sessions || []).forEach(x => sessPut(x, was[x.sid]));
+    dropDraftsOfGone();
     for (const sid of ACP_FOLD_CHOICES.keys()) if (!SESS[sid]) {
       ACP_FOLD_CHOICES.delete(sid);
       const b = live.$agents?.backend;
@@ -169,9 +172,18 @@ export const RPC_EVENTS: RpcEventHandlers = {
   observed_put: m => obsPut(m.session),
   observed_gone: m => { delete OBS[m.oid]; meshChanged(); },
 };
+// F-A67: this program's build, filled in by nix/web.nix, against the one the server serves now. The page never reloads by itself.
+const BUILD = '@WB_WEB_BUILD@';
+let putOff = '';   // the build whose notice was put off in this tab
+function versionSeen(build: string): void {
+  if (build === BUILD || build === putOff) return barClear('version');
+  bar('version', 'Workbench has a new version. This page still runs the one before it.',
+    [['Reload', () => location.reload()], ['Later', () => { putOff = build; barClear('version'); }]]);
+}
 // Hub status (30 §3.3).
 function hubStatus(m: Extract<HubMsg, { t: 'hub' }>): void {
   const was = NET.hub?.status; NET.hub = m;
+  if (m.webBuild) versionSeen(m.webBuild);
   if (m.status === 'down') bar('hub', 'The Workbench hub is down: shells and agents are unavailable.');
   else if (m.status === 'incompatible') bar('hub', 'The hub is older than this web version. Restart workbench-hub (this ends all shells and agents).');
   else if (m.status === 'up' && (was === 'down' || was === 'incompatible')) { barClear('hub'); for (const w of [...WAKE]) if (w.waitHub) w.wake(); netKick(); }
@@ -284,9 +296,12 @@ export function registerConnection(): void {
       || keptWarnBeforeUnload()
       || labelUnsaved()
       || viewsUnsaved()
+      || agentDraftsUnsaved(leaving && !boardReplaced())
       || (!leaving && unsavedWork());
     if (lost) { e.preventDefault(); e.returnValue = ''; }
   });
+  addEventListener('pagehide', storeAgentDrafts);
+  addEventListener('pageshow', e => { if (e.persisted) dropStoredAgentDrafts(); });   // the browser kept this page whole
   $('#ask-form')!.addEventListener('submit', e => {
     e.preventDefault();
     const input = $<HTMLInputElement>('#ask-in')!, cb = askCb;

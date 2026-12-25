@@ -18,6 +18,17 @@ fn model(value: &str) -> Value {
             "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]}])
 }
 
+/// The options of [`model`] and one with this id for the mode.
+fn with_mode(id: &str, value: &str) -> Value {
+    let choices = json!([{"value": "ask", "name": "Ask"}, {"value": "auto", "name": "Auto"}]);
+    let mut list = model("small");
+    list.as_array_mut()
+        .unwrap()
+        .push(json!({"id": id, "name": "Mode", "category": "mode",
+        "type": "select", "currentValue": value, "options": choices}));
+    list
+}
+
 /// Waits on the fifo `hold` for good, with nothing but the shell.
 const HOLD: &str = "exec 3<>hold; read -r _ <&3";
 
@@ -315,15 +326,6 @@ async fn after_a_success_without_options_the_mode_is_not_known() {
 /// The answer to an option holds the whole list, and that can name the mode.
 #[tokio::test]
 async fn a_list_that_names_the_mode_makes_it_known() {
-    let mode = |id: &str, value: &str| {
-        let choices = json!([{"value": "ask", "name": "Ask"}, {"value": "auto", "name": "Auto"}]);
-        let mut list = model("small");
-        list.as_array_mut()
-            .unwrap()
-            .push(json!({"id": id, "name": "Mode", "category": "mode",
-            "type": "select", "currentValue": value, "options": choices}));
-        json!({"configOptions": list})
-    };
     let mut s = live().await;
     s.acp.meta.first_prompt_mode = Some("ask".into());
     let unclear = s.model("large").await;
@@ -335,9 +337,50 @@ async fn a_list_that_names_the_mode_makes_it_known() {
         ("permissions", "ask", true),
     ] {
         let option = s.model("small").await;
-        s.answer(option, mode(id, value)).await;
+        s.answer(option, json!({"configOptions": with_mode(id, value)}))
+            .await;
         assert_eq!(s.reply().await["t"], "ok");
         assert_eq!(s.prompted().await, known, "{id} {value}");
+    }
+}
+
+/// An agent need not give the older list of modes beside its options.
+#[tokio::test]
+async fn a_mode_that_only_the_options_name_is_known() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    for (options, known) in [
+        (model("small"), false),
+        (with_mode("mode", "auto"), false),
+        (with_mode("mode", "ask"), true),
+    ] {
+        assert!(s.acp.record(EventBody::Session {
+            via: SessionVia::New,
+            session_id: "s".into(),
+            modes: None,
+            config_options: Some(options),
+        }));
+        assert_eq!(s.acp.prompt_ready().is_ok(), known);
+    }
+}
+
+#[tokio::test]
+async fn a_broken_list_of_options_leaves_the_mode_open() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    assert!(s.acp.record(EventBody::Session {
+        via: SessionVia::New,
+        session_id: "s".into(),
+        modes: None,
+        config_options: Some(with_mode("mode", "ask")),
+    }));
+    let mut broken = with_mode("mode", "auto");
+    broken.as_array_mut().unwrap().push(json!({"id": "x"}));
+    for (session, known) in [("another", true), ("s", false)] {
+        let update = json!({"sessionUpdate": "config_option_update", "configOptions": broken});
+        let params = json!({"sessionId": session, "update": update});
+        s.acp.notification("session/update", params);
+        assert_eq!(s.acp.prompt_ready().is_ok(), known);
     }
 }
 
@@ -394,6 +437,62 @@ async fn an_accepted_first_prompt_that_is_held_back_says_so_once() {
     assert_eq!((held(&events), ways(&events, "prompt")), (1, 0));
     assert!(writes.try_recv().is_err());
     actor.abort();
+}
+
+#[tokio::test]
+async fn a_stop_drops_an_accepted_first_prompt_that_is_held_back() {
+    let mut s = live().await;
+    s.acp.meta.first_prompt_mode = Some("ask".into());
+    let submit = || Act::SubmitPrompt {
+        submission_id: "key".into(),
+        content: PromptContent::Text { text: "go".into() },
+    };
+    s.act(submit()).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    let mode = s.mode("ask").await;
+    s.silence().await;
+    s.acp.say_held("why");
+    s.act(Act::Cancel).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    // The next one needs the mode as this one did.
+    assert!(!s.prompted().await);
+    // The change succeeds, which would send the prompt.
+    s.answer(mode, json!({})).await;
+    // The same submission again is known, and does not bring it back.
+    s.act(submit()).await;
+    assert_eq!(s.reply().await["t"], "ok");
+    assert!(s.acp.prompt_ready().is_ok());
+    assert_eq!(s.acp.facts.activity, Activity::None);
+
+    let (ctx, path) = (s.acp.ctx.clone(), s.acp.path("jsonl"));
+    let (dir, epoch) = (ctx.acp_dir.clone(), s.acp.created_at);
+    let mut writes = s.writes;
+    let actor = tokio::spawn(s.acp.run(s.rx, None));
+    let q = Arc::new(OutQ::default());
+    let act = Act::SetTask(Some("later".into()));
+    let reply = Reply::for_test(1, q.clone());
+    let cmd = Cmd::Act {
+        epoch: None,
+        act,
+        reply,
+    };
+    ctx.registry.deliver("a", cmd).await;
+    assert_eq!(next_reply(&q).await["t"], "ok");
+    assert!(writes.try_recv().is_err(), "the stopped prompt went out");
+    actor.abort();
+
+    // Its text stands in the session, with one line on what became of it.
+    let events = journal(&path);
+    let at = events.iter().position(|e| e["e"] == "prompt").unwrap();
+    assert_eq!(events[at]["prompt"][0]["text"], "go");
+    assert_eq!(events[at]["submissionId"], "key");
+    let said = events[at + 1]["text"].as_str().unwrap();
+    assert!(said.contains("not sent"), "{said}");
+    assert_eq!(events[at + 2]["stopReason"], "cancelled");
+    assert_eq!(ways(&events, "prompt"), 1);
+    // Nor does a restart of the hub bring it back.
+    let ledger = Ledger::load(dir, "a", epoch, false).unwrap();
+    assert!(ledger.pending().is_none());
 }
 
 #[tokio::test]

@@ -204,7 +204,8 @@ async def serve(args, dirs, env, deadline):
             try:
                 secondary = listeners.enter_context(socket.create_server((other, port), family=other_family))
             except OSError as e:
-                if e.errno not in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
+                absent = e.errno in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT) or e.errno == errno.EADDRNOTAVAIL and other == '::1'
+                if not absent:
                     raise OSError(f"cannot reserve loopback address {other} on port {port}: {e.strerror}") from e
             else:
                 fds.append(secondary.fileno())

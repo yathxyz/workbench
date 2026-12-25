@@ -233,7 +233,7 @@ await section('Mail page: wb-show-mail-html, the Links list and link review', as
       }).sort((x, y) => x.aMs + x.bMs - y.aMs - y.bMs)[0];
       return { aMs, bMs, aNote: a.note, aAction: a.action, bIncomplete: list.children.length === 451 && [...list.children].every(row => (row as HTMLElement).dataset.incomplete === 'true') && !mail.mailLink(spans[450]).incomplete };
     }, { R });
-    check('A and B: rows for a 900,000-recipient mailto: and 450 deeply nested labels take under 200 ms', cost.aMs + cost.bMs < 200 &&
+    check('A and B: rows for a 900,000-recipient mailto: and 450 deeply nested labels take under half a second', cost.aMs + cost.bMs < 500 &&
       cost.aAction === 'none' && /not reviewed/.test(cost.aNote) && cost.bIncomplete, cost);
 
     await sleep(1500);

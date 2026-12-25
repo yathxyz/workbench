@@ -23,6 +23,7 @@ pub(super) enum Delivery {
     Pending,
     Dispatching,
     Delivered,
+    Dropped,
 }
 
 struct Entry {
@@ -52,10 +53,23 @@ struct Files {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(super) enum Record {
-    Accepted { id: String, content: PromptContent },
-    Dispatching { id: String },
-    Deferred { id: String },
-    Delivered { id: String },
+    Accepted {
+        id: String,
+        content: PromptContent,
+    },
+    Dispatching {
+        id: String,
+    },
+    Deferred {
+        id: String,
+    },
+    Delivered {
+        id: String,
+    },
+    /// Stopped before it was sent.
+    Dropped {
+        id: String,
+    },
 }
 
 impl Files {
@@ -300,6 +314,10 @@ impl Ledger {
             }
             Record::Delivered { id } => {
                 self.transition(&id, Delivery::Dispatching, Delivery::Delivered)?;
+                self.job = None;
+            }
+            Record::Dropped { id } => {
+                self.transition(&id, Delivery::Pending, Delivery::Dropped)?;
                 self.job = None;
             }
         }
