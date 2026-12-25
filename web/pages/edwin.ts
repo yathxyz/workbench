@@ -1,15 +1,16 @@
-import { boardBrowserKey, boardScope, changed, clearSaveTimer, dirty, save, saveT } from '../board/persistence';
+import { boardBrowserKey, boardScope, clearSaveTimer, dirty, SAVE, save, saveNow, saveT, unsavedWork } from '../board/persistence';
 import { statusRender } from '../board/shell-tools';
 import { cam, lastLod, scheduleBufAddr, showBufAddr } from '../canvas/camera';
 import { activate } from '../canvas/cards';
 import { scheduleLineInk } from '../canvas/ink';
 import { stashed } from '../canvas/layout';
 import { addNode, type AddNodeArg, jumpNode, viewCenterWorld } from '../canvas/nodes';
+import { labelUnsaved } from '../canvas/shapes';
 import { ACP_COMPOSERS, ACP_DRAFTS, ACP_READERS, AcpTranscript } from '../cards/agent';
 import { registerAcpToolReviewCommands } from '../cards/agent-tool-review';
 import { blockCardsChanged, type HtmlBlock, htmlBlocks } from '../cards/artifact';
 import { $, el, store, svgEl, uid } from '../core/dom';
-import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, TODAY, VH, VW } from '../core/state';
+import { activeId, clean, focusedBuf, FR, live, nodeList, S, setFocusedBuffer, today, VH, VW } from '../core/state';
 import { appPath, appWsUrl } from '../core/urls';
 import { relocate } from './address';
 import { keptAsideWire } from './kept-aside';
@@ -426,14 +427,12 @@ function frStateChanged(s: string) {
   document.body.classList.toggle('edit-off', FR.ready && !FR.online);
   statusRender();
 }
+const frUnsent = (): boolean => [...FR.Ed!.sync.buffers.values()].some(b => b.inflight || b.queue?.length);
 function frCheckpoint(): boolean {
   if (!FR.ready) return true;
   const sync = FR.Ed!.sync, key = frRecoveryKey;
   // Without a board identity we can warn, but must not serialize a recoverable record.
-  if (!key) {
-    for (const b of sync.buffers.values()) if (b.inflight || b.queue?.length) return false;
-    return true;
-  }
+  if (!key) return !frUnsent();
   const pending = sync.exportPending();
   // 0.9 exports the writer handoff together with the queues. Never split the two.
   if ((Array.isArray(pending) ? pending : pending.buffers).length) return frSession.set(key, JSON.stringify(pending));
@@ -441,10 +440,13 @@ function frCheckpoint(): boolean {
   frSession.del(key); return true;
 }
 
-export function frWarnBeforeUnload(): boolean {
+// LEAVING: the program itself loads the page again.
+export function frWarnBeforeUnload(leaving: boolean): boolean {
   const safe = frEpochCheckpoint ?? frCheckpoint();
   frEpochCheckpoint = undefined; // A canceled reload must check the live state next time.
   if (!safe) return true;
+  // The checkpoint is this tab's own: a reload finds it, but closing the tab takes it along.
+  if (!leaving && FR.ready && (!FR.online || frReloading) && frUnsent()) return true;
   for (const ref of frScratch.values()) {
     const b = ref.deref();
     if (b?.modified && !b.shared) return true;
@@ -454,11 +456,16 @@ export function frWarnBeforeUnload(): boolean {
 
 // R7.19: Edwin stops consuming daemon messages after an epoch change. Checkpoint immediately;
 // ordinary unload reuses it unless there was another local edit or a buffer was closed.
+let frReloading = false;
 function frEpoch() {
+  frReloading = true;
   frEpochCheckpoint = frCheckpoint();
   toast('The editor image changed: reloading');
-  if (changed()) save();
-  setTimeout(() => location.reload(), 600);
+  saveNow();
+  // The board is saved first, and a label that is open is finished: they would be lost, or the page would ask. A conflict
+  // waits for the person's choice.
+  const reload = () => { if (unsavedWork() || labelUnsaved()) { setTimeout(reload, 500); return; } frEpochCheckpoint ??= frCheckpoint(); SAVE.leaving = true; location.reload(); };
+  setTimeout(reload, 600);
 }
 // Daemon display shows an existing buffer (often a read-only diagnostic),
 // not a persistent canvas card.
@@ -837,17 +844,35 @@ function frSnapSoon(n: PageNode) {
 // ---- anchors (R9.12): server markers from meta.anchors; a closed replica's last known set is kept per card
 export function frAnchors(n: PageNode): PageAnchor[] {
   const b = frBufOf(n); const out = b ? (b.meta.anchors as PageAnchor[]).slice() : (FR.anchorCache[n.id] || []).slice();
-  for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === n.buf && !out.some(x => x.id === aid)) out.push({ id: aid, pos: a.pos, label: a.label });
+  for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === n.buf && !out.some(x => x.id === aid)) out.push({ id: aid, pos: a.mark?.pos ?? a.pos, label: a.label });
   return out;
 }
-function frForgetLocalAnchors(b: EdwinBuffer) { for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === b.id && (b.meta.anchors as PageAnchor[]).some(x => x.id === aid)) delete FR.localAnchors[aid]; }
+function frForgetLocalAnchor(aid: string) { FR.localAnchors[aid]?.mark?.release(); delete FR.localAnchors[aid]; }
+function frForgetLocalAnchors(b: EdwinBuffer) { for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === b.id && (b.meta.anchors as PageAnchor[]).some(x => x.id === aid)) frForgetLocalAnchor(aid); }
 // A shared anchor at POS of N's page: known locally at once (ink and ref cards draw from it), confirmed by meta.
-export function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string): string {
+// KEPT: called once edwind has it; without it when edwind does not keep it, or goes away before it does.
+export function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string, kept?: () => void): string {
   const aid = id || uid('a');
-  FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined };
-  frWhenBuf(n).then(b => b && FR.Ed!.sync.anchorAdd(n.buf!, pos, label || null, aid)).then(() => { frOverlays(n.id); }, e => { delete FR.localAnchors[aid]; toast('Anchor not set: ' + (e?.message || e)); });
+  const a = FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined, mark: frBufOf(n)?.marker(pos, 'after') };
+  const asked = frAnchorKeep(n, aid);
+  (kept ? frUnlessDown(asked) : asked).then(ok => {
+    if (kept && !ok) throw new Error('edwind is not connected');
+    const now = S.nodes[n.id] as PageNode | undefined;   // another device can have given the card another file meanwhile
+    if (kept && now && frBufNow(now.buf || '') !== frBufNow(a.buf)) throw new Error('the card shows another file now');
+    kept?.(); frOverlays(n.id);
+  })
+    .catch(e => { frForgetLocalAnchor(aid); toast((kept ? 'The ink stays on the card, not on its line: ' : 'Anchor not set: ') + (e?.message || e)); });
   frOverlays(n.id);
   return aid;
+}
+// edwind takes an anchor's place as one in the text it has, so it is told once it has every word of this tab.
+async function frAnchorKeep(n: PageNode, aid: string): Promise<boolean> {
+  const a = FR.localAnchors[aid], b = await frWhenBuf(n); if (!b) return false;
+  const wanted = () => FR.localAnchors[aid] === a && frBufOf(n) === b;
+  while (wanted() && (b.inflight || b.queue?.length)) await new Promise(r => setTimeout(r, 200));
+  if (!wanted()) return false;
+  await FR.Ed!.sync.anchorAdd(a.buf, a.mark?.pos ?? a.pos, a.label ?? null, aid);
+  return true;
 }
 // Labelled anchors as chips at the right of their line, and the ink lines, placed from the frame's line geometry.
 function frOverlays(id: string) {
@@ -1025,16 +1050,17 @@ export async function frWhenWritable(n: PageNode): Promise<EdwinBuffer | null> {
 }
 // ---- the journal page through edwind (notes-journal makes journal/YYYY-MM-DD.md with its template)
 export async function frOpenToday() {
-  const n = findPage(TODAY); if (n) return jumpNode(n, 1, () => focusEnd(n));
-  if (!(await frUnlessDown(frWhenReady().then(() => true)))) return toast(`edwind is not connected: today's page (journal/${TODAY}.md) is made once it is back`);
-  const r = await FR.Ed!.sync.call({ cmd: 'notes-journal', args: [{ day: TODAY }], ctx: {} });
-  const id = (r.value && r.value.path) || `journal/${TODAY}.md`;
+  const day = today(), n = findPage(day); if (n) return jumpNode(n, 1, () => focusEnd(n));
+  if (!(await frUnlessDown(frWhenReady().then(() => true)))) return toast(`edwind is not connected: today's page (journal/${day}.md) is made once it is back`);
+  const r = await FR.Ed!.sync.call({ cmd: 'notes-journal', args: [{ day }], ctx: {} });
+  const id = (r.value && r.value.path) || `journal/${day}.md`;
   if (r.error) console.warn('edwin journal', r.error);
-  const again = findPage(TODAY); if (again) return jumpNode(again, 1, () => focusEnd(again));
+  const again = findPage(day); if (again) return jumpNode(again, 1, () => focusEnd(again));
   const base = S.nodes[activeId!], c = viewCenterWorld();
   const pos = base ? freeSpot(base.x + base.w + 60, base.y + 30, 420, 300) : freeSpot(c.x - 210, c.y - 150, 420, 300);
-  const p = addNode({ kind: 'buffer', name: TODAY, ...pos, w: 420, h: 300, buf: id }) as PageNode;
-  toast(`Created page ${TODAY}`);
+  frNameInUse(id);
+  const p = addNode({ kind: 'buffer', name: day, ...pos, w: 420, h: 300, buf: id }) as PageNode;
+  toast(`Created page ${day}`);
   jumpNode(p, 1, () => focusEnd(p));
 }
 // Resolve aliases without taking an editable page or creating a file.
@@ -1074,6 +1100,7 @@ export async function frFileOpen(file: string, props: { x?: number; y?: number; 
     }
     frCheckFile(pin?.id ?? visited, b);
     const id = b.id;
+    frNameInUse(id);
     const n = nodeList().find(m => m.kind === 'buffer' && m.buf && frBufNow(m.buf) === id) as PageNode | undefined || addNode({ kind: 'buffer', name: clean(id.replace(/^.*\//, '').replace(/\.(md|org)$/, '')), w: 420, h: 300, ...props, buf: id } as AddNodeArg) as PageNode;
     if (live[n.id]?.buf !== b) void frOpen(n); // hand the admitted replica to the card before releasing the visit
     const at = line > 0 ? (f: EdwinFrame, b: EdwinBuffer) => f.setPoint(b.rope.lineStart(line)) : undefined;
@@ -1094,31 +1121,58 @@ export function frWatchMoves(signal: AbortSignal, listener: MoveListener) {
   signal.addEventListener('abort', () => frMoveListeners.delete(listener), { once: true });
 }
 
+const frNamesHad = new Map<string, Set<string>>();   // per card: the names its file had while this tab followed it
 // ---- renames through edwind (rename-file, spec R6.1): moved{buf, to} on /edit, or POST /api/mv's answer {from, to, dir}.
 // Pages naming the old id, or an id under an old directory, take the new one and the board is saved with it; the
 // replicas follow on their own (sync.js). The records stay for noSnap(), so a tab whose only change is following a move
 // takes another tab's board that already follows it instead of raising the conflict bar.
 export function frMoved(from: unknown, to: unknown, dir: boolean) {
   if (typeof from !== 'string' || typeof to !== 'string' || from === to) return;
+  if (dir) for (const [id, m] of FR.moved) if (m.reused && id.startsWith(from + '/')) FR.moved.delete(id);
   FR.moved.delete(to); FR.moved.set(from, { to, dir });
+  frNameInUse(to, dir);
   const map: (id: string) => string = id => (id === from ? to : dir && typeof id === 'string' && id.startsWith(from + '/') ? to + id.slice(from.length) : id);
   let changed = false;
-  for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) { n.buf = map(n.buf); changed = true; }
+  for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && map(n.buf) !== n.buf) {
+    const had = frNamesHad.get(n.id); if (had) had.add(n.buf); else frNamesHad.set(n.id, new Set([n.buf]));
+    n.buf = map(n.buf); changed = true;
+  }
   for (const a of Object.values(FR.localAnchors)) a.buf = map(a.buf);
   for (const pin of frViewPins) if ('id' in pin) pin.id = map(pin.id);
   for (const listener of frMoveListeners) listener(map);
   if (changed) dirty();
 }
-// ID as it is now, after the renames this tab heard of.
-export function frBufNow(id: string): string {
+// ID as it is now, after the renames this tab heard of. A name another file has taken since stays that file's; PAST
+// follows the renamed file through it.
+export function frBufNow(id: string, past = false): string {
   if (typeof id !== 'string' || !FR.moved.size) return id;
   const seen = new Set([id]);
   for (;;) {
-    let next: string | null = null; const m = FR.moved.get(id);
-    if (m) next = m.to; else for (const [from, d] of FR.moved) if (d.dir && id.startsWith(from + '/')) { next = d.to + id.slice(from.length); break; }
-    if (next === null || seen.has(next)) return id;
+    let from = id, m = FR.moved.get(id);
+    while (!m) {   // the nearest directory that has a record
+      const cut = from.lastIndexOf('/'); if (cut < 1) return id;
+      from = from.slice(0, cut); const d = FR.moved.get(from); if (d?.dir) m = d;
+    }
+    const next = m.to + id.slice(from.length);
+    if (m.reused && !past || seen.has(next)) return id;
     seen.add(next); id = next;
   }
+}
+// ID names a file there is now, whatever was renamed away from that name before.
+function frNameInUse(id: string, dir = false) { const to = frBufNow(id); if (to !== id) FR.moved.set(id, { to, dir, reused: true }); }
+// B is another tab's board, saved by one that may have heard of fewer renames (only of the pages it had open). A card
+// this tab has too keeps its file here when B has an earlier name of it. Any other name is the file the card has now, and
+// edwind says so when it was renamed after all. Returns the names the cards had.
+export function frFollowMoves(b: Board): Map<string, string> {
+  const was = new Map<string, string>();
+  for (const [id, n] of Object.entries(b.nodes || {})) {
+    if (n.kind !== 'buffer' || !n.buf) continue;
+    const own = S.nodes[id], buf = own?.kind === 'buffer' ? own.buf : undefined;
+    if (n.buf === buf) continue;
+    const now = frBufNow(n.buf, true), earlier = frNamesHad.get(id)?.has(n.buf) || now !== n.buf && !!buf && now === frBufNow(buf, true);
+    if (buf && earlier) { was.set(id, n.buf); n.buf = buf; } else frNameInUse(n.buf);
+  }
+  return was;
 }
 // A scratch id is a tab-local draft, never a lookup by Edwin display name (which could refer
 // to a held page or an agent prompt). It does not open a file or a shared buffer on edwind.

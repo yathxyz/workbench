@@ -103,7 +103,8 @@ await section('pages', async () => {
     await P.keyboard.press('p'); await sleep(100);
     const lineBox = await P.locator(card(alpha) + ' ' + Q.line).nth(3).boundingBox();
     const y = lineBox!.y + lineBox!.height / 2, x0 = lineBox!.x + 20;
-    await P.mouse.move(x0, y); await P.mouse.down(); for (let i = 1; i <= 6; i++) await P.mouse.move(x0 + i * 15, y + (i % 2) * 2); await P.mouse.up(); await sleep(300);
+    await P.mouse.move(x0, y); await P.mouse.down(); for (let i = 1; i <= 6; i++) await P.mouse.move(x0 + i * 15, y + (i % 2) * 2); await P.mouse.up();
+    await until(() => P.evaluate((id: string) => window.__canvas.S.strokes.some((s: Stroke) => s.owner === id && s.aid) && !!document.querySelector(`.node[data-id="${id}"] .ink-lines path`), alpha));
     await P.keyboard.press('v');
     st = await P.evaluate((id: string) => { const C = window.__canvas, s = C.S.strokes.filter((s: Stroke) => s.owner === id); return { strokes: s.length, aid: s[0]?.aid || null, paths: document.querySelectorAll(`.node[data-id="${id}"] .ink-lines path`).length }; }, alpha);
     check('pages: a pen stroke across a text line is kept with the page, anchored to that line, and drawn in the page', st.strokes === 1 && /^ink-/.test(st.aid || '') && st.paths >= 1, JSON.stringify(st));

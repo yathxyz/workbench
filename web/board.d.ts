@@ -836,12 +836,12 @@ interface EdwinFrState {
   pending: Map<string, Promise<unknown>>;
   claimed: Set<string>;
   anchorCache: Record<string, PageAnchor[]>;
-  localAnchors: Record<string, { buf: string; pos: number; label?: string }>;
+  localAnchors: Record<string, { buf: string; pos: number; label?: string; mark?: EdwinMarker }>;   // mark: its place in the replica, through the edits made since
   perf: number[];
   waiters: ((v?: unknown) => void)[];
   downers: Set<() => void>;              // frUnlessDown's waits, ended when edwind is known down
   snapT: Map<string, ReturnType<typeof setTimeout>>; snapMine: Set<string>;
-  moved: Map<string, { to: string; dir: boolean }>;
+  moved: Map<string, { to: string; dir: boolean; reused?: boolean }>;   // reused: another file has the old name now
   hold: Map<string, { buf: string; from: string; p: Promise<unknown>; done: (v?: unknown) => void }>;
 }
 /* An Edwin keymap: key name -> a command designator (a symbol or a procedure) or a prefix keymap. */

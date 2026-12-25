@@ -1,5 +1,5 @@
 import { boot } from './boot';
-import { boardChanged, changed, save, SAVE } from './persistence';
+import { boardChanged, changed, save, SAVE, saveNow, unsavedWork } from './persistence';
 import { INFO, Rpc } from './rpc';
 import { attnSeen, attnSignal, statusRender } from './shell-tools';
 import { badgeOf, renderTree, updateTitle } from '../canvas/cards';
@@ -7,6 +7,7 @@ import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, ACP_FOLD_CHOICES, AcpBackend, acpButton } from '../cards/agent';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
+import { labelUnsaved } from '../canvas/shapes';
 import { $, clipboardHeld, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
 import { appPath } from '../core/urls';
@@ -273,11 +274,16 @@ export function registerConnection(): void {
   viewCommands.register('wb-retry-connection', 'Retry the Workbench connection.', async () => { await netKick(); }, undefined, () => NET.state !== 'up');
   addEventListener('online', () => { wakeAll(); netKick(); });
   addEventListener('focus', () => { Rpc.active(); if (NET.state !== 'up') netKick(); const L = live[activeId!]; if (L?.term) L.backend?.resize?.(L.term.cols, L.term.rows); L?.backend?.maybeSeen?.(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else Rpc.look(true); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { attnSeen(); Rpc.active(); wakeAll(); if (NET.state !== 'up') netKick(); live[activeId!]?.backend?.maybeSeen?.(); } else { Rpc.look(true); saveNow(); } });
   addEventListener('beforeunload', e => {
-    if (frWarnBeforeUnload() || keptWarnBeforeUnload() || (!SAVE.leaving && SAVE.pending && (SAVE.paused || SAVE.err))) {
-      e.preventDefault(); e.returnValue = '';
-    }
+    const leaving = SAVE.leaving; SAVE.leaving = false;   // a page that stays asks again next time
+    if (!leaving) saveNow();
+    // One line for each part of the page that can lose something.
+    const lost = frWarnBeforeUnload(leaving)
+      || keptWarnBeforeUnload()
+      || labelUnsaved()
+      || (!leaving && unsavedWork());
+    if (lost) { e.preventDefault(); e.returnValue = ''; }
   });
   $('#ask-form')!.addEventListener('submit', e => {
     e.preventDefault();

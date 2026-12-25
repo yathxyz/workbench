@@ -14,14 +14,15 @@ import { quietPty } from '../cards/terminal';
 import { $, store } from '../core/dom';
 import { BOARD_CAM, BOARD_ETAG, BOOTED, FR, frameList, live, nodeList, pathOf, S, setBoardEtag, setStoredCamera } from '../core/state';
 import { appPath } from '../core/urls';
-import { frBufNow, frInline, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
+import { frBufNow, frFollowMoves, frInline, frRebindPage, frRelease, frSnapRefresh, frUnmount } from '../pages/edwin';
 import { scheduleCrossRefresh } from '../pages/links';
 import { RO_FILE, roRender, roText } from '../pages/readonly';
 import { pageTextFull } from '../pages/text-doc';
 import { FOCUS, focusClose, focusGeometry, focusRememberRect } from '../places/focus';
 import { manualNodes, manualNodesOf, PERSP, perspBuild, perspChip, perspClear, perspCur } from '../places/perspectives';
 import { ovlHide, ringRecord } from '../places/ring';
-import { toast } from '../shell/chrome';
+import { leaderChanged } from '../shell/actions';
+import { setTheme, toast } from '../shell/chrome';
 import { runCommand, viewCommands } from '../shell/view-commands';
 import { ED, edSyncPage } from '../views/editor';
 import { hashRestore, renderRanger, RG } from '../views/navigator';
@@ -121,22 +122,28 @@ export function boardWriteHeaders(tag = BOARD_ETAG): Record<string, string> {
   if (boardScope) headers[BOARD_SCOPE_HEADER] = boardScope;
   return headers;
 }
+// Saves sent on the tag this tab has whose answer has not come, one on its way included: the server may hold any one of
+// them. The first and the latest are kept.
+const unanswered: string[] = [];
+const bare = (b: Board): string => JSON.stringify({ ...b, boardId: undefined });   // the server puts its own id on a board
 export function save(): void {
   if (!S || !BOOTED) return;
   if (SAVE.paused || verifying) { SAVE.pending = true; if (NET.state === 'signed_out') authBar(); return; }
   if (SAVE.busy) { SAVE.again = true; return; }
   const json = serialize();
-  if (!overwriteTag && json === SAVE.lastJson) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
+  if (!overwriteTag && json === SAVE.lastJson && !unanswered.length) { SAVE.pending = false; if (SAVE.err) barClear('save'); SAVE.err = 0; return; }   // nothing to write: a pan, a re-layout that changed nothing, or an edit undone before its retry
   SAVE.busy = true; SAVE.pending = true; clearTimeout(SAVE.retryT);
+  const first = !unanswered.includes(json); if (first && unanswered.push(json) > 8) unanswered.splice(1, 1);
   fetch(appPath('/api/board'), { method: 'PUT', redirect: 'manual', cache: 'no-store', headers: boardWriteHeaders(overwriteTag || BOARD_ETAG), body: json })
     .then(async r => {
       if (r.status === 204) {
-        setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.pending = SAVE.again;
+        setBoardEtag(r.headers.get('ETag')); SAVE.lastJson = json; SAVE.pending = SAVE.again; unanswered.length = 0;
         if (SAVE.err) barClear('save'); SAVE.err = 0;
         if (FR.hold.size) frRelease(json);
         if (overwriteTag) { overwriteTag = null; dbFlush(); }
         return;
       }
+      if (first && (r.type === 'opaqueredirect' || r.status >= 400 && r.status < 500)) unanswered.pop();   // refused: the server did not take this one
       if (r.type === 'opaqueredirect' || r.status === 401) return netSet('signed_out');
       if (r.status === 412) {
         overwriteTag = null;
@@ -152,8 +159,15 @@ export function save(): void {
       if (SAVE.again && !SAVE.paused) { SAVE.again = false; save(); }
     });
 }
-// A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those).
-export const changed = (): boolean => (saveT !== null || SAVE.pending) && serialize() !== SAVE.lastJson;
+// A change not yet on disk, including one still inside the 500 ms debounce (SAVE.pending misses those). One taken back
+// while its save is unanswered counts: the server may have it.
+export const changed = (): boolean => (saveT !== null || SAVE.pending) && (unanswered.length > 0 || serialize() !== SAVE.lastJson);
+// The page is hidden or closes, and its script may not run again: what waits for the pause in the edits goes out at once.
+export function saveNow(): void { if (!changed()) return; clearTimeout(saveT); clearSaveTimer(); save(); }
+const without: (j: string | null | undefined, buf?: (id: string) => string) => string = (j, buf = id => id) => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? buf(v) : v));
+// What closing the tab now would lose. A page's cached first lines are not that: its file has them. A file's new name is:
+// after a reload nothing here leads from the old one to it.
+export function unsavedWork(): boolean { if (!changed()) return false; const now = without(serialize()); return [SAVE.lastJson, ...unanswered].some(j => without(j) !== now); }
 export const unsaved = (): boolean => !!SAVE.paused || !!overwriteTag || changed();
 export function changeCount(): number {   // this tab's changes against the board it last loaded or saved
   const a: Board = JSON.parse(serialize()), b: Partial<Board> = JSON.parse(SAVE.lastJson || '{}'), an = a.nodes || {}, bn = b.nodes || {};
@@ -193,16 +207,17 @@ export function registerBoardRecovery(): void {
 // A frames-mode page caches its first lines on the node (snap, F-A27). It is derived from the page's file, so a tab whose
 // only change is a snap is clean for another tab's board: it takes that board instead of showing the conflict bar. A
 // page's buf that only followed a rename edwind made (frMoved) counts the same way: ids compare as they are now.
-const noSnap: (j: string | null | undefined) => string = j => JSON.stringify(JSON.parse(j || '{}'), (k, v) => (k === 'snap' ? undefined : k === 'buf' ? frBufNow(v) : v));
-// So does a page both tabs moved to the same file (frAdopt), if this tab moved it as it was last saved and still holds it:
-// the file has that text, and only this tab's link to it is unsaved.
+const noSnap = (j: string | null | undefined): string => without(j, id => frBufNow(id, true));
+// So does a page this tab moved to its file (frAdopt) as it was last saved and still holds: the file has that text, and
+// only this tab's link to it is unsaved. The other tab moved the page to the same file, or saved before it had moved it;
+// then the page is linked to that file again, which frAdopt() finds by the page's name.
 function nothingToLose(json: string, theirs: Board): boolean {
-  if (!FR.on || SAVE.lastJson == null) return false;
+  if (!FR.on || SAVE.lastJson == null || unanswered.some(j => noSnap(j) !== noSnap(json))) return false;
   const own: Board = JSON.parse(json), was: Board = JSON.parse(SAVE.lastJson);
   for (const [id, n] of Object.entries(own.nodes)) {
     const old = was.nodes[id], other = theirs.nodes?.[id], hold = FR.hold.get(id);
     if (n.kind !== 'buffer' || !n.buf || old?.kind !== 'buffer' || old.buf || other?.kind !== 'buffer'
-      || hold?.buf !== n.buf || other.buf !== n.buf || hold.from !== frInline(old)) continue;
+      || hold?.buf !== n.buf || hold.from !== frInline(old) || (other.buf ? other.buf !== n.buf : other.name !== n.name || hold.from !== frInline(other))) continue;
     delete n.buf; delete old.text; delete old.anchors;
   }
   return noSnap(JSON.stringify(own)) === noSnap(JSON.stringify(was));
@@ -253,19 +268,33 @@ async function verifyBoard(approved?: string): Promise<void> {
     if (SAVE.pending) save();
     return;
   }
+  const served = bare(b.body!), own = unanswered.find(j => bare(JSON.parse(j)) === served);
+  if (own !== undefined) {   // this tab's own save: go on as if its answer had come
+    setBoardEtag(b.etag); SAVE.lastJson = own; unanswered.length = 0;
+    if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
+    if (SAVE.err) barClear('save'); SAVE.err = 0;
+    if (FR.hold.size) frRelease(own);
+    dbFlush(); save();
+    return;
+  }
   const json = serialize();
-  if (approved || ((saveT !== null || SAVE.pending) && json !== SAVE.lastJson && !nothingToLose(json, b.body!))) {
+  if (approved || changed() && !nothingToLose(json, b.body!)) {
     SAVE.paused = 'conflict'; return conflictBar(b.etag);
   }
   if (SAVE.paused === 'conflict') { SAVE.paused = null; barClear('conflict'); }
   clearTimeout(saveT); clearSaveTimer(); clearTimeout(SAVE.retryT);
   SAVE.pending = false;
   if (SAVE.err) barClear('save'); SAVE.err = 0;
-  boardAdopt(b.body!); setBoardEtag(b.etag);
+  // nothingToLose() took their board as one that follows the renames this tab heard of; it is made to follow them here,
+  // and saved.
+  const was = FR.on ? frFollowMoves(b.body!) : new Map<string, string>();
+  boardAdopt(b.body!); setBoardEtag(b.etag); unanswered.length = 0;
+  if (was.size) {
+    const served: Board = JSON.parse(SAVE.lastJson!);
+    for (const [id, buf] of was) { const n = served.nodes[id]; if (n?.kind === 'buffer') n.buf = buf; }
+    SAVE.lastJson = JSON.stringify(served); dirty();
+  }
   if (FR.hold.size) frRelease(SAVE.lastJson!);   // their save carries the link a page of this tab waited for
-  // nothingToLose() took their board as one that follows the renames this tab heard of; one saved by a tab that followed
-  // fewer (only the pages it had open) is made to follow them here, and saved.
-  if (FR.on) { let moved = false; for (const n of nodeList()) if (n.kind === 'buffer' && n.buf && frBufNow(n.buf) !== n.buf) { n.buf = frBufNow(n.buf); moved = true; } if (moved) dirty(); }
 }
 function prunePlaces(b: Board, gone: Set<string>) {
   if (b.treeClosed) for (const id of gone) delete b.treeClosed[id];
@@ -346,6 +375,21 @@ function sessionAttachmentChanged(a: BoardNode, b: BoardNode): boolean {
   return x == null || y == null ? x !== y : x.epoch !== y.epoch || x.host !== y.host || x.hostUrl !== y.hostUrl;
 }
 
+// What a tab keeps of its own when it takes a board: its view, its panes, and what boardAdopt() takes over piece by piece.
+const TAB_KEYS = [...VIEW_KEYS, 'v', 'boardId', 'cam', 'nodes', 'edges', 'strokes', 'shapes', 'views', 'rgBookmarks', 'fresh',
+  'treeW', 'tree', 'treeClosed', 'paneW', 'meshW', 'side', 'sideTab', 'docks', 'dockTerm', 'modeToastShown'];
+// The rest is the board's: its settings, and any field this page does not know. A tab with a setting of its own that is
+// not saved yet gets the conflict bar instead.
+function adoptSettings(b: Board): void {
+  const { theme, leader } = S, mine = S as unknown as Record<string, unknown>, theirs = b as unknown as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
+    if (k.startsWith('_') || TAB_KEYS.includes(k)) continue;
+    if (k in theirs) mine[k] = theirs[k]; else delete mine[k];
+  }
+  if (S.theme !== theme) setTheme(S.theme || 'auto');
+  if (S.leader !== leader) leaderChanged();
+}
+
 // A clean tab takes another tab's board in place: nodes, links and ink. The camera and the view stay this device's: a tab
 // inside a perspective goes back to the manual layout, takes the board, and builds its perspective again over it.
 export function boardAdopt(b: Board): void {
@@ -356,6 +400,7 @@ export function boardAdopt(b: Board): void {
     const p = perspCur(); if (p !== 'manual') { perspClear(); S.persp = 'manual'; }
     ovlHide();
     const gone = cleanBoard(b);
+    adoptSettings(b);
     if (gone.size) {
       prunePlaces(S, gone);
       OVL.ids = OVL.ids.filter(id => !gone.has(id));

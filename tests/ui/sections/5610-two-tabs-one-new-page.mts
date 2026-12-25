@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Route } from 'playwright-core';
 import { check, needsEarlier, section, sleep, until } from '../shared.mts';
-import { H, api, barOf, ctx, dpage, pageText, settled } from '../daemon.mts';
+import { H, api, barOf, boardFile, ctx, dpage, pageText, settled } from '../daemon.mts';
 
 needsEarlier('a board that an earlier section saved');   // a second tab on a brand-new board can get the conflict bar
 
@@ -75,6 +75,42 @@ await section('two tabs, one new page', async () => {
   await settled(A); await settled(B);
   await free();
 
+  // The other tab's save lands before that tab has moved the page: here an outside save that leaves the page without a file.
+  const saves = async (change: (b: Board) => void) => {
+    const now = await api('/api/board'), board: Board = await now.json(); change(board);
+    const put = await api('/api/board', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': now.headers.get('etag')! }, body: JSON.stringify(board) });
+    if (put.status !== 204) throw new Error('the outside save was refused: ' + put.status);
+  };
+  const early = async (page: string, y: number, change: (b: Board) => void) => {
+    const moved = (r: Route): boolean => r.request().method() === 'PUT' && !!r.request().postDataJSON().nodes?.[page]?.buf;
+    const ready = Promise.withResolvers<void>(), other = Promise.withResolvers<void>(), done = Promise.withResolvers<void>();
+    let refused = 0;
+    await B.route('**/api/board', async r => {
+      if (!moved(r)) return r.continue();
+      ready.resolve(); await other.promise;
+      const res = await r.fetch();
+      if (res.status() === 412) refused++;
+      await r.fulfill({ response: res });
+    });
+    for (const p of [A, ...others]) await p.route('**/api/board', async r => { if (moved(r)) await done.promise; await r.continue(); });
+    await saves(b => { b.nodes[page] = { id: page, kind: 'buffer', name: page, x: 14000, y, w: 480, h: 340, text: 'not moved yet' } as BoardNode; });
+    await ready.promise;
+    await saves(change);
+    other.resolve();
+    await until(async () => refused > 0 && (await barOf(B)).key === 'conflict' || (boardFile()!.nodes[page] as PageNode).buf, 8000);
+    const facts = { refused, bar: await barOf(B), here: await B.evaluate(id => { const n = window.__canvas.S.nodes[id] as PageNode; return { name: n.name, buf: n.buf }; }, page), served: (boardFile()!.nodes[page] as PageNode).buf };
+    if (!facts.bar.hidden && facts.bar.key === 'conflict') await B.click('#bar .acts button:text-is("Overwrite with this tab")');
+    await settled(B); done.resolve(); await settled(A);
+    await free();
+    return facts;
+  };
+  const first = await early('n84-early', 15200, b => { b.nodes[id].name = 'n84-named-outside'; });
+  check('N84: a tab that moved the page before the other tab did takes that tab\'s board without the conflict bar, and the page keeps its one file',
+    first.refused > 0 && first.served === 'notes/n84-early.md' && first.bar.key !== 'conflict' && await B.evaluate(id => window.__canvas.S.nodes[id].name === 'n84-named-outside', id), JSON.stringify(first));
+  const named = await early('n84-named', 15800, b => { b.nodes['n84-named'].name = 'n84-another-name'; });
+  check('N84: when that tab gave the page another name, the conflict bar asks, and the page keeps the file it was moved to',
+    named.refused > 0 && !named.bar.hidden && named.bar.key === 'conflict' && named.here.buf === 'notes/n84-named.md', JSON.stringify(named));
+
   const rival = 'n84-rival', kept = await clash(rival, 14600, 'n84-own-box');
   const shown = await until(async () => (await barOf(B)).key === 'conflict' && !(await barOf(B)).hidden, 8000);
   check('N84: a card that only this tab has still brings the conflict bar, and the card stays',
@@ -82,6 +118,6 @@ await section('two tabs, one new page', async () => {
   await free();
   await B.evaluate(() => { window.__canvas.SAVE.leaving = true; });
   await B.close();
-  await A.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, [id, rival]);
+  await A.evaluate(ids => { for (const id of ids) window.__canvas.removeNode(id); }, [id, 'n84-early', 'n84-named', rival]);
   await settled(A); await A.close();
 });

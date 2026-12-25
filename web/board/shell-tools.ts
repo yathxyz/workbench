@@ -7,7 +7,7 @@ import { tagFilter, tagsOf } from '../canvas/tags';
 import { ACP_BAD, adoptOrphan, agentLabel } from '../cards/agent';
 import { detachedPtys, type DetachedPty } from '../cards/session-undo';
 import { $, el, uid } from '../core/dom';
-import { activeId, childrenOf, live, nodeList, pathOf, S, TODAY } from '../core/state';
+import { activeId, childrenOf, live, nodeList, pathOf, S, today } from '../core/state';
 import { freeSpot } from '../pages/links';
 import { allHosts, fsHostId, hFetch, hostByName, hostByUrl, HOSTCONN, processHost } from '../places/filesystem';
 import { FOCUS, focusOpen } from '../places/focus';
@@ -203,7 +203,7 @@ export function registerShellTools(): void {
     { name: 'backlinks', description: 'Pages and notes that link to a title ([[Title]]): one line each with page:line and the linking text. Also the count of links out.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
       run: async ({ title }: { title: string }) => { await notesLoad(); await linksLoad(true); const e = linkEntity(title); const bl = backlinksOfTitle(e ? e.title : title); return [(e ? e.title : title) + ': ← ' + bl.length + ' in' + (e ? ', → ' + linkTargets(e).length + ' out' : ' (no page or note with this title)'), ...bl.map(b => `${b.title}:${b.line} · ${b.text.slice(0, 120)}`)].join('\n'); } },
     { name: 'journal', description: 'Open or create the journal entry for a day (YYYY-MM-DD or "today"); or step: "next" / "previous" from the open day.', inputSchema: { type: 'object', properties: { day: { type: 'string' } } },
-      run: async ({ day }: { day?: string } = {}) => { const d = (day || 'today').trim(); const r: { name?: string; title?: string; path?: string } | null = d === 'next' ? await journalStep(1) : d === 'previous' || d === 'prev' ? await journalStep(-1) : await journalOpen(d === 'today' ? TODAY : d); return r ? 'journal ' + (r.name || r.title || r.path) : 'no entry'; } },
+      run: async ({ day }: { day?: string } = {}) => { const d = (day || 'today').trim(); const r: { name?: string; title?: string; path?: string } | null = d === 'next' ? await journalStep(1) : d === 'previous' || d === 'prev' ? await journalStep(-1) : await journalOpen(d === 'today' ? today() : d); return r ? 'journal ' + (r.name || r.title || r.path) : 'no entry'; } },
   );
   AGENT_TOOLS.push(
     { name: 'host_status', description: 'Health of a host: load, memory, disk, uptime, shells, unit counts (failed names). host: a name from hosts.json (empty = the serving daemon).', inputSchema: { type: 'object', properties: { host: { type: 'string' } } },
