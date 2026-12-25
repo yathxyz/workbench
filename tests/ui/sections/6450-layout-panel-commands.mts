@@ -9,7 +9,7 @@ await section('Sessions panel is local geometry, not a session launcher', async 
     const toggle = layout.getByRole('button', { name: 'Sessions', exact: true });
     const sockets: string[] = [];
     await settled(p);
-    p.on('websocket', ws => { const path = new URL(ws.url()).pathname; if (path === '/acp' || path === '/pty') sockets.push(path); });
+    p.on('websocket', ws => { const path = new URL(ws.url()).pathname; if (path === '/acp' || path === '/pty') { const at = sockets.push(path) - 1; ws.once('framesent', f => { sockets[at] += ' ' + f.payload; }); } });
     const before = Date.now();
     await layout.locator('.layout-text textarea').first().focus();
     await p.keyboard.press('Control+c'); await p.keyboard.press('l'); await p.keyboard.press('p');

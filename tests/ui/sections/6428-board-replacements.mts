@@ -51,18 +51,21 @@ await section('Independent clients share a seed through the first-save race and 
     gate.release();
     await Promise.all(pages.map(page => page.clock.fastForward(750)));
     const writes = await Promise.all(firstWrites), codes = writes.map(r => r.status());
-    const loser = pages[codes.indexOf(412)] ?? pages[0], saved = await get();
+    const loser = pages[codes.indexOf(412)] ?? pages[0];
+    let saved = await get();
     check('The losing first PUT sees a same-board conflict, not a second board identity',
       codes.includes(204) && codes.includes(412) && !!saved.headers.get(scopeHeader) && saved.headers.get(scopeHeader) === first.headers.get(scopeHeader)
       && !!await until(() => loser.getByRole('button', { name: overwriteLabel }).isVisible(), 1000), codes);
-    const reset = await fetch(url, { method: 'PUT', headers: { Origin: info.caddy, 'Content-Type': 'application/json', 'If-Match': saved.headers.get('etag')! }, body: '{"v":0}' });
+    let reset: Response;
+    // The page that won may save again in between: the reset then reads the board again.
+    while ((reset = await fetch(url, { method: 'PUT', headers: { Origin: info.caddy, 'Content-Type': 'application/json', 'If-Match': saved.headers.get('etag')! }, body: '{"v":0}' })).status === 412) saved = await get();
     const resetBoard = await get();
     await Promise.all(pages.map(page => page.reload())); await boot();
     const resetKeys = await keys();
     check('Reset issues one new board identity for all clients rather than reusing the first seed',
       reset.status === 204 && resetBoard.headers.get('etag') !== '"empty"' && (await resetBoard.json()).v === 0
       && !!resetBoard.headers.get(scopeHeader) && resetBoard.headers.get(scopeHeader) !== first.headers.get(scopeHeader)
-      && resetKeys[0] === resetKeys[1] && resetKeys[0] !== before[0], { resetKeys, before });
+      && resetKeys[0] === resetKeys[1] && resetKeys[0] !== before[0], { status: reset.status, resetKeys, before });
     await Promise.all(pages.map(page => page.close()));
     await unlink(info.boardFile);
     const recreated = await get();
