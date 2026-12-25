@@ -1,6 +1,7 @@
 use std::thread;
 
 use serde_json::{Value, json};
+use wb_proto::hub::{Fault, FaultCode};
 
 use super::*;
 use crate::observed::Registry;
@@ -216,6 +217,34 @@ fn a_record_waits_for_its_session_of_the_hub_over_restarts_and_failures() {
     );
     assert!(!numbers.hub(&next));
     assert_eq!(starts(&reg, "c", 5, json!({})).unwrap(), "3");
+}
+
+#[test]
+fn a_session_that_the_hub_cannot_read_keeps_its_number() {
+    let f = fx();
+    f.numbers.hub(&hub("job", 5));
+    let unread = |epoch: u64| {
+        let mut s = Summary::clone(&hub("job", epoch));
+        s.fault = Some(Fault {
+            code: FaultCode::LoadFailed,
+            message: "cannot open job.jsonl".into(),
+        });
+        s
+    };
+    // Each start of the hub gives it another time of creation.
+    for epoch in [50, 60] {
+        f.numbers.hub(&unread(epoch));
+        assert_eq!(of(&f.numbers, &unread(epoch)).unwrap(), "1");
+    }
+    let (numbers, reg) = start(f.dir.path(), 70);
+    numbers.hub(&unread(60));
+    assert_eq!(of(&numbers, &unread(60)).unwrap(), "1");
+    assert_eq!(starts(&reg, "a", 71, json!({})).unwrap(), "2");
+    // Read again, it is the same one; a new session under its name is another.
+    numbers.hub(&hub("job", 5));
+    assert_eq!(of(&numbers, &hub("job", 5)).unwrap(), "1");
+    numbers.hub(&hub("job", 80));
+    assert_eq!(of(&numbers, &hub("job", 80)).unwrap(), "3");
 }
 
 #[test]
