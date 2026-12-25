@@ -30,6 +30,7 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     check('N115: only a web address is a link, outside this page', await page.$$eval('#mesh-made a', all => all.map(a => [(a as HTMLAnchorElement).href, (a as HTMLAnchorElement).target, (a as HTMLAnchorElement).rel].join())).then(l => l.join() === 'https://pages.example/maps,_blank,noopener noreferrer'));
     check('N115: they are not counted as finished agents', !/^\(/.test(await page.title()), await page.title());
     await shot(page, 'pages-and-builds');
+    check('N115: each button says whose it is', await page.$eval(inBox(1) + ' [data-command="wb-made-answered"]', e => e.getAttribute('aria-label')) === 'Answered: Two harbour maps');
     await press('#mesh-made', 'wb-made-all');
     const heads = () => page.$$eval('.made-all summary', all => all.map(s => s.textContent + ((s.parentElement as HTMLDetailsElement).open ? '' : ' folded')));
     check('N115: all by state, replaced and parked folded at the end, an unknown state by its own word', (await heads()).join() === 'Waits for you (2),Current (2),Out of date (1),Half done (1),Replaced (1) folded,Parked (1) folded', (await heads()).join());
@@ -38,13 +39,14 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     check('N115: what agents wrote is text', !await page.evaluate(() => (window as { __xss?: number }).__xss) && !await page.$('.made img'));
     await page.click('.made-all [data-state="parked"] summary');
     await shot(page, 'pages-and-builds-by-state');
+    await page.click('.made-all [data-state="outdated"] summary');
     // It was written to since the list was read: nothing is settled, and the new question shows.
     Object.assign(brain.artifacts[0]!, { question: 'Blue, grey or green?', written: true });
     await press(inBox(1), 'wb-made-answered');
     await toast(/written to since/);
     await until(async () => (await texts('#mesh-made')).some(t => /green\?/.test(t)), 8000);
     check('N115: a question that changed meanwhile is shown again', brain.settled.length === 0, JSON.stringify(brain.settled));
-    check('N115: what was unfolded stays so when the list is read again', !(await heads()).includes('Parked (1) folded'), (await heads()).join());
+    check('N115: what was folded or unfolded stays so when the list is read again', (await heads()).slice(2).join() === 'Out of date (1) folded,Half done (1),Replaced (1) folded,Parked (1)', (await heads()).join());
     await press(inBox(1), 'wb-made-answered'); await settled(2);
     await press(inBox(2), 'wb-made-not-needed'); await settled(1);
     check('N115: “Answered” and “Not needed” tell Brain, and it waits no longer', brain.settled.join() === `${id(1)} answered,${id(2)} not needed` && (await heads())[0] === 'Current (4)', brain.settled.join() + ' ' + (await heads()).join());

@@ -1121,8 +1121,10 @@ async fn what_agents_made_is_listed_and_its_owner_answers_it() {
         assert_eq!(told.recv().await.unwrap(), sent);
     }
     assert_eq!(settle(&web, &path, json!({"cursor": "11"})).await, 409);
-    let other = json!({"cursor": "12", "answer": "yes"});
-    assert_eq!(settle(&web, &path, other).await, 400);
+    for other in [json!("yes"), json!(null)] {
+        let body = json!({"cursor": "12", "answer": other});
+        assert_eq!(settle(&web, &path, body).await, 400);
+    }
     assert_eq!(settle(&web, &path, json!({})).await, 400);
     let bad = "/api/brain/artifacts/harbour";
     assert_eq!(settle(&web, bad, json!({"cursor": "12"})).await, 400);

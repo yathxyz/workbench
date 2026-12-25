@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::finished::acknowledger;
 use super::records::RecordId;
-use super::{Error, NoQuery, configured, write_body};
+use super::{Error, NoQuery, configured, present, write_body};
 use crate::AppState;
 use crate::http::{ApiQuery, Body, Param};
 
@@ -81,6 +81,7 @@ struct Settled {
     /// Of the list that showed it.
     cursor: String,
     /// What became of its question; without it the owner has only seen it.
+    #[serde(default, deserialize_with = "present")]
     answer: Option<Answer>,
 }
 

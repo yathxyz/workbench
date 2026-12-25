@@ -20,7 +20,7 @@ const TOP = 4;
 const STATES: Record<string, string> = { waits: 'Waits for you', current: 'Current', outdated: 'Out of date', unjudged: 'Not judged', replaced: 'Replaced', parked: 'Parked' };
 const FOLDED = ['replaced', 'parked'];
 let made: Made[] = [], cursor = '', more = false, failure = '', asked = 0, drawn = '', paint = () => {};
-const unfolded = new Set<string>(), busy = new Set<string>();   // states; ids
+const turned = new Set<string>(), busy = new Set<string>();   // states that the owner folded or unfolded; ids
 /** The detail pane shows all of them. */
 export let madeOpen = false;
 export function closeMade(): void { madeOpen = false; }
@@ -40,7 +40,7 @@ export async function madeLoad(): Promise<void> {
   paint();
 }
 
-const wordOf = (state: string) => STATES[state] ?? state.charAt(0).toUpperCase() + state.slice(1).replaceAll('_', ' ');
+const wordOf = (state: string) => Object.hasOwn(STATES, state) ? STATES[state]! : state.charAt(0).toUpperCase() + state.slice(1).replaceAll('_', ' ');
 const time = (r: Made) => Date.parse(r.changed_at ?? '') || 0;
 /* The date, and the time too while it is today's. */
 function dateOf(r: Made): string {
@@ -81,17 +81,18 @@ function row(r: Made): HTMLElement {
     if (session) acts.append(button('Its session', 'wb-made-session', session.id, 'Go to the session that leads this project, to answer there'));
     acts.append(button('Answered', 'wb-made-answered', r.id, 'You have answered this, in the page or in its session: it waits no longer'), button('Not needed', 'wb-made-not-needed', r.id, 'The question needs no answer any more'));
   } else if (r.news) acts.append(button('Seen', 'wb-made-seen', r.id, 'You have seen this: it leaves the news'));
+  for (const b of acts.children) b.setAttribute('aria-label', b.textContent + ': ' + name);
   if (acts.childElementCount) node.append(acts);
   return node;
 }
-/* Fills BOX anew, with the keyboard where it was. */
+/* Fills BOX anew, with the keyboard where it was; what is gone gives it to nothing that writes. */
 function refill(box: HTMLElement, ...nodes: Node[]): void {
   const e = document.activeElement as HTMLElement | null, held = box.contains(e) ? [e!.closest<HTMLElement>('[data-id]')?.dataset.id, e!.dataset.command, e!.closest<HTMLElement>('[data-state]')?.dataset.state] : null, top = box.scrollTop;
   box.replaceChildren(...nodes);
   box.scrollTop = top;
   if (!held) return;
   const [id, command, state] = held, within = id ? $(`[data-id="${CSS.escape(id)}"]`, box) : state ? $(`[data-state="${CSS.escape(state)}"]`, box) : box;
-  const same = within && (command ? $(`[data-command="${command}"]`, within) : $('a, button, summary', within));
+  const same = within && (command ? $(`[data-command="${command}"]`, within) : $('a, summary', within));
   (same ?? $('a, button', box))?.focus({ preventScroll: true });
 }
 const signature = () => JSON.stringify([made, more, failure, [...busy], new Date().toDateString(), Object.values(OBS).filter(o => o.leads && !o.endedAt).map(o => [o.id, o.leads])]);
@@ -104,7 +105,8 @@ export function madeRender(): void {
   if (now === drawn) return;
   drawn = now;
   const head = el('div', 'made-head'); head.append(el('div', 'mesh-group', 'Pages and builds')); if (made.length) head.append(all);
-  const nodes: Node[] = [head, ...top.slice(0, TOP).map(row)];
+  const rows = el('div'); rows.setAttribute('role', 'list'); rows.append(...top.slice(0, TOP).map(row));
+  const nodes: Node[] = top.length ? [head, rows] : [head];
   if (top.length > TOP) nodes.push(el('p', 'fin-why muted', `${top.length - TOP} more are new or wait for you.`));
   if (failure) { const p = el('p', 'fin-why muted', 'Pages and builds may be missing here: ' + failure); p.setAttribute('role', 'status'); nodes.push(p); }
   refill(box, ...nodes);
@@ -121,8 +123,8 @@ export function madeShown(box: HTMLElement): void {
   for (const state of order) {
     const of = made.filter(r => r.state === state).sort((a, b) => time(b) - time(a)); if (!of.length) continue;
     const group = el('details'), rows = el('div'); group.dataset.state = state;
-    group.open = !FOLDED.includes(state) || unfolded.has(state);
-    group.ontoggle = () => { if (group.open) unfolded.add(state); else unfolded.delete(state); };
+    group.open = FOLDED.includes(state) === turned.has(state);
+    group.ontoggle = () => { if (group.open === FOLDED.includes(state)) turned.add(state); else turned.delete(state); };
     rows.setAttribute('role', 'list'); rows.append(...of.map(row));
     group.append(el('summary', '', `${wordOf(state)} (${of.length})`), rows); list.append(group);
   }
@@ -140,10 +142,11 @@ async function settle(id: string, answer?: 'answered' | 'not needed'): Promise<v
     const said = await r.json().catch(() => null);
     status = r.status; why = r.ok && said ? '' : said?.error || why;
   } catch {}
-  busy.delete(id);
-  if (why) toast(status === 409 && answer ? 'It was written to since this list was read. Look at it again: ' + why : status === 404 && answer ? 'It no longer waits for you.' : why, 12000);
+  if (why) toast(status === 404 && answer ? 'It no longer waits for you.' : why, 12000);
   else if (answer === 'answered') toast('Noted. Brain keeps that you answered, not the answer itself.');
+  // Its buttons rest until the list is read again: this one is old.
   await madeLoad();
+  busy.delete(id); paint();
 }
 
 export function mountMade(ctx: ViewContext, render: () => void): void {
