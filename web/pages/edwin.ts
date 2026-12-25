@@ -847,21 +847,22 @@ export function frAnchors(n: PageNode): PageAnchor[] {
 function frForgetLocalAnchor(aid: string) { FR.localAnchors[aid]?.mark?.release(); delete FR.localAnchors[aid]; }
 function frForgetLocalAnchors(b: EdwinBuffer) { for (const [aid, a] of Object.entries(FR.localAnchors)) if (a.buf === b.id && (b.meta.anchors as PageAnchor[]).some(x => x.id === aid)) frForgetLocalAnchor(aid); }
 // A shared anchor at POS of N's page: known locally at once (ink and ref cards draw from it), confirmed by meta.
-// REFUSED: the caller goes on without the anchor when edwind does not keep it, or goes away before it does.
-export function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string, refused?: () => void): string {
+// KEPT: called once edwind has it; without it when edwind does not keep it, or goes away before it does.
+export function frAnchorAdd(n: PageNode, pos: number, label: string | null, id?: string, kept?: () => void): string {
   const aid = id || uid('a');
   FR.localAnchors[aid] = { buf: n.buf!, pos, label: label || undefined, mark: frBufOf(n)?.marker(pos, 'after') };
-  const kept = frAnchorKeep(n, aid);
-  (refused ? frUnlessDown(kept) : kept).then(ok => { if (refused && !ok) throw new Error('edwind is not connected'); frOverlays(n.id); })
-    .catch(e => { refused?.(); frForgetLocalAnchor(aid); toast((refused ? 'The ink stays on the card, not on its line: ' : 'Anchor not set: ') + (e?.message || e)); });
+  const asked = frAnchorKeep(n, aid);
+  (kept ? frUnlessDown(asked) : asked).then(ok => { if (kept && !ok) throw new Error('edwind is not connected'); kept?.(); frOverlays(n.id); })
+    .catch(e => { frForgetLocalAnchor(aid); toast((kept ? 'The ink stays on the card, not on its line: ' : 'Anchor not set: ') + (e?.message || e)); });
   frOverlays(n.id);
   return aid;
 }
 // edwind takes an anchor's place as one in the text it has, so it is told once it has every word of this tab.
 async function frAnchorKeep(n: PageNode, aid: string): Promise<boolean> {
   const a = FR.localAnchors[aid], b = await frWhenBuf(n); if (!b) return false;
-  while (b.inflight || b.queue?.length) await new Promise(r => setTimeout(r, 200));
-  if (FR.localAnchors[aid] !== a || frBufOf(n) !== b) return false;
+  const wanted = () => FR.localAnchors[aid] === a && frBufOf(n) === b;
+  while (wanted() && (b.inflight || b.queue?.length)) await new Promise(r => setTimeout(r, 200));
+  if (!wanted()) return false;
   await FR.Ed!.sync.anchorAdd(a.buf, a.mark?.pos ?? a.pos, a.label ?? null, aid);
   return true;
 }

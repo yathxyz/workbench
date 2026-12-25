@@ -40,9 +40,9 @@ await section('Ink drawn on a page while edwind is away', async () => {
     id = await p.evaluate(() => window.__canvas.addNode({ kind: 'buffer', name: 'n94-page', x: 25000, y: 21000, w: 480, h: 340, text: 'line one\nline two\nline three\nline four\n' }).id);
     const buf = await until(() => p.evaluate(id => (window.__canvas.S.nodes[id] as PageNode).buf || null, id), 15000) as string;
     await settled(p); await show(p, id);
-    const near = await draw(p, id, 0); await settled(p);
-    const connected = await until(async () => await drawn(p, near) === 1);
-    check('N94: ink drawn on a line while edwind is there is shown', connected, JSON.stringify(await facts(p, id, near)));
+    const near = await draw(p, id, 0), at = await place(p, near);
+    const connected = await until(async () => (await facts(p, id, near)).stroke?.aid && await drawn(p, near) === 1); await settled(p);
+    check('N94: ink drawn on a line while edwind is there is shown and belongs to the line', connected && same(at, await place(p, near)) && !!boardFile()!.strokes!.find(s => s.id === near)?.aid, JSON.stringify({ at, now: await place(p, near), ...await facts(p, id, near) }));
 
     await stop(); const gone = await offline(p);
     const later = await draw(p, id, 2); await sleep(1500);
@@ -57,7 +57,7 @@ await section('Ink drawn on a page while edwind is away', async () => {
     // edwind refuses an anchor.
     await p.evaluate(() => { const sync = window.Ed.sync, add = sync.anchorAdd; sync.anchorAdd = () => { sync.anchorAdd = add; return new Promise((_, no) => setTimeout(() => no(new Error('refused')), 500)); }; });
     const refused = await draw(p, id, 1), first = await place(p, refused);
-    await until(async () => !(await facts(p, id, refused)).stroke?.aid); await settled(p);
+    await until(async () => (await facts(p, id, refused)).toast?.includes('not on its line')); await settled(p);
     const kept = boardFile()!.strokes!.find(s => s.id === refused);
     check('N94: ink whose anchor edwind refuses stays where it was drawn', !!kept && kept.owner === id && !kept.aid && same(first, await place(p, refused)), JSON.stringify({ first, now: await place(p, refused), ...await facts(p, id, refused) }));
 
@@ -77,13 +77,22 @@ await section('Ink drawn on a page while edwind is away', async () => {
 
     // The tab is loaded again before edwind is back.
     await stop(); await offline(p);
-    const lost = await draw(p, id, 3); await sleep(500); const seen = await drawn(p, lost); await settled(p);
+    const lost = await draw(p, id, 3); await sleep(500); const seen = await drawn(p, lost) === 1 ? await place(p, lost) : null; await settled(p);
     await p.reload(); await booted(p);
+    await p.evaluate(id => window.__canvas.jumpNode(window.__canvas.S.nodes[id], 1), id); await sleep(700);
+    const without = await until(async () => await drawn(p, lost) === 1, 3000) ? await place(p, lost) : null;
     await start(); await online(p); await show(p, id);
-    const reloaded = await until(async () => await drawn(p, lost) === 1, 3000);
+    const reloaded = await until(async () => await drawn(p, lost) === 1, 3000) ? await place(p, lost) : null;
     await shot(p, 'ink-offline-reload');
-    check('N94: ink drawn while edwind was away is still shown after the page is loaded again', seen === 1 && reloaded,
-      JSON.stringify({ 'shown before': seen, 'shown after': await drawn(p, lost), 'on the board file': boardFile()!.strokes!.some(s => s.id === lost), others: [await drawn(p, near), await drawn(p, later)], file: fs.readFileSync(path.join(H.notesDir, buf), 'utf8'), ...await facts(p, id, lost) }));
+    check('N94: ink drawn while edwind was away is still shown after the page is loaded again, before edwind is back and after', same(seen, without) && same(seen, reloaded),
+      JSON.stringify({ seen, without, reloaded, 'on the board file': boardFile()!.strokes!.some(s => s.id === lost), others: [await drawn(p, near), await drawn(p, later)], file: fs.readFileSync(path.join(H.notesDir, buf), 'utf8'), ...await facts(p, id, lost) }));
+    // The page is loaded again before edwind has answered for the anchor.
+    await p.evaluate(() => { window.Ed.sync.anchorAdd = () => new Promise(() => {}); });
+    const waiting = await draw(p, id, 1); await settled(p);
+    const early = boardFile()!.strokes!.find(s => s.id === waiting);
+    await p.reload(); await booted(p); await online(p); await show(p, id);
+    check('N94: ink whose anchor edwind has not confirmed is on the board without it, and is shown after the page is loaded again', !!early && early.owner === id && !early.aid && !!await until(async () => await drawn(p, waiting) === 1, 3000),
+      JSON.stringify({ early: early && { owner: early.owner === id, aid: early.aid }, drawn: await drawn(p, waiting), ...await facts(p, id, waiting) }));
   } finally {
     await start(); await online(p);
     await p.evaluate(id => { if (id) window.__canvas.removeNode(id); }, id);
