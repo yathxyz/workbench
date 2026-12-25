@@ -32,6 +32,8 @@ await section('A shape in the hand while another device saves', async () => {
     await p.locator('textarea.text-edit').waitFor(); await p.keyboard.type('Plan for the week');
     await theirSave();
     const open = await p.locator('textarea.text-edit').inputValue();
+    const asks = await p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+    check('N95: closing the page asks while a label has words that are not on the board', asks);
     await p.keyboard.press('Escape'); await p.locator('textarea.text-edit').waitFor({ state: 'detached' }); await settled(p);
     check('N95: a label typed while another device saves is put on its shape', open === 'Plan for the week' && onDisk('rect')[0]?.text === open,
       JSON.stringify({ open, here: (await mine('rect'))[0]?.text, 'board file': onDisk('rect')[0]?.text, bar: await barOf(p) }));
@@ -60,6 +62,36 @@ await section('A shape in the hand while another device saves', async () => {
       await p.keyboard.press('Escape'); await p.locator('textarea.text-edit').waitFor({ state: 'detached' });
     }
     check('N95: a double click on a shape opens its label', opened.every(t => t === 'Plan for the week'), JSON.stringify(opened));
+
+    // The other device changes a label that is open here.
+    const text = () => onDisk('rect')[0]?.text;
+    const both = async (typed: string, theirs: string) => {
+      await p.evaluate(id => window.L.call('wb-shape-edit-text', [id]), rect.id); await p.locator('textarea.text-edit').waitFor();
+      if (typed) await p.keyboard.type(typed);
+      await settled(p); await until(async () => await other.evaluate(() => window.__canvas.BOARD_ETAG) === await p.evaluate(() => window.__canvas.BOARD_ETAG));
+      await other.evaluate(({ id, theirs }) => { const C = window.__canvas; C.S.shapes.find((s: Shape) => s.id === id)!.text = theirs; C.dirty(); }, { id: rect.id, theirs });
+      await until(async () => (await mine('rect'))[0].text === theirs);
+      await p.keyboard.press('Escape'); await p.locator('textarea.text-edit').waitFor({ state: 'detached' }); await sleep(700); await settled(p);
+      return { here: (await mine('rect'))[0].text, 'board file': text(), toast: await p.locator('#toast').textContent() };
+    };
+    const untouched = await both('', 'Named over there');
+    check('N95: closing a label without typing leaves the other device\'s label', untouched['board file'] === 'Named over there' && untouched.here === 'Named over there', JSON.stringify(untouched));
+    const clash = await both('Named here', 'Named there again');
+    check('N95: when both changed the label, the one typed here is kept and a message shows the other', clash['board file'] === 'Named here' && !!clash.toast?.includes('Named there again'), JSON.stringify(clash));
+
+    // The browser takes the pointer away in the middle of a gesture; another pointer moves meanwhile.
+    await p.evaluate(() => window.addEventListener('pointerdown', e => { document.body.dataset.pointer = String(e.pointerId); }, true));
+    const pointer = (type: string, other = false) => p.evaluate(({ type, other }) => document.querySelector('#viewport')!.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: Number(document.body.dataset.pointer) + (other ? 50 : 0), clientX: 30, clientY: 30 })), { type, other });
+    const b = (await p.locator(`.shape[data-id="${rect.id}"]`).boundingBox())!, x0 = (await mine('rect'))[0].x!;
+    await p.mouse.move(b.x + 60, b.y + 40); await p.mouse.down(); await p.mouse.move(b.x + 100, b.y + 40, { steps: 3 });
+    await pointer('pointermove', true); await pointer('pointerup', true); const steady = (await mine('rect'))[0].x!;
+    await pointer('pointercancel'); const back = (await mine('rect'))[0].x!;
+    await p.mouse.move(b.x + 160, b.y + 90, { steps: 3 }); await p.mouse.up(); await sleep(700); await settled(p);
+    check('N95: a drag follows only its own pointer, and goes back when the browser cancels it', Math.round(steady - x0) === 40 && back === x0 && onDisk('rect')[0].x === x0, JSON.stringify({ x0, steady, back, 'board file': onDisk('rect')[0].x }));
+    await p.evaluate(() => window.__canvas.setTool('diamond'));
+    await p.mouse.move(700, 300); await p.mouse.down(); await p.mouse.move(800, 360, { steps: 3 }); const begun = (await mine('diamond')).length;
+    await pointer('pointercancel'); await p.mouse.move(900, 400, { steps: 3 }); await p.mouse.up(); await sleep(700); await settled(p);
+    check('N95: a new shape goes away when the browser cancels its gesture', begun === 1 && !(await mine('diamond')).length && !onDisk('diamond').length, JSON.stringify({ begun, here: await mine('diamond') }));
 
     await sleep(1000); await settled(p); await settled(other);   // a save still due here would carry the half-drawn shape
     await p.evaluate(() => window.__canvas.setTool('ellipse'));

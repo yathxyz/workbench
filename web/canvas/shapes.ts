@@ -219,7 +219,8 @@ export function startShape(ev: PointerEvent) {
   viewport.setPointerCapture(pid);
   const s = { id: uid('sh'), type: tool, color: inkColor, x: p0.x, y: p0.y, w: 1, h: 1 } as Shape; s.seed = hashSeed(s.id);
   if (tool === 'arrow') { Object.assign(s, { x1: p0.x, y1: p0.y, x2: p0.x, y2: p0.y }); const hit = bindTarget(p0.x, p0.y); if (hit) s.a = { id: hit.id, dx: p0.x - hit.x!, dy: p0.y - hit.y! }; }
-  const hold = () => { const at = S.shapes.findIndex(x => x.id === s.id); if (at < 0) S.shapes.push(s); else S.shapes[at] = s; };
+  const place = () => S.shapes.findIndex(x => x.id === s.id);
+  const hold = () => { const at = place(); if (at < 0) S.shapes.push(s); else S.shapes[at] = s; };
   hold();
   const mv = (e: PointerEvent) => {
     if (e.pointerId !== pid) return;
@@ -229,10 +230,18 @@ export function startShape(ev: PointerEvent) {
     else { s.x = Math.min(p0.x, p.x); s.y = Math.min(p0.y, p.y); s.w = Math.abs(p.x - p0.x); s.h = Math.abs(p.y - p0.y); if (e.shiftKey) s.w = s.h = Math.max(s.w, s.h); }
     renderShapes();
   };
+  const off = () => {
+    viewport.removeEventListener('pointermove', mv); viewport.removeEventListener('pointerup', up);
+    viewport.removeEventListener('pointercancel', cancel); viewport.removeEventListener('lostpointercapture', cancel);
+  };
+  const cancel = (e: PointerEvent) => {
+    if (e.pointerId !== pid) return;
+    off(); const at = place(); if (at >= 0) S.shapes.splice(at, 1);
+    renderShapes(); dirty();   // a save in between can have taken it along
+  };
   const up = (e: PointerEvent) => {
     if (e.pointerId !== pid) return;
-    viewport.removeEventListener('pointermove', mv); viewport.removeEventListener('pointerup', up);
-    hold();
+    off(); hold();
     if (s.type === 'arrow') {
       if (Math.hypot(s.x2! - s.x1!, s.y2! - s.y1!) < 8) s.x2 = s.x1! + 120;
       const hit = bindTarget(s.x2!, s.y2!, s.a?.id); if (hit) s.b = { id: hit.id, dx: s.x2! - hit.x!, dy: s.y2! - hit.y! };
@@ -240,6 +249,12 @@ export function startShape(ev: PointerEvent) {
     selShape = s.id; renderShapes(); setTool('select'); dirty();
   };
   viewport.addEventListener('pointermove', mv); viewport.addEventListener('pointerup', up);
+  viewport.addEventListener('pointercancel', cancel); viewport.addEventListener('lostpointercapture', cancel);
+}
+// A label is open with words that are not on the board.
+export function labelUnsaved(): boolean {
+  const ta = document.querySelector<HTMLTextAreaElement>('textarea.text-edit');
+  return !!ta && ta.value.trim() !== ta.defaultValue.trim();
 }
 export function editShapeText(s: Shape) {
   const ta = document.createElement('textarea'); ta.className = 'text-edit'; ta.setAttribute('aria-label', 'Shape label');
@@ -248,15 +263,18 @@ export function editShapeText(s: Shape) {
   const wx = e ? (e.x1 + e.x2) / 2 - 90 : s.x!, wy = e ? (e.y1 + e.y2) / 2 - 24 : s.y!;
   const p = w2s(wx, wy), r = viewport.getBoundingClientRect(), z = cam().z;
   Object.assign(ta.style, { left: r.left + p.x + 'px', top: r.top + p.y + 'px', width: Math.max(180, (s.w || 180) * z) + 'px', height: Math.max(44, (s.type === 'text' ? s.h : Math.min(s.h || 60, 90)) * z) + 'px', fontSize: clamp(20 * z, 13, 32) + 'px' });
-  ta.value = s.text || ''; document.body.append(ta); ta.focus(); ta.select();
+  ta.defaultValue = s.text || ''; document.body.append(ta); ta.focus(); ta.select();
   ta.addEventListener('blur', () => {
     ta.remove();
-    const text = ta.value.trim(), now = shapeNow(s.id);
-    if (!now) { if (text && text !== s.text) toast('The shape is gone from the board. Its text was: ' + text, 15000); return; }
+    const text = ta.value.trim(), was = ta.defaultValue.trim(), now = shapeNow(s.id);
+    if (!now) { if (text && text !== was) toast('The shape is gone from the board. Its text was: ' + text, 15000); return; }
+    if (text === was && (text || now.text || now.type !== 'text')) return;   // nothing typed: the label can be another device's by now
     if (now.type === 'text' && !text) {
       if (now.text) requestRemoveShape(now.id); else { removeGeometry([], [now]); dirty(); }   // cancel an unfinished label
       return;
     }
+    const theirs = (now.text || '').trim();
+    if (theirs !== was && theirs !== text) toast('Another device changed this label too. Its text was: ' + (theirs || '(none)'), 15000);
     now.text = text; if (now.type === 'text') fitText(now);
     renderShapes(); dirty();
   }, { once: true });
@@ -279,7 +297,7 @@ export function registerShapes(): void {
     const s = shapeNow(g.dataset.id!); if (!s) return;
     // The pressed element stays in place until the pointer moves: a new one would take the click and the double click.
     selShape = s.id; for (const e of shapesSvg.children) e.classList.toggle('sel', e === g);
-    const sx = ev.clientX, sy = ev.clientY, z = cam().z, o = { ...s }, resizing = (ev.target as SVGElement).dataset.handle;
+    const pid = ev.pointerId, sx = ev.clientX, sy = ev.clientY, z = cam().z, o = { ...s }, resizing = (ev.target as SVGElement).dataset.handle;
     let to: { dx: number; dy: number } | null = null;
     const put = () => {
       const s = shapeNow(o.id); if (!to || !s) return;
@@ -290,11 +308,17 @@ export function registerShapes(): void {
       renderShapes();
     };
     const mv = (e: PointerEvent) => {
+      if (e.pointerId !== pid) return;
       if (!to && Math.hypot(e.clientX - sx, e.clientY - sy) < 3) return;   // a hand that is not quite still
       to = { dx: (e.clientX - sx) / z, dy: (e.clientY - sy) / z }; put();
     };
-    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); put(); dirty(); };
-    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== pid) return;
+      window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      if (to && e.type === 'pointercancel') to = { dx: 0, dy: 0 };   // the browser took the pointer: back to where it was
+      put(); dirty();
+    };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   });
   shapesSvg.addEventListener('dblclick', (ev: MouseEvent) => {
     const g = (ev.target as Element).closest('.shape') as SVGElement | null; if (!g) return;

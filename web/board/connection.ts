@@ -7,6 +7,7 @@ import { PLACE } from '../canvas/nodes';
 import { ACP_BAD, ACP_FOLD_CHOICES, AcpBackend, acpButton } from '../cards/agent';
 import { dbFlush } from '../cards/artifact';
 import { PtyBackend } from '../cards/terminal';
+import { labelUnsaved } from '../canvas/shapes';
 import { $, clipboardHeld, el } from '../core/dom';
 import { activeId, HUB_STARTED, live, nodeList, S, setHubStarted } from '../core/state';
 import { appPath } from '../core/urls';
@@ -271,6 +272,7 @@ export function registerConnection(): void {
     // One line for each part of the page that can lose something.
     const lost = frWarnBeforeUnload(leaving)
       || keptWarnBeforeUnload()
+      || labelUnsaved()
       || (!leaving && unsavedWork());
     if (lost) { e.preventDefault(); e.returnValue = ''; }
   });
