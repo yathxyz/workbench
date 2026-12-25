@@ -192,6 +192,12 @@ class PromptState {
       promptEntry({ text: submission.text, source: submission.source }, submission.target ?? target, 'uncertain', submission.id));
     return { ...body, target, submissionId, outbox: outbox.length ? outbox : undefined };
   }
+  // Takes ENTRY out to be edited; KEEP puts away what the composer holds.
+  take(entry: PromptEntry, keep: () => void): boolean {
+    if (this.composerLocked || !this.outbox.includes(entry) || !samePromptTarget(entry.target, this.card.target())) return false;
+    this.pausePromptQueue(); keep(); this.replacePromptEntry(entry);
+    return true;
+  }
   draftEdited(retain = false) {
     const submission = this.submission, target = submission?.target ?? this.card.target();
     if (retain && submission && target) this.outbox = [...this.outbox,
@@ -607,8 +613,8 @@ export class AcpBackend implements CardBackend {
       if (entry.reason) row.append(el('div', '', entry.reason));
       if (samePromptTarget(target, entry.target) && (entry.state === 'draft' || entry.state === 'queued'))
         actions.append(promptButton('Open draft', () => {
-          if (!this.hasPromptEntries() || this.outboxRoot !== root || this.prompts.composerLocked || !this.prompts.outbox.includes(entry) || !samePromptTarget(entry.target, this.promptTarget())) return;
-          this.pausePromptQueue(); this.storeComposer(this.draftTarget ?? entry.target, 'draft'); this.prompts.replacePromptEntry(entry);
+          if (!this.hasPromptEntries() || this.outboxRoot !== root ||
+              !this.prompts.take(entry, () => this.storeComposer(this.draftTarget ?? entry.target, 'draft'))) return;
           this.restoreComposer({ ...entry.body, target: entry.target });
           root.remove(); this.outboxRoot = undefined; this.outboxPaint = undefined;
           this.schedule(); this.L.ta.focus();
