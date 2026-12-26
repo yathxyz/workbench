@@ -787,10 +787,15 @@ fn a_codex_thread_without_a_file_leaves_no_row_when_it_ends_without_a_tool() {
     let worker = json!({"agent_id": "a1", "agent_type": "explorer"});
     let file = json!({"transcript_path": "/home/alice/.codex/sessions/s.jsonl"});
     let used = || ("PreToolUse", shell());
+    // A call that is never reported as over, and more events than a record keeps.
+    let long_ago = [used()]
+        .into_iter()
+        .chain((0..OBS_TAIL).map(|_| ("Stop", json!({}))));
     // The events between its prompt and its end, and whether its row stays.
-    let rows: [(&str, Events, bool); 5] = [
+    let rows: [(&str, Events, bool); 6] = [
         ("codex", vec![], false),
         ("codex", vec![used()], true),
+        ("codex", long_ago.collect(), true),
         ("codex", vec![used(), ("PostToolUse", shell())], true),
         ("codex", vec![("SubagentStart", worker)], true),
         ("codex", vec![("Stop", file)], true),
