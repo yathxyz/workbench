@@ -12,7 +12,8 @@ use serde::Serialize;
 use wb_proto::hub::{Kind, ManagedWorktree, Summary};
 
 pub const TTL: Duration = Duration::from_secs(3);
-const READ_MAX: u64 = 8 << 10;
+/// A `config` has a section for each branch, so it grows with them.
+const READ_MAX: u64 = 256 << 10;
 const CACHE_MAX: usize = 256;
 const TEXT_MAX: usize = 2048;
 

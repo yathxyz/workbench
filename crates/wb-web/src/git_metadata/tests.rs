@@ -131,6 +131,20 @@ fn worktree_of_bare_repository() {
 }
 
 #[test]
+fn a_config_with_many_branches_still_names_the_repository() {
+    let (_tmp, root) = checkout();
+    let branch =
+        |n| format!("[branch \"topic-{n}\"]\n\tremote = origin\n\tmerge = refs/heads/topic-{n}\n");
+    let branches: String = (0..2_000).map(branch).collect();
+    assert!(branches.len() > 100 << 10);
+    let origin = "[remote \"origin\"]\nurl = https://host/owner/name.git\n";
+    write(&root.join(".git/config"), branches + origin);
+    let m = derive(&root).unwrap();
+    assert_eq!(m.repo.as_deref(), Some("owner/name"));
+    assert_eq!(m.branch.as_deref(), Some("main"));
+}
+
+#[test]
 fn unreadable_invalid_oversized_and_special_files_fail_closed() {
     let (_tmp, root) = checkout();
     let nested = root.join("src/deep/.git");
