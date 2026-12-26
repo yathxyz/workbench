@@ -1841,6 +1841,7 @@ The hook names the project that the session leads as `project`, and sends each p
 - on the registry's own host, a record with a `pid` whose `/proc/<pid>/stat` is gone or has another start time ends `process_gone`;
 - a record silent for `OBS_SILENT_END` ends `silent`, unless it is a top-level one of the registry's own host whose process lives;
 - a `start` from the same host, harness, pid and start time as another live top-level record ends that one `replaced`, except for `codex`: its app runs all threads in one process, and its terminal can too, and nothing in a `start` tells a thread beside the others from one in place of the last. Codex reports the end of each thread itself: when the app closes, and about a minute after a thread at rest was left, as with `/new` and `/clear`;
+- a top-level `codex` record that ends without ever having had a `transcriptPath`, a tool call or a subagent is dropped at once: Codex keeps no file of a temporary thread, and its app starts such threads for small jobs of its own;
 - ending a top-level record ends its same-session subagents `parent_ended`, not any separate sessions that named it as their parent;
 - any event other than `end` makes an ended record live again;
 - the result of a Claude Code `TaskStop` call ends the helper it names, for which no hook comes; the helpers below that one run on, and so do their records;

@@ -478,6 +478,9 @@ struct Facts {
     /// The name is the one its harness or its owner gave it: nothing weaker replaces it.
     #[serde(default)]
     named: bool,
+    /// It began a call, which may never have been reported as over.
+    #[serde(default)]
+    called: bool,
     /// The type is the harness's own. A reporter may send what a worker is for in the
     /// type's place, so once the type is known no event replaces it.
     #[serde(default)]
@@ -940,7 +943,9 @@ impl Inner {
         false
     }
 
-    /// Ends the live record `key`, and with a top-level one its live subagents.
+    /// Ends the live record `key`, and with a top-level one its live subagents. A thread
+    /// that Codex kept no file of and that used no tool is dropped with that: its app
+    /// starts such ones for itself, for a title or the like.
     fn end(&mut self, key: &str, reason: EndReason, at: u64) {
         let Some(e) = self.records.get_mut(key).filter(|e| e.is_live()) else {
             return;
@@ -954,8 +959,12 @@ impl Inner {
         e.facts.asks.clear();
         e.refresh();
         let top = e.s.is_top_level();
+        let worked = e.facts.called || e.s.counts.tools + e.s.counts.subagents > 0;
+        let passing = top && e.s.harness == "codex" && e.s.transcript_path.is_none() && !worked;
         self.touch(key);
-        if top {
+        if passing {
+            self.drop_record(key);
+        } else if top {
             let prefix = format!("{key}/");
             let children: Vec<String> = self
                 .records
@@ -1098,6 +1107,7 @@ impl Inner {
                 s.doing = None;
             }
             ObsKind::ToolStart => {
+                e.facts.called = true;
                 if let Some(t) = &ev.tool {
                     let (tool, label) = (t.name.clone(), ev.doing.clone());
                     e.facts.work.start(ev.call, tool, label, at);
