@@ -749,13 +749,18 @@ fn codex_threads_in_one_process_live_side_by_side() {
         "helper",
         T0 + 4,
         "UserPromptSubmit",
-        json!({"prompt": "A title"}),
+        json!({"prompt": "A title", "transcript_path": null}),
     );
     assert_eq!(is("long"), (State::Running, None));
     assert_eq!(is("second"), (State::Idle, None));
     assert_eq!(is("helper"), (State::Running, None));
 
-    send("helper", T0 + 5, "SessionEnd", json!({"reason": "other"}));
+    send(
+        "helper",
+        T0 + 5,
+        "SessionEnd",
+        json!({"reason": "other", "transcript_path": null}),
+    );
     send(
         "second",
         T0 + 6,
@@ -763,7 +768,7 @@ fn codex_threads_in_one_process_live_side_by_side() {
         json!({"last_assistant_message": "Done."}),
     );
     f.reg.sweep(T0 + 7);
-    assert_eq!(is("helper"), (State::Exited, Some(EndReason::SessionEnd)));
+    assert!(f.reg.list().iter().all(|s| s.session_id != "helper"));
     assert_eq!(is("long"), (State::Running, None));
     assert_eq!(is("second"), (State::Done, None));
 
@@ -774,6 +779,42 @@ fn codex_threads_in_one_process_live_side_by_side() {
     f.reg.sweep(T0 + 9);
     assert_eq!(is("second"), (State::Exited, Some(EndReason::SessionEnd)));
     assert_eq!(is("long"), (State::Exited, Some(EndReason::ProcessGone)));
+}
+
+#[test]
+fn a_codex_thread_without_a_file_leaves_no_row_when_it_ends_without_a_tool() {
+    let shell = || json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    let worker = json!({"agent_id": "a1", "agent_type": "explorer"});
+    let file = json!({"transcript_path": "/home/alice/.codex/sessions/s.jsonl"});
+    let used = || ("PreToolUse", shell());
+    // The events between its prompt and its end, and whether its row stays.
+    let rows: [(&str, Events, bool); 5] = [
+        ("codex", vec![], false),
+        ("codex", vec![used()], true),
+        ("codex", vec![used(), ("PostToolUse", shell())], true),
+        ("codex", vec![("SubagentStart", worker)], true),
+        ("codex", vec![("Stop", file)], true),
+    ];
+    let other = [("claude", vec![], true)];
+    for (harness, events, stays) in rows.into_iter().chain(other) {
+        let f = fx();
+        let send = |hook: &str, extra: &Value| {
+            let mut ev = codex("s1", T0, hook, json!({"transcript_path": null}));
+            ev["harness"] = json!(harness);
+            let extra = extra.as_object().unwrap().clone();
+            ev["payload"].as_object_mut().unwrap().extend(extra);
+            f.reg.ingest(HOST, ev, NOW).unwrap();
+        };
+        let known = || f.reg.list().iter().any(|s| s.session_id == "s1");
+        send("SessionStart", &json!({"source": "startup"}));
+        send("UserPromptSubmit", &json!({"prompt": "A title"}));
+        for (hook, extra) in &events {
+            send(hook, extra);
+        }
+        assert!(known(), "{harness} {events:?} while it runs");
+        send("SessionEnd", &json!({"reason": "other"}));
+        assert_eq!(known(), stays, "{harness} {events:?}");
+    }
 }
 
 #[test]

@@ -940,7 +940,9 @@ impl Inner {
         false
     }
 
-    /// Ends the live record `key`, and with a top-level one its live subagents.
+    /// Ends the live record `key`, and with a top-level one its live subagents. A thread
+    /// that Codex kept no file of and that used no tool is dropped with that: its app
+    /// starts such ones for itself, for a title or the like.
     fn end(&mut self, key: &str, reason: EndReason, at: u64) {
         let Some(e) = self.records.get_mut(key).filter(|e| e.is_live()) else {
             return;
@@ -954,8 +956,13 @@ impl Inner {
         e.facts.asks.clear();
         e.refresh();
         let top = e.s.is_top_level();
+        let worked = e.s.counts.tools + e.s.counts.subagents > 0
+            || e.s.tail.iter().any(|l| l.kind == ObsKind::ToolStart);
+        let passing = top && e.s.harness == "codex" && e.s.transcript_path.is_none() && !worked;
         self.touch(key);
-        if top {
+        if passing {
+            self.drop_record(key);
+        } else if top {
             let prefix = format!("{key}/");
             let children: Vec<String> = self
                 .records
