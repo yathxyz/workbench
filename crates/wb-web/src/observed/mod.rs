@@ -1193,7 +1193,10 @@ impl Inner {
         let Some(e) = self.records.get_mut(&key) else {
             return;
         };
-        let replaces = (ev.kind == ObsKind::Start && e.s.is_top_level())
+        // Codex holds several threads side by side in one process, and says itself when one
+        // of them is over.
+        let alone = harness != "codex";
+        let replaces = (alone && ev.kind == ObsKind::Start && e.s.is_top_level())
             .then(|| e.s.pid.zip(e.facts.pid_start))
             .flatten();
         self.touch(&key);

@@ -688,6 +688,124 @@ fn a_start_from_the_same_process_replaces_the_session() {
 }
 
 #[test]
+fn a_replaced_session_that_reports_again_is_live() {
+    let f = fx();
+    let send = |sid: &str, at: u64, hook: &str| {
+        f.reg
+            .ingest(HOST, claude(sid, at, hook, json!({})), NOW)
+            .unwrap();
+    };
+    send("s1", T0, "SessionStart");
+    send("s2", T0 + 1, "SessionStart");
+    assert_eq!(top(&f.reg).end_reason, Some(EndReason::Replaced));
+    // Its own end comes late and changes nothing.
+    send("s1", T0 + 2, "SessionEnd");
+    let s1 = top(&f.reg);
+    assert_eq!(
+        (s1.end_reason, s1.ended_at),
+        (Some(EndReason::Replaced), Some(T0 + 1))
+    );
+    send("s1", T0 + 3, "UserPromptSubmit");
+    let s1 = top(&f.reg);
+    assert_eq!((s1.end_reason, s1.state), (None, State::Running));
+    assert_eq!(by_key(&f.reg, "devbox/claude/s2").ended_at, None);
+}
+
+/// The events of Codex 0.179.0 and 0.180.0-alpha.5, as both gave them to a hook: the app
+/// (`codex app-server`) and the terminal each run all their threads in one process, a
+/// start says "startup" for a new thread in both, and `SessionEnd` comes for each thread.
+fn codex(sid: &str, at: u64, hook: &str, extra: Value) -> Value {
+    let mut ev = claude(sid, at, hook, extra);
+    ev["harness"] = json!("codex");
+    ev
+}
+
+#[test]
+fn codex_threads_in_one_process_live_side_by_side() {
+    let f = fx();
+    f.process(PID, START);
+    let send = |sid: &str, at: u64, hook: &str, extra: Value| {
+        f.reg
+            .ingest(HOST, codex(sid, at, hook, extra), NOW)
+            .unwrap();
+    };
+    let is = |sid: &str| {
+        let s = by_key(&f.reg, &format!("devbox/codex/{sid}"));
+        (s.state, s.end_reason)
+    };
+    let startup = || json!({"source": "startup"});
+    send("long", T0, "SessionStart", startup());
+    send(
+        "long",
+        T0 + 1,
+        "UserPromptSubmit",
+        json!({"prompt": "Build it"}),
+    );
+    send("second", T0 + 2, "SessionStart", startup());
+    // The app asks for a title in a short thread of its own.
+    let helper = json!({"source": "startup", "transcript_path": null});
+    send("helper", T0 + 3, "SessionStart", helper);
+    send(
+        "helper",
+        T0 + 4,
+        "UserPromptSubmit",
+        json!({"prompt": "A title"}),
+    );
+    assert_eq!(is("long"), (State::Running, None));
+    assert_eq!(is("second"), (State::Idle, None));
+    assert_eq!(is("helper"), (State::Running, None));
+
+    send("helper", T0 + 5, "SessionEnd", json!({"reason": "other"}));
+    send(
+        "second",
+        T0 + 6,
+        "Stop",
+        json!({"last_assistant_message": "Done."}),
+    );
+    f.reg.sweep(T0 + 7);
+    assert_eq!(is("helper"), (State::Exited, Some(EndReason::SessionEnd)));
+    assert_eq!(is("long"), (State::Running, None));
+    assert_eq!(is("second"), (State::Done, None));
+
+    // The app closes: a thread says so, or its process is gone.
+    send("second", T0 + 8, "SessionEnd", json!({"reason": "other"}));
+    assert_eq!(is("long"), (State::Running, None));
+    fs::remove_dir_all(f.proc_root.join(PID.to_string())).unwrap();
+    f.reg.sweep(T0 + 9);
+    assert_eq!(is("second"), (State::Exited, Some(EndReason::SessionEnd)));
+    assert_eq!(is("long"), (State::Exited, Some(EndReason::ProcessGone)));
+}
+
+#[test]
+fn a_new_codex_session_in_a_terminal_leaves_the_end_of_the_old_one_to_codex() {
+    for source in ["startup", "clear"] {
+        let f = fx();
+        let send = |sid: &str, at: u64, hook: &str, extra: Value| {
+            f.reg
+                .ingest(HOST, codex(sid, at, hook, extra), NOW)
+                .unwrap();
+        };
+        let ended = |sid: &str| by_key(&f.reg, &format!("devbox/codex/{sid}")).end_reason;
+        send("old", T0, "SessionStart", json!({"source": "startup"}));
+        send("old", T0 + 1, "Stop", json!({}));
+        send("new", T0 + 2, "SessionStart", json!({"source": source}));
+        assert_eq!(ended("old"), None, "{source}");
+        // A minute after the terminal left it.
+        send("old", T0 + 60_000, "SessionEnd", json!({"reason": "other"}));
+        assert_eq!(ended("old"), Some(EndReason::SessionEnd), "{source}");
+        assert_eq!(ended("new"), None, "{source}");
+        // Resumed in the same terminal.
+        send(
+            "old",
+            T0 + 60_000,
+            "SessionStart",
+            json!({"source": "resume"}),
+        );
+        assert_eq!(ended("old"), None, "{source}");
+    }
+}
+
+#[test]
 fn sweep_checks_processes_of_its_own_host_only() {
     let f = fx();
     let at = |sid: &str, pid: u64, host: &str| {
