@@ -2,6 +2,8 @@
 //! model's own form (`response_item`) and in its own (`event_msg`). What was said is taken
 //! from the first. What was done is there only as code, so what came of it is taken from the
 //! second, and [`follow`] finds the call that it belongs to.
+#[cfg(test)]
+mod counts;
 mod files;
 mod follow;
 mod patch;
@@ -485,6 +487,17 @@ pub(super) fn rests(row: &Value) -> Option<bool> {
     }
 }
 
+/// Whether a record tells of something that went on when its turn was over. `before` are the
+/// records above it, the nearest first.
+pub(super) fn late(row: &Value, before: impl Iterator<Item = Value>) -> bool {
+    let p = &row["payload"];
+    if p["type"] != "item_completed" {
+        return false;
+    }
+    let mut turns = before.filter_map(|row| Some((rests(&row)?, row)));
+    (turns.next()).is_some_and(|(over, row)| over || row["payload"]["turn_id"] != p["turn_id"])
+}
+
 fn parts(row: &Value) -> Vec<Part<'_>> {
     let p = &row["payload"];
     // The summary for the next model is told with the compaction itself.
@@ -568,10 +581,6 @@ fn response(p: &Value) -> Vec<Part<'_>> {
                 "",
                 input,
             ))]
-        }
-        Some("web_search_call") => {
-            let call = Call::told(&p["id"], "web_search", "", Cow::Borrowed(&p["action"]));
-            over(call, Said::default(), None)
         }
         Some("function_call_output" | "custom_tool_call_output") => {
             let mut said = said::read(&p["output"]);

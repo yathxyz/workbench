@@ -441,7 +441,7 @@ fn older_sessions_read_the_same() {
         ),
         line(
             "response_item",
-            json!({"type": "web_search_call", "id": "w", "status": "completed", "action": {"type": "search", "query": "beans"}}),
+            json!({"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "beans"}}),
         ),
         event(
             json!({"type": "web_search_end", "call_id": "w", "query": "beans", "action": {"type": "search", "query": "beans"}}),
@@ -693,6 +693,56 @@ fn a_copy_of_the_parents_history_is_left_out_of_older_helpers() {
             (&json!("And water it"), &json!("agent"))
         ]
     );
+}
+
+#[test]
+fn a_copied_history_needs_no_mark_of_its_own() {
+    let f = new(&[meta(json!({})), asks("Go")]);
+    let begins = |turn: &str| event(json!({"type": "task_started", "turn_id": turn}));
+    child(
+        &f,
+        &[
+            born(json!({"history_mode": "legacy", "forked_from_id": TOP})),
+            asks("Go"),
+            event(
+                json!({"type": "patch_apply_end", "call_id": "b", "success": true,
+                "changes": {"/home/me/garden/a.txt": {"type": "add", "content": "a\n"}}}),
+            ),
+            // The parent's turn: Codex started it by itself.
+            begins("auto-compact-1"),
+            says("The parent's"),
+            begins("01a2b2fc-5583-7920-bc6d-a0c8a026dbd4"),
+            says("Mine"),
+        ],
+    );
+    let page = f.get(json!({"agent": CHILD}));
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["nodes"][0]["summary"], "Mine");
+}
+
+#[test]
+fn the_late_end_of_a_command_is_not_what_an_agent_does() {
+    let turn = |kind: &str, turn: &str| event(json!({"type": kind, "turn_id": turn}));
+    let doing = |records: &[Value]| {
+        let lines: Vec<String> = records.iter().map(|r| format!("{r}\n")).collect();
+        let (doing, stopped) = record::latest(lines.concat().as_bytes()).unwrap();
+        (doing.summary, stopped)
+    };
+    let start = [turn("task_started", "t1"), says("I wait.")];
+    let after = |more: &[Value]| doing(&[&start, more].concat());
+    let late = ran("x", "sleep 60", "", 1);
+    assert_eq!(
+        after(std::slice::from_ref(&late)),
+        ("sleep 60".to_owned(), false)
+    );
+    let ended = turn("turn_aborted", "t1");
+    // The interruption is what it did last, and it says nothing of a doing.
+    assert_eq!(
+        after(&[ended.clone(), late.clone()]),
+        ("I wait.".to_owned(), true)
+    );
+    let next = [ended, turn("task_started", "t2"), says("Yes."), late];
+    assert_eq!(after(&next), ("Yes.".to_owned(), false));
 }
 
 #[test]

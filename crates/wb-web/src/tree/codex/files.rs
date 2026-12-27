@@ -68,7 +68,7 @@ fn layout(path: &str) -> Option<&str> {
 }
 
 /// When a thread began, by its id.
-fn began(id: &str) -> Option<u64> {
+pub(super) fn began(id: &str) -> Option<u64> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     let version = hex.as_bytes().get(12);
     (hex.len() == 32 && version == Some(&b'7')).then(|| u64::from_str_radix(&hex[..12], 16).ok())?

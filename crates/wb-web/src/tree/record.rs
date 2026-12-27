@@ -760,10 +760,15 @@ pub(super) fn time(row: &Value) -> Option<u64> {
 /// Reads whole records back from the end; also whether omp says the agent stopped there.
 pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
     let (mut done, mut stopped, mut first) = (false, false, true);
-    for line in bytes.rsplit(|b| *b == b'\n').take(64) {
-        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+    let lines = bytes.rsplit(|b| *b == b'\n').take(64);
+    let mut rows = lines.map(serde_json::from_slice::<Value>);
+    while let Some(row) = rows.next() {
+        let Ok(row) = row else {
             continue;
         };
+        if codex::late(&row, rows.clone().flatten()) {
+            continue;
+        }
         let parts = blocks(&row);
         let rests = codex::rests(&row);
         if parts.is_empty() && rests.is_none() {

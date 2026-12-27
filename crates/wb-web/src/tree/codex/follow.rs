@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::super::index::{Index, Location};
 use super::super::record::{Block, PARENT_TASK, key, local, near, time};
 use super::super::{Did, Kind, Node};
+use super::files::began;
 use super::{Tie, blocks, rests};
 
 /// How many calls are kept to find what is told of them later.
@@ -25,8 +26,6 @@ pub(in super::super) struct Thread {
     start: u64,
     /// The copy has no end that is told: the next records are the parent's still.
     copied: bool,
-    /// Every step is told in a record of its own.
-    told: bool,
     calls: Vec<Open>,
     /// How much the model had in front of it.
     used: Option<u64>,
@@ -63,15 +62,17 @@ impl Thread {
         self.helper = p["parent_thread_id"].is_string() || p["source"]["subagent"].is_object();
         self.spoken = self.helper && p["multi_agent_version"] != "v2";
         self.start = p["subagent_history_start_ordinal"].as_u64().unwrap_or(0);
-        self.told = p["history_mode"] == "paginated";
+        self.copied = self.helper && self.start == 0 && p["forked_from_id"].is_string();
     }
 
     /// Whether a record is only a copy from the parent's history.
     fn inherits(&mut self, row: &Value) -> bool {
         let p = &row["payload"];
-        // The ids of threads and turns begin with the time.
+        // The ids of threads and turns begin with the time. Some turns that Codex starts by
+        // itself have other ids, but never the first one of a helper.
         if self.copied && p["type"] == "task_started" {
-            self.copied = p["turn_id"].as_str() < self.id.as_deref();
+            let turn = p["turn_id"].as_str().and_then(began);
+            self.copied = turn.is_none() || turn < self.id.as_deref().and_then(began);
         }
         self.copied || (row["ordinal"].as_u64()).is_some_and(|n| n < self.start)
     }
