@@ -755,7 +755,7 @@ mod tests {
         let socket = "/run/workbench-worker/agent.sock";
         assert_eq!(load(json!(socket)).unwrap(), Some(socket.into()));
         assert!(load(json!("agent.sock")).is_err());
-        assert!(load(Fixture::new().cfg["hubSocket"].clone()).is_err());
+        assert!(load(json!("/run/workbench-hub/hub.sock")).is_err());
     }
 
     #[test]

@@ -118,6 +118,8 @@ export function meshRows(includeSid?: string): MeshRow[] {
   for (const r of rows.values()) { r.holds = holds.has(r); (parents.get(r.id)?.kids || top).push(r); }
   return top;
 }
+// What its history is read by. An agent that runs as another user reports nothing: the hub knows it.
+const treeId = (r: MeshRow): string | undefined => r.obs?.id ?? (INFO?.mesh && r.sess?.acp?.workerClone ? r.sess.sid : undefined);
 export function meshFlat(rows: MeshRow[] = meshRows()): MeshRow[] { return rows.flatMap(r => [r, ...meshFlat(r.kids)]); }
 export const meshBad = (r: MeshRow): boolean => r.live && ACP_BAD.has(r.state);
 export const meshName = (r: { harness: string; project: string }): string => r.harness + ' in ' + r.project;
@@ -153,7 +155,7 @@ export function agentItems(ahead = 2): PaletteItem[] {
     k: r.live ? meshState(r) : 'ended', l: r.title, number: r.number ?? '', score: rank(r) * ahead,
     s: [r.obs?.agentType !== r.title && r.obs?.agentType, r.project, r.host, agoShort(r.at)].filter(Boolean).join(' · '),
     facts: [r.obs?.agentType, r.task, r.project, r.repo, r.host, r.harness, r.live ? meshState(r) : 'ended', r.branch].filter(Boolean).join(' '),
-    run: () => r.obs ? context.open('agents', { kind: 'agent-tree', id: r.obs.id }) : meshOpen(r.id),
+    run: () => { const id = treeId(r); return id ? context.open('agents', { kind: 'agent-tree', id }) : meshOpen(r.id); },
   }));
 }
 function meshRowEl(r: MeshRow): HTMLElement {
@@ -172,7 +174,7 @@ function meshRowEl(r: MeshRow): HTMLElement {
   go.title = 'Show its card on the canvas';
   go.dataset.command = 'wb-agents-show-on-canvas'; go.dataset.commandArg = r.id;
   go.onclick = e => { e.stopPropagation(); runCommand('wb-agents-show-on-canvas', r.id); };
-  if (r.obs) {
+  if (treeId(r)) {
     const tree = el('button', 'mini mesh-tree', 'Tree');
     tree.title = 'Read this agent’s tree'; tree.dataset.command = 'wb-agents-tree'; tree.dataset.commandArg = r.id;
     tree.onclick = e => { e.stopPropagation(); runCommand('wb-agents-tree', r.id); };
@@ -597,8 +599,7 @@ export function meshOpen(id?: string | null): void {
 }
 export function openSessionTarget(t: JsonObject): void {
   const number = typeof t.id === 'string' && readNumber(t.id), named = number ? meshFlat().find(r => r.number === number) : undefined;
-  // A session that nothing reports has no tree.
-  if (named) t = t.kind === 'agent-tree' && !named.obs ? { kind: 'agent-row', id: named.id } : { ...t, id: named.id };
+  if (named) t = t.kind === 'agent-tree' && !treeId(named) ? { kind: 'agent-row', id: named.id } : { ...t, id: named.id };
   if (t.kind === 'agent-tree') {
     if (!agentTree.active()) meshHide();
     agentTree.open(t);
@@ -683,9 +684,9 @@ export function mountAgents(ctx: ViewContext): void {
   }
   const rowId = { optional: 'string' } as const;
   commands.register('wb-agents-tree', 'Agents: Read the selected agent’s tree', (id?: string) => {
-    const row = meshActionRow(id);
-    if (row?.obs) return ctx.open('agents', { kind: 'agent-tree', id: row.obs.id });
-  }, rowId, () => !!meshActionRow()?.obs, 'agents');
+    const row = meshActionRow(id), tree = row && treeId(row);
+    if (tree) return ctx.open('agents', { kind: 'agent-tree', id: tree });
+  }, rowId, () => { const row = meshActionRow(); return !!row && !!treeId(row); }, 'agents');
   commands.bind('agents', 'T', 'wb-agents-tree');
   ctx.commands.bind('agents-composer', 'ESC', 'wb-agents-back');
   ctx.commands.register('wb-agents-toggle-ended', 'Agents: Toggle ended sessions', () => {

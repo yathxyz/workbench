@@ -1240,10 +1240,13 @@ See [Running Workbench](running.md) for the foreground launcher.
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
 - `readCommands` (optional; Nix writes `services.workbench.readCommands` when it is not empty) has for other hosts, by name, the argument list of the command that sends a session's files from there (§3.8.3).
   Deploy a wb-web that understands the key before enabling it.
+- `workerSocket` (optional, absolute, and none of the other sockets; Nix writes it when `services.workbench.agentUser` is set) is the socket of the worker launcher (§3.7.2).
+  Over it the web reads the history of the sessions whose agents run as that user (§3.8.3).
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
 - There is no `sample` key: the model backend and its key file are edwind's (`services.edwind.models`, edwind spec R15.6). A config that still carries `sample` fails to load, as any unknown key does.
 - For the unit counts in `/api/status`, the web runs `systemctl list-units --output=json --no-pager --plain`. It inherits the web service's environment, overriding `SYSTEMD_COLORS` with `0` and `SYSTEMD_PAGER` with the empty string.
 - The web spawns no long-lived children, except the commands of `readCommands` while somebody reads a session (§3.8.3).
+  In the same way it holds connections to `workerSocket`.
 - There is **no `tmuxSocket`**.
 
 #### 3.7.2 `/etc/workbench/hub.json` (read at startup only; the hub never re-reads it)
@@ -1323,6 +1326,8 @@ See [Running Workbench](running.md) for the foreground launcher.
   After admission and launch acknowledgement, the remaining stream carries ACP stdin and stdout; agent stderr goes to the service journal.
   The reported agent PID is local to the unit's PID namespace; the hub neither signals it nor infers an exit status from EOF.
   The launcher monitors the peer independently of the adapter; disconnect, including a hub crash, ends the service and its descendants without a cross-user signal from the hub.
+  The web, which runs as the same user as the hub, sends another line, `{"op":"send","harness","session"}`: the instance then runs `wb-web send HARNESS SESSION` as the worker, and the connection is its standard input and output (§3.8.3).
+  The launcher takes only `claude`, `omp` and `codex` and an ID without a separator, starts only the program that the module names in `worker.json`, and gives it only the home and the harness's own directory; such an instance starts no agent and writes no file.
   The worker home and checkouts are writable, the system is read-only, the owner's home is hidden, and temporary files are private to the unit.
   A private read-only `/run` exposes the system profile and permits name resolution but not host secrets or credentials, including trees created or replaced after launch.
   World-readable owner files outside the hidden trees remain readable.
@@ -1451,14 +1456,14 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 
 | Endpoint | Scope | Contract |
 |---|---|---|
-| `GET /v1/info` | read | `{host, version, hub:{status, version, build, proto, startedAt, stale}, agents:[{name,label}], hosts:[{name, agents:[{name,label}]}]}`. `hub` as in `/api/info`; `agents` and `hosts` are `[]` while the hub is not up. Adds top-level `promptDelivery:"idempotency-key-v1"` when the connected hub supports keyed prompt receipts. |
+| `GET /v1/info` | read | `{host, version, clones, hub:{status, version, build, proto, startedAt, stale}, agents:[{name,label}], hosts:[{name, agents:[{name,label}]}]}`. `clones` is always there, `true` or `false`, and speaks only of the host that the hub runs on, not of `hosts`: with `true`, a session started there works in a clone of the project's last commit, as another user (§3.7.2), and what is not committed is not in it. `hub` as in `/api/info`; `agents` and `hosts` are `[]` while the hub is not up. Adds top-level `promptDelivery:"idempotency-key-v1"` when the connected hub supports keyed prompt receipts. |
 | `GET /v1/sessions` | read | `{host, sessions:[Summary+state]}`, the hub's sessions as in `/api/sessions`; 503 when the hub is down or incompatible. |
 | `GET /v1/sessions/{sid}` | read | One `Summary+state`; 404 for a sid the hub does not know. |
 | `GET /v1/sessions/{sid}/events?since=N` | read | An ACP session's journal after seq `N` (default 0): `{sid, epoch, head, from, reset, truncated, events:[JournalEvent]}`. It is `acp.open` without `spawn`, read up to `acp.replayed`, then the connection is closed; nothing runs. An event of a kind this version does not know is left out, as `/acp` leaves it out. `since` that is not an integer is 400 "bad query". |
 | `GET /v1/sessions/{sid}/capture?lines=N` | read | A PTY session's text, `{sid, text}`: the last `N` lines (default 200, clamped to 1..=`CAPTURE_MAX`). A sid that is not a PTY is the hub's error under the status map of §3.8.1. |
 | `GET /v1/observed` | read | `{sessions:[ObservedSession]}` (§3.8.3), live first, then by `lastAt`, newest first. |
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
-| `GET /v1/observed/{id}/tree` | read | A page, change set, body or context from this observed session's history (§3.8.3), also by its number; 404 for an unknown observation. |
+| `GET /v1/observed/{id}/tree` | read | A page, change set, body or context from this observed session's history (§3.8.3), also by its number. For a session whose agent runs as another user, `id` is its sid. 404 for an unknown observation. |
 | `POST /v1/observed/{id}/fork` | control | Body `{node, revision, text, key, worktree?}`: a new session from an entry of this one, with its first prompt (§3.8.3). 201 with `{sid, observed, session, configErrors}`. |
 | `POST /v1/observed/{id}/message` | control | Body `{text, key}`: the owner's message to one observed session or sub-agent (§3.8.3). `text` is 1 to 8,192 bytes, not blank, and taken literally; `key` is 1 to 128 bytes. 200 with the receipt. The same key and text for the same record is the same message, as long as its receipt is held, and answers that; the key with another text is 409. 409 "cannot be steered: …" when the record has ended or no mod asks for its session's messages; 429 when 16 messages of the session wait for their agent; 404. |
 | `GET /v1/observed/{id}/messages` | read | `{steerable, reason, messages:[Receipt]}`, oldest first (§3.8.3); 404. |
@@ -1972,7 +1977,7 @@ A session has a short permanent number, as in a slip box: a main session a whole
 **Reading a reported session.**
 `GET /v1/observed/{id}/tree` takes the observed `id` (not a path or harness session ID).
 The authenticated board serves the same query at `GET /api/observed/{id}/tree`.
-Only Claude Code, omp and Codex sessions can supply history: those of this host with a registered transcript in the harness's session directory, and those of a host in `readCommands`.
+Only Claude Code, omp and Codex sessions can supply history: those of this host with a registered transcript in the harness's session directory, those of a host in `readCommands`, and those whose agent runs as another user.
 The default roots are `$HOME/.claude/projects`, `$HOME/.omp/agent/sessions` and `$HOME/.codex/sessions` of wb-web; `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME` override their respective parent directories.
 The root filename must match the registration; child IDs select only files of that session, including Claude Workflow workers.
 Links, special files, ambiguous child names and escapes from the directory are refused.
@@ -2010,6 +2015,23 @@ It ends when its standard input closes.
 - A question waits at most 1.5 s, and only for a session of which nothing is here.
   `notice` says that the history is on its way, that the machine cannot be reached, or that the history cannot be read whole; the last two show what was read before.
 - Such a session cannot be forked from its history here.
+
+**A session whose agent runs as another user.**
+With `agentUser` (§3.7.2) the agents of this host's sessions run as the worker, whose home the web cannot open.
+They report nothing, because the token for reports is the owner's, so no record in `/v1/observed` exists for them and none is made up.
+The hub's own record says which sessions these are, by `acp.workerClone` in `GET /v1/sessions`; nothing that the worker says makes a session one of them.
+Such a session is read by its sid, or its number: `GET /v1/observed/{sid}/tree`.
+- An `id` of the form `o_` and 16 hexadecimal digits is only ever that of a record.
+  Any other is first that of a record, then the sid of such a session; one that could mean two sessions opens none.
+- The files come over `workerSocket` from `wb-web send`, run as the worker, and all that is said above of another host's session holds: what is sent, the distrust, the limits, the four connections in all, and when one ends.
+  The cache is `stateDir/afar/@worker/HARNESS/SESSION`, a name that no host can have.
+  With a launcher that does not know the request, `notice` says that the files cannot be reached.
+- `agent.observed` and the `observed` in `trail` are the sid.
+  Its workers open with `agent`, and their rows have no `observed`.
+- `state` comes from the hub, and `doing` from the files.
+- `can.message` is `true` only while the session would take a prompt; else it says that a turn is running, that it has not started yet, that it has a fault or that it has ended.
+  Its messages go to `POST /v1/sessions/{sid}/prompt`, not to `/v1/observed`; its workers take none.
+- `can.fork` says that its agent runs as another user.
 
 **How Codex's files are read.** The tree has the same form for every harness; this is what Codex writes otherwise.
 Tried with Codex 0.179.0; the forms that older versions wrote are read too, and rows and record types were counted over real sessions of 0.137 to 0.162.
