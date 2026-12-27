@@ -22,9 +22,9 @@ export interface Chunk { text: string; next: number | null }
 export interface Part extends Chunk { id: number; title: string }
 /* The whole text of a row, or its stored records. */
 export interface Detail { raw: boolean; parts: Part[]; children: number }
-/* Finished steps without words, or the calls after a step's words, on one line. */
-export interface Run { tools: TreeNode[]; steps: number; cut: boolean; open: boolean }
-/* One visible row. A run's id is the negative of its first call's. */
+/* Finished steps without words, or the calls after a step's words, on one line, with the thinking before each call. */
+export interface Run { parts: TreeNode[]; steps: number; cut: boolean; open: boolean }
+/* One visible row. A run's id is the negative of its first part's. */
 export interface Line {
   id: number; node: TreeNode; level: number;
   start: boolean;       // the first row of a step
@@ -51,7 +51,7 @@ export class TreeWindow {
   readonly nodes = new Map<number, TreeNode>();
   readonly details = new Map<string, Detail>();
   readonly folded = new Set<string>();   // turns
-  readonly opened = new Set<string>();   // calls whose run is open
+  readonly opened = new Set<string>();   // what an open run holds
   /* The row that shows a record: itself, its call, its run or its turn. */
   readonly place = new Map<number, number>();
   // The step in progress stays unfolded. This moves with a follower only: a fold that
@@ -117,7 +117,7 @@ export class TreeWindow {
   // A jump opens what hides its destination.
   reveal(id: number) {
     for (let n = this.nodes.get(id); n; n = n.parent ? this.nodes.get(n.parent) : undefined) {
-      if (n.kind === 'tool' && !n.errors) this.opened.add(n.key);
+      if (n.kind === 'thought' || n.kind === 'tool' && !n.errors) this.opened.add(n.key);
       if (n.id !== id) this.folded.delete(n.key);
     }
   }
@@ -160,20 +160,26 @@ export class TreeWindow {
       const loud = new Set(own.filter(n => n.kind === 'tool' && (!n.state || n.open || n.branch || kids.get(n.id)?.some(isWorker))).map(n => n.step));
       let run: TreeNode[] = [], step: number | undefined;
       const flush = () => {
-        const tools = run; run = [];
-        if (!tools.length) return;
-        const first = tools[0], fold = tools.length > 1, open = tools.some(n => this.opened.has(n.key));
+        const parts = run; run = [];
+        // Thinking without a call after it belongs to what comes next.
+        const loose = parts.splice(parts.findLastIndex(n => n.kind === 'tool') + 1);
+        const first = parts[0], fold = parts.filter(n => n.kind === 'tool').length > 1, open = parts.some(n => this.opened.has(n.key));
         if (fold) {
-          const run = { tools, open, steps: new Set(tools.map(n => n.step)).size,
-            cut: first.id <= this.first && this.first > 1 || tools.at(-1)!.id >= this.last && this.last < this.total };
-          emit({ id: -first.id, node: first, level: 1, start: true, run }, ...tools.flatMap(n => [n, ...(kids.get(n.id) ?? [])]));
+          const run = { parts, open, steps: new Set(parts.map(n => n.step)).size,
+            cut: first.id <= this.first && this.first > 1 || parts.at(-1)!.id >= this.last && this.last < this.total };
+          emit({ id: -first.id, node: first, level: 1, start: true, run }, ...parts.flatMap(n => [n, ...(kids.get(n.id) ?? [])]));
         }
-        // What failed is in sight even when its step is folded.
         let last: number | undefined;
-        for (const n of tools) if (!fold || open || n.errors) { call(n, fold ? 2 : 1, n.step !== last); last = n.step; }
+        const show = (n: TreeNode, level: number) => {
+          if (n.kind === 'tool') call(n, level, n.step !== last); else emit({ id: n.id, node: n, level, start: n.step !== last });
+          last = n.step;
+        };
+        // What failed is in sight even when its step is folded.
+        for (const n of parts) if (!fold || open || n.errors) show(n, fold ? 2 : 1);
+        for (const n of loose) show(n, 1);
       };
       for (const n of own) {
-        if (n.kind === 'tool' && !loud.has(n.step) && n.step! < this.tail) { run.push(n); step = n.step; continue; }
+        if ((n.kind === 'thought' || n.kind === 'tool' && !loud.has(n.step)) && n.step! < this.tail) { run.push(n); step = n.step; continue; }
         flush();
         const start = !!n.step && n.step !== step;
         if (n.kind === 'tool') call(n, 1, start); else emit({ id: n.id, node: n, level: 1, start });

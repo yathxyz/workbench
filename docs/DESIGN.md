@@ -2387,6 +2387,7 @@ On a reported row `T` or the Tree button opens the read-only session tree (§3.8
 The board link `#agent-tree=OBSERVED_ID&node=KEY` selects the node with that `key`, also after a restart, and the page says so when it is gone; omit `node` to start at the end, and include `&agent=WORKER` for an in-session worker without its own observation.
 The page shows turns, the agent's steps in them and the calls of each step.
 A finished step's calls are one line that sums them up by `does`, with the time taken; finished steps without words that follow one another share it.
+The thinking before those calls is part of that line and shows when it is opened; thinking before a message, or before a single call, keeps its own row.
 A failed call stays visible under that line.
 The newest step, and a step with a helper, an open question or a call without a result, stays unfolded.
 Folds, the selected row and the scroll position hang on `key` and survive new records; the newest step closes only for a reader who follows.
