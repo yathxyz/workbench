@@ -1819,3 +1819,70 @@ fn a_report_says_of_a_call_to_another_agent_what_the_tree_says() {
         "to dig"
     );
 }
+
+#[test]
+fn a_call_to_another_agent_that_was_refused_has_failed() {
+    let call = |id: &str, name: &str, input: Value| {
+        let mut row = function(id, name, input);
+        row["payload"]["namespace"] = json!("collaboration");
+        row
+    };
+    let dig = || json!({"task_name": "dig", "message": "Dig"});
+    let to = || json!({"target": "/root/dig", "message": "Dig"});
+    let did = |id: &str, kind: &str| {
+        item(json!({"type": "SubAgentActivity", "id": id, "kind": kind,
+                    "agent_thread_id": CHILD, "agent_path": "/root/dig"}))
+    };
+    let f = new(&[
+        meta(json!({})),
+        asks("Go"),
+        call("a", "spawn_agent", dig()),
+        did("a", "started"),
+        output("a", r#"{"task_name":"/root/dig"}"#),
+        call("b", "spawn_agent", dig()),
+        output("b", "agent path `/root/dig` already exists"),
+        call("c", "send_message", to()),
+        did("c", "interacted"),
+        output("c", ""),
+        call("d", "followup_task", to()),
+        output("d", "no agent with this name"),
+        call("e", "interrupt_agent", to()),
+        output("e", r#"{"previous_status":"running"}"#),
+        // A hook of the owner's can put words in the place of the answer.
+        call("f", "send_message", to()),
+        did("f", "interacted"),
+        output("f", "Be brief."),
+        // Words are no sign here: Codex does not tell when this one is done.
+        call("g", "wait_agent", json!({})),
+        output("g", "Look at the garden."),
+        // It is not known how others answer.
+        function("h", "spawn_agent", dig()),
+        output("h", "It runs"),
+        call("i", "send_message", to()),
+        output("i", "aborted by user after 1.0s"),
+    ]);
+    let page = f.get(json!({"limit": 256}));
+    let nodes = page["nodes"].as_array().unwrap();
+    let calls = nodes.iter().filter(|n| n["kind"] == "tool");
+    let states: Vec<&str> = calls.map(|n| n["state"].as_str().unwrap()).collect();
+    assert_eq!(
+        states,
+        [
+            "done", "failed", "done", "failed", "done", "done", "done", "done", "stopped"
+        ]
+    );
+    let answers = nodes.iter().filter(|n| n["error"] == true);
+    let answers: Vec<_> = answers.map(|n| (&n["label"], &n["summary"])).collect();
+    assert_eq!(
+        answers,
+        [
+            (
+                &json!("Failed"),
+                &json!("agent path `/root/dig` already exists")
+            ),
+            (&json!("Failed"), &json!("no agent with this name"))
+        ]
+    );
+    assert_eq!(nodes[0]["errors"], 2);
+    assert_eq!(nodes[0]["did"]["failed"], 2);
+}

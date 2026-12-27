@@ -2032,6 +2032,9 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   What Codex then tells of a command or an edit is the result of the first open call with the same words, and else a call with its result.
 - One thing stands in the file several times, for the model and for a program that shows it, and has one row.
 - A command fails by its exit code, as Codex says of the code around it that it was completed.
+- Codex does not mark that it refused a call to another agent, for example a second helper of the same name.
+  A start, a message, a task or a stop has failed when its answer is words that are not JSON and Codex did not tell that it was done.
+  Of `wait_agent` and `list_agents` a refusal is not known, unless its words are among those that Codex begins every such answer with.
 - A command that ran on after an interruption stays `stopped`, whatever is told of its end later.
 - Codex marks no steps: one starts with the first thing that the agent says or calls after a result or a prompt.
 - The summary of a compaction is saved in readable words only when it was not made by OpenAI's own servers; else the row has no more text than "Compacted".

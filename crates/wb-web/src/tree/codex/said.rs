@@ -24,6 +24,8 @@ pub(super) struct Said<'a> {
     pub runs: Option<String>,
     /// The helper that it started.
     pub started: Option<String>,
+    /// All of it was one object of JSON.
+    pub json: bool,
 }
 
 /// How a call that could not be made begins its answer.
@@ -144,6 +146,7 @@ impl Said<'_> {
         let Ok(mut told) = serde_json::from_str::<Value>(text) else {
             return;
         };
+        self.json = true;
         if let Some(seconds) = told["wall_time_seconds"].as_f64()
             && let Value::String(output) = told["output"].take()
         {

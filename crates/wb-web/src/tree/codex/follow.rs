@@ -455,7 +455,13 @@ impl Index {
         let Some(&last) = all.last() else {
             return;
         };
-        let row = self.thread.calls[last].row;
+        let call = &self.thread.calls[last];
+        let row = call.row;
+        // Codex marks no error in what it answers in words.
+        if call.tie.json && !call.told && !tie.json && !part.stopped && !part.text.trim().is_empty()
+        {
+            (part.error, part.label) = (true, "Failed");
+        }
         if let Some(worker) = tie
             .worker
             .filter(|_| self.rows[row - 1].does == Some("helper"))

@@ -44,10 +44,20 @@ pub(super) struct Tie {
     runs: Option<String>,
     /// The thread that the call started.
     worker: Option<String>,
+    /// Of a call: its answer is JSON or nothing, else it was refused. Of an answer: it is JSON.
+    json: bool,
 }
 
 /// The namespace of the tools for other agents.
 const AGENTS: &str = "collaboration";
+/// Those of them of which Codex tells when they are done, and which answer with JSON or nothing.
+const ANSWERED: [&str; 5] = [
+    "spawn_agent",
+    "send_message",
+    "followup_task",
+    "interrupt_agent",
+    "stop_agent",
+];
 
 /// One block of a record.
 enum Part<'a> {
@@ -72,6 +82,8 @@ struct Call<'a> {
     input: Cow<'a, Value>,
     whole: bool,
     told: bool,
+    /// The model made the call itself, not in code.
+    direct: bool,
 }
 
 #[derive(Default)]
@@ -212,6 +224,7 @@ impl<'a> Call<'a> {
             input,
             whole: true,
             told: false,
+            direct: false,
         }
     }
 
@@ -412,6 +425,7 @@ impl<'a> Call<'a> {
             told: self.told,
             runs: self.runs(),
             worker: None,
+            json: self.direct && self.group == AGENTS && ANSWERED.contains(&self.name),
         }
     }
 
@@ -481,6 +495,7 @@ impl<'a> Told<'a> {
             told: self.told,
             runs: self.said.runs,
             worker: self.worker,
+            json: self.said.json,
             ..Tie::default()
         });
         block
@@ -647,7 +662,9 @@ fn response(p: &Value) -> Vec<Part<'_>> {
             for name in sealed.filter_map(Value::as_str) {
                 input.to_mut().as_object_mut().map(|map| map.remove(name));
             }
-            vec![Part::Call(Call::new(&p["call_id"], name, group, input))]
+            let mut call = Call::new(&p["call_id"], name, group, input);
+            call.direct = true;
+            vec![Part::Call(call)]
         }
         Some("custom_tool_call") if name == "exec" => cell(p),
         Some("custom_tool_call") => {
