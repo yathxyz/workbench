@@ -433,3 +433,48 @@ fn a_codex_thread_is_sent_with_the_threads_it_began() {
     .unwrap();
     assert_eq!(all(), [&back, &away].map(String::clone));
 }
+
+#[test]
+fn a_codex_file_that_was_replaced_is_sent_only_as_what_it_is_now() {
+    let id = |n: u32| format!("01a2b84d-{n:04x}-7433-b68d-d1502b601952");
+    let path = |n: u32| {
+        format!(
+            "sessions/2026/12/27/rollout-2026-12-27T16-20-02-{}.jsonl",
+            id(n)
+        )
+    };
+    let meta = |n: u32, session: u32| {
+        let payload = serde_json::json!({"id": id(n), "session_id": id(session)});
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "session_meta", "payload": payload})
+        )
+    };
+    let home = Home::new(&[]);
+    let replace = |n: u32, text: &str| {
+        home.write("new", text);
+        rename(home.path("new"), home.path(&format!(".codex/{}", path(n)))).unwrap();
+    };
+    for (n, session) in [(5, 5), (6, 5), (7, 9)] {
+        home.write(&format!(".codex/{}", path(n)), &meta(n, session));
+    }
+    let sources = home.sources();
+    let session = sources.find("codex", &id(5)).unwrap();
+    let all = || sources.pieces(&session, me()).unwrap().paths;
+    assert_eq!(all(), [path(5), path(6)]);
+    // Each now has what the other had: one leaves the session, the other joins it.
+    replace(6, &meta(6, 9));
+    replace(7, &meta(7, 5));
+    assert_eq!(all(), [path(5), path(7)]);
+    // One is replaced between the look at the folder and the opening of the file.
+    let holds = |n: u32| {
+        let file = sources.piece(&session, &path(n), me()).unwrap();
+        sources.holds(&session, &path(n), &file)
+    };
+    assert!(holds(5) && holds(7));
+    replace(7, &meta(7, 9));
+    assert!(!holds(7));
+    assert_eq!(all(), [path(5)]);
+    replace(5, &meta(9, 9));
+    assert!(!holds(5));
+}

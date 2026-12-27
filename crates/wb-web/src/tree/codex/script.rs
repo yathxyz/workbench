@@ -17,6 +17,7 @@ pub(super) fn calls(code: &str) -> Vec<Call<'_>> {
         code,
         at: 0,
         known: Vec::new(),
+        around: 0,
         left: code.len() * 4 + 4096,
         calls: Vec::new(),
     };
@@ -29,8 +30,11 @@ struct Script<'a> {
     at: usize,
     /// The texts that have a name, and how many braces are around each.
     known: Vec<(&'a str, String, usize)>,
+    /// How many braces are around the code here.
+    around: usize,
     /// How many bytes the values may still take: names put together again and again would
-    /// grow without end, and values inside values be read again and again.
+    /// grow without end, and values inside values be read again and again. What is only gone
+    /// through again counts too.
     left: usize,
     calls: Vec<Call<'a>>,
 }
@@ -92,7 +96,7 @@ impl<'a> Script<'a> {
 
     /// Goes through code up to the brace that closes it.
     fn run(&mut self, depth: usize) {
-        let mut braces = 0;
+        let mut braces = 0usize;
         // Whether a `/` here would begin a pattern and not divide.
         let mut begins = true;
         loop {
@@ -112,15 +116,17 @@ impl<'a> Script<'a> {
                 '/' if begins => self.pattern(),
                 '{' => {
                     self.at += 1;
+                    self.around += 1;
                     braces += 1;
                     begins = true;
                 }
                 '}' => {
                     self.at += 1;
+                    while self.known.pop_if(|(_, _, a)| *a >= self.around).is_some() {}
+                    self.around = self.around.saturating_sub(1);
                     if braces == 0 && depth > 0 {
                         return;
                     }
-                    self.known.retain(|(_, _, around)| *around < depth + braces);
                     braces = braces.saturating_sub(1);
                     begins = true;
                 }
@@ -128,7 +134,7 @@ impl<'a> Script<'a> {
                     let word = self.name();
                     begins = matches!(word, "return" | "await" | "typeof" | "case" | "const");
                     match word {
-                        "const" => self.constant(depth + braces),
+                        "const" => self.constant(),
                         "tools" => self.call(),
                         _ => {}
                     }
@@ -155,6 +161,7 @@ impl<'a> Script<'a> {
                         self.at = self.code.len();
                         return;
                     }
+                    self.around += 1;
                     self.run(depth + 1);
                 }
                 _ => {}
@@ -165,10 +172,16 @@ impl<'a> Script<'a> {
     /// Goes over a pattern, which ends in its line. Otherwise the `/` divides.
     fn pattern(&mut self) {
         self.at += 1;
-        let line = self.rest().lines().next().unwrap_or_default();
+        if self.left == 0 {
+            return;
+        }
         let (mut escaped, mut class) = (false, false);
-        for (n, c) in line.char_indices() {
+        for (n, c) in self.rest().char_indices() {
             match c {
+                '\n' => {
+                    self.left = self.left.saturating_sub(n);
+                    return;
+                }
                 _ if escaped => escaped = false,
                 '\\' => escaped = true,
                 '[' => class = true,
@@ -180,10 +193,11 @@ impl<'a> Script<'a> {
                 _ => {}
             }
         }
+        self.left = self.left.saturating_sub(self.rest().len());
     }
 
     /// Keeps the text that a `const` names, and goes on at the value.
-    fn constant(&mut self, around: usize) {
+    fn constant(&mut self) {
         self.blank();
         let name = self.name();
         self.blank();
@@ -197,7 +211,7 @@ impl<'a> Script<'a> {
                 .peek()
                 .is_none_or(|c| names(c) || matches!(c, ';' | ',' | '}'))
             {
-                self.known.push((name, text, around));
+                self.known.push((name, text, self.around));
             }
         }
         self.left = self.left.saturating_sub(self.at - value);
@@ -336,8 +350,10 @@ impl<'a> Script<'a> {
                 let between = self.value(depth + 1)?;
                 self.blank();
                 let texts: Option<Vec<&str>> = list.iter().map(Value::as_str).collect();
-                let text = texts?.join(between.as_str()?);
-                self.pay(text.len())?;
+                let (texts, between) = (texts?, between.as_str()?);
+                let gaps = between.len().saturating_mul(texts.len());
+                self.pay(texts.iter().fold(gaps, |n, t| n.saturating_add(t.len())))?;
+                let text = texts.join(between);
                 self.take(")").then_some(Value::String(text))
             }
             '{' => {
@@ -363,6 +379,7 @@ impl<'a> Script<'a> {
     }
 
     fn named(&mut self, name: &str) -> Option<String> {
+        self.pay(self.known.len())?;
         let (_, text, _) = self.known.iter().rev().find(|(n, _, _)| *n == name)?;
         let text = text.clone();
         self.pay(text.len())?;
@@ -594,6 +611,25 @@ mod tests {
         ] {
             assert_eq!(one(code), (input, true), "{code}");
         }
+    }
+
+    #[test]
+    fn code_made_to_grow_or_to_be_read_again_ends_soon() {
+        // It would be 80 GB.
+        let list = "'a',".repeat(400_000);
+        let long = format!("tools.x([{list}].join('{}'))", "b".repeat(200_000));
+        assert!(!one(&long).1);
+        assert!(read(&"/[ ".repeat(1_000_000)).is_empty());
+        let names: String = (0..100_000).map(|n| format!("const a{n}='';")).collect();
+        read(&(names.clone() + &"{}".repeat(500_000)));
+        read(&format!("{names}tools.x([{}])", "b,".repeat(500_000)));
+    }
+
+    #[test]
+    fn a_name_lasts_as_long_as_the_braces_around_it() {
+        let code = "const a = 'x'; { const a = 'y'; `${b}`; {} tools.p({a}) } tools.p({a})";
+        let inputs: Vec<_> = read(code).into_iter().map(|c| c.1).collect();
+        assert_eq!(inputs, [json!({"a": "y"}), json!({"a": "x"})]);
     }
 
     #[test]

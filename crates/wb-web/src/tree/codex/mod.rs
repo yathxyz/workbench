@@ -2,6 +2,8 @@
 //! model's own form (`response_item`) and in its own (`event_msg`). What was said is taken
 //! from the first. What was done is there only as code, so what came of it is taken from the
 //! second, and [`follow`] finds the call that it belongs to.
+#[cfg(test)]
+mod counts;
 mod files;
 mod follow;
 mod patch;
@@ -16,8 +18,10 @@ use serde_json::{Map, Value, json};
 
 use super::Kind;
 use super::does::looks;
-use super::entry::{Entry, Output, lines};
-use super::record::{Block, PARENT_TASK, first_line, headline, key, placed, readable, unwrapped};
+use super::entry::{Entry, Output, given, lines};
+use super::record::{
+    Block, PARENT_TASK, WAITING, first_line, headline, key, placed, readable, tagged, unwrapped,
+};
 pub(super) use files::{Threads, layout};
 pub(super) use follow::Thread;
 use said::{End, Said, by_owner, cell_of, session_of};
@@ -28,6 +32,8 @@ pub(super) struct Tie {
     /// What Codex would tell of this call: the tool, and with what.
     tool: String,
     words: Vec<String>,
+    /// The directory of a command.
+    place: Option<String>,
     /// All of its input is written out.
     whole: bool,
     /// Codex tells here of a call that is over, and which may stand in the history already.
@@ -61,8 +67,6 @@ struct Call<'a> {
     input: Cow<'a, Value>,
     whole: bool,
     told: bool,
-    /// The input was not saved in readable words.
-    sealed: bool,
 }
 
 #[derive(Default)]
@@ -121,9 +125,17 @@ fn plain(path: &str) -> Cow<'_, str> {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
+/// The field that holds the command.
+fn commanded(input: &Value) -> &'static str {
+    match input.get("cmd") {
+        Some(_) => "cmd",
+        None => "command",
+    }
+}
+
 /// A command without the shell that it was given to.
 fn command(input: &Value) -> Option<String> {
-    let given = input.get("cmd").or_else(|| input.get("command"))?;
+    let given = &input[commanded(input)];
     if let Some(line) = given.as_str() {
         return Some(line.to_owned());
     }
@@ -143,6 +155,45 @@ fn command(input: &Value) -> Option<String> {
     }
 }
 
+/// The input of a call, and which of its fields another one of the entry stands for.
+struct Fields<'a> {
+    input: &'a Value,
+    taken: Vec<&'a str>,
+}
+
+impl<'a> Fields<'a> {
+    fn text(&mut self, name: &'static str) -> Option<String> {
+        let text = self.input[name].as_str().filter(|s| !s.is_empty())?;
+        self.taken.push(name);
+        Some(text.to_owned())
+    }
+
+    /// The words of a list, or those in a field of each of its parts. It is only stood for
+    /// where nothing else is in it.
+    fn list(&mut self, name: &'static str, field: &str) -> Option<String> {
+        let all = self.input[name].as_array()?;
+        let word = |part: &'a Value| part.as_str().or(part[field].as_str());
+        let words: Vec<&str> = all.iter().filter_map(word).collect();
+        let alone = |part: &Value| part.as_object().is_none_or(|part| part.len() == 1);
+        if words.len() == all.len() && all.iter().all(alone) {
+            self.taken.push(name);
+        }
+        Some(words.join(", ")).filter(|s| !s.is_empty())
+    }
+
+    fn rest(self) -> Vec<(String, String)> {
+        let Some(map) = self.input.as_object() else {
+            let whole = given(self.input).map(|text| ("input".to_owned(), text));
+            return whole.into_iter().collect();
+        };
+        let rest = map
+            .iter()
+            .filter(|(name, _)| !self.taken.contains(&&***name));
+        rest.filter_map(|(name, value)| Some((name.clone(), given(value)?)))
+            .collect()
+    }
+}
+
 impl<'a> Call<'a> {
     fn new(id: &'a Value, name: &'a str, group: &'a str, input: Cow<'a, Value>) -> Self {
         Self {
@@ -156,7 +207,6 @@ impl<'a> Call<'a> {
             input,
             whole: true,
             told: false,
-            sealed: false,
         }
     }
 
@@ -170,7 +220,10 @@ impl<'a> Call<'a> {
 
     fn entry(&self) -> Entry {
         let input = &*self.input;
-        let text = |name: &str| input[name].as_str().map(str::to_owned);
+        let mut fields = Fields {
+            input,
+            taken: Vec::new(),
+        };
         let mut entry = Entry {
             does: Some("other"),
             tool: Some(self.name.to_owned()),
@@ -180,84 +233,86 @@ impl<'a> Call<'a> {
             // Its own tools have names of their own.
             ("mcp", _) => "other",
             ("web", _) | (_, "web_search") => {
-                let each = |list: &str, field: &str| {
-                    let all = input[list].as_array().into_iter().flatten();
-                    let all: Vec<&str> = all.filter_map(|q| q[field].as_str()).collect();
-                    Some(all.join(", ")).filter(|s| !s.is_empty())
-                };
-                let several = input["queries"].as_array().map(|all| {
-                    let all: Vec<&str> = all.iter().filter_map(Value::as_str).collect();
-                    all.join(", ")
-                });
-                entry.query = (text("query").filter(|q| !q.is_empty()))
-                    .or(several)
-                    .or_else(|| each("search_query", "q"))
-                    .or_else(|| each("image_query", "q"))
-                    .or_else(|| text("pattern"));
-                entry.url = text("url")
-                    .or_else(|| each("open", "ref_id").filter(|url| url.starts_with("http")));
+                entry.query = (fields.text("query"))
+                    .or_else(|| fields.list("queries", "q"))
+                    .or_else(|| fields.list("search_query", "q"))
+                    .or_else(|| fields.list("image_query", "q"))
+                    .or_else(|| fields.text("pattern"));
+                entry.url = fields.text("url");
+                // Other pages are named by a number that only the model knows.
+                let page = &input["open"][0]["ref_id"];
+                if page.as_str().is_some_and(|page| page.starts_with("http")) {
+                    entry.url = entry.url.or_else(|| fields.list("open", "ref_id"));
+                }
+                // Codex saves the one question twice, and what it did shows in the others.
+                if input["queries"] == json!([entry.query]) {
+                    fields.taken.push("queries");
+                }
+                if entry.query.is_some() || entry.url.is_some() {
+                    fields.taken.push("type");
+                }
                 "web"
             }
             (_, "exec_command" | "shell" | "shell_command" | "local_shell") => {
-                let given = command(input).unwrap_or_default();
-                let whole = unwrapped(&given);
+                let given = command(input);
+                fields
+                    .taken
+                    .extend(given.as_ref().map(|_| commanded(input)));
+                let whole = unwrapped(given.as_deref().unwrap_or_default());
                 let (moved, command) = placed(&whole);
                 entry.command = Some(command.to_owned());
-                let directory = input["workdir"].as_str().or(input["cwd"].as_str());
-                let directory = directory.map(|d| plain(d).into_owned());
-                entry.directory = match (moved, directory) {
-                    (Some(to), Some(from)) if !to.starts_with(['/', '~']) => {
-                        Some(format!("{from}/{to}"))
+                entry.directory = match moved {
+                    Some(to) if to.starts_with(['/', '~']) => Some(to),
+                    moved => {
+                        let from = fields.text("workdir").or_else(|| fields.text("cwd"));
+                        let from = from.map(|d| plain(&d).into_owned());
+                        match (moved, from) {
+                            (Some(to), Some(from)) => Some(format!("{from}/{to}")),
+                            (to, from) => to.or(from),
+                        }
                     }
-                    (to, from) => to.or(from),
                 };
                 looks(&whole).unwrap_or("run")
             }
             (_, "apply_patch") => {
-                let patch = (input.as_str())
-                    .or(input["input"].as_str())
-                    .or(input["patch"].as_str());
+                let field = ["input", "patch"]
+                    .into_iter()
+                    .find(|f| input[f].is_string());
+                let patch = input.as_str().or(field.and_then(|f| input[f].as_str()));
                 entry.changes = match patch {
                     Some(patch) => patch::read(patch),
                     None => patch::told(input),
                 };
+                if !entry.changes.is_empty() {
+                    match field {
+                        Some(field) => fields.taken.push(field),
+                        None => fields.input = &Value::Null,
+                    }
+                }
                 "edit"
             }
             (_, "view_image") => {
-                entry.path = input["path"].as_str().map(|p| plain(p).into_owned());
+                entry.path = fields.text("path").map(|p| plain(&p).into_owned());
                 "read"
             }
             (_, "tool_search") => {
-                entry.query = text("query");
+                entry.query = fields.text("query");
                 "search"
             }
             (_, "spawn_agent") => {
-                entry.task = text("message").filter(|_| !self.sealed);
-                entry.agent_type = text("agent_type");
+                entry.task = fields.text("message");
+                entry.agent_type = fields.text("agent_type");
                 "helper"
             }
             (_, "send_message" | "followup_task" | "send_input") => {
-                entry.recipient = text("target").or_else(|| text("id"));
-                entry.text = text("message").filter(|_| !self.sealed);
+                entry.recipient = fields.text("target").or_else(|| fields.text("id"));
+                entry.text = fields.text("message");
                 "message"
             }
             _ => "other",
         };
         entry.does = Some(does);
-        if does == "other" {
-            entry.args = match input {
-                Value::Object(map) => (map.iter())
-                    .map(|(name, value)| {
-                        let value = value.as_str().map(str::to_owned);
-                        (
-                            name.clone(),
-                            value.unwrap_or_else(|| input[name].to_string()),
-                        )
-                    })
-                    .collect(),
-                other => vec![("input".to_owned(), readable(other))],
-            };
-        }
+        entry.args = fields.rest();
         entry
     }
 
@@ -299,10 +354,10 @@ impl<'a> Call<'a> {
                     let says = lines.find(|l| !l.is_empty() && !l.starts_with("//"));
                     says.unwrap_or_default().to_owned()
                 }),
-                "wait" | "write_stdin" => {
+                "wait" | "wait_agent" | "write_stdin" => {
                     let typed = input["chars"].as_str().map(str::trim);
                     let typed = typed.filter(|s| !s.is_empty()).map(str::to_owned);
-                    typed.or_else(|| self.runs())
+                    typed.or_else(|| Some(WAITING.to_owned()))
                 }
                 _ => None,
             },
@@ -348,6 +403,7 @@ impl<'a> Call<'a> {
             tool: tool.replace(|c: char| !c.is_alphanumeric(), "_"),
             words,
             whole: self.whole,
+            place: entry.directory.clone(),
             told: self.told,
             runs: self.runs(),
             worker: None,
@@ -483,6 +539,17 @@ pub(super) fn rests(row: &Value) -> Option<bool> {
     }
 }
 
+/// Whether a record tells of something that went on when its turn was over. `before` are the
+/// records above it, the nearest first.
+pub(super) fn late(row: &Value, before: impl Iterator<Item = Value>) -> bool {
+    let p = &row["payload"];
+    if p["type"] != "item_completed" {
+        return false;
+    }
+    let mut turns = before.filter_map(|row| Some((rests(&row)?, row)));
+    (turns.next()).is_some_and(|(over, row)| over || row["payload"]["turn_id"] != p["turn_id"])
+}
+
 fn parts(row: &Value) -> Vec<Part<'_>> {
     let p = &row["payload"];
     // The summary for the next model is told with the compaction itself.
@@ -542,10 +609,16 @@ fn response(p: &Value) -> Vec<Part<'_>> {
         }
         Some("function_call") => {
             let group = p["namespace"].as_str().unwrap_or_default();
-            let mut call = Call::new(&p["call_id"], name, group, object(&p["arguments"]));
-            let sealed = p["encrypted_function_args"].as_array();
-            call.sealed = sealed.is_some_and(|names| names.iter().any(|n| n == "message"));
-            vec![Part::Call(call)]
+            let mut input = object(&p["arguments"]);
+            // These were not saved in readable words.
+            let sealed = p["encrypted_function_args"]
+                .as_array()
+                .into_iter()
+                .flatten();
+            for name in sealed.filter_map(Value::as_str) {
+                input.to_mut().as_object_mut().map(|map| map.remove(name));
+            }
+            vec![Part::Call(Call::new(&p["call_id"], name, group, input))]
         }
         Some("custom_tool_call") if name == "exec" => cell(p),
         Some("custom_tool_call") => {
@@ -566,10 +639,6 @@ fn response(p: &Value) -> Vec<Part<'_>> {
                 "",
                 input,
             ))]
-        }
-        Some("web_search_call") => {
-            let call = Call::told(&p["id"], "web_search", "", Cow::Borrowed(&p["action"]));
-            over(call, Said::default(), None)
         }
         Some("function_call_output" | "custom_tool_call_output") => {
             let mut said = said::read(&p["output"]);
@@ -626,6 +695,7 @@ fn cell(p: &Value) -> Vec<Part<'_>> {
 fn user(p: &Value) -> Vec<Part<'_>> {
     let kinds = &p["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
     let mut out: Vec<Part> = Vec::new();
+    let mut asked = false;
     for (n, text) in texts(&p["content"]) {
         let text = text.trim();
         let inside = |tag: &str| {
@@ -665,7 +735,13 @@ fn user(p: &Value) -> Vec<Part<'_>> {
             None | Some("" | "unknown") => !marked(),
             Some(kind) => kind.starts_with("user.") && !kind.starts_with("user.goal"),
         };
-        if picture("image") || picture("audio") || inside("turn_aborted").is_some() {
+        if picture("image") || picture("audio") {
+            continue;
+        }
+        // Codex's own mark counts for more than what the words look like.
+        let his = kinds[n] == "user.text";
+        let inside = |tag: &str| inside(tag).filter(|_| !his);
+        if inside("turn_aborted").is_some() {
             continue;
         }
         out.push(if let Some(told) = inside("subagent_notification") {
@@ -688,8 +764,14 @@ fn user(p: &Value) -> Vec<Part<'_>> {
                 headline: Some(first_line(command).to_owned()),
             })
         } else if !own {
-            words(Kind::Note, "Context", Some("context"), text)
-        } else if out.is_empty() {
+            Part::Words(Words {
+                kind: Kind::Note,
+                label: "Context",
+                note: Some("context"),
+                text: text.into(),
+                headline: tagged(text),
+            })
+        } else if !std::mem::replace(&mut asked, true) {
             words(Kind::Turn, "You", None, text)
         } else {
             words(Kind::Note, "You", Some("owner"), text)
@@ -932,7 +1014,8 @@ fn item<'a>(item: &'a Value, id: &'a Value) -> Vec<Part<'a>> {
                 _ => return Vec::new(),
             };
             let to = key(&item["receiver_thread_ids"][0]);
-            let input = json!({"message": item["prompt"], "target": to});
+            let target = to.filter(|_| name != "spawn_agent");
+            let input = json!({"message": item["prompt"], "target": target});
             let said = Said {
                 end: ended(&item["status"], ""),
                 ..Said::default()

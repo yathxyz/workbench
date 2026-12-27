@@ -328,7 +328,7 @@ fn call(block: &Block) -> Entry {
 }
 
 /// The value of an input field as text, unless it is empty.
-fn given(value: &Value) -> Option<String> {
+pub(super) fn given(value: &Value) -> Option<String> {
     let empty = match value {
         Value::Null => true,
         Value::String(s) => s.is_empty(),

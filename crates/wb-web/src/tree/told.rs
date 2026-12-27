@@ -20,6 +20,10 @@ const TOLD: &[(&str, &str)] = &[
         "omp",
         "omp/sessions/-garden/2026-12-27T16-13-51-916Z_01a2b847-a1ac-75a5-a6e7-d545f411df9f.jsonl",
     ),
+    (
+        "codex",
+        "codex/sessions/2026/12/27/rollout-2026-12-27T16-20-02-01a2b84d-4ada-7433-b68d-d1502b601952.jsonl",
+    ),
 ];
 
 /// Rows that one harness has alone: which, how their summary starts, and why.
@@ -66,6 +70,30 @@ const ALONE: &[(&str, &str, &str, &str)] = &[
         "Compacted",
         "what that command printed",
     ),
+    (
+        "codex",
+        "note context",
+        "Environment context: ",
+        "Codex says to its agent where it works, in a record like a prompt",
+    ),
+    (
+        "codex",
+        "tool other",
+        "Wait for work in the background",
+        "Codex's agent waits for a helper with a call",
+    ),
+    (
+        "codex",
+        "result other",
+        "Wait completed.",
+        "the result of that call",
+    ),
+    (
+        "codex",
+        "note agent",
+        "readme: README.md is written.",
+        "Codex gives its agent the last words of a helper as a message",
+    ),
 ];
 
 /// Fields that differ from Claude Code's: in which rows, and why.
@@ -106,6 +134,56 @@ const DIFFERS: &[(&str, &str, &str, &str)] = &[
         "did.others",
         "the call that waits for the helper",
     ),
+    (
+        "codex",
+        "tool read",
+        "summary",
+        "Codex reads a file with a command",
+    ),
+    (
+        "codex",
+        "tool read",
+        "files",
+        "Codex reads a file with a command",
+    ),
+    ("codex", "tool search", "summary", "Codex saves no purpose"),
+    ("codex", "tool run", "summary", "Codex saves no purpose"),
+    (
+        "codex",
+        "result edit",
+        "summary",
+        "each tool confirms an edit in its own words",
+    ),
+    (
+        "codex",
+        "tool helper",
+        "summary",
+        "Codex names a task and does not describe it",
+    ),
+    (
+        "codex",
+        "agent",
+        "summary",
+        "Codex names a task and does not describe it",
+    ),
+    (
+        "codex",
+        "note task",
+        "summary",
+        "Codex saves the task only for the model; its name is known",
+    ),
+    (
+        "codex",
+        "turn",
+        "did.calls",
+        "the call that waits for the helper",
+    ),
+    (
+        "codex",
+        "turn",
+        "did.others",
+        "the call that waits for the helper",
+    ),
 ];
 
 fn dir() -> PathBuf {
@@ -113,16 +191,20 @@ fn dir() -> PathBuf {
 }
 
 /// Copies a file or a folder. A transcript is as old as its last record, as it was then.
-fn copy(from: &Path, to: &Path) {
+/// The ID of the session becomes that of the fixture where the files are known by it.
+fn copy(from: &Path, to: &Path, id: Option<&str>) {
     if from.is_dir() {
         fs::create_dir_all(to).unwrap();
         for entry in fs::read_dir(from).unwrap() {
             let name = entry.unwrap().file_name();
-            copy(&from.join(&name), &to.join(&name));
+            copy(&from.join(&name), &to.join(&name), id);
         }
         return;
     }
-    let text = fs::read_to_string(from).unwrap();
+    let mut text = fs::read_to_string(from).unwrap();
+    if let Some(id) = id {
+        text = text.replace(id, "test");
+    }
     fs::write(to, &text).unwrap();
     let rows = text.lines().filter_map(|l| serde_json::from_str(l).ok());
     let last = rows.filter_map(|row| record::time(&row)).max();
@@ -131,11 +213,21 @@ fn copy(from: &Path, to: &Path) {
     file.set_modified(at).unwrap();
 }
 
-fn told(harness: &str, file: &str) -> Fixture {
+pub(super) fn told(harness: &str) -> Fixture {
     let f = Fixture::new(harness);
+    let (_, file) = TOLD.iter().find(|(h, _)| *h == harness).unwrap();
     let from = dir().join(file);
-    copy(&from, &f.file);
-    copy(&from.with_extension(""), &f.file.with_extension(""));
+    if harness != "codex" {
+        copy(&from, &f.file, None);
+        copy(&from.with_extension(""), &f.file.with_extension(""), None);
+        return f;
+    }
+    // The files of its helpers are beside it, and all of them name the session.
+    let stem = from.file_stem().unwrap().to_str().unwrap();
+    let id = Some(&stem[stem.len() - 36..]);
+    let day = f.file.parent().unwrap();
+    copy(from.parent().unwrap(), day, id);
+    fs::rename(day.join(from.file_name().unwrap()), &f.file).unwrap();
     f
 }
 
@@ -156,8 +248,8 @@ fn all(f: &Fixture, agent: Option<&str>) -> Value {
     json!({"page":page, "entries":entries})
 }
 
-fn tree(harness: &str, file: &str) -> Value {
-    let f = told(harness, file);
+fn tree(harness: &str) -> Value {
+    let f = told(harness);
     let mut tree = all(&f, None);
     let workers = tree["page"]["ancestors"].as_array().unwrap().iter();
     let workers: Map<_, _> = workers
@@ -173,9 +265,9 @@ fn tree(harness: &str, file: &str) -> Value {
 fn the_trees_in_json_are_current() {
     let dir = dir().join("json");
     let mut old = Vec::new();
-    for (harness, file) in TOLD {
+    for (harness, _) in TOLD {
         let path = dir.join(format!("{harness}.json"));
-        let now = serde_json::to_string_pretty(&tree(harness, file)).unwrap() + "\n";
+        let now = serde_json::to_string_pretty(&tree(harness)).unwrap() + "\n";
         if fs::read_to_string(&path).unwrap_or_default() != now {
             let _ = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, now));
             old.push(path);
@@ -191,7 +283,8 @@ fn the_trees_in_json_are_current() {
 type Seen = (String, Map<String, Value>);
 
 /// The rows of one agent without those that its harness has alone, whose indexes in
-/// `ALONE` go to `used`. Another row is named by its place, as the IDs differ.
+/// `ALONE` go to `used`. Another row is named by its place, as the IDs differ. Thoughts have
+/// none, for not every harness saves them.
 fn seen(harness: &str, page: &Value, used: &mut Vec<usize>) -> Vec<Seen> {
     let rows = page["nodes"].as_array().unwrap().iter();
     let workers = page["ancestors"].as_array().unwrap().iter();
@@ -222,7 +315,9 @@ fn seen(harness: &str, page: &Value, used: &mut Vec<usize>) -> Vec<Seen> {
             None => kept.push((what, *n)),
         }
     }
-    let place = |id: &Value| json!(kept.iter().position(|(_, n)| n["id"] == *id));
+    let said = || kept.iter().filter(|(what, _)| what != "thought");
+    let place = |id: &Value| json!(said().position(|(_, n)| n["id"] == *id));
+    let round = |step: &Value| json!(said().position(|(_, n)| n["step"] == *step));
     let fields = [
         "does", "summary", "state", "note", "files", "lines", "error", "errors", "question",
         "edit", "open",
@@ -233,7 +328,10 @@ fn seen(harness: &str, page: &Value, used: &mut Vec<usize>) -> Vec<Seen> {
             .into_iter()
             .collect();
         row.insert("parent".to_owned(), place(&n["parent"]));
-        row.insert("step".to_owned(), place(&n["step"]));
+        row.insert(
+            "step".to_owned(),
+            (n["step"].as_u64()).map_or(Value::Null, |_| round(&n["step"])),
+        );
         for (name, value) in n["did"].as_object().into_iter().flatten() {
             let value = match &**name {
                 "ended" => json!(true),
@@ -252,8 +350,8 @@ fn seen(harness: &str, page: &Value, used: &mut Vec<usize>) -> Vec<Seen> {
 #[test]
 fn every_harness_gives_the_same_tree() {
     let (mut alone, mut differs) = (Vec::new(), Vec::new());
-    let mut trees = TOLD.iter().map(|(harness, file)| {
-        let tree = tree(harness, file);
+    let mut trees = TOLD.iter().map(|(harness, _)| {
+        let tree = tree(harness);
         let workers = tree["workers"].as_object().unwrap().values();
         let pages = std::iter::once(&tree).chain(workers).map(|t| &t["page"]);
         let pages: Vec<_> = pages.map(|p| seen(harness, p, &mut alone)).collect();
@@ -264,8 +362,11 @@ fn every_harness_gives_the_same_tree() {
     for (harness, pages) in trees {
         assert_eq!(pages.len(), first.len(), "{harness}: agents");
         for (ours, theirs) in first.iter().zip(&pages) {
+            let thinks = theirs.iter().any(|(what, _)| what == "thought");
+            let ours = ours.iter().filter(|(what, _)| thinks || what != "thought");
+            let ours: Vec<Seen> = ours.cloned().collect();
             let kinds = |rows: &[Seen]| Vec::from_iter(rows.iter().map(|(what, _)| what.clone()));
-            assert_eq!(kinds(theirs), kinds(ours), "{harness}: rows");
+            assert_eq!(kinds(theirs), kinds(&ours), "{harness}: rows");
             for (i, ((what, a), (_, b))) in ours.iter().zip(theirs).enumerate() {
                 let names: BTreeSet<_> = a.keys().chain(b.keys()).collect();
                 for name in names

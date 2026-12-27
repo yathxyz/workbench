@@ -70,6 +70,7 @@ pub(super) fn read(output: &Value) -> Said<'_> {
         said.judge();
         return said;
     };
+    let cell = text.starts_with("Script ");
     said.text = match text {
         Cow::Borrowed(text) => text[start..].into(),
         Cow::Owned(mut text) => {
@@ -77,7 +78,10 @@ pub(super) fn read(output: &Value) -> Said<'_> {
             text.into()
         }
     };
-    said.object();
+    // What stands below the lines of a command or another tool is its own.
+    if cell {
+        said.object();
+    }
     said.judge();
     said
 }
@@ -154,12 +158,16 @@ impl Said<'_> {
         {
             self.started = Some(id.to_owned());
             self.text = "".into();
+        } else if told["timed_out"].is_boolean()
+            && let Value::String(words) = told["message"].take()
+        {
+            self.text = words.into();
         }
     }
 
     fn judge(&mut self) {
-        let refused = REFUSED.iter().any(|r| self.text.starts_with(r));
-        if self.end == End::Done && (refused || self.exit.is_some_and(|code| code != 0)) {
+        let refused = || REFUSED.iter().any(|r| self.text.starts_with(r));
+        if self.end == End::Done && self.exit.map_or_else(refused, |code| code != 0) {
             self.end = End::Failed;
         }
         if self.end == End::Failed && self.exit.is_none() && by_owner(&self.text) {
@@ -227,6 +235,20 @@ mod tests {
                     "apply_patch verification failed: no such line",
                     End::Failed,
                     None,
+                    None,
+                    None,
+                ),
+            ),
+            (
+                "Exit code: 0\nOutput:\nfailed to parse 2 of 9",
+                ("failed to parse 2 of 9", End::Done, Some(0), None, None),
+            ),
+            (
+                "Process exited with code 0\nOutput:\n{\"wall_time_seconds\":1,\"output\":\"x\",\"exit_code\":2}",
+                (
+                    "{\"wall_time_seconds\":1,\"output\":\"x\",\"exit_code\":2}",
+                    End::Done,
+                    Some(0),
                     None,
                     None,
                 ),

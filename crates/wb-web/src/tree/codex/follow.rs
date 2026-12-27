@@ -7,10 +7,13 @@ use serde_json::Value;
 use super::super::index::{Index, Location};
 use super::super::record::{Block, PARENT_TASK, key, local, near, time};
 use super::super::{Did, Kind, Node};
+use super::files::began;
 use super::{Tie, blocks, rests};
 
 /// How many calls are kept to find what is told of them later.
 const CALLS_MAX: usize = 256;
+/// How many files of an edit are looked at to know it again.
+const FILES_MAX: usize = 64;
 
 /// What is known of the thread so far.
 #[derive(Default)]
@@ -25,15 +28,17 @@ pub(in super::super) struct Thread {
     start: u64,
     /// The copy has no end that is told: the next records are the parent's still.
     copied: bool,
-    /// Every step is told in a record of its own.
-    told: bool,
     calls: Vec<Open>,
+    /// Calls that started a helper whose file does not say yet that it is the session's.
+    pub sought: Vec<(usize, String)>,
     /// How much the model had in front of it.
     used: Option<u64>,
     /// The compaction after which that was not counted yet.
     compacted: Option<usize>,
     /// The turn that runs, and the prompt of each one.
     turn: Box<str>,
+    /// That turn is over.
+    rested: bool,
     prompts: HashMap<Box<str>, usize>,
     /// The first row of the round.
     step: Option<usize>,
@@ -45,6 +50,7 @@ pub(in super::super) struct Thread {
 struct Open {
     row: usize,
     id: Box<str>,
+    turn: Box<str>,
     tie: Tie,
     /// Codex told what came of it.
     told: bool,
@@ -63,33 +69,53 @@ impl Thread {
         self.helper = p["parent_thread_id"].is_string() || p["source"]["subagent"].is_object();
         self.spoken = self.helper && p["multi_agent_version"] != "v2";
         self.start = p["subagent_history_start_ordinal"].as_u64().unwrap_or(0);
-        self.told = p["history_mode"] == "paginated";
+        self.copied = self.helper && self.start == 0 && p["forked_from_id"].is_string();
     }
 
     /// Whether a record is only a copy from the parent's history.
     fn inherits(&mut self, row: &Value) -> bool {
         let p = &row["payload"];
-        // The ids of threads and turns begin with the time.
+        // The ids of threads and turns begin with the time. Some turns that Codex starts by
+        // itself have other ids, but never the first one of a helper.
         if self.copied && p["type"] == "task_started" {
-            self.copied = p["turn_id"].as_str() < self.id.as_deref();
+            let turn = p["turn_id"].as_str().and_then(began);
+            self.copied = turn.is_none() || turn < self.id.as_deref().and_then(began);
         }
         self.copied || (row["ordinal"].as_u64()).is_some_and(|n| n < self.start)
     }
 
-    /// The call of which a record tells.
-    fn find(&self, id: Option<&str>, tie: &Tie) -> Option<usize> {
-        let by = |fits: &dyn Fn(&Open) -> bool| self.calls.iter().position(fits);
-        by(&|c| Some(&*c.id) == id)
-            .or_else(|| by(&|c| !c.told && !c.over && c.tie.whole && c.tie.fits(tie)))
-            .or_else(|| by(&|c| !c.told && !c.over && !c.tie.whole && c.tie.tool == tie.tool))
-            .or_else(|| by(&|c| !c.told && c.tie.whole && c.tie.fits(tie)))
+    /// The call of which a record of a turn tells. Of several that say the same it is the
+    /// first in the same directory. A cell that goes on does its later calls in the turn
+    /// that waits for it.
+    fn find(&self, id: Option<&str>, tie: &Tie, turn: &str) -> Option<usize> {
+        let by = |fits: &dyn Fn(&Open) -> bool| {
+            let goes_on = |c: &Open| c.tie.runs.is_some() && !c.over && *self.turn == *turn;
+            let same = |c: &Open| turn.is_empty() || c.turn.is_empty() || *c.turn == *turn;
+            let all = self.calls.iter().enumerate();
+            let all = all.filter(|(_, c)| !c.told && (same(c) || goes_on(c)) && fits(c));
+            all.min_by_key(|(_, c)| (!same(c), c.tie.place != tie.place))
+                .map(|(n, _)| n)
+        };
+        (self.calls.iter().position(|c| Some(&*c.id) == id))
+            .or_else(|| by(&|c| !c.over && c.tie.whole && c.tie.fits(tie)))
+            .or_else(|| by(&|c| !c.over && !c.tie.whole && c.tie.tool == tie.tool))
+            .or_else(|| by(&|c| c.tie.whole && c.tie.fits(tie)))
     }
 
     fn keep(&mut self, call: Open) {
         if self.calls.len() == CALLS_MAX {
             self.calls.retain(|c| !(c.told && c.over));
-            let spare = self.calls.len().saturating_sub(CALLS_MAX / 2);
-            self.calls.drain(..spare);
+            // What goes on is told of later, so more of that stays. It does not push out all
+            // the rest: some never end.
+            for (over, most) in [(true, CALLS_MAX / 8), (false, CALLS_MAX / 4 * 3)] {
+                let all = self.calls.iter().filter(|c| c.over == over).count();
+                let mut spare = all.saturating_sub(most);
+                self.calls.retain(|c| {
+                    let goes = c.over == over && spare > 0;
+                    spare -= usize::from(goes);
+                    !goes
+                });
+            }
         }
         self.calls.push(call);
     }
@@ -108,7 +134,7 @@ impl Tie {
             && (mine.is_empty()
                 || told_.is_empty()
                 || mine.len() == told_.len()
-                    && told_.iter().all(|t| mine.iter().any(|m| same(t, m))))
+                    && (told_.iter().take(FILES_MAX)).all(|t| mine.iter().any(|m| same(t, m))))
     }
 }
 
@@ -145,6 +171,7 @@ impl Index {
         }
         if p["type"] == "task_started" {
             self.thread.turn = p["turn_id"].as_str().unwrap_or_default().into();
+            self.thread.rested = false;
         }
         // A command can end long after the turn that started it.
         let turn = p["turn_id"].as_str().unwrap_or_default();
@@ -154,9 +181,18 @@ impl Index {
         if before.is_some() {
             self.last.turn = before;
         }
+        // What comes after the end of a turn does not begin it again.
+        let old = (self.last.turn).filter(|_| before.is_some() || self.thread.rested);
+        let ended = old.and_then(|t| self.rows[t - 1].did.as_ref()?.ended);
         self.parts(row, loc);
+        if ended.is_some()
+            && let Some(did) = old.and_then(|t| self.rows[t - 1].did.as_mut())
+        {
+            did.ended = ended;
+        }
         if rests(row) == Some(true) {
             self.end(self.last.turn, time(row));
+            self.thread.rested |= before.is_none();
         }
         if before.is_some() {
             self.last.turn = now;
@@ -169,10 +205,14 @@ impl Index {
         let mut blocks = blocks(row);
         for part in &mut blocks {
             part.files.iter_mut().for_each(|f| *f = near(f, &cwd));
+            if let Some(tie) = part.tie.as_mut().filter(|t| t.tool == "command") {
+                tie.place.get_or_insert_with(|| cwd.clone());
+            }
             if let (Some(says), Some(does)) = (&part.headline, part.does) {
                 part.headline = Some(local(says, does, &cwd));
             }
         }
+        let turn = row["payload"]["turn_id"].as_str().unwrap_or_default();
         let mut parts = blocks.into_iter().enumerate();
         while let Some((i, part)) = parts.next() {
             loc.block = i;
@@ -183,7 +223,7 @@ impl Index {
                     let Some((n, result)) = parts.next() else {
                         return;
                     };
-                    let call = match self.thread.find(part.call, &tie) {
+                    let call = match self.thread.find(part.call, &tie, turn) {
                         Some(call) => {
                             self.told(call, &part);
                             call
@@ -262,7 +302,8 @@ impl Index {
         if part.note == Some("interruption") {
             for n in 0..self.thread.calls.len() {
                 let call = &self.thread.calls[n];
-                if !call.told && !call.over {
+                // What earlier turns left in the background goes on.
+                if !call.told && !call.over && call.turn == self.thread.turn {
                     self.cease(n, "stopped", at);
                 }
             }
@@ -278,6 +319,7 @@ impl Index {
         self.thread.keep(Open {
             row,
             id: part.call.unwrap_or_default().into(),
+            turn: self.thread.turn.clone(),
             tie: part.tie.unwrap_or_default(),
             told: false,
             over: false,
@@ -313,7 +355,7 @@ impl Index {
         let row = open.row;
         let known = std::mem::replace(&mut open.told, true);
         if let Some(worker) = part.tie.as_ref().and_then(|t| t.worker.as_deref()) {
-            self.agent(row, worker, None);
+            self.thread.sought.push((row, worker.to_owned()));
         }
         // The output of a call that Codex tells of by the same id says the same.
         let answered =
@@ -335,10 +377,12 @@ impl Index {
         let Some(&last) = all.last() else {
             return;
         };
-        if let Some(worker) = &tie.worker
-            && self.rows[self.thread.calls[last].row - 1].does == Some("helper")
+        let row = self.thread.calls[last].row;
+        if let Some(worker) = tie
+            .worker
+            .filter(|_| self.rows[row - 1].does == Some("helper"))
         {
-            self.agent(self.thread.calls[last].row, worker, None);
+            self.thread.sought.push((row, worker));
         }
         let state = match (part.error, part.stopped) {
             (true, _) => "failed",
@@ -350,19 +394,28 @@ impl Index {
         if waited.is_some() && tie.runs.is_none() {
             for n in 0..self.thread.calls.len() {
                 let c = &self.thread.calls[n];
-                if all.contains(&n) || c.tie.runs != waited {
+                if all.contains(&n) || c.tie.runs != waited || c.over {
                     continue;
                 }
-                match c.told {
-                    // It has failed once, there.
-                    true => part.error = false,
-                    false => self.cease(n, state, at),
+                if !c.told {
+                    // What is still told of it is told in the turn that waited.
+                    self.thread.calls[n].turn = self.thread.turn.clone();
+                    self.cease(n, state, at);
+                    continue;
                 }
+                // It has failed once, there.
+                part.error &= self.rows[c.row - 1].state != Some("failed");
+                self.thread.calls[n].over = true;
             }
         }
         if let Some(runs) = tie.runs.filter(|_| waited.is_none()) {
-            for n in all {
-                self.thread.calls[n].tie.runs = Some(runs.clone());
+            // Codex begins to count again when it starts again: an older one is gone.
+            for (n, c) in self.thread.calls.iter_mut().enumerate() {
+                if all.contains(&n) {
+                    c.tie.runs = Some(runs.clone());
+                } else if c.tie.runs.as_ref() == Some(&runs) {
+                    (c.tie.runs, c.over) = (None, true);
+                }
             }
             return;
         }
@@ -404,7 +457,15 @@ impl Index {
         let row = &mut self.rows[id - 1];
         row.state = Some(state);
         row.took = at.zip(row.at).and_then(|(b, a)| b.checked_sub(a));
+        // A question that is stopped waits for no answer.
+        let asked = std::mem::take(&mut row.open);
+        let mut up = row.parent;
         self.touch(id);
+        while let Some(n) = up.filter(|_| asked > 0) {
+            self.rows[n - 1].open -= asked;
+            up = self.rows[n - 1].parent;
+            self.touch(n);
+        }
     }
 
     fn close(&mut self, call: usize, part: Block, key: String, loc: Location, at: Option<u64>) {

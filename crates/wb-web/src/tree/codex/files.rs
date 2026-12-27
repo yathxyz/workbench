@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use serde_json::Value;
 
@@ -33,9 +34,14 @@ pub(in super::super) struct Threads {
     known: Mutex<HashMap<String, Found>>,
 }
 
+/// The device, the inode and when the file was made.
+type Identity = (u64, u64, Option<SystemTime>);
+
 #[derive(Clone)]
 struct Found {
     path: PathBuf,
+    /// The file that was read.
+    file: Identity,
     /// The first thread of its session, and the one that started it.
     session: Option<String>,
     parent: Option<String>,
@@ -72,7 +78,7 @@ pub(in super::super) fn layout(path: &str) -> Option<&str> {
 }
 
 /// When a thread began, by its id.
-fn began(id: &str) -> Option<u64> {
+pub(super) fn began(id: &str) -> Option<u64> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     let version = hex.as_bytes().get(12);
     (hex.len() == 32 && version == Some(&b'7')).then(|| u64::from_str_radix(&hex[..12], 16).ok())?
@@ -82,6 +88,12 @@ fn began(id: &str) -> Option<u64> {
 fn day_of(at: u64) -> PathBuf {
     let day = utc(at / 1000);
     Path::new("sessions").join(day[..10].replace('-', "/"))
+}
+
+/// By what a file is known, whatever its name. A later file can get the same inode.
+fn same(file: &File) -> io::Result<Identity> {
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino(), meta.created().ok()))
 }
 
 impl Threads {
@@ -164,6 +176,7 @@ impl Threads {
         let before = known().get(id).cloned();
         if let Some(found) = before
             && let Ok(file) = place.pin(&found.path)
+            && same(&file)? == found.file
         {
             return Ok((file, found));
         }
@@ -189,6 +202,7 @@ impl Threads {
         let either = |name: &str| text(&p[name]).or_else(|| text(&spawned[name]));
         let found = Found {
             path,
+            file: same(file)?,
             session: key(&p["session_id"]).map(str::to_owned),
             parent: either("parent_thread_id"),
             // Its path ends with the name of its task; its other name says nothing.
@@ -204,9 +218,19 @@ impl Threads {
         Ok(found)
     }
 
-    /// Whether the thread in this file is the one that its name says.
-    pub fn holds(&self, file: &File, path: &str) -> bool {
-        layout(path).is_some_and(|id| self.read(file, path.into(), id).is_ok())
+    /// Whether this file, open to be sent, is the thread that its name says, and a helper
+    /// still that of the session for which [`all`](Self::all) found it.
+    pub fn holds(&self, id: &str, path: &str, file: &File) -> bool {
+        let Some(other) = layout(path) else {
+            return false;
+        };
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = known.get(other).cloned();
+        drop(known);
+        self.read(file, path.into(), other).is_ok_and(|now| {
+            other == id
+                || before.is_some_and(|b| (b.session, b.parent) == (now.session, now.parent))
+        })
     }
 
     /// The paths of a session's files that belong to `owner`: its own thread first, then
@@ -267,7 +291,7 @@ impl Threads {
             let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
             let before = known
                 .get(&other)
-                .filter(|found| found.path == path)
+                .filter(|found| found.path == path && same(&file).is_ok_and(|f| f == found.file))
                 .cloned();
             drop(known);
             // Its first record may not be whole yet: then the next look finds it.
