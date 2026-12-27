@@ -659,7 +659,7 @@ impl Index {
                 total: context.entries.len(),
                 next: rest.next().and(nodes.last()).map(|n| n.id),
                 nodes,
-                tokens: context.tokens,
+                tokens: context.tokens.or_else(|| self.told_tokens(id)),
                 attached: context.attached,
                 compacted: context.compacted.map(Box::new),
                 draft,
