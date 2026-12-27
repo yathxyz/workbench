@@ -1968,14 +1968,20 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   To show a hit in its place, ask for `?around=` its `node.id`.
 - `?find=TEXT&in=all` searches in every word of the history, also those that no row shows: all that `?entry=` gives of an entry, but for `does`, `how` and the numbers.
   Each word of TEXT (at most 200 bytes, 8 words) must be there as it is written, in any order; large and small letters are the same, also outside ASCII.
+  A letter beyond ASCII is found also where the file has it as an escape (`\u00e9`), once or within a text that is JSON itself.
+  Not found are an ASCII letter written as an escape (`\u004b`), and a word that Codex's code puts together from pieces (`"pine" + "cone"`), unless the row shows it.
   `-word` must not be there; a `-` before a sign is meant as it is.
   A call and its results are one hit, the row of the call, and the words can be spread over both.
   What the harness encrypted, the other fields of a record, and records without a row are not searched, nor is the history of a worker: ask for that with `agent`.
   Paths count as they are shown, from the session's directory.
-  The answer has the same form, in the order of the history, with at most `limit` hits (1 to 1,024, default 64); `&kind=` looks only at such rows, for a call also at its results, and an empty TEXT lists them.
+  The answer has the same form, in the order of the history, a worker behind its call, with at most `limit` hits (1 to 1,024, default 64); `&kind=` looks only at such rows, for a call also at its results, and an empty TEXT lists them.
   `line` is the line in which the words stand, that of the row where it has them all, else the one with the most of them.
   When `more` is true, `next` goes into `&after=` for the rest.
+  Give the `revision` with it to get 409 when the file was replaced; `revision` and `total` are those that were searched.
+  A result or a worker that comes later for a call which was already passed is not found by going on; a new search finds it.
   `cut:true` says that the search ended because it took longer than two seconds: `hits` has what was found until then, and `next` goes on from there.
+  `until` says how far it came: the time of the last entry that it judged, in milliseconds like `at`, and is absent when none up to there has one.
+  A call that was not read to its end then is left for the next search, which reads its first entry to the end however long that takes.
   The file is scanned for the rarest word, by a look at a few parts of it, and only the records with it are decoded; when TEXT is made of ASCII signs alone, all are.
   Two such searches run at a time, the others wait, and one ends when its request is given up.
   A file that was replaced meanwhile is 409.

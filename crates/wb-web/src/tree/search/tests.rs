@@ -1,13 +1,13 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::super::Query;
-use super::super::tests::Fixture;
+use super::super::tests::{Fixture, worker};
 use super::super::told::told;
 use super::*;
 
@@ -126,18 +126,25 @@ fn letters_that_json_escapes_and_large_ones_are_found() {
     for text in ["\"quiet\"", r"c:\temp/NEW", r"\temp"] {
         assert_eq!(f.ids(text), [3], "{text}");
     }
-    assert_eq!(
-        marked(&f.search("🐸 FROG")["hits"][0]).trim_start_matches('\u{fffd}'),
-        "frog"
-    );
+    // Both units of a character that takes two are marked.
+    assert_eq!(marked(&f.search("🐸 FROG")["hits"][0]), "🐸frog");
     // What JSON writes for a new line is no letter of the text.
     assert!(f.ids("nC:").is_empty());
     assert!(f.ids("u00d6").is_empty());
+    // A letter with two small forms.
+    raw(
+        "d",
+        r"\u03bf\u03b4\u03cc\u03c2 \u03a3\u03bf\u03c6\u03af\u03b1",
+    );
+    for text in ["οδός", "ΟΔΌΣ", "οδόσ", "ςοφία"] {
+        assert_eq!(f.ids(text), [5], "{text}");
+    }
     // Codex stores the input of a call as JSON within JSON.
     let f = Fixture::new("codex");
-    f.write(r#"{"type":"response_item","payload":{"type":"function_call","call_id":"c","name":"note","arguments":"{\"text\":\"K\\u00f6nig \\\"Lear\\\"\"}"}}"#);
+    f.write(r#"{"type":"response_item","payload":{"type":"function_call","call_id":"c","name":"note","arguments":"{\"text\":\"K\\u00f6nig \\\"Lear\\\" \\ud83d\\udc38\"}"}}"#);
     assert_eq!(f.ids("KÖNIG"), [1]);
     assert_eq!(f.ids("\"lear\""), [1]);
+    assert_eq!(f.ids("🐸"), [1]);
 }
 
 #[test]
@@ -256,7 +263,9 @@ fn a_search_goes_on_where_it_ended_and_says_when_it_was_cut_off() {
     let f = Fixture::new("claude");
     f.add(owner("q", "Go"));
     for i in 0..5 {
-        f.add(calls(&format!("c{i}"), json!({"command":"x"})));
+        let mut call = calls(&format!("c{i}"), json!({"command":"x"}));
+        call["timestamp"] = json!(format!("2026-03-19T13:14:1{}.000Z", i + 1));
+        f.add(call);
         f.add(gives(
             &format!("c{i}"),
             &format!("{} reed {i}", "x ".repeat(200)),
@@ -280,27 +289,165 @@ fn a_search_goes_on_where_it_ended_and_says_when_it_was_cut_off() {
     assert_eq!((ids.as_slice(), &rest["next"]), (&all[4..], &Value::Null));
 
     // Each time it is ended at once, and still comes to the end.
-    let (mut found, mut after, mut cuts) = (Vec::new(), None, 0);
+    let (mut found, mut after, mut cuts) = (Vec::new(), None, 0u64);
     loop {
         let mut q: Query = serde_json::from_value(json!({"find":"reed", "in":"all"})).unwrap();
         q.after = after;
-        q.gone.store(true, Ordering::Relaxed);
-        let answer = f.reader.query(&f.registry, "here", &f.id, &q);
+        let answer = f
+            .reader
+            .search(&f.registry, "here", &f.id, &q, Duration::ZERO);
         let answer = serde_json::to_value(answer.unwrap_or_else(|_| panic!("search"))).unwrap();
         let hits = answer["hits"].as_array().unwrap().iter();
         found.extend(hits.map(|h| h["node"]["id"].as_u64().unwrap()));
         after = answer["next"].as_u64().map(|n| n as usize);
         assert_eq!(answer["cut"] == true, after.is_some());
         assert_eq!(answer["more"], after.is_some());
+        // How far it came: only the calls have a time here.
+        let until = after
+            .filter(|_| cuts > 0)
+            .map(|_| 1_773_926_050_000 + cuts * 1000);
+        assert_eq!(answer["until"], json!(until));
         if after.is_none() {
             break;
         }
         cuts += 1;
     }
     assert_eq!((found, cuts), (all, 6));
-    let gone = std::sync::Arc::new(AtomicBool::new(false));
-    drop(Gone(gone.clone()));
-    assert!(gone.load(Ordering::Relaxed));
+    // Nothing is read for one who has gone.
+    let q: Query = serde_json::from_value(json!({"find":"reed", "in":"all"})).unwrap();
+    drop(Gone(q.gone.clone()));
+    assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+}
+
+/// The hits of a search that goes on from `next` until it ends, when each part of it is cut
+/// off after so many looks at the clock.
+fn in_parts(f: &Fixture, text: &str, looks: usize) -> Vec<usize> {
+    let (mut hits, mut after) = (Vec::new(), 0);
+    loop {
+        let q = json!({"find":text, "in":"all", "after":after});
+        let q = serde_json::from_value(q).unwrap();
+        let search = f.reader.sought(&f.registry, "here", &f.id, &q);
+        let search = search.unwrap_or_else(|_| panic!("search"));
+        let left = Cell::new(looks);
+        let over = |_| {
+            let old = left.replace(left.get().saturating_sub(1));
+            Ok(old == 0)
+        };
+        let found = search.run(64, over).unwrap();
+        hits.extend(found.hits.iter().map(|(id, _)| *id));
+        let Some(next) = found.next else {
+            return hits;
+        };
+        assert!(next > after, "{text}: {next} after {after}");
+        after = next;
+    }
+}
+
+#[test]
+fn a_call_that_is_cut_off_between_its_results_is_not_passed_over() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "Go"));
+    for call in ["a", "b", "c"] {
+        f.add(calls(call, json!({"command":format!("dig {call}")})));
+        for i in 0..6 {
+            let last =
+                ["", " a mole", " a newt"][usize::from(i == 5) * (1 + usize::from(call == "b"))];
+            f.add(gives(call, &format!("spade {i}{last}")));
+        }
+    }
+    let [a, b, c] = [2, 9, 16];
+    for looks in 0..60 {
+        for (text, all) in [
+            ("mole", vec![a, c]),
+            ("dig newt", vec![b]),
+            ("spade -mole", vec![b]),
+            ("spade -newt", vec![a, c]),
+            ("spade -5", vec![]),
+        ] {
+            assert_eq!(in_parts(&f, text, looks), all, "{text} after {looks}");
+        }
+    }
+}
+
+#[test]
+fn a_worker_stands_behind_its_call_and_hides_no_newer_rows() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "Go"));
+    f.add(
+        json!({"uuid":"a", "parentUuid":"q", "message":{"role":"assistant", "content":[
+        {"type":"tool_use", "id":"t", "name":"Agent", "input":{"prompt":"Count"}}]}}),
+    );
+    let meta = json!({"agentType":"badger", "description":"Count the setts", "toolUseId":"t"});
+    worker(&f, "", "mine", meta, &[owner("w", "Count")]);
+    f.add(owner("r", "a badger"));
+    let query = json!({"find":"badger", "in":"all", "limit":1});
+    let first = f.get(query.clone());
+    assert_eq!(first["hits"][0]["node"]["kind"], "agent");
+    f.add(owner("s", "one more badger"));
+    let mut next = query;
+    next["after"] = first["next"].clone();
+    next["limit"] = json!(64);
+    let rest = f.get(next);
+    let rest = rest["hits"].as_array().unwrap().iter();
+    let rest: Vec<_> = rest
+        .map(|h| h["node"]["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(rest, ["a badger", "one more badger"]);
+}
+
+#[test]
+fn the_revision_is_the_one_that_was_searched() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "an otter"));
+    let q = serde_json::from_value(json!({"find":"otter", "in":"all"})).unwrap();
+    let before = f.search("otter");
+    let search = f.reader.sought(&f.registry, "here", &f.id, &q);
+    let search = search.unwrap_or_else(|_| panic!("search"));
+    f.add(owner("r", "an otter"));
+    f.get(json!({}));
+    let found = search.run(64, |_| Ok(false)).unwrap();
+    let answer = f
+        .reader
+        .found(&f.registry, "here", &f.id, &q, search, found);
+    let answer = serde_json::to_value(answer.unwrap_or_else(|_| panic!("answer"))).unwrap();
+    assert_eq!(answer, before);
+    assert_ne!(f.search("otter")["revision"], before["revision"]);
+}
+
+#[test]
+fn the_line_with_the_most_of_the_words_is_shown() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "Go"));
+    f.add(calls("a", json!({"command":"x"})));
+    for text in ["an otter", "the reed", "no more", "the otter in the reed"] {
+        f.add(gives("a", text));
+    }
+    assert_eq!(
+        f.finds("otter reed"),
+        [(2, "the otter in the reed".to_owned())]
+    );
+}
+
+/// A record with many calls and one with all their results.
+#[test]
+fn the_calls_of_one_record_are_told_apart() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "Go"));
+    let (calls, results): (Vec<Value>, Vec<Value>) = (0..40)
+        .map(|n| {
+            let id = format!("c{n}");
+            (
+                json!({"type":"tool_use", "id":id, "name":"Bash", "input":{"command":"x", "timeout":7000 + n}}),
+                json!({"type":"tool_result", "tool_use_id":id, "content":format!("newt {n}.")}),
+            )
+        })
+        .unzip();
+    f.add(json!({"uuid":"a", "parentUuid":"q", "message":{"role":"assistant", "content":calls}}));
+    f.add(json!({"uuid":"b", "parentUuid":"a", "message":{"role":"user", "content":results}}));
+    assert_eq!(f.ids("7007 newt"), [9]);
+    assert_eq!(f.ids("7008 7.").len(), 0);
+    assert_eq!(f.ids("newt").len(), 40);
+    assert_eq!(f.ids("newt 39."), [41]);
 }
 
 #[test]
@@ -373,6 +520,8 @@ fn a_word_across_two_parts_of_a_large_file_and_long_records_is_found() {
 #[test]
 #[ignore = "manual measurement; run this test alone in an optimized build"]
 fn measure_search() {
+    let pieces = (0..100).map(|i| char::from(b'a' + i % 26).to_string());
+    let pieces = pieces.collect::<Vec<_>>().join(".");
     const WORDS: [&str; 12] = [
         "garden", "water", "stone", "light", "path", "early", "seed", "wall", "bridge", "leaf",
         "north", "rain",
@@ -444,6 +593,7 @@ fn measure_search() {
             ("an unusual one with it", "garden kingfisher", 64),
             ("two frequent ones never together", "evening morning", 64),
             ("only signs", "%%", 64),
+            ("many small pieces", &pieces, 64),
         ] {
             let mut best = Duration::MAX;
             let mut found = Value::Null;
@@ -463,28 +613,33 @@ fn measure_search() {
         let peak = memory.lines().find(|l| l.starts_with("VmHWM:"));
         println!("  {}", peak.unwrap());
     }
-    // One large record with very many calls: it is looked through again for each row of it.
+    // Large records with very many calls each, and one with all their results.
     let f = Fixture::new("claude");
-    let calls = (0..90_000).map(|n| {
-        let command = format!("echo {} {n}", ["evening", "morning"][n % 2]);
-        json!({"type":"tool_use", "id":format!("c{n}"), "name":"Bash", "input":{"command":command, "timeout":7000}})
-    });
-    f.add(json!({"uuid":"a", "message":{"role":"assistant", "content":calls.collect::<Vec<_>>()}}));
-    println!("one record of {} bytes", f.file.metadata().unwrap().len());
+    f.add(owner("q", "Go"));
+    for r in 0..60 {
+        let (mut calls, mut results) = (Vec::new(), Vec::new());
+        for n in 0..1000 {
+            let id = format!("c{r}.{n}");
+            calls.push(json!({"type":"tool_use", "id":id, "name":"Bash", "input":{"command":format!("echo {n}"), "timeout":7000}}));
+            results.push(json!({"type":"tool_result", "tool_use_id":id, "content":format!("{} {n}", "stone ".repeat(100))}));
+        }
+        f.add(json!({"uuid":format!("a{r}"), "parentUuid":"q", "message":{"role":"assistant", "content":calls}}));
+        f.add(json!({"uuid":format!("b{r}"), "parentUuid":format!("a{r}"), "message":{"role":"user", "content":results}}));
+    }
     let start = Instant::now();
     let page = f.get(json!({}));
     println!(
-        "  {} rows, read at first in {:?}",
+        "records of 1000 calls: {} MiB, {} rows, read at first in {:?}",
+        f.file.metadata().unwrap().len() >> 20,
         page["total"],
         start.elapsed()
     );
     let start = Instant::now();
-    let found = f.search("7000 -evening");
+    let found = f.search("7000 -stone");
     println!(
-        "  {:?}, {} hits, cut {}, next {}",
+        "  all is decoded: {:?}, {} hits, cut {}",
         start.elapsed(),
         found["hits"].as_array().unwrap().len(),
-        found["cut"],
-        found["next"]
+        found["cut"]
     );
 }

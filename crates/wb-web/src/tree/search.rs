@@ -9,10 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use regex::{Regex, RegexBuilder, bytes};
-use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use super::entry::{self, Entry};
+use super::entry::{self, Entry, Later};
 use super::find::{WORDS_MAX, show};
 use super::index::{Index, Location};
 use super::{Answer, Kind, Node, PAGE, Query, Reader, stale};
@@ -30,6 +29,8 @@ const OVERLAP: usize = 8 << 10;
 /// The parts of the file that say which word is the rarest, and how large each is.
 const SAMPLES: u64 = 16;
 const SAMPLE: u64 = 64 << 10;
+/// How many words are compared there, the longest first.
+const COMPARED: usize = 8;
 /// How many lines with a word are compared to find the one to show.
 const LINES: usize = 64;
 /// How much of a line is looked at before and after a word.
@@ -62,6 +63,7 @@ pub(super) struct Words(Vec<Word>);
 /// A character beyond ASCII: as it is, or as the escape that some programs write. The
 /// arguments of a call can be JSON within JSON, with more than one backslash.
 fn escaped(c: char) -> String {
+    const SIGMA: &str = "σςΣ";
     let same = [
         Some(c),
         c.to_lowercase().next(),
@@ -69,8 +71,9 @@ fn escaped(c: char) -> String {
             .next()
             .filter(|_| c.to_uppercase().len() == 1),
     ];
+    let sigma = SIGMA.chars().filter(|_| SIGMA.contains(c));
     let mut out = format!("(?:{c}");
-    for c in same.into_iter().flatten() {
+    for c in same.into_iter().flatten().chain(sigma) {
         out.push('|');
         for unit in c.encode_utf16(&mut [0; 2]) {
             out.push_str(&format!(r"\\+u{unit:04x}"));
@@ -136,7 +139,14 @@ impl Words {
         }
         marks.sort_unstable();
         marks.dedup();
-        show(line, &marks)
+        let (line, marks) = show(line, &marks);
+        // A character can take two units.
+        let units: Vec<u16> = line.encode_utf16().collect();
+        let long = |at: usize| (0xd800..0xdc00).contains(&units[at]);
+        let marks = marks.into_iter();
+        let marks = marks.flat_map(|at| at..=at + usize::from(long(at)));
+        let marks = marks.collect();
+        (line, marks)
     }
 }
 
@@ -145,6 +155,8 @@ struct Unit {
     id: usize,
     /// The words in what its row shows.
     shown: u8,
+    /// Where its own record starts, for a worker that of its call.
+    start: u64,
     /// Where its own record is and those of its results.
     records: Vec<Location>,
 }
@@ -156,6 +168,8 @@ pub(super) struct Search {
     units: Vec<Unit>,
     words: Words,
     generation: String,
+    revision: String,
+    total: usize,
 }
 
 /// A line with the marks in it, where that is not the line of the row itself.
@@ -171,6 +185,13 @@ pub(super) struct Found {
     pub cut: bool,
 }
 
+enum Judged {
+    Hit(Line),
+    Not,
+    /// The time was over before all of it was read.
+    Unfinished,
+}
+
 /// The words found in an entry, and the best line of those that show no row.
 #[derive(Default)]
 struct Seen {
@@ -180,11 +201,13 @@ struct Seen {
     worth: (u32, bool),
 }
 
-/// The record read last, as several rows can come from one.
-type Held = Option<(u64, Value)>;
+/// The record with results that was read last, as several can come from one, and what each
+/// of its blocks says until it is taken.
+type Held = Option<(u64, Vec<Option<Entry>>)>;
 
 impl Index {
-    /// What to search after an entry. `wanted` tells which rows are looked for.
+    /// What to search after an entry. `wanted` tells which rows are looked for. A worker
+    /// stands behind its call, whenever it appeared.
     pub fn search(
         &self,
         file: Option<&File>,
@@ -192,35 +215,61 @@ impl Index {
         after: usize,
         wanted: impl Fn(&Node) -> bool,
     ) -> io::Result<Search> {
-        let mut units: Vec<(bool, Unit)> = Vec::new();
-        // Of each row the unit that it belongs to: a result to that of its call.
-        let mut of = Vec::with_capacity(self.rows.len());
-        for n in self.rows.iter().chain(self.workers(0)) {
+        let passed = self.place(after).min(self.rows.len());
+        let mut units: Vec<(bool, usize, Unit)> = Vec::new();
+        // Of each row from there the unit that it belongs to: a result to that of its call.
+        let mut of = Vec::with_capacity(self.rows.len() - passed);
+        for n in self.rows[passed..].iter().chain(self.workers(0)) {
+            let place = self.place(n.id);
+            if (place, n.id) <= (passed, after) {
+                continue;
+            }
             let call = n
                 .parent
                 .filter(|p| n.kind == Kind::Result && self.rows[p - 1].kind == Kind::Tool);
-            let at = call.map_or(units.len(), |p| of[p - 1]);
+            let at = match call {
+                Some(call) if call <= passed => None,
+                Some(call) => of[call - passed - 1],
+                None => Some(units.len()),
+            };
             of.push(at);
+            let Some(at) = at else {
+                continue;
+            };
             if at == units.len() {
                 let unit = Unit {
                     id: n.id,
-                    shown: words.within(&n.line()),
+                    shown: 0,
+                    start: self.location(place).map_or(0, |loc| loc.start),
                     records: Vec::new(),
                 };
-                units.push((false, unit));
+                units.push((false, place, unit));
             }
-            let (want, unit) = &mut units[at];
+            let (want, _, unit) = &mut units[at];
             *want |= wanted(n);
             unit.records.extend(self.location(n.id));
         }
-        units.retain(|(want, unit)| *want && unit.id > after);
+        units.retain(|(want, ..)| *want);
+        units.sort_by_key(|(_, place, unit)| (*place, unit.id));
+        for (.., unit) in &mut units {
+            let shown = self.node(unit.id).map(|n| words.within(&n.line()));
+            unit.shown = shown.unwrap_or_default();
+        }
         Ok(Search {
             file: file.map(File::try_clone).transpose()?,
             cwd: self.cwd.clone().unwrap_or_default(),
-            units: units.into_iter().map(|(_, unit)| unit).collect(),
+            units: units.into_iter().map(|(.., unit)| unit).collect(),
             words,
             generation: self.generation.clone(),
+            revision: self.revision(),
+            total: self.rows.len(),
         })
+    }
+
+    /// When the last entry up to a row was written.
+    fn reached(&self, id: usize) -> Option<u64> {
+        let rows = self.rows.get(..self.place(id))?;
+        rows.iter().rev().find_map(|n| n.at)
     }
 }
 
@@ -233,21 +282,57 @@ impl Reader {
         host: &str,
         id: &str,
         q: &Query,
+        time: Duration,
     ) -> Result<Answer, ApiError> {
-        let text = q.find.as_deref().unwrap_or_default();
-        let agent = q.agent.as_deref();
-        let search = self.with(registry, host, id, agent, |at| {
+        // Nobody reads what this answers when it fails.
+        let asked = || match q.gone.load(Ordering::Relaxed) {
+            true => Err(stale()),
+            false => Ok(()),
+        };
+        asked()?;
+        let search = self.sought(registry, host, id, q)?;
+        let start = Instant::now();
+        let over = |part| match asked() {
+            Ok(()) => Ok(start.elapsed() >= time / part),
+            Err(_) => Err(io::ErrorKind::Interrupted.into()),
+        };
+        let found = search.run(q.limit.unwrap_or(PAGE), over);
+        let found = found.map_err(|_| stale())?;
+        asked()?;
+        self.found(registry, host, id, q, search, found)
+    }
+
+    /// What a query looks through.
+    fn sought(
+        &self,
+        registry: &Registry,
+        host: &str,
+        id: &str,
+        q: &Query,
+    ) -> Result<Search, ApiError> {
+        self.with(registry, host, id, q.agent.as_deref(), |at| {
             if let Some(known) = &q.revision {
                 at.index.cursor(known).ok_or_else(stale)?;
             }
+            let text = q.find.as_deref().unwrap_or_default();
             let words = Words::new(text).ok_or_else(super::bad)?;
             let wanted = |n: &Node| n.wanted(text, q.kind);
             let search = (at.index).search(at.file, words, q.after.unwrap_or(0), wanted);
             search.map_err(|_| stale())
-        })?;
-        let found = search.run(q.limit.unwrap_or(PAGE), TIME, &q.gone);
-        let found = found.map_err(|_| stale())?;
-        self.with(registry, host, id, agent, |at| {
+        })
+    }
+
+    /// The answer, with the revision that was searched, also when the history has grown since.
+    fn found(
+        &self,
+        registry: &Registry,
+        host: &str,
+        id: &str,
+        q: &Query,
+        search: Search,
+        found: Found,
+    ) -> Result<Answer, ApiError> {
+        self.with(registry, host, id, q.agent.as_deref(), |at| {
             if at.index.generation != search.generation {
                 return Err(stale());
             }
@@ -259,39 +344,58 @@ impl Reader {
                 Some(hit)
             });
             Ok(Answer::Found {
-                revision: at.index.revision(),
-                total: at.index.rows.len(),
                 hits: hits.collect(),
+                revision: search.revision,
+                total: search.total,
                 more: found.next.is_some(),
                 next: found.next,
                 cut: found.cut,
+                until: (found.next.filter(|_| found.cut)).and_then(|id| at.index.reached(id)),
             })
         })
     }
 }
 
 impl Search {
-    /// Looks for at most `limit` entries, until a time or until nobody waits for them.
-    pub fn run(&self, limit: usize, time: Duration, stop: &AtomicBool) -> io::Result<Found> {
-        let start = Instant::now();
-        let over = |time: Duration| start.elapsed() >= time || stop.load(Ordering::Relaxed);
-        let (units, rare) = self.scan(|| over(time / SCAN))?;
+    /// Looks for at most `limit` entries. `over` tells whether a part of the time is over, and
+    /// fails when nobody waits any more. The first entry is always read to its end, so that a
+    /// search which goes on from `next` each time comes to an end too.
+    pub fn run(&self, limit: usize, over: impl Fn(u32) -> io::Result<bool>) -> io::Result<Found> {
+        let (maybe, rare) = self.scan(|| over(SCAN))?;
         let mut found = Found::default();
-        let mut held = [None, None];
-        for (n, unit) in self.units.iter().enumerate() {
-            let Some(maybe) = units.get(n) else {
-                break;
+        let mut others = None;
+        let mut n = 0;
+        for group in self.units[..maybe.len()].chunk_by(|a, b| a.start == b.start) {
+            // The blocks of their record are made once for all of them.
+            let mut asked = group.iter().zip(&maybe[n..]);
+            let asked = asked.any(|(unit, maybe)| *maybe && !self.settled(unit));
+            let loc = group.iter().find_map(|unit| unit.records.first());
+            let row = match (&self.file, loc) {
+                (Some(file), Some(loc)) if asked => Some(Index::stored(file, *loc)?),
+                _ => None,
             };
-            if *maybe && let Some(line) = self.judge(unit, rare, &mut held, || over(time))? {
-                if found.hits.len() == limit {
-                    found.next = found.hits.last().map(|(id, _)| *id);
+            let mut own: Vec<Option<Later>> = row.iter().flat_map(entry::each).map(Some).collect();
+            for unit in group {
+                let late = || Ok(over(1)? && n > 0);
+                let judged = match maybe[n] {
+                    true => self.judge(unit, rare, &mut own, &mut others, late)?,
+                    false => Judged::Not,
+                };
+                let full = found.hits.len() == limit;
+                match judged {
+                    Judged::Hit(line) if !full => found.hits.push((unit.id, line)),
+                    Judged::Not => {}
+                    _ => {
+                        found.next = Some(self.units[n - 1].id);
+                        found.cut = matches!(judged, Judged::Unfinished);
+                        return Ok(found);
+                    }
+                }
+                n += 1;
+                if n < self.units.len() && (n == maybe.len() || over(1)?) {
+                    (found.next, found.cut) = (Some(unit.id), true);
                     return Ok(found);
                 }
-                found.hits.push((unit.id, line));
-            }
-            if n + 1 < self.units.len() && (over(time) || n + 1 == units.len()) {
-                (found.next, found.cut) = (Some(unit.id), true);
-                break;
             }
         }
         Ok(found)
@@ -299,7 +403,7 @@ impl Search {
 
     /// Which of the units can have the rarest word, and which word that is. There are fewer
     /// when the time was over, but always one.
-    fn scan(&self, over: impl Fn() -> bool) -> io::Result<(Vec<bool>, usize)> {
+    fn scan(&self, over: impl Fn() -> io::Result<bool>) -> io::Result<(Vec<bool>, usize)> {
         let mut places: Vec<(u64, u64, usize)> = Vec::new();
         for (n, unit) in self.units.iter().enumerate() {
             let records = unit.records.iter();
@@ -309,7 +413,7 @@ impl Search {
         let end = places.iter().map(|p| p.1).max().unwrap_or(0);
         let mut at = places.first().map_or(0, |p| p.0);
         let rarest = match &self.file {
-            Some(file) => self.rarest(file, at, end)?,
+            Some(file) => self.rarest(file, at, end, &over)?,
             None => None,
         };
         let (Some(file), Some((word, rare))) = (&self.file, rarest) else {
@@ -319,7 +423,7 @@ impl Search {
         let mut maybe: Vec<bool> = self.units.iter().map(shown).collect();
         let mut buf = vec![0; CHUNK];
         while at < end {
-            if over() {
+            if over()? {
                 let own = |unit: &Unit| unit.records.first().is_some_and(|l| l.start >= at);
                 let whole = self.units.iter().position(own);
                 maybe.truncate(whole.unwrap_or(maybe.len()).max(1));
@@ -366,13 +470,23 @@ impl Search {
     }
 
     /// The piece of a word that is rarest in a few parts of the file, and among equals the
-    /// longest.
+    /// longest. When the time is over, the best until then.
     fn rarest(
         &self,
         file: &File,
         start: u64,
         end: u64,
+        over: impl Fn() -> io::Result<bool>,
     ) -> io::Result<Option<(usize, &bytes::Regex)>> {
+        let words = self.words.0.iter().enumerate().filter(|(_, w)| !w.not);
+        let pieces = words.flat_map(|(n, w)| w.raw.iter().map(move |piece| (n, piece)));
+        let mut pieces: Vec<_> = pieces.collect();
+        let key = |piece: &bytes::Regex| {
+            let text = piece.as_str().to_lowercase();
+            (std::cmp::Reverse(text.len()), text)
+        };
+        pieces.sort_by_key(|(_, piece)| key(piece));
+        pieces.dedup_by_key(|(_, piece)| key(piece));
         let mut parts = Vec::new();
         for n in 0..SAMPLES {
             let at = start + (end - start) / SAMPLES * n;
@@ -380,12 +494,23 @@ impl Search {
             file.read_exact_at(&mut part, at)?;
             parts.push(part);
         }
-        let words = self.words.0.iter().enumerate().filter(|(_, w)| !w.not);
-        let pieces = words.flat_map(|(n, w)| w.raw.iter().map(move |piece| (n, piece)));
-        Ok(pieces.min_by_key(|(_, piece)| {
-            let count: usize = parts.iter().map(|p| piece.find_iter(p).count()).sum();
-            (count, std::cmp::Reverse(piece.as_str().len()))
-        }))
+        let mut best: Option<(usize, (usize, &bytes::Regex))> = None;
+        for piece in pieces.into_iter().take(COMPARED) {
+            if best.is_some() && over()? {
+                break;
+            }
+            let count = parts.iter().map(|p| piece.1.find_iter(p).count()).sum();
+            if best.is_none_or(|(least, _)| count < least) {
+                best = Some((count, piece));
+            }
+        }
+        Ok(best.map(|(_, piece)| piece))
+    }
+
+    /// Whether what the row shows is enough to know that it is a hit.
+    fn settled(&self, unit: &Unit) -> bool {
+        let all = self.words.all(false);
+        unit.shown & all == all && self.words.all(true) == 0
     }
 
     /// Whether an entry has the words, and the line to show for it.
@@ -393,58 +518,63 @@ impl Search {
         &self,
         unit: &Unit,
         rare: usize,
-        held: &mut [Held; 2],
-        over: impl Fn() -> bool,
-    ) -> io::Result<Option<Line>> {
+        own: &mut [Option<Later>],
+        others: &mut Held,
+        over: impl Fn() -> io::Result<bool>,
+    ) -> io::Result<Judged> {
         let (all, not) = (self.words.all(false), self.words.all(true));
         let row = unit.shown & all == all;
         let mut seen = Seen {
             words: unit.shown,
             ..Seen::default()
         };
-        let [own, others] = held;
-        if (!row || not != 0)
+        if !self.settled(unit)
             && let (Some(file), Some((first, rest))) = (&self.file, unit.records.split_first())
         {
-            let mut entry = part(file, *first, own)?;
+            let entry = own.get_mut(first.block).and_then(Option::take);
+            let mut entry = entry.ok_or_else(changed)?();
             for loc in rest {
-                let mut more = part(file, *loc, others)?;
+                if over()? {
+                    return Ok(Judged::Unfinished);
+                }
+                let mut more = result(file, *loc, others)?;
                 // Only what counts further on is kept: there can be many results.
                 if let Some(output) = more.output.take() {
                     self.look(&output.text, rare, &mut seen);
                 }
                 entry.join(more);
-                if over() {
-                    break;
-                }
             }
             entry.localize(&self.cwd);
             for text in entry.texts() {
                 self.look(text, rare, &mut seen);
             }
         }
-        let hit = seen.words & all == all && seen.words & not == 0;
-        Ok(hit.then_some(seen.line.filter(|_| !row)))
+        Ok(match seen.words & all == all && seen.words & not == 0 {
+            true => Judged::Hit(seen.line.filter(|_| !row)),
+            false => Judged::Not,
+        })
     }
 
     /// Notes the words that a text has, and its line with the most of them.
     fn look(&self, text: &str, rare: usize, seen: &mut Seen) {
-        let new = self.words.within(text) & !seen.words;
-        seen.words |= new;
+        let worth = |has: u8| (has.count_ones(), has >> rare & 1 == 1);
+        let within = self.words.within(text);
+        seen.words |= within;
+        let has = within & self.words.all(false);
         for (n, word) in self.words.0.iter().enumerate() {
-            if new >> n & 1 == 0 || word.not {
-                continue;
-            }
             let mut from = 0;
             for _ in 0..LINES {
+                // No line has more than all of the text.
+                if has >> n & 1 == 0 || worth(has) <= seen.worth {
+                    break;
+                }
                 let Some(m) = word.text.find_at(text, from) else {
                     break;
                 };
                 let line = around(text, m.start(), m.end());
-                let has = self.words.within(line) & self.words.all(false);
-                let worth = (has.count_ones(), has >> rare & 1 == 1);
-                if worth > seen.worth {
-                    seen.worth = worth;
+                let own = worth(self.words.within(line) & has);
+                if own > seen.worth {
+                    seen.worth = own;
                     seen.line = Some(self.words.show(line));
                 }
                 from = m.end() + text[m.end()..].find(BREAKS).unwrap_or(text.len() - m.end());
@@ -453,14 +583,20 @@ impl Search {
     }
 }
 
-/// What one of the records of an entry says.
-fn part(file: &File, loc: Location, held: &mut Held) -> io::Result<Entry> {
+fn changed() -> io::Error {
+    io::Error::other("record changed")
+}
+
+/// What a result says. Those of one record are made at once.
+fn result(file: &File, loc: Location, held: &mut Held) -> io::Result<Entry> {
     if held.as_ref().is_none_or(|(start, _)| *start != loc.start) {
-        *held = Some((loc.start, Index::stored(file, loc)?));
+        let row = Index::stored(file, loc)?;
+        let entries = entry::each(&row).into_iter().map(|entry| Some(entry()));
+        *held = Some((loc.start, entries.collect()));
     }
-    let row = held.as_ref().map(|(_, row)| row);
-    let entry = row.and_then(|row| entry::of(row, loc.block));
-    entry.ok_or_else(|| io::Error::other("record changed"))
+    let entries = held.as_mut().map(|(_, entries)| entries);
+    let entry = entries.and_then(|entries| entries.get_mut(loc.block)?.take());
+    entry.ok_or_else(changed)
 }
 
 /// What ends a line.

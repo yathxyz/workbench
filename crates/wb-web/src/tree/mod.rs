@@ -366,6 +366,9 @@ enum Answer {
         /// It ended before all was searched, because it took too long.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         cut: bool,
+        /// How far it came then: when the last entry that it judged was written.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
     },
 }
 
@@ -615,6 +618,7 @@ impl Index {
                 more,
                 next: None,
                 cut: false,
+                until: None,
             });
         }
         if let Some(id) = q.context {
@@ -956,7 +960,7 @@ impl Reader {
     ) -> Result<Answer, ApiError> {
         q.validate()?;
         if q.within.is_some() {
-            return self.search(registry, host, id, q);
+            return self.search(registry, host, id, q, search::TIME);
         }
         self.with(registry, host, id, q.agent.as_deref(), |at| {
             let mut head = self.head(registry, at.session, at.root, at.agent, at.index);

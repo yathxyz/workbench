@@ -222,20 +222,30 @@ fn page(text: &str, from: usize) -> Option<(String, Option<usize>)> {
     Some((rest[..end].to_owned(), next))
 }
 
+/// What one block of a record says, made only when it is asked for.
+pub(super) type Later<'a> = Box<dyn FnOnce() -> Entry + 'a>;
+
 /// What the block `nth` of a record says.
 pub(super) fn of(row: &Value, nth: usize) -> Option<Entry> {
+    each(row).into_iter().nth(nth).map(|entry| entry())
+}
+
+/// What each block of a record says.
+pub(super) fn each(row: &Value) -> Vec<Later<'_>> {
     if row["payload"].is_object() {
-        return codex::entry(row, nth);
+        return codex::entries(row);
     }
-    let block = blocks(row).into_iter().nth(nth)?;
-    Some(match block.kind {
+    let says = move |block: Block| match block.kind {
         Kind::Tool => call(&block),
         Kind::Result => result(row, &block),
         _ => Entry {
             text: Some(words(row, &block)),
             ..Entry::default()
         },
-    })
+    };
+    let blocks = blocks(row).into_iter();
+    let later = blocks.map(|block| Box::new(move || says(block)) as Later);
+    later.collect()
 }
 
 fn owned(value: &Value) -> Option<String> {
