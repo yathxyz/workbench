@@ -221,7 +221,10 @@ impl Index {
     /// stands for what was before it, anything else for what was after it.
     pub fn cut(&self, id: usize) -> Result<Option<usize>, &'static str> {
         let Some(record) = self.record_of(id) else {
-            return Err("nothing is stored for it");
+            return Err(match self.records.is_empty() {
+                true => "it is not worked out for sessions of its kind",
+                false => "nothing is stored for it",
+            });
         };
         let own = self.own(id);
         let last = if own {
