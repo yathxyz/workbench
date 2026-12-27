@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The history of a Claude Code or omp session that runs on another machine opens in Agents like one of this machine, and grows while you read. `services.workbench.readCommands` names the command that reaches each machine; there it must run `wb-web send`. When the machine cannot be reached you see what was read before, and the page says so.
 - Codex threads that are open side by side in the ChatGPT app each keep their own row and state in Agents. A new thread, also a short one that the app starts for itself, used to mark the others as ended until their next step. After `/new` or `/clear` in a terminal the old row now ends when Codex says so, about a minute later. A short temporary thread that used no tool leaves the list when it ends.
 - A session in a repository with many branches shows the repository's name again. A `.git/config` over 8 KiB used to be refused; the limit is now 256 KiB.
 - The web server logs once when the list of pages and builds cannot be read from Brain, with the reason, and once when it can be read again.

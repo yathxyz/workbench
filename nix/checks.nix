@@ -404,6 +404,9 @@ in
         editWebRoot = [ "services.workbench.edit.webRoot is required" ];
         hostName = [ "services.workbench.hosts: names" ];
         hostArgv = [ "services.workbench.hosts.<name>" ];
+        readCommands = [ ];
+        readName = [ "services.workbench.readCommands: names" ];
+        readArgv = [ "services.workbench.readCommands.<name>" ];
         api = [ ];
         apiEventsHost = [ "services.workbench.api.clients.*: the events scope" ];
         apiListen = [ "services.workbench.api must not listen" ];
@@ -485,6 +488,12 @@ in
           argv = [ "ssh" ];
           agents.claude.label = "Claude";
         };
+        readCommands.services.workbench.readCommands.laptop = [
+          "/run/current-system/sw/bin/ssh"
+          "laptop"
+        ];
+        readName.services.workbench.readCommands."-laptop" = [ "/run/current-system/sw/bin/ssh" ];
+        readArgv.services.workbench.readCommands.laptop = [ "ssh" ];
         api.services.workbench.api = {
           openFirewall = true;
           clients.owner = {
@@ -640,6 +649,8 @@ in
           jq -e '.agentWorker == {root: "/var/lib/wb-agent/work", socket: "/run/workbench-worker/agent.sock"}' ${hubJson systems.worker}
           jq -e '.acpJournalBytes == 67108864' ${hubJson systems.worker}
           jq -e '.listen == "[::1]:8090"' ${webJson systems.ipv6Upstream}
+          jq -e 'has("readCommands") | not' ${webJson systems.valid}
+          jq -e '.readCommands == {laptop: ["/run/current-system/sw/bin/ssh", "laptop"]}' ${webJson systems.readCommands}
           jq -e 'has("brain") | not' ${webJson systems.valid}
           jq -e '.brain == {url:"https://brain.example.org/services/brain/", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
           jq -e 'has("api") | not' ${webJson systems.valid}

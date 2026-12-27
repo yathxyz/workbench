@@ -320,6 +320,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
       const delta = await s.read<TreePage>({ since: s.revision, limit: 256 }, signal);
       if (!delta.reset) {
         s.head = delta.agent;   // its state changes without a new record
+        if (s.said !== (delta.notice ?? '')) s.notice = s.said = delta.notice ?? '';
         const place = s.follow ? undefined : remember(), changed = delta.revision !== s.revision && s.update(delta);
         // A call that was open while it ran has its output now.
         for (const n of delta.ancestors) {

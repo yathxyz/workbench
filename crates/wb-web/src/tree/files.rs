@@ -1,5 +1,7 @@
 //! Local transcript names come from untrusted reports, not from the tree query.
 
+mod pieces;
+
 use std::collections::HashSet;
 use std::env;
 use std::fs::File;
@@ -13,6 +15,7 @@ use serde_json::Value;
 
 use super::index::extent;
 use crate::observed::{OBS_TEXT_MAX, ObservedSession, excerpt, valid_session_id};
+pub(super) use pieces::{PIECES_MAX, belongs};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_DEPTH: usize = 32;
@@ -62,12 +65,21 @@ impl Sources {
         sources
     }
 
+    pub(super) fn knows(harness: &str) -> bool {
+        matches!(harness, "claude" | "omp")
+    }
+
+    /// The folder in which a harness keeps its sessions.
+    fn base(&self, harness: &str) -> io::Result<&Path> {
+        match harness {
+            "claude" => Ok(&self.claude),
+            "omp" => Ok(&self.omp),
+            _ => Err(denied()),
+        }
+    }
+
     fn locate<'a>(&self, session: &'a ObservedSession) -> io::Result<Location<'a>> {
-        let base = match session.harness.as_str() {
-            "claude" => &self.claude,
-            "omp" => &self.omp,
-            _ => return Err(denied()),
-        };
+        let base = self.base(&session.harness)?;
         let path = session.transcript_path.as_deref().ok_or_else(denied)?;
         if !base.is_absolute() || path.len() > OBS_TEXT_MAX || !valid_id(&session.session_id) {
             return Err(denied());
@@ -78,19 +90,8 @@ impl Sources {
             .and_then(|s| s.strip_prefix('/'))
             .ok_or_else(denied)?;
         let (stem, agent) = layout(relative, session).ok_or_else(denied)?;
-        let slash = openat(
-            CWD,
-            "/",
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        let root = walk(
-            &slash,
-            base.strip_prefix("/").map_err(|_| denied())?,
-            OFlags::PATH | OFlags::DIRECTORY,
-        )?;
         Ok(Location {
-            root,
+            root: open_base(base)?,
             file: Path::new(relative),
             stem: Path::new(stem),
             agent,
@@ -350,6 +351,12 @@ struct Location<'a> {
     file: &'a Path,
     stem: &'a Path,
     agent: Option<&'a str>,
+}
+
+pub(super) fn open_base(base: &Path) -> io::Result<OwnedFd> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY;
+    let slash = openat(CWD, "/", flags | OFlags::CLOEXEC, Mode::empty())?;
+    walk(&slash, base.strip_prefix("/").map_err(|_| denied())?, flags)
 }
 
 // O_NOFOLLOW applies only to the last component. Pin each directory before
