@@ -1708,6 +1708,9 @@ Agents determines observed attach eligibility from the registry's validated `att
 
 Texts are excerpts: cut to `OBS_TEXT_MAX` (a tail line to 240 bytes) at a character boundary, with `…`. A tool's `input` is the first present of `command`, `file_path`, `path`, `pattern`, `url`, `description` of the tool input, else its compact JSON.
 
+Codex reports a tool for other agents with its namespace before its name (`collaborationwait_agent`); `doing` is what the tree says of such a call.
+The report does not mark a message that is encrypted, so one without any space is left out.
+
 **Repository derivation (normative).**
 A reporter derives these facts from the session's files on its host, without executing `git`.
 `wb-web` must not inspect a local path on behalf of another host.

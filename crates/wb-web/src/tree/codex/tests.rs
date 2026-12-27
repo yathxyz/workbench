@@ -1767,3 +1767,55 @@ fn measure_a_very_large_thread() {
         println!("{total} rows, first page in {} ms", spent() - start);
     }
 }
+
+#[test]
+fn a_report_says_of_a_call_to_another_agent_what_the_tree_says() {
+    let calls = [
+        ("wait_agent", json!({}), "Wait for work in the background"),
+        (
+            "wait_agent",
+            json!({"timeout_ms": 9}),
+            "Wait for work in the background",
+        ),
+        (
+            "spawn_agent",
+            json!({"task_name": "dig", "message": "Dig the bed"}),
+            "dig",
+        ),
+        (
+            "send_message",
+            json!({"target": "/root/dig", "message": "Dig deeper\nplease"}),
+            "to dig: Dig deeper",
+        ),
+        (
+            "followup_task",
+            json!({"target": "dig", "message": "Look in /home/me/garden/a"}),
+            "to dig: Look in a",
+        ),
+        (
+            "interrupt_agent",
+            json!({"target": "/root/dig"}),
+            "target: /root/dig",
+        ),
+        ("list_agents", json!({}), "list_agents"),
+    ];
+    for (name, input, says) in calls {
+        let mut row = function("c", name, input.clone());
+        row["payload"]["namespace"] = json!("collaboration");
+        let page = new(&[meta(json!({})), asks("Go"), row]).get(json!({}));
+        let node = &page["nodes"][1];
+        let shown = [&node["summary"], &node["label"]];
+        let shown = shown
+            .iter()
+            .find_map(|v| v.as_str().filter(|s| !s.is_empty()));
+        assert_eq!(shown, Some(says), "{name}");
+        let name = format!("collaboration{name}");
+        assert_eq!(record::headline(&name, &input, "/home/me/garden"), says);
+    }
+    // A report has the words also where they are encrypted, and does not say so.
+    let sealed = json!({"target": "/root/dig", "message": "gAAAAABnmade_up-words=="});
+    assert_eq!(
+        record::headline("collaborationsend_message", &sealed, ""),
+        "to dig"
+    );
+}

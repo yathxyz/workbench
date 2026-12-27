@@ -21,7 +21,8 @@ use super::Kind;
 use super::does::looks;
 use super::entry::{Entry, Later, Output, given, lines};
 use super::record::{
-    Block, PARENT_TASK, WAITING, first_line, headline, key, placed, readable, tagged, unwrapped,
+    Block, PARENT_TASK, WAITING, first_line, headline, key, local, placed, readable, tagged,
+    unwrapped,
 };
 pub(super) use files::{Threads, layout};
 pub(super) use follow::Thread;
@@ -44,6 +45,9 @@ pub(super) struct Tie {
     /// The thread that the call started.
     worker: Option<String>,
 }
+
+/// The namespace of the tools for other agents.
+const AGENTS: &str = "collaboration";
 
 /// One block of a record.
 enum Part<'a> {
@@ -496,6 +500,28 @@ impl<'a> Told<'a> {
             ..Entry::default()
         }
     }
+}
+
+/// The line of a call to another agent, as in the tree. Codex reports such a tool to its hooks
+/// under its namespace and its name in one.
+pub(super) fn reported(name: &str, input: &Value, cwd: &str) -> Option<String> {
+    let name = name.strip_prefix(AGENTS).filter(|name| !name.is_empty())?;
+    let mut input = Cow::Borrowed(input);
+    // It does not report which words are encrypted. Those have no spaces.
+    let sealed = |words: &str| !words.trim().contains(char::is_whitespace);
+    if input["message"].as_str().is_some_and(sealed) {
+        input
+            .to_mut()
+            .as_object_mut()
+            .map(|map| map.remove("message"));
+    }
+    let call = Call::new(&Value::Null, name, AGENTS, input);
+    let entry = call.entry();
+    let says = call.headline(&entry);
+    Some(match says.is_empty() {
+        true => name.to_owned(),
+        false => local(&says, entry.does.unwrap_or_default(), cwd),
+    })
 }
 
 /// The blocks of a record, always the same ones in the same order.

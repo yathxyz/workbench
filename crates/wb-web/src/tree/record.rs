@@ -375,7 +375,8 @@ pub(super) fn purpose<'a>(call: &'a Value, input: &'a Value) -> Option<&'a str> 
 
 /// What a call does, on one line, with the paths below `cwd` as they are from there.
 pub(crate) fn headline(name: &str, input: &Value, cwd: &str) -> String {
-    local(&says(name, input), does(name, input), cwd)
+    codex::reported(name, input, cwd)
+        .unwrap_or_else(|| local(&says(name, input), does(name, input), cwd))
 }
 
 /// The line of a call in a session that started in `cwd`.
