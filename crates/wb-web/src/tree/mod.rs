@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
+use crate::hub::HubStatus;
 use crate::number::Number;
 use crate::observed::{Is, ObservedSession, OwnFile, Registry, id_of};
 use crate::util::now_ms;
@@ -1351,6 +1352,23 @@ async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiEr
         {
             let receipts = app.steer.receipts(registry, &agent.observed, now_ms())?;
             agent.can.message = receipts.reason.into();
+        }
+        if let HubStatus::Up(info) = app.hub.status()
+            && let Some(reason) = info.unforkable()
+        {
+            match &mut answer {
+                Answer::Page { agent, .. } if matches!(agent.can.fork, Able::Yes(_)) => {
+                    agent.can.fork = Able::No(reason);
+                }
+                Answer::Context { fork, .. } if fork.possible => {
+                    *fork = Possible {
+                        possible: false,
+                        reason: Some(reason),
+                        cwd: None,
+                    };
+                }
+                _ => {}
+            }
         }
         Ok::<_, ApiError>(answer)
     })
