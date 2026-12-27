@@ -22,6 +22,8 @@ pub(super) struct Said<'a> {
     pub seconds: Option<f64>,
     /// The cell or the session in which it goes on.
     pub runs: Option<String>,
+    /// The helper that it started.
+    pub started: Option<String>,
 }
 
 /// How a call that could not be made begins its answer.
@@ -64,6 +66,7 @@ pub(super) fn read(output: &Value) -> Said<'_> {
             text,
             ..Said::default()
         };
+        said.object();
         said.judge();
         return said;
     };
@@ -146,6 +149,11 @@ impl Said<'_> {
             }
             self.seconds = Some(seconds);
             self.text = output.into();
+        } else if let Some(id) = told["agent_id"].as_str()
+            && told.get("nickname").is_some()
+        {
+            self.started = Some(id.to_owned());
+            self.text = "".into();
         }
     }
 

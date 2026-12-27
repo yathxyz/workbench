@@ -37,7 +37,7 @@ export function entries(c: Context, read: (after: number) => Promise<Context>): 
   if (!c.total) return el('div', '', 'Nothing: this is where the conversation starts.');
   const box = el('details'), list = el('ol'), more = el('button', 'tb', 'More entries');
   const add = (page: Context) => {
-    list.append(...page.nodes.map(n => { const row = el('li', '', `${n.label} ${n.summary}`); row.value = n.id; return row; }));
+    list.append(...page.nodes.map(n => { const row = el('li', '', n.summary === n.label ? n.label : `${n.label} ${n.summary}`); row.value = n.id; return row; }));
     more.hidden = page.next === null;
     more.onclick = async () => {
       more.disabled = true;

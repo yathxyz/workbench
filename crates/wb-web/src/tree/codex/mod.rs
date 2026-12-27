@@ -70,7 +70,7 @@ struct Told<'a> {
     id: Option<&'a str>,
     said: Said<'a>,
     told: bool,
-    worker: Option<&'a str>,
+    worker: Option<String>,
     /// What it did to files.
     changes: Option<&'a Value>,
     /// The command that ran.
@@ -389,13 +389,25 @@ impl<'a> Call<'a> {
 }
 
 impl<'a> Told<'a> {
+    /// What stands in place of a text where there is none for the owner.
+    fn silent(&self) -> Option<&'static str> {
+        match self.said.end {
+            _ if !self.said.text.is_empty() => None,
+            End::Stopped => Some("Stopped"),
+            End::Done if self.worker.is_some() => Some("Started"),
+            _ => None,
+        }
+    }
+
     fn block(self) -> Block<'a> {
+        let silent = self.silent();
         let label = match self.said.end {
             End::Failed => "Failed",
             End::Stopped => "Stopped",
             _ => "Result",
         };
         let mut block = Block::new(Kind::Result, label, self.said.text);
+        block.headline = silent.map(str::to_owned);
         block.call = self.id;
         block.error = self.said.end == End::Failed;
         block.stopped = self.said.end == End::Stopped;
@@ -407,18 +419,20 @@ impl<'a> Told<'a> {
         block.tie = Some(Tie {
             told: self.told,
             runs: self.said.runs,
-            worker: self.worker.map(str::to_owned),
+            worker: self.worker,
             ..Tie::default()
         });
         block
     }
 
     fn entry(self) -> Entry {
+        let silent = self.silent().is_some();
+        let changes = self.changes.filter(|_| self.said.end == End::Done);
         Entry {
-            changes: self.changes.map(patch::told).unwrap_or_default(),
+            changes: changes.map(patch::told).unwrap_or_default(),
             command: self.command,
-            output: Some(Output {
-                text: self.said.text.into_owned(),
+            output: (!silent).then(|| Output {
+                text: self.said.text.trim_end_matches('\n').to_owned(),
                 exit: self.said.exit,
                 seconds: self.said.seconds,
             }),
@@ -558,9 +572,10 @@ fn response(p: &Value) -> Vec<Part<'_>> {
             over(call, Said::default(), None)
         }
         Some("function_call_output" | "custom_tool_call_output") => {
-            let said = said::read(&p["output"]);
+            let mut said = said::read(&p["output"]);
             vec![Part::Result(Told {
                 id: key(&p["call_id"]),
+                worker: said.started.take(),
                 said,
                 ..Told::default()
             })]
@@ -744,7 +759,7 @@ fn message<'a>(p: &'a Value, text: &str) -> Vec<Part<'a>> {
 }
 
 /// A call together with what came of it.
-fn over<'a>(call: Call<'a>, said: Said<'a>, worker: Option<&'a str>) -> Vec<Part<'a>> {
+fn over<'a>(call: Call<'a>, said: Said<'a>, worker: Option<String>) -> Vec<Part<'a>> {
     let id = call.id;
     let told = Told {
         id,
@@ -871,7 +886,7 @@ fn item<'a>(item: &'a Value, id: &'a Value) -> Vec<Part<'a>> {
                 end: ended(&item["status"], text),
                 exit,
                 seconds: seconds(&item["duration"]),
-                runs: None,
+                ..Said::default()
             };
             let call = Call::told(id, "exec_command", "", Cow::Owned(input));
             let command = call.entry().command;
@@ -923,6 +938,7 @@ fn item<'a>(item: &'a Value, id: &'a Value) -> Vec<Part<'a>> {
                 ..Said::default()
             };
             let worker = to.filter(|_| name == "spawn_agent");
+            let worker = worker.map(str::to_owned);
             over(Call::told(id, name, "", Cow::Owned(input)), said, worker)
         }
         // Thinking in the open is not in the model's own form.
@@ -1013,5 +1029,5 @@ fn helper<'a>(p: &'a Value, id: &'a Value) -> Vec<Part<'a>> {
     };
     let worker = key(&p["agent_thread_id"]).filter(|_| name == "spawn_agent");
     let call = Call::told(id, name, "", Cow::Owned(input));
-    over(call, Said::default(), worker)
+    over(call, Said::default(), worker.map(str::to_owned))
 }

@@ -1945,7 +1945,8 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
   `&kind=you`, `agent`, `error` or `edit` looks only at the owner's prompts, workers, failures or edits.
   An empty TEXT lists the newest first: those of `kind`, or without it the owner's prompts.
   To show a hit in its place, ask for `?around=` its `node.id`.
-- `&limit=N` (1 to 256, default 64) sets how many rows a page may hold, or a search up to its 64.
+- `?ids=1,2,3` answers a page of just these rows, at most 256, with their ancestors.
+- `&limit=N` (1 to 1,024, default 64) sets how many rows a page may hold, or a search up to its 64.
 - A page is `{revision,total,target,nodes,ancestors,agent,reset,notice?}`.
   `revision` is an opaque string, `total` the number of records, `target` the selected numeric ID or null when no match, `nodes` at most `limit` rows in source order.
   `ancestors` supplies the turn, call and fork context outside the window, and the workers of the calls on the page: up to 64 of each call, the rest through `?children=`.
@@ -1953,21 +1954,50 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
 - Workers are not records, because their files appear at any time and wherever their call stands.
   They have IDs above every record's, do not count in `total`, and never are the `target` of `last`, so the end of the page is the newest record.
   `?around=`, `?node=`, `?children=` and `from` accept them.
-- `agent` in a page says whose history it is: `{observed,name,number?,spoken?,type?,state?,doing?,trail}`.
+- `agent` in a page says whose history it is: `{observed,name,number?,spoken?,type?,state?,doing?,trail,harness,can,lacks,did?}`.
   `observed` is the ID of the session read, also when the request named it by its number.
   `doing` is the last thing it did, `{label,does?,summary,at?,done}`, with `done:false` while a call has no result.
   `trail` lists the agents above it from the session down, each `{name,observed,agent?}` with the ID and the `agent` value that open it.
-- Each row is `{id,key,parent,step?,kind,does?,label,summary,text?,body,children,errors,open,question,edit,error,at?,took?,state?,doing?,branch?,agent?,observed?}`. IDs are positions, start at 1 and hold for one indexed generation, the part of `revision` before `:`. `key` is opaque and names the same entry in every generation: use it for links and to find a place again after a reset. Give the page's `revision` with an ID to get 409 instead of another entry when the generation changed. `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `turn` is the owner's own words; what the harness or another agent wrote as a user message is a `note`, labelled `Notice`, `Agent message`, `Task from the parent agent` or `Context`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A Claude worker appears under its call while it still runs, from the `toolUseId` in its `agent-ID.meta.json`. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
+  `can` is `{message,fork,raw,live}`: each `true`, or the reason why not in words, the same words for the same reason in every harness.
+  `can.fork` speaks of the session as a whole; `?context=` says it of one entry.
+  `lacks` lists what this history cannot show, as `{what,why}`; today that is only `thinking`, once the agent has thought and none of its words are saved.
+  `did` is there for a worker: what came of its task, with the fields below.
+- Each row is `{id,key,parent,step?,kind,note?,does?,label,summary,text?,size,body,files?,lines?,tokens?,did?,children,errors,open,question,edit,error,at?,took?,state?,doing?,branch?,agent?,observed?}`. IDs are positions, start at 1 and hold for one indexed generation, the part of `revision` before `:`. `key` is opaque and names the same entry in every generation: use it for links and to find a place again after a reset. Give the page's `revision` with an ID to get 409 instead of another entry when the generation changed. `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `turn` is the owner's own words; what the harness or another agent wrote as a user message is a `note`, labelled `Notice`, `Agent message`, `Task from the parent agent` or `Context`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A Claude worker appears under its call while it still runs, from the `toolUseId` in its `agent-ID.meta.json`. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
+- `kind` is `turn`, `message`, `thought`, `tool`, `result`, `agent`, `error`, `note` or `gap`.
+  A `turn` is what the owner typed, and a `thought` is thinking whose words are saved; thinking without words has no row.
+  `label` of a call is the plain name of its tool, without that of its MCP server.
+- `note` says which `note` row it is: `compaction`, `interruption`, `notice`, `agent`, `task`, `context`, `owner` or `command`.
+  A compaction is one row, "Compacted", with `tokens` as `[before,after]`, each null where it is not known.
+  An interruption is one row, "Interrupted".
 - `summary` is one line that says what the row is.
   For a call that is its stated purpose (`description`, omp's `i`), else the path, pattern, address or other main field; for a notice its `<summary>`; for a message between agents the sender and the first line.
+  A command stands there without its shell wrapper and a leading `cd DIR &&`, and paths below the session's directory are relative to it.
+  `size` is the number of characters of the entry, for a call with those of its results.
+  `files` are the paths of a `read` or an `edit`, at most 16, and are absent for a shell command; `lines` is `[added,removed]` of an edit, where known.
   `text` is present where the owner or the agent says more than fits in `summary`: up to 700 bytes with their lines.
   `at` is when it was written and `took` how long a call or worker took, both in milliseconds.
-- `state` of a call is `done` or `failed`, and absent until its result.
+- `did` on a `turn` says what came of the prompt: `{calls,runs,reads,edits,searches,webs,messages,helpers,others,files,failed,ended?,answer?}`.
+  It counts everything below the prompt, but not what its workers did; `files` are the different files that were changed, and `failed` the failed calls and the errors.
+  `ended` is when the agent stopped, in milliseconds, and is absent while it works.
+  `answer` is `{id,text}`, the last thing the agent said with no call after it, up to 300 bytes.
+  A prompt that was left by going back keeps its counts.
+- `state` of a call is `done`, `failed` or `stopped`, and absent until its result.
+  `stopped` means that an interruption cut the call or that the owner refused it: this is no error and counts in neither `errors` nor `failed`.
   A worker is `done` by its metadata, its workflow's journal or omp's stop reason, else `running` while its file was written in the last hour; it is absent when neither is known, as nothing records that a worker was killed.
   A message can set a worker that was `done` to `running` again.
   A worker's `summary` is its description, else its call's, else the start of its task, else its ID; `label` is its type and `doing` is as above.
 - `?since=REV` returns new rows, updated ancestor summaries, and in `ancestors` the workers that changed, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
 - `body:true` means that `summary` is not the whole text; for a call the whole is its command, or its input as `name: value` lines. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
+- `?entry=42&revision=REV` returns every word of an entry in fields, without what the harness wrapped around them; a stale revision is 409.
+  A `turn`, `message`, `thought`, `note` or `error` is `{text}`.
+  A call is `{does,tool,purpose?,output?}` and what its kind has; the ID of its result gives the same, and that of a worker gives the call that started it.
+  `run` has `command` and `directory?`; `read` has `path`, `from?` and `to?`; `search` has `query` and `path?`; `web` has `url` or `query`; `message` has `recipient` and `text`.
+  `edit` has `changes`, a list of `{path,how,was?,diff}`, where `how` is `new`, `changed`, `deleted` or `moved`, and each line of `diff` begins with `+`, `-` or a blank; a line ` …` stands for lines that are left out.
+  `helper` has `task`, `type?` and `workers`, the rows of the workers it started.
+  Everything else that a call was given is in `args`, a list of `[name,value]`.
+  `output` is `{text,exit?,seconds?}`, and is absent without a result or when the result has only words for the agent.
+  A text ends at 64 KiB with `next` beside it, which in `args` is the third value.
+  `&field=NAME&offset=NEXT` goes on with it as `{text,next}`, where NAME is `text`, `command`, `task`, `query`, `output`, `changes.N` or `args.N`, with N counted from 0.
 - `?raw=42&revision=REV` returns the stored JSON behind a row in the same `{text,next}`, with the same bound, paging and 409 as `body`.
   The text is JSONL, byte for byte as in the transcript: the record's line, and for a call the lines of its results after it.
   A worker gives the lines of the call that started it.

@@ -238,17 +238,12 @@ impl Index {
             let mut node = w.node.clone();
             if w.len == 0 {
                 let call = &self.rows[node.parent.unwrap_or(1) - 1];
-                let start = || task(&part(&file, len, END_BYTES, false).ok()?);
                 let name = (meta.name)
                     .or_else(|| {
                         let own = matches!(&*call.label, "Agent" | "Task");
                         own.then(|| call.summary.clone())
                     })
-                    // An omp worker's id is a name that its parent gave it.
-                    .or_else(|| match session.harness == "omp" {
-                        true => Some(format!("{id}: {}", start()?)),
-                        false => start(),
-                    });
+                    .or_else(|| title(&session.harness, &id, &file));
                 node.summary = name.unwrap_or_else(|| id.clone());
                 if let Some(kind) = meta.agent_type {
                     node.label = kind;
@@ -546,7 +541,7 @@ impl Index {
                 }
                 _ => node.parent = link.turn,
             }
-            if let Some(round) = round {
+            if let Some(round) = round.filter(|_| part.kind != Kind::Note) {
                 if *self.step.0 != *round {
                     self.step = (round.into(), self.rows.len() + 1);
                 }
@@ -814,6 +809,17 @@ impl Did {
 }
 
 /// A transcript's length, and when it was last written.
+/// What a worker without a description is called: how its task starts. An omp worker's id
+/// is a name that its parent gave it, and stands before that.
+pub(super) fn title(harness: &str, id: &str, file: &File) -> Option<String> {
+    let (len, _) = extent(file).ok()?;
+    let start = task(&part(file, len, END_BYTES, false).ok()?)?;
+    Some(match harness {
+        "omp" => format!("{id}: {start}"),
+        _ => start,
+    })
+}
+
 pub(super) fn extent(file: &File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     let since = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH);

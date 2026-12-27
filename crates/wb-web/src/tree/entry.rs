@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::Kind;
 use super::codex;
-use super::record::{Block, blocks, near, placed, purpose, selected, typed, unwrapped};
+use super::record::{Block, REFUSED, blocks, near, placed, purpose, selected, typed, unwrapped};
 
 /// The longest text of an answer. The rest is asked for by the name of its field.
 const TEXT_BYTES: usize = 64 << 10;
@@ -92,6 +92,7 @@ impl Entry {
         // A result says what was changed, the call only what was asked for.
         if !result.changes.is_empty() {
             self.changes = result.changes;
+            self.args.clear();
         }
         // Code can put a command together that no one could read from it.
         self.command = result.command.or(self.command.take());
@@ -303,53 +304,108 @@ fn call(block: &Block) -> Entry {
 }
 
 fn result(row: &Value, block: &Block) -> Entry {
+    let heard = heard(row, block);
+    let changed = !block.error && !block.stopped;
+    Entry {
+        from: heard.as_ref().and_then(|h| h.from),
+        to: heard.as_ref().and_then(|h| h.to),
+        changes: if changed { made(row) } else { Vec::new() },
+        output: heard.map(|h| Output {
+            text: h.text.to_owned(),
+            exit: h.exit,
+            seconds: h.seconds,
+        }),
+        ..Entry::default()
+    }
+}
+
+/// What a tool said, apart from what its harness says about it.
+#[derive(Default)]
+pub(super) struct Heard<'a> {
+    pub text: &'a str,
+    exit: Option<i64>,
+    seconds: Option<f64>,
+    from: Option<u64>,
+    to: Option<u64>,
+}
+
+/// Nothing where all of a result is the harness's.
+pub(super) fn heard<'a>(row: &'a Value, block: &'a Block) -> Option<Heard<'a>> {
+    if block.stopped {
+        return cut(&block.text).map(|text| Heard {
+            text,
+            ..Heard::default()
+        });
+    }
+    // Claude Code tells of one call here, whatever the record holds.
+    let told = alone(row).then_some(&row["toolUseResult"]);
+    let told = told.unwrap_or(&Value::Null);
     let details = &row["message"]["details"];
-    let mut entry = Entry::default();
-    let mut text = &*block.text;
-    let mut output = Output::default();
-    // Claude Code puts the exit status of a failed command above what it printed.
-    if block.error
-        && let Some(rest) = text.strip_prefix("Exit code ")
-        && let (exit, rest) = rest.split_once('\n').unwrap_or((rest, ""))
-        && let Ok(exit) = exit.trim().parse()
+    // Words for the agent about a helper that has only started.
+    if told["status"] == "async_launched"
+        || details["progress"].is_array() && block.text.starts_with("Spawned agent `")
     {
-        output.exit = Some(exit);
-        text = rest;
+        return None;
     }
-    if let Some(inner) = text.strip_prefix("<tool_use_error>") {
-        text = inner
-            .trim_end()
-            .strip_suffix("</tool_use_error>")
-            .unwrap_or(inner);
-    }
-    if !details.is_null() {
-        output.exit = details["exitCode"].as_i64();
-        output.seconds = details["wallTimeMs"].as_f64().map(|ms| ms / 1000.0);
-        text = unnoticed(text);
-    }
-    let file = &row["toolUseResult"]["file"];
-    let display = &details["displayContent"];
-    let stored = [
-        (&file["content"], &file["startLine"]),
-        (&display["text"], &display["startLine"]),
-    ];
-    let stored = stored
-        .iter()
-        .find_map(|(text, from)| Some((text.as_str()?, from.as_u64())));
-    output.text = match stored {
-        Some((lines, from)) if !block.error => {
-            entry.from = from;
-            let count = lines.lines().count() as u64;
-            entry.to = from.and_then(|from| (from + count).checked_sub(1));
-            lines.trim_end_matches('\n').to_owned()
-        }
-        _ => text.trim_end_matches('\n').to_owned(),
+    let mut heard = Heard {
+        text: &block.text,
+        exit: details["exitCode"].as_i64(),
+        seconds: details["wallTimeMs"].as_f64().map(|ms| ms / 1000.0),
+        ..Heard::default()
     };
-    entry.output = Some(output);
-    if !block.error && !block.stopped {
-        entry.changes = made(row);
+    // The file as it is, without the numbers of its lines.
+    let file = [&told["file"], &details["displayContent"]];
+    let file = (file.iter()).find_map(|f| {
+        let text = f["content"].as_str().or(f["text"].as_str())?;
+        Some((text, f["startLine"].as_u64()?))
+    });
+    if let Some((text, from)) = file.filter(|_| !block.error) {
+        heard.text = text;
+        heard.from = Some(from);
+        heard.to = (from + text.lines().count() as u64).checked_sub(1);
+    } else if let Some(text) = told["content"][0]["text"]
+        .as_str()
+        .filter(|_| told["agentId"].is_string())
+    {
+        // Below it Claude Code tells the agent how to go on with the helper.
+        heard.text = text;
+        heard.seconds = told["totalDurationMs"].as_f64().map(|ms| ms / 1000.0);
+    } else if !details.is_null() {
+        heard.text = unnoticed(heard.text);
+    } else if block.error {
+        // Claude Code puts the exit status of a command above what it printed.
+        if let Some(rest) = heard.text.strip_prefix("Exit code ")
+            && let (exit, rest) = rest.split_once('\n').unwrap_or((rest, ""))
+            && let Ok(exit) = exit.trim().parse()
+        {
+            heard.exit = Some(exit);
+            heard.text = rest;
+        }
+        let inner = heard.text.strip_prefix("<tool_use_error>");
+        let inner = inner.and_then(|t| t.trim_end().strip_suffix("</tool_use_error>"));
+        heard.text = inner.unwrap_or(heard.text);
     }
-    entry
+    heard.text = heard.text.trim_end_matches('\n');
+    Some(heard)
+}
+
+/// What is known of a call that was cut or refused: what it had printed, or what the owner
+/// said to it. The rest is for the agent.
+fn cut(text: &str) -> Option<&str> {
+    let said = ["the user said:", "The user said:"];
+    let said = said.iter().find_map(|s| Some(text.split_once(s)?.1.trim()));
+    if said.is_some() && REFUSED.iter().any(|start| text.starts_with(start)) {
+        return said;
+    }
+    let printed = text.trim_end().strip_suffix("[aborted]");
+    let printed = printed.or_else(|| text.strip_prefix("[cancelled]"));
+    printed.map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// Whether a record has one result: only then it is clear which call its details tell of.
+fn alone(row: &Value) -> bool {
+    let parts = row["message"]["content"].as_array().into_iter().flatten();
+    parts.filter(|p| p["type"] == "tool_result").count() < 2
 }
 
 /// What a command of omp's printed, without the notices below it.
@@ -374,7 +430,9 @@ fn words(row: &Value, block: &Block) -> String {
             text if text.starts_with(['/', '!']) => text,
             _ => block.text.clone().into_owned(),
         },
-        (_, Some("command")) => block.headline.clone().unwrap_or_default(),
+        (_, Some("command" | "task")) if block.headline.is_some() => {
+            block.headline.clone().unwrap_or_default()
+        }
         (_, Some("compaction")) => summary(&block.text).to_owned(),
         _ => block.text.clone().into_owned(),
     }
@@ -500,7 +558,9 @@ pub(super) fn intended(call: &Value) -> Vec<Change> {
 /// What a result says was changed.
 pub(super) fn made(row: &Value) -> Vec<Change> {
     let result = &row["toolUseResult"];
-    if let Some(path) = owned(&result["filePath"]) {
+    if alone(row)
+        && let Some(path) = owned(&result["filePath"])
+    {
         let hunks = result["structuredPatch"].as_array();
         let hunks = hunks.into_iter().flatten().map(|hunk| {
             let lines = hunk["lines"].as_array().into_iter().flatten();

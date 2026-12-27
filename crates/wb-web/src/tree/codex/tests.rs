@@ -367,7 +367,7 @@ fn a_refusal_and_an_interruption_are_no_failures() {
             "result Stopped: exec command rejected by user <2",
             "tool exec_command: sleep 9 [run stopped] <1",
             "tool exec_command: sleep 8 [run stopped] <1",
-            "result Stopped:  <4",
+            "result Stopped: Stopped <4",
             "note Interrupted: Interrupted <1",
         ]
     );
@@ -583,7 +583,7 @@ fn a_helper_opens_below_the_call_that_started_it() {
         [
             "turn You: Go",
             "tool spawn_agent: dig_bed [helper done] <1",
-            "result Result:  <2"
+            "result Result: Started <2"
         ]
     );
     let page = f.get(json!({}));
@@ -630,6 +630,33 @@ fn a_helper_opens_below_the_call_that_started_it() {
     );
     assert_eq!(page["agent"]["name"], "dig_bed");
     assert_eq!(page["agent"]["trail"][0]["observed"], json!(f.id));
+}
+
+#[test]
+fn an_older_helper_is_named_only_by_the_answer_of_its_call() {
+    let f = new(&[
+        meta(json!({"history_mode": "legacy"})),
+        asks("Go"),
+        function("s", "spawn_agent", json!({"message": "Dig the bed"})),
+        output(
+            "s",
+            &json!({"agent_id": CHILD, "nickname": "Pea"}).to_string(),
+        ),
+    ]);
+    child(
+        &f,
+        &[
+            born(json!({"history_mode": "legacy", "multi_agent_version": "v1"})),
+            asks("Dig the bed"),
+        ],
+    );
+    let page = f.get(json!({"limit": 256}));
+    let worker = &page["ancestors"][0];
+    assert_eq!(
+        (&worker["agent"], &worker["parent"]),
+        (&json!(CHILD), &json!(2))
+    );
+    assert_eq!(rows(&f)[2], "result Result: Started <2");
 }
 
 #[test]
@@ -734,7 +761,7 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
     let row = ran("e", "make", "ok\n", 0);
     assert_eq!(
         at(&row, 1),
-        json!({"command": "make", "output": {"text": "ok\n", "exit": 0, "seconds": 1.5}})
+        json!({"command": "make", "output": {"text": "ok", "exit": 0, "seconds": 1.5}})
     );
     let row = item(
         json!({"type": "FileChange", "id": "e", "status": "completed", "stdout": "", "stderr": "",
@@ -812,7 +839,7 @@ fn the_recorded_session_reads_as_it_went() {
             "turn You: Wait a minute, then say hello.",
             "message Assistant: I wait now. <26",
             "tool exec_command: sleep 60 [run stopped] <26",
-            "result Stopped:  <28",
+            "result Stopped: Stopped <28",
             "note Interrupted: Interrupted <26",
             "turn You: Never mind. Is everything done?",
             "message Assistant: Yes, everything is done. <31",

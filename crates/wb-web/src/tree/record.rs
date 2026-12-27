@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::codex;
 use super::does::does;
-use super::entry::{intended, lines, made};
+use super::entry::{heard, intended, lines, made};
 use super::{Kind, Node};
 use crate::observed::excerpt;
 use crate::util::from_utc;
@@ -109,7 +109,7 @@ fn output(content: &Value) -> Cow<'_, str> {
 
 /// How the result of a call starts that the owner refused or stopped, in Claude Code. Its
 /// own reasons not to run a call are failures.
-const REFUSED: &[&str] = &[
+pub(super) const REFUSED: [&str; 7] = [
     "The user doesn't want to proceed with this tool use.",
     "The user doesn't want to take this action right now.",
     "Permission for this tool use was denied. The tool use was rejected",
@@ -155,13 +155,22 @@ fn result<'a>(block: &'a Value, call: &str, failed: &str) -> Block<'a> {
     result
 }
 
-/// A result with what its record says that the call changed.
-fn edited<'a>(mut result: Block<'a>, row: &Value) -> Block<'a> {
+/// More than any row shows of a line.
+const HEADLINE_MAX: usize = 1024;
+
+/// A result with what its record says of it.
+fn told<'a>(mut result: Block<'a>, row: &'a Value) -> Block<'a> {
     if !result.error && !result.stopped {
         let made = made(row);
         result.lines = lines(&made);
         result.files = made.into_iter().map(|c| c.path).collect();
     }
+    result.headline = match heard(row, &result) {
+        None if result.stopped => Some("Stopped".to_owned()),
+        None => Some("Started".to_owned()),
+        Some(heard) if heard.text == result.text => None,
+        Some(heard) => Some(excerpt(heard.text, HEADLINE_MAX)),
+    };
     result
 }
 
@@ -454,7 +463,11 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
         "Command" => {
             let rest = text.trim_start().strip_prefix('<')?;
             let tag = rest.split_once('>')?.0;
-            between(text, &format!("<{tag}>"), &format!("</{tag}>")).map(str::to_owned)
+            between(text, &format!("<{tag}>"), &format!("</{tag}>")).map(uncoloured)
+        }
+        // The heading that omp gives every task.
+        PARENT_TASK => {
+            (text.strip_prefix("Complete assignment thoroughly:\n\n")).map(str::to_owned)
         }
         "You" => {
             let mut rest = text.trim_start();
@@ -484,11 +497,26 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
     }
 }
 
+/// A text for a terminal without its colours.
+fn uncoloured(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default();
+    let rest = parts.map(|p| {
+        p.split_once(|c: char| c.is_alphabetic())
+            .map_or("", |(_, t)| t)
+    });
+    std::iter::once(first).chain(rest).collect()
+}
+
 /// A shell command that the owner typed at Claude Code's prompt.
 const SHELL: &str = "<bash-input>";
 
 /// What a command of the owner's printed, which Claude Code files under his name.
 const PRINTED: &[&str] = &["<local-command-std", "<bash-std"];
+
+fn printed(text: &str) -> bool {
+    PRINTED.iter().any(|tag| text.trim_start().starts_with(tag))
+}
 
 const INTERRUPTED: &str = "[Request interrupted by user";
 
@@ -583,7 +611,7 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
         Some("user") if row["isCompactSummary"] == true => {
             return vec![Block::compaction(output(content), [None, None])];
         }
-        Some("toolResult") => return vec![edited(result(m, "toolCallId", "isError"), row)],
+        Some("toolResult") => return vec![told(result(m, "toolCallId", "isError"), row)],
         Some("user") => Some(speaker(row, source)),
         Some("assistant") => None,
         _ => return Vec::new(),
@@ -608,8 +636,7 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             if user.is_none() && text.trim().is_empty() {
                 continue;
             }
-            let printed = PRINTED.iter().any(|tag| text.trim_start().starts_with(tag));
-            let user = user.map(|label| if printed { "Command" } else { label });
+            let user = user.map(|label| if printed(text) { "Command" } else { label });
             let (kind, label) = match user {
                 _ if error => (Kind::Error, "Error"),
                 Some("You") if out.is_empty() => (Kind::Turn, "You"),
@@ -642,7 +669,7 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             }
             out.push(tool);
         } else if b["type"] == "tool_result" {
-            out.push(edited(result(b, "tool_use_id", "is_error"), row));
+            out.push(told(result(b, "tool_use_id", "is_error"), row));
         } else if let Some(field) = match b["type"].as_str() {
             Some("thinking") => Some("thinking"),
             Some("redacted_thinking" | "redactedThinking") => Some("text"),
@@ -671,6 +698,8 @@ pub(super) fn ends(row: &Value) -> bool {
     let reason = m["stop_reason"].as_str().or(m["stopReason"].as_str());
     row["subtype"] == "turn_duration"
         || row["isApiErrorMessage"] == true
+        // A command that the owner ran has no answer but what it printed.
+        || m["content"].as_str().is_some_and(printed)
         || reason.is_some_and(|r| !matches!(r, "tool_use" | "toolUse" | "pause_turn"))
 }
 
@@ -733,6 +762,7 @@ pub(super) fn task(bytes: &[u8]) -> Option<String> {
         let row = serde_json::from_slice::<Value>(line).ok()?;
         let parts = blocks(&row);
         let task = parts.iter().find(|p| p.label == PARENT_TASK)?;
-        Some(excerpt(first_line(&task.text), 120))
+        let says = task.headline.as_deref().unwrap_or(&task.text);
+        Some(excerpt(first_line(says), 120))
     })
 }
