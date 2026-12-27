@@ -1,12 +1,20 @@
 //! Every word of one entry, in fields that are the same for every harness.
 use serde::Serialize;
+use serde_json::Value;
+
+use super::Kind;
+use super::record::{Block, blocks, near, placed, purpose, selected, typed, unwrapped};
+
+/// The longest text of an answer. The rest is asked for by the name of its field.
+const TEXT_BYTES: usize = 64 << 10;
+/// Beyond this many pairs of lines an edit is shown as everything removed and added.
+const PAIRS_MAX: usize = 4_000_000;
 
 /// What an entry says. A call and each of its results fill in their own part, and
 /// [`Entry::join`] makes one of them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
-
 pub(super) struct Entry {
-    /// Of anything but a call.
+    /// Of anything but a call; of a message to an agent what it says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,7 +62,7 @@ pub(super) struct Change {
     /// The path before a move.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
-    /// Lines that begin with `+`, `-` or a blank.
+    /// Lines that begin with `+`, `-` or a blank. ` …` stands between two places in the file.
     pub diff: String,
 }
 
@@ -75,4 +83,477 @@ pub(super) struct Output {
     pub exit: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
+}
+
+impl Entry {
+    /// Adds what a result of the call says.
+    pub fn join(&mut self, result: Self) {
+        // A result says what was changed, the call only what was asked for.
+        if !result.changes.is_empty() {
+            self.changes = result.changes;
+        }
+        self.from = self.from.or(result.from);
+        self.to = self.to.or(result.to);
+        match (&mut self.output, result.output) {
+            (Some(own), Some(more)) => {
+                own.text = format!("{}\n{}", own.text, more.text);
+                own.exit = more.exit.or(own.exit);
+                own.seconds = more.seconds.or(own.seconds);
+            }
+            (own, more) => *own = more.or(own.take()),
+        }
+    }
+
+    /// Gives the paths as they are from the session's directory.
+    pub fn localize(&mut self, cwd: &str) {
+        let changed = self
+            .changes
+            .iter_mut()
+            .flat_map(|c| [Some(&mut c.path), c.was.as_mut()]);
+        let own = [self.path.as_mut(), self.directory.as_mut()];
+        for path in own.into_iter().chain(changed).flatten() {
+            *path = near(path, cwd);
+        }
+        self.directory = self.directory.take().filter(|d| d != ".");
+    }
+
+    /// The answer, with each long text cut and `next` beside it.
+    pub fn answer(&self) -> Value {
+        let mut all = serde_json::to_value(self).unwrap_or_default();
+        let cut = |text: &mut Value| {
+            let (part, next) = page(text.as_str()?, 0)?;
+            *text = part.into();
+            next.map(Value::from)
+        };
+        for field in OWN {
+            if let Some(next) = all.get_mut(field).and_then(cut) {
+                all["next"] = next;
+            }
+        }
+        if let Some(next) = all.pointer_mut("/output/text").and_then(cut) {
+            all["output"]["next"] = next;
+        }
+        for change in all
+            .get_mut("changes")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(next) = change.get_mut("diff").and_then(cut) {
+                change["next"] = next;
+            }
+        }
+        for arg in all
+            .get_mut("args")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(next) = arg.get_mut(1).and_then(cut)
+                && let Some(arg) = arg.as_array_mut()
+            {
+                arg.push(next);
+            }
+        }
+        all
+    }
+
+    /// A part of one of its long texts: `text`, `command`, `task`, `query`, `output`,
+    /// `changes.0` or `args.0`.
+    pub fn field(&self, name: &str, from: usize) -> Option<(String, Option<usize>)> {
+        let nth = |s: &str| s.parse::<usize>().ok();
+        let text = match name.split_once('.') {
+            Some(("changes", n)) => &self.changes.get(nth(n)?)?.diff,
+            Some(("args", n)) => &self.args.get(nth(n)?)?.1,
+            Some(_) => return None,
+            None if name == "output" => &self.output.as_ref()?.text,
+            None => {
+                let own = [&self.text, &self.command, &self.task, &self.query];
+                let at = OWN.iter().position(|f| *f == name)?;
+                own[at].as_ref()?
+            }
+        };
+        page(text, from)
+    }
+}
+
+/// The long texts of an entry itself, of which it has one at most.
+const OWN: [&str; 4] = ["text", "command", "task", "query"];
+
+/// The part of a text from an offset, and where the next one starts.
+fn page(text: &str, from: usize) -> Option<(String, Option<usize>)> {
+    let rest = text.get(from..)?;
+    let end = rest.floor_char_boundary(TEXT_BYTES.min(rest.len()));
+    let next = (end < rest.len()).then_some(from + end);
+    Some((rest[..end].to_owned(), next))
+}
+
+/// What the block `nth` of a record says.
+pub(super) fn of(row: &Value, nth: usize) -> Option<Entry> {
+    let block = blocks(row).into_iter().nth(nth)?;
+    Some(match block.kind {
+        Kind::Tool => call(&block),
+        Kind::Result => result(row, &block),
+        _ => Entry {
+            text: Some(words(row, &block)),
+            ..Entry::default()
+        },
+    })
+}
+
+fn owned(value: &Value) -> Option<String> {
+    let text = value.as_str().filter(|s| !s.is_empty())?;
+    Some(text.to_owned())
+}
+
+fn first(input: &Value, fields: &[&str]) -> Option<String> {
+    fields.iter().find_map(|f| owned(&input[f]))
+}
+
+fn input(call: &Value) -> &Value {
+    call.get("input").unwrap_or(&call["arguments"])
+}
+
+fn call(block: &Block) -> Entry {
+    let input = input(block.source);
+    let mut entry = Entry {
+        does: block.does,
+        tool: Some(block.label.to_owned()),
+        purpose: purpose(block.source, input).map(str::to_owned),
+        ..Entry::default()
+    };
+    if let Some(command) = input["command"]
+        .as_str()
+        .filter(|_| block.does != Some("other"))
+    {
+        let command = unwrapped(command);
+        let (dir, rest) = placed(&command);
+        entry.command = Some(rest.to_owned());
+        entry.directory = dir.or_else(|| owned(&input["cwd"]));
+        return entry;
+    }
+    match block.does {
+        Some("run") => entry.command = owned(&input["code"]),
+        Some("read") => {
+            entry.path = first(input, &["file_path", "notebook_path"]);
+            entry.from = input["offset"].as_u64();
+            let count = input["limit"].as_u64();
+            let last = count.and_then(|n| (entry.from.unwrap_or(1) + n).checked_sub(1));
+            entry.to = last;
+            if let Some(path) = input["path"].as_str() {
+                let (path, from, to) = selected(path);
+                (entry.path, entry.from, entry.to) = (Some(path.to_owned()), from, to);
+            }
+        }
+        Some("search") => {
+            entry.query = first(input, &["pattern", "query"]);
+            entry.path = owned(&input["path"]);
+            // omp gives a glob as the path.
+            if entry.query.is_none() {
+                entry.query = entry.path.take();
+            }
+        }
+        Some("web") => {
+            entry.url = first(input, &["url", "path"]);
+            entry.query = owned(&input["query"]);
+        }
+        Some("message") => {
+            let peer = input["path"].as_str().and_then(|p| p.split_once("://"));
+            entry.recipient = owned(&input["to"]).or_else(|| peer.map(|p| p.1.to_owned()));
+            entry.text = first(input, &["message", "content"]);
+        }
+        Some("helper") => {
+            entry.agent_type = first(input, &["subagent_type", "agent"]);
+            entry.task = first(input, &["prompt", "task"]);
+            if let Some(tasks) = input["tasks"].as_array() {
+                // omp can start several, with something that all are told first.
+                let each = tasks.iter().filter_map(|t| owned(&t["task"]));
+                let all: Vec<_> = owned(&input["context"]).into_iter().chain(each).collect();
+                entry.task = Some(all.join("\n\n"));
+                let types: Vec<_> = tasks.iter().filter_map(|t| owned(&t["agent"])).collect();
+                let same = types.first().filter(|a| types.iter().all(|b| b == *a));
+                entry.agent_type = same.cloned();
+            }
+        }
+        Some("edit") => entry.changes = intended(block.source),
+        _ => {}
+    }
+    let said = [
+        &entry.command,
+        &entry.path,
+        &entry.query,
+        &entry.url,
+        &entry.recipient,
+        &entry.text,
+        &entry.task,
+    ];
+    if entry.changes.is_empty() && said.iter().all(|s| s.is_none()) {
+        let fields = input.as_object().into_iter().flatten();
+        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        let rest = fields.filter(|(_, v)| entry.purpose.as_deref().is_none_or(|p| **v != p));
+        entry.args = rest.map(|(name, v)| (name.clone(), text(v))).collect();
+    }
+    entry
+}
+
+fn result(row: &Value, block: &Block) -> Entry {
+    let details = &row["message"]["details"];
+    let mut entry = Entry::default();
+    let mut text = &*block.text;
+    let mut output = Output::default();
+    // Claude Code puts the exit status of a failed command above what it printed.
+    if block.error
+        && let Some(rest) = text.strip_prefix("Exit code ")
+        && let (exit, rest) = rest.split_once('\n').unwrap_or((rest, ""))
+        && let Ok(exit) = exit.trim().parse()
+    {
+        output.exit = Some(exit);
+        text = rest;
+    }
+    if let Some(inner) = text.strip_prefix("<tool_use_error>") {
+        text = inner
+            .trim_end()
+            .strip_suffix("</tool_use_error>")
+            .unwrap_or(inner);
+    }
+    if !details.is_null() {
+        output.exit = details["exitCode"].as_i64();
+        output.seconds = details["wallTimeMs"].as_f64().map(|ms| ms / 1000.0);
+        text = unnoticed(text);
+    }
+    let file = &row["toolUseResult"]["file"];
+    let display = &details["displayContent"];
+    let stored = [
+        (&file["content"], &file["startLine"]),
+        (&display["text"], &display["startLine"]),
+    ];
+    let stored = stored
+        .iter()
+        .find_map(|(text, from)| Some((text.as_str()?, from.as_u64())));
+    output.text = match stored {
+        Some((lines, from)) if !block.error => {
+            entry.from = from;
+            let count = lines.lines().count() as u64;
+            entry.to = from.and_then(|from| (from + count).checked_sub(1));
+            lines.trim_end_matches('\n').to_owned()
+        }
+        _ => text.trim_end_matches('\n').to_owned(),
+    };
+    entry.output = Some(output);
+    if !block.error && !block.stopped {
+        entry.changes = made(row);
+    }
+    entry
+}
+
+/// What a command of omp's printed, without the notices below it.
+fn unnoticed(mut text: &str) -> &str {
+    const NOTICES: [&str; 4] = ["[took ", "[exit code ", "(no output", "[timed out after "];
+    loop {
+        let rest = text.trim_end();
+        let (above, last) = rest.rsplit_once('\n').unwrap_or(("", rest));
+        let notice = NOTICES.iter().any(|n| last.starts_with(n)) && last.ends_with([']', ')']);
+        if !notice {
+            return text;
+        }
+        text = above.trim_end();
+    }
+}
+
+/// The words of anything but a call.
+fn words(row: &Value, block: &Block) -> String {
+    match (block.kind, block.note) {
+        // As he typed it, not how Claude Code stores a command.
+        (Kind::Turn, _) => match typed(row).0 {
+            text if text.starts_with(['/', '!']) => text,
+            _ => block.text.clone().into_owned(),
+        },
+        (_, Some("command")) => block.headline.clone().unwrap_or_default(),
+        (_, Some("compaction")) => summary(&block.text).to_owned(),
+        _ => block.text.clone().into_owned(),
+    }
+}
+
+/// The summary of a compaction, without what the harness tells the model around it.
+fn summary(text: &str) -> &str {
+    let own = text
+        .strip_prefix("This session is being continued from a previous conversation")
+        .and_then(|t| Some(t.split_once("\n\n")?.1));
+    let Some(own) = own else {
+        // omp lists the files below it.
+        let files = text.trim_end().strip_suffix("</files>");
+        let above = files.and_then(|t| Some(t.rsplit_once("\n\n<files>")?.0));
+        return above.unwrap_or(text);
+    };
+    let end = own.find("\n\nIf you need specific details from before compaction");
+    let own = own[..end.unwrap_or(own.len())].trim();
+    let own = (own.strip_prefix("<system-reminder>"))
+        .and_then(|t| Some(t.split_once("</system-reminder>")?.1.trim_start()))
+        .unwrap_or(own);
+    own.strip_prefix("Summary:\n").unwrap_or(own)
+}
+
+/// How many lines the changes added and removed.
+pub(super) fn lines(changes: &[Change]) -> Option<[usize; 2]> {
+    let count = |sign: char| {
+        let lines = changes.iter().flat_map(|c| c.diff.lines());
+        lines.filter(|l| l.starts_with(sign)).count()
+    };
+    (!changes.is_empty()).then(|| [count('+'), count('-')])
+}
+
+/// All lines of a text with a sign before them.
+pub(super) fn signed(sign: char, text: &str) -> String {
+    let lines: Vec<String> = text.lines().map(|l| format!("{sign}{l}")).collect();
+    lines.join("\n")
+}
+
+/// The change that makes `new` of `old`, line by line.
+fn compared(old: &str, new: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (left, right) = (&a[same..], &b[same..]);
+    let end = (left.iter().rev().zip(right.iter().rev()))
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (left, right) = (&left[..left.len() - end], &right[..right.len() - end]);
+    let mut out: Vec<String> = a[..same].iter().map(|l| format!(" {l}")).collect();
+    let (n, m) = (left.len(), right.len());
+    // How many lines the rests from here have in common.
+    let mut common = vec![
+        0u32;
+        if n * m <= PAIRS_MAX {
+            (n + 1) * (m + 1)
+        } else {
+            0
+        }
+    ];
+    if !common.is_empty() {
+        for (i, x) in left.iter().enumerate().rev() {
+            for (j, y) in right.iter().enumerate().rev() {
+                let at = |i: usize, j: usize| i * (m + 1) + j;
+                common[at(i, j)] = match x == y {
+                    true => common[at(i + 1, j + 1)] + 1,
+                    false => common[at(i + 1, j)].max(common[at(i, j + 1)]),
+                };
+            }
+        }
+    }
+    let rest = |i: usize, j: usize| common.get(i * (m + 1) + j).copied().unwrap_or_default();
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        if i < n && j < m && left[i] == right[j] {
+            out.push(format!(" {}", left[i]));
+            (i, j) = (i + 1, j + 1);
+        } else if i < n && (j == m || rest(i + 1, j) >= rest(i, j + 1)) {
+            out.push(format!("-{}", left[i]));
+            i += 1;
+        } else {
+            out.push(format!("+{}", right[j]));
+            j += 1;
+        }
+    }
+    out.extend(a[a.len() - end..].iter().map(|l| format!(" {l}")));
+    out.join("\n")
+}
+
+/// What an edit asks for, where its call has the old and the new text.
+pub(super) fn intended(call: &Value) -> Vec<Change> {
+    let input = input(call);
+    let Some(path) = first(input, &["file_path", "notebook_path", "path"]) else {
+        return Vec::new();
+    };
+    let replaced = |edit: &Value| {
+        let new = edit["new_string"]
+            .as_str()
+            .or(edit["new_source"].as_str())?;
+        Some(compared(
+            edit["old_string"].as_str().unwrap_or_default(),
+            new,
+        ))
+    };
+    let (how, diff) = match (input["content"].as_str(), input["edits"].as_array()) {
+        (Some(content), _) => (How::New, signed('+', content)),
+        (_, Some(edits)) => {
+            let each: Vec<String> = edits.iter().filter_map(replaced).collect();
+            (How::Changed, each.join("\n …\n"))
+        }
+        _ => (How::Changed, replaced(input).unwrap_or_default()),
+    };
+    if diff.is_empty() && how == How::Changed {
+        return Vec::new();
+    }
+    vec![Change {
+        path,
+        how,
+        was: None,
+        diff,
+    }]
+}
+
+/// What a result says was changed.
+pub(super) fn made(row: &Value) -> Vec<Change> {
+    let result = &row["toolUseResult"];
+    if let Some(path) = owned(&result["filePath"]) {
+        let hunks = result["structuredPatch"].as_array();
+        let hunks = hunks.into_iter().flatten().map(|hunk| {
+            let lines = hunk["lines"].as_array().into_iter().flatten();
+            let lines = lines
+                .filter_map(Value::as_str)
+                .filter(|l| !l.starts_with('\\'));
+            lines.collect::<Vec<_>>().join("\n")
+        });
+        let diff = hunks.collect::<Vec<_>>().join("\n …\n");
+        let (how, diff) = match (&result["type"], result["content"].as_str()) {
+            (t, Some(content)) if *t == "create" => (How::New, signed('+', content)),
+            _ => (How::Changed, diff),
+        };
+        return vec![Change {
+            path,
+            how,
+            was: None,
+            diff,
+        }];
+    }
+    let details = &row["message"]["details"];
+    if !details["diff"].is_string() {
+        return Vec::new();
+    }
+    let own = std::slice::from_ref(details);
+    let files = details["perFileResults"]
+        .as_array()
+        .map_or(own, Vec::as_slice);
+    files
+        .iter()
+        .filter(|f| f["isError"] != true)
+        .filter_map(numbered)
+        .collect()
+}
+
+/// A change as omp stores it: with the number of each line after its sign.
+fn numbered(file: &Value) -> Option<Change> {
+    let path = owned(&file["path"])?;
+    let moved = owned(&file["move"]);
+    let was = owned(&file["sourcePath"]).or_else(|| moved.as_ref().map(|_| path.clone()));
+    let how = match file["op"].as_str() {
+        _ if was.is_some() => How::Moved,
+        Some("create") => How::New,
+        Some("delete") => How::Deleted,
+        _ => How::Changed,
+    };
+    let line = |line: &str| {
+        let sign = line.chars().next().filter(|c| "+- ".contains(*c));
+        let rest = sign.and_then(|_| line[1..].split_once('|'));
+        match rest.filter(|(n, _)| n.trim().parse::<u64>().is_ok()) {
+            Some((_, text)) => format!("{}{text}", sign.unwrap_or(' ')),
+            None => " …".to_owned(),
+        }
+    };
+    let diff: Vec<String> = file["diff"].as_str()?.lines().map(line).collect();
+    Some(Change {
+        path: moved.unwrap_or(path),
+        how,
+        was,
+        diff: diff.join("\n"),
+    })
 }

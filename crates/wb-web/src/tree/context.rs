@@ -38,7 +38,7 @@ pub(super) enum What {
     Message,
     /// omp's record of a compaction, with its summary.
     Compaction,
-    /// Claude Code's, whose summary is a record of its own.
+    /// Claude Code's, whose summary is a record of its own and has the row of both.
     Boundary,
     Summary,
     /// Names files or instructions that went to the model.
@@ -232,18 +232,8 @@ impl Index {
             }
             self.back(Some(record)).find(said)
         } else if self.records[record].what == What::Boundary {
-            // The boundary itself holds nothing.
-            let mut after = HashSet::from([record]);
-            let summary = (record + 1..self.records.len())
-                .take_while(|&r| self.records[r].what != What::Boundary)
-                .find(|&r| {
-                    let follows = self.records[r].before.is_some_and(|b| after.contains(&b));
-                    if follows {
-                        after.insert(r);
-                    }
-                    follows && self.records[r].what == What::Summary
-                });
-            Some(summary.ok_or("its summary is not in the transcript")?)
+            // It has a row only then.
+            return Err("its summary is not in the transcript");
         } else {
             Some(record)
         };
@@ -419,7 +409,9 @@ impl Index {
             None => None,
         };
         let compacted = compaction.and_then(|(r, row)| {
-            let node = rows(r).next()?;
+            // The row of a boundary is that of its summary.
+            let mut after = held.range(r..).copied();
+            let node = after.find_map(|r| rows(r).next())?;
             let facts = &row["compactMetadata"];
             let number = |a: &Value, b: &Value| a.as_u64().or(b.as_u64());
             Some(Compacted {
@@ -431,7 +423,7 @@ impl Index {
                 }),
                 trigger: facts["trigger"].as_str().map(|s| excerpt(s, 32)),
                 before: number(&facts["preTokens"], &row["tokensBefore"]),
-                after: facts["postTokens"].as_u64(),
+                after: number(&facts["postTokens"], &row["tokensAfter"]),
             })
         });
         Ok(Ok(Context {
