@@ -1966,8 +1966,21 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   `&kind=you`, `agent`, `error` or `edit` looks only at the owner's prompts, workers, failures or edits.
   An empty TEXT lists the newest first: those of `kind`, or without it the owner's prompts.
   To show a hit in its place, ask for `?around=` its `node.id`.
+- `?find=TEXT&in=all` searches in every word of the history, also those that no row shows: all that `?entry=` gives of an entry, but for `does`, `how` and the numbers.
+  Each word of TEXT (at most 200 bytes, 8 words) must be there as it is written, in any order; large and small letters are the same, also outside ASCII.
+  `-word` must not be there; a `-` before a sign is meant as it is.
+  A call and its results are one hit, the row of the call, and the words can be spread over both.
+  What the harness encrypted, the other fields of a record, and records without a row are not searched, nor is the history of a worker: ask for that with `agent`.
+  Paths count as they are shown, from the session's directory.
+  The answer has the same form, in the order of the history, with at most `limit` hits (1 to 1,024, default 64); `&kind=` looks only at such rows, for a call also at its results, and an empty TEXT lists them.
+  `line` is the line in which the words stand, that of the row where it has them all, else the one with the most of them.
+  When `more` is true, `next` goes into `&after=` for the rest.
+  `cut:true` says that the search ended because it took longer than two seconds: `hits` has what was found until then, and `next` goes on from there.
+  The file is scanned for the rarest word, by a look at a few parts of it, and only the records with it are decoded; when TEXT is made of ASCII signs alone, all are.
+  Two such searches run at a time, the others wait, and one ends when its request is given up.
+  A file that was replaced meanwhile is 409.
 - `?ids=1,2,3` answers a page of just these rows, at most 256, with their ancestors.
-- `&limit=N` (1 to 1,024, default 64) sets how many rows a page may hold, or a search up to its 64.
+- `&limit=N` (1 to 1,024, default 64) sets how many rows a page may hold, or a search up to its 64 and with `in=all` up to 1,024.
 - A page is `{revision,total,target,nodes,ancestors,agent,reset,notice?}`.
   `revision` is an opaque string, `total` the number of records, `target` the selected numeric ID or null when no match, `nodes` at most `limit` rows in source order.
   `ancestors` supplies the turn, call and fork context outside the window, and the workers of the calls on the page: up to 64 of each call, the rest through `?children=`.

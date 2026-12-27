@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- For other programs, `GET /v1/observed/{id}/tree?find=TEXT&in=all` searches in every word of a session, also in the outputs of its calls, for Claude Code, omp and Codex. It finds the words as they are written, and `-word` leaves out what has that word.
 - The history of an agent session shows the agent's thinking where Claude Code or omp saved its words. A call that you interrupted or refused says "stopped" and no longer counts as failed, and an interruption or a compaction is one line. For other programs, `GET /v1/observed/{id}/tree` says what came of each prompt (calls, files changed, failures, the answer), and `?entry=` gives an entry in fields, with the command, the changed lines or the output, in the same form for both harnesses.
 - Codex threads that are open side by side in the ChatGPT app each keep their own row and state in Agents. A new thread, also a short one that the app starts for itself, used to mark the others as ended until their next step. After `/new` or `/clear` in a terminal the old row now ends when Codex says so, about a minute later. A short temporary thread that used no tool leaves the list when it ends.
 - A session in a repository with many branches shows the repository's name again. A `.git/config` over 8 KiB used to be refused; the limit is now 256 KiB.

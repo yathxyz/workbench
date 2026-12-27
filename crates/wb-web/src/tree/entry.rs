@@ -127,6 +127,30 @@ impl Entry {
         self.directory = self.directory.take().filter(|d| d != ".");
     }
 
+    /// Everything in it that is made of words.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let own = [
+            &self.text,
+            &self.tool,
+            &self.purpose,
+            &self.command,
+            &self.directory,
+            &self.path,
+            &self.query,
+            &self.url,
+            &self.recipient,
+            &self.task,
+            &self.agent_type,
+        ];
+        let args = self.args.iter().flat_map(|(name, value)| [name, value]);
+        let changes = self.changes.iter();
+        let changes = changes.flat_map(|c| [Some(&c.path), c.was.as_ref(), Some(&c.diff)]);
+        let output = self.output.iter().map(|o| &o.text);
+        let own = own.into_iter().filter_map(Option::as_ref);
+        let all = own.chain(args).chain(changes.flatten()).chain(output);
+        all.map(String::as_str)
+    }
+
     /// The answer, with each long text cut and `next` beside it.
     pub fn answer(&self) -> Value {
         let mut all = serde_json::to_value(self).unwrap_or_default();
