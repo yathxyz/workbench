@@ -669,7 +669,7 @@ in
           assert instances() == 1
           row = {"type": "user", "uuid": "u1", "parentUuid": None, "sessionId": "vm-probe", "timestamp": "2026-12-27T12:00:00.000Z",
                  "message": {"role": "user", "content": "a word from the worker"}}
-          wb.succeed(f"install -d -m 0700 -o wb-agent -g wb-agent /var/lib/wb-agent/.claude{,/projects,/projects/-work}")
+          wb.succeed("install -d -m 0700 -o wb-agent -g wb-agent /var/lib/wb-agent/.claude{,/projects,/projects/-work}")
           transcript = "/var/lib/wb-agent/.claude/projects/-work/vm-probe.jsonl"
           wb.succeed(f"echo {shlex.quote(json.dumps(row))} >{transcript} && chown wb-agent {transcript} && chmod 0600 {transcript}")
           tree = "curl -fsS http://wb.test/api/observed/iso_read/tree"
@@ -679,7 +679,7 @@ in
           assert agent["can"]["fork"] == "its agent runs as another user", agent
           assert instances() == 2
           web = wb.succeed("systemctl show -p MainPID --value workbench-web").strip()
-          wb.fail(f"nsenter -t {web} -m -- cat {transcript}")
+          wb.succeed(f"test -e {transcript} && nsenter -t {web} -m -- sh -c 'test -r /etc/workbench/web.json && ! test -e {transcript}'")
           wb.succeed("systemctl stop workbench-web")
           wb.wait_until_succeeds("test $(systemctl list-units --state=active --plain --no-legend 'workbench-worker@*.service' | wc -l) = 1", timeout=30)
           wb.succeed("systemctl start workbench-web")
