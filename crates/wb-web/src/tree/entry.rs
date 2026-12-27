@@ -480,7 +480,8 @@ fn cut(text: &str) -> Option<&str> {
 /// Whether a record has one result: only then it is clear which call its details tell of.
 fn alone(row: &Value) -> bool {
     let parts = row["message"]["content"].as_array().into_iter().flatten();
-    parts.filter(|p| p["type"] == "tool_result").count() < 2
+    let results = parts.filter(|p| p["type"] == "tool_result");
+    results.take(2).count() < 2
 }
 
 /// What a command of omp's printed, without the notices below it.
