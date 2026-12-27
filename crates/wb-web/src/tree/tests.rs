@@ -457,6 +457,8 @@ fn omp_attribution_names_the_speaker() {
     }
     f.add(json!({"type":"compaction","id":"c","summary":"so far"}));
     f.add(json!({"type":"custom_message","id":"d","content":"hidden"}));
+    f.add(json!({"type":"custom_message","id":"e","parentId":"d",
+        "customType":"workbench-message","content":"Message from the owner"}));
     assert_eq!(
         labels(&f.get(json!({}))),
         [
@@ -464,6 +466,7 @@ fn omp_attribution_names_the_speaker() {
             ("note", "Agent message"),
             ("turn", "You"),
             ("note", "Compacted"),
+            ("note", "Context"),
         ]
     );
 }
