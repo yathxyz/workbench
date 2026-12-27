@@ -13,7 +13,8 @@ regex.workspace = true
 reqwest = { workspace = true, features = ["rustls", "json", "stream"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "param", "process"] }
 serde.workspace = true
-serde_json.workspace = true
+# An entry gives the fields of a call in the order in which they were stored.
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 subtle.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process", "signal", "time", "fs", "sync"] }

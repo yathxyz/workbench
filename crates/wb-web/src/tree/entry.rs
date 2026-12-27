@@ -4,11 +4,13 @@ use serde_json::Value;
 
 use super::Kind;
 use super::codex;
-use super::record::{Block, REFUSED, blocks, near, placed, purpose, selected, typed, unwrapped};
+use super::record::{
+    Block, PURPOSE, REFUSED, blocks, near, placed, purpose, selected, typed, unwrapped,
+};
 
 /// The longest text of an answer. The rest is asked for by the name of its field.
 const TEXT_BYTES: usize = 64 << 10;
-/// Beyond this many pairs of lines an edit is shown as everything removed and added.
+/// Beyond this many pairs of lines in one call an edit is shown as everything removed and added.
 const PAIRS_MAX: usize = 4_000_000;
 
 /// What an entry says. A call and each of its results fill in their own part, and
@@ -46,7 +48,7 @@ pub(super) struct Entry {
     pub task: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
-    /// The fields of a call that has none of the above, by name.
+    /// The fields of a call that no other field of the entry stands for, by name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -65,6 +67,9 @@ pub(super) struct Change {
     pub was: Option<String>,
     /// Lines that begin with `+`, `-` or a blank. ` …` stands between two places in the file.
     pub diff: String,
+    /// It shows more lines as changed than were.
+    #[serde(skip)]
+    pub rough: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -92,15 +97,16 @@ impl Entry {
         // A result says what was changed, the call only what was asked for.
         if !result.changes.is_empty() {
             self.changes = result.changes;
-            self.args.clear();
+            self.args.retain(|(name, _)| !EDITS.contains(&&**name));
         }
         // Code can put a command together that no one could read from it.
         self.command = result.command.or(self.command.take());
-        self.from = self.from.or(result.from);
-        self.to = self.to.or(result.to);
+        self.from = result.from.or(self.from);
+        self.to = result.to.or(self.to);
         match (&mut self.output, result.output) {
             (Some(own), Some(more)) => {
-                own.text = format!("{}\n{}", own.text, more.text);
+                own.text.push('\n');
+                own.text.push_str(&more.text);
                 own.exit = more.exit.or(own.exit);
                 own.seconds = more.seconds.or(own.seconds);
             }
@@ -221,6 +227,19 @@ fn input(call: &Value) -> &Value {
     call.get("input").unwrap_or(&call["arguments"])
 }
 
+/// The input fields that `changes` stands for.
+const EDITS: [&str; 9] = [
+    "file_path",
+    "notebook_path",
+    "path",
+    "content",
+    "old_string",
+    "new_string",
+    "new_source",
+    "edits",
+    "input",
+];
+
 fn call(block: &Block) -> Entry {
     let input = input(block.source);
     let mut entry = Entry {
@@ -229,78 +248,100 @@ fn call(block: &Block) -> Entry {
         purpose: purpose(block.source, input).map(str::to_owned),
         ..Entry::default()
     };
-    if let Some(command) = input["command"]
-        .as_str()
-        .filter(|_| block.does != Some("other"))
-    {
-        let command = unwrapped(command);
-        let (dir, rest) = placed(&command);
-        entry.command = Some(rest.to_owned());
-        entry.directory = dir.or_else(|| owned(&input["cwd"]));
-        return entry;
-    }
+    let mut taken = Vec::new();
+    let mut take = |fields: &[&'static str]| {
+        let field = fields.iter().find(|f| owned(&input[f]).is_some())?;
+        taken.push(*field);
+        owned(&input[field])
+    };
     match block.does {
-        Some("run") => entry.command = owned(&input["code"]),
+        Some("other") => {}
+        _ if input["command"].is_string() => {
+            let command = take(&["command"]).unwrap_or_default();
+            let command = unwrapped(&command);
+            let (dir, rest) = placed(&command);
+            entry.command = Some(rest.to_owned());
+            entry.directory = dir.or_else(|| take(&["cwd"]));
+        }
+        Some("run") => entry.command = take(&["code"]),
         Some("read") => {
-            entry.path = first(input, &["file_path", "notebook_path"]);
+            entry.path = take(&["file_path", "notebook_path"]);
             entry.from = input["offset"].as_u64();
             let count = input["limit"].as_u64();
-            let last = count.and_then(|n| (entry.from.unwrap_or(1) + n).checked_sub(1));
-            entry.to = last;
-            if let Some(path) = input["path"].as_str() {
-                let (path, from, to) = selected(path);
-                (entry.path, entry.from, entry.to) = (Some(path.to_owned()), from, to);
+            entry.to = count.and_then(|n| last(entry.from.unwrap_or(1), n));
+            if let Some(path) = take(&["path"]) {
+                let (path, from, to) = selected(&path);
+                entry.path = Some(path.to_owned());
+                entry.from = from.or(entry.from);
+                entry.to = to.or(entry.to);
             }
+            taken.extend(["offset", "limit"].iter().filter(|f| input[f].is_u64()));
         }
         Some("search") => {
-            entry.query = first(input, &["pattern", "query"]);
-            entry.path = owned(&input["path"]);
+            entry.query = take(&["pattern", "query"]);
+            entry.path = take(&["path"]);
             // omp gives a glob as the path.
             if entry.query.is_none() {
                 entry.query = entry.path.take();
             }
         }
         Some("web") => {
-            entry.url = first(input, &["url", "path"]);
-            entry.query = owned(&input["query"]);
+            entry.url = take(&["url", "path"]);
+            entry.query = take(&["query"]);
         }
         Some("message") => {
-            let peer = input["path"].as_str().and_then(|p| p.split_once("://"));
-            entry.recipient = owned(&input["to"]).or_else(|| peer.map(|p| p.1.to_owned()));
-            entry.text = first(input, &["message", "content"]);
+            let peer = |p: String| Some(p.split_once("://")?.1.to_owned());
+            entry.recipient = take(&["to"]).or_else(|| take(&["path"]).and_then(peer));
+            entry.text = take(&["message", "content"]);
         }
         Some("helper") => {
-            entry.agent_type = first(input, &["subagent_type", "agent"]);
-            entry.task = first(input, &["prompt", "task"]);
+            entry.agent_type = take(&["subagent_type", "agent"]);
+            entry.task = take(&["prompt", "task"]);
             if let Some(tasks) = input["tasks"].as_array() {
                 // omp can start several, with something that all are told first.
                 let each = tasks.iter().filter_map(|t| owned(&t["task"]));
-                let all: Vec<_> = owned(&input["context"]).into_iter().chain(each).collect();
+                let all: Vec<_> = take(&["context"]).into_iter().chain(each).collect();
                 entry.task = Some(all.join("\n\n"));
                 let types: Vec<_> = tasks.iter().filter_map(|t| owned(&t["agent"])).collect();
                 let same = types.first().filter(|a| types.iter().all(|b| b == *a));
-                entry.agent_type = same.cloned();
+                entry.agent_type = same.cloned().or(entry.agent_type);
+                taken.push("tasks");
             }
         }
-        Some("edit") => entry.changes = intended(block.source),
+        Some("edit") => {
+            entry.changes = intended(block.source);
+            if !entry.changes.is_empty() {
+                taken.extend(EDITS);
+            }
+        }
         _ => {}
     }
-    let said = [
-        &entry.command,
-        &entry.path,
-        &entry.query,
-        &entry.url,
-        &entry.recipient,
-        &entry.text,
-        &entry.task,
-    ];
-    if entry.changes.is_empty() && said.iter().all(|s| s.is_none()) {
-        let fields = input.as_object().into_iter().flatten();
-        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-        let rest = fields.filter(|(_, v)| entry.purpose.as_deref().is_none_or(|p| **v != p));
-        entry.args = rest.map(|(name, v)| (name.clone(), text(v))).collect();
-    }
+    let purpose = entry.purpose.as_deref();
+    let rest = input.as_object().into_iter().flatten().filter(|(name, v)| {
+        let name = name.as_str();
+        !taken.contains(&name) && !(PURPOSE.contains(&name) && v.as_str() == purpose)
+    });
+    entry.args = rest
+        .filter_map(|(name, v)| Some((name.clone(), given(v)?)))
+        .collect();
     entry
+}
+
+/// The value of an input field as text, unless it is empty.
+fn given(value: &Value) -> Option<String> {
+    let empty = match value {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
+    };
+    let text = || {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    };
+    (!empty).then(text)
 }
 
 fn result(row: &Value, block: &Block) -> Entry {
@@ -362,7 +403,7 @@ pub(super) fn heard<'a>(row: &'a Value, block: &'a Block) -> Option<Heard<'a>> {
     if let Some((text, from)) = file.filter(|_| !block.error) {
         heard.text = text;
         heard.from = Some(from);
-        heard.to = (from + text.lines().count() as u64).checked_sub(1);
+        heard.to = last(from, text.lines().count() as u64);
     } else if let Some(text) = told["content"][0]["text"]
         .as_str()
         .filter(|_| told["agentId"].is_string())
@@ -457,13 +498,19 @@ fn summary(text: &str) -> &str {
     own.strip_prefix("Summary:\n").unwrap_or(own)
 }
 
-/// How many lines the changes added and removed.
+/// The last of `count` lines.
+pub(super) fn last(from: u64, count: u64) -> Option<u64> {
+    from.checked_add(count)?.checked_sub(1)
+}
+
+/// How many lines the changes added and removed, where that is known.
 pub(super) fn lines(changes: &[Change]) -> Option<[usize; 2]> {
     let count = |sign: char| {
         let lines = changes.iter().flat_map(|c| c.diff.lines());
         lines.filter(|l| l.starts_with(sign)).count()
     };
-    (!changes.is_empty()).then(|| [count('+'), count('-')])
+    let known = !changes.is_empty() && !changes.iter().any(|c| c.rough);
+    known.then(|| [count('+'), count('-')])
 }
 
 /// All lines of a text with a sign before them.
@@ -472,8 +519,9 @@ pub(super) fn signed(sign: char, text: &str) -> String {
     lines.join("\n")
 }
 
-/// The change that makes `new` of `old`, line by line.
-fn compared(old: &str, new: &str) -> String {
+/// The change that makes `new` of `old`, line by line. `pairs` is how many pairs of lines
+/// may still be compared; without enough of them it is `None`.
+fn compared(old: &str, new: &str, pairs: &mut Option<usize>) -> String {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let (left, right) = (&a[same..], &b[same..]);
@@ -483,10 +531,12 @@ fn compared(old: &str, new: &str) -> String {
     let (left, right) = (&left[..left.len() - end], &right[..right.len() - end]);
     let mut out: Vec<String> = a[..same].iter().map(|l| format!(" {l}")).collect();
     let (n, m) = (left.len(), right.len());
+    let left_over = pairs.and_then(|p| p.checked_sub(n * m));
+    *pairs = left_over;
     // How many lines the rests from here have in common.
     let mut common = vec![
         0u32;
-        if n * m <= PAIRS_MAX {
+        if left_over.is_some() {
             (n + 1) * (m + 1)
         } else {
             0
@@ -527,19 +577,21 @@ pub(super) fn intended(call: &Value) -> Vec<Change> {
     let Some(path) = first(input, &["file_path", "notebook_path", "path"]) else {
         return Vec::new();
     };
-    let replaced = |edit: &Value| {
+    let mut pairs = Some(PAIRS_MAX);
+    let mut replaced = |edit: &Value| {
         let new = edit["new_string"]
             .as_str()
             .or(edit["new_source"].as_str())?;
         Some(compared(
             edit["old_string"].as_str().unwrap_or_default(),
             new,
+            &mut pairs,
         ))
     };
     let (how, diff) = match (input["content"].as_str(), input["edits"].as_array()) {
         (Some(content), _) => (How::New, signed('+', content)),
         (_, Some(edits)) => {
-            let each: Vec<String> = edits.iter().filter_map(replaced).collect();
+            let each: Vec<String> = edits.iter().filter_map(&mut replaced).collect();
             (How::Changed, each.join("\n …\n"))
         }
         _ => (How::Changed, replaced(input).unwrap_or_default()),
@@ -552,6 +604,7 @@ pub(super) fn intended(call: &Value) -> Vec<Change> {
         how,
         was: None,
         diff,
+        rough: pairs.is_none(),
     }]
 }
 
@@ -579,6 +632,7 @@ pub(super) fn made(row: &Value) -> Vec<Change> {
             how,
             was: None,
             diff,
+            rough: false,
         }];
     }
     let details = &row["message"]["details"];
@@ -621,5 +675,6 @@ fn numbered(file: &Value) -> Option<Change> {
         how,
         was,
         diff: diff.join("\n"),
+        rough: false,
     })
 }

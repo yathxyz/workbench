@@ -81,8 +81,10 @@ pub(super) struct Index {
     pub links: HashMap<Box<str>, Link>,
     calls: HashMap<Box<str>, usize>,
     agents: HashSet<(usize, String)>,
-    /// Agent calls without a result yet: their workers may be running.
+    /// Agent calls whose worker is not known yet: it may be running.
     spawning: HashMap<Box<str>, usize>,
+    /// Those of them that are over: their workers are looked for once more.
+    spent: Vec<Box<str>>,
     workflows: Vec<(usize, String)>,
     pub last: Link,
     /// What is known of a thread of Codex's.
@@ -227,6 +229,10 @@ impl Index {
     /// Names the workers and looks at what they do.
     fn look(&mut self, sources: &Sources, session: &ObservedSession) {
         let mut returned = HashMap::new();
+        let mut started = HashMap::<_, usize>::new();
+        for w in &self.workers {
+            *started.entry(w.node.parent).or_default() += 1;
+        }
         for w in &mut self.workers {
             let Some(id) = w.node.agent.clone() else {
                 continue;
@@ -242,7 +248,12 @@ impl Index {
                 let call = &self.rows[node.parent.unwrap_or(1) - 1];
                 let name = (meta.name)
                     .or_else(|| {
-                        let own = matches!(&*call.label, "Agent" | "Task");
+                        // A call of omp's can start several, and then names none of them.
+                        let own = match &*call.label {
+                            "Agent" | "Task" => true,
+                            "task" => started[&node.parent] == 1,
+                            _ => false,
+                        };
                         own.then(|| call.summary.clone())
                     })
                     .or_else(|| title(&session.harness, &id, &file));
@@ -373,10 +384,9 @@ impl Index {
             _ => {}
         }
         // What others say to it does not set it to work; what it does itself shows that it is.
-        if matches!(
-            part.kind,
-            Kind::Tool | Kind::Message | Kind::Thought | Kind::Result
-        ) {
+        // The result of a call that was stopped can come after the interruption.
+        let works = matches!(part.kind, Kind::Tool | Kind::Message | Kind::Thought);
+        if works || part.kind == Kind::Result && !part.stopped {
             did.ended = None;
         } else if matches!(part.note, Some("interruption" | "command")) {
             did.ended = did.ended.or(at);
@@ -415,6 +425,7 @@ impl Index {
     }
 
     fn skip(&mut self, text: &str) {
+        self.settle();
         self.gap(text, self.last.turn, format!("@{}", self.end));
         self.skipped = true;
     }
@@ -530,7 +541,7 @@ impl Index {
                         node.lines = None;
                         tool.took = node.at.zip(tool.at).and_then(|(b, a)| b.checked_sub(a));
                     }
-                    part.call.and_then(|id| self.spawning.remove(id));
+                    self.spent.extend(part.call.map(Box::from));
                     node.parent = call.or(link.turn);
                     if call.is_none() {
                         node.label.push_str(" (call unavailable)");
@@ -713,6 +724,9 @@ impl Index {
                     self.agent(call, &id, None);
                 }
             }
+        }
+        for call in self.spent.drain(..) {
+            self.spawning.remove(&call);
         }
         self.look(sources, session);
         Ok(())

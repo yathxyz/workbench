@@ -27,7 +27,7 @@ const ALONE: &[(&str, &str, &str, &str)] = &[
     (
         "claude",
         "note context",
-        "<system-reminder>",
+        "System reminder: ",
         "Claude Code reminds its agent of something, in a record like a prompt",
     ),
     (
@@ -51,7 +51,7 @@ const ALONE: &[(&str, &str, &str, &str)] = &[
     (
         "claude",
         "note context",
-        "<local-command-caveat>",
+        "Local command caveat: ",
         "Claude Code says to its agent what a typed command is",
     ),
     (
@@ -93,12 +93,6 @@ const DIFFERS: &[(&str, &str, &str, &str)] = &[
         "result edit",
         "summary",
         "each tool confirms an edit in its own words",
-    ),
-    (
-        "omp",
-        "agent",
-        "summary",
-        "omp gives a helper an ID and no description",
     ),
     (
         "omp",

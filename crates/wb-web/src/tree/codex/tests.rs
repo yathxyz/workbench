@@ -755,7 +755,7 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
     );
     assert_eq!(
         at(&row, 1),
-        json!({"does": "other", "tool": "add", "args": [["n", "2"], ["title", "x"]]})
+        json!({"does": "other", "tool": "add", "args": [["title", "x"], ["n", "2"]]})
     );
     assert_eq!(at(&row, 2), Value::Null);
     let row = ran("e", "make", "ok\n", 0);

@@ -2018,7 +2018,7 @@ It ends when its standard input closes.
   `stopped` means that an interruption cut the call or that the owner refused it: this is no error and counts in neither `errors` nor `failed`.
   A worker is `done` by its metadata, its workflow's journal or omp's stop reason, else `running` while its file was written in the last hour; it is absent when neither is known, as nothing records that a worker was killed.
   A message can set a worker that was `done` to `running` again.
-  A worker's `summary` is its description, else its call's, else the start of its task, else its ID; `label` is its type and `doing` is as above.
+  A worker's `summary` is its description, else that of the call when it started no other, else the start of its task (for omp after its ID), else its ID; `label` is its type and `doing` is as above.
 - `?since=REV` returns new rows, updated ancestor summaries, and in `ancestors` the workers that changed, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
 - `body:true` means that `summary` is not the whole text; for a call the whole is its command, or its input as `name: value` lines. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
 - `?entry=42&revision=REV` returns every word of an entry in fields, without what the harness wrapped around them; a stale revision is 409.
@@ -2027,7 +2027,7 @@ It ends when its standard input closes.
   `run` has `command` and `directory?`; `read` has `path`, `from?` and `to?`; `search` has `query` and `path?`; `web` has `url` or `query`; `message` has `recipient` and `text`.
   `edit` has `changes`, a list of `{path,how,was?,diff}`, where `how` is `new`, `changed`, `deleted` or `moved`, and each line of `diff` begins with `+`, `-` or a blank; a line ` …` stands for lines that are left out.
   `helper` has `task`, `type?` and `workers`, the rows of the workers it started.
-  Everything else that a call was given is in `args`, a list of `[name,value]`.
+  Everything else that a call was given is in `args`, a list of `[name,value]`, but for what is empty.
   `output` is `{text,exit?,seconds?}`, and is absent without a result or when the result has only words for the agent.
   A text ends at 64 KiB with `next` beside it, which in `args` is the third value.
   `&field=NAME&offset=NEXT` goes on with it as `{text,next}`, where NAME is `text`, `command`, `task`, `query`, `output`, `changes.N` or `args.N`, with N counted from 0.
@@ -2420,6 +2420,7 @@ On a reported row `T` or the Tree button opens the read-only session tree (§3.8
 The board link `#agent-tree=OBSERVED_ID&node=KEY` selects the node with that `key`, also after a restart, and the page says so when it is gone; omit `node` to start at the end, and include `&agent=WORKER` for an in-session worker without its own observation.
 The page shows turns, the agent's steps in them and the calls of each step.
 A finished step's calls are one line that sums them up by `does`, with the time taken; finished steps without words that follow one another share it.
+The thinking before those calls is part of that line and shows when it is opened; thinking before a message, or before a single call, keeps its own row.
 A failed call stays visible under that line.
 The newest step, and a step with a helper, an open question or a call without a result, stays unfolded.
 Folds, the selected row and the scroll position hang on `key` and survive new records; the newest step closes only for a reader who follows.
