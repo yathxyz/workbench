@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::Kind;
 use super::does::looks;
-use super::entry::{Entry, Output, given, lines};
+use super::entry::{Entry, Later, Output, given, lines};
 use super::record::{
     Block, PARENT_TASK, WAITING, first_line, headline, key, placed, readable, tagged, unwrapped,
 };
@@ -513,20 +513,19 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
     blocks.collect()
 }
 
-/// Everything that one of the blocks says.
-pub(super) fn entry(row: &Value, nth: usize) -> Option<Entry> {
-    let mut parts = parts(row);
-    if nth >= parts.len() {
-        return None;
-    }
-    Some(match parts.swap_remove(nth) {
+/// Everything that each of the blocks says.
+pub(super) fn entries(row: &Value) -> Vec<Later<'_>> {
+    let says = |part: Part| match part {
         Part::Words(w) => Entry {
             text: Some(w.text.into_owned()),
             ..Entry::default()
         },
         Part::Call(call) => call.entry(),
         Part::Result(told) => told.entry(),
-    })
+    };
+    let parts = parts(row).into_iter();
+    let later = parts.map(|part| Box::new(move || says(part)) as Later);
+    later.collect()
 }
 
 /// Whether the agent was at rest after this record, where it says so.

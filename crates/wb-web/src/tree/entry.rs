@@ -127,6 +127,30 @@ impl Entry {
         self.directory = self.directory.take().filter(|d| d != ".");
     }
 
+    /// Everything in it that is made of words.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let own = [
+            &self.text,
+            &self.tool,
+            &self.purpose,
+            &self.command,
+            &self.directory,
+            &self.path,
+            &self.query,
+            &self.url,
+            &self.recipient,
+            &self.task,
+            &self.agent_type,
+        ];
+        let args = self.args.iter().flat_map(|(name, value)| [name, value]);
+        let changes = self.changes.iter();
+        let changes = changes.flat_map(|c| [Some(&c.path), c.was.as_ref(), Some(&c.diff)]);
+        let output = self.output.iter().map(|o| &o.text);
+        let own = own.into_iter().filter_map(Option::as_ref);
+        let all = own.chain(args).chain(changes.flatten()).chain(output);
+        all.map(String::as_str)
+    }
+
     /// The answer, with each long text cut and `next` beside it.
     pub fn answer(&self) -> Value {
         let mut all = serde_json::to_value(self).unwrap_or_default();
@@ -198,20 +222,30 @@ fn page(text: &str, from: usize) -> Option<(String, Option<usize>)> {
     Some((rest[..end].to_owned(), next))
 }
 
+/// What one block of a record says, made only when it is asked for.
+pub(super) type Later<'a> = Box<dyn FnOnce() -> Entry + 'a>;
+
 /// What the block `nth` of a record says.
 pub(super) fn of(row: &Value, nth: usize) -> Option<Entry> {
+    each(row).into_iter().nth(nth).map(|entry| entry())
+}
+
+/// What each block of a record says.
+pub(super) fn each(row: &Value) -> Vec<Later<'_>> {
     if row["payload"].is_object() {
-        return codex::entry(row, nth);
+        return codex::entries(row);
     }
-    let block = blocks(row).into_iter().nth(nth)?;
-    Some(match block.kind {
+    let says = move |block: Block| match block.kind {
         Kind::Tool => call(&block),
         Kind::Result => result(row, &block),
         _ => Entry {
             text: Some(words(row, &block)),
             ..Entry::default()
         },
-    })
+    };
+    let blocks = blocks(row).into_iter();
+    let later = blocks.map(|block| Box::new(move || says(block)) as Later);
+    later.collect()
 }
 
 fn owned(value: &Value) -> Option<String> {
@@ -446,7 +480,8 @@ fn cut(text: &str) -> Option<&str> {
 /// Whether a record has one result: only then it is clear which call its details tell of.
 fn alone(row: &Value) -> bool {
     let parts = row["message"]["content"].as_array().into_iter().flatten();
-    parts.filter(|p| p["type"] == "tool_result").count() < 2
+    let results = parts.filter(|p| p["type"] == "tool_result");
+    results.take(2).count() < 2
 }
 
 /// What a command of omp's printed, without the notices below it.

@@ -7,7 +7,7 @@ use serde::Serialize;
 use super::Node;
 
 pub(super) const TEXT_MAX: usize = 200;
-const WORDS_MAX: usize = 8;
+pub(super) const WORDS_MAX: usize = 8;
 /// Letters shown before the first match in a long text.
 const LEAD: usize = 40;
 

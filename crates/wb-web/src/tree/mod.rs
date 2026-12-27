@@ -9,6 +9,7 @@ mod files;
 mod find;
 mod index;
 mod record;
+mod search;
 pub(crate) mod send;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ mod told;
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufReader};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::State;
@@ -198,6 +200,13 @@ enum Only {
     Edit,
 }
 
+/// Where `find` looks, if not only in what the rows show.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Within {
+    All,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Query {
@@ -223,6 +232,11 @@ pub(crate) struct Query {
     limit: Option<usize>,
     find: Option<String>,
     kind: Option<Only>,
+    #[serde(rename = "in")]
+    within: Option<Within>,
+    /// Nobody waits for the answer any more.
+    #[serde(skip)]
+    gone: Arc<AtomicBool>,
 }
 
 /// The agent whose transcript this is, for a heading above the page.
@@ -349,6 +363,15 @@ enum Answer {
         total: usize,
         hits: Vec<Hit>,
         more: bool,
+        /// Of a search in every word: what to give as `after` for the rest.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<usize>,
+        /// It ended before all was searched, because it took too long.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
+        /// How far it came then: when the last entry that it judged was written.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
     },
 }
 
@@ -410,10 +433,12 @@ impl Query {
             + usize::from(self.ids.is_some())
             + usize::from(self.find.is_some());
         if modes > 1
-            || self.kind.is_some() && self.find.is_none()
+            || (self.kind.is_some() || self.within.is_some()) && self.find.is_none()
             || (self.find.as_ref()).is_some_and(|text| text.len() > find::TEXT_MAX)
             || (self.limit).is_some_and(|n| !(1..=PAGE_MAX).contains(&n))
-            || self.after.is_some() && self.children.or(self.context).is_none()
+            || self.after.is_some()
+                && self.children.or(self.context).is_none()
+                && self.within.is_none()
             || (self.from.is_some() || self.direction.is_some()) && self.jump.is_none()
             || place.is_some() && self.revision.is_none()
             || self.offset.is_some() && self.body.or(self.raw).is_none() && self.field.is_none()
@@ -487,27 +512,34 @@ impl Index {
         Ok((last, cwd.ok_or(NOWHERE)?))
     }
 
+    /// A row as a hit, with its line and the marks in it.
+    fn hit(&self, n: &Node, (line, marks): (String, Vec<usize>)) -> Hit {
+        let mut top = n;
+        while let Some(up) = top.parent.and_then(|id| self.node(id)) {
+            top = up;
+        }
+        Hit {
+            node: n.clone(),
+            line,
+            marks,
+            turn: (top.id != n.id).then(|| Turn {
+                id: top.id,
+                key: top.key.clone(),
+                summary: top.summary.clone(),
+            }),
+        }
+    }
+
     fn find(&self, text: &str, only: Option<Only>, limit: usize) -> (Vec<Hit>, bool) {
         let words = Words::new(text);
-        let wanted = |n: &Node| match only {
-            Some(Only::You) => n.question,
-            Some(Only::Agent) => n.kind == Kind::Agent,
-            Some(Only::Error) => n.error,
-            Some(Only::Edit) => n.edit,
-            None => !text.trim().is_empty() || n.question,
-        };
-        let line = |n: &Node| match n.kind {
-            Kind::Tool | Kind::Agent => format!("{} {}", n.label, n.summary),
-            _ => n.text.as_ref().unwrap_or(&n.summary).replace('\n', " "),
-        };
         let mut found: Vec<(f32, usize, &Node, Vec<usize>)> = Vec::new();
         for n in self
             .rows
             .iter()
             .chain(self.workers(0))
-            .filter(|n| wanted(n))
+            .filter(|n| n.wanted(text, only))
         {
-            if let Some((score, marks)) = words.find(&line(n)) {
+            if let Some((score, marks)) = words.find(&n.line()) {
                 // Between equal matches, what was said or who did it says more than output.
                 let bonus = match n.kind {
                     Kind::Turn | Kind::Agent => 4.0,
@@ -524,23 +556,8 @@ impl Index {
         });
         let more = found.len() > limit;
         found.truncate(limit);
-        let hits = found.into_iter().map(|(_, _, n, marks)| {
-            let (line, marks) = find::show(&line(n), &marks);
-            let mut top = n;
-            while let Some(up) = top.parent.and_then(|id| self.node(id)) {
-                top = up;
-            }
-            Hit {
-                node: n.clone(),
-                line,
-                marks,
-                turn: (top.id != n.id).then(|| Turn {
-                    id: top.id,
-                    key: top.key.clone(),
-                    summary: top.summary.clone(),
-                }),
-            }
-        });
+        let hits = found.into_iter();
+        let hits = hits.map(|(_, _, n, marks)| self.hit(n, find::show(&n.line(), &marks)));
         (hits.collect(), more)
     }
 
@@ -602,6 +619,9 @@ impl Index {
                 total,
                 hits: hits.collect(),
                 more,
+                next: None,
+                cut: false,
+                until: None,
             });
         }
         if let Some(id) = q.context {
@@ -845,6 +865,27 @@ impl Index {
     }
 }
 
+impl Node {
+    /// Whether a search looks at it: without words and a kind only at the owner's prompts.
+    fn wanted(&self, text: &str, only: Option<Only>) -> bool {
+        match only {
+            Some(Only::You) => self.question,
+            Some(Only::Agent) => self.kind == Kind::Agent,
+            Some(Only::Error) => self.error,
+            Some(Only::Edit) => self.edit,
+            None => !text.trim().is_empty() || self.question,
+        }
+    }
+
+    /// What it shows, on one line.
+    fn line(&self) -> String {
+        match self.kind {
+            Kind::Tool | Kind::Agent => format!("{} {}", self.label, self.summary),
+            _ => (self.text.as_ref().unwrap_or(&self.summary)).replace('\n', " "),
+        }
+    }
+}
+
 // Keep the lock that chooses a cache entry out of all disk operations. Cloned
 // handles let two readers of the same file share a single incremental scan.
 struct Entry {
@@ -938,6 +979,9 @@ impl Reader {
         q: &Query,
     ) -> Result<Answer, ApiError> {
         q.validate()?;
+        if q.within.is_some() {
+            return self.search(registry, host, id, q, search::TIME);
+        }
         self.with(registry, host, id, q.agent.as_deref(), |at| {
             let mut head = self.head(registry, &at);
             let away = at.file.is_none().then_some(AWAY);
@@ -1276,7 +1320,13 @@ impl Reader {
 }
 
 async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiError> {
+    let _gone = search::Gone(query.gone.clone());
+    let turn = match query.within {
+        Some(_) => search::TURNS.acquire().await.ok(),
+        None => None,
+    };
     let answer = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         let observed = app.observed.as_ref().ok_or_else(missing)?;
         let id = match observed.registry.get(&id) {
             Some(_) => id,
