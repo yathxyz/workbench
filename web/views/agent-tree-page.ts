@@ -7,9 +7,9 @@ export type Does = 'read' | 'search' | 'edit' | 'run' | 'web' | 'message' | 'hel
 export interface Doing { label: string; does?: Does; summary: string; at?: number; done: boolean }
 export interface TreeNode {
   id: number; key: string; parent: number | null; step?: number;
-  kind: 'turn' | 'message' | 'tool' | 'result' | 'agent' | 'error' | 'gap' | 'note';
+  kind: 'turn' | 'message' | 'thought' | 'tool' | 'result' | 'agent' | 'error' | 'gap' | 'note';
   does?: Does; label: string; summary: string; text?: string; body: boolean; children: number; errors: number; open: number;
-  question: boolean; edit: boolean; error: boolean; at?: number; took?: number; state?: 'done' | 'failed' | 'running';
+  question: boolean; edit: boolean; error: boolean; at?: number; took?: number; state?: 'done' | 'failed' | 'stopped' | 'running'; files?: string[];
   doing?: Doing; branch?: number; agent?: string; observed?: string;
 }
 export interface AgentHead { observed: string; name: string; number?: string; spoken?: string; type?: string; state?: string; doing?: Doing; trail: { name: string; observed: string; agent?: string }[] }
