@@ -85,13 +85,15 @@ impl Thread {
     }
 
     /// The call of which a record of a turn tells. Of several that say the same it is the
-    /// first in the same directory.
+    /// first in the same directory. A cell that goes on does its later calls in the turn
+    /// that waits for it.
     fn find(&self, id: Option<&str>, tie: &Tie, turn: &str) -> Option<usize> {
         let by = |fits: &dyn Fn(&Open) -> bool| {
-            let of = |c: &Open| turn.is_empty() || c.turn.is_empty() || *c.turn == *turn;
+            let goes_on = |c: &Open| c.tie.runs.is_some() && !c.over && *self.turn == *turn;
+            let same = |c: &Open| turn.is_empty() || c.turn.is_empty() || *c.turn == *turn;
             let all = self.calls.iter().enumerate();
-            let all = all.filter(|(_, c)| !c.told && of(c) && fits(c));
-            all.min_by_key(|(_, c)| c.tie.place != tie.place)
+            let all = all.filter(|(_, c)| !c.told && (same(c) || goes_on(c)) && fits(c));
+            all.min_by_key(|(_, c)| (!same(c), c.tie.place != tie.place))
                 .map(|(n, _)| n)
         };
         (self.calls.iter().position(|c| Some(&*c.id) == id))
@@ -299,7 +301,8 @@ impl Index {
         if part.note == Some("interruption") {
             for n in 0..self.thread.calls.len() {
                 let call = &self.thread.calls[n];
-                if !call.told && !call.over {
+                // What earlier turns left in the background goes on.
+                if !call.told && !call.over && call.turn == self.thread.turn {
                     self.cease(n, "stopped", at);
                 }
             }
@@ -390,20 +393,26 @@ impl Index {
         if waited.is_some() && tie.runs.is_none() {
             for n in 0..self.thread.calls.len() {
                 let c = &self.thread.calls[n];
-                let stopped = self.rows[c.row - 1].state == Some("stopped");
-                if all.contains(&n) || c.tie.runs != waited || stopped {
+                if all.contains(&n) || c.tie.runs != waited || c.over {
                     continue;
                 }
-                match c.told {
-                    // It has failed once, there.
-                    true => part.error = false,
-                    false => self.cease(n, state, at),
+                if !c.told {
+                    self.cease(n, state, at);
+                    continue;
                 }
+                // It has failed once, there.
+                part.error &= self.rows[c.row - 1].state != Some("failed");
+                self.thread.calls[n].over = true;
             }
         }
         if let Some(runs) = tie.runs.filter(|_| waited.is_none()) {
-            for n in all {
-                self.thread.calls[n].tie.runs = Some(runs.clone());
+            // Codex begins to count again when it starts again: an older one is gone.
+            for (n, c) in self.thread.calls.iter_mut().enumerate() {
+                if all.contains(&n) {
+                    c.tie.runs = Some(runs.clone());
+                } else if c.tie.runs.as_ref() == Some(&runs) {
+                    (c.tie.runs, c.over) = (None, true);
+                }
             }
             return;
         }

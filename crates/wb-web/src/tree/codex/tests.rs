@@ -821,6 +821,54 @@ fn a_later_look_leaves_a_stopped_command_stopped() {
 }
 
 #[test]
+fn what_goes_on_in_the_background_outlasts_its_turn() {
+    let on = |id: &str| cell_done(id, "Script running with cell ID 1", &[]);
+    let edit = "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch";
+    let mut records = vec![
+        meta(json!({"history_mode": "legacy"})),
+        turn("task_started", "t1"),
+        asks("Go"),
+        cell("a", &format!("await tools.apply_patch({});", json!(edit))),
+        on("a"),
+        turn("task_complete", "t1"),
+        turn("task_started", "t2"),
+        asks("And?"),
+        function("w", "wait", json!({"cell_id": "1"})),
+        event(
+            json!({"type": "patch_apply_end", "turn_id": "t2", "call_id": "x", "success": true,
+            "changes": {"/home/me/garden/a.txt": {"type": "delete", "content": "a\n"}}}),
+        ),
+        // The code fails after its edit went well.
+        cell_done("w", "Script failed", &["no"]),
+        function("s", "exec_command", json!({"cmd": "serve"})),
+        output("s", "Process running with session ID 7\nOutput:\nup"),
+        turn("task_complete", "t2"),
+    ];
+    let seen = [
+        "tool apply_patch: a.txt [edit done] <1",
+        "tool wait: Wait for work in the background [other failed] <3",
+        "tool exec_command: serve [run -] <3",
+    ];
+    assert_eq!(calls(&new(&records)), seen);
+    // Another turn is stopped, and Codex starts again and counts from 1.
+    records.extend([
+        turn("task_started", "t3"),
+        asks("Stop"),
+        turn("turn_aborted", "t3"),
+        turn("task_started", "t4"),
+        asks("Again"),
+        cell("b", "await tools.exec_command({cmd: 'make'});"),
+        on("b"),
+        function("v", "wait", json!({"cell_id": "1"})),
+        cell_done("v", "Script failed", &["no"]),
+    ]);
+    let all = calls(&new(&records));
+    assert_eq!(all[..3], seen);
+    assert!(all[3].contains("make [run failed]"), "{all:?}");
+    assert!(all[4].contains("[other failed]"), "{all:?}");
+}
+
+#[test]
 fn a_command_that_goes_on_is_known_after_many_calls() {
     let mut records = vec![
         meta(json!({"history_mode": "legacy"})),
