@@ -17,7 +17,7 @@ mod told;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufReader};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::State;
@@ -1130,8 +1130,17 @@ impl Reader {
     ) -> io::Result<Vec<(u64, String)>> {
         let passed = coordinator.map(|name| format!("From {name}:"));
         let mut out = Vec::new();
-        for line in BufReader::new(self.sources.open(s, None)?).split(b'\n') {
-            let Ok(row) = serde_json::from_slice::<Value>(&line?) else {
+        let mut input = BufReader::new(self.sources.open(s, None)?);
+        let mut buf = Vec::new();
+        loop {
+            let n = index::record(&mut input, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if n > index::RECORD_MAX {
+                continue;
+            }
+            let Ok(row) = serde_json::from_slice::<Value>(&buf) else {
                 continue;
             };
             let blocks = record::blocks(&row);

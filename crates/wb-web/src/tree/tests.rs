@@ -1,5 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -242,6 +243,59 @@ fn oversized_and_incomplete_lines_do_not_hide_later_records_or_split_utf8() {
         long
     );
     assert!(b["next"].is_null());
+}
+
+#[test]
+fn a_long_record_without_an_end_is_not_read_again() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    let start = fs::metadata(&f.file).unwrap().len();
+    let mut output = OpenOptions::new().append(true).open(&f.file).unwrap();
+    output
+        .write_all(&vec![b'x'; index::RECORD_MAX + 9])
+        .unwrap();
+    assert_eq!(f.get(json!({}))["total"], 1);
+    // An end of line in what was passed over is not seen any more.
+    let file = OpenOptions::new().write(true).open(&f.file).unwrap();
+    file.write_all_at(b"\n", start + 5).unwrap();
+    output.write_all(b"xx").unwrap();
+    assert_eq!(f.get(json!({}))["total"], 1);
+    output.write_all(b"x\n").unwrap();
+    f.add(owner("r", "on"));
+    let page = f.get(json!({}));
+    let rows: Vec<_> = page["nodes"].as_array().unwrap().iter().collect();
+    let kinds: Vec<_> = rows.iter().map(|n| n["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["turn", "gap", "turn"]);
+    // It is when the file was written anew meanwhile.
+    fs::write(&f.file, vec![b'x'; index::RECORD_MAX + 99]).unwrap();
+    assert_eq!(f.get(json!({}))["total"], 0);
+    let anew = format!(
+        "{}\n{}",
+        owner("s", "anew"),
+        "y".repeat(index::RECORD_MAX + 99)
+    );
+    fs::write(&f.file, anew).unwrap();
+    assert_eq!(f.get(json!({}))["nodes"][0]["summary"], "anew");
+}
+
+#[test]
+fn what_the_owner_typed_is_read_past_a_long_record() {
+    let f = Fixture::new("claude");
+    f.add(owner("a", "begin"));
+    f.add(owner("b", &"x".repeat(index::RECORD_MAX)));
+    f.add(owner("c", "go on"));
+    let mut output = OpenOptions::new().append(true).open(&f.file).unwrap();
+    write!(output, "{}", owner("d", "no end of line")).unwrap();
+    let typed = || {
+        let session = f.registry.get(&f.id).unwrap();
+        let typed = f.reader.typed(&session, None).unwrap();
+        typed.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    assert_eq!(typed(), ["go on", "no end of line"]);
+    writeln!(output).unwrap();
+    let long = owner("e", &"x".repeat(index::RECORD_MAX));
+    write!(output, "{long}").unwrap();
+    assert_eq!(typed(), ["go on", "no end of line"]);
 }
 
 #[test]
