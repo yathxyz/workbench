@@ -10,6 +10,7 @@ use super::{Kind, Node};
 use crate::observed::excerpt;
 use crate::util::from_utc;
 
+#[derive(Clone)]
 pub(super) struct Block<'a> {
     pub kind: Kind,
     pub label: &'a str,
@@ -20,6 +21,13 @@ pub(super) struct Block<'a> {
     pub does: Option<&'static str>,
     pub call: Option<&'a str>,
     pub error: bool,
+    /// Of a result: the owner stopped or refused the call, which is no failure.
+    pub stopped: bool,
+    /// Of a note: which one ([`Node::note`]).
+    pub note: Option<&'static str>,
+    pub files: Vec<String>,
+    pub lines: Option<[usize; 2]>,
+    pub tokens: Option<[Option<u64>; 2]>,
 }
 
 impl<'a> Block<'a> {
@@ -32,6 +40,11 @@ impl<'a> Block<'a> {
             does: None,
             call: None,
             error: kind == Kind::Error,
+            stopped: false,
+            note: None,
+            files: Vec::new(),
+            lines: None,
+            tokens: None,
         }
     }
 }

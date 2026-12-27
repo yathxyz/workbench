@@ -2,6 +2,7 @@
 //! API. The registry, not a path in a request, selects the transcript.
 mod context;
 mod does;
+mod entry;
 mod files;
 mod find;
 mod index;
@@ -38,6 +39,8 @@ const PAGE: usize = 64;
 const PAGE_MAX: usize = 256;
 /// Of one call on a page; `children` lists the rest.
 const WORKERS_SHOWN: usize = 64;
+/// Of one edit on a row.
+const FILES_SHOWN: usize = 16;
 const BODY_BYTES: usize = 16 << 10;
 /// Longest prompt that a fork takes, in bytes.
 pub(crate) const FORK_TEXT_MAX: usize = 64 << 10;
@@ -50,6 +53,8 @@ const CACHED_ROWS: usize = 200_000;
 enum Kind {
     Turn,
     Message,
+    /// Thinking whose words are saved.
+    Thought,
     Tool,
     Result,
     Agent,
@@ -89,9 +94,24 @@ struct Node {
     at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     took: Option<u64>,
-    /// Of a call: absent until its result. Of a worker: absent when not known.
+    /// Of a call: absent until it is `done`, `failed` or `stopped`. Of a worker: absent when not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'static str>,
+    /// Of a note: `compaction`, `interruption`, `notice`, `agent`, `task`, `context`, `owner`
+    /// or `command`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
+    /// Of a read or an edit: the paths, the first [`FILES_SHOWN`] of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
+    /// Of an edit: how many lines it added and removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lines: Option<[usize; 2]>,
+    /// Of a compaction: how much the model had in front of it before and after.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<[Option<u64>; 2]>,
+    /// Characters of the entry; of a call with its results.
+    size: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     doing: Option<Doing>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::context::{Record, What};
 use super::files::{Sources, part, valid_id};
 use super::record::{Block, Doing, PARENT_TASK, blocks, key, latest, task, time};
-use super::{Kind, Node};
+use super::{FILES_SHOWN, Kind, Node};
 use crate::observed::{ObsKind, ObservedSession, excerpt};
 use crate::util::now_ms;
 
@@ -628,6 +628,11 @@ impl Node {
             at: None,
             took: None,
             state: None,
+            note: None,
+            files: Vec::new(),
+            lines: None,
+            tokens: None,
+            size: 0,
             doing: None,
             branch: None,
             agent: None,
@@ -643,6 +648,11 @@ impl Node {
         }
         node.body |= says != part.text;
         node.does = part.does;
+        node.note = part.note;
+        node.files = part.files.iter().take(FILES_SHOWN).cloned().collect();
+        node.lines = part.lines;
+        node.tokens = part.tokens;
+        node.size = part.text.chars().count();
         node
     }
 }
