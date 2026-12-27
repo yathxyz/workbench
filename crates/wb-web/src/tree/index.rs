@@ -692,6 +692,8 @@ impl Index {
                 }
                 if n > RECORD_MAX {
                     self.skip("Record exceeds 16 MiB");
+                } else if self.brief(&buf) {
+                    // That was all of it.
                 } else if let Ok(row) = serde_json::from_slice(&buf) {
                     self.record(
                         &row,

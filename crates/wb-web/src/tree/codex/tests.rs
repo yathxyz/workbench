@@ -470,6 +470,70 @@ fn older_sessions_read_the_same() {
     );
 }
 
+/// What is passed over undecoded changes nothing: with the type of its payload at the end a
+/// record is decoded whole.
+#[test]
+fn records_of_which_little_is_used_give_the_same_tree() {
+    let tree = |brief: bool| {
+        let f = new(&[meta(json!({"subagent_history_start_ordinal": 2}))]);
+        let add = |ordinal: usize, kind: &str, more: Value| {
+            let mut payload = json!({});
+            let fields = payload.as_object_mut().unwrap();
+            if brief {
+                fields.insert("type".into(), json!(kind));
+            }
+            fields.extend(more.as_object().unwrap().clone());
+            fields.insert("type".into(), json!(kind));
+            let mut row = event(payload);
+            row["ordinal"] = json!(ordinal);
+            f.add(row);
+        };
+        let count = |ordinal: usize, tokens: Value| {
+            let used = json!({"input_tokens": 7, "total_tokens": tokens});
+            let info = json!({"total_token_usage": {"total_tokens": 5}, "last_token_usage": used});
+            add(
+                ordinal,
+                "token_count",
+                json!({"info": info, "rate_limits": null}),
+            );
+        };
+        f.add(asks("Go"));
+        count(2, json!(900));
+        count(1, json!(800));
+        count(3, json!(null));
+        add(4, "token_count", json!({"info": null}));
+        add(5, "agent_message", json!({"message": "Yes"}));
+        f.add(says("Yes"));
+        f.add(line("compacted", json!({"message": "All is dry."})));
+        count(1, json!(50));
+        count(6, json!("60"));
+        count(7, json!(120));
+        count(8, json!(130));
+        f.add(line(
+            "response_item",
+            json!({"type": "agent_message", "author": "/root/dig",
+            "content": [{"type": "input_text", "text": "Done"}]}),
+        ));
+        let mut file = fs::OpenOptions::new().append(true).open(&f.file).unwrap();
+        let broken = match brief {
+            true => r#"{"type":"event_msg","payload":{"type":"token_count","info":{}"#,
+            false => r#"{"type":"event_msg","payload":{"info":{},"type":"token_count""#,
+        };
+        std::io::Write::write_all(&mut file, format!("{broken}\n").as_bytes()).unwrap();
+        f.get(json!({}))["nodes"].clone()
+    };
+    let nodes = tree(true);
+    let kinds: Vec<_> = nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| &n["kind"])
+        .collect();
+    assert_eq!(kinds, ["turn", "message", "note", "note", "gap"]);
+    assert_eq!(nodes[2]["tokens"], json!([900, 120]));
+    assert_eq!(nodes, tree(false));
+}
+
 #[test]
 fn a_compaction_is_one_row_with_what_it_saved() {
     let count = |n: u64| {
@@ -1366,4 +1430,150 @@ fn measure_a_large_history() {
         bytes / 1e6,
         bytes / 1e6 / took.as_secs_f64()
     );
+}
+
+/// The mix of records is that of the 3.9 million that were counted, by type. Their sizes
+/// were not counted: those here are of the recorded session, and such that all together have
+/// the size that was.
+#[test]
+#[ignore = "manual measurement of a very large thread; run this test alone in an optimized build"]
+fn measure_a_very_large_thread() {
+    let f = Fixture::new("codex");
+    let mut file = std::io::BufWriter::new(fs::File::create(&f.file).unwrap());
+    let mut sizes = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    let mut write = |row: Value| {
+        let text = format!("{row}\n");
+        let name = format!("{} {}", row["type"], row["payload"]["type"]);
+        let (n, bytes) = sizes.entry(name).or_default();
+        (*n, *bytes) = (*n + 1, *bytes + text.len());
+        std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+    };
+    let words = |n: usize| "a \"line\" of output\n".repeat(n / 20);
+    let sealed = |n: usize| "gAAAAABn".repeat(n / 8);
+    let usage = |n: usize| {
+        json!({"input_tokens": n * 97, "cached_input_tokens": n * 90,
+        "cache_write_input_tokens": 0, "output_tokens": 119, "reasoning_output_tokens": 0,
+        "total_tokens": n * 97 + 119})
+    };
+    let window = |minutes: u64| {
+        json!({"used_percent": 41.0, "window_minutes": minutes,
+        "resets_at": 1_798_300_000})
+    };
+    let history: Vec<Value> = (0..5)
+        .map(|_| asks(&words(1000))["payload"].clone())
+        .chain([json!({"type": "compaction", "encrypted_content": sealed(54_000)})])
+        .collect();
+    write(meta(json!({"base_instructions": {"text": words(15_000)}})));
+    for step in 0..37_000 {
+        // How many records of a type come with this call.
+        let of = |per_1000: usize| 0..((step + 1) * per_1000 / 1000 - step * per_1000 / 1000);
+        let (turn, id) = (format!("t{}", step / 16), format!("c{step}"));
+        if step % 16 == 0 {
+            write(event(json!({"type": "task_started", "turn_id": turn})));
+            write(line(
+                "turn_context",
+                json!({"turn_id": turn, "cwd": "/home/me/garden",
+                "multi_agent_version": "v2", "user_instructions": words(2500)}),
+            ));
+            write(line(
+                "world_state",
+                json!({"full": true, "state": {"host_skills": {"body": words(5500)}}}),
+            ));
+            write(asks("Look at every file."));
+        }
+        for _ in of(1088) {
+            write(line(
+                "response_item",
+                json!({"type": "reasoning", "id": "rs", "summary": [], "content": null,
+                "encrypted_content": sealed(1800)}),
+            ));
+        }
+        for _ in of(224) {
+            write(says(&words(400)));
+        }
+        for _ in of(1279) {
+            write(event(
+                json!({"type": "agent_message", "message": words(400), "phase": "commentary"}),
+            ));
+        }
+        let edits = step % 2 == 0;
+        let command = format!("cat file-{step}");
+        let patch = format!(
+            "*** Begin Patch\n*** Update File: src/{step}.rs\n@@\n-{}\n+new\n*** End Patch",
+            "old ".repeat(100)
+        );
+        write(cell(
+            &id,
+            &match edits {
+                true => format!("text(await tools.apply_patch({}));", json!(patch)),
+                false => format!(
+                    "text(await tools.exec_command({{cmd:{}}}));",
+                    json!(command)
+                ),
+            },
+        ));
+        for n in of(1570) {
+            write(event(
+                json!({"type": "patch_apply_end", "call_id": format!("exec-{step}-{n}"),
+                "turn_id": turn, "stdout": "Success. Updated the following files:\nM src/a.rs\n",
+                "stderr": "", "success": true, "status": "completed",
+                "changes": {format!("/home/me/garden/src/{step}.rs"): {"type": "update",
+                    "unified_diff": format!("@@ -1,2 +1,2 @@\n{}", "-    let value = older(first, 12);\n+    let value = newer(first, 12);\n".repeat(42)),
+                    "move_path": null}}}),
+            ));
+        }
+        write(cell_done(&id, "Script completed", &[&words(4300)]));
+        for n in of(185) {
+            let id = format!("f{step}-{n}");
+            write(function(&id, "exec_command", json!({"cmd": command})));
+            write(output(&id, &words(4300)));
+        }
+        for n in of(604) {
+            write(event(
+                json!({"type": "sub_agent_activity", "event_id": format!("e{step}-{n}"),
+                "agent_thread_id": "none", "agent_path": "/root/reader", "kind": "interacted",
+                "occurred_at_ms": 1_798_300_000_000_u64}),
+            ));
+        }
+        for n in of(14_374) {
+            write(event(json!({"type": "token_count", "info": {
+                "total_token_usage": usage(step * 14 + n), "last_token_usage": usage(1000 + n),
+                "model_context_window": 258_400},
+                "rate_limits": {"limit_id": "codex", "limit_name": null,
+                "primary": window(300), "secondary": window(10_080), "credits": null,
+                "individual_limit": null, "plan_type": "pro",
+                "rate_limit_reached_type": null}})));
+        }
+        for _ in of(68) {
+            write(line(
+                "compacted",
+                json!({"message": "", "replacement_history": history}),
+            ));
+            write(event(json!({"type": "context_compacted"})));
+        }
+        if step % 16 == 15 {
+            write(event(json!({"type": "task_complete", "turn_id": turn})));
+        }
+    }
+    drop(file);
+    for (name, (n, bytes)) in sizes {
+        println!(
+            "{n:>8} of {:>6} bytes, {:>4} MB: {name}",
+            bytes / n,
+            bytes / 1_000_000
+        );
+    }
+    // The machine is seldom at rest, so what counts is the time of the processor.
+    let spent = || {
+        let stat = fs::read_to_string("/proc/self/stat").unwrap();
+        let after = stat.rsplit_once(')').unwrap().1.split_whitespace();
+        let ticks = after.skip(11).take(2).map(|n| n.parse::<u64>().unwrap());
+        ticks.sum::<u64>() * 10
+    };
+    for _ in 0..5 {
+        *f.reader.cache.lock().unwrap() = Default::default();
+        let start = spent();
+        let total = f.get(json!({}))["total"].clone();
+        println!("{total} rows, first page in {} ms", spent() - start);
+    }
 }

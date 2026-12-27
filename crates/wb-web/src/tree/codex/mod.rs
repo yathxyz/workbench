@@ -455,7 +455,7 @@ impl<'a> Told<'a> {
         }
     }
 
-    fn block(self) -> Block<'a> {
+    fn block(self, call: Option<&Block>) -> Block<'a> {
         let silent = self.silent();
         let label = match self.said.end {
             End::Failed => "Failed",
@@ -467,10 +467,10 @@ impl<'a> Told<'a> {
         block.call = self.id;
         block.error = self.said.end == End::Failed;
         block.stopped = self.said.end == End::Stopped;
-        if let Some(changes) = self.changes.filter(|_| self.said.end == End::Done) {
-            let changes = patch::told(changes);
-            block.lines = lines(&changes);
-            block.files = changes.into_iter().map(|c| c.path).collect();
+        // What was changed stands in the call, which is told with it.
+        if let Some(call) = call.filter(|_| self.changes.is_some() && self.said.end == End::Done) {
+            block.lines = call.lines;
+            block.files.clone_from(&call.files);
         }
         block.tie = Some(Tie {
             told: self.told,
@@ -499,18 +499,21 @@ impl<'a> Told<'a> {
 
 /// The blocks of a record, always the same ones in the same order.
 pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
-    let parts = parts(row).into_iter();
-    let blocks = parts.map(|part| match part {
-        Part::Words(w) => {
-            let mut block = Block::new(w.kind, w.label, w.text);
-            block.note = w.note;
-            block.headline = w.headline;
-            block
-        }
-        Part::Call(call) => call.block(),
-        Part::Result(told) => told.block(),
-    });
-    blocks.collect()
+    let mut blocks = Vec::new();
+    for part in parts(row) {
+        let block = match part {
+            Part::Words(w) => {
+                let mut block = Block::new(w.kind, w.label, w.text);
+                block.note = w.note;
+                block.headline = w.headline;
+                block
+            }
+            Part::Call(call) => call.block(),
+            Part::Result(told) => told.block(blocks.last()),
+        };
+        blocks.push(block);
+    }
+    blocks
 }
 
 /// Everything that each of the blocks says.
