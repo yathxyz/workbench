@@ -1886,3 +1886,67 @@ fn a_call_to_another_agent_that_was_refused_has_failed() {
     assert_eq!(nodes[0]["errors"], 2);
     assert_eq!(nodes[0]["did"]["failed"], 2);
 }
+
+#[test]
+fn what_is_there_only_encrypted_is_named_once_it_is_there() {
+    let f = new(&[meta(json!({})), asks("Go")]);
+    let lacks = |f: &Fixture| f.get(json!({}))["agent"]["lacks"].clone();
+    let task =
+        json!({"what": "task", "why": "The task of a helper is not saved in readable words."});
+    let summary = json!({"what": "compaction",
+                         "why": "The summary of a compaction is not saved in readable words."});
+    // Words that can be read, words that are not there, and a message that is no task.
+    let sealed = |id: &str, name: &str, input: Value| {
+        let mut row = function(id, name, input);
+        row["payload"]["encrypted_function_args"] = json!(["message"]);
+        row
+    };
+    f.add(function(
+        "a",
+        "spawn_agent",
+        json!({"task_name": "dig", "message": "Dig"}),
+    ));
+    f.add(sealed(
+        "b",
+        "send_message",
+        json!({"target": "dig", "message": "gAAAA"}),
+    ));
+    let thought = json!({"type": "reasoning", "encrypted_content": "gAAAA"});
+    let compacted = |message: &str, part: &Value| {
+        line(
+            "compacted",
+            json!({"message": message, "replacement_history": [part]}),
+        )
+    };
+    let made = json!({"type": "compaction", "encrypted_content": "gAAAA"});
+    f.add(compacted("What was done", &made));
+    f.add(compacted("", &thought));
+    assert_eq!(lacks(&f), json!([]));
+    f.add(sealed(
+        "c",
+        "spawn_agent",
+        json!({"task_name": "sow", "message": "gAAAA"}),
+    ));
+    assert_eq!(lacks(&f), json!([task]));
+    f.add(compacted("", &made));
+    assert_eq!(lacks(&f), json!([task, summary]));
+    // The helper's own history.
+    let told = |part: Value| {
+        let head = "Message Type: NEW_TASK\nTask name: /root/dig\nSender: /root\nPayload:\n";
+        line(
+            "response_item",
+            json!({"type": "agent_message", "author": "/root", "recipient": "/root/dig",
+                   "content": [{"type": "input_text", "text": head}, part]}),
+        )
+    };
+    let own = |part: Value| {
+        let f = new(&[meta(json!({})), told(part)]);
+        assert_eq!(f.get(json!({}))["nodes"][0]["note"], "task");
+        lacks(&f)
+    };
+    assert_eq!(own(json!({"type": "input_text", "text": "Dig"})), json!([]));
+    assert_eq!(
+        own(json!({"type": "encrypted_content", "encrypted_content": "gAAAA"})),
+        json!([task])
+    );
+}

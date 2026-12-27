@@ -2039,6 +2039,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
 - Codex marks no steps: one starts with the first thing that the agent says or calls after a result or a prompt.
 - The summary of a compaction is saved in readable words only when it was not made by OpenAI's own servers; else the row has no more text than "Compacted".
 - The task of a helper and the messages to it can be saved only for the model; then the name of the task is what is shown, and never the encrypted text.
+  `lacks` names the task, in the history of the helper and in that of the one who started it.
 - Of `?context=` only `tokens` is there for Codex; what the model had in front of it is not worked out, and `unknown` and `fork` say so.
   A `token_count` names no response: it is of what the agent said and did since the one before it, and of nothing when a prompt, a new turn or a compaction stands between.
   It counts only when the total of the thread grew by just as much, so what is told again or is of another request is left out.
@@ -2091,7 +2092,9 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   `can` is `{message,fork,raw,live}`: each `true`, or the reason why not in words, the same words for the same reason in every harness.
   `can.fork` speaks of the session as a whole; `?context=` says it of one entry.
   Both give the reason too while the hub is one that starts no fork.
-  `lacks` lists what this history cannot show, as `{what,why}`; today that is only `thinking`, once the agent has thought and none of its words are saved.
+  `lacks` lists what this history cannot show, as `{what,why}`, with the same words in every harness.
+  `thinking` is there once the agent has thought and none of its words are saved.
+  `task` and `compaction` are there once the task of a helper, or the summary of a compaction, is saved only encrypted, also when others can be read; today only Codex does that.
   `did` is there for a worker: what came of its task, with the fields below.
 - Each row is `{id,key,parent,step?,kind,note?,does?,label,summary,text?,size,body,files?,lines?,tokens?,did?,children,errors,open,question,edit,error,at?,took?,state?,doing?,branch?,agent?,observed?}`. IDs are positions, start at 1 and hold for one indexed generation, the part of `revision` before `:`. `key` is opaque and names the same entry in every generation: use it for links and to find a place again after a reset. Give the page's `revision` with an ID to get 409 instead of another entry when the generation changed. `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `turn` is the owner's own words; what the harness or another agent wrote as a user message is a `note`, labelled `Notice`, `Agent message`, `Task from the parent agent` or `Context`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A Claude worker appears under its call while it still runs, from the `toolUseId` in its `agent-ID.meta.json`. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
 - `kind` is `turn`, `message`, `thought`, `tool`, `result`, `agent`, `error`, `note` or `gap`.

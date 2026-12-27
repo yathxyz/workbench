@@ -100,6 +100,8 @@ pub(super) struct Index {
     changed: HashSet<(usize, String)>,
     /// Whether there was thinking with its words, and without.
     pub thought: [bool; 2],
+    /// Whether there was a helper's task, and a compaction, that is only encrypted.
+    pub sealed: [bool; 2],
     /// The model response read last, and its first row. Claude Code writes one response as
     /// several records, with the results of its earlier calls between them.
     step: (Box<str>, usize),
@@ -354,6 +356,9 @@ impl Index {
 
     /// Counts a row where its prompt is.
     pub fn count(&mut self, id: usize, part: &Block) {
+        if part.sealed {
+            self.sealed[usize::from(part.note == Some("compaction"))] = true;
+        }
         let row = &self.rows[id - 1];
         let (at, does, parent) = (row.at, row.does, row.parent);
         let call = parent.filter(|p| self.rows[p - 1].kind == Kind::Tool);

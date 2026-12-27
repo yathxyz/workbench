@@ -30,6 +30,8 @@ pub(super) struct Block<'a> {
     pub error: bool,
     /// Of a result: the owner stopped or refused the call, which is no failure.
     pub stopped: bool,
+    /// Its words are saved, but only for the model: encrypted.
+    pub sealed: bool,
     /// Of a note: which one ([`Node::note`]).
     pub note: Option<&'static str>,
     pub files: Vec<String>,
@@ -51,6 +53,7 @@ impl<'a> Block<'a> {
             call: None,
             error: kind == Kind::Error,
             stopped: false,
+            sealed: false,
             note: None,
             files: Vec::new(),
             lines: None,

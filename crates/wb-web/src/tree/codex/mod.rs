@@ -72,6 +72,8 @@ struct Words<'a> {
     note: Option<&'static str>,
     text: Cow<'a, str>,
     headline: Option<String>,
+    /// The words are there only encrypted.
+    sealed: bool,
 }
 
 struct Call<'a> {
@@ -84,6 +86,8 @@ struct Call<'a> {
     told: bool,
     /// The model made the call itself, not in code.
     direct: bool,
+    /// What it says to the other agent is there only encrypted.
+    sealed: bool,
 }
 
 #[derive(Default)]
@@ -110,6 +114,7 @@ fn words<'a>(
         note,
         text: text.into(),
         headline: None,
+        sealed: false,
     })
 }
 
@@ -225,6 +230,7 @@ impl<'a> Call<'a> {
             whole: true,
             told: false,
             direct: false,
+            sealed: false,
         }
     }
 
@@ -452,6 +458,7 @@ impl<'a> Call<'a> {
         let mut block = Block::new(Kind::Tool, self.name, text);
         block.headline = Some(self.headline(&entry));
         block.does = entry.does;
+        block.sealed = self.sealed && entry.does == Some("helper");
         block.call = self.id;
         if entry.does == Some("edit") {
             block.lines = lines(&entry.changes).filter(|_| self.whole);
@@ -548,6 +555,7 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
                 let mut block = Block::new(w.kind, w.label, w.text);
                 block.note = w.note;
                 block.headline = w.headline;
+                block.sealed = w.sealed;
                 block
             }
             Part::Call(call) => call.block(),
@@ -610,12 +618,16 @@ fn parts(row: &Value) -> Vec<Part<'_>> {
             if text.starts_with("Another language model started") {
                 text = text.split_once('\n').map_or("", |(_, rest)| rest.trim());
             }
+            let mut history = p["replacement_history"].as_array().into_iter().flatten();
+            let summary = |part: &Value| part["type"] == "compaction" && encrypted(part);
+            let sealed = text.is_empty() && history.any(summary);
             let mut compacted = Words {
                 kind: Kind::Note,
                 label: "Compacted",
                 note: Some("compaction"),
                 text: text.into(),
                 headline: None,
+                sealed,
             };
             compacted.headline = Some("Compacted".into());
             vec![Part::Words(compacted)]
@@ -659,11 +671,13 @@ fn response(p: &Value) -> Vec<Part<'_>> {
                 .as_array()
                 .into_iter()
                 .flatten();
-            for name in sealed.filter_map(Value::as_str) {
-                input.to_mut().as_object_mut().map(|map| map.remove(name));
+            let sealed: Vec<&str> = sealed.filter_map(Value::as_str).collect();
+            for name in &sealed {
+                input.to_mut().as_object_mut().map(|map| map.remove(*name));
             }
             let mut call = Call::new(&p["call_id"], name, group, input);
             call.direct = true;
+            call.sealed = sealed.contains(&"message");
             vec![Part::Call(call)]
         }
         Some("custom_tool_call") if name == "exec" => cell(p),
@@ -711,6 +725,11 @@ fn response(p: &Value) -> Vec<Part<'_>> {
         }
         _ => Vec::new(),
     }
+}
+
+/// Whether a part of what the model is given says something to the model only.
+fn encrypted(part: &Value) -> bool {
+    (part["encrypted_content"].as_str()).is_some_and(|words| !words.is_empty())
 }
 
 /// The texts of a message, and where each stands in it.
@@ -808,6 +827,7 @@ fn user(p: &Value) -> Vec<Part<'_>> {
                 note: Some("command"),
                 text: text.into(),
                 headline: Some(first_line(command).to_owned()),
+                sealed: false,
             })
         } else if !own {
             Part::Words(Words {
@@ -816,6 +836,7 @@ fn user(p: &Value) -> Vec<Part<'_>> {
                 note: Some("context"),
                 text: text.into(),
                 headline: tagged(text),
+                sealed: false,
             })
         } else if !std::mem::replace(&mut asked, true) {
             words(Kind::Turn, "You", None, text)
@@ -834,6 +855,7 @@ fn notice(told: &str) -> Part<'_> {
         note: Some("notice"),
         text: told.into(),
         headline: None,
+        sealed: false,
     };
     if let Ok(told) = serde_json::from_str::<Value>(told) {
         let name = told["agent_path"].as_str().or(told["agent_id"].as_str());
@@ -866,12 +888,15 @@ fn message<'a>(p: &'a Value, text: &str) -> Vec<Part<'a>> {
         note: Some("agent"),
         text: body.to_owned().into(),
         headline: None,
+        sealed: false,
     };
     if field("Message Type: ") == Some("NEW_TASK") {
         (part.label, part.note) = (PARENT_TASK, Some("task"));
         if body.is_empty() {
             // Its words are saved only for the model.
             part.headline = field("Task name: ").map(|name| last(name).to_owned());
+            let mut content = p["content"].as_array().into_iter().flatten();
+            part.sealed = content.any(encrypted);
         }
     } else {
         let name = last(p["author"].as_str().unwrap_or_default());
