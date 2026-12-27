@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::codex;
 use super::does::does;
 use super::entry::{heard, intended, lines, made};
 use super::{Kind, Node};
@@ -34,6 +35,8 @@ pub(super) struct Block<'a> {
     pub files: Vec<String>,
     pub lines: Option<[usize; 2]>,
     pub tokens: Option<[Option<u64>; 2]>,
+    /// How a call or a result of Codex's belongs to others.
+    pub tie: Option<codex::Tie>,
 }
 
 impl<'a> Block<'a> {
@@ -52,6 +55,7 @@ impl<'a> Block<'a> {
             files: Vec::new(),
             lines: None,
             tokens: None,
+            tie: None,
         }
     }
 
@@ -352,7 +356,7 @@ const SAYS_ANY: &[&str] = &[
     "code",
 ];
 
-fn first_line(text: &str) -> &str {
+pub(super) fn first_line(text: &str) -> &str {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     lines.next().unwrap_or_default()
 }
@@ -413,7 +417,7 @@ fn says(name: &str, input: &Value) -> String {
 }
 
 /// An input as `name: value` lines, with the long values last.
-fn readable(input: &Value) -> String {
+pub(super) fn readable(input: &Value) -> String {
     let Some(map) = input.as_object() else {
         return output(input).into_owned();
     };
@@ -581,6 +585,9 @@ pub(super) fn typed(row: &Value) -> (String, usize) {
 // Other record types may repeat messages (Claude Code logs its API requests
 // in the same file), so a role alone does not make a record conversation.
 pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
+    if row["payload"].is_object() {
+        return codex::blocks(row);
+    }
     let m = &row["message"];
     let (role, content, source) = match row["type"].as_str() {
         Some("user" | "assistant" | "message") => (m["role"].as_str(), &m["content"], row),
@@ -721,24 +728,29 @@ pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
             continue;
         };
         let parts = blocks(&row);
-        let Some(last) = parts.last() else { continue };
-        if std::mem::take(&mut first) {
-            stopped = row["message"]["stopReason"] == "stop";
+        let rests = codex::rests(&row);
+        if parts.is_empty() && rests.is_none() {
+            continue;
         }
-        match last.kind {
-            Kind::Result => done = true,
-            Kind::Tool | Kind::Message | Kind::Error => {
-                let node = Node::of(last);
-                let doing = Doing {
-                    label: node.label,
-                    does: node.does,
-                    summary: node.summary,
-                    at: time(&row),
-                    done: done || last.kind != Kind::Tool,
-                };
-                return Some((doing, stopped));
+        if std::mem::take(&mut first) {
+            stopped = rests.unwrap_or(row["message"]["stopReason"] == "stop");
+        }
+        for part in parts.iter().rev() {
+            match part.kind {
+                Kind::Result => done = true,
+                Kind::Tool | Kind::Message | Kind::Error => {
+                    let node = Node::of(part);
+                    let doing = Doing {
+                        label: node.label,
+                        does: node.does,
+                        summary: node.summary,
+                        at: time(&row),
+                        done: done || part.kind != Kind::Tool,
+                    };
+                    return Some((doing, stopped));
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     None

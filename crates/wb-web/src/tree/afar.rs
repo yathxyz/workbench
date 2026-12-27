@@ -28,7 +28,7 @@ use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, geteuid, kill_process, kill_process_group, waitid,
 };
 
-use super::files::{PIECES_MAX, Sources, belongs, open_base, valid_id};
+use super::files::{PIECES_MAX, Place, Sources, belongs, valid_id};
 use super::send::{ALIVE_EVERY, Frame, LINE_MAX, PART_MAX, Part, Seen};
 use crate::observed::ObservedSession;
 
@@ -389,7 +389,7 @@ impl Shared {
         let used = SystemTime::now();
         let kept = Kept { bytes, files, used };
         self.state().kept.insert(key.to_owned(), kept);
-        Ok((open_base(dir)?, have))
+        Ok((Place::at(dir)?.into(), have))
     }
 
     fn receive(

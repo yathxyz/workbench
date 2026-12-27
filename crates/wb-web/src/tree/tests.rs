@@ -8,20 +8,21 @@ use tempfile::TempDir;
 
 use super::*;
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: TempDir,
-    reader: Reader,
-    registry: Registry,
-    file: PathBuf,
-    id: String,
+    pub(super) reader: Reader,
+    pub(super) registry: Registry,
+    pub(super) file: PathBuf,
+    pub(super) id: String,
 }
 
 impl Fixture {
-    fn new(harness: &str) -> Self {
+    pub(super) fn new(harness: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let file = home.join(match harness {
             "omp" => ".omp/agent/sessions/-project/2026-03-19T13-14-12-123Z_test.jsonl",
+            "codex" => ".codex/sessions/2026/12/26/rollout-2026-12-26T15-30-30-test.jsonl",
             _ => ".claude/projects/-project/test.jsonl",
         });
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -44,7 +45,7 @@ impl Fixture {
         f
     }
 
-    fn register(&self, harness: &str, host: &str, agent: Option<&str>) {
+    pub(super) fn register(&self, harness: &str, host: &str, agent: Option<&str>) {
         let mut payload = json!({"session_id":"test", "transcript_path":self.file,
             "hook_event_name":"UserPromptSubmit", "prompt":"observed only", "kind":"prompt", "text":"observed only"});
         if let Some(id) = agent {
@@ -55,7 +56,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn add(&self, mut row: Value) {
+    pub(super) fn add(&self, mut row: Value) {
         // Both kinds of Claude message record name their role as the type.
         if row["type"].is_null() {
             row["type"] = row["message"]["role"].clone();
@@ -67,7 +68,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn get(&self, query: Value) -> Value {
+    pub(super) fn get(&self, query: Value) -> Value {
         let q = serde_json::from_value(query).unwrap();
         let answer = self
             .reader
@@ -712,10 +713,10 @@ fn an_observed_worker_stands_below_the_one_that_started_it() {
     };
     let meta =
         |parent: Value| json!({"description":"Look","agentType":"Explore","parentAgentId":parent});
-    assert_eq!(f.reader.parent(&payload("one")), None);
+    assert_eq!(f.reader.parent("claude", &payload("one")), None);
     worker(&f, "", "one", meta(json!(null)), &[]);
     worker(&f, "", "two", meta(json!("one")), &[]);
-    let of = |agent: &str| f.reader.parent(&payload(agent)).unwrap()["agent_id"].clone();
+    let of = |agent: &str| f.reader.parent("claude", &payload(agent)).unwrap()["agent_id"].clone();
     assert_eq!((of("one"), of("two")), (json!(null), json!("one")));
     // One that was put below the session before the file told, as all were once.
     let ids = ["one", "two"].map(|agent| {

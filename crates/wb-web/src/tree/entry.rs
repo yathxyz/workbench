@@ -3,6 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::Kind;
+use super::codex;
 use super::record::{Block, REFUSED, blocks, near, placed, purpose, selected, typed, unwrapped};
 
 /// The longest text of an answer. The rest is asked for by the name of its field.
@@ -93,6 +94,8 @@ impl Entry {
             self.changes = result.changes;
             self.args.clear();
         }
+        // Code can put a command together that no one could read from it.
+        self.command = result.command.or(self.command.take());
         self.from = self.from.or(result.from);
         self.to = self.to.or(result.to);
         match (&mut self.output, result.output) {
@@ -191,6 +194,9 @@ fn page(text: &str, from: usize) -> Option<(String, Option<usize>)> {
 
 /// What the block `nth` of a record says.
 pub(super) fn of(row: &Value, nth: usize) -> Option<Entry> {
+    if row["payload"].is_object() {
+        return codex::entry(row, nth);
+    }
     let block = blocks(row).into_iter().nth(nth)?;
     Some(match block.kind {
         Kind::Tool => call(&block),

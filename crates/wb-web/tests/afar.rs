@@ -15,6 +15,8 @@ use tokio::time::sleep;
 
 const TOLD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tree/told");
 const CLAUDE: &str = "claude/projects/-home-me-garden/ec634622-27da-4784-9d05-c6fe1cd141d2.jsonl";
+const CODEX: &str = "codex/sessions/2026/12/27/\
+                     rollout-2026-12-27T16-20-02-01a2b84d-4ada-7433-b68d-d1502b601952.jsonl";
 const OMP: &str = "omp/sessions/-garden/\
                    2026-12-27T16-13-51-916Z_01a2b847-a1ac-75a5-a6e7-d545f411df9f.jsonl";
 
@@ -55,7 +57,7 @@ impl Machines {
         let script = r#"cd "$0" || exit
             echo "$2 $3" >> begun
             if test -e away; then echo "no route to laptop" >&2; exit 255; fi
-            export CLAUDE_CONFIG_DIR="$0/claude" PI_CODING_AGENT_DIR="$0/omp"
+            export CLAUDE_CONFIG_DIR="$0/claude" PI_CODING_AGENT_DIR="$0/omp" CODEX_HOME="$0/codex"
             exec "$1" send "$2" "$3""#;
         let command = json!(["/bin/sh", "-c", script, there, env!("CARGO_BIN_EXE_wb-web")]);
         let token = |name: &str| {
@@ -90,7 +92,10 @@ impl Machines {
     /// Reports a session as its harness's hook does. Returns its observed id.
     async fn report(&self, token: &str, harness: &str, file: &Path) -> String {
         let name = file.file_stem().unwrap().to_str().unwrap();
-        let id = name.rsplit('_').next().unwrap();
+        let id = match harness {
+            "codex" => &name[name.len() - 36..],
+            _ => name.rsplit('_').next().unwrap(),
+        };
         let event = json!({"harness": harness, "payload": {
             "session_id": id, "cwd": "/home/me/garden", "hook_event_name": "UserPromptSubmit",
             "kind": "prompt", "text": "last words", "prompt": "last words",
@@ -192,6 +197,20 @@ async fn a_session_of_another_machine_reads_like_one_of_this() {
     let refused = fork.body(body.to_string()).send().await;
     assert_eq!(refused.status, 409);
     assert!(refused.json().to_string().contains("another machine"));
+}
+
+#[tokio::test]
+async fn a_codex_thread_comes_with_its_helpers() {
+    let m = Machines::start().await;
+    let id = m.report("3", "codex", &m.laptop.path().join(CODEX)).await;
+    let page = m.until(&id, "whole", whole).await;
+    assert!(page["total"].as_u64().unwrap() > 20, "{page:#}");
+    assert_eq!(m.cached("codex").len(), 2);
+    let helper = m
+        .tree(&id, "?agent=01a2b84d-506e-7f31-bc6e-2ef5bf12d9e5")
+        .await;
+    assert!(helper["total"].as_u64().unwrap() > 3, "{helper:#}");
+    assert!(whole(&helper));
 }
 
 #[tokio::test]

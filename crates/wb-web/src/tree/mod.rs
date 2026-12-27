@@ -1,6 +1,7 @@
 //! A bounded projection shared by the authenticated page and the read-only mesh
 //! API. The registry, not a path in a request, selects the transcript.
 mod afar;
+mod codex;
 mod context;
 mod does;
 mod entry;
@@ -788,6 +789,7 @@ impl Index {
             }
         }
         path.extend(crew.iter().map(|n| n.id));
+        path.extend(delta.into_iter().flat_map(|(_, tick)| self.touched(tick)));
         for n in selected.iter().chain(&crew) {
             let mut up = n.parent;
             while let Some(id) = up {
@@ -1080,18 +1082,20 @@ impl Reader {
         })
     }
 
-    /// Which agent started the Claude worker of a hook's `payload`, as the `parent` of an
-    /// event says it, from the file about the worker. That is there before the worker's
-    /// first event is sent, as a rule; its number needs the parent at once.
-    pub(crate) fn parent(&self, payload: &Value) -> Option<Value> {
+    /// Which agent started the worker of a hook's `payload`, as the `parent` of an event says
+    /// it, from the files of the worker. They are there before the worker's first event is
+    /// sent, as a rule; its number needs the parent at once.
+    pub(crate) fn parent(&self, harness: &str, payload: &Value) -> Option<Value> {
         let text = |k: &str| payload[k].as_str();
         let (sid, agent) = (text("session_id")?, text("agent_id")?);
-        let mut s = ObservedSession::blank("", "claude", sid, None, 0);
+        let mut s = ObservedSession::blank("", harness, sid, None, 0);
         s.transcript_path = text("transcript_path").map(str::to_owned);
         let (_, meta) = self.sources.worker(&s, agent).ok()?;
-        // Without a type the file was not there or not whole.
-        meta.agent_type?;
-        Some(json!({"harness": "claude", "session_id": sid, "agent_id": meta.parent}))
+        // Without a type Claude Code's file was not there or not whole.
+        if harness == "claude" {
+            meta.agent_type?;
+        }
+        Some(json!({"harness": harness, "session_id": sid, "agent_id": meta.parent}))
     }
 
     /// What the own files of a session of this host say of it: nothing when they cannot
@@ -1167,10 +1171,10 @@ impl Reader {
                 Some((meta.name.clone().or(omp.flatten())?, meta))
             });
         let Some((name, meta)) = own else {
-            return matches!(&*s.harness, "claude" | "omp") && s.counts.events <= 1;
+            return Sources::knows(&s.harness) && s.counts.events <= 1;
         };
         registry.entitle(id, &name, true, meta.agent_type);
-        if s.harness == "claude" {
+        if s.harness != "omp" {
             registry.place(id, meta.parent.as_deref());
         }
         false

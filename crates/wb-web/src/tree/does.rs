@@ -34,7 +34,7 @@ pub(super) fn does(tool: &str, input: &Value) -> &'static str {
 
 /// `read` or `search` for a shell command that certainly does nothing else. Most agents
 /// read files through the shell. Anything this cannot follow is a plain command.
-fn looks(command: &str) -> Option<&'static str> {
+pub(super) fn looks(command: &str) -> Option<&'static str> {
     let mut parts = vec![String::new()];
     let mut quote = None;
     let quiet = command

@@ -343,3 +343,82 @@ fn a_long_file_is_sent_in_parts_and_its_middle_is_looked_at() {
         ]
     );
 }
+
+#[test]
+fn a_codex_thread_is_sent_with_the_threads_it_began() {
+    let id = |n: u32| format!("01a2b84d-{n:04x}-7433-b68d-d1502b601952");
+    let path = |day: &str, n: u32, more: &str| {
+        format!(
+            "sessions/2026/{day}/rollout-2026-12-27T16-20-02-{}{more}.jsonl",
+            id(n)
+        )
+    };
+    let meta = |n: u32, session: Option<u32>, parent: Option<u32>| {
+        let payload = serde_json::json!({"id": id(n), "session_id": session.map(id),
+            "source": {"subagent": {"thread_spawn": {"parent_thread_id": parent.map(id)}}}});
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "session_meta", "payload": payload})
+        )
+    };
+    let home = Home::new(&[]);
+    for (path, text) in [
+        (path("12/27", 5, ""), meta(5, Some(5), None)),
+        (path("12/27", 6, ""), meta(6, Some(5), Some(5))),
+        // Older ones name only the thread above.
+        (path("12/28", 7, ""), meta(7, None, Some(5))),
+        (path("12/28", 8, ""), meta(8, None, Some(7))),
+        (path("12/27", 9, ""), meta(9, Some(9), None)),
+        (path("12/27", 10, ""), meta(10, None, Some(9))),
+        // It says that it is another one.
+        (path("12/27", 11, ""), meta(6, Some(5), Some(5))),
+        (
+            path("12/27", 12, ""),
+            "{\"type\": \"session_meta\", \"pay".into(),
+        ),
+        // It began before the session.
+        (path("12/27", 1, ""), meta(1, Some(5), Some(5))),
+        ("session_index.jsonl".into(), "x".into()),
+        ("auth.json".into(), "x".into()),
+    ] {
+        home.write(&format!(".codex/{path}"), &text);
+    }
+    let paths = |n: u32| home.paths("codex", &id(n), me());
+    let ours = [
+        path("12/27", 5, ""),
+        path("12/27", 6, ""),
+        path("12/28", 7, ""),
+        path("12/28", 8, ""),
+    ];
+    assert_eq!(paths(5).unwrap(), ours);
+    assert!(home.paths("codex", &id(5), me() + 1).is_none());
+    assert!(home.paths("codex", "../auth", me()).is_none());
+
+    let sources = home.sources();
+    let session = sources.find("codex", &id(5)).unwrap();
+    assert!(sources.piece(&session, &ours[1], me()).is_ok());
+    for path in ["auth.json", "session_index.jsonl", "sessions/../auth.json"] {
+        assert!(sources.piece(&session, path, me()).is_err(), "{path}");
+    }
+    let all = || sources.pieces(&session, me()).unwrap().paths;
+    assert_eq!(all(), ours);
+    // Codex takes a thread back to an earlier state in a new file, and puts one away.
+    let back = path("12/27", 5, "_1");
+    home.write(&format!(".codex/{back}"), &meta(5, Some(5), None));
+    let away = ours[1].replace("sessions/2026/12/27", "archived_sessions");
+    fs::create_dir(home.path(".codex/archived_sessions")).unwrap();
+    rename(
+        home.path(&format!(".codex/{}", ours[1])),
+        home.path(&format!(".codex/{away}")),
+    )
+    .unwrap();
+    assert_eq!(all(), [&back, &away, &ours[2], &ours[3]].map(String::clone));
+    // A link is no thread.
+    fs::remove_file(home.path(&format!(".codex/{}", ours[2]))).unwrap();
+    symlink(
+        home.path(&format!(".codex/{back}")),
+        home.path(&format!(".codex/{}", ours[2])),
+    )
+    .unwrap();
+    assert_eq!(all(), [&back, &away].map(String::clone));
+}

@@ -1929,7 +1929,7 @@ A session has a short permanent number, as in a slip box: a main session a whole
 **Reading a reported session.**
 `GET /v1/observed/{id}/tree` takes the observed `id` (not a path or harness session ID).
 The authenticated board serves the same query at `GET /api/observed/{id}/tree`.
-Only Claude Code and omp sessions can supply history: those of this host with a registered transcript in the harness's session directory, and those of a host in `readCommands`.
+Only Claude Code, omp and Codex sessions can supply history: those of this host with a registered transcript in the harness's session directory, and those of a host in `readCommands`.
 The default roots are `$HOME/.claude/projects` and `$HOME/.omp/agent/sessions` of wb-web; `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` override their respective parent directories.
 The root filename must match the registration; child IDs select only files of that session, including Claude Workflow workers.
 Links, special files, ambiguous child names and escapes from the directory are refused.
@@ -1938,13 +1938,15 @@ A caller can read command lines and output here; neither MCP tool gains access t
 This is a reader, not attach, resume or rewind; `POST …/fork` below starts another session.
 
 **A session of another host.**
-For a session of a host in `readCommands` the web runs that command with the harness (`claude` or `omp`) and the session's ID added, without a shell, and reads what it sends into a cache.
+For a session of a host in `readCommands` the web runs that command with the harness (`claude`, `omp` or `codex`) and the session's ID added, without a shell, and reads what it sends into a cache.
 The command must run `wb-web send HARNESS SESSION` on the other host.
 That program serves nothing: it finds the session by its ID below the harness's own directory, sends its files on standard output, then looks once a second for what was added.
 It ends when its standard input closes.
 - No path goes to the other host.
   The ID must match the pattern of session IDs, may not begin with `-`, and must name one transcript; an ID that two project directories have is refused.
 - The sender sends the transcript first, then only what the reader reads: transcripts of the session's workers, for Claude Code also their `.meta.json` and the `journal.jsonl` of a workflow.
+  Of omp's directory for a session it leaves out `changes.jsonl`, which is no transcript.
+  A Codex helper is a thread in a file of its own: the sender takes those whose first record names this session or a thread of it, which began after the session and at most a day after its last record.
   Each must be a regular file with one name, on the file system of its directory, owned by the user that the sender runs as, and reached without a link.
 - The web first writes one line, an object that has for each path in the cache its length, time and the SHA-256 of its first 4 KiB and last 64 KiB.
   The sender writes frames, each one line of JSON (at most 16 KiB): `{"part":{path,offset,length,modified,anew}}` with `length` bytes after it (at most 1 MiB), `{"gone":PATH}`, `"ready"` when all that was there has been sent, `"alive"` every 10 s, and `"missing"`.
@@ -1952,7 +1954,7 @@ It ends when its standard input closes.
   A file that is another one, is shorter, or differs in those parts starts again; of an omp transcript whose first record was rewritten in place, only the first 4 KiB are sent again.
   A change in the middle of a file that grew at the same time is not noticed.
 - The web takes what comes as from an enemy.
-  A path must be one that the reader accepts for this session, no component on the way may be a link, and a part must not leave a hole.
+  A path must be one that a transcript of this session, or a file beside it, can have (for Codex that of any thread: the reader asks the file whose it is), no component on the way may be a link, and a part must not leave a hole.
   A session may have 16384 files and directories; the cache holds at most 2 GiB, and the sessions that were not read for longest leave it whole, never one that is being read.
   Anything else that comes ends the connection.
 - The cache is `stateDir/afar/HOST/HARNESS/SESSION`, with mode 0700 and files of mode 0600.

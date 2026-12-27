@@ -168,6 +168,26 @@ fn a_path_outside_the_session_ends_the_connection() {
 }
 
 #[test]
+fn only_threads_come_from_codex() {
+    let session = ObservedSession::blank("box", "codex", "test", None, 0);
+    let name = "rollout-2026-12-27T16-20-02-test.jsonl";
+    assert!(belongs(&format!("sessions/2026/12/27/{name}"), &session));
+    assert!(belongs(&format!("archived_sessions/{name}"), &session));
+    for path in [
+        "auth.json",
+        "sessions/2026/12/27/auth.json",
+        &format!("sessions/{name}"),
+        &format!("sessions/2026/12/../{name}"),
+        &format!("../sessions/2026/12/27/{name}"),
+        &format!("archived_sessions/x/{name}"),
+        "sessions/2026/12/27/rollout-2026-12-27T16-20-02-...jsonl",
+        "sessions/2026/12/27/rollout-2026-12-27T16-20-02-a/b.jsonl",
+    ] {
+        assert!(!belongs(path, &session), "{path}");
+    }
+}
+
+#[test]
 fn a_link_in_the_cache_is_not_written_through() {
     let agent = "-project/test/subagents/agent-a.jsonl";
     let mut good = part(MAIN, 0, "one\n", true);

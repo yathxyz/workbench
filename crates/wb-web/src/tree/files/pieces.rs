@@ -1,5 +1,6 @@
 //! A session's files as a whole, for reading them from another machine: found by the
 //! session's ID alone, and named by their paths below the harness's folder.
+use super::super::codex;
 use super::*;
 
 /// Directory entries looked at for one session.
@@ -19,6 +20,7 @@ impl Sources {
         Self {
             claude: dir.to_owned(),
             omp: dir.to_owned(),
+            codex: Threads::new(dir.to_owned()),
         }
     }
 
@@ -28,12 +30,15 @@ impl Sources {
         if !valid_id(id) {
             return Err(denied());
         }
-        let place = Location {
-            root: open_base(base)?,
-            file: Path::new(""),
-            stem: Path::new(""),
-            agent: None,
+        let place = Place::at(base)?;
+        let session = |path: &Path| {
+            let mut session = ObservedSession::blank("", harness, id, None, 0);
+            session.transcript_path = Some(base.join(path).to_str().ok_or_else(denied)?.to_owned());
+            Ok(session)
         };
+        if harness == "codex" {
+            return session(&self.codex.find(&place, id)?.0);
+        }
         let file = format!("{id}.jsonl");
         let mut found = Vec::new();
         let mut left = LOOKED_MAX;
@@ -42,7 +47,7 @@ impl Sources {
             Ok(())
         };
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        for entry in Dir::new(openat(&place.root, ".", flags, Mode::empty())?)? {
+        for entry in Dir::new(openat(&place.0, ".", flags, Mode::empty())?)? {
             look()?;
             let entry = entry?;
             let Ok(name) = entry.file_name().to_str() else {
@@ -71,15 +76,11 @@ impl Sources {
             }
         }
         found.retain(|path| place.pin(Path::new(path)).is_ok());
-        let path = match found.as_slice() {
-            [path] => path,
-            [] => return Err(io::ErrorKind::NotFound.into()),
-            _ => return Err(denied()),
-        };
-        let mut session = ObservedSession::blank("", harness, id, None, 0);
-        let base = base.to_str().ok_or_else(denied)?;
-        session.transcript_path = Some(format!("{base}/{path}"));
-        Ok(session)
+        match found.as_slice() {
+            [path] => session(Path::new(path)),
+            [] => Err(io::ErrorKind::NotFound.into()),
+            _ => Err(denied()),
+        }
     }
 
     /// The files of a session that [`find`](Self::find) gave: those the reader reads, that
@@ -89,9 +90,13 @@ impl Sources {
         session: &ObservedSession,
         owner: u32,
     ) -> io::Result<Pieces> {
+        if session.harness == "codex" {
+            let (paths, all) = self.codex.all(&session.session_id, owner)?;
+            return Ok(Pieces { paths, all });
+        }
         let place = self.locate(session)?;
         let main = place.file.to_str().ok_or_else(denied)?;
-        if !belongs(main, session) || place.pin(place.file)?.metadata()?.uid() != owner {
+        if !belongs(main, session) || place.root.pin(place.file)?.metadata()?.uid() != owner {
             return Err(denied());
         }
         let mut pieces = Pieces {
@@ -118,7 +123,7 @@ impl Sources {
         if !belongs(path, session) {
             return Err(denied());
         }
-        let pinned = self.locate(session)?.pin(Path::new(path))?;
+        let pinned = Place::at(self.base(&session.harness)?)?.pin(Path::new(path))?;
         if pinned.metadata()?.uid() != owner {
             return Err(denied());
         }
@@ -136,7 +141,7 @@ impl Location<'_> {
         left: &mut usize,
         paths: &mut Vec<String>,
     ) -> bool {
-        let entries = match self.entries(dir) {
+        let entries = match self.root.entries(dir) {
             Ok(entries) => entries,
             Err(e) => {
                 return matches!(
@@ -162,7 +167,7 @@ impl Location<'_> {
             dir.push(name);
             if matches!(kind, FileType::RegularFile | FileType::Unknown)
                 && let Some(path) = dir.to_str().filter(|path| belongs(path, session))
-                && (self.pin(dir).and_then(|f| f.metadata())).is_ok_and(|m| m.uid() == owner)
+                && (self.root.pin(dir).and_then(|f| f.metadata())).is_ok_and(|m| m.uid() == owner)
             {
                 paths.push(path.to_owned());
             }
@@ -177,13 +182,17 @@ impl Location<'_> {
 }
 
 /// Whether this path, relative to the harness's folder, is a transcript of this session, or
-/// what Claude Code writes beside one of a worker.
+/// what Claude Code writes beside one of a worker. Of Codex it can be any thread: only what
+/// is in the file tells whose it is, and the reader asks that.
 pub(in crate::tree) fn belongs(path: &str, session: &ObservedSession) -> bool {
     if path.len() > OBS_TEXT_MAX
         || path.split('/').count() > MAX_DEPTH
         || path.contains(char::is_control)
     {
         return false;
+    }
+    if session.harness == "codex" {
+        return codex::layout(path).is_some();
     }
     if let Some((_, agent)) = layout(path, session) {
         // omp's list of what a session changed lies where its workers do.

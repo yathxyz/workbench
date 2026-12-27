@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
+use super::codex::Thread;
 use super::context::{Record, What};
 use super::entry::{self, Entry};
 use super::files::{Sources, part, valid_id};
@@ -35,17 +36,17 @@ const QUIET_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Link {
-    turn: Option<usize>,
+    pub turn: Option<usize>,
     point: Option<usize>,
     pub record: Option<usize>,
     continued: bool,
 }
 
 #[derive(Clone, Copy, Default)]
-struct Location {
-    start: u64,
+pub(super) struct Location {
+    pub start: u64,
     len: usize,
-    block: usize,
+    pub block: usize,
 }
 
 struct Worker {
@@ -81,10 +82,14 @@ pub(super) struct Index {
     /// Agent calls without a result yet: their workers may be running.
     spawning: HashMap<Box<str>, usize>,
     workflows: Vec<(usize, String)>,
-    last: Link,
+    pub last: Link,
+    /// What is known of a thread of Codex's.
+    pub thread: Thread,
+    /// The rows that changed without a new one below them, and at which tick.
+    touched: Vec<(usize, usize)>,
     boundary: Option<Boundary>,
     /// The prompt read last.
-    prompt: Option<usize>,
+    pub prompt: Option<usize>,
     /// The files changed below each prompt.
     changed: HashSet<(usize, String)>,
     /// Whether there was thinking with its words, and without.
@@ -93,7 +98,7 @@ pub(super) struct Index {
     /// several records, with the results of its earlier calls between them.
     step: (Box<str>, usize),
     /// The worker's task was seen. Notices can come before it.
-    tasked: bool,
+    pub tasked: bool,
     /// A record was skipped, so the next unknown parent is probably that one.
     skipped: bool,
     pub generation: String,
@@ -139,7 +144,7 @@ impl Index {
         index
     }
 
-    fn push(&mut self, mut node: Node, location: Location) -> usize {
+    pub fn push(&mut self, mut node: Node, location: Location) -> usize {
         let id = self.rows.len() + 1;
         node.id = id;
         if let Some(parent) = node.parent {
@@ -177,6 +182,18 @@ impl Index {
         }
     }
 
+    /// Says that a row changed without a new one below it.
+    pub fn touch(&mut self, id: usize) {
+        self.tick += 1;
+        self.touched.push((self.tick, id));
+    }
+
+    /// The rows that changed so since a tick.
+    pub fn touched(&self, since: usize) -> impl Iterator<Item = usize> {
+        let old = self.touched.partition_point(|(tick, _)| *tick <= since);
+        self.touched[old..].iter().map(|(_, id)| *id)
+    }
+
     /// The workers that are new or changed since a tick.
     pub fn workers(&self, since: usize) -> impl Iterator<Item = &Node> {
         (self.workers.iter().filter(move |w| w.tick > since)).map(|w| &w.node)
@@ -196,7 +213,7 @@ impl Index {
         });
     }
 
-    fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
+    pub fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
         if valid_id(id) && self.agents.insert((call, id.to_owned())) {
             let mut node = Node::new(Kind::Agent, agent_type.unwrap_or("Agent"), id);
             node.agent = Some(id.to_owned());
@@ -311,7 +328,7 @@ impl Index {
     }
 
     /// Counts a row where its prompt is.
-    fn count(&mut self, id: usize, part: &Block) {
+    pub fn count(&mut self, id: usize, part: &Block) {
         let row = &self.rows[id - 1];
         let (at, does, parent) = (row.at, row.does, row.parent);
         let call = parent.filter(|p| self.rows[p - 1].kind == Kind::Tool);
@@ -342,16 +359,7 @@ impl Index {
         match part.kind {
             Kind::Tool => {
                 did.calls += 1;
-                *match does {
-                    Some("run") => &mut did.runs,
-                    Some("read") => &mut did.reads,
-                    Some("edit") => &mut did.edits,
-                    Some("search") => &mut did.searches,
-                    Some("web") => &mut did.webs,
-                    Some("message") => &mut did.messages,
-                    Some("helper") => &mut did.helpers,
-                    _ => &mut did.others,
-                } += 1;
+                *did.of(does) += 1;
                 did.answer = None;
             }
             Kind::Message => {
@@ -374,7 +382,7 @@ impl Index {
     }
 
     /// Ends the work on a prompt. No row may say so, so its count comes anew by itself.
-    fn end(&mut self, turn: Option<usize>, at: Option<u64>) {
+    pub fn end(&mut self, turn: Option<usize>, at: Option<u64>) {
         let did = turn.and_then(|t| self.rows[t - 1].did.as_deref_mut());
         if let Some(did) = did.filter(|d| d.ended.is_none()) {
             did.ended = at.or(did.seen);
@@ -410,6 +418,9 @@ impl Index {
     }
 
     fn record(&mut self, row: &Value, mut loc: Location) {
+        if row["payload"].is_object() {
+            return self.codex(row, loc);
+        }
         let native = key(&row["uuid"]).or_else(|| key(&row["id"]));
         let own = native.map_or_else(|| format!("@{}", loc.start), str::to_owned);
         // A compaction starts a new chain. It continues the record above it; its
@@ -778,6 +789,22 @@ impl Index {
             skip = 0;
         }
         Ok((out, false))
+    }
+}
+
+impl Did {
+    /// The count of the calls that do this.
+    pub(super) fn of(&mut self, does: Option<&str>) -> &mut usize {
+        match does {
+            Some("run") => &mut self.runs,
+            Some("read") => &mut self.reads,
+            Some("edit") => &mut self.edits,
+            Some("search") => &mut self.searches,
+            Some("web") => &mut self.webs,
+            Some("message") => &mut self.messages,
+            Some("helper") => &mut self.helpers,
+            _ => &mut self.others,
+        }
     }
 }
 
