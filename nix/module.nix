@@ -367,6 +367,8 @@ in
         unit; the hub stays on `package`, since restarting it ends every session. The module
         resets the profile to this flake's own release whenever the profile is older, so the web is never
         older than the hub. `package` and `webPackage` must then be the flake's defaults.
+        With `agentUser` it must not lie in a home: the worker runs wb-web from it too, to send the
+        history of its sessions, and sees no home but its own.
       '';
     };
 

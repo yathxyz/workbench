@@ -15,7 +15,6 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -26,13 +25,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fcntl_setfl, mkdirat, openat, statat, unlinkat};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, geteuid, kill_process, kill_process_group, waitid,
 };
 use serde_json::json;
 
 use super::files::{PIECES_MAX, Place, Sources, belongs, valid_id};
-use super::send::{ALIVE_EVERY, Frame, LINE_MAX, PART_MAX, Part, Seen};
+use super::send::{ALIVE_EVERY, Frame, HAVE_MAX, LINE_MAX, PART_MAX, Part, Seen};
 use super::worker;
 use crate::observed::ObservedSession;
 
@@ -59,6 +59,8 @@ const UNREADABLE: &str = "Its history cannot be read whole. Showing what was rea
 /// What is said of a session that is elsewhere.
 pub(super) struct Reasons {
     unreachable: &'static str,
+    /// The same when nothing was read before.
+    nothing: &'static str,
     /// Why nothing more of it comes.
     pub silent: &'static str,
     /// Why it cannot be forked.
@@ -67,11 +69,13 @@ pub(super) struct Reasons {
 
 static MACHINE: Reasons = Reasons {
     unreachable: "Its machine cannot be reached. Showing what was read before.",
+    nothing: "Its machine cannot be reached. Showing recent observed activity.",
     silent: "its machine sends nothing now",
     fork: "it runs on another machine",
 };
 static WORKER: Reasons = Reasons {
     unreachable: "Its files cannot be reached. Showing what was read before.",
+    nothing: "Its files cannot be reached.",
     silent: "nothing is sent of it now",
     fork: "its agent runs as another user",
 };
@@ -307,9 +311,12 @@ impl Afar {
         let notice = match trouble {
             _ if ready => None,
             None => Some(ON_ITS_WAY),
+            Some(Trouble::Unreachable) => Some(match transcript {
+                Some(_) => way.reasons().unreachable,
+                None => way.reasons().nothing,
+            }),
             // Then the reader says that there is no history here.
-            Some(_) if transcript.is_none() => None,
-            Some(Trouble::Unreachable) => Some(way.reasons().unreachable),
+            Some(Trouble::Unreadable) if transcript.is_none() => None,
             Some(Trouble::Unreadable) => Some(UNREADABLE),
         };
         Some(View {
@@ -403,26 +410,39 @@ impl Shared {
         files: &RwLock<()>,
     ) -> Result<(), Failure> {
         let dir = self.root.join(key);
+        let end = self.connect(key, &dir, &session, way, files);
+        // Tells the next run of the server which session was used last.
+        let _ = File::open(&dir).and_then(|dir| dir.set_modified(SystemTime::now()));
+        // Goes only if nothing came.
+        let _ = fs::remove_dir(&dir);
+        if !dir.exists() {
+            self.state().kept.remove(key);
+        }
+        end
+    }
+
+    fn connect(
+        &self,
+        key: &str,
+        dir: &Path,
+        session: &ObservedSession,
+        way: &Way,
+        files: &RwLock<()>,
+    ) -> Result<(), Failure> {
         let (top, have) = {
             let _still = files.write().unwrap_or_else(|e| e.into_inner());
-            self.open(key, &dir, &session).map_err(unreadable)?
+            self.open(key, dir, session).map_err(unreadable)?
         };
-        let mut line = way.request(&session);
-        serde_json::to_writer(&mut line, &have).map_err(unreadable)?;
+        let mut line = way.request(session);
+        line.extend(have);
         line.push(b'\n');
-        let mut pipe = Pipe::start(way, &session, || self.stopped(key))
+        let mut pipe = Pipe::start(way, session, || self.stopped(key))
             .map_err(|e| Failure(Trouble::Unreachable, e.to_string()))?;
         let sent = pipe.send(&line);
         let mut input = BufReader::with_capacity(64 << 10, pipe);
         let end = sent
             .map_err(|e| Failure(Trouble::Unreachable, e.to_string()))
-            .and_then(|()| self.receive(key, &session, &top, &mut input, files));
-        // Tells the next run of the server which session was used last.
-        let _ = File::open(&dir).and_then(|dir| dir.set_modified(SystemTime::now()));
-        // Goes only if nothing came.
-        if fs::remove_dir(&dir).is_ok() {
-            self.state().kept.remove(key);
-        }
+            .and_then(|()| self.receive(key, session, &top, &mut input, files));
         match end {
             _ if input.get_ref().stopped => Ok(()),
             Ok(never) => match never {},
@@ -433,37 +453,46 @@ impl Shared {
         }
     }
 
-    /// The session's folder, and what it has. Room for it is counted from here on.
+    /// The session's folder, and what it has, as the line for the sender. Room for it is
+    /// counted from here on.
     fn open(
         &self,
         key: &str,
         dir: &Path,
         session: &ObservedSession,
-    ) -> io::Result<(OwnedFd, BTreeMap<String, Seen>)> {
+    ) -> io::Result<(OwnedFd, Vec<u8>)> {
         let sources = Sources::only(dir);
         let me = geteuid().as_raw();
         let mut have = BTreeMap::new();
         let found = sources.find(&session.harness, &session.session_id);
         let pieces = found.and_then(|there| Ok((sources.pieces(&there, me)?, there)));
-        match pieces {
-            Ok((pieces, there)) => {
-                for path in pieces.paths {
-                    let file = sources.piece(&there, &path, me)?;
-                    have.insert(path, Seen::now(&file)?);
-                }
+        let known = pieces.is_ok();
+        if let Ok((pieces, there)) = pieces {
+            for path in pieces.paths {
+                let file = sources.piece(&there, &path, me)?;
+                have.insert(path, Seen::now(&file)?);
             }
-            // Without its transcript the rest is of no use.
-            Err(_) => match fs::remove_dir_all(dir) {
+        }
+        let mut line = serde_json::to_vec(&have)?;
+        // Without its transcript the rest is of no use, and a list that is too long would be
+        // refused each time.
+        let anew = !known || line.len() as u64 >= HAVE_MAX;
+        if anew {
+            line = b"{}".to_vec();
+            match fs::remove_dir_all(dir) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
-            },
+            }
         }
-        folder(dir)?;
-        let (bytes, files) = weigh(dir);
+        let (bytes, files) = if anew { (0, 0) } else { weigh(dir) };
         let used = SystemTime::now();
         let kept = Kept { bytes, files, used };
         self.state().kept.insert(key.to_owned(), kept);
-        Ok((Place::at(dir)?.into(), have))
+        if anew {
+            self.grow(key, FILE_COST, 1)?;
+            folder(dir)?;
+        }
+        Ok((Place::at(dir)?.into(), line))
     }
 
     fn receive(
@@ -610,7 +639,9 @@ impl Shared {
         let mut state = self.state();
         let State { links, kept } = &mut *state;
         while kept.values().map(|k| k.bytes).sum::<u64>() + bytes > self.limit {
-            let old = kept.iter().filter(|(k, _)| !links.contains_key(*k));
+            let old = kept
+                .iter()
+                .filter(|(k, _)| *k != key && !links.contains_key(*k));
             let Some(old) = old.min_by_key(|(_, k)| k.used).map(|(k, _)| k.clone()) else {
                 return Err(refused("the cache is full"));
             };
@@ -705,9 +736,13 @@ impl<S: Fn() -> bool> Pipe<S> {
                 (Some(child), input, output, stderr)
             }
             Way::Worker(socket) => {
-                let socket = UnixStream::connect(socket)?;
-                let input = file(socket.try_clone()?.into());
-                (None, input, file(socket.into()), None)
+                // With a full queue this fails at once, where the other way would wait.
+                let address = SocketAddrUnix::new(socket)?;
+                let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+                let socket = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
+                connect(&socket, &address)?;
+                let input = file(socket.try_clone()?);
+                (None, input, file(socket), None)
             }
         };
         Ok(Self {

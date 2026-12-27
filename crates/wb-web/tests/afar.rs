@@ -368,6 +368,19 @@ async fn a_session_of_the_worker_reads_by_its_sid() {
     let number = agent["number"].as_str().unwrap();
     assert_eq!(m.tree(number, "").await["agent"]["observed"], "w");
 
+    // A record that shares the number, though its agent is another one.
+    let shared = json!({"harness": "claude", "wbSession": "w", "payload": {
+        "session_id": "another", "hook_event_name": "UserPromptSubmit", "prompt": "x"}});
+    let sent = m.req("POST", "/v1/events", "2").body(shared.to_string());
+    assert_eq!(sent.send().await.status, 204);
+    let list = m.req("GET", "/v1/observed", "1").send().await.json();
+    let mut sessions = list["sessions"].as_array().unwrap().iter();
+    let other = sessions.find(|s| s["sessionId"] == "another").unwrap();
+    assert_eq!(other["number"], number);
+    let path = format!("/v1/observed/{number}/tree");
+    assert_eq!(m.req("GET", &path, "1").send().await.status, 404);
+    assert_eq!(m.tree("w", "").await["agent"]["observed"], "w");
+
     // Its helpers have no record, and lead back to the session.
     assert!(!page["nodes"].to_string().contains("\"observed\""));
     let helper = m.tree("w", "?agent=a4b88a2ef366b3dad").await;
@@ -419,7 +432,11 @@ async fn a_worker_that_does_not_answer_is_told_in_words() {
     assert!(page["total"].as_u64().unwrap() > 20);
     assert_eq!(page["agent"]["can"]["live"], "nothing is sent of it now");
     let nothing = "History is not available here. Showing recent observed activity.";
-    for sid in ["later", "other", "odd"] {
+    for (sid, nothing) in [
+        ("later", "Its files cannot be reached."),
+        ("other", nothing),
+        ("odd", nothing),
+    ] {
         let page = m.until(sid, "told", |page| page["notice"] == nothing).await;
         let can = &page["agent"]["can"];
         assert_eq!(can["fork"], "its history is not available here", "{sid}");
@@ -526,7 +543,7 @@ async fn without_a_way_there_the_last_events_show() {
     let m = Machines::start().await;
     fs::write(m.laptop.path().join("away"), "").unwrap();
     let id = m.report("3", "claude", &m.laptop.path().join(CLAUDE)).await;
-    let present = "History is not available here. Showing recent observed activity.";
+    let present = "Its machine cannot be reached. Showing recent observed activity.";
     let page = m.until(&id, "told", |page| page["notice"] == present).await;
     assert!(says(&page, "last words"));
     let log = m.web.wait_log("no route to laptop", 1).await;

@@ -2013,7 +2013,7 @@ It ends when its standard input closes.
   To end it the web closes the command's standard input, and after 2 s signals its process group.
   A connection that was lost is tried again after 10 s, one that was refused after a minute, only while somebody asks.
 - A question waits at most 1.5 s, and only for a session of which nothing is here.
-  `notice` says that the history is on its way, that the machine cannot be reached, or that the history cannot be read whole; the last two show what was read before.
+  `notice` says that the history is on its way, that the machine cannot be reached, or that the history cannot be read whole; the last two show what was read before, if anything was.
 - Such a session cannot be forked from its history here.
 
 **A session whose agent runs as another user.**
@@ -2025,12 +2025,13 @@ Such a session is read by its sid, or its number: `GET /v1/observed/{sid}/tree`.
   Any other is first that of a record, then the sid of such a session; one that could mean two sessions opens none.
 - The files come over `workerSocket` from `wb-web send`, run as the worker, and all that is said above of another host's session holds: what is sent, the distrust, the limits, the four connections in all, and when one ends.
   The cache is `stateDir/afar/@worker/HARNESS/SESSION`, a name that no host can have.
-  With a launcher that does not know the request, `notice` says that the files cannot be reached.
+  With a launcher that does not know the request, or a socket that takes no connection, `notice` says that the files cannot be reached.
 - `agent.observed` and the `observed` in `trail` are the sid.
   Its workers open with `agent`, and their rows have no `observed`.
 - `state` comes from the hub, and `doing` from the files.
 - `can.message` is `true` only while the session would take a prompt; else it says that a turn is running, that it has not started yet, that it has a fault or that it has ended.
   Its messages go to `POST /v1/sessions/{sid}/prompt`, not to `/v1/observed`; its workers take none.
+  `can` is the state at that moment, and the route has the last word: the hub can still refuse, with its reason.
 - `can.fork` says that its agent runs as another user.
 
 **How Codex's files are read.** The tree has the same form for every harness; this is what Codex writes otherwise.
@@ -2093,6 +2094,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
 - Workers are not records, because their files appear at any time and wherever their call stands.
   They have IDs above every record's, do not count in `total`, and never are the `target` of `last`, so the end of the page is the newest record.
   `?around=`, `?node=`, `?children=` and `from` accept them.
+  A history lists 8192 at most, however often its calls name the same ones; a `gap` below the first call without room says so.
 - `agent` in a page says whose history it is: `{observed,name,number?,spoken?,type?,state?,doing?,trail,harness,can,lacks,did?}`.
   `observed` is the ID of the session read, also when the request named it by its number.
   `doing` is the last thing it did, `{label,does?,summary,at?,done}`, with `done:false` while a call has no result.
@@ -2129,6 +2131,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
 - `?since=REV` returns new rows, updated ancestor summaries, and in `ancestors` the workers that changed, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
 - `body:true` means that `summary` is not the whole text; for a call the whole is its command, or its input as `name: value` lines. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
 - `?entry=42&revision=REV` returns every word of an entry in fields, without what the harness wrapped around them; a stale revision is 409.
+  Of a call with several results no more is joined once their output is over 16 MiB; it then ends with a line `…`, and `?raw=` has the rest.
   A `turn`, `message`, `thought`, `note` or `error` is `{text}`.
   A call is `{does,tool,purpose?,output?}` and what its kind has; the ID of its result gives the same, and that of a worker gives the call that started it.
   `run` has `command` and `directory?`; `read` has `path`, `from?` and `to?`; `search` has `query` and `path?`; `web` has `url` or `query`; `message` has `recipient` and `text`.

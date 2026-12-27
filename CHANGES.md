@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Where the hub runs its agents as another user (`services.workbench.agentUser`), the history of their sessions opens in Agents too, with the button **Tree**, and grows while you read. Programs read it with the session's own ID: `GET /v1/observed/SID/tree`. The web server still cannot open that user's home: the files are sent over the socket that starts the agents, and count as foreign. There is nothing to set. `GET /v1/info` says with `clones` whether sessions on the hub's own host work in a clone of the last commit.
+- When a machine cannot be reached and nothing of its session was read before, the history gives that as the reason. It used to say only that there is no history here.
+- Many calls in one history that name the same helpers no longer take memory without end: at most 8192 are listed, and a line says that there are more.
 - A Claude Code or Codex session that you stopped no longer goes on as "working" in Agents. Neither program reports a stop, so the row used to wait for the next prompt or for ten minutes; the server now reads it from the end of the session's own file.
 - Where the hub runs its agents as another user, the history says before you try that it cannot be forked, and why.
 - A very large Codex session opens in about half the time.

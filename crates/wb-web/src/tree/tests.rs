@@ -634,6 +634,58 @@ pub(super) fn worker(f: &Fixture, dir: &str, id: &str, meta: Value, rows: &[Valu
 }
 
 #[test]
+fn calls_that_name_the_same_run_have_no_endless_workers() {
+    let f = Fixture::new("claude");
+    let run = f.file.with_extension("").join("subagents/workflows/r");
+    fs::create_dir_all(&run).unwrap();
+    for n in 0..1000 {
+        fs::write(run.join(format!("agent-{n:03}.jsonl")), "").unwrap();
+    }
+    f.add(owner("q", "go"));
+    for n in 0..20 {
+        let id = format!("w{n}");
+        f.add(
+            json!({"uuid":id,"parentUuid":"q","message":{"role":"assistant","content":[
+            {"type":"tool_use","name":"Workflow","id":id,"input":{}}]}}),
+        );
+        f.add(json!({"uuid":format!("r{n}"),"parentUuid":id,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":"launched"}]},"toolUseResult":{"runId":"r"}}));
+    }
+    let count = |call: usize| {
+        let page = f.get(json!({"children": call * 2 + 2, "limit": 1024}));
+        let nodes = page["nodes"].as_array().unwrap().iter();
+        let kinds: Vec<&Value> = nodes.map(|n| &n["kind"]).collect();
+        let of = |kind: &str| kinds.iter().filter(|k| **k == kind).count();
+        (of("agent"), of("gap"))
+    };
+    for _ in 0..2 {
+        assert_eq!(count(0), (1000, 0));
+        assert_eq!(count(8), (192, 1));
+        assert_eq!(count(9), (0, 0));
+        assert_eq!(count(19), (0, 0));
+    }
+}
+
+#[test]
+fn an_entry_with_endless_results_is_cut() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(
+        json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[
+        {"type":"tool_use","name":"Bash","id":"t","input":{"command":"yes"}}]}}),
+    );
+    let most = "y".repeat(9 << 20);
+    for text in [&*most, &most, "last"] {
+        f.add(json!({"uuid":text.len().to_string(),"parentUuid":"a","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t","content":text}]}}));
+    }
+    let revision = f.get(json!({}))["revision"].clone();
+    let end = f.get(json!({"entry":2, "field":"output", "offset":18 << 20, "revision":revision}));
+    assert_eq!(end["text"], "y\n…");
+    assert_eq!(end["next"], Value::Null);
+}
+
+#[test]
 fn workers_have_a_name_a_state_and_the_last_thing_they_did() {
     let f = Fixture::new("claude");
     f.add(owner("q", "go"));

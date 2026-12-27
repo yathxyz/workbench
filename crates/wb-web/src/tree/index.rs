@@ -1,7 +1,7 @@
 //! Source order is stable. A turn is a heading, not a chain of increasingly
 //! indented replies. The native predecessor graph identifies alternative paths;
 //! call IDs, never adjacency, supply the tool/result and spawn edges.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::codex::Thread;
 use super::context::{Record, What};
 use super::entry::{self, Entry};
-use super::files::{Sources, part, valid_id};
+use super::files::{PIECES_MAX, Sources, part, valid_id};
 use super::record::{
     Block, Doing, PARENT_TASK, blocks, ends, key, latest, local, near, task, time,
 };
@@ -24,6 +24,8 @@ use crate::util::now_ms;
 pub(super) const RECORD_MAX: usize = 16 << 20;
 /// Many times what a long session has. A row takes more memory than a short record.
 pub(super) const ROWS_MAX: usize = 1 << 19;
+/// As many workers as a session has files. Many calls can name the same ones.
+const WORKERS_MAX: usize = PIECES_MAX;
 /// Helpers of Codex without a file that are looked for again; the newest.
 const SOUGHT_MAX: usize = 256;
 const SUMMARY_MAX: usize = 192;
@@ -87,7 +89,7 @@ pub(super) struct Index {
     spawning: HashMap<Box<str>, usize>,
     /// Those of them that are over: their workers are looked for once more.
     spent: Vec<Box<str>>,
-    workflows: Vec<(usize, String)>,
+    workflows: BTreeSet<(usize, String)>,
     pub last: Link,
     /// What is known of a thread of Codex's.
     pub thread: Thread,
@@ -221,11 +223,31 @@ impl Index {
         });
     }
 
-    pub fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
-        if valid_id(id) && self.agents.insert((call, id.to_owned())) {
-            let mut node = Node::new(Kind::Agent, agent_type.unwrap_or("Agent"), id);
-            node.agent = Some(id.to_owned());
-            node.key = format!("{}/{id}", self.rows[call - 1].key);
+    /// Lists a worker below its call, and answers whether there was room for it.
+    pub fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) -> bool {
+        let known = (call, id.to_owned());
+        if !valid_id(id) || self.agents.contains(&known) {
+            return true;
+        }
+        if self.workers.len() >= WORKERS_MAX {
+            self.more(call);
+            return false;
+        }
+        self.agents.insert(known);
+        let mut node = Node::new(Kind::Agent, agent_type.unwrap_or("Agent"), id);
+        node.agent = Some(id.to_owned());
+        node.key = format!("{}/{id}", self.rows[call - 1].key);
+        self.hire(call, node);
+        true
+    }
+
+    /// Says that a call has more workers than are listed. Of all that come after the last
+    /// one with room, only the first call says it.
+    fn more(&mut self, call: usize) {
+        if self.workers.len() <= WORKERS_MAX && self.agents.insert((call, String::new())) {
+            let text = "Too many workers to list them all";
+            let mut node = Node::new(Kind::Gap, "History gap", text);
+            node.key = format!("{}/more", self.rows[call - 1].key);
             self.hire(call, node);
         }
     }
@@ -234,7 +256,9 @@ impl Index {
     fn look(&mut self, sources: &Sources, session: &ObservedSession) {
         for (call, id) in std::mem::take(&mut self.thread.sought) {
             match sources.worker(session, &id) {
-                Ok(_) => self.agent(call, &id, None),
+                Ok(_) => {
+                    self.agent(call, &id, None);
+                }
                 Err(_) => self.thread.sought.push((call, id)),
             }
         }
@@ -334,7 +358,7 @@ impl Index {
                 if let Some(run) = key(&result["runId"])
                     && valid_id(run)
                 {
-                    self.workflows.push((call, run.to_owned()));
+                    self.workflows.insert((call, run.to_owned()));
                 }
             }
             "task" => {
@@ -713,16 +737,13 @@ impl Index {
         }
         self.modified = modified;
         // Workers appear without an append to this transcript.
+        let mut runs = HashMap::new();
         for (call, run) in self.workflows.clone() {
-            let (ids, all) = sources.workers(session, Some(&run));
-            for id in ids {
-                self.agent(call, &id, None);
-            }
-            if !all && self.agents.insert((call, String::new())) {
-                let text = "Too many workers to list them all";
-                let mut node = Node::new(Kind::Gap, "History gap", text);
-                node.key = format!("{}/more", self.rows[call - 1].key);
-                self.hire(call, node);
+            let ids = runs.entry(run);
+            let (ids, all) = ids.or_insert_with_key(|run| sources.workers(session, Some(run)));
+            let room = ids.iter().all(|id| self.agent(call, id, None));
+            if room && !*all {
+                self.more(call);
             }
         }
         if !self.spawning.is_empty() {
@@ -777,6 +798,10 @@ impl Index {
             entry.does = self.rows[id - 1].does;
             let results = self.rows[id..].iter();
             for n in results.filter(|n| n.kind == Kind::Result && n.parent == Some(id)) {
+                if (entry.output.as_ref()).is_some_and(|o| o.text.len() > RECORD_MAX) {
+                    entry.join(Entry::said("…"));
+                    break;
+                }
                 entry.join(read(n.id)?);
             }
         }

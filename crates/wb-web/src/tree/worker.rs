@@ -37,9 +37,16 @@ pub(super) fn find(
     let numbered =
         number.and_then(|n| workers.find(|(s, _)| app.numbers.of_hub(s).as_ref() == Some(&n)));
     let (summary, acp) = match (named, record, numbered) {
-        (None, Some(record), _) => return Some((record, None)),
+        // The session's own record, if there is one, says the same ID of its agent.
+        (None, Some(record), other)
+            if other.is_none_or(|(_, acp)| {
+                acp.agent_session_id.as_deref() == Some(&record.session_id)
+            }) =>
+        {
+            return Some((record, None));
+        }
         // It could mean either.
-        (Some(_), Some(_), _) => return None,
+        (_, Some(_), _) => return None,
         (Some(a), _, Some(b)) if a.0.sid != b.0.sid => return None,
         (a, None, b) => a.or(b)?,
     };
