@@ -24,11 +24,16 @@ const tool = (value) =>
     : value;
 const prompts = new Set(['systemPrompt', 'system', 'base_instructions', 'developer_instructions']);
 const lists = new Set(['tools', 'dynamic_tools']);
+// Codex also stores its system prompt as messages of the developer. The short ones among those are news, such as an interruption.
+const developer = (value) =>
+  value?.role === 'developer' && Array.isArray(value.content)
+    ? { ...value, content: value.content.map((block) => (block.text?.length > 1000 ? { ...block, text: long(block.text) } : block)) }
+    : value;
 
 function shortened(line) {
   let cut = false;
   const row = JSON.parse(line, (key, value) => {
-    const short = prompts.has(key) ? prompt(value) : lists.has(key) && Array.isArray(value) ? value.map(tool) : value;
+    const short = prompts.has(key) ? prompt(value) : lists.has(key) && Array.isArray(value) ? value.map(tool) : developer(value);
     if (short === value || JSON.stringify(short) === JSON.stringify(value)) return value;
     cut = true;
     return short;
