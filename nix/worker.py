@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_checkout
 
 HEADER_MAX = 16 * 1024
+# Where each harness keeps its sessions, if not below HOME.
+HARNESSES = {"claude": "CLAUDE_CONFIG_DIR", "omp": "PI_CODING_AGENT_DIR", "codex": "CODEX_HOME"}
 
 
 def unique_fields(pairs):
@@ -74,6 +76,23 @@ def agent_command(cfg, header):
     return argv, env, open_cwd(cfg["root"], cwd)
 
 
+def send_command(cfg, header):
+    """The sender of one session's files, which only reads. No path comes from the web."""
+    if header.keys() != {"op", "harness", "session"}:
+        raise ValueError("invalid send header fields")
+    harness, session = header["harness"], header["session"]
+    if not isinstance(harness, str) or harness not in HARNESSES:
+        raise ValueError("unknown harness")
+    if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", session):
+        raise ValueError("invalid session")
+    env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME")}
+    configured = cfg["env"] | cfg["agents"].get(harness, {}).get("env", {})
+    folder = HARNESSES[harness]
+    if folder in configured:
+        env[folder] = configured[folder]
+    return [cfg["web"], "send", harness, session], env
+
+
 def open_cwd(root, cwd):
     # Resolve legitimate in-tree symlinks, then walk the resulting names WITHOUT
     # following symlinks a second time. In particular, the root's parent is worker-writable.
@@ -120,18 +139,22 @@ def run_child(cfg, header, sock):
     if op in ("create", "export", "remove"):
         worker_checkout.handle(cfg, header, sock)
         return
-    if op != "admit-agent":
+    if op not in ("admit-agent", "send"):
         raise ValueError("unknown worker operation")
     try:
-        argv, env, cwd = agent_command(cfg, header)
-        os.fchdir(cwd)
-        os.close(cwd)
+        if op == "send":
+            argv, env = send_command(cfg, header)
+        else:
+            argv, env, cwd = agent_command(cfg, header)
+            os.fchdir(cwd)
+            os.close(cwd)
     except (ValueError, OSError, RuntimeError, KeyError, TypeError) as e:
         reply(sock, {"error": str(e)[:512]})
         raise
-    # Acknowledge in the child BEFORE exec: an adapter may write to stdout immediately.
-    # Its pid is informational, in this unit's namespace, never a hub signal target.
-    reply(sock, {"pid": os.getpid()})
+    if op == "admit-agent":
+        # Acknowledge in the child BEFORE exec: an adapter may write to stdout immediately.
+        # Its pid is informational, in this unit's namespace, never a hub signal target.
+        reply(sock, {"pid": os.getpid()})
     # Python ignores SIGPIPE; exec should have ordinary command-line semantics.
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     os.execve(argv[0], argv, env)

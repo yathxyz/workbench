@@ -16,7 +16,7 @@ use super::find::{WORDS_MAX, show};
 use super::index::{Index, Location};
 use super::{Answer, Kind, Node, PAGE, Query, Reader, stale};
 use crate::http::ApiError;
-use crate::observed::Registry;
+use crate::observed::{ObservedSession, Registry};
 
 /// How long one search may take. It ends with the record at hand, and says so.
 pub(super) const TIME: Duration = Duration::from_secs(2);
@@ -280,7 +280,7 @@ impl Reader {
         &self,
         registry: &Registry,
         host: &str,
-        id: &str,
+        session: &ObservedSession,
         q: &Query,
         time: Duration,
     ) -> Result<Answer, ApiError> {
@@ -290,7 +290,7 @@ impl Reader {
             false => Ok(()),
         };
         asked()?;
-        let search = self.sought(registry, host, id, q)?;
+        let search = self.sought(registry, host, session, q)?;
         let start = Instant::now();
         let over = |part| match asked() {
             Ok(()) => Ok(start.elapsed() >= time / part),
@@ -299,7 +299,7 @@ impl Reader {
         let found = search.run(q.limit.unwrap_or(PAGE), over);
         let found = found.map_err(|_| stale())?;
         asked()?;
-        self.found(registry, host, id, q, search, found)
+        self.found(registry, host, session, q, search, found)
     }
 
     /// What a query looks through.
@@ -307,10 +307,10 @@ impl Reader {
         &self,
         registry: &Registry,
         host: &str,
-        id: &str,
+        session: &ObservedSession,
         q: &Query,
     ) -> Result<Search, ApiError> {
-        self.with(registry, host, id, q.agent.as_deref(), |at| {
+        self.with(registry, host, session, q.agent.as_deref(), |at| {
             if let Some(known) = &q.revision {
                 at.index.cursor(known).ok_or_else(stale)?;
             }
@@ -327,12 +327,12 @@ impl Reader {
         &self,
         registry: &Registry,
         host: &str,
-        id: &str,
+        session: &ObservedSession,
         q: &Query,
         search: Search,
         found: Found,
     ) -> Result<Answer, ApiError> {
-        self.with(registry, host, id, q.agent.as_deref(), |at| {
+        self.with(registry, host, session, q.agent.as_deref(), |at| {
             if at.index.generation != search.generation {
                 return Err(stale());
             }

@@ -117,7 +117,8 @@ in
           in
           {
             agentUser = "wb-agent";
-            agents.probe = {
+            # Under the name of a harness its sessions have a history.
+            agents = lib.genAttrs [ "probe" "claude" ] (_: {
               label = "VM worker probe";
               package = pkgs.python3;
               exe = "bin/python3";
@@ -126,6 +127,10 @@ in
                 "${../tests/worker_probe.py}"
                 "${hooks}"
               ];
+            });
+            api.clients.reader = {
+              tokenFile = "${pkgs.writeText "api-token" secret}";
+              scopes = [ "read" ];
             };
           };
 
@@ -653,5 +658,32 @@ in
           assert len(spawns()) == 2
           wbctl("acp-kill iso_half")
           wb.succeed("systemctl stop worker-output-holder")
+
+          # The web, which cannot open the worker's home, reads a session's file over the
+          # socket. The connection ends with the web, the agent does not.
+          def instances():
+              return len(wb.succeed("systemctl list-units --state=active --type=service --full --plain --no-legend 'workbench-worker@*.service'").splitlines())
+
+          wb.wait_until_succeeds("test -z \"$(systemctl list-units --state=active --plain --no-legend 'workbench-worker@*.service')\"", timeout=30)
+          wbctl(f"acp-new iso_read --agent claude --cwd {repo} --prompt inspect")
+          assert instances() == 1
+          row = {"type": "user", "uuid": "u1", "parentUuid": None, "sessionId": "vm-probe", "timestamp": "2026-12-27T12:00:00.000Z",
+                 "message": {"role": "user", "content": "a word from the worker"}}
+          wb.succeed(f"install -d -m 0700 -o wb-agent -g wb-agent /var/lib/wb-agent/.claude{,/projects,/projects/-work}")
+          transcript = "/var/lib/wb-agent/.claude/projects/-work/vm-probe.jsonl"
+          wb.succeed(f"echo {shlex.quote(json.dumps(row))} >{transcript} && chown wb-agent {transcript} && chmod 0600 {transcript}")
+          tree = "curl -fsS http://wb.test/api/observed/iso_read/tree"
+          proxy.wait_until_succeeds(f"{tree} | grep -q 'a word from the worker'", timeout=60)
+          agent = json.loads(proxy.succeed(tree))["agent"]
+          assert agent["observed"] == "iso_read" and agent["can"]["message"] is True and agent["can"]["live"] is True, agent
+          assert agent["can"]["fork"] == "its agent runs as another user", agent
+          assert instances() == 2
+          web = wb.succeed("systemctl show -p MainPID --value workbench-web").strip()
+          wb.fail(f"nsenter -t {web} -m -- cat {transcript}")
+          wb.succeed("systemctl stop workbench-web")
+          wb.wait_until_succeeds("test $(systemctl list-units --state=active --plain --no-legend 'workbench-worker@*.service' | wc -l) = 1", timeout=30)
+          wb.succeed("systemctl start workbench-web")
+          wait_relay()
+          wbctl("acp-kill iso_read", retry=True)
     '';
 }

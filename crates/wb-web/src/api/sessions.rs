@@ -225,6 +225,7 @@ async fn info(_: Read, State(api): State<ApiState>) -> Json<Value> {
         "hub": hub,
         "agents": agents,
         "hosts": hosts,
+        "clones": app.cfg.worker_socket.is_some(),
     });
     if matches!(status, HubStatus::Up(h) if h.prompt_receipts) {
         body["promptDelivery"] = json!(PROMPT_DELIVERY);

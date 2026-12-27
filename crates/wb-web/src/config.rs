@@ -62,6 +62,9 @@ pub struct Config {
     /// the harness and the session are added ([`crate::tree`]).
     #[serde(default)]
     pub read_commands: BTreeMap<String, Vec<String>>,
+    /// The socket of the user as whom the hub runs this host's agents: the files of their
+    /// sessions come from there ([`crate::tree`]). Absent, they run as this one.
+    pub worker_socket: Option<PathBuf>,
     /// Where the queue of this host's heavy commands says who waits and who runs
     /// ([`crate::queue`]).
     pub jobs_dir: Option<PathBuf>,
@@ -386,6 +389,12 @@ impl Config {
         if let Some(edit) = &self.edit_socket {
             ensure!(edit.is_absolute(), "editSocket must be an absolute path");
         }
+        if let Some(worker) = &self.worker_socket {
+            ensure!(
+                worker.is_absolute(),
+                "workerSocket must be an absolute path"
+            );
+        }
         if let Some(root) = &self.edwin_web_root {
             ensure!(root.is_absolute(), "edwinWebRoot must be an absolute path");
         }
@@ -425,6 +434,7 @@ impl Config {
             ("socket", Some(&self.socket)),
             ("hubSocket", Some(&self.hub_socket)),
             ("editSocket", self.edit_socket.as_ref()),
+            ("workerSocket", self.worker_socket.as_ref()),
         ];
         for (key, path) in sockets {
             ensure!(
@@ -733,6 +743,19 @@ mod tests {
         ] {
             assert!(load(wrong.clone()).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn the_workers_socket_is_absolute_and_no_other_socket() {
+        let load = |socket: Value| {
+            let mut f = Fixture::new();
+            f.cfg["workerSocket"] = socket;
+            f.load().map(|(cfg, _, _)| cfg.worker_socket)
+        };
+        let socket = "/run/workbench-worker/agent.sock";
+        assert_eq!(load(json!(socket)).unwrap(), Some(socket.into()));
+        assert!(load(json!("agent.sock")).is_err());
+        assert!(load(Fixture::new().cfg["hubSocket"].clone()).is_err());
     }
 
     #[test]

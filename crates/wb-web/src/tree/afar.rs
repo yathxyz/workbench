@@ -1,6 +1,7 @@
-//! Sessions of other machines. For each host with a command, `HARNESS SESSION` added to it
-//! starts the sender there ([`super::send`]), and what comes from it is written into a
-//! cache that is laid out as the folders there, one folder for each session. The reader
+//! Sessions whose files are not this user's to read. For each host with a command,
+//! `HARNESS SESSION` added to it starts the sender there ([`super::send`]); for the
+//! sessions of the worker ([`super::worker`]) its socket does. What comes is written into
+//! a cache that is laid out as the folders there, one folder for each session. The reader
 //! reads that; nothing after this file knows where the session runs.
 //!
 //! What comes in is taken as if an enemy had sent it: a stream can write only paths that
@@ -14,10 +15,11 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -27,9 +29,11 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, fcntl_setfl, mkdirat, openat, 
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, geteuid, kill_process, kill_process_group, waitid,
 };
+use serde_json::json;
 
 use super::files::{PIECES_MAX, Place, Sources, belongs, valid_id};
 use super::send::{ALIVE_EVERY, Frame, LINE_MAX, PART_MAX, Part, Seen};
+use super::worker;
 use crate::observed::ObservedSession;
 
 const LIMIT: u64 = 2 << 30;
@@ -50,12 +54,60 @@ const GRACE: Duration = Duration::from_secs(2);
 const FILE_COST: u64 = 4 << 10;
 
 const ON_ITS_WAY: &str = "Its history is on its way.";
-const UNREACHABLE: &str = "Its machine cannot be reached. Showing what was read before.";
 const UNREADABLE: &str = "Its history cannot be read whole. Showing what was read before.";
+
+/// What is said of a session that is elsewhere.
+pub(super) struct Reasons {
+    unreachable: &'static str,
+    /// Why nothing more of it comes.
+    pub silent: &'static str,
+    /// Why it cannot be forked.
+    pub fork: &'static str,
+}
+
+static MACHINE: Reasons = Reasons {
+    unreachable: "Its machine cannot be reached. Showing what was read before.",
+    silent: "its machine sends nothing now",
+    fork: "it runs on another machine",
+};
+static WORKER: Reasons = Reasons {
+    unreachable: "Its files cannot be reached. Showing what was read before.",
+    silent: "nothing is sent of it now",
+    fork: "its agent runs as another user",
+};
+
+/// Where a sender is.
+#[derive(Clone)]
+enum Way {
+    Command(Vec<String>),
+    /// The worker's socket.
+    Worker(PathBuf),
+}
+
+impl Way {
+    fn reasons(&self) -> &'static Reasons {
+        match self {
+            Self::Command(_) => &MACHINE,
+            Self::Worker(_) => &WORKER,
+        }
+    }
+
+    /// What asks for a session, before what is here of it.
+    fn request(&self, session: &ObservedSession) -> Vec<u8> {
+        let (harness, id) = (&session.harness, &session.session_id);
+        match self {
+            Self::Command(_) => Vec::new(),
+            Self::Worker(_) => {
+                let request = json!({"op": "send", "harness": harness, "session": id});
+                format!("{request}\n").into_bytes()
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Trouble {
-    /// The command ended or fell silent.
+    /// The connection ended or fell silent.
     Unreachable,
     /// The session is not there, or what came was refused.
     Unreadable,
@@ -76,7 +128,7 @@ fn refused(why: &str) -> io::Error {
 struct Link {
     asked: Instant,
     begun: Instant,
-    /// Its command runs.
+    /// It is connected.
     live: bool,
     stop: bool,
     /// All that was there has come.
@@ -115,16 +167,17 @@ struct Shared {
 
 #[derive(Default)]
 pub(crate) struct Afar {
-    commands: BTreeMap<String, Vec<String>>,
+    ways: BTreeMap<String, Way>,
     shared: Arc<Shared>,
 }
 
-/// What is here of a session of another machine.
+/// What is here of a session that is elsewhere.
 pub(super) struct View {
     pub sources: Sources,
     /// Its transcript in the cache.
     pub transcript: Option<String>,
     pub notice: Option<&'static str>,
+    pub reasons: &'static Reasons,
     files: Arc<RwLock<()>>,
 }
 
@@ -136,13 +189,23 @@ impl View {
 }
 
 impl Afar {
-    pub(crate) fn new(state_dir: &Path, commands: BTreeMap<String, Vec<String>>) -> Self {
-        Self::with(state_dir, commands, LIMIT, IDLE, RETRY)
+    /// `commands` are those of other hosts, and `worker` is the socket of the worker.
+    pub(crate) fn new(
+        state_dir: &Path,
+        commands: BTreeMap<String, Vec<String>>,
+        worker: Option<PathBuf>,
+    ) -> Self {
+        let commands = commands
+            .into_iter()
+            .map(|(host, c)| (host, Way::Command(c)));
+        let worker = worker.map(|socket| (worker::HOST.to_owned(), Way::Worker(socket)));
+        let ways = commands.chain(worker).collect();
+        Self::with(state_dir, ways, LIMIT, IDLE, RETRY)
     }
 
     fn with(
         state_dir: &Path,
-        commands: BTreeMap<String, Vec<String>>,
+        ways: BTreeMap<String, Way>,
         limit: u64,
         idle: Duration,
         retry: Duration,
@@ -150,20 +213,20 @@ impl Afar {
         let mut root = state_dir.join("afar");
         // Of a host that is not configured any more nothing stays.
         for dir in fs::read_dir(&root).into_iter().flatten().flatten() {
-            if !(dir.file_name().to_str()).is_some_and(|name| commands.contains_key(name)) {
+            if !(dir.file_name().to_str()).is_some_and(|name| ways.contains_key(name)) {
                 let _ = fs::remove_dir_all(dir.path());
             }
         }
-        if !commands.is_empty() {
+        if !ways.is_empty() {
             let made = folder(&root).and_then(|()| root.canonicalize());
             match made {
                 Ok(path) => root = path,
-                Err(e) => tracing::warn!("cannot keep sessions of other hosts: {e}"),
+                Err(e) => tracing::warn!("cannot keep sessions that are elsewhere: {e}"),
             }
         }
         let kept = kept(&root);
         Self {
-            commands,
+            ways,
             shared: Arc::new(Shared {
                 root,
                 limit,
@@ -178,11 +241,11 @@ impl Afar {
         }
     }
 
-    /// What is here of a session, and a connection to its machine while somebody asks.
-    /// Nothing for a host without a command.
+    /// What is here of a session, and a connection to its sender while somebody asks.
+    /// Nothing for a host without one.
     pub(super) fn look(&self, session: &ObservedSession) -> Option<View> {
         let (harness, id) = (&*session.harness, &*session.session_id);
-        let command = self.commands.get(&session.host)?;
+        let way = self.ways.get(&session.host)?;
         // The ID is an argument, and must never be an option.
         if !Sources::knows(harness) || !valid_id(id) || id.starts_with('-') {
             return None;
@@ -228,7 +291,7 @@ impl Afar {
             });
             let seen = (link.ready, link.trouble);
             if !link.live && again && state.room() {
-                self.start(&mut state, &key, command, harness, id);
+                self.start(&mut state, &key, way, harness, id);
                 continue;
             }
             if transcript.is_some() || seen != (false, None) || rest.is_zero() {
@@ -246,30 +309,29 @@ impl Afar {
             None => Some(ON_ITS_WAY),
             // Then the reader says that there is no history here.
             Some(_) if transcript.is_none() => None,
-            Some(Trouble::Unreachable) => Some(UNREACHABLE),
+            Some(Trouble::Unreachable) => Some(way.reasons().unreachable),
             Some(Trouble::Unreadable) => Some(UNREADABLE),
         };
         Some(View {
             sources,
             transcript,
             notice,
+            reasons: way.reasons(),
             files,
         })
     }
 
-    fn start(&self, state: &mut State, key: &str, command: &[String], harness: &str, id: &str) {
+    fn start(&self, state: &mut State, key: &str, way: &Way, harness: &str, id: &str) {
         let Some(link) = state.links.get_mut(key) else {
             return;
         };
         link.begun = Instant::now();
         (link.live, link.stop, link.ready) = (true, false, false);
-        let mut argv = command.to_vec();
-        argv.extend([harness.to_owned(), id.to_owned()]);
         let files = link.files.clone();
-        let (shared, name) = (self.shared.clone(), key.to_owned());
+        let (shared, name, way) = (self.shared.clone(), key.to_owned(), way.clone());
         let session = ObservedSession::blank("", harness, id, None, 0);
         let run = move || {
-            let follow = AssertUnwindSafe(|| shared.follow(&name, session, &argv, &files));
+            let follow = AssertUnwindSafe(|| shared.follow(&name, session, &way, &files));
             let end = catch_unwind(follow).unwrap_or_else(|_| Err(unreadable("it panicked")));
             shared.ended(&name, end);
         };
@@ -277,7 +339,7 @@ impl Afar {
             link.live = false;
             link.trouble = Some(Trouble::Unreachable);
             link.ended = Instant::now();
-            tracing::warn!("cannot read a session of another host: {e}");
+            tracing::warn!("cannot read a session that is elsewhere: {e}");
         }
     }
 }
@@ -332,12 +394,12 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// Runs the command and writes what comes, until nobody asks any more.
+    /// Connects and writes what comes, until nobody asks any more.
     fn follow(
         &self,
         key: &str,
         session: ObservedSession,
-        argv: &[String],
+        way: &Way,
         files: &RwLock<()>,
     ) -> Result<(), Failure> {
         let dir = self.root.join(key);
@@ -345,9 +407,10 @@ impl Shared {
             let _still = files.write().unwrap_or_else(|e| e.into_inner());
             self.open(key, &dir, &session).map_err(unreadable)?
         };
-        let mut line = serde_json::to_vec(&have).map_err(unreadable)?;
+        let mut line = way.request(&session);
+        serde_json::to_writer(&mut line, &have).map_err(unreadable)?;
         line.push(b'\n');
-        let mut pipe = Pipe::start(argv, || self.stopped(key))
+        let mut pipe = Pipe::start(way, &session, || self.stopped(key))
             .map_err(|e| Failure(Trouble::Unreachable, e.to_string()))?;
         let sent = pipe.send(&line);
         let mut input = BufReader::with_capacity(64 << 10, pipe);
@@ -423,7 +486,7 @@ impl Shared {
             if !line.ends_with(b"\n") {
                 return Err(match line.len() as u64 {
                     LINE_MAX => unreadable("a line is too long"),
-                    _ => lost(refused("the command ended")),
+                    _ => lost(refused("the connection ended")),
                 });
             }
             // Its own words could quote the line.
@@ -605,13 +668,14 @@ fn kept(root: &Path) -> HashMap<String, Kept> {
     sessions.collect()
 }
 
-/// A command and its pipes. It is read with patience: a read ends when the connection is
-/// to stop or says nothing for too long. Dropping it ends the command.
+/// A sender: a command and its pipes, or the worker's socket. It is read with patience: a
+/// read ends when the connection is to stop or says nothing for too long. Dropping it ends
+/// the sender.
 struct Pipe<S> {
-    child: Child,
-    /// Open for as long as the command shall go on.
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
+    child: Option<Child>,
+    /// Open for as long as the sender shall go on.
+    input: Option<File>,
+    output: Option<File>,
     stderr: Option<ChildStderr>,
     /// The beginning of what it wrote on standard error.
     said: Vec<u8>,
@@ -622,20 +686,35 @@ struct Pipe<S> {
 }
 
 impl<S: Fn() -> bool> Pipe<S> {
-    fn start(argv: &[String], stop: S) -> io::Result<Self> {
-        let (program, args) = argv.split_first().ok_or_else(|| refused("no command"))?;
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()?;
+    fn start(way: &Way, session: &ObservedSession, stop: S) -> io::Result<Self> {
+        let file = |fd: OwnedFd| Some(File::from(fd));
+        let (child, input, output, stderr) = match way {
+            Way::Command(argv) => {
+                let (program, args) = argv.split_first().ok_or_else(|| refused("no command"))?;
+                let mut child = Command::new(program)
+                    .args(args)
+                    .args([&session.harness, &session.session_id])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .process_group(0)
+                    .spawn()?;
+                let input = child.stdin.take().and_then(|fd| file(fd.into()));
+                let output = child.stdout.take().and_then(|fd| file(fd.into()));
+                let stderr = child.stderr.take();
+                (Some(child), input, output, stderr)
+            }
+            Way::Worker(socket) => {
+                let socket = UnixStream::connect(socket)?;
+                let input = file(socket.try_clone()?.into());
+                (None, input, file(socket.into()), None)
+            }
+        };
         Ok(Self {
-            stdin: child.stdin.take(),
-            stdout: child.stdout.take(),
-            stderr: child.stderr.take(),
             child,
+            input,
+            output,
+            stderr,
             said: Vec::new(),
             heard: Instant::now(),
             stop,
@@ -643,17 +722,17 @@ impl<S: Fn() -> bool> Pipe<S> {
         })
     }
 
-    /// Waits a moment until the command takes input, or gives output.
+    /// Waits a moment until the sender takes input, or gives output.
     fn wait(&mut self, takes: bool) -> io::Result<bool> {
         if (self.stop)() {
             self.stopped = true;
             return Err(refused("nobody asks any more"));
         }
         let wanted = match takes {
-            true => (self.stdin.as_ref()).map(|fd| PollFd::new(fd, PollFlags::OUT)),
-            false => (self.stdout.as_ref()).map(|fd| PollFd::new(fd, PollFlags::IN)),
+            true => (self.input.as_ref()).map(|fd| PollFd::new(fd, PollFlags::OUT)),
+            false => (self.output.as_ref()).map(|fd| PollFd::new(fd, PollFlags::IN)),
         };
-        let mut fds = vec![wanted.ok_or_else(|| refused("the command is closed"))?];
+        let mut fds = vec![wanted.ok_or_else(|| refused("the connection is closed"))?];
         fds.extend((self.stderr.as_ref()).map(|fd| PollFd::new(fd, PollFlags::IN)));
         let moment = Timespec {
             tv_sec: 0,
@@ -682,14 +761,15 @@ impl<S: Fn() -> bool> Pipe<S> {
     }
 
     fn send(&mut self, mut bytes: &[u8]) -> io::Result<()> {
-        if let Some(stdin) = &self.stdin {
-            fcntl_setfl(stdin, OFlags::NONBLOCK)?;
+        // Of a socket this holds for reading too.
+        if let Some(input) = &self.input {
+            fcntl_setfl(input, OFlags::NONBLOCK)?;
         }
         while !bytes.is_empty() {
             if self.wait(true)?
-                && let Some(stdin) = &mut self.stdin
+                && let Some(input) = &mut self.input
             {
-                match stdin.write(bytes) {
+                match input.write(bytes) {
                     Ok(n) => bytes = &bytes[n..],
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(e) => return Err(e),
@@ -702,22 +782,31 @@ impl<S: Fn() -> bool> Pipe<S> {
 
 impl<S: Fn() -> bool> Read for Pipe<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        while !self.wait(false)? {}
-        let Some(stdout) = &mut self.stdout else {
-            return Ok(0);
-        };
-        let n = stdout.read(buf)?;
-        self.heard = Instant::now();
-        Ok(n)
+        loop {
+            if self.wait(false)?
+                && let Some(output) = &mut self.output
+            {
+                match output.read(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    read => {
+                        self.heard = Instant::now();
+                        return read;
+                    }
+                }
+            }
+        }
     }
 }
 
 impl<S> Drop for Pipe<S> {
     fn drop(&mut self) {
-        self.stdin = None;
-        self.stdout = None;
+        self.input = None;
+        self.output = None;
         self.stderr = None;
-        let pid = Pid::from_child(&self.child);
+        let Some(child) = &mut self.child else {
+            return;
+        };
+        let pid = Pid::from_child(child);
         // Not reaped yet, so that its number and that of its group stay its own.
         let ended = || {
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
@@ -740,6 +829,6 @@ impl<S> Drop for Pipe<S> {
         // Whatever it left behind in its group goes with it.
         let _ = kill_process_group(pid, Signal::KILL);
         let _ = kill_process(pid, Signal::KILL);
-        let _ = self.child.wait();
+        let _ = child.wait();
     }
 }

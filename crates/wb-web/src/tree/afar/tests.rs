@@ -40,7 +40,7 @@ struct Cache {
 impl Cache {
     fn new(limit: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let commands = BTreeMap::from([("box".to_owned(), vec!["false".to_owned()])]);
+        let commands = BTreeMap::from([("box".to_owned(), Way::Command(vec!["false".to_owned()]))]);
         let afar = Afar::with(dir.path(), commands, limit, IDLE, RETRY);
         Self { dir, afar }
     }
@@ -353,7 +353,8 @@ fn a_full_cache_forgets_whole_sessions_that_nobody_reads() {
     assert!(cache.take("a", &more).is_err());
 
     // The next run counts what is there, and forgets hosts that it does not know.
-    let commands = |host: &str| BTreeMap::from([(host.to_owned(), vec!["false".to_owned()])]);
+    let commands =
+        |host: &str| BTreeMap::from([(host.to_owned(), Way::Command(vec!["false".to_owned()]))]);
     let run = |host| Afar::with(cache.dir.path(), commands(host), LIMIT, IDLE, RETRY);
     let bytes = |afar: Afar| -> u64 { afar.shared.state().kept.values().map(|k| k.bytes).sum() };
     assert_eq!(bytes(run("box")), 3 * (3 * FILE_COST + (1 << 10)));
@@ -372,7 +373,8 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let script = format!("cd \"$0\"; echo \"$1 $2\" >> begun; {script}");
         let argv = ["bash", "-c", &script, dir.path().to_str().unwrap()];
-        let commands = BTreeMap::from([("box".into(), argv.map(String::from).to_vec())]);
+        let commands =
+            BTreeMap::from([("box".into(), Way::Command(argv.map(String::from).to_vec()))]);
         let afar = Afar::with(&dir.path().join("state"), commands, LIMIT, idle, retry);
         Self { dir, afar }
     }
@@ -487,7 +489,9 @@ fn a_lost_connection_is_told_and_begins_again() {
     fs::write(&broken, "").unwrap();
     host.stream(&[]);
     link(|link| link.stop = true);
-    host.until("lost", || host.look("test").notice == Some(UNREACHABLE));
+    host.until("lost", || {
+        host.look("test").notice == Some(MACHINE.unreachable)
+    });
     assert!(host.look("test").transcript.is_some());
     fs::remove_file(&broken).unwrap();
     host.stream(&[part(MAIN, 4, "two\n", false), line(&Frame::Ready)]);

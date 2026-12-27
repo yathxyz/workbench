@@ -46,6 +46,10 @@ impl Fixture {
         f
     }
 
+    pub(super) fn session(&self) -> ObservedSession {
+        self.registry.get(&self.id).unwrap()
+    }
+
     pub(super) fn register(&self, harness: &str, host: &str, agent: Option<&str>) {
         let mut payload = json!({"session_id":"test", "transcript_path":self.file,
             "hook_event_name":"UserPromptSubmit", "prompt":"observed only", "kind":"prompt", "text":"observed only"});
@@ -73,7 +77,7 @@ impl Fixture {
         let q = serde_json::from_value(query).unwrap();
         let answer = self
             .reader
-            .query(&self.registry, "here", &self.id, &q)
+            .query(&self.registry, "here", &self.session(), &q)
             .unwrap_or_else(|e| panic!("tree: {}", e.into_response().status()));
         serde_json::to_value(answer).unwrap()
     }
@@ -116,7 +120,7 @@ fn complete_records_only_and_replacement_invalidates_bodies() {
     };
     let error = f
         .reader
-        .query(&f.registry, "here", &f.id, &stale)
+        .query(&f.registry, "here", &f.session(), &stale)
         .err()
         .unwrap();
     assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
@@ -330,12 +334,6 @@ fn page_and_delta_windows_keep_the_turn_visible() {
 fn unregistered_remote_and_unreadable_sources_cannot_return_local_contents() {
     let mut f = Fixture::new("claude");
     f.add(owner("q", "local private text"));
-    let error = f
-        .reader
-        .query(&f.registry, "here", "unknown", &Query::default())
-        .err()
-        .unwrap();
-    assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
     f.register("claude", "away", None);
     f.id = id_of("away/claude/test");
     let remote = f.get(json!({}));
@@ -553,7 +551,7 @@ fn a_key_finds_its_entry_after_positions_moved() {
     let old = serde_json::from_value(json!({"around":4,"revision":before["revision"]})).unwrap();
     let error = f
         .reader
-        .query(&f.registry, "here", &f.id, &old)
+        .query(&f.registry, "here", &f.session(), &old)
         .err()
         .unwrap();
     assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
@@ -2284,7 +2282,11 @@ fn a_long_text_of_an_entry_comes_in_parts() {
     assert_eq!((text, &rest["next"]), (long, &Value::Null));
     for (field, offset) in [("output", 1), ("task", 0), ("changes.0", 0)] {
         let q = serde_json::from_value(ask(field, &json!(offset))).unwrap();
-        assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+        assert!(
+            f.reader
+                .query(&f.registry, "here", &f.session(), &q)
+                .is_err()
+        );
     }
 }
 
@@ -2343,7 +2345,11 @@ fn rows_come_by_their_ids_and_the_agent_says_what_can_be_done() {
     let many = ["1"; 3].join(",") + ",9";
     for bad in ["", "x", &many] {
         let q = serde_json::from_value(json!({"ids":bad})).unwrap();
-        assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+        assert!(
+            f.reader
+                .query(&f.registry, "here", &f.session(), &q)
+                .is_err()
+        );
     }
     assert_eq!(page["agent"]["harness"], "claude");
     assert_eq!(
