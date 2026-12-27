@@ -1226,7 +1226,12 @@
             "raw": true,
             "live": true
           },
-          "lacks": [],
+          "lacks": [
+            {
+              "what": "task",
+              "why": "The task of a helper is not saved in readable words."
+            }
+          ],
           "did": {
             "calls": 2,
             "runs": 0,

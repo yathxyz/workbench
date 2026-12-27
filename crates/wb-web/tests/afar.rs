@@ -4,15 +4,21 @@
 mod common;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{FakeHub, Req, WAIT, Web};
 use serde_json::{Value, json};
 use tokio::time::sleep;
+use wb_proto::hub::{AcpFacts, Activity, Kind, Summary};
 
+const EPOCH: u64 = 1_700_000_000_000;
 const TOLD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tree/told");
 const CLAUDE: &str = "claude/projects/-home-me-garden/ec634622-27da-4784-9d05-c6fe1cd141d2.jsonl";
 const CODEX: &str = "codex/sessions/2026/12/27/\
@@ -41,16 +47,88 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// In place of the worker's socket: each connection starts the sender with the folders of
+/// `home`, as nix/worker.py does.
+struct Worker {
+    socket: PathBuf,
+    /// The first line of each connection.
+    asked: Arc<Mutex<Vec<Value>>>,
+    streams: Arc<Mutex<Vec<UnixStream>>>,
+}
+
+impl Worker {
+    fn start(home: &Path) -> Self {
+        let socket = home.join("worker.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let asked = Arc::<Mutex<Vec<Value>>>::default();
+        let streams = Arc::<Mutex<Vec<UnixStream>>>::default();
+        let (told, all, home) = (asked.clone(), streams.clone(), home.to_owned());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = Vec::new();
+                while !line.ends_with(b"\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    line.extend(byte);
+                }
+                let asked: Value = serde_json::from_slice(&line).unwrap();
+                told.lock().unwrap().push(asked.clone());
+                // One that does not know the request hangs up without a word.
+                if home.join("old").exists() {
+                    continue;
+                }
+                all.lock().unwrap().push(stream.try_clone().unwrap());
+                let output = stream.try_clone().unwrap();
+                let mut sender = Command::new(env!("CARGO_BIN_EXE_wb-web"))
+                    .args([
+                        "send",
+                        asked["harness"].as_str().unwrap(),
+                        asked["session"].as_str().unwrap(),
+                    ])
+                    .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+                    .env("CODEX_HOME", home.join("codex"))
+                    .env("PI_CODING_AGENT_DIR", home.join("omp"))
+                    .stdin(OwnedFd::from(stream))
+                    .stdout(OwnedFd::from(output))
+                    .spawn()
+                    .unwrap();
+                std::thread::spawn(move || sender.wait());
+            }
+        });
+        Self {
+            socket,
+            asked,
+            streams,
+        }
+    }
+
+    fn hang_up(&self) {
+        for stream in self.streams.lock().unwrap().drain(..) {
+            stream.shutdown(Shutdown::Both).unwrap();
+        }
+    }
+
+    fn asked(&self) -> Vec<Value> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
 struct Machines {
     _hub: FakeHub,
     web: Web,
     api: SocketAddr,
     /// The other machine.
     laptop: tempfile::TempDir,
+    worker: Worker,
 }
 
 impl Machines {
     async fn start() -> Self {
+        Self::with(Vec::new()).await
+    }
+
+    async fn with(sessions: Vec<Summary>) -> Self {
         let laptop = tempfile::tempdir().unwrap();
         let there = laptop.path();
         copy(Path::new(TOLD), there);
@@ -71,9 +149,12 @@ impl Machines {
             "there": {"tokenFile": token("3"), "scopes": ["events"], "host": "laptop"},
         });
         let hub = FakeHub::start();
+        hub.set_sessions(sessions);
+        let worker = Worker::start(there);
         let web = Web::start_with(&hub.path, |cfg| {
             cfg["api"] = json!({"listen": "127.0.0.2:0", "clients": clients});
             cfg["readCommands"] = json!({"laptop": command});
+            cfg["workerSocket"] = json!(worker.socket);
         });
         let api = web.api_addr().await;
         Self {
@@ -81,6 +162,7 @@ impl Machines {
             web,
             api,
             laptop,
+            worker,
         }
     }
 
@@ -139,7 +221,7 @@ impl Machines {
         begun.unwrap_or_default().lines().count()
     }
 
-    fn cached(&self, harness: &str) -> Vec<PathBuf> {
+    fn cached(&self, host: &str, harness: &str) -> Vec<PathBuf> {
         fn below(dir: &Path, all: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(dir).unwrap().flatten() {
                 match entry.file_type().unwrap().is_dir() {
@@ -149,7 +231,13 @@ impl Machines {
             }
         }
         let mut all = Vec::new();
-        let dir = self.web.dir.path().join("state/afar/laptop").join(harness);
+        let dir = self
+            .web
+            .dir
+            .path()
+            .join("state/afar")
+            .join(host)
+            .join(harness);
         below(&dir, &mut all);
         all.sort();
         all
@@ -192,7 +280,7 @@ async fn a_session_of_another_machine_reads_like_one_of_this() {
     assert!(far_helper["total"].as_u64().unwrap() > 3);
     assert_eq!(far_helper["nodes"], near_helper["nodes"]);
     assert_eq!(m.begun(), 1);
-    assert_eq!(m.cached("claude").len(), 3);
+    assert_eq!(m.cached("laptop", "claude").len(), 3);
 
     // It is of the other machine all the same.
     let body = json!({"node": page["nodes"][0]["key"], "revision": page["revision"],
@@ -203,13 +291,172 @@ async fn a_session_of_another_machine_reads_like_one_of_this() {
     assert!(refused.json().to_string().contains("another machine"));
 }
 
+/// A session of the hub whose agent runs as the worker and names it `id`.
+fn worker_session(sid: &str, agent: &str, id: Option<&str>) -> Summary {
+    Summary {
+        sid: sid.into(),
+        kind: Kind::Acp,
+        host: "testhost".into(),
+        created_at: EPOCH,
+        updated_at: EPOCH + 1,
+        alive: true,
+        viewers: 0,
+        cwd: "/var/lib/wb-agent/work/".to_owned() + sid,
+        fault: None,
+        pty: None,
+        acp: Some(AcpFacts {
+            agent: agent.into(),
+            agent_session_id: id.map(str::to_owned),
+            revivable: false,
+            activity: Activity::None,
+            pending: Vec::new(),
+            last: None,
+            head_seq: 3,
+            seen_seq: 0,
+            title: Some("The garden".into()),
+            brief: None,
+            mode_id: None,
+            config_options: None,
+            managed_worktree: None,
+            worker_clone: Some(true),
+            task: None,
+            policy: None,
+        }),
+    }
+}
+
+const CLAUDE_ID: &str = "ec634622-27da-4784-9d05-c6fe1cd141d2";
+const OMP_ID: &str = "01a2b847-a1ac-75a5-a6e7-d545f411df9f";
+
+#[tokio::test]
+async fn a_session_of_the_worker_reads_by_its_sid() {
+    let work = |sid| worker_session(sid, "claude", Some(CLAUDE_ID));
+    let mut busy = work("busy");
+    busy.acp.as_mut().unwrap().activity = Activity::Turn;
+    let mut over = work("over");
+    over.alive = false;
+    let mut own = work("own");
+    own.acp.as_mut().unwrap().worker_clone = Some(false);
+    let mut old = work("old");
+    old.acp.as_mut().unwrap().worker_clone = None;
+    let new = worker_session("new", "claude", None);
+    let like_a_record = work("o_0123456789abcdef");
+    let m = Machines::with(vec![work("w"), busy, over, own, old, new, like_a_record]).await;
+    m.web.wait_hub("up").await;
+    // This user has a session of the same ID.
+    copy(&Path::new(TOLD).join("claude"), m.web.dir.path());
+    let file = CLAUDE.strip_prefix("claude/").unwrap();
+    let near = m.report("2", "claude", &m.web.dir.path().join(file)).await;
+    let same = m.tree(&near, "?limit=256").await;
+
+    let page = m.until("w", "whole", whole).await;
+    assert_eq!(page["total"], same["total"]);
+    let agent = &page["agent"];
+    assert_eq!(
+        (&agent["observed"], &agent["name"], &agent["state"]),
+        (&json!("w"), &json!("The garden"), &json!("idle"))
+    );
+    assert_eq!(
+        agent["can"],
+        json!({"message": true, "fork": "its agent runs as another user",
+               "raw": true, "live": true})
+    );
+    assert_eq!(agent["lacks"], same["agent"]["lacks"]);
+    let request = json!({"op": "send", "harness": "claude", "session": CLAUDE_ID});
+    assert_eq!(m.worker.asked(), [request]);
+    assert_eq!(m.cached("@worker", "claude").len(), 3);
+    let number = agent["number"].as_str().unwrap();
+    assert_eq!(m.tree(number, "").await["agent"]["observed"], "w");
+
+    // A record that shares the number, though its agent is another one.
+    let shared = json!({"harness": "claude", "wbSession": "w", "payload": {
+        "session_id": "another", "hook_event_name": "UserPromptSubmit", "prompt": "x"}});
+    let sent = m.req("POST", "/v1/events", "2").body(shared.to_string());
+    assert_eq!(sent.send().await.status, 204);
+    let list = m.req("GET", "/v1/observed", "1").send().await.json();
+    let mut sessions = list["sessions"].as_array().unwrap().iter();
+    let other = sessions.find(|s| s["sessionId"] == "another").unwrap();
+    assert_eq!(other["number"], number);
+    let path = format!("/v1/observed/{number}/tree");
+    assert_eq!(m.req("GET", &path, "1").send().await.status, 404);
+    assert_eq!(m.tree("w", "").await["agent"]["observed"], "w");
+
+    // Its helpers have no record, and lead back to the session.
+    assert!(!page["nodes"].to_string().contains("\"observed\""));
+    let helper = m.tree("w", "?agent=a4b88a2ef366b3dad").await;
+    assert!(helper["total"].as_u64().unwrap() > 3);
+    let agent = &helper["agent"];
+    let step = json!([{"name": "The garden", "observed": "w"}]);
+    assert_eq!((&agent["trail"], &agent["state"]), (&step, &json!("done")));
+    assert_eq!(agent["can"]["message"], "nothing was reported of it");
+    let found = m.tree("w", "?find=readme&in=all").await;
+    assert!(!found["hits"].as_array().unwrap().is_empty());
+
+    // What the hub says of a session counts, not what its files look like.
+    for (sid, state, why) in [
+        ("busy", "running", "a turn is running"),
+        ("over", "exited", "it has ended"),
+        ("new", "idle", "it has not started yet"),
+    ] {
+        let agent = &m.tree(sid, "").await["agent"];
+        assert_eq!(agent["state"], state, "{sid}");
+        assert_eq!(agent["can"]["message"], why, "{sid}");
+    }
+    for id in ["own", "old", "o_0123456789abcdef", "nothing", "999"] {
+        let path = format!("/v1/observed/{id}/tree");
+        assert_eq!(m.req("GET", &path, "1").send().await.status, 404, "{id}");
+    }
+    assert_eq!(m.worker.asked().len(), 1);
+    let info = m.req("GET", "/v1/info", "1").send().await.json();
+    assert_eq!(info["clones"], true);
+}
+
+#[tokio::test]
+async fn a_worker_that_does_not_answer_is_told_in_words() {
+    let work = |sid, agent, id| worker_session(sid, agent, Some(id));
+    let m = Machines::with(vec![
+        work("w", "claude", CLAUDE_ID),
+        work("later", "omp", OMP_ID),
+        work("other", "gemini", "a"),
+        work("odd", "claude", "../a"),
+    ])
+    .await;
+    m.web.wait_hub("up").await;
+    m.until("w", "whole", whole).await;
+
+    // As a worker from before the request does.
+    fs::write(m.laptop.path().join("old"), "").unwrap();
+    m.worker.hang_up();
+    let lost = "Its files cannot be reached. Showing what was read before.";
+    let page = m.until("w", "lost", |page| page["notice"] == lost).await;
+    assert!(page["total"].as_u64().unwrap() > 20);
+    assert_eq!(page["agent"]["can"]["live"], "nothing is sent of it now");
+    let nothing = "History is not available here. Showing recent observed activity.";
+    for (sid, nothing) in [
+        ("later", "Its files cannot be reached."),
+        ("other", nothing),
+        ("odd", nothing),
+    ] {
+        let page = m.until(sid, "told", |page| page["notice"] == nothing).await;
+        let can = &page["agent"]["can"];
+        assert_eq!(can["fork"], "its history is not available here", "{sid}");
+        assert_eq!(can["message"], true, "{sid}");
+    }
+    let asked = m.worker.asked();
+    assert!(
+        !asked
+            .iter()
+            .any(|a| a["harness"] == "gemini" || a["session"] == "../a")
+    );
+}
+
 #[tokio::test]
 async fn a_codex_thread_comes_with_its_helpers() {
     let m = Machines::start().await;
     let id = m.report("3", "codex", &m.laptop.path().join(CODEX)).await;
     let page = m.until(&id, "whole", whole).await;
     assert!(page["total"].as_u64().unwrap() > 20, "{page:#}");
-    assert_eq!(m.cached("codex").len(), 2);
+    assert_eq!(m.cached("laptop", "codex").len(), 2);
     let helper = m
         .tree(&id, "?agent=01a2b84d-506e-7f31-bc6e-2ef5bf12d9e5")
         .await;
@@ -224,7 +471,7 @@ async fn it_grows_while_it_is_read_and_stays_when_its_machine_is_gone() {
     let id = m.report("3", "omp", &file).await;
     let page = m.until(&id, "whole", whole).await;
     // Two files: omp's own list of changes is not sent.
-    let cached = m.cached("omp");
+    let cached = m.cached("laptop", "omp");
     assert_eq!(cached.len(), 2, "{cached:?}");
     let helper = m.tree(&id, "?agent=Readme").await;
     assert!(helper["total"].as_u64().unwrap() > 3);
@@ -296,7 +543,7 @@ async fn without_a_way_there_the_last_events_show() {
     let m = Machines::start().await;
     fs::write(m.laptop.path().join("away"), "").unwrap();
     let id = m.report("3", "claude", &m.laptop.path().join(CLAUDE)).await;
-    let present = "History is not available here. Showing recent observed activity.";
+    let present = "Its machine cannot be reached. Showing recent observed activity.";
     let page = m.until(&id, "told", |page| page["notice"] == present).await;
     assert!(says(&page, "last words"));
     let log = m.web.wait_log("no route to laptop", 1).await;

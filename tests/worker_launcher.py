@@ -1,4 +1,4 @@
-"""Header framing, allowlists and fd-based cwd confinement for the worker launcher."""
+"""Header framing, allowlists, fd-based cwd confinement and the sender of the worker launcher."""
 
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -119,6 +119,57 @@ class AgentCommand(unittest.TestCase):
         (self.outside / "s-42").mkdir()
         with self.assertRaises((ValueError, OSError)):
             worker.open_cwd(str(self.root), str(self.cwd))
+
+
+class SendCommand(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {
+            "web": "/web/wb-web", "env": {"PATH": "/worker/bin", "CODEX_HOME": "/var/lib/worker/codex"},
+            "agents": {"claude": {"argv": ["/agent"], "env": {"CLAUDE_CONFIG_DIR": "/var/lib/worker/claude",
+                                                             "TOKEN": "secret"}}},
+        }
+        self.header = {"op": "send", "harness": "claude", "session": "0a-b_c.d"}
+        self.home = {"HOME": "/var/lib/worker", "USER": "worker", "LOGNAME": "worker"}
+        env = patch.dict(os.environ, self.home | {"PATH": "/owner"}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_starts_only_the_configured_sender(self):
+        for harness, folder in (("claude", {"CLAUDE_CONFIG_DIR": "/var/lib/worker/claude"}),
+                                ("codex", {"CODEX_HOME": "/var/lib/worker/codex"}), ("omp", {})):
+            argv, env = worker.send_command(self.cfg, self.header | {"harness": harness})
+            self.assertEqual(argv, ["/web/wb-web", "send", harness, "0a-b_c.d"])
+            self.assertEqual(env, self.home | folder)
+
+    def test_refuses_anything_but_a_known_harness_and_an_id(self):
+        for bad in ({"harness": "stub"}, {"harness": "../claude"}, {"harness": ["claude"]}, {"harness": None},
+                    {"session": ""}, {"session": "-a"}, {"session": "."}, {"session": ".."}, {"session": "a/b"},
+                    {"session": "a b"}, {"session": "a\n"}, {"session": "a\0"}, {"session": "a" * 129},
+                    {"session": 1}, {"path": "/etc/passwd"}, {"env": []}):
+            with self.subTest(change=bad), self.assertRaises(ValueError):
+                worker.send_command(self.cfg, self.header | bad)
+        for key in self.header:
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                worker.send_command(self.cfg, {k: v for k, v in self.header.items() if k != key})
+
+    def test_the_sender_has_the_connection_to_itself(self):
+        web, launcher = socket.socketpair()
+        with web, launcher, patch.object(os, "execve") as execve, patch.object(worker.signal, "signal"):
+            web.sendall(b"{}\n")
+            worker.run_child(self.cfg, self.header, launcher)
+            execve.assert_called_once()
+            self.assertEqual(launcher.recv(3), b"{}\n")
+            web.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                web.recv(1)
+
+    def test_a_refusal_is_told_and_starts_nothing(self):
+        web, launcher = socket.socketpair()
+        with web, launcher, patch.object(os, "execve") as execve:
+            with self.assertRaises(ValueError):
+                worker.run_child(self.cfg, self.header | {"harness": "stub"}, launcher)
+            self.assertEqual(worker.read_header(web), {"error": "unknown harness"})
+            execve.assert_not_called()
 
 
 if __name__ == "__main__":

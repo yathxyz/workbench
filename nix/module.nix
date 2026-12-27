@@ -99,6 +99,8 @@ let
     agents = agentCommands;
     env = hubEnv // childEnv worker workerHome;
     shell = "/run/current-system/sw/bin/bash";
+    # Sends the files of a session to the web, which cannot open this user's home.
+    web = "${frontBin}/wb-web";
   };
 
   allShellPaths = lib.concatMap (s: s.paths) (lib.attrValues cfg.shells);
@@ -178,6 +180,7 @@ let
     // lib.optionalAttrs (cfg.readCommands != { }) {
       inherit (cfg) readCommands;
     }
+    // lib.optionalAttrs workerEnabled { inherit workerSocket; }
     // lib.optionalAttrs brainEnabled {
       brain = {
         inherit (cfg.brain) url;
@@ -364,6 +367,8 @@ in
         unit; the hub stays on `package`, since restarting it ends every session. The module
         resets the profile to this flake's own release whenever the profile is older, so the web is never
         older than the hub. `package` and `webPackage` must then be the flake's defaults.
+        With `agentUser` it must not lie in a home: the worker runs wb-web from it too, to send the
+        history of its sessions, and sees no home but its own.
       '';
     };
 
@@ -1142,7 +1147,8 @@ in
       socketConfig = {
         ListenStream = workerSocket;
         Accept = true;
-        # systemd owns the parent; only the hub UID (not everyone in its primary group) may connect.
+        # systemd owns the parent; only the UID of the hub and the web (not everyone in its
+        # primary group) may connect.
         DirectoryMode = "0755";
         SocketUser = cfg.user;
         SocketMode = "0600";

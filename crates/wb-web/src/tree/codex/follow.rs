@@ -9,6 +9,7 @@ use super::super::index::{Index, Location};
 use super::super::record::{Block, PARENT_TASK, key, local, near, time};
 use super::super::{Did, Kind, Node};
 use super::files::began;
+use super::usage::{Info, Responses};
 use super::{Tie, blocks, rests};
 
 /// How many calls are kept to find what is told of them later.
@@ -40,16 +41,6 @@ struct Told<'a> {
     info: Option<Info>,
 }
 
-#[derive(Deserialize)]
-struct Info {
-    last_token_usage: Option<Usage>,
-}
-
-#[derive(Deserialize)]
-struct Usage {
-    total_tokens: Option<u64>,
-}
-
 /// What is known of the thread so far.
 #[derive(Default)]
 pub(in super::super) struct Thread {
@@ -70,6 +61,7 @@ pub(in super::super) struct Thread {
     used: Option<u64>,
     /// The compaction after which that was not counted yet.
     compacted: Option<usize>,
+    pub responses: Responses,
     /// The turn that runs, and the prompt of each one.
     turn: Box<str>,
     /// That turn is over.
@@ -193,10 +185,8 @@ impl Index {
         };
         match (brief.kind, brief.payload.kind) {
             ("event_msg", "token_count") => {
-                if !self.thread.before(brief.ordinal) {
-                    let last = brief.payload.info.and_then(|info| info.last_token_usage);
-                    self.used(last.and_then(|last| last.total_tokens));
-                }
+                let copy = self.thread.before(brief.ordinal);
+                self.used(brief.payload.info, copy);
                 true
             }
             // The same words stand in the model's own form.
@@ -205,8 +195,16 @@ impl Index {
         }
     }
 
-    /// Notes how much the model had in front of it.
-    fn used(&mut self, tokens: Option<u64>) {
+    /// Notes how much the model had in front of it, unless that is a `copy` from the parent.
+    fn used(&mut self, info: Option<Info>, copy: bool) {
+        let Some(info) = info else {
+            return;
+        };
+        self.thread.responses.count(&info, copy);
+        if copy {
+            return;
+        }
+        let tokens = info.last_token_usage.and_then(|last| last.total_tokens);
         self.thread.used = tokens.or(self.thread.used);
         if tokens.is_some()
             && let Some(note) = self.thread.compacted.take()
@@ -226,7 +224,11 @@ impl Index {
             }
             return self.thread.begins(p);
         }
-        if self.thread.inherits(row) {
+        let copy = self.thread.inherits(row);
+        if p["type"] == "token_count" {
+            return self.used(Info::deserialize(&p["info"]).ok(), copy);
+        }
+        if copy {
             return;
         }
         if row["type"] == "turn_context" {
@@ -235,11 +237,11 @@ impl Index {
             }
             return;
         }
-        if p["type"] == "token_count" {
-            let used = &p["info"]["last_token_usage"]["total_tokens"];
-            return self.used(used.as_u64());
+        if p["type"] == "thread_rolled_back" {
+            return self.thread.responses.cut(self.rows.len() + 1);
         }
         if p["type"] == "task_started" {
+            self.thread.responses.begin();
             self.thread.turn = p["turn_id"].as_str().unwrap_or_default().into();
             self.thread.rested = false;
         }
@@ -328,6 +330,9 @@ impl Index {
                 self.thread.step = Some(self.rows.len() + 1);
             }
             self.thread.back |= late;
+            if !late {
+                self.thread.responses.row(self.rows.len() + 1, new);
+            }
             node.step = self.thread.step;
         }
         node
@@ -338,6 +343,7 @@ impl Index {
             self.thought[usize::from(part.silent())] = true;
         }
         if part.silent() {
+            self.thread.responses.unseen();
             return;
         }
         if part.kind == Kind::Turn && self.thread.spoken {
@@ -356,8 +362,10 @@ impl Index {
                 ..Did::default()
             }));
             self.thread.step = None;
+            self.thread.responses.begin();
         }
         if part.note == Some("compaction") {
+            self.thread.responses.cut(self.rows.len() + 1);
             node.tokens = Some([self.thread.used, None]);
             self.thread.compacted = Some(self.rows.len() + 1);
         }
@@ -447,7 +455,13 @@ impl Index {
         let Some(&last) = all.last() else {
             return;
         };
-        let row = self.thread.calls[last].row;
+        let call = &self.thread.calls[last];
+        let row = call.row;
+        // Codex marks no error in what it answers in words.
+        if call.tie.json && !call.told && !tie.json && !part.stopped && !part.text.trim().is_empty()
+        {
+            (part.error, part.label) = (true, "Failed");
+        }
         if let Some(worker) = tie
             .worker
             .filter(|_| self.rows[row - 1].does == Some("helper"))

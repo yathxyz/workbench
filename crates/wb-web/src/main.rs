@@ -325,7 +325,8 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         .transpose()?;
     let (stop, shutdown) = watch::channel(false);
     let brain = cfg.brain.as_ref().map(brain::Brain::new);
-    let afar = tree::Afar::new(&cfg.state_dir, std::mem::take(&mut cfg.read_commands));
+    let commands = std::mem::take(&mut cfg.read_commands);
+    let afar = tree::Afar::new(&cfg.state_dir, commands, cfg.worker_socket.clone());
     let app = Arc::new(App {
         cfg,
         floor,

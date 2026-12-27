@@ -30,6 +30,8 @@ pub(super) struct Block<'a> {
     pub error: bool,
     /// Of a result: the owner stopped or refused the call, which is no failure.
     pub stopped: bool,
+    /// Its words are saved, but only for the model: encrypted.
+    pub sealed: bool,
     /// Of a note: which one ([`Node::note`]).
     pub note: Option<&'static str>,
     pub files: Vec<String>,
@@ -51,6 +53,7 @@ impl<'a> Block<'a> {
             call: None,
             error: kind == Kind::Error,
             stopped: false,
+            sealed: false,
             note: None,
             files: Vec::new(),
             lines: None,
@@ -375,7 +378,8 @@ pub(super) fn purpose<'a>(call: &'a Value, input: &'a Value) -> Option<&'a str> 
 
 /// What a call does, on one line, with the paths below `cwd` as they are from there.
 pub(crate) fn headline(name: &str, input: &Value, cwd: &str) -> String {
-    local(&says(name, input), does(name, input), cwd)
+    codex::reported(name, input, cwd)
+        .unwrap_or_else(|| local(&says(name, input), does(name, input), cwd))
 }
 
 /// The line of a call in a session that started in `cwd`.
@@ -658,6 +662,10 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             let facts = &row["compactMetadata"];
             let tokens = ["preTokens", "postTokens"].map(|f| facts[f].as_u64());
             return vec![Block::compaction(output(&row["content"]), tokens)];
+        }
+        // What Workbench's extension of omp gave the agent. Other programs' notes stay hidden.
+        Some("custom_message") if row["customType"] == "workbench-message" => {
+            return vec![Block::note("context", "Context", output(&row["content"]))];
         }
         Some("compaction") => {
             let tokens = ["tokensBefore", "tokensAfter"].map(|f| row[f].as_u64());

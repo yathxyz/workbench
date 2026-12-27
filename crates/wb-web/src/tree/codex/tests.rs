@@ -1331,13 +1331,197 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
     }
 }
 
+/// What `?context=` says at a row.
+fn context(f: &Fixture, row: usize) -> Value {
+    f.get(json!({"context": row, "revision": f.get(json!({}))["revision"]}))
+}
+
+/// The tokens at each row, as the row that they are of and what it was given and gave.
+fn spent(f: &Fixture) -> Vec<Option<[u64; 3]>> {
+    let rows = 1..=f.get(json!({}))["total"].as_u64().unwrap() as usize;
+    let tokens = rows.map(|row| context(f, row)["tokens"].take());
+    let all = tokens.map(|t| Some(["node", "input", "output"].map(|name| t[name].as_u64())));
+    all.map(|t| t.and_then(|[node, input, output]| Some([node?, input?, output?])))
+        .collect()
+}
+
+/// The number of a request, of which all together used `total`.
+fn count(total: u64, input: u64, output: u64) -> Value {
+    let last = json!({"input_tokens": input, "cached_input_tokens": input / 2,
+        "output_tokens": output, "reasoning_output_tokens": 1, "total_tokens": input + output});
+    let info = json!({"total_token_usage": {"total_tokens": total}, "last_token_usage": last});
+    event(json!({"type": "token_count", "info": info, "rate_limits": null}))
+}
+
 #[test]
 fn what_the_model_had_is_not_worked_out() {
-    let f = new(&[meta(json!({})), asks("Go."), says("Yes.")]);
-    let context = f.get(json!({"context": 2, "revision": f.get(json!({}))["revision"]}));
+    let f = new(&[meta(json!({})), asks("Go."), says("Yes."), count(12, 10, 2)]);
+    let answer = context(&f, 2);
     let why = "it is not worked out for sessions of its kind";
-    assert_eq!(context["unknown"], why);
-    assert_eq!(context["fork"]["possible"], false);
+    assert_eq!(answer["unknown"], why);
+    assert_eq!(answer["fork"]["possible"], false);
+    assert_eq!(
+        answer["tokens"],
+        json!({"input": 10, "output": 2, "node": 2})
+    );
+    assert_eq!(
+        (&answer["before"], &answer["total"]),
+        (&json!(false), &json!(0))
+    );
+    assert_eq!(context(&f, 1)["before"], true);
+}
+
+#[test]
+fn a_response_has_the_tokens_of_its_own_request() {
+    let f = new(&[
+        meta(json!({})),
+        turn("task_started", "one"),
+        asks("Go."),
+        says("I look."),
+        function("a", "shell", json!({"command": ["ls"]})),
+        // The limits changed, not what was used.
+        count(0, 0, 0),
+        output("a", "x"),
+        count(110, 100, 10),
+        count(110, 100, 10),
+        says("There is x."),
+        count(110, 100, 10),
+        count(235, 120, 5),
+        turn("task_complete", "one"),
+        turn("task_started", "two"),
+        count(235, 120, 5),
+        asks("And y?"),
+        says("No."),
+    ]);
+    let (first, second) = (Some([3, 100, 10]), Some([5, 120, 5]));
+    // At a prompt it is what was before it, elsewhere what the response there had.
+    let mut all = vec![None, first, first, first, second, second, None];
+    assert_eq!(spent(&f), all);
+    f.add(count(375, 130, 10));
+    all[6] = Some([7, 130, 10]);
+    assert_eq!(spent(&f), all);
+}
+
+#[test]
+fn a_number_that_may_be_of_another_request_is_left_out() {
+    let begin = || vec![meta(json!({})), turn("task_started", "one"), asks("Go.")];
+    let spent = |more: &[Value]| spent(&new(&[&begin()[..], more].concat()));
+    let call = |id: &str| function(id, "shell", json!({"command": [id]}));
+    let sealed = || line("response_item", json!({"type": "reasoning", "summary": []}));
+
+    // A request between the two was not told.
+    let gap = spent(&[
+        says("A"),
+        count(500, 100, 10),
+        call("a"),
+        count(620, 110, 10),
+    ]);
+    assert_eq!(gap, [None, None, Some([3, 110, 10])]);
+    // The turn ended before the number came, and what came then is of the next one.
+    let stopped = spent(&[
+        says("A"),
+        turn("turn_aborted", "one"),
+        turn("task_started", "two"),
+        count(110, 100, 10),
+        asks("Again."),
+        says("B"),
+        count(230, 110, 10),
+    ]);
+    assert_eq!(stopped, [None, None, None, None, Some([5, 110, 10])]);
+    // Each number stands before its response.
+    let early = [
+        count(110, 100, 10),
+        call("a"),
+        output("a", "x"),
+        count(230, 110, 10),
+        says("B"),
+        turn("task_complete", "one"),
+    ];
+    assert_eq!(spent(&early), [None; 4]);
+    // The number is of thinking that nobody can read.
+    let unseen = [
+        says("A"),
+        count(110, 100, 10),
+        sealed(),
+        count(230, 110, 10),
+        sealed(),
+        says("B"),
+        count(360, 120, 10),
+    ];
+    let a = Some([2, 100, 10]);
+    assert_eq!(spent(&unseen), [None, a, Some([3, 120, 10])]);
+    // One that is only estimated, one without its parts, and one of an unusual form.
+    for last in [
+        json!({"input_tokens": 0, "output_tokens": 0, "total_tokens": 110}),
+        json!({"total_tokens": 110}),
+        json!({"input_tokens": "100", "output_tokens": 10, "total_tokens": 110}),
+    ] {
+        let info = json!({"total_token_usage": {"total_tokens": 110}, "last_token_usage": last});
+        let odd = event(json!({"type": "token_count", "info": info}));
+        assert_eq!(spent(&[says("A"), odd]), [None, None]);
+    }
+}
+
+#[test]
+fn a_compaction_or_a_step_back_ends_what_the_last_number_says() {
+    let f = new(&[
+        meta(json!({})),
+        asks("Go."),
+        says("A"),
+        count(110, 100, 10),
+        line("compacted", json!({"message": "All is dry."})),
+        asks("On."),
+        says("B"),
+        count(150, 30, 10),
+        event(json!({"type": "thread_rolled_back", "num_turns": 1})),
+        asks("Or so."),
+        says("C"),
+        count(200, 40, 10),
+    ]);
+    let (a, b, c) = (Some([2, 100, 10]), Some([5, 30, 10]), Some([7, 40, 10]));
+    assert_eq!(spent(&f), [None, a, None, None, b, None, c]);
+}
+
+#[test]
+fn a_helper_has_none_of_its_parents_tokens() {
+    let f = new(&[meta(json!({"subagent_history_start_ordinal": 3,
+            "parent_thread_id": "p", "multi_agent_version": "v2"}))]);
+    let copied = [asks("Go."), says("Mine."), count(110, 100, 10)];
+    let own = [says("I dig."), count(110, 100, 10), count(230, 110, 10)];
+    for (n, mut row) in copied.into_iter().chain(own).enumerate() {
+        row["ordinal"] = json!(n);
+        f.add(row);
+    }
+    assert_eq!(rows(&f), ["message Assistant: I dig."]);
+    assert_eq!(spent(&f), [Some([1, 110, 10])]);
+}
+
+/// Codex also writes the number of each request with the response's own id. That record is
+/// not read, as only the newest versions have it; here both must say the same.
+#[test]
+fn the_recorded_session_has_the_tokens_of_every_response() {
+    let f = told("codex");
+    let spent = spent(&f);
+    let steps: Vec<_> = (f.get(json!({"limit": 256}))["nodes"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .filter(|n| n["step"] == n["id"])
+    .map(|n| spent[n["id"].as_u64().unwrap() as usize - 1])
+    .collect();
+    let file = fs::read_to_string(&f.file).unwrap();
+    let requests = (file.lines()).filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let mut requests: Vec<_> = requests
+        .filter(|r| r["type"] == "token_usage_record")
+        .map(|r| ["input_tokens", "output_tokens"].map(|n| r["payload"]["usage"][n].as_u64()))
+        .collect();
+    // The one that wrote the summary has no row.
+    requests.remove(10);
+    let steps: Vec<_> = (steps.iter().flatten())
+        .map(|[_, input, output]| [Some(*input), Some(*output)])
+        .collect();
+    assert_eq!(steps, requests);
+    assert!(steps.len() > 11);
 }
 
 #[test]
@@ -1582,4 +1766,187 @@ fn measure_a_very_large_thread() {
         let total = f.get(json!({}))["total"].clone();
         println!("{total} rows, first page in {} ms", spent() - start);
     }
+}
+
+#[test]
+fn a_report_says_of_a_call_to_another_agent_what_the_tree_says() {
+    let calls = [
+        ("wait_agent", json!({}), "Wait for work in the background"),
+        (
+            "wait_agent",
+            json!({"timeout_ms": 9}),
+            "Wait for work in the background",
+        ),
+        (
+            "spawn_agent",
+            json!({"task_name": "dig", "message": "Dig the bed"}),
+            "dig",
+        ),
+        (
+            "send_message",
+            json!({"target": "/root/dig", "message": "Dig deeper\nplease"}),
+            "to dig: Dig deeper",
+        ),
+        (
+            "followup_task",
+            json!({"target": "dig", "message": "Look in /home/me/garden/a"}),
+            "to dig: Look in a",
+        ),
+        (
+            "interrupt_agent",
+            json!({"target": "/root/dig"}),
+            "target: /root/dig",
+        ),
+        ("list_agents", json!({}), "list_agents"),
+    ];
+    for (name, input, says) in calls {
+        let mut row = function("c", name, input.clone());
+        row["payload"]["namespace"] = json!("collaboration");
+        let page = new(&[meta(json!({})), asks("Go"), row]).get(json!({}));
+        let node = &page["nodes"][1];
+        let shown = [&node["summary"], &node["label"]];
+        let shown = shown
+            .iter()
+            .find_map(|v| v.as_str().filter(|s| !s.is_empty()));
+        assert_eq!(shown, Some(says), "{name}");
+        let name = format!("collaboration{name}");
+        assert_eq!(record::headline(&name, &input, "/home/me/garden"), says);
+    }
+    // A report has the words also where they are encrypted, and does not say so.
+    let sealed = json!({"target": "/root/dig", "message": "gAAAAABnmade_up-words=="});
+    assert_eq!(
+        record::headline("collaborationsend_message", &sealed, ""),
+        "to dig"
+    );
+}
+
+#[test]
+fn a_call_to_another_agent_that_was_refused_has_failed() {
+    let call = |id: &str, name: &str, input: Value| {
+        let mut row = function(id, name, input);
+        row["payload"]["namespace"] = json!("collaboration");
+        row
+    };
+    let dig = || json!({"task_name": "dig", "message": "Dig"});
+    let to = || json!({"target": "/root/dig", "message": "Dig"});
+    let did = |id: &str, kind: &str| {
+        item(json!({"type": "SubAgentActivity", "id": id, "kind": kind,
+                    "agent_thread_id": CHILD, "agent_path": "/root/dig"}))
+    };
+    let f = new(&[
+        meta(json!({})),
+        asks("Go"),
+        call("a", "spawn_agent", dig()),
+        did("a", "started"),
+        output("a", r#"{"task_name":"/root/dig"}"#),
+        call("b", "spawn_agent", dig()),
+        output("b", "agent path `/root/dig` already exists"),
+        call("c", "send_message", to()),
+        did("c", "interacted"),
+        output("c", ""),
+        call("d", "followup_task", to()),
+        output("d", "no agent with this name"),
+        call("e", "interrupt_agent", to()),
+        output("e", r#"{"previous_status":"running"}"#),
+        // A hook of the owner's can put words in the place of the answer.
+        call("f", "send_message", to()),
+        did("f", "interacted"),
+        output("f", "Be brief."),
+        // Words are no sign here: Codex does not tell when this one is done.
+        call("g", "wait_agent", json!({})),
+        output("g", "Look at the garden."),
+        // It is not known how others answer.
+        function("h", "spawn_agent", dig()),
+        output("h", "It runs"),
+        call("i", "send_message", to()),
+        output("i", "aborted by user after 1.0s"),
+    ]);
+    let page = f.get(json!({"limit": 256}));
+    let nodes = page["nodes"].as_array().unwrap();
+    let calls = nodes.iter().filter(|n| n["kind"] == "tool");
+    let states: Vec<&str> = calls.map(|n| n["state"].as_str().unwrap()).collect();
+    assert_eq!(
+        states,
+        [
+            "done", "failed", "done", "failed", "done", "done", "done", "done", "stopped"
+        ]
+    );
+    let answers = nodes.iter().filter(|n| n["error"] == true);
+    let answers: Vec<_> = answers.map(|n| (&n["label"], &n["summary"])).collect();
+    assert_eq!(
+        answers,
+        [
+            (
+                &json!("Failed"),
+                &json!("agent path `/root/dig` already exists")
+            ),
+            (&json!("Failed"), &json!("no agent with this name"))
+        ]
+    );
+    assert_eq!(nodes[0]["errors"], 2);
+    assert_eq!(nodes[0]["did"]["failed"], 2);
+}
+
+#[test]
+fn what_is_there_only_encrypted_is_named_once_it_is_there() {
+    let f = new(&[meta(json!({})), asks("Go")]);
+    let lacks = |f: &Fixture| f.get(json!({}))["agent"]["lacks"].clone();
+    let task =
+        json!({"what": "task", "why": "The task of a helper is not saved in readable words."});
+    let summary = json!({"what": "compaction",
+                         "why": "The summary of a compaction is not saved in readable words."});
+    // Words that can be read, words that are not there, and a message that is no task.
+    let sealed = |id: &str, name: &str, input: Value| {
+        let mut row = function(id, name, input);
+        row["payload"]["encrypted_function_args"] = json!(["message"]);
+        row
+    };
+    f.add(function(
+        "a",
+        "spawn_agent",
+        json!({"task_name": "dig", "message": "Dig"}),
+    ));
+    f.add(sealed(
+        "b",
+        "send_message",
+        json!({"target": "dig", "message": "gAAAA"}),
+    ));
+    let thought = json!({"type": "reasoning", "encrypted_content": "gAAAA"});
+    let compacted = |message: &str, part: &Value| {
+        line(
+            "compacted",
+            json!({"message": message, "replacement_history": [part]}),
+        )
+    };
+    let made = json!({"type": "compaction", "encrypted_content": "gAAAA"});
+    f.add(compacted("What was done", &made));
+    f.add(compacted("", &thought));
+    assert_eq!(lacks(&f), json!([]));
+    f.add(sealed(
+        "c",
+        "spawn_agent",
+        json!({"task_name": "sow", "message": "gAAAA"}),
+    ));
+    assert_eq!(lacks(&f), json!([task]));
+    f.add(compacted("", &made));
+    assert_eq!(lacks(&f), json!([task, summary]));
+    // The helper's own history.
+    let told = |part: Value| {
+        let head = "Message Type: NEW_TASK\nTask name: /root/dig\nSender: /root\nPayload:\n";
+        line(
+            "response_item",
+            json!({"type": "agent_message", "author": "/root", "recipient": "/root/dig",
+                   "content": [{"type": "input_text", "text": head}, part]}),
+        )
+    };
+    let own = |part: Value| {
+        let f = new(&[meta(json!({})), told(part)]);
+        assert_eq!(f.get(json!({}))["nodes"][0]["note"], "task");
+        lacks(&f)
+    };
+    assert_eq!(own(json!({"type": "input_text", "text": "Dig"})), json!([]));
+    assert_eq!(
+        own(json!({"type": "encrypted_content", "encrypted_content": "gAAAA"})),
+        json!([task])
+    );
 }

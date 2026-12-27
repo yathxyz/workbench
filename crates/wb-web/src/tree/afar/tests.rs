@@ -1,6 +1,8 @@
 use std::fs::hard_link;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::{UnixListener, UnixStream};
 
+use rustix::net::listen;
 use tempfile::TempDir;
 
 use super::*;
@@ -40,7 +42,7 @@ struct Cache {
 impl Cache {
     fn new(limit: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let commands = BTreeMap::from([("box".to_owned(), vec!["false".to_owned()])]);
+        let commands = BTreeMap::from([("box".to_owned(), Way::Command(vec!["false".to_owned()]))]);
         let afar = Afar::with(dir.path(), commands, limit, IDLE, RETRY);
         Self { dir, afar }
     }
@@ -54,7 +56,7 @@ impl Cache {
         let shared = &self.afar.shared;
         let (key, session) = (format!("box/claude/{id}"), session(id));
         let dir = shared.root.join(&key);
-        let (top, _) = shared.open(&key, &dir, &session).unwrap();
+        let (top, _) = (shared.open(&key, &dir, &session)).map_err(|e| e.to_string())?;
         let lock = RwLock::new(());
         match shared.receive(&key, &session, &top, &mut &stream[..], &lock) {
             Ok(never) => match never {},
@@ -112,6 +114,7 @@ fn what_comes_is_kept_as_it_was_there() {
     // The next connection goes on from there.
     let shared = &cache.afar.shared;
     let (_, have) = (shared.open(KEY, &shared.root.join(KEY), &session("test"))).unwrap();
+    let have: BTreeMap<String, Seen> = serde_json::from_slice(&have).unwrap();
     assert!(have.keys().eq([MAIN, agent]));
     let mut stream = part(MAIN, 0, "ONE", false);
     stream.extend(part(MAIN, 8, "three\n", false));
@@ -314,6 +317,30 @@ fn a_session_has_no_endless_files_or_folders() {
 }
 
 #[test]
+fn a_list_that_the_sender_would_refuse_begins_anew() {
+    let cache = Cache::new(LIMIT);
+    // Each name is as long as it can be, and each quote takes two bytes in the list.
+    let id = "s".repeat(128);
+    let project = "\"".repeat(255);
+    let run = format!("{project}/{id}/subagents/workflows/{}", "r".repeat(128));
+    fs::create_dir_all(cache.path(&id, &run)).unwrap();
+    fs::write(cache.path(&id, &format!("{project}/{id}.jsonl")), "x").unwrap();
+    let open = || {
+        let key = format!("box/claude/{id}");
+        let shared = &cache.afar.shared;
+        let (_, have) = (shared.open(&key, &shared.root.join(&key), &session(&id))).unwrap();
+        (have.len(), shared.state().kept[&key].files)
+    };
+    assert!(open().0 > 100);
+    for n in 0..PIECES_MAX {
+        let agent = format!("{run}/agent-{n:0128}.jsonl");
+        fs::write(cache.path(&id, &agent), "").unwrap();
+    }
+    assert_eq!(open(), (2, 1));
+    assert!(cache.files().is_empty());
+}
+
+#[test]
 fn a_full_cache_forgets_whole_sessions_that_nobody_reads() {
     let kib = "x".repeat(1 << 10);
     // Room for three files with their two folders.
@@ -353,7 +380,8 @@ fn a_full_cache_forgets_whole_sessions_that_nobody_reads() {
     assert!(cache.take("a", &more).is_err());
 
     // The next run counts what is there, and forgets hosts that it does not know.
-    let commands = |host: &str| BTreeMap::from([(host.to_owned(), vec!["false".to_owned()])]);
+    let commands =
+        |host: &str| BTreeMap::from([(host.to_owned(), Way::Command(vec!["false".to_owned()]))]);
     let run = |host| Afar::with(cache.dir.path(), commands(host), LIMIT, IDLE, RETRY);
     let bytes = |afar: Afar| -> u64 { afar.shared.state().kept.values().map(|k| k.bytes).sum() };
     assert_eq!(bytes(run("box")), 3 * (3 * FILE_COST + (1 << 10)));
@@ -372,7 +400,8 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let script = format!("cd \"$0\"; echo \"$1 $2\" >> begun; {script}");
         let argv = ["bash", "-c", &script, dir.path().to_str().unwrap()];
-        let commands = BTreeMap::from([("box".into(), argv.map(String::from).to_vec())]);
+        let commands =
+            BTreeMap::from([("box".into(), Way::Command(argv.map(String::from).to_vec()))]);
         let afar = Afar::with(&dir.path().join("state"), commands, LIMIT, idle, retry);
         Self { dir, afar }
     }
@@ -466,13 +495,13 @@ fn a_lost_connection_is_told_and_begins_again() {
         Duration::ZERO,
     );
     let broken = host.dir.path().join("broken");
-    // Never reached: the reader says by itself that there is nothing.
+    // Never reached.
     fs::write(&broken, "").unwrap();
     host.stream(&[]);
     host.until("lost", || {
         let view = host.look("test");
         assert!(view.transcript.is_none());
-        view.notice.is_none()
+        view.notice == Some(MACHINE.nothing)
     });
     fs::remove_file(&broken).unwrap();
     host.stream(&[part(MAIN, 0, "one\n", true), line(&Frame::Ready)]);
@@ -487,7 +516,9 @@ fn a_lost_connection_is_told_and_begins_again() {
     fs::write(&broken, "").unwrap();
     host.stream(&[]);
     link(|link| link.stop = true);
-    host.until("lost", || host.look("test").notice == Some(UNREACHABLE));
+    host.until("lost", || {
+        host.look("test").notice == Some(MACHINE.unreachable)
+    });
     assert!(host.look("test").transcript.is_some());
     fs::remove_file(&broken).unwrap();
     host.stream(&[part(MAIN, 4, "two\n", false), line(&Frame::Ready)]);
@@ -495,6 +526,30 @@ fn a_lost_connection_is_told_and_begins_again() {
     let path = host.look("test").transcript.unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "one\ntwo\n");
     host.until("one", || host.live() == 1);
+}
+
+#[test]
+fn a_socket_that_takes_no_connection_is_told_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("worker.sock");
+    let told = || {
+        let ways = BTreeMap::from([("box".to_owned(), Way::Worker(socket.clone()))]);
+        let afar = Afar::with(&dir.path().join("state"), ways, LIMIT, LONG, LONG);
+        let since = Instant::now();
+        while afar.look(&session("test")).unwrap().notice != Some(WORKER.nothing) {
+            assert!(since.elapsed() < Duration::from_secs(60), "never told");
+        }
+        let state = afar.shared.state();
+        assert!(state.kept.is_empty());
+        assert!(!afar.shared.root.join(KEY).exists());
+    };
+    // It is not there.
+    told();
+    // Nobody takes what waits, and no more can.
+    let listener = UnixListener::bind(&socket).unwrap();
+    listen(&listener, 0).unwrap();
+    let _waits = UnixStream::connect(&socket).unwrap();
+    told();
 }
 
 #[test]

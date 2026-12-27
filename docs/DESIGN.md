@@ -867,6 +867,9 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
   - `title` from `session_info_update`; `brief` is the first line of the first `prompt`, cut to 200 characters; `modeId` from `session`, `current_mode_update` and `mode`.
   - `configOptions` from `session.configOptions`, `update{sessionUpdate:"config_option_update", configOptions}` and `config.configOptions`. Each valid supplied list replaces the previous list whole in both the Summary and `AcpSessionInfo`, including an empty list; it is never merged by id. A valid list contains at most `ACP_CONFIG_OPTIONS_MAX` (64) options and serializes to at most `ACP_CONFIG_OPTIONS_BYTES` (64 KiB), with every member a supported option object. Malformed `session/set_config_option` results and `config_option_update` lists are rejected before journaling and keep the previous offering, but malformed setup or revive lists leave it empty because the `session` event carries none. Valid options survive a hub restart; an oversized offering in a legacy journal folds to none, including when a valid offering preceded it. A `session` without `configOptions` clears the previous offering.
     The page applies `config.configOptions` during journal replay too, without waiting for another `info` snapshot.
+  - `modeId` can be an old mode: `codex-acp` tells a change only among its options.
+    The page therefore shows the current value of the option with the id or category `mode`, for every agent that has one, and `modeId` only for the others.
+    A client of the API should do the same.
   - `policy` comes only from `policy` events, with empty rules materialised as absent. `permission_auto` never adds a pending request.
   - User actions set `seenSeq = headSeq`: prompt, cancel, permission, elicitation, revive, authenticate.
   - An answer (permission, elicitation, cancel, or the agent's own cancel) is journaled **before** the response goes to the agent. If that write faults, the agent receives only the cancel marker, so it never acts on an answer the journal lacks.
@@ -1240,10 +1243,13 @@ See [Running Workbench](running.md) for the foreground launcher.
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
 - `readCommands` (optional; Nix writes `services.workbench.readCommands` when it is not empty) has for other hosts, by name, the argument list of the command that sends a session's files from there (§3.8.3).
   Deploy a wb-web that understands the key before enabling it.
+- `workerSocket` (optional, absolute, and none of the other sockets; Nix writes it when `services.workbench.agentUser` is set) is the socket of the worker launcher (§3.7.2).
+  Over it the web reads the history of the sessions whose agents run as that user (§3.8.3).
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
 - There is no `sample` key: the model backend and its key file are edwind's (`services.edwind.models`, edwind spec R15.6). A config that still carries `sample` fails to load, as any unknown key does.
 - For the unit counts in `/api/status`, the web runs `systemctl list-units --output=json --no-pager --plain`. It inherits the web service's environment, overriding `SYSTEMD_COLORS` with `0` and `SYSTEMD_PAGER` with the empty string.
 - The web spawns no long-lived children, except the commands of `readCommands` while somebody reads a session (§3.8.3).
+  In the same way it holds connections to `workerSocket`.
 - There is **no `tmuxSocket`**.
 
 #### 3.7.2 `/etc/workbench/hub.json` (read at startup only; the hub never re-reads it)
@@ -1323,6 +1329,8 @@ See [Running Workbench](running.md) for the foreground launcher.
   After admission and launch acknowledgement, the remaining stream carries ACP stdin and stdout; agent stderr goes to the service journal.
   The reported agent PID is local to the unit's PID namespace; the hub neither signals it nor infers an exit status from EOF.
   The launcher monitors the peer independently of the adapter; disconnect, including a hub crash, ends the service and its descendants without a cross-user signal from the hub.
+  The web, which runs as the same user as the hub, sends another line, `{"op":"send","harness","session"}`: the instance then runs `wb-web send HARNESS SESSION` as the worker, and the connection is its standard input and output (§3.8.3).
+  The launcher takes only `claude`, `omp` and `codex` and an ID without a separator, starts only the program that the module names in `worker.json`, and gives it only the home and the harness's own directory; such an instance starts no agent and writes no file.
   The worker home and checkouts are writable, the system is read-only, the owner's home is hidden, and temporary files are private to the unit.
   A private read-only `/run` exposes the system profile and permits name resolution but not host secrets or credentials, including trees created or replaced after launch.
   World-readable owner files outside the hidden trees remain readable.
@@ -1370,7 +1378,7 @@ Nothing else is inherited: no `NOTIFY_SOCKET`, `INVOCATION_ID`, `JOURNAL_STREAM`
 
 Three parts follow from that, and each stands alone: the API listener (§3.8.1, §3.8.2), the registry of observed sessions that the reports feed (§3.8.3, §3.8.4), and remote hosts in the hub (§3.8.5).
 
-**In the page** (F-A47, F-A48). Agents is an always-available main view, next to Canvas, with one list and a detail pane for the hub's sessions and, when `api` is configured, the observed sessions. It shares the existing ACP and PTY backends without creating canvas cards: hub agents can be prompted here; reachable terminals can be viewed and typed into. An observed session outside the hub is read-only unless its validated `attach` capability and the server's `attachCommand` allow opening its existing terminal (§3.8.3). Otherwise the pane explains why it is read-only and how to enable attachment. Attachable or not, a Claude Code session with the `owner-steer` mod, and each of its sub-agents, can be sent a message from its detail (§3.8.3, Messages to an observed agent). The status line, Attention list and graph retain the mesh overview. Merely viewing, deselecting or closing a session this page did not start never kills it; an explicit kill is a separate, confirmed action.
+**In the page** (F-A47, F-A48). Agents is an always-available main view, next to Canvas, with one list and a detail pane for the hub's sessions and, when `api` is configured, the observed sessions. It shares the existing ACP and PTY backends without creating canvas cards: hub agents can be prompted here; reachable terminals can be viewed and typed into. An observed session outside the hub is read-only unless its validated `attach` capability and the server's `attachCommand` allow opening its existing terminal (§3.8.3). Otherwise the pane explains why it is read-only and how to enable attachment. Attachable or not, a Claude Code or omp session with `owner-steer`, and each of its sub-agents, can be sent a message from its detail (§3.8.3, Messages to an observed agent). The status line, Attention list and graph retain the mesh overview. Merely viewing, deselecting or closing a session this page did not start never kills it; an explicit kill is a separate, confirmed action.
 
 **Not yet, in the canvas.** It knows nothing of remote hosts: it starts agents on the hub's host only, and a card adopted for a session on another host shows and steers that session, but "Start new session" and a branch from it send `agent` and `cwd` without a host, so they start a local agent, or fail when that agent or directory is not on the hub's host. Until the canvas carries the host, sessions on other hosts are started, and started again, through the API.
 
@@ -1451,14 +1459,14 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 
 | Endpoint | Scope | Contract |
 |---|---|---|
-| `GET /v1/info` | read | `{host, version, hub:{status, version, build, proto, startedAt, stale}, agents:[{name,label}], hosts:[{name, agents:[{name,label}]}]}`. `hub` as in `/api/info`; `agents` and `hosts` are `[]` while the hub is not up. Adds top-level `promptDelivery:"idempotency-key-v1"` when the connected hub supports keyed prompt receipts. |
+| `GET /v1/info` | read | `{host, version, clones, hub:{status, version, build, proto, startedAt, stale}, agents:[{name,label}], hosts:[{name, agents:[{name,label}]}]}`. `clones` is always there, `true` or `false`, and speaks only of the host that the hub runs on, not of `hosts`: with `true`, a session started there works in a clone of the project's last commit, as another user (§3.7.2), and what is not committed is not in it. `hub` as in `/api/info`; `agents` and `hosts` are `[]` while the hub is not up. Adds top-level `promptDelivery:"idempotency-key-v1"` when the connected hub supports keyed prompt receipts. |
 | `GET /v1/sessions` | read | `{host, sessions:[Summary+state]}`, the hub's sessions as in `/api/sessions`; 503 when the hub is down or incompatible. |
 | `GET /v1/sessions/{sid}` | read | One `Summary+state`; 404 for a sid the hub does not know. |
 | `GET /v1/sessions/{sid}/events?since=N` | read | An ACP session's journal after seq `N` (default 0): `{sid, epoch, head, from, reset, truncated, events:[JournalEvent]}`. It is `acp.open` without `spawn`, read up to `acp.replayed`, then the connection is closed; nothing runs. An event of a kind this version does not know is left out, as `/acp` leaves it out. `since` that is not an integer is 400 "bad query". |
 | `GET /v1/sessions/{sid}/capture?lines=N` | read | A PTY session's text, `{sid, text}`: the last `N` lines (default 200, clamped to 1..=`CAPTURE_MAX`). A sid that is not a PTY is the hub's error under the status map of §3.8.1. |
 | `GET /v1/observed` | read | `{sessions:[ObservedSession]}` (§3.8.3), live first, then by `lastAt`, newest first. |
 | `GET /v1/observed/{id}` | read | One `ObservedSession` by its `id`; 404. |
-| `GET /v1/observed/{id}/tree` | read | A page, change set, body or context from this observed session's history (§3.8.3), also by its number; 404 for an unknown observation. |
+| `GET /v1/observed/{id}/tree` | read | A page, change set, body or context from this observed session's history (§3.8.3), also by its number. For a session whose agent runs as another user, `id` is its sid. 404 for an unknown observation. |
 | `POST /v1/observed/{id}/fork` | control | Body `{node, revision, text, key, worktree?}`: a new session from an entry of this one, with its first prompt (§3.8.3). 201 with `{sid, observed, session, configErrors}`. |
 | `POST /v1/observed/{id}/message` | control | Body `{text, key}`: the owner's message to one observed session or sub-agent (§3.8.3). `text` is 1 to 8,192 bytes, not blank, and taken literally; `key` is 1 to 128 bytes. 200 with the receipt. The same key and text for the same record is the same message, as long as its receipt is held, and answers that; the key with another text is 409. 409 "cannot be steered: …" when the record has ended or no mod asks for its session's messages; 429 when 16 messages of the session wait for their agent; 404. |
 | `GET /v1/observed/{id}/messages` | read | `{steerable, reason, messages:[Receipt]}`, oldest first (§3.8.3); 404. |
@@ -1483,7 +1491,7 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `POST /v1/declare` | events | What a session says of itself (§3.8.3): `{harness, sessionId, at?, says?, text?, agent?, task?}` → `{status}`; 400 for a bad body, 409 with the reason in plain words when it cannot be. |
 | `POST /v1/declare/stop` | events | A stop as `POST /v1/events` takes it, which is not filed → `{asks, again}`: whether the session is to be asked how things stand, and whether it said something before that could still hold; 400 for a session that is not known. |
 | `POST /v1/finish` | events | Whether a session on the server's own host may finish (§3.8.3): `{harness, sessionId, record, pid?, note?}` → `{folders}`, where it worked, or `{answered: true}`; 409 with all that stands in the way. With `note`, the record's id in Brain, it is filed as finished → `{status}`. |
-| `POST /v1/steer` | events | The `owner-steer` mod asks for one Claude Code session of the client's own host: `{sessionId, held:[{id, agent, parent?}], kinds?}` answers `{messages:[{id, kind, agentId, text}]}`, where `kind` is `owner` or, only when `kinds` is true, `workbench` (§3.8.3). |
+| `POST /v1/steer` | events | `owner-steer` asks for one Claude Code or omp session of the client's own host: `{harness?, sessionId, held:[{id, agent, parent?}], kinds?}`, where `harness` is `claude` (the default) or `omp`, answers `{messages:[{id, kind, agentId, text}]}`, where `kind` is `owner` or, only when `kinds` is true, `workbench` (§3.8.3). |
 | `POST /v1/usage` | events | What is used of the model providers' subscriptions, for the MCP tool `usage`. Body `{providers:[{provider, measuredAt?, windows?:[{window, minutes?, usedPercent, resetsAt?}], error?}]}`, times in ms; `measuredAt` and a non-empty `windows` go together, and a reading without them needs `error`. `provider`, `window` and `error` match `^[a-z0-9-]{1,32}$`, so no account, address or key fits. 204; anything else is 400 and changes nothing. |
 
 A body that is not the JSON the endpoint takes, an unknown key included, is 400 "bad body".
@@ -1705,6 +1713,9 @@ Agents determines observed attach eligibility from the registry's validated `att
 
 Texts are excerpts: cut to `OBS_TEXT_MAX` (a tail line to 240 bytes) at a character boundary, with `…`. A tool's `input` is the first present of `command`, `file_path`, `path`, `pattern`, `url`, `description` of the tool input, else its compact JSON.
 
+Codex reports a tool for other agents with its namespace before its name (`collaborationwait_agent`); `doing` is what the tree says of such a call.
+The report does not mark a message that is encrypted, so one without any space is left out.
+
 **Repository derivation (normative).**
 A reporter derives these facts from the session's files on its host, without executing `git`.
 `wb-web` must not inspect a local path on behalf of another host.
@@ -1902,16 +1913,20 @@ The parent ID is saved with each record. Old stored records without `parent`, `a
 An implementation can run `claude attach ID` or `tmux -S SOCKET attach-session -t %PANE`, locally or over ssh to HOST. It must detach on close rather than end that underlying session.
 
 **Messages to an observed agent.**
-The owner can write to one running Claude Code session, or to one of its sub-agents at any depth, without asking the agent that started it.
+The owner can write to one running Claude Code or omp session, or to one of its sub-agents at any depth, without asking the agent that started it.
 wb-web cannot reach into a session, so the `owner-steer` mod inside Claude Code (the computer flake's `portable/dot_claude/mods/owner-steer`) asks for the messages of its session every 3 s with `POST /v1/steer`, using its host's `events` token, and appends each to the loop of the one agent it is for.
 The host is the token's, so a host can neither fetch another's messages nor report on them.
 The mod polls and does not hold a request open: Claude Code neither takes the next prompt of a headless run nor exits while a mod's request is under way.
+For omp the same is done by an extension, `home/omp-extensions/owner-steer.ts` of the computer flake; what follows holds for both, and "mod" means either.
 
 - A record can be steered while it has not ended and a mod has asked for its session within `STEER_SILENT`. Otherwise the endpoint and the page say why not.
 - A message is offered until the mod lists it under `held`, so an answer lost on the way loses nothing. The mod then repeats it with its fate, `agent` and `parent`, until an answer confirms that report.
 - `Receipt` is `{id, key, text, at, takenAt, agent: {state, at}, parent: {state, at} | null}`. `state` is `queued`; `handed`, once the agent has gone on from a request to its model that carried the message (for the session itself, once the prompt entered a turn); `missed`, when the agent ended before that; or `unknown`. `handed` and `missed` are final.
 - `unknown` is what wb-web says of a fetched message when its mod falls silent or no longer lists it, and of one that was offered but never listed when its session ends; a later report from the mod corrects it. A message never offered is `missed` once its session has ended, also when that session is resumed later, and stays queued while the host is only out of reach.
 - A message enters a busy session after the tool calls under way and starts a turn in an idle one. It reaches a sub-agent with its next request. A sub-agent that is about to end is held back, once for each message, to read it and give its final answer again.
+- In omp a message goes in as a `custom_message` of the type `workbench-message`, which the tree shows as a note of the kind `context`, not as the owner's typed words. It is `handed` once the agent has answered a request that carried it, and `unknown` when omp moves to another session or ends before that but after the message entered the conversation. omp takes back a prompt that was interrupted before anything came of it, with all that followed; a message that had entered there goes in again at the next turn and stays `queued` until then. One that waits when omp leaves the session is `missed`, and no message goes in while omp moves from one session to another.
+- omp run over ACP starts no turn of its own, so there a message to a session at rest goes along with the next prompt.
+- omp's extension does not send `kinds`, so Workbench itself says nothing to omp sessions (F-A60).
 - `parent` is a notice to the agent that started the reader, or to the session when that agent is not known, as for the agents of a workflow. It quotes the message, says that it was not meant for the reader, and asks it to go on with its own work and not to redirect, cancel or redo that agent's but to wait for its real result. It is sent only after the message was handed over, and does not wake an idle session. A session itself has none, even when another session started it.
 - Everything is held in memory: at most 16 messages a session that wait for their agent and 512 in all, the oldest one whose agent's part is settled making room. A record that the registry drops takes its messages along, and a restart of wb-web drops them all. The page then says of an unsettled message it has seen that its fate is unknown.
 
@@ -1972,7 +1987,7 @@ A session has a short permanent number, as in a slip box: a main session a whole
 **Reading a reported session.**
 `GET /v1/observed/{id}/tree` takes the observed `id` (not a path or harness session ID).
 The authenticated board serves the same query at `GET /api/observed/{id}/tree`.
-Only Claude Code, omp and Codex sessions can supply history: those of this host with a registered transcript in the harness's session directory, and those of a host in `readCommands`.
+Only Claude Code, omp and Codex sessions can supply history: those of this host with a registered transcript in the harness's session directory, those of a host in `readCommands`, and those whose agent runs as another user.
 The default roots are `$HOME/.claude/projects`, `$HOME/.omp/agent/sessions` and `$HOME/.codex/sessions` of wb-web; `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME` override their respective parent directories.
 The root filename must match the registration; child IDs select only files of that session, including Claude Workflow workers.
 Links, special files, ambiguous child names and escapes from the directory are refused.
@@ -2008,8 +2023,26 @@ It ends when its standard input closes.
   To end it the web closes the command's standard input, and after 2 s signals its process group.
   A connection that was lost is tried again after 10 s, one that was refused after a minute, only while somebody asks.
 - A question waits at most 1.5 s, and only for a session of which nothing is here.
-  `notice` says that the history is on its way, that the machine cannot be reached, or that the history cannot be read whole; the last two show what was read before.
+  `notice` says that the history is on its way, that the machine cannot be reached, or that the history cannot be read whole; the last two show what was read before, if anything was.
 - Such a session cannot be forked from its history here.
+
+**A session whose agent runs as another user.**
+With `agentUser` (§3.7.2) the agents of this host's sessions run as the worker, whose home the web cannot open.
+They report nothing, because the token for reports is the owner's, so no record in `/v1/observed` exists for them and none is made up.
+The hub's own record says which sessions these are, by `acp.workerClone` in `GET /v1/sessions`; nothing that the worker says makes a session one of them.
+Such a session is read by its sid, or its number: `GET /v1/observed/{sid}/tree`.
+- An `id` of the form `o_` and 16 hexadecimal digits is only ever that of a record.
+  Any other is first that of a record, then the sid of such a session; one that could mean two sessions opens none.
+- The files come over `workerSocket` from `wb-web send`, run as the worker, and all that is said above of another host's session holds: what is sent, the distrust, the limits, the four connections in all, and when one ends.
+  The cache is `stateDir/afar/@worker/HARNESS/SESSION`, a name that no host can have.
+  With a launcher that does not know the request, or a socket that takes no connection, `notice` says that the files cannot be reached.
+- `agent.observed` and the `observed` in `trail` are the sid.
+  Its workers open with `agent`, and their rows have no `observed`.
+- `state` comes from the hub, and `doing` from the files.
+- `can.message` is `true` only while the session would take a prompt; else it says that a turn is running, that it has not started yet, that it has a fault or that it has ended.
+  Its messages go to `POST /v1/sessions/{sid}/prompt`, not to `/v1/observed`; its workers take none.
+  `can` is the state at that moment, and the route has the last word: the hub can still refuse, with its reason.
+- `can.fork` says that its agent runs as another user.
 
 **How Codex's files are read.** The tree has the same form for every harness; this is what Codex writes otherwise.
 Tried with Codex 0.179.0; the forms that older versions wrote are read too, and rows and record types were counted over real sessions of 0.137 to 0.162.
@@ -2026,11 +2059,19 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   What Codex then tells of a command or an edit is the result of the first open call with the same words, and else a call with its result.
 - One thing stands in the file several times, for the model and for a program that shows it, and has one row.
 - A command fails by its exit code, as Codex says of the code around it that it was completed.
+- Codex does not mark that it refused a call to another agent, for example a second helper of the same name.
+  A start, a message, a task or a stop has failed when its answer is words that are not JSON and Codex did not tell that it was done.
+  Of `wait_agent` and `list_agents` a refusal is not known, unless its words are among those that Codex begins every such answer with.
 - A command that ran on after an interruption stays `stopped`, whatever is told of its end later.
 - Codex marks no steps: one starts with the first thing that the agent says or calls after a result or a prompt.
 - The summary of a compaction is saved in readable words only when it was not made by OpenAI's own servers; else the row has no more text than "Compacted".
 - The task of a helper and the messages to it can be saved only for the model; then the name of the task is what is shown, and never the encrypted text.
-- `?context=` is not worked out for Codex: `unknown` and `fork` say so.
+  `lacks` names the task, in the history of the helper and in that of the one who started it.
+- Of `?context=` only `tokens` is there for Codex; what the model had in front of it is not worked out, and `unknown` and `fork` say so.
+  A `token_count` names no response: it is of what the agent said and did since the one before it, and of nothing when a prompt, a new turn or a compaction stands between.
+  It counts only when the total of the thread grew by just as much, so what is told again or is of another request is left out.
+  In a turn whose first number stands before anything that the agent did, none is given: there the numbers may stand before their responses.
+  An entry has the numbers of its own response, a prompt those of the last one before it, and none where they are not sure.
 
 - With no query, open at the end. `?around=42` centers on a node, and `?node=KEY` on the one with that `key`; `target` is null and the page is the end when there is none. `?children=42&after=59` lists direct children with IDs greater than 59; omit `after` for the first page and use `children=0` for roots.
 - `?jump=first`, `?jump=last` and `?jump=message` select the beginning, end and last conversational message. `?jump=question&direction=next&from=42` finds the next owner prompt, excluding the starting node. Substitute `error` or `edit`, or `direction=prev` to go backwards. Without `from`, start outside the corresponding end.
@@ -2071,6 +2112,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
 - Workers are not records, because their files appear at any time and wherever their call stands.
   They have IDs above every record's, do not count in `total`, and never are the `target` of `last`, so the end of the page is the newest record.
   `?around=`, `?node=`, `?children=` and `from` accept them.
+  A history lists 8192 at most, however often its calls name the same ones; a `gap` below the first call without room says so.
 - `agent` in a page says whose history it is: `{observed,name,number?,spoken?,type?,state?,doing?,trail,harness,can,lacks,did?}`.
   `observed` is the ID of the session read, also when the request named it by its number.
   `doing` is the last thing it did, `{label,does?,summary,at?,done}`, with `done:false` while a call has no result.
@@ -2078,7 +2120,9 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   `can` is `{message,fork,raw,live}`: each `true`, or the reason why not in words, the same words for the same reason in every harness.
   `can.fork` speaks of the session as a whole; `?context=` says it of one entry.
   Both give the reason too while the hub is one that starts no fork.
-  `lacks` lists what this history cannot show, as `{what,why}`; today that is only `thinking`, once the agent has thought and none of its words are saved.
+  `lacks` lists what this history cannot show, as `{what,why}`, with the same words in every harness.
+  `thinking` is there once the agent has thought and none of its words are saved.
+  `task` and `compaction` are there once the task of a helper, or the summary of a compaction, is saved only encrypted, also when others can be read; today only Codex does that.
   `did` is there for a worker: what came of its task, with the fields below.
 - Each row is `{id,key,parent,step?,kind,note?,does?,label,summary,text?,size,body,files?,lines?,tokens?,did?,children,errors,open,question,edit,error,at?,took?,state?,doing?,branch?,agent?,observed?}`. IDs are positions, start at 1 and hold for one indexed generation, the part of `revision` before `:`. `key` is opaque and names the same entry in every generation: use it for links and to find a place again after a reset. Give the page's `revision` with an ID to get 409 instead of another entry when the generation changed. `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `turn` is the owner's own words; what the harness or another agent wrote as a user message is a `note`, labelled `Notice`, `Agent message`, `Task from the parent agent` or `Context`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A Claude worker appears under its call while it still runs, from the `toolUseId` in its `agent-ID.meta.json`. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
 - `kind` is `turn`, `message`, `thought`, `tool`, `result`, `agent`, `error`, `note` or `gap`.
@@ -2107,6 +2151,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
 - `?since=REV` returns new rows, updated ancestor summaries, and in `ancestors` the workers that changed, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
 - `body:true` means that `summary` is not the whole text; for a call the whole is its command, or its input as `name: value` lines. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
 - `?entry=42&revision=REV` returns every word of an entry in fields, without what the harness wrapped around them; a stale revision is 409.
+  Of a call with several results no more is joined once their output is over 16 MiB; it then ends with a line `…`, and `?raw=` has the rest.
   A `turn`, `message`, `thought`, `note` or `error` is `{text}`.
   A call is `{does,tool,purpose?,output?}` and what its kind has; the ID of its result gives the same, and that of a worker gives the call that started it.
   `run` has `command` and `directory?`; `read` has `path`, `from?` and `to?`; `search` has `query` and `path?`; `web` has `url` or `query`; `message` has `recipient` and `text`.
@@ -2132,7 +2177,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   It is absent when no response since the compaction has them; nothing is estimated.
   `attached` is `{total,items}` with at most 64 `{kind,path}`, newest first, where `kind` is `instructions`, `skill` or `file`: what Claude Code records as attached, not the files that a tool read, nor the system prompt and the tools.
   `compacted` is `{node,at?,entries?,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away, not counting those that an earlier one took.
-  `unknown` says why nothing is known of an entry, with everything else empty: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, a compaction kept only a part of a response, or the history is not on this host.
+  `unknown` says why nothing is known of an entry, with everything else empty, except `tokens` for Codex: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, a compaction kept only a part of a response, or the history is not on this host.
   `fork` is `{possible,reason?,cwd?}`, with the directory that a fork from there runs in.
 - `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
   Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.

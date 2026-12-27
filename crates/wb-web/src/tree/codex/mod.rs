@@ -11,6 +11,7 @@ mod said;
 mod script;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::borrow::Cow;
 
@@ -20,7 +21,8 @@ use super::Kind;
 use super::does::looks;
 use super::entry::{Entry, Later, Output, given, lines};
 use super::record::{
-    Block, PARENT_TASK, WAITING, first_line, headline, key, placed, readable, tagged, unwrapped,
+    Block, PARENT_TASK, WAITING, first_line, headline, key, local, placed, readable, tagged,
+    unwrapped,
 };
 pub(super) use files::{Threads, layout};
 pub(super) use follow::Thread;
@@ -42,7 +44,20 @@ pub(super) struct Tie {
     runs: Option<String>,
     /// The thread that the call started.
     worker: Option<String>,
+    /// Of a call: its answer is JSON or nothing, else it was refused. Of an answer: it is JSON.
+    json: bool,
 }
+
+/// The namespace of the tools for other agents.
+const AGENTS: &str = "collaboration";
+/// Those of them of which Codex tells when they are done, and which answer with JSON or nothing.
+const ANSWERED: [&str; 5] = [
+    "spawn_agent",
+    "send_message",
+    "followup_task",
+    "interrupt_agent",
+    "stop_agent",
+];
 
 /// One block of a record.
 enum Part<'a> {
@@ -57,6 +72,8 @@ struct Words<'a> {
     note: Option<&'static str>,
     text: Cow<'a, str>,
     headline: Option<String>,
+    /// The words are there only encrypted.
+    sealed: bool,
 }
 
 struct Call<'a> {
@@ -67,6 +84,10 @@ struct Call<'a> {
     input: Cow<'a, Value>,
     whole: bool,
     told: bool,
+    /// The model made the call itself, not in code.
+    direct: bool,
+    /// What it says to the other agent is there only encrypted.
+    sealed: bool,
 }
 
 #[derive(Default)]
@@ -93,6 +114,7 @@ fn words<'a>(
         note,
         text: text.into(),
         headline: None,
+        sealed: false,
     })
 }
 
@@ -207,6 +229,8 @@ impl<'a> Call<'a> {
             input,
             whole: true,
             told: false,
+            direct: false,
+            sealed: false,
         }
     }
 
@@ -407,6 +431,7 @@ impl<'a> Call<'a> {
             told: self.told,
             runs: self.runs(),
             worker: None,
+            json: self.direct && self.group == AGENTS && ANSWERED.contains(&self.name),
         }
     }
 
@@ -433,6 +458,7 @@ impl<'a> Call<'a> {
         let mut block = Block::new(Kind::Tool, self.name, text);
         block.headline = Some(self.headline(&entry));
         block.does = entry.does;
+        block.sealed = self.sealed && entry.does == Some("helper");
         block.call = self.id;
         if entry.does == Some("edit") {
             block.lines = lines(&entry.changes).filter(|_| self.whole);
@@ -476,6 +502,7 @@ impl<'a> Told<'a> {
             told: self.told,
             runs: self.said.runs,
             worker: self.worker,
+            json: self.said.json,
             ..Tie::default()
         });
         block
@@ -497,6 +524,28 @@ impl<'a> Told<'a> {
     }
 }
 
+/// The line of a call to another agent, as in the tree. Codex reports such a tool to its hooks
+/// under its namespace and its name in one.
+pub(super) fn reported(name: &str, input: &Value, cwd: &str) -> Option<String> {
+    let name = name.strip_prefix(AGENTS).filter(|name| !name.is_empty())?;
+    let mut input = Cow::Borrowed(input);
+    // It does not report which words are encrypted. Those have no spaces.
+    let sealed = |words: &str| !words.trim().contains(char::is_whitespace);
+    if input["message"].as_str().is_some_and(sealed) {
+        input
+            .to_mut()
+            .as_object_mut()
+            .map(|map| map.remove("message"));
+    }
+    let call = Call::new(&Value::Null, name, AGENTS, input);
+    let entry = call.entry();
+    let says = call.headline(&entry);
+    Some(match says.is_empty() {
+        true => name.to_owned(),
+        false => local(&says, entry.does.unwrap_or_default(), cwd),
+    })
+}
+
 /// The blocks of a record, always the same ones in the same order.
 pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
     let mut blocks = Vec::new();
@@ -506,6 +555,7 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
                 let mut block = Block::new(w.kind, w.label, w.text);
                 block.note = w.note;
                 block.headline = w.headline;
+                block.sealed = w.sealed;
                 block
             }
             Part::Call(call) => call.block(),
@@ -568,12 +618,16 @@ fn parts(row: &Value) -> Vec<Part<'_>> {
             if text.starts_with("Another language model started") {
                 text = text.split_once('\n').map_or("", |(_, rest)| rest.trim());
             }
+            let mut history = p["replacement_history"].as_array().into_iter().flatten();
+            let summary = |part: &Value| part["type"] == "compaction" && encrypted(part);
+            let sealed = text.is_empty() && history.any(summary);
             let mut compacted = Words {
                 kind: Kind::Note,
                 label: "Compacted",
                 note: Some("compaction"),
                 text: text.into(),
                 headline: None,
+                sealed,
             };
             compacted.headline = Some("Compacted".into());
             vec![Part::Words(compacted)]
@@ -617,10 +671,14 @@ fn response(p: &Value) -> Vec<Part<'_>> {
                 .as_array()
                 .into_iter()
                 .flatten();
-            for name in sealed.filter_map(Value::as_str) {
-                input.to_mut().as_object_mut().map(|map| map.remove(name));
+            let sealed: Vec<&str> = sealed.filter_map(Value::as_str).collect();
+            for name in &sealed {
+                input.to_mut().as_object_mut().map(|map| map.remove(*name));
             }
-            vec![Part::Call(Call::new(&p["call_id"], name, group, input))]
+            let mut call = Call::new(&p["call_id"], name, group, input);
+            call.direct = true;
+            call.sealed = sealed.contains(&"message");
+            vec![Part::Call(call)]
         }
         Some("custom_tool_call") if name == "exec" => cell(p),
         Some("custom_tool_call") => {
@@ -667,6 +725,11 @@ fn response(p: &Value) -> Vec<Part<'_>> {
         }
         _ => Vec::new(),
     }
+}
+
+/// Whether a part of what the model is given says something to the model only.
+fn encrypted(part: &Value) -> bool {
+    (part["encrypted_content"].as_str()).is_some_and(|words| !words.is_empty())
 }
 
 /// The texts of a message, and where each stands in it.
@@ -764,6 +827,7 @@ fn user(p: &Value) -> Vec<Part<'_>> {
                 note: Some("command"),
                 text: text.into(),
                 headline: Some(first_line(command).to_owned()),
+                sealed: false,
             })
         } else if !own {
             Part::Words(Words {
@@ -772,6 +836,7 @@ fn user(p: &Value) -> Vec<Part<'_>> {
                 note: Some("context"),
                 text: text.into(),
                 headline: tagged(text),
+                sealed: false,
             })
         } else if !std::mem::replace(&mut asked, true) {
             words(Kind::Turn, "You", None, text)
@@ -790,6 +855,7 @@ fn notice(told: &str) -> Part<'_> {
         note: Some("notice"),
         text: told.into(),
         headline: None,
+        sealed: false,
     };
     if let Ok(told) = serde_json::from_str::<Value>(told) {
         let name = told["agent_path"].as_str().or(told["agent_id"].as_str());
@@ -822,12 +888,15 @@ fn message<'a>(p: &'a Value, text: &str) -> Vec<Part<'a>> {
         note: Some("agent"),
         text: body.to_owned().into(),
         headline: None,
+        sealed: false,
     };
     if field("Message Type: ") == Some("NEW_TASK") {
         (part.label, part.note) = (PARENT_TASK, Some("task"));
         if body.is_empty() {
             // Its words are saved only for the model.
             part.headline = field("Task name: ").map(|name| last(name).to_owned());
+            let mut content = p["content"].as_array().into_iter().flatten();
+            part.sealed = content.any(encrypted);
         }
     } else {
         let name = last(p["author"].as_str().unwrap_or_default());

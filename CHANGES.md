@@ -2,9 +2,18 @@
 
 ## Unreleased
 
+- You can message a running oh-my-pi session in a terminal, or one of its helpers, from its detail in Agents, as you can with Claude Code: a busy agent reads it at its next step and one at rest starts on it. It needs the `owner-steer` extension in omp; without it the detail says why there is no field.
+- Where the hub runs its agents as another user (`services.workbench.agentUser`), the history of their sessions opens in Agents too, with the button **Tree**, and grows while you read. Programs read it with the session's own ID: `GET /v1/observed/SID/tree`. The web server still cannot open that user's home: the files are sent over the socket that starts the agents, and count as foreign. There is nothing to set. `GET /v1/info` says with `clones` whether sessions on the hub's own host work in a clone of the last commit.
+- When a machine cannot be reached and nothing of its session was read before, the history gives that as the reason. It used to say only that there is no history here.
+- Many calls in one history that name the same helpers no longer take memory without end: at most 8192 are listed, and a line says that there are more.
 - A Claude Code or Codex session that you stopped no longer goes on as "working" in Agents. Neither program reports a stop, so the row used to wait for the next prompt or for ten minutes; the server now reads it from the end of the session's own file.
 - Where the hub runs its agents as another user, the history says before you try that it cannot be forked, and why.
 - A very large Codex session opens in about half the time.
+- **Context** in the history of a Codex session says how many tokens the model read and wrote at an entry, as for Claude Code and omp. Where the file does not surely say which response a number is of, there is none. What else the model had in front of it is still not known for Codex.
+- After a change of mode, a Codex session shows its new mode in Agents and on its card. The page used to keep the old name.
+- While a Codex session waits for a subagent or writes to one, Agents says so in the same words as its history. It used to show the name of the tool, such as `collaborationwait_agent: {}`.
+- When Codex refuses to start a subagent, for example because one of that name exists, or to send to one, its history says that the call failed. It used to look as if the subagent had started.
+- For other programs, `lacks` in the history of a session also names the task of a subagent (`task`) and the summary of a compaction (`compaction`) once one of them is saved only encrypted.
 - A program can start an agent with its first prompt in one call: `POST /v1/sessions` takes `text` and a `key`. When the prompt cannot be handed over, the new session is removed and the answer says why. The same call sent twice starts one agent, also after a restart of the web server.
 - For other programs, `GET /v1/observed/{id}/tree?find=TEXT&in=all` searches in every word of a session, also in the outputs of its calls, for Claude Code, omp and Codex. It finds the words as they are written, and `-word` leaves out what has that word.
 - The history of a Codex session opens in Agents with its subagents, like those of Claude Code and omp: prompts, answers, commands, edits, searches, failures, compactions and interruptions. Thinking and the tasks of subagents that Codex saves only encrypted are left out, and the page says so. `?entry=` now gives every argument of a call that no other field has, for all three.

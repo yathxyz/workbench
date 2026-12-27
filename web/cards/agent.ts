@@ -129,7 +129,8 @@ export class AcpBackend implements CardBackend {
   stateText(): string { return this.restarting ? 'ending…' : this.gone ? 'ended' : this.missing ? 'no session' : (this.sum?.state || '…').replace(/_/g, ' '); }
   promptable(): boolean { return !this.disposed && !this.parked && !this.dead && !this.restarting && !this.#ending && !this.#exited &&
     !this.sum!.fault && this.sum!.acp?.activity === 'none' && this.prompts.idle && this.replayed && this.ws?.readyState === 1; }
-  modeNow(): string { return this.modeSeen ?? (this.sum?.acp?.modeId || this.session.modes?.currentModeId || ''); }   // the agent's latest word wins
+  // The agent's latest word wins. An option for the mode goes before it: codex-acp tells a change only there.
+  modeNow(): string { return vtext(modeOption(this.session)?.currentValue) || (this.modeSeen ?? (this.sum?.acp?.modeId || this.session.modes?.currentModeId || '')); }
   mode(): string { return this.modeWanted ?? this.modeNow(); }
   private matchesViewer(s?: SessionSummary): boolean {
     return !this.viewer || s?.kind === 'acp' && s.sid === this.viewer.sid && s.createdAt === this.viewer.epoch && s.host === this.viewer.source;
@@ -993,7 +994,7 @@ export class AcpBackend implements CardBackend {
     const entries = acpPlanEntries(this.session);
     const active = entries.find(e => e?.status === 'in_progress')?.content;
     const plan = entries.length ? entries.filter(e => e?.status === 'completed').length + '/' + entries.length + ' completed' + (active ? ' · ' + vtext(active) : '') : '';
-    const mode = this.modeNow(), fields = mode ? ['Mode=' + mode] : [];
+    const mode = this.modeNow(), fields = mode && !modeOption(this.session) ? ['Mode=' + mode] : [];
     for (const o of Array.isArray(this.session.configOptions) ? this.session.configOptions : []) {
       if (!o || typeof o !== 'object' || Array.isArray(o) || o.currentValue == null || !(o.name || o.id)) continue;
       fields.push(vtext(o.name || o.id) + '=' + vtext(o.currentValue));
@@ -1205,6 +1206,11 @@ function acpTarget(target?: string): AcpBackend | undefined {
 function acpModes(session: AcpSessionInfo) {
   const modes = session.modes?.availableModes;
   return Array.isArray(modes) ? modes.filter(m => m && m.id != null) : [];
+}
+
+function modeOption(session: AcpSessionInfo): JsonObject | undefined {
+  const options = Array.isArray(session.configOptions) ? session.configOptions : [];
+  return options.find((o): o is JsonObject => !!o && typeof o === 'object' && !Array.isArray(o) && (o.id === 'mode' || o.category === 'mode') && o.currentValue != null);
 }
 
 export function registerAcpCommands() {

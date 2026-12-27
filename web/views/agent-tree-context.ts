@@ -66,7 +66,7 @@ export async function contextBox(node: TreeNode, read: ReadContext, close: () =>
   const where = context.before ? `before your message #${at}` : last && last.id !== at
     ? `after #${last.id}, where the round of #${at} ends` : `after #${at}`;
   head.append(el('strong', '', 'What the model had here'), el('span', 'muted', context.unknown ? '' : where), shut);
-  box.append(head, ...(context.unknown ? [el('div', '', `Not known: ${context.unknown}.`)]
+  box.append(head, ...(context.unknown ? [el('div', '', `Not known: ${context.unknown}.`), ...facts(context)]
     : [entries(context, after => read({ context: node.id, after, revision: context.revision })), ...facts(context)]));
   return box;
 }
