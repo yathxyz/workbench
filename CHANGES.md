@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Claude Code or Codex session that you stopped no longer goes on as "working" in Agents. Neither program reports a stop, so the row used to wait for the next prompt or for ten minutes; the server now reads it from the end of the session's own file.
+- Where the hub runs its agents as another user, the history says before you try that it cannot be forked, and why.
+- A very large Codex session opens in about half the time.
 - A program can start an agent with its first prompt in one call: `POST /v1/sessions` takes `text` and a `key`. When the prompt cannot be handed over, the new session is removed and the answer says why. The same call sent twice starts one agent, also after a restart of the web server.
 - For other programs, `GET /v1/observed/{id}/tree?find=TEXT&in=all` searches in every word of a session, also in the outputs of its calls, for Claude Code, omp and Codex. It finds the words as they are written, and `-word` leaves out what has that word.
 - The history of a Codex session opens in Agents with its subagents, like those of Claude Code and omp: prompts, answers, commands, edits, searches, failures, compactions and interruptions. Thinking and the tasks of subagents that Codex saves only encrypted are left out, and the page says so. `?entry=` now gives every argument of a call that no other field has, for all three.
