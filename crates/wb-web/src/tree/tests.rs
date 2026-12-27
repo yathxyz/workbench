@@ -669,6 +669,40 @@ fn an_observed_worker_takes_the_name_its_parent_gave_it() {
 }
 
 #[test]
+fn an_omp_helper_is_called_by_its_id_and_its_task_everywhere() {
+    let f = Fixture::new("omp");
+    f.add(json!({"type":"message", "message":{"role":"user", "content":"go"}}));
+    f.omp(
+        "1",
+        "task",
+        json!({"tasks":[{"name":"Beds", "task":"Water them"}]}),
+        "Spawned agent `Beds`",
+        json!({"progress":[{"id":"Beds"}]}),
+    );
+    let event = json!({"harness":"omp","payload":{"session_id":"test","agent_id":"Beds","agent_type":"task",
+        "transcript_path":f.file,"kind":"subagent_start"}});
+    let id = f.registry.ingest("here", event, 1).unwrap();
+    // Its file can come after the event.
+    assert!(f.reader.name(&f.registry, &id));
+    let dir = f.file.with_extension("");
+    fs::create_dir_all(&dir).unwrap();
+    let task = json!({"type":"message", "message":{"role":"user", "attribution":"agent",
+        "content":"Complete assignment thoroughly:\n\nWater them\nall"}});
+    fs::write(dir.join("Beds.jsonl"), format!("{task}\n")).unwrap();
+    assert!(!f.reader.name(&f.registry, &id));
+    let own = f.registry.get(&id).unwrap();
+    assert_eq!(
+        (&*own.title, own.agent_type.as_deref()),
+        ("Beds: Water them", Some("task"))
+    );
+    assert_eq!(crew(&f.get(json!({})))[0]["summary"], "Beds: Water them");
+    assert_eq!(
+        f.get(json!({"agent":"Beds"}))["agent"]["name"],
+        "Beds: Water them"
+    );
+}
+
+#[test]
 fn an_observed_worker_stands_below_the_one_that_started_it() {
     let f = Fixture::new("claude");
     let payload = |agent: &str| {
@@ -1502,4 +1536,642 @@ fn a_session_takes_the_title_in_its_transcript() {
         Some("Fix the build")
     );
     assert_eq!(title("omp", &[omp("")]), None);
+}
+
+/// The rows of a page that have a summary, by it.
+fn row<'a>(page: &'a Value, summary: &str) -> &'a Value {
+    let mut nodes = page["nodes"].as_array().unwrap().iter();
+    nodes
+        .find(|n| n["summary"] == summary)
+        .unwrap_or_else(|| panic!("no {summary}: {page}"))
+}
+
+impl Fixture {
+    fn entry(&self, id: &Value) -> Value {
+        let revision = self.get(json!({}))["revision"].clone();
+        self.get(json!({"entry":id, "revision":revision}))
+    }
+
+    /// A call of Claude Code's and its result, with what the record says beside it.
+    fn used(&self, id: &str, tool: Value, content: &str, failed: bool, told: Value) {
+        let mut tool = tool;
+        tool["type"] = json!("tool_use");
+        tool["id"] = json!(id);
+        self.add(
+            json!({"parentUuid":"q", "timestamp":"2026-03-19T13:14:12.000Z",
+            "message":{"role":"assistant", "content":[tool]}}),
+        );
+        self.add(
+            json!({"parentUuid":"q", "timestamp":"2026-03-19T13:14:13.000Z",
+            "toolUseResult":told, "message":{"role":"user", "content":[
+                {"type":"tool_result", "tool_use_id":id, "content":content, "is_error":failed}]}}),
+        );
+    }
+
+    /// The same for omp.
+    fn omp(&self, id: &str, name: &str, arguments: Value, content: &str, details: Value) {
+        self.add(
+            json!({"type":"message", "message":{"role":"assistant", "content":[
+            {"type":"toolCall", "id":id, "name":name, "arguments":arguments}]}}),
+        );
+        let failed = details["exitCode"].is_u64() || content == "[aborted]";
+        self.add(
+            json!({"type":"message", "message":{"role":"toolResult", "toolCallId":id,
+            "content":[{"type":"text", "text":content}], "details":details, "isError":failed}}),
+        );
+    }
+}
+
+fn garden(id: &str, text: &str) -> Value {
+    json!({"uuid":id, "parentUuid":null, "type":"user", "cwd":"/garden",
+           "timestamp":"2026-03-19T13:14:10.000Z", "message":{"role":"user", "content":text}})
+}
+
+#[test]
+fn a_call_has_a_plain_name_and_paths_from_the_session() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    let bash = |command: &str| json!({"name":"Bash", "input":{"command":command}});
+    let none = Value::Null;
+    f.used(
+        "1",
+        bash("bash -lc 'cd /garden/beds && cat a.sh'"),
+        "x",
+        false,
+        none.clone(),
+    );
+    f.used(
+        "2",
+        bash("cd /garden && ./water.sh /garden/beds/a"),
+        "",
+        false,
+        none.clone(),
+    );
+    f.used(
+        "3",
+        json!({"name":"mcp__shed__find_tools", "input":{"count":2}}),
+        "",
+        false,
+        none.clone(),
+    );
+    f.used(
+        "4",
+        json!({"name":"Read", "input":{"file_path":"/garden/beds/a.sh"}}),
+        "",
+        false,
+        none.clone(),
+    );
+    f.used(
+        "5",
+        json!({"name":"Grep", "input":{"pattern":"rose", "path":"/garden"}}),
+        "",
+        false,
+        none,
+    );
+    let page = f.get(json!({}));
+    let first = row(&page, "cat a.sh");
+    assert_eq!(
+        (&first["does"], &first["files"]),
+        (&json!("read"), &Value::Null)
+    );
+    row(&page, "./water.sh beds/a");
+    assert_eq!(row(&page, "count: 2")["label"], "find_tools");
+    assert_eq!(row(&page, "beds/a.sh")["files"], json!(["beds/a.sh"]));
+    row(&page, "rose");
+    let entry = f.entry(&first["id"]);
+    assert_eq!(
+        (&entry["command"], &entry["directory"]),
+        (&json!("cat a.sh"), &json!("beds"))
+    );
+
+    let f = Fixture::new("omp");
+    f.add(json!({"type":"session", "id":"s", "cwd":"/garden"}));
+    f.omp(
+        "1",
+        "read",
+        json!({"path":"/garden/beds/a.sh:5-9"}),
+        "x",
+        json!({}),
+    );
+    f.omp(
+        "2",
+        "read",
+        json!({"path":"b.sh", "i":"See the other"}),
+        "x",
+        json!({}),
+    );
+    let page = f.get(json!({}));
+    assert_eq!(page["nodes"][0]["files"], json!(["beds/a.sh"]));
+    // What a call is for stands before what it does it with.
+    assert_eq!(row(&page, "See the other")["files"], json!(["b.sh"]));
+    let entry = f.entry(&json!(1));
+    assert_eq!(
+        (&entry["path"], &entry["from"], &entry["to"]),
+        (&json!("beds/a.sh"), &json!(5), &json!(9))
+    );
+}
+
+#[test]
+fn an_interruption_is_one_note_and_no_failure() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "wait"));
+    let refused = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+    let sleep = json!({"name":"Bash", "input":{"command":"sleep 60"}});
+    f.used(
+        "1",
+        sleep.clone(),
+        refused,
+        true,
+        json!("User rejected tool use"),
+    );
+    f.add(
+        json!({"uuid":"i", "parentUuid":"q", "timestamp":"2026-03-19T13:14:14.000Z",
+        "message":{"role":"user", "content":[
+            {"type":"text", "text":"[Request interrupted by user for tool use]"}]}}),
+    );
+    let claude = f.get(json!({}));
+    f.used(
+        "2",
+        sleep,
+        &format!("{refused} To tell you how to proceed, the user said:\nnot now"),
+        true,
+        json!("Error"),
+    );
+    let page = f.get(json!({}));
+    assert_eq!(
+        f.entry(&page["nodes"][4]["id"])["output"]["text"],
+        "not now"
+    );
+
+    let f = Fixture::new("omp");
+    f.add(json!({"type":"message", "message":{"role":"user", "content":"wait"}}));
+    f.omp(
+        "1",
+        "bash",
+        json!({"command":"sleep 60"}),
+        "[aborted]",
+        json!({}),
+    );
+    f.add(
+        json!({"type":"message", "timestamp":"2026-03-19T13:14:14.000Z", "message":{
+        "role":"assistant", "content":[{"type":"text", "text":""}], "stopReason":"aborted",
+        "errorMessage":"Interrupted by user"}}),
+    );
+    let omp = f.get(json!({}));
+
+    for page in [claude, omp] {
+        assert_eq!(page["total"], 4, "{page}");
+        let nodes = &page["nodes"];
+        assert_eq!(nodes[1]["state"], "stopped");
+        assert_eq!(
+            (&nodes[2]["error"], &nodes[2]["summary"]),
+            (&json!(false), &json!("Stopped"))
+        );
+        assert_eq!(
+            (&nodes[0]["errors"], &nodes[0]["did"]["failed"]),
+            (&json!(0), &json!(0))
+        );
+        assert_eq!(nodes[0]["did"]["ended"], 1_773_926_054_000_u64);
+        let note = &nodes[3];
+        assert_eq!(
+            (&note["kind"], &note["note"], &note["summary"]),
+            (
+                &json!("note"),
+                &json!("interruption"),
+                &json!("Interrupted")
+            )
+        );
+    }
+}
+
+#[test]
+fn notes_say_which_they_are() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "<bash-input>ls</bash-input>"));
+    let mut printed = garden("o", "<bash-stdout>\u{1b}[1ma.sh\u{1b}[0m</bash-stdout>");
+    printed["parentUuid"] = json!("q");
+    f.add(printed);
+    let page = f.get(json!({}));
+    assert_eq!(
+        (&page["nodes"][0]["kind"], &page["nodes"][0]["summary"]),
+        (&json!("turn"), &json!("! ls"))
+    );
+    assert_eq!(
+        (&page["nodes"][1]["note"], &page["nodes"][1]["summary"]),
+        (&json!("command"), &json!("a.sh"))
+    );
+    assert!(page["nodes"][0]["did"]["ended"].is_u64());
+
+    let f = Fixture::new("omp");
+    f.add(
+        json!({"type":"compaction", "id":"c", "summary":"so far\n\n<files>\na.sh (Read)\n</files>",
+        "tokensBefore":900, "tokensAfter":90}),
+    );
+    let page = f.get(json!({}));
+    let note = &page["nodes"][0];
+    assert_eq!(
+        (&note["note"], &note["tokens"]),
+        (&json!("compaction"), &json!([900, 90]))
+    );
+    assert_eq!(f.entry(&json!(1)), json!({"text":"so far"}));
+}
+
+#[test]
+fn a_prompt_says_what_came_of_it() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "water it"));
+    let edit = |path: &str| json!({"name":"Edit", "input":{"file_path":path, "old_string":"a\nb", "new_string":"a\nc\nd"}});
+    f.used("1", edit("/garden/a"), "ok", false, Value::Null);
+    f.used("2", edit("/garden/a"), "ok", false, Value::Null);
+    f.used("3", edit("/garden/b"), "no such text", true, json!("Error"));
+    f.used(
+        "4",
+        json!({"name":"Agent", "input":{"prompt":"look"}}),
+        "seen",
+        false,
+        Value::Null,
+    );
+    let said = |text: &str, reason: &str, at: u8| {
+        json!({"uuid":format!("s{at}"), "parentUuid":"q",
+        "timestamp":format!("2026-03-19T13:14:{at}.000Z"),
+        "message":{"role":"assistant", "content":[{"type":"text", "text":text}], "stop_reason":reason}})
+    };
+    f.add(said("on it", "tool_use", 20));
+    let before = f.get(json!({}));
+    let did = &before["nodes"][0]["did"];
+    assert_eq!(
+        (&did["ended"], &did["answer"]["text"]),
+        (&Value::Null, &json!("on it"))
+    );
+    assert_eq!(before["nodes"][1]["lines"], json!([2, 1]));
+    // What was not changed has no lines.
+    assert_eq!(before["nodes"][5]["lines"], Value::Null);
+    f.used(
+        "5",
+        json!({"name":"Bash", "input":{"command":"make"}}),
+        "Exit code 2\nno",
+        true,
+        Value::Null,
+    );
+    let between = f.get(json!({"since":before["revision"]}));
+    assert_eq!(between["ancestors"][0]["did"]["answer"], Value::Null);
+    f.add(said(&"done ".repeat(80), "end_turn", 30));
+    let page = f.get(json!({"since":between["revision"]}));
+    let did = &page["ancestors"][0]["did"];
+    let counts = [
+        "calls", "runs", "reads", "edits", "helpers", "others", "files", "failed",
+    ]
+    .map(|k| did[k].as_u64().unwrap());
+    assert_eq!(counts, [5, 1, 0, 3, 1, 0, 1, 2]);
+    assert_eq!(did["ended"], 1_773_926_070_000_u64);
+    assert_eq!(did["answer"]["id"], page["nodes"][0]["id"]);
+    assert!(did["answer"]["text"].as_str().unwrap().len() <= 300);
+    // The size of a call is that with its result.
+    assert_eq!(f.get(json!({}))["nodes"][10]["size"], 4 + 14);
+
+    // A record without a row can end it, and so can the next prompt: both are told.
+    f.add(garden("r", "and now?"));
+    f.add(
+        json!({"uuid":"t", "parentUuid":"r", "timestamp":"2026-03-19T13:14:12.000Z",
+        "message":{"role":"assistant", "content":[{"type":"text", "text":"well"}]}}),
+    );
+    let open = f.get(json!({}));
+    let ended = |page: &Value, list: &str, key: &str| {
+        let mut rows = page[list].as_array().unwrap().iter();
+        rows.find(|n| n["key"] == key)
+            .map(|n| n["did"]["ended"].clone())
+    };
+    assert_eq!(ended(&open, "nodes", "r.0"), Some(Value::Null));
+    f.add(
+        json!({"uuid":"d", "parentUuid":"t", "type":"system", "subtype":"turn_duration",
+        "timestamp":"2026-03-19T13:14:13.000Z"}),
+    );
+    let delta = f.get(json!({"since":open["revision"]}));
+    assert_eq!(
+        ended(&delta, "ancestors", "r.0"),
+        Some(json!(1_773_926_053_000_u64))
+    );
+    f.add(
+        json!({"uuid":"u", "parentUuid":"d", "timestamp":"2026-03-19T13:14:14.000Z",
+        "message":{"role":"assistant", "content":[{"type":"text", "text":"more"}]}}),
+    );
+    let open = f.get(json!({}));
+    f.add(garden("v", "leave it"));
+    let delta = f.get(json!({"since":open["revision"]}));
+    assert_eq!(
+        ended(&delta, "ancestors", "r.0"),
+        Some(json!(1_773_926_054_000_u64))
+    );
+    // Going back leaves the counts of what was left as they are.
+    assert_eq!(
+        ended(&f.get(json!({})), "nodes", "q.0"),
+        Some(json!(1_773_926_070_000_u64))
+    );
+}
+
+#[test]
+fn a_helper_says_what_came_of_its_task_when_it_is_open() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    f.used("t", json!({"name":"Agent", "input":{"prompt":"Look", "subagent_type":"Explore", "description":"Look around"}}),
+        "Async agent launched successfully.", false, json!({"agentId":"one", "status":"async_launched"}));
+    worker(
+        &f,
+        "",
+        "one",
+        json!({"toolUseId":"t"}),
+        &[
+            json!({"uuid":"a", "parentUuid":null, "isSidechain":true, "type":"user",
+               "message":{"role":"user", "content":"Look"}}),
+            json!({"uuid":"b", "parentUuid":"a", "isSidechain":true, "type":"assistant",
+               "message":{"role":"assistant", "content":[{"type":"text", "text":"Nothing there"}], "stop_reason":"end_turn"}}),
+        ],
+    );
+    let page = f.get(json!({}));
+    assert_eq!(page["agent"]["did"], Value::Null);
+    let open = f.get(json!({"agent":"one"}));
+    assert_eq!(open["agent"]["did"]["answer"]["text"], "Nothing there");
+    // Its row, its call and the result of that are one entry.
+    let entry = f.entry(&json!(2));
+    assert_eq!(
+        (&entry["task"], &entry["type"]),
+        (&json!("Look"), &json!("Explore"))
+    );
+    assert_eq!(entry["workers"][0]["agent"], "one");
+    assert_eq!(entry["output"], Value::Null);
+    assert_eq!(f.entry(&json!(3)), entry);
+    assert_eq!(f.entry(&crew(&page)[0]["id"]), entry);
+}
+
+#[test]
+fn an_entry_has_the_same_fields_in_every_harness() {
+    let f = Fixture::new("claude");
+    f.add(garden(
+        "q",
+        "<command-name>/water</command-name>\n<command-args>now</command-args>",
+    ));
+    let of = |name: &str, input: Value| json!({"name":name, "input":input});
+    f.used("1", of("Read", json!({"file_path":"/garden/a"})), "1\tone\n2\ttwo", false,
+        json!({"type":"text", "file":{"filePath":"/garden/a", "content":"one\ntwo\n", "startLine":1}}));
+    f.used(
+        "2",
+        of("Bash", json!({"command":"make", "description":"Build"})),
+        "Exit code 2\nno rule",
+        true,
+        json!("Error"),
+    );
+    f.used("3", of("Edit", json!({"file_path":"/garden/a", "old_string":"two", "new_string":"three"})), "updated", false,
+        json!({"filePath":"/garden/a", "structuredPatch":[{"oldStart":1, "lines":[" one", "-two", "+three"]},
+            {"oldStart":9, "lines":["-x", "\\ No newline at end of file"]}]}));
+    f.used(
+        "4",
+        of(
+            "Write",
+            json!({"file_path":"/garden/b", "content":"x\ny\n"}),
+        ),
+        "created",
+        false,
+        json!({"type":"create", "filePath":"/garden/b", "content":"x\ny\n", "structuredPatch":[]}),
+    );
+    f.used(
+        "5",
+        of("Grep", json!({"pattern":"rose", "path":"/garden/beds"})),
+        "a",
+        false,
+        Value::Null,
+    );
+    f.used(
+        "6",
+        of("mcp__shed__open", json!({"door":"left", "wide":true})),
+        "",
+        false,
+        Value::Null,
+    );
+    f.used(
+        "7",
+        of("SendMessage", json!({"to":"one", "message":"stop"})),
+        "sent",
+        false,
+        Value::Null,
+    );
+    f.used(
+        "8",
+        of(
+            "WebFetch",
+            json!({"url":"https://example.org", "prompt":"Read"}),
+        ),
+        "page",
+        false,
+        Value::Null,
+    );
+    assert_eq!(f.entry(&json!(1)), json!({"text":"/water now"}));
+    let claude: Vec<Value> = (1..=8).map(|n| f.entry(&json!(n * 2))).collect();
+
+    let g = Fixture::new("omp");
+    g.add(json!({"type":"session", "id":"s", "cwd":"/garden"}));
+    g.omp(
+        "1",
+        "read",
+        json!({"path":"a"}),
+        "1|one\n2|two",
+        json!({"displayContent":{"text":"one\ntwo", "startLine":1}}),
+    );
+    g.omp(
+        "2",
+        "bash",
+        json!({"command":"make", "i":"Build"}),
+        "no rule\n\n\n[exit code 2]",
+        json!({"exitCode":2}),
+    );
+    g.omp(
+        "3",
+        "edit",
+        json!({"input":"@@:open a\n@@:find\ntwo\n@@:rep\nthree"}),
+        "updated",
+        json!({"path":"/garden/a", "op":"update", "diff":" 1|one\n-2|two\n+2|three\n …\n-10|x"}),
+    );
+    g.omp(
+        "4",
+        "write",
+        json!({"path":"b", "content":"x\ny\n"}),
+        "created",
+        json!({}),
+    );
+    g.omp(
+        "5",
+        "grep",
+        json!({"pattern":"rose", "path":"/garden/beds"}),
+        "a",
+        json!({}),
+    );
+    g.omp(
+        "6",
+        "mcp__open",
+        json!({"door":"left", "wide":true}),
+        "",
+        json!({}),
+    );
+    g.omp(
+        "7",
+        "write",
+        json!({"path":"agent://one", "content":"stop"}),
+        "sent",
+        json!({}),
+    );
+    g.omp(
+        "8",
+        "read",
+        json!({"path":"https://example.org"}),
+        "page",
+        json!({}),
+    );
+    let omp: Vec<Value> = (1..=8).map(|n| g.entry(&json!(n * 2 - 1))).collect();
+    for (mut a, mut b) in claude.iter().cloned().zip(omp) {
+        a.as_object_mut().unwrap().remove("tool");
+        b.as_object_mut().unwrap().remove("tool");
+        assert_eq!(a, b);
+    }
+    assert_eq!(
+        claude[2]["changes"],
+        json!([{"path":"a", "how":"changed", "diff":" one\n-two\n+three\n …\n-x"}])
+    );
+    assert_eq!(
+        claude[3]["changes"],
+        json!([{"path":"b", "how":"new", "diff":"+x\n+y"}])
+    );
+    assert_eq!(
+        claude[1],
+        json!({"does":"run", "tool":"Bash", "purpose":"Build", "command":"make",
+               "output":{"text":"no rule", "exit":2}})
+    );
+    assert_eq!(
+        claude[5]["args"],
+        json!([["door", "left"], ["wide", "true"]])
+    );
+}
+
+#[test]
+fn a_moved_file_and_a_patch_of_several_are_told_apart() {
+    let f = Fixture::new("omp");
+    f.add(json!({"type":"session", "id":"s", "cwd":"/garden"}));
+    f.omp(
+        "1",
+        "edit",
+        json!({"input":"[a#1F2E]\n[b#3C4D]"}),
+        "ok",
+        json!({"diff":"", "perFileResults":[
+        {"path":"/garden/a", "op":"update", "move":"/garden/c", "diff":"-1|x"},
+        {"path":"/garden/b", "op":"delete", "diff":"-1|y"},
+        {"path":"/garden/d", "isError":true, "diff":""}]}),
+    );
+    let page = f.get(json!({}));
+    assert_eq!(
+        (&page["nodes"][0]["files"], &page["nodes"][0]["lines"]),
+        (&json!(["c", "b"]), &json!([0, 2]))
+    );
+    assert_eq!(
+        f.entry(&json!(1))["changes"],
+        json!([{"path":"c", "how":"moved", "was":"a", "diff":"-x"},
+               {"path":"b", "how":"deleted", "diff":"-y"}])
+    );
+}
+
+#[test]
+fn a_long_text_of_an_entry_comes_in_parts() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    let long = "漢".repeat(30_000);
+    f.used(
+        "1",
+        json!({"name":"Bash", "input":{"command":"x"}}),
+        &long,
+        false,
+        Value::Null,
+    );
+    let page = f.get(json!({}));
+    let entry = f.entry(&json!(2));
+    let mut text = entry["output"]["text"].as_str().unwrap().to_owned();
+    assert!(text.len() <= 64 << 10);
+    let ask = |field: &str, offset: &Value| json!({"entry":2, "revision":page["revision"], "field":field, "offset":offset});
+    let rest = f.get(ask("output", &entry["output"]["next"]));
+    text.push_str(rest["text"].as_str().unwrap());
+    assert_eq!((text, &rest["next"]), (long, &Value::Null));
+    for (field, offset) in [("output", 1), ("task", 0), ("changes.0", 0)] {
+        let q = serde_json::from_value(ask(field, &json!(offset))).unwrap();
+        assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+    }
+}
+
+#[test]
+fn thinking_has_a_row_only_where_its_words_are_saved() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    assert_eq!(f.get(json!({}))["agent"]["lacks"], json!([]));
+    let thought =
+        |words: &str| json!([{"type":"thinking", "thinking":words}, {"type":"text", "text":"Yes"}]);
+    f.add(json!({"parentUuid":"q", "message":{"role":"assistant", "content":thought("")}}));
+    let page = f.get(json!({}));
+    assert_eq!(page["total"], 2);
+    assert_eq!(
+        page["agent"]["lacks"],
+        json!([{"what":"thinking", "why":"Its thinking is not saved in readable words."}])
+    );
+    // The number of a block counts the silent one too.
+    assert_eq!(
+        page["nodes"][1]["key"]
+            .as_str()
+            .unwrap()
+            .rsplit_once('.')
+            .unwrap()
+            .1,
+        "1"
+    );
+    assert_eq!(f.entry(&json!(2)), json!({"text":"Yes"}));
+    f.add(json!({"parentUuid":"q", "message":{"role":"assistant", "content":thought("Water first.")}}));
+    let page = f.get(json!({}));
+    assert_eq!(
+        (&page["nodes"][2]["kind"], &page["nodes"][2]["summary"]),
+        (&json!("thought"), &json!("Water first."))
+    );
+    assert_eq!(page["nodes"][3]["step"], 3);
+    assert_eq!(page["agent"]["lacks"], json!([]));
+}
+
+#[test]
+fn rows_come_by_their_ids_and_the_agent_says_what_can_be_done() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    f.used(
+        "1",
+        json!({"name":"Bash", "input":{"command":"x"}}),
+        "y",
+        false,
+        Value::Null,
+    );
+    let page = f.get(json!({"ids":"3,1"}));
+    let ids = |list: &str| -> Vec<u64> {
+        let rows = page[list].as_array().unwrap().iter();
+        rows.map(|n| n["id"].as_u64().unwrap()).collect()
+    };
+    assert_eq!((ids("nodes"), ids("ancestors")), (vec![1, 3], vec![2]));
+    let many = ["1"; 3].join(",") + ",9";
+    for bad in ["", "x", &many] {
+        let q = serde_json::from_value(json!({"ids":bad})).unwrap();
+        assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+    }
+    assert_eq!(page["agent"]["harness"], "claude");
+    assert_eq!(
+        page["agent"]["can"],
+        json!({"message":true, "fork":true, "raw":true, "live":true})
+    );
+    fs::remove_file(&f.file).unwrap();
+    let away = f.get(json!({}))["agent"]["can"].clone();
+    for what in ["fork", "raw", "live"] {
+        assert_eq!(away[what], "its history is not available here");
+    }
+    let omp = Fixture::new("omp").get(json!({}))["agent"]["can"].clone();
+    assert_eq!(
+        omp["fork"],
+        "sessions of its kind cannot be forked at an entry"
+    );
 }
