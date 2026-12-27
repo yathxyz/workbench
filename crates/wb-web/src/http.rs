@@ -47,6 +47,13 @@ impl ApiError {
         )
     }
 
+    /// Goes on with `more` after its message.
+    pub fn and(mut self, more: &str) -> Self {
+        self.message.push_str("; ");
+        self.message.push_str(more);
+        self
+    }
+
     /// Adds the hub's error code as `code`.
     pub fn code(mut self, code: ErrorCode) -> Self {
         self.code = Some(code);

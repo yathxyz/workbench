@@ -4,7 +4,7 @@
   python3 -I tests/test_daemon.py --web-root DIR [--bin-dir DIR]
 
 Sections cover the board through Caddy, filesystem operations, ACP configuration, tasks and
-permission policy, and managed git worktrees through the mesh API. Each section takes (suite,
+permission policy, first prompts, and managed git worktrees through the mesh API. Each section takes (suite,
 harness). The hub and web have a temporary HOME; all repositories and session state are disposable.
 Prints one line per check and exits 1 if any failed.
 """
@@ -439,6 +439,81 @@ def configured_open(t, h):
             wbctl.acp_session(ep, sid, kill=True)
 
 
+def first_prompt(t, h):
+    """POST /v1/sessions with the first prompt: one call, one agent, one prompt."""
+    headers = [("Host", h.web_config["api"]["listen"]), ("Content-Type", "application/json"),
+               ("Authorization", "Bearer " + Path(h.api_tokens["near"]).read_text().strip())]
+
+    def call(method, path, body=None):
+        status, _, data = wbctl.http_request(h.api_addr, method, "/v1/" + path, headers,
+                                             json.dumps(body).encode() if body is not None else None, timeout=60)
+        return status, body_json(data)
+
+    def post(**extra):
+        return call("POST", "sessions", {"agent": "stub", "cwd": str(h.home.resolve()), **extra})
+
+    def prompts(sid):
+        events = call("GET", "sessions/" + sid + "/events")[1]["events"]
+        return [(e["prompt"], e.get("submissionId")) for e in events if e["e"] == "prompt"]
+
+    def answered(sid):
+        return any(e["e"] == "turn_end" for e in call("GET", "sessions/" + sid + "/events")[1]["events"])
+
+    def sids():
+        return {s["sid"] for s in wbctl.hub_sessions(h.hub_sock)}
+
+    before = sids()
+    asked = {"text": "count to three", "key": "one"}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        made = list(pool.map(lambda _: post(**asked), range(3)))
+    sid = made[0][1].get("sid", "")
+    t.check("first prompt: equal calls at once start one agent, and one of them says that it is new",
+            sorted(status for status, _ in made) == [200, 200, 201] and {a.get("sid") for _, a in made} == {sid}
+            and sids() - before == {sid}, repr(made))
+    harness.wait_until(lambda: answered(sid), "the answer to the first prompt", h.web)
+    want = [([{"type": "text", "text": "count to three"}], "first")]
+    t.check("first prompt: the agent gets the text once, as if it had been typed", prompts(sid) == want,
+            repr(prompts(sid)))
+
+    h.restart_web()
+    status, again = post(**asked)
+    t.check("first prompt: the same call after a restart of wb-web finds the agent that it started",
+            status == 200 and again["sid"] == sid and prompts(sid) == want and sids() - before == {sid}, repr(again))
+
+    h.stop_proc(h.hub)
+    h.start_hub()
+    with closing(wbctl.HubClient(h.hub_sock)) as hub:
+        started = hub.hello["startedAt"]
+    harness.wait_until(lambda: call("GET", "info")[1]["hub"]["startedAt"] == started, "web watch of the hub", h.web)
+    status, again = post(**asked)
+    t.check("first prompt: after a restart of the hub too, though the agent has ended",
+            status == 200 and again["session"]["alive"] is False and prompts(sid) == want, repr(again))
+    for name, other in (("text", {"text": "count to four"}), ("agent", {"agent": "claude"})):
+        status, error = post(**{**asked, **other})
+        t.check(f"first prompt: the key with another {name} is refused and starts nothing",
+                status == 409 and error.get("code") == "id_conflict" and sids() - before == {sid}, repr(error))
+
+    status, configured = post(agent="config", config={"model": "large", "effort": "max"}, text="hello", key="two")
+    options = {o["id"]: o["currentValue"] for o in configured.get("session", {}).get("acp", {}).get("configOptions") or []}
+    t.check("first prompt: it goes out after the options are set",
+            status == 201 and configured["configErrors"] == [] and options.get("effort") == "max"
+            and [p for p, _ in prompts(configured["sid"])] == [[{"type": "text", "text": "hello"}]], repr(configured))
+    known = sids()
+    for name, extra in (("an option that is not offered", {"agent": "config", "config": {"effort": "max"}}),
+                        ("an unknown agent", {"agent": "nobody"})):
+        status, error = post(text="hello", key="bad", **extra)
+        t.check(f"first prompt: {name} leaves no session", status == 400 and sids() == known, repr(error))
+    status, fixed = post(text="hello", key="bad")
+    t.check("first prompt: the key of a call that failed is free again", status == 201, repr(fixed))
+
+    for made in sids() - before:
+        call("DELETE", "sessions/" + made)
+    status, new = post(**asked)
+    t.check("first prompt: after its session was forgotten the same call starts another and says so",
+            status == 201 and new["sid"] == sid, repr(new))
+    call("DELETE", "sessions/" + sid)
+
+
 def worktrees(t, h):
     repo = h.home.resolve() / "checkout"
     repo.mkdir()
@@ -757,6 +832,23 @@ def worktrees(t, h):
     t.check("worktree: forgetting a live session leaves its checkout and branch",
             (path / ".git").is_file() and registered(path) and git("rev-parse", "refs/heads/" + forgotten) == head
             and not any(s["sid"] == forgotten for s in wbctl.hub_sessions(h.hub_sock)))
+
+    # The agent does not start, so its first prompt cannot be handed over.
+    first = {"agent": "missing", "cwd": str(repo), "text": "go"}
+    known = {s["sid"] for s in wbctl.hub_sessions(h.hub_sock)}
+    error = api("POST", "sessions", 502, {**first, "key": "plain"})
+    t.check("first prompt: an agent that does not start leaves no session",
+            "did not start" in error["error"] and {s["sid"] for s in wbctl.hub_sessions(h.hub_sock)} == known,
+            repr(error))
+    error = api("POST", "sessions", 502, {**first, "key": "tree", "worktree": {"branch": "wt_first"}})
+    kept = {s["sid"] for s in wbctl.hub_sessions(h.hub_sock)} - known
+    t.check("first prompt: with a new worktree the ended session stays, and the answer names it",
+            len(kept) == 1 and all(s in error["error"] for s in kept) and registered(sibling / "wt_first"), repr(error))
+    for sid in kept:
+        api("DELETE", "sessions/" + sid + "/worktree", 200)
+        api("DELETE", "sessions/" + sid, 200)
+    t.check("first prompt: that worktree and session can be removed", not registered(sibling / "wt_first")
+            and {s["sid"] for s in wbctl.hub_sessions(h.hub_sock)} == known)
 
     # Park a *real* git checkout in a repository-local smudge filter. The worktree
     # is registered, but no session has been published to the web's watch yet.
@@ -1234,7 +1326,8 @@ def listener_restart(t, h):
             (status, api_status) == (200, 200) and json.loads(info)["host"] == json.loads(api_info)["host"] == h.host)
 
 
-SECTIONS = [listener_restart, board, fs, session_config, configured_open, session_task, session_policy, worktrees]
+SECTIONS = [listener_restart, board, fs, session_config, configured_open, session_task, session_policy, first_prompt,
+            worktrees]
 
 
 def main():

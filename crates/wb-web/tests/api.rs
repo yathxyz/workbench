@@ -17,8 +17,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 use wb_proto::hub::{
-    AcpFacts, AcpOpenReply, AcpSessionInfo, Activity, Agent, ErrorCode, Host, HubMessage,
-    HubRequest, Kind, ManagedWorktree, Pending, PendingKind, SpawnAcp, Summary, WorktreeRequest,
+    AcpFacts, AcpOpenReply, AcpSessionInfo, Activity, Agent, ConfigError, ConfigValue, ErrorCode,
+    Host, HubMessage, HubRequest, Kind, Last, LastError, ManagedWorktree, Pending, PendingKind,
+    SpawnAcp, Summary, WorktreeRequest,
 };
 use wb_proto::journal::{EventBody, JournalEvent};
 use wb_proto::policy::Policy;
@@ -120,15 +121,17 @@ impl Api {
         (hub_req, sent.await.unwrap())
     }
 
-    /// The first request recorded after the first `before` that is not part of a
-    /// connection's start, with its connection.
+    /// The first request recorded after the first `before` that the fake hub does not
+    /// answer by itself, with its connection.
     async fn asked_after(&self, before: usize) -> (usize, HubRequest) {
         let started = std::time::Instant::now();
         loop {
-            let found =
-                self.hub.requests().into_iter().skip(before).find(|(_, r)| {
-                    !matches!(r, HubRequest::Hello { .. } | HubRequest::Watch { .. })
-                });
+            let found = self.hub.requests().into_iter().skip(before).find(|(_, r)| {
+                !matches!(
+                    r,
+                    HubRequest::Hello { .. } | HubRequest::Watch { .. } | HubRequest::List { .. }
+                )
+            });
             if let Some(found) = found {
                 return found;
             }
@@ -2329,14 +2332,14 @@ async fn reported(api: &Api) -> (String, String) {
     (id, tree["revision"].as_str().unwrap().to_owned())
 }
 
-/// The hub's part in one request that starts a fork.
-struct ForkHub<'a> {
+/// The hub's part in requests that start a session with its first prompt.
+struct HubSide<'a> {
     api: &'a Api,
     conn: usize,
     seen: usize,
 }
 
-impl ForkHub<'_> {
+impl HubSide<'_> {
     async fn next(&mut self) -> HubRequest {
         let (conn, asked) = self.api.asked_after(self.seen).await;
         let all = self.api.hub.requests();
@@ -2370,11 +2373,7 @@ async fn a_fork_starts_at_an_entry_and_is_linked_to_it() {
         let path = format!("/v1/observed/{id}/fork");
         api.req("POST", &path, OWNER).body(body.to_string())
     };
-    let mut hub = ForkHub {
-        api: &api,
-        conn: 0,
-        seen: api.hub.requests().len(),
-    };
+    let mut hub = HubSide::of(&api);
     let sent = tokio::spawn(post(&body).send());
     let open = hub.next().await;
     let HubRequest::AcpOpen {
@@ -2469,11 +2468,7 @@ async fn a_fork_starts_at_an_entry_and_is_linked_to_it() {
 async fn a_fork_is_made_to_its_end_when_whoever_asked_is_gone() {
     let api = Api::start().await;
     let (id, revision) = reported(&api).await;
-    let mut hub = ForkHub {
-        api: &api,
-        conn: 0,
-        seen: api.hub.requests().len(),
-    };
+    let mut hub = HubSide::of(&api);
     let body = json!({"node": "a1.0", "revision": revision, "text": "x", "key": "k"});
     let path = format!("/v1/observed/{id}/fork");
     let req = api.req("POST", &path, OWNER).body(body.to_string());
@@ -2498,11 +2493,7 @@ async fn a_fork_is_made_to_its_end_when_whoever_asked_is_gone() {
 async fn a_fork_whose_prompt_is_refused_does_not_stay_in_the_list_as_live() {
     let api = Api::start().await;
     let (id, revision) = reported(&api).await;
-    let mut hub = ForkHub {
-        api: &api,
-        conn: 0,
-        seen: api.hub.requests().len(),
-    };
+    let mut hub = HubSide::of(&api);
     let body = json!({"node": "a1.0", "revision": revision, "text": "x", "key": "k"});
     let path = format!("/v1/observed/{id}/fork");
     let req = api.req("POST", &path, OWNER).body(body.to_string());
@@ -2534,11 +2525,7 @@ async fn a_fork_whose_prompt_is_refused_does_not_stay_in_the_list_as_live() {
 async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
     let api = Api::start().await;
     let (id, revision) = reported(&api).await;
-    let mut hub = ForkHub {
-        api: &api,
-        conn: 0,
-        seen: api.hub.requests().len(),
-    };
+    let mut hub = HubSide::of(&api);
     // One that another request has given its prompt stays.
     for (new, prompted, key) in [(true, false, "a"), (false, false, "b"), (true, true, "c")] {
         let body = json!({"node": "u1.0", "revision": revision, "text": "x", "key": key});
@@ -2631,6 +2618,357 @@ async fn a_fork_is_refused_before_anything_starts() {
     let res = res.send().await;
     assert_eq!(res.status, 400);
     assert!(res.json()["error"].as_str().unwrap().contains("too old"));
+    only_reads(&api);
+}
+
+impl HubSide<'_> {
+    fn of(api: &Api) -> HubSide<'_> {
+        HubSide {
+            api,
+            conn: 0,
+            seen: api.hub.requests().len(),
+        }
+    }
+
+    /// The next request, which must be an open: its sid and what it starts.
+    async fn opens(&mut self) -> (HubRequest, String, SpawnAcp) {
+        let open = self.next().await;
+        let HubRequest::AcpOpen { sid, spawn, .. } = &open else {
+            panic!("{open:?}");
+        };
+        let (sid, spawn) = (sid.clone(), spawn.clone().unwrap());
+        (open, sid, spawn)
+    }
+
+    /// The next request, which must ask for the receipt of the first prompt.
+    async fn receipt(&mut self, accepted: bool) {
+        let asked = self.next().await;
+        assert!(
+            matches!(&asked, HubRequest::AcpPromptReceipt { epoch: EPOCH, submission_id, .. }
+                if submission_id == "first"),
+            "{asked:?}"
+        );
+        self.answer(&asked, |rid| {
+            HubMessage::ok(rid, &json!({"accepted": accepted}))
+        });
+    }
+
+    /// The next request, which must be the first prompt.
+    async fn submits(&mut self, text: &str) -> HubRequest {
+        let asked = self.next().await;
+        assert!(
+            matches!(&asked, HubRequest::AcpSubmitPrompt { epoch: EPOCH, submission_id, content, .. }
+                if submission_id == "first" && json!(content) == json!({"text": text})),
+            "{asked:?}"
+        );
+        asked
+    }
+
+    fn nothing_more(&self) {
+        let asked = self.api.hub.requests();
+        let more = asked[self.seen..].iter().any(|(_, r)| {
+            !matches!(
+                r,
+                HubRequest::Hello { .. } | HubRequest::Watch { .. } | HubRequest::List { .. }
+            )
+        });
+        assert!(!more, "{:?}", &asked[self.seen..]);
+    }
+}
+
+fn first(api: &Api, body: &Value) -> Req {
+    api.req("POST", "/v1/sessions", OWNER)
+        .body(body.to_string())
+}
+
+#[tokio::test]
+async fn a_session_starts_with_its_first_prompt_once() {
+    let hello = Hello {
+        hosts: vec![Host {
+            name: "laptop".into(),
+            agents: Vec::new(),
+        }],
+        ..Hello::default()
+    };
+    let mut api = Api::start_with(hello).await;
+    let body = json!({"agent": "codex", "cwd": "/srv/x", "host": "laptop", "task": "workbench#1",
+                      "policy": {"rules": [{"action": "ask"}]}, "text": "fix it\n", "key": "k1"});
+    let mut hub = HubSide::of(&api);
+    let sent = tokio::spawn(first(&api, &body).send());
+    let (open, sid, spawn) = hub.opens().await;
+    assert!(sid.starts_with("api_") && sid.len() <= 64, "{sid}");
+    assert_eq!(
+        serde_json::to_value(spawn).unwrap(),
+        json!({"agent": "codex", "cwd": "/srv/x", "host": "laptop", "task": "workbench#1",
+               "policy": {"rules": [{"action": "ask"}]}})
+    );
+    // Without options the hub answers at once, and tells later that the agent is ready.
+    let mut reply = open_reply(&sid, "laptop", true);
+    let facts = reply.summary.acp.as_mut().unwrap();
+    (facts.activity, facts.agent_session_id) = (Activity::Setup, None);
+    hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+    let info = |summary: Summary| HubMessage::AcpInfo {
+        sid: sid.clone(),
+        summary: Box::new(summary),
+        session: Box::default(),
+    };
+    api.hub.send(hub.conn, info(reply.summary));
+    sleep(Duration::from_millis(100)).await;
+    hub.nothing_more();
+    let ready = summary(&sid, "laptop");
+    api.hub.send(hub.conn, info(ready.clone()));
+    let submit = hub.submits("fix it\n").await;
+    assert!(!sent.is_finished(), "the hub has not accepted it yet");
+    hub.answer(&submit, ok);
+    let res = sent.await.unwrap();
+    assert_eq!(res.status, 201, "{}", res.json());
+    let made = res.json();
+    assert_eq!(
+        (&made["sid"], &made["session"]["sid"]),
+        (&json!(sid), &json!(sid))
+    );
+    assert_eq!(made["configErrors"], json!([]));
+
+    // From now on the hub knows it, also for a wb-web that starts anew.
+    api.hub
+        .set_sessions(vec![summary("mine", "testhost"), ready]);
+    for restart in [false, true] {
+        if restart {
+            api.web.sigterm();
+            assert!(api.web.wait_exit().await.success());
+            api = Api::without_hub(api.hub).await;
+            api.web.wait_hub("up").await;
+        }
+        let mut hub = HubSide::of(&api);
+        let sent = tokio::spawn(first(&api, &body).send());
+        hub.receipt(true).await;
+        let res = sent.await.unwrap();
+        assert_eq!((res.status, &res.json()["sid"]), (200, &json!(sid)));
+        for (name, other) in [
+            ("text", json!("fix it")),
+            ("cwd", json!("/srv/y")),
+            ("config", json!({"mode": "never"})),
+            ("policy", json!({"rules": []})),
+        ] {
+            let mut body = body.clone();
+            body[name] = other;
+            let res = first(&api, &body).send().await;
+            assert_eq!(
+                (res.status, &res.json()["code"]),
+                (409, &json!("id_conflict"))
+            );
+            let error = res.json()["error"].as_str().unwrap().to_owned();
+            assert!(error.contains(&sid), "{error}");
+        }
+        hub.nothing_more();
+    }
+}
+
+#[tokio::test]
+async fn equal_requests_at_once_start_one_agent() {
+    let api = Api::start().await;
+    let body = json!({"agent": "claude", "cwd": "/srv/x", "text": "go", "key": "k"});
+    let mut hub = HubSide::of(&api);
+    let gone = tokio::spawn(first(&api, &body).send());
+    let (open, sid, _) = hub.opens().await;
+    // Whoever asked gives up and sends the same again, twice, while the first still runs.
+    gone.abort();
+    let again = [(); 2].map(|()| tokio::spawn(first(&api, &body).send()));
+    sleep(Duration::from_millis(200)).await;
+    hub.nothing_more();
+    hub.answer(&open, |rid| {
+        HubMessage::ok(rid, &open_reply(&sid, "testhost", true))
+    });
+    let submit = hub.submits("go").await;
+    api.hub.set_sessions(vec![summary(&sid, "testhost")]);
+    hub.answer(&submit, ok);
+    for _ in &again {
+        hub.receipt(true).await;
+    }
+    for sent in again {
+        let res = sent.await.unwrap();
+        assert_eq!((res.status, &res.json()["sid"]), (200, &json!(sid)));
+    }
+    hub.nothing_more();
+}
+
+#[tokio::test]
+async fn a_new_session_that_cannot_take_its_prompt_is_taken_away() {
+    let api = Api::start().await;
+    let mut hub = HubSide::of(&api);
+    let mode = |now: &str| Some(json!([{"id": "mode", "category": "mode", "currentValue": now}]));
+    type Change = fn(&mut AcpOpenReply);
+    // (what the agent is like, the status, what the answer says)
+    let cases: [(Change, u16, &str); 5] = [
+        (
+            |r| {
+                r.summary.acp.as_mut().unwrap().last = Some(Last {
+                    seq: 2,
+                    ts: EPOCH,
+                    outcome: "error".into(),
+                    error: Some(LastError {
+                        code: "auth_required".into(),
+                        message: "log in first".into(),
+                    }),
+                });
+            },
+            502,
+            "the session did not start: log in first",
+        ),
+        (|r| r.summary.alive = false, 502, "ended before its prompt"),
+        (
+            |r| {
+                r.config_errors = vec![ConfigError {
+                    id: "mode".into(),
+                    value: ConfigValue::String("ask".into()),
+                    code: ErrorCode::BadOption,
+                    error: "not offered".into(),
+                }];
+            },
+            400,
+            "option mode was not set: not offered",
+        ),
+        // Set, and changed again by an option after it.
+        (|_| {}, 409, "option mode is not as asked for"),
+        (
+            |r| {
+                r.summary.acp.as_mut().unwrap().managed_worktree = Some(ManagedWorktree {
+                    path: "/srv/x-wt/b".into(),
+                    branch: "b".into(),
+                    main_root: "/srv/x".into(),
+                });
+            },
+            409,
+            "keeps its worktree",
+        ),
+    ];
+    for (i, (change, status, says)) in cases.into_iter().enumerate() {
+        let body = json!({"agent": "claude", "cwd": "/srv/x", "text": "go", "key": format!("k{i}"),
+                          "config": {"mode": "ask"}});
+        let sent = tokio::spawn(first(&api, &body).send());
+        let (open, sid, _) = hub.opens().await;
+        let mut reply = open_reply(&sid, "testhost", true);
+        reply.summary.acp.as_mut().unwrap().config_options = mode("never");
+        change(&mut reply);
+        let worktree = (reply.summary.acp.as_ref()).is_some_and(|a| a.managed_worktree.is_some());
+        hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+        hub.receipt(false).await;
+        let kill = hub.next().await;
+        assert!(
+            matches!(&kill, HubRequest::AcpKill { sid: s, forget, epoch: Some(EPOCH), .. }
+                if *s == sid && *forget != worktree),
+            "{kill:?}"
+        );
+        hub.answer(&kill, ok);
+        let res = sent.await.unwrap();
+        let error = res.json()["error"].as_str().unwrap().to_owned();
+        assert_eq!(res.status, status, "{error}");
+        assert!(error.contains(says), "{error}");
+        assert_eq!(error.contains(&sid), worktree, "{error}");
+    }
+
+    // The mode is right, and the hub refuses the prompt, or leaves open what it did.
+    for (code, status) in [
+        (ErrorCode::NotAlive, 409),
+        (ErrorCode::ReceiptUnavailable, 503),
+    ] {
+        let body = json!({"agent": "claude", "cwd": "/srv/x", "text": "go", "config": {"mode": "ask"},
+                          "key": format!("{code:?}")});
+        let sent = tokio::spawn(first(&api, &body).send());
+        let (open, sid, _) = hub.opens().await;
+        let mut reply = open_reply(&sid, "testhost", true);
+        reply.summary.acp.as_mut().unwrap().config_options = mode("ask");
+        hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+        let submit = hub.submits("go").await;
+        hub.answer(&submit, refusal(code, "no"));
+        if status == 409 {
+            hub.receipt(false).await;
+            let kill = hub.next().await;
+            hub.answer(&kill, refusal(ErrorCode::Internal, "not today"));
+        }
+        let res = sent.await.unwrap();
+        assert_eq!(res.status, status);
+        let error = res.json()["error"].as_str().unwrap().to_owned();
+        assert!(
+            error.contains(&format!("session {sid} may still be there")),
+            "{error}"
+        );
+    }
+    hub.nothing_more();
+}
+
+/// What a wb-web that ended between the start and the prompt left behind.
+#[tokio::test]
+async fn a_session_without_its_prompt_gets_it_from_the_same_request() {
+    let api = Api::start().await;
+    let body = json!({"agent": "claude", "cwd": "/srv/x", "text": "go", "key": "k",
+                      "config": {"model": "opus"}});
+    let mut hub = HubSide::of(&api);
+    for (model, status) in [("haiku", 409), ("opus", 200)] {
+        let sent = tokio::spawn(first(&api, &body).send());
+        if status == 200 {
+            hub.receipt(false).await;
+        }
+        let (open, sid, _) = hub.opens().await;
+        let mut reply = open_reply(&sid, "testhost", false);
+        reply.summary.acp.as_mut().unwrap().config_options =
+            Some(json!([{"id": "model", "currentValue": model}]));
+        hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+        if status == 200 {
+            let submit = hub.submits("go").await;
+            hub.answer(&submit, ok);
+        }
+        let res = sent.await.unwrap();
+        assert_eq!(res.status, status, "{}", res.json());
+        api.hub.set_sessions(vec![reply.summary]);
+    }
+    hub.nothing_more();
+}
+
+#[tokio::test]
+async fn a_first_prompt_is_refused_before_anything_starts() {
+    let api = Api::start().await;
+    let good = json!({"agent": "claude", "cwd": "/srv/x", "text": "x", "key": "k"});
+    let with = |name: &str, value: Value| {
+        let mut body = good.clone();
+        body[name] = value;
+        body
+    };
+    for body in [
+        with("text", json!(" \n")),
+        with("text", json!("x".repeat(64 * 1024 + 1))),
+        with("text", Value::Null),
+        with("key", json!("")),
+        with("key", json!("k".repeat(129))),
+        with("key", Value::Null),
+        with("sid", json!("mine")),
+        with("host", json!("elsewhere")),
+        with("mode", json!("default")),
+        with("worktree", json!({"branch": "../x"})),
+    ] {
+        let res = first(&api, &body).send().await;
+        assert_eq!(res.status, 400, "{}", res.json());
+    }
+    HubSide {
+        api: &api,
+        conn: 0,
+        seen: 0,
+    }
+    .nothing_more();
+
+    let api = Api::start_with(Hello {
+        prompt_receipts: None,
+        ..Hello::default()
+    })
+    .await;
+    let res = first(&api, &good).send().await;
+    assert_eq!(
+        (res.status, res.json()),
+        (
+            400,
+            json!({"error": "hub does not support prompt receipts"})
+        )
+    );
     only_reads(&api);
 }
 

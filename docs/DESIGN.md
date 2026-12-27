@@ -1464,7 +1464,7 @@ A sid in a path that does not match `^[A-Za-z0-9_-]{1,64}$` is 400 "bad id". Req
 | `GET /v1/observed/{id}/messages` | read | `{steerable, reason, messages:[Receipt]}`, oldest first (§3.8.3); 404. |
 | `GET /v1/stream` | read | Server-sent events (§3.8.4). |
 | `POST /v1/mcp` | read | A read-only MCP server for a gateway, rules below. One JSON-RPC message per request, answered with JSON and no event stream; `GET` is 405. |
-| `POST /v1/sessions` | control | Starts an ACP agent. Body `{agent, cwd, host?, sid?, config?: {optionId: string\|boolean}, task?: string, policy?: Policy, worktree?: {branch, base?}}`. `sid` defaults to `api_` and 16 random hex digits. `host` absent, or the hub's own, starts it on the hub's host; another name must be one of the hub's `hosts` as its hello lists them, else 400 "no host H" (so a hub that predates §3.8.5 is never asked). 201 `{sid, session: Summary+state, configErrors:[{id, value, code, error}]}`; configuration and worktree rules below. A sid that an agent session has is 409 "session exists", and one that a shell has is 409 with the hub's `kind_mismatch`; that session is left as it is. Policy validation, including all regex compilation and limits, precedes spawn; invalid policy is 400 "bad body". |
+| `POST /v1/sessions` | control | Starts an ACP agent. Body `{agent, cwd, host?, sid?, config?: {optionId: string\|boolean}, task?: string, policy?: Policy, worktree?: {branch, base?}, text?, key?}`. `text` is the first prompt and `key` names the request; "First prompt on create" below changes the ID and the answers for such a request. `sid` defaults to `api_` and 16 random hex digits. `host` absent, or the hub's own, starts it on the hub's host; another name must be one of the hub's `hosts` as its hello lists them, else 400 "no host H" (so a hub that predates §3.8.5 is never asked). 201 `{sid, session: Summary+state, configErrors:[{id, value, code, error}]}`; configuration and worktree rules below. A sid that an agent session has is 409 "session exists", and one that a shell has is 409 with the hub's `kind_mismatch`; that session is left as it is. Policy validation, including all regex compilation and limits, precedes spawn; invalid policy is 400 "bad body". |
 | `POST /v1/sessions/{sid}/prompt` | control | Body `{text, epoch?, submissionId?}` or `{blocks:[ContentBlock], epoch?, submissionId?}`, exactly one of `text` and `blocks`; `text` becomes one text block. Without `submissionId` this is `acp.prompt`. With it, this is `acp.submit_prompt`, `epoch` is required, and `text` must not be empty. 200 `{}`. |
 | `GET /v1/sessions/{sid}/epochs/{epoch}/prompt_receipts/{submissionId}` | control | `{accepted:true}` for accepted submissions, `{accepted:false}` for authoritative absence, or non-2xx when the history or dispatch outcome is unavailable. Uses the same token scope as submitting a prompt, even for a retired incarnation. |
 | `POST /v1/sessions/{sid}/cancel` | control | `acp.cancel` without an incarnation precondition. 200 `{}`. |
@@ -1551,7 +1551,7 @@ A cancel drops an undispatched prompt for good, also across a restart; its recei
 The hub persists a dispatch marker before sending to ACP and records delivery on the agent's JSON-RPC response.
 ACP does not supply a durable agent-side idempotency key: if dispatch is interrupted after the marker and before confirmed delivery, the hub returns 503 `receipt_unavailable` rather than risking a second send.
 
-**Configuration on create.** `config`, when present, is a JSON object with at most **16 distinct option ids**, each value a string or boolean. A non-object, another value type, duplicate id or a seventeenth option is 400 "bad body", before any spawn. The web retains the input object's member order and passes it as the hub's ordered `SpawnAcp.config` array `[{id, value}]`; it does not wait for setup events and issue its own configuration RPCs. With no config or `{}`, create keeps its immediate post-open behaviour and does not wait for ACP setup. With non-empty config, the hub delays the initiating `acp.open` reply until setup and the ordered batch end or terminate (§3.4.5), blocking prompts and the other listed live actions from every client in the meantime. The API waits up to `40 s × (1 + number of options)` for that reply, then returns its resulting session and opener `configErrors` verbatim. This outer HTTP wait is not a total setup timeout: the hub still uses `SETUP_IDLE_TIMEOUT`, which can be extended by agent messages or paused for pending requests. Individual configuration failures and setup failure do not turn accepted creation into a failed start: the response remains 201, with every unapplied option accounted for and `configErrors:[]` when all succeeded. Later option validation uses the latest authoritative full list. Create never sends a prompt, with or without configuration.
+**Configuration on create.** `config`, when present, is a JSON object with at most **16 distinct option ids**, each value a string or boolean. A non-object, another value type, duplicate id or a seventeenth option is 400 "bad body", before any spawn. The web retains the input object's member order and passes it as the hub's ordered `SpawnAcp.config` array `[{id, value}]`; it does not wait for setup events and issue its own configuration RPCs. With no config or `{}`, create keeps its immediate post-open behaviour and does not wait for ACP setup. With non-empty config, the hub delays the initiating `acp.open` reply until setup and the ordered batch end or terminate (§3.4.5), blocking prompts and the other listed live actions from every client in the meantime. The API waits up to `40 s × (1 + number of options)` for that reply, then returns its resulting session and opener `configErrors` verbatim. This outer HTTP wait is not a total setup timeout: the hub still uses `SETUP_IDLE_TIMEOUT`, which can be extended by agent messages or paused for pending requests. Individual configuration failures and setup failure do not turn accepted creation into a failed start: the response remains 201, with every unapplied option accounted for and `configErrors:[]` when all succeeded. Later option validation uses the latest authoritative full list. Create sends no prompt unless it brings one (below).
 
 Non-empty `config` requires `acpConfig:true` in the connected hub's hello. Otherwise creation is 400 "hub does not support session configuration", before any open or spawn is sent; a missing capability on an older hub is not success. Missing config or `{}` keeps the old behaviour.
 
@@ -1565,6 +1565,37 @@ A killed removal can leave tracked files partially deleted; the record stays, an
 The branch is never deleted.
 Killing or forgetting an accepted session never removes its worktree: forgetting discards the record and leaves the checkout on disk.
 Revive uses the recorded local `cwd`, even after removal; it now refuses with 409 `not_revivable` if that directory no longer exists, rather than attempting to start the agent there.
+
+**First prompt on create.**
+With `text` and `key` the session starts with `text` as its first prompt, for every agent alike, as if somebody had typed it.
+`text` is 1 to 65,536 bytes and not blank, and `key` 1 to 128 bytes, as for a fork (§3.8.3), whose code this shares.
+One without the other is 400, and so is a `sid` beside them, since the key names the session.
+All other fields keep their meaning and can be combined with them.
+
+- The answer is 201 with `{sid, session, configErrors}`, as soon as the hub has accepted the prompt; it does not wait for the agent's answer.
+  It does wait for the agent's setup, up to 80 s, and for the options and the worktree, so give the call some minutes.
+- The prompt goes out only to a session that is as the request asks.
+  An option that was not set is a failure here, with the hub's reason and `code`: 400 for `bad_option`, else 502.
+  So `configErrors` is always empty in a good answer.
+  A `mode` that was asked for must also be what the session names after the last option, since a later option can change it; else 409.
+  Without a `mode` in `config` the agent starts in the mode of its own settings, as it does without a prompt.
+- A failure is an answer with the reason, and the new session is removed: 502 when the agent did not start, ended or took too long, else what the hub said.
+  A session with a new worktree is only ended, so that `DELETE /v1/sessions/{sid}/worktree` still knows it; the reason names it.
+  The same is so where the hub makes a checkout for every session (`agentWorker`).
+- The same request again is the same session: the answer is 200, no agent starts and the prompt is not sent again.
+  Another value in any field under the same `key` is 409 `id_conflict`, also another order of `config`.
+  The session's ID holds a digest of the key and one of the rest, so the hub's own list says what became of a request, and wb-web saves nothing.
+  A key is thus remembered as long as its session is in the hub's list, through restarts of wb-web and of the hub.
+  Once that session is forgotten the same request starts a new one and says so with 201.
+  Keys are not kept apart by client, so take random ones.
+- A request is carried out to its end also when whoever asked has gone, and an equal one waits for it.
+  So after a 503, a 504 or no answer, send the same again.
+- When wb-web itself ended between the start and the prompt, the same request goes on with that session.
+  It compares every option with what the session has now, and is 409 when one differs, or 502 when the agent has ended.
+  It never removes such a session, and the reason names it: end it, or take another key.
+- The hub is not told to hold the prompt for a mode, as it is for a fork: `codex-acp` names a changed mode only among its options, and the hub would refuse every prompt there.
+  Between the last look at the mode and the prompt an agent could still change it by itself.
+- A hub without prompt receipts is 400.
 
 **Task reference.** Both endpoints validate the reference as for `SpawnAcp.task` (§3.2.7). Creating with a non-empty normalized task, or setting or clearing a task later, requires `acpTask:true` on the connection that would send the request; otherwise the API returns 400 without forwarding it. The task, when present, is returned in `session.acp.task` on create and in `acp.task` in session summaries.
 
