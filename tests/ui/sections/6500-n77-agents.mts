@@ -97,7 +97,7 @@ await section('N77', async () => {
     // the owner's message to it (the mod inside Claude Code is played here), and what became of it
     const steer = async (held: Record<string, unknown>[]) => (await (await fetch(H.api + '/v1/steer', { method: 'POST', headers: { Authorization: 'Bearer ' + token('near'), 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: 'c1', held }) })).json()).messages as { id: string; agentId: string | null; text: string }[];
     const box = D.locator('#mesh-detail .mesh-steer'), says = (words: RegExp) => until(async () => { const t = await box.textContent(); return words.test(t || '') && t; }, 8000);
-    const noMod = await says(/Cannot be messaged from here: no running Claude Code/), closed = await box.locator('form').isHidden();
+    const noMod = await says(/Cannot be messaged from here: nothing in the running session/), closed = await box.locator('form').isHidden();
     await steer([]);
     await box.locator('form').waitFor({ state: 'visible' });
     await box.locator('textarea').fill('use tabs\nplease'); await box.locator('textarea').press('j');

@@ -17,8 +17,8 @@ export function icon(does: Does = 'other'): SVGElement {
   svg.append(svgEl('path', { d: ICON[does][1] }));
   return svg;
 }
-// A tool with no sign of its own says its name: mcp__server__do_it is "do it".
-const toolName = (label: string) => label.replace(/^mcp__.*?__/, '').replace(/_/g, ' ');
+// A tool with no sign of its own says its name: do_it is "do it".
+const toolName = (label: string) => label.replace(/_/g, ' ');
 
 export function ago(t: number): string {
   const s = Math.max(0, Date.now() - t) / 1000;
@@ -97,11 +97,11 @@ const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 // What a finished step did. Files count once however often they were read; a shell
 // command can read several, so there only the times are known.
-function sums(tools: TreeNode[]): string {
-  const by = (does: Does) => tools.filter(t => t.does === does);
+function sums(parts: TreeNode[]): string {
+  const by = (does: Does) => parts.filter(t => t.does === does);
   const times = (n: number) => n === 1 ? 'once' : `${n} times`;
-  const files = (of: TreeNode[], verb: string) => of.some(t => /^bash$/i.test(t.label)) ? `${verb} files ${times(of.length)}`
-    : `${verb} ${plural(new Set(of.map(t => t.summary)).size, 'file')}`;
+  const files = (of: TreeNode[], verb: string) => of.some(t => !t.files) ? `${verb} files ${times(of.length)}`
+    : `${verb} ${plural(new Set(of.flatMap(t => t.files)).size, 'file')}`;
   const says: [Does, (of: TreeNode[]) => string][] = [
     ['edit', of => files(of, 'edited')], ['run', of => 'ran ' + plural(of.length, 'command')], ['read', of => files(of, 'read')],
     ['search', of => 'searched ' + times(of.length)], ['web', of => 'made ' + plural(of.length, 'web request')],
@@ -115,7 +115,7 @@ function sums(tools: TreeNode[]): string {
 /* What a row shows. It is drawn again when one of these is another object or value. */
 export function shows(line: Line, d: Detail | undefined): unknown[] {
   const { node, level, start, folded, run, results, more, above } = line;
-  return [node, level, start, folded, more, above, d, run?.open, run?.cut, run?.tools.length, run?.tools.at(-1), ...(results ?? []),
+  return [node, level, start, folded, more, above, d, run?.open, run?.cut, run?.parts.length, run?.parts.at(-1), ...(results ?? []),
     node.kind === 'agent' && node.state === 'running' && Math.floor(Date.now() / 60000)];
 }
 export function makeRow(line: Line, d: Detail | undefined): HTMLElement {
@@ -130,11 +130,11 @@ export function makeRow(line: Line, d: Detail | undefined): HTMLElement {
 
   const text = n.text ?? n.summary, whole = !!d && !d.raw;
   if (run) {
-    const failed = run.tools.filter(t => t.errors).length;
-    main.append(el('span', 'at-chevron', run.open ? '▾' : '▸'), el('span', 'at-count', sums(run.tools)),
+    const failed = run.parts.filter(t => t.errors).length;
+    main.append(el('span', 'at-chevron', run.open ? '▾' : '▸'), el('span', 'at-count', sums(run.parts)),
       ...(run.steps > 1 ? [el('span', 'at-steps', `in ${run.steps} steps` + (run.cut ? ' or more' : ''))] : []));
     if (failed) side.append(el('span', 'at-failed', `${failed} failed`));
-    const from = run.tools[0].at, to = run.tools.at(-1)!;
+    const from = run.parts[0].at, to = run.parts.at(-1)!;
     if (from && to.at) side.append(el('span', 'at-took', lasted(to.at + (to.took ?? 0) - from)));
   } else if (n.kind === 'agent') {
     const running = n.state === 'running', card = el('div', 'at-card'), top = el('div', 'at-card-top');
@@ -149,6 +149,7 @@ export function makeRow(line: Line, d: Detail | undefined): HTMLElement {
     main.append(icon(n.does), ...(n.does === 'other' ? [el('span', 'at-label', toolName(n.label))] : []), says);
     if (n.open) side.append(el('span', 'at-open', 'waits for an answer'));
     if (n.state === 'failed') side.append(el('span', 'at-failed', 'failed'));
+    if (n.state === 'stopped') side.append(el('span', null, 'stopped'));
     if (n.took && n.took >= 1000) side.append(el('span', 'at-took', lasted(n.took)));
     if (failed && !d) main.append(el('bdi', 'at-why', plain(failed.summary)));
   } else {
@@ -157,7 +158,7 @@ export function makeRow(line: Line, d: Detail | undefined): HTMLElement {
       const count = folded ? el('span', 'at-count', n.children === 1 ? '1 entry' : `${n.children} entries`) : null;
       head.append(el('span', 'at-chevron', folded ? '▸' : '▾'), el('span', 'at-label', n.label), ...(n.at ? [clock(n.at)] : []), ...(count ? [count] : []));
     } else if (n.kind !== 'message') head.append(el('span', 'at-label', n.label));
-    if (whole) main.append(head);
+    if (whole || text === n.label) main.append(head);
     else main.append(head, prose(text, false));
     if (n.kind === 'message' && n.at) side.append(clock(n.at));
   }

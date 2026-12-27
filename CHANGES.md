@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The history of an agent session shows the agent's thinking where Claude Code or omp saved its words. A call that you interrupted or refused says "stopped" and no longer counts as failed, and an interruption or a compaction is one line. For other programs, `GET /v1/observed/{id}/tree` says what came of each prompt (calls, files changed, failures, the answer), and `?entry=` gives an entry in fields, with the command, the changed lines or the output, in the same form for both harnesses.
 - Codex threads that are open side by side in the ChatGPT app each keep their own row and state in Agents. A new thread, also a short one that the app starts for itself, used to mark the others as ended until their next step. After `/new` or `/clear` in a terminal the old row now ends when Codex says so, about a minute later. A short temporary thread that used no tool leaves the list when it ends.
 - A session in a repository with many branches shows the repository's name again. A `.git/config` over 8 KiB used to be refused; the limit is now 256 KiB.
 - The web server logs once when the list of pages and builds cannot be read from Brain, with the reason, and once when it can be read again.

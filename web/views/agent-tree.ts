@@ -110,7 +110,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
     const top = list.scrollTop;
     for (const line of lines) {
       const e = elementOf(line)!;
-      if (e.offsetTop + e.offsetHeight > top) return { key: (line.run?.tools.at(-1) ?? line.node).key, offset: top - e.offsetTop, top };
+      if (e.offsetTop + e.offsetHeight > top) return { key: (line.run?.parts.at(-1) ?? line.node).key, offset: top - e.offsetTop, top };
     }
     return { top, offset: 0 };
   }
@@ -253,7 +253,7 @@ export function mountAgentTree(ctx: ViewContext, returnToList: (id: string) => v
   function fold(s: Visit, line: Line) {
     const n = line.node;
     if (line.run) {
-      for (const t of line.run.tools) if (line.run.open) s.opened.delete(t.key); else s.opened.add(t.key);
+      for (const t of line.run.parts) if (line.run.open) s.opened.delete(t.key); else s.opened.add(t.key);
     } else if (line.folded !== undefined) {
       if (line.folded) s.folded.delete(n.key); else s.folded.add(n.key);
     } else return n.kind === 'agent' ? undefined : read(s, n);

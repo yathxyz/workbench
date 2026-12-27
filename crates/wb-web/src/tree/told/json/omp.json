@@ -1,0 +1,1288 @@
+{
+  "page": {
+    "revision": "told:31.5",
+    "total": 31,
+    "target": 31,
+    "nodes": [
+      {
+        "id": 1,
+        "key": "6b927d0b.0",
+        "parent": null,
+        "kind": "turn",
+        "label": "You",
+        "summary": "Make the greeting polite and check it.",
+        "body": false,
+        "children": 9,
+        "errors": 1,
+        "open": 0,
+        "question": true,
+        "edit": false,
+        "error": false,
+        "at": 1798388040523,
+        "size": 38,
+        "did": {
+          "calls": 6,
+          "runs": 2,
+          "reads": 1,
+          "edits": 2,
+          "searches": 1,
+          "webs": 0,
+          "messages": 0,
+          "helpers": 0,
+          "others": 0,
+          "files": 1,
+          "failed": 1,
+          "ended": 1798388040806,
+          "answer": {
+            "id": 16,
+            "text": "The greeting is polite now, and the test passes."
+          }
+        }
+      },
+      {
+        "id": 2,
+        "key": "8232367c.0",
+        "parent": 1,
+        "step": 2,
+        "kind": "thought",
+        "label": "Thought",
+        "summary": "The greeting is in greet.sh. I read it before I change it.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040576,
+        "size": 58
+      },
+      {
+        "id": 3,
+        "key": "8232367c.1",
+        "parent": 1,
+        "step": 2,
+        "kind": "message",
+        "label": "Assistant",
+        "summary": "I look at the greeting first.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040576,
+        "size": 29
+      },
+      {
+        "id": 4,
+        "key": "8232367c.2",
+        "parent": 1,
+        "step": 2,
+        "kind": "tool",
+        "does": "read",
+        "label": "read",
+        "summary": "Read the greeting",
+        "body": true,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040576,
+        "took": 37,
+        "state": "done",
+        "files": [
+          "greet.sh"
+        ],
+        "size": 57
+      },
+      {
+        "id": 5,
+        "key": "1031a82b.0",
+        "parent": 4,
+        "kind": "result",
+        "label": "Result",
+        "summary": "#!/bin/sh echo \"Hello\"",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040613,
+        "size": 22
+      },
+      {
+        "id": 6,
+        "key": "7828f44e.0",
+        "parent": 1,
+        "step": 6,
+        "kind": "tool",
+        "does": "search",
+        "label": "grep",
+        "summary": "Search for the old greeting",
+        "body": true,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040626,
+        "took": 21,
+        "state": "done",
+        "size": 71
+      },
+      {
+        "id": 7,
+        "key": "80851895.0",
+        "parent": 6,
+        "kind": "result",
+        "label": "Result",
+        "summary": "# greet.sh *2|echo \"Hello\"",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040647,
+        "size": 26
+      },
+      {
+        "id": 8,
+        "key": "e905e144.0",
+        "parent": 1,
+        "step": 8,
+        "kind": "tool",
+        "does": "edit",
+        "label": "edit",
+        "summary": "Make the greeting polite",
+        "body": true,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": true,
+        "error": false,
+        "at": 1798388040655,
+        "took": 12,
+        "state": "done",
+        "files": [
+          "greet.sh"
+        ],
+        "lines": [
+          1,
+          1
+        ],
+        "size": 136
+      },
+      {
+        "id": 9,
+        "key": "16ac5c3e.0",
+        "parent": 8,
+        "kind": "result",
+        "label": "Result",
+        "summary": "[greet.sh] 1:#!/bin/sh 2:echo \"Good dya\"",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040667,
+        "size": 40
+      },
+      {
+        "id": 10,
+        "key": "43ef453f.0",
+        "parent": 1,
+        "step": 10,
+        "kind": "tool",
+        "does": "run",
+        "label": "bash",
+        "summary": "Run the test",
+        "body": true,
+        "children": 1,
+        "errors": 1,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040673,
+        "took": 82,
+        "state": "failed",
+        "size": 58
+      },
+      {
+        "id": 11,
+        "key": "23f0e4ac.0",
+        "parent": 10,
+        "kind": "result",
+        "label": "Failed",
+        "summary": "expected: Good day, got: Good dya",
+        "body": true,
+        "children": 0,
+        "errors": 1,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": true,
+        "at": 1798388040755,
+        "size": 49
+      },
+      {
+        "id": 12,
+        "key": "8a5f791c.0",
+        "parent": 1,
+        "step": 12,
+        "kind": "tool",
+        "does": "edit",
+        "label": "edit",
+        "summary": "Correct the greeting",
+        "body": true,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": true,
+        "error": false,
+        "at": 1798388040762,
+        "took": 4,
+        "state": "done",
+        "files": [
+          "greet.sh"
+        ],
+        "lines": [
+          1,
+          1
+        ],
+        "size": 135
+      },
+      {
+        "id": 13,
+        "key": "65c2fc43.0",
+        "parent": 12,
+        "kind": "result",
+        "label": "Result",
+        "summary": "[greet.sh] 1:#!/bin/sh 2:echo \"Good day\"",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040766,
+        "size": 40
+      },
+      {
+        "id": 14,
+        "key": "daceee8d.0",
+        "parent": 1,
+        "step": 14,
+        "kind": "tool",
+        "does": "run",
+        "label": "bash",
+        "summary": "Run the test",
+        "body": true,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040773,
+        "took": 24,
+        "state": "done",
+        "size": 12
+      },
+      {
+        "id": 15,
+        "key": "9df25852.0",
+        "parent": 14,
+        "kind": "result",
+        "label": "Result",
+        "summary": "ok",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040797,
+        "size": 3
+      },
+      {
+        "id": 16,
+        "key": "eb27f13f.0",
+        "parent": 1,
+        "step": 16,
+        "kind": "message",
+        "label": "Assistant",
+        "summary": "The greeting is polite now, and the test passes.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388040806,
+        "size": 48
+      },
+      {
+        "id": 17,
+        "key": "84216717.0",
+        "parent": null,
+        "kind": "turn",
+        "label": "You",
+        "summary": "Have a helper write the README.",
+        "body": false,
+        "children": 5,
+        "errors": 0,
+        "open": 0,
+        "question": true,
+        "edit": false,
+        "error": false,
+        "at": 1798388043898,
+        "size": 31,
+        "did": {
+          "calls": 2,
+          "runs": 0,
+          "reads": 0,
+          "edits": 0,
+          "searches": 0,
+          "webs": 0,
+          "messages": 0,
+          "helpers": 1,
+          "others": 1,
+          "files": 0,
+          "failed": 0,
+          "ended": 1798388044018,
+          "answer": {
+            "id": 23,
+            "text": "The helper wrote README.md."
+          }
+        }
+      },
+      {
+        "id": 18,
+        "key": "fd1e00e0.0",
+        "parent": 17,
+        "step": 18,
+        "kind": "tool",
+        "does": "helper",
+        "label": "task",
+        "summary": "Write the README",
+        "body": true,
+        "children": 2,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388043905,
+        "took": 11,
+        "state": "done",
+        "size": 617
+      },
+      {
+        "id": 19,
+        "key": "f44d07b0.0",
+        "parent": 18,
+        "kind": "result",
+        "label": "Result",
+        "summary": "Started",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388043916,
+        "size": 417
+      },
+      {
+        "id": 20,
+        "key": "68d405de.0",
+        "parent": 17,
+        "step": 20,
+        "kind": "message",
+        "label": "Assistant",
+        "summary": "A helper writes it now.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388043924,
+        "size": 23
+      },
+      {
+        "id": 21,
+        "key": "68d405de.1",
+        "parent": 17,
+        "step": 20,
+        "kind": "tool",
+        "does": "other",
+        "label": "wait",
+        "summary": "Wait for the helper",
+        "body": true,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388043924,
+        "took": 89,
+        "state": "done",
+        "size": 435
+      },
+      {
+        "id": 22,
+        "key": "2d7ca383.0",
+        "parent": 21,
+        "kind": "result",
+        "label": "Result",
+        "summary": "## Completed (1)  ### Readme [task] — completed Label: Readme Delivery: delivered by this wait — it finished while you were waiting. ``` <task-result id=\"Readme\" agent=\"task\" status=\"co…",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388044013,
+        "size": 413
+      },
+      {
+        "id": 23,
+        "key": "9e5b4c16.0",
+        "parent": 17,
+        "step": 23,
+        "kind": "message",
+        "label": "Assistant",
+        "summary": "The helper wrote README.md.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388044018,
+        "size": 27
+      },
+      {
+        "id": 24,
+        "key": "59ce5568.0",
+        "parent": 17,
+        "kind": "note",
+        "label": "Compacted",
+        "summary": "Compacted",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388047118,
+        "note": "compaction",
+        "tokens": [
+          12413,
+          16461
+        ],
+        "size": 100
+      },
+      {
+        "id": 25,
+        "key": "ed390d0b.0",
+        "parent": null,
+        "kind": "turn",
+        "label": "You",
+        "summary": "Wait a minute, then say hello.",
+        "body": false,
+        "children": 3,
+        "errors": 0,
+        "open": 0,
+        "question": true,
+        "edit": false,
+        "error": false,
+        "at": 1798388051302,
+        "size": 30,
+        "did": {
+          "calls": 1,
+          "runs": 1,
+          "reads": 0,
+          "edits": 0,
+          "searches": 0,
+          "webs": 0,
+          "messages": 0,
+          "helpers": 0,
+          "others": 0,
+          "files": 0,
+          "failed": 0,
+          "ended": 1798388054518
+        }
+      },
+      {
+        "id": 26,
+        "key": "23b46b72.0",
+        "parent": 25,
+        "step": 26,
+        "kind": "message",
+        "label": "Assistant",
+        "summary": "I wait now.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388051306,
+        "size": 11
+      },
+      {
+        "id": 27,
+        "key": "23b46b72.1",
+        "parent": 25,
+        "step": 26,
+        "kind": "tool",
+        "does": "run",
+        "label": "bash",
+        "summary": "Wait a minute",
+        "body": true,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388051306,
+        "took": 3208,
+        "state": "stopped",
+        "size": 17
+      },
+      {
+        "id": 28,
+        "key": "37d53155.0",
+        "parent": 27,
+        "kind": "result",
+        "label": "Stopped",
+        "summary": "Stopped",
+        "body": true,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388054514,
+        "size": 9
+      },
+      {
+        "id": 29,
+        "key": "feeada2a.0",
+        "parent": 25,
+        "kind": "note",
+        "label": "Interrupted",
+        "summary": "Interrupted",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388054518,
+        "note": "interruption",
+        "size": 11
+      },
+      {
+        "id": 30,
+        "key": "bfa5beda.0",
+        "parent": null,
+        "kind": "turn",
+        "label": "You",
+        "summary": "Never mind. Is everything done?",
+        "body": false,
+        "children": 1,
+        "errors": 0,
+        "open": 0,
+        "question": true,
+        "edit": false,
+        "error": false,
+        "at": 1798388058508,
+        "size": 31,
+        "did": {
+          "calls": 0,
+          "runs": 0,
+          "reads": 0,
+          "edits": 0,
+          "searches": 0,
+          "webs": 0,
+          "messages": 0,
+          "helpers": 0,
+          "others": 0,
+          "files": 0,
+          "failed": 0,
+          "ended": 1798388058513,
+          "answer": {
+            "id": 31,
+            "text": "Yes, everything is done."
+          }
+        }
+      },
+      {
+        "id": 31,
+        "key": "ea658c2a.0",
+        "parent": 30,
+        "step": 31,
+        "kind": "message",
+        "label": "Assistant",
+        "summary": "Yes, everything is done.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388058513,
+        "size": 24
+      }
+    ],
+    "ancestors": [
+      {
+        "id": 1000000000,
+        "key": "fd1e00e0.0/Readme",
+        "parent": 18,
+        "kind": "agent",
+        "label": "task",
+        "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+        "body": false,
+        "children": 0,
+        "errors": 0,
+        "open": 0,
+        "question": false,
+        "edit": false,
+        "error": false,
+        "at": 1798388043905,
+        "took": 17813,
+        "state": "done",
+        "size": 0,
+        "doing": {
+          "label": "Assistant",
+          "summary": "README.md is written.",
+          "at": 1798388044005,
+          "done": true
+        },
+        "agent": "Readme"
+      }
+    ],
+    "agent": {
+      "name": "observed only",
+      "observed": "o_8bb632414ca2402a",
+      "state": "running",
+      "doing": {
+        "label": "Assistant",
+        "summary": "Yes, everything is done.",
+        "at": 1798388058513,
+        "done": true
+      },
+      "trail": [],
+      "harness": "omp",
+      "can": {
+        "message": true,
+        "fork": "sessions of its kind cannot be forked at an entry",
+        "raw": true,
+        "live": true
+      },
+      "lacks": []
+    },
+    "reset": false
+  },
+  "entries": {
+    "1": {
+      "text": "Make the greeting polite and check it."
+    },
+    "2": {
+      "text": "The greeting is in greet.sh. I read it before I change it."
+    },
+    "3": {
+      "text": "I look at the greeting first."
+    },
+    "4": {
+      "does": "read",
+      "tool": "read",
+      "purpose": "Read the greeting",
+      "path": "greet.sh",
+      "from": 1,
+      "to": 2,
+      "output": {
+        "text": "#!/bin/sh\necho \"Hello\""
+      }
+    },
+    "5": {
+      "does": "read",
+      "tool": "read",
+      "purpose": "Read the greeting",
+      "path": "greet.sh",
+      "from": 1,
+      "to": 2,
+      "output": {
+        "text": "#!/bin/sh\necho \"Hello\""
+      }
+    },
+    "6": {
+      "does": "search",
+      "tool": "grep",
+      "purpose": "Search for the old greeting",
+      "query": "Hello",
+      "output": {
+        "text": "# greet.sh\n*2|echo \"Hello\""
+      }
+    },
+    "7": {
+      "does": "search",
+      "tool": "grep",
+      "purpose": "Search for the old greeting",
+      "query": "Hello",
+      "output": {
+        "text": "# greet.sh\n*2|echo \"Hello\""
+      }
+    },
+    "8": {
+      "does": "edit",
+      "tool": "edit",
+      "purpose": "Make the greeting polite",
+      "changes": [
+        {
+          "path": "greet.sh",
+          "how": "changed",
+          "diff": " #!/bin/sh\n-echo \"Hello\"\n+echo \"Good dya\""
+        }
+      ],
+      "output": {
+        "text": "[greet.sh]\n1:#!/bin/sh\n2:echo \"Good dya\""
+      }
+    },
+    "9": {
+      "does": "edit",
+      "tool": "edit",
+      "purpose": "Make the greeting polite",
+      "changes": [
+        {
+          "path": "greet.sh",
+          "how": "changed",
+          "diff": " #!/bin/sh\n-echo \"Hello\"\n+echo \"Good dya\""
+        }
+      ],
+      "output": {
+        "text": "[greet.sh]\n1:#!/bin/sh\n2:echo \"Good dya\""
+      }
+    },
+    "10": {
+      "does": "run",
+      "tool": "bash",
+      "purpose": "Run the test",
+      "command": "./test.sh",
+      "output": {
+        "text": "expected: Good day, got: Good dya",
+        "exit": 1,
+        "seconds": 0.06839944800000013
+      }
+    },
+    "11": {
+      "does": "run",
+      "tool": "bash",
+      "purpose": "Run the test",
+      "command": "./test.sh",
+      "output": {
+        "text": "expected: Good day, got: Good dya",
+        "exit": 1,
+        "seconds": 0.06839944800000013
+      }
+    },
+    "12": {
+      "does": "edit",
+      "tool": "edit",
+      "purpose": "Correct the greeting",
+      "changes": [
+        {
+          "path": "greet.sh",
+          "how": "changed",
+          "diff": " #!/bin/sh\n-echo \"Good dya\"\n+echo \"Good day\""
+        }
+      ],
+      "output": {
+        "text": "[greet.sh]\n1:#!/bin/sh\n2:echo \"Good day\""
+      }
+    },
+    "13": {
+      "does": "edit",
+      "tool": "edit",
+      "purpose": "Correct the greeting",
+      "changes": [
+        {
+          "path": "greet.sh",
+          "how": "changed",
+          "diff": " #!/bin/sh\n-echo \"Good dya\"\n+echo \"Good day\""
+        }
+      ],
+      "output": {
+        "text": "[greet.sh]\n1:#!/bin/sh\n2:echo \"Good day\""
+      }
+    },
+    "14": {
+      "does": "run",
+      "tool": "bash",
+      "purpose": "Run the test",
+      "command": "./test.sh",
+      "output": {
+        "text": "ok",
+        "seconds": 0.020107873999999356
+      }
+    },
+    "15": {
+      "does": "run",
+      "tool": "bash",
+      "purpose": "Run the test",
+      "command": "./test.sh",
+      "output": {
+        "text": "ok",
+        "seconds": 0.020107873999999356
+      }
+    },
+    "16": {
+      "text": "The greeting is polite now, and the test passes."
+    },
+    "17": {
+      "text": "Have a helper write the README."
+    },
+    "18": {
+      "does": "helper",
+      "tool": "task",
+      "purpose": "Write the README",
+      "task": "# Goal\nA README for the garden project.\n\nWrite README.md: one line that says what greet.sh does.",
+      "workers": [
+        {
+          "id": 1000000000,
+          "key": "fd1e00e0.0/Readme",
+          "parent": 18,
+          "kind": "agent",
+          "label": "task",
+          "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+          "body": false,
+          "children": 0,
+          "errors": 0,
+          "open": 0,
+          "question": false,
+          "edit": false,
+          "error": false,
+          "at": 1798388043905,
+          "took": 17813,
+          "state": "done",
+          "size": 0,
+          "doing": {
+            "label": "Assistant",
+            "summary": "README.md is written.",
+            "at": 1798388044005,
+            "done": true
+          },
+          "agent": "Readme"
+        }
+      ]
+    },
+    "19": {
+      "does": "helper",
+      "tool": "task",
+      "purpose": "Write the README",
+      "task": "# Goal\nA README for the garden project.\n\nWrite README.md: one line that says what greet.sh does.",
+      "workers": [
+        {
+          "id": 1000000000,
+          "key": "fd1e00e0.0/Readme",
+          "parent": 18,
+          "kind": "agent",
+          "label": "task",
+          "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+          "body": false,
+          "children": 0,
+          "errors": 0,
+          "open": 0,
+          "question": false,
+          "edit": false,
+          "error": false,
+          "at": 1798388043905,
+          "took": 17813,
+          "state": "done",
+          "size": 0,
+          "doing": {
+            "label": "Assistant",
+            "summary": "README.md is written.",
+            "at": 1798388044005,
+            "done": true
+          },
+          "agent": "Readme"
+        }
+      ]
+    },
+    "20": {
+      "text": "A helper writes it now."
+    },
+    "21": {
+      "does": "other",
+      "tool": "wait",
+      "purpose": "Wait for the helper",
+      "output": {
+        "text": "## Completed (1)\n\n### Readme [task] — completed\nLabel: Readme\nDelivery: delivered by this wait — it finished while you were waiting.\n```\n<task-result id=\"Readme\" agent=\"task\" status=\"completed\" model=\"anthropic/claude-opus-5-6:low\" duration=\"99ms\">\n<output>\nREADME.md is written.\n</output>\n</task-result>\n\nReadme is now idle — message it via `write agent://Readme` to follow up; transcript at history://Readme\n```"
+      }
+    },
+    "22": {
+      "does": "other",
+      "tool": "wait",
+      "purpose": "Wait for the helper",
+      "output": {
+        "text": "## Completed (1)\n\n### Readme [task] — completed\nLabel: Readme\nDelivery: delivered by this wait — it finished while you were waiting.\n```\n<task-result id=\"Readme\" agent=\"task\" status=\"completed\" model=\"anthropic/claude-opus-5-6:low\" duration=\"99ms\">\n<output>\nREADME.md is written.\n</output>\n</task-result>\n\nReadme is now idle — message it via `write agent://Readme` to follow up; transcript at history://Readme\n```"
+      }
+    },
+    "23": {
+      "text": "The helper wrote README.md."
+    },
+    "24": {
+      "text": "The greeting is polite, the test passes, and README.md is written."
+    },
+    "25": {
+      "text": "Wait a minute, then say hello."
+    },
+    "26": {
+      "text": "I wait now."
+    },
+    "27": {
+      "does": "run",
+      "tool": "bash",
+      "purpose": "Wait a minute",
+      "command": "sleep 60"
+    },
+    "28": {
+      "does": "run",
+      "tool": "bash",
+      "purpose": "Wait a minute",
+      "command": "sleep 60"
+    },
+    "29": {
+      "text": "Interrupted"
+    },
+    "30": {
+      "text": "Never mind. Is everything done?"
+    },
+    "31": {
+      "text": "Yes, everything is done."
+    },
+    "1000000000": {
+      "does": "helper",
+      "tool": "task",
+      "purpose": "Write the README",
+      "task": "# Goal\nA README for the garden project.\n\nWrite README.md: one line that says what greet.sh does.",
+      "workers": [
+        {
+          "id": 1000000000,
+          "key": "fd1e00e0.0/Readme",
+          "parent": 18,
+          "kind": "agent",
+          "label": "task",
+          "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+          "body": false,
+          "children": 0,
+          "errors": 0,
+          "open": 0,
+          "question": false,
+          "edit": false,
+          "error": false,
+          "at": 1798388043905,
+          "took": 17813,
+          "state": "done",
+          "size": 0,
+          "doing": {
+            "label": "Assistant",
+            "summary": "README.md is written.",
+            "at": 1798388044005,
+            "done": true
+          },
+          "agent": "Readme"
+        }
+      ]
+    }
+  },
+  "workers": {
+    "Readme": {
+      "page": {
+        "revision": "told:6.1",
+        "total": 6,
+        "target": 6,
+        "nodes": [
+          {
+            "id": 1,
+            "key": "4317ae1c.0",
+            "parent": null,
+            "kind": "note",
+            "label": "Task from the parent agent",
+            "summary": "Write README.md: one line that says what greet.sh does.",
+            "body": true,
+            "children": 3,
+            "errors": 0,
+            "open": 0,
+            "question": false,
+            "edit": false,
+            "error": false,
+            "at": 1798388043989,
+            "note": "task",
+            "size": 88,
+            "did": {
+              "calls": 2,
+              "runs": 0,
+              "reads": 1,
+              "edits": 1,
+              "searches": 0,
+              "webs": 0,
+              "messages": 0,
+              "helpers": 0,
+              "others": 0,
+              "files": 1,
+              "failed": 0,
+              "ended": 1798388044005,
+              "answer": {
+                "id": 6,
+                "text": "README.md is written."
+              }
+            }
+          },
+          {
+            "id": 2,
+            "key": "fd7fc939.0",
+            "parent": 1,
+            "step": 2,
+            "kind": "tool",
+            "does": "read",
+            "label": "read",
+            "summary": "Read the greeting",
+            "body": true,
+            "children": 1,
+            "errors": 0,
+            "open": 0,
+            "question": false,
+            "edit": false,
+            "error": false,
+            "at": 1798388043992,
+            "took": 3,
+            "state": "done",
+            "files": [
+              "greet.sh"
+            ],
+            "size": 60
+          },
+          {
+            "id": 3,
+            "key": "0597c206.0",
+            "parent": 2,
+            "kind": "result",
+            "label": "Result",
+            "summary": "#!/bin/sh echo \"Good day\"",
+            "body": true,
+            "children": 0,
+            "errors": 0,
+            "open": 0,
+            "question": false,
+            "edit": false,
+            "error": false,
+            "at": 1798388043995,
+            "size": 25
+          },
+          {
+            "id": 4,
+            "key": "489421f0.0",
+            "parent": 1,
+            "step": 4,
+            "kind": "tool",
+            "does": "edit",
+            "label": "write",
+            "summary": "Write the README",
+            "body": true,
+            "children": 1,
+            "errors": 0,
+            "open": 0,
+            "question": false,
+            "edit": true,
+            "error": false,
+            "at": 1798388043999,
+            "took": 3,
+            "state": "done",
+            "files": [
+              "README.md"
+            ],
+            "lines": [
+              1,
+              0
+            ],
+            "size": 120
+          },
+          {
+            "id": 5,
+            "key": "93e52f00.0",
+            "parent": 4,
+            "kind": "result",
+            "label": "Result",
+            "summary": "Successfully wrote 35 bytes to README.md",
+            "body": false,
+            "children": 0,
+            "errors": 0,
+            "open": 0,
+            "question": false,
+            "edit": false,
+            "error": false,
+            "at": 1798388044002,
+            "size": 40
+          },
+          {
+            "id": 6,
+            "key": "8c293cfb.0",
+            "parent": 1,
+            "step": 6,
+            "kind": "message",
+            "label": "Assistant",
+            "summary": "README.md is written.",
+            "body": false,
+            "children": 0,
+            "errors": 0,
+            "open": 0,
+            "question": false,
+            "edit": false,
+            "error": false,
+            "at": 1798388044005,
+            "size": 21
+          }
+        ],
+        "ancestors": [],
+        "agent": {
+          "name": "Readme: Write README.md: one line that says what greet.sh does.",
+          "observed": "o_8bb632414ca2402a",
+          "state": "done",
+          "doing": {
+            "label": "Assistant",
+            "summary": "README.md is written.",
+            "at": 1798388044005,
+            "done": true
+          },
+          "trail": [
+            {
+              "name": "observed only",
+              "observed": "o_8bb632414ca2402a"
+            }
+          ],
+          "harness": "omp",
+          "can": {
+            "message": "nothing was reported of it",
+            "fork": "a subagent has no session of its own; fork the session that started it, at the call that did",
+            "raw": true,
+            "live": true
+          },
+          "lacks": [],
+          "did": {
+            "calls": 2,
+            "runs": 0,
+            "reads": 1,
+            "edits": 1,
+            "searches": 0,
+            "webs": 0,
+            "messages": 0,
+            "helpers": 0,
+            "others": 0,
+            "files": 1,
+            "failed": 0,
+            "ended": 1798388044005,
+            "answer": {
+              "id": 6,
+              "text": "README.md is written."
+            }
+          }
+        },
+        "reset": false
+      },
+      "entries": {
+        "1": {
+          "text": "Write README.md: one line that says what greet.sh does."
+        },
+        "2": {
+          "does": "read",
+          "tool": "read",
+          "purpose": "Read the greeting",
+          "path": "greet.sh",
+          "from": 1,
+          "to": 2,
+          "output": {
+            "text": "#!/bin/sh\necho \"Good day\""
+          }
+        },
+        "3": {
+          "does": "read",
+          "tool": "read",
+          "purpose": "Read the greeting",
+          "path": "greet.sh",
+          "from": 1,
+          "to": 2,
+          "output": {
+            "text": "#!/bin/sh\necho \"Good day\""
+          }
+        },
+        "4": {
+          "does": "edit",
+          "tool": "write",
+          "purpose": "Write the README",
+          "changes": [
+            {
+              "path": "README.md",
+              "how": "new",
+              "diff": "+greet.sh prints a polite greeting."
+            }
+          ],
+          "output": {
+            "text": "Successfully wrote 35 bytes to README.md"
+          }
+        },
+        "5": {
+          "does": "edit",
+          "tool": "write",
+          "purpose": "Write the README",
+          "changes": [
+            {
+              "path": "README.md",
+              "how": "new",
+              "diff": "+greet.sh prints a polite greeting."
+            }
+          ],
+          "output": {
+            "text": "Successfully wrote 35 bytes to README.md"
+          }
+        },
+        "6": {
+          "text": "README.md is written."
+        }
+      }
+    }
+  }
+}
