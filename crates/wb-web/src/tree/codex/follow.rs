@@ -2,6 +2,7 @@
 //! the file is that of the history; what comes of a call is told in records of its own.
 use std::collections::HashMap;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::super::index::{Index, Location};
@@ -14,6 +15,40 @@ use super::{Tie, blocks, rests};
 const CALLS_MAX: usize = 256;
 /// How many files of an edit are looked at to know it again.
 const FILES_MAX: usize = 64;
+/// How the records begin of which no more is decoded than what is used, and in how much of
+/// their start that stands. In a long thread two of three are such.
+const BRIEF: [&[u8]; 2] = [
+    br#""payload":{"type":"token_count""#,
+    br#""payload":{"type":"agent_message""#,
+];
+const BRIEF_WITHIN: usize = 160;
+
+/// What is used of them.
+#[derive(Deserialize)]
+struct Brief<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    ordinal: Option<u64>,
+    #[serde(borrow)]
+    payload: Told<'a>,
+}
+
+#[derive(Deserialize)]
+struct Told<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    info: Option<Info>,
+}
+
+#[derive(Deserialize)]
+struct Info {
+    last_token_usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    total_tokens: Option<u64>,
+}
 
 /// What is known of the thread so far.
 #[derive(Default)]
@@ -81,7 +116,12 @@ impl Thread {
             let turn = p["turn_id"].as_str().and_then(began);
             self.copied = turn.is_none() || turn < self.id.as_deref().and_then(began);
         }
-        self.copied || (row["ordinal"].as_u64()).is_some_and(|n| n < self.start)
+        self.before(row["ordinal"].as_u64())
+    }
+
+    /// Whether a record with this number is of the copy.
+    fn before(&self, ordinal: Option<u64>) -> bool {
+        self.copied || ordinal.is_some_and(|n| n < self.start)
     }
 
     /// The call of which a record of a turn tells. Of several that say the same it is the
@@ -139,6 +179,44 @@ impl Tie {
 }
 
 impl Index {
+    /// Reads a record of Codex of which little or nothing is used, without decoding the rest.
+    /// False when it is another one or has an unusual form.
+    pub(in super::super) fn brief(&mut self, line: &[u8]) -> bool {
+        let head = &line[..line.len().min(BRIEF_WITHIN)];
+        let quotes = (0..head.len()).filter(|n| head[*n] == b'"');
+        let mut starts = quotes.map(|n| &head[n..]);
+        if !starts.any(|part| BRIEF.iter().any(|b| part.starts_with(b))) {
+            return false;
+        }
+        let Ok(brief) = serde_json::from_slice::<Brief>(line) else {
+            return false;
+        };
+        match (brief.kind, brief.payload.kind) {
+            ("event_msg", "token_count") => {
+                if !self.thread.before(brief.ordinal) {
+                    let last = brief.payload.info.and_then(|info| info.last_token_usage);
+                    self.used(last.and_then(|last| last.total_tokens));
+                }
+                true
+            }
+            // The same words stand in the model's own form.
+            ("event_msg", "agent_message") => true,
+            _ => false,
+        }
+    }
+
+    /// Notes how much the model had in front of it.
+    fn used(&mut self, tokens: Option<u64>) {
+        self.thread.used = tokens.or(self.thread.used);
+        if tokens.is_some()
+            && let Some(note) = self.thread.compacted.take()
+            && let Some(both) = &mut self.rows[note - 1].tokens
+        {
+            both[1] = tokens;
+            self.touch(note);
+        }
+    }
+
     /// Reads a record of Codex.
     pub(in super::super) fn codex(&mut self, row: &Value, loc: Location) {
         let p = &row["payload"];
@@ -159,15 +237,7 @@ impl Index {
         }
         if p["type"] == "token_count" {
             let used = &p["info"]["last_token_usage"]["total_tokens"];
-            self.thread.used = used.as_u64().or(self.thread.used);
-            if used.is_u64()
-                && let Some(note) = self.thread.compacted.take()
-                && let Some(tokens) = &mut self.rows[note - 1].tokens
-            {
-                tokens[1] = used.as_u64();
-                self.touch(note);
-            }
-            return;
+            return self.used(used.as_u64());
         }
         if p["type"] == "task_started" {
             self.thread.turn = p["turn_id"].as_str().unwrap_or_default().into();

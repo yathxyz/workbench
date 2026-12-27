@@ -609,7 +609,7 @@ mod tests {
         fn look(&self, now: u64) {
             let transcript = OwnFile {
                 written: Some(0),
-                finished: None,
+                ..OwnFile::default()
             };
             self.look_with(now, |_| transcript);
         }
@@ -659,9 +659,39 @@ mod tests {
         let written = T0 + SILENT_SEEN;
         f.look_with(written + 20, |_| OwnFile {
             written: Some(written),
-            finished: None,
+            ..OwnFile::default()
         });
         assert_eq!(f.is("s-1").0, Is::Working);
+    }
+
+    #[test]
+    fn a_turn_that_its_owner_stopped_is_over_though_no_hook_told() {
+        let f = fx();
+        let stopped = |at: u64| {
+            move |_: &ObservedSession| OwnFile {
+                written: Some(at),
+                stopped: Some(at),
+                ..OwnFile::default()
+            }
+        };
+        let call = json!({"tool_name": "Bash", "tool_input": {"command": "x"}});
+        f.hook(T0, "UserPromptSubmit", json!({"prompt": "go"}));
+        f.hook(T0 + 5, "PreToolUse", call.clone());
+        // What was stopped was an earlier turn.
+        f.look_with(T0 + 20, stopped(T0 - 9));
+        assert_eq!(f.is("s-1").0, Is::Working);
+        f.look_with(T0 + 20, stopped(T0 + 9));
+        assert_eq!(f.is("s-1"), (Is::TurnEnded, T0 + 20, some("Interrupted")));
+        assert_eq!(f.record("s-1").tool, None);
+        // So is one that asked: nobody is waited for.
+        f.hook(T0 + 30, "UserPromptSubmit", json!({"prompt": "again"}));
+        f.look_with(T0 + 31, stopped(T0 + 9));
+        assert_eq!(f.is("s-1").0, Is::Working);
+        f.hook(T0 + 40, "PermissionRequest", call);
+        assert_eq!(f.is("s-1").0, Is::NeedsYou);
+        f.look_with(T0 + 60, stopped(T0 + 50));
+        assert_eq!(f.is("s-1").0, Is::TurnEnded);
+        assert_eq!(f.record("s-1").pending, None);
     }
 
     #[test]
@@ -1418,8 +1448,8 @@ mod tests {
         assert_eq!(f.is("s-1/a1").0, Is::Working);
         let noted = |at: u64| {
             move |s: &ObservedSession| OwnFile {
-                written: None,
                 finished: s.key.ends_with("/a2").then_some(at),
+                ..OwnFile::default()
             }
         };
         step("a2", T0 + 60_000);
@@ -1454,6 +1484,7 @@ mod tests {
         let noted = |s: &ObservedSession| OwnFile {
             written: Some(T0 + 8_000),
             finished: s.key.ends_with("/a1").then_some(T0 + 8_000),
+            stopped: None,
         };
         again.look(None, noted, later);
         let all = again.list();

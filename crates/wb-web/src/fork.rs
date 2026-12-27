@@ -114,11 +114,8 @@ async fn make(
     }
     let made = async {
         let (mut conn, info) = connect(&app).await?;
-        if !(info.acp_fork && info.acp_config && info.prompt_receipts) {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                "this hub cannot fork a session: it is too old, or runs its agents as another user",
-            ));
+        if let Some(reason) = info.unforkable() {
+            return Err(refuse(StatusCode::BAD_REQUEST, reason));
         }
         if request.worktree.is_some() {
             require_worktree(&info)?;

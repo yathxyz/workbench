@@ -2635,7 +2635,18 @@ async fn a_fork_is_refused_before_anything_starts() {
     let res = api.req("POST", &path, OWNER).body(body.to_string());
     let res = res.send().await;
     assert_eq!(res.status, 400);
-    assert!(res.json()["error"].as_str().unwrap().contains("too old"));
+    let reason = res.json()["error"].clone();
+    assert!(reason.as_str().unwrap().contains("too old"));
+    // The page says so before anybody tries.
+    let tree = path.replace("/fork", "/tree");
+    let page = api.req("GET", &tree, OWNER).send().await.json();
+    assert_eq!(page["agent"]["can"]["fork"], reason);
+    let context = format!("{tree}?context=1&revision={}", revision.replace(':', "%3A"));
+    let context = api.req("GET", &context, OWNER).send().await.json();
+    assert_eq!(
+        context["fork"],
+        json!({"possible": false, "reason": reason})
+    );
     only_reads(&api);
 }
 

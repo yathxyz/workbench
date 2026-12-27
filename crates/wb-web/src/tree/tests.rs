@@ -2404,6 +2404,10 @@ fn a_late_result_does_not_start_an_interrupted_prompt_again() {
         {"type":"tool_result", "tool_use_id":"1", "content":refused, "is_error":true}]}}));
     let page = f.get(json!({}));
     assert!(page["nodes"][0]["did"]["ended"].is_u64(), "{page}");
+    let stopped = || record::interrupted(&fs::read(&f.file).unwrap());
+    assert_eq!(stopped(), crate::util::from_utc("2026-03-19T13:14:12.500Z"));
+    f.add(garden("r", "go on"));
+    assert_eq!(stopped(), None);
 }
 
 #[test]

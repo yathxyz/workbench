@@ -106,6 +106,15 @@ pub struct HubInfo {
     pub stale: bool,
 }
 
+impl HubInfo {
+    /// Why this hub starts no fork, whatever the session.
+    pub fn unforkable(&self) -> Option<&'static str> {
+        (!(self.acp_fork && self.acp_config && self.prompt_receipts)).then_some(
+            "this hub cannot fork a session: it is too old, or runs its agents as another user",
+        )
+    }
+}
+
 /// §3.2.3 rule 5: when both sides have a build, the builds decide; otherwise the
 /// versions do.
 fn stale(

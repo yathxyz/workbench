@@ -33,8 +33,9 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
+use crate::hub::HubStatus;
 use crate::number::Number;
-use crate::observed::{ObservedSession, OwnFile, Registry, id_of};
+use crate::observed::{Is, ObservedSession, OwnFile, Registry, id_of};
 use crate::util::now_ms;
 pub(crate) use afar::Afar;
 use context::{Attachments, Compacted, Draft, Tokens};
@@ -1149,10 +1150,19 @@ impl Reader {
     pub(crate) fn own(&self, s: &ObservedSession) -> OwnFile {
         let written = |file: &File| extent(file).ok().map(|(_, at)| at);
         let Some(agent) = s.key.split('/').nth(3) else {
-            let file = self.sources.open(s, None).ok();
+            let Ok(file) = self.sources.open(s, None) else {
+                return OwnFile::default();
+            };
+            let stopped = || {
+                let (len, _) = extent(&file).ok()?;
+                record::interrupted(&files::part(&file, len, index::END_BYTES, true).ok()?)
+            };
+            let status = s.status.as_ref().map(|s| s.state);
+            let at_work = matches!(status, Some(Is::Working | Is::NeedsYou | Is::Stalled));
             return OwnFile {
-                written: file.and_then(|f| written(&f)),
+                written: written(&file),
                 finished: None,
+                stopped: at_work.then(stopped).flatten(),
             };
         };
         let Ok((file, meta)) = self.sources.worker(s, agent) else {
@@ -1161,6 +1171,7 @@ impl Reader {
         OwnFile {
             written: written(&file),
             finished: meta.finished.then_some(meta.noted),
+            stopped: None,
         }
     }
 
@@ -1341,6 +1352,23 @@ async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiEr
         {
             let receipts = app.steer.receipts(registry, &agent.observed, now_ms())?;
             agent.can.message = receipts.reason.into();
+        }
+        if let HubStatus::Up(info) = app.hub.status()
+            && let Some(reason) = info.unforkable()
+        {
+            match &mut answer {
+                Answer::Page { agent, .. } if matches!(agent.can.fork, Able::Yes(_)) => {
+                    agent.can.fork = Able::No(reason);
+                }
+                Answer::Context { fork, .. } if fork.possible => {
+                    *fork = Possible {
+                        possible: false,
+                        reason: Some(reason),
+                        cwd: None,
+                    };
+                }
+                _ => {}
+            }
         }
         Ok::<_, ApiError>(answer)
     })

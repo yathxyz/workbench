@@ -540,12 +540,15 @@ pub(super) fn last(from: u64, count: u64) -> Option<u64> {
 
 /// How many lines the changes added and removed, where that is known.
 pub(super) fn lines(changes: &[Change]) -> Option<[usize; 2]> {
-    let count = |sign: char| {
-        let lines = changes.iter().flat_map(|c| c.diff.lines());
-        lines.filter(|l| l.starts_with(sign)).count()
-    };
     let known = !changes.is_empty() && !changes.iter().any(|c| c.rough);
-    known.then(|| [count('+'), count('-')])
+    known.then(|| {
+        let mut count = [0, 0];
+        for line in changes.iter().flat_map(|c| c.diff.lines()) {
+            count[0] += usize::from(line.starts_with('+'));
+            count[1] += usize::from(line.starts_with('-'));
+        }
+        count
+    })
 }
 
 /// All lines of a text with a sign before them.

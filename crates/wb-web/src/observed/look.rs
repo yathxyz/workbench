@@ -75,6 +75,8 @@ pub(crate) struct OwnFile {
     pub written: Option<u64>,
     /// When its harness noted that this worker is over.
     pub finished: Option<u64>,
+    /// When its owner stopped its turn, if nothing came after that.
+    pub stopped: Option<u64>,
 }
 
 #[derive(Debug, Default)]
