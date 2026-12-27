@@ -869,6 +869,84 @@ fn what_goes_on_in_the_background_outlasts_its_turn() {
 }
 
 #[test]
+fn a_look_at_what_goes_on_did_not_fail_when_that_fails_later() {
+    let up = "Process running with session ID 7\nOutput:\nup";
+    let f = new(&[
+        meta(json!({"history_mode": "legacy"})),
+        asks("Go"),
+        function("c", "exec_command", json!({"cmd": "serve"})),
+        output("c", up),
+        function("d", "write_stdin", json!({"session_id": 7})),
+        output("d", up),
+        function("e", "write_stdin", json!({"session_id": 7})),
+        output("e", "Process exited with code 1\nOutput:\nno"),
+    ]);
+    assert_eq!(
+        calls(&f),
+        [
+            "tool exec_command: serve [run failed] <1",
+            "tool write_stdin: Wait for work in the background [other done] <1",
+            "tool write_stdin: Wait for work in the background [other failed] <1",
+        ]
+    );
+}
+
+#[test]
+fn an_edit_told_after_the_wait_for_it_is_the_same_edit() {
+    let edit = "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch";
+    let edit = |id: &str| cell(id, &format!("await tools.apply_patch({});", json!(edit)));
+    let told = |turn: &str| {
+        event(
+            json!({"type": "patch_apply_end", "turn_id": turn, "call_id": "x", "success": false,
+            "stderr": "no", "changes": {"/home/me/garden/a.txt": {"type": "delete", "content": "a\n"}}}),
+        )
+    };
+    let f = new(&[
+        meta(json!({"history_mode": "legacy"})),
+        turn("task_started", "t1"),
+        asks("Go"),
+        edit("a"),
+        cell_done("a", "Script running with cell ID 1", &[]),
+        turn("task_started", "t2"),
+        asks("And?"),
+        function("w", "wait", json!({"cell_id": "1"})),
+        cell_done("w", "Script failed", &["no"]),
+        told("t2"),
+    ]);
+    assert_eq!(
+        calls(&f),
+        [
+            "tool apply_patch: a.txt [edit failed] <1",
+            "tool wait: Wait for work in the background [other failed] <3",
+        ]
+    );
+    // Many commands that never end do not push it out.
+    let mut records = vec![
+        meta(json!({"history_mode": "legacy"})),
+        turn("task_started", "t1"),
+        asks("Go"),
+    ];
+    for n in 0..300 {
+        let id = format!("c{n}");
+        records.push(function(&id, "exec_command", json!({"cmd": "serve"})));
+        records.push(output(
+            &id,
+            &format!("Process running with session ID {n}\nOutput:\nup"),
+        ));
+    }
+    records.extend([
+        edit("a"),
+        cell_done("a", "Script failed", &["no"]),
+        function("l", "list_agents", json!({})),
+        output("l", "none"),
+        told("t1"),
+    ]);
+    let all = calls(&new(&records));
+    let edits = all.iter().filter(|c| c.contains("apply_patch"));
+    assert_eq!(edits.count(), 1);
+}
+
+#[test]
 fn a_command_that_goes_on_is_known_after_many_calls() {
     let mut records = vec![
         meta(json!({"history_mode": "legacy"})),

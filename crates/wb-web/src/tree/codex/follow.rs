@@ -105,15 +105,16 @@ impl Thread {
     fn keep(&mut self, call: Open) {
         if self.calls.len() == CALLS_MAX {
             self.calls.retain(|c| !(c.told && c.over));
-            // What goes on is told of later, so that stays longest.
-            let mut spare = self.calls.len().saturating_sub(CALLS_MAX / 2);
-            self.calls.retain(|c| {
-                let goes = c.over && spare > 0;
-                spare -= usize::from(goes);
-                !goes
-            });
-            if self.calls.len() == CALLS_MAX {
-                self.calls.remove(0);
+            // What goes on is told of later, so more of that stays. It does not push out all
+            // the rest: some never end.
+            for (over, most) in [(true, CALLS_MAX / 8), (false, CALLS_MAX / 4 * 3)] {
+                let all = self.calls.iter().filter(|c| c.over == over).count();
+                let mut spare = all.saturating_sub(most);
+                self.calls.retain(|c| {
+                    let goes = c.over == over && spare > 0;
+                    spare -= usize::from(goes);
+                    !goes
+                });
             }
         }
         self.calls.push(call);
@@ -397,6 +398,8 @@ impl Index {
                     continue;
                 }
                 if !c.told {
+                    // What is still told of it is told in the turn that waited.
+                    self.thread.calls[n].turn = self.thread.turn.clone();
                     self.cease(n, state, at);
                     continue;
                 }
