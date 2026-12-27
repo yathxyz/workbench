@@ -148,6 +148,14 @@ fn only_the_files_of_the_session_are_sent() {
         ),
         (&format!("{OMP}/-p/2026-03-19T13-14-12-123Z_test/A.md"), "x"),
         (
+            &format!("{OMP}/-p/2026-03-19T13-14-12-123Z_test/changes.jsonl"),
+            "x",
+        ),
+        (
+            &format!("{OMP}/-p/2026-03-19T13-14-12-123Z_test/A/changes.jsonl"),
+            "x",
+        ),
+        (
             &format!("{OMP}/-p/2026-03-19T13-14-12-123Z_other.jsonl"),
             "x",
         ),

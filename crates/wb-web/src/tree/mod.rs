@@ -30,6 +30,7 @@ use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
 use crate::number::Number;
 use crate::observed::{ObservedSession, OwnFile, Registry, id_of};
+use crate::util::now_ms;
 pub(crate) use afar::Afar;
 use context::{Attachments, Compacted, Draft, Tokens};
 use files::{Sources, valid_id};
@@ -39,7 +40,9 @@ use record::Doing;
 pub(crate) use record::headline;
 
 const PAGE: usize = 64;
-const PAGE_MAX: usize = 256;
+const PAGE_MAX: usize = 1024;
+/// Rows that are asked for by their ids.
+const IDS_MAX: usize = 256;
 /// Of one call on a page; `children` lists the rest.
 const WORKERS_SHOWN: usize = 64;
 /// Of one edit on a row.
@@ -115,6 +118,9 @@ struct Node {
     tokens: Option<[Option<u64>; 2]>,
     /// Characters of the entry; of a call with its results.
     size: usize,
+    /// Of a prompt, and of the task that heads a worker's transcript: what came of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    did: Option<Box<Did>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     doing: Option<Doing>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,6 +129,42 @@ struct Node {
     agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     observed: Option<String>,
+}
+
+/// Everything below one prompt, counted while the records are read.
+#[derive(Clone, Default, PartialEq, Serialize)]
+struct Did {
+    calls: usize,
+    runs: usize,
+    reads: usize,
+    edits: usize,
+    searches: usize,
+    webs: usize,
+    messages: usize,
+    helpers: usize,
+    others: usize,
+    /// Different files changed.
+    files: usize,
+    /// Failed calls and errors, without those of helpers.
+    failed: usize,
+    /// Absent while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<Said>,
+    /// When something last happened there.
+    #[serde(skip)]
+    seen: Option<u64>,
+    /// The index's tick when this changed without a new row below it.
+    #[serde(skip)]
+    tick: usize,
+}
+
+/// The last thing the agent said when no call follows it.
+#[derive(Clone, PartialEq, Serialize)]
+struct Said {
+    id: usize,
+    text: String,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -167,6 +209,11 @@ pub(crate) struct Query {
     since: Option<String>,
     body: Option<usize>,
     raw: Option<usize>,
+    entry: Option<usize>,
+    /// Of an entry: the long text to go on with, from `offset`.
+    field: Option<String>,
+    /// Rows by their ids, with commas between them.
+    ids: Option<String>,
     context: Option<usize>,
     revision: Option<String>,
     offset: Option<usize>,
@@ -193,7 +240,57 @@ struct Head {
     doing: Option<Doing>,
     /// From the session down to the agent that started this one.
     trail: Vec<Step>,
+    /// The name of its program, for a title: nothing depends on it.
+    harness: String,
+    can: Can,
+    lacks: Vec<Lack>,
+    /// Of a worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    did: Option<Box<Did>>,
 }
+
+/// What can be done with this history.
+#[derive(Default, Serialize)]
+struct Can {
+    message: Able,
+    fork: Able,
+    raw: Able,
+    /// Whether more of it comes while it is read.
+    live: Able,
+}
+
+/// `true`, or why not.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Able {
+    Yes(bool),
+    No(&'static str),
+}
+
+impl Default for Able {
+    fn default() -> Self {
+        Self::Yes(true)
+    }
+}
+
+impl From<Option<&'static str>> for Able {
+    fn from(reason: Option<&'static str>) -> Self {
+        reason.map_or_else(Self::default, Self::No)
+    }
+}
+
+/// A kind of thing that this history cannot show: `thinking`, `tokens`, `helpers` or
+/// `branches`. The same reason has the same words in every harness.
+#[derive(Clone, Serialize)]
+struct Lack {
+    what: &'static str,
+    why: &'static str,
+}
+
+const NO_THINKING: Lack = Lack {
+    what: "thinking",
+    why: "Its thinking is not saved in readable words.",
+};
 
 #[derive(Serialize)]
 struct Step {
@@ -221,6 +318,7 @@ enum Answer {
         text: String,
         next: Option<usize>,
     },
+    Entry(Value),
     Context {
         revision: String,
         /// Whether this is what was there before the entry, as at an own message.
@@ -291,12 +389,13 @@ fn missing() -> ApiError {
 
 impl Query {
     fn validate(&self) -> Result<(), ApiError> {
-        let place = self.body.or(self.raw).or(self.context);
+        let place = self.body.or(self.raw).or(self.entry).or(self.context);
         let modes = [
             self.around,
             self.children,
             self.body,
             self.raw,
+            self.entry,
             self.context,
         ]
         .into_iter()
@@ -305,6 +404,7 @@ impl Query {
             + usize::from(self.jump.is_some())
             + usize::from(self.node.is_some())
             + usize::from(self.since.is_some())
+            + usize::from(self.ids.is_some())
             + usize::from(self.find.is_some());
         if modes > 1
             || self.kind.is_some() && self.find.is_none()
@@ -313,7 +413,8 @@ impl Query {
             || self.after.is_some() && self.children.or(self.context).is_none()
             || (self.from.is_some() || self.direction.is_some()) && self.jump.is_none()
             || place.is_some() && self.revision.is_none()
-            || self.offset.is_some() && self.body.or(self.raw).is_none()
+            || self.offset.is_some() && self.body.or(self.raw).is_none() && self.field.is_none()
+            || self.field.is_some() && self.entry.is_none()
             || self.agent.as_deref().is_some_and(|s| !valid_id(s))
         {
             return Err(bad());
@@ -323,6 +424,11 @@ impl Query {
 }
 
 impl Index {
+    fn lacks(&self) -> Vec<Lack> {
+        let [said, silent] = self.thought;
+        Vec::from_iter((silent && !said).then_some(NO_THINKING))
+    }
+
     /// The position in the file that an id belongs to.
     fn place(&self, id: usize) -> usize {
         match self.node(id) {
@@ -354,8 +460,7 @@ impl Index {
         }
         match session.harness.as_str() {
             "claude" => None,
-            "omp" => Some("omp cannot fork at an entry without changing the original"),
-            _ => Some("only Claude Code can fork at an entry"),
+            _ => Some("sessions of its kind cannot be forked at an entry"),
         }
     }
 
@@ -376,7 +481,7 @@ impl Index {
             return Err("it is on a branch that the session has left");
         }
         let cwd = self.cwd.clone();
-        Ok((last, cwd.ok_or("its transcript names no directory")?))
+        Ok((last, cwd.ok_or(NOWHERE)?))
     }
 
     fn find(&self, text: &str, only: Option<Only>, limit: usize) -> (Vec<Hit>, bool) {
@@ -501,7 +606,7 @@ impl Index {
             if id == 0 || id > known {
                 return Err(bad());
             }
-            let cut = file.ok_or("its history is not available here");
+            let cut = file.ok_or(AWAY);
             let known = match cut.and_then(|file| Ok((file, self.cut(id)?))) {
                 Ok((file, last)) => {
                     let draft = self.own(id).then(|| self.draft(file, id)).transpose();
@@ -545,6 +650,34 @@ impl Index {
                 },
                 unknown,
             });
+        }
+        if let Some(id) = q.entry {
+            // A worker and a result are part of their call.
+            let id = self.place(id);
+            if id == 0 || id > known {
+                return Err(bad());
+            }
+            let up = self.rows[id - 1].parent;
+            let up = up.filter(|p| self.rows[p - 1].kind == Kind::Tool);
+            let id = up.unwrap_or(id);
+            let entry = self.entry(file, id).map_err(|_| stale())?;
+            if let Some(field) = &q.field {
+                let (text, next) = (entry.field(field, q.offset.unwrap_or(0))).ok_or_else(bad)?;
+                return Ok(Answer::Body { text, next });
+            }
+            let mut entry = entry.answer();
+            let workers: Vec<Node> = (self.workers(0).filter(|n| n.parent == Some(id)))
+                .take(PAGE_MAX)
+                .map(|n| {
+                    let mut n = n.clone();
+                    self.observe(&mut n, registry, root);
+                    n
+                })
+                .collect();
+            if !workers.is_empty() {
+                entry["workers"] = json!(workers);
+            }
+            return Ok(Answer::Entry(entry));
         }
         if let Some(id) = q.raw {
             // A worker is no record; the call that started it is.
@@ -596,6 +729,11 @@ impl Index {
         let reset = q.since.is_some() && delta.is_none();
         let (target, selected): (_, Vec<&Node>) = if let Some((n, _)) = delta {
             (None, self.rows[n..].iter().collect())
+        } else if let Some(ids) = &q.ids {
+            let ids: Option<BTreeSet<usize>> = ids.split(',').map(|n| n.parse().ok()).collect();
+            let ids = ids.filter(|ids| ids.len() <= IDS_MAX).ok_or_else(bad)?;
+            let rows: Option<Vec<_>> = ids.into_iter().map(|id| self.node(id)).collect();
+            (None, rows.ok_or_else(bad)?)
         } else if let Some(parent) = q.children {
             if parent != 0 && self.node(parent).is_none() {
                 return Err(bad());
@@ -659,6 +797,11 @@ impl Index {
             if let Some(id) = n.branch {
                 path.insert(id);
             }
+        }
+        // The work on a prompt can end without a row below it.
+        if let Some((_, tick)) = delta {
+            let ended = |n: &&Node| n.did.as_ref().is_some_and(|d| d.tick > tick);
+            path.extend(self.rows.iter().filter(ended).map(|n| n.id));
         }
         let project = |node: &Node| {
             let mut n = node.clone();
@@ -733,6 +876,8 @@ impl Reading<'_> {
 }
 
 const AWAY: &str = "its history is not available here";
+const NOWHERE: &str = "its transcript names no directory";
+pub(crate) const ENDED: &str = "it has ended";
 
 pub(crate) struct Reader {
     sources: Sources,
@@ -790,7 +935,18 @@ impl Reader {
     ) -> Result<Answer, ApiError> {
         q.validate()?;
         self.with(registry, host, id, q.agent.as_deref(), |at| {
-            let head = self.head(registry, &at);
+            let mut head = self.head(registry, &at);
+            let away = at.file.is_none().then_some(AWAY);
+            let ended = at.session.ended_at.map(|_| ENDED);
+            head.can.fork = (at
+                .forkable()
+                .err()
+                .or_else(|| Index::unforkable(at.session, at.agent)))
+            .or_else(|| at.index.cwd.is_none().then_some(NOWHERE))
+            .into();
+            head.can.raw = away.into();
+            let still = (at.afar && at.notice.is_some()).then_some("its machine sends nothing now");
+            head.can.live = away.or(ended).or(still).into();
             let fork = |id| {
                 let at = (at.forkable()).and_then(|_| at.index.fork_at(id, at.session, at.agent));
                 Possible {
@@ -1030,6 +1186,8 @@ impl Reader {
         let mut head = Head {
             doing: index.doing(),
             observed: session.id.clone(),
+            harness: session.harness.clone(),
+            lacks: index.lacks(),
             ..Head::default()
         };
         let Some(agent) = agent else {
@@ -1039,6 +1197,10 @@ impl Reader {
             return head;
         };
         let own = registry.get(&id_of(&format!("{root}/{agent}")));
+        // A message goes to a record, and without one of its own it would reach the session.
+        head.can.message = own.is_none().then_some("nothing was reported of it").into();
+        let task = |n: &&Node| n.note == Some("task");
+        head.did = (index.rows.iter().find(task)).and_then(|n| n.did.clone());
         if let Some(own) = &own {
             (head.number, head.spoken) = (own.number.clone(), own.spoken.clone());
         }
@@ -1103,8 +1265,15 @@ async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiEr
                 .and_then(|n| observed.registry.numbered(&n))
                 .ok_or_else(missing)?,
         };
-        app.trees
-            .query(&observed.registry, &app.cfg.host, &id, &query)
+        let registry = &observed.registry;
+        let mut answer = app.trees.query(registry, &app.cfg.host, &id, &query)?;
+        if let Answer::Page { agent, .. } = &mut answer
+            && matches!(agent.can.message, Able::Yes(_))
+        {
+            let receipts = app.steer.receipts(registry, &agent.observed, now_ms())?;
+            agent.can.message = receipts.reason.into();
+        }
+        Ok::<_, ApiError>(answer)
     })
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "cannot read session"))??;
