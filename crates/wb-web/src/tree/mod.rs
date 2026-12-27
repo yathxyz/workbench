@@ -1173,7 +1173,7 @@ impl Reader {
                 Some((meta.name.clone().or(omp.flatten())?, meta))
             });
         let Some((name, meta)) = own else {
-            return Sources::knows(&s.harness) && s.counts.events <= 1;
+            return matches!(&*s.harness, "claude" | "codex" | "omp") && s.counts.events <= 1;
         };
         registry.entitle(id, &name, true, meta.agent_type);
         if s.harness != "omp" {

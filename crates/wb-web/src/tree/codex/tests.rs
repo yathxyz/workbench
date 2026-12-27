@@ -367,7 +367,7 @@ fn a_refusal_and_an_interruption_are_no_failures() {
             "result Stopped: exec command rejected by user <2",
             "tool exec_command: sleep 9 [run stopped] <1",
             "tool exec_command: sleep 8 [run stopped] <1",
-            "result Stopped:  <4",
+            "result Stopped: Stopped <4",
             "note Interrupted: Interrupted <1",
         ]
     );
@@ -583,7 +583,7 @@ fn a_helper_opens_below_the_call_that_started_it() {
         [
             "turn You: Go",
             "tool spawn_agent: dig_bed [helper done] <1",
-            "result Result:  <2"
+            "result Result: Started <2"
         ]
     );
     let page = f.get(json!({}));
@@ -630,6 +630,33 @@ fn a_helper_opens_below_the_call_that_started_it() {
     );
     assert_eq!(page["agent"]["name"], "dig_bed");
     assert_eq!(page["agent"]["trail"][0]["observed"], json!(f.id));
+}
+
+#[test]
+fn an_older_helper_is_named_only_by_the_answer_of_its_call() {
+    let f = new(&[
+        meta(json!({"history_mode": "legacy"})),
+        asks("Go"),
+        function("s", "spawn_agent", json!({"message": "Dig the bed"})),
+        output(
+            "s",
+            &json!({"agent_id": CHILD, "nickname": "Pea"}).to_string(),
+        ),
+    ]);
+    child(
+        &f,
+        &[
+            born(json!({"history_mode": "legacy", "multi_agent_version": "v1"})),
+            asks("Dig the bed"),
+        ],
+    );
+    let page = f.get(json!({"limit": 256}));
+    let worker = &page["ancestors"][0];
+    assert_eq!(
+        (&worker["agent"], &worker["parent"]),
+        (&json!(CHILD), &json!(2))
+    );
+    assert_eq!(rows(&f)[2], "result Result: Started <2");
 }
 
 #[test]
@@ -734,7 +761,7 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
     let row = ran("e", "make", "ok\n", 0);
     assert_eq!(
         at(&row, 1),
-        json!({"command": "make", "output": {"text": "ok\n", "exit": 0, "seconds": 1.5}})
+        json!({"command": "make", "output": {"text": "ok", "exit": 0, "seconds": 1.5}})
     );
     let row = item(
         json!({"type": "FileChange", "id": "e", "status": "completed", "stdout": "", "stderr": "",
@@ -757,4 +784,135 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
         let n = record::blocks(&row).len();
         assert!(entry(&row, n - 1).is_some() && entry(&row, n).is_none());
     }
+}
+
+#[test]
+fn what_the_model_had_is_not_worked_out() {
+    let f = new(&[meta(json!({})), asks("Go."), says("Yes.")]);
+    let context = f.get(json!({"context": 2, "revision": f.get(json!({}))["revision"]}));
+    let why = "it is not worked out for sessions of its kind";
+    assert_eq!(context["unknown"], why);
+    assert_eq!(context["fork"]["possible"], false);
+}
+
+/// The session in `told/codex`, which the real program wrote, put where Codex has its own.
+fn recorded() -> (Fixture, String) {
+    let f = Fixture::new("codex");
+    let told =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tree/told/codex/sessions/2026/12/27");
+    let mut helper = String::new();
+    for file in fs::read_dir(told).unwrap() {
+        let file = file.unwrap();
+        let text = fs::read_to_string(file.path()).unwrap();
+        let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        let first = &first["payload"];
+        if first["parent_thread_id"].is_null() {
+            let id = first["id"].as_str().unwrap();
+            fs::write(&f.file, text.replace(id, TOP)).unwrap();
+        } else {
+            helper = first["id"].as_str().unwrap().to_owned();
+            let top = first["parent_thread_id"].as_str().unwrap();
+            let name = file.file_name();
+            fs::write(f.file.with_file_name(name), text.replace(top, TOP)).unwrap();
+        }
+    }
+    (f, helper)
+}
+
+#[test]
+fn the_recorded_session_reads_as_it_went() {
+    let (f, _) = recorded();
+    let rows = rows(&f);
+    let from = |n: usize| rows[n - 1..].iter().map(String::as_str);
+    // The words of the compaction are no answer, and it stands once.
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.starts_with("note Compacted"))
+            .count(),
+        1
+    );
+    assert_eq!(rows.iter().filter(|r| r.starts_with("message")).count(), 6);
+    // The command ran on and its end is the last line of the file: no row in the last turn.
+    assert_eq!(
+        Vec::from_iter(from(26)),
+        [
+            "turn You: Wait a minute, then say hello.",
+            "message Assistant: I wait now. <26",
+            "tool exec_command: sleep 60 [run stopped] <26",
+            "result Stopped: Stopped <28",
+            "note Interrupted: Interrupted <26",
+            "turn You: Never mind. Is everything done?",
+            "message Assistant: Yes, everything is done. <31",
+        ]
+    );
+    let page = f.get(json!({"limit": 256}));
+    assert_eq!(page["nodes"][25]["did"]["failed"], 0);
+    assert_eq!(
+        page["agent"]["doing"]["summary"],
+        "Yes, everything is done."
+    );
+}
+
+#[test]
+fn the_recorded_helper_begins_with_its_task() {
+    let (f, helper) = recorded();
+    let page = f.get(json!({"agent": helper, "limit": 256}));
+    let first = &page["nodes"][0];
+    assert_eq!(page["agent"]["name"], "readme");
+    assert_eq!(page["agent"]["state"], "done");
+    assert_eq!(first["note"], "task");
+    // Its task is not kept in readable words, so the name of it is what is known.
+    assert_eq!(first["summary"], "readme");
+    assert!(!page.to_string().contains("one line that says"));
+    assert!(!page.to_string().contains("Interrupted"));
+    assert_eq!(page["total"], 6);
+}
+
+#[test]
+#[ignore = "manual measurement of a large history; run this test alone in an optimized build"]
+fn measure_a_large_history() {
+    let f = Fixture::new("codex");
+    let mut file = std::io::BufWriter::new(fs::File::create(&f.file).unwrap());
+    let mut write =
+        |row: Value| std::io::Write::write_all(&mut file, format!("{row}\n").as_bytes()).unwrap();
+    let (text, picture) = ("a line of output\n".repeat(400), "iVBORw0K".repeat(375_000));
+    write(meta(json!({})));
+    for turn in 0..200 {
+        write(event(
+            json!({"type": "task_started", "turn_id": format!("t{turn}")}),
+        ));
+        write(asks("Look at every file."));
+        for n in 0..60 {
+            let (id, command) = (format!("c{turn}-{n}"), format!("cat file-{n}"));
+            write(line(
+                "response_item",
+                json!({"type": "reasoning", "summary": [], "encrypted_content": "x".repeat(2000)}),
+            ));
+            write(cell(
+                &id,
+                &format!(
+                    "const r = await tools.exec_command({{\"cmd\":\"{command}\"}});\ntext(r);"
+                ),
+            ));
+            write(ran(&format!("exec-{id}"), &command, &text, 0));
+            write(cell_done(&id, "Script completed", &[&text]));
+        }
+        let mut seen = cell_done("none", "Script completed", &[]);
+        seen["payload"]["output"][0] =
+            json!({"type": "input_image", "image_url": format!("data:image/png;base64,{picture}")});
+        write(seen);
+        write(event(
+            json!({"type": "task_complete", "turn_id": format!("t{turn}")}),
+        ));
+    }
+    drop(file);
+    let bytes = f.file.metadata().unwrap().len() as f64;
+    let start = std::time::Instant::now();
+    let total = f.get(json!({}))["total"].clone();
+    let took = start.elapsed();
+    println!(
+        "{:.0} MB, {total} rows, first page in {took:?}: {:.0} MB/s",
+        bytes / 1e6,
+        bytes / 1e6 / took.as_secs_f64()
+    );
 }
