@@ -32,6 +32,8 @@ pub(super) struct Tie {
     /// What Codex would tell of this call: the tool, and with what.
     tool: String,
     words: Vec<String>,
+    /// The directory of a command.
+    place: Option<String>,
     /// All of its input is written out.
     whole: bool,
     /// Codex tells here of a call that is over, and which may stand in the history already.
@@ -401,6 +403,7 @@ impl<'a> Call<'a> {
             tool: tool.replace(|c: char| !c.is_alphanumeric(), "_"),
             words,
             whole: self.whole,
+            place: entry.directory.clone(),
             told: self.told,
             runs: self.runs(),
             worker: None,
@@ -692,6 +695,7 @@ fn cell(p: &Value) -> Vec<Part<'_>> {
 fn user(p: &Value) -> Vec<Part<'_>> {
     let kinds = &p["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
     let mut out: Vec<Part> = Vec::new();
+    let mut asked = false;
     for (n, text) in texts(&p["content"]) {
         let text = text.trim();
         let inside = |tag: &str| {
@@ -731,7 +735,13 @@ fn user(p: &Value) -> Vec<Part<'_>> {
             None | Some("" | "unknown") => !marked(),
             Some(kind) => kind.starts_with("user.") && !kind.starts_with("user.goal"),
         };
-        if picture("image") || picture("audio") || inside("turn_aborted").is_some() {
+        if picture("image") || picture("audio") {
+            continue;
+        }
+        // Codex's own mark counts for more than what the words look like.
+        let his = kinds[n] == "user.text";
+        let inside = |tag: &str| inside(tag).filter(|_| !his);
+        if inside("turn_aborted").is_some() {
             continue;
         }
         out.push(if let Some(told) = inside("subagent_notification") {
@@ -761,7 +771,7 @@ fn user(p: &Value) -> Vec<Part<'_>> {
                 text: text.into(),
                 headline: tagged(text),
             })
-        } else if out.is_empty() {
+        } else if !std::mem::replace(&mut asked, true) {
             words(Kind::Turn, "You", None, text)
         } else {
             words(Kind::Note, "You", Some("owner"), text)

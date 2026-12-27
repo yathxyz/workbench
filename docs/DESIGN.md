@@ -2021,6 +2021,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   `&field=NAME&offset=NEXT` goes on with it as `{text,next}`, where NAME is `text`, `command`, `task`, `query`, `output`, `changes.N` or `args.N`, with N counted from 0.
 - `?raw=42&revision=REV` returns the stored JSON behind a row in the same `{text,next}`, with the same bound, paging and 409 as `body`.
   The text is JSONL, byte for byte as in the transcript: the record's line, and for a call the lines of its results after it.
+  What the harness encrypted is in it as it is stored.
   A worker gives the lines of the call that started it.
   Rows that share a record give the same line; a gap, a skipped record and the observed tail give an empty text.
   A line can hold metadata that no row shows.

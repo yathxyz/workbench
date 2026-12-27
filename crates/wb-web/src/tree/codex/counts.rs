@@ -195,11 +195,10 @@ fn count(path: &Path, sources: &Sources, counts: &mut Counts) -> Option<()> {
     let (wrote, told) = types(path, counts)?;
     let odd = counts.odd.entry(wrote).or_default();
     add(odd, "files", 1);
-    for w in index.workers(0) {
-        let found = (w.agent.as_deref()).is_some_and(|id| sources.worker(&s, id).is_ok());
-        let says = if found { "found" } else { "not found" };
-        add(&mut counts.all, format!("helpers below a call, {says}"), 1);
-        add(odd, format!("helpers {says}"), 1);
+    let found = index.workers(0).count();
+    for (says, n) in [("found", found), ("not found", index.thread.sought.len())] {
+        add(&mut counts.all, format!("helpers below a call, {says}"), n);
+        add(odd, format!("helpers {says}"), n);
     }
     let helpers: HashSet<_> = index.workers(0).filter_map(|w| w.parent).collect();
     let last = index.rows.iter().rposition(|n| n.did.is_some());

@@ -226,6 +226,12 @@ impl Index {
 
     /// Names the workers and looks at what they do.
     fn look(&mut self, sources: &Sources, session: &ObservedSession) {
+        for (call, id) in std::mem::take(&mut self.thread.sought) {
+            match sources.worker(session, &id) {
+                Ok(_) => self.agent(call, &id, None),
+                Err(_) => self.thread.sought.push((call, id)),
+            }
+        }
         let mut returned = HashMap::new();
         let mut started = HashMap::<_, usize>::new();
         for w in &self.workers {
@@ -272,14 +278,14 @@ impl Index {
             }
             if len != w.len
                 && let Ok(end) = part(&file, len, END_BYTES, true)
-                && let Some((doing, stopped)) = latest(&end)
             {
                 let cwd = self.cwd.as_deref().unwrap_or_default();
-                node.doing = Some(Doing {
+                let last = latest(&end);
+                w.finished |= last.as_ref().is_some_and(|(_, stopped)| *stopped);
+                node.doing = last.map(|(doing, _)| Doing {
                     summary: near(&doing.summary, cwd),
                     ..doing
                 });
-                w.finished |= stopped;
             }
             w.len = len;
             let finished = w.finished || meta.finished;
@@ -745,6 +751,8 @@ impl Index {
         };
         let mut entry = read(id)?;
         if self.rows[id - 1].kind == Kind::Tool {
+            // Codex can have told later what the call did.
+            entry.does = self.rows[id - 1].does;
             let results = self.rows[id..].iter();
             for n in results.filter(|n| n.kind == Kind::Result && n.parent == Some(id)) {
                 entry.join(read(n.id)?);

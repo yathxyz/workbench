@@ -516,21 +516,43 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
     }
 }
 
+/// How much of such a text is looked at, far more than a row shows, and how deep its tags go.
+const TAGGED_MAX: usize = 4 << 10;
+const TAGS_DEEP: usize = 8;
+
 /// What a harness tells its agent between tags, with their names in words:
 /// `<system-reminder>Be brief</system-reminder>` is "System reminder: Be brief".
 pub(super) fn tagged(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    within(&text[..text.floor_char_boundary(TAGGED_MAX)], TAGS_DEEP)
+}
+
+/// The words of all tags of a text, one after another, and what stands behind them.
+fn within(text: &str, deep: usize) -> Option<String> {
+    let (first, mut rest) = tag(text, deep)?;
+    let mut says = vec![first];
+    while let Some((next, more)) = tag(rest, deep) {
+        says.push(next);
+        rest = more;
+    }
+    says.extend(Some(rest.trim().to_owned()).filter(|s| !s.is_empty()));
+    Some(says.join("; "))
+}
+
+/// The words of the tag with which a text begins, and what follows it.
+fn tag(text: &str, deep: usize) -> Option<(String, &str)> {
     let (tag, rest) = text.trim_start().strip_prefix('<')?.split_once('>')?;
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
     let (first, more) = tag.split_at_checked(1).filter(|_| tag.chars().all(plain))?;
     let name = first.to_uppercase() + &more.replace(['-', '_'], " ");
-    let inner = rest
-        .split_once(&format!("</{tag}>"))
-        .map_or(rest, |(t, _)| t);
-    let says = tagged(inner).unwrap_or_else(|| inner.trim().to_owned());
-    Some(match says.is_empty() {
+    let (inner, more) = (rest.split_once(&format!("</{tag}>"))).unwrap_or((rest, ""));
+    let says = (deep > 0).then(|| within(inner, deep - 1)).flatten();
+    let says = says.unwrap_or_else(|| inner.trim().to_owned());
+    let says = match says.is_empty() {
         true => name,
         false => format!("{name}: {says}"),
-    })
+    };
+    Some((says, more))
 }
 
 /// A text for a terminal without its colours.
@@ -758,7 +780,7 @@ pub(super) fn time(row: &Value) -> Option<u64> {
 
 /// Reads whole records back from the end; also whether omp says the agent stopped there.
 pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
-    let (mut done, mut stopped, mut first) = (false, false, true);
+    let (mut done, mut stopped, mut first) = (Vec::new(), false, true);
     let lines = bytes.rsplit(|b| *b == b'\n').take(64);
     let mut rows = lines.map(serde_json::from_slice::<Value>);
     while let Some(row) = rows.next() {
@@ -778,7 +800,7 @@ pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
         }
         for part in parts.iter().rev() {
             match part.kind {
-                Kind::Result => done = true,
+                Kind::Result => done.push(part.call.map(str::to_owned)),
                 Kind::Tool | Kind::Message | Kind::Error => {
                     let node = Node::of(part);
                     let doing = Doing {
@@ -786,7 +808,8 @@ pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
                         does: node.does,
                         summary: node.summary,
                         at: time(&row),
-                        done: done || part.kind != Kind::Tool,
+                        done: part.kind != Kind::Tool
+                            || done.iter().any(|call| call.as_deref() == part.call),
                     };
                     return Some((doing, stopped));
                 }

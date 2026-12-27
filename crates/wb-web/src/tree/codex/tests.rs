@@ -4,9 +4,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::super::record;
 use super::super::tests::Fixture;
 use super::super::told::told;
+use super::super::{Kind, record};
 use super::entry;
 
 const TOP: &str = "test";
@@ -722,7 +722,6 @@ fn a_copied_history_needs_no_mark_of_its_own() {
 
 #[test]
 fn the_late_end_of_a_command_is_not_what_an_agent_does() {
-    let turn = |kind: &str, turn: &str| event(json!({"type": kind, "turn_id": turn}));
     let doing = |records: &[Value]| {
         let lines: Vec<String> = records.iter().map(|r| format!("{r}\n")).collect();
         let (doing, stopped) = record::latest(lines.concat().as_bytes()).unwrap();
@@ -743,6 +742,253 @@ fn the_late_end_of_a_command_is_not_what_an_agent_does() {
     );
     let next = [ended, turn("task_started", "t2"), says("Yes."), late];
     assert_eq!(after(&next), ("Yes.".to_owned(), false));
+}
+
+fn turn(kind: &str, turn: &str) -> Value {
+    event(json!({"type": kind, "turn_id": turn}))
+}
+
+/// The calls as `rows` gives them.
+fn calls(f: &Fixture) -> Vec<String> {
+    let mut rows = rows(f);
+    rows.retain(|r| r.starts_with("tool"));
+    rows
+}
+
+#[test]
+fn a_late_end_goes_to_no_other_turn_and_changes_nothing_that_was_stopped() {
+    let f = new(&[
+        meta(json!({})),
+        turn("task_started", "t1"),
+        asks("Go"),
+        cell("a", "await tools.exec_command({cmd: 'make'});"),
+        turn("turn_aborted", "t1"),
+        turn("task_started", "t2"),
+        asks("Again"),
+        cell("b", "await tools.exec_command({cmd: 'make'});"),
+        // Its turn is `t1`.
+        ran("x", "make", "no", 1),
+    ]);
+    assert_eq!(
+        calls(&f),
+        [
+            "tool exec_command: make [run stopped] <1",
+            "tool exec_command: make [run -] <4"
+        ]
+    );
+    let page = f.get(json!({}));
+    assert_eq!(page["nodes"][3]["did"]["failed"], 0);
+}
+
+#[test]
+fn an_end_goes_to_the_call_in_its_directory() {
+    let f = new(&[
+        meta(json!({})),
+        asks("Go"),
+        cell(
+            "a",
+            "await Promise.all([tools.exec_command({cmd: 'make', workdir: '/b'}), tools.exec_command({cmd: 'make'})]);",
+        ),
+        ran("x", "make", "ok", 0),
+    ]);
+    assert_eq!(
+        calls(&f),
+        [
+            "tool exec_command: make [run -] <1",
+            "tool exec_command: make [run done] <1"
+        ]
+    );
+}
+
+#[test]
+fn a_later_look_leaves_a_stopped_command_stopped() {
+    let f = new(&[
+        meta(json!({"history_mode": "legacy"})),
+        turn("task_started", "t1"),
+        asks("Go"),
+        function("c", "exec_command", json!({"cmd": "serve"})),
+        output(
+            "c",
+            "Wall time: 1.0 seconds\nProcess running with session ID 7\nOutput:\nup",
+        ),
+        turn("turn_aborted", "t1"),
+        turn("task_started", "t2"),
+        asks("And now?"),
+        function("d", "write_stdin", json!({"session_id": 7, "chars": ""})),
+        output("d", "Process exited with code 0\nOutput:\ndown"),
+    ]);
+    assert_eq!(calls(&f)[0], "tool exec_command: serve [run stopped] <1");
+}
+
+#[test]
+fn a_command_that_goes_on_is_known_after_many_calls() {
+    let mut records = vec![
+        meta(json!({"history_mode": "legacy"})),
+        asks("Go"),
+        function("c", "exec_command", json!({"cmd": "serve"})),
+        output(
+            "c",
+            "Wall time: 1.0 seconds\nProcess running with session ID 7\nOutput:\nup",
+        ),
+    ];
+    for n in 0..600 {
+        records.push(function(&format!("n{n}"), "list_agents", json!({})));
+        records.push(output(&format!("n{n}"), "none"));
+    }
+    records.push(function("d", "write_stdin", json!({"session_id": 7})));
+    records.push(output("d", "Process exited with code 0\nOutput:\ndown"));
+    let f = new(&records);
+    let page = f.get(json!({"ids": "2"}));
+    assert_eq!(page["nodes"][0]["state"], "done");
+}
+
+#[test]
+fn a_late_end_does_not_begin_a_prompt_again() {
+    let f = new(&[
+        meta(json!({})),
+        turn("task_started", "t1"),
+        asks("Go"),
+        cell("a", "await tools.exec_command({cmd: 'serve'});"),
+        turn("task_complete", "t1"),
+    ]);
+    let ended = |f: &Fixture| f.get(json!({}))["nodes"][0]["did"]["ended"].clone();
+    assert!(ended(&f).is_u64());
+    f.add(ran("x", "serve", "", 0));
+    assert_eq!(calls(&f), ["tool exec_command: serve [run done] <1"]);
+    assert!(ended(&f).is_u64());
+}
+
+#[test]
+fn a_question_that_was_stopped_is_not_open() {
+    let f = new(&[
+        meta(json!({})),
+        turn("task_started", "t1"),
+        asks("Go"),
+        function("q", "request_user_input", json!({"questions": []})),
+    ]);
+    let page = f.get(json!({}));
+    assert_eq!(
+        (&page["nodes"][0]["open"], &page["nodes"][1]["open"]),
+        (&json!(1), &json!(1))
+    );
+    f.add(turn("turn_aborted", "t1"));
+    let since = f.get(json!({"since": page["revision"]}));
+    let page = f.get(json!({}));
+    assert_eq!(page["nodes"][0]["open"], page["nodes"][2]["open"]);
+    assert_eq!(page["nodes"][1]["state"], "stopped");
+    let changed = since["ancestors"].as_array().unwrap().iter();
+    assert_eq!(changed.filter(|n| n["id"] == 1 || n["id"] == 2).count(), 2);
+}
+
+#[test]
+fn the_owners_words_are_his_whatever_stands_before_or_in_them() {
+    let mut row = user(
+        "<environment_context>x</environment_context>",
+        "environments.environment_context",
+    );
+    let p = &mut row["payload"];
+    let quoted =
+        "<subagent_notification>{\"status\":\"done\"}</subagent_notification> what is this?";
+    let part = json!({"type": "input_text", "text": quoted});
+    p["content"].as_array_mut().unwrap().push(part);
+    p["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+        json!(["environments.environment_context", "user.text"]);
+    let blocks = record::blocks(&row);
+    let notes: Vec<_> = blocks.iter().map(|b| (b.kind, b.note)).collect();
+    assert_eq!(notes, [(Kind::Note, Some("context")), (Kind::Turn, None)]);
+    assert_eq!(blocks[1].text, quoted);
+}
+
+#[test]
+fn an_entry_does_what_codex_told_of_it() {
+    let f = new(&[
+        meta(json!({})),
+        asks("Go"),
+        cell("a", "await tools.exec_command({cmd: build()});"),
+        ran("x", "cat a.txt", "a", 0),
+    ]);
+    let page = f.get(json!({}));
+    assert_eq!(page["nodes"][1]["does"], "read");
+    let entry = f.get(json!({"entry": 2, "revision": page["revision"]}));
+    assert_eq!(
+        (&entry["does"], &entry["command"]),
+        (&json!("read"), &json!("cat a.txt"))
+    );
+}
+
+#[test]
+fn a_helper_is_one_only_while_its_file_says_so() {
+    let f = new(&[
+        meta(json!({})),
+        asks("Go"),
+        item(
+            json!({"type": "SubAgentActivity", "id": "s", "kind": "started", "agent_thread_id": CHILD, "agent_path": "/root/dig_bed"}),
+        ),
+    ]);
+    let agents = |f: &Fixture| {
+        let page = f.get(json!({}));
+        let all = page["ancestors"].as_array().unwrap().iter();
+        all.filter(|n| n["kind"] == "agent").count()
+    };
+    let foreign = born(
+        json!({"session_id": "other", "parent_thread_id": "01a2b2fc-5583-7920-bc6d-a0c8a026dbd4"}),
+    );
+    assert_eq!(agents(&f), 0);
+    child(&f, &[born(json!({})), says("Mine")]);
+    assert_eq!(agents(&f), 1);
+    assert_eq!(f.get(json!({"agent": CHILD}))["total"], 1);
+    // Another file takes its place.
+    let name = format!("rollout-2026-12-26T15-33-19-{CHILD}.jsonl");
+    let path = f.file.with_file_name(name);
+    let new = path.with_extension("new");
+    fs::write(&new, format!("{foreign}\n{}\n", says("Another's"))).unwrap();
+    fs::rename(&new, &path).unwrap();
+    assert!(
+        !f.get(json!({"agent": CHILD}))
+            .to_string()
+            .contains("Another's")
+    );
+}
+
+#[test]
+fn what_an_agent_did_last_is_what_its_end_says_now() {
+    let calls = [
+        function("a", "exec_command", json!({"cmd": "one"})),
+        function("b", "exec_command", json!({"cmd": "two"})),
+        output("a", "Process exited with code 0\nOutput:\n"),
+    ];
+    let lines: Vec<String> = calls.iter().map(|r| format!("{r}\n")).collect();
+    let (doing, _) = record::latest(lines.concat().as_bytes()).unwrap();
+    assert_eq!((&*doing.summary, doing.done), ("two", false));
+    // What it did is out of sight.
+    let f = new(&[
+        meta(json!({})),
+        asks("Go"),
+        item(
+            json!({"type": "SubAgentActivity", "id": "s", "kind": "started", "agent_thread_id": CHILD, "agent_path": "/root/dig_bed"}),
+        ),
+    ]);
+    let doing = |f: &Fixture| {
+        let page = f.get(json!({}));
+        let mut all = page["ancestors"].as_array().unwrap().iter();
+        all.find(|n| n["kind"] == "agent").unwrap()["doing"].clone()
+    };
+    let mut records = vec![born(json!({})), says("Mine")];
+    child(&f, &records);
+    assert_eq!(doing(&f)["summary"], "Mine");
+    records.extend(vec![event(json!({"type": "token_count"})); 70]);
+    child(&f, &records);
+    assert_eq!(doing(&f), Value::Null);
+}
+
+#[test]
+fn what_stands_between_tags_is_looked_at_within_bounds() {
+    let tagged = |text: &str| record::tagged(text).unwrap();
+    assert_eq!(
+        tagged("<a-b>One</a-b>\n<c><d>Two</d><e>Three</e></c> Four"),
+        "A b: One; C: D: Two; E: Three; Four"
+    );
+    assert!(tagged(&"<a>".repeat(1_000_000)).len() < 8192);
 }
 
 #[test]

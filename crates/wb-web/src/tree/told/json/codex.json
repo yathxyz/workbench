@@ -10,7 +10,7 @@
         "parent": null,
         "kind": "note",
         "label": "Context",
-        "summary": "Environment context: Cwd: /home/me/garden",
+        "summary": "Environment context: Cwd: /home/me/garden; Shell: sh; Current date: 2026-12-27; Timezone: Etc/UTC; Filesystem: Workspace roots: Root: /home/me/garden; <permission_profile type=\"disabled\"><f…",
         "body": true,
         "children": 0,
         "errors": 0,

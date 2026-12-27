@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -32,6 +33,8 @@ pub(in super::super) struct Threads {
 #[derive(Clone)]
 struct Found {
     path: PathBuf,
+    /// The device and the inode of the file that was read.
+    file: (u64, u64),
     /// The first thread of its session, and the one that started it.
     session: Option<String>,
     parent: Option<String>,
@@ -72,6 +75,11 @@ pub(super) fn began(id: &str) -> Option<u64> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     let version = hex.as_bytes().get(12);
     (hex.len() == 32 && version == Some(&b'7')).then(|| u64::from_str_radix(&hex[..12], 16).ok())?
+}
+
+/// By what a file is known, whatever its name.
+fn same(file: &File) -> io::Result<(u64, u64)> {
+    file.metadata().map(|m| (m.dev(), m.ino()))
 }
 
 impl Threads {
@@ -153,6 +161,7 @@ impl Threads {
         let before = known().get(id).cloned();
         if let Some(found) = before
             && let Ok(file) = place.pin(&found.path)
+            && same(&file)? == found.file
         {
             return Ok((file, found));
         }
@@ -172,6 +181,7 @@ impl Threads {
         let either = |name: &str| text(&p[name]).or_else(|| text(&spawned[name]));
         let found = Found {
             path,
+            file: same(&file)?,
             session: key(&p["session_id"]).map(str::to_owned),
             parent: either("parent_thread_id"),
             // Its path ends with the name of its task; its other name says nothing.
