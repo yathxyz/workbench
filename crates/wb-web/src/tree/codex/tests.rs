@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::super::record;
 use super::super::tests::Fixture;
+use super::super::told::told;
 use super::entry;
 
 const TOP: &str = "test";
@@ -795,33 +796,9 @@ fn what_the_model_had_is_not_worked_out() {
     assert_eq!(context["fork"]["possible"], false);
 }
 
-/// The session in `told/codex`, which the real program wrote, put where Codex has its own.
-fn recorded() -> (Fixture, String) {
-    let f = Fixture::new("codex");
-    let told =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tree/told/codex/sessions/2026/12/27");
-    let mut helper = String::new();
-    for file in fs::read_dir(told).unwrap() {
-        let file = file.unwrap();
-        let text = fs::read_to_string(file.path()).unwrap();
-        let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        let first = &first["payload"];
-        if first["parent_thread_id"].is_null() {
-            let id = first["id"].as_str().unwrap();
-            fs::write(&f.file, text.replace(id, TOP)).unwrap();
-        } else {
-            helper = first["id"].as_str().unwrap().to_owned();
-            let top = first["parent_thread_id"].as_str().unwrap();
-            let name = file.file_name();
-            fs::write(f.file.with_file_name(name), text.replace(top, TOP)).unwrap();
-        }
-    }
-    (f, helper)
-}
-
 #[test]
 fn the_recorded_session_reads_as_it_went() {
-    let (f, _) = recorded();
+    let f = told("codex");
     let rows = rows(&f);
     let from = |n: usize| rows[n - 1..].iter().map(String::as_str);
     // The words of the compaction are no answer, and it stands once.
@@ -855,8 +832,8 @@ fn the_recorded_session_reads_as_it_went() {
 
 #[test]
 fn the_recorded_helper_begins_with_its_task() {
-    let (f, helper) = recorded();
-    let page = f.get(json!({"agent": helper, "limit": 256}));
+    let f = told("codex");
+    let page = f.get(json!({"agent": "01a2b84d-506e-7f31-bc6e-2ef5bf12d9e5", "limit": 256}));
     let first = &page["nodes"][0];
     assert_eq!(page["agent"]["name"], "readme");
     assert_eq!(page["agent"]["state"], "done");
