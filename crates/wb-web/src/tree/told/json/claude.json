@@ -795,7 +795,7 @@
         "parent": 17,
         "question": false,
         "size": 97,
-        "summary": "<system-reminder> <tools-used-before-summary>Write</tools-used-before-summary> </system-reminder>"
+        "summary": "System reminder: Tools used before summary: Write"
       },
       {
         "at": 1798388011074,
@@ -871,7 +871,7 @@
         "parent": 17,
         "question": false,
         "size": 217,
-        "summary": "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later mess…"
+        "summary": "Local command caveat: The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later mess…"
       },
       {
         "at": 1798388014205,

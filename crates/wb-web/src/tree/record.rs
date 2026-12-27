@@ -352,6 +352,10 @@ const SAYS_ANY: &[&str] = &[
     "code",
 ];
 
+/// The tools that wait for a helper or a command which goes on by itself: omp's and
+/// Claude Code's. What they are given is an ID at most.
+const WAITS: [&str; 2] = ["wait", "taskoutput"];
+
 fn first_line(text: &str) -> &str {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     lines.next().unwrap_or_default()
@@ -388,6 +392,18 @@ fn says(name: &str, input: &Value) -> String {
         }
         if let Some(q) = input["questions"][0]["question"].as_str() {
             return first_line(q).to_owned();
+        }
+        // omp names each helper that a call starts.
+        if let Some(tasks) = input["tasks"].as_array() {
+            let name = |t: &Value| {
+                let words = [&t["name"], &t["task"]];
+                let words = words.iter().find_map(|v| v.as_str())?;
+                Some(first_line(words).to_owned())
+            };
+            return tasks.iter().filter_map(name).collect::<Vec<_>>().join(", ");
+        }
+        if WAITS.contains(&&*lower) {
+            return "Wait for work in the background".to_owned();
         }
         // The script of a workflow opens with its own description.
         if let Some(script) = input["script"].as_str()
@@ -461,6 +477,7 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
             let tag = rest.split_once('>')?.0;
             between(text, &format!("<{tag}>"), &format!("</{tag}>")).map(uncoloured)
         }
+        "Context" => tagged(text),
         // The heading that omp gives every task.
         PARENT_TASK => {
             (text.strip_prefix("Complete assignment thoroughly:\n\n")).map(str::to_owned)
@@ -491,6 +508,23 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// What a harness tells its agent between tags, with their names in words:
+/// `<system-reminder>Be brief</system-reminder>` is "System reminder: Be brief".
+fn tagged(text: &str) -> Option<String> {
+    let (tag, rest) = text.trim_start().strip_prefix('<')?.split_once('>')?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    let (first, more) = tag.split_at_checked(1).filter(|_| tag.chars().all(plain))?;
+    let name = first.to_uppercase() + &more.replace(['-', '_'], " ");
+    let inner = rest
+        .split_once(&format!("</{tag}>"))
+        .map_or(rest, |(t, _)| t);
+    let says = tagged(inner).unwrap_or_else(|| inner.trim().to_owned());
+    Some(match says.is_empty() {
+        true => name,
+        false => format!("{name}: {says}"),
+    })
 }
 
 /// A text for a terminal without its colours.

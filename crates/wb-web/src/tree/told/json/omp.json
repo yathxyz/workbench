@@ -43,7 +43,7 @@
           "question": false,
           "size": 0,
           "state": "done",
-          "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+          "summary": "Write the README",
           "took": 17813
         }
       ]
@@ -144,7 +144,7 @@
           "question": false,
           "size": 0,
           "state": "done",
-          "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+          "summary": "Write the README",
           "took": 17813
         }
       ]
@@ -178,7 +178,7 @@
           "question": false,
           "size": 0,
           "state": "done",
-          "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+          "summary": "Write the README",
           "took": 17813
         }
       ]
@@ -357,7 +357,7 @@
         "question": false,
         "size": 0,
         "state": "done",
-        "summary": "Readme: Write README.md: one line that says what greet.sh does.",
+        "summary": "Write the README",
         "took": 17813
       }
     ],

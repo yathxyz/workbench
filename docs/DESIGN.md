@@ -1985,7 +1985,7 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
   `stopped` means that an interruption cut the call or that the owner refused it: this is no error and counts in neither `errors` nor `failed`.
   A worker is `done` by its metadata, its workflow's journal or omp's stop reason, else `running` while its file was written in the last hour; it is absent when neither is known, as nothing records that a worker was killed.
   A message can set a worker that was `done` to `running` again.
-  A worker's `summary` is its description, else its call's, else the start of its task, else its ID; `label` is its type and `doing` is as above.
+  A worker's `summary` is its description, else that of the call when it started no other, else the start of its task (for omp after its ID), else its ID; `label` is its type and `doing` is as above.
 - `?since=REV` returns new rows, updated ancestor summaries, and in `ancestors` the workers that changed, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
 - `body:true` means that `summary` is not the whole text; for a call the whole is its command, or its input as `name: value` lines. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
 - `?entry=42&revision=REV` returns every word of an entry in fields, without what the harness wrapped around them; a stale revision is 409.
