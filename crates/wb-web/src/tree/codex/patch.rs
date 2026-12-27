@@ -22,6 +22,7 @@ pub(super) fn read(patch: &str) -> Vec<Change> {
                     how,
                     was: None,
                     diff: String::new(),
+                    rough: false,
                 });
             } else if let Some(to) = mark.strip_prefix("Move to: ")
                 && let Some(change) = changes.last_mut()
@@ -72,12 +73,14 @@ pub(super) fn told(changes: &Value) -> Vec<Change> {
                 how: How::Moved,
                 was: Some(path.clone()),
                 diff,
+                rough: false,
             },
             None => Change {
                 path: path.clone(),
                 how,
                 was: None,
                 diff,
+                rough: false,
             },
         }
     });

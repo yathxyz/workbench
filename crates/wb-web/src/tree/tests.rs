@@ -1999,10 +1999,7 @@ fn an_entry_has_the_same_fields_in_every_harness() {
     );
     f.used(
         "8",
-        of(
-            "WebFetch",
-            json!({"url":"https://example.org", "prompt":"Read"}),
-        ),
+        of("WebFetch", json!({"url":"https://example.org"})),
         "page",
         false,
         Value::Null,
@@ -2091,6 +2088,88 @@ fn an_entry_has_the_same_fields_in_every_harness() {
         claude[5]["args"],
         json!([["door", "left"], ["wide", "true"]])
     );
+}
+
+#[test]
+fn what_no_other_field_stands_for_is_in_args() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "Water the beds"));
+    let calls = [
+        (
+            json!({"name":"WebFetch", "input":{"url":"https://example.org", "prompt":"Which roses?"}}),
+            json!([["prompt", "Which roses?"]]),
+        ),
+        (
+            json!({"name":"Grep", "input":{"pattern":"rose", "path":"/garden", "glob":"*.md", "output_mode":"count", "type":"", "-i":null}}),
+            json!([["glob", "*.md"], ["output_mode", "count"]]),
+        ),
+        (
+            json!({"name":"Bash", "input":{"command":"cd /garden/beds && make", "description":"Build", "timeout":5000, "run_in_background":true}}),
+            json!([["timeout", "5000"], ["run_in_background", "true"]]),
+        ),
+        (
+            json!({"name":"Bash", "input":{"command":"make", "description":"Build"}}),
+            Value::Null,
+        ),
+        (
+            json!({"name":"Read", "input":{"file_path":"/garden/a", "offset":2, "limit":3, "pages":"1-2"}}),
+            json!([["pages", "1-2"]]),
+        ),
+        (
+            json!({"name":"Agent", "input":{"description":"Look", "prompt":"Look around", "subagent_type":"Explore", "model":"small"}}),
+            json!([["model", "small"]]),
+        ),
+        (
+            json!({"name":"mcp__shed__open", "input":{"command":"left", "description":"Open", "tags":[]}}),
+            json!([["command", "left"]]),
+        ),
+    ];
+    for (n, (call, args)) in calls.into_iter().enumerate() {
+        f.used(&n.to_string(), call.clone(), "ok", false, Value::Null);
+        assert_eq!(f.entry(&json!(n * 2 + 2))["args"], args, "{call}");
+    }
+    // The result of an edit says what was changed, not how it was asked for.
+    f.used("edit", json!({"name":"Edit", "input":{"file_path":"/garden/a", "old_string":"x", "new_string":"y", "replace_all":true}}), "updated", false,
+        json!({"filePath":"/garden/a", "structuredPatch":[{"lines":["-x", "+y"]}]}));
+    assert_eq!(
+        f.entry(&json!(16))["args"],
+        json!([["replace_all", "true"]])
+    );
+
+    let g = Fixture::new("omp");
+    g.add(json!({"type":"session", "id":"s", "cwd":"/garden"}));
+    let calls = [
+        (
+            "bash",
+            json!({"command":"make", "i":"Build", "cwd":"/garden/beds", "timeout":60, "async":null}),
+            json!([["timeout", "60"]]),
+        ),
+        (
+            "grep",
+            json!({"pattern":"rose", "path":"beds", "gitignore":false}),
+            json!([["gitignore", "false"]]),
+        ),
+        ("read", json!({"path":"a:2-3"}), Value::Null),
+        (
+            "write",
+            json!({"path":"agent://one", "content":"stop"}),
+            Value::Null,
+        ),
+        (
+            "task",
+            json!({"context":"The garden", "tasks":[{"task":"Look", "agent":"scout"}], "schema":{}}),
+            Value::Null,
+        ),
+        (
+            "edit",
+            json!({"input":"[a#1F2E]", "i":"Prune"}),
+            json!([["input", "[a#1F2E]"]]),
+        ),
+    ];
+    for (n, (name, input, args)) in calls.into_iter().enumerate() {
+        g.omp(&n.to_string(), name, input.clone(), "ok", json!({}));
+        assert_eq!(g.entry(&json!(n * 2 + 1))["args"], args, "{name} {input}");
+    }
 }
 
 #[test]
@@ -2217,4 +2296,98 @@ fn rows_come_by_their_ids_and_the_agent_says_what_can_be_done() {
         omp["fork"],
         "sessions of its kind cannot be forked at an entry"
     );
+}
+
+#[test]
+fn odd_numbers_and_large_edits_do_no_harm() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    let read = |from: u64, count: u64| json!({"name":"Read", "input":{"file_path":"/garden/a", "offset":from, "limit":count}});
+    let file = |from: u64| json!({"file":{"content":"x\ny", "startLine":from}});
+    f.used("1", read(u64::MAX, 1), "x", false, file(u64::MAX));
+    f.used("2", read(1, 100), "x", false, file(1));
+    let lines = |side: char| -> String { (0..2_000).map(|n| format!("{side}{n}\n")).collect() };
+    let edit = json!({"old_string":lines('a'), "new_string":lines('b')});
+    let edits = |n: usize| json!({"name":"MultiEdit", "input":{"file_path":"/garden/a", "edits":vec![edit.clone(); n]}});
+    f.used("3", edits(1), "ok", false, Value::Null);
+    f.used("4", edits(2), "ok", false, Value::Null);
+    let page = f.get(json!({}));
+    let nodes = &page["nodes"];
+    assert_eq!(f.entry(&nodes[1]["id"])["from"], u64::MAX);
+    // What came counts for more than what was asked for.
+    assert_eq!(f.entry(&nodes[3]["id"])["to"], 2);
+    assert_eq!(nodes[5]["lines"], json!([2_000, 2_000]));
+    // Nobody counted these.
+    assert_eq!(nodes[7]["lines"], Value::Null);
+    let f = Fixture::new("omp");
+    let path = format!("a:{}+1", u64::MAX);
+    f.omp("1", "read", json!({"path":path}), "x", json!({}));
+    assert_eq!(f.get(json!({}))["nodes"][0]["files"], json!(["a"]));
+}
+
+#[test]
+fn a_late_result_does_not_start_an_interrupted_prompt_again() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    let make = json!({"name":"Bash", "input":{"command":"make"}});
+    let failed = "Exit code 1\nthe test was\n[aborted]";
+    f.used("1", make.clone(), failed, true, Value::Null);
+    assert_eq!(f.get(json!({}))["nodes"][1]["state"], "failed");
+    f.add(json!({"uuid":"i", "parentUuid":"q", "timestamp":"2026-03-19T13:14:12.500Z",
+        "message":{"role":"user", "content":[{"type":"text", "text":"[Request interrupted by user for tool use]"}]}}));
+    let refused = "The user doesn't want to proceed with this tool use.";
+    f.add(json!({"parentUuid":"q", "timestamp":"2026-03-19T13:14:13.000Z", "message":{"role":"user", "content":[
+        {"type":"tool_result", "tool_use_id":"1", "content":refused, "is_error":true}]}}));
+    let page = f.get(json!({}));
+    assert!(page["nodes"][0]["did"]["ended"].is_u64(), "{page}");
+}
+
+#[test]
+fn a_helper_that_was_cut_off_stays_with_its_call_when_all_is_read_at_once() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    let meta = json!({"toolUseId":"t"});
+    worker(&f, "", "mine", meta, &[owner("w", "Look")]);
+    let call = json!({"name":"Agent", "input":{"prompt":"Look"}});
+    f.used(
+        "t",
+        call,
+        "[Request interrupted by user]",
+        true,
+        Value::Null,
+    );
+    assert_eq!(crew(&f.get(json!({}))).len(), 1);
+}
+
+#[test]
+fn another_session_of_omp_is_no_helper() {
+    let f = Fixture::new("omp");
+    let dir = f.file.with_extension("");
+    fs::create_dir_all(&dir).unwrap();
+    let other = "2026-03-19T13-14-12-124Z_other";
+    let row = json!({"type":"message", "message":{"role":"user", "content":"Look"}});
+    for id in [other, "Readme"] {
+        fs::write(dir.join(format!("{id}.jsonl")), format!("{row}\n")).unwrap();
+    }
+    let read = |id: &str| f.get(json!({"agent":id}))["total"].clone();
+    assert_eq!((read("Readme"), read(other)), (json!(1), json!(0)));
+}
+
+#[test]
+fn a_gap_after_a_compaction_is_not_part_of_it() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "go"));
+    f.add(json!({"uuid":"b", "parentUuid":null, "logicalParentUuid":"q", "type":"system", "subtype":"compact_boundary",
+        "content":"Conversation compacted"}));
+    writeln!(
+        OpenOptions::new().append(true).open(&f.file).unwrap(),
+        "broken"
+    )
+    .unwrap();
+    f.add(json!({"uuid":"a", "parentUuid":"b", "message":{"role":"assistant", "content":[{"type":"text", "text":"On"}]}}));
+    let page = f.get(json!({}));
+    let kinds: Vec<_> = (page["nodes"].as_array().unwrap().iter())
+        .map(|n| n["note"].as_str().or(n["kind"].as_str()).unwrap())
+        .collect();
+    assert_eq!(kinds, ["turn", "compaction", "gap", "message"]);
 }

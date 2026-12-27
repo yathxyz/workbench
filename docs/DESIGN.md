@@ -1935,7 +1935,7 @@ A caller can read command lines and output here; neither MCP tool gains access t
 This is a reader, not attach, resume or rewind; `POST …/fork` below starts another session.
 
 **How Codex's files are read.** The tree has the same form for every harness; this is what Codex writes otherwise.
-Tried with Codex 0.179.0; the forms that older versions wrote, from 0.137, are read too.
+Tried with Codex 0.179.0; the forms that older versions wrote are read too, and rows and record types were counted over real sessions of 0.137 to 0.162.
 - The file of a thread is `sessions/YYYY/MM/DD/rollout-TIME-ID.jsonl` below Codex's folder, or in `archived_sessions` once the thread was archived.
   The reported path must have this form; without one, or when nothing lies there any more, the file is looked for by its ID, on the day that the ID names and those beside it.
   A `.jsonl.zst` is not read.
@@ -2015,7 +2015,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote, from 0.137, are r
   `run` has `command` and `directory?`; `read` has `path`, `from?` and `to?`; `search` has `query` and `path?`; `web` has `url` or `query`; `message` has `recipient` and `text`.
   `edit` has `changes`, a list of `{path,how,was?,diff}`, where `how` is `new`, `changed`, `deleted` or `moved`, and each line of `diff` begins with `+`, `-` or a blank; a line ` …` stands for lines that are left out.
   `helper` has `task`, `type?` and `workers`, the rows of the workers it started.
-  Everything else that a call was given is in `args`, a list of `[name,value]`.
+  Everything else that a call was given is in `args`, a list of `[name,value]`, but for what is empty.
   `output` is `{text,exit?,seconds?}`, and is absent without a result or when the result has only words for the agent.
   A text ends at 64 KiB with `next` beside it, which in `args` is the third value.
   `&field=NAME&offset=NEXT` goes on with it as `{text,next}`, where NAME is `text`, `command`, `task`, `query`, `output`, `changes.N` or `args.N`, with N counted from 0.
@@ -2408,6 +2408,7 @@ On a reported row `T` or the Tree button opens the read-only session tree (§3.8
 The board link `#agent-tree=OBSERVED_ID&node=KEY` selects the node with that `key`, also after a restart, and the page says so when it is gone; omit `node` to start at the end, and include `&agent=WORKER` for an in-session worker without its own observation.
 The page shows turns, the agent's steps in them and the calls of each step.
 A finished step's calls are one line that sums them up by `does`, with the time taken; finished steps without words that follow one another share it.
+The thinking before those calls is part of that line and shows when it is opened; thinking before a message, or before a single call, keeps its own row.
 A failed call stays visible under that line.
 The newest step, and a step with a helper, an open question or a call without a result, stays unfolded.
 Folds, the selected row and the scroll position hang on `key` and survive new records; the newest step closes only for a reader who follows.

@@ -79,8 +79,10 @@ pub(super) struct Index {
     pub links: HashMap<Box<str>, Link>,
     calls: HashMap<Box<str>, usize>,
     agents: HashSet<(usize, String)>,
-    /// Agent calls without a result yet: their workers may be running.
+    /// Agent calls whose worker is not known yet: it may be running.
     spawning: HashMap<Box<str>, usize>,
+    /// Those of them that are over: their workers are looked for once more.
+    spent: Vec<Box<str>>,
     workflows: Vec<(usize, String)>,
     pub last: Link,
     /// What is known of a thread of Codex's.
@@ -380,10 +382,9 @@ impl Index {
             _ => {}
         }
         // What others say to it does not set it to work; what it does itself shows that it is.
-        if matches!(
-            part.kind,
-            Kind::Tool | Kind::Message | Kind::Thought | Kind::Result
-        ) {
+        // The result of a call that was stopped can come after the interruption.
+        let works = matches!(part.kind, Kind::Tool | Kind::Message | Kind::Thought);
+        if works || part.kind == Kind::Result && !part.stopped {
             did.ended = None;
         } else if matches!(part.note, Some("interruption" | "command")) {
             did.ended = did.ended.or(at);
@@ -422,6 +423,7 @@ impl Index {
     }
 
     fn skip(&mut self, text: &str) {
+        self.settle();
         self.gap(text, self.last.turn, format!("@{}", self.end));
         self.skipped = true;
     }
@@ -537,7 +539,7 @@ impl Index {
                         node.lines = None;
                         tool.took = node.at.zip(tool.at).and_then(|(b, a)| b.checked_sub(a));
                     }
-                    part.call.and_then(|id| self.spawning.remove(id));
+                    self.spent.extend(part.call.map(Box::from));
                     node.parent = call.or(link.turn);
                     if call.is_none() {
                         node.label.push_str(" (call unavailable)");
@@ -713,6 +715,9 @@ impl Index {
                     self.agent(call, &id, None);
                 }
             }
+        }
+        for call in self.spent.drain(..) {
+            self.spawning.remove(&call);
         }
         self.look(sources, session);
         Ok(())

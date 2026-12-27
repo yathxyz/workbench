@@ -445,6 +445,10 @@ impl Location<'_> {
         } else {
             format!("{id}.jsonl")
         };
+        // That is a session of its own, whose folder this session's stands for.
+        if !claude && omp_session(&name).is_some() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let mut found = self.candidate(&dir, &name)?;
         if claude {
             dir.push("workflows");

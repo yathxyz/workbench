@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::codex;
 use super::does::does;
-use super::entry::{heard, intended, lines, made};
+use super::entry::{heard, intended, last, lines, made};
 use super::{Kind, Node};
 use crate::observed::excerpt;
 use crate::util::from_utc;
@@ -131,7 +131,8 @@ const ABORTED: &[&str] = &[
 fn stopped(text: &str, details: &Value) -> bool {
     let source = details["source"].as_str();
     (REFUSED.iter().chain(ABORTED)).any(|start| text.starts_with(start))
-        || text.trim_end().ends_with("[aborted]")
+        // Only omp ends so; above what a command printed Claude Code puts its exit status.
+        || text.trim_end().ends_with("[aborted]") && !text.starts_with("Exit code ")
         || source.is_some_and(|s| {
             matches!(
                 s,
@@ -275,10 +276,8 @@ pub(super) fn selected(path: &str) -> (&str, Option<u64>, Option<u64>) {
     let number = |s: &str| s.parse::<u64>().ok();
     if let Some((from, count)) = lines.split_once('+') {
         let from = number(from);
-        let last = from
-            .zip(number(count))
-            .and_then(|(a, n)| (a + n).checked_sub(1));
-        return (file, from, last);
+        let to = from.zip(number(count)).and_then(|(a, n)| last(a, n));
+        return (file, from, to);
     }
     match lines.split_once('-') {
         Some((from, to)) => (file, number(from), number(to)),
@@ -317,7 +316,7 @@ fn files(input: &Value) -> Vec<String> {
 }
 
 /// What an agent says a call is for: Claude Code asks it for a `description`, omp for `i`.
-const PURPOSE: &[&str] = &["description", "i"];
+pub(super) const PURPOSE: &[&str] = &["description", "i"];
 
 /// The input fields that say what a call does, best first, by tool.
 const SAYS: [(&[&str], &[&str]); 4] = [

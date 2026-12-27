@@ -806,7 +806,7 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
     );
     assert_eq!(
         at(&row, 1),
-        json!({"does": "other", "tool": "add", "args": [["n", "2"], ["title", "x"]]})
+        json!({"does": "other", "tool": "add", "args": [["title", "x"], ["n", "2"]]})
     );
     assert_eq!(at(&row, 2), Value::Null);
     let row = ran("e", "make", "ok\n", 0);
@@ -821,6 +821,58 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
     let changes = json!([{"path": "/b", "how": "moved", "was": "/a", "diff": "-x\n+y\n"}]);
     assert_eq!(at(&row, 0)["changes"], changes);
     assert_eq!(at(&row, 1)["changes"], changes);
+    // Whatever no other field stands for is in `args`, but for what is empty.
+    let args = |name: &str, input: Value| at(&function("a", name, input), 0)["args"].clone();
+    assert_eq!(
+        args(
+            "exec_command",
+            json!({"cmd": "ls", "workdir": "/a", "tty": true, "shell": ""})
+        ),
+        json!([["tty", "true"]])
+    );
+    assert_eq!(
+        args(
+            "spawn_agent",
+            json!({"task_name": "dig", "message": "Dig", "agent_type": "worker"})
+        ),
+        json!([["task_name", "dig"]])
+    );
+    assert_eq!(
+        args(
+            "web_search",
+            json!({"type": "search", "query": "beans", "queries": ["beans"]})
+        ),
+        Value::Null
+    );
+    assert_eq!(
+        args(
+            "web_search",
+            json!({"search_query": [{"q": "beans", "recency": 3}]})
+        ),
+        json!([["search_query", r#"[{"q":"beans","recency":3}]"#]])
+    );
+    assert_eq!(
+        args(
+            "apply_patch",
+            json!({"input": "*** Begin Patch\n*** Delete File: a\n*** End Patch"})
+        ),
+        Value::Null
+    );
+    assert_eq!(
+        args("apply_patch", json!("no patch")),
+        json!([["input", "no patch"]])
+    );
+    let mut row = function(
+        "m",
+        "spawn_agent",
+        json!({"task_name": "dig", "message": "gAAAA"}),
+    );
+    row["payload"]["encrypted_function_args"] = json!(["message"]);
+    assert_eq!(
+        at(&row, 0),
+        json!({"does": "helper", "tool": "spawn_agent", "args": [["task_name", "dig"]]})
+    );
+    assert!(!record::blocks(&row)[0].text.contains("gAAAA"));
     let row = function(
         "m",
         "send_message",
