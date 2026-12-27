@@ -47,6 +47,11 @@ impl ApiError {
         )
     }
 
+    /// The hub's code, if it is an error of the hub, and the message.
+    pub fn reason(&self) -> (Option<ErrorCode>, &str) {
+        (self.code, &self.message)
+    }
+
     /// Goes on with `more` after its message.
     pub fn and(mut self, more: &str) -> Self {
         self.message.push_str("; ");

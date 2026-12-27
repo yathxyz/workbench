@@ -1578,18 +1578,29 @@ All other fields keep their meaning and can be combined with them.
   An option that was not set is a failure here, with the hub's reason and `code`: 400 for `bad_option`, else 502.
   So `configErrors` is always empty in a good answer.
   A `mode` that was asked for must also be what the session names after the last option, since a later option can change it; else 409.
+  The same is so for an option that is on or off.
+  Another value is not compared, since an agent may name it differently from the request, as a model by its full name.
+  The mode is read from the options only and not from `modeId`, since `codex-acp` tells a change only there and the two can differ.
   Without a `mode` in `config` the agent starts in the mode of its own settings, as it does without a prompt.
 - A failure is an answer with the reason, and the new session is removed: 502 when the agent did not start, ended or took too long, else what the hub said.
   A session with a new worktree is only ended, so that `DELETE /v1/sessions/{sid}/worktree` still knows it; the reason names it.
   The same is so where the hub makes a checkout for every session (`agentWorker`).
 - The same request again is the same session: the answer is 200, no agent starts and the prompt is not sent again.
-  Another value in any field under the same `key` is 409 `id_conflict`, also another order of `config`.
-  The session's ID holds a digest of the key and one of the rest, so the hub's own list says what became of a request, and wb-web saves nothing.
+  A request that asks for something else under the same `key` is 409 `id_conflict`, also one with another order of `config`.
+  What means the same is the same request: `host` left out and the hub's own name, or a `task` with and without spaces around it.
+  The session's ID holds a digest of the key and one of the key with the rest, so the hub's own list says what became of a request, and wb-web saves nothing.
+  Whoever does not know the key learns nothing about the text from the ID.
   A key is thus remembered as long as its session is in the hub's list, through restarts of wb-web and of the hub.
   Once that session is forgotten the same request starts a new one and says so with 201.
   Keys are not kept apart by client, so take random ones.
 - A request is carried out to its end also when whoever asked has gone, and an equal one waits for it.
   So after a 503, a 504 or no answer, send the same again.
+- When the time runs out or the connection to the hub is lost before the prompt was sent, wb-web looks for its new session once more, over another connection, and removes it as after any other failure.
+  A checkout that the hub still makes for it is stopped and undone.
+  The answer is still 503 or 504, and the same request again starts anew; where the ended session stays for its worktree, that is 502 and names it, and another key is needed.
+  Once the prompt may have been accepted the session stays as it is.
+  When the hub itself cannot be reached, nothing is removed: an agent that still runs then stays without a prompt until the same request comes again and goes on with it.
+- While the hub still makes the checkout of an equal request that wb-web no longer waits for, the answer is 409 `busy` and says to send it again.
 - When wb-web itself ended between the start and the prompt, the same request goes on with that session.
   It compares every option with what the session has now, and is 409 when one differs, or 502 when the agent has ended.
   It never removes such a session, and the reason names it: end it, or take another key.

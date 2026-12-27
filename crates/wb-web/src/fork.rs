@@ -286,7 +286,7 @@ async fn send(
 
 /// Nothing is asked of a session that is not known to ask before it acts.
 fn ready(reply: &AcpOpenReply) -> Result<(), ApiError> {
-    let acp = first::running("the fork", reply)?;
+    first::started("the fork", reply)?;
     let failed = |message: String| Err(refuse(StatusCode::BAD_GATEWAY, message));
     if let Some(e) = reply.config_errors.iter().find(|e| e.id == "mode") {
         return failed(format!(
@@ -294,6 +294,7 @@ fn ready(reply: &AcpOpenReply) -> Result<(), ApiError> {
             e.error
         ));
     }
+    let acp = first::running("the fork", reply)?;
     if acp.mode_id.as_deref() != Some(MODE) || acp.agent_session_id.is_none() {
         if reply.new {
             return failed(format!("the fork did not start in mode {MODE}"));

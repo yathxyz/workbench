@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -2526,8 +2527,14 @@ async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
     let api = Api::start().await;
     let (id, revision) = reported(&api).await;
     let mut hub = HubSide::of(&api);
-    // One that another request has given its prompt stays.
-    for (new, prompted, key) in [(true, false, "a"), (false, false, "b"), (true, true, "c")] {
+    // One that another request has given its prompt stays. What was not set says more than
+    // that the agent ended.
+    for (new, prompted, unset, key) in [
+        (true, false, false, "a"),
+        (false, false, false, "b"),
+        (true, true, false, "c"),
+        (true, false, true, "d"),
+    ] {
         let body = json!({"node": "u1.0", "revision": revision, "text": "x", "key": key});
         let path = format!("/v1/observed/{id}/fork");
         let req = api.req("POST", &path, OWNER).body(body.to_string());
@@ -2544,6 +2551,15 @@ async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
         };
         let mut reply = forked_reply(sid, new);
         reply.summary.acp.as_mut().unwrap().mode_id = Some("bypassPermissions".into());
+        if unset {
+            reply.summary.alive = false;
+            reply.config_errors = vec![ConfigError {
+                id: "mode".into(),
+                value: ConfigValue::String("default".into()),
+                code: ErrorCode::NotAlive,
+                error: "it left".into(),
+            }];
+        }
         hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
         let receipt = hub.next().await;
         assert!(matches!(&receipt, HubRequest::AcpPromptReceipt { .. }));
@@ -2560,6 +2576,8 @@ async fn a_fork_that_does_not_ask_before_it_acts_gets_no_prompt() {
         }
         let res = sent.await.unwrap();
         assert_eq!(res.status, if new { 502 } else { 409 }, "{}", res.json());
+        let error = res.json()["error"].as_str().unwrap().to_owned();
+        assert_eq!(error.contains("in mode default: it left"), unset, "{error}");
         assert_eq!(api.hub.requests().len(), hub.seen, "nothing more was asked");
     }
     let list = api.get("/v1/observed").await.json();
@@ -2842,11 +2860,14 @@ async fn a_new_session_that_cannot_take_its_prompt_is_taken_away() {
             "keeps its worktree",
         ),
     ];
+    let mut contents = HashSet::new();
     for (i, (change, status, says)) in cases.into_iter().enumerate() {
         let body = json!({"agent": "claude", "cwd": "/srv/x", "text": "go", "key": format!("k{i}"),
                           "config": {"mode": "ask"}});
         let sent = tokio::spawn(first(&api, &body).send());
         let (open, sid, _) = hub.opens().await;
+        let content = sid.rsplit('_').next().unwrap().to_owned();
+        assert!(contents.insert(content), "the same text shows: {sid}");
         let mut reply = open_reply(&sid, "testhost", true);
         reply.summary.acp.as_mut().unwrap().config_options = mode("never");
         change(&mut reply);
@@ -2898,6 +2919,127 @@ async fn a_new_session_that_cannot_take_its_prompt_is_taken_away() {
 }
 
 /// What a wb-web that ended between the start and the prompt left behind.
+#[tokio::test]
+async fn a_new_session_is_taken_away_when_the_hub_connection_is_lost_before_its_prompt() {
+    let api = Api::start().await;
+    let mut hub = HubSide::of(&api);
+    let mut n = 0;
+    let mut body = || {
+        n += 1;
+        json!({"agent": "claude", "cwd": "/srv/x", "text": "go", "key": format!("k{n}")})
+    };
+    // (whether the open was answered, the session has a worktree, and the prompt)
+    for (opened, worktree, accepted) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let sent = tokio::spawn(first(&api, &body()).send());
+        let (open, sid, _) = hub.opens().await;
+        let mut reply = open_reply(&sid, "testhost", true);
+        let facts = reply.summary.acp.as_mut().unwrap();
+        (facts.activity, facts.agent_session_id) = (Activity::Setup, None);
+        facts.managed_worktree = worktree.then(|| ManagedWorktree {
+            path: "/srv/x-wt/b".into(),
+            branch: "b".into(),
+            main_root: "/srv/x".into(),
+        });
+        api.hub.set_sessions(vec![reply.summary.clone()]);
+        if opened {
+            hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+        }
+        let lost = hub.conn;
+        api.hub.close(lost);
+        hub.receipt(accepted).await;
+        assert_ne!(hub.conn, lost);
+        if !accepted {
+            let kill = hub.next().await;
+            assert!(
+                matches!(&kill, HubRequest::AcpKill { sid: s, forget, epoch: Some(EPOCH), .. }
+                    if *s == sid && *forget != worktree),
+                "{kill:?}"
+            );
+            hub.answer(&kill, ok);
+        }
+        let res = sent.await.unwrap();
+        let error = res.json()["error"].as_str().unwrap().to_owned();
+        assert_eq!(res.status, 503, "{error}");
+        assert_eq!(error.contains("keeps its worktree"), worktree, "{error}");
+        assert_eq!(error.contains("send the same again"), accepted, "{error}");
+        hub.nothing_more();
+    }
+
+    // Not in the list yet: the hub still makes the checkout, or never heard of it.
+    for (code, left) in [
+        (None, false),
+        (Some(ErrorCode::NotFound), false),
+        (Some(ErrorCode::Internal), true),
+    ] {
+        let sent = tokio::spawn(first(&api, &body()).send());
+        let (_, sid, _) = hub.opens().await;
+        api.hub.close(hub.conn);
+        let kill = hub.next().await;
+        assert!(
+            matches!(&kill, HubRequest::AcpKill { sid: s, forget: false, epoch: None, .. }
+                if *s == sid),
+            "{kill:?}"
+        );
+        match code {
+            Some(code) => hub.answer(&kill, refusal(code, "no")),
+            None => hub.answer(&kill, ok),
+        }
+        let res = sent.await.unwrap();
+        assert_eq!(res.status, 503, "{}", res.json());
+        let error = res.json()["error"].as_str().unwrap().to_owned();
+        assert_eq!(error.contains(&sid), left, "{error}");
+    }
+
+    // The hub may have accepted the prompt.
+    let sent = tokio::spawn(first(&api, &body()).send());
+    let (open, sid, _) = hub.opens().await;
+    let reply = open_reply(&sid, "testhost", true);
+    hub.answer(&open, |rid| HubMessage::ok(rid, &reply));
+    hub.submits("go").await;
+    api.hub.close(hub.conn);
+    let res = sent.await.unwrap();
+    assert_eq!(res.status, 503, "{}", res.json());
+    hub.nothing_more();
+
+    // The hub is gone: only the same request can go on with it.
+    let sent = tokio::spawn(first(&api, &body()).send());
+    let (_, sid, _) = hub.opens().await;
+    api.hub.stop();
+    let res = sent.await.unwrap();
+    let error = res.json()["error"].as_str().unwrap().to_owned();
+    assert_eq!(res.status, 503, "{error}");
+    assert!(
+        error.contains(&sid) && error.contains("send the same again"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_request_whose_first_checkout_still_runs_is_told_to_come_again() {
+    let api = Api::start().await;
+    let mut hub = HubSide::of(&api);
+    let body = json!({"agent": "claude", "cwd": "/srv/x", "text": "go", "key": "k",
+                      "worktree": {"branch": "b"}});
+    for (says, code, again) in [
+        ("worktree operation in progress", "busy", true),
+        ("branch b is already checked out", "conflict", false),
+    ] {
+        let sent = tokio::spawn(first(&api, &body).send());
+        let (open, ..) = hub.opens().await;
+        hub.answer(&open, refusal(ErrorCode::Conflict, says));
+        let res = sent.await.unwrap();
+        assert_eq!((res.status, &res.json()["code"]), (409, &json!(code)));
+        let error = res.json()["error"].as_str().unwrap().to_owned();
+        assert_eq!(error.contains("send it again"), again, "{error}");
+    }
+    hub.nothing_more();
+}
+
 #[tokio::test]
 async fn a_session_without_its_prompt_gets_it_from_the_same_request() {
     let api = Api::start().await;

@@ -881,6 +881,32 @@ def worktrees(t, h):
                 api("GET", "sessions/" + pending, 404)
             finally:
                 gate.unlink()
+
+        # The web server is restarted in the same moment of a create with a first prompt.
+        started.unlink()
+        gate.touch()
+        body = {"agent": "stub", "cwd": str(repo), "text": "go", "key": "parked", "worktree": {"branch": "wt_parked"}}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cut = pool.submit(wbctl.http_request, h.api_addr, "POST", "/v1/sessions", headers, json.dumps(body).encode(),
+                              timeout=120)
+            try:
+                harness.wait_until(started.is_file, "git checkout of the first prompt", h.hub, timeout=30)
+                h.restart_web()
+                t.check("first prompt: the call was cut off by the restart", cut.exception() is not None)
+                harness.wait_until(lambda: api("GET", "info", 200)["hub"]["status"] == "up", "web's hub", h.web)
+                error = api("POST", "sessions", 409, body)
+                t.check("first prompt: while its checkout still runs, the same call is told to come again",
+                        error.get("code") == "busy" and "send it again" in error["error"], repr(error))
+            finally:
+                gate.unlink()
+
+        def parked():
+            return [s["sid"] for s in wbctl.hub_sessions(h.hub_sock) if s["cwd"] == str(sibling / "wt_parked")]
+
+        harness.wait_until(parked, "session of the first prompt", h.hub)
+        made = api("POST", "sessions", 200, body, timeout=120)
+        t.check("first prompt: after the checkout it goes on with that session", [made["sid"]] == parked(), repr(made))
+        api("DELETE", "sessions/" + made["sid"], 200)
     finally:
         git("config", "--local", "--unset", "filter.rollback-test.smudge")
 
