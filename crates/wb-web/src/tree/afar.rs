@@ -194,7 +194,11 @@ impl Afar {
         let mut state = self.shared.state();
         let now = Instant::now();
         let State { links, kept } = &mut *state;
-        links.retain(|k, link| link.live || *k == key || link.asked.elapsed() < self.shared.idle);
+        links.retain(|k, link| {
+            // Whoever still reads it holds its lock.
+            let used = link.live || Arc::strong_count(&link.files) > 1;
+            used || *k == key || link.asked.elapsed() < self.shared.idle
+        });
         if let Some(kept) = kept.get_mut(&key) {
             kept.used = SystemTime::now();
         }
@@ -308,20 +312,20 @@ impl Shared {
 
     fn ended(&self, key: &str, end: Result<(), Failure>) {
         let mut state = self.state();
-        match end {
-            Ok(()) => {
-                state.links.remove(key);
-            }
-            Err(Failure(trouble, why)) => {
-                if let Some(link) = state.links.get_mut(key) {
-                    // Somebody who keeps asking makes no new line each time.
-                    if link.trouble != Some(trouble) {
-                        tracing::warn!("reading {key} ended: {why:?}");
-                    }
-                    (link.live, link.ready) = (false, false);
-                    link.trouble = Some(trouble);
-                    link.ended = Instant::now();
+        // The connection holds its lock too.
+        let read = |link: &Link| Arc::strong_count(&link.files) > 2;
+        if end.is_ok() && !state.links.get(key).is_some_and(read) {
+            state.links.remove(key);
+        } else if let Some(link) = state.links.get_mut(key) {
+            (link.live, link.ready) = (false, false);
+            link.ended = Instant::now();
+            let before = link.trouble.take();
+            if let Err(Failure(trouble, why)) = end {
+                // Somebody who keeps asking makes no new line each time.
+                if before != Some(trouble) {
+                    tracing::warn!("reading {key} ended: {why:?}");
                 }
+                link.trouble = Some(trouble);
             }
         }
         drop(state);
@@ -337,7 +341,10 @@ impl Shared {
         files: &RwLock<()>,
     ) -> Result<(), Failure> {
         let dir = self.root.join(key);
-        let (top, have) = self.open(key, &dir, &session).map_err(unreadable)?;
+        let (top, have) = {
+            let _still = files.write().unwrap_or_else(|e| e.into_inner());
+            self.open(key, &dir, &session).map_err(unreadable)?
+        };
         let mut line = serde_json::to_vec(&have).map_err(unreadable)?;
         line.push(b'\n');
         let mut pipe = Pipe::start(argv, || self.stopped(key))
@@ -349,6 +356,10 @@ impl Shared {
             .and_then(|()| self.receive(key, &session, &top, &mut input, files));
         // Tells the next run of the server which session was used last.
         let _ = File::open(&dir).and_then(|dir| dir.set_modified(SystemTime::now()));
+        // Goes only if nothing came.
+        if fs::remove_dir(&dir).is_ok() {
+            self.state().kept.remove(key);
+        }
         match end {
             _ if input.get_ref().stopped => Ok(()),
             Ok(never) => match never {},
@@ -415,7 +426,9 @@ impl Shared {
                     _ => lost(refused("the command ended")),
                 });
             }
-            let frame = serde_json::from_slice(&line).map_err(unreadable)?;
+            // Its own words could quote the line.
+            let frame =
+                serde_json::from_slice(&line).map_err(|_| unreadable("a line is no frame"))?;
             let ready = matches!(frame, Frame::Ready);
             match frame {
                 Frame::Missing => return Err(unreadable("there is no such session to read")),
@@ -454,6 +467,12 @@ impl Shared {
     }
 
     fn put(&self, key: &str, top: &OwnedFd, part: &Part, bytes: &[u8]) -> io::Result<()> {
+        let modified = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_millis(part.modified))
+            .ok_or_else(|| refused("a time is out of range"))?;
+        if part.anew && part.offset != 0 {
+            return Err(refused("a new file does not start at its start"));
+        }
         let Some((dir, name)) = self.within(key, top, &part.path, part.anew)? else {
             return Err(refused("a part does not follow what is there"));
         };
@@ -474,9 +493,6 @@ impl Shared {
         let end = part.offset + bytes.len() as u64;
         self.grow(key, end.saturating_sub(meta.len()), 0)?;
         file.write_all_at(bytes, part.offset)?;
-        let modified = SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_millis(part.modified))
-            .ok_or_else(|| refused("a time is out of range"))?;
         file.set_modified(modified)
     }
 
@@ -555,14 +571,14 @@ fn folder(dir: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
-/// What the files and folders below a folder take, and how many they are.
+/// What a folder takes with all that is below it, and how many files and folders that is.
 fn weigh(dir: &Path) -> (u64, usize) {
-    let (mut bytes, mut files) = (0, 0);
+    let (mut bytes, mut files) = (FILE_COST, 1);
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
             let (b, f) = weigh(&entry.path());
-            (bytes, files) = (bytes + b + FILE_COST, files + f + 1);
+            (bytes, files) = (bytes + b, files + f);
         } else {
             (bytes, files) = (bytes + meta.len() + FILE_COST, files + 1);
         }

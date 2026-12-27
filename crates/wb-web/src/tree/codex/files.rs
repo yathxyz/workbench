@@ -204,6 +204,11 @@ impl Threads {
         Ok(found)
     }
 
+    /// Whether the thread in this file is the one that its name says.
+    pub fn holds(&self, file: &File, path: &str) -> bool {
+        layout(path).is_some_and(|id| self.read(file, path.into(), id).is_ok())
+    }
+
     /// The paths of a session's files that belong to `owner`: its own thread first, then
     /// its helpers. They began after it, and not later than a day after its last record.
     /// The other result says whether that is all of them.

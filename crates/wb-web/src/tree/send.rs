@@ -192,6 +192,9 @@ impl<W: Write> Sender<'_, W> {
         {
             return Ok(());
         }
+        if !self.sources.holds(&self.session, path, &file) {
+            return Ok(());
+        }
         // Taken before the bytes are read: what changes meanwhile differs the next time.
         let Ok(now) = Seen::now(&file) else {
             return Ok(());
@@ -218,8 +221,8 @@ impl<W: Write> Sender<'_, W> {
         while anew || at < length || !same {
             bytes.resize((length - at).min(PART_MAX as u64) as usize, 0);
             if file.read_exact_at(&mut bytes, at).is_err() {
-                // It got shorter. The next look finds that.
-                break;
+                // It got shorter, or cannot be read. The next look sends the rest.
+                return Ok(());
             }
             self.part(path, at, &bytes, modified, anew)?;
             anew = false;
@@ -285,7 +288,7 @@ pub(crate) fn command() -> Option<ExitCode> {
         return Some(ExitCode::from(2));
     };
     let sent = match (harness.to_str(), id.to_str()) {
-        (Some(harness), Some(id)) => run(&Sources::local(), harness, id),
+        (Some(harness), Some(id)) if !id.starts_with('-') => run(&Sources::local(), harness, id),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     };
     Some(match sent {

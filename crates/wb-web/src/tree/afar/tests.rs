@@ -274,9 +274,13 @@ fn what_is_no_frame_or_too_large_ends_the_connection() {
     let cache = Cache::new(LIMIT);
     // Whatever becomes of an odd time, nothing breaks.
     let _ = cache.take("test", &line(&Frame::Part(late)));
+    // What is refused is not in the log, and takes nothing away.
+    let secret = cache.take("test", b"\"a secret\"\n").unwrap_err();
+    assert!(!secret.contains("secret"), "{secret}");
     let mut hole = part(MAIN, 0, "one\n", true);
     hole.extend(part(MAIN, 5, "x", false));
     assert!(cache.take("test", &hole).is_err());
+    assert!(cache.take("test", &part(MAIN, 1, "x", true)).is_err());
     assert_eq!(
         fs::read_to_string(cache.path("test", MAIN)).unwrap(),
         "one\n"
@@ -312,8 +316,8 @@ fn a_session_has_no_endless_files_or_folders() {
 #[test]
 fn a_full_cache_forgets_whole_sessions_that_nobody_reads() {
     let kib = "x".repeat(1 << 10);
-    // Room for three files with their folders.
-    let cache = Cache::new(3 * (2 * FILE_COST + (1 << 10)));
+    // Room for three files with their two folders.
+    let cache = Cache::new(3 * (3 * FILE_COST + (1 << 10)));
     let take = |id: &str| cache.take(id, &part(&format!("-p/{id}.jsonl"), 0, &kib, true));
     for id in ["a", "b", "c"] {
         take(id).unwrap();
@@ -352,7 +356,7 @@ fn a_full_cache_forgets_whole_sessions_that_nobody_reads() {
     let commands = |host: &str| BTreeMap::from([(host.to_owned(), vec!["false".to_owned()])]);
     let run = |host| Afar::with(cache.dir.path(), commands(host), LIMIT, IDLE, RETRY);
     let bytes = |afar: Afar| -> u64 { afar.shared.state().kept.values().map(|k| k.bytes).sum() };
-    assert_eq!(bytes(run("box")), 3 * (2 * FILE_COST + (1 << 10)));
+    assert_eq!(bytes(run("box")), 3 * (3 * FILE_COST + (1 << 10)));
     assert_eq!(bytes(run("other")), 0);
     assert!(!cache.dir.path().join("afar/box").exists());
 }

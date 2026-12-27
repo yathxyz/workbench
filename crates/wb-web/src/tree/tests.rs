@@ -245,6 +245,15 @@ fn oversized_and_incomplete_lines_do_not_hide_later_records_or_split_utf8() {
 }
 
 #[test]
+fn a_file_of_nothing_but_lines_ends_somewhere() {
+    let f = Fixture::new("claude");
+    fs::write(&f.file, "x\n".repeat(index::ROWS_MAX + 9)).unwrap();
+    assert_eq!(f.get(json!({}))["total"], index::ROWS_MAX);
+    f.add(owner("q", "go"));
+    assert_eq!(f.get(json!({}))["total"], index::ROWS_MAX);
+}
+
+#[test]
 fn page_and_delta_windows_keep_the_turn_visible() {
     let f = Fixture::new("claude");
     f.add(owner("a", "First question"));

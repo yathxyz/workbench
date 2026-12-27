@@ -113,6 +113,17 @@ impl Sources {
         Ok(pieces)
     }
 
+    /// Whether this open file still holds the thread that its name says. Of the other
+    /// harnesses the path alone tells whose a file is.
+    pub(in crate::tree) fn holds(
+        &self,
+        session: &ObservedSession,
+        path: &str,
+        file: &File,
+    ) -> bool {
+        session.harness != "codex" || self.codex.holds(file, path)
+    }
+
     /// Opens one file of a session, under the rules of [`pieces`](Self::pieces).
     pub(in crate::tree) fn piece(
         &self,

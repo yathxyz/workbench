@@ -52,9 +52,13 @@ fn me() -> u32 {
 }
 
 fn sender<'a>(sources: &'a Sources, harness: &str) -> Sender<'a, Vec<u8>> {
+    sender_of(sources, sources.find(harness, "test").unwrap())
+}
+
+fn sender_of(sources: &Sources, session: ObservedSession) -> Sender<'_, Vec<u8>> {
     Sender {
         sources,
-        session: sources.find(harness, "test").unwrap(),
+        session,
         owner: me(),
         seen: HashMap::new(),
         out: Vec::new(),
@@ -402,6 +406,13 @@ fn a_codex_thread_is_sent_with_the_threads_it_began() {
     }
     let all = || sources.pieces(&session, me()).unwrap().paths;
     assert_eq!(all(), ours);
+    // Another thread under a name that was looked at before.
+    let mut sender = sender_of(&sources, session.clone());
+    assert_eq!(sender.sends().len(), ours.len());
+    home.write(&format!(".codex/{}", ours[3]), &meta(9, Some(9), None));
+    assert_eq!(all(), ours);
+    assert_eq!(sender.sends(), [""; 0]);
+    home.write(&format!(".codex/{}", ours[3]), &meta(8, None, Some(7)));
     // Codex takes a thread back to an earlier state in a new file, and puts one away.
     let back = path("12/27", 5, "_1");
     home.write(&format!(".codex/{back}"), &meta(5, Some(5), None));

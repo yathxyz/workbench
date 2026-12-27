@@ -22,6 +22,8 @@ use crate::util::now_ms;
 
 /// An image in a tool result is stored twice, so a record is often over 1 MiB.
 pub(super) const RECORD_MAX: usize = 16 << 20;
+/// Many times what a long session has. A row takes more memory than a short record.
+pub(super) const ROWS_MAX: usize = 1 << 19;
 const SUMMARY_MAX: usize = 192;
 /// What the owner and the agent say is read, not scanned.
 const TEXT_MAX: usize = 700;
@@ -639,6 +641,13 @@ impl Index {
             let mut input = BufReader::with_capacity(64 << 10, (&*file).take(length - self.end));
             let mut buf = Vec::new();
             loop {
+                if self.rows.len() >= ROWS_MAX {
+                    if self.rows.last().is_none_or(|n| n.kind != Kind::Gap) {
+                        self.skip("Too many records to show them all");
+                    }
+                    self.end = length;
+                    break;
+                }
                 buf.clear();
                 let mut n = (&mut input)
                     .take(RECORD_MAX as u64 + 1)

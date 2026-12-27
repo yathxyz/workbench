@@ -313,7 +313,9 @@ fn the_sender_takes_exactly_a_harness_and_a_session() {
             "{said}"
         );
     }
-    // Its input is closed at once.
-    let (status, said) = common::run_to_exit(&["send", "claude", "a"]);
-    assert_eq!(status.code(), Some(1), "{said}");
+    // Its input is closed at once. An ID is never an option.
+    for id in ["a", "-a"] {
+        let (status, said) = common::run_to_exit(&["send", "claude", id]);
+        assert_eq!(status.code(), Some(1), "{said}");
+    }
 }
