@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The owner can message a running oh-my-pi session in a terminal, or one of its helpers, from its detail in Agents, as he can with Claude Code: a busy agent reads it at its next step and one at rest starts on it. It needs the `owner-steer` extension in omp; without it the detail says why there is no field.
 - A Claude Code or Codex session that you stopped no longer goes on as "working" in Agents. Neither program reports a stop, so the row used to wait for the next prompt or for ten minutes; the server now reads it from the end of the session's own file.
 - Where the hub runs its agents as another user, the history says before you try that it cannot be forked, and why.
 - A very large Codex session opens in about half the time.

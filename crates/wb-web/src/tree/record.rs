@@ -663,6 +663,10 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             let tokens = ["preTokens", "postTokens"].map(|f| facts[f].as_u64());
             return vec![Block::compaction(output(&row["content"]), tokens)];
         }
+        // What Workbench's extension of omp gave the agent. Other programs' notes stay hidden.
+        Some("custom_message") if row["customType"] == "workbench-message" => {
+            return vec![Block::note("context", "Context", output(&row["content"]))];
+        }
         Some("compaction") => {
             let tokens = ["tokensBefore", "tokensAfter"].map(|f| row[f].as_u64());
             return vec![Block::compaction(output(&row["summary"]), tokens)];

@@ -1,7 +1,7 @@
 //! The owner's messages to observed sessions (design §3.8.3): held in memory until the
-//! `owner-steer` mod inside that Claude Code session fetches them and says what became
-//! of each. A restart drops them all. Workbench's own messages go the same way, with
-//! another kind, which decides the heading that the mod gives them.
+//! mod inside that session, `owner-steer` in Claude Code and an extension in omp, fetches
+//! them and says what became of each. A restart drops them all. Workbench's own messages go
+//! the same way, with another kind, which decides the heading that the mod gives them.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
@@ -116,10 +116,22 @@ pub struct Receipts {
     pub messages: Vec<Receipt>,
 }
 
+/// The programs whose sessions have a mod that asks.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Harness {
+    #[default]
+    Claude,
+    Omp,
+}
+
 /// The mod's request: its session, and everything it still holds with its fate so far.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Ask {
+    /// The mod of Claude Code does not say it.
+    #[serde(default)]
+    harness: Harness,
     session_id: String,
     held: Vec<Held>,
     /// Whether this mod tells the kinds apart. One that does not is given only messages of
@@ -355,7 +367,11 @@ impl Steer {
         now: u64,
     ) -> Vec<Handover> {
         // Only `host`'s own sessions: the id is made from the client's host.
-        let key = format!("{host}/claude/{}", ask.session_id);
+        let harness = match ask.harness {
+            Harness::Claude => "claude",
+            Harness::Omp => "omp",
+        };
+        let key = format!("{host}/{harness}/{}", ask.session_id);
         let session = id_of(&key);
         if registry.get(&session).is_none() {
             return Vec::new();
@@ -540,6 +556,38 @@ mod tests {
         assert!(w.ask(json!([]), 6).is_empty());
         let lost = (Fate::Unknown, Some(Fate::Unknown));
         assert_eq!(w.fates(&agent(), 7), [lost]);
+    }
+
+    #[test]
+    fn a_mod_asks_for_a_session_of_its_own_program() {
+        let w = world();
+        let omp = |kind: &str, agent: Option<&str>| {
+            let payload = json!({"session_id": "s", "kind": kind, "agent_id": agent, "cwd": "/x"});
+            let event = json!({"harness": "omp", "payload": payload});
+            w.registry.ingest("devbox", event, 0).unwrap();
+        };
+        omp("start", None);
+        omp("subagent_start", Some("Scout"));
+        let ask = |more: serde_json::Value| {
+            let mut ask = json!({"sessionId": "s", "held": []});
+            ask.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let ask = serde_json::from_value(ask).ok()?;
+            let given = w.steer.exchange(&w.registry, "devbox", None, &ask, 1);
+            Some(given.into_iter().map(|m| (m.id, m.agent_id)).collect())
+        };
+        let none = Some(Vec::new());
+        assert_eq!(ask(json!({"harness": "omp"})), none);
+        // The session of the same name in the other program is not asked for by that.
+        assert_eq!(w.send(&session(), "k", 1), Err(StatusCode::CONFLICT));
+        let own = w.send(&id_of("devbox/omp/s"), "k", 1).unwrap().id;
+        let helper = w.send(&id_of("devbox/omp/s/Scout"), "k", 1).unwrap();
+        assert!(helper.parent.is_some());
+        assert_eq!(ask(json!({})), none);
+        let both = vec![(own, None), (helper.id, Some("Scout".to_owned()))];
+        assert_eq!(ask(json!({"harness": "omp"})), Some(both));
+        assert_eq!(ask(json!({"harness": "codex"})), None);
     }
 
     #[test]
