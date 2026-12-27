@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::codex;
 use super::does::does;
 use super::entry::{heard, intended, last, lines, made};
 use super::{Kind, Node};
@@ -34,6 +35,8 @@ pub(super) struct Block<'a> {
     pub files: Vec<String>,
     pub lines: Option<[usize; 2]>,
     pub tokens: Option<[Option<u64>; 2]>,
+    /// How a call or a result of Codex's belongs to others.
+    pub tie: Option<codex::Tie>,
 }
 
 impl<'a> Block<'a> {
@@ -52,6 +55,7 @@ impl<'a> Block<'a> {
             files: Vec::new(),
             lines: None,
             tokens: None,
+            tie: None,
         }
     }
 
@@ -312,7 +316,7 @@ fn files(input: &Value) -> Vec<String> {
 }
 
 /// What an agent says a call is for: Claude Code asks it for a `description`, omp for `i`.
-const PURPOSE: &[&str] = &["description", "i"];
+pub(super) const PURPOSE: &[&str] = &["description", "i"];
 
 /// The input fields that say what a call does, best first, by tool.
 const SAYS: [(&[&str], &[&str]); 4] = [
@@ -351,7 +355,14 @@ const SAYS_ANY: &[&str] = &[
     "code",
 ];
 
-fn first_line(text: &str) -> &str {
+/// The tools that wait for a helper or a command which goes on by itself: omp's and
+/// Claude Code's. What they are given is an ID at most.
+const WAITS: [&str; 2] = ["wait", "taskoutput"];
+
+/// What such a call says.
+pub(super) const WAITING: &str = "Wait for work in the background";
+
+pub(super) fn first_line(text: &str) -> &str {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     lines.next().unwrap_or_default()
 }
@@ -388,6 +399,18 @@ fn says(name: &str, input: &Value) -> String {
         if let Some(q) = input["questions"][0]["question"].as_str() {
             return first_line(q).to_owned();
         }
+        // omp names each helper that a call starts.
+        if let Some(tasks) = input["tasks"].as_array() {
+            let name = |t: &Value| {
+                let words = [&t["name"], &t["task"]];
+                let words = words.iter().find_map(|v| v.as_str())?;
+                Some(first_line(words).to_owned())
+            };
+            return tasks.iter().filter_map(name).collect::<Vec<_>>().join(", ");
+        }
+        if WAITS.contains(&&*lower) {
+            return WAITING.to_owned();
+        }
         // The script of a workflow opens with its own description.
         if let Some(script) = input["script"].as_str()
             && let Some((_, rest)) = script.split_once("description:")
@@ -412,7 +435,7 @@ fn says(name: &str, input: &Value) -> String {
 }
 
 /// An input as `name: value` lines, with the long values last.
-fn readable(input: &Value) -> String {
+pub(super) fn readable(input: &Value) -> String {
     let Some(map) = input.as_object() else {
         return output(input).into_owned();
     };
@@ -460,6 +483,7 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
             let tag = rest.split_once('>')?.0;
             between(text, &format!("<{tag}>"), &format!("</{tag}>")).map(uncoloured)
         }
+        "Context" => tagged(text),
         // The heading that omp gives every task.
         PARENT_TASK => {
             (text.strip_prefix("Complete assignment thoroughly:\n\n")).map(str::to_owned)
@@ -490,6 +514,45 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// How much of such a text is looked at, far more than a row shows, and how deep its tags go.
+const TAGGED_MAX: usize = 4 << 10;
+const TAGS_DEEP: usize = 8;
+
+/// What a harness tells its agent between tags, with their names in words:
+/// `<system-reminder>Be brief</system-reminder>` is "System reminder: Be brief".
+pub(super) fn tagged(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    within(&text[..text.floor_char_boundary(TAGGED_MAX)], TAGS_DEEP)
+}
+
+/// The words of all tags of a text, one after another, and what stands behind them.
+fn within(text: &str, deep: usize) -> Option<String> {
+    let (first, mut rest) = tag(text, deep)?;
+    let mut says = vec![first];
+    while let Some((next, more)) = tag(rest, deep) {
+        says.push(next);
+        rest = more;
+    }
+    says.extend(Some(rest.trim().to_owned()).filter(|s| !s.is_empty()));
+    Some(says.join("; "))
+}
+
+/// The words of the tag with which a text begins, and what follows it.
+fn tag(text: &str, deep: usize) -> Option<(String, &str)> {
+    let (tag, rest) = text.trim_start().strip_prefix('<')?.split_once('>')?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    let (first, more) = tag.split_at_checked(1).filter(|_| tag.chars().all(plain))?;
+    let name = first.to_uppercase() + &more.replace(['-', '_'], " ");
+    let (inner, more) = (rest.split_once(&format!("</{tag}>"))).unwrap_or((rest, ""));
+    let says = (deep > 0).then(|| within(inner, deep - 1)).flatten();
+    let says = says.unwrap_or_else(|| inner.trim().to_owned());
+    let says = match says.is_empty() {
+        true => name,
+        false => format!("{name}: {says}"),
+    };
+    Some((says, more))
 }
 
 /// A text for a terminal without its colours.
@@ -580,6 +643,9 @@ pub(super) fn typed(row: &Value) -> (String, usize) {
 // Other record types may repeat messages (Claude Code logs its API requests
 // in the same file), so a role alone does not make a record conversation.
 pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
+    if row["payload"].is_object() {
+        return codex::blocks(row);
+    }
     let m = &row["message"];
     let (role, content, source) = match row["type"].as_str() {
         Some("user" | "assistant" | "message") => (m["role"].as_str(), &m["content"], row),
@@ -714,30 +780,41 @@ pub(super) fn time(row: &Value) -> Option<u64> {
 
 /// Reads whole records back from the end; also whether omp says the agent stopped there.
 pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
-    let (mut done, mut stopped, mut first) = (false, false, true);
-    for line in bytes.rsplit(|b| *b == b'\n').take(64) {
-        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+    let (mut done, mut stopped, mut first) = (Vec::new(), false, true);
+    let lines = bytes.rsplit(|b| *b == b'\n').take(64);
+    let mut rows = lines.map(serde_json::from_slice::<Value>);
+    while let Some(row) = rows.next() {
+        let Ok(row) = row else {
             continue;
         };
-        let parts = blocks(&row);
-        let Some(last) = parts.last() else { continue };
-        if std::mem::take(&mut first) {
-            stopped = row["message"]["stopReason"] == "stop";
+        if codex::late(&row, rows.clone().flatten()) {
+            continue;
         }
-        match last.kind {
-            Kind::Result => done = true,
-            Kind::Tool | Kind::Message | Kind::Error => {
-                let node = Node::of(last);
-                let doing = Doing {
-                    label: node.label,
-                    does: node.does,
-                    summary: node.summary,
-                    at: time(&row),
-                    done: done || last.kind != Kind::Tool,
-                };
-                return Some((doing, stopped));
+        let parts = blocks(&row);
+        let rests = codex::rests(&row);
+        if parts.is_empty() && rests.is_none() {
+            continue;
+        }
+        if std::mem::take(&mut first) {
+            stopped = rests.unwrap_or(row["message"]["stopReason"] == "stop");
+        }
+        for part in parts.iter().rev() {
+            match part.kind {
+                Kind::Result => done.push(part.call.map(str::to_owned)),
+                Kind::Tool | Kind::Message | Kind::Error => {
+                    let node = Node::of(part);
+                    let doing = Doing {
+                        label: node.label,
+                        does: node.does,
+                        summary: node.summary,
+                        at: time(&row),
+                        done: part.kind != Kind::Tool
+                            || done.iter().any(|call| call.as_deref() == part.call),
+                    };
+                    return Some((doing, stopped));
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     None

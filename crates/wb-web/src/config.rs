@@ -58,6 +58,10 @@ pub struct Config {
     pub api: Option<ApiConfig>,
     /// Opens an observed agent's existing terminal through the hub's default shell.
     pub attach_command: Option<String>,
+    /// For each other host, the command that sends the files of a session there, to which
+    /// the harness and the session are added ([`crate::tree`]).
+    #[serde(default)]
+    pub read_commands: BTreeMap<String, Vec<String>>,
     /// Where the queue of this host's heavy commands says who waits and who runs
     /// ([`crate::queue`]).
     pub jobs_dir: Option<PathBuf>,
@@ -404,6 +408,19 @@ impl Config {
                 "attachCommand must match ^/[A-Za-z0-9._/+-]+$"
             );
         }
+        for (host, command) in &self.read_commands {
+            ensure!(
+                valid_host(host) && *host != self.host,
+                "readCommands: a host must match [A-Za-z0-9][A-Za-z0-9._-]* and differ from host"
+            );
+            ensure!(
+                command
+                    .first()
+                    .is_some_and(|program| program.starts_with('/'))
+                    && !command.iter().any(|arg| arg.contains('\0')),
+                "readCommands.{host} must begin with an absolute path and not contain NUL"
+            );
+        }
         let sockets = [
             ("socket", Some(&self.socket)),
             ("hubSocket", Some(&self.hub_socket)),
@@ -692,6 +709,29 @@ mod tests {
             let mut f = Fixture::new();
             f.cfg["attachCommand"] = command.clone();
             assert!(f.load().is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn read_commands_are_absolute_and_of_other_hosts() {
+        let load = |commands: Value| {
+            let mut f = Fixture::new();
+            f.cfg["readCommands"] = commands;
+            f.load().map(|(cfg, _, _)| cfg.read_commands)
+        };
+        let ssh = ["/run/current-system/sw/bin/ssh", "-C", "box2", "read"];
+        assert_eq!(load(json!({"box2": ssh})).unwrap()["box2"], ssh);
+        assert!(load(json!({})).unwrap().is_empty());
+        for wrong in [
+            json!({"box1": ssh}),
+            json!({"../box2": ssh}),
+            json!({"": ssh}),
+            json!({"box2": []}),
+            json!({"box2": ["ssh"]}),
+            json!({"box2": ["/bin/ssh", "a\0b"]}),
+            json!({"box2": "/bin/ssh"}),
+        ] {
+            assert!(load(wrong.clone()).is_err(), "{wrong}");
         }
     }
 

@@ -1,5 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -22,6 +23,7 @@ impl Fixture {
         let home = dir.path();
         let file = home.join(match harness {
             "omp" => ".omp/agent/sessions/-project/2026-03-19T13-14-12-123Z_test.jsonl",
+            "codex" => ".codex/sessions/2026/12/26/rollout-2026-12-26T15-30-30-test.jsonl",
             _ => ".claude/projects/-project/test.jsonl",
         });
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -29,6 +31,7 @@ impl Fixture {
         let reader = Reader {
             sources: Sources::new(home),
             cache: Mutex::default(),
+            afar: Afar::default(),
         };
         let registry = Registry::load(home, "here", &home.join("proc"), 1, Default::default());
         let id = id_of(&format!("here/{harness}/test"));
@@ -240,6 +243,68 @@ fn oversized_and_incomplete_lines_do_not_hide_later_records_or_split_utf8() {
         long
     );
     assert!(b["next"].is_null());
+}
+
+#[test]
+fn a_long_record_without_an_end_is_not_read_again() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    let start = fs::metadata(&f.file).unwrap().len();
+    let mut output = OpenOptions::new().append(true).open(&f.file).unwrap();
+    output
+        .write_all(&vec![b'x'; index::RECORD_MAX + 9])
+        .unwrap();
+    assert_eq!(f.get(json!({}))["total"], 1);
+    // An end of line in what was passed over is not seen any more.
+    let file = OpenOptions::new().write(true).open(&f.file).unwrap();
+    file.write_all_at(b"\n", start + 5).unwrap();
+    output.write_all(b"xx").unwrap();
+    assert_eq!(f.get(json!({}))["total"], 1);
+    output.write_all(b"x\n").unwrap();
+    f.add(owner("r", "on"));
+    let page = f.get(json!({}));
+    let rows: Vec<_> = page["nodes"].as_array().unwrap().iter().collect();
+    let kinds: Vec<_> = rows.iter().map(|n| n["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["turn", "gap", "turn"]);
+    // It is when the file was written anew meanwhile.
+    fs::write(&f.file, vec![b'x'; index::RECORD_MAX + 99]).unwrap();
+    assert_eq!(f.get(json!({}))["total"], 0);
+    let anew = format!(
+        "{}\n{}",
+        owner("s", "anew"),
+        "y".repeat(index::RECORD_MAX + 99)
+    );
+    fs::write(&f.file, anew).unwrap();
+    assert_eq!(f.get(json!({}))["nodes"][0]["summary"], "anew");
+}
+
+#[test]
+fn what_the_owner_typed_is_read_past_a_long_record() {
+    let f = Fixture::new("claude");
+    f.add(owner("a", "begin"));
+    f.add(owner("b", &"x".repeat(index::RECORD_MAX)));
+    f.add(owner("c", "go on"));
+    let mut output = OpenOptions::new().append(true).open(&f.file).unwrap();
+    write!(output, "{}", owner("d", "no end of line")).unwrap();
+    let typed = || {
+        let session = f.registry.get(&f.id).unwrap();
+        let typed = f.reader.typed(&session, None).unwrap();
+        typed.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    assert_eq!(typed(), ["go on", "no end of line"]);
+    writeln!(output).unwrap();
+    let long = owner("e", &"x".repeat(index::RECORD_MAX));
+    write!(output, "{long}").unwrap();
+    assert_eq!(typed(), ["go on", "no end of line"]);
+}
+
+#[test]
+fn a_file_of_nothing_but_lines_ends_somewhere() {
+    let f = Fixture::new("claude");
+    fs::write(&f.file, "x\n".repeat(index::ROWS_MAX + 9)).unwrap();
+    assert_eq!(f.get(json!({}))["total"], index::ROWS_MAX);
+    f.add(owner("q", "go"));
+    assert_eq!(f.get(json!({}))["total"], index::ROWS_MAX);
 }
 
 #[test]
@@ -669,7 +734,7 @@ fn an_observed_worker_takes_the_name_its_parent_gave_it() {
 }
 
 #[test]
-fn an_omp_helper_is_called_by_its_id_and_its_task_everywhere() {
+fn an_omp_helper_is_called_as_its_call_says_or_by_its_id_and_its_task() {
     let f = Fixture::new("omp");
     f.add(json!({"type":"message", "message":{"role":"user", "content":"go"}}));
     f.omp(
@@ -695,11 +760,31 @@ fn an_omp_helper_is_called_by_its_id_and_its_task_everywhere() {
         (&*own.title, own.agent_type.as_deref()),
         ("Beds: Water them", Some("task"))
     );
-    assert_eq!(crew(&f.get(json!({})))[0]["summary"], "Beds: Water them");
+    assert_eq!(crew(&f.get(json!({})))[0]["summary"], "Beds");
     assert_eq!(
         f.get(json!({"agent":"Beds"}))["agent"]["name"],
         "Beds: Water them"
     );
+
+    let two = json!([{"id":"Beds"}, {"id":"Lawn"}]);
+    let tasks = json!([{"name":"Beds", "task":"Water them"}, {"task":"Mow it"}]);
+    let f = Fixture::new("omp");
+    f.omp(
+        "1",
+        "task",
+        json!({"context":"A garden", "tasks":tasks}),
+        "Started",
+        json!({"progress":two}),
+    );
+    let dir = f.file.with_extension("");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Beds.jsonl"), format!("{task}\n")).unwrap();
+    f.omp("2", "wait", json!({}), "Done", json!({}));
+    let page = f.get(json!({}));
+    assert_eq!(page["nodes"][0]["summary"], "Beds, Mow it");
+    assert_eq!(crew(&page)[0]["summary"], "Beds: Water them");
+    let wait = row(&page, "Wait for work in the background");
+    assert_eq!(wait["does"], "other");
 }
 
 #[test]
@@ -711,10 +796,10 @@ fn an_observed_worker_stands_below_the_one_that_started_it() {
     };
     let meta =
         |parent: Value| json!({"description":"Look","agentType":"Explore","parentAgentId":parent});
-    assert_eq!(f.reader.parent(&payload("one")), None);
+    assert_eq!(f.reader.parent("claude", &payload("one")), None);
     worker(&f, "", "one", meta(json!(null)), &[]);
     worker(&f, "", "two", meta(json!("one")), &[]);
-    let of = |agent: &str| f.reader.parent(&payload(agent)).unwrap()["agent_id"].clone();
+    let of = |agent: &str| f.reader.parent("claude", &payload(agent)).unwrap()["agent_id"].clone();
     assert_eq!((of("one"), of("two")), (json!(null), json!("one")));
     // One that was put below the session before the file told, as all were once.
     let ids = ["one", "two"].map(|agent| {
@@ -1761,6 +1846,28 @@ fn notes_say_which_they_are() {
         (&json!("command"), &json!("a.sh"))
     );
     assert!(page["nodes"][0]["did"]["ended"].is_u64());
+    for text in [
+        "<system-reminder>\n<tools-used>Read</tools-used>\n</system-reminder>",
+        "<local-command-caveat>Not a request.</local-command-caveat>",
+        "Use <b>this</b>",
+    ] {
+        f.add(json!({"parentUuid":"q", "isMeta":true, "message":{"role":"user", "content":text}}));
+    }
+    let page = f.get(json!({}));
+    for (i, says) in [
+        "System reminder: Tools used: Read",
+        "Local command caveat: Not a request.",
+        "Use <b>this</b>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let n = &page["nodes"][i + 2];
+        assert_eq!(
+            (&n["note"], &n["summary"]),
+            (&json!("context"), &json!(says))
+        );
+    }
 
     let f = Fixture::new("omp");
     f.add(
@@ -1956,10 +2063,7 @@ fn an_entry_has_the_same_fields_in_every_harness() {
     );
     f.used(
         "8",
-        of(
-            "WebFetch",
-            json!({"url":"https://example.org", "prompt":"Read"}),
-        ),
+        of("WebFetch", json!({"url":"https://example.org"})),
         "page",
         false,
         Value::Null,
@@ -2048,6 +2152,88 @@ fn an_entry_has_the_same_fields_in_every_harness() {
         claude[5]["args"],
         json!([["door", "left"], ["wide", "true"]])
     );
+}
+
+#[test]
+fn what_no_other_field_stands_for_is_in_args() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "Water the beds"));
+    let calls = [
+        (
+            json!({"name":"WebFetch", "input":{"url":"https://example.org", "prompt":"Which roses?"}}),
+            json!([["prompt", "Which roses?"]]),
+        ),
+        (
+            json!({"name":"Grep", "input":{"pattern":"rose", "path":"/garden", "glob":"*.md", "output_mode":"count", "type":"", "-i":null}}),
+            json!([["glob", "*.md"], ["output_mode", "count"]]),
+        ),
+        (
+            json!({"name":"Bash", "input":{"command":"cd /garden/beds && make", "description":"Build", "timeout":5000, "run_in_background":true}}),
+            json!([["timeout", "5000"], ["run_in_background", "true"]]),
+        ),
+        (
+            json!({"name":"Bash", "input":{"command":"make", "description":"Build"}}),
+            Value::Null,
+        ),
+        (
+            json!({"name":"Read", "input":{"file_path":"/garden/a", "offset":2, "limit":3, "pages":"1-2"}}),
+            json!([["pages", "1-2"]]),
+        ),
+        (
+            json!({"name":"Agent", "input":{"description":"Look", "prompt":"Look around", "subagent_type":"Explore", "model":"small"}}),
+            json!([["model", "small"]]),
+        ),
+        (
+            json!({"name":"mcp__shed__open", "input":{"command":"left", "description":"Open", "tags":[]}}),
+            json!([["command", "left"]]),
+        ),
+    ];
+    for (n, (call, args)) in calls.into_iter().enumerate() {
+        f.used(&n.to_string(), call.clone(), "ok", false, Value::Null);
+        assert_eq!(f.entry(&json!(n * 2 + 2))["args"], args, "{call}");
+    }
+    // The result of an edit says what was changed, not how it was asked for.
+    f.used("edit", json!({"name":"Edit", "input":{"file_path":"/garden/a", "old_string":"x", "new_string":"y", "replace_all":true}}), "updated", false,
+        json!({"filePath":"/garden/a", "structuredPatch":[{"lines":["-x", "+y"]}]}));
+    assert_eq!(
+        f.entry(&json!(16))["args"],
+        json!([["replace_all", "true"]])
+    );
+
+    let g = Fixture::new("omp");
+    g.add(json!({"type":"session", "id":"s", "cwd":"/garden"}));
+    let calls = [
+        (
+            "bash",
+            json!({"command":"make", "i":"Build", "cwd":"/garden/beds", "timeout":60, "async":null}),
+            json!([["timeout", "60"]]),
+        ),
+        (
+            "grep",
+            json!({"pattern":"rose", "path":"beds", "gitignore":false}),
+            json!([["gitignore", "false"]]),
+        ),
+        ("read", json!({"path":"a:2-3"}), Value::Null),
+        (
+            "write",
+            json!({"path":"agent://one", "content":"stop"}),
+            Value::Null,
+        ),
+        (
+            "task",
+            json!({"context":"The garden", "tasks":[{"task":"Look", "agent":"scout"}], "schema":{}}),
+            Value::Null,
+        ),
+        (
+            "edit",
+            json!({"input":"[a#1F2E]", "i":"Prune"}),
+            json!([["input", "[a#1F2E]"]]),
+        ),
+    ];
+    for (n, (name, input, args)) in calls.into_iter().enumerate() {
+        g.omp(&n.to_string(), name, input.clone(), "ok", json!({}));
+        assert_eq!(g.entry(&json!(n * 2 + 1))["args"], args, "{name} {input}");
+    }
 }
 
 #[test]

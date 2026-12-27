@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
+use super::codex::Thread;
 use super::context::{Record, What};
 use super::entry::{self, Entry};
 use super::files::{Sources, part, valid_id};
@@ -21,6 +22,10 @@ use crate::util::now_ms;
 
 /// An image in a tool result is stored twice, so a record is often over 1 MiB.
 pub(super) const RECORD_MAX: usize = 16 << 20;
+/// Many times what a long session has. A row takes more memory than a short record.
+pub(super) const ROWS_MAX: usize = 1 << 19;
+/// Helpers of Codex without a file that are looked for again; the newest.
+const SOUGHT_MAX: usize = 256;
 const SUMMARY_MAX: usize = 192;
 /// What the owner and the agent say is read, not scanned.
 const TEXT_MAX: usize = 700;
@@ -35,17 +40,17 @@ const QUIET_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Link {
-    turn: Option<usize>,
+    pub turn: Option<usize>,
     point: Option<usize>,
     pub record: Option<usize>,
     continued: bool,
 }
 
 #[derive(Clone, Copy, Default)]
-struct Location {
-    start: u64,
+pub(super) struct Location {
+    pub start: u64,
     len: usize,
-    block: usize,
+    pub block: usize,
 }
 
 struct Worker {
@@ -83,10 +88,14 @@ pub(super) struct Index {
     /// Those of them that are over: their workers are looked for once more.
     spent: Vec<Box<str>>,
     workflows: Vec<(usize, String)>,
-    last: Link,
+    pub last: Link,
+    /// What is known of a thread of Codex's.
+    pub thread: Thread,
+    /// The rows that changed without a new one below them, and at which tick.
+    touched: Vec<(usize, usize)>,
     boundary: Option<Boundary>,
     /// The prompt read last.
-    prompt: Option<usize>,
+    pub prompt: Option<usize>,
     /// The files changed below each prompt.
     changed: HashSet<(usize, String)>,
     /// Whether there was thinking with its words, and without.
@@ -95,7 +104,7 @@ pub(super) struct Index {
     /// several records, with the results of its earlier calls between them.
     step: (Box<str>, usize),
     /// The worker's task was seen. Notices can come before it.
-    tasked: bool,
+    pub tasked: bool,
     /// A record was skipped, so the next unknown parent is probably that one.
     skipped: bool,
     pub generation: String,
@@ -103,6 +112,8 @@ pub(super) struct Index {
     modified: Option<SystemTime>,
     length: u64,
     pub end: u64,
+    /// How far a record over the limit was read that has no end yet.
+    passed: u64,
     checkpoint: Vec<u8>,
 }
 
@@ -141,7 +152,7 @@ impl Index {
         index
     }
 
-    fn push(&mut self, mut node: Node, location: Location) -> usize {
+    pub fn push(&mut self, mut node: Node, location: Location) -> usize {
         let id = self.rows.len() + 1;
         node.id = id;
         if let Some(parent) = node.parent {
@@ -179,6 +190,18 @@ impl Index {
         }
     }
 
+    /// Says that a row changed without a new one below it.
+    pub fn touch(&mut self, id: usize) {
+        self.tick += 1;
+        self.touched.push((self.tick, id));
+    }
+
+    /// The rows that changed so since a tick.
+    pub fn touched(&self, since: usize) -> impl Iterator<Item = usize> {
+        let old = self.touched.partition_point(|(tick, _)| *tick <= since);
+        self.touched[old..].iter().map(|(_, id)| *id)
+    }
+
     /// The workers that are new or changed since a tick.
     pub fn workers(&self, since: usize) -> impl Iterator<Item = &Node> {
         (self.workers.iter().filter(move |w| w.tick > since)).map(|w| &w.node)
@@ -198,7 +221,7 @@ impl Index {
         });
     }
 
-    fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
+    pub fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
         if valid_id(id) && self.agents.insert((call, id.to_owned())) {
             let mut node = Node::new(Kind::Agent, agent_type.unwrap_or("Agent"), id);
             node.agent = Some(id.to_owned());
@@ -209,7 +232,19 @@ impl Index {
 
     /// Names the workers and looks at what they do.
     fn look(&mut self, sources: &Sources, session: &ObservedSession) {
+        for (call, id) in std::mem::take(&mut self.thread.sought) {
+            match sources.worker(session, &id) {
+                Ok(_) => self.agent(call, &id, None),
+                Err(_) => self.thread.sought.push((call, id)),
+            }
+        }
+        let spare = self.thread.sought.len().saturating_sub(SOUGHT_MAX);
+        self.thread.sought.drain(..spare);
         let mut returned = HashMap::new();
+        let mut started = HashMap::<_, usize>::new();
+        for w in &self.workers {
+            *started.entry(w.node.parent).or_default() += 1;
+        }
         for w in &mut self.workers {
             let Some(id) = w.node.agent.clone() else {
                 continue;
@@ -225,7 +260,12 @@ impl Index {
                 let call = &self.rows[node.parent.unwrap_or(1) - 1];
                 let name = (meta.name)
                     .or_else(|| {
-                        let own = matches!(&*call.label, "Agent" | "Task");
+                        // A call of omp's can start several, and then names none of them.
+                        let own = match &*call.label {
+                            "Agent" | "Task" => true,
+                            "task" => started[&node.parent] == 1,
+                            _ => false,
+                        };
                         own.then(|| call.summary.clone())
                     })
                     .or_else(|| title(&session.harness, &id, &file));
@@ -246,14 +286,14 @@ impl Index {
             }
             if len != w.len
                 && let Ok(end) = part(&file, len, END_BYTES, true)
-                && let Some((doing, stopped)) = latest(&end)
             {
                 let cwd = self.cwd.as_deref().unwrap_or_default();
-                node.doing = Some(Doing {
+                let last = latest(&end);
+                w.finished |= last.as_ref().is_some_and(|(_, stopped)| *stopped);
+                node.doing = last.map(|(doing, _)| Doing {
                     summary: near(&doing.summary, cwd),
                     ..doing
                 });
-                w.finished |= stopped;
             }
             w.len = len;
             let finished = w.finished || meta.finished;
@@ -313,7 +353,7 @@ impl Index {
     }
 
     /// Counts a row where its prompt is.
-    fn count(&mut self, id: usize, part: &Block) {
+    pub fn count(&mut self, id: usize, part: &Block) {
         let row = &self.rows[id - 1];
         let (at, does, parent) = (row.at, row.does, row.parent);
         let call = parent.filter(|p| self.rows[p - 1].kind == Kind::Tool);
@@ -344,16 +384,7 @@ impl Index {
         match part.kind {
             Kind::Tool => {
                 did.calls += 1;
-                *match does {
-                    Some("run") => &mut did.runs,
-                    Some("read") => &mut did.reads,
-                    Some("edit") => &mut did.edits,
-                    Some("search") => &mut did.searches,
-                    Some("web") => &mut did.webs,
-                    Some("message") => &mut did.messages,
-                    Some("helper") => &mut did.helpers,
-                    _ => &mut did.others,
-                } += 1;
+                *did.of(does) += 1;
                 did.answer = None;
             }
             Kind::Message => {
@@ -375,7 +406,7 @@ impl Index {
     }
 
     /// Ends the work on a prompt. No row may say so, so its count comes anew by itself.
-    fn end(&mut self, turn: Option<usize>, at: Option<u64>) {
+    pub fn end(&mut self, turn: Option<usize>, at: Option<u64>) {
         let did = turn.and_then(|t| self.rows[t - 1].did.as_deref_mut());
         if let Some(did) = did.filter(|d| d.ended.is_none()) {
             did.ended = at.or(did.seen);
@@ -412,6 +443,9 @@ impl Index {
     }
 
     fn record(&mut self, row: &Value, mut loc: Location) {
+        if row["payload"].is_object() {
+            return self.codex(row, loc);
+        }
         let native = key(&row["uuid"]).or_else(|| key(&row["id"]));
         let own = native.map_or_else(|| format!("@{}", loc.start), str::to_owned);
         // A compaction starts a new chain. It continues the record above it; its
@@ -611,7 +645,8 @@ impl Index {
         if self.identity != identity
             || length < self.length
             || (length == self.length && modified != self.modified)
-            || (length > self.length && Self::checkpoint(file, self.end)? != self.checkpoint)
+            || (length > self.length
+                && Self::checkpoint(file, self.end + self.passed)? != self.checkpoint)
         {
             *self = Self {
                 generation: format!(
@@ -626,28 +661,33 @@ impl Index {
             };
         }
         if length > self.length {
-            file.seek(SeekFrom::Start(self.end))?;
-            let mut input = BufReader::with_capacity(64 << 10, (&*file).take(length - self.end));
+            let mut passed = std::mem::take(&mut self.passed);
+            let from = self.end + passed;
+            file.seek(SeekFrom::Start(from))?;
+            let mut input = BufReader::with_capacity(64 << 10, (&*file).take(length - from));
             let mut buf = Vec::new();
             loop {
-                buf.clear();
-                let mut n = (&mut input)
-                    .take(RECORD_MAX as u64 + 1)
-                    .read_until(b'\n', &mut buf)?;
-                if !buf.ends_with(b"\n") {
-                    if n <= RECORD_MAX {
-                        break;
+                if self.rows.len() >= ROWS_MAX {
+                    if self.rows.last().is_none_or(|n| n.kind != Kind::Gap) {
+                        self.skip("Too many records to show them all");
                     }
-                    // Discard the rest without extending the buffer. Do not
-                    // commit even an oversize record before its newline.
-                    let rest = input.skip_until(b'\n')?;
-                    n += rest;
-                    if self.end + n as u64 == length {
-                        let mut last = [0];
-                        file.read_exact_at(&mut last, length - 1)?;
-                        if last[0] != b'\n' {
-                            break;
-                        }
+                    self.end = length;
+                    break;
+                }
+                let n = match std::mem::take(&mut passed) {
+                    0 => record(&mut input, &mut buf)?,
+                    passed => passed as usize + input.skip_until(b'\n')?,
+                };
+                // Do not commit even an oversize record before its newline.
+                if n <= RECORD_MAX && !buf.ends_with(b"\n") {
+                    break;
+                }
+                if n > RECORD_MAX && self.end + n as u64 == length {
+                    let mut last = [0];
+                    file.read_exact_at(&mut last, length - 1)?;
+                    if last[0] != b'\n' {
+                        self.passed = n as u64;
+                        break;
                     }
                 }
                 if n > RECORD_MAX {
@@ -666,7 +706,7 @@ impl Index {
                 }
                 self.end += n as u64;
             }
-            self.checkpoint = Self::checkpoint(file, self.end)?;
+            self.checkpoint = Self::checkpoint(file, self.end + self.passed)?;
             self.length = length;
         }
         self.modified = modified;
@@ -725,6 +765,8 @@ impl Index {
         };
         let mut entry = read(id)?;
         if self.rows[id - 1].kind == Kind::Tool {
+            // Codex can have told later what the call did.
+            entry.does = self.rows[id - 1].does;
             let results = self.rows[id..].iter();
             for n in results.filter(|n| n.kind == Kind::Result && n.parent == Some(id)) {
                 entry.join(read(n.id)?);
@@ -786,7 +828,34 @@ impl Index {
     }
 }
 
-/// A transcript's length, and when it was last written.
+impl Did {
+    /// The count of the calls that do this.
+    pub(super) fn of(&mut self, does: Option<&str>) -> &mut usize {
+        match does {
+            Some("run") => &mut self.runs,
+            Some("read") => &mut self.reads,
+            Some("edit") => &mut self.edits,
+            Some("search") => &mut self.searches,
+            Some("web") => &mut self.webs,
+            Some("message") => &mut self.messages,
+            Some("helper") => &mut self.helpers,
+            _ => &mut self.others,
+        }
+    }
+}
+
+/// Reads the next record of a transcript, and gives its length with its end of line, if it
+/// has one. Of a record over the limit only the start is kept.
+pub(super) fn record(input: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<usize> {
+    buf.clear();
+    let mut start = (&mut *input).take(RECORD_MAX as u64 + 1);
+    let n = start.read_until(b'\n', buf)?;
+    if n <= RECORD_MAX || buf.ends_with(b"\n") {
+        return Ok(n);
+    }
+    Ok(n + input.skip_until(b'\n')?)
+}
+
 /// What a worker without a description is called: how its task starts. An omp worker's id
 /// is a name that its parent gave it, and stands before that.
 pub(super) fn title(harness: &str, id: &str, file: &File) -> Option<String> {
@@ -798,6 +867,7 @@ pub(super) fn title(harness: &str, id: &str, file: &File) -> Option<String> {
     })
 }
 
+/// A transcript's length, and when it was last written.
 pub(super) fn extent(file: &File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     let since = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH);

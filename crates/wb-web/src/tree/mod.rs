@@ -1,5 +1,7 @@
 //! A bounded projection shared by the authenticated page and the read-only mesh
 //! API. The registry, not a path in a request, selects the transcript.
+mod afar;
+mod codex;
 mod context;
 mod does;
 mod entry;
@@ -7,6 +9,7 @@ mod files;
 mod find;
 mod index;
 mod record;
+pub(crate) mod send;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -14,7 +17,7 @@ mod told;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufReader};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::State;
@@ -31,6 +34,7 @@ use crate::http::{ApiError, ApiQuery, Param, no_store};
 use crate::number::Number;
 use crate::observed::{ObservedSession, OwnFile, Registry, id_of};
 use crate::util::now_ms;
+pub(crate) use afar::Afar;
 use context::{Attachments, Compacted, Draft, Tokens};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
@@ -787,6 +791,7 @@ impl Index {
             }
         }
         path.extend(crew.iter().map(|n| n.id));
+        path.extend(delta.into_iter().flat_map(|(_, tick)| self.touched(tick)));
         for n in selected.iter().chain(&crew) {
             let mut up = n.parent;
             while let Some(id) = up {
@@ -857,6 +862,21 @@ struct Reading<'a> {
     /// The key of its session's record.
     root: &'a str,
     agent: Option<&'a str>,
+    /// Where the session's files are.
+    sources: &'a Sources,
+    /// Of a session that runs on another machine, whose history is here all the same.
+    afar: bool,
+    notice: Option<&'static str>,
+}
+
+impl Reading<'_> {
+    /// The file for a fork, which only a session of this machine can have.
+    fn forkable(&self) -> Result<&File, &'static str> {
+        match self.file {
+            Some(_) if self.afar => Err("it runs on another machine"),
+            file => file.ok_or(AWAY),
+        }
+    }
 }
 
 const AWAY: &str = "its history is not available here";
@@ -866,13 +886,15 @@ pub(crate) const ENDED: &str = "it has ended";
 pub(crate) struct Reader {
     sources: Sources,
     cache: Mutex<VecDeque<Entry>>,
+    afar: Afar,
 }
 
 impl Reader {
-    pub(crate) fn local() -> Self {
+    pub(crate) fn new(afar: Afar) -> Self {
         Self {
             sources: Sources::local(),
             cache: Mutex::default(),
+            afar,
         }
     }
 
@@ -917,26 +939,31 @@ impl Reader {
     ) -> Result<Answer, ApiError> {
         q.validate()?;
         self.with(registry, host, id, q.agent.as_deref(), |at| {
-            let mut head = self.head(registry, at.session, at.root, at.agent, at.index);
+            let mut head = self.head(registry, &at);
             let away = at.file.is_none().then_some(AWAY);
             let ended = at.session.ended_at.map(|_| ENDED);
-            head.can.fork = (away.or_else(|| Index::unforkable(at.session, at.agent)))
-                .or_else(|| at.index.cwd.is_none().then_some(NOWHERE))
-                .into();
+            head.can.fork = (at
+                .forkable()
+                .err()
+                .or_else(|| Index::unforkable(at.session, at.agent)))
+            .or_else(|| at.index.cwd.is_none().then_some(NOWHERE))
+            .into();
             head.can.raw = away.into();
-            head.can.live = away.or(ended).into();
+            let still = (at.afar && at.notice.is_some()).then_some("its machine sends nothing now");
+            head.can.live = away.or(ended).or(still).into();
             let fork = |id| {
-                let at = match at.file {
-                    Some(_) => at.index.fork_at(id, at.session, at.agent),
-                    None => Err(AWAY),
-                };
+                let at = (at.forkable()).and_then(|_| at.index.fork_at(id, at.session, at.agent));
                 Possible {
                     possible: at.is_ok(),
                     reason: at.as_ref().err().copied(),
                     cwd: at.ok().map(|(_, cwd)| cwd),
                 }
             };
-            at.index.answer(q, at.file, registry, at.root, head, fork)
+            let mut answer = (at.index).answer(q, at.file, registry, at.root, head, fork)?;
+            if let Answer::Page { notice, .. } = &mut answer {
+                *notice = at.notice.or(*notice);
+            }
+            Ok(answer)
         })
     }
 
@@ -954,7 +981,7 @@ impl Reader {
             ApiError::new(StatusCode::CONFLICT, text)
         };
         self.with(registry, host, id, None, |at| {
-            let file = at.file.ok_or_else(|| refuse(AWAY))?;
+            let file = at.forkable().map_err(refuse)?;
             let known = at.index.cursor(revision).ok_or_else(stale)?.0;
             let mut rows = at.index.rows[..known].iter().chain(at.index.workers(0));
             let node = rows.find(|n| n.key == key).ok_or_else(stale)?;
@@ -1010,13 +1037,21 @@ impl Reader {
                     registry.get(&id_of(&root)).and_then(|r| r.transcript_path);
             }
         }
-        if session.host == host
-            && let Ok(mut file) = self.sources.open(&session, agent)
+        let afar = (session.host != host).then(|| self.afar.look(&session));
+        let afar = afar.flatten();
+        if let Some(afar) = &afar {
+            session.transcript_path.clone_from(&afar.transcript);
+        }
+        let _still = afar.as_ref().map(|afar| afar.still());
+        let sources = afar.as_ref().map_or(&self.sources, |afar| &afar.sources);
+        let notice = afar.as_ref().and_then(|afar| afar.notice);
+        if (session.host == host || afar.is_some())
+            && let Ok(mut file) = sources.open(&session, agent)
         {
             let key = format!("{root}/{}", agent.unwrap_or_default());
             let entry = self.entry(key);
             let mut index = entry.lock().unwrap_or_else(|e| e.into_inner());
-            if index.update(&mut file, &self.sources, &session).is_ok() {
+            if index.update(&mut file, sources, &session).is_ok() {
                 self.fit(&entry, index.rows.len());
                 return read(Reading {
                     index: &index,
@@ -1024,6 +1059,9 @@ impl Reader {
                     session: &session,
                     root: &root,
                     agent,
+                    sources,
+                    afar: afar.is_some(),
+                    notice,
                 });
             }
         }
@@ -1040,21 +1078,26 @@ impl Reader {
             session: &session,
             root: &root,
             agent,
+            sources,
+            afar: afar.is_some(),
+            notice,
         })
     }
 
-    /// Which agent started the Claude worker of a hook's `payload`, as the `parent` of an
-    /// event says it, from the file about the worker. That is there before the worker's
-    /// first event is sent, as a rule; its number needs the parent at once.
-    pub(crate) fn parent(&self, payload: &Value) -> Option<Value> {
+    /// Which agent started the worker of a hook's `payload`, as the `parent` of an event says
+    /// it, from the files of the worker. They are there before the worker's first event is
+    /// sent, as a rule; its number needs the parent at once.
+    pub(crate) fn parent(&self, harness: &str, payload: &Value) -> Option<Value> {
         let text = |k: &str| payload[k].as_str();
         let (sid, agent) = (text("session_id")?, text("agent_id")?);
-        let mut s = ObservedSession::blank("", "claude", sid, None, 0);
+        let mut s = ObservedSession::blank("", harness, sid, None, 0);
         s.transcript_path = text("transcript_path").map(str::to_owned);
         let (_, meta) = self.sources.worker(&s, agent).ok()?;
-        // Without a type the file was not there or not whole.
-        meta.agent_type?;
-        Some(json!({"harness": "claude", "session_id": sid, "agent_id": meta.parent}))
+        // Without a type Claude Code's file was not there or not whole.
+        if harness == "claude" {
+            meta.agent_type?;
+        }
+        Some(json!({"harness": harness, "session_id": sid, "agent_id": meta.parent}))
     }
 
     /// What the own files of a session of this host say of it: nothing when they cannot
@@ -1087,8 +1130,17 @@ impl Reader {
     ) -> io::Result<Vec<(u64, String)>> {
         let passed = coordinator.map(|name| format!("From {name}:"));
         let mut out = Vec::new();
-        for line in BufReader::new(self.sources.open(s, None)?).split(b'\n') {
-            let Ok(row) = serde_json::from_slice::<Value>(&line?) else {
+        let mut input = BufReader::new(self.sources.open(s, None)?);
+        let mut buf = Vec::new();
+        loop {
+            let n = index::record(&mut input, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if n > index::RECORD_MAX {
+                continue;
+            }
+            let Ok(row) = serde_json::from_slice::<Value>(&buf) else {
                 continue;
             };
             let blocks = record::blocks(&row);
@@ -1130,23 +1182,24 @@ impl Reader {
                 Some((meta.name.clone().or(omp.flatten())?, meta))
             });
         let Some((name, meta)) = own else {
-            return matches!(&*s.harness, "claude" | "omp") && s.counts.events <= 1;
+            return matches!(&*s.harness, "claude" | "codex" | "omp") && s.counts.events <= 1;
         };
         registry.entitle(id, &name, true, meta.agent_type);
-        if s.harness == "claude" {
+        if s.harness != "omp" {
             registry.place(id, meta.parent.as_deref());
         }
         false
     }
 
-    fn head(
-        &self,
-        registry: &Registry,
-        session: &ObservedSession,
-        root: &str,
-        agent: Option<&str>,
-        index: &Index,
-    ) -> Head {
+    fn head(&self, registry: &Registry, at: &Reading) -> Head {
+        let Reading {
+            index,
+            session,
+            root,
+            agent,
+            sources,
+            ..
+        } = *at;
         let top = id_of(root);
         let told = |s: &ObservedSession| {
             let state = serde_json::to_value(s.state).ok()?;
@@ -1173,7 +1226,7 @@ impl Reader {
         if let Some(own) = &own {
             (head.number, head.spoken) = (own.number.clone(), own.spoken.clone());
         }
-        let look = self.sources.worker(session, agent).ok();
+        let look = sources.worker(session, agent).ok();
         let meta = look.as_ref().map(|(_, meta)| meta);
         head.name = (meta.and_then(|m| m.name.clone()))
             .or_else(|| index::title(&session.harness, agent, &look.as_ref()?.0))
@@ -1184,7 +1237,7 @@ impl Reader {
         // Its files know better than the last event whether it is done.
         head.state = look.as_ref().and_then(|(file, meta)| {
             let (len, modified) = extent(file).ok()?;
-            let returned = |run| self.sources.returned(session, run).contains(agent);
+            let returned = |run| sources.returned(session, run).contains(agent);
             let stopped = || {
                 let end = files::part(file, len, index::END_BYTES, true).ok()?;
                 record::latest(&end).map(|(_, stopped)| stopped)
@@ -1200,7 +1253,7 @@ impl Reader {
         // The metadata names only the agent that started it, so climb.
         let mut up = meta.and_then(|m| m.parent.clone());
         while let Some(id) = up.take().filter(|_| head.trail.len() < 16) {
-            let Ok((_, meta)) = self.sources.worker(session, &id) else {
+            let Ok((_, meta)) = sources.worker(session, &id) else {
                 break;
             };
             head.trail.push(Step {

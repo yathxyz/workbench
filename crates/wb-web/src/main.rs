@@ -214,7 +214,8 @@ impl Drop for Socket {
 const FEED_CAPACITY: usize = 1024;
 /// Time from SIGTERM until the process exits whatever is left.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-const USAGE: &str = "usage: wb-web --config PATH [--local] [--listen-stdin]";
+const USAGE: &str =
+    "usage: wb-web --config PATH [--local] [--listen-stdin] | wb-web send HARNESS SESSION";
 
 fn arguments() -> Option<(PathBuf, bool, bool)> {
     let mut args = std::env::args_os().skip(1);
@@ -234,8 +235,12 @@ fn arguments() -> Option<(PathBuf, bool, bool)> {
     Some((config, local, inherited))
 }
 
+fn main() -> ExitCode {
+    tree::send::command().unwrap_or_else(serve)
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn serve() -> ExitCode {
     let Some((config, local, inherited)) = arguments() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -319,6 +324,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         .transpose()?;
     let (stop, shutdown) = watch::channel(false);
     let brain = cfg.brain.as_ref().map(brain::Brain::new);
+    let afar = tree::Afar::new(&cfg.state_dir, std::mem::take(&mut cfg.read_commands));
     let app = Arc::new(App {
         cfg,
         floor,
@@ -329,7 +335,7 @@ async fn run(config: &Path, local: bool, inherited: bool) -> Result<()> {
         feed,
         observed,
         steer: Steer::default(),
-        trees: tree::Reader::local(),
+        trees: tree::Reader::new(afar),
         numbers,
         tasks: title::Tasks::default(),
         git_metadata: git_metadata::Cache::default(),

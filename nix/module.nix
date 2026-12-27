@@ -174,6 +174,10 @@ let
       editSocket = edit.socket;
       edwinWebRoot = edit.webRoot;
     }
+    # Only when set, so that a wb-web that does not know the key starts too.
+    // lib.optionalAttrs (cfg.readCommands != { }) {
+      inherit (cfg) readCommands;
+    }
     // lib.optionalAttrs brainEnabled {
       brain = {
         inherit (cfg.brain) url;
@@ -488,6 +492,24 @@ in
         Command that opens an observed agent's existing terminal. The absolute path must match
         ^/[A-Za-z0-9._/+-]+$. It gets one argument, host:claude:id or host:tmux:pane:socket,
         and carries the terminal over stdio. Closing it must leave the agent running.
+      '';
+    };
+
+    readCommands = mkOption {
+      type = types.attrsOf (types.nonEmptyListOf types.str);
+      default = { };
+      example = lib.literalExpression ''
+        {
+          laptop = [ "/run/current-system/sw/bin/ssh" "-T" "-C" "-oBatchMode=yes" "alice@198.51.100.7" "workbench-agent" "read" ];
+        }
+      '';
+      description = ''
+        For other hosts, by name (which must differ from host), the command that sends the files of an
+        agent session that runs there, so that its history opens here. wb-web runs it as
+        services.workbench.user with a harness and a session's ID added, while somebody reads the session.
+        It must run wb-web send HARNESS SESSION on that host as the user whose sessions they are, and carry
+        its standard input and output. The first argument is an absolute stable path. What is read is kept
+        under .local/state/workbench/web/afar in the user's home, at most 2 GiB.
       '';
     };
 
@@ -898,6 +920,14 @@ in
           h: lib.hasPrefix "/" (lib.head h.argv) && lib.all isName (lib.attrNames h.agents)
         ) (lib.attrValues cfg.hosts);
         message = "services.workbench.hosts.<name>: argv[0] must be absolute and agent names must match ^[a-z0-9-]{1,32}$.";
+      }
+      {
+        assertion = lib.all (n: isHostName n && n != cfg.host) (lib.attrNames cfg.readCommands);
+        message = "services.workbench.readCommands: names must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ and differ from host.";
+      }
+      {
+        assertion = lib.all (argv: lib.hasPrefix "/" (lib.head argv)) (lib.attrValues cfg.readCommands);
+        message = "services.workbench.readCommands.<name>: the first argument must be absolute.";
       }
       {
         assertion = lib.all isName (lib.attrNames cfg.shells);

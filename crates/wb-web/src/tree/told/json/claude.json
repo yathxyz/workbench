@@ -435,7 +435,7 @@
         "parent": 17,
         "kind": "note",
         "label": "Context",
-        "summary": "<system-reminder> <tools-used-before-summary>Write</tools-used-before-summary> </system-reminder>",
+        "summary": "System reminder: Tools used before summary: Write",
         "body": true,
         "children": 0,
         "errors": 0,
@@ -511,7 +511,7 @@
         "parent": 17,
         "kind": "note",
         "label": "Context",
-        "summary": "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later mess…",
+        "summary": "Local command caveat: The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later mess…",
         "body": true,
         "children": 0,
         "errors": 0,
@@ -832,6 +832,12 @@
     "8": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",
@@ -846,6 +852,12 @@
     "9": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",
@@ -880,6 +892,12 @@
     "12": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",
@@ -894,6 +912,12 @@
     "13": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",

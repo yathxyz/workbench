@@ -3,7 +3,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::Kind;
-use super::record::{Block, REFUSED, blocks, near, placed, purpose, selected, typed, unwrapped};
+use super::codex;
+use super::record::{
+    Block, PURPOSE, REFUSED, blocks, near, placed, purpose, selected, typed, unwrapped,
+};
 
 /// The longest text of an answer. The rest is asked for by the name of its field.
 const TEXT_BYTES: usize = 64 << 10;
@@ -45,7 +48,7 @@ pub(super) struct Entry {
     pub task: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
-    /// The fields of a call that has none of the above, by name.
+    /// The fields of a call that no other field of the entry stands for, by name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -94,8 +97,10 @@ impl Entry {
         // A result says what was changed, the call only what was asked for.
         if !result.changes.is_empty() {
             self.changes = result.changes;
-            self.args.clear();
+            self.args.retain(|(name, _)| !EDITS.contains(&&**name));
         }
+        // Code can put a command together that no one could read from it.
+        self.command = result.command.or(self.command.take());
         self.from = result.from.or(self.from);
         self.to = result.to.or(self.to);
         match (&mut self.output, result.output) {
@@ -195,6 +200,9 @@ fn page(text: &str, from: usize) -> Option<(String, Option<usize>)> {
 
 /// What the block `nth` of a record says.
 pub(super) fn of(row: &Value, nth: usize) -> Option<Entry> {
+    if row["payload"].is_object() {
+        return codex::entry(row, nth);
+    }
     let block = blocks(row).into_iter().nth(nth)?;
     Some(match block.kind {
         Kind::Tool => call(&block),
@@ -219,6 +227,19 @@ fn input(call: &Value) -> &Value {
     call.get("input").unwrap_or(&call["arguments"])
 }
 
+/// The input fields that `changes` stands for.
+const EDITS: [&str; 9] = [
+    "file_path",
+    "notebook_path",
+    "path",
+    "content",
+    "old_string",
+    "new_string",
+    "new_source",
+    "edits",
+    "input",
+];
+
 fn call(block: &Block) -> Entry {
     let input = input(block.source);
     let mut entry = Entry {
@@ -227,77 +248,100 @@ fn call(block: &Block) -> Entry {
         purpose: purpose(block.source, input).map(str::to_owned),
         ..Entry::default()
     };
-    if let Some(command) = input["command"]
-        .as_str()
-        .filter(|_| block.does != Some("other"))
-    {
-        let command = unwrapped(command);
-        let (dir, rest) = placed(&command);
-        entry.command = Some(rest.to_owned());
-        entry.directory = dir.or_else(|| owned(&input["cwd"]));
-        return entry;
-    }
+    let mut taken = Vec::new();
+    let mut take = |fields: &[&'static str]| {
+        let field = fields.iter().find(|f| owned(&input[f]).is_some())?;
+        taken.push(*field);
+        owned(&input[field])
+    };
     match block.does {
-        Some("run") => entry.command = owned(&input["code"]),
+        Some("other") => {}
+        _ if input["command"].is_string() => {
+            let command = take(&["command"]).unwrap_or_default();
+            let command = unwrapped(&command);
+            let (dir, rest) = placed(&command);
+            entry.command = Some(rest.to_owned());
+            entry.directory = dir.or_else(|| take(&["cwd"]));
+        }
+        Some("run") => entry.command = take(&["code"]),
         Some("read") => {
-            entry.path = first(input, &["file_path", "notebook_path"]);
+            entry.path = take(&["file_path", "notebook_path"]);
             entry.from = input["offset"].as_u64();
             let count = input["limit"].as_u64();
             entry.to = count.and_then(|n| last(entry.from.unwrap_or(1), n));
-            if let Some(path) = input["path"].as_str() {
-                let (path, from, to) = selected(path);
-                (entry.path, entry.from, entry.to) = (Some(path.to_owned()), from, to);
+            if let Some(path) = take(&["path"]) {
+                let (path, from, to) = selected(&path);
+                entry.path = Some(path.to_owned());
+                entry.from = from.or(entry.from);
+                entry.to = to.or(entry.to);
             }
+            taken.extend(["offset", "limit"].iter().filter(|f| input[f].is_u64()));
         }
         Some("search") => {
-            entry.query = first(input, &["pattern", "query"]);
-            entry.path = owned(&input["path"]);
+            entry.query = take(&["pattern", "query"]);
+            entry.path = take(&["path"]);
             // omp gives a glob as the path.
             if entry.query.is_none() {
                 entry.query = entry.path.take();
             }
         }
         Some("web") => {
-            entry.url = first(input, &["url", "path"]);
-            entry.query = owned(&input["query"]);
+            entry.url = take(&["url", "path"]);
+            entry.query = take(&["query"]);
         }
         Some("message") => {
-            let peer = input["path"].as_str().and_then(|p| p.split_once("://"));
-            entry.recipient = owned(&input["to"]).or_else(|| peer.map(|p| p.1.to_owned()));
-            entry.text = first(input, &["message", "content"]);
+            let peer = |p: String| Some(p.split_once("://")?.1.to_owned());
+            entry.recipient = take(&["to"]).or_else(|| take(&["path"]).and_then(peer));
+            entry.text = take(&["message", "content"]);
         }
         Some("helper") => {
-            entry.agent_type = first(input, &["subagent_type", "agent"]);
-            entry.task = first(input, &["prompt", "task"]);
+            entry.agent_type = take(&["subagent_type", "agent"]);
+            entry.task = take(&["prompt", "task"]);
             if let Some(tasks) = input["tasks"].as_array() {
                 // omp can start several, with something that all are told first.
                 let each = tasks.iter().filter_map(|t| owned(&t["task"]));
-                let all: Vec<_> = owned(&input["context"]).into_iter().chain(each).collect();
+                let all: Vec<_> = take(&["context"]).into_iter().chain(each).collect();
                 entry.task = Some(all.join("\n\n"));
                 let types: Vec<_> = tasks.iter().filter_map(|t| owned(&t["agent"])).collect();
                 let same = types.first().filter(|a| types.iter().all(|b| b == *a));
-                entry.agent_type = same.cloned();
+                entry.agent_type = same.cloned().or(entry.agent_type);
+                taken.push("tasks");
             }
         }
-        Some("edit") => entry.changes = intended(block.source),
+        Some("edit") => {
+            entry.changes = intended(block.source);
+            if !entry.changes.is_empty() {
+                taken.extend(EDITS);
+            }
+        }
         _ => {}
     }
-    let said = [
-        &entry.command,
-        &entry.path,
-        &entry.query,
-        &entry.url,
-        &entry.recipient,
-        &entry.text,
-        &entry.task,
-    ];
-    if entry.changes.is_empty() && said.iter().all(|s| s.is_none()) {
-        let fields = input.as_object().into_iter().flatten();
-        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-        let rest = fields.filter(|(_, v)| entry.purpose.as_deref().is_none_or(|p| **v != p));
-        entry.args = rest.map(|(name, v)| (name.clone(), text(v))).collect();
-    }
+    let purpose = entry.purpose.as_deref();
+    let rest = input.as_object().into_iter().flatten().filter(|(name, v)| {
+        let name = name.as_str();
+        !taken.contains(&name) && !(PURPOSE.contains(&name) && v.as_str() == purpose)
+    });
+    entry.args = rest
+        .filter_map(|(name, v)| Some((name.clone(), given(v)?)))
+        .collect();
     entry
+}
+
+/// The value of an input field as text, unless it is empty.
+pub(super) fn given(value: &Value) -> Option<String> {
+    let empty = match value {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
+    };
+    let text = || {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    };
+    (!empty).then(text)
 }
 
 fn result(row: &Value, block: &Block) -> Entry {

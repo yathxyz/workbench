@@ -1,5 +1,7 @@
 //! Local transcript names come from untrusted reports, not from the tree query.
 
+mod pieces;
+
 use std::collections::HashSet;
 use std::env;
 use std::fs::File;
@@ -11,8 +13,10 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, fstat, openat};
 use serde_json::Value;
 
+use super::codex::Threads;
 use super::index::extent;
 use crate::observed::{OBS_TEXT_MAX, ObservedSession, excerpt, valid_session_id};
+pub(super) use pieces::{PIECES_MAX, belongs};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_DEPTH: usize = 32;
@@ -23,7 +27,7 @@ const MAX_JOURNAL: u64 = 16 << 20;
 const TITLE_TAIL: usize = 256 << 10;
 const TITLE_HEAD: usize = 4 << 10;
 
-/// What the files beside a worker's transcript say of it. omp writes none.
+/// What the files of a worker say of it beside its history. omp writes none.
 #[derive(Default)]
 pub(super) struct Meta {
     pub name: Option<String>,
@@ -41,6 +45,7 @@ pub(super) struct Meta {
 pub(super) struct Sources {
     claude: PathBuf,
     omp: PathBuf,
+    codex: Threads,
 }
 
 impl Sources {
@@ -48,6 +53,7 @@ impl Sources {
         Self {
             claude: home.join(".claude/projects"),
             omp: home.join(".omp/agent/sessions"),
+            codex: Threads::new(home.join(".codex")),
         }
     }
 
@@ -59,15 +65,28 @@ impl Sources {
         if let Some(config) = env::var_os("PI_CODING_AGENT_DIR") {
             sources.omp = Path::new(&config).join("sessions");
         }
+        if let Some(home) = env::var_os("CODEX_HOME") {
+            sources.codex = Threads::new(home.into());
+        }
         sources
     }
 
+    pub(super) fn knows(harness: &str) -> bool {
+        matches!(harness, "claude" | "omp" | "codex")
+    }
+
+    /// The folder in which a harness keeps its sessions.
+    fn base(&self, harness: &str) -> io::Result<&Path> {
+        match harness {
+            "claude" => Ok(&self.claude),
+            "omp" => Ok(&self.omp),
+            "codex" => Ok(self.codex.home()),
+            _ => Err(denied()),
+        }
+    }
+
     fn locate<'a>(&self, session: &'a ObservedSession) -> io::Result<Location<'a>> {
-        let base = match session.harness.as_str() {
-            "claude" => &self.claude,
-            "omp" => &self.omp,
-            _ => return Err(denied()),
-        };
+        let base = self.base(&session.harness)?;
         let path = session.transcript_path.as_deref().ok_or_else(denied)?;
         if !base.is_absolute() || path.len() > OBS_TEXT_MAX || !valid_id(&session.session_id) {
             return Err(denied());
@@ -78,19 +97,8 @@ impl Sources {
             .and_then(|s| s.strip_prefix('/'))
             .ok_or_else(denied)?;
         let (stem, agent) = layout(relative, session).ok_or_else(denied)?;
-        let slash = openat(
-            CWD,
-            "/",
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        let root = walk(
-            &slash,
-            base.strip_prefix("/").map_err(|_| denied())?,
-            OFlags::PATH | OFlags::DIRECTORY,
-        )?;
         Ok(Location {
-            root,
+            root: Place::at(base)?,
             file: Path::new(relative),
             stem: Path::new(stem),
             agent,
@@ -98,9 +106,14 @@ impl Sources {
     }
 
     pub(super) fn open(&self, session: &ObservedSession, agent: Option<&str>) -> io::Result<File> {
+        if session.harness == "codex" {
+            return self.codex.open(session, agent);
+        }
         let location = self.locate(session)?;
         let pinned = match (location.agent, agent) {
-            (registered, requested) if registered == requested => location.pin(location.file)?,
+            (registered, requested) if registered == requested => {
+                location.root.pin(location.file)?
+            }
             (None, Some(id)) if valid_id(id) => location.child(id, session.harness == "claude")?.1,
             _ => return Err(denied()),
         };
@@ -109,6 +122,9 @@ impl Sources {
 
     /// The title a session's own transcript gives it, and whether its owner chose it.
     pub(super) fn title(&self, session: &ObservedSession) -> Option<(String, bool)> {
+        if session.harness == "codex" {
+            return self.codex.title(&session.session_id);
+        }
         let file = self.open(session, None).ok()?;
         let len = file.metadata().ok()?.len();
         match session.harness.as_str() {
@@ -138,7 +154,7 @@ impl Sources {
             path.push("workflows");
             path.push(run);
         }
-        let Ok(entries) = location.entries(&path) else {
+        let Ok(entries) = location.root.entries(&path) else {
             return (ids, true);
         };
         for (n, entry) in entries.flatten().enumerate() {
@@ -153,7 +169,7 @@ impl Sources {
                     return (ids, false);
                 }
                 path.push(name);
-                if location.pin(&path).is_ok() {
+                if location.root.pin(&path).is_ok() {
                     ids.push(id.to_owned());
                 }
                 path.pop();
@@ -166,13 +182,16 @@ impl Sources {
     /// A worker's transcript, whichever of the session's agents started it, and its metadata.
     /// Claude Code writes that at the start; the call's own result can be hours away.
     pub(super) fn worker(&self, session: &ObservedSession, id: &str) -> io::Result<(File, Meta)> {
+        if session.harness == "codex" {
+            return self.codex.worker(session, id);
+        }
         let location = self.locate(session)?;
         if !valid_id(id) {
             return Err(denied());
         }
         let (path, pinned) = location.child(id, session.harness == "claude")?;
         let mut meta = Meta::default();
-        if let Ok(file) = location.pin(&path.with_extension("meta.json"))
+        if let Ok(file) = location.root.pin(&path.with_extension("meta.json"))
             && let Ok(m) = serde_json::from_reader::<_, Value>(reopen(&file)?.take(MAX_META))
         {
             let noted = extent(&file).map_or(0, |(_, at)| at);
@@ -201,6 +220,7 @@ impl Sources {
         };
         let path = location.stem.join("subagents/workflows").join(run);
         let journal = location
+            .root
             .pin(&path.join("journal.jsonl"))
             .and_then(|f| reopen(&f));
         if let Ok(file) = journal {
@@ -260,7 +280,7 @@ fn omp_title(head: &[u8]) -> Option<(String, bool)> {
 }
 
 /// A title that says something, on one line.
-fn said(title: &Value) -> Option<String> {
+pub(super) fn said(title: &Value) -> Option<String> {
     let line = title
         .as_str()?
         .lines()
@@ -278,11 +298,11 @@ pub(super) fn part(file: &File, len: u64, max: usize, last: bool) -> io::Result<
 }
 
 /// Opens the checked inode, never the (possibly replaced) directory entry.
-fn reopen(pinned: &File) -> io::Result<File> {
+pub(super) fn reopen(pinned: &File) -> io::Result<File> {
     File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
 }
 
-fn denied() -> io::Error {
+pub(super) fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
@@ -345,8 +365,11 @@ fn layout<'a>(path: &'a str, session: &ObservedSession) -> Option<(&'a str, Opti
     Some((stem, Some(id)))
 }
 
+/// A folder of transcripts, held open.
+pub(super) struct Place(OwnedFd);
+
 struct Location<'a> {
-    root: OwnedFd,
+    root: Place,
     file: &'a Path,
     stem: &'a Path,
     agent: Option<&'a str>,
@@ -376,22 +399,43 @@ fn walk(root: &OwnedFd, path: &Path, flags: OFlags) -> io::Result<OwnedFd> {
     dir.ok_or_else(denied)
 }
 
-impl Location<'_> {
+impl From<Place> for OwnedFd {
+    fn from(place: Place) -> Self {
+        place.0
+    }
+}
+
+impl Place {
+    pub fn at(base: &Path) -> io::Result<Self> {
+        let slash = openat(
+            CWD,
+            "/",
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let root = walk(
+            &slash,
+            base.strip_prefix("/").map_err(|_| denied())?,
+            OFlags::PATH | OFlags::DIRECTORY,
+        )?;
+        Ok(Self(root))
+    }
+
     fn resolve(&self, path: &Path, flags: OFlags) -> io::Result<OwnedFd> {
-        let fd = walk(&self.root, path, flags)?;
-        if fstat(&fd)?.st_dev != fstat(&self.root)?.st_dev {
+        let fd = walk(&self.0, path, flags)?;
+        if fstat(&fd)?.st_dev != fstat(&self.0)?.st_dev {
             return Err(denied());
         }
         Ok(fd)
     }
 
-    fn entries(&self, path: &Path) -> io::Result<Dir> {
+    pub fn entries(&self, path: &Path) -> io::Result<Dir> {
         Ok(Dir::new(
             self.resolve(path, OFlags::RDONLY | OFlags::DIRECTORY)?,
         )?)
     }
 
-    fn pin(&self, path: &Path) -> io::Result<File> {
+    pub fn pin(&self, path: &Path) -> io::Result<File> {
         // O_PATH doesn't open a device or wait on a FIFO, even during a rename race.
         let file = File::from(self.resolve(path, OFlags::PATH)?);
         let meta = file.metadata()?;
@@ -400,10 +444,12 @@ impl Location<'_> {
         }
         Ok(file)
     }
+}
 
+impl Location<'_> {
     fn candidate(&self, dir: &Path, name: &str) -> io::Result<Option<(PathBuf, File)>> {
         let path = dir.join(name);
-        match self.pin(&path) {
+        match self.root.pin(&path) {
             Ok(file) => Ok(Some((path, file))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -442,7 +488,7 @@ impl Location<'_> {
         left: &mut usize,
         found: &mut Option<(PathBuf, File)>,
     ) -> io::Result<()> {
-        let entries = match self.entries(dir) {
+        let entries = match self.root.entries(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
@@ -460,7 +506,10 @@ impl Location<'_> {
             }
             dir.push(part);
             if entry.file_type() == FileType::Unknown
-                && self.resolve(dir, OFlags::PATH | OFlags::DIRECTORY).is_err()
+                && self
+                    .root
+                    .resolve(dir, OFlags::PATH | OFlags::DIRECTORY)
+                    .is_err()
             {
                 dir.pop();
                 continue;

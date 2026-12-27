@@ -1225,7 +1225,8 @@ See [Running Workbench](running.md) for the foreground launcher.
   - `editSocket` is present and not absolute, or 108 bytes or longer;
   - `edwinWebRoot` is present and not absolute, or it is present and `webRoot` has an `edwin/` of its own;
   - a `refusePaths` entry is neither absolute nor `~` or `~/…`;
-  - `attachCommand` is present, non-null and does not match `^/[A-Za-z0-9._/+-]+$`.
+  - `attachCommand` is present, non-null and does not match `^/[A-Za-z0-9._/+-]+$`;
+  - a name in `readCommands` does not match the pattern of `host` or is `host`, or its list is empty, does not begin with an absolute path or contains NUL.
 - `editSocket` absent or `null` means no edwind: the notes endpoints return 503, `sample` stays off and `/edit` closes with 1013 (edwind spec R15.5). With it, wb-web keeps one connection to edwind open (`kind: "web"`, reconnecting with backoff) for the notes endpoints, `sample`, `/api/status`'s `edit` block and `/api/info`'s `editUp`, and opens one more per `/edit` WebSocket (§3.3.1).
 - `edwinWebRoot` (optional; Nix writes `services.workbench.edit.webRoot`) is edwin-web, loaded like `webRoot` and served under `/edwin/`: the console page, the frame runtime and its Scheme. It is the edwin-web of the Edwin whose edwind is on `editSocket`, so frames and daemon come from one build; `workbench-web` carries no Edwin of its own.
 - There is no `frames` key (gone with F-A39, edwind spec R9.21), and an old `web.json` that has one is refused as an unknown key: `/api/info` reports `edit: true` whenever `editSocket` is set, and `/edit` relays whenever it is set.
@@ -1237,10 +1238,12 @@ See [Running Workbench](running.md) for the foreground launcher.
 - `coordinator` (optional, a name) is the session that coordinates the others and passes on what the owner said to it (F-A57). Without it only what the owner typed in a session counts as theirs.
 - `coordinatorUnit` (optional) is the systemd unit that only this session runs in, where it is told of stalled agents (F-A60). Without it nobody is told.
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
+- `readCommands` (optional; Nix writes `services.workbench.readCommands` when it is not empty) has for other hosts, by name, the argument list of the command that sends a session's files from there (§3.8.3).
+  Deploy a wb-web that understands the key before enabling it.
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
 - There is no `sample` key: the model backend and its key file are edwind's (`services.edwind.models`, edwind spec R15.6). A config that still carries `sample` fails to load, as any unknown key does.
 - For the unit counts in `/api/status`, the web runs `systemctl list-units --output=json --no-pager --plain`. It inherits the web service's environment, overriding `SYSTEMD_COLORS` with `0` and `SYSTEMD_PAGER` with the empty string.
-- The web never spawns long-lived children.
+- The web spawns no long-lived children, except the commands of `readCommands` while somebody reads a session (§3.8.3).
 - There is **no `tmuxSocket`**.
 
 #### 3.7.2 `/etc/workbench/hub.json` (read at startup only; the hub never re-reads it)
@@ -1926,13 +1929,65 @@ A session has a short permanent number, as in a slip box: a main session a whole
 **Reading a reported session.**
 `GET /v1/observed/{id}/tree` takes the observed `id` (not a path or harness session ID).
 The authenticated board serves the same query at `GET /api/observed/{id}/tree`.
-Only local Claude Code and omp records with a registered transcript in the harness's session directory can supply history.
-The default roots are `$HOME/.claude/projects` and `$HOME/.omp/agent/sessions` of wb-web; `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` override their respective parent directories.
+Only Claude Code, omp and Codex sessions can supply history: those of this host with a registered transcript in the harness's session directory, and those of a host in `readCommands`.
+The default roots are `$HOME/.claude/projects`, `$HOME/.omp/agent/sessions` and `$HOME/.codex/sessions` of wb-web; `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME` override their respective parent directories.
 The root filename must match the registration; child IDs select only files of that session, including Claude Workflow workers.
 Links, special files, ambiguous child names and escapes from the directory are refused.
-Remote, missing and unreadable histories give the observed tail with a `notice`, never a different agent's history.
+Missing and unreadable histories give the observed tail with a `notice`, never a different agent's history, and so do those of a host without a command in `readCommands`.
 A caller can read command lines and output here; neither MCP tool gains access to this reader.
 This is a reader, not attach, resume or rewind; `POST …/fork` below starts another session.
+
+**A session of another host.**
+For a session of a host in `readCommands` the web runs that command with the harness (`claude`, `omp` or `codex`) and the session's ID added, without a shell, and reads what it sends into a cache.
+The command must run `wb-web send HARNESS SESSION` on the other host.
+That program serves nothing: it finds the session by its ID below the harness's own directory, sends its files on standard output, then looks once a second for what was added.
+It ends when its standard input closes.
+- No path goes to the other host.
+  The ID must match the pattern of session IDs, may not begin with `-`, and must name one transcript; an ID that two project directories have is refused.
+- The sender sends the transcript first, then only what the reader reads: transcripts of the session's workers, for Claude Code also their `.meta.json` and the `journal.jsonl` of a workflow.
+  Of omp's directory for a session it leaves out `changes.jsonl`, which is no transcript.
+  A Codex helper is a thread in a file of its own: the sender takes those whose first record names this session or a thread of it, which began after the session and at most a day after its last record.
+  Before it sends from such a file it reads that record again from the open file, and sends nothing when it says something else than before.
+  Each must be a regular file with one name, on the file system of its directory, owned by the user that the sender runs as, and reached without a link.
+- The web first writes one line, an object that has for each path in the cache its length, time and the SHA-256 of its first 4 KiB and last 64 KiB.
+  The sender writes frames, each one line of JSON (at most 16 KiB): `{"part":{path,offset,length,modified,anew}}` with `length` bytes after it (at most 1 MiB), `{"gone":PATH}`, `"ready"` when all that was there has been sent, `"alive"` every 10 s, and `"missing"`.
+  It sends only what follows the length that the cache has.
+  A file that is another one, is shorter, or differs in those parts starts again; of an omp transcript whose first record was rewritten in place, only the first 4 KiB are sent again.
+  A change in the middle of a file that grew at the same time is not noticed.
+- The web takes what comes as from an enemy.
+  A path must be one that a transcript of this session, or a file beside it, can have (for Codex that of any thread: the reader asks the file whose it is), no component on the way may be a link, and a part must not leave a hole.
+  A session may have 16384 files and directories; the cache holds at most 2 GiB, and the sessions that were not read for longest leave it whole, never one that is being read.
+  Anything else that comes ends the connection.
+- The cache is `stateDir/afar/HOST/HARNESS/SESSION`, with mode 0700 and files of mode 0600.
+  At its start the web removes what it has of hosts that are not in `readCommands`.
+- There is one connection for a session, however many read it, and at most four; the one that nobody asked about for longest, and for at least 10 s, makes room.
+  It ends a minute after the last question, or after 40 s without a word from the other side.
+  To end it the web closes the command's standard input, and after 2 s signals its process group.
+  A connection that was lost is tried again after 10 s, one that was refused after a minute, only while somebody asks.
+- A question waits at most 1.5 s, and only for a session of which nothing is here.
+  `notice` says that the history is on its way, that the machine cannot be reached, or that the history cannot be read whole; the last two show what was read before.
+- Such a session cannot be forked from its history here.
+
+**How Codex's files are read.** The tree has the same form for every harness; this is what Codex writes otherwise.
+Tried with Codex 0.179.0; the forms that older versions wrote are read too, and rows and record types were counted over real sessions of 0.137 to 0.162.
+- The file of a thread is `sessions/YYYY/MM/DD/rollout-TIME-ID.jsonl` below Codex's folder, or in `archived_sessions` once the thread was archived.
+  The reported path must have this form; without one, or when nothing lies there any more, the file is looked for by its ID, on the day that the ID names and those beside it.
+  A `.jsonl.zst` is not read.
+- A helper is a thread with a file of its own, and is accepted only when its first record leads up to the session.
+  Its name is the last part of its `agent_path`, else its nickname, and its type is its role.
+  Its file begins with a copy of its parent's history, which has no rows.
+- The records have no parents, so the order of the file is the order of the history, and there are no branches.
+- Codex runs its tools from code in JavaScript, in a call named `exec`.
+  Each tool that the code calls by name is a call of its own, there from the moment that the code is written; nothing runs the code to find them.
+  Code that calls none by name is one call `exec`.
+  What Codex then tells of a command or an edit is the result of the first open call with the same words, and else a call with its result.
+- One thing stands in the file several times, for the model and for a program that shows it, and has one row.
+- A command fails by its exit code, as Codex says of the code around it that it was completed.
+- A command that ran on after an interruption stays `stopped`, whatever is told of its end later.
+- Codex marks no steps: one starts with the first thing that the agent says or calls after a result or a prompt.
+- The summary of a compaction is saved in readable words only when it was not made by OpenAI's own servers; else the row has no more text than "Compacted".
+- The task of a helper and the messages to it can be saved only for the model; then the name of the task is what is shown, and never the encrypted text.
+- `?context=` is not worked out for Codex: `unknown` and `fork` say so.
 
 - With no query, open at the end. `?around=42` centers on a node, and `?node=KEY` on the one with that `key`; `target` is null and the page is the end when there is none. `?children=42&after=59` lists direct children with IDs greater than 59; omit `after` for the first page and use `children=0` for roots.
 - `?jump=first`, `?jump=last` and `?jump=message` select the beginning, end and last conversational message. `?jump=question&direction=next&from=42` finds the next owner prompt, excluding the starting node. Substitute `error` or `edit`, or `direction=prev` to go backwards. Without `from`, start outside the corresponding end.
@@ -1985,7 +2040,7 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
   `stopped` means that an interruption cut the call or that the owner refused it: this is no error and counts in neither `errors` nor `failed`.
   A worker is `done` by its metadata, its workflow's journal or omp's stop reason, else `running` while its file was written in the last hour; it is absent when neither is known, as nothing records that a worker was killed.
   A message can set a worker that was `done` to `running` again.
-  A worker's `summary` is its description, else its call's, else the start of its task, else its ID; `label` is its type and `doing` is as above.
+  A worker's `summary` is its description, else that of the call when it started no other, else the start of its task (for omp after its ID), else its ID; `label` is its type and `doing` is as above.
 - `?since=REV` returns new rows, updated ancestor summaries, and in `ancestors` the workers that changed, empty if unchanged. On `reset:true` the response is a fresh end page instead; discard stale IDs and cached bodies. A replacement, index eviction or gap larger than one page can require this. Percent-encode all parameter values.
 - `body:true` means that `summary` is not the whole text; for a call the whole is its command, or its input as `name: value` lines. `?body=42&revision=REV` returns `{text,next}` with at most 16 KiB of text. Repeat with `&offset=NEXT` (a UTF-8 byte position) until `next` is null. A stale body revision gives 409; request a fresh page. Invalid query combinations give 400.
 - `?entry=42&revision=REV` returns every word of an entry in fields, without what the harness wrapped around them; a stale revision is 409.
@@ -1994,12 +2049,13 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
   `run` has `command` and `directory?`; `read` has `path`, `from?` and `to?`; `search` has `query` and `path?`; `web` has `url` or `query`; `message` has `recipient` and `text`.
   `edit` has `changes`, a list of `{path,how,was?,diff}`, where `how` is `new`, `changed`, `deleted` or `moved`, and each line of `diff` begins with `+`, `-` or a blank; a line ` …` stands for lines that are left out.
   `helper` has `task`, `type?` and `workers`, the rows of the workers it started.
-  Everything else that a call was given is in `args`, a list of `[name,value]`.
+  Everything else that a call was given is in `args`, a list of `[name,value]`, but for what is empty.
   `output` is `{text,exit?,seconds?}`, and is absent without a result or when the result has only words for the agent.
   A text ends at 64 KiB with `next` beside it, which in `args` is the third value.
   `&field=NAME&offset=NEXT` goes on with it as `{text,next}`, where NAME is `text`, `command`, `task`, `query`, `output`, `changes.N` or `args.N`, with N counted from 0.
 - `?raw=42&revision=REV` returns the stored JSON behind a row in the same `{text,next}`, with the same bound, paging and 409 as `body`.
   The text is JSONL, byte for byte as in the transcript: the record's line, and for a call the lines of its results after it.
+  What the harness encrypted is in it as it is stored.
   A worker gives the lines of the call that started it.
   Rows that share a record give the same line; a gap, a skipped record and the observed tail give an empty text.
   A line can hold metadata that no row shows.
@@ -2022,7 +2078,7 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
 - `does` is what a call does: `read`, `search`, `edit`, `run`, `web`, `message`, `helper` or `other`.
   Use it to sum up a finished step, so that every client counts alike.
   A shell command counts as `read` or `search` only when it certainly does nothing else; every other command is `run`.
-  It comes from the response's `message.id` in Claude Code, which stores one response as several records, and is one record in omp.
+  It comes from the response's `message.id` in Claude Code, which stores one response as several records, is one record in omp, and is told from the order in Codex.
 - Only newline-terminated records count. A record over 16 MiB or malformed JSON is a visible gap. Only message records, prompts queued during a turn and compactions are shown; Claude Code's log of its API requests in the same file is not. History is indexed incrementally; replacing or shortening the file starts a new index. A branch is evidence from the stored predecessor links, not a claim about a harness's in-memory active leaf.
 
 **Forking a reported session at a point: what each harness can do.**
@@ -2043,7 +2099,7 @@ A fork copies the conversation up to an entry into a new session; no harness put
   Its RPC mode has `fork {entryId}`, but the process must first open the session (`switch_session`), and that appends a `session_activation` record to the original, which must not change.
   It would take a copy of the file, a second program in the hub and a load of the result.
 - *Codex* (`codex-acp` 2.16.0): its `session/fork` cuts at the end of a turn only (read in its source, not tried).
-  Workbench reads no Codex history, so there is no entry to choose.
+  So an entry of Workbench's tree names no place where it could cut, except at the end of a turn.
 - *A helper's transcript*: a subagent has no session of its own, so nothing can resume or fork it.
   What can be forked is the session that started it, at the call that did; `trail` and `parent` lead there.
 
