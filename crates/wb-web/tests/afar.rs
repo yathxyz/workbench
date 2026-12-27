@@ -183,6 +183,10 @@ async fn a_session_of_another_machine_reads_like_one_of_this() {
     for part in ["total", "nodes", "ancestors"] {
         assert_eq!(page[part], same[part], "{part}");
     }
+    let search = "?find=readme&in=all&limit=256";
+    let (far_hits, near_hits) = (m.tree(&far, search).await, m.tree(&near, search).await);
+    assert!(!far_hits["hits"].as_array().unwrap().is_empty());
+    assert_eq!(far_hits["hits"], near_hits["hits"]);
     let helper = "?limit=256&agent=a4b88a2ef366b3dad";
     let (far_helper, near_helper) = (m.tree(&far, helper).await, m.tree(&near, helper).await);
     assert!(far_helper["total"].as_u64().unwrap() > 3);

@@ -49,7 +49,7 @@ pub(super) struct Link {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Location {
     pub start: u64,
-    len: usize,
+    pub len: usize,
     pub block: usize,
 }
 
@@ -743,10 +743,16 @@ impl Index {
         Ok(())
     }
 
-    fn stored(file: &File, loc: Location) -> io::Result<Value> {
+    pub fn stored(file: &File, loc: Location) -> io::Result<Value> {
         let mut buf = vec![0; loc.len];
         file.read_exact_at(&mut buf, loc.start)?;
         Ok(serde_json::from_slice(&buf)?)
+    }
+
+    /// Where the record of a row is, if it has one.
+    pub fn location(&self, id: usize) -> Option<Location> {
+        let loc = self.locations.get(id - 1).copied();
+        loc.filter(|loc| loc.len > 0)
     }
 
     /// Every word of a row: of a call with its results.

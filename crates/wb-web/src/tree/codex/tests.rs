@@ -4,10 +4,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::super::entry::of as entry;
 use super::super::tests::Fixture;
 use super::super::told::told;
 use super::super::{Kind, record};
-use super::entry;
 
 const TOP: &str = "test";
 

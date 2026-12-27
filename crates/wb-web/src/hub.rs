@@ -260,6 +260,41 @@ impl HubConn {
         }
     }
 
+    /// Every session the hub knows now.
+    pub async fn list(&mut self) -> Result<Vec<Summary>, CallError> {
+        let list = HubRequest::List {
+            rid: 1,
+            stream: true,
+        };
+        self.snapshot(&list).await
+    }
+
+    /// The whole answer to `req`, a `list` or `watch` with the rid 1. Older hubs ignore
+    /// `stream` and send just the final reply. Each page of a large one has its own timeout.
+    async fn snapshot(&mut self, req: &HubRequest) -> Result<Vec<Summary>, CallError> {
+        self.send(req).await.map_err(|_| CallError::Unavailable)?;
+        let mut all = Vec::new();
+        loop {
+            let msg = timeout(REPLY_TIMEOUT, self.recv_mode(true)).await;
+            match msg.map_err(|_| CallError::Timeout)? {
+                Some(HubMessage::SessionsPage { rid: 1, sessions }) => all.extend(sessions),
+                Some(HubMessage::Ok { rid: 1, result }) => {
+                    let last: SessionsReply = serde_json::from_value(Value::Object(result))
+                        .map_err(|_| CallError::Unavailable)?;
+                    all.extend(last.sessions);
+                    return Ok(all);
+                }
+                Some(HubMessage::Err {
+                    rid: Some(1),
+                    code,
+                    message,
+                    ..
+                }) => return Err(CallError::Refused(code, message)),
+                _ => return Err(CallError::Unavailable),
+            }
+        }
+    }
+
     /// The next message, or `None` once the connection has ended. Lines that do not
     /// decode are skipped. Cancel safe.
     pub async fn recv(&mut self) -> Option<HubMessage> {
@@ -515,43 +550,16 @@ impl Control {
             rid: 1,
             stream: true,
         };
-        if conn.send(&request).await.is_err() {
-            return;
-        }
-        let mut snapshot = BTreeMap::new();
-        // Older hubs ignore `stream` and send just the final reply. Do not publish
-        // a partial map, and give each page its own timeout on a large snapshot.
-        loop {
-            match timeout(REPLY_TIMEOUT, conn.recv_mode(true)).await {
-                Ok(Some(HubMessage::SessionsPage { rid: 1, sessions })) => {
-                    snapshot.extend(sessions.into_iter().map(|s| (s.sid.clone(), Arc::new(s))));
-                }
-                Ok(Some(HubMessage::Ok { rid: 1, result })) => {
-                    let Ok(SessionsReply { sessions }) =
-                        serde_json::from_value::<SessionsReply>(Value::Object(result))
-                    else {
-                        tracing::warn!("undecodable watch reply");
-                        return;
-                    };
-                    snapshot.extend(sessions.into_iter().map(|s| (s.sid.clone(), Arc::new(s))));
-                    break;
-                }
-                Ok(Some(HubMessage::Err {
-                    rid: Some(1),
-                    code,
-                    message,
-                    ..
-                })) => {
-                    tracing::warn!(?code, %message, "the hub refused watch");
-                    return;
-                }
-                _ => {
-                    tracing::warn!("the hub did not complete watch");
-                    return;
-                }
+        // Do not publish a partial map.
+        let sessions = match conn.snapshot(&request).await {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                tracing::warn!(?error, "the hub did not complete watch");
+                return;
             }
-        }
-        self.set(HubStatus::Up(info), snapshot);
+        };
+        let sessions = sessions.into_iter().map(|s| (s.sid.clone(), Arc::new(s)));
+        self.set(HubStatus::Up(info), sessions.collect());
         let mut rid = 1;
         let mut pending: HashMap<u64, Reply> = HashMap::new();
         loop {

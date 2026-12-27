@@ -625,7 +625,7 @@ fn a_running_worker_is_linked_before_its_result() {
     assert_eq!(context["last"]["key"], "r.0");
 }
 
-fn worker(f: &Fixture, dir: &str, id: &str, meta: Value, rows: &[Value]) -> PathBuf {
+pub(super) fn worker(f: &Fixture, dir: &str, id: &str, meta: Value, rows: &[Value]) -> PathBuf {
     let dir = f.file.with_extension("").join("subagents").join(dir);
     fs::create_dir_all(&dir).unwrap();
     let rows: Vec<_> = rows.iter().map(|r| format!("{r}\n")).collect();

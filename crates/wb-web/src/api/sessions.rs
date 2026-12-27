@@ -25,6 +25,7 @@ use wb_proto::policy::Policy;
 
 use super::{ApiState, Control, Read};
 use crate::AppState;
+use crate::first;
 use crate::http::{ApiError, ApiQuery, Body, Param};
 use crate::hub::{
     CallError, ConnectError, HubConn, HubInfo, HubStatus, REPLY_TIMEOUT, acp_open_timeout,
@@ -376,6 +377,9 @@ struct Create {
     cwd: String,
     host: Option<String>,
     sid: Option<String>,
+    /// The first prompt, and what names the request: the same one again is the same session.
+    text: Option<String>,
+    key: Option<String>,
     #[serde(default)]
     config: StartConfig,
     #[serde(default, deserialize_with = "WorktreeRequest::deserialize_option")]
@@ -476,46 +480,19 @@ fn spawn_host(info: &HubInfo, host: Option<String>) -> Result<Option<String>, Ap
     }
 }
 
-async fn create(
-    _: Control,
-    State(api): State<ApiState>,
-    Body(body): Body,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let body: Create = parse_object(&body)?;
-    if let Some(policy) = &body.policy {
-        validate_policy(policy)?;
-    }
-    let sid = match body.sid {
-        Some(sid) => sid_of(sid)?,
-        None => random_sid().map_err(|e| {
-            tracing::error!(error = %e, "no random source for a sid");
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "cannot make a sid")
-        })?,
-    };
-    let config = body.config.0;
-    let mut wait = acp_open_timeout(config.len());
-    if let Some(worktree) = &body.worktree {
-        if !worktree.valid() {
-            return Err(
-                ApiError::new(StatusCode::BAD_REQUEST, "invalid worktree branch or base")
-                    .code(ErrorCode::BadRequest),
-            );
-        }
-        // Up to nine discovery/ref calls, an add, and (on interruption)
-        // one list, an unlock and a remove. Do not mask git's cleanup result.
-        wait += GIT_TIMEOUT * 11 + GIT_WORKTREE_TIMEOUT * 2;
-    }
-    let open = async {
-        let (mut conn, info) = connect(&api.app).await?;
+impl Create {
+    /// What the hub is asked to start, if it can.
+    fn spawn(self, info: &HubInfo) -> Result<SpawnAcp, ApiError> {
+        let config = self.config.0;
         if !config.is_empty() && !info.acp_config {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "hub does not support session configuration",
             ));
         }
-        let host = spawn_host(&info, body.host)?;
-        if body.worktree.is_some() {
-            require_worktree(&info)?;
+        let host = spawn_host(info, self.host)?;
+        if self.worktree.is_some() {
+            require_worktree(info)?;
             if host.is_some() {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
@@ -523,34 +500,69 @@ async fn create(
                 ));
             }
         }
-        if body.task.is_some() {
-            require_task(&info)?;
+        if self.task.is_some() {
+            require_task(info)?;
         }
-        let req = HubRequest::AcpOpen {
-            rid: RID,
-            sid: sid.clone(),
-            since: 0,
-            epoch: None,
-            spawn: Some(SpawnAcp {
-                agent: body.agent,
-                cwd: body.cwd,
-                host,
-                config,
-                worktree: body.worktree,
-                task: body.task,
-                fork: None,
-                first_prompt_mode: None,
-                policy: body.policy,
-            }),
-        };
-        let reply = conn.request(&req, RID).await.map_err(call_error)?;
-        Ok::<_, ApiError>(reply)
+        Ok(SpawnAcp {
+            agent: self.agent,
+            cwd: self.cwd,
+            host,
+            config,
+            worktree: self.worktree,
+            task: self.task,
+            fork: None,
+            first_prompt_mode: None,
+            policy: self.policy,
+        })
+    }
+}
+
+async fn create(
+    _: Control,
+    State(api): State<ApiState>,
+    Body(body): Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let mut body: Create = parse_object(&body)?;
+    if let Some(policy) = &body.policy {
+        validate_policy(policy)?;
+    }
+    let sid = body.sid.take().map(sid_of).transpose()?;
+    if body.worktree.as_ref().is_some_and(|w| !w.valid()) {
+        return Err(
+            ApiError::new(StatusCode::BAD_REQUEST, "invalid worktree branch or base")
+                .code(ErrorCode::BadRequest),
+        );
+    }
+    let bad = |message| Err(ApiError::new(StatusCode::BAD_REQUEST, message));
+    match (body.text.take(), body.key.take()) {
+        (None, None) => {}
+        (Some(text), Some(key)) => {
+            first::check(&text, &key)?;
+            if sid.is_some() {
+                return bad("a request with a key takes no sid");
+            }
+            let first = first::Create { text, key };
+            return first.start(api.app.clone(), |info| body.spawn(info)).await;
+        }
+        _ => return bad("text and key need each other"),
+    }
+    let sid = sid.map_or_else(random_sid, Ok).map_err(|e| {
+        tracing::error!(error = %e, "no random source for a sid");
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "cannot make a sid")
+    })?;
+    let mut wait = acp_open_timeout(body.config.0.len());
+    if body.worktree.is_some() {
+        // Up to nine discovery/ref calls, an add, and (on interruption)
+        // one list, an unlock and a remove. Do not mask git's cleanup result.
+        wait += GIT_TIMEOUT * 11 + GIT_WORKTREE_TIMEOUT * 2;
+    }
+    let open = async {
+        let (mut conn, info) = connect(&api.app).await?;
+        first::open(&mut conn, &sid, body.spawn(&info)?).await
     };
     let reply = timeout(wait, open)
         .await
         .unwrap_or_else(|_| Err(silent()))?;
-    let reply: AcpOpenReply =
-        serde_json::from_value(Value::Object(reply)).map_err(|_| bad_reply())?;
     if !reply.new {
         return Err(ApiError::new(StatusCode::CONFLICT, "session exists"));
     }
