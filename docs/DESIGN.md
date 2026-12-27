@@ -1994,7 +1994,7 @@ This is a reader, not attach, resume or rewind; `POST …/fork` below starts ano
   `run` has `command` and `directory?`; `read` has `path`, `from?` and `to?`; `search` has `query` and `path?`; `web` has `url` or `query`; `message` has `recipient` and `text`.
   `edit` has `changes`, a list of `{path,how,was?,diff}`, where `how` is `new`, `changed`, `deleted` or `moved`, and each line of `diff` begins with `+`, `-` or a blank; a line ` …` stands for lines that are left out.
   `helper` has `task`, `type?` and `workers`, the rows of the workers it started.
-  Everything else that a call was given is in `args`, a list of `[name,value]`.
+  Everything else that a call was given is in `args`, a list of `[name,value]`, but for what is empty.
   `output` is `{text,exit?,seconds?}`, and is absent without a result or when the result has only words for the agent.
   A text ends at 64 KiB with `next` beside it, which in `args` is the third value.
   `&field=NAME&offset=NEXT` goes on with it as `{text,next}`, where NAME is `text`, `command`, `task`, `query`, `output`, `changes.N` or `args.N`, with N counted from 0.

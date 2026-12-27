@@ -1998,10 +1998,7 @@ fn an_entry_has_the_same_fields_in_every_harness() {
     );
     f.used(
         "8",
-        of(
-            "WebFetch",
-            json!({"url":"https://example.org", "prompt":"Read"}),
-        ),
+        of("WebFetch", json!({"url":"https://example.org"})),
         "page",
         false,
         Value::Null,
@@ -2090,6 +2087,88 @@ fn an_entry_has_the_same_fields_in_every_harness() {
         claude[5]["args"],
         json!([["door", "left"], ["wide", "true"]])
     );
+}
+
+#[test]
+fn what_no_other_field_stands_for_is_in_args() {
+    let f = Fixture::new("claude");
+    f.add(garden("q", "Water the beds"));
+    let calls = [
+        (
+            json!({"name":"WebFetch", "input":{"url":"https://example.org", "prompt":"Which roses?"}}),
+            json!([["prompt", "Which roses?"]]),
+        ),
+        (
+            json!({"name":"Grep", "input":{"pattern":"rose", "path":"/garden", "glob":"*.md", "output_mode":"count", "type":"", "-i":null}}),
+            json!([["glob", "*.md"], ["output_mode", "count"]]),
+        ),
+        (
+            json!({"name":"Bash", "input":{"command":"cd /garden/beds && make", "description":"Build", "timeout":5000, "run_in_background":true}}),
+            json!([["timeout", "5000"], ["run_in_background", "true"]]),
+        ),
+        (
+            json!({"name":"Bash", "input":{"command":"make", "description":"Build"}}),
+            Value::Null,
+        ),
+        (
+            json!({"name":"Read", "input":{"file_path":"/garden/a", "offset":2, "limit":3, "pages":"1-2"}}),
+            json!([["pages", "1-2"]]),
+        ),
+        (
+            json!({"name":"Agent", "input":{"description":"Look", "prompt":"Look around", "subagent_type":"Explore", "model":"small"}}),
+            json!([["model", "small"]]),
+        ),
+        (
+            json!({"name":"mcp__shed__open", "input":{"command":"left", "description":"Open", "tags":[]}}),
+            json!([["command", "left"]]),
+        ),
+    ];
+    for (n, (call, args)) in calls.into_iter().enumerate() {
+        f.used(&n.to_string(), call.clone(), "ok", false, Value::Null);
+        assert_eq!(f.entry(&json!(n * 2 + 2))["args"], args, "{call}");
+    }
+    // The result of an edit says what was changed, not how it was asked for.
+    f.used("edit", json!({"name":"Edit", "input":{"file_path":"/garden/a", "old_string":"x", "new_string":"y", "replace_all":true}}), "updated", false,
+        json!({"filePath":"/garden/a", "structuredPatch":[{"lines":["-x", "+y"]}]}));
+    assert_eq!(
+        f.entry(&json!(16))["args"],
+        json!([["replace_all", "true"]])
+    );
+
+    let g = Fixture::new("omp");
+    g.add(json!({"type":"session", "id":"s", "cwd":"/garden"}));
+    let calls = [
+        (
+            "bash",
+            json!({"command":"make", "i":"Build", "cwd":"/garden/beds", "timeout":60, "async":null}),
+            json!([["timeout", "60"]]),
+        ),
+        (
+            "grep",
+            json!({"pattern":"rose", "path":"beds", "gitignore":false}),
+            json!([["gitignore", "false"]]),
+        ),
+        ("read", json!({"path":"a:2-3"}), Value::Null),
+        (
+            "write",
+            json!({"path":"agent://one", "content":"stop"}),
+            Value::Null,
+        ),
+        (
+            "task",
+            json!({"context":"The garden", "tasks":[{"task":"Look", "agent":"scout"}], "schema":{}}),
+            Value::Null,
+        ),
+        (
+            "edit",
+            json!({"input":"[a#1F2E]", "i":"Prune"}),
+            json!([["input", "[a#1F2E]"]]),
+        ),
+    ];
+    for (n, (name, input, args)) in calls.into_iter().enumerate() {
+        g.omp(&n.to_string(), name, input.clone(), "ok", json!({}));
+        assert_eq!(g.entry(&json!(n * 2 + 1))["args"], args, "{name} {input}");
+    }
 }
 
 #[test]

@@ -832,6 +832,12 @@
     "8": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",
@@ -846,6 +852,12 @@
     "9": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",
@@ -880,6 +892,12 @@
     "12": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",
@@ -894,6 +912,12 @@
     "13": {
       "does": "edit",
       "tool": "Edit",
+      "args": [
+        [
+          "replace_all",
+          "false"
+        ]
+      ],
       "changes": [
         {
           "path": "greet.sh",

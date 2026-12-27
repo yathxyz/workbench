@@ -312,7 +312,7 @@ fn files(input: &Value) -> Vec<String> {
 }
 
 /// What an agent says a call is for: Claude Code asks it for a `description`, omp for `i`.
-const PURPOSE: &[&str] = &["description", "i"];
+pub(super) const PURPOSE: &[&str] = &["description", "i"];
 
 /// The input fields that say what a call does, best first, by tool.
 const SAYS: [(&[&str], &[&str]); 4] = [
