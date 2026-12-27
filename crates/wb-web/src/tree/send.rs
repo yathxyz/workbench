@@ -29,7 +29,7 @@ pub(super) const PART_MAX: usize = 1 << 20;
 /// The longest line before a frame's bytes.
 pub(super) const LINE_MAX: u64 = 16 << 10;
 /// The longest line of what the other side has.
-const HAVE_MAX: u64 = 8 << 20;
+pub(super) const HAVE_MAX: u64 = 8 << 20;
 /// Something is sent at least this often, so that both sides notice a dead connection.
 pub(super) const ALIVE_EVERY: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_secs(1);

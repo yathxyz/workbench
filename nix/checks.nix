@@ -624,6 +624,8 @@ in
     assert service.ProtectHome && service.ProtectSystem == "strict" && service.PrivateTmp && service.PrivatePIDs;
     assert service.ReadWritePaths == [ account.home ];
     assert service.KillMode == "control-group" && service.TimeoutStopSec == 2;
+    # The web reads the files of the worker's sessions over the socket only.
+    assert lib.elem account.home (lib.toList on.systemd.services.workbench-web.serviceConfig.InaccessiblePaths);
     # A deploy ends no session.
     assert !on.systemd.services."workbench-worker@".restartIfChanged;
     assert !on.systemd.services.workbench-hub.restartIfChanged;
@@ -648,6 +650,8 @@ in
           jq -e '.worktreeRoot == "/srv/.worktrees/"' ${hubJson systems.configuredRoot}
           jq -e '.agentWorker == {root: "/var/lib/wb-agent/work", socket: "/run/workbench-worker/agent.sock"}' ${hubJson systems.worker}
           jq -e '.acpJournalBytes == 67108864' ${hubJson systems.worker}
+          jq -e 'has("workerSocket") | not' ${webJson systems.valid}
+          jq -e '.workerSocket == "/run/workbench-worker/agent.sock"' ${webJson systems.worker}
           jq -e '.listen == "[::1]:8090"' ${webJson systems.ipv6Upstream}
           jq -e 'has("readCommands") | not' ${webJson systems.valid}
           jq -e '.readCommands == {laptop: ["/run/current-system/sw/bin/ssh", "laptop"]}' ${webJson systems.readCommands}
@@ -660,6 +664,7 @@ in
           jq -e '
             .root == "/var/lib/wb-agent/work" and .git == "/etc/workbench/bin/git"
             and .shell == "/run/current-system/sw/bin/bash"
+            and (.web | startswith("/nix/store/") and endswith("/bin/wb-web"))
             and .agents.stub == {argv:["/etc/workbench/agents/stub/bin/wb-fake-acp", "acp"], env:{STUB:"1"}}
             and .env.EDITOR == "vi"
             and (.env.PATH | contains("/var/lib/wb-agent/.nix-profile/bin") and (contains("alice") | not))

@@ -92,6 +92,17 @@ pub(super) struct Output {
 }
 
 impl Entry {
+    /// A result that says only this.
+    pub fn said(text: &str) -> Self {
+        Self {
+            output: Some(Output {
+                text: text.to_owned(),
+                ..Output::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     /// Adds what a result of the call says.
     pub fn join(&mut self, result: Self) {
         // A result says what was changed, the call only what was asked for.

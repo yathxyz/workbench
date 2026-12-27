@@ -508,7 +508,7 @@ interface SessionSummary {
     pending: { req: number | string; kind: string; title: string; ts: number }[];
     last: { seq: number; ts: number; outcome: string | null; error: { code?: string; message: string } | null } | null;
     headSeq: number; seenSeq: number; title: string | null; modeId: string | null;
-    task?: string;
+    task?: string; workerClone?: boolean;
   };
 }
 /* What an ACP agent told the hub about itself and the session (info.session). */

@@ -295,7 +295,7 @@ fn a_search_goes_on_where_it_ended_and_says_when_it_was_cut_off() {
         q.after = after;
         let answer = f
             .reader
-            .search(&f.registry, "here", &f.id, &q, Duration::ZERO);
+            .search(&f.registry, "here", &f.session(), &q, Duration::ZERO);
         let answer = serde_json::to_value(answer.unwrap_or_else(|_| panic!("search"))).unwrap();
         let hits = answer["hits"].as_array().unwrap().iter();
         found.extend(hits.map(|h| h["node"]["id"].as_u64().unwrap()));
@@ -316,7 +316,11 @@ fn a_search_goes_on_where_it_ended_and_says_when_it_was_cut_off() {
     // Nothing is read for one who has gone.
     let q: Query = serde_json::from_value(json!({"find":"reed", "in":"all"})).unwrap();
     drop(Gone(q.gone.clone()));
-    assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+    assert!(
+        f.reader
+            .query(&f.registry, "here", &f.session(), &q)
+            .is_err()
+    );
 }
 
 /// The hits of a search that goes on from `next` until it ends, when each part of it is cut
@@ -326,7 +330,7 @@ fn in_parts(f: &Fixture, text: &str, looks: usize) -> Vec<usize> {
     loop {
         let q = json!({"find":text, "in":"all", "after":after});
         let q = serde_json::from_value(q).unwrap();
-        let search = f.reader.sought(&f.registry, "here", &f.id, &q);
+        let search = f.reader.sought(&f.registry, "here", &f.session(), &q);
         let search = search.unwrap_or_else(|_| panic!("search"));
         let left = Cell::new(looks);
         let over = |_| {
@@ -401,14 +405,14 @@ fn the_revision_is_the_one_that_was_searched() {
     f.add(owner("q", "an otter"));
     let q = serde_json::from_value(json!({"find":"otter", "in":"all"})).unwrap();
     let before = f.search("otter");
-    let search = f.reader.sought(&f.registry, "here", &f.id, &q);
+    let search = f.reader.sought(&f.registry, "here", &f.session(), &q);
     let search = search.unwrap_or_else(|_| panic!("search"));
     f.add(owner("r", "an otter"));
     f.get(json!({}));
     let found = search.run(64, |_| Ok(false)).unwrap();
     let answer = f
         .reader
-        .found(&f.registry, "here", &f.id, &q, search, found);
+        .found(&f.registry, "here", &f.session(), &q, search, found);
     let answer = serde_json::to_value(answer.unwrap_or_else(|_| panic!("answer"))).unwrap();
     assert_eq!(answer, before);
     assert_ne!(f.search("otter")["revision"], before["revision"]);
@@ -471,7 +475,7 @@ fn a_growing_file_and_one_that_is_replaced_are_searched_as_they_are() {
     assert_eq!((f.ids("otter"), f.ids("stoat")), (vec![], vec![1]));
     let q = json!({"find":"stoat", "in":"all", "revision":old});
     let q = serde_json::from_value(q).unwrap();
-    let answer = f.reader.query(&f.registry, "here", &f.id, &q);
+    let answer = f.reader.query(&f.registry, "here", &f.session(), &q);
     assert!(answer.is_err());
 }
 

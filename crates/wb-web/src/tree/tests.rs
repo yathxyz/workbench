@@ -46,6 +46,10 @@ impl Fixture {
         f
     }
 
+    pub(super) fn session(&self) -> ObservedSession {
+        self.registry.get(&self.id).unwrap()
+    }
+
     pub(super) fn register(&self, harness: &str, host: &str, agent: Option<&str>) {
         let mut payload = json!({"session_id":"test", "transcript_path":self.file,
             "hook_event_name":"UserPromptSubmit", "prompt":"observed only", "kind":"prompt", "text":"observed only"});
@@ -73,7 +77,7 @@ impl Fixture {
         let q = serde_json::from_value(query).unwrap();
         let answer = self
             .reader
-            .query(&self.registry, "here", &self.id, &q)
+            .query(&self.registry, "here", &self.session(), &q)
             .unwrap_or_else(|e| panic!("tree: {}", e.into_response().status()));
         serde_json::to_value(answer).unwrap()
     }
@@ -116,7 +120,7 @@ fn complete_records_only_and_replacement_invalidates_bodies() {
     };
     let error = f
         .reader
-        .query(&f.registry, "here", &f.id, &stale)
+        .query(&f.registry, "here", &f.session(), &stale)
         .err()
         .unwrap();
     assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
@@ -330,12 +334,6 @@ fn page_and_delta_windows_keep_the_turn_visible() {
 fn unregistered_remote_and_unreadable_sources_cannot_return_local_contents() {
     let mut f = Fixture::new("claude");
     f.add(owner("q", "local private text"));
-    let error = f
-        .reader
-        .query(&f.registry, "here", "unknown", &Query::default())
-        .err()
-        .unwrap();
-    assert_eq!(error.into_response().status(), StatusCode::NOT_FOUND);
     f.register("claude", "away", None);
     f.id = id_of("away/claude/test");
     let remote = f.get(json!({}));
@@ -556,7 +554,7 @@ fn a_key_finds_its_entry_after_positions_moved() {
     let old = serde_json::from_value(json!({"around":4,"revision":before["revision"]})).unwrap();
     let error = f
         .reader
-        .query(&f.registry, "here", &f.id, &old)
+        .query(&f.registry, "here", &f.session(), &old)
         .err()
         .unwrap();
     assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
@@ -636,6 +634,58 @@ pub(super) fn worker(f: &Fixture, dir: &str, id: &str, meta: Value, rows: &[Valu
     fs::write(&path, rows.concat()).unwrap();
     fs::write(path.with_extension("meta.json"), meta.to_string()).unwrap();
     path
+}
+
+#[test]
+fn calls_that_name_the_same_run_have_no_endless_workers() {
+    let f = Fixture::new("claude");
+    let run = f.file.with_extension("").join("subagents/workflows/r");
+    fs::create_dir_all(&run).unwrap();
+    for n in 0..1000 {
+        fs::write(run.join(format!("agent-{n:03}.jsonl")), "").unwrap();
+    }
+    f.add(owner("q", "go"));
+    for n in 0..20 {
+        let id = format!("w{n}");
+        f.add(
+            json!({"uuid":id,"parentUuid":"q","message":{"role":"assistant","content":[
+            {"type":"tool_use","name":"Workflow","id":id,"input":{}}]}}),
+        );
+        f.add(json!({"uuid":format!("r{n}"),"parentUuid":id,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":"launched"}]},"toolUseResult":{"runId":"r"}}));
+    }
+    let count = |call: usize| {
+        let page = f.get(json!({"children": call * 2 + 2, "limit": 1024}));
+        let nodes = page["nodes"].as_array().unwrap().iter();
+        let kinds: Vec<&Value> = nodes.map(|n| &n["kind"]).collect();
+        let of = |kind: &str| kinds.iter().filter(|k| **k == kind).count();
+        (of("agent"), of("gap"))
+    };
+    for _ in 0..2 {
+        assert_eq!(count(0), (1000, 0));
+        assert_eq!(count(8), (192, 1));
+        assert_eq!(count(9), (0, 0));
+        assert_eq!(count(19), (0, 0));
+    }
+}
+
+#[test]
+fn an_entry_with_endless_results_is_cut() {
+    let f = Fixture::new("claude");
+    f.add(owner("q", "go"));
+    f.add(
+        json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":[
+        {"type":"tool_use","name":"Bash","id":"t","input":{"command":"yes"}}]}}),
+    );
+    let most = "y".repeat(9 << 20);
+    for text in [&*most, &most, "last"] {
+        f.add(json!({"uuid":text.len().to_string(),"parentUuid":"a","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t","content":text}]}}));
+    }
+    let revision = f.get(json!({}))["revision"].clone();
+    let end = f.get(json!({"entry":2, "field":"output", "offset":18 << 20, "revision":revision}));
+    assert_eq!(end["text"], "y\n…");
+    assert_eq!(end["next"], Value::Null);
 }
 
 #[test]
@@ -2287,7 +2337,11 @@ fn a_long_text_of_an_entry_comes_in_parts() {
     assert_eq!((text, &rest["next"]), (long, &Value::Null));
     for (field, offset) in [("output", 1), ("task", 0), ("changes.0", 0)] {
         let q = serde_json::from_value(ask(field, &json!(offset))).unwrap();
-        assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+        assert!(
+            f.reader
+                .query(&f.registry, "here", &f.session(), &q)
+                .is_err()
+        );
     }
 }
 
@@ -2346,7 +2400,11 @@ fn rows_come_by_their_ids_and_the_agent_says_what_can_be_done() {
     let many = ["1"; 3].join(",") + ",9";
     for bad in ["", "x", &many] {
         let q = serde_json::from_value(json!({"ids":bad})).unwrap();
-        assert!(f.reader.query(&f.registry, "here", &f.id, &q).is_err());
+        assert!(
+            f.reader
+                .query(&f.registry, "here", &f.session(), &q)
+                .is_err()
+        );
     }
     assert_eq!(page["agent"]["harness"], "claude");
     assert_eq!(

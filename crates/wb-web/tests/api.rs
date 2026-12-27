@@ -409,6 +409,7 @@ async fn info_and_sessions_are_the_hubs() {
     assert_eq!(info["host"], "testhost");
     assert_eq!(info["hub"]["status"], "up");
     assert_eq!(info["promptDelivery"], "idempotency-key-v1");
+    assert_eq!(info["clones"], false);
     assert_eq!(
         info["agents"],
         json!([{"name": "claude", "label": "Claude"}])

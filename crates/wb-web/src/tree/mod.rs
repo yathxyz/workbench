@@ -15,6 +15,7 @@ pub(crate) mod send;
 mod tests;
 #[cfg(test)]
 mod told;
+mod worker;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
@@ -34,10 +35,10 @@ use crate::AppState;
 use crate::api::{ApiState, Read};
 use crate::http::{ApiError, ApiQuery, Param, no_store};
 use crate::hub::HubStatus;
-use crate::number::Number;
 use crate::observed::{Is, ObservedSession, OwnFile, Registry, id_of};
 use crate::util::now_ms;
 pub(crate) use afar::Afar;
+use afar::Reasons;
 use context::{Attachments, Compacted, Draft, Tokens};
 use files::{Sources, valid_id};
 use find::{Hit, Turn, Words};
@@ -921,17 +922,17 @@ struct Reading<'a> {
     agent: Option<&'a str>,
     /// Where the session's files are.
     sources: &'a Sources,
-    /// Of a session that runs on another machine, whose history is here all the same.
-    afar: bool,
+    /// Of a session whose files are elsewhere and whose history is here all the same.
+    afar: Option<&'static Reasons>,
     notice: Option<&'static str>,
 }
 
 impl Reading<'_> {
-    /// The file for a fork, which only a session of this machine can have.
+    /// The file for a fork, which only a session of this user can have.
     fn forkable(&self) -> Result<&File, &'static str> {
-        match self.file {
-            Some(_) if self.afar => Err("it runs on another machine"),
-            file => file.ok_or(AWAY),
+        match (self.file, self.afar) {
+            (Some(_), Some(why)) => Err(why.fork),
+            (file, _) => file.ok_or(AWAY),
         }
     }
 }
@@ -991,14 +992,14 @@ impl Reader {
         &self,
         registry: &Registry,
         host: &str,
-        id: &str,
+        session: &ObservedSession,
         q: &Query,
     ) -> Result<Answer, ApiError> {
         q.validate()?;
         if q.within.is_some() {
-            return self.search(registry, host, id, q, search::TIME);
+            return self.search(registry, host, session, q, search::TIME);
         }
-        self.with(registry, host, id, q.agent.as_deref(), |at| {
+        self.with(registry, host, session, q.agent.as_deref(), |at| {
             let mut head = self.head(registry, &at);
             let away = at.file.is_none().then_some(AWAY);
             let ended = at.session.ended_at.map(|_| ENDED);
@@ -1009,7 +1010,7 @@ impl Reader {
             .or_else(|| at.index.cwd.is_none().then_some(NOWHERE))
             .into();
             head.can.raw = away.into();
-            let still = (at.afar && at.notice.is_some()).then_some("its machine sends nothing now");
+            let still = (at.notice.and(at.afar)).map(|why| why.silent);
             head.can.live = away.or(ended).or(still).into();
             let fork = |id| {
                 let at = (at.forkable()).and_then(|_| at.index.fork_at(id, at.session, at.agent));
@@ -1040,7 +1041,8 @@ impl Reader {
             let text = format!("cannot be forked: {reason}");
             ApiError::new(StatusCode::CONFLICT, text)
         };
-        self.with(registry, host, id, None, |at| {
+        let session = registry.get(id).ok_or_else(missing)?;
+        self.with(registry, host, &session, None, |at| {
             let file = at.forkable().map_err(refuse)?;
             let known = at.index.cursor(revision).ok_or_else(stale)?.0;
             let mut rows = at.index.rows[..known].iter().chain(at.index.workers(0));
@@ -1066,16 +1068,16 @@ impl Reader {
         })
     }
 
-    /// Reads the history of a record, or of a worker of its session.
+    /// Reads the history of a session, or of a worker of it.
     fn with<T>(
         &self,
         registry: &Registry,
         host: &str,
-        id: &str,
+        session: &ObservedSession,
         agent: Option<&str>,
         read: impl FnOnce(Reading) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
-        let mut session = registry.get(id).ok_or_else(missing)?;
+        let mut session = session.clone();
         let root = format!(
             "{}/{}/{}",
             session.host, session.harness, session.session_id
@@ -1105,6 +1107,7 @@ impl Reader {
         let _still = afar.as_ref().map(|afar| afar.still());
         let sources = afar.as_ref().map_or(&self.sources, |afar| &afar.sources);
         let notice = afar.as_ref().and_then(|afar| afar.notice);
+        let reasons = afar.as_ref().map(|afar| afar.reasons);
         if (session.host == host || afar.is_some())
             && let Ok(mut file) = sources.open(&session, agent)
         {
@@ -1120,7 +1123,7 @@ impl Reader {
                     root: &root,
                     agent,
                     sources,
-                    afar: afar.is_some(),
+                    afar: reasons,
                     notice,
                 });
             }
@@ -1139,7 +1142,7 @@ impl Reader {
             root: &root,
             agent,
             sources,
-            afar: afar.is_some(),
+            afar: reasons,
             notice,
         })
     }
@@ -1270,7 +1273,10 @@ impl Reader {
             sources,
             ..
         } = *at;
-        let top = id_of(root);
+        let top = match session.host == worker::HOST {
+            true => session.id.clone(),
+            false => id_of(root),
+        };
         let told = |s: &ObservedSession| {
             let state = serde_json::to_value(s.state).ok()?;
             state.as_str().map(str::to_owned)
@@ -1334,9 +1340,9 @@ impl Reader {
             up = meta.parent;
         }
         head.trail.push(Step {
-            name: registry
-                .get(&top)
-                .map_or_else(|| "Session".to_owned(), |s| s.title),
+            name: (registry.get(&top).as_ref())
+                .or((session.id == top).then_some(session))
+                .map_or_else(|| "Session".to_owned(), |s| s.title.clone()),
             observed: top,
             agent: None,
         });
@@ -1354,19 +1360,18 @@ async fn read(app: AppState, id: String, query: Query) -> Result<Response, ApiEr
     let answer = tokio::task::spawn_blocking(move || {
         let _turn = turn;
         let observed = app.observed.as_ref().ok_or_else(missing)?;
-        let id = match observed.registry.get(&id) {
-            Some(_) => id,
-            None => Number::read(&id)
-                .and_then(|n| observed.registry.numbered(&n))
-                .ok_or_else(missing)?,
-        };
         let registry = &observed.registry;
-        let mut answer = app.trees.query(registry, &app.cfg.host, &id, &query)?;
+        let (session, takes) = worker::find(&app, registry, &id).ok_or_else(missing)?;
+        let mut answer = (app.trees).query(registry, &app.cfg.host, &session, &query)?;
         if let Answer::Page { agent, .. } = &mut answer
             && matches!(agent.can.message, Able::Yes(_))
         {
-            let receipts = app.steer.receipts(registry, &agent.observed, now_ms())?;
-            agent.can.message = receipts.reason.into();
+            agent.can.message = match takes {
+                Some(takes) => takes,
+                None => (app.steer.receipts(registry, &agent.observed, now_ms())?)
+                    .reason
+                    .into(),
+            };
         }
         if let HubStatus::Up(info) = app.hub.status()
             && let Some(reason) = info.unforkable()
