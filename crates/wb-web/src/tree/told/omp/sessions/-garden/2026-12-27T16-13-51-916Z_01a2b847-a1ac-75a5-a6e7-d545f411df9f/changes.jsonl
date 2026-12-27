@@ -1,0 +1,3 @@
+{"type":"change","at":1798388040663,"agent":"Main","tool":"edit","path":"/home/me/garden/greet.sh","base":"n-15edfudcddwum","edit":[[1,1,["echo \"Good dya\""]]],"sum":"18x9uc1qoltse"}
+{"type":"change","at":1798388040765,"agent":"Main","tool":"edit","path":"/home/me/garden/greet.sh","edit":[[1,1,["echo \"Good day\""]]],"sum":"zc8kbtaytxbz"}
+{"type":"change","at":1798388044002,"agent":"Readme","parent":"Main","tool":"write","path":"/home/me/garden/README.md","base":null,"edit":[[0,0,["greet.sh prints a polite greeting.",""]]],"sum":"2z56igttn45ia"}
