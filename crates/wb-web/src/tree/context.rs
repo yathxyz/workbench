@@ -213,8 +213,24 @@ impl Index {
 
     /// Whether an entry is part of a message of the owner: all its parts are when its first is.
     pub fn own(&self, id: usize) -> bool {
-        self.record_of(id)
-            .is_some_and(|r| self.rows[self.records[r].rows.start].kind == Kind::Turn)
+        // Codex keeps no records.
+        let first = (self.record_of(id)).map_or(id - 1, |r| self.records[r].rows.start);
+        self.rows[first].kind == Kind::Turn
+    }
+
+    /// What the response of a Codex thread that an entry is of was given and gave, or the last
+    /// one before it. Nothing where the thread does not surely say it.
+    pub fn told_tokens(&self, id: usize) -> Option<Tokens> {
+        let n = &self.rows[id - 1];
+        let id = (n.parent).filter(|_| n.kind == Kind::Result).unwrap_or(id);
+        let step = self.rows[id - 1].step;
+        let same = |row: usize| step.is_some() && self.rows[row - 1].step == step;
+        let (node, input, output) = self.thread.responses.at(id, same)?;
+        Some(Tokens {
+            input,
+            output,
+            node,
+        })
     }
 
     /// The last record that counts at an entry; none before the first message. An own message

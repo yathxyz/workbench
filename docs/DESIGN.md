@@ -867,6 +867,9 @@ A pinned event appears at its own seq position, never ahead of a lower seq. Clie
   - `title` from `session_info_update`; `brief` is the first line of the first `prompt`, cut to 200 characters; `modeId` from `session`, `current_mode_update` and `mode`.
   - `configOptions` from `session.configOptions`, `update{sessionUpdate:"config_option_update", configOptions}` and `config.configOptions`. Each valid supplied list replaces the previous list whole in both the Summary and `AcpSessionInfo`, including an empty list; it is never merged by id. A valid list contains at most `ACP_CONFIG_OPTIONS_MAX` (64) options and serializes to at most `ACP_CONFIG_OPTIONS_BYTES` (64 KiB), with every member a supported option object. Malformed `session/set_config_option` results and `config_option_update` lists are rejected before journaling and keep the previous offering, but malformed setup or revive lists leave it empty because the `session` event carries none. Valid options survive a hub restart; an oversized offering in a legacy journal folds to none, including when a valid offering preceded it. A `session` without `configOptions` clears the previous offering.
     The page applies `config.configOptions` during journal replay too, without waiting for another `info` snapshot.
+  - `modeId` can be an old mode: `codex-acp` tells a change only among its options.
+    The page therefore shows the current value of the option with the id or category `mode`, for every agent that has one, and `modeId` only for the others.
+    A client of the API should do the same.
   - `policy` comes only from `policy` events, with empty rules materialised as absent. `permission_auto` never adds a pending request.
   - User actions set `seenSeq = headSeq`: prompt, cancel, permission, elicitation, revive, authenticate.
   - An answer (permission, elicitation, cancel, or the agent's own cancel) is journaled **before** the response goes to the agent. If that write faults, the agent receives only the cancel marker, so it never acts on an answer the journal lacks.
@@ -1705,6 +1708,9 @@ Agents determines observed attach eligibility from the registry's validated `att
 
 Texts are excerpts: cut to `OBS_TEXT_MAX` (a tail line to 240 bytes) at a character boundary, with `…`. A tool's `input` is the first present of `command`, `file_path`, `path`, `pattern`, `url`, `description` of the tool input, else its compact JSON.
 
+Codex reports a tool for other agents with its namespace before its name (`collaborationwait_agent`); `doing` is what the tree says of such a call.
+The report does not mark a message that is encrypted, so one without any space is left out.
+
 **Repository derivation (normative).**
 A reporter derives these facts from the session's files on its host, without executing `git`.
 `wb-web` must not inspect a local path on behalf of another host.
@@ -2026,11 +2032,19 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   What Codex then tells of a command or an edit is the result of the first open call with the same words, and else a call with its result.
 - One thing stands in the file several times, for the model and for a program that shows it, and has one row.
 - A command fails by its exit code, as Codex says of the code around it that it was completed.
+- Codex does not mark that it refused a call to another agent, for example a second helper of the same name.
+  A start, a message, a task or a stop has failed when its answer is words that are not JSON and Codex did not tell that it was done.
+  Of `wait_agent` and `list_agents` a refusal is not known, unless its words are among those that Codex begins every such answer with.
 - A command that ran on after an interruption stays `stopped`, whatever is told of its end later.
 - Codex marks no steps: one starts with the first thing that the agent says or calls after a result or a prompt.
 - The summary of a compaction is saved in readable words only when it was not made by OpenAI's own servers; else the row has no more text than "Compacted".
 - The task of a helper and the messages to it can be saved only for the model; then the name of the task is what is shown, and never the encrypted text.
-- `?context=` is not worked out for Codex: `unknown` and `fork` say so.
+  `lacks` names the task, in the history of the helper and in that of the one who started it.
+- Of `?context=` only `tokens` is there for Codex; what the model had in front of it is not worked out, and `unknown` and `fork` say so.
+  A `token_count` names no response: it is of what the agent said and did since the one before it, and of nothing when a prompt, a new turn or a compaction stands between.
+  It counts only when the total of the thread grew by just as much, so what is told again or is of another request is left out.
+  In a turn whose first number stands before anything that the agent did, none is given: there the numbers may stand before their responses.
+  An entry has the numbers of its own response, a prompt those of the last one before it, and none where they are not sure.
 
 - With no query, open at the end. `?around=42` centers on a node, and `?node=KEY` on the one with that `key`; `target` is null and the page is the end when there is none. `?children=42&after=59` lists direct children with IDs greater than 59; omit `after` for the first page and use `children=0` for roots.
 - `?jump=first`, `?jump=last` and `?jump=message` select the beginning, end and last conversational message. `?jump=question&direction=next&from=42` finds the next owner prompt, excluding the starting node. Substitute `error` or `edit`, or `direction=prev` to go backwards. Without `from`, start outside the corresponding end.
@@ -2078,7 +2092,9 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   `can` is `{message,fork,raw,live}`: each `true`, or the reason why not in words, the same words for the same reason in every harness.
   `can.fork` speaks of the session as a whole; `?context=` says it of one entry.
   Both give the reason too while the hub is one that starts no fork.
-  `lacks` lists what this history cannot show, as `{what,why}`; today that is only `thinking`, once the agent has thought and none of its words are saved.
+  `lacks` lists what this history cannot show, as `{what,why}`, with the same words in every harness.
+  `thinking` is there once the agent has thought and none of its words are saved.
+  `task` and `compaction` are there once the task of a helper, or the summary of a compaction, is saved only encrypted, also when others can be read; today only Codex does that.
   `did` is there for a worker: what came of its task, with the fields below.
 - Each row is `{id,key,parent,step?,kind,note?,does?,label,summary,text?,size,body,files?,lines?,tokens?,did?,children,errors,open,question,edit,error,at?,took?,state?,doing?,branch?,agent?,observed?}`. IDs are positions, start at 1 and hold for one indexed generation, the part of `revision` before `:`. `key` is opaque and names the same entry in every generation: use it for links and to find a place again after a reset. Give the page's `revision` with an ID to get 409 instead of another entry when the generation changed. `parent` is null at the top. `kind` is `turn`, `message`, `tool`, `result`, `agent`, `error`, `note` or `gap`. `turn` is the owner's own words; what the harness or another agent wrote as a user message is a `note`, labelled `Notice`, `Agent message`, `Task from the parent agent` or `Context`. `children` counts direct children; `errors` and `open` count failures and unanswered questions including descendants. The three flags `question`, `edit` and `error` are jump markers. `branch` names the predecessor at a fork. Results and workers belong to their initiating call even if another tool completed first. A Claude worker appears under its call while it still runs, from the `toolUseId` in its `agent-ID.meta.json`. A worker's `observed` opens its own `/observed/{id}/tree`; otherwise keep the current ID and set `agent` to the worker's opaque `agent` value on **every** query for that worker.
 - `kind` is `turn`, `message`, `thought`, `tool`, `result`, `agent`, `error`, `note` or `gap`.
@@ -2132,7 +2148,7 @@ Tried with Codex 0.179.0; the forms that older versions wrote are read too, and 
   It is absent when no response since the compaction has them; nothing is estimated.
   `attached` is `{total,items}` with at most 64 `{kind,path}`, newest first, where `kind` is `instructions`, `skill` or `file`: what Claude Code records as attached, not the files that a tool read, nor the system prompt and the tools.
   `compacted` is `{node,at?,entries?,trigger?,tokensBefore?,tokensAfter?}`: the last compaction before that point and how many entries it took away, not counting those that an earlier one took.
-  `unknown` says why nothing is known of an entry, with everything else empty: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, a compaction kept only a part of a response, or the history is not on this host.
+  `unknown` says why nothing is known of an entry, with everything else empty, except `tokens` for Codex: a call of its round has no result yet or, on two paths, two, it was added to a running turn, a record that counts is missing or not readable in the transcript, a compaction kept only a part of a response, or the history is not on this host.
   `fork` is `{possible,reason?,cwd?}`, with the directory that a fork from there runs in.
 - `step` says which rows belong to one round of the agent's loop: what the agent said and the calls it made in one model response.
   Each `message`, `tool` or `error` row of the agent has it, and its value is the ID of the first such row of that response, so a row with `step == id` begins a step.

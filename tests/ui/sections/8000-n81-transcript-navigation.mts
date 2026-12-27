@@ -117,6 +117,12 @@ await section('N81', async () => {
     const status = await text();
     check('N81: new plan and config replace their old values, not a second status', !status.includes('work on two') && !status.includes('n81-small') && status.includes('Model=n81-large')
       && status.split('\n').filter(l => l.startsWith('Plan:')).length === 1 && status.split('\n').filter(l => l.startsWith('Settings:')).length === 1);
+    // The agent named one mode before, and tells another only among its options.
+    update({ sessionUpdate: 'config_option_update', configOptions: [{ type: 'select', category: 'model', id: 'model', name: 'Model', currentValue: 'n81-large' },
+      { type: 'select', category: 'mode', id: 'approval', name: 'Approval', currentValue: 'plan' }] });
+    await readUntil('Approval=plan');
+    const meta = await P.locator('#mesh-detail .mesh-meta').innerText(), picked = await P.locator('#mesh-detail .ag-mode').inputValue(), settings = await text();
+    check('N81: a mode told among the options is shown in place of the one named before', meta.includes('plan') && !meta.includes('n81-mode') && picked === 'plan' && !settings.includes('n81-mode'), { meta, picked });
 
     // Two identical requests with different sequence numbers, resolved in reverse order through the real panels.
     g.drop = m => m?.t === 'permission' || m?.t === 'elicitation';

@@ -2084,6 +2084,15 @@ fn a_running_session_says_what_it_does() {
     f.reg.ingest(HOST, event, NOW).unwrap();
     let omp = by_key(&f.reg, "devbox/omp/o1");
     assert_eq!(omp.doing.as_deref(), Some("Running the tests"));
+    // Codex puts the namespace of a tool before its name.
+    let wait = json!({"tool_name": "collaborationwait_agent", "tool_input": {}});
+    let event = codex("c1", T0, "PreToolUse", wait);
+    f.reg.ingest(HOST, event, NOW).unwrap();
+    let waits = by_key(&f.reg, "devbox/codex/c1");
+    assert_eq!(
+        waits.doing.as_deref(),
+        Some("Wait for work in the background")
+    );
 }
 
 #[test]

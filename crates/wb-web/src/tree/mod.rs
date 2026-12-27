@@ -297,8 +297,8 @@ impl From<Option<&'static str>> for Able {
     }
 }
 
-/// A kind of thing that this history cannot show: `thinking`, `tokens`, `helpers` or
-/// `branches`. The same reason has the same words in every harness.
+/// A kind of thing that this history cannot show: `thinking`, `task`, `compaction`, `tokens`,
+/// `helpers` or `branches`. The same reason has the same words in every harness.
 #[derive(Clone, Serialize)]
 struct Lack {
     what: &'static str,
@@ -308,6 +308,14 @@ struct Lack {
 const NO_THINKING: Lack = Lack {
     what: "thinking",
     why: "Its thinking is not saved in readable words.",
+};
+const NO_TASK: Lack = Lack {
+    what: "task",
+    why: "The task of a helper is not saved in readable words.",
+};
+const NO_SUMMARY: Lack = Lack {
+    what: "compaction",
+    why: "The summary of a compaction is not saved in readable words.",
 };
 
 #[derive(Serialize)]
@@ -455,7 +463,14 @@ impl Query {
 impl Index {
     fn lacks(&self) -> Vec<Lack> {
         let [said, silent] = self.thought;
-        Vec::from_iter((silent && !said).then_some(NO_THINKING))
+        let [task, summary] = self.sealed;
+        let all = [
+            (silent && !said, NO_THINKING),
+            (task, NO_TASK),
+            (summary, NO_SUMMARY),
+        ];
+        let all = all.into_iter().filter(|(lacks, _)| *lacks);
+        all.map(|(_, lack)| lack).collect()
     }
 
     /// The position in the file that an id belongs to.
@@ -659,7 +674,7 @@ impl Index {
                 total: context.entries.len(),
                 next: rest.next().and(nodes.last()).map(|n| n.id),
                 nodes,
-                tokens: context.tokens,
+                tokens: context.tokens.or_else(|| self.told_tokens(id)),
                 attached: context.attached,
                 compacted: context.compacted.map(Box::new),
                 draft,
