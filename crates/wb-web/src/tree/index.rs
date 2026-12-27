@@ -225,6 +225,10 @@ impl Index {
     /// Names the workers and looks at what they do.
     fn look(&mut self, sources: &Sources, session: &ObservedSession) {
         let mut returned = HashMap::new();
+        let mut started = HashMap::<_, usize>::new();
+        for w in &self.workers {
+            *started.entry(w.node.parent).or_default() += 1;
+        }
         for w in &mut self.workers {
             let Some(id) = w.node.agent.clone() else {
                 continue;
@@ -240,7 +244,12 @@ impl Index {
                 let call = &self.rows[node.parent.unwrap_or(1) - 1];
                 let name = (meta.name)
                     .or_else(|| {
-                        let own = matches!(&*call.label, "Agent" | "Task");
+                        // A call of omp's can start several, and then names none of them.
+                        let own = match &*call.label {
+                            "Agent" | "Task" => true,
+                            "task" => started[&node.parent] == 1,
+                            _ => false,
+                        };
                         own.then(|| call.summary.clone())
                     })
                     .or_else(|| title(&session.harness, &id, &file));

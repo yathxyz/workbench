@@ -31,7 +31,7 @@ const ALONE: &[(&str, &str, &str, &str)] = &[
     (
         "claude",
         "note context",
-        "<system-reminder>",
+        "System reminder: ",
         "Claude Code reminds its agent of something, in a record like a prompt",
     ),
     (
@@ -55,7 +55,7 @@ const ALONE: &[(&str, &str, &str, &str)] = &[
     (
         "claude",
         "note context",
-        "<local-command-caveat>",
+        "Local command caveat: ",
         "Claude Code says to its agent what a typed command is",
     ),
     (
@@ -73,19 +73,19 @@ const ALONE: &[(&str, &str, &str, &str)] = &[
     (
         "codex",
         "note context",
-        "<environment_context>",
+        "Environment context: ",
         "Codex says to its agent where it works, in a record like a prompt",
     ),
     (
         "codex",
         "tool other",
-        "",
+        "Wait for work in the background",
         "Codex's agent waits for a helper with a call",
     ),
     (
         "codex",
         "result other",
-        "{\"message\":\"Wait completed.\"",
+        "Wait completed.",
         "the result of that call",
     ),
     (
@@ -121,12 +121,6 @@ const DIFFERS: &[(&str, &str, &str, &str)] = &[
         "result edit",
         "summary",
         "each tool confirms an edit in its own words",
-    ),
-    (
-        "omp",
-        "agent",
-        "summary",
-        "omp gives a helper an ID and no description",
     ),
     (
         "omp",

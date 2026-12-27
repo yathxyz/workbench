@@ -167,7 +167,7 @@ fn a_session_of_today() {
         ),
     ]);
     let running = [
-        "note Context: <environment_context> <cwd>/x</cwd></environment_context>",
+        "note Context: Environment context: Cwd: /x",
         "turn You: Plant the beans",
         "thought Thought: Where to? <2",
         "message Assistant: I look. <2",
@@ -316,7 +316,7 @@ fn a_command_in_the_background_ends_later() {
         states(&f),
         [
             "tool exec_command: serve [run -] <1",
-            "tool write_stdin: session 7 [other -] <1"
+            "tool write_stdin: Wait for work in the background [other -] <1"
         ]
     );
     let page = f.get(json!({}));
@@ -328,7 +328,7 @@ fn a_command_in_the_background_ends_later() {
         states(&f),
         [
             "tool exec_command: serve [run done] <1",
-            "tool write_stdin: session 7 [other done] <1"
+            "tool write_stdin: Wait for work in the background [other done] <1"
         ]
     );
     let since = f.get(json!({"since": page["revision"]}));

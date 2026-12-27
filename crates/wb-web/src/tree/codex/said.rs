@@ -154,6 +154,10 @@ impl Said<'_> {
         {
             self.started = Some(id.to_owned());
             self.text = "".into();
+        } else if told["timed_out"].is_boolean()
+            && let Value::String(words) = told["message"].take()
+        {
+            self.text = words.into();
         }
     }
 

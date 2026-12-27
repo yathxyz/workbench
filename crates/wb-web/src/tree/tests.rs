@@ -670,7 +670,7 @@ fn an_observed_worker_takes_the_name_its_parent_gave_it() {
 }
 
 #[test]
-fn an_omp_helper_is_called_by_its_id_and_its_task_everywhere() {
+fn an_omp_helper_is_called_as_its_call_says_or_by_its_id_and_its_task() {
     let f = Fixture::new("omp");
     f.add(json!({"type":"message", "message":{"role":"user", "content":"go"}}));
     f.omp(
@@ -696,11 +696,31 @@ fn an_omp_helper_is_called_by_its_id_and_its_task_everywhere() {
         (&*own.title, own.agent_type.as_deref()),
         ("Beds: Water them", Some("task"))
     );
-    assert_eq!(crew(&f.get(json!({})))[0]["summary"], "Beds: Water them");
+    assert_eq!(crew(&f.get(json!({})))[0]["summary"], "Beds");
     assert_eq!(
         f.get(json!({"agent":"Beds"}))["agent"]["name"],
         "Beds: Water them"
     );
+
+    let two = json!([{"id":"Beds"}, {"id":"Lawn"}]);
+    let tasks = json!([{"name":"Beds", "task":"Water them"}, {"task":"Mow it"}]);
+    let f = Fixture::new("omp");
+    f.omp(
+        "1",
+        "task",
+        json!({"context":"A garden", "tasks":tasks}),
+        "Started",
+        json!({"progress":two}),
+    );
+    let dir = f.file.with_extension("");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Beds.jsonl"), format!("{task}\n")).unwrap();
+    f.omp("2", "wait", json!({}), "Done", json!({}));
+    let page = f.get(json!({}));
+    assert_eq!(page["nodes"][0]["summary"], "Beds, Mow it");
+    assert_eq!(crew(&page)[0]["summary"], "Beds: Water them");
+    let wait = row(&page, "Wait for work in the background");
+    assert_eq!(wait["does"], "other");
 }
 
 #[test]
@@ -1762,6 +1782,28 @@ fn notes_say_which_they_are() {
         (&json!("command"), &json!("a.sh"))
     );
     assert!(page["nodes"][0]["did"]["ended"].is_u64());
+    for text in [
+        "<system-reminder>\n<tools-used>Read</tools-used>\n</system-reminder>",
+        "<local-command-caveat>Not a request.</local-command-caveat>",
+        "Use <b>this</b>",
+    ] {
+        f.add(json!({"parentUuid":"q", "isMeta":true, "message":{"role":"user", "content":text}}));
+    }
+    let page = f.get(json!({}));
+    for (i, says) in [
+        "System reminder: Tools used: Read",
+        "Local command caveat: Not a request.",
+        "Use <b>this</b>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let n = &page["nodes"][i + 2];
+        assert_eq!(
+            (&n["note"], &n["summary"]),
+            (&json!("context"), &json!(says))
+        );
+    }
 
     let f = Fixture::new("omp");
     f.add(

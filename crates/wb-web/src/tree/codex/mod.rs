@@ -17,7 +17,9 @@ use serde_json::{Map, Value, json};
 use super::Kind;
 use super::does::looks;
 use super::entry::{Entry, Output, lines};
-use super::record::{Block, PARENT_TASK, first_line, headline, key, placed, readable, unwrapped};
+use super::record::{
+    Block, PARENT_TASK, WAITING, first_line, headline, key, placed, readable, tagged, unwrapped,
+};
 pub(super) use files::Threads;
 pub(super) use follow::Thread;
 use said::{End, Said, by_owner, cell_of, session_of};
@@ -299,10 +301,10 @@ impl<'a> Call<'a> {
                     let says = lines.find(|l| !l.is_empty() && !l.starts_with("//"));
                     says.unwrap_or_default().to_owned()
                 }),
-                "wait" | "write_stdin" => {
+                "wait" | "wait_agent" | "write_stdin" => {
                     let typed = input["chars"].as_str().map(str::trim);
                     let typed = typed.filter(|s| !s.is_empty()).map(str::to_owned);
-                    typed.or_else(|| self.runs())
+                    typed.or_else(|| Some(WAITING.to_owned()))
                 }
                 _ => None,
             },
@@ -688,7 +690,13 @@ fn user(p: &Value) -> Vec<Part<'_>> {
                 headline: Some(first_line(command).to_owned()),
             })
         } else if !own {
-            words(Kind::Note, "Context", Some("context"), text)
+            Part::Words(Words {
+                kind: Kind::Note,
+                label: "Context",
+                note: Some("context"),
+                text: text.into(),
+                headline: tagged(text),
+            })
         } else if out.is_empty() {
             words(Kind::Turn, "You", None, text)
         } else {

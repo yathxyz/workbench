@@ -185,14 +185,14 @@
     "21": {
       "does": "other",
       "output": {
-        "text": "{\"message\":\"Wait completed.\",\"timed_out\":false}"
+        "text": "Wait completed."
       },
       "tool": "wait_agent"
     },
     "22": {
       "does": "other",
       "output": {
-        "text": "{\"message\":\"Wait completed.\",\"timed_out\":false}"
+        "text": "Wait completed."
       },
       "tool": "wait_agent"
     },
@@ -373,7 +373,7 @@
         "parent": null,
         "question": false,
         "size": 349,
-        "summary": "<environment_context>   <cwd>/home/me/garden</cwd>   <shell>sh</shell>   <current_date>2026-12-27</current_date>   <timezone>Etc/UTC</timezone>   <filesystem><workspace_roots><root>/home/me…"
+        "summary": "Environment context: Cwd: /home/me/garden"
       },
       {
         "at": 1798388402935,
@@ -781,7 +781,7 @@
       },
       {
         "at": 1798388404354,
-        "body": false,
+        "body": true,
         "children": 1,
         "does": "other",
         "edit": false,
@@ -794,10 +794,10 @@
         "open": 0,
         "parent": 17,
         "question": false,
-        "size": 47,
+        "size": 15,
         "state": "done",
         "step": 20,
-        "summary": "",
+        "summary": "Wait for work in the background",
         "took": 58
       },
       {
@@ -814,8 +814,8 @@
         "open": 0,
         "parent": 21,
         "question": false,
-        "size": 47,
-        "summary": "{\"message\":\"Wait completed.\",\"timed_out\":false}"
+        "size": 15,
+        "summary": "Wait completed."
       },
       {
         "at": 1798388404413,
