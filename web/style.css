@@ -877,8 +877,8 @@ body.tree-open[data-view="canvas"] #tree-pane { display: flex; }
 .at-failure > .at-line .at-icon, .at-failed, .at-why, .at-row[data-kind=error] .at-label { color: var(--err); }
 .at-why { order: 1; flex: 1 0 100%; box-sizing: border-box; padding-left: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-open, .at-row[data-kind=gap] .at-label { color: var(--warn); font-weight: 600; }
-.at-row:is([data-kind=note], [data-kind=gap], [data-kind=error], [data-kind=result]) .at-line { color: var(--muted); font-size: 12.5px; }
-.at-row:is([data-kind=note], [data-kind=gap], [data-kind=error], [data-kind=result]) .at-prose { flex: 1; -webkit-line-clamp: 2; }
+.at-row:is([data-kind=note], [data-kind=thought], [data-kind=gap], [data-kind=error], [data-kind=result]) .at-line { color: var(--muted); font-size: 12.5px; }
+.at-row:is([data-kind=note], [data-kind=thought], [data-kind=gap], [data-kind=error], [data-kind=result]) .at-prose { flex: 1; -webkit-line-clamp: 2; }
 .at-row[data-kind=note][data-level="0"] .at-prose { flex-basis: 100%; font-size: 14px; color: var(--fg); -webkit-line-clamp: 6; }
 .at-row .at-label { font-weight: 600; }
 .at-row[data-kind=agent] { padding-block: 4px; }

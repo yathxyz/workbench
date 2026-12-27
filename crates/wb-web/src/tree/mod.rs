@@ -1141,7 +1141,7 @@ impl Reader {
     }
 
     /// Gives an observed session the title in its own files: a worker the description it
-    /// was started with, a session the name its owner or its harness gave it. Returns
+    /// was started with or how its task starts, a session the name its owner or its harness gave it. Returns
     /// whether to look again soon, as the file about a worker can come just after the
     /// event that says it started.
     pub(crate) fn name(&self, registry: &Registry, id: &str) -> bool {
@@ -1157,16 +1157,23 @@ impl Reader {
         if registry.known(id) {
             return false;
         }
-        let meta = self.sources.worker(&s, agent).map(|(_, m)| m);
-        let named = match meta.map(|m| (m.name, m.agent_type, m.parent)) {
-            Ok((Some(name), kind, parent)) => {
-                registry.entitle(id, &name, true, kind);
-                registry.place(id, parent.as_deref());
-                true
-            }
-            _ => false,
+        let own = self
+            .sources
+            .worker(&s, agent)
+            .ok()
+            .and_then(|(file, meta)| {
+                // omp describes a worker nowhere, and does not say which one started it.
+                let omp = (s.harness == "omp").then(|| index::title("omp", agent, &file));
+                Some((meta.name.clone().or(omp.flatten())?, meta))
+            });
+        let Some((name, meta)) = own else {
+            return matches!(&*s.harness, "claude" | "omp") && s.counts.events <= 1;
         };
-        !named && s.harness == "claude" && s.counts.events <= 1
+        registry.entitle(id, &name, true, meta.agent_type);
+        if s.harness == "claude" {
+            registry.place(id, meta.parent.as_deref());
+        }
+        false
     }
 
     fn head(&self, registry: &Registry, at: &Reading) -> Head {
@@ -1207,10 +1214,7 @@ impl Reader {
         let look = sources.worker(session, agent).ok();
         let meta = look.as_ref().map(|(_, meta)| meta);
         head.name = (meta.and_then(|m| m.name.clone()))
-            .or_else(|| {
-                let task = index.rows.iter().find(|n| n.label == record::PARENT_TASK)?;
-                Some(crate::observed::excerpt(&task.summary, 120))
-            })
+            .or_else(|| index::title(&session.harness, agent, &look.as_ref()?.0))
             .or_else(|| own.as_ref().map(|s| s.title.clone()))
             .unwrap_or_else(|| agent.to_owned());
         head.agent_type = (meta.and_then(|m| m.agent_type.clone()))
