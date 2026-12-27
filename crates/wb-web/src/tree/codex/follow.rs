@@ -1,0 +1,375 @@
+//! Follows a Codex thread through its file. Its records have no parents, so the order of
+//! the file is that of the history; what comes of a call is told in records of its own.
+use serde_json::Value;
+
+use super::super::Kind;
+use super::super::Node;
+use super::super::index::{Index, Location};
+use super::super::record::{Block, PARENT_TASK, key, time};
+use super::{Tie, blocks};
+
+/// How many calls are kept to find what is told of them later.
+const CALLS_MAX: usize = 256;
+
+/// What is known of the thread so far.
+#[derive(Default)]
+pub(in super::super) struct Thread {
+    /// Its own id, from the first record.
+    id: Option<String>,
+    /// Another agent started it.
+    helper: bool,
+    /// The one who started it writes to it under the role of the user.
+    spoken: bool,
+    /// Its file begins with a copy of its parent's history, up to this ordinal.
+    start: u64,
+    /// The copy has no end that is told: the next records are the parent's still.
+    copied: bool,
+    /// Every step is told in a record of its own.
+    told: bool,
+    calls: Vec<Open>,
+    /// How much the model had in front of it.
+    used: Option<u64>,
+    /// The compaction after which that was not counted yet.
+    compacted: Option<usize>,
+    /// The first row of the round.
+    step: Option<usize>,
+    /// Something came back since, so what the agent does next is a new round.
+    back: bool,
+}
+
+/// A call of which more may be told.
+struct Open {
+    row: usize,
+    id: Box<str>,
+    tie: Tie,
+    /// Codex told what came of it.
+    told: bool,
+    /// Its call has its output. What it started can still go on.
+    over: bool,
+}
+
+impl Thread {
+    fn begins(&mut self, p: &Value) {
+        let id = key(&p["id"]);
+        if self.id.is_some() {
+            self.copied |= self.helper && self.start == 0 && id != self.id.as_deref();
+            return;
+        }
+        self.id = id.map(str::to_owned);
+        self.helper = p["parent_thread_id"].is_string() || p["source"]["subagent"].is_object();
+        self.spoken = self.helper && p["multi_agent_version"] != "v2";
+        self.start = p["subagent_history_start_ordinal"].as_u64().unwrap_or(0);
+        self.told = p["history_mode"] == "paginated";
+    }
+
+    /// Whether a record is only a copy from the parent's history.
+    fn inherits(&mut self, row: &Value) -> bool {
+        let p = &row["payload"];
+        // The ids of threads and turns begin with the time.
+        if self.copied && p["type"] == "task_started" {
+            self.copied = p["turn_id"].as_str() < self.id.as_deref();
+        }
+        self.copied || (row["ordinal"].as_u64()).is_some_and(|n| n < self.start)
+    }
+
+    /// The call of which a record tells.
+    fn find(&self, id: Option<&str>, tie: &Tie) -> Option<usize> {
+        let by = |fits: &dyn Fn(&Open) -> bool| self.calls.iter().position(fits);
+        by(&|c| Some(&*c.id) == id)
+            .or_else(|| by(&|c| !c.told && !c.over && c.tie.whole && c.tie.fits(tie)))
+            .or_else(|| by(&|c| !c.told && !c.over && !c.tie.whole && c.tie.tool == tie.tool))
+            .or_else(|| by(&|c| !c.told && c.tie.whole && c.tie.fits(tie)))
+    }
+
+    fn keep(&mut self, call: Open) {
+        if self.calls.len() == CALLS_MAX {
+            self.calls.retain(|c| !(c.told && c.over));
+            let spare = self.calls.len().saturating_sub(CALLS_MAX / 2);
+            self.calls.drain(..spare);
+        }
+        self.calls.push(call);
+    }
+}
+
+impl Tie {
+    fn fits(&self, told: &Self) -> bool {
+        let same = |a: &String, b: &String| {
+            // Code names files from its directory.
+            a == b
+                || self.tool == "apply_patch"
+                    && a.strip_suffix(&**b).is_some_and(|a| a.ends_with('/'))
+        };
+        let (mine, told_) = (&self.words, &told.words);
+        self.tool == told.tool
+            && (mine.is_empty()
+                || told_.is_empty()
+                || mine.len() == told_.len()
+                    && told_.iter().all(|t| mine.iter().any(|m| same(t, m))))
+    }
+}
+
+impl Index {
+    /// Reads a record of Codex.
+    pub(in super::super) fn codex(&mut self, row: &Value, mut loc: Location) {
+        let p = &row["payload"];
+        if row["type"] == "session_meta" {
+            if self.thread.id.is_none() {
+                self.cwd = p["cwd"].as_str().map(str::to_owned);
+            }
+            return self.thread.begins(p);
+        }
+        if self.thread.inherits(row) {
+            return;
+        }
+        if row["type"] == "turn_context" {
+            if let Some(version) = p["multi_agent_version"].as_str() {
+                self.thread.spoken = self.thread.helper && version != "v2";
+            }
+            return;
+        }
+        if p["type"] == "token_count" {
+            let used = &p["info"]["last_token_usage"]["total_tokens"];
+            self.thread.used = used.as_u64().or(self.thread.used);
+            if used.is_u64()
+                && let Some(note) = self.thread.compacted.take()
+                && let Some(tokens) = &mut self.rows[note - 1].tokens
+            {
+                tokens[1] = used.as_u64();
+                self.touch(note);
+            }
+            return;
+        }
+        let at = time(row);
+        let mut parts = blocks(row).into_iter().enumerate();
+        while let Some((i, part)) = parts.next() {
+            loc.block = i;
+            let native = format!("@{}.{i}", loc.start);
+            let tie = part.tie.clone().unwrap_or_default();
+            match part.kind {
+                Kind::Tool if tie.told => {
+                    let Some((n, result)) = parts.next() else {
+                        return;
+                    };
+                    let call = match self.thread.find(part.call, &tie) {
+                        Some(call) => {
+                            self.told(call, &part);
+                            call
+                        }
+                        None => self.call(part, native.clone(), loc, at),
+                    };
+                    loc.block = n;
+                    self.outcome(call, result, format!("@{}.{n}", loc.start), loc, at);
+                }
+                Kind::Tool => {
+                    self.call(part, native, loc, at);
+                }
+                Kind::Result => self.output(part, native, loc, at),
+                _ => self.words(part, native, loc, at),
+            }
+        }
+    }
+
+    /// Puts a row under the prompt.
+    fn under(&mut self, part: &Block, key: String, at: Option<u64>) -> Node {
+        let mut node = Node::of(part);
+        node.at = at;
+        node.key = key;
+        node.error = part.error;
+        node.errors = usize::from(part.error);
+        node.parent = self.last.turn;
+        if matches!(part.kind, Kind::Tool | Kind::Message | Kind::Thought) {
+            // What Codex tells late belongs to the round that did it.
+            let late = part.tie.as_ref().is_some_and(|t| t.told);
+            let new = std::mem::take(&mut self.thread.back) && !late;
+            if new || self.thread.step.is_none() {
+                self.thread.step = Some(self.rows.len() + 1);
+            }
+            self.thread.back |= late;
+            node.step = self.thread.step;
+        }
+        node
+    }
+
+    fn words(&mut self, mut part: Block, key: String, loc: Location, at: Option<u64>) {
+        if part.kind == Kind::Thought && part.text.trim().is_empty() {
+            return;
+        }
+        if part.kind == Kind::Turn && self.thread.spoken {
+            (part.kind, part.label, part.note) = (Kind::Note, PARENT_TASK, Some("task"));
+        }
+        if part.label == PARENT_TASK && std::mem::replace(&mut self.tasked, true) {
+            (part.label, part.note) = ("Agent message", Some("agent"));
+        }
+        let heading = part.kind == Kind::Turn || part.label == PARENT_TASK;
+        let mut node = self.under(&part, key, at);
+        if heading {
+            node.parent = None;
+            self.thread.step = None;
+        }
+        if part.note == Some("compaction") {
+            node.tokens = Some([self.thread.used, None]);
+            self.thread.compacted = Some(self.rows.len() + 1);
+        }
+        let id = self.push(node, loc);
+        if heading {
+            self.last.turn = Some(id);
+        }
+        if part.note == Some("interruption") {
+            for n in 0..self.thread.calls.len() {
+                let call = &self.thread.calls[n];
+                if !call.told && !call.over {
+                    self.settle(n, "stopped", at);
+                }
+            }
+        }
+    }
+
+    fn call(&mut self, part: Block, key: String, loc: Location, at: Option<u64>) -> usize {
+        let mut node = self.under(&part, key, at);
+        node.edit = part.does == Some("edit");
+        node.open = usize::from(part.label == "request_user_input");
+        let row = self.push(node, loc);
+        self.thread.keep(Open {
+            row,
+            id: part.call.unwrap_or_default().into(),
+            tie: part.tie.unwrap_or_default(),
+            told: false,
+            over: false,
+        });
+        self.thread.calls.len() - 1
+    }
+
+    /// Codex tells what a call did of which the code did not say it.
+    fn told(&mut self, call: usize, part: &Block) {
+        let open = &mut self.thread.calls[call];
+        let same = Some(&open.tie.tool) == part.tie.as_ref().map(|t| &t.tool);
+        if open.told || open.tie.whole && same {
+            return;
+        }
+        let told = Node::of(part);
+        let row = &mut self.rows[open.row - 1];
+        row.edit = part.does == Some("edit");
+        row.does = told.does;
+        row.label = told.label;
+        row.summary = told.summary;
+        row.files = told.files;
+        row.lines = told.lines;
+    }
+
+    /// What came of a call, as Codex tells it.
+    fn outcome(&mut self, call: usize, part: Block, key: String, loc: Location, at: Option<u64>) {
+        let open = &mut self.thread.calls[call];
+        let row = open.row;
+        let known = std::mem::replace(&mut open.told, true);
+        if let Some(worker) = part.tie.as_ref().and_then(|t| t.worker.as_deref()) {
+            self.agent(row, worker, None);
+        }
+        // The output of a call that Codex tells of by the same id says the same.
+        let answered =
+            self.thread.calls[call].over && Some(&*self.thread.calls[call].id) == part.call;
+        if !known && !answered {
+            self.close(call, part, key, loc, at);
+        }
+    }
+
+    /// The output of a call: that of a cell is for all the calls in it.
+    fn output(&mut self, mut part: Block, key: String, loc: Location, at: Option<u64>) {
+        let tie = part.tie.clone().unwrap_or_default();
+        let mine = |c: &Open| Some(&*c.id) == part.call && !c.over;
+        let all: Vec<usize> = (self.thread.calls.iter().enumerate())
+            .filter_map(|(n, c)| mine(c).then_some(n))
+            .collect();
+        let Some(&last) = all.last() else {
+            return;
+        };
+        if let Some(worker) = &tie.worker
+            && self.rows[self.thread.calls[last].row - 1].does == Some("helper")
+        {
+            self.agent(self.thread.calls[last].row, worker, None);
+        }
+        let state = match (part.error, part.stopped) {
+            (true, _) => "failed",
+            (_, true) => "stopped",
+            _ => "done",
+        };
+        // What it waited for ended as well, or goes on.
+        let waited = self.thread.calls[last].tie.runs.clone();
+        if waited.is_some() && tie.runs.is_none() {
+            for n in 0..self.thread.calls.len() {
+                let c = &self.thread.calls[n];
+                if all.contains(&n) || c.tie.runs != waited {
+                    continue;
+                }
+                match c.told {
+                    // It has failed once, there.
+                    true => part.error = false,
+                    false => self.settle(n, state, at),
+                }
+            }
+        }
+        if let Some(runs) = tie.runs.filter(|_| waited.is_none()) {
+            for n in all {
+                self.thread.calls[n].tie.runs = Some(runs.clone());
+            }
+            return;
+        }
+        let failed = |s: &Self, n: usize| s.rows[s.thread.calls[n].row - 1].state == Some("failed");
+        let broke = all.iter().any(|n| failed(self, *n));
+        let open: Vec<usize> = (all.iter().copied())
+            .filter(|n| !self.thread.calls[*n].told)
+            .collect();
+        for n in &all {
+            self.thread.calls[*n].over = true;
+        }
+        match open.split_first() {
+            Some((&first, rest)) => {
+                // After the call that failed the code went no further.
+                let after = if part.error { "stopped" } else { state };
+                if part.error && broke {
+                    self.settle(first, "stopped", at);
+                } else {
+                    self.close(first, part, key, loc, at);
+                }
+                for n in rest {
+                    self.settle(*n, after, at);
+                }
+            }
+            // The code itself failed after its calls had ended well.
+            None if part.error && !broke => {
+                let row = self.thread.calls[last].row;
+                self.reply(row, &part, key, loc, at);
+            }
+            None => {}
+        }
+    }
+
+    /// Ends a call that has no result of its own.
+    fn settle(&mut self, call: usize, state: &'static str, at: Option<u64>) {
+        let open = &mut self.thread.calls[call];
+        open.over = true;
+        let id = open.row;
+        let row = &mut self.rows[id - 1];
+        row.state = Some(state);
+        row.took = at.zip(row.at).and_then(|(b, a)| b.checked_sub(a));
+        self.touch(id);
+    }
+
+    fn close(&mut self, call: usize, part: Block, key: String, loc: Location, at: Option<u64>) {
+        let id = self.thread.calls[call].row;
+        let row = &mut self.rows[id - 1];
+        row.state = Some(match (part.error, part.stopped) {
+            (true, _) => "failed",
+            (_, true) => "stopped",
+            _ => "done",
+        });
+        row.took = at.zip(row.at).and_then(|(b, a)| b.checked_sub(a));
+        self.reply(id, &part, key, loc, at);
+    }
+
+    fn reply(&mut self, row: usize, part: &Block, key: String, loc: Location, at: Option<u64>) {
+        let mut node = self.under(part, key, at);
+        node.parent = Some(row);
+        self.push(node, loc);
+        self.thread.back = true;
+    }
+}

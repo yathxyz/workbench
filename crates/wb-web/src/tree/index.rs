@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
+use super::codex::Thread;
 use super::context::{Record, What};
 use super::files::{Sources, part, valid_id};
 use super::record::{Block, Doing, PARENT_TASK, blocks, key, latest, task, time};
@@ -30,17 +31,17 @@ const QUIET_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Link {
-    turn: Option<usize>,
+    pub turn: Option<usize>,
     point: Option<usize>,
     pub record: Option<usize>,
     continued: bool,
 }
 
 #[derive(Clone, Copy, Default)]
-struct Location {
-    start: u64,
+pub(super) struct Location {
+    pub start: u64,
     len: usize,
-    block: usize,
+    pub block: usize,
 }
 
 struct Worker {
@@ -68,12 +69,16 @@ pub(super) struct Index {
     /// Agent calls without a result yet: their workers may be running.
     spawning: HashMap<Box<str>, usize>,
     workflows: Vec<(usize, String)>,
-    last: Link,
+    pub last: Link,
+    /// What is known of a thread of Codex's.
+    pub thread: Thread,
+    /// The rows that changed without a new one below them, and at which tick.
+    touched: Vec<(usize, usize)>,
     /// The model response read last, and its first row. Claude Code writes one response as
     /// several records, with the results of its earlier calls between them.
     step: (Box<str>, usize),
     /// The worker's task was seen. Notices can come before it.
-    tasked: bool,
+    pub tasked: bool,
     /// A record was skipped, so the next unknown parent is probably that one.
     skipped: bool,
     pub generation: String,
@@ -119,7 +124,7 @@ impl Index {
         index
     }
 
-    fn push(&mut self, mut node: Node, location: Location) -> usize {
+    pub fn push(&mut self, mut node: Node, location: Location) -> usize {
         let id = self.rows.len() + 1;
         node.id = id;
         if let Some(parent) = node.parent {
@@ -157,6 +162,18 @@ impl Index {
         }
     }
 
+    /// Says that a row changed without a new one below it.
+    pub fn touch(&mut self, id: usize) {
+        self.tick += 1;
+        self.touched.push((self.tick, id));
+    }
+
+    /// The rows that changed so since a tick.
+    pub fn touched(&self, since: usize) -> impl Iterator<Item = usize> {
+        let old = self.touched.partition_point(|(tick, _)| *tick <= since);
+        self.touched[old..].iter().map(|(_, id)| *id)
+    }
+
     /// The workers that are new or changed since a tick.
     pub fn workers(&self, since: usize) -> impl Iterator<Item = &Node> {
         (self.workers.iter().filter(move |w| w.tick > since)).map(|w| &w.node)
@@ -176,7 +193,7 @@ impl Index {
         });
     }
 
-    fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
+    pub fn agent(&mut self, call: usize, id: &str, agent_type: Option<&str>) {
         if valid_id(id) && self.agents.insert((call, id.to_owned())) {
             let mut node = Node::new(Kind::Agent, agent_type.unwrap_or("Agent"), id);
             node.agent = Some(id.to_owned());
@@ -301,6 +318,9 @@ impl Index {
     }
 
     fn record(&mut self, row: &Value, mut loc: Location) {
+        if row["payload"].is_object() {
+            return self.codex(row, loc);
+        }
         let native = key(&row["uuid"]).or_else(|| key(&row["id"]));
         let own = native.map_or_else(|| format!("@{}", loc.start), str::to_owned);
         // A compaction starts a new chain. It continues the record above it; its

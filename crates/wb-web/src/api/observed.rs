@@ -56,20 +56,27 @@ async fn ingest(
     let here = host == api.app.cfg.host;
     let place = if here { place(&event) } else { None };
     let told = event["parent"]["agent_id"].is_string();
-    if here && !told && event["harness"] == "claude" && event["payload"]["agent_id"].is_string() {
+    let harness = event["harness"]
+        .as_str()
+        .filter(|h| matches!(*h, "claude" | "codex"));
+    if here
+        && !told
+        && let Some(harness) = harness.map(str::to_owned)
+        && event["payload"]["agent_id"].is_string()
+    {
         let app = api.app.clone();
         let registry = api.registry.clone();
         let look = move || {
             let payload = &event["payload"];
             let id = |k: &str| payload[k].as_str().unwrap_or_default();
             let key = format!(
-                "{}/claude/{}/{}",
+                "{}/{harness}/{}/{}",
                 app.cfg.host,
                 id("session_id"),
                 id("agent_id")
             );
             if !registry.placed(&key)
-                && let Some(parent) = app.trees.parent(payload)
+                && let Some(parent) = app.trees.parent(&harness, payload)
             {
                 event["parent"] = parent;
             }
