@@ -22,6 +22,10 @@ use crate::util::now_ms;
 
 /// An image in a tool result is stored twice, so a record is often over 1 MiB.
 pub(super) const RECORD_MAX: usize = 16 << 20;
+/// Many times what a long session has. A row takes more memory than a short record.
+pub(super) const ROWS_MAX: usize = 1 << 19;
+/// Helpers of Codex without a file that are looked for again; the newest.
+const SOUGHT_MAX: usize = 256;
 const SUMMARY_MAX: usize = 192;
 /// What the owner and the agent say is read, not scanned.
 const TEXT_MAX: usize = 700;
@@ -108,6 +112,8 @@ pub(super) struct Index {
     modified: Option<SystemTime>,
     length: u64,
     pub end: u64,
+    /// How far a record over the limit was read that has no end yet.
+    passed: u64,
     checkpoint: Vec<u8>,
 }
 
@@ -232,6 +238,8 @@ impl Index {
                 Err(_) => self.thread.sought.push((call, id)),
             }
         }
+        let spare = self.thread.sought.len().saturating_sub(SOUGHT_MAX);
+        self.thread.sought.drain(..spare);
         let mut returned = HashMap::new();
         let mut started = HashMap::<_, usize>::new();
         for w in &self.workers {
@@ -637,7 +645,8 @@ impl Index {
         if self.identity != identity
             || length < self.length
             || (length == self.length && modified != self.modified)
-            || (length > self.length && Self::checkpoint(file, self.end)? != self.checkpoint)
+            || (length > self.length
+                && Self::checkpoint(file, self.end + self.passed)? != self.checkpoint)
         {
             *self = Self {
                 generation: format!(
@@ -652,28 +661,33 @@ impl Index {
             };
         }
         if length > self.length {
-            file.seek(SeekFrom::Start(self.end))?;
-            let mut input = BufReader::with_capacity(64 << 10, (&*file).take(length - self.end));
+            let mut passed = std::mem::take(&mut self.passed);
+            let from = self.end + passed;
+            file.seek(SeekFrom::Start(from))?;
+            let mut input = BufReader::with_capacity(64 << 10, (&*file).take(length - from));
             let mut buf = Vec::new();
             loop {
-                buf.clear();
-                let mut n = (&mut input)
-                    .take(RECORD_MAX as u64 + 1)
-                    .read_until(b'\n', &mut buf)?;
-                if !buf.ends_with(b"\n") {
-                    if n <= RECORD_MAX {
-                        break;
+                if self.rows.len() >= ROWS_MAX {
+                    if self.rows.last().is_none_or(|n| n.kind != Kind::Gap) {
+                        self.skip("Too many records to show them all");
                     }
-                    // Discard the rest without extending the buffer. Do not
-                    // commit even an oversize record before its newline.
-                    let rest = input.skip_until(b'\n')?;
-                    n += rest;
-                    if self.end + n as u64 == length {
-                        let mut last = [0];
-                        file.read_exact_at(&mut last, length - 1)?;
-                        if last[0] != b'\n' {
-                            break;
-                        }
+                    self.end = length;
+                    break;
+                }
+                let n = match std::mem::take(&mut passed) {
+                    0 => record(&mut input, &mut buf)?,
+                    passed => passed as usize + input.skip_until(b'\n')?,
+                };
+                // Do not commit even an oversize record before its newline.
+                if n <= RECORD_MAX && !buf.ends_with(b"\n") {
+                    break;
+                }
+                if n > RECORD_MAX && self.end + n as u64 == length {
+                    let mut last = [0];
+                    file.read_exact_at(&mut last, length - 1)?;
+                    if last[0] != b'\n' {
+                        self.passed = n as u64;
+                        break;
                     }
                 }
                 if n > RECORD_MAX {
@@ -692,7 +706,7 @@ impl Index {
                 }
                 self.end += n as u64;
             }
-            self.checkpoint = Self::checkpoint(file, self.end)?;
+            self.checkpoint = Self::checkpoint(file, self.end + self.passed)?;
             self.length = length;
         }
         self.modified = modified;
@@ -836,7 +850,18 @@ impl Did {
     }
 }
 
-/// A transcript's length, and when it was last written.
+/// Reads the next record of a transcript, and gives its length with its end of line, if it
+/// has one. Of a record over the limit only the start is kept.
+pub(super) fn record(input: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<usize> {
+    buf.clear();
+    let mut start = (&mut *input).take(RECORD_MAX as u64 + 1);
+    let n = start.read_until(b'\n', buf)?;
+    if n <= RECORD_MAX || buf.ends_with(b"\n") {
+        return Ok(n);
+    }
+    Ok(n + input.skip_until(b'\n')?)
+}
+
 /// What a worker without a description is called: how its task starts. An omp worker's id
 /// is a name that its parent gave it, and stands before that.
 pub(super) fn title(harness: &str, id: &str, file: &File) -> Option<String> {
@@ -848,6 +873,7 @@ pub(super) fn title(harness: &str, id: &str, file: &File) -> Option<String> {
     })
 }
 
+/// A transcript's length, and when it was last written.
 pub(super) fn extent(file: &File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     let since = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH);

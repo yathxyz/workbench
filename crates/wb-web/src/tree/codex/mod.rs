@@ -22,7 +22,7 @@ use super::entry::{Entry, Later, Output, given, lines};
 use super::record::{
     Block, PARENT_TASK, WAITING, first_line, headline, key, placed, readable, tagged, unwrapped,
 };
-pub(super) use files::Threads;
+pub(super) use files::{Threads, layout};
 pub(super) use follow::Thread;
 use said::{End, Said, by_owner, cell_of, session_of};
 

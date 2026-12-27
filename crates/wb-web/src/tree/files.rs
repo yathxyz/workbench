@@ -1,5 +1,7 @@
 //! Local transcript names come from untrusted reports, not from the tree query.
 
+mod pieces;
+
 use std::collections::HashSet;
 use std::env;
 use std::fs::File;
@@ -14,6 +16,7 @@ use serde_json::Value;
 use super::codex::Threads;
 use super::index::extent;
 use crate::observed::{OBS_TEXT_MAX, ObservedSession, excerpt, valid_session_id};
+pub(super) use pieces::{PIECES_MAX, belongs};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_DEPTH: usize = 32;
@@ -68,12 +71,22 @@ impl Sources {
         sources
     }
 
+    pub(super) fn knows(harness: &str) -> bool {
+        matches!(harness, "claude" | "omp" | "codex")
+    }
+
+    /// The folder in which a harness keeps its sessions.
+    fn base(&self, harness: &str) -> io::Result<&Path> {
+        match harness {
+            "claude" => Ok(&self.claude),
+            "omp" => Ok(&self.omp),
+            "codex" => Ok(self.codex.home()),
+            _ => Err(denied()),
+        }
+    }
+
     fn locate<'a>(&self, session: &'a ObservedSession) -> io::Result<Location<'a>> {
-        let base = match session.harness.as_str() {
-            "claude" => &self.claude,
-            "omp" => &self.omp,
-            _ => return Err(denied()),
-        };
+        let base = self.base(&session.harness)?;
         let path = session.transcript_path.as_deref().ok_or_else(denied)?;
         if !base.is_absolute() || path.len() > OBS_TEXT_MAX || !valid_id(&session.session_id) {
             return Err(denied());
@@ -384,6 +397,12 @@ fn walk(root: &OwnedFd, path: &Path, flags: OFlags) -> io::Result<OwnedFd> {
         )?);
     }
     dir.ok_or_else(denied)
+}
+
+impl From<Place> for OwnedFd {
+    fn from(place: Place) -> Self {
+        place.0
+    }
 }
 
 impl Place {

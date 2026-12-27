@@ -46,6 +46,7 @@ export class TreeWindow {
   last = 0;
   point = 0;
   notice = '';
+  said = '';   // the notice in the last answer; this page adds its own to it
   follow = false;
   head?: AgentHead;
   readonly nodes = new Map<number, TreeNode>();
@@ -64,7 +65,7 @@ export class TreeWindow {
     for (const n of [...page.ancestors, ...page.nodes]) this.nodes.set(n.id, n);
     this.first = page.nodes[0]?.id ?? 1; this.last = page.nodes.at(-1)?.id ?? 0;
     this.total = page.total; this.revision = page.revision; this.head = page.agent;
-    this.notice = page.notice ?? ''; this.point = point;
+    this.notice = this.said = page.notice ?? ''; this.point = point;
     if (this.last === this.total) { this.settle(); this.seen = this.total; }
   }
 
@@ -89,7 +90,6 @@ export class TreeWindow {
       this.nodes.set(n.id, n); changed = true;
     }
     this.revision = delta.revision; this.total = delta.total; this.head = delta.agent;
-    this.notice = delta.notice ?? this.notice;
     if (end) this.last = this.total;
     if (this.follow && end) {
       if (this.seen !== this.total) this.point = this.total;

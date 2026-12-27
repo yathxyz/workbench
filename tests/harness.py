@@ -6,6 +6,8 @@
 Prints one JSON line on stdout once everything listens:
   {web, caddy, caddySocket, caddyConfigDir, hubSocket, webSocket, editSocket, caddyAdmin, stateDir, boardsDir, notesDir, host, boardFile}
 and, with --api, {api, apiTokenFiles: {near, far}, apiHosts: {near, far}}: the mesh API's address, token files and host identities.
+The far host is the folder `far` beside the token files: wb-web reads its agents' histories below `far/home` with this
+build's `wb-web send`, unless the file `far/away` exists. `far/sender` has the process ID of the last sender.
 
 wb-web listens on a temporary loopback port and trusts only loopback's IPv4 address. Caddy
 injects the proxy secret and listens only on caddySocket, a 0600 unix socket in the 0700
@@ -192,6 +194,15 @@ def can_connect_unix(path):
         s.close()
 
 
+# In place of ssh: wb-web adds the harness and the session to the folder and the program.
+FAR_READ = """\
+cd "$1" || exit
+if test -e away; then echo "no route to the far host" >&2; exit 255; fi
+echo $$ > sender
+HOME="$1/home" exec "$2" send "$3" "$4"
+"""
+
+
 class Harness:
     def __init__(self, web_root, bin_dir=None, dogfood=False, tcp=False, board=None, api=False, edit=True,
                  forwarded_port=None, forwarded_folder_port=None):
@@ -320,6 +331,11 @@ class Harness:
                 self.api_tokens[name] = str(path)
                 clients[name] = {"tokenFile": str(path), "scopes": ["events", "read", "control"] if name == "near" else ["events"], "host": client_host}
             self.web_config["api"] = {"listen": "%s:%d" % self.api_addr, "clients": clients}
+            far = self.root / "far"
+            (far / "home").mkdir(parents=True)
+            read = far / "read"
+            read.write_text(FAR_READ)
+            self.web_config["readCommands"] = {self.api_hosts["far"]: ["/bin/sh", str(read), str(far), self.bin("wb-web")]}
         self.hub_json = self.write_json("hub.json", self.hub_config)
         self.web_json = self.write_json("web.json", self.web_config)
         self.edit_json = self.write_json("edit.json", self.edit_config)

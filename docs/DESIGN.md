@@ -1225,7 +1225,8 @@ See [Running Workbench](running.md) for the foreground launcher.
   - `editSocket` is present and not absolute, or 108 bytes or longer;
   - `edwinWebRoot` is present and not absolute, or it is present and `webRoot` has an `edwin/` of its own;
   - a `refusePaths` entry is neither absolute nor `~` or `~/…`;
-  - `attachCommand` is present, non-null and does not match `^/[A-Za-z0-9._/+-]+$`.
+  - `attachCommand` is present, non-null and does not match `^/[A-Za-z0-9._/+-]+$`;
+  - a name in `readCommands` does not match the pattern of `host` or is `host`, or its list is empty, does not begin with an absolute path or contains NUL.
 - `editSocket` absent or `null` means no edwind: the notes endpoints return 503, `sample` stays off and `/edit` closes with 1013 (edwind spec R15.5). With it, wb-web keeps one connection to edwind open (`kind: "web"`, reconnecting with backoff) for the notes endpoints, `sample`, `/api/status`'s `edit` block and `/api/info`'s `editUp`, and opens one more per `/edit` WebSocket (§3.3.1).
 - `edwinWebRoot` (optional; Nix writes `services.workbench.edit.webRoot`) is edwin-web, loaded like `webRoot` and served under `/edwin/`: the console page, the frame runtime and its Scheme. It is the edwin-web of the Edwin whose edwind is on `editSocket`, so frames and daemon come from one build; `workbench-web` carries no Edwin of its own.
 - There is no `frames` key (gone with F-A39, edwind spec R9.21), and an old `web.json` that has one is refused as an unknown key: `/api/info` reports `edit: true` whenever `editSocket` is set, and `/edit` relays whenever it is set.
@@ -1237,10 +1238,12 @@ See [Running Workbench](running.md) for the foreground launcher.
 - `coordinator` (optional, a name) is the session that coordinates the others and passes on what the owner said to it (F-A57). Without it only what the owner typed in a session counts as theirs.
 - `coordinatorUnit` (optional) is the systemd unit that only this session runs in, where it is told of stalled agents (F-A60). Without it nobody is told.
 - `attachCommand` (optional, absent or `null` disables it; Nix writes `services.workbench.attachCommand`, a null-or-path option) opens an observed agent's existing terminal (§3.8.3). `/api/info` exposes only `attach: boolean`, never the command path.
+- `readCommands` (optional; Nix writes `services.workbench.readCommands` when it is not empty) has for other hosts, by name, the argument list of the command that sends a session's files from there (§3.8.3).
+  Deploy a wb-web that understands the key before enabling it.
 - `refusePaths` is the destination list `POST /api/mv` refuses, written by Nix from the list edwind refuses too (edwind spec R14.8); absent means the built-in three.
 - There is no `sample` key: the model backend and its key file are edwind's (`services.edwind.models`, edwind spec R15.6). A config that still carries `sample` fails to load, as any unknown key does.
 - For the unit counts in `/api/status`, the web runs `systemctl list-units --output=json --no-pager --plain`. It inherits the web service's environment, overriding `SYSTEMD_COLORS` with `0` and `SYSTEMD_PAGER` with the empty string.
-- The web never spawns long-lived children.
+- The web spawns no long-lived children, except the commands of `readCommands` while somebody reads a session (§3.8.3).
 - There is **no `tmuxSocket`**.
 
 #### 3.7.2 `/etc/workbench/hub.json` (read at startup only; the hub never re-reads it)
@@ -1926,13 +1929,44 @@ A session has a short permanent number, as in a slip box: a main session a whole
 **Reading a reported session.**
 `GET /v1/observed/{id}/tree` takes the observed `id` (not a path or harness session ID).
 The authenticated board serves the same query at `GET /api/observed/{id}/tree`.
-Only local Claude Code, omp and Codex records with a registered transcript in the harness's session directory can supply history.
+Only Claude Code, omp and Codex sessions can supply history: those of this host with a registered transcript in the harness's session directory, and those of a host in `readCommands`.
 The default roots are `$HOME/.claude/projects`, `$HOME/.omp/agent/sessions` and `$HOME/.codex/sessions` of wb-web; `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME` override their respective parent directories.
 The root filename must match the registration; child IDs select only files of that session, including Claude Workflow workers.
 Links, special files, ambiguous child names and escapes from the directory are refused.
-Remote, missing and unreadable histories give the observed tail with a `notice`, never a different agent's history.
+Missing and unreadable histories give the observed tail with a `notice`, never a different agent's history, and so do those of a host without a command in `readCommands`.
 A caller can read command lines and output here; neither MCP tool gains access to this reader.
 This is a reader, not attach, resume or rewind; `POST …/fork` below starts another session.
+
+**A session of another host.**
+For a session of a host in `readCommands` the web runs that command with the harness (`claude`, `omp` or `codex`) and the session's ID added, without a shell, and reads what it sends into a cache.
+The command must run `wb-web send HARNESS SESSION` on the other host.
+That program serves nothing: it finds the session by its ID below the harness's own directory, sends its files on standard output, then looks once a second for what was added.
+It ends when its standard input closes.
+- No path goes to the other host.
+  The ID must match the pattern of session IDs, may not begin with `-`, and must name one transcript; an ID that two project directories have is refused.
+- The sender sends the transcript first, then only what the reader reads: transcripts of the session's workers, for Claude Code also their `.meta.json` and the `journal.jsonl` of a workflow.
+  Of omp's directory for a session it leaves out `changes.jsonl`, which is no transcript.
+  A Codex helper is a thread in a file of its own: the sender takes those whose first record names this session or a thread of it, which began after the session and at most a day after its last record.
+  Before it sends from such a file it reads that record again from the open file, and sends nothing when it says something else than before.
+  Each must be a regular file with one name, on the file system of its directory, owned by the user that the sender runs as, and reached without a link.
+- The web first writes one line, an object that has for each path in the cache its length, time and the SHA-256 of its first 4 KiB and last 64 KiB.
+  The sender writes frames, each one line of JSON (at most 16 KiB): `{"part":{path,offset,length,modified,anew}}` with `length` bytes after it (at most 1 MiB), `{"gone":PATH}`, `"ready"` when all that was there has been sent, `"alive"` every 10 s, and `"missing"`.
+  It sends only what follows the length that the cache has.
+  A file that is another one, is shorter, or differs in those parts starts again; of an omp transcript whose first record was rewritten in place, only the first 4 KiB are sent again.
+  A change in the middle of a file that grew at the same time is not noticed.
+- The web takes what comes as from an enemy.
+  A path must be one that a transcript of this session, or a file beside it, can have (for Codex that of any thread: the reader asks the file whose it is), no component on the way may be a link, and a part must not leave a hole.
+  A session may have 16384 files and directories; the cache holds at most 2 GiB, and the sessions that were not read for longest leave it whole, never one that is being read.
+  Anything else that comes ends the connection.
+- The cache is `stateDir/afar/HOST/HARNESS/SESSION`, with mode 0700 and files of mode 0600.
+  At its start the web removes what it has of hosts that are not in `readCommands`.
+- There is one connection for a session, however many read it, and at most four; the one that nobody asked about for longest, and for at least 10 s, makes room.
+  It ends a minute after the last question, or after 40 s without a word from the other side.
+  To end it the web closes the command's standard input, and after 2 s signals its process group.
+  A connection that was lost is tried again after 10 s, one that was refused after a minute, only while somebody asks.
+- A question waits at most 1.5 s, and only for a session of which nothing is here.
+  `notice` says that the history is on its way, that the machine cannot be reached, or that the history cannot be read whole; the last two show what was read before.
+- Such a session cannot be forked from its history here.
 
 **How Codex's files are read.** The tree has the same form for every harness; this is what Codex writes otherwise.
 Tried with Codex 0.179.0; the forms that older versions wrote are read too, and rows and record types were counted over real sessions of 0.137 to 0.162.
