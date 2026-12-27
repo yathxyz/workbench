@@ -9,6 +9,8 @@ mod index;
 mod record;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod told;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;

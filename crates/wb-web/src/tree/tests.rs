@@ -8,16 +8,16 @@ use tempfile::TempDir;
 
 use super::*;
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: TempDir,
-    reader: Reader,
-    registry: Registry,
-    file: PathBuf,
-    id: String,
+    pub(super) reader: Reader,
+    pub(super) registry: Registry,
+    pub(super) file: PathBuf,
+    pub(super) id: String,
 }
 
 impl Fixture {
-    fn new(harness: &str) -> Self {
+    pub(super) fn new(harness: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let file = home.join(match harness {
@@ -43,7 +43,7 @@ impl Fixture {
         f
     }
 
-    fn register(&self, harness: &str, host: &str, agent: Option<&str>) {
+    pub(super) fn register(&self, harness: &str, host: &str, agent: Option<&str>) {
         let mut payload = json!({"session_id":"test", "transcript_path":self.file,
             "hook_event_name":"UserPromptSubmit", "prompt":"observed only", "kind":"prompt", "text":"observed only"});
         if let Some(id) = agent {
@@ -54,7 +54,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn add(&self, mut row: Value) {
+    pub(super) fn add(&self, mut row: Value) {
         // Both kinds of Claude message record name their role as the type.
         if row["type"].is_null() {
             row["type"] = row["message"]["role"].clone();
@@ -66,7 +66,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn get(&self, query: Value) -> Value {
+    pub(super) fn get(&self, query: Value) -> Value {
         let q = serde_json::from_value(query).unwrap();
         let answer = self
             .reader
