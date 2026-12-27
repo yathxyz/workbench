@@ -1454,6 +1454,36 @@ impl Inner {
         }
     }
 
+    /// Ends the turns that their owner stopped: Claude Code and Codex report nothing of
+    /// that, and only note it in their own files.
+    fn stop(&mut self) {
+        let stopped: Vec<(String, u64)> = (self.records.iter())
+            .filter(|(_, e)| e.is_live() && e.s.is_top_level() && e.facts.turn == Turn::Running)
+            .filter_map(|(k, e)| {
+                let at = self.seen.files.get(&e.s.id)?.stopped?;
+                (e.s.last_at <= at).then(|| (k.clone(), at))
+            })
+            .collect();
+        for (key, at) in stopped {
+            if let Some(e) = self.records.get_mut(&key) {
+                e.facts
+                    .turn_over(&mut e.s, None, None, (Vec::new(), false), at);
+                e.facts.asks.clear();
+                e.s.pending = None;
+                e.s.last_at = at;
+                e.s.tail.push(TailLine {
+                    at,
+                    kind: ObsKind::TurnEnd,
+                    text: "Interrupted".into(),
+                });
+                let extra = e.s.tail.len().saturating_sub(OBS_TAIL);
+                e.s.tail.drain(..extra);
+                e.refresh();
+            }
+            self.touch(&key);
+        }
+    }
+
     fn sweep(&mut self, host: &str, proc_root: &Path, now_ms: u64) {
         let silent = OBS_SILENT_END.as_millis() as u64;
         let ending: Vec<(String, EndReason)> = self
@@ -2029,6 +2059,7 @@ impl Registry {
         let mut inner = self.lock();
         inner.seen = seen;
         inner.finish();
+        inner.stop();
         inner.judge(&self.0.host, now);
     }
 

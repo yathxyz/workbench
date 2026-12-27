@@ -806,6 +806,12 @@ fn the_late_end_of_a_command_is_not_what_an_agent_does() {
     );
     let next = [ended, turn("task_started", "t2"), says("Yes."), late];
     assert_eq!(after(&next), ("Yes.".to_owned(), false));
+    let stopped = |records: &[Value]| {
+        let lines: Vec<String> = records.iter().map(|r| format!("{r}\n")).collect();
+        record::interrupted(lines.concat().as_bytes()).is_some()
+    };
+    assert!(stopped(&next[..1]));
+    assert!(!stopped(&next[..2]));
 }
 
 fn turn(kind: &str, turn: &str) -> Value {

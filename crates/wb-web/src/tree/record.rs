@@ -820,6 +820,25 @@ pub(super) fn latest(bytes: &[u8]) -> Option<(Doing, bool)> {
     None
 }
 
+/// When the owner stopped the agent, if that is the last thing a transcript's end tells.
+pub(super) fn interrupted(bytes: &[u8]) -> Option<u64> {
+    let lines = bytes.rsplit(|b| *b == b'\n').take(64);
+    let mut rows = lines.filter_map(|line| serde_json::from_slice::<Value>(line).ok());
+    while let Some(row) = rows.next() {
+        if codex::rests(&row) == Some(false) {
+            return None;
+        }
+        let parts = blocks(&row);
+        // The result of a call that was stopped can come after the interruption.
+        let late = parts.iter().all(|p| p.kind == Kind::Result) || codex::late(&row, rows.clone());
+        if !late {
+            let last = parts.last().and_then(|p| p.note);
+            return time(&row).filter(|_| last == Some("interruption"));
+        }
+    }
+    None
+}
+
 /// How the task of a worker starts, from the start of its transcript.
 pub(super) fn task(bytes: &[u8]) -> Option<String> {
     bytes.split(|b| *b == b'\n').take(64).find_map(|line| {

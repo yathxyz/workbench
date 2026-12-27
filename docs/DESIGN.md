@@ -1807,6 +1807,7 @@ The first rule that matches wins; the unit tests of `observed/status.rs` are nor
 2. A permission or a question of its own is open: `needs_you`. The reason names the tool or is the question, never what a permission is for, which can hold a command.
 3. Its turn runs and a command of it waits in the queue of heavy commands: `queued`, with `place`, and in `for` the sessions whose jobs run in that lane.
 4. Its turn runs: `working`, unless it is silent: no event and no write to its transcript for 10 minutes, or, where the server cannot see its transcript, no event for 60 minutes. A silent one still counts as working while a helper of it is not done, the process of its open command lives (after a restart of wb-web, until its next event, any command of it) or a heavy command of it runs; else it is `stalled` since its last sign.
+   Claude Code and Codex report nothing when their owner stops a turn: on the server's own host the turn, and what it asked, is over once the end of its transcript says so and no event is newer.
 5. Its turn is over and it said in it that it needs its owner: `needs_you`, with its question as the reason.
 6. Its turn is over and a process it left does work, a heavy command of it runs, or a helper of it works: `working`, with those helpers in `for`.
 7. A job of it waits in the queue: `queued`.
