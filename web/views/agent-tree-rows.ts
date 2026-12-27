@@ -97,8 +97,8 @@ const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 // What a finished step did. Files count once however often they were read; a shell
 // command can read several, so there only the times are known.
-function sums(tools: TreeNode[]): string {
-  const by = (does: Does) => tools.filter(t => t.does === does);
+function sums(parts: TreeNode[]): string {
+  const by = (does: Does) => parts.filter(t => t.does === does);
   const times = (n: number) => n === 1 ? 'once' : `${n} times`;
   const files = (of: TreeNode[], verb: string) => of.some(t => !t.files) ? `${verb} files ${times(of.length)}`
     : `${verb} ${plural(new Set(of.flatMap(t => t.files)).size, 'file')}`;
@@ -115,7 +115,7 @@ function sums(tools: TreeNode[]): string {
 /* What a row shows. It is drawn again when one of these is another object or value. */
 export function shows(line: Line, d: Detail | undefined): unknown[] {
   const { node, level, start, folded, run, results, more, above } = line;
-  return [node, level, start, folded, more, above, d, run?.open, run?.cut, run?.tools.length, run?.tools.at(-1), ...(results ?? []),
+  return [node, level, start, folded, more, above, d, run?.open, run?.cut, run?.parts.length, run?.parts.at(-1), ...(results ?? []),
     node.kind === 'agent' && node.state === 'running' && Math.floor(Date.now() / 60000)];
 }
 export function makeRow(line: Line, d: Detail | undefined): HTMLElement {
@@ -130,11 +130,11 @@ export function makeRow(line: Line, d: Detail | undefined): HTMLElement {
 
   const text = n.text ?? n.summary, whole = !!d && !d.raw;
   if (run) {
-    const failed = run.tools.filter(t => t.errors).length;
-    main.append(el('span', 'at-chevron', run.open ? '▾' : '▸'), el('span', 'at-count', sums(run.tools)),
+    const failed = run.parts.filter(t => t.errors).length;
+    main.append(el('span', 'at-chevron', run.open ? '▾' : '▸'), el('span', 'at-count', sums(run.parts)),
       ...(run.steps > 1 ? [el('span', 'at-steps', `in ${run.steps} steps` + (run.cut ? ' or more' : ''))] : []));
     if (failed) side.append(el('span', 'at-failed', `${failed} failed`));
-    const from = run.tools[0].at, to = run.tools.at(-1)!;
+    const from = run.parts[0].at, to = run.parts.at(-1)!;
     if (from && to.at) side.append(el('span', 'at-took', lasted(to.at + (to.took ?? 0) - from)));
   } else if (n.kind === 'agent') {
     const running = n.state === 'running', card = el('div', 'at-card'), top = el('div', 'at-card-top');
