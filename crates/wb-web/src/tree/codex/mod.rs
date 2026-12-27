@@ -475,6 +475,10 @@ pub(super) fn rests(row: &Value) -> Option<bool> {
 
 fn parts(row: &Value) -> Vec<Part<'_>> {
     let p = &row["payload"];
+    // The summary for the next model is told with the compaction itself.
+    if row["metadata"]["compaction_output"] == true {
+        return Vec::new();
+    }
     match row["type"].as_str() {
         Some("response_item") => response(p),
         Some("event_msg") => event(p),

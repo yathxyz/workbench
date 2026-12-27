@@ -1,5 +1,7 @@
 //! Follows a Codex thread through its file. Its records have no parents, so the order of
 //! the file is that of the history; what comes of a call is told in records of its own.
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use super::super::Kind;
@@ -31,6 +33,9 @@ pub(in super::super) struct Thread {
     used: Option<u64>,
     /// The compaction after which that was not counted yet.
     compacted: Option<usize>,
+    /// The turn that runs, and the prompt of each one.
+    turn: Box<str>,
+    prompts: HashMap<Box<str>, usize>,
     /// The first row of the round.
     step: Option<usize>,
     /// Something came back since, so what the agent does next is a new round.
@@ -110,7 +115,7 @@ impl Tie {
 
 impl Index {
     /// Reads a record of Codex.
-    pub(in super::super) fn codex(&mut self, row: &Value, mut loc: Location) {
+    pub(in super::super) fn codex(&mut self, row: &Value, loc: Location) {
         let p = &row["payload"];
         if row["type"] == "session_meta" {
             if self.thread.id.is_none() {
@@ -139,6 +144,23 @@ impl Index {
             }
             return;
         }
+        if p["type"] == "task_started" {
+            self.thread.turn = p["turn_id"].as_str().unwrap_or_default().into();
+        }
+        // A command can end long after the turn that started it.
+        let turn = p["turn_id"].as_str().unwrap_or_default();
+        let before = (self.thread.prompts.get(turn).copied()).filter(|_| turn != &*self.thread.turn);
+        let now = self.last.turn;
+        if before.is_some() {
+            self.last.turn = before;
+        }
+        self.parts(row, loc);
+        if before.is_some() {
+            self.last.turn = now;
+        }
+    }
+
+    fn parts(&mut self, row: &Value, mut loc: Location) {
         let at = time(row);
         let mut parts = blocks(row).into_iter().enumerate();
         while let Some((i, part)) = parts.next() {
@@ -213,6 +235,8 @@ impl Index {
         let id = self.push(node, loc);
         if heading {
             self.last.turn = Some(id);
+            let turn = self.thread.turn.clone();
+            self.thread.prompts.entry(turn).or_insert(id);
         }
         if part.note == Some("interruption") {
             for n in 0..self.thread.calls.len() {
@@ -267,7 +291,9 @@ impl Index {
         // The output of a call that Codex tells of by the same id says the same.
         let answered =
             self.thread.calls[call].over && Some(&*self.thread.calls[call].id) == part.call;
-        if !known && !answered {
+        // One that was stopped can run on. How that ended is no answer to the call.
+        let stopped = self.rows[row - 1].state == Some("stopped");
+        if !known && !answered && !stopped {
             self.close(call, part, key, loc, at);
         }
     }
