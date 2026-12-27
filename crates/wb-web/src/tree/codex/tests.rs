@@ -734,7 +734,7 @@ fn an_entry_has_the_same_fields_as_elsewhere() {
     let row = ran("e", "make", "ok\n", 0);
     assert_eq!(
         at(&row, 1),
-        json!({"output": {"text": "ok\n", "exit": 0, "seconds": 1.5}})
+        json!({"command": "make", "output": {"text": "ok\n", "exit": 0, "seconds": 1.5}})
     );
     let row = item(
         json!({"type": "FileChange", "id": "e", "status": "completed", "stdout": "", "stderr": "",

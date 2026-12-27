@@ -409,13 +409,31 @@ fn a_compaction_stays_in_its_turn() {
     let f = Fixture::new("claude");
     f.add(owner("q", "go"));
     f.add(json!({"uuid":"a","parentUuid":"q","message":{"role":"assistant","content":"before"}}));
-    f.add(json!({"uuid":"b","parentUuid":null,"logicalParentUuid":"a","type":"system","subtype":"compact_boundary","content":"Conversation compacted"}));
+    f.add(json!({"uuid":"b","parentUuid":null,"logicalParentUuid":"a","type":"system","subtype":"compact_boundary","content":"Conversation compacted","compactMetadata":{"preTokens":900,"postTokens":90}}));
     f.add(json!({"uuid":"s","parentUuid":"b","isCompactSummary":true,"message":{"role":"user","content":"so far"}}));
     f.add(json!({"uuid":"c","parentUuid":"s","message":{"role":"assistant","content":"after"}}));
     f.add(json!({"uuid":"d","parentUuid":null,"logicalParentUuid":"never stored","type":"system","subtype":"compact_boundary","content":"Conversation compacted"}));
     let page = f.get(json!({}));
+    // The boundary and its summary are one row; the last one has no summary yet.
+    assert_eq!(page["total"], 4);
+    let row = &page["nodes"][2];
+    assert_eq!(
+        (&row["note"], &row["label"], &row["summary"]),
+        (
+            &json!("compaction"),
+            &json!("Compacted"),
+            &json!("Compacted")
+        )
+    );
+    assert_eq!(row["tokens"], json!([900, 90]));
+    let body = f.get(json!({"body":3, "revision":page["revision"]}));
+    assert_eq!(body["text"], "so far");
+    // It has a row of its own once something else follows.
+    f.add(json!({"uuid":"e","parentUuid":"d","message":{"role":"assistant","content":"on"}}));
+    let page = f.get(json!({}));
     assert_eq!(page["total"], 6);
-    assert_eq!(page["nodes"][2]["label"], "Compacted");
+    assert_eq!(page["nodes"][4]["key"], "d.0");
+    assert_eq!(page["nodes"][4]["note"], "compaction");
     for n in 1..6 {
         assert_eq!(page["nodes"][n]["parent"], 1);
         assert!(page["nodes"][n]["branch"].is_null());
@@ -800,7 +818,7 @@ fn find_ranks_marks_and_places_its_hits() {
         json!({"find":"x","jump":"last"}),
         json!({"find":"x".repeat(201)}),
         json!({"limit":0}),
-        json!({"limit":257}),
+        json!({"limit":1025}),
     ] {
         assert!(
             serde_json::from_value::<Query>(bad)
@@ -1106,8 +1124,8 @@ fn an_own_message_stands_for_what_was_before_it() {
 fn a_context_after_a_compaction_is_its_summary_and_what_it_kept() {
     let f = Fixture::new("claude");
     long(&f);
-    let after = ["a4.0", "b.0", "s.0"];
-    for key in ["b.0", "s.0", "u3.0"] {
+    let after = ["a4.0", "s.0"];
+    for key in ["s.0", "u3.0"] {
         let context = f.context(key);
         assert_eq!(keys(&context), after, "{key}");
         assert_eq!(context["last"]["key"], "s.0");
@@ -1120,8 +1138,8 @@ fn a_context_after_a_compaction_is_its_summary_and_what_it_kept() {
         assert_eq!(f.point(key).unwrap().last.as_deref(), Some("s"));
     }
     let end = f.context("a5.0");
-    assert_eq!(keys(&end), ["a4.0", "b.0", "s.0", "u3.0", "a5.0"]);
-    assert_eq!(end["tokens"]["node"], 12);
+    assert_eq!(keys(&end), ["a4.0", "s.0", "u3.0", "a5.0"]);
+    assert_eq!(end["tokens"]["node"], 11);
     assert_eq!(end["attached"]["items"][0]["path"], "/start/a.rs");
     assert_eq!(end["attached"]["total"], 1);
     // Before it, everything is still there.
@@ -1150,7 +1168,7 @@ fn places_that_no_session_can_start_from_say_why() {
     };
     assert!(why("a5.0").contains("has left"));
     // The path that was left keeps its own context.
-    assert_eq!(keys(&f.context("a5.0"))[3..], ["u3.0", "a5.0"]);
+    assert_eq!(keys(&f.context("a5.0"))[2..], ["u3.0", "a5.0"]);
     assert!(why("a6.0").contains("no result yet"));
     let unknown = f.context("a6.0")["unknown"].clone();
     assert!(unknown.as_str().unwrap().contains("no result yet"));
@@ -1210,7 +1228,7 @@ fn a_context_with_a_hole_is_not_shown_as_whole() {
     f.add(returned("q9", "a6", "c9"));
     assert!(unknown("a6.0").contains("more than one result"));
     let one = f.context("a7.0");
-    assert_eq!(keys(&one)[5..], ["a6.0", "r9.0", "a7.0"]);
+    assert_eq!(keys(&one)[4..], ["a6.0", "r9.0", "a7.0"]);
     // A prompt typed while a call ran, whose result continues it.
     f.add(said("a8", "a7", "m7", call("c10")));
     f.add(attach(
@@ -1346,9 +1364,9 @@ fn each_compaction_counts_what_it_took_itself() {
                "message":{"role":"user", "content":"more of it"}}),
     );
     let context = f.context("s2.0");
-    assert_eq!(keys(&context), ["a5.0", "b2.0", "s2.0"]);
-    // Of a4, b, s, u3 and a5 it kept the last.
-    assert_eq!(context["compacted"]["entries"], 4);
+    assert_eq!(keys(&context), ["a5.0", "s2.0"]);
+    // Of a4, s, u3 and a5 it kept the last.
+    assert_eq!(context["compacted"]["entries"], 3);
 
     // Of a response with two calls it kept only the second and its result.
     f.add(
@@ -1410,7 +1428,12 @@ fn a_worker_and_another_harness_have_a_context_but_no_fork() {
     assert_eq!(keys(&context), ["e2.0", "c.0"]);
     assert_eq!(context["compacted"]["entries"], 1);
     assert_eq!(context["compacted"]["tokensBefore"], 70);
-    assert!(context["fork"]["reason"].as_str().unwrap().contains("omp"));
+    assert!(
+        context["fork"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("of its kind")
+    );
     assert_eq!(f.context("e2.0")["tokens"]["input"], 15);
     // The next one keeps from before the first one, whose summary it replaces.
     f.add(

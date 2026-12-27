@@ -7,9 +7,13 @@ use serde_json::Value;
 
 use super::codex;
 use super::does::does;
+use super::entry::{intended, lines, made};
 use super::{Kind, Node};
 use crate::observed::excerpt;
 use crate::util::from_utc;
+
+/// What a block has no JSON of its own for.
+static NOTHING: Value = Value::Null;
 
 #[derive(Clone)]
 pub(super) struct Block<'a> {
@@ -20,6 +24,8 @@ pub(super) struct Block<'a> {
     pub headline: Option<String>,
     /// What a call does.
     pub does: Option<&'static str>,
+    /// Of a call and of a result: the part of the record it was made from.
+    pub source: &'a Value,
     pub call: Option<&'a str>,
     pub error: bool,
     /// Of a result: the owner stopped or refused the call, which is no failure.
@@ -34,13 +40,14 @@ pub(super) struct Block<'a> {
 }
 
 impl<'a> Block<'a> {
-    pub(super) fn new(kind: Kind, label: &'a str, text: impl Into<Cow<'a, str>>) -> Self {
+    pub fn new(kind: Kind, label: &'a str, text: impl Into<Cow<'a, str>>) -> Self {
         Self {
             kind,
             label,
             text: text.into(),
             headline: None,
             does: None,
+            source: &NOTHING,
             call: None,
             error: kind == Kind::Error,
             stopped: false,
@@ -50,6 +57,32 @@ impl<'a> Block<'a> {
             tokens: None,
             tie: None,
         }
+    }
+
+    pub fn note(note: &'static str, label: &'a str, text: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            note: Some(note),
+            ..Self::new(Kind::Note, label, text)
+        }
+    }
+
+    /// Where the owner, or the end of the program, cut what the agent was doing.
+    pub fn interruption() -> Self {
+        Self::note("interruption", "Interrupted", "Interrupted")
+    }
+
+    /// One compaction. `summary` is what took the place of what was said before.
+    pub fn compaction(summary: impl Into<Cow<'a, str>>, tokens: [Option<u64>; 2]) -> Self {
+        Self {
+            headline: Some("Compacted".to_owned()),
+            tokens: Some(tokens).filter(|t| t.iter().any(Option::is_some)),
+            ..Self::note("compaction", "Compacted", summary)
+        }
+    }
+
+    /// Thinking without words says only that the session thought: it makes no row.
+    pub fn silent(&self) -> bool {
+        self.kind == Kind::Thought && self.text.trim().is_empty()
     }
 }
 
@@ -74,18 +107,210 @@ fn output(content: &Value) -> Cow<'_, str> {
     content.to_string().into()
 }
 
+/// How the result of a call starts that the owner refused or stopped, in Claude Code. Its
+/// own reasons not to run a call are failures.
+const REFUSED: &[&str] = &[
+    "The user doesn't want to proceed with this tool use.",
+    "The user doesn't want to take this action right now.",
+    "Permission for this tool use was denied. The tool use was rejected",
+    "[Request interrupted",
+    "[Tool call skipped:",
+    "[Tool call interrupted:",
+    "[Tool call did not complete:",
+];
+
+/// The words that omp has for it.
+const ABORTED: &[&str] = &[
+    "Operation aborted",
+    "[cancelled]",
+    "Tool was not executed because the run was aborted",
+    "Previous OMP process exited before this tool returned",
+];
+
+/// Whether a result that is marked as failed is that of a call which was cut or refused.
+fn stopped(text: &str, details: &Value) -> bool {
+    let source = details["source"].as_str();
+    (REFUSED.iter().chain(ABORTED)).any(|start| text.starts_with(start))
+        || text.trim_end().ends_with("[aborted]")
+        || source.is_some_and(|s| {
+            matches!(
+                s,
+                "assistant_stop_aborted" | "assistant_stop_skipped" | "interrupt_skipped"
+            )
+        })
+}
+
 fn result<'a>(block: &'a Value, call: &str, failed: &str) -> Block<'a> {
     let mut result = Block::new(Kind::Result, "Result", output(&block["content"]));
+    result.source = block;
     result.call = key(&block[call]);
-    result.error = block[failed] == true;
-    if result.error {
+    let failed = block[failed] == true;
+    result.stopped = failed && stopped(&result.text, &block["details"]);
+    result.error = failed && !result.stopped;
+    if result.stopped {
+        result.label = "Stopped";
+    } else if result.error {
         result.label = "Failed";
     }
     result
 }
 
+/// A result with what its record says that the call changed.
+fn edited<'a>(mut result: Block<'a>, row: &Value) -> Block<'a> {
+    if !result.error && !result.stopped {
+        let made = made(row);
+        result.lines = lines(&made);
+        result.files = made.into_iter().map(|c| c.path).collect();
+    }
+    result
+}
+
+/// A tool's own name, without that of the server it comes from.
+fn plain(name: &str) -> &str {
+    let Some(rest) = name.strip_prefix("mcp__") else {
+        return name;
+    };
+    rest.split_once("__").map_or(rest, |(_, tool)| tool)
+}
+
+/// The command that a shell was started for: `bash -lc 'ls'` is `ls`.
+pub(super) fn unwrapped(command: &str) -> Cow<'_, str> {
+    let own = || {
+        let (shell, rest) = command.trim().split_once(char::is_whitespace)?;
+        let name = shell.rsplit('/').next()?;
+        let (flag, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+        let runs = matches!(name, "bash" | "sh" | "zsh") && matches!(flag, "-c" | "-lc");
+        let (inner, rest) = word(rest.trim_start()).filter(|_| runs)?;
+        // More words would be arguments of the command.
+        rest.is_empty().then_some(inner)
+    };
+    own().map_or(command.into(), Cow::from)
+}
+
+/// The first word of a command without its quotes, and what follows it.
+fn word(text: &str) -> Option<(String, &str)> {
+    let (mut out, mut quote) = (String::new(), None);
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match (c, quote) {
+            ('\'', Some('\'')) | ('"', Some('"')) => quote = None,
+            (_, Some('\'')) => out.push(c),
+            ('\\', _) => {
+                let (_, next) = chars.next()?;
+                if quote.is_some() && !matches!(next, '"' | '\\' | '$' | '`') {
+                    out.push(c);
+                }
+                out.push(next);
+            }
+            ('\'' | '"', None) => quote = Some(c),
+            (_, None) if c.is_whitespace() || c == '&' || c == ';' => {
+                return Some((out, text[at..].trim_start()));
+            }
+            _ => out.push(c),
+        }
+    }
+    quote.is_none().then_some((out, ""))
+}
+
+/// The directory that a command goes to first, and the command it runs there.
+pub(super) fn placed(command: &str) -> (Option<String>, &str) {
+    let own = || {
+        let (dir, rest) = word(command.trim_start().strip_prefix("cd ")?.trim_start())?;
+        Some((dir, rest.strip_prefix("&&")?.trim_start()))
+    };
+    match own() {
+        Some((dir, rest)) if !rest.is_empty() => (Some(dir), rest),
+        _ => (None, command),
+    }
+}
+
+/// A text with the paths below `cwd` as they are from there.
+pub(super) fn near(text: &str, cwd: &str) -> String {
+    let within = |c: char| c.is_alphanumeric() || "/._-~".contains(c);
+    let (mut out, mut rest) = (String::new(), text);
+    while cwd.len() > 1
+        && let Some(at) = rest.find(cwd)
+    {
+        let after = &rest[at + cwd.len()..];
+        out.push_str(&rest[..at]);
+        let inside = after.strip_prefix('/');
+        rest = after;
+        if out.ends_with(within) {
+            out.push_str(cwd);
+        } else if let Some(inside) = inside.filter(|p| p.starts_with(within)) {
+            rest = inside;
+        } else if inside.is_none() && after.starts_with(within) {
+            out.push_str(cwd);
+        } else {
+            out.push('.');
+        }
+    }
+    out + rest
+}
+
+/// omp's selector after a path, as in `a.rs:50-80`: the path, the first and the last line.
+pub(super) fn selected(path: &str) -> (&str, Option<u64>, Option<u64>) {
+    let Some((file, lines)) = path.rsplit_once(':') else {
+        return (path, None, None);
+    };
+    if lines == "raw" {
+        return (file, None, None);
+    }
+    if lines.is_empty()
+        || !lines
+            .chars()
+            .all(|c| c.is_ascii_digit() || "-+,".contains(c))
+    {
+        return (path, None, None);
+    }
+    let number = |s: &str| s.parse::<u64>().ok();
+    if let Some((from, count)) = lines.split_once('+') {
+        let from = number(from);
+        let last = from
+            .zip(number(count))
+            .and_then(|(a, n)| (a + n).checked_sub(1));
+        return (file, from, last);
+    }
+    match lines.split_once('-') {
+        Some((from, to)) => (file, number(from), number(to)),
+        None => (file, number(lines), number(lines)),
+    }
+}
+
+/// The files that a call reads or edits.
+fn files(input: &Value) -> Vec<String> {
+    let own = ["file_path", "notebook_path"];
+    if let Some(path) = own.iter().find_map(|f| input[f].as_str()) {
+        return vec![path.to_owned()];
+    }
+    if let Some(path) = input["path"].as_str() {
+        let path = selected(path).0;
+        // omp reads and writes more than files under a path with a scheme.
+        return Some(path.to_owned())
+            .filter(|p| !p.contains("://"))
+            .into_iter()
+            .collect();
+    }
+    let mut found = Vec::new();
+    for line in input["input"].as_str().unwrap_or_default().lines() {
+        // The head of a file in the forms that omp has for a patch: `[a.rs#1F2E]`,
+        // `@@:open a.rs` and `*** Update File: a.rs`.
+        let tagged = (line.strip_prefix('[')).and_then(|l| l.split_once('#'));
+        let opened = line.strip_prefix("@@:open ").map(str::trim);
+        let named = (line.strip_prefix("*** ")).and_then(|l| l.split_once(" File: "));
+        if let Some(path) = (tagged.map(|t| t.0).or(opened)).or(named.map(|n| n.1.trim()))
+            && !found.iter().any(|p| p == path)
+        {
+            found.push(path.to_owned());
+        }
+    }
+    found
+}
+
+/// What an agent says a call is for: Claude Code asks it for a `description`, omp for `i`.
+const PURPOSE: &[&str] = &["description", "i"];
+
 /// The input fields that say what a call does, best first, by tool.
-/// Claude Code asks its agents for a `description`; omp calls it `i`.
 const SAYS: [(&[&str], &[&str]); 4] = [
     (
         &[
@@ -106,8 +331,6 @@ const SAYS: [(&[&str], &[&str]); 4] = [
     (&["sendmessage"], &["summary", "message"]),
 ];
 const SAYS_ANY: &[&str] = &[
-    "description",
-    "i",
     "title",
     "summary",
     "command",
@@ -129,14 +352,35 @@ pub(super) fn first_line(text: &str) -> &str {
     lines.next().unwrap_or_default()
 }
 
-/// What a call does, on one line.
+/// What the agent said that a call of its is for. omp can keep it beside the arguments.
+pub(super) fn purpose<'a>(call: &'a Value, input: &'a Value) -> Option<&'a str> {
+    let fields = PURPOSE.iter().map(|f| &input[f]);
+    (fields.chain([&call["intent"]])).find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
+}
+
+/// What a call does, on one line, with the paths below `cwd` as they are from there.
 pub(crate) fn headline(name: &str, input: &Value, cwd: &str) -> String {
+    local(&says(name, input), does(name, input), cwd)
+}
+
+/// The line of a call in a session that started in `cwd`.
+pub(super) fn local(says: &str, does: &str, cwd: &str) -> String {
+    let says = near(says, cwd);
+    let all = says.strip_suffix(" in .").filter(|_| does == "search");
+    all.map_or_else(|| says.clone(), str::to_owned)
+}
+
+fn says(name: &str, input: &Value) -> String {
     let lower = name.to_ascii_lowercase();
     let own = SAYS.iter().find(|(names, _)| names.contains(&&*lower));
-    let mut fields = own.map_or(&[][..], |(_, f)| f).iter().chain(SAYS_ANY);
-    let Some(says) =
-        fields.find_map(|f| input[f].as_str().map(first_line).filter(|s| !s.is_empty()))
-    else {
+    let own = own.map_or(&[][..], |(_, f)| f).iter();
+    let mut fields = PURPOSE.iter().chain(own).chain(SAYS_ANY);
+    let found =
+        fields.find_map(|f| Some((f, input[f].as_str()?)).filter(|(_, s)| !s.trim().is_empty()));
+    let Some((field, text)) = found else {
+        if let Some(file) = files(input).first() {
+            return file.clone();
+        }
         if let Some(q) = input["questions"][0]["question"].as_str() {
             return first_line(q).to_owned();
         }
@@ -151,17 +395,15 @@ pub(crate) fn headline(name: &str, input: &Value, cwd: &str) -> String {
         }
         return readable(input).replace('\n', ", ");
     };
-    let near = |path: &str| {
-        let inside = path.strip_prefix(cwd).and_then(|p| p.strip_prefix('/'));
-        inside
-            .filter(|_| !cwd.is_empty())
-            .unwrap_or(path)
-            .to_owned()
-    };
+    if *field == "command" {
+        return first_line(placed(&unwrapped(text)).1).to_owned();
+    }
+    let says = first_line(text);
     match (&*lower, input["path"].as_str(), input["to"].as_str()) {
-        ("grep" | "glob", Some(path), _) => format!("{says} in {}", near(path)),
+        _ if PURPOSE.contains(field) => says.to_owned(),
+        ("grep" | "glob", Some(path), _) if *field != "path" => format!("{says} in {path}"),
         ("sendmessage", _, Some(to)) => format!("to {to}: {says}"),
-        _ => near(says),
+        _ => says.to_owned(),
     }
 }
 
@@ -209,12 +451,24 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
                 None => says.to_owned(),
             })
         }
+        "Command" => {
+            let rest = text.trim_start().strip_prefix('<')?;
+            let tag = rest.split_once('>')?.0;
+            between(text, &format!("<{tag}>"), &format!("</{tag}>")).map(str::to_owned)
+        }
         "You" => {
             let mut rest = text.trim_start();
+            if let Some(command) = between(rest, SHELL, "</bash-input>") {
+                return Some(format!("! {command}"));
+            }
             if rest.starts_with("<command-") {
                 let part = |tag: &str| between(rest, &format!("<{tag}>"), &format!("</{tag}>"));
                 let args = part("command-args").unwrap_or_default();
-                return Some(format!("{} {args}", part("command-name")?));
+                return Some(
+                    format!("{} {args}", part("command-name")?)
+                        .trim_end()
+                        .to_owned(),
+                );
             }
             if rest.starts_with("<!--") {
                 rest = rest.split_once("-->")?.1;
@@ -227,6 +481,26 @@ fn gist(label: &str, text: &str, origin: &Value) -> Option<String> {
             Some(own).filter(|s| !s.trim().is_empty())
         }
         _ => None,
+    }
+}
+
+/// A shell command that the owner typed at Claude Code's prompt.
+const SHELL: &str = "<bash-input>";
+
+/// What a command of the owner's printed, which Claude Code files under his name.
+const PRINTED: &[&str] = &["<local-command-std", "<bash-std"];
+
+const INTERRUPTED: &str = "[Request interrupted by user";
+
+/// Which note a text of the user role is, by its label.
+fn noted(label: &str) -> &'static str {
+    match label {
+        "Notice" => "notice",
+        "Agent message" => "agent",
+        PARENT_TASK => "task",
+        "You" => "owner",
+        "Command" => "command",
+        _ => "context",
     }
 }
 
@@ -271,10 +545,11 @@ pub(super) fn typed(row: &Value) -> (String, usize) {
     let parts = parts(content);
     let words: Vec<&str> = parts.iter().filter_map(text).collect();
     let all = words.join("\n\n");
-    let said = match all.trim_start().starts_with("<command-") {
-        true => gist("You", &all, &Value::Null).unwrap_or(all),
-        false => all,
-    };
+    let said =
+        match all.trim_start().starts_with("<command-") || all.trim_start().starts_with(SHELL) {
+            true => gist("You", &all, &Value::Null).unwrap_or(all),
+            false => all,
+        };
     (said, parts.len() - words.len())
 }
 
@@ -294,15 +569,21 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             (Some("user"), &queued["prompt"], queued)
         }
         Some("system") if row["subtype"] == "compact_boundary" => {
-            return vec![Block::new(Kind::Note, "Compacted", output(&row["content"]))];
+            let facts = &row["compactMetadata"];
+            let tokens = ["preTokens", "postTokens"].map(|f| facts[f].as_u64());
+            return vec![Block::compaction(output(&row["content"]), tokens)];
         }
         Some("compaction") => {
-            return vec![Block::new(Kind::Note, "Compacted", output(&row["summary"]))];
+            let tokens = ["tokensBefore", "tokensAfter"].map(|f| row[f].as_u64());
+            return vec![Block::compaction(output(&row["summary"]), tokens)];
         }
         _ => return Vec::new(),
     };
     let user = match role {
-        Some("toolResult") => return vec![result(m, "toolCallId", "isError")],
+        Some("user") if row["isCompactSummary"] == true => {
+            return vec![Block::compaction(output(content), [None, None])];
+        }
+        Some("toolResult") => return vec![edited(result(m, "toolCallId", "isError"), row)],
         Some("user") => Some(speaker(row, source)),
         Some("assistant") => None,
         _ => return Vec::new(),
@@ -319,6 +600,16 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             break;
         }
         if let Some(text) = text(b) {
+            if user.is_some() && text.trim_start().starts_with(INTERRUPTED) {
+                out.push(Block::interruption());
+                continue;
+            }
+            // omp writes an empty answer where a run was cut before the model spoke.
+            if user.is_none() && text.trim().is_empty() {
+                continue;
+            }
+            let printed = PRINTED.iter().any(|tag| text.trim_start().starts_with(tag));
+            let user = user.map(|label| if printed { "Command" } else { label });
             let (kind, label) = match user {
                 _ if error => (Kind::Error, "Error"),
                 Some("You") if out.is_empty() => (Kind::Turn, "You"),
@@ -327,6 +618,7 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
             };
             let mut block = Block::new(kind, label, text);
             block.headline = gist(label, text, &source["origin"]);
+            block.note = (kind == Kind::Note).then(|| noted(label));
             out.push(block);
         } else if matches!(b["type"].as_str(), Some("tool_use" | "toolCall")) {
             let name = key(&b["name"]).unwrap_or("Tool");
@@ -335,18 +627,33 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
                 Some(command) => command.into(),
                 None => Cow::from(readable(input)),
             };
-            let mut tool = Block::new(Kind::Tool, name, text);
-            tool.headline = Some(headline(
-                name,
-                input,
-                row["cwd"].as_str().unwrap_or_default(),
-            ));
-            tool.does = Some(does(name, input));
+            let mut tool = Block::new(Kind::Tool, plain(name), text);
+            let does = does(name, input);
+            let stated = purpose(b, input).map(|p| first_line(p).to_owned());
+            tool.headline = Some(stated.unwrap_or_else(|| says(name, input)));
+            tool.does = Some(does);
+            tool.source = b;
             tool.call = key(&b["id"]);
+            if matches!(does, "read" | "edit") {
+                tool.files = files(input);
+            }
+            if does == "edit" {
+                tool.lines = lines(&intended(b));
+            }
             out.push(tool);
         } else if b["type"] == "tool_result" {
-            out.push(result(b, "tool_use_id", "is_error"));
+            out.push(edited(result(b, "tool_use_id", "is_error"), row));
+        } else if let Some(field) = match b["type"].as_str() {
+            Some("thinking") => Some("thinking"),
+            Some("redacted_thinking" | "redactedThinking") => Some("text"),
+            _ => None,
+        } {
+            let words = b[field].as_str().unwrap_or_default();
+            out.push(Block::new(Kind::Thought, "Thought", words));
         }
+    }
+    if m["stopReason"] == "aborted" {
+        out.push(Block::interruption());
     }
     if error && out.is_empty() {
         out.push(Block::new(
@@ -356,6 +663,15 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
         ));
     }
     out
+}
+
+/// Whether the agent stops with this record until someone says something.
+pub(super) fn ends(row: &Value) -> bool {
+    let m = &row["message"];
+    let reason = m["stop_reason"].as_str().or(m["stopReason"].as_str());
+    row["subtype"] == "turn_duration"
+        || row["isApiErrorMessage"] == true
+        || reason.is_some_and(|r| !matches!(r, "tool_use" | "toolUse" | "pause_turn"))
 }
 
 /// The last thing a transcript's end says was done.

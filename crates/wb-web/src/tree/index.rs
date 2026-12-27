@@ -11,9 +11,12 @@ use serde_json::Value;
 
 use super::codex::Thread;
 use super::context::{Record, What};
+use super::entry::{self, Entry};
 use super::files::{Sources, part, valid_id};
-use super::record::{Block, Doing, PARENT_TASK, blocks, key, latest, task, time};
-use super::{FILES_SHOWN, Kind, Node};
+use super::record::{
+    Block, Doing, PARENT_TASK, blocks, ends, key, latest, local, near, task, time,
+};
+use super::{Did, FILES_SHOWN, Kind, Node, Said};
 use crate::observed::{ObsKind, ObservedSession, excerpt};
 use crate::util::now_ms;
 
@@ -22,6 +25,8 @@ pub(super) const RECORD_MAX: usize = 16 << 20;
 const SUMMARY_MAX: usize = 192;
 /// What the owner and the agent say is read, not scanned.
 const TEXT_MAX: usize = 700;
+/// How much of an answer is shown with its prompt.
+const ANSWER_MAX: usize = 300;
 /// Workers are not records: they appear when their file does, wherever their call stands.
 /// Their ids lie above every record's, so the ids of records stay the order of the file.
 const WORKERS: usize = 1_000_000_000;
@@ -54,6 +59,14 @@ struct Worker {
     tick: usize,
 }
 
+/// Claude Code's mark of a compaction. The summary that follows makes the row of both; a
+/// mark without one gets its own when something else follows.
+struct Boundary {
+    node: Node,
+    location: Location,
+    record: Option<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct Index {
     pub rows: Vec<Node>,
@@ -74,6 +87,13 @@ pub(super) struct Index {
     pub thread: Thread,
     /// The rows that changed without a new one below them, and at which tick.
     touched: Vec<(usize, usize)>,
+    boundary: Option<Boundary>,
+    /// The prompt read last.
+    pub prompt: Option<usize>,
+    /// The files changed below each prompt.
+    changed: HashSet<(usize, String)>,
+    /// Whether there was thinking with its words, and without.
+    pub thought: [bool; 2],
     /// The model response read last, and its first row. Claude Code writes one response as
     /// several records, with the results of its earlier calls between them.
     step: (Box<str>, usize),
@@ -248,7 +268,11 @@ impl Index {
                 && let Ok(end) = part(&file, len, END_BYTES, true)
                 && let Some((doing, stopped)) = latest(&end)
             {
-                node.doing = Some(doing);
+                let cwd = self.cwd.as_deref().unwrap_or_default();
+                node.doing = Some(Doing {
+                    summary: near(&doing.summary, cwd),
+                    ..doing
+                });
                 w.finished |= stopped;
             }
             w.len = len;
@@ -277,6 +301,9 @@ impl Index {
 
     fn spawn(&mut self, call: usize, row: &Value) {
         let result = &row["toolUseResult"];
+        if self.rows[call - 1].does != Some("helper") {
+            return;
+        }
         match self.rows[call - 1].label.as_str() {
             "Agent" | "Task" => {
                 if let Some(id) = key(&result["agentId"]) {
@@ -305,6 +332,84 @@ impl Index {
         }
     }
 
+    /// Counts a row where its prompt is.
+    pub fn count(&mut self, id: usize, part: &Block) {
+        let row = &self.rows[id - 1];
+        let (at, does, parent) = (row.at, row.does, row.parent);
+        let call = parent.filter(|p| self.rows[p - 1].kind == Kind::Tool);
+        let Some(turn) = call.map_or(parent, |p| self.rows[p - 1].parent) else {
+            return;
+        };
+        let mut new = 0;
+        if let Some(call) = call
+            && part.kind == Kind::Result
+            && !part.error
+            && !part.stopped
+            && self.rows[call - 1].does == Some("edit")
+        {
+            let files = match part.files.is_empty() {
+                true => &self.rows[call - 1].files,
+                false => &part.files,
+            };
+            for file in files {
+                new += usize::from(self.changed.insert((turn, file.clone())));
+            }
+        }
+        let Some(did) = self.rows[turn - 1].did.as_deref_mut() else {
+            return;
+        };
+        did.seen = at.or(did.seen);
+        did.failed += usize::from(part.error);
+        did.files += new;
+        match part.kind {
+            Kind::Tool => {
+                did.calls += 1;
+                *did.of(does) += 1;
+                did.answer = None;
+            }
+            Kind::Message => {
+                did.answer = Some(Said {
+                    id,
+                    text: excerpt(part.text.trim(), ANSWER_MAX),
+                });
+            }
+            _ => {}
+        }
+        // What others say to it does not set it to work; what it does itself shows that it is.
+        if matches!(
+            part.kind,
+            Kind::Tool | Kind::Message | Kind::Thought | Kind::Result
+        ) {
+            did.ended = None;
+        } else if matches!(part.note, Some("interruption" | "command")) {
+            did.ended = did.ended.or(at);
+        }
+    }
+
+    /// Ends the work on a prompt. No row may say so, so its count comes anew by itself.
+    pub fn end(&mut self, turn: Option<usize>, at: Option<u64>) {
+        let did = turn.and_then(|t| self.rows[t - 1].did.as_deref_mut());
+        if let Some(did) = did.filter(|d| d.ended.is_none()) {
+            did.ended = at.or(did.seen);
+            self.tick += 1;
+            did.tick = self.tick;
+        }
+    }
+
+    /// Gives a compaction without a summary its row, once it is clear that none follows.
+    fn settle(&mut self) {
+        let Some(boundary) = self.boundary.take() else {
+            return;
+        };
+        let id = self.push(boundary.node, boundary.location);
+        if let Some(record) = boundary.record {
+            self.records[record].rows.end = id;
+            for later in &mut self.records[record + 1..] {
+                later.rows = id..id;
+            }
+        }
+    }
+
     fn gap(&mut self, text: &str, parent: Option<usize>, key: String) {
         let mut node = Node::new(Kind::Gap, "History gap", text);
         node.parent = parent;
@@ -328,7 +433,25 @@ impl Index {
         let parent = (row.get("parentUuid"))
             .filter(|_| row["subtype"] != "compact_boundary")
             .or_else(|| row.get("parentId"));
-        let parts = blocks(row);
+        let what = What::of(row);
+        let mut parts: Vec<(usize, Block)> = blocks(row).into_iter().enumerate().collect();
+        for (_, thought) in parts.iter().filter(|(_, p)| p.kind == Kind::Thought) {
+            self.thought[usize::from(thought.silent())] = true;
+        }
+        parts.retain(|(_, p)| !p.silent());
+        if !parts.is_empty() {
+            let continued = match parent {
+                None => self.last.record,
+                Some(p) => key(p).and_then(|k| self.links.get(k)?.record),
+            };
+            match &self.boundary {
+                Some(boundary) if what == What::Summary && continued >= boundary.record => {
+                    parts[0].1.tokens = boundary.node.tokens;
+                    self.boundary = None;
+                }
+                _ => self.settle(),
+            }
+        }
         let round = (row["message"]["role"] == "assistant")
             .then(|| key(&row["message"]["id"]).unwrap_or(&own));
         if self.cwd.is_none() {
@@ -342,7 +465,7 @@ impl Index {
             Some(p) => match key(p).and_then(|k| self.links.get_mut(k)) {
                 Some(previous) => {
                     if !parts.is_empty() {
-                        if previous.continued && parts[0].kind != Kind::Result {
+                        if previous.continued && parts[0].1.kind != Kind::Result {
                             branch = previous.point;
                         }
                         previous.continued = true;
@@ -365,12 +488,18 @@ impl Index {
         };
         link.continued = false;
         let first = self.rows.len();
-        for (i, mut part) in parts.into_iter().enumerate() {
+        for (i, mut part) in parts {
             let task = part.label == PARENT_TASK;
             if task && std::mem::replace(&mut self.tasked, true) {
                 part.label = "Context";
+                part.note = Some("context");
             }
             loc.block = i;
+            let cwd = self.cwd.as_deref().unwrap_or_default();
+            part.files.iter_mut().for_each(|f| *f = near(f, cwd));
+            if let (Some(says), Some(does)) = (&part.headline, part.does) {
+                part.headline = Some(local(says, does, cwd));
+            }
             let mut node = Node::of(&part);
             node.at = time(row);
             node.key = format!("{own}.{i}");
@@ -385,7 +514,23 @@ impl Index {
                 Kind::Result => {
                     call = part.call.and_then(|id| self.calls.get(id)).copied();
                     if let Some(tool) = call.map(|id| &mut self.rows[id - 1]) {
-                        tool.state = Some(if part.error { "failed" } else { "done" });
+                        tool.state = Some(match part.error {
+                            true => "failed",
+                            false if part.stopped => "stopped",
+                            false => "done",
+                        });
+                        tool.size += node.size;
+                        match tool.state {
+                            // What the result says was changed counts for more than the call.
+                            Some("done") => {
+                                tool.lines = part.lines.or(tool.lines);
+                                if !node.files.is_empty() {
+                                    tool.files = std::mem::take(&mut node.files);
+                                }
+                            }
+                            _ => tool.lines = None,
+                        }
+                        node.lines = None;
                         tool.took = node.at.zip(tool.at).and_then(|(b, a)| b.checked_sub(a));
                     }
                     part.call.and_then(|id| self.spawning.remove(id));
@@ -407,10 +552,27 @@ impl Index {
                 }
                 node.step = Some(self.step.1);
             }
+            if what == What::Boundary {
+                self.boundary = Some(Boundary {
+                    node,
+                    location: loc,
+                    record: native.map(|_| self.records.len()),
+                });
+                continue;
+            }
+            if heading {
+                self.end(self.prompt, None);
+                node.did = Some(Box::new(Did {
+                    seen: node.at,
+                    ..Did::default()
+                }));
+            }
             let id = self.push(node, loc);
             if heading {
                 link.turn = Some(id);
+                self.prompt = Some(id);
             }
+            self.count(id, &part);
             link.point = Some(id);
             if part.kind == Kind::Tool
                 && let Some(cid) = part.call
@@ -428,13 +590,16 @@ impl Index {
             self.records.push(Record {
                 before: link.record,
                 broken,
-                what: What::of(row),
+                what,
                 start: loc.start,
                 len: loc.len,
                 rows: first..self.rows.len(),
             });
             link.record = Some(self.records.len() - 1);
             self.links.insert(id.into(), link);
+        }
+        if ends(row) {
+            self.end(link.turn, time(row));
         }
         self.last = link;
     }
@@ -549,14 +714,43 @@ impl Index {
         Ok(())
     }
 
+    fn stored(file: &File, loc: Location) -> io::Result<Value> {
+        let mut buf = vec![0; loc.len];
+        file.read_exact_at(&mut buf, loc.start)?;
+        Ok(serde_json::from_slice(&buf)?)
+    }
+
+    /// Every word of a row: of a call with its results.
+    pub fn entry(&self, file: Option<&File>, id: usize) -> io::Result<Entry> {
+        let read = |id: usize| {
+            let loc = self.locations[id - 1];
+            if loc.len == 0 {
+                return Ok(Entry {
+                    text: Some(self.rows[id - 1].summary.clone()),
+                    ..Entry::default()
+                });
+            }
+            let changed = || io::Error::other("record changed");
+            let file = file.ok_or(io::ErrorKind::NotFound)?;
+            entry::of(&Self::stored(file, loc)?, loc.block).ok_or_else(changed)
+        };
+        let mut entry = read(id)?;
+        if self.rows[id - 1].kind == Kind::Tool {
+            let results = self.rows[id..].iter();
+            for n in results.filter(|n| n.kind == Kind::Result && n.parent == Some(id)) {
+                entry.join(read(n.id)?);
+            }
+        }
+        entry.localize(self.cwd.as_deref().unwrap_or_default());
+        Ok(entry)
+    }
+
     pub fn body(&self, file: &File, id: usize) -> io::Result<String> {
         let loc = self.locations.get(id - 1).copied().unwrap_or_default();
         if loc.len == 0 {
             return Ok(self.node(id).map(|n| n.summary.clone()).unwrap_or_default());
         }
-        let mut buf = vec![0; loc.len];
-        file.read_exact_at(&mut buf, loc.start)?;
-        let row: Value = serde_json::from_slice(&buf)?;
+        let row = Self::stored(file, loc)?;
         blocks(&row)
             .into_iter()
             .nth(loc.block)
@@ -600,6 +794,22 @@ impl Index {
             skip = 0;
         }
         Ok((out, false))
+    }
+}
+
+impl Did {
+    /// The count of the calls that do this.
+    pub(super) fn of(&mut self, does: Option<&str>) -> &mut usize {
+        match does {
+            Some("run") => &mut self.runs,
+            Some("read") => &mut self.reads,
+            Some("edit") => &mut self.edits,
+            Some("search") => &mut self.searches,
+            Some("web") => &mut self.webs,
+            Some("message") => &mut self.messages,
+            Some("helper") => &mut self.helpers,
+            _ => &mut self.others,
+        }
     }
 }
 
@@ -653,6 +863,7 @@ impl Node {
             lines: None,
             tokens: None,
             size: 0,
+            did: None,
             doing: None,
             branch: None,
             agent: None,

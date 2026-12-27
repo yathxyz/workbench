@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 
 use super::Kind;
 use super::does::looks;
-use super::entry::{Entry, Output};
-use super::record::{Block, PARENT_TASK, first_line, headline, key, readable};
+use super::entry::{Entry, Output, lines};
+use super::record::{Block, PARENT_TASK, first_line, headline, key, placed, readable, unwrapped};
 pub(super) use files::Threads;
 pub(super) use follow::Thread;
 use said::{End, Said, by_owner, cell_of, session_of};
@@ -73,6 +73,8 @@ struct Told<'a> {
     worker: Option<&'a str>,
     /// What it did to files.
     changes: Option<&'a Value>,
+    /// The command that ran.
+    command: Option<String>,
 }
 
 fn words<'a>(
@@ -141,16 +143,6 @@ fn command(input: &Value) -> Option<String> {
     }
 }
 
-/// A command without the change of directory that opens it.
-fn there(command: &str) -> &str {
-    let moved = command.trim_start().strip_prefix("cd ");
-    let rest = moved.and_then(|c| c.split_once("&&"));
-    match rest.filter(|(dir, _)| !dir.contains(['\n', ';', '|'])) {
-        Some((_, rest)) => rest.trim_start(),
-        None => command,
-    }
-}
-
 impl<'a> Call<'a> {
     fn new(id: &'a Value, name: &'a str, group: &'a str, input: Cow<'a, Value>) -> Self {
         Self {
@@ -207,10 +199,19 @@ impl<'a> Call<'a> {
                 "web"
             }
             (_, "exec_command" | "shell" | "shell_command" | "local_shell") => {
-                entry.command = command(input);
+                let given = command(input).unwrap_or_default();
+                let whole = unwrapped(&given);
+                let (moved, command) = placed(&whole);
+                entry.command = Some(command.to_owned());
                 let directory = input["workdir"].as_str().or(input["cwd"].as_str());
-                entry.directory = directory.map(|d| plain(d).into_owned());
-                entry.command.as_deref().and_then(looks).unwrap_or("run")
+                let directory = directory.map(|d| plain(d).into_owned());
+                entry.directory = match (moved, directory) {
+                    (Some(to), Some(from)) if !to.starts_with(['/', '~']) => {
+                        Some(format!("{from}/{to}"))
+                    }
+                    (to, from) => to.or(from),
+                };
+                looks(&whole).unwrap_or("run")
             }
             (_, "apply_patch") => {
                 let patch = (input.as_str())
@@ -305,12 +306,9 @@ impl<'a> Call<'a> {
                 }
                 _ => None,
             },
-            _ => (entry
-                .command
-                .as_deref()
-                .map(|c| first_line(there(c)).to_owned()))
-            .or_else(|| first(&entry.path))
-            .or_else(|| first(&entry.query)),
+            _ => (entry.command.as_deref().map(|c| first_line(c).to_owned()))
+                .or_else(|| first(&entry.path))
+                .or_else(|| first(&entry.query)),
         };
         (says.filter(|s| !s.is_empty())).unwrap_or_else(|| headline(self.name, input, ""))
     }
@@ -342,9 +340,7 @@ impl<'a> Call<'a> {
                 ("spawn_agent", word(&name))
             }
             Some("message") => ("message", word(&entry.recipient)),
-            _ if entry.command.is_some() => {
-                ("command", entry.command.clone().into_iter().collect())
-            }
+            _ if entry.command.is_some() => ("command", command(&self.input).into_iter().collect()),
             // Code writes every other sign in a name as `_`.
             _ => (self.name, Vec::new()),
         };
@@ -383,7 +379,7 @@ impl<'a> Call<'a> {
         block.does = entry.does;
         block.call = self.id;
         if entry.does == Some("edit") {
-            block.lines = self.whole.then(|| patch::lines(&entry.changes));
+            block.lines = lines(&entry.changes).filter(|_| self.whole);
             block.files = entry.changes.iter().map(|c| c.path.clone()).collect();
         }
         block.files.extend(entry.path.clone());
@@ -405,7 +401,7 @@ impl<'a> Told<'a> {
         block.stopped = self.said.end == End::Stopped;
         if let Some(changes) = self.changes.filter(|_| self.said.end == End::Done) {
             let changes = patch::told(changes);
-            block.lines = Some(patch::lines(&changes));
+            block.lines = lines(&changes);
             block.files = changes.into_iter().map(|c| c.path).collect();
         }
         block.tie = Some(Tie {
@@ -420,6 +416,7 @@ impl<'a> Told<'a> {
     fn entry(self) -> Entry {
         Entry {
             changes: self.changes.map(patch::told).unwrap_or_default(),
+            command: self.command,
             output: Some(Output {
                 text: self.said.text.into_owned(),
                 exit: self.said.exit,
@@ -447,7 +444,6 @@ pub(super) fn blocks(row: &Value) -> Vec<Block<'_>> {
 }
 
 /// Everything that one of the blocks says.
-#[cfg_attr(not(test), expect(dead_code, reason = "asked for with `entry`"))]
 pub(super) fn entry(row: &Value, nth: usize) -> Option<Entry> {
     let mut parts = parts(row);
     if nth >= parts.len() {
@@ -756,6 +752,7 @@ fn over<'a>(call: Call<'a>, said: Said<'a>, worker: Option<&'a str>) -> Vec<Part
         told: true,
         worker,
         changes: None,
+        command: None,
     };
     vec![Part::Call(call), Part::Result(told)]
 }
@@ -877,7 +874,12 @@ fn item<'a>(item: &'a Value, id: &'a Value) -> Vec<Part<'a>> {
                 runs: None,
             };
             let call = Call::told(id, "exec_command", "", Cow::Owned(input));
-            over(call, said, None)
+            let command = call.entry().command;
+            let mut both = over(call, said, None);
+            if let Some(Part::Result(result)) = both.last_mut() {
+                result.command = command;
+            }
+            both
         }
         Some("FileChange") => edit(item, id),
         Some("McpToolCall") => tool(

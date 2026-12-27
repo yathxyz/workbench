@@ -85,7 +85,12 @@ pub(super) fn told(changes: &Value) -> Vec<Change> {
 }
 
 fn keep(diff: &mut String, line: &str) {
-    if line.is_empty() {
+    if line.starts_with("@@") {
+        if diff.is_empty() {
+            return;
+        }
+        diff.push_str(" …");
+    } else if line.is_empty() {
         diff.push(' ');
     } else if line.starts_with(['+', '-', ' ']) {
         diff.push_str(line);
@@ -95,19 +100,11 @@ fn keep(diff: &mut String, line: &str) {
     diff.push('\n');
 }
 
-/// How many lines were added and removed.
-pub(super) fn lines(changes: &[Change]) -> [usize; 2] {
-    let lines = |mark| {
-        let all = changes.iter().flat_map(|c| c.diff.lines());
-        all.filter(|l| l.starts_with(mark)).count()
-    };
-    [lines('+'), lines('-')]
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
+    use super::super::super::entry::lines;
     use super::*;
 
     #[test]
@@ -128,7 +125,7 @@ mod tests {
             (&*told[2].path, told[2].was.as_deref()),
             ("d.txt", Some("c.txt"))
         );
-        assert_eq!(lines(&read), [3, 1]);
-        assert_eq!(lines(&told), [3, 2]);
+        assert_eq!(lines(&read), Some([3, 1]));
+        assert_eq!(lines(&told), Some([3, 2]));
     }
 }

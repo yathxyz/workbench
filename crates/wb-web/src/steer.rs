@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::http::{ApiError, Body, Param};
 use crate::observed::{ObservedSession, Registry, id_of};
+use crate::tree::ENDED;
 use crate::util::now_ms;
 
 /// Longest message, in bytes.
@@ -186,9 +187,9 @@ impl Inner {
     /// Why `record`, of the session `session`, cannot be steered.
     fn reason(&self, record: &ObservedSession, session: &str, now: u64) -> Option<&'static str> {
         if record.ended_at.is_some() {
-            Some("it has ended")
+            Some(ENDED)
         } else if !self.asks(session, now) {
-            Some("no running Claude Code with the owner-steer mod asks for its messages")
+            Some("nothing in the running session asks for messages")
         } else {
             None
         }

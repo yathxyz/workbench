@@ -1,6 +1,8 @@
 //! What a call does, in one word, for every client that groups or draws calls.
 use serde_json::Value;
 
+use super::record::unwrapped;
+
 const TOOLS: [(&str, &[&str]); 7] = [
     ("run", &["bash", "eval", "monitor", "powershell"]),
     ("read", &["read", "notebookread"]),
@@ -16,8 +18,15 @@ const TOOLS: [(&str, &[&str]); 7] = [
 
 pub(super) fn does(tool: &str, input: &Value) -> &'static str {
     let tool = tool.to_ascii_lowercase();
+    let path = input["path"].as_str().unwrap_or_default();
     match TOOLS.iter().find(|(_, names)| names.contains(&&*tool)) {
-        Some(("run", _)) => input["command"].as_str().and_then(looks).unwrap_or("run"),
+        Some(("run", _)) => {
+            let command = input["command"].as_str();
+            command.and_then(|c| looks(&unwrapped(c))).unwrap_or("run")
+        }
+        // omp reads and writes more than files.
+        Some(("read", _)) if path.starts_with("http") => "web",
+        Some(("edit", _)) if path.starts_with("agent://") => "message",
         Some((what, _)) => what,
         None => "other",
     }
@@ -130,6 +139,9 @@ mod tests {
             );
         }
         assert_eq!(does("Read", &json!({})), "read");
+        assert_eq!(does("read", &json!({"path":"https://example.org"})), "web");
+        assert_eq!(does("write", &json!({"path":"agent://Main"})), "message");
+        assert_eq!(does("bash", &json!({"command":"bash -lc 'cat a'"})), "read");
         assert_eq!(does("mcp__board__add", &json!({})), "other");
     }
 }

@@ -4,11 +4,10 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::super::Kind;
-use super::super::Node;
 use super::super::index::{Index, Location};
-use super::super::record::{Block, PARENT_TASK, key, time};
-use super::{Tie, blocks};
+use super::super::record::{Block, PARENT_TASK, key, local, near, time};
+use super::super::{Did, Kind, Node};
+use super::{Tie, blocks, rests};
 
 /// How many calls are kept to find what is told of them later.
 const CALLS_MAX: usize = 256;
@@ -149,12 +148,16 @@ impl Index {
         }
         // A command can end long after the turn that started it.
         let turn = p["turn_id"].as_str().unwrap_or_default();
-        let before = (self.thread.prompts.get(turn).copied()).filter(|_| turn != &*self.thread.turn);
+        let before =
+            (self.thread.prompts.get(turn).copied()).filter(|_| turn != &*self.thread.turn);
         let now = self.last.turn;
         if before.is_some() {
             self.last.turn = before;
         }
         self.parts(row, loc);
+        if rests(row) == Some(true) {
+            self.end(self.last.turn, time(row));
+        }
         if before.is_some() {
             self.last.turn = now;
         }
@@ -162,7 +165,15 @@ impl Index {
 
     fn parts(&mut self, row: &Value, mut loc: Location) {
         let at = time(row);
-        let mut parts = blocks(row).into_iter().enumerate();
+        let cwd = self.cwd.clone().unwrap_or_default();
+        let mut blocks = blocks(row);
+        for part in &mut blocks {
+            part.files.iter_mut().for_each(|f| *f = near(f, &cwd));
+            if let (Some(says), Some(does)) = (&part.headline, part.does) {
+                part.headline = Some(local(says, does, &cwd));
+            }
+        }
+        let mut parts = blocks.into_iter().enumerate();
         while let Some((i, part)) = parts.next() {
             loc.block = i;
             let native = format!("@{}.{i}", loc.start);
@@ -213,7 +224,10 @@ impl Index {
     }
 
     fn words(&mut self, mut part: Block, key: String, loc: Location, at: Option<u64>) {
-        if part.kind == Kind::Thought && part.text.trim().is_empty() {
+        if part.kind == Kind::Thought {
+            self.thought[usize::from(part.silent())] = true;
+        }
+        if part.silent() {
             return;
         }
         if part.kind == Kind::Turn && self.thread.spoken {
@@ -226,6 +240,11 @@ impl Index {
         let mut node = self.under(&part, key, at);
         if heading {
             node.parent = None;
+            self.end(self.prompt, None);
+            node.did = Some(Box::new(Did {
+                seen: at,
+                ..Did::default()
+            }));
             self.thread.step = None;
         }
         if part.note == Some("compaction") {
@@ -233,7 +252,9 @@ impl Index {
             self.thread.compacted = Some(self.rows.len() + 1);
         }
         let id = self.push(node, loc);
+        self.count(id, &part);
         if heading {
+            self.prompt = Some(id);
             self.last.turn = Some(id);
             let turn = self.thread.turn.clone();
             self.thread.prompts.entry(turn).or_insert(id);
@@ -242,7 +263,7 @@ impl Index {
             for n in 0..self.thread.calls.len() {
                 let call = &self.thread.calls[n];
                 if !call.told && !call.over {
-                    self.settle(n, "stopped", at);
+                    self.cease(n, "stopped", at);
                 }
             }
         }
@@ -253,6 +274,7 @@ impl Index {
         node.edit = part.does == Some("edit");
         node.open = usize::from(part.label == "request_user_input");
         let row = self.push(node, loc);
+        self.count(row, &part);
         self.thread.keep(Open {
             row,
             id: part.call.unwrap_or_default().into(),
@@ -272,12 +294,17 @@ impl Index {
         }
         let told = Node::of(part);
         let row = &mut self.rows[open.row - 1];
+        let (was, turn) = (row.does, row.parent);
         row.edit = part.does == Some("edit");
         row.does = told.does;
         row.label = told.label;
         row.summary = told.summary;
         row.files = told.files;
         row.lines = told.lines;
+        if let Some(did) = turn.and_then(|t| self.rows[t - 1].did.as_deref_mut()) {
+            *did.of(was) -= 1;
+            *did.of(part.does) += 1;
+        }
     }
 
     /// What came of a call, as Codex tells it.
@@ -329,7 +356,7 @@ impl Index {
                 match c.told {
                     // It has failed once, there.
                     true => part.error = false,
-                    false => self.settle(n, state, at),
+                    false => self.cease(n, state, at),
                 }
             }
         }
@@ -352,12 +379,12 @@ impl Index {
                 // After the call that failed the code went no further.
                 let after = if part.error { "stopped" } else { state };
                 if part.error && broke {
-                    self.settle(first, "stopped", at);
+                    self.cease(first, "stopped", at);
                 } else {
                     self.close(first, part, key, loc, at);
                 }
                 for n in rest {
-                    self.settle(*n, after, at);
+                    self.cease(*n, after, at);
                 }
             }
             // The code itself failed after its calls had ended well.
@@ -370,7 +397,7 @@ impl Index {
     }
 
     /// Ends a call that has no result of its own.
-    fn settle(&mut self, call: usize, state: &'static str, at: Option<u64>) {
+    fn cease(&mut self, call: usize, state: &'static str, at: Option<u64>) {
         let open = &mut self.thread.calls[call];
         open.over = true;
         let id = open.row;
@@ -395,7 +422,21 @@ impl Index {
     fn reply(&mut self, row: usize, part: &Block, key: String, loc: Location, at: Option<u64>) {
         let mut node = self.under(part, key, at);
         node.parent = Some(row);
-        self.push(node, loc);
+        let tool = &mut self.rows[row - 1];
+        tool.size += node.size;
+        match tool.state {
+            // What Codex tells was changed counts for more than what the code says.
+            Some("done") => {
+                tool.lines = part.lines.or(tool.lines);
+                if !node.files.is_empty() {
+                    tool.files = std::mem::take(&mut node.files);
+                }
+            }
+            _ => tool.lines = None,
+        }
+        node.lines = None;
+        let id = self.push(node, loc);
+        self.count(id, part);
         self.thread.back = true;
     }
 }
