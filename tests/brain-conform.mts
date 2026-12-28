@@ -1,6 +1,6 @@
 // Asks the fixture of `ui/brain.mts` and a real second brain the same, and shows where they differ.
 // For whoever changes the one or updates the other; the flake has no real one.
-// usage: node tests/brain-conform.mts URL WORKBENCH_KEY_FILE SEEN_KEY_FILE AGENT_KEY_FILE
+// usage: node tests/brain-conform.mts URL WORKBENCH_KEY_FILE SEEN_KEY_FILE
 import { readFileSync } from 'node:fs';
 import { startBrain, type Body } from './ui/brain.mts';
 

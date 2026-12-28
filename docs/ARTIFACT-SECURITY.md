@@ -24,7 +24,7 @@ Each artifact document sits inside a host-controlled embedding document. None ca
 - Consent UI separates the artifact ID and requested action from untrusted names and target text. Control and bidirectional formatting characters are shown as escapes, not interpreted as instructions for displaying the prompt.
 
 - The `<meta name="wb-capabilities">` declaration in an artifact's HTML is read only when the owner publishes it. A page that publishes itself with `artifact` cannot widen its own declaration. Declaring is not a grant: it decides only what the page may ask for.
-- `brain` is never declared by default. It has three fixed reads (agenda, journal, due flashcards) with validated dates and counts, no write, and no way to name another Brain route or a tag. The host makes the request; the page never sees the credential. Withdrawing the grant cancels a read under way.
+- `brain` is never declared by default. It has two fixed reads (agenda, journal) with validated dates and counts, no write, and no way to name another Brain route or a tag. The host makes the request; the page never sees the credential. Withdrawing the grant cancels a read under way.
 - A page with a `brain` grant can pass what it read to its other granted capabilities, such as a `sample` prompt, a published version or a download, and see the WebRTC limit below. Declare only what the page needs beside `brain`.
 
 ## Foreground actions
