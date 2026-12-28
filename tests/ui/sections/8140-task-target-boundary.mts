@@ -1,3 +1,4 @@
+import { TASK_LIST } from '../brain.mts';
 import { dpage, ORIGIN } from '../daemon.mts';
 import { check, section } from '../shared.mts';
 
@@ -52,11 +53,11 @@ await section('Task navigation validates frame-local data before leaving the sou
 
     const waiting = Promise.withResolvers<void>();
     const id = '0194a000-0000-7000-8000-000000008140';
-    await p.route('**/api/brain/tasks?*', async route => {
+    await p.route(TASK_LIST, async route => {
       await waiting.promise;
-      await route.fulfill({ json: { tasks: [{ id, revision: 1, title: 'No longer the destination', number: '1', tags: [], props: { state: 'next' } }] } });
+      await route.fulfill({ json: { found: [{ id, title: 'No longer the destination', place: 'document', change: 1, base: 1, tags: ['issue'], body: { state: 'next' } }] } });
     });
-    const lookup = p.waitForRequest(r => new URL(r.url()).pathname === '/api/brain/tasks');
+    const lookup = p.waitForRequest(TASK_LIST);
     const opening = p.evaluate(id => window.__canvas.openView('tasks', { kind: 'brain', id }), id);
     try {
       await lookup;
@@ -66,6 +67,6 @@ await section('Task navigation validates frame-local data before leaving the sou
     await opening;
     check('A late exact lookup cannot open Tasks over a newer navigation', await p.locator('body').getAttribute('data-view') === 'outline' &&
       !await p.locator('#tk-brain-detail').isVisible());
-    check('Task lookup used only the serving read route', requests.length === 1 && requests[0].startsWith('GET ' + ORIGIN + '/api/brain/tasks?'), requests);
+    check('Task lookup used only the serving read route', requests.length === 1 && requests[0].startsWith('GET ' + ORIGIN + '/api/brain/find?'), requests);
   } finally { await p.close(); }
 });

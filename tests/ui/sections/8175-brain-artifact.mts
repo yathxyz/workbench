@@ -1,13 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
+import { TASK_LIST } from '../brain.mts';
 import { dpage, tidied } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
 import { artifactContent, artifactFrame, check, section, TMP, until } from '../shared.mts';
 
+const JOURNAL = /\/api\/brain\/find\?has=journal&/;
 const PAGE = '<meta name="wb-capabilities" content="brain"><p class="day">Daily page</p>';
 
-await section('An artifact reads the agenda, journal and due cards only as declared and granted', async () => {
+await section('An artifact reads the agenda and journal only as declared and granted', async () => {
   const made: string[] = [];
   const file = path.join(TMP, 'daily-page.html');
   fs.writeFileSync(file, PAGE);
@@ -27,7 +29,7 @@ await section('An artifact reads the agenda, journal and due cards only as decla
   };
   await withRecordService(async f => {
     const p = await dpage(true, { isolated: true });
-    const reads = () => f.log.filter(({ path }) => ['/v1/agenda', '/v1/journal', '/v1/due'].includes(path)).length;
+    const reads = () => f.log.filter(r => r.query.get('has') === 'journal' || TASK_LIST.test(`${r.path}?${r.query}`)).length;
     try {
       await p.evaluate(async path => { await window.__canvas.AGENT_TOOLS.find((t: AgentTool) => t.name === 'artifact_from_file').run({ path }); }, file);
       const id = await p.evaluate(file => Object.values<BoardNode>(window.__canvas.S.nodes).find(n => n.kind === 'artifact' && n.file === file)!.id, file);
@@ -36,8 +38,8 @@ await section('An artifact reads the agenda, journal and due cards only as decla
       check('A page made from a file declares exactly the capabilities its tag names',
         JSON.stringify(await p.evaluate(id => window.__canvas.S.nodes[id].capabilities, id)) === '{"brain":{}}' &&
         await page.evaluate(async () => await wb.use('db') === null));
-      check('The brain capability has three read methods and nothing else',
-        await page.evaluate(async () => Object.keys(await wb.use('brain')).sort().join()) === 'agenda,due,journal');
+      check('The brain capability has two read methods and nothing else',
+        await page.evaluate(async () => Object.keys(await wb.use('brain')).sort().join()) === 'agenda,journal');
 
       const agenda = () => page.evaluate(async from => {
         try { return (await (await wb.use('brain')).agenda({ from, days: 2 })).dated[from][0].title as string; } catch (e) { return e.code as string; }
@@ -46,8 +48,8 @@ await section('An artifact reads the agenda, journal and due cards only as decla
       await p.locator('#grant-review:enabled').waitFor();
       check('Nothing is read from Brain while the owner has not decided', reads() === 0);
       await p.click('#grant-review');
-      check('The request says that the page reads the agenda, journal and due flashcards',
-        /read your agenda, journal and due flashcards/.test(await p.locator('#grant-action').textContent() ?? ''));
+      check('The request says that the page reads the agenda and journal',
+        /read your agenda and journal/.test(await p.locator('#grant-action').textContent() ?? ''));
       await p.click('#grant-deny');
       check('Without the grant the page gets nothing', await asked === 'not_granted' && await agenda() === 'not_granted' && reads() === 0);
 
@@ -59,30 +61,29 @@ await section('An artifact reads the agenda, journal and due cards only as decla
       await manage('Allow brain');
       const day = await page.evaluate(async date => {
         const brain = await wb.use('brain');
-        return { journal: await brain.journal({ date }), range: await brain.journal({ date, to: date }), due: await brain.due(), one: await brain.due({ limit: 1 }) };
+        return { journal: await brain.journal({ date }), range: await brain.journal({ date, to: date }) };
       }, f.today);
-      check('With the grant the page gets the agenda, the journal text and the due cards', await agenda() === f.now.title &&
-        day.journal.entries.length === 1 && day.journal.entries[0].body === 'Fixture journal text.' && day.journal.truncated === false &&
-        day.range.entries.length === 1 && day.due.counts.new === 1 && day.due.cards[0].front === 'Fixture question' && day.one.cards.length === 1, JSON.stringify(day));
+      check('With the grant the page gets the agenda and the journal text', await agenda() === f.now.body.title &&
+        day.journal.length === 1 && day.journal[0].body.text === 'Fixture journal text.' && day.range.length === 1, JSON.stringify(day));
 
       const before = reads();
       const refused = await page.evaluate(async today => {
         const brain = await wb.use('brain');
         return Promise.all([brain.agenda({ from: today, days: 367 }), brain.agenda({ from: 'today', days: 1 }), brain.journal({ date: '2026-12-1' }),
-          brain.journal({ date: today, to: '' }), brain.due({ limit: 101 }), brain.due({ limit: '1' })].map(call => call.then(() => 'answered', (e: { code: string }) => e.code)));
+          brain.journal({ date: today, to: '' })].map(call => call.then(() => 'answered', (e: { code: string }) => e.code)));
       }, f.today);
       check('Arguments out of bounds are refused before any read', refused.every(code => code === 'invalid_request') && reads() === before, refused);
 
       let release!: () => void, held = false;
       const hold = new Promise<void>(resolve => { release = resolve; });
-      await p.route('**/api/brain/journal?*', async route => { held = true; await hold; await route.continue().catch(() => {}); });
-      const stopped = p.waitForEvent('requestfailed', r => r.url().includes('/api/brain/journal'));
+      await p.route(JOURNAL, async route => { held = true; await hold; await route.continue().catch(() => {}); });
+      const stopped = p.waitForEvent('requestfailed', r => JOURNAL.test(r.url()));
       const reading = page.evaluate(async date => (await wb.use('brain')).journal({ date }).then(() => 'answered', (e: { code: string }) => e.code), f.today);
       await until(() => held, 5000);
       await manage('Revoke brain');
       check('Revoking during a read cancels it and the page gets nothing', await reading === 'not_granted' && !!await stopped);
       release();
-      await p.unroute('**/api/brain/journal?*');
+      await p.unroute(JOURNAL);
 
       const plain = await frameOf(p, await create(p, 'No brain declaration', '<p class="day">Plain page</p>'));
       check('A page that does not declare brain cannot use it or ask for it', await plain.evaluate(async () => {

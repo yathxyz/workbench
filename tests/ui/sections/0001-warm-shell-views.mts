@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { TASK_LIST } from '../brain.mts';
 import { H, ORIGIN, tidied } from '../daemon.mts';
 import { check, section, state, watchErrors } from '../shared.mts';
 
@@ -36,7 +37,7 @@ await section('Warm shell and view transitions', async () => {
         check(`Warm shell: Alt-${i + 2} shows only ${title}`, await switcher.innerText() === title && await pane.count() === 1 && await pane.getAttribute('aria-label') === title);
         if (title === 'Tasks') {
           const status = p.getByText('brain is not configured.', { exact: true }); await status.waitFor();
-          const [refresh] = await Promise.all([p.waitForResponse(r => r.url().split('?')[0] === ORIGIN + '/api/brain/tasks'), switcher.press('Alt+Digit6')]);
+          const [refresh] = await Promise.all([p.waitForResponse(TASK_LIST), switcher.press('Alt+Digit6')]);
           check('Reselecting Tasks fetches a fresh task list without leaving the view',
             !refresh.fromServiceWorker() && (await refresh.json()).code === 'brain_not_configured' && await status.isVisible());
         }

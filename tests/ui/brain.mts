@@ -20,6 +20,8 @@ export const HIDING_REFUSAL = `this is hidden by the tag "${PRIVATE}", and only 
 export const CONFLICT = 'somebody changed this since you read it; read it again and save on top of that';
 export const RECORD_QUERY = '"records café" -tag:secret';
 export const RECORD_PROBE_URL = 'https://brain-record-probe.invalid/record';
+/** Where the page asks for all tasks, filtered or not, in its own URL and in the service's. */
+export const TASK_LIST = /\/find\?tag=issue&.*\bfull=1\b/;
 /** The end of an ID, which is a reference too. */
 export const short = (d: { id: string }) => d.id.slice(-8);
 export const shift = (day: string, days: number) => new Date(Date.parse(day + 'T00:00:00Z') + days * DAY).toISOString().slice(0, 10);

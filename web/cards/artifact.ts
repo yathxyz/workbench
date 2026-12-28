@@ -33,7 +33,7 @@ import { VIEW } from '../views/visit';
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
 // routing model requests to the daemon.
 const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room', 'open', 'brain'];
-const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data', brain: 'read your agenda, journal and due flashcards from Brain' };
+const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data', brain: 'read your agenda and journal from Brain' };
 export const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
 export const ARTIFACT_KEYBOARD_HANDOFF = 'wb-artifact-keyboard-handoff';
 let bridgeLoad: Promise<string> | undefined;

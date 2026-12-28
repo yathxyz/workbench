@@ -1,10 +1,11 @@
+import { TASK_LIST } from '../brain.mts';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { check, section, until } from '../shared.mts';
 
 const from = '2024-02-28', leap = '2024-02-29', march = '2024-03-01', end = '2024-03-02';
 const historical = { kind: 'agenda', arrangement: 'week', from, days: 4 };
 const create = (id: string, title: string, state: string, dates: { due?: string; scheduled?: string } = {}) => ({
-  id, title, number: `20240229-${id}`, revision: 1, props: { state, ...dates }, body: '', tags: [],
+  id, title, place: 'document', change: 1, base: 1, tags: ['issue'], body: { title, state, ...dates, ...(state === 'done' && { resolved: '2024-02-27T10:00:00Z' }) },
 });
 
 await section('Task agenda arrangements, movement, and device position', async () => {
@@ -17,7 +18,7 @@ await section('Task agenda arrangements, movement, and device position', async (
   const closed = create('06', 'Done work', 'done');
   const tasks = [old, split, hold, someday, next, closed];
   const board = { v: 5, boardId: 'same-agenda-board-id', nodes: {}, edges: [], strokes: [], shapes: [], views: {}, side: false, cam: { x: 0, y: 0, z: 1 } };
-  let scope = 'agenda-one', slow = false, askedForOpen = false;
+  let scope = 'agenda-one', slow = false, late: ReturnType<typeof create>[] = [];
   const gate = Promise.withResolvers<void>();
   const staleFrom = '2023-12-30';
   const arrangement = (name: string) => p.getByRole('group', { name: 'Task arrangement' }).getByRole('button', { name, exact: true });
@@ -37,23 +38,12 @@ await section('Task agenda arrangements, movement, and device position', async (
       const headers = { etag: '"agenda"', 'x-workbench-board-scope': scope };
       return r.request().method() === 'GET' ? r.fulfill({ json: board, headers }) : r.fulfill({ status: 204, headers });
     });
-    await p.route('**/api/brain/**', async r => {
-      const url = new URL(r.request().url()), start = url.searchParams.get('from');
-      if (url.pathname.endsWith('/changes')) return r.fulfill({ status: 204 });
-      if (url.pathname.endsWith('/tasks')) {
-        const state = url.searchParams.get('state');
-        askedForOpen ||= state === 'open';
-        return r.fulfill({ json: { tasks: tasks.filter(task => state === 'all' || (state === 'open' ? task !== closed : task.props.state === state)) } });
-      }
-      if (start === staleFrom) {
-        const delay = slow; slow = false;
-        if (delay) await gate.promise;
-        const occurrence = create('07', delay ? 'Superseded reply' : 'Current reply', 'todo', { due: staleFrom });
-        return r.fulfill({ json: { overdue: [], dated: { [staleFrom]: [{ ...occurrence, why: 'due' }] }, next: [] } });
-      }
-      return r.fulfill({ json: start === from ? {
-        overdue: [old], dated: { [from]: [{ ...split, why: 'due' }], [march]: [{ ...split, why: 'scheduled' }] }, next: [next],
-      } : { overdue: [old], dated: {}, next: [next] } });
+    await p.route('**/api/brain/changes', r => r.fulfill({ status: 204 }));
+    await p.route(TASK_LIST, async r => {
+      const delay = slow; slow = false;
+      const found = [...tasks, ...(delay ? [create('07', 'Superseded reply', 'todo', { due: staleFrom })] : late)];
+      if (delay) await gate.promise;
+      return r.fulfill({ json: { found } });
     });
     await p.goto(ORIGIN); await ready();
     await open('tasks', historical);
@@ -62,7 +52,7 @@ await section('Task agenda arrangements, movement, and device position', async (
       && await group('today').getByRole('heading', { name: /Start day/ }).isVisible()
       && (await days.allTextContents()).join() === [from, leap, march, end].join()
       && await p.locator('.tk-agenda-empty').count() === 2);
-    check('The date occurrences keep Brain’s due and scheduled reasons, and overdue tasks explain why',
+    check('Each day says whether a task is due or scheduled then, and overdue tasks explain why',
       await group('overdue').getByText('Overdue: due', { exact: true }).isVisible()
       && await group('today').getByText('Due', { exact: true }).isVisible()
       && await group('coming').getByText('Scheduled', { exact: true }).isVisible());
@@ -112,8 +102,7 @@ await section('Task agenda arrangements, movement, and device position', async (
     await press('a'); await group('DONE').waitFor();
     await press('a'); await group('overdue').waitFor();
     await press('o'); await group('HOLD').waitFor();
-    check('The open-tasks key keeps distinct individual states instead of folding into Columns', askedForOpen
-      && await arrangement('Open tasks').getAttribute('aria-pressed') === 'true'
+    check('The open-tasks key keeps distinct individual states instead of folding into Columns', await arrangement('Open tasks').getAttribute('aria-pressed') === 'true'
       && await group('TODO').getByText(old.title).isVisible() && await group('SOMEDAY').getByText(someday.title).isVisible()
       && await group('WAITING').getByText(split.title).isVisible() && await group('HOLD').getByText(hold.title).isVisible()
       && await row(closed.title).count() === 0);
@@ -133,8 +122,9 @@ await section('Task agenda arrangements, movement, and device position', async (
     await day(leap).waitFor();
     check('Frame-local Scheme opens the same dated agenda', scheme === true && (await days.allTextContents()).join() === [from, leap, march, end].join());
 
-    slow = true;
-    const started = p.waitForRequest(r => new URL(r.url()).searchParams.get('from') === staleFrom);
+    await open('canvas'); // Nothing else reads tasks now.
+    slow = true; late = [create('07', 'Current reply', 'todo', { due: staleFrom })];
+    const started = p.waitForRequest(TASK_LIST);
     const stale = open('tasks', { ...historical, from: staleFrom });
     await started;
     await open('canvas');

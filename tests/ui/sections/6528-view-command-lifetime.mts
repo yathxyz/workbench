@@ -1,3 +1,4 @@
+import { TASK_LIST } from '../brain.mts';
 import { newDaemonPage, ORIGIN } from '../daemon.mts';
 import { ReviewBrain, basic } from '../review-brain.mts';
 import { check, section, until } from '../shared.mts';
@@ -187,11 +188,9 @@ await section('Tasks Save belongs to its open form even when Brain goes offline'
   const p = await newDaemonPage({ isolated: true });
   let online = true, writes = 0;
   try {
-    await p.route('**/api/brain/**', r => {
-      if (r.request().url().endsWith('/changes')) return r.fulfill({ status: 204 });
-      if (r.request().method() !== 'GET') writes++;
-      return online ? r.fulfill({ json: { tasks: [] } }) : r.fulfill({ status: 503, json: { error: 'brain_unavailable' } });
-    });
+    await p.route('**/api/brain/changes', r => r.fulfill({ status: 204 }));
+    await p.route('**/api/brain/save', r => { writes++; return r.abort(); });
+    await p.route(TASK_LIST, r => online ? r.fulfill({ json: { found: [] } }) : r.fulfill({ status: 503, json: { error: 'brain_unavailable' } }));
     await board(p); await open(p, 'tasks');
     const editor = p.locator('#tk-brain-editor');
     await p.locator('#tk-brain-new').click();

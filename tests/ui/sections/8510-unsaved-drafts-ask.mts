@@ -43,7 +43,7 @@ await section('The browser asks before a held note\'s draft or a task form is lo
 
     if (!p.isClosed()) {
       await openNote(p, f.held.id);
-      const note = f.held.body;
+      const note: string = f.held.body.text;
       check('The draft is still there after the question', await p.evaluate(() => window.Ed.E.frames.find(x => x.root.matches('.held-note-frame .edwin-frame'))?.buffer.text) !== note);
       // Edwind began a new image: the page has to load again, and waits for the draft.
       await p.evaluate(() => { (window as { stillHere?: boolean }).stillHere = true; (window.Ed.sync as unknown as { emit(ev: string, o: unknown): void }).emit('epoch', { epoch: 'new', was: 'old' }); });
@@ -53,7 +53,7 @@ await section('The browser asks before a held note\'s draft or a task form is lo
       if (await here()) {
         await p.getByRole('button', { name: 'Save held note', exact: true }).click();
         await p.waitForFunction(() => !(window as { stillHere?: boolean }).stillHere);
-        check('and does so once the draft is saved', f.held.body.includes('Draft words. '));
+        check('and does so once the draft is saved', f.held.body.text.includes('Draft words. '));
       }
     }
 
