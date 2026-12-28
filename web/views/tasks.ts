@@ -782,7 +782,10 @@ async function brainSubmitEditor() {
   if (priority !== word(t?.body.priority)) fields.priority = priority || null;
   for (const key of ['due', 'scheduled'] as const) {
     const v = value(key).trim() || null;
-    if (t ? v !== (word(t.body[key]) || null) : v) fields[key] = v;
+    if (v === (word(t?.body[key]) || null)) continue;
+    // The service takes any words, and no day of the agenda would show them.
+    if (v && !(validAgendaDate(v.slice(0, 10)) && /^(T([01]\d|2[0-3]):[0-5]\d)?$/.test(v.slice(10)))) { brainFormMessage(v + ' is not a date. Write YYYY-MM-DD or YYYY-MM-DDTHH:MM.'); return; }
+    fields[key] = v;
   }
   const tags = (key: string) => value(key).split(/[\s,]+/).filter(Boolean);
   const add = tags('add_tags'), remove = tags('remove_tags');
