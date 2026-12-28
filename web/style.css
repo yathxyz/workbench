@@ -1320,15 +1320,15 @@ body.tree-open[data-view="canvas"] #which-key { left: calc(50% + var(--tree-w, 2
 #records-list .records-row[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 #v-records .records-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; font: 11px var(--mono); color: var(--muted); }
 #v-records .records-meta span { overflow-wrap: anywhere; }
-#v-records .records-kind, #v-records .records-trust, #v-records .records-tag { padding: 1px 5px; border: 1px solid var(--line); border-radius: var(--radius); }
-#v-records .records-kind { color: var(--fg); }
+#v-records .records-trust, #v-records .records-tag { padding: 1px 5px; border: 1px solid var(--line); border-radius: var(--radius); }
 #v-records .records-snippet { display: block; margin-top: 5px; max-height: 4.5em; overflow: hidden; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
 #v-records .records-muted, #v-records .records-id, #v-records .records-link-meta { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 #records-detail { padding-inline: clamp(12px, 3vw, 36px); }
-#records-body, #v-records .held-note-frame > pre, #v-records .held-note-conflict pre {
+#records-body, #v-records .records-answer, #v-records .held-note-frame > pre, #v-records .held-note-conflict pre {
   margin: 10px 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
   font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; user-select: text;
 }
+#v-records .records-fields { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; } #v-records .records-fields dt { color: var(--muted); }
 #v-records .records-related section { margin-top: 16px; }
 #v-records .records-related li { margin-bottom: 4px; overflow-wrap: anywhere; }
 #v-records .records-related li .mini { margin-right: 8px; text-align: start; max-width: 100%; overflow-wrap: anywhere; }
