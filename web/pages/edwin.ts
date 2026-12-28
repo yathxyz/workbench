@@ -197,7 +197,7 @@ function installAcpSearch(Ed: EdwinApi, L: EdwinLisp) {
     Ed.defineKey(keymap('agent-transcript-mode'), key, L.intern(name));
   }
 }
-export function installAcpEditorHooks() {
+export function installAcpEditorHooks(editing: boolean) {
   const Ed = FR.Ed!, L = FR.L!;
   installAcpSearch(Ed, L);
   for (const state of ['normal', 'motion']) {
@@ -222,7 +222,7 @@ export function installAcpEditorHooks() {
   markdown.mode = 'markdown-mode';
   Ed.turnOnVisitedMode(markdown);
   for (const cmd of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block', 'babel-execute-buffer', 'markdown-ctrl-c-ctrl-c',
-    'wb-org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'second-brain-follow']) {
+    'wiki-follow', 'markdown-follow-ref', 'second-brain-follow', ...(editing ? ['wb-org-open-at-point'] : [])]) {
     // The other commands are refused all the same; the error fails every check of the page.
     if (!L.get(cmd)) { console.error(`Edwin has no command ${cmd}, so agent transcripts do not refuse it.`); continue; }
     L.call('advice-add', [L.intern(cmd), L.intern(':before'), ([arg]: unknown[]) => {
@@ -323,7 +323,7 @@ export function frBoot(): Promise<EdwinApi> {
         if (editing) frLinkCommand();
         frKeymaps();
         installImageReports(Ed, L);
-        installAcpEditorHooks();
+        installAcpEditorHooks(editing);
       } catch (e) { commandError = e; throw e; }
     };
     if (!editing) {

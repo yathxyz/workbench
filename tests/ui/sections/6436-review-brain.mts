@@ -22,9 +22,11 @@ await section('Review says plainly when second-brain cannot be read or has no ca
       await text(p, '#rv-source') === 'second-brain · 0 cards' && await p.locator('#rv-deck option').count() === 1);
     await p.route(ORIGIN + '/api/cards', r => r.fulfill({ status: 503, json: { code: 'cards_not_configured',
       error: 'Workbench has no address for flashcards (services.workbench.brain.cardsUrl)' } }));
-    await p.setViewportSize({ width: 390, height: 844 });
     await p.locator('#rv-reload').click();
     await p.locator('#rv-done-head').getByText('services.workbench.brain.cardsUrl').waitFor();
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.evaluate(() => { if (document.body.classList.contains('side-open')) window.__canvas.toggleDockTerm(); });
+    await p.locator('#side').waitFor({ state: 'hidden' });
     check('On a phone the name of the missing setting is all to be read', await p.locator('#rv-done-box').evaluate(box => box.scrollWidth <= box.clientWidth));
     await shot(p, 'review-no-cards-phone');
   } finally { await p.close(); }
