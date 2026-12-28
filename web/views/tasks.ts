@@ -2,7 +2,7 @@ import { boardScope, dirty } from '../board/persistence';
 import { AGENT_TOOLS, findNode, str } from '../board/tools';
 import { viewCenterWorld } from '../canvas/nodes';
 import { pdfFromPath, pdfText } from '../cards/pdf';
-import { $, $$, clamp, el } from '../core/dom';
+import { $, $$, clamp, el, randomId } from '../core/dom';
 import { live, pathOf, S } from '../core/state';
 import { toast } from '../core/toast';
 import { frDown, frFileOpen, frWhenWritable } from '../pages/edwin';
@@ -33,6 +33,8 @@ type BrainSource = ({ path: string; pos: number } | { page: string; pos: number 
 type BrainDraft = { board: string; parked: boolean; base: BrainTask | null; source: BrainSource | null; body: string; initialBody: string; start: string; quick: string };
 const BRAIN_SOURCE_FOOTER = '\n\nWorkbench source: ';
 let brainDraft: BrainDraft | null = null;
+/* The new task that was sent last and not known to be there: the same one again goes with the same ID, so it is made once. */
+let brainSent: { id: string; body: string } | null = null;
 let brainDetailSource: BrainSource | null = null;
 const BRAIN_KEYWORDS = ['TODO', 'NEXT', 'WAITING', 'HOLD', 'SOMEDAY', 'DONE', 'CANCELLED'];
 const BRAIN_COLUMN: Record<string, string> = { TODO: 'TODO', SOMEDAY: 'TODO', LATER: 'TODO', NEXT: 'NEXT', DOING: 'NEXT', NOW: 'NEXT', WAITING: 'WAITING', HOLD: 'WAITING', DONE: 'DONE', CANCELLED: 'DONE' };
@@ -495,14 +497,16 @@ function brainTaskEdit(t: BrainTask | null, quick = '', hint = '', capture?: { b
   if (brainDetail.open) brainDetail.close();
   $('#tk-brain-editor-title')!.textContent = t ? `Edit ${brainRef(t)}` : 'New brain task';
   const priority = word(t?.body.priority);
-  brainPriority.querySelector('[data-stored-priority]')?.remove();
-  if (![...brainPriority.options].some(option => option.value === priority)) {
-    const option = new Option(priority, priority);
-    option.dataset.storedPriority = '';
-    brainPriority.add(option);
+  const state = t ? stateOf(t) : 'todo';
+  for (const [select, value] of [[brainPriority, priority], [brainField(brainEditorForm, 'state') as HTMLSelectElement, state]] as const) {
+    select.querySelector('[data-stored]')?.remove();
+    if ([...select.options].some(option => option.value === value)) continue;
+    const option = new Option(value, value);
+    option.dataset.stored = '';
+    select.add(option);
   }
   const { body, source } = capture ?? brainTaskBody(word(t?.body.text));
-  const values = { title: t?.title ?? quick.trim(), body, state: t ? stateOf(t) : 'todo', priority, scheduled: word(t?.body.scheduled), due: word(t?.body.due), add_tags: capture?.tags ?? '', remove_tags: '' };
+  const values = { title: t?.title ?? quick.trim(), body, state, priority, scheduled: word(t?.body.scheduled), due: word(t?.body.due), add_tags: capture?.tags ?? '', remove_tags: '' };
   for (const [key, value] of Object.entries(values)) brainField(brainEditorForm, key).value = value;
   // Text that came with the form, from quick capture or a selection, is as unsaved as typed text.
   brainDraft = { board: boardScope, parked: false, base: t, source, body, initialBody: brainField(brainEditorForm, 'body').value, start: capture || quick ? '' : brainFormText(), quick };
@@ -525,8 +529,14 @@ async function brainTaskWrite(t: BrainTask | null, fields: BrainFields): Promise
     const ends = ['done', 'cancelled'].includes(fields.state!);
     if (fields.state && ends !== !!t?.body.resolved) body.resolved = ends ? new Date().toISOString() : null;
     if (add.length || remove.length || !t) body.tags = [...new Set([...(t ? list(t.body.tags) : ['issue']), ...add])].filter(tag => !remove.includes(tag));
-    const { id } = await brain.save(t ? { ref: t.id, base: t.base, set: body } : { body });
-    if (!t) toast(`Added ${id.slice(-8)}.`);
+    if (t) await brain.save({ ref: t.id, base: t.base, set: body });
+    else {
+      const said = JSON.stringify(body);
+      if (brainSent?.body !== said) brainSent = { id: randomId().replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'), body: said };
+      const { id } = await brain.save({ id: brainSent.id, body });
+      brainSent = null;
+      toast(`Added ${id.slice(-8)}.`);
+    }
   } catch (e) {
     failure = e instanceof BrainHttpError ? e.message : 'Could not reach brain. Check the current task before trying again.';
     BT.message = failure;

@@ -20,11 +20,11 @@ export function closeUnseen(): void { shown = null; }
 
 const plural = (n: number) => n === 1 ? '1 change' : n + ' changes';
 /* The last changed first. Closing records are the finished agents above, which are read one by one. */
-async function part(mark: Mark, skip = 0): Promise<{ rows: Row[]; more: boolean }> {
+async function part(mark: Mark, skip = 0): Promise<{ all: Row[]; rows: Row[]; more: boolean }> {
   const all = await brainClient.find({ tag: '-closing-record', gone: 1, fields: 'resolved', limit: PART, skip });
   // An answer moves up with what it answers, however old it is; only one that stands where its own change put it ends the list.
   const old = all.some(r => r.change === r.base && !since(r, mark.until, { ...mark, by: [] }));
-  return { rows: all.filter(r => since(r, mark.until, mark) && r.id !== mark.id), more: all.length === PART && !old };
+  return { all, rows: all.filter(r => since(r, mark.until, mark) && r.id !== mark.id), more: all.length === PART && !old };
 }
 
 export async function unseenLoad(): Promise<void> {
@@ -42,9 +42,12 @@ async function open(): Promise<void> {
   const mine: NonNullable<typeof shown> = { rows: [], mark: null, words: 'Reading…' };
   closeNote(); closeMade(); shown = mine; $('#v-agents')!.classList.add('detail-open'); paint();
   try {
-    const mark = await brainClient.mark(), rows = new Map<string, Row>();
-    for (let skip = 0; ; skip += PART) {
+    const mark = await brainClient.mark(), rows = new Map<string, Row>(), read = new Set<string>();
+    // Each part begins with the last of the one before, or one that moved down: else some moved up past it, unread.
+    for (let skip = 0; ; skip += PART - 1) {
       const found = await part(mark, skip);
+      if (skip && !read.has(found.all[0]?.id ?? '')) throw new Error('Brain changed meanwhile. Open it again.');
+      for (const r of found.all) read.add(r.id);
       for (const r of found.rows) rows.set(r.id, r);
       mine.rows = [...rows.values()];
       if (!found.more) break;

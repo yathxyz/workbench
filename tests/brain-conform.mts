@@ -77,6 +77,7 @@ await set(9, { confirmed: null });
 await both('save', () => ({ ref: id(1), set: {} }));
 await both('save', () => ({ ref: id(1), set: { text: 5 } }));
 await both('save', () => ({}));
+for (const title of ['Sent twice', 'Sent twice', 'Another']) await both('save', () => ({ id: id(10), body: { title } }));
 await both('save', () => ({ ref: 'nobody', set: { a: 1 } }));
 await both('whoami');
 for (const [i] of sides.entries()) {

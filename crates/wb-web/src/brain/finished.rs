@@ -19,11 +19,13 @@ use crate::AppState;
 use crate::http::{Body, Param};
 use crate::observed::{closing, id_of};
 
+/// How many are shown; one more is asked for, to say that there are more.
+const SHOWN: usize = 200;
 const UNREAD: Query = &[
     ("tag", "closing-record"),
     ("without", "seen"),
     ("full", "1"),
-    ("limit", "200"),
+    ("limit", "201"),
 ];
 const TEXT_MAX: usize = 8 << 10;
 const OPENING: Duration = Duration::from_secs(20);
@@ -59,11 +61,12 @@ struct Finished {
 
 async fn list(State(app): State<AppState>) -> Result<Json<Value>, Error> {
     let Found { found } = configured(&app)?.get(&["find"], UNREAD).await?;
+    let more = found.len() > SHOWN;
     let mut records = Vec::new();
-    for row in found {
+    for row in found.into_iter().take(SHOWN) {
         records.push(finished(&app, row).await);
     }
-    Ok(Json(json!({ "records": records })))
+    Ok(Json(json!({ "records": records, "more": more })))
 }
 
 async fn finished(app: &AppState, row: Row) -> Finished {
@@ -130,7 +133,13 @@ async fn seen(
         brain.acknowledger()?;
         // Opened first, so that a text is not lost with the record when the session does not open.
         if let Some(text) = text {
-            let whose = whose(&brain.show(&id).await?);
+            let record = brain.show(&id).await?;
+            if record.base != Some(base) {
+                return Err(conflict(
+                    "this record has changed since you read it: read it again",
+                ));
+            }
+            let whose = whose(&record);
             can_open(&app, &whose).await?;
             open(&app, &whose, text).await.map_err(conflict)?;
         }

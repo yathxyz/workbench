@@ -64,7 +64,8 @@ export function typed(q: string): { words?: string; tag: string[] } {
 
 export const stateOf = (r: Row) => word(r.body.state).toLowerCase() || (r.body.resolved ? 'done' : 'todo');
 export const closed = (r: Row) => !!r.body.resolved || ['done', 'cancelled'].includes(stateOf(r));
-const day = (r: Row, field: string) => word(r.body[field]).slice(0, 10);
+/* Only a date, so that an issue with other words there still comes up as one without. */
+const day = (r: Row, field: string) => /^\d{4}-\d\d-\d\d/.exec(word(r.body[field]))?.[0] ?? '';
 const dayAfter = (from: string, n: number) => new Date(Date.parse(from) + n * 86400000).toISOString().slice(0, 10);
 function byUrgency(a: Row, b: Row): number {
   const first = (r: Row) => [day(r, 'due'), day(r, 'scheduled')].filter(Boolean).sort()[0] || '9999', rank = (r: Row) => word(r.body.priority) || 'B';
@@ -89,8 +90,8 @@ export const brainClient = {
     const r = await request<BrainRecord>('show/' + encodeURIComponent(ref) + '?versions=1&cut=2000', undefined, signal);
     return { ...r, ...whole(r), thread: r.thread.map(whole) };
   },
-  /** `base` is of the record as it was read, so that nothing newer is written over. */
-  async save(change: { body: JsonObject } | { ref: string; base: number; set: JsonObject }): Promise<{ id: string; change: number }> {
+  /** `base` is of the record as it was read, so that nothing newer is written over. A new one sent again with its `id` is made once. */
+  async save(change: { id: string; body: JsonObject } | { ref: string; base: number; set: JsonObject }): Promise<{ id: string; change: number }> {
     return request('save', change);
   },
   /** One page of a search in all that may be read here. */

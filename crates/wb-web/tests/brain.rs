@@ -356,7 +356,7 @@ async fn a_closing_record_is_shown_until_its_owner_has_read_it() {
         ),
     ];
     let (addr, mut asked) = service("", move |_, what, body| match what {
-        "GET /v1/find?tag=closing-record&without=seen&full=1&limit=200" => {
+        "GET /v1/find?tag=closing-record&without=seen&full=1&limit=201" => {
             (200, json!({"found": rows}))
         }
         "POST /v1/save" if body["base"] == 11 => (409, json!({"error": "written to since"})),
@@ -390,7 +390,7 @@ async fn a_closing_record_is_shown_until_its_owner_has_read_it() {
             "needs": "Grey or blue?", "open": "", "text": CLOSING, "apart": apart})
     };
     let shown = json!([row(ID, "harbour", false), row(OTHER, "choir", true)]);
-    assert_eq!(list.json(), json!({ "records": shown }));
+    assert_eq!(list.json(), json!({ "records": shown, "more": false }));
 
     let seen = async |id: &str, body: Value| {
         let path = format!("/api/finished/{id}");
@@ -428,6 +428,12 @@ async fn a_closing_record_is_shown_until_its_owner_has_read_it() {
     assert_eq!(seen(ID, json!({})).await.0, 404);
     assert_eq!(saved(), []);
     std::fs::write(projects.join("harbour/SESSION"), "s1 /srv/maps\n").unwrap();
+    let old = seen(ID, json!({"base": 11, "text": "Grey;"})).await;
+    assert_eq!(
+        old.1,
+        "this record has changed since you read it: read it again"
+    );
+    assert!(!projects.join("open-again.sh.told").exists());
     assert_eq!(seen(ID, on.clone()).await.0, 200);
     assert_eq!(saved(), [(json!(ID), json!(12))]);
     let told = std::fs::read_to_string(projects.join("open-again.sh.told")).unwrap();

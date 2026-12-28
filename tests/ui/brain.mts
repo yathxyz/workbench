@@ -167,6 +167,8 @@ export async function startBrain(token: string, loopback: string) {
     for (const f of ['confirmed', 'seen', 'answered', 'trust']) if (changed.includes(f) && !by.may?.includes(f)) throw new Refusal(403, `only the owner changes ${JSON.stringify(f)}`);
     if (list(had.tags).includes(PRIVATE) && !list(body.tags).includes(PRIVATE)) throw new Refusal(403, HIDING_REFUSAL);
     if (d && !changed.length) return { id: d.id, change: d.change, same: true };
+    const twice = r.id && docs.get(r.id);
+    if (twice) { if (same((twice.versions.at(-1) ?? twice).body, clean(body))) return { id: twice.id, change: twice.change, same: true }; throw new Refusal(409, `the ID ${JSON.stringify(r.id)} is taken`); }
     const at = new Date().toISOString(), out = d ? edit(d.id, { ...Object.fromEntries(Object.keys(had).map(f => [f, null])), ...body, seen: body.seen ?? null }, { by: 'owner', at }) : add(body, { ...(r.id && { id: r.id }), by: 'owner', at });
     return { id: out.id, change: out.change };
   }

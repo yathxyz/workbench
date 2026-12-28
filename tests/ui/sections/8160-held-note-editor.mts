@@ -168,5 +168,21 @@ await section('Workbench held note drafts, strict saves and conflicts', () => wi
     await waitBody(draftA);
     check('Confirmed discard restores the saved body without issuing another write',
       await save.isDisabled() && held.body.text === draftA && taken() === 2);
+
+    const theirs = 'Another wrote this right after.\n', gate = Promise.withResolvers<void>();
+    await p.unroute(saveURL);
+    await p.route(saveURL, async route => {
+      const response = await route.fetch();
+      f.edit(held.id, { text: theirs });
+      await gate.promise; await route.fulfill({ response });
+    }, { times: 1 });
+    await append('Saved. '); await waitBody(draftA + 'Saved. ');
+    const reply = answered(held.id);
+    await Promise.all([p.waitForRequest(saves(held.id)), save.click()]);
+    await append('Typed later. '); await waitBody(draftA + 'Saved. Typed later. ');
+    gate.resolve(); await (await reply).finished();
+    await conflict.waitFor({ state: 'visible' });
+    check('What is typed while a save is under way does not go over what another wrote right after it',
+      await body() === draftA + 'Saved. Typed later. ' && await conflict.locator('pre').textContent() === theirs && await save.isDisabled() && held.body.text === theirs);
   } finally { release.resolve(); await p.close(); }
 }));

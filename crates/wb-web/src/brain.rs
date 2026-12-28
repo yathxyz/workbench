@@ -33,6 +33,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const WAIT: &str = "50"; // seconds
 const POLL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Between two questions when the first brought nothing, should the service not hold them.
+const EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 const TOKEN_MAX: usize = 4 << 10;
@@ -302,7 +304,7 @@ impl Brain {
             return Err(Error::NotFound);
         }
         let said: Refusal = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-        if String::from_utf8_lossy(&bytes).contains(&token) {
+        if json!([said.error, said.more]).to_string().contains(&token) {
             return Err(Error::Refused(status, "Brain refused this".into(), None));
         }
         Err(Error::Refused(status, said.error, said.more))
@@ -338,10 +340,11 @@ impl Brain {
                     changed.tags.sort_unstable();
                     changed.tags.dedup();
                     let back = self.up.send_if_modified(|up| !std::mem::replace(up, true));
-                    if back || changed.ids.is_empty() {
-                        continue;
+                    if changed.ids.is_empty() {
+                        sleep(EMPTY_POLL_INTERVAL).await;
+                    } else if !back {
+                        let _ = self.changed.send(changed);
                     }
-                    let _ = self.changed.send(changed);
                 }
                 Err(_) => {
                     self.up.send_if_modified(std::mem::take);
@@ -515,9 +518,10 @@ async fn changes(State(app): State<AppState>) -> Result<impl IntoResponse, Error
                     stand(*up.borrow_and_update())
                 }
                 change = changed.recv() => match change {
-                    Ok(change) => Event::default().event("changed").json_data(change).ok()?,
-                    Err(broadcast::error::RecvError::Lagged(_)) => stand(true),
                     Err(broadcast::error::RecvError::Closed) => return None,
+                    Ok(change) if *up.borrow() => Event::default().event("changed").json_data(change).ok()?,
+                    // It missed some, or these came before the service went: at `up` it reads all anew.
+                    _ => stand(*up.borrow()),
                 }
             };
             Some((Ok::<_, Infallible>(event), (app, up, changed)))

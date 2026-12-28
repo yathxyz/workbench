@@ -165,11 +165,13 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
     let saved: BrainRecord | undefined, message = '';
     try {
       const { change } = await ctx.brain.save({ ref: id, base, set: { text: body } });
-      saved = await ctx.brain.show(id).catch(() => ({ ...draft.base, base: change, body: { ...draft.base.body, text: body } }));
-      draft.base = saved;
+      const mine = { ...draft.base, base: change, body: { ...draft.base.body, text: body } };
+      saved = await ctx.brain.show(id).catch(() => mine);
+      // Somebody may have saved after this: what is typed here goes on top of the own text only.
+      draft.base = saved.base === change ? saved : mine;
       if (saved.base >= draft.latest.base) draft.latest = saved;
       // Typing after Save preserves the later draft, even when the submitted revision succeeds.
-      if (text(holder()) === body) replaceBody(holder(), word(saved.body.text));
+      if (text(holder()) === body) replaceBody(holder(), body);
       message = changed(holder()) ? '' : 'Held note saved.';
     } catch (error) {
       if (!(error instanceof BrainHttpError) || error.status !== 409) {

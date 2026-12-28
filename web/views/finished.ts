@@ -17,7 +17,7 @@ type Row = { id: string; at: number; number: string; name: string; note?: Finish
 
 const REFRESH = 60_000;
 const rows = new Map<string, HTMLElement>();
-let records: Finished[] = [], failure = '', asked = 0, soon = 0, paint = finishedRender;
+let records: Finished[] = [], more = false, failure = '', asked = 0, soon = 0, paint = finishedRender;
 /** The record that the detail pane shows. */
 export let openNote: string | null = null;
 export function closeNote(): void { openNote = null; }
@@ -35,7 +35,7 @@ export async function finishedLoad(): Promise<void> {
     const r = await fetch(appPath('/api/finished'), { redirect: 'manual', cache: 'no-store' });
     const answer = await r.json().catch(() => null);
     if (turn !== asked) return;
-    if (r.ok && answer) { ({ records } = answer); failure = ''; }
+    if (r.ok && answer) { ({ records, more } = answer); failure = ''; }
     else failure = answer?.error || 'Workbench did not answer';
   } catch { if (turn === asked) failure = 'Workbench did not answer'; }
   paint();
@@ -86,7 +86,7 @@ function fill(row: HTMLElement, r: Row): void {
 export function finishedRender(): void {
   const all = list(), box = $('#mesh-finished'), count = $('#finished-count');
   if (ATTN_SIG.finished !== all.length) { ATTN_SIG.finished = all.length; attnTitle(); }
-  if (count) { count.hidden = !all.length; const text = all.length + ' finished'; if (count.textContent !== text) count.textContent = text; }
+  if (count) { count.hidden = !all.length; const text = all.length + (more ? '+' : '') + ' finished'; if (count.textContent !== text) count.textContent = text; }
   if (!box) return;
   box.hidden = !all.length && !failure;
   for (const id of rows.keys()) if (!all.some(r => r.id === id)) { rows.get(id)!.remove(); rows.delete(id); }
