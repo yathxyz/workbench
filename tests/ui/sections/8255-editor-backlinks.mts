@@ -3,7 +3,7 @@ import path from 'node:path';
 import { idOf, type Doc } from '../brain.mts';
 import { H, dpage } from '../daemon.mts';
 import { ofRecords, withRecordService } from '../record-service.mts';
-import { check, section, until } from '../shared.mts';
+import { check, section, shot, until } from '../shared.mts';
 
 await section('Following second-brain backlinks belongs to the chosen note frame', () => withRecordService(async brain => {
   const dir = fs.mkdtempSync(path.join(H.notesDir, 'backlink-headings-'));
@@ -26,6 +26,7 @@ await section('Following second-brain backlinks belongs to the chosen note frame
     check('Visiting a file does not look up an Org ID or show the backlinks panel', !await panel.isVisible() && !reads.length);
     await p.keyboard.press('Control+c'); await p.keyboard.press('w'); await p.keyboard.press('b');
     const row = panel.getByRole('button', { name: /Records café/ }); await row.waitFor();
+    await shot(p, 'note-backlinks');
     check('The note key follows its heading ID, renders inbound titles literally and stays in the text frame',
       reads.at(-1) === 'org-id:' + first && !await panel.locator('img').count() &&
       await frame.evaluate(root => root.contains(document.activeElement)));

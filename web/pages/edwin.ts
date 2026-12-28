@@ -221,7 +221,7 @@ export function installAcpEditorHooks() {
   const markdown = Ed.newFileBuffer(' *markdown*');
   markdown.mode = 'markdown-mode';
   Ed.turnOnVisitedMode(markdown);
-  for (const cmd of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block', 'babel-execute-buffer',
+  for (const cmd of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block', 'babel-execute-buffer', 'markdown-ctrl-c-ctrl-c',
     'wb-org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'second-brain-follow']) {
     // The other commands are refused all the same; the error fails every check of the page.
     if (!L.get(cmd)) { console.error(`Edwin has no command ${cmd}, so agent transcripts do not refuse it.`); continue; }

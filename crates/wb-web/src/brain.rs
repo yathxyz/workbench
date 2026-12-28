@@ -2,7 +2,7 @@
 //! of it. The address and the keys stay here. The page speaks the same API through these routes;
 //! what a key may see and change is the service's own rule.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -123,8 +123,8 @@ pub struct Brain {
     acknowledge_token_file: Option<PathBuf>,
     up: watch::Sender<bool>,
     changed: broadcast::Sender<Changed>,
-    /// The requests that fail at present, and how.
-    failing: Mutex<BTreeMap<String, u16>>,
+    /// The requests that fail at present, and each way they did since they were last answered.
+    failing: Mutex<BTreeMap<String, BTreeSet<u16>>>,
 }
 
 /// A row of the service, with what this server itself reads of it.
@@ -193,7 +193,9 @@ impl Brain {
             builder
         };
         Self {
-            client: builder.build().ok(),
+            client: (builder.build())
+                .inspect_err(|_| tracing::error!("cannot make requests to second-brain"))
+                .ok(),
             base: config.url.clone(),
             cards: config.cards_url.clone(),
             token_file: config.token_file.clone(),
@@ -314,7 +316,7 @@ impl Brain {
             return;
         }
         let status = status.map_or(0, |s| s.as_u16());
-        if failing.insert(request.clone(), status) != Some(status) {
+        if (failing.entry(request.clone()).or_default()).insert(status) {
             tracing::warn!(request, status, "second-brain does not answer as it should");
         }
     }
@@ -326,7 +328,10 @@ impl Brain {
     ) -> Result<T, Error> {
         let (client, request) = request.build_split();
         let request = request.map_err(|_| Error::Unavailable)?;
-        let name = kind(&request);
+        let mut name = kind(&request);
+        if self.acknowledge_token_file.as_deref() == Some(token_file) {
+            name.push_str(" with the owner's key");
+        }
         let mut status = None;
         let request = reqwest::RequestBuilder::from_parts(client, request);
         let answer = self.answer(token_file, request, &mut status).await;

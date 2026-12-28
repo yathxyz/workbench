@@ -1,6 +1,7 @@
+import { ORIGIN } from '../daemon.mts';
 import { withRecordService } from '../record-service.mts';
 import { ReviewBrain, basic, grade, logOf, open, pickDeck, reveal, reviewPage, text, uuid, type FakeDeck } from '../review-brain.mts';
-import { check, section, sleep, until } from '../shared.mts';
+import { check, section, shot, sleep, until } from '../shared.mts';
 
 // Review reads its cards, decks and reviews from second-brain through wb-web, and keeps the reviews it makes
 // in the browser until second-brain has them.
@@ -19,6 +20,13 @@ await section('Review says plainly when second-brain cannot be read or has no ca
     await p.locator('#rv-done-head').getByText('There are no flashcards in second-brain.', { exact: true }).waitFor();
     check('An empty second-brain says there are no cards, and no sample deck appears',
       await text(p, '#rv-source') === 'second-brain · 0 cards' && await p.locator('#rv-deck option').count() === 1);
+    await p.route(ORIGIN + '/api/cards', r => r.fulfill({ status: 503, json: { code: 'cards_not_configured',
+      error: 'Workbench has no address for flashcards (services.workbench.brain.cardsUrl)' } }));
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.locator('#rv-reload').click();
+    await p.locator('#rv-done-head').getByText('services.workbench.brain.cardsUrl').waitFor();
+    check('On a phone the name of the missing setting is all to be read', await p.locator('#rv-done-box').evaluate(box => box.scrollWidth <= box.clientWidth));
+    await shot(p, 'review-no-cards-phone');
   } finally { await p.close(); }
 });
 

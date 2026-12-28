@@ -74,7 +74,10 @@ async fn cards(State(app): State<AppState>) -> Result<Json<Value>, Error> {
             match page.next_cursor {
                 None => return Ok(Json(json!({ "cards": cards }))),
                 Some(next) if next > after => after = next,
-                Some(_) => return Err(Error::Unavailable),
+                Some(_) => {
+                    configured(&app)?.note("GET cards".into(), Some(StatusCode::OK), true);
+                    return Err(Error::Unavailable);
+                }
             }
         }
     };

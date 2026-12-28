@@ -143,7 +143,7 @@ await section('Read actions stay in the mounted ACP transcript', async () => {
       };
       const taken = await denied('eval-region', [start + 1, start + form.length + 1]) ? [] : ['eval-region with a region'];
       f.setPoint(destination + 2);
-      for (const command of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block', 'babel-execute-buffer',
+      for (const command of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block', 'babel-execute-buffer', 'markdown-ctrl-c-ctrl-c',
         'wb-org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'second-brain-follow']) if (!await denied(command)) taken.push(command);
       return { taken, evaluated: L.get('wb-transcript-test-evaluated'), here: Ed.E.current === f.buffer };
     }, { form, link });
