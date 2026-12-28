@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startBrain } from '../brain.mts';
+import { CONFLICT, TASK_LIST, startBrain } from '../brain.mts';
 import { H, ORIGIN, api, dpage, harnessCtl, tidied } from '../daemon.mts';
 import { TMP, check, section } from '../shared.mts';
 
@@ -34,13 +34,12 @@ await section('Linked task captures and source visits', async () => {
     const caption = (dialog = editor) => dialog.locator('.tk-source button bdi').textContent();
     const row = (name: string) => tab.locator('#tk-brain .tk-card').getByText(name, { exact: true });
     const message = (text: string) => editor.locator('.tk-form-message').filter({ hasText: text });
-    const write = async (id?: string) => {
-      const [response] = await Promise.all([
-        tab.waitForResponse(r => r.url() === ORIGIN + '/api/brain/tasks' + (id ? '/' + id : '') && r.request().method() === (id ? 'PATCH' : 'POST')),
-        save(),
-      ]);
+    const write = async () => {
+      const [response] = await Promise.all([tab.waitForResponse(ORIGIN + '/api/brain/save'), save()]);
       return response;
     };
+    const REFUSAL = 'the fixture refuses this save';
+    const refuse = (on: boolean) => { brain.refusing.request = on ? (_, path) => path === '/v1/save' ? REFUSAL : undefined : undefined; };
     const at = (buffer: string, pos: number, text: string) => tab.waitForFunction(({ buffer, pos, text }) => {
       const panel = '#v-editor-layout:not([hidden]) [role="tabpanel"]:not([hidden])';
       return window.Ed.E.frames.some(f => f.root.closest(panel) && f.buffer.id === buffer && f.point() === pos && f.buffer.text.includes(text));
@@ -68,7 +67,7 @@ await section('Linked task captures and source visits', async () => {
     await editor.waitFor();
     check('Scheme capture opens the untouched selection, initial tags and source without saving', await body.inputValue() === fileSelection &&
       await title.inputValue() === '' && await tags.inputValue() === 'Freight café' &&
-      (await caption())?.includes(file) && (await caption())?.endsWith(`position ${fileSource.pos}`) && !brain.writes.length);
+      (await caption())?.includes(file) && (await caption())?.endsWith(`position ${fileSource.pos}`) && !brain.saves.length);
     await title.fill(fileTitle);
     await tags.fill('source-roundtrip');
     await source().click();
@@ -81,12 +80,12 @@ await section('Linked task captures and source visits', async () => {
     await open('tasks');
     check('A source click reaches the file point and reopening Tasks resumes the unsaved form', await title.inputValue() === fileTitle &&
       await title.evaluate(e => e === document.activeElement) && await body.inputValue() === fileSelection &&
-      await tags.inputValue() === 'source-roundtrip' && !brain.writes.length);
-    const fileReply = await write(), fileTask = await fileReply.json();
+      await tags.inputValue() === 'source-roundtrip' && !brain.saves.length);
+    const fileReply = await write(), fileTask = brain.docs.get((await fileReply.json()).id)!;
     await editor.waitFor({ state: 'hidden' });
-    check('File capture saves only the edited tags and the original source', fileReply.status() === 201 &&
-      JSON.stringify(fileTask.tags) === '["source-roundtrip"]' &&
-      fileTask.body === fileSelection + '\n\nWorkbench source: ' + JSON.stringify({ ...fileSource, board }));
+    check('File capture saves only the edited tags and the original source', fileReply.ok() &&
+      fileTask.body.tags.join() === 'issue,source-roundtrip' &&
+      fileTask.body.text === fileSelection + '\n\nWorkbench source: ' + JSON.stringify({ ...fileSource, board }));
     await open('editor-layout', { kind: 'file', path: file, pos: 0 });
     await at(file, 0, fileSelection);
     await open('tasks', { kind: 'brain', id: fileTask.id });
@@ -99,80 +98,78 @@ await section('Linked task captures and source visits', async () => {
     await open('tasks', { kind: 'task-capture', text: pageSelection, ...pageSource });
     check('Opening the next capture does not reuse tag defaults', await tags.inputValue() === '');
     await title.fill(pageTitle);
-    await editor.getByLabel('Scheduled', { exact: true }).fill('not a date');
+    await editor.getByLabel('Scheduled', { exact: true }).fill(brain.today);
+    refuse(true);
     const refused = await write();
-    await message('invalid task date').waitFor();
-    check('Refused page capture keeps the selection and exact source in the draft', refused.status() === 400 &&
+    await message(REFUSAL).waitFor();
+    check('Refused page capture keeps the selection and exact source in the draft', refused.status() === 403 &&
       await title.inputValue() === pageTitle && await body.inputValue() === pageSelection && (await caption())?.includes(pageId));
     await source().click();
     await at(pageFile, pageSource.pos, pageSelection);
     await open('tasks');
-    await message('invalid task date').waitFor();
-    check('Returning from a board page restores a refused draft rather than retrying or dropping it', brain.writes.length === 2 &&
-      await editor.getByLabel('Scheduled', { exact: true }).inputValue() === 'not a date' && await body.inputValue() === pageSelection);
-    await editor.getByLabel('Scheduled', { exact: true }).fill(brain.today);
-    const pageReply = await write(), pageTask = await pageReply.json();
+    await message(REFUSAL).waitFor();
+    check('Returning from a board page restores a refused draft rather than retrying or dropping it', brain.saves.length === 2 &&
+      await editor.getByLabel('Scheduled', { exact: true }).inputValue() === brain.today && await body.inputValue() === pageSelection);
+    refuse(false);
+    const pageReply = await write(), pageTask = brain.docs.get((await pageReply.json()).id)!, base = pageTask.change;
     await editor.waitFor({ state: 'hidden' });
-    check('Corrected page capture preserves its original source on save', pageReply.status() === 201 &&
-      pageTask.body === pageSelection + '\n\nWorkbench source: ' + JSON.stringify({ ...pageSource, board }));
+    check('A page capture saved after a refusal preserves its original source', pageReply.ok() &&
+      pageTask.body.text === pageSelection + '\n\nWorkbench source: ' + JSON.stringify({ ...pageSource, board }));
     await open('tasks', { kind: 'brain', id: pageTask.id });
     check('A saved page capture reopens with its source and original selection', await detail.locator('.tk-body').textContent() === pageSelection &&
       (await caption(detail))?.includes(pageId));
     await detail.getByRole('button', { name: 'Close', exact: true }).click();
 
     const authoritative = 'New page task title from Brain', localBody = 'Uncommitted edits to the page task.';
-    const agenda = '**/api/brain/agenda?*';
     await open('tasks', { kind: 'agenda', arrangement: 'week', from: brain.today });
     await row(pageTitle).dblclick();
     await detail.getByRole('button', { name: 'Edit…', exact: true }).click();
     await body.fill(localBody);
     const releaseAgenda = Promise.withResolvers<void>();
-    // Hold only the racing read. A second failed PATCH needs its own reread;
+    // Hold only the racing read. A second refused save needs its own reread;
     // tearing down an interceptor during that request can strand the form inert.
-    await tab.route(agenda, async route => { await releaseAgenda.promise; await route.continue(); }, { times: 1 });
+    await tab.route(TASK_LIST, async route => { await releaseAgenda.promise; await route.continue(); }, { times: 1 });
     try {
-      const refreshing = tab.waitForRequest(agenda);
-      brain.external(pageTask.id, authoritative);
+      const refreshing = tab.waitForRequest(TASK_LIST);
+      brain.edit(pageTask.id, { title: authoritative });
       await open('tasks'); // Make the refresh deterministic even before the change stream is ready.
       await refreshing;
-      const conflict = await write(pageTask.id);
-      const error = `${brain.CONFLICT} ${pageTask.revision + 1}`;
+      const conflict = await write();
       releaseAgenda.resolve();
       await row(authoritative).waitFor();
-      await message(error).waitFor();
-      check('An agenda refresh racing a stale PATCH preserves the original revision, local text, and source', conflict.status() === 409 &&
-        brain.writes.at(-1)?.body.expect_revision === pageTask.revision && await title.inputValue() === pageTitle &&
+      await message(CONFLICT).waitFor();
+      check('An agenda refresh racing a stale save preserves the state it began from, local text, and source', conflict.status() === 409 &&
+        brain.saves.at(-1)?.save.base === base && await title.inputValue() === pageTitle &&
         await body.inputValue() === localBody && (await caption())?.includes(pageId));
       await source().click();
       await at(pageFile, pageSource.pos, pageSelection);
       await open('tasks');
       await row(authoritative).waitFor();
-      const again = await write(pageTask.id);
+      const again = await write();
       check('Visiting the source from a conflicted edit does not silently rebase its next save', again.status() === 409 &&
-        brain.writes.at(-1)?.body.expect_revision === pageTask.revision && brain.tasks.get(pageTask.id)?.title === authoritative);
+        brain.saves.at(-1)?.save.base === base && pageTask.body.title === authoritative);
     } finally { releaseAgenda.resolve(); }
-    await message(`${brain.CONFLICT} ${pageTask.revision + 1}`).waitFor();
+    await message(CONFLICT).waitFor();
     await editor.locator('form:not([inert])').waitFor();
     await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
 
-    const imported = await api('/api/brain/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: 'Imported task from another board',
-        body: pageSelection + '\n\nWorkbench source: ' + JSON.stringify({ ...pageSource, board: 'foreign-' + board }) }) });
-    if (imported.status !== 201) throw new Error('Could not seed a foreign source: ' + await imported.text());
-    await open('tasks', { kind: 'brain', id: (await imported.json()).id });
+    const imported = brain.add({ title: 'Imported task from another board', tags: ['issue'],
+      text: pageSelection + '\n\nWorkbench source: ' + JSON.stringify({ ...pageSource, board: 'foreign-' + board }) });
+    await open('tasks', { kind: 'brain', id: imported.id });
     check('A saved source from another board stays literal, even if its page ID exists here', !await source(detail).isVisible() &&
       await detail.getByText('unavailable on this board', { exact: false }).isVisible() &&
       await detail.locator('.tk-body').textContent() === pageSelection);
     await detail.getByRole('button', { name: 'Close', exact: true }).click();
 
     for (const refuseOld of [false, true]) {
-      const createRoute = '**/api/brain/tasks', releaseCreate = Promise.withResolvers<void>();
+      const createRoute = '**/api/brain/save', releaseCreate = Promise.withResolvers<void>();
       await tab.route(createRoute, async route => { await releaseCreate.promise; await route.continue(); });
+      refuse(refuseOld);
       try {
         await open('tasks', { kind: 'task-capture', text: fileSelection, ...fileSource });
         await title.fill(refuseOld ? 'Capture that will be refused' : 'Capture submitted before leaving');
-        await editor.getByLabel('Scheduled', { exact: true }).fill(refuseOld ? 'not a date' : brain.today);
-        const request = tab.waitForRequest(r => r.url() === ORIGIN + '/api/brain/tasks' && r.method() === 'POST');
+        await editor.getByLabel('Scheduled', { exact: true }).fill(brain.today);
+        const request = tab.waitForRequest(r => r.url() === ORIGIN + '/api/brain/save');
         // Use the same command as the Save button so the test can await its deferred completion.
         const completed = tab.evaluate(async () => {
           window.L.resetOps();
@@ -192,7 +189,7 @@ await section('Linked task captures and source visits', async () => {
           await editor.isVisible() && await title.inputValue() === 'Newer draft' && await body.inputValue() === 'Not submitted yet.' &&
           await body.evaluate(e => e === document.activeElement) && !await editor.locator('.tk-form-message').isVisible());
         await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
-      } finally { releaseCreate.resolve(); await tab.unroute(createRoute); }
+      } finally { refuse(false); releaseCreate.resolve(); await tab.unroute(createRoute); }
     }
   } finally {
     try {
