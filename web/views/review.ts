@@ -9,7 +9,7 @@ import { VIEW, viewFocusIntent, viewNavigation } from './visit';
 
 // ------------------------------------------------------------------ flashcards: a review view over Brain's cards
 // Cards, decks and reviews are Brain's, read and written through edwind (/api/cards, /api/decks, /api/reviews).
-// A card is one Brain record of kind flashcard with one schedule. Scheduling is FSRS-6 computed here from Brain's
+// A card is one Brain record tagged flashcard with one schedule. Scheduling is FSRS-6 computed here from Brain's
 // append-only review log, in the order the reviews were made; nothing is scheduled or stored on a card.
 /* A card as the view shows it. A cloze card has its text in front; without a number every deletion is asked. */
 interface RvCard { id: string; title: string; decks: string[]; tags: string[]; kind: 'basic' | 'cloze' | 'type' | 'pen'; front: string; back: string; extra: string; cloze?: number }
@@ -34,7 +34,7 @@ interface RvState { cards: RvCard[]; decks: RvDeck[]; log: RvLogLine[]; hist: Ma
 const FSRS_W = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
 /* When a review was made: its reviewed_at, but not before 1970 nor after Brain received it. */
 const madeAt = (r: ReviewLine): number => Math.min(Math.max(Date.parse(r.reviewed_at), 0), Date.parse(r.received_at ?? '') || Infinity);
-/* The schedule Brain gives a card (section 14 of its API.md, "What is due"; src/brain_schedule.py), so that a card
+/* The schedule Brain gives a card (schedule.go in the second brain), so that a card
    comes back here when Brain says so. Only the retention is this view's: at 0.90, Brain's, an interval is the stability. */
 export const FSRS = (() => {
   const W = FSRS_W, DECAY = -W[20], FACTOR = Math.pow(0.9, 1 / DECAY) - 1, DAY = 86400000, AGAIN = 600000, LONGEST = 36500;
@@ -487,7 +487,7 @@ function rvDoneText() {
   const [head, hint] = RV.cards.length && RV.history ? [`Brain's review history cannot be read, so grading is off: ${RV.history}`, 'Reload once Brain answers.']
     : RV.cards.length ? ['Nothing due in this deck.', 'Grade a few cards Again to see them return, or move the retention slider.']
     : RV.problem ? [RV.problem, 'Reload once Brain answers.']
-      : ['There are no flashcards in Brain.', 'Add a record of kind flashcard with front and back to Brain, then reload.'];
+      : ['There are no flashcards in Brain.', 'Add a record with the tag flashcard and with front and back to Brain, then reload.'];
   $('#rv-done-head')!.textContent = head; $('#rv-done-hint')!.textContent = hint;
 }
 /* With nothing on the screen, the next card is shown when it comes due. The wait is a minute at most, since a timer
