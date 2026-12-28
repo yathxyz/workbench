@@ -337,13 +337,14 @@ impl Brain {
                     }
                     changed.tags.sort_unstable();
                     changed.tags.dedup();
-                    if !self.up.send_replace(true) || changed.ids.is_empty() {
+                    let back = self.up.send_if_modified(|up| !std::mem::replace(up, true));
+                    if back || changed.ids.is_empty() {
                         continue;
                     }
                     let _ = self.changed.send(changed);
                 }
                 Err(_) => {
-                    self.up.send_if_modified(|up| std::mem::take(up));
+                    self.up.send_if_modified(std::mem::take);
                     sleep(backoff).await;
                     backoff = (backoff * 2).min(RETRY_MAX);
                 }

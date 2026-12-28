@@ -124,7 +124,7 @@ export const brainClient = {
   },
   async journal(date: string, to = date, signal?: AbortSignal): Promise<Row[]> {
     const of = (r: Row) => word(part(r.body.journal).date);
-    return (await this.all({ has: 'journal', full: 1 }, signal)).filter(r => of(r) >= date && of(r) <= to)
+    return (await this.all({ has: 'journal', full: 1, cut: 240 }, signal)).filter(r => of(r) >= date && of(r) <= to)
       .sort((a, b) => of(a).localeCompare(of(b)) || word(a.body.occurred_at).localeCompare(word(b.body.occurred_at)));
   },
   mark(): Promise<Mark> { return request('seen'); },
