@@ -43,7 +43,7 @@ await section('A slow journal lookup yields to a newer navigation still in prepa
       const second = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
       // Gate the two real replies after they have arrived, before the respective view consumes them.
       sync.call = async req => { const r = await call(req); if (req.cmd === 'notes-journal') { first.resolve(); await finish.promise; } return r; };
-      window.fetch = async (...args) => { const r = await fetch(...args); if (new URL(r.url).pathname.endsWith('/records/' + id)) { second.resolve(); await release.promise; } return r; };
+      window.fetch = async (...args) => { const r = await fetch(...args); if (new URL(r.url).pathname.endsWith('/show/' + id)) { second.resolve(); await release.promise; } return r; };
       try {
         const today = Promise.resolve(window.L.call('wb-open-today'));
         await Promise.race([first.promise, today.then(() => { throw new Error('Journal lookup did not run'); })]);

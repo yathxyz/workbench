@@ -173,7 +173,7 @@ export function createHeldNoteEditor(host: HTMLElement, ctx: ViewContext, onSave
       message = changed(holder()) ? '' : 'Held note saved.';
     } catch (error) {
       if (!(error instanceof BrainHttpError) || error.status !== 409) {
-        message = `${error instanceof BrainHttpError && error.status === 400 ? error.message : 'Held note could not be saved.'} Your draft was kept.`;
+        message = `Held note could not be saved${error instanceof BrainHttpError && error.status < 500 ? ': ' + error.message : ''}. Your draft was kept.`;
       } else {
         draft.needsRefresh = draft.latest.base <= base;
         try {

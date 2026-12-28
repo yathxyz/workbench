@@ -102,12 +102,12 @@ export function noteShown(box: HTMLElement): boolean {
   const note = records.find(r => r.id === openNote);
   if (!note) { openNote = null; return false; }
   const shown = $('.fin-note', box);
-  if (shown?.dataset.id === note.id && shown.dataset.at === note.at) return true;
+  if (shown?.dataset.id === note.id && shown.dataset.base === String(note.base)) return true;
   const back = el('button', 'tb mesh-back', '← Sessions'), head = el('div', 'mesh-head'), number = el('span', 'num', note.number || ''), body = el('div', 'fin-note');
   back.dataset.command = 'wb-agents-back'; back.onclick = () => runCommand('wb-agents-back');
   const acts = el('div', 'ex-btns'); acts.append(button('Seen', 'wb-finished-seen', note.id));
   head.append(number, el('h3', '', note.name), acts, el('div', 'mesh-meta', 'closing record · finished ' + new Date(note.at).toLocaleString() + (note.apart ? ' · kept in its own folder' : '')));
-  body.dataset.id = note.id; body.dataset.at = note.at;
+  body.dataset.id = note.id; body.dataset.base = String(note.base);
   let text: string[] = [];
   const flush = () => { const t = text.join('\n').trim(); if (t) body.append(el('p', '', t)); text = []; };
   for (const line of note.text.split('\n')) {

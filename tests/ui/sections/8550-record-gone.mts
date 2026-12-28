@@ -1,8 +1,11 @@
 import { ORIGIN, newDaemonPage } from '../daemon.mts';
+import { idOf } from '../brain.mts';
 import { withRecordService } from '../record-service.mts';
 import { check, section, until } from '../shared.mts';
 
 await section('Records refreshes its list when the open record is gone (N109)', () => withRecordService(async f => {
+  // Only the two held notes are looked at here.
+  f.forget(f.imported.id); f.forget(idOf(0x8157));
   const p = await newDaemonPage({ isolated: true });
   const rows = () => p.locator('#records-list button').evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.recordId));
   const refresh = () => p.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -15,7 +18,7 @@ await section('Records refreshes its list when the open record is gone (N109)', 
     await open({ kind: 'held-notes' });
     await p.locator(`#records-list [data-record-id="${f.otherHeld.id}"]`).click();
     await p.locator('.held-note-frame .edwin-frame').waitFor();
-    f.forgetRecord(f.otherHeld.id);
+    f.forget(f.otherHeld.id);
     await refresh(); await idle();
     check('Refresh takes the deleted note out of the list', (await rows()).join() === f.held.id, { rows: await rows(), status: await p.locator('#records-status').textContent() });
     check('and says in its place that it is gone', await message.isVisible(), await p.locator('#records-detail').innerText().catch(() => ''));
@@ -31,7 +34,7 @@ await section('Records refreshes its list when the open record is gone (N109)', 
       box.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
     });
     await p.locator('.held-note-status').getByText('Unsaved draft', { exact: true }).waitFor();
-    f.forgetRecord(f.held.id);
+    f.forget(f.held.id);
     await refresh(); await idle();
     const draft = () => p.evaluate(() => window.Ed.E.frames.find(x => x.root.matches('.held-note-frame .edwin-frame'))?.buffer.text ?? null);
     check('A deleted note\'s draft stays in the editor', await p.locator('.held-note-frame').isVisible() && (await draft())?.includes('Only here. '), await draft());
@@ -73,12 +76,13 @@ async function drafting() {
 
 await section('The draft of a deleted note can be reached, copied and discarded (N109)', () => withRecordService(async f => {
   const { held, otherHeld } = f, { p, button, open, idle, row, message, shown, state, asks, type, discard, show } = await drafting();
+  f.forget(f.imported.id); f.forget(idOf(0x8157));
   const reached = async () => { await idle(); return await message.isVisible() && (await shown())?.includes('Only here. ') === true; };
   try {
     await open({ kind: 'held-notes' });
     await row(held.id).click(); await type('Only here. ');
     await row(otherHeld.id).click(); await p.locator(`#records-detail[data-record-id="${otherHeld.id}"]`).waitFor();
-    f.forgetRecord(held.id);
+    f.forget(held.id);
     await button('Refresh').click(); await idle();
     check('The list keeps a way to the draft of a deleted note', await row(held.id).count() === 1 && (await row(held.id).innerText()).includes('Unsaved draft'), await p.locator('#records-list').innerText());
     if (await row(held.id).count()) { await row(held.id).click(); check('which opens it', await reached(), await state()); await show(otherHeld.id); }
@@ -101,9 +105,9 @@ await section('The row of a draft goes when the draft is saved (N109)', () => wi
   const release = Promise.withResolvers<void>();
   try {
     // Brain has the note, but its list does not give it.
-    await p.route('**/api/brain/held-notes', async route => {
+    await p.route(url => url.pathname.endsWith('/api/brain/find') && url.searchParams.get('tag') === 'note', async route => {
       const response = await route.fetch(), body = await response.json();
-      await route.fulfill({ response, json: { ...body, records: body.records.filter((x: { id: string }) => x.id !== held.id) } });
+      await route.fulfill({ response, json: { found: body.found.filter((x: { id: string }) => x.id !== held.id) } });
     });
     await open({ kind: 'held-notes' }); await row(otherHeld.id).waitFor();
     await show(held.id); await type('Saved. ');
@@ -115,7 +119,7 @@ await section('The row of a draft goes when the draft is saved (N109)', () => wi
 
     await type('Saved later. ');
     await button('Refresh').click(); await idle();
-    await p.route('**/api/brain/held-notes/*', async route => { const response = await route.fetch(); await release.promise; await route.fulfill({ response }); }, { times: 1 });
+    await p.route('**/api/brain/save', async route => { const response = await route.fetch(); await release.promise; await route.fulfill({ response }); }, { times: 1 });
     await button('Save held note').click();
     await show(otherHeld.id);
     check('It stays while the save is under way', await row(held.id).count() === 1);
@@ -129,8 +133,8 @@ await section('A draft whose latest revision is not known can be discarded (N109
   try {
     // Brain refuses a save over a newer revision, and the note is deleted before it can be read again.
     await show(held.id); await type('Mine. ');
-    f.externalNote(held.id, 'Theirs.');
-    await p.route('**/api/brain/held-notes/*', async route => { const response = await route.fetch(); f.forgetRecord(held.id); await route.fulfill({ response }); }, { times: 1 });
+    f.edit(held.id, { text: 'Theirs.' });
+    await p.route('**/api/brain/save', async route => { const response = await route.fetch(); f.forget(held.id); await route.fulfill({ response }); }, { times: 1 });
     await button('Save held note').click();
     await p.locator('.held-note-status').getByText('Brain did not confirm the latest revision', { exact: false }).waitFor();
     check('A draft whose latest revision is not known cannot be saved', await button('Save held note').isDisabled());
@@ -144,9 +148,9 @@ await section('A save that ends late does not bring a deleted note back (N109)',
   const stored = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   try {
     await show(held.id); await type('Saved, then deleted. ');
-    await p.route('**/api/brain/held-notes/*', async route => { const response = await route.fetch(); stored.resolve(); await release.promise; await route.fulfill({ response }); }, { times: 1 });
+    await p.route('**/api/brain/save', async route => { const response = await route.fetch(); stored.resolve(); await release.promise; await route.fulfill({ response }); }, { times: 1 });
     await button('Save held note').click(); await stored.promise;
-    f.forgetRecord(held.id);
+    f.forget(held.id);
     await button('Refresh').click();
     await message.waitFor();
     release.resolve();
