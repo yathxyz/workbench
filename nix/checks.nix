@@ -431,6 +431,8 @@ in
         brainMissingToken = [ "services.workbench.brain.url and brain.tokenFile must be set together" ];
         brainBadOrigin = [ "services.workbench.brain.url must be an absolute HTTP(S) base URL" ];
         brainRelativeToken = [ "services.workbench.brain.tokenFile must be an absolute path string" ];
+        brainCardsAlone = [ "services.workbench.brain.cardsUrl needs brain.url" ];
+        brainCardsBadOrigin = [ "services.workbench.brain.cardsUrl must be an absolute HTTP(S) base URL" ];
         brainAcknowledge = [ ];
         brainAcknowledgeAlone = [ "services.workbench.brain.acknowledgeTokenFile must be" ];
       };
@@ -561,6 +563,7 @@ in
         oidcFragment.services.workbench.api.oidc = oidc // { introspectionUrl = "https://id.example/introspect#fragment"; };
         brain.services.workbench.brain = {
           url = "https://brain.example.org/services/brain/";
+          cardsUrl = "http://127.0.0.1:7679";
           tokenFile = "/run/secrets/workbench-brain";
         };
         brainMissingToken.services.workbench.brain.url = "https://brain.example.org";
@@ -571,6 +574,12 @@ in
         brainRelativeToken.services.workbench.brain = {
           url = "https://brain.example.org";
           tokenFile = "secrets/workbench-brain";
+        };
+        brainCardsAlone.services.workbench.brain.cardsUrl = "http://127.0.0.1:7679";
+        brainCardsBadOrigin.services.workbench.brain = {
+          url = "https://brain.example.org";
+          cardsUrl = "127.0.0.1:7679";
+          tokenFile = "/run/secrets/workbench-brain";
         };
         brainAcknowledge.services.workbench = {
           projectsDir = "/home/dev/projects";
@@ -656,7 +665,7 @@ in
           jq -e 'has("readCommands") | not' ${webJson systems.valid}
           jq -e '.readCommands == {laptop: ["/run/current-system/sw/bin/ssh", "laptop"]}' ${webJson systems.readCommands}
           jq -e 'has("brain") | not' ${webJson systems.valid}
-          jq -e '.brain == {url:"https://brain.example.org/services/brain/", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
+          jq -e '.brain == {url:"https://brain.example.org/services/brain/", cardsUrl:"http://127.0.0.1:7679", tokenFile:"/run/credentials/workbench-web.service/brain-token"}' ${webJson systems.brain}
           jq -e 'has("api") | not' ${webJson systems.valid}
           jq -e '(.api | has("oidc") | not) and (.api.clients.owner.tokenFile == "/run/credentials/workbench-web.service/api-owner")' ${webJson systems.api}
           jq -e --argjson oidc ${lib.escapeShellArg (builtins.toJSON oidc)} '.api == {listen:"192.0.2.2:8092", clients:{}, oidc:$oidc}' ${webJson systems.oidcOnly}

@@ -186,6 +186,7 @@ let
         inherit (cfg.brain) url;
         tokenFile = "/run/credentials/workbench-web.service/brain-token";
       }
+      // lib.optionalAttrs (cfg.brain.cardsUrl != null) { inherit (cfg.brain) cardsUrl; }
       // lib.optionalAttrs (cfg.brain.acknowledgeTokenFile != null) {
         acknowledgeTokenFile = "/run/credentials/workbench-web.service/brain-acknowledge-token";
       };
@@ -781,6 +782,12 @@ in
         example = "https://brain.example.org/services/brain/";
         description = "HTTP(S) base URL of the second brain, for Tasks, Records and what Agents shows of it. Include any upstream mount path. Use plain HTTP only on a trusted network such as WireGuard. Set together with brain.tokenFile; null disables the integration.";
       };
+      cardsUrl = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "http://127.0.0.1:7679";
+        description = "HTTP(S) base URL of the second brain's helper `cards`, for the flashcards in Review and for artifacts that read which are due. It is sent the key of brain.tokenFile. Needs brain.url; null leaves Review without cards, and it says so.";
+      };
       tokenFile = mkOption {
         type = types.nullOr types.str;
         default = null;
@@ -973,15 +980,8 @@ in
         message = "services.workbench.brain.acknowledgeTokenFile must be an absolute path string, set together with brain.url and brain.tokenFile.";
       }
       {
-        assertion =
-          cfg.brain.url == null
-          || (
-            builtins.match "https?://[^/@?#[:space:][:cntrl:]]+(/[^?#[:space:][:cntrl:]]*)?" (
-              lib.toLower cfg.brain.url
-            ) != null
-            && !(lib.hasInfix "\\" cfg.brain.url)
-          );
-        message = "services.workbench.brain.url must be an absolute HTTP(S) base URL without credentials, query, or fragment.";
+        assertion = cfg.brain.cardsUrl == null || brainEnabled;
+        message = "services.workbench.brain.cardsUrl needs brain.url and brain.tokenFile.";
       }
       {
         assertion = lib.all isName (lib.attrNames cfg.api.clients);
@@ -1060,7 +1060,18 @@ in
           lib.concatStringsSep ", " (lib.attrNames childSetEnv ++ fixedChildEnv)
         }; the module or the hub sets them.";
       }
-    ];
+    ]
+    ++ map (name: {
+      assertion =
+        cfg.brain.${name} == null
+        || (
+          builtins.match "https?://[^/@?#[:space:][:cntrl:]]+(/[^?#[:space:][:cntrl:]]*)?" (
+            lib.toLower cfg.brain.${name}
+          ) != null
+          && !(lib.hasInfix "\\" cfg.brain.${name})
+        );
+      message = "services.workbench.brain.${name} must be an absolute HTTP(S) base URL without credentials, query, or fragment.";
+    }) [ "url" "cardsUrl" ];
 
     users.users = lib.optionalAttrs distinctWorker {
       ${worker} = {

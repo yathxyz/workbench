@@ -159,14 +159,16 @@ fn edge_header<'de, D: serde::Deserializer<'de>>(
 pub struct BrainConfig {
     #[serde(deserialize_with = "brain_url")]
     pub url: reqwest::Url,
+    /// Its helper `cards`, for flashcards. Absent, there are none here.
+    #[serde(default, deserialize_with = "cards_url")]
+    pub cards_url: Option<reqwest::Url>,
     pub token_file: PathBuf,
     /// The token that says that the owner has read a closing record, and nothing else.
     pub acknowledge_token_file: Option<PathBuf>,
 }
 
 fn brain_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<reqwest::Url, D::Error> {
-    const MESSAGE: &str =
-        "brain.url must be an absolute HTTP(S) base URL without credentials, query, or fragment";
+    const MESSAGE: &str = "brain.url and brain.cardsUrl must be absolute HTTP(S) base URLs without credentials, query, or fragment";
     let value = String::deserialize(deserializer)?;
     let Some((scheme, rest)) = value.split_once("://") else {
         return Err(serde::de::Error::custom(MESSAGE));
@@ -183,6 +185,10 @@ fn brain_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<reqwes
         return Err(serde::de::Error::custom(MESSAGE));
     }
     reqwest::Url::parse(&value).map_err(|_| serde::de::Error::custom(MESSAGE))
+}
+
+fn cards_url<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<reqwest::Url>, D::Error> {
+    brain_url(d).map(Some)
 }
 
 // Reserve the empty PathBuf for an omitted socket until the launch mode is known.

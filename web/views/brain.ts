@@ -128,6 +128,10 @@ export const brainClient = {
     return (await this.all({ has: 'journal', full: 1, cut: 240 }, signal)).filter(r => of(r) >= date && of(r) <= to)
       .sort((a, b) => of(a).localeCompare(of(b)) || word(a.body.occurred_at).localeCompare(word(b.body.occurred_at)));
   },
+  /** The flashcards to review now, as the helper `cards` gives them. */
+  due(limit = 20, signal?: AbortSignal): Promise<JsonObject> {
+    return request('due?' + query({ limit, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }), undefined, signal);
+  },
   mark(): Promise<Mark> { return request('seen'); },
   /** The owner has seen the record as it was read, dealt with its question, or moves the mark on. */
   async seen(ref: string, base: number, more: { until?: string; answered?: { question: string; answer: 'answered' | 'not needed' } } = {}): Promise<void> {

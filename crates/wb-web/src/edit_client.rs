@@ -68,13 +68,8 @@ pub enum EditError {
     Timeout,
     /// The encoded line would exceed `MAX_LINE` (R7.2).
     TooLarge,
-    /// `result{error}`: a condition the command raised (§7.4). `detail` is the whole
-    /// error object, for the fields some commands add (such as Brain's `status`).
-    Condition {
-        condition: String,
-        report: String,
-        detail: Value,
-    },
+    /// `result{error}`: a condition the command raised (§7.4).
+    Condition { condition: String, report: String },
     /// `error{code, msg}`: a protocol refusal (§7.8).
     Refused { code: String, msg: String },
 }
@@ -95,7 +90,6 @@ impl EditError {
             EditError::Condition {
                 condition: code,
                 report: msg,
-                ..
             }
             | EditError::Refused { code, msg } => {
                 let status = match code.as_str() {
@@ -156,17 +150,6 @@ impl EditHandle {
 
     /// `call{cmd, args}` and its `result`.
     pub async fn call(&self, cmd: &str, args: Value) -> Result<Value, EditError> {
-        self.call_within(cmd, args, REPLY_TIMEOUT).await
-    }
-
-    /// `call` with its own wait for the answer, for commands that take longer than
-    /// `REPLY_TIMEOUT` by design.
-    pub async fn call_within(
-        &self,
-        cmd: &str,
-        args: Value,
-        wait: Duration,
-    ) -> Result<Value, EditError> {
         if !self.is_up() {
             return Err(EditError::Down);
         }
@@ -182,7 +165,9 @@ impl EditHandle {
             }
             answer.await.unwrap_or(Err(EditError::Down))
         };
-        timeout(wait, call).await.unwrap_or(Err(EditError::Timeout))
+        timeout(REPLY_TIMEOUT, call)
+            .await
+            .unwrap_or(Err(EditError::Timeout))
     }
 
     /// Sends a message that expects no `result`.
@@ -475,11 +460,10 @@ impl Control {
             "result" => {
                 let rid = msg["rid"].as_str().unwrap_or_default();
                 if let Some(reply) = pending.remove(rid) {
-                    let answer = match msg.get_mut("error") {
+                    let answer = match msg.get("error") {
                         Some(error) if !error.is_null() => Err(EditError::Condition {
                             condition: error["condition"].as_str().unwrap_or_default().to_owned(),
                             report: error["report"].as_str().unwrap_or_default().to_owned(),
-                            detail: error.take(),
                         }),
                         _ => Ok(msg["value"].take()),
                     };
@@ -652,7 +636,6 @@ mod tests {
                 EditError::Condition {
                     condition: "refused_path".into(),
                     report: "x".into(),
-                    detail: Value::Null,
                 },
                 StatusCode::FORBIDDEN,
             ),
@@ -660,7 +643,6 @@ mod tests {
                 EditError::Condition {
                     condition: "error".into(),
                     report: "x".into(),
-                    detail: Value::Null,
                 },
                 StatusCode::BAD_GATEWAY,
             ),

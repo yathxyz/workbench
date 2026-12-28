@@ -2,19 +2,18 @@ import { withRecordService } from '../record-service.mts';
 import { ReviewBrain, basic, grade, logOf, open, pickDeck, reveal, reviewPage, text, uuid, type FakeDeck } from '../review-brain.mts';
 import { check, section, sleep, until } from '../shared.mts';
 
-// Review reads its cards, decks and reviews from Brain through wb-web and edwind, and keeps the reviews it makes
+// Review reads its cards, decks and reviews from Brain through wb-web, and keeps the reviews it makes
 // in the browser until Brain has them.
 const DAY = 86400000;
 
 await section('Review says plainly when Brain cannot be read or has no cards', async () => {
   const p = await reviewPage();
   try {
-    // Nothing answers for Brain here: this harness's edwind has no Brain configured.
+    // This harness has no Brain configured.
     await open(p);
     await p.locator('#rv-done-box').waitFor();
     const head = await text(p, '#rv-done-head');
-    check('Without a Brain the view says Brain is unavailable, in edwind\'s words', head.startsWith('Brain is unavailable: ') &&
-      /brain/i.test(head.slice(22)) && await text(p, '#rv-source') === head && await text(p, '#rv-due') === '0', head);
+    check('Without a Brain the view says so', head === 'Brain is not configured' && await text(p, '#rv-source') === head && await text(p, '#rv-due') === '0', head);
     await new ReviewBrain([]).install(p);
     await p.locator('#rv-reload').click();
     await p.locator('#rv-done-head').getByText('There are no flashcards in Brain.', { exact: true }).waitFor();
@@ -131,7 +130,7 @@ await section('Reviews wait in the browser until Brain has them, and count once'
     await open(p);
     brain.writesDown = true;
     await grade(p, 'Ares');
-    await pending().getByText(/^1 review waiting to send \(Brain is unavailable: /).waitFor();
+    await pending().getByText(/^1 review waiting to send \(Brain is unavailable\)/).waitFor();
     check('A grade shows at once while Brain cannot take it', await text(p, '#rv-due') === '4' && !brain.reviews.length);
     const queued = brain.posts[0][0];
 
@@ -163,19 +162,19 @@ await section('Reviews wait in the browser until Brain has them, and count once'
     await grade(p, 'Zeus'); await grade(p, 'Leto');
     await pending().getByText(/^2 reviews waiting to send/).waitFor();
     brain.writesDown = false;
-    brain.refuse.push({ status: 404, body: { error: 'brain: review 1: card is not a flashcard', condition: 'brain-refused', status: 404, review: 1 } });
+    brain.refuse.push({ status: 404, body: { error: 'review 1: there is no such card' } });
     await p.evaluate(() => window.dispatchEvent(new Event('online')));
     await pending().waitFor({ state: 'hidden' });
     check('A refused review is dropped, the user is told, and the rest is sent',
       !ids(2).length && ids(3).length === 1 && (await text(p, '#toast')).includes('dropped') && (await logOf(p, cards[2].id)).length === 0 &&
       brain.posts.at(-1)!.length === 1 && brain.posts.at(-1)![0].card === cards[3].id, brain.posts.slice(-2));
 
-    brain.refuse.push({ status: 403, body: { error: 'brain: this token cannot write reviews', condition: 'brain-refused', status: 403 } });
+    brain.refuse.push({ status: 403, body: { error: 'review 1: this key may not write documents' } });
     await grade(p, 'Iris');
-    await pending().getByText('1 review waiting to send (Brain refused: brain: this token cannot write reviews)', { exact: true }).waitFor();
+    await pending().getByText('1 review waiting to send (Brain cannot be written (review 1: this key may not write documents))', { exact: true }).waitFor();
     const tries = brain.posts.length;
     await sleep(2500);
-    check('A refusal naming no review keeps it and does not retry by itself', brain.posts.length === tries && !ids(4).length);
+    check('What the key may not write is kept and not tried again by itself', brain.posts.length === tries && !ids(4).length);
     await p.evaluate(() => window.dispatchEvent(new Event('online')));
     await pending().waitFor({ state: 'hidden' });
     check('It is sent on the next occasion', ids(4).length === 1);

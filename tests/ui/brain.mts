@@ -176,7 +176,7 @@ export async function startBrain(token: string, loopback: string) {
   }
 
   const json = (r: ServerResponse, status: number, body: unknown) => { r.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body)); };
-  const KNOWN: Record<string, string[]> = { find: ['words', 'tag', 'has', 'without', 'open', 'where', 'since', 'gone', 'full', 'fields', 'cut', 'skip', 'limit'], show: ['versions', 'cut'], changes: ['since', 'wait'], whoami: [], save: [] };
+  const KNOWN: Record<string, string[]> = { find: ['words', 'tag', 'has', 'without', 'open', 'where', 'since', 'gone', 'full', 'fields', 'cut', 'skip', 'limit'], show: ['versions', 'cut'], changes: ['since', 'wait'], whoami: [], save: [], due: ['limit', 'tz'] };
   async function route(req: IncomingMessage, r: ServerResponse): Promise<void> {
     if (!available) { r.destroy(); return; }
     const key = keys[req.headers.authorization?.replace('Bearer ', '') ?? ''], url = new URL(req.url!, origin), query = url.searchParams, [, , what = '', ...rest] = url.pathname.split('/');
@@ -193,6 +193,8 @@ export async function startBrain(token: string, loopback: string) {
     if (refused !== undefined) return json(r, 403, { error: refused });
     if (what === 'whoami') return json(r, 200, { key: { name: 'owner', ...(!key.may && { sees: [PRIVATE] }) }, hiding: { [PRIVATE]: { seals: false }, [SECRET]: { seals: false } }, does_not_see: [SECRET] });
     if (what === 'save') return json(r, 200, save(key, sent));
+    // The helper `cards` answers this one.
+    if (what === 'due') return json(r, 200, { counts: { due: 0, new: 1, learning: 0, reviewed_today: 0, total: 1 }, cards: [{ id: idOf(0x8160), front: 'Fixture question', back: 'Fixture answer', decks: [], state: 'new', due_at: null }].slice(0, Number(query.get('limit') ?? 20)) });
     if (what === 'find') return json(r, 200, { found: search(query) });
     if (what === 'show') return json(r, 200, show(find(decodeURIComponent(rest.join('/'))), query));
     if (query.get('since') === 'now') return json(r, 200, { upto: change, changes: [] });

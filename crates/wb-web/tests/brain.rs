@@ -70,6 +70,10 @@ async fn service(
 }
 
 fn configured(dir: &Path, addr: SocketAddr, prefix: &str) -> Web {
+    with_cards(dir, addr, prefix, None)
+}
+
+fn with_cards(dir: &Path, addr: SocketAddr, prefix: &str, cards: Option<String>) -> Web {
     let (key, reads) = (dir.join("key"), dir.join("reads"));
     std::fs::write(&key, format!("{FIRST}\n")).unwrap();
     std::fs::write(&reads, READS).unwrap();
@@ -77,6 +81,9 @@ fn configured(dir: &Path, addr: SocketAddr, prefix: &str) -> Web {
     Web::start_with(&dir.join("no-hub"), |cfg| {
         cfg["brain"] = json!({"url": format!("http://{addr}{prefix}"), "tokenFile": key,
             "acknowledgeTokenFile": reads});
+        if let Some(url) = cards {
+            cfg["brain"]["cardsUrl"] = json!(url);
+        }
         cfg["projectsDir"] = json!(projects);
     })
 }
@@ -327,7 +334,13 @@ async fn brain_reads_say_when_brain_is_not_configured() {
     let web = Web::start(&dir.path().join("no-hub"));
     let info = web.req("GET", "/api/info").send().await.json();
     assert_eq!(info["brain"], false);
-    for path in ["brain/find", "brain/show/x", "brain/seen", "finished"] {
+    for path in [
+        "brain/find",
+        "brain/show/x",
+        "brain/seen",
+        "finished",
+        "cards",
+    ] {
         let response = web.req("GET", &format!("/api/{path}")).send().await;
         assert_eq!(response.status, 503, "{path}");
         assert_eq!(response.json()["code"], "brain_not_configured");
@@ -441,4 +454,94 @@ async fn a_closing_record_is_shown_until_its_owner_has_read_it() {
     std::fs::write(projects.join("choir/SESSION"), "s2 /srv/choir\n").unwrap();
     assert_eq!(seen(OTHER, on).await.1, "the session did not open: no");
     assert_eq!(saved(), []);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flashcards_come_from_the_helper_with_the_first_key() {
+    const REVIEW: &str = "0194a000-0000-7000-8000-000000000003";
+    let (brain, _) = service("", |_, _, _| (500, json!({"error": "not asked"}))).await;
+    let (cards, mut asked) = service("/cards", |_, what, body| match what {
+        "GET /v1/cards?limit=1000&after=" => (
+            200,
+            json!({"cards": [{"id": ID, "title": "Q"}], "next_cursor": ID}),
+        ),
+        what if what == format!("GET /v1/cards?limit=1000&after={ID}") => (
+            200,
+            json!({"cards": [{"id": OTHER, "title": "R"}], "next_cursor": null}),
+        ),
+        "GET /v1/decks" => (200, json!({"decks": []})),
+        "GET /v1/reviews?after=17&limit=200" => (200, json!({"reviews": [], "cursor": "17"})),
+        "GET /v1/reviews?after=x" => (400, json!({"error": "after is a cursor"})),
+        "GET /v1/due?limit=1&tz=Europe%2FBrussels" => (200, json!({"cards": []})),
+        "POST /v1/reviews" if body["reviews"][0]["card"] == OTHER => {
+            (404, json!({"error": "review 1: there is no such card"}))
+        }
+        "POST /v1/reviews" => (200, json!({"reviews": body["reviews"]})),
+        _ => (503, json!({"error": "the service is away"})),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = with_cards(dir.path(), brain, "", Some(format!("http://{cards}/cards")));
+    let get = async |path: &str| {
+        let answer = web.req("GET", &format!("/api/{path}")).send().await;
+        (answer.status, answer.json())
+    };
+    let review = async |card: &str| {
+        let body =
+            json!({"reviews": [{"id": REVIEW, "card": card, "grade": 3, "reviewed_at": AT}]});
+        let answer = web.req("POST", "/api/reviews").body(body.to_string());
+        let answer = answer.send().await;
+        (answer.status, answer.json())
+    };
+
+    // Every card, whatever fits in one answer of the helper.
+    assert_eq!(
+        get("cards").await,
+        (
+            200,
+            json!({"cards": [{"id": ID, "title": "Q"}, {"id": OTHER, "title": "R"}]})
+        )
+    );
+    assert_eq!(asked.recv().await.unwrap().0, FIRST);
+    asked.recv().await.unwrap();
+    assert_eq!(get("decks").await, (200, json!({"decks": []})));
+    assert_eq!(
+        get("reviews?after=17&limit=200").await,
+        (200, json!({"reviews": [], "cursor": "17"}))
+    );
+    assert_eq!(
+        get("brain/due?limit=1&tz=Europe%2FBrussels").await,
+        (200, json!({"cards": []}))
+    );
+    let (status, said) = get("reviews?after=x").await;
+    assert_eq!((status, &said["error"]), (400, &json!("after is a cursor")));
+    let (status, said) = review(ID).await;
+    assert_eq!((status, &said["reviews"][0]["id"]), (200, &json!(REVIEW)));
+    // The page drops the review that a refusal names.
+    let (status, said) = review(OTHER).await;
+    assert_eq!(
+        (status, &said["error"]),
+        (404, &json!("review 1: there is no such card"))
+    );
+    let (status, said) = get("reviews").await;
+    assert_eq!((status, &said["code"]), (503, &json!("brain_unavailable")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_an_address_for_flashcards_the_answer_names_the_setting() {
+    let (addr, _) = service("", |_, _, _| (200, json!({}))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let web = configured(dir.path(), addr, "");
+    for path in ["cards", "decks", "reviews", "brain/due"] {
+        let answer = web.req("GET", &format!("/api/{path}")).send().await;
+        assert_eq!(answer.status, 503, "{path}");
+        assert_eq!(answer.json()["code"], "cards_not_configured", "{path}");
+        assert!(
+            answer.json()["error"]
+                .as_str()
+                .unwrap()
+                .contains("services.workbench.brain.cardsUrl"),
+            "{path}"
+        );
+    }
 }

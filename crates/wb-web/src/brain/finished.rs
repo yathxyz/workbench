@@ -153,7 +153,7 @@ async fn seen(
         let registry = app.observed.as_ref().map(|o| &o.registry);
         let ended = registry.and_then(|r| Some((r, r.get(&id).filter(|s| s.lost)?)));
         let Some((registry, session)) = ended else {
-            return Err(Error::NotFound);
+            return Err(Error::NotFound(String::new()));
         };
         if let Some(text) = text {
             let whose = Whose {

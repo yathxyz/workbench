@@ -27,6 +27,7 @@ use crate::http::{ApiError, Body, Param};
 use crate::observed::TaskIs;
 use crate::util::{now_ms, rfc3339};
 
+mod cards;
 mod finished;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -52,13 +53,17 @@ pub fn routes() -> Router<AppState> {
         .route("/brain/seen", get(mark).post(seen))
         .route("/brain/changes", get(changes))
         .merge(finished::routes())
+        .merge(cards::routes())
 }
 
 pub(crate) enum Error {
     NotConfigured,
+    /// The address of the flashcards is not set.
+    NoCards,
     Unavailable,
     BadRequest(&'static str),
-    NotFound,
+    /// In the service's words, empty when something else answered.
+    NotFound(String),
     /// The service's refusal: a sentence, and what helps.
     Refused(StatusCode, String, Option<Value>),
 }
@@ -71,11 +76,16 @@ impl IntoResponse for Error {
         let away = StatusCode::SERVICE_UNAVAILABLE;
         match self {
             Self::NotConfigured => coded(away, "brain_not_configured", "Brain is not configured"),
+            Self::NoCards => coded(
+                away,
+                "cards_not_configured",
+                "Workbench has no address for flashcards (services.workbench.brain.cardsUrl)",
+            ),
             Self::Unavailable => coded(away, "brain_unavailable", "Brain is unavailable"),
             Self::BadRequest(message) => {
                 ApiError::new(StatusCode::BAD_REQUEST, message).into_response()
             }
-            Self::NotFound => {
+            Self::NotFound(_) => {
                 ApiError::new(StatusCode::NOT_FOUND, "Brain record not found").into_response()
             }
             Self::Refused(status, error, more) => {
@@ -101,6 +111,7 @@ struct Changed {
 pub struct Brain {
     client: Option<reqwest::Client>,
     base: reqwest::Url,
+    cards: Option<reqwest::Url>,
     token_file: PathBuf,
     acknowledge_token_file: Option<PathBuf>,
     up: watch::Sender<bool>,
@@ -142,6 +153,19 @@ pub(crate) struct Task {
 
 type Query<'a> = &'a [(&'a str, &'a str)];
 
+fn address(base: &reqwest::Url, path: &[&str], query: Query) -> reqwest::Url {
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .expect("Brain base URL is HTTP(S)")
+        .pop_if_empty()
+        .push("v1")
+        .extend(path);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    url
+}
+
 impl Brain {
     pub fn new(config: &BrainConfig) -> Self {
         let builder = reqwest::Client::builder()
@@ -150,7 +174,10 @@ impl Brain {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy();
-        let builder = if config.url.scheme() == "http" {
+        let mut addresses = [Some(&config.url), config.cards_url.as_ref()]
+            .into_iter()
+            .flatten();
+        let builder = if addresses.all(|url| url.scheme() == "http") {
             // Nothing can redirect this client to HTTPS; don't depend on system roots.
             builder.tls_certs_only([])
         } else {
@@ -159,6 +186,7 @@ impl Brain {
         Self {
             client: builder.build().ok(),
             base: config.url.clone(),
+            cards: config.cards_url.clone(),
             token_file: config.token_file.clone(),
             acknowledge_token_file: config.acknowledge_token_file.clone(),
             up: watch::channel(false).0,
@@ -167,16 +195,7 @@ impl Brain {
     }
 
     fn url(&self, path: &[&str], query: Query) -> reqwest::Url {
-        let mut url = self.base.clone();
-        url.path_segments_mut()
-            .expect("Brain base URL is HTTP(S)")
-            .pop_if_empty()
-            .push("v1")
-            .extend(path);
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
-        }
-        url
+        address(&self.base, path, query)
     }
 
     fn request(&self, method: Method, url: reqwest::Url) -> Result<reqwest::RequestBuilder, Error> {
@@ -193,7 +212,7 @@ impl Brain {
 
     async fn show(&self, reference: &str) -> Result<Row, Error> {
         if reference.is_empty() {
-            return Err(Error::NotFound);
+            return Err(Error::NotFound(String::new()));
         }
         self.get(&["show", reference], &[("cut", "1")]).await
     }
@@ -202,7 +221,7 @@ impl Brain {
     pub(crate) async fn title(&self, reference: &str) -> Result<Option<String>, Error> {
         match self.show(reference).await {
             Ok(row) => Ok(Some(row.title)),
-            Err(Error::NotFound) => Ok(None),
+            Err(Error::NotFound(_)) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -221,7 +240,7 @@ impl Brain {
         };
         let row = match self.show(&name).await {
             Ok(row) if row.tags.iter().any(|t| t == "issue") => row,
-            Ok(_) | Err(Error::NotFound) => return Ok(None),
+            Ok(_) | Err(Error::NotFound(_)) => return Ok(None),
             Err(e) => return Err(e),
         };
         let is = if row.gone || row.body["state"] == "cancelled" {
@@ -300,12 +319,18 @@ impl Brain {
         if status.is_success() {
             return serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable);
         }
-        if status == StatusCode::NOT_FOUND {
-            return Err(Error::NotFound);
-        }
-        let said: Refusal = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let said: Refusal = match serde_json::from_slice(&bytes) {
+            Ok(said) => said,
+            Err(_) if status == StatusCode::NOT_FOUND => {
+                return Err(Error::NotFound(String::new()));
+            }
+            Err(_) => return Err(Error::Unavailable),
+        };
         if json!([said.error, said.more]).to_string().contains(&token) {
             return Err(Error::Refused(status, "Brain refused this".into(), None));
+        }
+        if status == StatusCode::NOT_FOUND {
+            return Err(Error::NotFound(said.error));
         }
         Err(Error::Refused(status, said.error, said.more))
     }
@@ -440,7 +465,7 @@ async fn mark(State(app): State<AppState>) -> Result<Json<Value>, Error> {
     }
     let mark = match brain.show(MARK).await {
         Ok(row) => Some(row),
-        Err(Error::NotFound) => None,
+        Err(Error::NotFound(_)) => None,
         Err(e) => return Err(e),
     };
     let (id, base) = mark.as_ref().map(|m| (&m.id, m.base)).unzip();

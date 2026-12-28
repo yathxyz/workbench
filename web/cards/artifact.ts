@@ -33,7 +33,7 @@ import { VIEW } from '../views/visit';
 // Artifact pages run in opaque sandboxed frames. The bridge exposes only the capabilities the user grants,
 // routing model requests to the daemon.
 const CAPS_ALL = ['sample', 'artifact', 'db', 'permissions', 'downloads', 'user', 'room', 'open', 'brain'];
-const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data', brain: 'read your agenda and journal from Brain' };
+const CAP_TEXT: Record<string, string> = { sample: 'ask the language model', artifact: 'publish new versions of itself', db: 'keep a document store in this workspace', permissions: 'request permission decisions', downloads: 'hand you files to save', user: 'know who is viewing', room: 'talk to other open copies of itself', open: 'open Workbench views on data', brain: 'read your agenda, journal and due flashcards from Brain' };
 export const DEFAULT_CAPS: Record<string, object> = { sample: { images: true }, artifact: {}, db: {} };
 export const ARTIFACT_KEYBOARD_HANDOFF = 'wb-artifact-keyboard-handoff';
 let bridgeLoad: Promise<string> | undefined;
@@ -484,7 +484,7 @@ const connections = new WeakMap<MessagePort, ArtConnection>();
 interface ArtSampleArgs { input?: unknown; modelTier?: string; model?: string; effort?: string; images?: Blob[]; tools?: { name: string; description: string; inputSchema: JsonObject }[] }
 interface ArtPermArgs { name: string; names?: string[] }
 interface ArtRoomArgs { type: string; payload: unknown }
-interface ArtBrainArgs { from: string; days: number; date: string; to?: string }
+interface ArtBrainArgs { from: string; days: number; date: string; to?: string; limit?: number }
 // What the host answers a failed call with.
 interface ArtCallError { code: string; message: string; text?: string }
 const PERMISSION_WITHDRAWN: ArtCallError = { code: 'not_granted', message: 'Permission withdrawn' };
@@ -619,7 +619,8 @@ function artArgsShape(cap: string, method: string, a: unknown): a is Record<stri
       return ['join', 'presence'].includes(method) && artShape(a);
     case 'brain':
       if (method === 'agenda') return artShape(a, 'from', 'days') && artDay(a.from) && artCount(a.days, 366);
-      return method === 'journal' && artShape(a, 'date', 'to') && artDay(a.date) && (a.to === undefined || artDay(a.to));
+      if (method === 'journal') return artShape(a, 'date', 'to') && artDay(a.date) && (a.to === undefined || artDay(a.to));
+      return method === 'due' && artShape(a, 'limit') && (a.limit === undefined || artCount(a.limit, 100));
     default: return false;
   }
 }
@@ -846,8 +847,9 @@ async function hostCall(p: ArtPane, port: MessagePort, raw: unknown) {
       return ok(m.method === 'presence' ? [{ id: 'local' }] : true);
     }
     if (cap === 'brain') {
-      const { from, days, date, to } = rawArgs as unknown as ArtBrainArgs;
-      return ok(await (method === 'agenda' ? brainClient.agenda(from, days, undefined, signal) : brainClient.journal(date, to, signal)));
+      const { from, days, date, to, limit } = rawArgs as unknown as ArtBrainArgs;
+      return ok(await (method === 'agenda' ? brainClient.agenda(from, days, undefined, signal)
+        : method === 'journal' ? brainClient.journal(date, to, signal) : brainClient.due(limit, signal)));
     }
   } catch (e) {
     if (stopWatch) release();

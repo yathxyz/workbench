@@ -20,7 +20,7 @@ export async function withRecordService(run: (f: Awaited<ReturnType<typeof start
   try {
     fs.writeFileSync(tokenFile, token + '\n', { mode: 0o400, flag: 'wx' });
     fs.writeFileSync(ownerFile, f.ownerToken + '\n', { mode: 0o400, flag: 'wx' });
-    const on = await harnessCtl('brain ' + JSON.stringify({ url: f.url, tokenFile, acknowledgeTokenFile: ownerFile }));
+    const on = await harnessCtl('brain ' + JSON.stringify({ url: f.url, cardsUrl: f.url, tokenFile, acknowledgeTokenFile: ownerFile }));
     if (on?.event !== 'restarted' || on.what !== 'brain') throw new Error('harness did not enable synthetic Brain');
     await run(f);
   } finally {

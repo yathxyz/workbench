@@ -14,9 +14,9 @@ These are decided; the tables below do not propose replacing them.
 
 ### Brain and agent views inside Workbench
 
-Inside Workbench, Edwin's own Brain and agent views remain the working ones wherever Workbench has no `brain` setting. Workbench's Tasks, Records and Agents read the second brain only through wb-web's `/api/brain/` routes (`crates/wb-web/src/brain.rs`, F-A70); Edwin's own views and Review still speak to the older Brain through edwind. With no `brain` setting wb-web has no Brain client and those routes answer 503 `{"code":"brain_not_configured"}`; Tasks then reports Brain as unconfigured (`web/views/tasks.ts`).
+Inside Workbench, Edwin's own Brain and agent views remain the working ones wherever Workbench has no `brain` setting. Workbench's Tasks, Records and Agents read the second brain only through wb-web's `/api/brain/` routes (`crates/wb-web/src/brain.rs`, F-A70); Review asks the service's helper `cards` through wb-web (`crates/wb-web/src/brain/cards.rs`). Nothing here asks Brain through edwind. With no `brain` setting wb-web has no Brain client and those routes answer 503 `{"code":"brain_not_configured"}`; Tasks then reports Brain as unconfigured (`web/views/tasks.ts`).
 
-Served Workbench takes the setting from the NixOS module: `services.workbench.brain.url` (absolute HTTP(S) base URL, including any mount path) and `services.workbench.brain.tokenFile` (absolute path string to the bearer token), set together or not at all (`nix/module.nix`). The module loads the token with `LoadCredential` and writes `brain = { url; tokenFile; }` into `web.json`. The local launcher writes the same setting from `--brain-url` and `--brain-token-file` ([Running Workbench](running.md)).
+Served Workbench takes the setting from the NixOS module: `services.workbench.brain.url` (absolute HTTP(S) base URL, including any mount path) and `services.workbench.brain.tokenFile` (absolute path string to the bearer token), set together or not at all, and `services.workbench.brain.cardsUrl` for Review (`nix/module.nix`). The module loads the token with `LoadCredential` and writes `brain = { url; tokenFile; }` into `web.json`. The local launcher writes the same setting from `--brain-url` and `--brain-token-file` ([Running Workbench](running.md)).
 
 Whether Edwin's hosted Brain and agent views should hand off to Workbench's own views when both point at the same service is an open decision. The handoff conditions in the tables are prerequisites, not a plan.
 
@@ -44,7 +44,7 @@ In Edwin these commands are defined in `server/notes.mts` over the shared rules 
 
 Edwin 0.22's structured notes are Markdown. A closed YAML front matter block can give the file an `id:`; a heading can supply `{#id}`, inherited by its children (Edwin `docs/markdown.md`, `src/notes-parse.mts`). The names that notes files give a record are `markdown-id:…`, **not** `org-id:…` or its ID, and Workbench never tries another on a miss. Org files can still be visited as text: `C-c C-o` follows Workbench links and the backlinks panel reads an entry's or file's `:ID:` property drawer. This does not restore Org mode, Org indexing, or `.org` journals.
 
-Edwin's Brain client can use the local `brain` program or edwind. Tasks and Records use only the `/api/brain/` routes in DESIGN §3.5.5, with the Workbench service's existing credential. The Review view is the exception: `/api/cards`, `/api/decks` and `/api/reviews` go through edwind's Brain client (`brain-cards`, `brain-decks`, `brain-reviews`, `brain-reviews-add`; Edwin `server/brain.mts`, `crates/wb-web/src/notes/mod.rs`). A `wb-open-view` target can request a search, a record or an editor for a held note; it cannot contain a service address, credential, replacement text or write request.
+Edwin's Brain client can use the local `brain` program or edwind. Tasks and Records use only the `/api/brain/` routes in DESIGN §3.5.5, and Review `/api/cards`, `/api/decks` and `/api/reviews`, all with the Workbench service's own credential. A `wb-open-view` target can request a search, a record or an editor for a held note; it cannot contain a service address, credential, replacement text or write request.
 
 ## Agents and processes
 
@@ -80,7 +80,7 @@ Markdown editing, key help, completion prompts, calculator echoes and Babel eval
 - `brain-status` is a command in `scm/brain-agenda.scm`; the login command is `brain-login` in `scm/brain.scm`.
 - `journal-today` moved from `src/notes.ts` to `scm/notes-date.scm`.
 - Board endpoints: named the shared rules (`src/board-endpoints.mts` and siblings) and edwind's `server/notes.mts`. The old row implied Workbench uses no notes index; Navigator, Today, Indexed mentions and page appends read edwind's.
-- "Workbench uses only the `/api/brain/` routes" was true for Tasks and Records only; Review reads cards, decks and reviews through edwind's Brain client.
+- "Workbench uses only the `/api/brain/` routes" was true for Tasks and Records only; Review went through edwind's Brain client until F-A70.
 - Agent commands: sources moved into `scm/agent-sessions.scm`, `scm/agent-transcript.scm`, `scm/agent-prompts.scm` and `server/agent-prompt-owner.mts`. Edwin has no `agent-session-revive`; revive is refused.
 - Browser-file writes: the 0.12 block still holds in 0.22; named the opt-in Workbench does not use.
 - Added what stays in Edwin, the notes data Workbench reads, and the `services.workbench.brain` setting.
