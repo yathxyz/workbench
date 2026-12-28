@@ -72,6 +72,8 @@ await both(`show/${id(1)}`);
 await set(1, { text: 'Written anew' });
 await both(`show/${id(1)}?versions=1`);
 await both('show/' + id(1), undefined, 1);
+await set(9, { text: 'Of the owner' });
+await set(9, { confirmed: null });
 await both('save', () => ({ ref: id(1), set: {} }));
 await both('save', () => ({ ref: id(1), set: { text: 5 } }));
 await both('save', () => ({}));
