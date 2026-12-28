@@ -150,6 +150,9 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await press('#mesh-made', 'wb-made-all');
     check('N115: they are all in the whole list, before the folded ones', (await heads()).slice(-4).join() === 'Not judged (70),Half done (1),Replaced (1) folded,Parked (1) folded' && (await texts('.made-all')).length === 78, (await heads()).join());
     await page.click('#mesh-detail .mesh-back'); await page.waitForSelector('#mesh-made');
+    brain.forget(brain.mark.id);
+    await again();
+    check('N115: without the record of what the owner has seen, the line on changes is not there', await until(async () => await number() === '', 8000), await number());
     brain.setAvailable(false);
     await again();
     check('N115: when Brain does not answer, the group says that some may be missing', await until(() => page.$eval('#mesh-made', e => /may be missing here: Brain is unavailable/.test(e.textContent || '')), 8000) && await page.isVisible('#mesh-list'));
@@ -185,7 +188,7 @@ await section('N115 how a page or build stands is worked out from its record', (
     stand('and through one that is gone', 'First sign | replaced | Replaced by Third sign', 'Third sign | current');
     stand('one whose replacement is gone stands again', 'Lone lamp | current');
     check('N115: what is gone is not in the list', rows.length === 18 && !rows.some(r => /^(Second sign|Later lamp)/.test(r)), rows);
-    stand('two that name each other are not replaced', 'This door | current', 'That door | current');
+    stand('two that name each other are not replaced', 'This door | current | Replaces That door', 'That door | current');
     stand('what belongs to a project that rests is parked, whatever it asks', 'Quay wall | parked | Its project is on hold', 'Mole wall | parked | Its project was cancelled', 'Pier wall | current | It is what stands there');
     stand('a question that was answered does not wait, and a new one does', 'Paint | current | Answered: Red?', 'Paint again | waits | Blue?');
     stand('a newer version or newer commits make it out of date', 'Chart | outdated | It is at version 7 now, and this record tells of version 4', 'Logbook | outdated | Commits to tide.ts, log.md since 2026-12-20', 'Answered and moved | outdated | Commits to tide.ts, log.md since 2026-12-20 | Answered: Red?');

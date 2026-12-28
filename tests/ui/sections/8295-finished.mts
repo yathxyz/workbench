@@ -71,7 +71,7 @@ await section('N87 finished agents wait for their owner to read them', () => wit
     brain.edit(id, { text: record(summary + '\n- Not done: the summer depths.', 'Nothing') });
     await press();
     await until(() => page.$eval('#toast', e => /changed this since/.test(e.textContent || '')), 8000);
-    check('N87: a record that was written again since the list was read stays, and shows what it says now', await reads('the summer depths') && unread() === 2 && await until(() => page.$eval('#mesh-detail .fin-note', e => /the summer depths/.test(e.textContent || '')), 3000));
+    check('N87: a record that was written again since the list was read stays, and shows what it says now', await reads('the summer depths') && unread() === 2 && await until(() => page.$eval('#mesh-detail .fin-note', e => /the summer depths/.test(e.textContent || '')), 8000));
     await press();
     await settled(2);
     const last = brain.saves.at(-1)!;

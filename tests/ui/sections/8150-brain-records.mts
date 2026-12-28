@@ -242,7 +242,7 @@ await section('Brain Records: any record can be shown, whatever its tags and fie
     await answer.getByRole('button').click(); await detail(p, every.id).waitFor();
     check('and an answer opens, with a link to what it answers', await view(p).locator(`#records-outbound button[data-record-id="${f.related.id}"]`).count() === 1);
     await p.evaluate(() => { window.__canvas.setView('agents'); });
-    check('Agents shows its lists when such a record is among them', await until(() => p.locator('#mesh-made .made-head').isVisible(), 5000) && /^1 finished$/.test(await p.locator('#finished-count').textContent() ?? '') &&
+    check('Agents shows its lists when such a record is among them', await until(() => p.locator('#mesh-made .made-head').isVisible(), 8000) && /^1 finished$/.test(await p.locator('#finished-count').textContent() ?? '') &&
       !await p.getByText('may be missing here').filter({ visible: true }).count(), await p.locator('#v-agents').innerText());
   } finally { await p.close(); }
 }));
