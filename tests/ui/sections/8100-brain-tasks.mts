@@ -22,7 +22,8 @@ const key = (p: Page, k: string) => p.keyboard.press(k);
 const marker = (p: Page, text: string) => p.locator('#v-tasks').getByText(text, { exact: false }).first();
 const save = (p: Page) => editor(p).getByRole('button', { name: 'Save', exact: true }).click();
 const selected = (p: Page) => brain(p).locator('.tk-card:is(.on,[aria-selected="true"]) .tk-t').textContent();
-const edit = async (p: Page, title: string) => { await card(p, title).click(); await key(p, 'e'); await editor(p).waitFor(); };
+// On the title: the middle of a card with a refusal on it is the button that opens it.
+const edit = async (p: Page, title: string) => { await card(p, title).locator('.tk-t').click(); await key(p, 'e'); await editor(p).waitFor(); };
 const mutate = async (p: Page, action: () => Promise<unknown>) => {
   const [reply] = await Promise.all([p.waitForResponse(r => isSave(r.request())), action()]);
   return reply;
