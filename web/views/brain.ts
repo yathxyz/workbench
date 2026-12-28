@@ -94,10 +94,10 @@ export const brainClient = {
   async save(change: { id: string; body: JsonObject } | { ref: string; base: number; set: JsonObject }): Promise<{ id: string; change: number }> {
     return request('save', change);
   },
-  /** One page of a search in all that may be read here. */
+  /** One page of a search in all that may be read here, but for the mark that Workbench keeps for itself. */
   async search(q: string, signal?: AbortSignal): Promise<Found> {
     const limit = 50, records = await this.find({ ...typed(q), full: 1, cut: 240, limit: limit + 1 }, signal);
-    return { records: records.slice(0, limit), more: records.length > limit };
+    return { records: records.slice(0, limit).filter(r => !list(r.body.names).includes('seen-until')), more: records.length > limit };
   },
   async notes(signal?: AbortSignal): Promise<Found> {
     const limit = 200, records = await this.find({ tag: 'note', full: 1, cut: 240, limit: limit + 1 }, signal);

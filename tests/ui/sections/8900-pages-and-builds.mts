@@ -118,6 +118,9 @@ await section('N115 pages and builds that agents made, by state', () => withReco
     await press('#mesh-unseen', 'wb-brain-unseen'); await page.click('.unseen .made-title');
     await until(() => page.$eval('#records-detail', (e, id) => (e as HTMLElement).dataset.recordId === id, third.id), 8000);
     check('N115: a change opens as its record', await page.textContent('#records-body') === 'Still more of it.');
+    await page.fill('#records-query', ''); await page.press('#records-query', 'Enter');
+    await page.locator(`#records-list button[data-record-id="${light.id}"]`).waitFor();
+    check('N115: the mark, which changed last, is not among the records', !await page.locator(`#records-list button[data-record-id="${brain.mark.id}"]`).count());
     await page.evaluate(() => { window.__canvas.setView('agents'); });
     brain.forget(closing.id); brain.forget(light.id);
     await again(); await settled(0);
