@@ -223,7 +223,6 @@ function mountRecords(pane: HTMLElement, ctx: ViewContext): RecordsSurface {
       readout.append(at);
     }
     if (record.gone) readout.append(el('p', null, 'This was taken away: it is in no list any more.'));
-    if (record.body.confirmed != null) readout.append(el('p', null, 'You confirmed this, so it cannot be edited here: write a new record that answers it.'));
     if (record.body.format === 'html') readout.append(el('p', null, 'This is an HTML page: these are the words on it, and it cannot be edited here.'));
     if (!editing) {
       readout.append(widget('pre', 'body', readable(record)));

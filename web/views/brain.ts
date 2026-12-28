@@ -45,8 +45,8 @@ export const list = (value: unknown): string[] => (Array.isArray(value) ? value 
 /** What a record is called in a list, whatever it lacks. */
 export const titleOf = (r: { id: string; title?: string }) => r.title || r.id;
 export const confirmed = (r: Row) => r.body.confirmed === true || r.body.trust === 'owner';
-/** Plain text is edited here. What the owner confirmed is not: the service refuses that to the key of this page. */
-export const editable = (r: Row) => r.place === 'document' && !r.gone && r.body.confirmed == null && r.body.format !== 'html' && (r.body.text === undefined || typeof r.body.text === 'string');
+/** Plain text is edited here. Whether this page's key may change it, the service says at a save. */
+export const editable = (r: Row) => r.place === 'document' && !r.gone && r.body.format !== 'html' && (r.body.text === undefined || typeof r.body.text === 'string');
 /** The text to read; of a page, the words on it. */
 export function readable(r: Row & { text?: string }): string {
   const text = r.text ?? word(r.body.text);

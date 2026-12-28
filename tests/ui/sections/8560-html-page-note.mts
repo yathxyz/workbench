@@ -27,14 +27,9 @@ await section('A note that is an HTML page is shown to read, with the reason (N1
     await p.locator('#records-held-notes[aria-pressed="false"]').waitFor();
     check('Reading it as a record offers no Edit', !await detail.getByRole('button', { name: 'Edit the text' }).count() && await reason.isVisible());
 
-    const yours = detail.getByText('You confirmed this', { exact: false });
-    await open('brain', f.record.id); await yours.waitFor();
-    check('A record that the owner confirmed offers no Edit either, and says why', !await detail.getByRole('button', { name: 'Edit the text' }).count() && !await reason.isVisible());
-    await open('held-note', f.record.id); await p.locator('#records-held-notes[aria-pressed="true"]').waitFor();
-    check('nor does a direct link to edit it', await yours.isVisible() && !await detail.locator('.held-note-editor').isVisible());
-    await open('brain', f.related.id); await detail.getByRole('button', { name: 'Edit the text' }).click();
+    await open('brain', f.record.id); await detail.getByRole('button', { name: 'Edit the text' }).click();
     await detail.locator('.held-note-frame .edwin-frame').waitFor();
-    check('Any other record is edited here, not only a note', await detail.getAttribute('data-record-id') === f.related.id && !await yours.count());
+    check('Any other record is edited here, not only a note, and one that the owner confirmed too', await detail.getAttribute('data-record-id') === f.record.id);
 
     await open('held-note', otherHeld.id);
     await detail.locator('.held-note-frame .edwin-frame').waitFor();

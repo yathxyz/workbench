@@ -785,7 +785,7 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "/run/secrets/workbench-brain-token";
-        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Every signed-in user of Workbench reads and writes with this key, so what it may see and change is what they may.";
+        description = "Absolute path as a string (not a Nix path literal) to the Brain bearer token file, loaded into wb-web with LoadCredential. Every signed-in user of Workbench reads and writes with this key, so what it may see and change is what they may. What the owner confirmed takes a key in the name of the owner's own.";
       };
       acknowledgeTokenFile = mkOption {
         type = types.nullOr types.str;
