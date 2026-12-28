@@ -205,9 +205,6 @@ async fn open_task(api: &ApiState, name: &str) -> Result<String, ApiError> {
         .map_err(|_| no("Brain does not answer: say it in words instead".into()))?;
     let task = task.ok_or_else(|| no(format!("Workbench sees no task {name} in Brain")))?;
     match task.is {
-        _ if task.repeats => Err(no(
-            "a task that repeats is never done: say it in words".into()
-        )),
         TaskIs::Open => Ok(task.id),
         TaskIs::Done => Err(no("the task is done: look, and go on".into())),
         TaskIs::Dropped => Err(no("the task was cancelled: look, and go on".into())),
