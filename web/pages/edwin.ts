@@ -217,9 +217,14 @@ export function installAcpEditorHooks() {
     return false;
   }]);
   // Journal text supplies neither executable forms nor native link destinations.
-  for (const cmd of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block',
-    'wb-org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'brain-follow']) {
-    if (!L.get(cmd)) continue;
+  // Edwin loads its Markdown commands on first use, and a command can be advised only once it is there.
+  const markdown = Ed.newFileBuffer(' *markdown*');
+  markdown.mode = 'markdown-mode';
+  Ed.turnOnVisitedMode(markdown);
+  for (const cmd of ['eval-buffer', 'eval-region', 'eval-last-sexp', 'eval-print-last-sexp', 'eval-defun', 'babel-execute-src-block', 'babel-execute-buffer',
+    'wb-org-open-at-point', 'wiki-follow', 'markdown-follow-ref', 'second-brain-follow']) {
+    // The other commands are refused all the same; the error fails every check of the page.
+    if (!L.get(cmd)) { console.error(`Edwin has no command ${cmd}, so agent transcripts do not refuse it.`); continue; }
     L.call('advice-add', [L.intern(cmd), L.intern(':before'), ([arg]: unknown[]) => {
       const target = cmd === 'eval-buffer' && arg ? L.call('get-buffer', [arg]) as EdwinBuffer | false : false;
       if (ACP_READERS.has(currentAcpBuffer()) || target && ACP_READERS.has(target)) L.signal('user-error', 'Agent transcript text is data.');
@@ -495,7 +500,7 @@ function frLinkCommand() {
       if (kind === 'org-id' && !validOrgId(id)) L.signal('user-error', 'Invalid Org identifier.');
       if (kind === 'markdown-id' && !validMarkdownId(id)) L.signal('user-error', 'Invalid Markdown identifier.');
       if (kind === 'brain' && !validBrainId(id)) L.signal('user-error',
-        scheme === 'task' ? 'A task: link requires the full Brain task ID.' : 'A brain: link requires the full Brain record ID.');
+        scheme === 'task' ? 'A task: link requires the full second-brain task ID.' : 'A brain: link requires the full second-brain record ID.');
       queueMicrotask(() => { if (nav === viewNavigation) void openView(scheme === 'task' ? 'tasks' : 'records', { kind, id }).catch(() => {}); });
       return true;
     }
@@ -538,7 +543,7 @@ function frFileLink(raw: string, from?: EdwinBuffer, markdown = false) {
   // resolves these stores in the context of the source buffer.
   if (markdown && !explicit && FR.Ed!.browserFilePath(path, from) !== null) return null;
   if (!/^(\/|~\/)/.test(path)) {
-    if (from?.brainNote) return FR.L!.signal('user-error', 'A brain note has no directory for relative file links');
+    if (from?.brainNote) return FR.L!.signal('user-error', 'A second-brain note has no directory for relative file links');
     if (from?.shared && !from.id.startsWith('name:')) path = from.id.slice(0, from.id.lastIndexOf('/') + 1) + path;
   }
   // visit-id takes canonical components. Resolve dot segments without

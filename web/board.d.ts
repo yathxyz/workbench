@@ -755,6 +755,8 @@ interface EdwinFrame {
 interface EdwinFrameEvent { type: string; frame: EdwinFrame | null; buffer: EdwinBuffer | null }
 /* The Edwin runtime's API (window.Ed). */
 interface EdwinApi {
+  newFileBuffer(label: string): EdwinBuffer; // Not in the list of buffers.
+  turnOnVisitedMode(buffer: EdwinBuffer): void;
   Store: { list(): string[]; get(name: string): string | null; set(name: string, value: string): boolean; del(name: string): void };
   E: { frame: EdwinFrame | null; frames: EdwinFrame[]; buffers: EdwinBuffer[]; current: EdwinBuffer | null; corfu: unknown; sel: EdwinWindow | null; pasteText: string | null; prompt: unknown; thisCommand: unknown; pendingKeys: string; isearch: unknown };
   sync: {

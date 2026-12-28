@@ -85,7 +85,7 @@ await section('Task links and frame Scheme navigate only to an exact second-brai
     const rejected = async (label: string, file: string, action: () => Promise<void>, unavailable = false) => {
       const before = await snapshot();
       const [reply] = await Promise.all([p.waitForResponse(TASK_LIST), action()]);
-      await p.locator('#toast.show').getByText(unavailable ? /second-brain is unavailable/i : /no visible brain task|task.*not found/i).waitFor();
+      await p.locator('#toast.show').getByText(unavailable ? /second-brain is unavailable/i : /no visible second-brain task|task.*not found/i).waitFor();
       const after = await snapshot();
       check(`${label} leaves the original text, point, and focus intact`,
         before.view === 'editor' && before.file === file && JSON.stringify(after) === JSON.stringify(before) &&
