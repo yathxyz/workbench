@@ -247,6 +247,12 @@ await section('Brain Tasks', async () => {
         && fromFields?.title === ambiguous && fromFields.text === 'Capture with explicit fields.' && fromFields.tags.join() === 'issue,field-added');
       await editor(p).waitFor({ state: 'hidden' });
       await card(p, ambiguous).click(); await key(p, 'n');
+      await p.route(SAVE, async route => { await route.fetch(); await route.abort(); }, { times: 1 });
+      await quick.fill('Sent twice'); await quick.press('Enter');
+      await row(p, 'Sent twice').waitFor(); await p.locator('#tk-brain[aria-busy="false"]').waitFor();
+      const kept = await quick.inputValue(), again = await mutate(p, () => quick.press('Enter'));
+      check('Brain Tasks: a new task whose answer was lost stays in the field, and sent again it is there once', kept === 'Sent twice' && again.ok()
+        && [...f.docs.values()].filter(d => name(d) === 'Sent twice').length === 1 && await until(async () => !await quick.inputValue()));
       const malformed = 'Ambiguous dates -- due:' + f.today + ' due:' + f.tomorrow;
       const writes = f.saves.length;
       await quick.fill(malformed); await quick.press('Enter'); await editor(p).waitFor();
@@ -270,6 +276,13 @@ await section('Brain Tasks', async () => {
       await editor(p).waitFor({ state: 'hidden' });
       check('Brain Tasks: choosing None explicitly clears an unknown stored priority', clearPriority.ok()
         && f.saves.at(-1)?.save.set.priority === null && !('priority' in task.body));
+      f.edit(task.id, { state: 'doing' }); await row(p, name(task)).waitFor();
+      await until(async () => { await edit(p, name(task)); if (await field(p, 'State').inputValue() === 'doing') return true; await key(p, 'Escape'); await editor(p).waitFor({ state: 'hidden' }); return false; });
+      await field(p, 'Body').fill('Another unrelated edit.');
+      const kept = await mutate(p, () => save(p));
+      await editor(p).waitFor({ state: 'hidden' });
+      check('Brain Tasks: a state that the form does not know is shown, and saving another field keeps it', kept.ok()
+        && !('state' in f.saves.at(-1)!.save.set) && task.body.state === 'doing' && task.body.text === 'Another unrelated edit.');
     });
 
     await section('Brain Tasks errors return to the authoritative task', async () => {
